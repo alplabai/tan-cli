@@ -1142,7 +1142,7 @@ jobs:
       # a reviewed edit here -- Dependabot does not see a version inside a
       # `run:` step.
       - name: install zizmor
-        run: pip install "zizmor==1.29.0"
+        run: pip install "zizmor==1.33.1"
       # `--min-severity medium`, and NOT also `--min-confidence medium`: all 26
       # `artipacked` findings are Low confidence, so adding that flag silently
       # drops the whole credential-persistence audit. Measured, not assumed.
