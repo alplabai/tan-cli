@@ -714,6 +714,24 @@ def test_no_metadata_was_vendored_into_tan():
 
 PYTHON_ROOT = Path(__file__).resolve().parents[2]
 
+#: tan-cli#1600: `load_board_yaml` warns on stderr when a board.yaml omits
+#: `som.hw_rev` and its family has more than one buildable revision (alp-sdk
+#: #3155). The examples at alp-sdk `a70eec741` omit it, so `tan generate`
+#: prints this one line for them. It is the only stderr line the
+#: `--format json` checks below accept; anything else, a traceback included,
+#: still fails them.
+_HW_REV_DEFAULT_WARNING = (
+    "alp-sdk: WARNING: board.yaml does not set som.hw_rev, so this build targets"
+)
+
+
+def _unexpected_stderr(stderr: str) -> str:
+    """`stderr` without the `_HW_REV_DEFAULT_WARNING` line, stripped."""
+    return "\n".join(
+        line for line in stderr.splitlines()
+        if not line.startswith(_HW_REV_DEFAULT_WARNING)
+    ).strip()
+
 
 def _tan_generate(args: list[str], destination: Path,
                   engine: str = "in-process") -> bytes:
@@ -739,7 +757,7 @@ def _tan_generate(args: list[str], destination: Path,
         check=False,
     )
     assert proc.returncode == 0, f"tan generate {args} -> {proc.returncode}: {proc.stdout}{proc.stderr}"
-    assert proc.stderr.strip() == "", f"stderr must stay empty under --format json: {proc.stderr}"
+    assert _unexpected_stderr(proc.stderr) == "", f"stderr must stay empty under --format json: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())  # exactly one document
     assert envelope["issues"] == [], envelope["issues"]
     # `--output` writes a FILE; the artefact must never also be on stdout.
@@ -918,7 +936,7 @@ def _tan_generate_tree(args: list[str], destination: Path,
     )
     assert proc.returncode == 0, (
         f"tan generate {args} -> {proc.returncode}: {proc.stdout}{proc.stderr}")
-    assert proc.stderr.strip() == "", f"stderr must stay empty: {proc.stderr}"
+    assert _unexpected_stderr(proc.stderr) == "", f"stderr must stay empty: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())
     assert envelope["issues"] == [], envelope["issues"]
     assert envelope["data"]["written"] == [str(destination)]
@@ -1736,7 +1754,7 @@ def _tan_generate_failing(args: list[str], destination: Path,
         check=False,
     )
     assert proc.returncode != 0, f"expected a refusal, got 0: {proc.stdout}"
-    assert proc.stderr.strip() == "", f"stderr must stay empty: {proc.stderr}"
+    assert _unexpected_stderr(proc.stderr) == "", f"stderr must stay empty: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())  # a traceback would not parse
     assert envelope["issues"], "a refusal with no issue is unreportable"
     return envelope
@@ -2172,7 +2190,7 @@ def test_a_missing_board_header_is_a_coded_envelope(tmp_path):
         check=False,
     )
     assert proc.returncode != 0, proc.stdout
-    assert proc.stderr.strip() == "", proc.stderr
+    assert _unexpected_stderr(proc.stderr) == "", proc.stderr
     envelope = json.loads(proc.stdout.strip())
     assert envelope["issues"][0]["code"] == "generate.emit-failed", envelope["issues"]
     assert "board header" in envelope["issues"][0]["message"], envelope["issues"]
