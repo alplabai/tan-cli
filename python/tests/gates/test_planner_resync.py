@@ -586,3 +586,46 @@ def test_integration_cli_exit_codes_are_0_clean_1_partial_2_refused(mini, tmp_pa
          "--markdown", str(md)]
     ) == 2
     assert "REFUSED" in md.read_text()
+
+
+def test_new_absolute_imports_counts_only_imports_the_merge_adds():
+    ours = b"import re\nfrom .models import X\n"
+    merged = (
+        b"import re\nfrom .models import X\n"
+        b"from board_designator import board_datecode\nimport yaml.constructor\n"
+    )
+    assert pr.new_absolute_imports(ours, merged) == ["board_designator", "yaml"]
+    assert pr.new_absolute_imports(merged, merged) == []
+
+
+def test_integration_a_clean_merge_adding_an_sdk_scripts_import_writes_nothing(mini):
+    """tan-cli#1600: upstream `sdk_compat.py` gained `from board_designator
+    import ...`, a module on alp-sdk's `scripts/` path and not on tan's. A clean
+    merge of that would break the planner's import, so it must block."""
+    sdk, repo = mini
+    planner_mirror = repo / "python" / "tan" / "planner" / "mirror.py"
+    (sdk / "scripts" / "alp_orchestrate" / "mirror.py").write_text(
+        "import re\n\n\ndef f():\n    return 1\n"
+    )
+    (sdk / "scripts" / "board_designator.py").write_text("def g():\n    return 2\n")
+    _run(sdk, "add", "-A")
+    _run(sdk, "commit", "-qm", "base: a python mirror module")
+    planner_mirror.write_text("import re\n\n\ndef f():\n    return 1  # tan\n")
+    base = _head(sdk)
+    gate = _write_gate(repo, sdk, base)
+    (sdk / "scripts" / "alp_orchestrate" / "mirror.py").write_text(
+        "import re\nfrom board_designator import g  # noqa: F401\n\n\n"
+        "def f():\n    return 1\n"
+    )
+    _run(sdk, "commit", "-qam", "feat: import a scripts/ leaf")
+    head = _head(sdk)
+
+    rep = pr.classify(sdk, repo, gate, head)
+    (mirror,) = rep.mirror
+    assert mirror.status == "unresolvable-import"
+    assert "board_designator" in mirror.detail
+    assert rep.verdict == "partial"
+    before = planner_mirror.read_text()
+    pr.apply(repo, gate, rep)
+    assert planner_mirror.read_text() == before
+    assert pr.parse_gate((repo / pr.GATE_REL).read_text()).pinned_sdk_commit == base

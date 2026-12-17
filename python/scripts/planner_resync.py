@@ -68,6 +68,11 @@ WHAT IT REFUSES TO DO
   what was audited -- someone edited one without the other. Merging from a
   base that was never the audited text would produce a plausible-looking diff
   built on a false premise, so this refuses to do anything at all.
+* **A clean merge that adds an import of an alp-sdk `scripts/` module is
+  refused** (`unresolvable-import`, tan-cli#1600). Upstream puts `scripts/` on
+  `sys.path`; tan does not, so `from board_designator import ...` copied into
+  `tan/planner/sdk_compat.py` would break the planner's import. The module
+  has to be hand-ported first.
 * **A new or deleted upstream module is reported, never invented.** A module
   appearing in `scripts/alp_orchestrate/` needs a relocation decision (does it
   belong in tan at all, under what name); a module disappearing needs a
@@ -299,6 +304,41 @@ def three_way_merge(ours: bytes, base: bytes, theirs: bytes) -> tuple[bytes, int
     return proc.stdout, proc.returncode
 
 
+def _absolute_imports(source: bytes) -> set[str]:
+    """Top-level names of every absolute import in `source` (any depth)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def new_absolute_imports(ours: bytes, merged: bytes) -> list[str]:
+    """Absolute imports a merge ADDS to tan's file, sorted.
+
+    tan-cli#1600: upstream `sdk_compat.py` imports `board_designator` from
+    alp-sdk's top-level `scripts/`, which upstream puts on `sys.path` and tan
+    does not. A clean 3-way merge would copy that import in verbatim and the
+    planner would fail to import. Only NEW imports count, so a name tan
+    already resolves (`yaml`, `kconfiglib`) is never flagged.
+    """
+    return sorted(_absolute_imports(merged) - _absolute_imports(ours))
+
+
+def is_sdk_scripts_module(root: pathlib.Path, ref: str, name: str) -> bool:
+    """Whether `name` is a module or package directly under alp-sdk `scripts/`."""
+    return (
+        git_show(root, ref, f"scripts/{name}.py") is not None
+        or git_show(root, ref, f"scripts/{name}/__init__.py") is not None
+    )
+
+
 # --------------------------------------------------------------------------
 # IO: reading the bound alp-sdk checkout
 # --------------------------------------------------------------------------
@@ -512,9 +552,8 @@ def classify(
                             f"{tan_rel} does not exist in this checkout.")
             )
             continue
-        merged, conflicts = three_way_merge(
-            tan_file.read_bytes(), base_blob, head_blob
-        )
+        ours = tan_file.read_bytes()
+        merged, conflicts = three_way_merge(ours, base_blob, head_blob)
         if conflicts:
             rep.mirror.append(
                 FileVerdict(
@@ -522,6 +561,24 @@ def classify(
                     f"{conflicts} conflicting hunk(s): the upstream change "
                     "overlaps a region tan had adapted, so no merge of it is "
                     "correct without reading both. Nothing was written.",
+                    diff=git_diff(sdk, mirror_base, head, rel, diff_lines),
+                )
+            )
+            continue
+        sdk_only = [
+            m for m in new_absolute_imports(ours, merged)
+            if is_sdk_scripts_module(sdk, head, m)
+        ]
+        if sdk_only:
+            rep.mirror.append(
+                FileVerdict(
+                    rel, tan_rel, "unresolvable-import",
+                    "the merge applied cleanly but adds an import of alp-sdk "
+                    f"`scripts/` module(s) {', '.join(sdk_only)}. tan has no "
+                    "`scripts/` on sys.path, so the merged file would fail to "
+                    "import. Nothing was written: hand-port the module into "
+                    "`tan/planner/` (tracked in the freshness gate) and import "
+                    "it from there.",
                     diff=git_diff(sdk, mirror_base, head, rel, diff_lines),
                 )
             )

@@ -1450,6 +1450,14 @@ from tests.conftest import sdk_root
 #: (735 emits over 105 boards): only 76 AEN `system-manifest.yaml` files
 #: changed (the storage region's narrowed `accessible_from`), and the scaffold
 #: needed no re-vendor (10/10).
+#:
+#: FORWARD-PORTED without moving this pin (tan-cli#1600, alp-sdk#3155 at
+#: `65b7c5a64`): `sdk_compat.py`'s `family_buildable_revisions()` and
+#: per-revision `board_datecode` resolution, and `loader.py`'s
+#: `_warn_hw_rev_defaulted()` + its `load_board_yaml` call. The next re-sync
+#: past `65b7c5a64` sees both files change; that delta is already here, except
+#: upstream's `from board_designator import ...`, which tan replaces with the
+#: inline hand-port (see HAND_PORT_AHEAD_OF_PIN).
 PINNED_SDK_COMMIT = "a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7"  # alp-sdk dev -- tan-cli#1585 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
@@ -2674,6 +2682,73 @@ HAND_PORT_SOURCES: dict[str, str] = {
     # rather than joining this bundle.
     "strict_loaders.py": "scripts/strict_loaders.py",
 }
+
+#: Hand-port sources ported AHEAD of HAND_PORT_PINNED_SDK_COMMIT: alp-sdk-
+#: relative path -> (the alp-sdk commit the port was audited against, the
+#: file's sha256 there). A file only goes in HAND_PORT_HASHES once the pin
+#: reaches a commit that has it -- before that, the pinned checkout has no such
+#: file, so a HAND_PORT_HASHES row would red the hand-port test and make
+#: `planner_resync.py` refuse the whole run ("absent" at the pin).
+#:
+#: `scripts/board_designator.py` (alp-sdk#3155, tan-cli#1600): new upstream at
+#: `65b7c5a64`, the one resolver for a revision's board datecode
+#: (`hw_revisions.<rN>.board_datecode` > family `board_datecode` > none).
+#: Hand-ported INTO `tan/planner/sdk_compat.py` as `board_datecode()` /
+#: `board_designator()` -- the `sentinels.py` shape: no tan file of its own, so
+#: no HAND_PORT_SOURCES row. Not pinned in HAND_PORT_HASHES yet because the pin
+#: (`a70eec741`) predates it, and moving the pin is owed to the hand-port
+#: re-sync of alp-sdk#3136/#3137 (tan-cli#1598). Verified: the sha256 below is
+#: unchanged at alp-sdk `0a4f346f2`.
+#:
+#: `test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them` reds
+#: as soon as the bound HAND_PORT checkout carries one of these files, so the
+#: pin move cannot leave it untracked.
+HAND_PORT_AHEAD_OF_PIN: dict[str, tuple[str, str]] = {
+    "scripts/board_designator.py": (
+        "65b7c5a6422b9a3c26f24469ccb31dddbd734204",
+        "139c673653f7e332776069855999cc9ae7346f7c9316e0e48ecfeb69b8bdd813",
+    ),
+}
+
+
+def test_hand_ports_ahead_of_the_pin_are_not_also_pinned():
+    """A source is either ahead of the pin or pinned, never both."""
+    both = set(HAND_PORT_AHEAD_OF_PIN) & set(HAND_PORT_HASHES)
+    assert not both, (
+        f"{sorted(both)} is in HAND_PORT_HASHES and HAND_PORT_AHEAD_OF_PIN. "
+        "Drop it from HAND_PORT_AHEAD_OF_PIN once the pin reaches it."
+    )
+
+
+def test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them():
+    """Once HAND_PORT_PINNED_SDK_COMMIT reaches a commit that has a source in
+    HAND_PORT_AHEAD_OF_PIN, the source must move into HAND_PORT_HASHES -- and
+    if it changed since the recorded audit, the delta must be ported first.
+    Reads the same root as the hand-port test; skips without it."""
+    root = _hand_port_sdk_root()
+    reached: list[str] = []
+    for rel_path, (audited_at, audited_hash) in HAND_PORT_AHEAD_OF_PIN.items():
+        upstream = root / rel_path
+        if not upstream.is_file():
+            continue
+        current_hash = hashlib.sha256(upstream.read_bytes()).hexdigest()
+        if current_hash == audited_hash:
+            reached.append(
+                f"{rel_path}: unchanged since {audited_at[:9]} -- move it into "
+                f"HAND_PORT_HASHES as {audited_hash} and drop it from "
+                "HAND_PORT_AHEAD_OF_PIN"
+            )
+        else:
+            reached.append(
+                f"{rel_path}: sha256 {current_hash} != {audited_hash} audited at "
+                f"{audited_at[:9]} -- port the delta, then move it into "
+                "HAND_PORT_HASHES with the new hash"
+            )
+    assert not reached, (
+        "the bound HAND_PORT checkout (HAND_PORT_PINNED_SDK_COMMIT "
+        f"{HAND_PORT_PINNED_SDK_COMMIT}) now carries hand-port source(s) "
+        "tracked only as ahead of the pin:\n  " + "\n  ".join(reached)
+    )
 
 
 def test_hand_port_sources_declares_its_one_strict_loaders_exception():
