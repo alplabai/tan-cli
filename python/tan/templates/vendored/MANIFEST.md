@@ -847,9 +847,13 @@ for a customer and the fix lives in alp-sdk, not here. Each is a real diff
 disappears on its own the moment alp-sdk fixes it and this tree is
 re-vendored — nothing here needs unwinding by hand.
 
-The `DELIBERATE_EDITS` table below currently carries **fifty** live entries
+The `DELIBERATE_EDITS` table below currently carries **sixty** live entries
 (counted from `scaffold_byte_parity.py`'s own `DELIBERATE_EDITS`
-dict, not by hand). The `34c11c9de` re-vendor retired fourteen of the
+dict, not by hand). tan-cli#1600 added ten `hw_rev_pin` entries, one per
+vendored `board.yaml`: each pins `som.hw_rev: r2` under `som.sku`, the line
+alp-sdk#3157 (`65b7c5a64`) added to every example after the build began
+warning on an omitted `som.hw_rev`. The tan-cli#1598 re-vendor past
+`65b7c5a64` brings that line from the emit and retires all ten. The `34c11c9de` re-vendor retired fourteen of the
 forty-one below — every `workflow_pointer` entry — and added twenty-four
 `alp_conf_pregeneration` entries (see the "Current vendor point" bullet
 above), so the itemised walk that follows is the HISTORY of how the table

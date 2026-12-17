@@ -212,7 +212,9 @@ def test_a_real_sdk_backed_board_passes_in_process(tmp_path, monkeypatch):
     result = runner.invoke(app, ["validate", "--sdk-root", str(SDK), "--format", "json"])
     assert spawned == []
     assert result.exit_code == int(ExitCode.SUCCESS), result.output
-    envelope = json.loads(result.output)
+    # The envelope contract is stdout; `result.output` also interleaves stderr.
+    envelope = json.loads(result.stdout)
+    assert "WARNING" not in result.stdout
     assert envelope["data"]["outcome"] == "clean"
     assert envelope["issues"] == []
     assert envelope["data"]["commandLine"] == ""
