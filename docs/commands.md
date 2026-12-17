@@ -1,0 +1,178 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Commands, SDK selection and Alp Platform releases
+
+Reference for the commands in the [README](../README.md#common-commands), how `tan` finds an SDK, and Alp Platform pinning.
+
+
+| Task | Command |
+| --- | --- |
+| Create a project | `tan init --name my-app` |
+| Check a project | `tan validate` |
+| Build firmware | `tan build` |
+| Build and run or flash | `tan run --flash --confirm` (`--confirm` arms the write on a hardware target; see the quickstart) |
+| Flash an existing build | `tan flash --confirm` (an Alif Flow D slice also needs `--atoc-unqueryable`, which acknowledges the whole-ATOC replacement rather than arming the write; a Flow A slice refused by the `alif_flash` runner's ATOC guard takes `--replace-atoc` instead — see [SETOOLS setup](setools.md)) |
+| RAM-run an AEN image over J-Link (no MRAM write) | `tan flash --ram --core m55_he --confirm` (see the note below on `DEMCR.TRCENA`) |
+| Read the attached SW-DP / core, or a few words of memory (read-only J-Link) | `tan probe identify`, `tan probe read 0x80010000 4` (see [`tan probe`](setools.md#tan-probe-read-only-j-link-identity-and-memory-read-tan-cli1406)) |
+| Pulse nRESET once through J-Link (no flash, no halt) | `tan reset --probe-usb-path 3-4.2` (see [`tan reset`](reset.md)) |
+| Inspect firmware size | `tan size` |
+| Create an image | `tan image` |
+| Remove build output | `tan clean` |
+| Generate configuration files | `tan generate` |
+| Check the host setup | `tan doctor` |
+| Start a serial monitor, or record one headlessly with input and baud change | `tan monitor`, `tan monitor --capture --port rfc2217://gw:4001 --send v --reopen-at 23040 --on STOP` (see [monitor capture](monitor.md)) |
+| Generate debugger settings | `tan debug-config` |
+| List examples and presets | `tan examples`, `tan presets` |
+| Explain resolved project settings | `tan inspect` |
+| Explain a template or generation target | `tan explain` |
+| Show help | `tan <command> --help` |
+
+When a project's `build/system-manifest.yaml` names more than one debug
+target class (e.g. a `yocto` A-cluster slice beside a `zephyr` M-core slice),
+`debug-config` exits 2 with `debug-config.target-kind-ambiguous`; pass
+`--target-kind <zephyr-mcu|baremetal-mcu|yocto-userspace|native-host>`, or
+`--core <core_id>` to narrow to one slice. A multi-core SoM whose cores all
+share one target class (e.g. two Zephyr cores) is unaffected -- the classes
+fold to one and no flag is needed.
+
+`tan --help` is the authoritative list. Beyond the commands above, the surface
+includes `bootstrap`, `doctor`, `validate`, `generate`, `examples`, `sdk`,
+`monitor`, `probe`, `reset`, `scaffold`, `completion`, `diff`, `pinmux`,
+`inspect`, `trace`, `support-bundle`, `kconfig`, `faultdecode`, `model`, and
+`new-som`. `tan probe identify` / `tan probe read ADDR [WORDS]` is a read-only
+J-Link inspector (it never writes, erases, halts, resets or runs). `migrate`, `lock`, and `quality` forward to their
+corresponding `west alp-*` commands: `migrate` requires `--check`,
+`--preview`, or `--apply`; `quality` requires `--profile`. The other
+commands run directly in `tan`.
+
+`tan model` has nine subcommands: `build` (compile `board.yaml` `models:` into
+`.alpmodel` packages), `doctor` (NPU-compiler toolchain availability), `check`,
+`list` (declared models next to what is already built), `zoo` (the SDK's model
+zoo; `--sku` filters to a SoM), `add <id>` (add a zoo model to the project),
+`prep <model.onnx>` (INT8-quantize with an accuracy report), and `run
+<model.onnx>` / `ab <model.onnx>` (time a host reference run, or compare two
+models). `run` and `ab` take `--device` to also report the on-device tier,
+from `--capture FILE` or live (a RAM-run of the built `diagnostics.link: itcm`
+project; the live form resets the device and needs `--confirm`). Run `tan model
+--help` for every flag.
+
+`tan clean --build-root PATH` takes the same PATH as `tan build --build-root` (the
+project tree, relative to the current directory) and removes `PATH/build`; it
+refuses a target that holds a `board.yaml`.
+
+`tan flash`, `tan size` and `tan image` accept `--build-root PATH` to read the
+`system-manifest.yaml` from a build root other than `<project>/build`, the same
+root `tan build --build-root` wrote to.
+
+`diagnostics.console:` in `board.yaml` accepts `auto`, `ram`, `uart` and `alp`;
+`alp` is an alias of `uart` and produces identical output.
+
+`tan model check` statically screens a declared model's NPU eligibility with
+no NPU toolchain installed. It reports `npu-eligible` | `cpu-certain` |
+`undetermined` -- deliberately never `fits`, which is reserved for a real
+compile or a bench measurement. For what those words do and do not claim, and
+for the MAC-weighted `computeOnNpuPctMax` figure, see
+[`docs/model-check-static-screen.md`](model-check-static-screen.md).
+
+`tan flash --ram` (AEN Flow C) loads an ITCM-linked image over J-Link and runs it
+without touching MRAM. When tan's J-Link session ends it clears `DEMCR.TRCENA`
+(bit 24), which stops the DWT cycle counter (`CYCCNT`) and ITM trace in the
+running image about 10 ms after start, while the envelope still reports
+`ok: true`. Firmware that reads `CYCCNT` or emits trace must set `TRCENA` again
+after start, or the cycle counts it prints are wrong. Every successful `--ram`
+run (and its `--dry-run`) carries the info issue
+`flash.ram-debugger-detach-clears-trcena` as a reminder.
+
+Experimental (tan-cli#1372, off by default, pending a bench A/B): with `--ram-console`,
+setting `TAN_FLASH_RAM_HOLD=1` keeps the load session open for the `--wait` window
+(`... go; Sleep <wait_ms>; exit`, no halt after `go`, no DEMCR/DWT write) and the
+following `ram_console_buf` reread session does not wait again. The session timeout
+covers the wait, the envelope reports `ram.holdSession: true`, and the TRCENA info
+issue then says the clear happens at session close, after the wait.
+
+`--watch <addr>[:<words>][@<period-ms>]` (repeatable, `--ram` only) samples target
+memory in the same J-Link session that starts the image, for the `--wait` window,
+for example `tan flash --ram --core m55_he --confirm --wait 5 --watch 0x42002000@50`.
+Reads are `mem32` only, spaced by J-Link `Sleep <ms>` (read-only on memory, but a register read -- FIFO, clear-on-read status, clock-gated block -- may have side effects); `words` defaults to 1 (max 64)
+and the period to 100 ms (10..60000). The samples land in `data.watch[]` as
+`{address, words, index, elapsedMs, values}`. J-Link prints no timestamps, so
+`elapsedMs` is the scheduled offset after `go`, not a measurement (each read adds SWD
+latency). A watched run does not sleep again before `--ram-console`. Refused before
+any spawn, `--dry-run` included: an unaligned address, zero or more than 64 words, a
+period outside 10..60000 ms, more than 8 watches or 2000 samples
+(`flash.ram-watch-invalid`), and the HP TCM windows `0x50000000..0x57FFFFFF` (ITCM + DTCM),
+whose read from an HE attach leaves the core unhaltable until a PIN reset
+(`flash.ram-watch-unsafe-address`). Samples missing from the transcript come back
+with `values: null` and a `flash.ram-watch-incomplete` warning (a distinct message when NO sample returned data). `ram.watch.spawnMs` is the wall-clock of the whole load J-Link spawn, including connect/halt/loadbin and any `--jlink` wrapper overhead (the board-farm shim adds about 45 s): an upper bound on the watch span, NOT a drift measure (J-Link prints no timestamps).
+
+For Alif Ensemble MRAM flashing with SETOOLS, see
+[`docs/setools.md`](setools.md).
+
+## Choosing an SDK
+
+Most project commands find alp-sdk in this order:
+
+1. `--sdk-root <path>`
+2. the project's `.alp/sdk-path` pin
+3. the user's default SDK pointer
+4. a nearby `alp-sdk` checkout
+
+Step 3 is one pointer shared across every project on the host and is
+last-writer-wins: another project's `tan bootstrap` can repoint it. `tan`
+warns (`sdk.global-default-foreign-project`) rather than resolving silently;
+use `--sdk-root` or the project pin to be explicit.
+
+Use `--sdk-root` when more than one checkout is nearby or when you want a
+one-off override:
+
+```sh
+tan build --sdk-root /path/to/alp-sdk
+```
+
+`tan sdk list`, `tan sdk current` and `tan sdk remove <version|path>` work
+today (`remove` refuses the active or pinned install, or a path outside the
+cache root, unless `--force`). `tan sdk install` and
+`tan sdk switch` are not implemented yet, so clone the SDK yourself and use
+`--sdk-root` or let `tan init` write the project pin.
+
+## Alp Platform releases
+
+An Alp Platform release (`Alp Platform 26.11`, full version `26.11.0`) is a
+dated, bench-validated set of component versions: alp-sdk, tan-cli,
+alp-sdk-vscode and the GD32 and CC3501E bridge firmware. Each is defined by one
+`platform.yaml` (schema `alp-platform-v1`) published as a release asset of
+`alplabai/alp-platform`. Versions are `YY.M.MICRO[-rcN]` with the month never
+zero-padded: `27.2.0` is accepted, `27.02.0` is refused and the message names
+`27.2.0`. The first line is 26.11 (November 2026); a new line ships every one
+to two months. Pinning is optional; a workspace without a pin behaves as before.
+
+```sh
+tan platform use 26.11         # latest GA MICRO of the 26.11 line
+tan platform use 26.11.1       # an exact release (an -rcN is named in full)
+tan platform use --manifest ./platform.yaml   # a local file, no network
+tan platform list              # published releases, newest first (--include-rc for pre-releases)
+tan platform show              # the pinned platform and each component's status
+tan platform clear             # remove the pin
+```
+
+`list` prints the published releases of `alplabai/alp-platform`, newest first and
+grouped by line, marking the pinned one; with `--format json`, `data` is
+`{"releases": [{"version", "line", "prerelease", "published"}], "pinned": <version or null>}`.
+A 403 or 404 while that repository is private means a `GITHUB_TOKEN` with read
+access is needed.
+
+`use` validates the manifest, then writes it byte-for-byte to
+`<west topdir>/.alp/platform.yaml` (`<west topdir>` is the directory holding
+`.west/`). It refuses an unknown `schema`, unknown top-level keys, and a
+CC3501E `gpe_stamp` at or below its `gpe_floor` (flashing such a stamp
+permanently bricks the bridge). `GITHUB_TOKEN`, when set, is sent with the
+GitHub requests. `use` never writes firmware to a board, and never updates tan
+itself: tan has no SDK-switching mechanism yet, so when the pinned alp-sdk
+differs from the checkout, it reports the version to check out
+(`git checkout v<version>`, then `tan bootstrap`) as a next step, and reports a
+tan mismatch as a warning (`platform.tan-off-manifest`).
+
+`tan doctor` reports the pin as `data.platform` (`null` when there is no pin)
+and a `platform` check: `warn` when a component whose installed version tan can
+read (alp-sdk, tan-cli) differs from the pin, `fail` when the pin is
+unreadable or invalid. The other components report `status: "unknown"`.
+
