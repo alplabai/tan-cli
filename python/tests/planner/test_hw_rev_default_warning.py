@@ -219,6 +219,7 @@ def test_the_warning_stays_out_of_the_json_envelope(tmp_path):
         capture_output=True, text=True, encoding="utf-8", env=env,
         cwd=Path(__file__).resolve().parents[2], check=False,
     )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
     envelope = json.loads(proc.stdout)
     assert envelope["command"] == "validate"
     assert "WARNING" not in proc.stdout

@@ -1911,6 +1911,7 @@ jobs:
           # not there).
           for t in test_relocated_planner_modules_match_the_pinned_sdk_audit \
                    test_hand_ported_planner_modules_match_their_pinned_sdk_source \
+                   test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them \
                    test_strict_loaders_matches_its_pinned_sdk_source; do
             if ! grep -qF "test_planner_relocation_freshness.py::${t} PASSED" /tmp/gates.log; then
               echo "::error::${t} did not PASS in this job -- ALP_SDK_ROOT, ALP_SDK_HAND_PORT_ROOT and ALP_SDK_STRICT_LOADERS_ROOT are all bound here, so a SKIP means the oracle checkout this job cloned did not resolve (or the test regressed to fail-open), not an absent root."

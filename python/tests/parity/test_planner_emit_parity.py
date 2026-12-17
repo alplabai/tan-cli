@@ -718,19 +718,64 @@ PYTHON_ROOT = Path(__file__).resolve().parents[2]
 #: `som.hw_rev` and its family has more than one buildable revision (alp-sdk
 #: #3155). The examples at alp-sdk `a70eec741` omit it, so `tan generate`
 #: prints this one line for them. It is the only stderr line the
-#: `--format json` checks below accept; anything else, a traceback included,
-#: still fails them.
-_HW_REV_DEFAULT_WARNING = (
-    "alp-sdk: WARNING: board.yaml does not set som.hw_rev, so this build targets"
+#: `--format json` checks below accept, and at most once; anything else, a
+#: traceback included, still fails them.
+#:
+#: TEMPORARY: the tan-cli#1598 re-sync past alp-sdk `65b7c5a64` (where every
+#: example sets `hw_rev: r2`) deletes this regex and `_unexpected_stderr`, and
+#: restores `proc.stderr.strip() == ""` at each call site.
+#: `test_the_hw_rev_default_stderr_allowance_is_still_needed` fails once the
+#: bound examples all set `som.hw_rev`, so the allowance cannot outlive its use.
+_HW_REV_DEFAULT_WARNING = re.compile(
+    r"alp-sdk: WARNING: board\.yaml does not set som\.hw_rev, so this build "
+    r"targets E1M-[A-Z0-9]+'s default hardware revision '(r[0-9]+)'\. "
+    r"The [a-z0-9-]+ family has more than one buildable revision "
+    r"\(r[0-9]+(?:, r[0-9]+)+\)\. Set `som\.hw_rev:` in board\.yaml to the "
+    r"revision of your module \(for example `hw_rev: \1`\) so a later SDK "
+    r"that changes the default cannot retarget this build\."
 )
 
 
 def _unexpected_stderr(stderr: str) -> str:
-    """`stderr` without the `_HW_REV_DEFAULT_WARNING` line, stripped."""
-    return "\n".join(
-        line for line in stderr.splitlines()
-        if not line.startswith(_HW_REV_DEFAULT_WARNING)
-    ).strip()
+    """`stderr` minus ONE line that is exactly the hw_rev-default warning."""
+    lines = stderr.strip().splitlines()
+    for i, line in enumerate(lines):
+        if _HW_REV_DEFAULT_WARNING.fullmatch(line):
+            del lines[i]
+            break
+    return "\n".join(lines).strip()
+
+
+def test_the_hw_rev_default_stderr_allowance_is_still_needed():
+    """Fails once every bound example sets `som.hw_rev`: then no example can
+    print the warning, and `_unexpected_stderr` must go (tan-cli#1598)."""
+    import yaml
+
+    omitting = [
+        board for board in _boards()
+        if not ((yaml.safe_load(board.read_text(encoding="utf-8")) or {})
+                .get("som") or {}).get("hw_rev")
+    ]
+    assert omitting, (
+        "every bound alp-sdk example sets som.hw_rev, so the hw_rev-default "
+        "stderr allowance is dead: delete _HW_REV_DEFAULT_WARNING and "
+        "_unexpected_stderr and restore `proc.stderr.strip() == \"\"`."
+    )
+
+
+def test_the_stderr_allowance_takes_one_exact_warning_line_and_nothing_else():
+    line = (
+        "alp-sdk: WARNING: board.yaml does not set som.hw_rev, so this build "
+        "targets E1M-AEN801's default hardware revision 'r2'. The aen family "
+        "has more than one buildable revision (r1, r2). Set `som.hw_rev:` in "
+        "board.yaml to the revision of your module (for example `hw_rev: r2`) "
+        "so a later SDK that changes the default cannot retarget this build."
+    )
+    assert _unexpected_stderr(line + "\n") == ""
+    assert _unexpected_stderr(f"{line}\n{line}\n") == line
+    assert _unexpected_stderr(line.replace("`hw_rev: r2`", "`hw_rev: r1`")) != ""
+    assert _unexpected_stderr(line + " extra") != ""
+    assert _unexpected_stderr(f"{line}\nTraceback (most recent call last):") != ""
 
 
 def _tan_generate(args: list[str], destination: Path,
@@ -757,7 +802,7 @@ def _tan_generate(args: list[str], destination: Path,
         check=False,
     )
     assert proc.returncode == 0, f"tan generate {args} -> {proc.returncode}: {proc.stdout}{proc.stderr}"
-    assert _unexpected_stderr(proc.stderr) == "", f"stderr must stay empty under --format json: {proc.stderr}"
+    assert _unexpected_stderr(proc.stderr) == "", f"stderr must carry nothing but the hw_rev-default warning under --format json: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())  # exactly one document
     assert envelope["issues"] == [], envelope["issues"]
     # `--output` writes a FILE; the artefact must never also be on stdout.
@@ -936,7 +981,7 @@ def _tan_generate_tree(args: list[str], destination: Path,
     )
     assert proc.returncode == 0, (
         f"tan generate {args} -> {proc.returncode}: {proc.stdout}{proc.stderr}")
-    assert _unexpected_stderr(proc.stderr) == "", f"stderr must stay empty: {proc.stderr}"
+    assert _unexpected_stderr(proc.stderr) == "", f"stderr must carry nothing but the hw_rev-default warning: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())
     assert envelope["issues"] == [], envelope["issues"]
     assert envelope["data"]["written"] == [str(destination)]
@@ -1754,7 +1799,7 @@ def _tan_generate_failing(args: list[str], destination: Path,
         check=False,
     )
     assert proc.returncode != 0, f"expected a refusal, got 0: {proc.stdout}"
-    assert _unexpected_stderr(proc.stderr) == "", f"stderr must stay empty: {proc.stderr}"
+    assert _unexpected_stderr(proc.stderr) == "", f"stderr must carry nothing but the hw_rev-default warning: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())  # a traceback would not parse
     assert envelope["issues"], "a refusal with no issue is unreportable"
     return envelope
@@ -2190,7 +2235,8 @@ def test_a_missing_board_header_is_a_coded_envelope(tmp_path):
         check=False,
     )
     assert proc.returncode != 0, proc.stdout
-    assert _unexpected_stderr(proc.stderr) == "", proc.stderr
+    assert _unexpected_stderr(proc.stderr) == "", (
+        f"stderr must carry nothing but the hw_rev-default warning: {proc.stderr}")
     envelope = json.loads(proc.stdout.strip())
     assert envelope["issues"][0]["code"] == "generate.emit-failed", envelope["issues"]
     assert "board header" in envelope["issues"][0]["message"], envelope["issues"]
