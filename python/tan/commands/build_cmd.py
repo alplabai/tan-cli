@@ -104,6 +104,7 @@ from tan.commands.build.token_substitution import (
     deferred_placeholder_issues,
 )
 from tan.commands.build.workspace_patches import workspace_patch_issues
+from tan.commands.build.zephyr_version import zephyr_version_issues
 from tan.commands.build.toolchain import ToolchainResolution, resolve_toolchain_root
 from tan.core.user_defines import (
     UserDefineError,
@@ -1409,6 +1410,15 @@ def _build(
             "would leave them reading a stale or missing manifest",
             ExitCode.RUNTIME_FAILURE,
         )
+    # tan-cli#1606: SDK west.yml Zephyr pin vs the workspace's zephyr/VERSION, before
+    # anything is written; any MAJOR.MINOR.PATCH skew refuses, an unchecked note rides along.
+    zephyr_issues = zephyr_version_issues(
+        Path(build_root), sdk_root, has_zephyr_slice=any(sl.backend == "zephyr" for sl in plan.slices)
+    ) if mode == _MODE_NATIVE else []
+    if zephyr_issues and zephyr_issues[0].severity == "error":  # at most one issue
+        raise BuildError(
+            "build.zephyr-version-mismatch", zephyr_issues[0].message, ExitCode.RUNTIME_FAILURE
+        )
 
     # MATERIALISE only for the demotions (tan-cli#565): `_MODE_NATIVE` already
     # routes them, per slice, through `_dispatch`'s own `missing_tool` seam, and
@@ -1521,6 +1531,7 @@ def _build(
     issues.extend(deferred_issues)
     issues.extend(python_issues)
     issues.extend(patch_issues)
+    issues.extend(zephyr_issues)
     # The sdk-switch-pristine wipe (issue #52) must not be stderr-only in
     # JSON mode -- the VS Code extension only ever sees the envelope, not
     # `_stream`'s output. Verbatim oracle codes/severity

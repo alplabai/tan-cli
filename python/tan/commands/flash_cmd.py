@@ -2371,6 +2371,9 @@ class _ProbeGuard:
     #: How the J-Link binary was found (`resolve_jlink().source`), for the
     #: `--probe-usb-path` hint in an ambiguous verdict. `None` where unknown.
     jlink_source: str | None = None
+    #: When a list, each `ShowEmuList` spawn's `(script, outcome)` is appended for the
+    #: caller's transcript (`tan probe`, tan-cli#1606). `None`: not recorded.
+    listings: list | None = None
 
     def env(self) -> dict[str, str] | None:
         """`TAN_PROBE_USB_PATH`, for a wrapper to cross-check its mask."""
@@ -2435,6 +2438,8 @@ def _guard_verdict(
         [spawned[0], "-NoGui", "1", "-CommanderScript"], "ShowEmuList\nexit\n", True,
         _PREFLIGHT_TIMEOUT_S, on_path_bin, workspace, resolved[0], no_stdin=True, **extra,
     )
+    if guard.listings is not None:
+        guard.listings.append(("ShowEmuList\nexit\n", outcome))
     if not outcome.success or outcome.returncode != 0:
         tail = (outcome.stderr.strip() or outcome.stdout.strip())[-300:]
         return (
