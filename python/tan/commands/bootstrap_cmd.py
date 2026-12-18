@@ -1196,8 +1196,8 @@ def west_phase(
 
     update_argv = _west_argv(venv, list(ws.facts.west_update_args))
     git_env = FORCE_GIT_LONG_PATHS_ENV if ws.is_windows else None
-    detail = run_west_update(
-        lambda tail: runner.run(update_argv, ws.workspace_dir, git_env, tail), log.line)
+    detail = run_west_update(lambda tail: runner.run(
+        update_argv, cwd=ws.workspace_dir, extra_env=git_env, tail_lines=tail), log.line)
     if detail is not None:
         return die("west update failed", detail)
 
