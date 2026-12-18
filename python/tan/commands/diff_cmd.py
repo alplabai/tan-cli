@@ -808,17 +808,17 @@ def diff(
     """Show how board.yaml normalization changes the effective config.
 
     `--target`, `--all`, `--verbose`, `--no-color`, `--non-interactive` and
-    `--ci` are accepted and ignored. `diff` reads only the project's own
-    board.yaml; `--sdk-root` is only echoed in the JSON envelope's `sdk` block.
+    `--ci` are accepted and ignored.
+
+    When an alp-sdk checkout resolves (`--sdk-root`, or found automatically),
+    board.yaml is also validated against it, and an invalid file is refused.
     """
-    # These flags are declared, not consumed. `--sdk-root` is read solely to
-    # echo the resolved SDK in the envelope's `sdk` block, matching the retired
-    # v0.4.1 binary (measured: `diff --sdk-root <path>` reports
-    # `sdk.root`/`sdk.sourceTier` on both the success AND the
-    # board-yaml-missing failure envelope; `diff` never READS anything from the
-    # checkout). All of them are global flags (`tan.core.global_flags`), so
-    # every verb accepts them and a caller passing one through unconditionally
-    # must not get a parse error.
+    # The flags named above are declared, not consumed: they are global flags
+    # (`tan.core.global_flags`), so every verb accepts them and a caller passing
+    # one through unconditionally must not get a parse error. `--sdk-root` IS
+    # consumed: the resolved checkout is reported in the envelope's `sdk` block
+    # (on the success AND the board-yaml-missing failure envelope), and
+    # `_reject_if_sdk_validator_disagrees` validates board.yaml against it.
     del target, all_targets, verbose, no_color, non_interactive, ci
     resolved_format = resolve_format(output_format, ctx.obj, choices=OutputFormat)
     json_mode = resolved_format == "json"

@@ -845,7 +845,7 @@ def bind_sdk(sdk_root_arg: str | None, project: str | None, code: str) -> tuple[
     thirteen-command majority makes `tan explain --code` answer out of the same
     checkout `tan validate` used in the same directory -- the only reason to
     look a code up while a build is failing. `--project` IS read here (unlike
-    every other selector on this command, see `explain`'s docstring): it is the
+    every other selector on this command, see the comment in `explain`'s body): it is the
     one input this whole ladder exists to resolve against, and the twelve other
     `resolve_sdk_root_ladder` call sites all pass a `--project`-derived root,
     not the bare CWD -- accepting the flag and then resolving from the CWD
@@ -1317,6 +1317,6 @@ def _fail(json_mode: bool, err: ExplainError, sdk: SdkInfo | None = None) -> Non
 # `--non-interactive`/`--quiet`/`--verbose`) on top of `--target`, already
 # declared and read above; see `tan.core.global_flags`. `--project`/
 # `--sdk-root` are ALSO declared already (read by `--code` alone -- see
-# `explain`'s own docstring); the decorator leaves both untouched the same
+# the comment in `explain`'s own body); the decorator leaves both untouched the same
 # way it leaves `--target` untouched.
 explain = accept_global_flags(explain)

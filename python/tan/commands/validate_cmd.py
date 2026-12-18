@@ -1580,8 +1580,8 @@ def validate(
     # declaration. That pre-subcommand position is the one the extension uses
     # (`alpCli/vscodeAdapter.ts`'s `withSdkRoot`). Since tan-cli#376 it is also
     # READ -- and VALIDATED against the loader marker (tan-cli#257/#258) -- by
-    # the spawn path's own SDK guard; `--offline` still ignores it entirely,
-    # having no subprocess to point anywhere, and reports no `sdk` block.
+    # the non-`--offline` path's own SDK guard; `--offline` still ignores it
+    # entirely, consulting no checkout, and reports no `sdk` block.
     sdk_root: str = typer.Option(
         None, "--sdk-root", metavar="PATH", help="alp-sdk checkout root."
     ),
@@ -1596,6 +1596,8 @@ def validate(
     warns (`validate.sdk-validator-newer`) when it can tell. Set the
     environment variable TAN_VALIDATE_ENGINE=subprocess to run the bound
     SDK's own scripts/validate_board_yaml.py instead.
+
+    `--offline` ignores `--sdk-root` and reports no `sdk` block.
     """
     root, board_path = _resolve_board_path(project, board_yaml)
 
