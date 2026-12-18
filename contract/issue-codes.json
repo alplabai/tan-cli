@@ -3741,6 +3741,30 @@
       "note": "tan-cli#1384: the workspace patch-check cache key could not be built in full (the west module list, `zephyr/patches.yml` or a patch it names was unreadable), so nothing is cached and every build re-verifies. The message names the reason. Never changes `ok` or the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
     },
     {
+      "code": "build.zephyr-version-mismatch",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build_cmd.py",
+      "note": "tan-cli#1606: before a dispatching build (`tan build`, `tan build --execute`, `tan run`) of a plan with a Zephyr slice, the SDK's `west.yml` pins Zephyr at one `MAJOR.MINOR` and the resolved west workspace's `zephyr/VERSION` is at another. Refused before anything is materialised: exit 1, `data` null. The message names both versions, the workspace and the fix (`tan bootstrap` / `west update`). Same comparison and parsers as `doctor.zephyr-version`. Bench: alp-sdk on v4.5.0 built in a v4.4.1 workspace failed in devicetree (`undefined node label 'lptimer0'`) with only `build.slice-failed`. `--plan` and `--materialise` compile nothing and are not checked. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "build.zephyr-patchlevel-mismatch",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build/zephyr_version.py",
+      "note": "tan-cli#1606: the SDK's `west.yml` Zephyr pin and the workspace `zephyr/VERSION` agree on `MAJOR.MINOR` and differ only in the patch level. A warning, not a refusal: alp-sdk's `docs/zephyr-version-policy.md` records a Zephyr patch release within one line as 'no API change, no recompile needed beyond a `west update`'. The message names both versions and the fix. Never changes `ok` or the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "build.zephyr-version-unchecked",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build/zephyr_version.py",
+      "note": "tan-cli#1606: a west workspace resolved for a plan with a Zephyr slice, but the Zephyr pin check could not run: the workspace's `zephyr/VERSION` is missing or has no `VERSION_MAJOR`/`VERSION_MINOR`, or the SDK's `west.yml` names no tagged `zephyr` revision (a branch or SHA). The message names which. Never changes `ok` or the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "build.workspace-unresolved",
       "status": "reserved",
       "severity": "error",
@@ -3890,7 +3914,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID read on connect differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.dpidr-unread",
@@ -3898,7 +3922,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the connect banner reported no SW-DP ID at all. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: J-Link reported no SW-DP ID at all. Since tan-cli#1606 identify reads it with `SWDSelect` + `SWDReadDP 0`, and `0x00000000` / `0xFFFFFFFF` (no SW-DP answered) also count as unread. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.internal-failure",
@@ -3939,6 +3963,22 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
       "note": "tan-cli#1406: `tan probe identify` skipped the ITCM corroboration (`mem32 0x0` + `mem32 0x58000000`, bench-proven only from an HE attach) because the target is ambiguous, is not the M55-HE, or the connect banner did not place the attach on the HE access port; `itcmVerdict` is `not-checked`. The message names the reason and the fix (`--core m55_he`). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.core-not-checked",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1606: `tan probe identify` without `--attach` read the DPIDR at DP level (`SWDSelect`, `SWDReadDP 0`) and attached no CPU, so `identity.core`, `apVerdict` and `itcmVerdict` are `not-checked` and `apAddr`, `cpuid` and `attached` are null (`identity.mode` is `dp-only`, `identity.mayReset` false). The message names `--attach` as the way to identify the core and says that it may reset the target. Exit code unchanged. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.connect-under-reset",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which can pulse nRESET. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "doctor.platform",
