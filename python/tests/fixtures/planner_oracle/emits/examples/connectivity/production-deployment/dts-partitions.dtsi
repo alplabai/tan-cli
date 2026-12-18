@@ -6,8 +6,8 @@
  */
 
 /* Blocked storage entries -- see system-manifest.yaml for details. */
-/* BLOCKED: app_data -- storage entry 'app_data' (256 KiB at offset 5632 KiB) overruns flash device 'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0, hp_slot0, mcuboot, reserved, storage) already occupy 5632 KiB of it */
-/* BLOCKED: mcuboot_primary -- storage entry 'mcuboot_primary' (1024 KiB at offset 5632 KiB) overruns flash device 'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0, hp_slot0, mcuboot, reserved, storage) already occupy 5632 KiB of it */
-/* BLOCKED: mcuboot_scratch -- storage entry 'mcuboot_scratch' (64 KiB at offset 5632 KiB) overruns flash device 'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0, hp_slot0, mcuboot, reserved, storage) already occupy 5632 KiB of it */
-/* BLOCKED: mcuboot_secondary -- storage entry 'mcuboot_secondary' (1024 KiB at offset 5632 KiB) overruns flash device 'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0, hp_slot0, mcuboot, reserved, storage) already occupy 5632 KiB of it */
-/* BLOCKED: settings -- storage entry 'settings' (64 KiB at offset 5632 KiB) overruns flash device 'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0, hp_slot0, mcuboot, reserved, storage) already occupy 5632 KiB of it */
+/* BLOCKED: app_data -- storage entry 'app_data' (256 KiB at offset 5632 KiB) overruns flash device 'mram_main' (capacity 5632 KiB) */
+/* BLOCKED: mcuboot_primary -- storage entry 'mcuboot_primary' (1024 KiB at offset 5888 KiB) overruns flash device 'mram_main' (capacity 5632 KiB) */
+/* BLOCKED: mcuboot_scratch -- storage entry 'mcuboot_scratch' (64 KiB at offset 6912 KiB) overruns flash device 'mram_main' (capacity 5632 KiB) */
+/* BLOCKED: mcuboot_secondary -- storage entry 'mcuboot_secondary' (1024 KiB at offset 6976 KiB) overruns flash device 'mram_main' (capacity 5632 KiB) */
+/* BLOCKED: settings -- storage entry 'settings' (64 KiB at offset 8000 KiB) overruns flash device 'mram_main' (capacity 5632 KiB) */

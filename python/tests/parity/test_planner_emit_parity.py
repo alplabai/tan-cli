@@ -97,7 +97,6 @@ import pytest
 from tan import planner_emit
 from tests.conftest import sdk_root
 from tests.parity import _xdist_breadth_floor
-from tests.parity._hw_rev_default_stderr import unexpected_stderr
 
 # The project-SCOPED (not per-core) emit modes `tan.planner` owns, compared as
 # libraries below. `kconfig` is excluded (see the module docstring); `build-plan`
@@ -716,39 +715,6 @@ def test_no_metadata_was_vendored_into_tan():
 PYTHON_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_the_hw_rev_default_stderr_allowance_is_still_needed():
-    """Fails once every bound example sets `som.hw_rev`: then no example can
-    print the warning, and `tests/parity/_hw_rev_default_stderr.py` must go
-    (tan-cli#1598)."""
-    import yaml
-
-    omitting = [
-        board for board in _boards()
-        if not ((yaml.safe_load(board.read_text(encoding="utf-8")) or {})
-                .get("som") or {}).get("hw_rev")
-    ]
-    assert omitting, (
-        "every bound alp-sdk example sets som.hw_rev, so the hw_rev-default "
-        "stderr allowance is dead: delete tests/parity/_hw_rev_default_stderr.py "
-        "and restore an empty-stderr check at every unexpected_stderr call site."
-    )
-
-
-def test_the_stderr_allowance_takes_one_exact_warning_line_and_nothing_else():
-    line = (
-        "alp-sdk: WARNING: board.yaml does not set som.hw_rev, so this build "
-        "targets E1M-AEN801's default hardware revision 'r2'. The aen family "
-        "has more than one buildable revision (r1, r2). Set `som.hw_rev:` in "
-        "board.yaml to the revision of your module (for example `hw_rev: r2`) "
-        "so a later SDK that changes the default cannot retarget this build."
-    )
-    assert unexpected_stderr(line + "\n") == ""
-    assert unexpected_stderr(f"{line}\n{line}\n") == line
-    assert unexpected_stderr(line.replace("`hw_rev: r2`", "`hw_rev: r1`")) != ""
-    assert unexpected_stderr(line + " extra") != ""
-    assert unexpected_stderr(f"{line}\nTraceback (most recent call last):") != ""
-
-
 def _tan_generate(args: list[str], destination: Path,
                   engine: str = "in-process") -> bytes:
     """Run the real `tan generate` and return the bytes it wrote.
@@ -773,7 +739,7 @@ def _tan_generate(args: list[str], destination: Path,
         check=False,
     )
     assert proc.returncode == 0, f"tan generate {args} -> {proc.returncode}: {proc.stdout}{proc.stderr}"
-    assert unexpected_stderr(proc.stderr) == "", f"stderr must carry nothing but the hw_rev-default warning under --format json: {proc.stderr}"
+    assert proc.stderr.strip() == "", f"stderr must be empty under --format json: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())  # exactly one document
     assert envelope["issues"] == [], envelope["issues"]
     # `--output` writes a FILE; the artefact must never also be on stdout.
@@ -952,7 +918,7 @@ def _tan_generate_tree(args: list[str], destination: Path,
     )
     assert proc.returncode == 0, (
         f"tan generate {args} -> {proc.returncode}: {proc.stdout}{proc.stderr}")
-    assert unexpected_stderr(proc.stderr) == "", f"stderr must carry nothing but the hw_rev-default warning: {proc.stderr}"
+    assert proc.stderr.strip() == "", f"stderr must be empty: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())
     assert envelope["issues"] == [], envelope["issues"]
     assert envelope["data"]["written"] == [str(destination)]
@@ -1770,7 +1736,7 @@ def _tan_generate_failing(args: list[str], destination: Path,
         check=False,
     )
     assert proc.returncode != 0, f"expected a refusal, got 0: {proc.stdout}"
-    assert unexpected_stderr(proc.stderr) == "", f"stderr must carry nothing but the hw_rev-default warning: {proc.stderr}"
+    assert proc.stderr.strip() == "", f"stderr must be empty: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())  # a traceback would not parse
     assert envelope["issues"], "a refusal with no issue is unreportable"
     return envelope
@@ -2206,8 +2172,8 @@ def test_a_missing_board_header_is_a_coded_envelope(tmp_path):
         check=False,
     )
     assert proc.returncode != 0, proc.stdout
-    assert unexpected_stderr(proc.stderr) == "", (
-        f"stderr must carry nothing but the hw_rev-default warning: {proc.stderr}")
+    assert proc.stderr.strip() == "", (
+        f"stderr must be empty: {proc.stderr}")
     envelope = json.loads(proc.stdout.strip())
     assert envelope["issues"][0]["code"] == "generate.emit-failed", envelope["issues"]
     assert "board header" in envelope["issues"][0]["message"], envelope["issues"]

@@ -95,7 +95,16 @@ from an un-revendored SDK change.
   --sdk <7d58ef32>` is rc 0, **9/9** (template, sku) pairs PASS against this
   tree unchanged.
 
-- **Current vendor point (all templates):** **`a70eec741`**
+- **Current vendor point (all templates):** **`94725ffb1`**
+  (`94725ffb19db99d643918b2d1d6d8126783bc577`, alp-sdk `v0.19.0-rc1`) — the tan-cli#1593 planner re-sync.
+  Scaffold inputs moved (alp-sdk#3157's `hw_rev: r2` pin in every example, #3146's V2M101..V2M106 DEEPX text,
+  #3142/#3139-era `testcase.yaml` and `iot/E1M-AEN801/src/cc3501e_bridge.c` edits), so the tree was re-vendored
+  by a 3-way merge per file (base = the old emit, theirs = the new emit, ours = the vendored bytes with their
+  deliberate edits); the ten `hw_rev_pin` DELIBERATE_EDITS retired. `scaffold_byte_parity.py --sdk <94725ffb1>`
+  is rc 0, **10/10**. The pin moved in the same change as every other pin site.
+- **Prior vendor point (all templates):** **`3dd74f6e0`** -- the tan-cli#1593 re-sync's first pin; no scaffold input moved
+  between it and `v0.19.0-rc1` except the version-string bump.
+- **Prior vendor point (all templates):** **`a70eec741`**
   (`a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7`, alp-sdk `dev`) — the tan-cli#1585 planner re-sync. No
   scaffold input moved between `65583f78a` and this commit (`templates/**` is untouched and the 12
   `examples/**` files that changed -- `aen-evk-demo`, `aen-lptimer-regcheck`, `aen-power-stop`,
@@ -719,7 +728,7 @@ from an un-revendored SDK change.
     hand-edit that happens to match today is a copy that drifts tomorrow;
     the point of this tree is that it is generated.
 - Repo: `alplabai/alp-sdk`
-- Ref: `v0.18.0` — the ref every shipped doc link in this tree pins, and the
+- Ref: `v0.19.0-rc1` — the ref every shipped doc link in this tree pins, and the
   one `tests/core/test_template_integrity.py` reads off THIS line to check
   them against. It is the emit's OWN rendered ref rather than a hand-edit:
   the emit renders the link ref from the SDK's `VERSION` (dropping any
@@ -733,8 +742,8 @@ from an un-revendored SDK change.
   itself tagged `v0.16.0`, so the guard finds it and renders the version link
   instead of degrading to `main`. See the `eb96112b` bullet above for the
   full re-vendor.
-- Commit: **`a70eec741`** (alp-sdk `dev`, full sha
-  `a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7`) — the checkout the emit was RUN
+- Commit: **`94725ffb1`** (alp-sdk `v0.19.0-rc1`, full sha
+  `94725ffb19db99d643918b2d1d6d8126783bc577`) — the checkout the emit was RUN
   against, matching the "Current vendor point" bullet above, asserted equal
   to it by
   `python/tests/core/test_template_integrity.py::
@@ -847,13 +856,11 @@ for a customer and the fix lives in alp-sdk, not here. Each is a real diff
 disappears on its own the moment alp-sdk fixes it and this tree is
 re-vendored — nothing here needs unwinding by hand.
 
-The `DELIBERATE_EDITS` table below currently carries **sixty** live entries
+The `DELIBERATE_EDITS` table below currently carries **fifty** live entries
 (counted from `scaffold_byte_parity.py`'s own `DELIBERATE_EDITS`
-dict, not by hand). tan-cli#1600 added ten `hw_rev_pin` entries, one per
-vendored `board.yaml`: each pins `som.hw_rev: r2` under `som.sku`, the line
-alp-sdk#3157 (`65b7c5a64`) added to every example after the build began
-warning on an omitted `som.hw_rev`. The tan-cli#1598 re-vendor past
-`65b7c5a64` brings that line from the emit and retires all ten. The `34c11c9de` re-vendor retired fourteen of the
+dict, not by hand). The tan-cli#1593 re-vendor past `65b7c5a64` brings the `som.hw_rev: r2` line
+from the emit and retires the ten `hw_rev_pin` entries tan-cli#1600 had added.
+The `34c11c9de` re-vendor retired fourteen of the
 forty-one below — every `workflow_pointer` entry — and added twenty-four
 `alp_conf_pregeneration` entries (see the "Current vendor point" bullet
 above), so the itemised walk that follows is the HISTORY of how the table

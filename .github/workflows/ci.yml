@@ -661,7 +661,7 @@ jobs:
         with:
           persist-credentials: false
           repository: alplabai/alp-sdk
-          ref: a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7
+          ref: 94725ffb19db99d643918b2d1d6d8126783bc577
           fetch-tags: true
           path: alp-sdk
       # The binding is ASSERTED, not assumed (tan-cli#392). `tests/conftest.py`

@@ -24,5 +24,5 @@ _BRIDGE = (
 def test_vendored_iot_bridge_is_warm_aware():
     text = _BRIDGE.read_text(encoding="utf-8")
     assert "cc3501e_hard_reset" in text
-    assert "aen_wifi_en_latch_high" in text
+    assert "aen_lp_gpio_latch_high" in text
     assert "wifi_was_high" in text

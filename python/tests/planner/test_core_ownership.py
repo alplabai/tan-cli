@@ -77,7 +77,8 @@ def _resolve(*args, **kw):
 
 def test_defaults_are_a55_for_every_assignable_instance(doc):
     got = _resolve(doc)
-    assert set(got) == {"e1m_uart0", "e1m_uart1", "e1m_spi0", "e1m_can0", "e1m_can1"}
+    assert set(got) == {"e1m_uart0", "e1m_uart1", "e1m_spi0", "e1m_spi1", "e1m_spi2", "e1m_i3c0",
+                       "e1m_can0", "e1m_can1"}
     assert set(got.values()) == {"a55"}
 
 
@@ -253,6 +254,24 @@ def test_validate_assignable_soc_instance_and_m33_pfc():
     assert pad_pfc("P50", 1) == ("PORT_05", 0, 1) and pad_pfc("P96", 2) == ("PORT_09", 6, 2)
 
 
+def test_validate_assignable_checks_cs_gpio_pads():
+    from tan.planner.ownership import validate_assignable
+
+    row = lambda pad: [{"peripheral": f"S_{pad}", "pad": pad}]  # noqa: E731
+
+    def ent(pad, cs):
+        return {"default": "a55", "candidates": ["a55"], "rows": row(pad), "linux_cs_gpios": cs}
+
+    pm = {("S_P1", "P1"), ("S_P2", "P2")}
+    d = {"core_ownership": [{"peripheral": "F", "pad": "P9"}],
+         "assignable": {"a": ent("P1", ["P9", "P2"]), "b": ent("P2", ["P2"])}}
+    msgs = "\n".join(validate_assignable(d, pm, {"cortex-a55"}))
+    assert "linux_cs_gpios pad P9 is also a FIXED" in msgs
+    assert "pad P2 already used by a" in msgs or "row pad P2 already used by a" in msgs
+    assert "linux_cs_gpios" not in "\n".join(validate_assignable(
+        {"assignable": {"a": ent("P1", ["P3"])}}, pm, {"cortex-a55"}))
+
+
 def test_hw_blocked_instance_cannot_be_enabled_on_m33(doc):
     from tan.planner.ownership import m33_overlay
 
@@ -260,7 +279,6 @@ def test_hw_blocked_instance_cannot_be_enabled_on_m33(doc):
                                      "m33": {"dt_label": "rspi0", "alias": "alp-spi2"}}}}
     with pytest.raises(_err(), match="hardware-blocked.*3.3 V"):
         m33_overlay(d, {"e1m_spi0": "m33"})
-    assert doc["assignable"]["e1m_spi0"]["hw_blocked"]["reason"]
 
 
 def test_override_flips_cm33_overlay_and_linux_fragment_consistently(tmp_path):
