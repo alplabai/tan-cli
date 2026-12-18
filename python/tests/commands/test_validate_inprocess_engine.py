@@ -392,9 +392,9 @@ def test_the_run_module_always_hands_the_validator_real_planner_callables(monkey
     seen: list[PlannerFacts] = []
     real = board_validator_run.validate_board_yaml
 
-    def spy(path, *, metadata_root, facts):
+    def spy(path, *, metadata_root, facts, collector):
         seen.append(facts)
-        return real(path, metadata_root=metadata_root, facts=facts)
+        return real(path, metadata_root=metadata_root, facts=facts, collector=collector)
 
     monkeypatch.setattr(board_validator_run, "validate_board_yaml", spy)
     boards = sorted((SDK / "examples").rglob("board.yaml"))

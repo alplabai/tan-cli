@@ -71,7 +71,7 @@ def rig(tmp_path, monkeypatch):
     (rig.project / "board.yaml").write_text("som:\n  sku: E1M-AEN801\n", encoding="utf-8")
     (rig.sdk / "scripts").mkdir(parents=True)
     (rig.sdk / "scripts" / "alp_project.py").write_text("", encoding="utf-8")
-    for catalogue in ("e1m_modules", "boards"):
+    for catalogue in ("e1m_modules", "boards", "socs"):
         (rig.sdk / "metadata" / catalogue).mkdir(parents=True)
     monkeypatch.chdir(rig.project)
     monkeypatch.delenv(generate_cmd.EXECUTOR_ENV, raising=False)
@@ -189,15 +189,33 @@ def test_a_validator_crash_is_a_warning_and_the_run_goes_on(rig, capsys, crash):
     assert "not a verdict on board.yaml" in env["issues"][0]["message"]
 
 
-@pytest.mark.parametrize("catalogue", ["e1m_modules", "boards"])
+@pytest.mark.parametrize("catalogue", ["e1m_modules", "boards", "socs"])
 def test_an_incomplete_sdk_is_not_blamed_on_the_board(rig, capsys, catalogue):
     """Without its catalogue every SKU or `preset:` looks unknown."""
-    rig.full = REFUSED
     (rig.sdk / "metadata" / catalogue).rmdir()
-    code, env = _generate(capsys, sdk_root=str(rig.sdk))
+    run = dict(sdk_root=str(rig.sdk), target="zephyr-conf")
+    # A board that passes anyway was judged: nothing to say.
+    assert _generate(capsys, **run)[1]["issues"] == []
+    rig.full = REFUSED
+    code, env = _generate(capsys, **run)
     assert code == 0
     assert [i["code"] for i in env["issues"]] == ["generate.board-not-validated"]
     assert catalogue in env["issues"][0]["message"]
+
+
+def test_a_refusal_keeps_the_advisory_about_the_sdk_it_used(rig, capsys):
+    rig.full = REFUSED
+    (rig.project / ".alp").mkdir()
+    (rig.project / ".alp" / "sdk-path").write_text(
+        json.dumps({"sdkPath": str(rig.project / "gone")}), encoding="utf-8"
+    )
+    code, env = _generate(capsys)
+    assert code == 2
+    assert [i["code"] for i in env["issues"]] == [
+        "sdk.project-pin-unresolved",
+        "validate.schema-violation",
+        "validate.schema-violation",
+    ]
 
 
 def test_validator_warnings_do_not_fail_or_clutter_a_run(rig, capsys):
@@ -320,6 +338,45 @@ def test_the_boards_from_the_issue_are_refused_as_alp_project_refuses_them(
     ), env["issues"]
     assert _files(project) == ["board.yaml"]
     assert _alp_project_status(board, target, tmp_path / "theirs") != 0
+
+
+@needs_sdk
+@pytest.mark.parametrize("target", [None, "carrier-netlist", "dts-overlay"])
+def test_a_wrong_type_that_crashes_a_later_pass_is_still_the_boards_fault(
+    bound_sdk_root, tmp_path, monkeypatch, capsys, target  # noqa: F811
+):
+    """`i2c: [MY_I2C]` is unhashable where the camera pass looks it up."""
+    project = tmp_path / "project"
+    board = _camera_board(project, i2c=["MY_I2C"])
+    monkeypatch.chdir(project)
+    code, env = _generate(capsys, sdk_root=str(SDK), target=target)
+    assert code == 2, env
+    assert {i["code"] for i in env["issues"]} == {"validate.schema-violation"}
+    assert "ALP-B004" in env["issues"][0]["message"], env["issues"]
+    assert _files(project) == ["board.yaml"]
+    assert _alp_project_status(board, "carrier-netlist", tmp_path / "theirs") != 0
+
+
+@needs_sdk
+def test_a_board_only_the_loader_refuses_still_gets_its_route_table(
+    bound_sdk_root, tmp_path, monkeypatch, capsys  # noqa: F811
+):
+    """`link: itcm` off the M55-HE passes the diagnostics; `load_board_yaml`
+    refuses it, under a code of its own."""
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "board.yaml").write_text(
+        "som:\n  sku: E1M-AEN801\npreset: e1m-evk\n"
+        "cores:\n  m55_hp:\n    os: zephyr\n    app: ./src\n"
+        "diagnostics:\n  link: itcm\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(project)
+    code, env = _generate(capsys, sdk_root=str(SDK), target="zephyr-conf")
+    assert code == 2, env
+    assert [i["code"].startswith("build.link-itcm-") for i in env["issues"]] == [True]
+    code, env = _generate(capsys, sdk_root=str(SDK), target="carrier-netlist")
+    assert (code, env["issues"]) == (0, [])
 
 
 @needs_sdk

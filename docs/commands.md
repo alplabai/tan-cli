@@ -26,6 +26,11 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Explain a template or generation target | `tan explain` |
 | Show help | `tan <command> --help` |
 
+`tan generate` checks `board.yaml` first. If `tan validate` would report an
+error, it exits 2 with the same diagnostics and writes nothing (the targets
+`ipc-contract-h` and `os-topology` skip this check). It does not show validator
+warnings; run `tan validate` for those.
+
 When a project's `build/system-manifest.yaml` names more than one debug
 target class (e.g. a `yocto` A-cluster slice beside a `zephyr` M-core slice),
 `debug-config` exits 2 with `debug-config.target-kind-ambiguous`; pass

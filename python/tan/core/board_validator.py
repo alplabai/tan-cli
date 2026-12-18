@@ -61,15 +61,18 @@ def fast_safe_load(text: str) -> Any:
 
 
 def validate_board_yaml(
-    path: Path, *, metadata_root: Path, facts: PlannerFacts
+    path: Path, *, metadata_root: Path, facts: PlannerFacts,
+    collector: DiagnosticCollector | None = None,
 ) -> DiagnosticCollector:
     """Validate a board.yaml file. Returns a DiagnosticCollector.
 
     *metadata_root* is the SoM / board-preset / SoC / schema search root:
     the bound SDK checkout's ``metadata/`` (or a customer's out-of-tree copy
-    of it, which validates identically everywhere).
+    of it, which validates identically everywhere). A caller that passes its
+    own *collector* keeps what was found before a later pass raised.
     """
-    collector = DiagnosticCollector()
+    if collector is None:
+        collector = DiagnosticCollector()
     text = path.read_text(encoding="utf-8")
     try:
         data = load_with_positions(text, source=path)

@@ -29,7 +29,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from tan.core.board_diagnostic import render
+from tan.core.board_diagnostic import DiagnosticCollector, render
 from tan.core.board_validator import PlannerFacts, validate_board_yaml
 from tan.core.link_refusal import refusal_code
 
@@ -98,18 +98,27 @@ def _run(board_path: str, sdk_root: Path, *, load: bool) -> ValidatorRun:
     from tan.planner.sdk_compat import board_rev_routes
     from tan.planner.slugs import _BLOCK_SLUGS
 
-    collector = validate_board_yaml(
-        path,
-        metadata_root=sdk_root / "metadata",
-        facts=PlannerFacts(
-            repo_root=sdk_root,
-            block_slugs=_BLOCK_SLUGS,
-            plan_cameras=plan_cameras,
-            resolve_cores=resolve_cores,
-            camera_enable=camera_enable,
-            board_rev_routes=board_rev_routes,
-        ),
-    )
+    collector = DiagnosticCollector()
+    try:
+        validate_board_yaml(
+            path,
+            metadata_root=sdk_root / "metadata",
+            facts=PlannerFacts(
+                repo_root=sdk_root,
+                block_slugs=_BLOCK_SLUGS,
+                plan_cameras=plan_cameras,
+                resolve_cores=resolve_cores,
+                camera_enable=camera_enable,
+                board_rev_routes=board_rev_routes,
+            ),
+            collector=collector,
+        )
+    except Exception:
+        # A wrong type the schema pass already reported (`i2c: [X]`) can crash a
+        # later pass. The finding is the answer, not the crash (tan-cli#1618);
+        # the script has no such rescue and dies with its traceback.
+        if not collector.has_errors():
+            raise
     stderr = "".join(
         render(diag, source_text=source_text, color=False) + "\n"
         for diag in collector

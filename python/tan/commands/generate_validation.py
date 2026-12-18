@@ -15,12 +15,12 @@ SDK's own validator, which is also why `TAN_GENERATE_EXECUTOR=subprocess` is the
 way out when the port and an SDK of another version disagree.
 
 Not a verdict on the board, so never a refusal: the port crashing on this
-checkout, or refusing a board against a checkout without its SoM or board
+checkout, or refusing a board against a checkout without its SoM, board or SoC
 catalogue. The run continues as it did before the gate, with one warning.
 
 Validator warnings are not reported on a run that generates: `alp_project.py`
-prints none there either, and CMake runs this command on every configure. `tan
-validate` is where they are read. A refusal lists them beside its errors.
+prints none there either. `tan validate` is where they are read. A refusal lists
+them beside its errors.
 """
 
 from __future__ import annotations
@@ -37,8 +37,9 @@ UNGATED_MODES = frozenset({"ipc-contract-h", "os-topology"})
 #: Emits it validates but renders without `load_board_yaml`.
 ROUTE_TABLE_MODES = frozenset({"carrier-netlist", "composed-route-table"})
 
-#: What the validator looks a SKU and a `preset:` up in.
-CATALOGUE_DIRS = ("metadata/e1m_modules", "metadata/boards")
+#: What the validator looks a SKU, a `preset:` and a SoC up in. Only directories
+#: every supported alp-sdk has: `metadata/camera_modules` came with v0.17.0.
+CATALOGUE_DIRS = ("metadata/e1m_modules", "metadata/boards", "metadata/socs")
 
 
 @dataclass(frozen=True)
