@@ -43,6 +43,7 @@ from tan.core.flash_plan import (
 )
 from tan.core.global_flags import accept_global_flags
 from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV, resolve_jlink
+from tan.core.ram_load_check import attach_reset_marker
 from tan.core.ram_run import (
     RamRunError,
     ap_verdict,
@@ -230,7 +231,7 @@ def _session(run: _Run, label: str, script: str, argv: tuple[str, ...] | None = 
     run.log.append(f"## {label} script (exactly as sent)\n{sent}\n## stdout\n{out.stdout}\n"
                    f"## stderr\n{out.stderr}\n")
     run.report.setdefault("scripts", {})[label] = sent.splitlines()
-    marker = pp.attach_reset_marker(text)
+    marker = attach_reset_marker(text)
     if marker:
         run.issues.append(Issue(
             "probe.connect-under-reset", "warning",

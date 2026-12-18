@@ -5,10 +5,6 @@
   "lines": null,
   "long_functions": [
     [
-      51,
-      "check_session"
-    ],
-    [
       69,
       "plan_ram_image"
     ]

@@ -417,13 +417,15 @@ def test_ab_missing_b_model_refuses_before_a_loads_the_board(tmp_path, monkeypat
     assert "flash" not in doc["data"]
 
 
-def test_a_failed_ram_run_after_the_load_keeps_the_flash_provenance(tmp_path, monkeypatch):
+@pytest.mark.parametrize("field", ["loaded", "started"])
+def test_a_failed_ram_run_after_the_load_keeps_the_flash_provenance(tmp_path, monkeypatch, field):
     """tan-cli#1497: Flow C marks `ram.loaded` once the image is on the board; a
-    later failure (e.g. the console read) must not drop the provenance block."""
+    later failure (e.g. the console read) must not drop the provenance block. Nor must a
+    load session refused after the image was started (`ram.started`, tan-cli#1610)."""
     p = project(tmp_path, "a")
     boom = Issue("flash.ram-failed", "error", "the image is running but the RAM console read failed")
     code_, data, issues, lines, sdk = flow_result(None, status="failed", rc=1, issues=[boom])
-    data["entries"][0]["ram"] = {"loaded": True}
+    data["entries"][0]["ram"] = {field: True}
     Stub(monkeypatch, [(code_, data, issues, lines, sdk)])
     code, doc = invoke("run", "--device", "--confirm", "--project", str(p))
     assert code == int(ExitCode.RUNTIME_FAILURE)

@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What a `tan flash --ram` load transcript proves, and the resets J-Link did on its own
+(tan-cli#1610). Pure logic, no IO; the script it judges is `tan.core.ram_run.load_script`.
+`tan probe` shares [`attach_reset_marker`]."""
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+
+from tan.core.ram_run import (
+    WRITE_FAILED,
+    XPSR_LINE,
+    RamImage,
+    _window,
+    check_session,
+    parse_mem32,
+    start_problem,
+    takeover_lines,
+    trouble_markers,
+)
+
+#: J-Link's fallbacks that reset the target without tan asking (tan-cli#1606, #1610).
+#: Matched case-insensitively: V9.74 words the second one `Trying connect under reset`
+#: and `Executing connect under reset`.
+_RESET_PIN_FALLBACK = "using fallback: reset pin"
+_CONNECT_UNDER_RESET = "connect under reset"
+#: V9.74's lines for an actual reset-pin pulse. `(Debug logic also reset by reset pin?)` is
+#: only a remark about one and must not be counted.
+_RESET_PIN_PULSES = ("via reset pin", "toggling reset pin")
+#: The J-Link lines that explain a failed load session.
+_LOAD_FAILURE_MARKERS = (
+    "s_reset_st never gets set",
+    _RESET_PIN_FALLBACK,
+    "attach to cpu failed",
+    _CONNECT_UNDER_RESET,
+    WRITE_FAILED.lower(),
+)
+#: Other lines of a reset J-Link performs or tries, besides its `Reset: ` lines.
+_RESET_SIGNS = (
+    "performing implicit reset", "aircr.sysresetreq", "vectreset", "s_reset_st never gets set",
+)
+#: `loadbin ..., noreset` prints this; all three good bench loads of 2026-12-18 have it.
+_SKIPPED_RESET = "Skipping reset & halt of MCU before download."
+_GO_ECHO = re.compile(r"^J-Link>go\s*$", re.MULTILINE)
+
+
+def attach_reset_marker(transcript: str) -> str | None:
+    """J-Link's own line saying it fell back to connect-under-reset, or `None`."""
+    for line in transcript.splitlines():
+        if _CONNECT_UNDER_RESET in line.lower():
+            return line.strip()
+    return None
+
+
+def reset_fallbacks(transcript: str) -> dict[str, int]:
+    """How many times J-Link reports each reset fallback. One announced pin fallback can pulse
+    the pin more than once, so the pulses count when there are more of them."""
+    lines = transcript.lower().splitlines()
+    pulses = sum(any(m in ln for m in _RESET_PIN_PULSES) for ln in lines)
+    return {
+        "resetPin": max(pulses, sum(_RESET_PIN_FALLBACK in ln for ln in lines)),
+        "connectUnderReset": sum(_CONNECT_UNDER_RESET in ln for ln in lines),
+    }
+
+
+def describe_fallbacks(counts: dict) -> str:
+    """`reset pin x4, connect under reset x6`; empty when neither happened."""
+    named = (("reset pin", "resetPin"), ("connect under reset", "connectUnderReset"))
+    return ", ".join(f"{label} x{counts[key]}" for label, key in named if counts.get(key))
+
+
+def split_load_failure(lines: Sequence[str]) -> tuple[list[str], list[str]]:
+    """`(explaining, rest)`: the lines that carry a load-failure marker, one per marker
+    combination in order of appearance with ` (xN)` when repeated, and every other line."""
+    seen: dict[tuple[str, ...], list] = {}
+    rest: list[str] = []
+    for line in lines:
+        key = tuple(m for m in _LOAD_FAILURE_MARKERS if m in line.lower())
+        if key:
+            seen.setdefault(key, [line.strip(), 0])[1] += 1
+        else:
+            rest.append(line)
+    return [f"{text} (x{n})" if n > 1 else text for text, n in seen.values()], rest
+
+
+def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bool = True) -> str | None:
+    """The first register or memory command tan sent that J-Link did not confirm, or `None`.
+    A register must come back as `NAME = <value written>`, a word as `Writing <value> ->
+    <address>` (the write only: ICSR does not read back as written). A command without an
+    echo did not run; `missing_is_problem=False` is for a session that stopped early."""
+    written: dict[str, int] = {}
+    for echo in (*takeover_lines(image), XPSR_LINE):
+        words = echo.split()
+        window = _window(transcript, echo)
+        if window is None:
+            if missing_is_problem:
+                return f"J-Link did not run `{echo}`: the transcript has no echo of it"
+            continue
+        answer = window.strip()
+        if words[0] == "w4":
+            ok = answer.upper() == f"WRITING {int(words[2], 16):08X} -> {int(words[1], 16):08X}"
+        else:
+            if words[0] == "WReg":
+                written[words[1]] = int(words[2], 16)
+            got = re.fullmatch(rf"{words[1]}\s*=\s*(?:0x)?([0-9A-Fa-f]+)", answer)
+            ok = got is not None and int(got[1], 16) == written.get(words[1])
+        if not ok:
+            return f"J-Link did not confirm `{echo}`: {' | '.join(answer.splitlines()) or 'no output'}"
+    return None
+
+
+def exception_problem(transcript: str, *, unread_is_problem: bool = True) -> str | None:
+    """Why the halted core cannot take a new image: an exception was active (IPSR not 0)
+    before `loadbin`, or, with `unread_is_problem`, no IPSR was printed."""
+    halted = transcript.partition("J-Link>halt")[2].partition("J-Link>loadbin")[0]
+    found = re.findall(r"\bIPSR = ([0-9A-Fa-f]{3})\b", halted)
+    active = next((v for v in found if int(v, 16)), None)
+    if active is None and (found or not unread_is_problem):
+        return None
+    what = (
+        f"an exception was active when the core was halted (IPSR = {active})" if active
+        else "the IPSR could not be read after the halt, so an exception may have been active"
+    )
+    return (
+        f"{what}; no debugger write clears one (alp-sdk#2422). Run `tan reset`, then retry"
+    )
+
+
+def reset_line(transcript: str) -> str | None:
+    """The first line in which J-Link reports a reset of the target, an attempt at one, or
+    halt/reset trouble. For the load session only: nothing in it may reset the target."""
+    for line in map(str.strip, transcript.splitlines()):
+        low = line.lower()
+        if not line.startswith("J-Link>") and (
+            low.startswith("reset: ") or any(m in low for m in _RESET_SIGNS)
+            or trouble_markers(line) or any(reset_fallbacks(line).values())
+        ):
+            return line
+    return None
+
+
+def vector_problem(transcript: str, image: RamImage) -> str | None:
+    """The vector table `mem32` read back after `loadbin` when it is not the image's."""
+    window = _window(transcript, f"mem32 0x{image.base:X}, 0x2") or ""
+    if parse_mem32(window, image.base, 2) == (image.initial_sp, image.reset_vector):
+        return None
+    return (
+        f"the vector table read back at 0x{image.base:X} is not the image's "
+        f"({image.initial_sp:08X} {image.reset_vector:08X}): {window.strip() or 'no output'}"
+    )
+
+
+def target_state(transcript: str, image: RamImage) -> str:
+    """What a FAILED load session left behind, from what its stdout proves. Empty when
+    J-Link echoed no command at all."""
+    if "J-Link>" not in transcript:
+        return ""
+    if start_problem(transcript) is None and vector_problem(transcript, image) is None:
+        return "the image is running in an untrusted state"
+    if _GO_ECHO.search(transcript):
+        return "`go` was sent, so the core may be running in an untrusted state"
+    partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
+    changed = (  # "may": the first write can itself be the one J-Link rejected
+        "; the previous firmware was halted and its registers may have been changed, `tan reset` "
+        "restores the board" if f"J-Link>{takeover_lines(image)[0]}" in transcript else ""
+    )
+    if "Script processing completed." not in transcript:
+        return f"the transcript stops before the start{partly}{changed}"
+    return f"the image was not started{partly}{changed}"
+
+
+def load_problem(transcript: str, image: RamImage, stderr: str = "") -> str | None:
+    """Every reason not to trust a load session that J-Link itself called successful.
+    `transcript` is its stdout; `stderr` is searched only for connect failures and resets.
+    An active exception comes first, next to any other problem: it needs `tan reset`, and
+    it can be what made another check fail."""
+    active = exception_problem(transcript, unread_is_problem=False)
+    other = _session_problem(transcript, image, stderr)
+    return " | ".join(filter(None, (active, other))) or exception_problem(transcript)
+
+
+def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | None:
+    """[`load_problem`] without the exception check."""
+    everything = f"{transcript}\n{stderr}"
+    problem = (
+        check_session(everything, loadbin=False) or start_problem(transcript)
+        or takeover_problem(transcript, image)
+    )
+    if problem:
+        return problem
+    reset = reset_line(everything)
+    if reset:
+        return (
+            "J-Link reported a reset or halt problem in the load session, which must not reset "
+            f"the target: `{reset}`"
+        )
+    if _SKIPPED_RESET not in transcript:
+        return f"J-Link did not say `{_SKIPPED_RESET}`, so `loadbin` may have reset the target"
+    return vector_problem(transcript, image)

@@ -259,14 +259,6 @@ def identity_script(pre: Sequence[str]) -> str:
     return "\n".join([*pre, "exit"]) + "\n"
 
 
-def attach_reset_marker(transcript: str) -> str | None:
-    """J-Link's own line saying it fell back to connect-under-reset, or `None`."""
-    for line in transcript.splitlines():
-        if "connect under reset" in line.lower():
-            return line.strip()
-    return None
-
-
 def core_script(pre: Sequence[str]) -> str:
     """The --ram attach check, verbatim (`connect` + two read-only `mem32`)."""
     return core_check_script(pre)
