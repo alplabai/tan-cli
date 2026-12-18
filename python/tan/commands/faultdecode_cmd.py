@@ -712,31 +712,30 @@ def faultdecode(
     Supply registers as flags, and/or paste a dump via ``--file``/stdin and it
     greps the register names out. Explicit flags win over a parsed dump.
 
-    `--project`/`--sdk-root`/`--board-yaml`/`--target`/`--all`/`--verbose`/
-    `--quiet`/`--non-interactive`/`--ci` are declared, not consumed: this
-    command reads no board.yaml and drives no alp-sdk checkout -- it is pure
-    ARMv8-M register arithmetic, same as the SDK original it replaces -- but
-    the oracle's clap `GlobalArgs` are `global = true`, so every verb
-    (`faultdecode` included) accepts all of them; a caller (or a saved
-    script) that passes any through unconditionally must not get a parse
-    error -- `tan faultdecode --ci ...` exits the same with or without `--ci`
-    on the oracle. `--no-color` is the one exception in this group with real
-    meaning (see `_use_color`), and `--format` is documented separately
-    below.
-
-    `--format` is accepted BEFORE the subcommand too (`tan --format json
-    faultdecode ...`), same as `debug-config`; the root callback records it on
-    `ctx.obj` and this option overrides it when repeated after the command
-    name. Both positions land on the same shape: tan's own envelope, with the
-    decode report as `data`, exactly like `debug-config`'s (tan-cli#399). The
-    oracle instead maps the global `--format json` onto the forwarded child's
-    `--json` (`crates/tan-cli/src/commands/sdk_cli.rs`) and prints the
-    unwrapped report for both spellings -- a deliberate divergence, taken
-    because `--format json` is the surface the vscode extension parses and it
-    rejects any document without `command`/`ok`/`exitCode`/`issues[]`. The
-    unwrapped report is unchanged and still one flag away: `--json`, which
-    also wins when both are given.
+    `--format json` wraps the decode report in tan's JSON envelope, as
+    `data`. `--json` prints the unwrapped report, and wins when both are given.
     """
+    # `--project`/`--sdk-root`/`--board-yaml`/`--target`/`--all`/`--verbose`/
+    # `--quiet`/`--non-interactive`/`--ci` are declared, not consumed: this
+    # command reads no board.yaml and drives no alp-sdk checkout -- it is pure
+    # ARMv8-M register arithmetic, same as the SDK original it replaces -- but
+    # they are global flags (`tan.core.global_flags`), so every verb
+    # (`faultdecode` included) accepts all of them; a caller (or a saved
+    # script) that passes any through unconditionally must not get a parse
+    # error -- `tan faultdecode --ci ...` exits the same with or without `--ci`.
+    # `--no-color` is the one exception in this group with real meaning (see
+    # `_use_color`).
+    #
+    # `--format` is accepted BEFORE the subcommand too (`tan --format json
+    # faultdecode ...`), same as `debug-config`; the root callback records it on
+    # `ctx.obj` and this option overrides it when repeated after the command
+    # name. Both positions land on the same shape: tan's own envelope, with the
+    # decode report as `data`, exactly like `debug-config`'s (tan-cli#399). The
+    # retired v0.4.1 binary instead forwarded `--format json` as the SDK
+    # child's `--json` and printed the unwrapped report for both spellings --
+    # a deliberate divergence, taken because `--format json` is the surface
+    # the vscode extension parses and it rejects any document without
+    # `command`/`ok`/`exitCode`/`issues[]`.
     del board_yaml, target, all_targets, verbose, quiet, non_interactive, ci
     resolved_format = resolve_format(output_format, ctx.obj, choices=OutputFormat)
     # `--json` wins over `--format json`: it is the older, unwrapped surface

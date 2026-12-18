@@ -845,7 +845,7 @@ def bind_sdk(sdk_root_arg: str | None, project: str | None, code: str) -> tuple[
     thirteen-command majority makes `tan explain --code` answer out of the same
     checkout `tan validate` used in the same directory -- the only reason to
     look a code up while a build is failing. `--project` IS read here (unlike
-    every other selector on this command, see `explain`'s docstring): it is the
+    every other selector on this command, see the comment in `explain`'s body): it is the
     one input this whole ladder exists to resolve against, and the twelve other
     `resolve_sdk_root_ladder` call sites all pass a `--project`-derived root,
     not the bare CWD -- accepting the flag and then resolving from the CWD
@@ -1098,39 +1098,42 @@ def explain(
 ) -> None:
     """Explain a project/module template or a generation target.
 
-    `--project` is declared on EVERY path but consumed by `--code` ALONE
-    (`bind_sdk`): `--template`/`--target` are project-agnostic (they read no
-    board.yaml, and the oracle's `project` stays `null`/`null` regardless of
-    either flag's value on those two paths), but clap makes both `global =
-    true` in Rust, so `tan --sdk-root X explain` / `tan --project X explain`
-    must not be parse errors -- verified against the oracle. The reported
-    envelope `project` key STILL stays `null`/`null` even on `--code`
-    (`_emit`'s own docstring): `--project` there only picks WHICH checkout the
-    SDK ladder resolves, the same role it plays for `tan validate`/`tan
-    build`, it is not itself echoed as a project root. Accepting the flag and
-    then resolving from the bare CWD regardless of its value would be the
-    accepted-but-ignored input class this command refuses everywhere else --
-    which is exactly what an earlier version of `bind_sdk` did (tan-cli#627
-    review). `alp-sdk-vscode/src/ideHub/newProjectFlowPanel.ts:188` invokes
-    exactly the `--sdk-root` shape. `--sdk-root` IS consumed, but only by
-    `--code` (`bind_sdk`): it is the terminal tier of the SDK ladder (I-31),
-    and the alternative -- accepting the flag that names the checkout the
-    catalogue lives in and then discovering a different one -- is the
-    accepted-but-ignored input class this command refuses elsewhere.
+    `--project` and `--sdk-root` are used only by `--code`, to pick which
+    alp-sdk checkout to read; `--template` and `--target` read no project.
 
-    `[TEMPLATE]` (the positional) is a PORT-ONLY convenience, not oracle
-    behavior: the real `crates/tan-cli` `ExplainArgs` has no positional field,
-    only `#[arg(long)] template`, so `tan explain minimal-app` errors there too
-    ("Got unexpected extra argument(s)") even though every other `tan`
-    subcommand that names a single id (`inspect`, `generate --target`, ...)
-    reads naturally with one. Accepted here ONLY when `--template` is not
-    already given; giving BOTH is a coded error (`explain.positional-template-
-    conflict`), not a silent `--template`-wins -- the accepted-but-ignored
-    input class this port keeps re-introducing. Folded into `template` before
-    `resolve()` so the rest of this function is unaware of it.
+    `[TEMPLATE]` is the same as `--template`. Giving both is an error
+    (`explain.positional-template-conflict`).
     """
+    # `--project` is declared on EVERY path but consumed by `--code` ALONE
+    # (`bind_sdk`): `--template`/`--target` are project-agnostic (they read no
+    # board.yaml, and the envelope's `project` stays `null`/`null` regardless
+    # of either flag's value on those two paths), but both are relocatable
+    # global flags (`tan.core.global_flags`), so `tan --sdk-root X explain` /
+    # `tan --project X explain` must not be parse errors. The reported
+    # envelope `project` key STILL stays `null`/`null` even on `--code`
+    # (`_emit`'s own docstring): `--project` there only picks WHICH checkout the
+    # SDK ladder resolves, the same role it plays for `tan validate`/`tan
+    # build`, it is not itself echoed as a project root. Accepting the flag and
+    # then resolving from the bare CWD regardless of its value would be the
+    # accepted-but-ignored input class this command refuses everywhere else --
+    # which is exactly what an earlier version of `bind_sdk` did (tan-cli#627
+    # review). `alp-sdk-vscode/src/ideHub/newProjectFlowPanel.ts:188` invokes
+    # exactly the `--sdk-root` shape. `--sdk-root` IS consumed, but only by
+    # `--code` (`bind_sdk`): it is the terminal tier of the SDK ladder (I-31),
+    # and the alternative -- accepting the flag that names the checkout the
+    # catalogue lives in and then discovering a different one -- is the
+    # accepted-but-ignored input class this command refuses elsewhere.
     json_mode = output_format == "json"
 
+    # `[TEMPLATE]` (the positional) is a tan-only convenience: the retired
+    # v0.4.1 binary had only `--template`, so `tan explain minimal-app` failed
+    # there ("Got unexpected extra argument(s)") even though every other `tan`
+    # subcommand that names a single id (`inspect`, `generate --target`, ...)
+    # reads naturally with one. Accepted ONLY when `--template` is not already
+    # given; giving BOTH is a coded error (`explain.positional-template-
+    # conflict`), not a silent `--template`-wins -- the accepted-but-ignored
+    # input class this port keeps re-introducing. Folded into `template` before
+    # `resolve()` so the rest of this function is unaware of it.
     if template_arg is not None and template is not None:
         _fail(
             json_mode,
@@ -1314,6 +1317,6 @@ def _fail(json_mode: bool, err: ExplainError, sdk: SdkInfo | None = None) -> Non
 # `--non-interactive`/`--quiet`/`--verbose`) on top of `--target`, already
 # declared and read above; see `tan.core.global_flags`. `--project`/
 # `--sdk-root` are ALSO declared already (read by `--code` alone -- see
-# `explain`'s own docstring); the decorator leaves both untouched the same
+# the comment in `explain`'s own body); the decorator leaves both untouched the same
 # way it leaves `--target` untouched.
 explain = accept_global_flags(explain)

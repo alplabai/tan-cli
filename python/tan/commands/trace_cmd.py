@@ -197,9 +197,10 @@ def trace(
 ) -> None:
     """Trace the generation decisions a build would make.
 
-    `--all` is accepted and ignored -- see [`resolve_trace_targets`]. The other
-    hidden flags are `global = true` clap options `trace.rs` never reads.
+    `--all` is accepted and ignored.
     """
+    # `--all`: see `resolve_trace_targets`. The other hidden flags are global
+    # flags (`tan.core.global_flags`) this command never reads.
     del verbose, no_color, non_interactive, ci, all_targets
     resolved_format = resolve_format(output_format, ctx.obj, choices=OutputFormat)
     json_mode = resolved_format == "json"
