@@ -1004,8 +1004,9 @@ env:
   # `bc9411a37` -> `3dd74f6e0` (alp-sdk#3165's merge, which carries alp-sdk#3163,
   # tan-cli#1609): the same lockstep sites move together.
   # `3dd74f6e0` -> `94725ffb1` (alp-sdk `v0.19.0-rc1`, tan-cli#1593): the same
-  # lockstep sites move together; nothing planner-relevant changed, the oracle and
-  # scaffold goldens are re-checked, not re-vendored.
+  # lockstep sites move together; no planner source changed. The planner oracle was
+  # re-captured: the plan's `sdkVersion` `"0.18.0"` -> `"0.19.0-rc1"` in all 105
+  # `build-plan.json` goldens, no other emit line. Scaffold parity is 10/10.
   PINNED_SDK_TAG: 94725ffb19db99d643918b2d1d6d8126783bc577
 
   # THE FROZEN PLANNER ORACLE (tan-cli#509). Deliberately its OWN pin, and
