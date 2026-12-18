@@ -198,7 +198,7 @@ def declared_formats(command: object) -> tuple[str, ...]:
     diagnostic-v1 validate --offline` has to produce the same document as
     `tan validate --offline --format diagnostic-v1`.
 
-    Duck-typed on `.opts`/`.type.choices`, never `isinstance`: Typer builds
+    Duck-typed on `.opts`/`.type_descriptor.choices`, never `isinstance`: Typer builds
     its commands out of its own VENDORED click (`typer._click`), so an
     `isinstance(param, click.Option)` test against the top-level `click`
     package matches nothing -- the trap `cli._tokens_consumed_after` already
@@ -208,6 +208,8 @@ def declared_formats(command: object) -> tuple[str, ...]:
     for param in getattr(command, "params", ()):
         if "--format" not in getattr(param, "opts", ()):
             continue
-        found: Sequence[str] = getattr(param.type, "choices", ()) or ()
-        return tuple(str(choice) for choice in found)
+        # typer >=0.29 has no click `param.type`; choices live on the descriptor
+        # (Enum members or plain strings).
+        found: Sequence[object] = getattr(param.type_descriptor, "choices", None) or ()
+        return tuple(str(getattr(choice, "value", choice)) for choice in found)
     return ()

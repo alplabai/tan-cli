@@ -39,7 +39,7 @@ PYPROJECT = pathlib.Path(__file__).resolve().parents[2] / "pyproject.toml"
 #: `typer>=X.Y,<A.B` -- both a floor AND a cap, deliberately. A bare
 #: `typer>=X.Y` with no comma-separated cap is the tan-cli#293 defect itself:
 #: fail loudly rather than silently skip the upper-bound check.
-_BOUND_RE = re.compile(r"^typer>=(\d+)\.(\d+),<(\d+)\.(\d+)$")
+_BOUND_RE = re.compile(r"^typer>=(\d+)\.(\d+)(?:\.(\d+))?,<(\d+)\.(\d+)$")
 
 
 def _typer_requirement() -> str:
@@ -74,8 +74,8 @@ def test_installed_typer_is_within_the_declared_bound():
     spec = _typer_requirement()
     match = _BOUND_RE.match(spec)
     assert match, f"unparseable typer requirement {spec!r}; see the test above"
-    lo = (int(match.group(1)), int(match.group(2)), 0)
-    hi = (int(match.group(3)), int(match.group(4)), 0)
+    lo = (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+    hi = (int(match.group(4)), int(match.group(5)), 0)
     installed = _installed_typer_version()
     assert lo <= installed < hi, (
         f"installed typer=={'.'.join(map(str, installed))} is outside the "

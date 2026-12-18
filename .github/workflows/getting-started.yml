@@ -252,7 +252,7 @@ jobs:
             bash /scripts/ci/apt-bounded.sh install -y -qq --no-install-recommends binutils
             python -m venv /tmp/venv
             /tmp/venv/bin/pip install --quiet --upgrade pip
-            /tmp/venv/bin/pip install --quiet ".[monitor]" "pyinstaller>=6.10"
+            /tmp/venv/bin/pip install --quiet ".[monitor]" "pyinstaller>=6.22.3"
             PYTHON=/tmp/venv/bin/python bash scripts/build_binary.sh
           '
           # build_binary.sh always emits a --onedir freeze (tan-cli#349):
