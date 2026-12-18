@@ -368,7 +368,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/bootstrap_export.py",
-      "note": "tan-cli#1616: recorded via `Log.warn` in `export_phase`. `west zephyr-export`, which runs after the pip installs because it imports `jsonschema` since Zephyr v4.5.0, failed, so the workspace's Zephyr is not registered as a CMake package: plain CMake, or `west build` without `ZEPHYR_BASE`, may not find it. The message carries the command to retry. `tan build` sets `ZEPHYR_BASE` itself and is unaffected, hence deliberately NOT a `WORKSPACE_BLOCKING` member: the run still reports `complete.` and exits 0. Never fired for a reused `$ZEPHYR_BASE` workspace or under `--no-west`, where the step is skipped. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
+      "note": "tan-cli#1616: recorded via `Log.warn` in `export_phase`. `west zephyr-export`, which runs after the pip installs because it imports `jsonschema` since Zephyr v4.5.0, failed, so the workspace's Zephyr could not be registered as a CMake package; an earlier registration, if any, is unchanged. Plain CMake, or `west build` without `ZEPHYR_BASE`, may not find this Zephyr. The message carries the command to retry and, in JSON mode, the first exception of the output. `tan build` sets `ZEPHYR_BASE` itself and does not use the registration (it can still fail if the cause is a missing Python package), hence deliberately NOT a `WORKSPACE_BLOCKING` member: the run still reports `complete.` and exits 0. Never fired for a reused `$ZEPHYR_BASE` workspace or under `--no-west`, where the step is skipped. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
     },
     {
       "code": "bootstrap.toolchain-install",

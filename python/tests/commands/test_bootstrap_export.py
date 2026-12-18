@@ -111,14 +111,18 @@ def test_a_failed_export_warns_and_the_run_still_completes(monkeypatch, tmp_path
     assert "bootstrap: complete." in outcome.text
     [issue] = _export_issues(outcome)
     assert issue.severity == "warning"
-    assert "Zephyr CMake package is not registered" in issue.message
-    assert "`tan build` works without it" in issue.message
+    assert "could not be registered as a CMake package" in issue.message
+    assert "an earlier registration, if any, is unchanged" in issue.message
+    assert "`tan build` does not use the registration" in issue.message
+    assert "If a Python module is missing, `tan build` can fail too" in issue.message
     assert "plain CMake" in issue.message and "ZEPHYR_BASE" in issue.message
-    assert NO_JSONSCHEMA in issue.message
-    # The retry: this venv's own west, and the directory to run it from.
+    assert issue.message.endswith(f"Captured output: {NO_JSONSCHEMA}")
+    # The retry: this venv's own west, the directory to run it from, the shell.
+    is_windows = sys.platform == "win32"
     west = bootstrap_cmd._native(spawns[-1][1][0])
-    assert west in issue.message and "zephyr-export` from " in issue.message
-    assert f"from {bootstrap_cmd._native(sdk.parent)}." in issue.message
+    retry = bootstrap_export._retry_command(west, ["zephyr-export"], is_windows=is_windows)
+    shell = " in PowerShell" if is_windows else ""
+    assert f"retry from {bootstrap_cmd._native(sdk.parent)}{shell}: `{retry}`." in issue.message
 
 
 def test_a_failed_export_is_visible_in_text_mode(monkeypatch, tmp_path, capsys):
@@ -129,7 +133,7 @@ def test_a_failed_export_is_visible_in_text_mode(monkeypatch, tmp_path, capsys):
 
     err = capsys.readouterr().err
     assert "Registering the Zephyr CMake package (west zephyr-export)" in err
-    assert "Zephyr CMake package is not registered" in err
+    assert "could not be registered as a CMake package" in err
     assert "Captured output" not in err
     assert outcome.exit_code == ExitCode.SUCCESS
 
@@ -159,7 +163,7 @@ def test_no_pip_still_exports_because_the_venv_may_already_have_the_packages(
 
     assert _kinds(spawns)[-2:] == ["update", "zephyr-export"]
     [issue] = _export_issues(outcome)
-    assert "run `tan bootstrap` without `--no-pip`" in issue.message
+    assert "re-run `tan bootstrap` (without `--no-pip`)" in issue.message
     assert outcome.exit_code == ExitCode.SUCCESS
 
 
@@ -203,19 +207,116 @@ def test_the_dry_run_plan_matches(tmp_path, flags, exported):
     assert CODE not in [issue["code"] for issue in env["issues"]]
 
 
-def test_the_retry_command_can_be_pasted():
+#: What west 1.6 prints when `zephyr-export` cannot import `jsonschema`, from a
+#: CI log with the paths shortened: the cause comes first, then two tracebacks
+#: of west's own error handling.
+WEST_IMPORT_FAILURE = f"""\
+Traceback (most recent call last):
+  File "/ws/.venv/lib/python3.12/site-packages/west/commands.py", line 565, in __call__
+    mod = _commands_module_from_file(self.py_file)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/ws/.venv/lib/python3.12/site-packages/west/commands.py", line 718, in _commands_module_from_file
+    spec.loader.exec_module(mod)
+  File "<frozen importlib._bootstrap_external>", line 999, in exec_module
+  File "<frozen importlib._bootstrap>", line 488, in _call_with_frames_removed
+  File "/ws/zephyr/scripts/west_commands/export.py", line 10, in <module>
+    from build_helpers import forward_logging_to_west
+  File "/ws/zephyr/scripts/west_commands/build_helpers.py", line 125, in <module>
+    from domains import Domains  # noqa: E402
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/ws/zephyr/scripts/pylib/build_helpers/domains.py", line 15, in <module>
+    import jsonschema
+{NO_JSONSCHEMA}
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/ws/.venv/lib/python3.12/site-packages/west/app/main.py", line 584, in run_command
+    self.run_extension(args.command, argv)
+  File "/ws/.venv/lib/python3.12/site-packages/west/app/main.py", line 708, in run_extension
+    self.cmd = self.extensions[name].factory()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/ws/.venv/lib/python3.12/site-packages/west/commands.py", line 567, in __call__
+    raise ExtensionCommandError(
+west.commands.ExtensionCommandError
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/ws/.venv/bin/west", line 6, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/ws/.venv/lib/python3.12/site-packages/west/app/main.py", line 1199, in main
+    app.run(argv or sys.argv[1:])
+  File "/ws/.venv/lib/python3.12/site-packages/west/app/main.py", line 278, in run
+    self.run_command(argv, early_args)
+  File "/ws/.venv/lib/python3.12/site-packages/west/app/main.py", line 628, in run_command
+    self.handle_extension_command_error(ece)
+  File "/ws/.venv/lib/python3.12/site-packages/west/app/main.py", line 454, in handle_extension_command_error
+    self.cmd.err(msg, fatal=True)
+    ^^^^^^^^^^^^
+AttributeError: 'NoneType' object has no attribute 'err'
+"""
+
+
+@pytest.mark.parametrize(
+    ("output", "reported"),
+    [
+        (WEST_IMPORT_FAILURE, NO_JSONSCHEMA),
+        # No traceback: the last four lines, as for every other step.
+        ("one\ntwo\nthree\nfour\nFATAL ERROR: cmake failed\n",
+         "two | three | four | FATAL ERROR: cmake failed"),
+    ],
+)
+def test_the_json_warning_names_the_cause_from_the_real_child_output(
+    monkeypatch, tmp_path, output, reported
+):
+    """A real child through the real `Runner.run` and `capture_tail`: their
+    default four lines end in west's unrelated `AttributeError`."""
+    (tmp_path / "output.txt").write_text(output, encoding="utf-8")
+    child = "import sys; sys.stderr.write(open('output.txt', encoding='utf-8').read()); sys.exit(1)"
+    monkeypatch.setattr(bootstrap_cmd, "_west_argv", lambda _v, _a: [sys.executable, "-c", child])
+    ws = bootstrap_cmd.Workspace(
+        is_windows=False, facts=FACTS, repo_root=tmp_path / "alp-sdk", workspace_dir=tmp_path,
+        venv_dir=tmp_path / ".venv",
+    )
+    venv = bootstrap_cmd.VenvBin(tmp_path / "python", tmp_path / "west", "bin")
+    log = bootstrap_cmd.Log(json_mode=True)
+
+    bootstrap_export.export_phase(ws, venv, log, bootstrap_cmd.Runner(json=True))
+
+    [(code, message)] = log.warnings
+    assert code == "zephyr-export"
+    assert message.endswith(f" Captured output: {reported}")
+    assert "AttributeError" not in message
+
+
+@pytest.mark.parametrize(
+    ("directory", "quoted"),
+    [
+        ("ws", "ws"),
+        ("my ws", "my ws"),
+        ("R&D", "R&D"),
+        ("O'Neil", "O''Neil"),
+        ("O\u2019Neil", "O\u2019\u2019Neil"),  # PowerShell treats a curly quote the same
+        ("a(b)", "a(b)"),
+        ("a$b", "a$b"),
+    ],
+)
+def test_the_windows_retry_command_is_quoted_for_powershell(directory, quoted):
+    program = f"C:\\{directory}\\west.exe"
+    assert bootstrap_export._retry_command(program, ["zephyr-export"], is_windows=True) == (
+        f"& 'C:\\{quoted}\\west.exe' zephyr-export"
+    )
+
+
+def test_the_posix_retry_command_is_quoted_for_a_shell():
     retry = bootstrap_export._retry_command
-    assert retry(["/ws/.venv/bin/west", "zephyr-export"], is_windows=False) == (
+    assert retry("/ws/.venv/bin/west", ["zephyr-export"], is_windows=False) == (
         "/ws/.venv/bin/west zephyr-export"
     )
-    assert retry(["/my ws/.venv/bin/west", "zephyr-export"], is_windows=False) == (
+    assert retry("/my ws/.venv/bin/west", ["zephyr-export"], is_windows=False) == (
         "'/my ws/.venv/bin/west' zephyr-export"
-    )
-    assert retry([r"C:\ws\west.exe", "zephyr-export"], is_windows=True) == (
-        r"C:\ws\west.exe zephyr-export"
-    )
-    assert retry([r"C:\my ws\west.exe", "zephyr-export"], is_windows=True) == (
-        r'& "C:\my ws\west.exe" zephyr-export'
     )
 
 

@@ -33,10 +33,12 @@ What those commands do:
    After the Python packages are installed, `bootstrap` runs
    `west zephyr-export`, which registers the workspace's Zephyr with CMake
    (tan-cli#1616). If that fails, it warns with `bootstrap.zephyr-export` and
-   the command to retry, and still completes: `tan build` does not need the
+   the command to retry, and still completes: `tan build` does not use the
    registration, only plain CMake or a `west build` without `ZEPHYR_BASE` set
-   does. The step is skipped with `--no-west` and for an existing
-   `$ZEPHYR_BASE` workspace that `bootstrap` reuses.
+   does. If the cause is a missing Python module, `tan build` can fail too;
+   re-run `tan bootstrap` (without `--no-pip`). The step is skipped with
+   `--no-west` and for an existing `$ZEPHYR_BASE` workspace that `bootstrap`
+   reuses.
 
    `bootstrap` then, as its final phase (ADR 0021 Lane 1 P1),
    acquires the Zephyr SDK cross-toolchain (`arm-zephyr-eabi`) that
