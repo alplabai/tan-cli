@@ -1,0 +1,13 @@
+{
+  "recorded_from": "GET /repos/alplabai/tan-cli/actions/runs/50049351516/attempts/1/jobs (merge_group, 2026-12-17), five fields kept per job. Every leg ran and passed.",
+  "total_count": 7,
+  "jobs": [
+    {"name": "clean host (freeze): matrix plan", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354239", "labels": ["ubuntu-latest"]},
+    {"name": "clean host (published asset): ${{ matrix.asset }}", "status": "completed", "conclusion": "skipped", "runner_name": null, "labels": []},
+    {"name": "clean host (freeze): tan-x86_64-unknown-linux-gnu", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354263", "labels": ["ubuntu-latest"]},
+    {"name": "clean host (freeze): tan-x86_64-apple-darwin", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354269", "labels": ["macos-15-intel"]},
+    {"name": "clean host (freeze): tan-aarch64-apple-darwin", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354262", "labels": ["macos-15"]},
+    {"name": "clean host (freeze): tan-x86_64-pc-windows-msvc.exe", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354249", "labels": ["windows-latest"]},
+    {"name": "clean host (freeze): all legs", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354288", "labels": ["ubuntu-latest"]}
+  ]
+}

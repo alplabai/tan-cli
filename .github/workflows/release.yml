@@ -318,6 +318,9 @@ jobs:
       # where it files/refreshes the planner-drift tracker. A tag build simply
       # never reaches it.
       issues: write
+      # Same static check: `parity.yml`'s `python-tests` declares it to list its
+      # run's jobs on a PR (tan-cli#1613). A tag run is strict and never does.
+      actions: read
 
   # One PyInstaller freeze of `python/` per runner. There is no cross-build step
   # and there cannot be one: PyInstaller freezes the interpreter it is running
@@ -1421,9 +1424,10 @@ jobs:
           # planner-resync.yml states its own (that file's header, and the
           # body it writes at its "open the PR" step). A PR opened by
           # GITHUB_TOKEN does not trigger `pull_request` workflows, so none
-          # of dev's five required checks -- `seam1 -- plan-shape parity`,
-          # `python -- pytest across python/` on ubuntu/windows/macos, and
-          # `zizmor · workflow security` -- start by themselves here. Left
+          # of dev's six required checks -- `seam1 -- plan-shape parity`,
+          # `python -- pytest across python/` on ubuntu/windows/macos,
+          # `zizmor · workflow security` and
+          # `clean host (freeze): all legs` -- start by themselves here. Left
           # unsaid, this PR sits unmergeable with no explanation and a human
           # has to work out why, which is the toil tan-cli#770 exists to
           # remove rather than relocate.

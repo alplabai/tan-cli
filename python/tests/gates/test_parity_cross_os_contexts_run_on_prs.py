@@ -13,8 +13,11 @@ A context is honest only if every link holds, so each is pinned here:
 2. the shard matrix is a LITERAL list of all three hosts and all five legs, so
    no event can narrow it;
 3. nothing in a shard can skip the suite or hide its failure;
-4. the aggregator reads the shards' real result on every leg and event, and
-   passes on `success` alone -- its step body is executed, not grepped.
+4. the aggregator hands the shards' real result, and the full list of shards it
+   stands for, to `scripts/ci/matrix_verdict.py` on every leg and event. What
+   that script passes and fails is executed in `test_matrix_verdict.py`;
+5. release.yml grants every permission parity.yml's jobs ask for, or a tag dies
+   in `startup_failure` with zero jobs.
 
 Nothing is skipped by path today. If that changes, the skip has to be proven
 here: an undecided or failed decision must still run the shards.
@@ -22,12 +25,8 @@ here: an undecided or failed decision must still run the shards.
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
 from pathlib import Path
 
-import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -88,24 +87,43 @@ def test_the_aggregator_is_one_unconditional_check_per_required_context():
     assert job["if"] == "always()"
     assert job.get("continue-on-error") in (None, False)
 
-    # Exactly one step, so there is no room for a stub beside the real check.
-    (step,) = job["steps"]
-    assert "if" not in step
-    assert step.get("continue-on-error") in (None, False)
-    assert step["env"] == {"SHARD_RESULT": "${{ needs.python-tests-shard.result }}"}
+    # A checkout and the check, so there is no room for a stub beside it.
+    checkout, step = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert [s for s in (checkout, step) if "if" in s or s.get("continue-on-error")] == []
+    assert step["run"] == "python3 scripts/ci/matrix_verdict.py"
+    assert step["env"]["MATRIX_RESULT"] == "${{ needs.python-tests-shard.result }}"
+    assert step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash to execute the step body")
-@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped", ""])
-def test_the_aggregator_passes_only_when_the_shards_succeeded(result):
-    (step,) = _job(AGGREGATOR)["steps"]
-
-    proc = subprocess.run(
-        ["bash", "-c", step["run"]],
-        env={**os.environ, "SHARD_RESULT": result},
-        capture_output=True,
-        text=True,
-        check=False,
+def test_the_aggregator_expects_exactly_the_shards_the_matrix_builds():
+    shards = _job(SHARDS)
+    # The shard job's `name:` template, evaluated by hand for each leg.
+    assert shards["name"] == (
+        "python -- pytest shard (${{ matrix.os }} "
+        "${{ matrix.shard == 'parity' && 'parity, whole' || format('{0}/4', matrix.shard) }})"
     )
+    labels = ["parity, whole" if s == "parity" else f"{s}/4" for s in shards["strategy"]["matrix"]["shard"]]
+    env = _job(AGGREGATOR)["steps"][-1]["env"]
+    assert env["EXPECTED_LEGS"].splitlines() == [
+        f"python -- pytest shard (${{{{ matrix.os }}}} {label})" for label in labels
+    ]
+    assert env["LEG_PREFIX"] == "python -- pytest shard (${{ matrix.os }} "
+    assert env["MATRIX_PREFIX"] == "python -- pytest shard ("
 
-    assert (proc.returncode == 0) is (result == "success"), proc.stdout + proc.stderr
+
+def test_release_grants_every_permission_parity_asks_for():
+    # GitHub checks this before any job runs, whatever the job's `if:` says.
+    release = yaml.safe_load((PARITY.parent / "release.yml").read_text(encoding="utf-8"))
+    granted = release["jobs"]["python-gates"]["permissions"]
+    levels = {"none": 0, "read": 1, "write": 2}
+    workflow = _workflow()
+    blocks = [workflow["permissions"], *(j["permissions"] for j in workflow["jobs"].values() if "permissions" in j)]
+    assert len(blocks) >= 3
+    missing = [
+        f"{scope}: {level}"
+        for block in blocks
+        for scope, level in block.items()
+        if levels[granted.get(scope, "none")] < levels[level]
+    ]
+    assert missing == []

@@ -384,28 +384,52 @@ jobs:
   # any event (tan-cli#1524), and the matrix holds all four legs on a
   # `pull_request` too (tan-cli#1613). Anything but `success` from the whole
   # matrix -- a failed, cancelled or skipped leg, or a `matrix-plan` that never
-  # produced one -- fails this job.
+  # produced one -- fails this job, with ONE exception, on `pull_request` and
+  # `merge_group` only: a macOS leg GitHub cancelled without ever giving it a
+  # runner is waived, and the step summary names it as NOT TESTED. See
+  # `scripts/ci/matrix_verdict.py`.
   freeze-and-smoke-all:
     needs: [matrix-plan, freeze-and-smoke]
     if: ${{ always() && github.event_name != 'release' }}
     name: "clean host (freeze): all legs"
     runs-on: ubuntu-latest
-    # Checks out nothing and evaluates two results; anything it cannot finish
-    # in 5 minutes is stuck, not slow (same reasoning as python-tests).
+    # Evaluates two results and makes at most one `gh api` listing; anything it
+    # cannot finish in 5 minutes is stuck, not slow (same as python-tests).
     timeout-minutes: 5
+    permissions:
+      actions: read # list this run's jobs
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # EXPECTED_LEGS must stay in step with `matrix-plan`'s list;
+      # `test_clean_host_aggregator.py` compares them.
       - name: verify every freeze-and-smoke leg succeeded
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EVENT_NAME: ${{ github.event_name }}
           PLAN_RESULT: ${{ needs.matrix-plan.result }}
-          FREEZE_RESULT: ${{ needs.freeze-and-smoke.result }}
+          MATRIX_RESULT: ${{ needs.freeze-and-smoke.result }}
+          MATRIX_PREFIX: "clean host (freeze): tan-"
+          LEG_PREFIX: "clean host (freeze): tan-"
+          EXPECTED_LEGS: |
+            clean host (freeze): tan-x86_64-pc-windows-msvc.exe
+            clean host (freeze): tan-x86_64-apple-darwin
+            clean host (freeze): tan-aarch64-apple-darwin
+            clean host (freeze): tan-x86_64-unknown-linux-gnu
         run: |
           set -euo pipefail
-          echo "matrix-plan: ${PLAN_RESULT}; freeze-and-smoke rolled-up result: ${FREEZE_RESULT}"
-          if [ "${PLAN_RESULT}" != "success" ] || [ "${FREEZE_RESULT}" != "success" ]; then
-            echo "::error::clean host (freeze) did not fully pass (matrix-plan: ${PLAN_RESULT}, freeze-and-smoke: ${FREEZE_RESULT}) -- at least one leg failed, was cancelled, or the matrix was skipped. This job exists only to give branch protection one required context; reporting green here would let a PR merge with a red freeze."
+          if [ "${PLAN_RESULT}" != "success" ]; then
+            echo "::error::matrix-plan concluded '${PLAN_RESULT}', so no freeze leg can be trusted to have run."
             exit 1
           fi
+          python3 scripts/ci/matrix_verdict.py
 
   # POST-PUBLISH confirmation: downloads the asset `install.sh`/`install.ps1`
   # actually fetch and runs the identical smoke test against those exact

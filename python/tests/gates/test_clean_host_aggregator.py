@@ -18,7 +18,8 @@ What this pins, each easy to undo by accident:
 3. The real check's shell body EXECUTES to the right exit code for every
    result GitHub can hand it -- run here through `bash`, not grepped, since
    `!= "success"` vs `= "failure"` reads alike and only the first one fails a
-   skipped or cancelled matrix.
+   skipped or cancelled matrix. Run as a `push`, which allows no waiver; the
+   PR-only macOS runner waiver is executed in `test_matrix_verdict.py`.
 4. No `freeze-and-smoke` step is `continue-on-error`, which would turn a red
    leg into a `success` rollup and the aggregator green with it.
 5. No `run:` body in the file interpolates `${{ matrix.* }}` inline (the
@@ -109,7 +110,12 @@ def test_the_plan_lists_every_host_on_every_event(event, tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     key, _, value = output.read_text(encoding="utf-8").strip().partition("=")
     assert key == "include"
-    assert sorted(leg["os"] for leg in json.loads(value)) == ALL_HOSTS
+    legs = json.loads(value)
+    assert sorted(leg["os"] for leg in legs) == ALL_HOSTS
+    # The aggregator must expect exactly these legs, by their evaluated names.
+    assert jobs["freeze-and-smoke"]["name"] == "clean host (freeze): ${{ matrix.asset }}"
+    expected = _step("verify every freeze-and-smoke leg")["env"]["EXPECTED_LEGS"].splitlines()
+    assert expected == [f"clean host (freeze): {leg['asset']}" for leg in legs]
     # ...and the matrix consumes that list whole.
     assert jobs["freeze-and-smoke"]["strategy"]["matrix"] == {
         "include": "${{ fromJSON(needs.matrix-plan.outputs.include) }}"
@@ -121,14 +127,16 @@ def test_the_plan_lists_every_host_on_every_event(event, tmp_path):
 @pytest.mark.parametrize("freeze", GITHUB_JOB_RESULTS)
 def test_the_real_check_passes_only_when_both_needs_succeeded(plan, freeze):
     body = _step("verify every freeze-and-smoke leg")["run"]
-    env = {**os.environ, "PLAN_RESULT": plan, "FREEZE_RESULT": freeze}
+    env = {**os.environ, "EVENT_NAME": "push", "PLAN_RESULT": plan, "MATRIX_RESULT": freeze}
 
-    proc = subprocess.run(["bash", "-c", body], env=env, capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        ["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+    )
 
     expected_ok = plan == "success" and freeze == "success"
     assert (proc.returncode == 0) is expected_ok, proc.stdout + proc.stderr
     if not expected_ok:
-        assert f"freeze-and-smoke: {freeze}" in proc.stdout
+        assert f"concluded '{freeze if plan == 'success' else plan}'" in proc.stdout
 
 
 def test_no_freeze_leg_step_can_mask_its_own_failure():

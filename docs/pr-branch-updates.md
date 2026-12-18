@@ -48,6 +48,23 @@ time.
 3. While a planner re-sync PR is open, `docs/planner-resync.md` decides the
    merge order for planner PRs; these rules still decide who updates a branch.
 
+## When a macOS check passes without testing everything
+
+GitHub sometimes cancels a macOS job because no runner was free. On a PR that
+does not block the merge: `python -- pytest across python/ (macos-latest)` and
+`clean host (freeze): all legs` still pass, with a warning and a step summary
+that name the macOS jobs that were **not tested**. A macOS job that ran and
+failed, or was cancelled after it started, still fails the check.
+
+If your change could behave differently on macOS, read that warning before you
+merge, and run the missing jobs again:
+
+```sh
+gh run rerun <run-id> --repo alplabai/tan-cli --failed
+```
+
+Pushes to `main` and releases get no such waiver.
+
 ## After you merge: watch `dev`
 
 **Two PRs that each pass can break `dev` together.** A PR's checks run against

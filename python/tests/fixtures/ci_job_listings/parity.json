@@ -1,0 +1,29 @@
+{
+  "recorded_from": "GET /repos/alplabai/tan-cli/actions/runs/50049351274/attempts/1/jobs (merge_group, 2026-12-17), five fields kept per job. GitHub never gave the macos-latest 2/4 and 3/4 shards a runner.",
+  "total_count": 23,
+  "jobs": [
+    {"name": "first blink -- tan bootstrap -> init -> build", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354237", "labels": ["ubuntu-latest"]},
+    {"name": "seam2 -- materialise + real build", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354238", "labels": ["ubuntu-latest"]},
+    {"name": "python -- pytest shard (windows-latest 2/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354245", "labels": ["windows-latest"]},
+    {"name": "seam1 -- plan-shape parity", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354252", "labels": ["ubuntu-latest"]},
+    {"name": "python -- pytest shard (macos-latest 1/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354287", "labels": ["macos-latest"]},
+    {"name": "python -- pytest shard (macos-latest parity, whole)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354289", "labels": ["macos-latest"]},
+    {"name": "python -- pytest shard (ubuntu-latest 2/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354254", "labels": ["ubuntu-latest"]},
+    {"name": "python -- pytest shard (ubuntu-latest 0/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354259", "labels": ["ubuntu-latest"]},
+    {"name": "python -- pytest shard (ubuntu-latest 1/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354260", "labels": ["ubuntu-latest"]},
+    {"name": "python -- pytest shard (windows-latest parity, whole)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354251", "labels": ["windows-latest"]},
+    {"name": "python -- pytest shard (windows-latest 0/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354250", "labels": ["windows-latest"]},
+    {"name": "python -- pytest shard (macos-latest 3/4)", "status": "completed", "conclusion": "cancelled", "runner_name": "", "labels": ["macos-latest"]},
+    {"name": "python -- pytest shard (macos-latest 0/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354266", "labels": ["macos-latest"]},
+    {"name": "python -- pytest shard (windows-latest 1/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354257", "labels": ["windows-latest"]},
+    {"name": "python -- pytest shard (windows-latest 3/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354261", "labels": ["windows-latest"]},
+    {"name": "python -- pytest shard (ubuntu-latest 3/4)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354267", "labels": ["ubuntu-latest"]},
+    {"name": "python -- pytest shard (macos-latest 2/4)", "status": "completed", "conclusion": "cancelled", "runner_name": "", "labels": ["macos-latest"]},
+    {"name": "python -- pytest shard (ubuntu-latest parity, whole)", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354268", "labels": ["ubuntu-latest"]},
+    {"name": "release -- parity vs published alp-sdk", "status": "completed", "conclusion": "skipped", "runner_name": null, "labels": ["ubuntu-latest"]},
+    {"name": "python -- pytest across python/ (macos-latest)", "status": "completed", "conclusion": "failure", "runner_name": "GitHub Actions 1000354294", "labels": ["ubuntu-latest"]},
+    {"name": "python -- pytest across python/ (windows-latest)", "status": "completed", "conclusion": "failure", "runner_name": "GitHub Actions 1000354295", "labels": ["ubuntu-latest"]},
+    {"name": "python -- pytest across python/ (ubuntu-latest)", "status": "completed", "conclusion": "failure", "runner_name": "GitHub Actions 1000354296", "labels": ["ubuntu-latest"]},
+    {"name": "file/refresh a tracking issue when the dispatched suite is red", "status": "completed", "conclusion": "skipped", "runner_name": null, "labels": ["ubuntu-latest"]}
+  ]
+}
