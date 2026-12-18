@@ -792,6 +792,54 @@ def _check_sdk_supports_hw_rev(
             f"hw_rev this SDK supports.")
 
 
+# Messages `_warn_hw_rev_defaulted` already printed in this process.  A gate
+# that loads every example's board.yaml would otherwise print the same line
+# once per example.
+_HW_REV_DEFAULT_WARNED: set[str] = set()
+
+
+def _warn_hw_rev_defaulted(
+    metadata_root: Path,
+    *,
+    sku: str,
+    declared_hw_rev: Optional[str],
+    resolved_hw_rev: Optional[str],
+) -> None:
+    """Warn -- never refuse -- when `som.hw_rev:` is omitted and the family
+    has more than one buildable revision (alp-sdk#3155 item 2, tan-cli#1600).
+
+    With one buildable revision the default can only name that board, so
+    there is nothing to warn about.  With two or more, a later SDK that
+    moves `default_hw_rev` (r2 -> r3) would retarget an unchanged
+    board.yaml to another board's pad routing with no error; naming the
+    resolved revision now is what lets an owner pin theirs.  The build and
+    its output are unchanged: this only adds the warning.
+
+    Printed to stderr, never stdout, so an `--emit` to stdout and a
+    `--format json` envelope stay byte-identical.  Each distinct message is
+    printed once per process.  The `alp-sdk:` prefix is upstream's verbatim
+    text, kept so both tools print the same line.
+    """
+    if declared_hw_rev or not resolved_hw_rev:
+        return
+    family_dir = _sku_family_dir(sku)
+    buildable = sdk_compat.family_buildable_revisions(metadata_root, family_dir)
+    if len(buildable) < 2:
+        return
+    message = (
+        f"alp-sdk: WARNING: board.yaml does not set som.hw_rev, so this "
+        f"build targets {sku}'s default hardware revision "
+        f"{resolved_hw_rev!r}. The {family_dir} family has more than one "
+        f"buildable revision ({', '.join(buildable)}). Set `som.hw_rev:` "
+        f"in board.yaml to the revision of your module (for example "
+        f"`hw_rev: {resolved_hw_rev}`) so a later SDK that changes the "
+        f"default cannot retarget this build.")
+    if message in _HW_REV_DEFAULT_WARNED:
+        return
+    _HW_REV_DEFAULT_WARNED.add(message)
+    print(message, file=sys.stderr)
+
+
 def _refuse_on_schema_errors(
     doc: dict[str, Any], schema_path: Path, source: Path, schema_name: str, subject: str,
     *, skip_advisories: list[str] | None = None,
@@ -1470,6 +1518,12 @@ def load_board_yaml(path: Path, *,
         board_name=board_name,
         board_hw_rev=board_hw_rev,
         board_preset=board_preset)
+
+    _warn_hw_rev_defaulted(
+        metadata_root,
+        sku=sku,
+        declared_hw_rev=hw_rev,
+        resolved_hw_rev=hw_rev or som_preset.get("default_hw_rev"))
 
     cores, ipc_entries = _validate_topology_cores(
         project, som_preset, soc_spec, sku, silicon, board_preset,
