@@ -76,13 +76,17 @@ from tan.core.ram_run import (
     RamRunError,
     check_session,
     decode_console,
+    describe_fallbacks,
     load_script,
     parse_elf,
     plan_ram_image,
     preamble,
     read_back,
     read_script,
+    reset_fallbacks,
+    split_load_failure,
 )
+from tan.envelope import Issue
 
 #: The `method` this entry reports.
 METHOD = "ram_run"
@@ -164,6 +168,72 @@ def _stage_image(stack: contextlib.ExitStack, data: bytes) -> str:
         fh.write(data)
     validate_commander_path(path, "the staged RAM image path")
     return path
+
+
+def _session(report: dict[str, Any], label: str, *args: Any, **kw: Any) -> Any:
+    """`fc._execute` for one `--ram` J-Link session, recording what its transcript says
+    about resets in `report["jlink"]`, so every later exit (failures included) carries it
+    (tan-cli#1610). `label` is `coreCheck`, `load` or `consoleRead`."""
+    outcome = fc._execute(*args, **kw)
+    text = f"{outcome.stdout}\n{outcome.stderr}"
+    jlink = report["jlink"]
+    if label != "consoleRead":  # the console read was never part of `resetFailures`
+        jlink["resetFailures"] = list(
+            dict.fromkeys([*jlink.get("resetFailures", ()), *trouble_markers(text)])
+        )
+    total = jlink.setdefault(
+        "resetFallbacks", {"resetPin": 0, "connectUnderReset": 0, "sessions": []}
+    )
+    found = reset_fallbacks(text)
+    for key, count in found.items():
+        total[key] += count
+    if any(found.values()):
+        total["sessions"].append(label)
+    return outcome
+
+
+def _load_problem(outcome: Any) -> str | None:
+    """Why the load session failed, or `None`: J-Link's explaining lines with counts, then
+    the usual output tail (stderr first), then what is known about the target. The wrapper's
+    stderr alone hid the J-Link error, which goes to stdout (tan-cli#1610)."""
+    transcript = f"{outcome.stdout}\n{outcome.stderr}"
+    if outcome.success:
+        problem = check_session(transcript, loadbin=True)
+        if not problem:
+            return None
+        tail = [problem]
+    else:
+        tail = split_load_failure(fc._captured_lines(outcome))[1][-4:]
+    explaining, _rest = split_load_failure(fc._console_lines(transcript))
+    if not explaining and not tail:
+        tail = [f"exited rc={outcome.returncode}"]
+    message = "the load session failed: " + " | ".join([*explaining, *tail])
+    resets = describe_fallbacks(reset_fallbacks(transcript))
+    if resets:
+        message += (
+            f"; the target was reset by J-Link's fallback ({resets}) and the load session did "
+            "not complete, so RAM may be partly written and the state of the core is unknown"
+        )
+    return message
+
+
+def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
+    """Append the `--ram` warnings of `entry`, failed or not, to `issues`; returns their text."""
+    lines: list[str] = []
+    fallbacks = entry.extra.get("jlink", {}).get("resetFallbacks") or {}
+    resets = describe_fallbacks(fallbacks)
+    if resets:
+        message = (
+            f"{entry.id}: a CPU reset or attach failed during --ram and J-Link fell back on its "
+            f"own to a reset that can pulse nRESET: {resets} (session: "
+            f"{', '.join(fallbacks['sessions'])}). Power-cycle the board before trusting its state."
+        )
+        lines.append(message)
+        issues.append(Issue("flash.ram-reset-fallback", "warning", message))
+    if entry.ram_watch_incomplete:
+        lines.append(entry.ram_watch_incomplete)
+        issues.append(Issue("flash.ram-watch-incomplete", "warning", entry.ram_watch_incomplete))
+    return lines
 
 
 def _run_ram_entry(
@@ -382,8 +452,8 @@ def _run_ram_entry(
     # local ITCM at 0x0 against the HE window 0x58000000 -- two read-only `mem32`s, no halt,
     # no write, and the HP window is never read. Only an HE access port proceeds; HP
     # evidence refuses and --assume-he can never override it.
-    check = fc._execute(
-        FlashPlan(argv=argv, ok_message="", jlink_script=core_check_script(pre)),
+    check = _session(
+        report, "coreCheck", FlashPlan(argv=argv, ok_message="", jlink_script=core_check_script(pre)),
         True, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
     )
     if guard is not None and guard.tripped:
@@ -441,8 +511,8 @@ def _run_ram_entry(
     # ── load + go ──
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=load)
     started = time.monotonic()
-    outcome = fc._execute(
-        plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
+    outcome = _session(
+        report, "load", plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
         timeout_s=(
             max(fc._FLASH_TIMEOUT_S, ram_watch.session_timeout_s(watches, watch_ms))
             if watches
@@ -456,10 +526,9 @@ def _run_ram_entry(
     _save_transcript(ctx, entry_id, report, load, outcome)
     if guard is not None and guard.tripped:
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
-    problem = None if outcome.success else (fc._capture_tail(outcome) or "J-Link failed")
-    problem = problem or check_session(transcript, loadbin=True)
+    problem = _load_problem(outcome)
     if problem:
-        return fail(f"the load session failed: {problem}")
+        return fail(problem)
     # tan-cli#1497: from here the image IS on the board and the device was reset,
     # whatever fails next; `model run --device` reads this to keep its provenance.
     report["ram"]["loaded"] = True
@@ -496,7 +565,6 @@ def _run_ram_entry(
     # Halt/reset trouble is surfaced like Flow D's reset failures (bench round 8): a load
     # that only worked through J-Link's fallback chain is reported, never reported clean.
     trouble = trouble_markers(transcript)
-    report["jlink"]["resetFailures"] = list(dict.fromkeys([*check_trouble, *trouble]))
 
     # ── the watch samples (tan-cli#1436) ──
     watch_note = None
@@ -537,8 +605,8 @@ def _run_ram_entry(
         else:
             if not watches and not hold:  # a watch/hold session already ran the whole --wait window
                 time.sleep(max(ctx.ram_wait, 0.0))
-            read = fc._execute(
-                FlashPlan(argv=argv, ok_message="", jlink_script=read_script(pre, *console)),
+            read = _session(
+                report, "consoleRead", FlashPlan(argv=argv, ok_message="", jlink_script=read_script(pre, *console)),
                 True, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
             )
             if guard is not None and guard.tripped:

@@ -1382,3 +1382,127 @@ def test_the_real_loader_reports_the_silicon_from_the_same_walk(tmp_path, monkey
     out: list[str] = []
     flash_ram._load_apertures(types.SimpleNamespace(sdk_root=str(tmp_path), sku="S"), "m55_he", out)
     assert out == ["alif:ensemble:e8"] and calls == ["S"]
+
+
+# ── J-Link's reset fallbacks (tan-cli#1610) ─────────────────────────────────
+
+_PIN_FALLBACK = (
+    "CPU may have not been reset (DHCSR.S_RESET_ST never gets set). Using fallback: Reset pin\n"
+)
+_UNDER_RESET = "Attach to CPU failed. Executing connect under reset.\n"
+#: The issue's failed load, RECONSTRUCTED from the lines and counts tan-cli#1610 quotes
+#: (4 reset-pin pulses, 6 connect-under-reset attempts), not a raw bench capture.
+ISSUE_1610_LOAD = (
+    _connect_banner()
+    + "J-Link>halt\nPC = 000137B0, CycleCnt = 00000000\nIPSR = 000 (NoException)\n"
+    + "J-Link>loadbin /tmp/tan-ram-x/image.bin 0x0\nDownloading file...\n"
+    + (_PIN_FALLBACK + _UNDER_RESET) * 4
+    + _UNDER_RESET * 2
+    + "Writing target memory failed.\n"
+)
+#: Invented wrapper output: it stands for "stderr is not empty and does not explain".
+WRAPPER_STDERR = "jlink-run: place e1m-aen-evk-01\njlink-run: JLinkExe exited 1\n"
+
+
+def _failing_load(monkeypatch, *, stdout=ISSUE_1610_LOAD, stderr=WRAPPER_STDERR):
+    jl = FakeJlink(monkeypatch)
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        out = real(argv, script, *a, **kw)
+        if jl.kind(script) == "load":
+            return flash_cmd._Outcome(success=False, stdout=stdout, stderr=stderr, returncode=1)
+        return out
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    return jl
+
+
+def test_a_failed_load_reports_the_jlink_lines_with_counts_then_the_stderr_tail(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _failing_load(monkeypatch)
+    rc, data, issues, lines, _s = _run(tmp_path)
+    assert rc == 1
+    # The failure stays first; the fallback warning follows it.
+    assert _codes(issues)[:2] == ["flash.ram-failed", "flash.ram-reset-fallback"]
+    entry = data["entries"][0]
+    assert entry["message"] == issues[0].message == (
+        "ram_run[m55_he]: the load session failed: "
+        "CPU may have not been reset (DHCSR.S_RESET_ST never gets set). "
+        "Using fallback: Reset pin (x4) | "
+        "Attach to CPU failed. Executing connect under reset. (x6) | "
+        "Writing target memory failed. | "
+        "jlink-run: place e1m-aen-evk-01 | jlink-run: JLinkExe exited 1; "
+        "the target was reset by J-Link's fallback (reset pin x4, connect under reset x6) "
+        "and the load session did not complete, so RAM may be partly written and the state "
+        "of the core is unknown"
+    )
+    assert entry["jlink"]["resetFailures"] == ["CPU may have not been reset"]
+    assert entry["jlink"]["resetFallbacks"] == {
+        "resetPin": 4, "connectUnderReset": 6, "sessions": ["load"],
+    }
+    assert "loaded" not in entry["ram"]
+    warn = issues[1]
+    assert warn.severity == "warning" and "nRESET" in warn.message
+    assert "reset pin x4, connect under reset x6 (session: load)" in warn.message
+    assert warn.message in lines
+    assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
+
+
+def test_a_failed_load_without_stderr_does_not_repeat_the_explaining_lines(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _failing_load(monkeypatch, stderr="")
+    _rc, data, _i, _l, _s = _run(tmp_path)
+    message = data["entries"][0]["message"]
+    assert message.count("Writing target memory failed") == 1
+    assert message.count("Attach to CPU failed") == 1
+
+
+def test_a_failed_load_without_a_fallback_claims_no_reset(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _failing_load(monkeypatch, stdout="Connecting...\n", stderr="probe is busy\n")
+    rc, data, issues, _l, _s = _run(tmp_path)
+    entry = data["entries"][0]
+    assert rc == 1 and entry["message"] == "ram_run[m55_he]: the load session failed: probe is busy"
+    assert entry["jlink"]["resetFailures"] == []
+    assert entry["jlink"]["resetFallbacks"] == {
+        "resetPin": 0, "connectUnderReset": 0, "sessions": [],
+    }
+    assert "flash.ram-reset-fallback" not in _codes(issues)
+
+
+def test_a_load_jlink_exits_zero_on_still_names_the_jlink_lines(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=ISSUE_1610_LOAD + "Script processing completed.\n")
+    rc, data, issues, _l, _s = _run(tmp_path)
+    message = data["entries"][0]["message"]
+    assert rc == 1 and _codes(issues)[:2] == ["flash.ram-failed", "flash.ram-reset-fallback"]
+    assert "Writing target memory failed. | cannot confirm the load" in message
+
+
+def test_a_successful_load_with_a_fallback_warns_and_still_exits_zero(tmp_path, monkeypatch):
+    """Whether such a run should fail is decided elsewhere; this pins that #1610's
+    reporting did not change it."""
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace(
+        "Downloading file...\n", "Downloading file...\n" + _PIN_FALLBACK))
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    assert data["entries"][0]["jlink"]["resetFallbacks"]["resetPin"] == 1
+    assert {"flash.ram-reset-fallback", "flash.jlink-reset-unconfirmed"} <= set(_codes(issues))
+
+
+def test_a_fallback_in_the_core_check_is_reported_when_the_check_refuses(tmp_path, monkeypatch):
+    _jl, (rc, data, issues, _l, _s) = _check_run(
+        tmp_path, monkeypatch, _UNDER_RESET + "Cannot connect to target.\n")
+    assert rc == 1 and _codes(issues)[:2] == [
+        "flash.ram-core-unconfirmed", "flash.ram-reset-fallback"]
+    assert data["entries"][0]["jlink"]["resetFallbacks"] == {
+        "resetPin": 0, "connectUnderReset": 1, "sessions": ["coreCheck"],
+    }
+
+
+def test_the_attach_marker_reads_both_jlink_wordings():
+    for line in ("Failed to attach to CPU. Trying connect under reset.", _UNDER_RESET.strip()):
+        assert ram_run.attach_reset_marker(f"x\n  {line}\ny") == line
+    assert ram_run.attach_reset_marker(CLEAN_LOAD) is None

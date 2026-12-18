@@ -2250,8 +2250,16 @@
       "status": "reserved",
       "severity": "warning",
       "consumer": "none",
-      "emittedBy": "python/tan/commands/flash_cmd.py",
+      "emittedBy": "python/tan/commands/flash_ram.py",
       "note": "Added closing tan-cli#1436. EMISSION CONDITION: `tan flash --ram --watch` ran, but the J-Link transcript carries no mem32 dump for some scheduled samples, so those data.watch[] entries have `values: null`. A WARNING: the image is running and the remaining samples are valid; when NO sample returned data the message says so. Note --watch reads are read-only on memory, but a register read (FIFO, clear-on-read, clock-gated block) may have side effects. Sample times are the scheduled Sleep offsets, not measurements. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-reset-fallback",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram.py",
+      "note": "tan-cli#1610. EMISSION CONDITION: a `tan flash --ram` J-Link session (core check, load or console read) printed J-Link's own reset fallback: `Using fallback: Reset pin` or `connect under reset` (e.g. `Attach to CPU failed. Executing connect under reset.`). Either can pulse nRESET; J-Link does it on its own when its CPU reset or attach fails. The message gives the number of each and the sessions (also data.entries[].jlink.resetFallbacks). Raised whether the run succeeded or failed, after the entry's own error; never changes the exit code. DISTINCT from flash.jlink-reset-unconfirmed, which is raised only for a run that succeeded and says the reset may not have landed, and from probe.connect-under-reset, which is the `tan probe` counterpart. The DPIDR preflight session is not covered. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-failed",

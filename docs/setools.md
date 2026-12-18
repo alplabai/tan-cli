@@ -567,6 +567,15 @@ message says the load only worked through a J-Link fallback. The words read and 
 proven (the image is on the board and the device was reset), whatever fails afterwards; it is
 absent when the entry failed before that point.
 
+`jlink.resetFailures` is also set when the run fails (tan-cli#1610). When J-Link falls back on
+its own to the reset pin (`Using fallback: Reset pin`) or to connect-under-reset, either of
+which can pulse nRESET, `jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
+and the `sessions` they happened in: `coreCheck`, `load`, `consoleRead`) and the
+`flash.ram-reset-fallback` warning reports them, on success and on failure. A failed load
+session's `flash.ram-failed` message lists J-Link's own error lines with counts before the
+output tail, and says when the fallback reset the target and the load session did not
+complete. The DPIDR preflight session is not counted.
+
 A stale alp-sdk checkout whose SoM presets are `schema_version: 1` now says so
 (`unsupported SoM preset schema_version 1 (tan needs 2) -- update alp-sdk`) wherever
 tan cannot read SoC metadata: the `--ram` aperture refusal and the `tan debug-config`

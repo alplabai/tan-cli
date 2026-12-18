@@ -647,6 +647,59 @@ def trouble_markers(transcript: str) -> tuple[str, ...]:
     """Every halt/reset-trouble marker present in `transcript`, in marker order."""
     return tuple(m for m in RAM_RUN_TROUBLE_MARKERS if m in transcript)
 
+
+#: J-Link's fallbacks that reset the target without tan asking (tan-cli#1606, #1610).
+#: Matched case-insensitively: V9.74 words the second one `Trying connect under reset`
+#: and `Executing connect under reset`.
+_RESET_PIN_FALLBACK = "using fallback: reset pin"
+_CONNECT_UNDER_RESET = "connect under reset"
+#: The J-Link lines that explain a failed load session (tan-cli#1610).
+_LOAD_FAILURE_MARKERS = (
+    "s_reset_st never gets set",
+    _RESET_PIN_FALLBACK,
+    "attach to cpu failed",
+    _CONNECT_UNDER_RESET,
+    "writing target memory failed",
+)
+
+
+def attach_reset_marker(transcript: str) -> str | None:
+    """J-Link's own line saying it fell back to connect-under-reset, or `None`."""
+    for line in transcript.splitlines():
+        if _CONNECT_UNDER_RESET in line.lower():
+            return line.strip()
+    return None
+
+
+def reset_fallbacks(transcript: str) -> dict[str, int]:
+    """How many lines report each J-Link reset fallback."""
+    lines = transcript.lower().splitlines()
+    return {
+        "resetPin": sum(_RESET_PIN_FALLBACK in ln for ln in lines),
+        "connectUnderReset": sum(_CONNECT_UNDER_RESET in ln for ln in lines),
+    }
+
+
+def describe_fallbacks(counts: dict) -> str:
+    """`reset pin x4, connect under reset x6`; empty when neither happened."""
+    named = (("reset pin", "resetPin"), ("connect under reset", "connectUnderReset"))
+    return ", ".join(f"{label} x{counts[key]}" for label, key in named if counts.get(key))
+
+
+def split_load_failure(lines: Sequence[str]) -> tuple[list[str], list[str]]:
+    """`(explaining, rest)`: the lines that carry a load-failure marker, one per marker
+    combination in order of appearance with ` (xN)` when repeated, and every other line."""
+    seen: dict[tuple[str, ...], list] = {}
+    rest: list[str] = []
+    for line in lines:
+        key = tuple(m for m in _LOAD_FAILURE_MARKERS if m in line.lower())
+        if key:
+            seen.setdefault(key, [line.strip(), 0])[1] += 1
+        else:
+            rest.append(line)
+    return [f"{text} (x{n})" if n > 1 else text for text, n in seen.values()], rest
+
+
 _MEM32_LINE = re.compile(r"^([0-9A-Fa-f]{8}) = ((?:[0-9A-Fa-f]{8}(?:\s+|$))+)$")
 
 

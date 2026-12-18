@@ -4980,7 +4980,7 @@ def _run(
 
             rc, entry, lines = run_raw_entry(target, ctx)
         elif ram:
-            from tan.commands.flash_ram import run_ram_entry
+            from tan.commands.flash_ram import ram_warnings, run_ram_entry
 
             rc, entry, lines = run_ram_entry(target, ctx)
         else:
@@ -5120,9 +5120,8 @@ def _run(
                     issues.append(Issue("flash.runner-setup-warnings", "warning", note))
             else:
                 issues.append(Issue("flash.entry-failed", "error", entry.message))
-        if entry.ram_watch_incomplete:
-            text_lines.append(entry.ram_watch_incomplete)
-            issues.append(Issue("flash.ram-watch-incomplete", "warning", entry.ram_watch_incomplete))
+        if ram:  # after the entry's own error, so `issues[0]` stays the failure
+            text_lines.extend(ram_warnings(entry, issues))
         if entry.ram_console_missing:
             message = (
                 f"{entry.id}: --ram-console asked for the RAM console but this ELF has no "
