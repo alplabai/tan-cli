@@ -1476,7 +1476,11 @@ from tests.conftest import sdk_root
 #: dev against `a70eec74`; this re-sync moves the pin to alp-sdk#3165's merge `3dd74f6e0`,
 #: which carries it, so the `gen_board_header.py` hand-port row graduated too. The proposal
 #: bot PR #1594 targeted `153c4c8f`; nothing planner-relevant lies between `3dd74f6e0` and it.
-PINNED_SDK_COMMIT = "3dd74f6e073735591c712335afd16f62c80538a9"  # alp-sdk dev -- tan-cli#1593 re-sync
+#:
+#: tan-cli#1593 then moved both pins on to alp-sdk `v0.19.0-rc1` (`94725ffb1`): no
+#: `scripts/alp_orchestrate/` file and no tracked hand-port source changed since `3dd74f6e0`
+#: (`planner_resync.py --to 94725ffb1` reports up to date), so no hash moved.
+PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -2579,7 +2583,7 @@ PINNED_HASHES: dict[str, str] = {
 #: `scripts/alp_project_emit/dts.py` -> `tan/planner/project_emit/dts.py`:
 #: `_parse_board_macros` drops `#ifdef ALP_<BOARD>_HW_REV_<REV>` ... `#endif`
 #: blocks so only the un-guarded base routes are read.
-HAND_PORT_PINNED_SDK_COMMIT = "3dd74f6e073735591c712335afd16f62c80538a9"  # alp-sdk dev -- tan-cli#1593 hand-ports
+HAND_PORT_PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 hand-ports
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
