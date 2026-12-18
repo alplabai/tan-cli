@@ -1458,9 +1458,9 @@ from tests.conftest import sdk_root
 #: past `65b7c5a64` sees both files change; that delta is already here, except
 #: upstream's `from board_designator import ...`, which tan replaces with the
 #: inline hand-port (see HAND_PORT_AHEAD_OF_PIN). The same re-sync (tan-cli
-#: #1598) MUST delete `_HW_REV_DEFAULT_WARNING`/`_unexpected_stderr` in
-#: `tests/parity/test_planner_emit_parity.py` and restore
-#: `proc.stderr.strip() == ""` there: past `65b7c5a64` every example sets
+#: #1598) MUST delete `tests/parity/_hw_rev_default_stderr.py` and restore
+#: an empty-stderr check at every `unexpected_stderr` call site (the parity
+#: and validate tests): past `65b7c5a64` every example sets
 #: `hw_rev: r2`, so nothing should print the warning
 #: (`test_the_hw_rev_default_stderr_allowance_is_still_needed` enforces it).
 PINNED_SDK_COMMIT = "a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7"  # alp-sdk dev -- tan-cli#1585 re-sync

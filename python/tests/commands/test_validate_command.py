@@ -58,6 +58,7 @@ from tan.commands import sdk_cmd, validate_cmd
 from tan.exit_codes import ExitCode
 from tan.version import TAN_VERSION
 from tests.conftest import sdk_root
+from tests.parity._hw_rev_default_stderr import unexpected_stderr
 
 runner = CliRunner()
 
@@ -1779,8 +1780,11 @@ def test_a_real_sdk_backed_board_passes_without_offline(tmp_path, monkeypatch):
     result = runner.invoke(app, ["validate", "--sdk-root", str(SDK), "--format", "json"])
 
     assert result.exit_code == int(ExitCode.SUCCESS), result.output
-    # The envelope contract is stdout; `result.output` also interleaves stderr.
+    # The envelope contract is stdout; stderr may carry the hw_rev-default
+    # warning line and nothing else (tan-cli#1600).
     spawned = json.loads(result.stdout)
+    assert "WARNING" not in result.stdout
+    assert unexpected_stderr(result.stderr) == "", result.stderr
     assert spawned["ok"] is True
     assert spawned["data"]["outcome"] == "clean"
     assert spawned["issues"] == []
