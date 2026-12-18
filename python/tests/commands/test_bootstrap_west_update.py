@@ -61,6 +61,10 @@ def test_an_unknown_cause_in_text_mode_is_retried_and_stays_a_failure(waits):
     f"{ACCESS}The requested URL returned error: 403",
     f"{ACCESS}The requested URL returned error: 404",
     f"{ACCESS}SSL certificate problem: unable to get local issuer certificate",
+    f"{ACCESS}CONNECT tunnel failed, response 407",
+    "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403",
+    "warning: unable to access '/home/u/.config/git/attributes': Permission denied"
+    " | fatal: couldn't find remote ref 0123abc",
     "error: unable to write file x.c: No space left on device",
     "failed to launch /venv/bin/west: [Errno 2] No such file or directory",
     "/venv/bin/west did not finish within 3600s and was killed",
@@ -78,6 +82,8 @@ def test_an_error_another_attempt_cannot_fix_is_not_retried(waits, detail):
     f"{ACCESS}GnuTLS, handshake failed: The TLS connection was non-properly terminated.",
     f"{ACCESS}Empty reply from server",
     f"{ACCESS}end of response with 4970 bytes missing",
+    # The repository's own name must not look like a certificate error.
+    "fatal: unable to access 'https://github.com/a/mbedtls-certificate/': Connection timed out",
     # Known forms, not reproduced.
     f"{ACCESS}Could not resolve host: github.com",
     f"{ACCESS}The requested URL returned error: 429",

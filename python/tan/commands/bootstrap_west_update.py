@@ -17,12 +17,17 @@ from collections.abc import Callable
 WEST_UPDATE_ATTEMPTS = 3
 WEST_UPDATE_BACKOFF_S = 15
 
-#: git's prefix for every HTTP failure. The rest of the line is curl's or the TLS
-#: library's text, which differs per platform, so it is not matched by wording.
-_ACCESS_ERROR = "unable to access"
+#: Removed before matching, so a repository's name is never read as an error.
+_QUOTED_URL = re.compile(r"'https?://[^']*'")
 
-#: The access errors a second attempt cannot fix: 4xx except 429, and certificates.
-_PERMANENT_ACCESS_ERROR = re.compile(r"returned error: 4(?!29)|certificate")
+#: git's prefix for every HTTP failure, as `_QUOTED_URL` leaves it (git says the
+#: same of an unreadable local file). The rest of the line is curl's or the TLS
+#: library's text, which differs per platform, so it is not matched by wording.
+_ACCESS_ERROR = "unable to access <url>"
+
+#: What a second attempt cannot fix: 4xx except 429, from the server or from a
+#: proxy ("CONNECT tunnel failed, response 407"), and certificates.
+_PERMANENT_ERROR = re.compile(r"(?:returned error:|response) 4(?!29)|certificate")
 
 #: A connection that broke off outside that prefix, lower case.
 _TRANSPORT_ERRORS = (
@@ -52,9 +57,10 @@ def _is_download_failure(line: str) -> bool:
     # git's checkout notice quotes a commit subject, which can say anything.
     if line.startswith("head is now at "):
         return False
-    if _ACCESS_ERROR in line:
-        return _PERMANENT_ACCESS_ERROR.search(line) is None
-    return any(error in line for error in _TRANSPORT_ERRORS)
+    line = _QUOTED_URL.sub("<url>", line)
+    if _PERMANENT_ERROR.search(line):
+        return False
+    return _ACCESS_ERROR in line or any(error in line for error in _TRANSPORT_ERRORS)
 
 
 def worth_retrying(detail: str) -> bool:
