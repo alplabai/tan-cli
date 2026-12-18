@@ -8,7 +8,9 @@ status, a stdout and a stderr -- so `tan.commands.validate_cmd` feeds it through
 the SAME `analyze_validator_output` it always fed a spawned script's output
 through, and the exit-code map, the issue codes and the envelope shape do not
 move. `tests/parity/test_board_validator_parity.py` runs both engines over a
-fixture corpus and asserts the three values are identical.
+fixture corpus and asserts the three values are identical. One deliberate
+exception: where the script dies on a wrong type its schema pass already
+reported, this returns that finding (tan-cli#1618).
 
 Two stages, as in the script:
 

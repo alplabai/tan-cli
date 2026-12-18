@@ -19,7 +19,7 @@ import yaml
 
 from tan.commands import generate_cmd, validate_cmd
 from tan.commands.generate_cmd import ALL_EMIT_MODES, generate
-from tan.core import board_validator_run
+from tan.core import board_validator, board_validator_run
 from tan.core.board_validator_run import ValidatorRun
 from tests.planner._baremetal_support import SDK, bound_sdk_root  # noqa: F401
 
@@ -355,6 +355,24 @@ def test_a_wrong_type_that_crashes_a_later_pass_is_still_the_boards_fault(
     assert "ALP-B004" in env["issues"][0]["message"], env["issues"]
     assert _files(project) == ["board.yaml"]
     assert _alp_project_status(board, "carrier-netlist", tmp_path / "theirs") != 0
+
+
+@needs_sdk
+def test_a_crash_on_a_valid_board_is_never_reported_as_clean(
+    bound_sdk_root, tmp_path, monkeypatch, capsys  # noqa: F811
+):
+    def crash(*_args, **_kwargs):
+        raise KeyError("new_field")
+
+    monkeypatch.setattr(board_validator, "_xref_pass", crash)
+    project = tmp_path / "project"
+    board = _camera_board(project)
+    monkeypatch.chdir(project)
+    _status, _stderr, result = validate_cmd.run_in_process_engine(str(board), SDK)
+    assert result.crashed and result.outcome == "failed"
+    code, env = _generate(capsys, sdk_root=str(SDK), target="carrier-netlist")
+    assert code == 0
+    assert [i["code"] for i in env["issues"]] == ["generate.board-not-validated"]
 
 
 @needs_sdk
