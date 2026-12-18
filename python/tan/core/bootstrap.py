@@ -1723,9 +1723,10 @@ def zephyr_requirements_hint(host: str) -> str:
         )
     if host == LINUX:
         return (
-            "On Linux this is usually `hidapi` needing native headers: `sudo apt-get "
-            "install -y pkg-config libusb-1.0-0-dev libudev-dev`, then re-run `tan "
-            "bootstrap`."
+            "On Linux this is usually a package with no prebuilt wheel (`hidapi`, "
+            "`tree-sitter-cmake`) building from source, which needs a C compiler and "
+            "native headers: `sudo apt-get install -y build-essential python3-dev "
+            "pkg-config libusb-1.0-0-dev libudev-dev`, then re-run `tan bootstrap`."
         )
     return (
         "Check the captured pip output for the real cause (often a native "
