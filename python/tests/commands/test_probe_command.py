@@ -493,6 +493,20 @@ ALLOWED = {"selectemubysn", "si", "speed", "device", "connect", "mem32", "exit",
            "swdselect", "swdreaddp"}
 
 
+def test_probe_does_not_send_the_ram_only_inhibit(env, monkeypatch):
+    """`exec InhibitConnectRetries` belongs to `tan flash --ram` alone (tan-cli#1610)."""
+    jl = FakeJlink(monkeypatch)
+    _run(env, "identify", core="m55_he", build_root=_manifest(env), attach=True)
+    _run(env, "read", "0x80010000", "4")
+    attaching = [s for s in jl.scripts if "connect" in s.split()]
+    assert attaching and not any("InhibitConnectRetries" in s for s in jl.scripts)
+    assert pp.make_preamble("123", 4000, "Cortex-M55", 0x00300000) == [
+        "SelectEmuBySN 123", "si SWD", "speed 4000", "device Cortex-M55",
+        "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000",
+        "exec CORESIGHT_SetIndexAHBAPToUse = 0", "connect",
+    ]
+
+
 def test_no_probe_script_contains_a_mutating_verb(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
     _run(env, "identify", build_root=_manifest(env))

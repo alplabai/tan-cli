@@ -1184,7 +1184,7 @@ def model(
     ),
     confirm: bool = typer.Option(
         False, "--confirm",
-        help="With live `--device`: arm the RAM-run (resets the whole device; never writes MRAM). "
+        help="With live `--device`: arm the RAM-run (replaces the running image; never writes MRAM). "
         "Armed by --confirm, ALP_FLASH_FORCE=1 or the manifest's flash_args.confirm: true.",
     ),
     probe_serial: str = typer.Option(None, "--probe-serial", metavar="SN", help="With live `--device`: J-Link serial."),

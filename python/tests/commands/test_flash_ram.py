@@ -5,6 +5,7 @@ No hardware: `_spawn_jlink` is a stub J-Link, and the ELF is a tiny fixture buil
 here with `struct`."""
 from __future__ import annotations
 
+import hashlib
 import os
 import struct
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tan.commands import flash_cmd, flash_ram
-from tan.core import ram_run
+from tan.core import ram_load_check, ram_run
 from tan.core.jlink_probe import JLinkProbe
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -23,11 +24,55 @@ SERIAL = "000999000001"
 #: What `tan flash --ram` journals for a clean load, as `J-Link>` prints it with a
 #: command script: every command echoed, `loadbin` answering O.K., the memory-map banner
 #: after `go`.
+#: The register dump `halt` and `Regs` print, from the 2026-12-18 bench log of a load over a
+#: running blink (JLinkExe V9.74, E1M-AEN803 M55-HE), FP registers left out.
+HALT_DUMP = """PC = 00011A56, CycleCnt = 112A957A
+R0 = 20002E90, R1 = 00000000, R2 = 00000000, R3 = 00000000
+R4 = 00000001, R5 = 00016575, R6 = 20002E90, R7 = 00000000
+R8 = 00000000, R9 = 00000008, R10= 00000000, R11= 00000000
+R12= AAAAAAAA
+SP(R13)= 20009EA0, MSP= 20009D88, PSP= 20009EA0, R14(LR) = 00016585
+XPSR = 41000000: APSR = nZcvq, EPSR = 01000000, IPSR = 000 (NoException)
+CFBP = 02000001, CONTROL = 02, FAULTMASK = 00, BASEPRI = 00, PRIMASK = 01
+MSPLIM = 20009588
+PSPLIM = 20009D88
+
+Security extension regs:
+MSP_S = 20009D88, MSP_NS = FFFFFFFC
+MSPLIM_S = 20009588, MSPLIM_NS = 00000000
+PSP_S = 20009EA0, PSP_NS = FFFFFFFC
+PSPLIM_S = 20009D88, PSPLIM_NS = 00000000
+CONTROL_S  = 02, FAULTMASK_S  = 00, BASEPRI_S  = 00, PRIMASK_S  = 01
+CONTROL_NS = 00, FAULTMASK_NS = 00, BASEPRI_NS = 00, PRIMASK_NS = 00
+
+"""
+NVIC_WORDS = [base + 4 * i for base in (0xE000E180, 0xE000E280) for i in range(16)]
+#: The answers to the writes below are those of the bench log extra-20261218T200836Z (same
+#: board), with the stack pointer of the image as a parameter.
+_STACK = "J-Link>WReg CONTROL_S 0x00000000\nCONTROL_S = 00000000\nJ-Link>WReg MSP_S 0x{0}\nMSP_S = {0}\n"
+_CORE = (
+    "J-Link>w4 0xE000E010 0x0\nWriting 00000000 -> E000E010\n"
+    "J-Link>w4 0xE000ED04 0x0A000000\nWriting 0A000000 -> E000ED04\n"
+    "J-Link>w4 0xE000ED94 0x0\nWriting 00000000 -> E000ED94\n"
+)
+_XPSR = "J-Link>WReg XPSR 0x01000000\nXPSR = 01000000\n"
+#: The answers are the bench logs', with this file's fixture image in place of blink.
 CLEAN_LOAD = (
     "Found Cortex-M55 r1p0, Little endian.\n"
-    "J-Link>halt\nJ-Link>loadbin /tmp/tan-ram-x/image.bin 0x0\nDownloading file...\nO.K.\n"
-    "J-Link>setpc 0x100\nJ-Link>go\nMemory map 'after startup completion point' is active\n"
-    "Script processing completed.\n"
+    f"J-Link>halt\n{HALT_DUMP}J-Link>Regs\n{HALT_DUMP}"
+    "J-Link>WReg MSPLIM_S 0x00000000\nMSPLIM_S = 00000000\n"
+    "J-Link>WReg PSPLIM_S 0x00000000\nPSPLIM_S = 00000000\n"
+    "J-Link>RReg MSPLIM_S\nMSPLIM_S = 0x00000000\n"
+    "J-Link>RReg PSPLIM_S\nPSPLIM_S = 0x00000000\n"
+    + _STACK.format("20003000")
+    + "".join(f"J-Link>w4 0x{a:08X} 0xFFFFFFFF\nWriting FFFFFFFF -> {a:08X}\n" for a in NVIC_WORDS)
+    + _CORE
+    + "J-Link>loadbin /tmp/tan-ram-x/image.bin 0x0, noreset\n"
+    "'loadbin': Skipping reset & halt of MCU before download.\nDownloading file...\nO.K.\n"
+    "J-Link>mem32 0x0, 0x2\n00000000 = 20003000 00000101 \n"
+    "J-Link>setpc 0x100\n" + _XPSR
+    + "J-Link>go\nMemory map 'after startup completion point' is active\n"
+    "J-Link>exit\n\nScript processing completed.\n"
 )
 ITCM_WORDS = (0x20003000, 0x00000101, 0x00000105, 0x00000109)
 OTHER_WORDS = (0xDEADBEEF, 0x0, 0x0, 0x0)
@@ -271,7 +316,13 @@ def test_the_scripts_are_the_proven_recipe_and_hold_no_mram_address():
     load = ram_run.load_script(pre, "/t/image.bin", image).splitlines()
     assert load == [
         f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55", "connect",
-        "halt", "loadbin /t/image.bin 0x0", "setpc 0x100", "go", "exit",
+        "halt", "Regs",
+        "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
+        "WReg CONTROL_S 0x00000000", "WReg MSP_S 0x20003000",
+        *(f"w4 0x{a:08X} 0xFFFFFFFF" for a in NVIC_WORDS),
+        "w4 0xE000E010 0x0", "w4 0xE000ED04 0x0A000000", "w4 0xE000ED94 0x0",
+        "loadbin /t/image.bin 0x0, noreset", "mem32 0x0, 0x2", "setpc 0x100",
+        "WReg XPSR 0x01000000", "go", "exit",
     ]
     read = ram_run.read_script(pre, 0x20001000, 0x10000 + 8).splitlines()
     assert read[-1] == "exit"
@@ -325,7 +376,7 @@ def test_a_ram_run_loads_runs_and_reports_the_console(tmp_path, monkeypatch):
     assert "halt" in load and "setpc 0x100" in load and "go" in load
     # The ONLY path in the script is tan's staged copy, never the project artefact.
     loadbin = next(l for l in load if l.startswith("loadbin "))
-    assert "/tan-ram-" in loadbin and loadbin.endswith("/image.bin 0x0")
+    assert "/tan-ram-" in loadbin and loadbin.endswith("/image.bin 0x0, noreset")
     assert str(tmp_path / "build") not in loadbin
     assert not Path(entry["ram"]["stagedImage"]).exists()  # removed with the entry
     assert all(e == stub for e in jl.exes)
@@ -535,7 +586,8 @@ def test_ram_run_needs_confirm_like_any_write(tmp_path, monkeypatch):
     assert rc == 1 and jl.scripts == []  # exit non-zero, nothing spawned
     entry = data["entries"][0]
     assert entry["status"] == "planned" and "--confirm was not given" in entry["message"]
-    assert "AIRCR.SYSRESETREQ" in entry["message"] and "Secure Enclave" in entry["message"]
+    assert "replaces the running image" in entry["message"]
+    assert "resets nothing" in entry["message"] and "SYSRESETREQ" not in entry["message"]
     assert "flash.confirm-required" in _codes(issues)
     assert "flash.nothing-flashed" in _codes(issues)
     # --dry-run is unaffected; the manifest key arms it too.
@@ -655,6 +707,9 @@ def test_a_transcript_that_does_not_prove_the_load_is_refused():
     # Echoed but no O.K.
     no_ok = clean.replace("O.K.\n", "")
     assert "did not report 'O.K.'" in ram_run.check_session(no_ok, loadbin=True)
+    # A failed write next to an O.K. (tan-cli#1610).
+    both = clean.replace("O.K.\n", "Writing target memory failed.\nO.K.\n")
+    assert "Writing target memory failed" in ram_run.check_session(both, loadbin=True)
     # A rejected setpc / go.
     bad_setpc = clean.replace("J-Link>setpc 0x100\n", "J-Link>setpc 0x100\nERROR: no\n")
     assert "setpc was rejected" in ram_run.check_session(bad_setpc, loadbin=True)
@@ -862,8 +917,8 @@ def test_assume_he_without_ram_is_a_usage_error(tmp_path):
     assert result.exit_code != 0
 
 
-def test_halt_and_reset_trouble_is_surfaced_like_flow_d(tmp_path, monkeypatch):
-    """Bench round 8: a load that only worked through J-Link's fallback chain is reported."""
+def test_halt_and_reset_trouble_in_the_load_fails_the_run(tmp_path, monkeypatch):
+    """Bench round 8 reported it as a warning; since tan-cli#1610 the load must not reset."""
     trouble = CLEAN_LOAD.replace(
         "J-Link>halt\n",
         "J-Link>halt\nWARNING: CPU could not be halted\nSYSRESETREQ has confused core. "
@@ -872,14 +927,13 @@ def test_halt_and_reset_trouble_is_surfaced_like_flow_d(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     FakeJlink(monkeypatch, load_out=trouble)
     rc, data, issues, lines, _s = _run(tmp_path)
-    assert rc == 0, (data, issues)
+    assert rc == 1, (data, issues)
     entry = data["entries"][0]
     assert entry["jlink"]["resetFailures"] == [
         "CPU could not be halted", "SYSRESETREQ has confused core",
     ]
-    assert "only worked through a J-Link fallback" in entry["message"]
-    warn = [i for i in issues if i.code == "flash.jlink-reset-unconfirmed"]
-    assert warn and warn[0].severity == "warning" and "CPU could not be halted" in warn[0].message
+    assert "which must not reset the target: `WARNING: CPU could not be halted`" in entry["message"]
+    assert _codes(issues) == ["flash.ram-failed"]
     # A clean load reports none.
     _setup(tmp_path, monkeypatch)
     FakeJlink(monkeypatch)
@@ -1189,7 +1243,7 @@ def test_the_default_load_script_has_no_sleep_and_waits_before_the_read(tmp_path
     rc, data, _i, _l, _s = _run(tmp_path, ram_console=True, ram_wait=2.5)
     assert rc == 0
     load = _load_lines(jl)
-    assert load[-3:] == ["setpc 0x100", "go", "exit"] and not any(l.startswith("Sleep") for l in load)
+    assert load[-4:] == ["setpc 0x100", "WReg XPSR 0x01000000", "go", "exit"] and not any(l.startswith("Sleep") for l in load)
     assert sleeps == [2.5]
     assert data["entries"][0]["ram"]["holdSession"] is False
 
@@ -1203,8 +1257,9 @@ def test_the_hold_load_script_sleeps_after_go_and_the_read_does_not_wait(tmp_pat
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True, ram_wait=2.5)
     assert rc == 0, (data, issues)
     load = _load_lines(jl)
-    assert load[-4:] == ["setpc 0x100", "go", "Sleep 2500", "exit"]
-    assert not any("DEMCR" in l.upper() or "0XE000" in l.upper() for l in load)
+    assert load[-5:] == ["setpc 0x100", "WReg XPSR 0x01000000", "go", "Sleep 2500", "exit"]
+    assert not any("DEMCR" in l.upper() for l in load)
+    assert not any("0XE000" in l.upper() for l in load[load.index("go"):])  # NVIC clears precede it
     assert sleeps == []  # no second wait before the reread
     assert [jl.kind(s) for s in jl.scripts] == ["check", "load", "read"]
     entry = data["entries"][0]
@@ -1382,3 +1437,445 @@ def test_the_real_loader_reports_the_silicon_from_the_same_walk(tmp_path, monkey
     out: list[str] = []
     flash_ram._load_apertures(types.SimpleNamespace(sdk_root=str(tmp_path), sku="S"), "m55_he", out)
     assert out == ["alif:ensemble:e8"] and calls == ["S"]
+
+
+# ── J-Link's reset fallbacks (tan-cli#1610) ─────────────────────────────────
+
+_PIN_FALLBACK = (
+    "CPU may have not been reset (DHCSR.S_RESET_ST never gets set). Using fallback: Reset pin\n"
+)
+_UNDER_RESET = "Attach to CPU failed. Executing connect under reset.\n"
+_BY_PIN = (
+    "Reset: Reset device via reset pin\n"
+    "Reset: VC_CORERESET did not halt CPU. (Debug logic also reset by reset pin?).\n"
+)
+_NO_CORE = "Could not find core in Coresight setup\nWARNING: CPU could not be halted\n"
+#: The failed load of the script tan sent before #1610, ABRIDGED from the 2026-12-18 bench
+#: log (tan on E1M-AEN803, JLinkExe V9.74, rc 1): the reset lines in their real order and
+#: number, the AP scans between them left out.
+ISSUE_1610_LOAD = (
+    _connect_banner()
+    + f"J-Link>halt\n{HALT_DUMP}"
+    + "J-Link>loadbin /tmp/tan-ram-x/image.bin 0x0\n"
+    + "'loadbin': Performing implicit reset & halt of MCU.\n"
+    + "Reset: Reset device via AIRCR.SYSRESETREQ.\n"
+    + "Reset: CPU may have not been reset (DHCSR.S_RESET_ST never gets set).\n"
+    + "Reset: Using fallback: Reset pin.\n" + _BY_PIN + _UNDER_RESET + _NO_CORE
+    + _BY_PIN + _UNDER_RESET + _NO_CORE
+    + "Reset: Failed. Toggling reset pin and trying reset strategy again.\n" + _UNDER_RESET
+    + "Reset: SYSRESETREQ has confused core.\n" + _UNDER_RESET
+    + "Reset: Using fallback: VECTRESET.\nReset: VECTRESET has confused core.\n"
+    + "Reset: Using fallback: Reset pin.\n" + _BY_PIN + _UNDER_RESET + _NO_CORE
+    + _BY_PIN + _UNDER_RESET + _NO_CORE
+    + "****** Error: Failed to halt CPU.\n"
+    + "Downloading file [/tmp/tan-ram-x/image.bin]...\nWriting target memory failed.\n"
+    + "\nScript processing completed.\n"
+)
+#: The wrapper's stderr in the same run (its last lines).
+WRAPPER_STDERR = (
+    "jlink-run: masking foreign root hub usb4 (enumeration-stall guard)\n"
+    "jlink-run: target 3-4.1 -> /dev/bus/usb/003/004\n"
+)
+
+
+def _failing_load(monkeypatch, *, stdout=ISSUE_1610_LOAD, stderr=WRAPPER_STDERR):
+    jl = FakeJlink(monkeypatch)
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        out = real(argv, script, *a, **kw)
+        if jl.kind(script) == "load":
+            return flash_cmd._Outcome(success=False, stdout=stdout, stderr=stderr, returncode=1)
+        return out
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    return jl
+
+
+def test_a_failed_load_reports_the_jlink_lines_with_counts_then_the_stderr_tail(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _failing_load(monkeypatch)
+    rc, data, issues, lines, _s = _run(tmp_path)
+    assert rc == 1
+    # The failure stays first; the fallback warning follows it.
+    assert _codes(issues)[:2] == ["flash.ram-failed", "flash.ram-reset-fallback"]
+    entry = data["entries"][0]
+    assert entry["message"] == issues[0].message == (
+        "ram_run[m55_he]: the load session failed: "
+        "Reset: CPU may have not been reset (DHCSR.S_RESET_ST never gets set). | "
+        "Reset: Using fallback: Reset pin. (x2) | "
+        "Attach to CPU failed. Executing connect under reset. (x6) | "
+        "Writing target memory failed. | "
+        "jlink-run: masking foreign root hub usb4 (enumeration-stall guard) | "
+        "jlink-run: target 3-4.1 -> /dev/bus/usb/003/004; "
+        "the target was reset by J-Link's fallback (reset pin x5, connect under reset x6); "
+        "the image was not started and RAM may be partly written"
+    )
+    assert entry["jlink"]["resetFailures"] == [
+        "CPU could not be halted", "Could not find core", "SYSRESETREQ has confused core",
+        "Failed to halt CPU", "Reset: Failed", "CPU may have not been reset",
+    ]
+    # 4 x `via reset pin` + 1 x `Toggling reset pin`; two fallbacks announced them.
+    assert entry["jlink"]["resetFallbacks"] == {
+        "resetPin": 5, "connectUnderReset": 6, "sessions": ["load"],
+    }
+    assert "loaded" not in entry["ram"] and "started" not in entry["ram"]
+    warn = issues[1]
+    assert warn.severity == "warning" and "nRESET" in warn.message
+    assert "reset pin x5, connect under reset x6 (session: load)" in warn.message
+    assert warn.message in lines
+    assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
+
+
+def test_a_failed_load_without_stderr_does_not_repeat_the_explaining_lines(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _failing_load(monkeypatch, stderr="")
+    _rc, data, _i, _l, _s = _run(tmp_path)
+    message = data["entries"][0]["message"]
+    assert message.count("Writing target memory failed") == 1
+    assert message.count("Attach to CPU failed") == 1
+
+
+def test_a_failed_load_without_a_fallback_claims_no_reset(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _failing_load(monkeypatch, stdout="Connecting...\n", stderr="probe is busy\n")
+    rc, data, issues, _l, _s = _run(tmp_path)
+    entry = data["entries"][0]
+    assert rc == 1 and entry["message"] == "ram_run[m55_he]: the load session failed: probe is busy"
+    assert entry["jlink"]["resetFailures"] == []
+    assert entry["jlink"]["resetFallbacks"] == {
+        "resetPin": 0, "connectUnderReset": 0, "sessions": [],
+    }
+    assert "flash.ram-reset-fallback" not in _codes(issues)
+
+
+def test_a_load_jlink_exits_zero_on_still_names_the_jlink_lines(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=ISSUE_1610_LOAD)
+    rc, data, issues, _l, _s = _run(tmp_path)
+    message = data["entries"][0]["message"]
+    assert rc == 1 and _codes(issues)[:2] == ["flash.ram-failed", "flash.ram-reset-fallback"]
+    assert "Writing target memory failed. | cannot confirm the load" in message
+
+
+@pytest.mark.parametrize("marker", [_PIN_FALLBACK, _UNDER_RESET, "Reset: Reset device via reset pin\n"])
+def test_a_reset_in_the_load_session_fails_even_when_the_load_completed(tmp_path, monkeypatch, marker):
+    """Nothing in the load session may reset the target, so a reset there is a failure."""
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace(
+        "Downloading file...\n", "Downloading file...\n" + marker))
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1, (data, issues)
+    assert _codes(issues)[:2] == ["flash.ram-failed", "flash.ram-reset-fallback"]
+    message = data["entries"][0]["message"]
+    assert "which must not reset the target" in message
+    assert message.endswith("; the image is running in an untrusted state")
+    ram = data["entries"][0]["ram"]
+    assert ram["started"] is True and "loaded" not in ram
+
+
+@pytest.mark.parametrize("line", [
+    "'loadbin': Performing implicit reset & halt of MCU.",
+    "Reset: ARMv8M core with Security Extension enabled detected. Switch to secure domain.",
+    "Trying AIRCR.SYSRESETREQ",
+    "Using VECTRESET",
+    "CPU error (DHCSR.S_RESET_ST never gets set).",
+    *ram_run.RAM_RUN_TROUBLE_MARKERS,
+])
+def test_any_reset_line_in_the_load_session_is_a_problem(line):
+    """tan-cli#1610: not only the two fallbacks. The first two are from the failed bench log."""
+    image = ram_run.plan_ram_image(ram_run.parse_elf(make_elf()), make_bin())
+    assert ram_load_check.load_problem(CLEAN_LOAD, image) is None
+    out = CLEAN_LOAD.replace("Downloading file...\n", f"{line}\nDownloading file...\n")
+    assert f"must not reset the target: `{line}`" in ram_load_check.load_problem(out, image)
+
+
+def test_loadbin_must_say_that_it_skipped_the_reset():
+    image = ram_run.plan_ram_image(ram_run.parse_elf(make_elf()), make_bin())
+    out = CLEAN_LOAD.replace("'loadbin': Skipping reset & halt of MCU before download.\n", "")
+    assert "did not say `Skipping reset" in ram_load_check.load_problem(out, image)
+
+
+#: The load session of the 2026-12-18 bench log t2-N-1 (3 of 3 good loads) from `halt` on:
+#: FP registers left out, image path replaced. Its script did not have the writes of `_STACK`,
+#: `_CORE` and `_XPSR`, which the log extra-20261218T200836Z has in the order used below.
+BENCH_GOOD_LOAD = (
+    "J-Link>halt\n"
+    "PC = 00000ED2, CycleCnt = 00FC37A5\n"
+    "XPSR = 61000000: APSR = nZCvq, EPSR = 01000000, IPSR = 000 (NoException)\n"
+    "MSPLIM_S = 2003FE00, MSPLIM_NS = 00000000\n"
+    "CONTROL_S  = 00, FAULTMASK_S  = 00, BASEPRI_S  = 00, PRIMASK_S  = 00\n"
+    "J-Link>Regs\n"
+    "XPSR = 61000000: APSR = nZCvq, EPSR = 01000000, IPSR = 000 (NoException)\n"
+    "J-Link>WReg MSPLIM_S 0x00000000\nMSPLIM_S = 00000000\n"
+    "J-Link>WReg PSPLIM_S 0x00000000\nPSPLIM_S = 00000000\n"
+    "J-Link>RReg MSPLIM_S\nMSPLIM_S = 0x00000000\n"
+    "J-Link>RReg PSPLIM_S\nPSPLIM_S = 0x00000000\n"
+    + "".join(f"J-Link>w4 0x{a:08X} 0xFFFFFFFF\nWriting FFFFFFFF -> {a:08X}\n" for a in NVIC_WORDS)
+    + "J-Link>loadbin /t/zephyr.bin 0x0, noreset\n"
+    "'loadbin': Skipping reset & halt of MCU before download.\n"
+    "Downloading file [/t/zephyr.bin]...\nO.K.\n"
+    "J-Link>mem32 0x0, 0x2\n00000000 = 2000A2C8 000047ED \n"
+    "J-Link>setpc 0x47EC\nJ-Link>go\nMemory map 'after startup completion point' is active\n"
+    "J-Link>exit\n\nScript processing completed.\n"
+)
+
+
+def test_a_command_tan_sent_without_an_echo_is_a_problem():
+    """The good bench loads never wrote CONTROL_S, so they do not prove today's script ran."""
+    image = ram_run.RamImage(0, 0x47EC, 0x2000A2C8, 0x47ED, 64, None)
+    assert "did not run `WReg CONTROL_S 0x00000000`" in ram_load_check.load_problem(BENCH_GOOD_LOAD, image)
+    stack = _STACK.format("2000A2C8")
+    full = BENCH_GOOD_LOAD.replace("J-Link>w4 0xE000E180", stack + "J-Link>w4 0xE000E180")
+    full = full.replace("J-Link>loadbin", _CORE + "J-Link>loadbin").replace("J-Link>go", _XPSR + "J-Link>go")
+    assert ram_load_check.load_problem(full, image) is None
+    for line in (*ram_run.takeover_lines(image), ram_run.XPSR_LINE):
+        before, _, after = full.partition(f"J-Link>{line}\n")
+        assert after
+        gone = before + after.partition("\n")[2]  # the echo and its one-line answer
+        assert f"did not run `{line}`" in ram_load_check.load_problem(gone, image)
+
+
+_CHANGED = (
+    "; the previous firmware was halted and its registers may have been changed, "
+    "`tan reset` restores the board"
+)
+
+
+def test_the_target_state_follows_the_transcript():
+    image = ram_run.plan_ram_image(ram_run.parse_elf(make_elf()), make_bin())
+
+    def state(text):
+        return ram_load_check.target_state(text, image)
+
+    assert state("probe is busy\n") == ""
+    assert state(CLEAN_LOAD) == "the image is running in an untrusted state"
+    no_go = CLEAN_LOAD.replace("J-Link>go\n", "")
+    assert state(no_go) == f"the image was not started and RAM may be partly written{_CHANGED}"
+    # The script of that log had no register writes.
+    assert state(ISSUE_1610_LOAD) == "the image was not started and RAM may be partly written"
+    before_load = CLEAN_LOAD.partition("J-Link>loadbin")[0] + "Script processing completed.\n"
+    assert state(before_load) == f"the image was not started{_CHANGED}"
+    before_writes = CLEAN_LOAD.partition("J-Link>WReg")[0] + "Script processing completed.\n"
+    assert state(before_writes) == "the image was not started"
+    killed = CLEAN_LOAD.partition("J-Link>setpc")[0]
+    assert state(killed) == (
+        f"the transcript stops before the start and RAM may be partly written{_CHANGED}")
+    killed_in_writes = CLEAN_LOAD.partition("J-Link>loadbin")[0]
+    assert state(killed_in_writes) == f"the transcript stops before the start{_CHANGED}"
+    killed_before_writes = CLEAN_LOAD.partition("J-Link>WReg")[0]
+    assert state(killed_before_writes) == "the transcript stops before the start"
+    maybe = "`go` was sent, so the core may be running in an untrusted state"
+    assert state(CLEAN_LOAD.replace("O.K.\n", "Writing target memory failed.\nO.K.\n")) == maybe
+    assert state(CLEAN_LOAD.replace("= 20003000 00000101", "= 20040000 00000B59")) == maybe
+    assert state(CLEAN_LOAD.partition("J-Link>go\n")[0] + "J-Link>go\n") == maybe
+
+
+_GO_CUT = CLEAN_LOAD.partition("J-Link>go\n")[0] + "J-Link>go\n"
+
+
+@pytest.mark.parametrize("stdout,started", [
+    (_GO_CUT, False),
+    (_GO_CUT + "Memory map 'after startup completion point' is active\n", True),
+    (_GO_CUT + "J-Link>exit\n", True),
+])
+@pytest.mark.parametrize("stderr", ["", WRAPPER_STDERR])
+def test_a_start_needs_an_answer_after_go_in_stdout(tmp_path, monkeypatch, stdout, started, stderr):
+    """J-Link killed around `go`: the echo proves nothing, and stderr is not its answer."""
+    _setup(tmp_path, monkeypatch)
+    _failing_load(monkeypatch, stdout=stdout, stderr=stderr)
+    rc, data, _i, _l, _s = _run(tmp_path)
+    entry = data["entries"][0]
+    assert rc == 1 and entry["ram"].get("started", False) is started
+    assert entry["message"].endswith(
+        "; the image is running in an untrusted state" if started
+        else "; `go` was sent, so the core may be running in an untrusted state")
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_an_active_exception_is_named_before_another_failed_check(tmp_path, monkeypatch, success):
+    """An exception can spoil the XPSR answer; the `tan reset` advice must still be there."""
+    out = CLEAN_LOAD.replace("IPSR = 000 (NoException)", "IPSR = 00F (SysTick)").replace(
+        "XPSR = 01000000\n", "XPSR = 0100000F\n")
+    _setup(tmp_path, monkeypatch)
+    if success:
+        FakeJlink(monkeypatch, load_out=out)
+    else:
+        _failing_load(monkeypatch, stdout=out)
+    rc, data, _i, _l, _s = _run(tmp_path)
+    message = data["entries"][0]["message"]
+    assert rc == 1 and "did not confirm `WReg XPSR 0x01000000`: XPSR = 0100000F" in message
+    assert message.index("IPSR = 00F") < message.index("`tan reset`") < message.index("did not confirm")
+
+
+def test_the_load_script_is_the_one_the_bench_ran():
+    """The sha256 is that of the script d870ffc40 generates for the blink image. A change
+    here means that the recipe needs a new bench run."""
+    image = ram_run.RamImage(0, 0x47EC, 0x2000A2C8, 0x47ED, 64, None)
+    pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR, inhibit_retries=True)
+    script = ram_run.load_script(pre, "/t/image.bin", image)
+    assert hashlib.sha256(script.encode()).hexdigest() == (
+        "9053f6c5c76a2893656c77a5cd9763e48984ce067d0758704dcd93d30458c0ed")
+
+
+def test_a_failed_write_next_to_an_ok_fails_the_run(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace("O.K.\n", "Writing target memory failed.\nO.K.\n"))
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues) == ["flash.ram-failed"]
+    assert "Writing target memory failed" in data["entries"][0]["message"]
+    assert "started" not in data["entries"][0]["ram"]
+
+
+def test_a_fallback_in_the_check_or_the_console_read_only_warns(tmp_path, monkeypatch):
+    jl, (rc, data, issues, _l, _s) = _check_run(
+        tmp_path, monkeypatch, _UNDER_RESET + core_check_out())
+    assert rc == 0, (data, issues)
+    assert data["entries"][0]["jlink"]["resetFallbacks"]["sessions"] == ["coreCheck"]
+    assert "flash.ram-reset-fallback" in _codes(issues)
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        out = real(argv, script, *a, **kw)
+        if jl.kind(script) == "read":
+            out.stdout = _UNDER_RESET + out.stdout
+        return out
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 0, (data, issues)
+    assert data["entries"][0]["jlink"]["resetFallbacks"]["sessions"] == ["consoleRead"]
+    assert "flash.ram-reset-fallback" in _codes(issues)
+
+
+# ── the load without a reset (tan-cli#1610) ─────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "ipsr,expected",
+    [
+        ("IPSR = 00F (SysTick)", "IPSR = 00F"),  # bench log over-stuck, 2026-12-18
+        ("IPSR = 003 (HardFault)", "IPSR = 003"),
+        ("IPSR = 15D (Interrupt)", "IPSR = 15D"),
+        ("", "IPSR could not be read"),
+    ],
+)
+def test_a_core_halted_in_an_exception_fails_the_run(tmp_path, monkeypatch, ipsr, expected):
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace("IPSR = 000 (NoException)", ipsr))
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    message = data["entries"][0]["message"]
+    assert expected in message and "untrusted state" in message and "`tan reset`" in message
+    assert [jl.kind(s) for s in jl.scripts] == ["check", "load"]  # no retry, no console read
+    ram = data["entries"][0]["ram"]
+    assert "loaded" not in ram and ram["started"] is True  # it runs, but is not trusted
+
+
+def test_an_exception_in_a_session_that_never_started_the_image_says_so(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    cut = CLEAN_LOAD.replace("IPSR = 000 (NoException)", "IPSR = 003 (HardFault)").partition("O.K.\n")[0]
+    _failing_load(monkeypatch, stdout=cut + "Writing target memory failed.\n\nScript processing completed.\n")
+    rc, data, _i, _l, _s = _run(tmp_path)
+    message = data["entries"][0]["message"]
+    assert rc == 1 and "IPSR = 003" in message and "running" not in message
+    assert message.endswith(f"; the image was not started and RAM may be partly written{_CHANGED}")
+    assert "started" not in data["entries"][0]["ram"]
+
+
+def test_an_ipsr_printed_after_the_load_does_not_count():
+    """Only the halt BEFORE `loadbin` says what the core was doing."""
+    late = CLEAN_LOAD.replace("IPSR = 000 (NoException)", "").replace(
+        "J-Link>exit\n", "J-Link>Regs\nIPSR = 000 (NoException)\nJ-Link>exit\n")
+    assert "could not be read" in ram_load_check.exception_problem(late)
+
+
+@pytest.mark.parametrize(
+    "answer,broken,named",
+    [
+        ("MSPLIM_S = 00000000\n", "Unknown register\n", "`WReg MSPLIM_S 0x00000000`: Unknown register"),
+        ("PSPLIM_S = 0x00000000\n", "PSPLIM_S = 0x20009D88\n", "`RReg PSPLIM_S`"),
+        ("MSP_S = 20003000\n", "", "`WReg MSP_S 0x20003000`: no output"),
+        ("Writing FFFFFFFF -> E000E1BC\n", "Could not write memory.\n", "`w4 0xE000E1BC 0xFFFFFFFF`"),
+        ("Writing 0A000000 -> E000ED04\n", "", "`w4 0xE000ED04 0x0A000000`: no output"),
+        ("XPSR = 01000000\n", "XPSR = 00000000\n", "`WReg XPSR 0x01000000`: XPSR = 00000000"),
+        ("00000000 = 20003000 00000101 \n", "00000000 = 20040000 00000B59 \n", "vector table read back"),
+        ("00000000 = 20003000 00000101 \n", "Could not read memory.\n", "vector table read back"),
+    ],
+)
+def test_a_write_or_read_back_that_is_not_confirmed_fails(tmp_path, monkeypatch, answer, broken, named):
+    out = CLEAN_LOAD.replace(answer, broken)
+    assert out != CLEAN_LOAD
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=out)
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues) == ["flash.ram-failed"]
+    message = data["entries"][0]["message"]
+    ending = (
+        "; `go` was sent, so the core may be running in an untrusted state"
+        if "vector table" in named else "; the image is running in an untrusted state"
+    )
+    assert named in message and message.endswith(ending)
+    assert data["entries"][0]["ram"]["started"] is True
+
+
+def test_a_short_register_answer_is_still_the_value():
+    """J-Link prints CONTROL as two digits in its register dump."""
+    short = CLEAN_LOAD.replace("CONTROL_S = 00000000\n", "CONTROL_S = 00\n")
+    image = ram_run.plan_ram_image(ram_run.parse_elf(make_elf()), make_bin())
+    assert short != CLEAN_LOAD and ram_load_check.takeover_problem(short, image) is None
+
+
+def test_a_session_stopped_at_a_rejected_write_names_the_write(tmp_path, monkeypatch):
+    """`-ExitOnError 1` stops Commander there and exits 1; the wrapper's stderr says nothing."""
+    _setup(tmp_path, monkeypatch)
+    cut = CLEAN_LOAD.partition("J-Link>WReg CONTROL_S")[0]
+    _failing_load(monkeypatch, stdout=cut + (
+        "J-Link>WReg CONTROL_S 0x00000000\nERROR: refused\n\nScript processing completed.\n"))
+    rc, data, _i, _l, _s = _run(tmp_path)
+    message = data["entries"][0]["message"]
+    assert rc == 1 and message.endswith(f"; the image was not started{_CHANGED}")
+    assert "did not confirm `WReg CONTROL_S 0x00000000`: ERROR: refused" in message
+
+
+def test_every_ram_session_inhibits_connect_retries_before_the_pin(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    rc, *_ = _run(tmp_path, ram_console=True)
+    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["check", "load", "read"]
+    assert all("exec InhibitConnectRetries = 1" in s.splitlines() for s in jl.scripts)
+    pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR, inhibit_retries=True)
+    assert pre == [
+        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
+        "exec InhibitConnectRetries = 1",
+        "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000",
+        "exec CORESIGHT_SetIndexAHBAPToUse = 0", "connect",
+    ]
+
+
+def test_the_vector_table_read_is_not_a_watch_sample(tmp_path, monkeypatch):
+    """The load session reads 0x0 before `go`; a watch on 0x0 must not report that read."""
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace(
+        "J-Link>exit\n", "J-Link>mem32 0x0, 0x2\n00000000 = 11111111 22222222 \nJ-Link>exit\n"))
+    rc, data, issues, _l, _s = _run(tmp_path, ram_wait=0.0, ram_watch=("0x0:2",))
+    assert rc == 0, (data, issues)
+    assert [s["values"] for s in data["watch"]] == [["0x11111111", "0x22222222"]]
+
+
+def test_a_fallback_in_the_core_check_is_reported_when_the_check_refuses(tmp_path, monkeypatch):
+    _jl, (rc, data, issues, _l, _s) = _check_run(
+        tmp_path, monkeypatch, _UNDER_RESET + "Cannot connect to target.\n")
+    assert rc == 1 and _codes(issues)[:2] == [
+        "flash.ram-core-unconfirmed", "flash.ram-reset-fallback"]
+    assert data["entries"][0]["jlink"]["resetFallbacks"] == {
+        "resetPin": 0, "connectUnderReset": 1, "sessions": ["coreCheck"],
+    }
+
+
+def test_the_attach_marker_reads_both_jlink_wordings():
+    for line in ("Failed to attach to CPU. Trying connect under reset.", _UNDER_RESET.strip()):
+        assert ram_load_check.attach_reset_marker(f"x\n  {line}\ny") == line
+    assert ram_load_check.attach_reset_marker(CLEAN_LOAD) is None

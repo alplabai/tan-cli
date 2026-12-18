@@ -55,7 +55,7 @@ zoo; `--sku` filters to a SoM), `add <id>` (add a zoo model to the project),
 <model.onnx>` / `ab <model.onnx>` (time a host reference run, or compare two
 models). `run` and `ab` take `--device` to also report the on-device tier,
 from `--capture FILE` or live (a RAM-run of the built `diagnostics.link: itcm`
-project; the live form resets the device and needs `--confirm`). Run `tan model
+project; the live form replaces the running image and needs `--confirm`). Run `tan model
 --help` for every flag.
 
 `tan clean --build-root PATH` takes the same PATH as `tan build --build-root` (the
@@ -77,7 +77,9 @@ for the MAC-weighted `computeOnNpuPctMax` figure, see
 [`docs/model-check-static-screen.md`](model-check-static-screen.md).
 
 `tan flash --ram` (AEN Flow C) loads an ITCM-linked image over J-Link and runs it
-without touching MRAM. When tan's J-Link session ends it clears `DEMCR.TRCENA`
+without touching MRAM and without a reset: peripherals keep the state the previous
+firmware left. If the core is inside an exception when tan halts it, the run fails; run
+`tan reset`, then retry (see [`docs/setools.md`](setools.md)). When tan's J-Link session ends it clears `DEMCR.TRCENA`
 (bit 24), which stops the DWT cycle counter (`CYCCNT`) and ITM trace in the
 running image about 10 ms after start, while the envelope still reports
 `ok: true`. Firmware that reads `CYCCNT` or emits trace must set `TRCENA` again

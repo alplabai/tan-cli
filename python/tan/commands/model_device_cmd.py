@@ -234,7 +234,7 @@ def run_device_run(
     built = _row(label, run.text, run, context.workspace_root)
     if isinstance(built, Issue):
         if run.flash is not None:
-            data["flash"] = run.flash  # the board WAS loaded and reset
+            data["flash"] = run.flash  # the board WAS loaded and started
         return project, sdk, data, [*run.issues, built], ExitCode.VALIDATION_FAILURE
     row, _ = built
     data["model"] = row["model"]
@@ -243,7 +243,7 @@ def run_device_run(
 
 
 def _note_loaded(data: dict, flashes: dict, role: str, flash: dict | None) -> None:
-    """Refused `ab`: report every side that had already RAM-loaded and reset the board."""
+    """Refused `ab`: report every side that had already RAM-loaded the board."""
     if flash is not None:
         flashes[role.lower()] = flash
     if flashes:
