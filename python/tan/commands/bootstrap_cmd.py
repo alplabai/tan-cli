@@ -157,6 +157,7 @@ from tan.core.bootstrap import (
 )
 from tan.commands.bootstrap_export import export_phase
 from tan.commands.bootstrap_patches import patches_phase
+from tan.commands.bootstrap_west_update import run_west_update
 from tan.core.fs_confine import resolve_confined
 from tan.core.global_flags import accept_global_flags
 from tan.core.scaffold import sdk_pointer_json, top_level_key_name
@@ -1193,11 +1194,10 @@ def west_phase(
         log.line(f"alp-sdk workspace already initialised at {workspace}")
         log.line("Running 'west update' (shallow + narrow)")
 
-    detail = runner.run(
-        _west_argv(venv, list(ws.facts.west_update_args)),
-        cwd=ws.workspace_dir,
-        extra_env=FORCE_GIT_LONG_PATHS_ENV if ws.is_windows else None,
-    )
+    update_argv = _west_argv(venv, list(ws.facts.west_update_args))
+    git_env = FORCE_GIT_LONG_PATHS_ENV if ws.is_windows else None
+    detail = run_west_update(lambda tail: runner.run(
+        update_argv, cwd=ws.workspace_dir, extra_env=git_env, tail_lines=tail), log.line)
     if detail is not None:
         return die("west update failed", detail)
 
