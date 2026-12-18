@@ -1,21 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """`clean-host.yml` reports ONE context branch protection can require (tan-cli#1392).
 
-After tan-cli#1390 the Windows and both macOS `freeze-and-smoke` legs run only
-on `merge_group`/push/dispatch, and none of those per-leg contexts is required,
-so a non-Linux freeze or smoke regression in a queued merge went red without
-blocking. `freeze-and-smoke-all` is the fix, same shape as parity.yml's
-`python-tests`: stub-pass on `pull_request`, real check everywhere else.
+No per-leg `freeze-and-smoke` context is required, so a red leg on its own
+blocks nothing. `freeze-and-smoke-all` is the fix, same shape as parity.yml's
+`python-tests`: one real check over the whole matrix, on every event.
 
 What this pins, each easy to undo by accident:
 
-1. The job always runs (`always()`), on both events a merge-queue-required
-   context must report on, and depends on BOTH `matrix-plan` and
+1. The job always runs (`always()`), on a `pull_request` and on a
+   `merge_group`, and depends on BOTH `matrix-plan` and
    `freeze-and-smoke` -- a `matrix-plan` failure skips the whole matrix, and a
    check that only read `freeze-and-smoke` would still see that (`skipped`),
    but naming both keeps the error message honest about which one broke.
-2. The stub and the real check split on exactly `pull_request`: a stub that
-   also fired on `merge_group` would make the required context vacuous.
+2. There is no stub, and the matrix behind "all legs" holds all four hosts on
+   a `pull_request` too. tan-cli#1390 cut it to Linux there, so with the merge
+   queue off the context passed with three legs never run (tan-cli#1613).
 3. The real check's shell body EXECUTES to the right exit code for every
    result GitHub can hand it -- run here through `bash`, not grepped, since
    `!= "success"` vs `= "failure"` reads alike and only the first one fails a
@@ -28,6 +27,7 @@ What this pins, each easy to undo by accident:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -43,6 +43,7 @@ AGGREGATOR = "freeze-and-smoke-all"
 REQUIRED_NAME = "clean host (freeze): all legs"
 AGGREGATOR_IF = "${{ always() && github.event_name != 'release' }}"
 GITHUB_JOB_RESULTS = ("success", "failure", "cancelled", "skipped")
+ALL_HOSTS = ["macos-15", "macos-15-intel", "ubuntu-latest", "windows-latest"]
 
 
 def _workflow() -> dict:
@@ -78,10 +79,41 @@ def test_the_aggregator_always_reports_under_its_required_name():
 
 
 def test_the_real_check_runs_on_every_event_including_pull_request():
-    # tan-cli#1524: a PR-wide stub never read the Linux leg that does run on a
-    # PR, so a red Linux freeze showed the required context green.
+    # tan-cli#1524: a PR-wide stub never read the legs that do run on a PR, so a
+    # red Linux freeze showed the required context green.
     assert not [s for s in _aggregator()["steps"] if s.get("name", "").startswith("stub pass")]
     assert "if" not in _step("verify every freeze-and-smoke leg")
+
+
+@pytest.mark.skipif(
+    shutil.which("bash") is None or shutil.which("python3") is None,
+    reason="needs bash and python3 to execute the plan step body",
+)
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push", "workflow_dispatch"])
+def test_the_plan_lists_every_host_on_every_event(event, tmp_path):
+    # tan-cli#1613. EXECUTED, not grepped: the old narrowing lived in the body.
+    jobs = _workflow()["jobs"]
+    (plan,) = jobs["matrix-plan"]["steps"]
+    output = tmp_path / "output"
+    env = {
+        **os.environ,
+        "EVENT_NAME": event,
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+
+    proc = subprocess.run(
+        ["bash", "-c", plan["run"]], env=env, capture_output=True, text=True, check=False
+    )
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    key, _, value = output.read_text(encoding="utf-8").strip().partition("=")
+    assert key == "include"
+    assert sorted(leg["os"] for leg in json.loads(value)) == ALL_HOSTS
+    # ...and the matrix consumes that list whole.
+    assert jobs["freeze-and-smoke"]["strategy"]["matrix"] == {
+        "include": "${{ fromJSON(needs.matrix-plan.outputs.include) }}"
+    }
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash to execute the step body")

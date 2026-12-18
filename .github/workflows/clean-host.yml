@@ -55,7 +55,7 @@
 #    CHOSEN: both, on different triggers.
 #      - `freeze-and-smoke` builds the freeze per-platform (exactly what
 #        `getting-started.yml` and `release.yml`'s `build` job already do), on
-#        Linux per PR and on all four hosts per merge_group/push/dispatch --
+#        all four hosts on every PR, merge_group, push and dispatch --
 #        PRE-TAG, when a defect like these six needs to be caught, before a customer
 #        ever sees the tag.
 #      - `release-asset-smoke` downloads the actual uploaded asset and runs
@@ -182,12 +182,11 @@ permissions:
   contents: read
 
 jobs:
-  # tan-cli#1390: a `pull_request` freezes on Linux only; Windows and both
-  # macOS legs run on `merge_group` (and push / dispatch). None of these
-  # contexts is branch-protection-required, so the non-Linux legs simply do not
-  # exist on a PR rather than stub-passing. A matrix `include` cannot be
-  # filtered by an expression in place, so this job holds the full list below
-  # and emits it (Linux-only on a PR) for `freeze-and-smoke` to consume.
+  # Holds the host list and emits it, whole, for `freeze-and-smoke` to consume.
+  # tan-cli#1390 cut it to Linux on a `pull_request` and left the other three
+  # legs to the merge queue; with the queue off, the required `clean host
+  # (freeze): all legs` passed on PRs that had frozen one leg of four. So no
+  # event narrows this list (tan-cli#1613).
   matrix-plan:
     if: github.event_name != 'release'
     name: "clean host (freeze): matrix plan"
@@ -221,9 +220,6 @@ jobs:
           print(json.dumps(include))
           PYEOF
           )
-          if [ "${EVENT_NAME}" = "pull_request" ]; then
-            full=$(printf '%s' "$full" | python3 -c 'import json,sys; print(json.dumps([e for e in json.load(sys.stdin) if e["os"] == "ubuntu-latest"]))')
-          fi
           echo "include=${full}" >> "$GITHUB_OUTPUT"
           echo "event ${EVENT_NAME}: ${full}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -383,14 +379,12 @@ jobs:
         run: python python/scripts/measure_startup.py --tan "$TAN_BIN"
 
   # tan-cli#1392: ONE always-reported context that branch protection can
-  # require. After #1390 the Windows and both macOS legs exist only on
-  # `merge_group`/push/dispatch, and no `freeze-and-smoke` context is required,
-  # so a non-Linux freeze or smoke regression in a queued merge went red
-  # without blocking anything. On `pull_request` the matrix holds only the
-  # Linux leg, and the real check below reads it (tan-cli#1524: a red Linux
-  # freeze used to show this required context green). Everywhere, anything but
-  # `success` from the whole matrix -- a failed, cancelled or skipped leg, or a
-  # `matrix-plan` that never produced one -- fails this job.
+  # require (and `dev` does). No per-leg `freeze-and-smoke` context is required,
+  # so without this a red leg blocks nothing. The check below has no stub on
+  # any event (tan-cli#1524), and the matrix holds all four legs on a
+  # `pull_request` too (tan-cli#1613). Anything but `success` from the whole
+  # matrix -- a failed, cancelled or skipped leg, or a `matrix-plan` that never
+  # produced one -- fails this job.
   freeze-and-smoke-all:
     needs: [matrix-plan, freeze-and-smoke]
     if: ${{ always() && github.event_name != 'release' }}
@@ -409,7 +403,7 @@ jobs:
           set -euo pipefail
           echo "matrix-plan: ${PLAN_RESULT}; freeze-and-smoke rolled-up result: ${FREEZE_RESULT}"
           if [ "${PLAN_RESULT}" != "success" ] || [ "${FREEZE_RESULT}" != "success" ]; then
-            echo "::error::clean host (freeze) did not fully pass (matrix-plan: ${PLAN_RESULT}, freeze-and-smoke: ${FREEZE_RESULT}) -- at least one leg failed, was cancelled, or the matrix was skipped. This job exists only to give branch protection one required context; reporting green here would let a queued merge land with a red Windows/macOS freeze."
+            echo "::error::clean host (freeze) did not fully pass (matrix-plan: ${PLAN_RESULT}, freeze-and-smoke: ${FREEZE_RESULT}) -- at least one leg failed, was cancelled, or the matrix was skipped. This job exists only to give branch protection one required context; reporting green here would let a PR merge with a red freeze."
             exit 1
           fi
 

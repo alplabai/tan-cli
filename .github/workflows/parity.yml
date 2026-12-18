@@ -67,7 +67,8 @@ on:
   # body on every send. Do not "tidy" it onto a feature branch only.
   repository_dispatch:
     types: [alp-sdk-planner-change]
-  # A `dev` merge queue is coming online: without this
+  # The `dev` merge queue is OFF (ruleset 20736786, disabled 2026-12-17), so
+  # nothing raises this event today. Kept so it can be re-enabled: without this
   # trigger, a queued PR would wait forever on the three required contexts
   # this file produces (`python -- pytest across python/ (ubuntu-latest|
   # windows-latest|macos-latest)`) and on `seam1 -- plan-shape parity`, none
@@ -2951,12 +2952,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # tan-cli#1390: a `pull_request` runs the Linux legs only; the Windows
-        # and macOS legs run on `merge_group` (and push / dispatch / the
-        # release.yml `workflow_call`, whose `github.event_name` is the
-        # caller's). The `python-tests` aggregator below still reports all
-        # three required contexts on a `pull_request`.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        # All three on EVERY event, `pull_request` included (tan-cli#1613).
+        # tan-cli#1390 ran only Linux on a PR and left the rest to the merge
+        # queue; with the queue off, a PR merged with neither having run. No
+        # path filter either: this suite reads `changelog.d/`, `CHANGELOG.md`,
+        # `contract/`, `.github/workflows/` and `docs/quickstart.md`, so only 1
+        # of the last 100 merged PRs could have skipped. A literal list, pinned
+        # by `test_parity_cross_os_contexts_run_on_prs.py`.
+        os: [ubuntu-latest, windows-latest, macos-latest]
         # pytest-shard is 0-INDEXED (--shard-id runs 0..num-shards-1). The
         # matrix values here ARE the --shard-id args passed below, unmodified
         # -- deliberately NOT [1,2,3,4] with a subtraction applied later,
@@ -3379,31 +3382,17 @@ jobs:
     # anything it cannot finish in 5 is stuck, not slow.
     timeout-minutes: 5
     steps:
-      # tan-cli#1390: on a `pull_request` only the Linux shards exist, so the
-      # windows/macos required contexts are reported as a stub pass. The gate
-      # is the exact event name: `merge_group`, `push`, dispatch and the
-      # release.yml `workflow_call` all fall through to the real check below,
-      # where a missing/skipped shard matrix is a failure.
-      - name: stub pass (skipped on pull_request; runs in merge_group)
-        if: ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-latest' }}
+      # No `if:` and no stub: every leg, on every event, reads the real result
+      # (tan-cli#1613).
+      - name: verify every python-tests-shard leg succeeded
         shell: bash
         env:
-          LEG_OS: ${{ matrix.os }}
+          SHARD_RESULT: ${{ needs.python-tests-shard.result }}
         run: |
           set -euo pipefail
-          msg="python-tests-shard (${LEG_OS}) skipped on pull_request; runs in merge_group"
-          echo "${msg}"
-          echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: verify every python-tests-shard leg succeeded
-        if: ${{ !(github.event_name == 'pull_request' && matrix.os != 'ubuntu-latest') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          result="${{ needs.python-tests-shard.result }}"
-          echo "python-tests-shard rolled-up result: ${result}"
-          if [ "${result}" != "success" ]; then
-            echo "::error::python-tests-shard did not report success (result: ${result}) -- at least one (os, shard) leg failed, was cancelled, or the whole matrix was skipped. This job exists only to reproduce the required-context name; treating anything but 'success' here as green would report a passing gate for a Python suite that did not fully pass."
+          echo "python-tests-shard rolled-up result: ${SHARD_RESULT}"
+          if [ "${SHARD_RESULT}" != "success" ]; then
+            echo "::error::python-tests-shard did not report success (result: ${SHARD_RESULT}) -- at least one (os, shard) leg failed, was cancelled, or the whole matrix was skipped. This job exists only to reproduce the required-context name; treating anything but 'success' here as green would report a passing gate for a Python suite that did not fully pass."
             exit 1
           fi
 

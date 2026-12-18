@@ -1328,9 +1328,9 @@ def test_the_audit_step_binds_the_merge_group_base_ref():
 
     That child inherits the job-wide environment, including
     `GITHUB_EVENT_NAME=merge_group`, but NOT the step-scoped `env:` on the
-    pytest step above it. `ci.yml` triggers on `merge_group:` and the `dev`
-    queue is live, and GitHub Actions does not populate `GITHUB_BASE_REF` for
-    that event -- so without this binding
+    pytest step above it. `ci.yml` triggers on `merge_group:` (kept while the
+    `dev` queue is off, tan-cli#1613), and GitHub Actions does not populate
+    `GITHUB_BASE_REF` for that event -- so without this binding
     `test_module_size_budget_log_append_only.py::test_the_ledger_only_ever_
     appends_since_the_prs_base` hits `BaseRefUnresolved` and fails by design.
     Re-measured on this branch merged with `dev` at `2915b209`, with
