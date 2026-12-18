@@ -1463,6 +1463,20 @@ from tests.conftest import sdk_root
 #: and validate tests): past `65b7c5a64` every example sets
 #: `hw_rev: r2`, so nothing should print the warning
 #: (`test_the_hw_rev_default_stderr_allowance_is_still_needed` enforces it).
+#:
+#: FORWARD-PORTED too (tan-cli#1601, alp-sdk#3163 at #3165's merge
+#: `3dd74f6e0`): the carrier `hw_rev:` selector and revision routes --
+#: `slugs.py`'s `_board_hw_rev_define()`, `kconfig.py`'s three emit sites
+#: (`CONFIG_COMPILER_OPT`, `_slice_local_conf`, `_slice_cmake_args`), and
+#: `loader.py`'s `check_board_hw_rev_known`/`_buildable` split plus the
+#: revision-aware `pins:` check; and, under HAND_PORT_PINNED_SDK_COMMIT, the
+#: route table/netlist (`project_emit/bom_netlist.py`) and the DTS overlay's
+#: revision `#ifdef` (`project_emit/dts.py`). Upstream reaches the helpers through
+#: `from gen_board_header import ...`; tan uses the `sdk_compat` hand-port
+#: (see HAND_PORT_AHEAD_OF_PIN). NOT ported, because the code it edits is
+#: not in tan before the alp-sdk#3136/#3137 re-sync (tan-cli#1598): the
+#: `cameras.py` camera-enable routes, `alp_cli/validator.py`'s camera
+#: `routes=` and `alp_project.py`'s `--emit zephyr-board` routes argument.
 PINNED_SDK_COMMIT = "a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7"  # alp-sdk dev -- tan-cli#1585 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
@@ -2705,15 +2719,46 @@ HAND_PORT_SOURCES: dict[str, str] = {
 #: re-sync of alp-sdk#3136/#3137 (tan-cli#1598). Verified: the sha256 below is
 #: unchanged at alp-sdk `0a4f346f2`.
 #:
+#: `scripts/gen_board_header.py` (alp-sdk#3163, tan-cli#1601): its five
+#: carrier-revision route helpers (`apply_rev_routes`, `rev_changes_routes`,
+#: `rev_selector_define`, `board_rev_selector`, `board_rev_routes`) as of
+#: alp-sdk#3165's merge `3dd74f6e0`, hand-ported INTO `tan/planner/sdk_compat.py`
+#: (same shape as above: no tan file, no HAND_PORT_SOURCES row). The rest of
+#: the script (the header generator itself) stays alp-sdk's. Unlike
+#: `board_designator.py` the file already exists at the pin, so it is also in
+#: HAND_PORT_AHEAD_OF_PIN_BASE below.
+#:
 #: `test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them` reds
-#: as soon as the bound HAND_PORT checkout carries one of these files, so the
-#: pin move cannot leave it untracked.
+#: as soon as the bound HAND_PORT checkout carries one of these files (or, for
+#: a file in HAND_PORT_AHEAD_OF_PIN_BASE, a version other than the pinned
+#: one), so the pin move cannot leave it untracked.
 HAND_PORT_AHEAD_OF_PIN: dict[str, tuple[str, str]] = {
     "scripts/board_designator.py": (
         "65b7c5a6422b9a3c26f24469ccb31dddbd734204",
         "139c673653f7e332776069855999cc9ae7346f7c9316e0e48ecfeb69b8bdd813",
     ),
+    "scripts/gen_board_header.py": (
+        "3dd74f6e073735591c712335afd16f62c80538a9",
+        "3ee9ac1694fc3e38ec440138ede9df337b7288ccc7a89edc7a7121d0f920415d",
+    ),
 }
+
+#: HAND_PORT_AHEAD_OF_PIN sources that ALREADY exist at
+#: HAND_PORT_PINNED_SDK_COMMIT: path -> the file's sha256 there. While the
+#: bound checkout still carries exactly this version, the pin has not reached
+#: the port and the graduation test passes; any other version means the pin
+#: moved. Delete the row when its source graduates.
+HAND_PORT_AHEAD_OF_PIN_BASE: dict[str, str] = {
+    "scripts/gen_board_header.py": "4d1cbc4958c619442dfe25084f1fd2c950ff34666d9586dde534cdc77e8a2933",
+}
+
+
+def test_ahead_of_pin_base_rows_are_ahead_of_pin_sources():
+    stray = set(HAND_PORT_AHEAD_OF_PIN_BASE) - set(HAND_PORT_AHEAD_OF_PIN)
+    assert not stray, (
+        f"{sorted(stray)} in HAND_PORT_AHEAD_OF_PIN_BASE but not in "
+        "HAND_PORT_AHEAD_OF_PIN; drop the stale row."
+    )
 
 
 def test_hand_ports_ahead_of_the_pin_are_not_also_pinned():
@@ -2737,6 +2782,8 @@ def test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them():
         if not upstream.is_file():
             continue
         current_hash = hashlib.sha256(upstream.read_bytes()).hexdigest()
+        if current_hash == HAND_PORT_AHEAD_OF_PIN_BASE.get(rel_path):
+            continue  # still the pinned version: the pin has not moved
         if current_hash == audited_hash:
             reached.append(
                 f"{rel_path}: unchanged since {audited_at[:9]} -- move it into "
