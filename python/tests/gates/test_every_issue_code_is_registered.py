@@ -819,7 +819,11 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # with the `FAILED`/`UNCHECKED` constants (declared below in
         # `_FORWARDER_SUFFIXES`). Without this the new file's emits were
         # invisible to the gate, which scans only the template's own file.
-        also_scan={"tan/commands/bootstrap_patches.py": 2},
+        # tan-cli#1616: `bootstrap_export.py` likewise, once, with its `FAILED`.
+        also_scan={
+            "tan/commands/bootstrap_patches.py": 2,
+            "tan/commands/bootstrap_export.py": 1,
+        },
         sites=1,
     ),
     ("tan/commands/bootstrap_cmd.py", "_refusal"): dict(
@@ -1313,6 +1317,10 @@ _FORWARDER_SUFFIXES: dict[tuple[str, str], dict] = {
     ),
     ("tan/commands/bootstrap_patches.py", "UNCHECKED"): dict(
         suffixes=frozenset({"west-patches-unchecked"}), sites=1
+    ),
+    # tan-cli#1616: `log.warn(FAILED, ...)` in bootstrap_export.py.
+    ("tan/commands/bootstrap_export.py", "FAILED"): dict(
+        suffixes=frozenset({"zephyr-export"}), sites=1
     ),
 }
 

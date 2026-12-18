@@ -1702,6 +1702,9 @@ def zephyr_requirements_hint(host: str) -> str:
     package name would repeat the exact defect this fixes, just against a
     different OS.
 
+    `hidapi` is named only as an example (tan-cli#1616): which packages are
+    installed depends on the alp-sdk version, and some do not install it.
+
     None of the three text blames "the output above"/"the output" as if a
     reader can already see it: `--format json` has no terminal output at all
     -- the caller (`pip_phase`) appends the actual captured pip tail to the
@@ -1712,20 +1715,24 @@ def zephyr_requirements_hint(host: str) -> str:
     """
     if host == WINDOWS:
         return (
-            "On Windows this is usually `hidapi` with no prebuilt wheel yet for this "
-            "Python, falling back to a source build that needs the MSVC linker (look "
+            "On Windows this is usually a package with no prebuilt wheel yet for this "
+            "Python (`hidapi`, for example, which some alp-sdk versions install), "
+            "falling back to a source build that needs the MSVC linker (look "
             "for `LINK : fatal error LNK1104` in the captured pip output -- this is NOT "
             "a missing native header): install the \"Desktop development with C++\" "
             "workload from the Visual Studio Build Tools "
             "(https://visualstudio.microsoft.com/visual-cpp-build-tools/), which "
-            "supplies both the linker and the Windows SDK libraries hidapi links "
+            "supplies both the linker and the Windows SDK libraries such a build links "
             "against, then re-run `tan bootstrap`."
         )
     if host == LINUX:
         return (
-            "On Linux this is usually `hidapi` needing native headers: `sudo apt-get "
-            "install -y pkg-config libusb-1.0-0-dev libudev-dev`, then re-run `tan "
-            "bootstrap`."
+            "On Linux this is usually a package with no prebuilt wheel for this host, "
+            "which pip then compiles from source; the captured pip output names it. On "
+            "Debian/Ubuntu, `sudo apt-get install -y build-essential python3-dev` "
+            "installs the compiler and Python headers. If the package is `hidapi`, which "
+            "only some alp-sdk versions install, also run `sudo apt-get install -y "
+            "pkg-config libusb-1.0-0-dev libudev-dev`. Then re-run `tan bootstrap`."
         )
     return (
         "Check the captured pip output for the real cause (often a native "

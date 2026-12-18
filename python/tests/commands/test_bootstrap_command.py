@@ -2253,15 +2253,17 @@ def test_a_dry_run_writes_nothing_and_reports_every_step_it_would_have_run(tmp_p
 
     planned = env["data"]["plannedCommands"]
     # Order IS the contract: venv, then pip-bootstrap, then west, then the pip
-    # phase. Both bootstrap scripts are the oracle for that order.
+    # phase, then the CMake export, which imports what pip installed
+    # (tan-cli#1616; alp-sdk#3188 makes the same move in both scripts).
     assert "-m venv" in planned[0]
     assert planned[1].endswith("-m pip install --upgrade -q pip wheel")
     assert "pip install --upgrade -q west>=0.14.0" in planned[2]
     assert planned[3].endswith(f"init -l {sdk}")
     assert planned[4].endswith("update --narrow -o=--depth=1")
-    assert planned[5].endswith("zephyr-export")
-    assert planned[-2].endswith("-m pip install -q jsonschema imgtool")
-    assert planned[-1].endswith(f"-m pip install -q -e {sdk}")
+    assert planned[-3].endswith("-m pip install -q jsonschema imgtool")
+    assert planned[-2].endswith(f"-m pip install -q -e {sdk}")
+    assert planned[-1].endswith("zephyr-export")
+    assert len(planned) == 8  # the export moved; it is not planned twice
 
 
 def test_a_dry_run_with_a_toolchain_manifest_plans_the_pinned_bundle_download(tmp_path):
