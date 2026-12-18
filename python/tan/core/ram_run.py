@@ -362,20 +362,27 @@ def preamble(
 
 #: Arm v8-M NVIC_ICER0 and NVIC_ICPR0: 16 words each disable and unpend every interrupt.
 _NVIC_CLEAR_BASES = (0xE000E180, 0xE000E280)
+#: Core state a reset used to clear, in this order: SYST_CSR = 0 (SysTick off, so it cannot
+#: pend again), ICSR = PENDSVCLR | PENDSTCLR (the NVIC words do not reach these two), and
+#: MPU_CTRL = 0 (the old regions would judge the new image).
+_CORE_CLEAR_LINES = ("w4 0xE000E010 0x0", "w4 0xE000ED04 0x0A000000", "w4 0xE000ED94 0x0")
+#: Thumb bit set, flags and IT state clear. Sent after `setpc`, as in the bench run; `setpc`
+#: did not change XPSR there, so the order is not critical. It does NOT end an active
+#: exception (alp-sdk#2422), so the IPSR check stays.
+XPSR_LINE = "WReg XPSR 0x01000000"
 
 
 def takeover_lines(image: RamImage) -> list[str]:
     """What replaces a reset (tan-cli#1610): the previous firmware's stack limits are cleared,
-    or the new image faults on its first push, and its interrupts are disabled and unpended.
-    Peripherals are NOT touched: they keep the state that firmware left."""
-    stack = [  # not bench-proven yet; drop these two lines to go back to the proven script
-        "WReg CONTROL_S 0x00000000",
-        f"WReg MSP_S 0x{image.initial_sp:08X}",
-    ]
+    or the new image faults on its first push, its interrupts are disabled and unpended, and
+    SysTick and the MPU are off. Secure registers only: tan loads Secure images. Peripherals
+    are NOT touched. `ram_load_check.takeover_problem` requires an answer to every line.
+    PRIMASK is left as it was (often 1): Zephyr clears it when it switches to main."""
     return [
         "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
-        *stack,
+        "WReg CONTROL_S 0x00000000", f"WReg MSP_S 0x{image.initial_sp:08X}",
         *(f"w4 0x{base + 4 * i:08X} 0xFFFFFFFF" for base in _NVIC_CLEAR_BASES for i in range(16)),
+        *_CORE_CLEAR_LINES,
     ]
 
 
@@ -388,7 +395,7 @@ def load_script(
 ) -> str:
     # Every address below is an `int` rendered with `0x%X`, never a string; the
     # caller passes only a path it staged itself (and already validated).
-    """`connect; halt; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; go`.
+    """`connect; halt; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; <XPSR>; go`.
     Nothing here resets the target: on the E8's M55-HE AIRCR.SYSRESETREQ does not reset the
     core, so `loadbin`'s implicit reset fell back to the reset pin and lost the HE access
     port (bench 2026-12-18, tan-cli#1610). `Regs` gives the IPSR and `mem32` the vector table
@@ -403,7 +410,7 @@ def load_script(
         raise RamRunError("the image path carries a control character")
     return "\n".join(
         [*pre, "halt", "Regs", *takeover_lines(image), f"loadbin {binary_path} 0x{image.base:X}, noreset",
-         f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", "go", *after_go,
+         f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", XPSR_LINE, "go", *after_go,
          *([f"Sleep {int(hold_ms)}"] if hold_ms > 0 else []), "exit"]
     ) + "\n"
 
@@ -504,6 +511,10 @@ def _window(transcript: str, echo: str) -> str | None:
     return None
 
 
+#: J-Link's line for a `loadbin` whose write failed.
+WRITE_FAILED = "Writing target memory failed"
+
+
 def check_session(transcript: str, *, loadbin: bool) -> str | None:
     """The refusals `ram-run.sh` makes on a session transcript: a connect that
     did not happen, a session that never reached `Script processing
@@ -524,8 +535,12 @@ def check_session(transcript: str, *, loadbin: bool) -> str | None:
             "the J-Link transcript has no 'Script processing completed.' line -- the "
             "process crashed, was killed or was truncated before finishing"
         )
-    if not loadbin:
-        return None
+    return start_problem(transcript) if loadbin else None
+
+
+def start_problem(transcript: str) -> str | None:
+    """Why the transcript does not prove that `loadbin` wrote the image and `setpc` and `go`
+    started it, or `None`: the load-session part of [`check_session`]."""
     echoes = {
         word: next(
             (ln[len("J-Link>") :] for ln in transcript.splitlines() if ln.startswith(f"J-Link>{word} ")
@@ -541,6 +556,8 @@ def check_session(transcript: str, *, loadbin: bool) -> str | None:
             + ", ".join(missing) + " (expected `J-Link>loadbin ...`, `J-Link>setpc ...`, `J-Link>go`)"
         )
     load = _window(transcript, echoes["loadbin"])
+    if load and WRITE_FAILED.lower() in load.lower():
+        return f"loadbin reported `{WRITE_FAILED}`"  # even next to an `O.K.`
     if load is None or "O.K." not in load.split():
         return "loadbin did not report 'O.K.' -- refusing to treat this as a fresh load"
     bad = _window(transcript, echoes["setpc"])

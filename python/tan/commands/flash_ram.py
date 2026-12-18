@@ -17,11 +17,12 @@ lives behind `tan flash`. A `run --ram` would re-expose a third copy of it.
 2. verify the probe (the same `_ProbeGuard` as a Flow D write: ShowEmuList, TOCTOU
    re-check, shared-serial handshake, `exec DisableAutoUpdateFW`), run the read-only
    DPIDR preflight when `expect_dpidr`/`jlink_device` arm it, then ONE J-Link session:
-   `connect; halt; Regs; <stack limits, MSP, NVIC>; loadbin zephyr.bin <base>, noreset;
-   mem32 <base>; setpc <reset handler>; go` (`tan.core.ram_run.load_script`). NOTHING is
-   reset, so peripherals keep the state the previous firmware left. tan writes MSP_S from
-   the vector table and sets the PC from its reset handler (refused if that disagrees with
-   the ELF entry). A core halted inside an exception (IPSR not 0) is refused: no debugger
+   `connect; halt; Regs; <stack limits, MSP, NVIC, SysTick, MPU>; loadbin zephyr.bin <base>,
+   noreset; mem32 <base>; setpc <reset handler>; WReg XPSR; go`
+   (`tan.core.ram_run.load_script`). NOTHING is reset, so peripherals keep the state the
+   previous firmware left. tan writes MSP_S from the vector table and sets the PC from its
+   reset handler (refused if that disagrees with the ELF entry). Any reset J-Link does in
+   that session fails the run. So does a core halted inside an exception (IPSR not 0): no debugger
    write clears one (alp-sdk#2422), so it needs `tan reset` first;
 3. with `--ram-console`, wait `--wait` seconds and read `ram_console_buf`
    (address and size from the ELF symbol, never hardcoded) in a second session
@@ -83,6 +84,7 @@ from tan.core.ram_run import (
     preamble,
     read_back,
     read_script,
+    start_problem,
 )
 from tan.core.ram_load_check import (
     describe_fallbacks,
@@ -91,6 +93,7 @@ from tan.core.ram_load_check import (
     reset_fallbacks,
     split_load_failure,
     takeover_problem,
+    target_state,
 )
 from tan.envelope import Issue
 
@@ -198,18 +201,21 @@ def _session(report: dict[str, Any], label: str, *args: Any, **kw: Any) -> Any:
     return outcome
 
 
-def _load_problem(outcome: Any, image: Any) -> str | None:
+def _load_problem(report: dict[str, Any], outcome: Any, image: Any) -> str | None:
     """Why the load session failed, or `None`: J-Link's explaining lines with counts, then
     the usual output tail (stderr first), then what is known about the target. The wrapper's
-    stderr alone hid the J-Link error, which goes to stdout (tan-cli#1610)."""
+    stderr alone hid the J-Link error, which goes to stdout (tan-cli#1610). Sets `ram.started`
+    when the transcript proves the load and the start, even if the run is then refused."""
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
+    if start_problem(transcript) is None:
+        report["ram"]["started"] = True
     if outcome.success:
         problem = load_problem(transcript, image)
         if not problem:
             return None
         tail = [problem]
     else:
-        found = (takeover_problem(transcript),
+        found = (takeover_problem(transcript, image, missing_is_problem=False),
                  exception_problem(transcript, unread_is_problem=False))
         tail = [*filter(None, found), *split_load_failure(fc._captured_lines(outcome))[1][-4:]]
     explaining, _rest = split_load_failure(fc._console_lines(transcript))
@@ -218,14 +224,9 @@ def _load_problem(outcome: Any, image: Any) -> str | None:
     message = "the load session failed: " + " | ".join([*explaining, *tail])
     resets = describe_fallbacks(reset_fallbacks(transcript))
     if resets:
-        completed = outcome.success and not check_session(transcript, loadbin=True)
-        message += f"; the target was reset by J-Link's fallback ({resets}) and " + (
-            "the image was started after it, so do not trust this run"
-            if completed else
-            "the load session did not complete, so RAM may be partly written and the state of "
-            "the core is unknown"
-        )
-    return message
+        message += f"; the target was reset by J-Link's fallback ({resets})"
+    state = target_state(transcript)
+    return f"{message}; {state}" if state else message
 
 
 def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
@@ -537,7 +538,7 @@ def _run_ram_entry(
     _save_transcript(ctx, entry_id, report, load, outcome)
     if guard is not None and guard.tripped:
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
-    problem = _load_problem(outcome, image)
+    problem = _load_problem(report, outcome, image)
     if problem:
         return fail(problem)
     # tan-cli#1497: from here the image IS on the board and was started,

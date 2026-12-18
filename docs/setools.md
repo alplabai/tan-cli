@@ -559,23 +559,32 @@ HE window is a conflict that refuses. An HP access port refuses with
 own Core-found AP is compared with the check's: a different AP, or HP, fails the entry with
 `flash.ram-core-mismatch` and reports both (`jlink.attachedCore`, `jlink.attachedCoreAtLoad`).
 
-Halt/reset trouble in the load transcript (`CPU could not be halted`, `Could not find
-core`, `SYSRESETREQ has confused core`, `Reset: Failed`, `CPU may have not been reset`) is
-reported as `jlink.resetFailures` plus the `flash.jlink-reset-unconfirmed` warning, and the
-message says the load only worked through a J-Link fallback. The words read and the verdicts are in
-`ram.coreCheck`. `ram.loaded` (`data.entries[].ram`) is `true` once the load session is
-proven (the image is on the board and was started), whatever fails afterwards; it is
-absent when the entry failed before that point.
+Halt/reset trouble (`CPU could not be halted`, `Could not find core`, `SYSRESETREQ has
+confused core`, `Reset: Failed`, `CPU may have not been reset`) is reported as
+`jlink.resetFailures`. In the core check it is also the `flash.jlink-reset-unconfirmed`
+warning; in the load session it fails the run (see below). The words read and the verdicts
+are in `ram.coreCheck`.
+
+Two fields in `data.entries[].ram` say whether the image reached the board:
+
+* `ram.loaded` is `true` once every check of the load session passed (the image is on the
+  board and was started), whatever fails afterwards. It is absent when the entry failed
+  before that point.
+* `ram.started` is `true` when the transcript proves that `loadbin`, `setpc` and `go` worked,
+  even if another check then failed the run. `started` without `loaded` means the image is
+  running in an untrusted state. `tan model run --device` keeps its `flash` block in both cases.
 
 `jlink.resetFailures` is also set when the run fails (tan-cli#1610). When J-Link falls back on
 its own to the reset pin (`Using fallback: Reset pin`) or to connect-under-reset, either of
 which can pulse nRESET, `jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
 and the `sessions` they happened in: `coreCheck`, `load`, `consoleRead`) and the
 `flash.ram-reset-fallback` warning reports them, on success and on failure. In the load
-session either fallback also fails the run, because nothing in it may reset the target. A
-failed load session's `flash.ram-failed` message lists J-Link's own error lines with counts
-before the output tail, and says when the fallback reset the target. The DPIDR preflight
-session is not counted.
+session any reset fails the run, because nothing in it may reset the target: either fallback,
+a `Reset: ` line, an implicit reset, `AIRCR.SYSRESETREQ`, `VECTRESET` or the halt/reset
+trouble above. The run also fails if `loadbin` does not say `Skipping reset & halt of MCU
+before download.` A failed load session's `flash.ram-failed` message lists J-Link's own error
+lines with counts before the output tail, says when a fallback reset the target, and says
+whether the image was started. The DPIDR preflight session is not counted.
 
 ### The load does not reset the target (tan-cli#1610)
 
@@ -583,10 +592,26 @@ On the E8's M55-HE `AIRCR.SYSRESETREQ` does not reset the core (bench, E1M-AEN80
 V9.74, 2026-12-18). `loadbin`'s implicit reset therefore fell back to the reset pin, the HE
 access port `0x00300000` went away and the write failed. The load session now sends
 `loadbin <image> <base>, noreset` and prepares the core itself: it halts it, clears
-`MSPLIM_S` and `PSPLIM_S`, sets `CONTROL_S` to 0 and `MSP_S` to the vector table's initial
-SP, disables and unpends every NVIC interrupt, loads, reads the two vector-table words back
-and starts at the reset handler. The `--ram` sessions also send
-`exec InhibitConnectRetries = 1` before `connect`; `tan probe` does not.
+`MSPLIM_S` and `PSPLIM_S`, disables and unpends every NVIC interrupt, sends the writes below,
+loads, reads the two vector-table words back and starts at the reset handler. The `--ram`
+sessions also send `exec InhibitConnectRetries = 1` before `connect`; `tan probe` does not.
+
+| Command | Purpose |
+|---|---|
+| `WReg CONTROL_S 0x00000000` | select the main stack, privileged |
+| `WReg MSP_S <initial SP>` | the vector table's initial SP |
+| `w4 0xE000E010 0x0` | SysTick off |
+| `w4 0xE000ED04 0x0A000000` | unpend PendSV and SysTick |
+| `w4 0xE000ED94 0x0` | MPU off |
+| `WReg XPSR 0x01000000` | Thumb state, flags clear (sent after `setpc`) |
+
+J-Link must confirm every register and memory write, or the run fails with
+`flash.ram-failed`. Only the Secure registers are written, because the image is Secure.
+
+What was tested (2026-12-18, J-Link V9.74): a blink image linked at base `0x0`, on the M55-HE
+of one E1M-AEN803. `tan flash --ram` passed 5 loads out of 5 before the last four writes in
+the table were added; those four passed once, in a raw J-Link script with the same order.
+Other images, load bases and boards are not tested.
 
 Two limits follow:
 
@@ -594,8 +619,9 @@ Two limits follow:
   peripheral registers are not reset. Run `tan reset` first if the image needs a clean start.
 * **A core halted inside an exception cannot take a new image.** No debugger write clears an
   active exception (alp-sdk#2422). tan reads `IPSR` from the halt output; if it is not `000`,
-  or cannot be read, the run fails with `flash.ram-failed`. The image was already started by
-  then, in an untrusted state. Run `tan reset`, then retry; tan does not retry by itself.
+  or cannot be read, the run fails with `flash.ram-failed`. tan checks this after the session,
+  so the image is usually already running, in an untrusted state; the message says so. Run
+  `tan reset`, then retry; tan does not retry by itself.
 
 `--confirm` is still required, because the run replaces the running image.
 
