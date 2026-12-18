@@ -1457,13 +1457,21 @@ from tests.conftest import sdk_root
 #: `_warn_hw_rev_defaulted()` + its `load_board_yaml` call. The next re-sync
 #: past `65b7c5a64` sees both files change; that delta is already here, except
 #: upstream's `from board_designator import ...`, which tan replaces with the
-#: inline hand-port (see HAND_PORT_AHEAD_OF_PIN). The same re-sync (tan-cli
-#: #1598) MUST delete `tests/parity/_hw_rev_default_stderr.py` and restore
-#: an empty-stderr check at every `unexpected_stderr` call site (the parity
-#: and validate tests): past `65b7c5a64` every example sets
-#: `hw_rev: r2`, so nothing should print the warning
-#: (`test_the_hw_rev_default_stderr_allowance_is_still_needed` enforces it).
-PINNED_SDK_COMMIT = "a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7"  # alp-sdk dev -- tan-cli#1585 re-sync
+#: inline hand-port. The tan-cli#1598 re-sync (this pin) deleted
+#: `tests/parity/_hw_rev_default_stderr.py`: every example now sets `hw_rev: r2`.
+#: tan-cli#1593 / #1598 / #1599 re-sync to alp-sdk `bc9411a37` (the parent of
+#: alp-sdk#3163, deliberately: the carrier-hw_rev port is tan-cli#1609 and moves
+#: the pin past it). Ports: #3137 (`camera_enable.py` new module, `cameras.py`,
+#: `buildplan.py` overlay append, `validate.py`, the validator's `enable` checks in
+#: `tan/core/board_validator.py`), #3136 (`zephyr_board.py` routed-UART pinctrl +
+#: `alp-uartN` + flow control, `planner_emit.py` passing `e1m_routes`), the
+#: `loader.py` PSA memory-map raise (#3098), and the rest of the mechanical
+#: mirror (`linux_ownership`/`ownership`/`orchestrator`/`partition`/`kconfig`,
+#: #3107/#3113/#3139). `board_designator.py` graduated from
+#: HAND_PORT_AHEAD_OF_PIN into HAND_PORT_HASHES. Seeded from
+#: `planner_resync.py --to bc9411a37`; the proposal bot PR #1594 targeted
+#: `153c4c8f`, which includes #3163.
+PINNED_SDK_COMMIT = "bc9411a378f9653ad6cdef606274ea93658a953e"  # alp-sdk dev -- tan-cli#1593 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1505,30 +1513,31 @@ PINNED_HASHES: dict[str, str] = {
     "__main__.py": "77b98caf27ba425b888a19f8727683bba23e7c24ebb4b6aa1874e5316a291d27",
     "__init__.py": "c75159718e19d13c64618e6fbe2f475265fa0a9bf727b85cadb4102e80c42d83",
     "aperture.py": "2484931ad03a8f2e72d4f70d860a5b543bde66f1e0bcf10b6db98ecfd999a7fb",
-    "buildplan.py": "359c04c93bdbf7c38199acf886d4facc1d2aac28890cc91825d191690c44b8f1",
+    "buildplan.py": "d5edf948513e5748777b420a5531c0750f968e1c6e3894588bcdb8eb22087e13",
     "camera_owner.py": "61995f755650ccb1855ef2ea764c1df86925b5337be6eb747da9e248d591801d",
-    "cameras.py": "0e90fcb270a59c24d46c0303319b72f782973b37ea32b50cc98eccadeefc90f5",
+    "cameras.py": "12dd513cdc7171fd75307ca6c68859ab5d7ce7c4e5e5429eef6514a69214f8d9",
     "carveout.py": "92f48ed55a469120c4a434efd62d25b6307e02438e5d35d6b7950a45234d6371",
     "cli.py": "b2d9e82d62c5dd1668d4d893e148fb66efc50825b465c8f8385f9bf668572419",
     "headers.py": "243de94b61177571831aadb1fbdeed8888568a89d18ec6d96ae94d12b2a1cb97",
-    "kconfig.py": "790f180661b83f6dbf635b00c4f0e238535e014c6172bf62d976e1722ae1d2bb",
+    "kconfig.py": "7c7daa682f653bda97ba08f64e50fdf6aea8143fd3105c113caea7efc5892444",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
-    "linux_ownership.py": "6545d851e8520e576d896608bfebcef74631b320284f50973d4de32e774135aa",
-    "loader.py": "ce8b207a870780da8541fb1f6989b487dcfb33f6e6b211fb80eeab4c3d3f6f7a",
+    "linux_ownership.py": "7a393898eeb589713786ea8cd70cfc651b8f354c037da0d862016655a8f9ad3c",
+    "loader.py": "da4488a125f83fb41d02fbb1b14f1d551b3c65f41b595bf115015ce058b2f1db",
     "manifest.py": "6038b392d96a15a889a28d6b1b6760f93473f2935605ce86baf4eadce43bd413",
     "memory.py": "6f47dfbe3dd3873afbba3b6736c1c43c3273fc2ff7fb0700a93fa2ff713c26f8",
     "memregion.py": "45d10e7ac94b0febbcf66df70324eb7b9a6fcc0dd09617d3de5aefc65b7c4879",
     "models.py": "76026caf0b0d2da8efbdeba0f5e3564580841a829f9b152c023b8b4bae4f2a86",
-    "orchestrator.py": "98d3b194670c9b07c1d1836bd0a73ad427add96bef31db9cacf4e5e82dd90c25",
-    "ownership.py": "b4738efacd19f2d833b1adef38e375bc50017c279cc4069b744d0496304efb8b",
-    "partition.py": "8af0b005703c6c3b7bc15710dcbe5b2a8bc157323b659a2193374174aa9f1164",
+    "orchestrator.py": "c8ef29e62395ba55fbfb78828413369bae5906e0fcfb41d5d5d16789d3e876d8",
+    "ownership.py": "8e451fe9e0dc20eceda10da11f9c405b1b1e15bbab58fad5180b9183670f63e9",
+    "partition.py": "aa2dcadafd299be74493ec835877e1925faf51f8b0614557118999849517ed53",
     "paths.py": "a2d8b74570f88ad223d797d6428a58fc3851dad6bb9a1ae2c2aa109db789bc93",
-    "sdk_compat.py": "255494c4397912d800ab695a48ff35b9ab9233bc8c5136893cc39488ee6234c3",
+    "sdk_compat.py": "d83dd6125bb6b6e4703b6a7142e8bb2a1492a3cb6575cb96a8a9c611e7ea0f96",
     "secure.py": "d3725750cf20d4bcb9a3f7e5916a08307c3c28a4d6b3c9e4d104be187a68826d",
     "slugs.py": "4e914a71468ec41529a970783f29501d1ec387ad748fc792cb6dfb53b9818adb",
     "topology.py": "3cf04e3d3be3c924b25defc1be16a2a5074cd94352dc1b7c0bf7c3709a401e5a",
-    "validate.py": "0981ca5a07d5dc5845bbcd13c4f00534285490e52ab2ef8fd8022188b8a850e6",
+    "validate.py": "20e93f8ad1788dae2739d3dbc654af832d8b1cb31478ffccad4f6c355cc3e687",
+    "camera_enable.py": "6d8b60e98dc7c58dbf326f2114bf5c1ec54d87bf84d86bd4fdecf08dfa2ef2a1",
 }
 
 #: alp-sdk commit the SDK-SIDE SOURCE FILES in HAND_PORT_HASHES were last
@@ -2565,7 +2574,7 @@ PINNED_HASHES: dict[str, str] = {
 #: `scripts/alp_project_emit/dts.py` -> `tan/planner/project_emit/dts.py`:
 #: `_parse_board_macros` drops `#ifdef ALP_<BOARD>_HW_REV_<REV>` ... `#endif`
 #: blocks so only the un-guarded base routes are read.
-HAND_PORT_PINNED_SDK_COMMIT = "a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7"  # alp-sdk dev -- tan-cli#1585 hand-ports
+HAND_PORT_PINNED_SDK_COMMIT = "bc9411a378f9653ad6cdef606274ea93658a953e"  # alp-sdk dev -- tan-cli#1593 hand-ports
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
@@ -2633,7 +2642,7 @@ HAND_PORT_PINNED_SDK_COMMIT = "a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7"  # alp-
 #: is in `HAND_PORT_SOURCES` below; `test_hand_port_tan_side.py`'s
 #: `HAND_PORT_TAN_SIDE` is where their tan files are named.
 HAND_PORT_HASHES: dict[str, str] = {
-    "scripts/gen_zephyr_board.py": "721bfd0e515ab6606910a8042017f312696ef96932a7f2048a397a1a9985d7ed",
+    "scripts/gen_zephyr_board.py": "094823d38e02331644d0902ba6a8295f18e9e4c262e4b9df53c954decdc3377e",
     "scripts/sentinels.py": "54c0b5c4211a638f1a6141340e76b2bc7e32935b8c61ba5e8948e2da1ab81d9c",
     "scripts/whole_device_alias.py": "a38abb18da876dfcb95edf7332a2a057bcf16da524f2fa9b7b367a00222756f5",
     "scripts/alp_project_loader.py": "9e879cbc0b6333af2f1b7febae957dfb1db2b55d3751dd4498f2397651a4fa09",
@@ -2645,11 +2654,12 @@ HAND_PORT_HASHES: dict[str, str] = {
     "scripts/alp_project_emit/native_sim.py": "e722349beee38bdf90156edf537e2a3bd93a7865bb1a42a18a03e32d84ae42ca",
     "scripts/alp_project_emit/west_libs.py": "3f23a5f3149c823f246a63117eb4912f05060fad958b231b578b8b73dcb1cbff",
     "scripts/alp_cli/diagnostic_format.py": "4008a7e362c0e3260653c78de377e686387ccdd91618d7cecbc859e21990c45c",
-    "scripts/alp_cli/validator.py": "ce44ba907c411f763e39b07c168f959dd4455da20d3ffba9f8c28eaa5a1f810d",
+    "scripts/alp_cli/validator.py": "7df3a8a2dbab1079e43bbfa4ad133efc45c9364ac5832a5aad49fe5d7f78fdf4",
     "scripts/alp_cli/diagnostic.py": "6a96eb120d73640196cefbd30d13e40a515d00d11368e440123594189cd16d96",
     "scripts/alp_cli/yaml_pos.py": "c83580d86a8f2bc575e20b44f4893847a6a08f765774861f2d29a8bd61ae5b74",
     "scripts/validate_board_yaml.py": "91e06880f068447f98a2c68f1ffb4b6da29c18d2fcadfa0232d982e6612557d4",
-    "scripts/alp_project.py": "c505f9dfad7557715929cbe190830fe21268695891b637b28752c0de65389afd",
+    "scripts/alp_project.py": "289787803300e07cecca2aea294ae5e1a3270954ed35e53d2ec2e463548bd7dc",
+    "scripts/board_designator.py": "139c673653f7e332776069855999cc9ae7346f7c9316e0e48ecfeb69b8bdd813",
 }
 
 #: `tan/planner/`-relative path -> the alp-sdk-relative source path it was
@@ -2709,10 +2719,6 @@ HAND_PORT_SOURCES: dict[str, str] = {
 #: as soon as the bound HAND_PORT checkout carries one of these files, so the
 #: pin move cannot leave it untracked.
 HAND_PORT_AHEAD_OF_PIN: dict[str, tuple[str, str]] = {
-    "scripts/board_designator.py": (
-        "65b7c5a6422b9a3c26f24469ccb31dddbd734204",
-        "139c673653f7e332776069855999cc9ae7346f7c9316e0e48ecfeb69b8bdd813",
-    ),
 }
 
 

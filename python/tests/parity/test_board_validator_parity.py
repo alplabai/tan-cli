@@ -42,6 +42,8 @@ Skips, loudly, without one.
 from __future__ import annotations
 
 import re
+import contextlib
+import io
 import subprocess
 import sys
 from pathlib import Path
@@ -171,8 +173,17 @@ def _spawn(board: Path) -> tuple[int, str, str]:
 
 def _in_process(board: Path) -> tuple[int, str, str]:
     assert SDK is not None
-    run = run_board_validator(str(board), SDK)
-    return run.status, run.stdout, run.stderr
+    # `_warn_hw_rev_defaulted` prints each message once per PROCESS; the script
+    # side is a fresh process per board, so reset ours to compare like for like.
+    loader = sys.modules.get("tan.planner.loader")  # not yet loaded -> not yet printed
+    if loader is not None:
+        loader._HW_REV_DEFAULT_WARNED.clear()
+    # The script prints the hw_rev-default warning to its own stderr; in-process
+    # it goes to ours, so fold it back in after the diagnostics.
+    captured = io.StringIO()
+    with contextlib.redirect_stderr(captured):
+        run = run_board_validator(str(board), SDK)
+    return run.status, run.stdout, run.stderr + captured.getvalue()
 
 
 #: The ONLY corpus cases on which the reference script dies with an uncaught

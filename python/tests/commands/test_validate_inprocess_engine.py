@@ -28,7 +28,6 @@ from tan.core.board_validator_compat import _soc_has_kind, split_silicon_ref
 from tan.core.board_yaml_pos import load_with_positions, node_position
 from tan.exit_codes import ExitCode
 from tests.conftest import sdk_root
-from tests.parity._hw_rev_default_stderr import unexpected_stderr
 
 runner = CliRunner()
 SDK: Path | None = sdk_root()
@@ -217,7 +216,7 @@ def test_a_real_sdk_backed_board_passes_in_process(tmp_path, monkeypatch):
     # warning line and nothing else (tan-cli#1600).
     envelope = json.loads(result.stdout)
     assert "WARNING" not in result.stdout
-    assert unexpected_stderr(result.stderr) == "", result.stderr
+    assert result.stderr.strip() == "", result.stderr
     assert envelope["data"]["outcome"] == "clean"
     assert envelope["issues"] == []
     assert envelope["data"]["commandLine"] == ""

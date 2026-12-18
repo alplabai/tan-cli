@@ -17,7 +17,7 @@ from pathlib import Path
 
 #: alp-sdk-relative source -> sha256 at the commit the port was audited against.
 PORTED_SOURCE_HASHES: dict[str, str] = {
-    "scripts/alp_cli/validator.py": "ce44ba907c411f763e39b07c168f959dd4455da20d3ffba9f8c28eaa5a1f810d",
+    "scripts/alp_cli/validator.py": "7df3a8a2dbab1079e43bbfa4ad133efc45c9364ac5832a5aad49fe5d7f78fdf4",
     "scripts/alp_cli/diagnostic.py": "6a96eb120d73640196cefbd30d13e40a515d00d11368e440123594189cd16d96",
     "scripts/alp_cli/yaml_pos.py": "c83580d86a8f2bc575e20b44f4893847a6a08f765774861f2d29a8bd61ae5b74",
     "scripts/validate_board_yaml.py": "91e06880f068447f98a2c68f1ffb4b6da29c18d2fcadfa0232d982e6612557d4",

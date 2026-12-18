@@ -1,10 +1,10 @@
 THE FROZEN alp-sdk PLANNER ORACLE (tan-cli#509)
 ===============================================
 
-alp-sdk ref   a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7
+alp-sdk ref   bc9411a378f9653ad6cdef606274ea93658a953e
 boards        105
 emits         735  (0 of them error-contract, captured as .error)
-bytes         3,119,046
+bytes         3,107,095
 synthetic     1 board(s), 7 emits  (7 of them refusals), under synthetic/ -- carried in the fixture, not from examples/
 modes         build-plan system-manifest ipc-contract-h dts-reservations dts-partitions storage-mounts-c tfm-sysbuild-conf
 
