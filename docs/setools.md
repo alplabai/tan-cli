@@ -608,12 +608,11 @@ sessions also send `exec InhibitConnectRetries = 1` before `connect`; `tan probe
 J-Link must confirm every register and memory write, or the run fails with
 `flash.ram-failed`. Only the Secure registers are written, because the image is Secure.
 
-What was tested (2026-12-18, J-Link V9.74): a blink image linked at base `0x0`, on the M55-HE
-of one E1M-AEN803. `tan flash --ram` passed 5 loads out of 5 before the last four writes in
-the table were added; those four passed once, in a raw J-Link script with the same order. A
-load over an image stuck in an interrupt handler (`IPSR = 00F`) was refused as designed, and
-passed after `tan reset`.
-Other images, load bases and boards are not tested.
+What was tested (2026-12-18, J-Link V9.74): the complete script through `tan flash --ram`, on
+the M55-HE of one E1M-AEN803, with images linked at base `0x0`. Four loads of a blink image
+and one load of an image that gets stuck in an interrupt handler passed. A blink load over
+that stuck image was refused as designed (`IPSR = 00F`); after `tan reset` it passed (the
+fourth of the four). Other images, load bases and boards are not tested.
 
 Two limits follow:
 

@@ -1637,7 +1637,8 @@ def test_a_command_tan_sent_without_an_echo_is_a_problem():
 
 
 _CHANGED = (
-    "; the previous firmware was halted and its registers were changed, `tan reset` restores the board"
+    "; the previous firmware was halted and its registers may have been changed, "
+    "`tan reset` restores the board"
 )
 
 
@@ -1658,7 +1659,12 @@ def test_the_target_state_follows_the_transcript():
     before_writes = CLEAN_LOAD.partition("J-Link>WReg")[0] + "Script processing completed.\n"
     assert state(before_writes) == "the image was not started"
     killed = CLEAN_LOAD.partition("J-Link>setpc")[0]
-    assert state(killed) == "the transcript stops before the start and RAM may be partly written"
+    assert state(killed) == (
+        f"the transcript stops before the start and RAM may be partly written{_CHANGED}")
+    killed_in_writes = CLEAN_LOAD.partition("J-Link>loadbin")[0]
+    assert state(killed_in_writes) == f"the transcript stops before the start{_CHANGED}"
+    killed_before_writes = CLEAN_LOAD.partition("J-Link>WReg")[0]
+    assert state(killed_before_writes) == "the transcript stops before the start"
     maybe = "`go` was sent, so the core may be running in an untrusted state"
     assert state(CLEAN_LOAD.replace("O.K.\n", "Writing target memory failed.\nO.K.\n")) == maybe
     assert state(CLEAN_LOAD.replace("= 20003000 00000101", "= 20040000 00000B59")) == maybe

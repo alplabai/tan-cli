@@ -160,12 +160,12 @@ def target_state(transcript: str, image: RamImage) -> str:
     if _GO_ECHO.search(transcript):
         return "`go` was sent, so the core may be running in an untrusted state"
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
-    if "Script processing completed." not in transcript:
-        return f"the transcript stops before the start{partly}"
-    changed = (
-        "; the previous firmware was halted and its registers were changed, `tan reset` "
+    changed = (  # "may": the first write can itself be the one J-Link rejected
+        "; the previous firmware was halted and its registers may have been changed, `tan reset` "
         "restores the board" if f"J-Link>{takeover_lines(image)[0]}" in transcript else ""
     )
+    if "Script processing completed." not in transcript:
+        return f"the transcript stops before the start{partly}{changed}"
     return f"the image was not started{partly}{changed}"
 
 
