@@ -67,7 +67,8 @@ on:
   # body on every send. Do not "tidy" it onto a feature branch only.
   repository_dispatch:
     types: [alp-sdk-planner-change]
-  # A `dev` merge queue is coming online: without this
+  # The `dev` merge queue is OFF (ruleset 20736786, disabled 2026-12-17), so
+  # nothing raises this event today. Kept so it can be re-enabled: without this
   # trigger, a queued PR would wait forever on the three required contexts
   # this file produces (`python -- pytest across python/ (ubuntu-latest|
   # windows-latest|macos-latest)`) and on `seam1 -- plan-shape parity`, none
@@ -2951,12 +2952,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # tan-cli#1390: a `pull_request` runs the Linux legs only; the Windows
-        # and macOS legs run on `merge_group` (and push / dispatch / the
-        # release.yml `workflow_call`, whose `github.event_name` is the
-        # caller's). The `python-tests` aggregator below still reports all
-        # three required contexts on a `pull_request`.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        # All three on EVERY event, `pull_request` included (tan-cli#1613).
+        # tan-cli#1390 ran only Linux on a PR and left the rest to the merge
+        # queue; with the queue off, a PR merged with neither having run. No
+        # path filter either: this suite reads `changelog.d/`, `CHANGELOG.md`,
+        # `contract/`, `.github/workflows/` and `docs/quickstart.md`, so only 1
+        # of the last 100 merged PRs could have skipped. A literal list, pinned
+        # by `test_parity_cross_os_contexts_run_on_prs.py`.
+        os: [ubuntu-latest, windows-latest, macos-latest]
         # pytest-shard is 0-INDEXED (--shard-id runs 0..num-shards-1). The
         # matrix values here ARE the --shard-id args passed below, unmodified
         # -- deliberately NOT [1,2,3,4] with a subtraction applied later,
@@ -3338,24 +3341,23 @@ jobs:
   # red on a shard failure -- a skipped required context does not block a
   # merge the way a red one does, so that shape is silently worse than no
   # gate. `if: always()` forces this job to run regardless of the shard
-  # matrix's outcome, and the step below then reads
-  # `needs.python-tests-shard.result` explicitly and `exit 1`s on anything
-  # that is not `success` (failure, cancelled, OR skipped) -- so this job can
-  # never report green off the back of a shard job that did not cleanly pass.
+  # matrix's outcome, and `scripts/ci/matrix_verdict.py` below then decides.
   #
   # `needs.<job>.result` for a MATRIX job is ONE rolled-up result across the
-  # WHOLE matrix (12 legs: 3 os x 4 shards), not per-os -- GitHub exposes no
-  # per-leg `needs` result. DELIBERATE CHOICE, spelled out rather than left
-  # for a reader to guess: accept that a shard failure on ANY os reds all
-  # THREE aggregate legs below, rather than build a per-os signal (e.g. one
-  # intermediate rollup job per os, or a status artefact written by each
-  # shard and read back here by os). This is imprecise -- a windows-only
-  # shard failure will also red the macos/ubuntu required contexts -- but it
-  # is the simplest shape that cannot silently pass, which is the one
-  # invariant that actually matters: the aggregate must never be green while
-  # any shard was not green. Revisit only if the imprecision itself becomes
-  # the complaint (PRs redded on an os they didn't touch often enough that
-  # per-os attribution earns the added machinery).
+  # WHOLE matrix (15 legs: 3 os x 5), not per-os. When that is not `success`:
+  #
+  #   * on a `pull_request` (into `dev` or `main`) or `merge_group`, the script
+  #     lists this attempt's jobs and judges each context on its OWN os's
+  #     shards. It waives exactly one case: a macOS shard that was cancelled
+  #     and that no runner ever took. Such a shard rolls the matrix up to
+  #     `abandoned`, even beside real failures, so only the listing can tell
+  #     them apart. It happened on 11 of 13 runs measured 2026-12-18, normally
+  #     a hosted macOS runner shortage, and would block most PRs (tan-cli#1613,
+  #     same policy as alp-sdk#3158). The step summary names each shard that
+  #     was NOT tested.
+  #   * on every other event -- push to `main`, `repository_dispatch`, and
+  #     release.yml's `workflow_call`, whose event is the tag `push` -- it
+  #     fails. No waiver, so a release never ships on one.
   python-tests:
     name: "python -- pytest across python/ (${{ matrix.os }})"
     needs: python-tests-shard
@@ -3365,47 +3367,53 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     # Always ubuntu-latest regardless of `matrix.os`: this job does no
-    # OS-specific work (no checkout, no pytest, no pip install) -- `matrix.os`
+    # OS-specific work (no pytest, no pip install) -- `matrix.os`
     # exists ONLY to reproduce the three required `name:` strings above, one
     # job instance per string. Running it on `matrix.os` itself would pay for
     # a windows/macos runner just to evaluate one `if` and would leave the
     # three legs racing three different runner queues for zero benefit.
     runs-on: ubuntu-latest
     # tan-cli#812 did not list this job, and it is the one its own impact
-    # paragraph is about: THREE of the five required contexts are these legs'
+    # paragraph is about: THREE of `dev`'s six required contexts are these legs'
     # `name:` strings, so a wedged instance here is precisely the "blocks the PR
-    # for the 360-minute default" case. The job checks out nothing, installs
-    # nothing and runs one `if` -- measured 0 minutes on run 32039025829 -- so
-    # anything it cannot finish in 5 is stuck, not slow.
+    # for the 360-minute default" case. The job checks out this repo, installs
+    # nothing and lists its run's jobs at most three times (100 s worst case),
+    # so anything it cannot finish in 5 is stuck, not slow.
     timeout-minutes: 5
+    # `actions: read` lists this run's jobs. release.yml's `python-gates` must
+    # grant it too, or a tag dies in `startup_failure`.
+    permissions:
+      actions: read
+      contents: read
     steps:
-      # tan-cli#1390: on a `pull_request` only the Linux shards exist, so the
-      # windows/macos required contexts are reported as a stub pass. The gate
-      # is the exact event name: `merge_group`, `push`, dispatch and the
-      # release.yml `workflow_call` all fall through to the real check below,
-      # where a missing/skipped shard matrix is a failure.
-      - name: stub pass (skipped on pull_request; runs in merge_group)
-        if: ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-latest' }}
+      - name: checkout tan-cli
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Same rule as every other job in this file -- see seam1's comment.
+          ref: ${{ github.event_name == 'repository_dispatch' && 'dev' || '' }}
+
+      # No `if:` and no stub: every leg, on every event, reads the real result
+      # (tan-cli#1613). EXPECTED_LEGS must stay in step with the shard matrix;
+      # `test_parity_cross_os_contexts_run_on_prs.py` compares them.
+      - name: verify every python-tests-shard leg succeeded
         shell: bash
         env:
-          LEG_OS: ${{ matrix.os }}
-        run: |
-          set -euo pipefail
-          msg="python-tests-shard (${LEG_OS}) skipped on pull_request; runs in merge_group"
-          echo "${msg}"
-          echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: verify every python-tests-shard leg succeeded
-        if: ${{ !(github.event_name == 'pull_request' && matrix.os != 'ubuntu-latest') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          result="${{ needs.python-tests-shard.result }}"
-          echo "python-tests-shard rolled-up result: ${result}"
-          if [ "${result}" != "success" ]; then
-            echo "::error::python-tests-shard did not report success (result: ${result}) -- at least one (os, shard) leg failed, was cancelled, or the whole matrix was skipped. This job exists only to reproduce the required-context name; treating anything but 'success' here as green would report a passing gate for a Python suite that did not fully pass."
-            exit 1
-          fi
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EVENT_NAME: ${{ github.event_name }}
+          MATRIX_RESULT: ${{ needs.python-tests-shard.result }}
+          MATRIX_PREFIX: "python -- pytest shard ("
+          LEG_PREFIX: "python -- pytest shard (${{ matrix.os }} "
+          EXPECTED_LEGS: |
+            python -- pytest shard (${{ matrix.os }} 0/4)
+            python -- pytest shard (${{ matrix.os }} 1/4)
+            python -- pytest shard (${{ matrix.os }} 2/4)
+            python -- pytest shard (${{ matrix.os }} 3/4)
+            python -- pytest shard (${{ matrix.os }} parity, whole)
+        run: python3 scripts/ci/matrix_verdict.py
 
   # tan-cli#485 (#320 recurred): the ONE signal that actually catches
   # tan/planner/ drift -- this `python-tests` job, dispatched by an alp-sdk

@@ -4,10 +4,10 @@
 tan-cli#1196. `seam1 -- plan-shape parity` is in `dev`'s required status checks
 (measured 2026-09-04 against
 `GET /repos/alplabai/tan-cli/branches/dev/protection`, alongside the three
-`python -- pytest across python/` legs and `zizmor`), so the merge queue will
-not land a PR until this job reports green. That is exactly what makes it worth
+`python -- pytest across python/` legs and `zizmor`), so no PR into `dev` can
+merge until this job reports green. That is exactly what makes it worth
 neutering: a required context that reports green while asserting nothing is
-strictly worse than no context, because the queue now trusts it.
+strictly worse than no context, because merges now trust it.
 
 tan-cli#1182 fixed the same defect one workflow over, in
 `test_interpreter_policy.py`'s ceiling-job check, and PR #1193's scope stops at
@@ -60,8 +60,8 @@ oracle)` and, separately, at job level:
 Three spellings are lint-clean, and TWO of those three (`${{ true }}` and
 `${{ github.event_name == 'pull_request' }}`) are also silent under
 `is not True` -- landable and silent at once, which is the real attack. The
-rest are "merely" silent, and actionlint is not what the merge queue requires
-(`dev`'s required contexts are seam1, the three pytest legs and zizmor), so
+rest are "merely" silent, and actionlint is not one of `dev`'s required
+contexts (listed at the top of `.github/workflows/ci.yml`), so
 "actionlint would have caught it" is not a defence this gate may lean on. All
 eleven are covered by [`test_a_neutering_spelling_reds_this_gate`].
 
@@ -92,7 +92,7 @@ guarded into never running is a real hole and it is filed, not forgotten
 not in this tree, so no test here can see it. [`SEAM1_DISPLAY_NAME`] pins the
 job's `name:` -- the string protection keys on -- which is the most a file in
 this repo can do; renaming it is at least fail-CLOSED (an unreported required
-context blocks the queue rather than passing it).
+context blocks the merge rather than passing it).
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ SEAM1_JOB = "seam1-plan-shape"
 #: (ubuntu-latest)", ..., "zizmor · workflow security"]`. Pinned so a rename
 #: cannot drift the workflow away from the protection rule silently. It is the
 #: fail-closed half of the pair (an unreported required context blocks the
-#: queue); `continue-on-error` and `if:` are the fail-OPEN half, which is why
+#: merge); `continue-on-error` and `if:` are the fail-OPEN half, which is why
 #: they get the rest of this file.
 SEAM1_DISPLAY_NAME = "seam1 -- plan-shape parity"
 
@@ -230,7 +230,7 @@ BLOCKING_SPELLINGS: tuple[tuple[str, str], ...] = (
 )
 
 #: Job-level `if:` expressions that must red. Every one of them leaves the job
-#: present, named and reporting "skipped" -- which the merge queue does not
+#: present, named and reporting "skipped" -- which branch protection does not
 #: treat as a failure -- while it runs zero of its 24 steps. Blast radius wider
 #: than any `continue-on-error`, which at least still runs the steps.
 NEUTERING_JOB_GUARDS: tuple[str, ...] = (
@@ -275,7 +275,7 @@ def test_seam1_plan_shape_cannot_be_neutered():
         f"parity.yml:{SEAM1_JOB} carries "
         f"`continue-on-error: {job.get('continue-on-error')!r}` at JOB level -- "
         "it now reports success whatever the seam-1 comparison does, and it is "
-        "a REQUIRED merge-queue context, so the queue lands PRs on its say-so. "
+        "a REQUIRED context, so PRs merge on its say-so. "
         "Compared with `in (None, False)` and not `is not True`: an expression "
         "or any quoted spelling loads as a `str`, which `is not True` waves "
         "straight through (tan-cli#1182)."

@@ -57,9 +57,9 @@
 # Same shape as `pin-move-verify.yml`'s `pin-move-verify · sender` (see that
 # file's own header for the fuller precedent of an intentionally-non-required
 # job in this repo). This job's `name:` below must never collide with `dev`'s
-# five required contexts (`seam1 -- plan-shape parity`; the three
+# six required contexts (`seam1 -- plan-shape parity`; the three
 # `python -- pytest across python/ (<os>)` legs; `zizmor · workflow
-# security`) and must not be added to branch protection until the reason
+# security`; `clean host (freeze): all legs`) and must not be added to branch protection until the reason
 # below no longer applies. Branch protection is a repo SETTING, not a file --
 # see `ci.yml`'s own header for how to inspect it; nothing in this repo can
 # change it from here regardless.
