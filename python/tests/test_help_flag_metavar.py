@@ -33,6 +33,19 @@ def test_no_bool_metavar_in_help(argv: tuple[str, ...]) -> None:
     assert "<bool>" not in out
 
 
+#: Maintainer vocabulary that leaked into command docstrings, which `--help`
+#: prints: the deleted Rust CLI's clap global args, its source paths, and the
+#: retired oracle. It belongs in a `#` comment beside the code.
+_MAINTAINER_NOTES = ("clap", "GlobalArgs", "global = true", "crates/", "oracle")
+
+
+@pytest.mark.parametrize("argv", [(), *((spec.name,) for spec in COMMAND_TABLE)],
+                         ids=lambda a: " ".join(a) or "<root>")
+def test_help_carries_no_maintainer_notes(argv: tuple[str, ...]) -> None:
+    out = _help(*argv)
+    assert [w for w in _MAINTAINER_NOTES if w in out] == []
+
+
 def test_value_options_keep_their_metavar() -> None:
     rows = {line.split()[1]: line for line in _help("validate").splitlines()
             if line.lstrip("│ ").startswith("--")}

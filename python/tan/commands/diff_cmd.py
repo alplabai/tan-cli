@@ -807,16 +807,18 @@ def diff(
 ) -> None:
     """Show how board.yaml normalization changes the effective config.
 
-    `--target`/`--all`/`--verbose`/`--no-color`/`--non-interactive`/`--ci` are
-    declared, not consumed: `diff` reads only the project's own board.yaml
-    plus, now, `--sdk-root` -- solely to echo the resolved SDK in the
-    envelope's `sdk` block, matching the oracle (measured: `diff --sdk-root
-    <path>` reports `sdk.root`/`sdk.sourceTier` on both the success AND the
-    board-yaml-missing failure envelope; `diff` still never READS anything
-    from the checkout). The oracle's clap `GlobalArgs` are `global = true`,
-    so every verb accepts all of them and a caller passing one through
-    unconditionally must not get a parse error.
+    `--target`, `--all`, `--verbose`, `--no-color`, `--non-interactive` and
+    `--ci` are accepted and ignored. `diff` reads only the project's own
+    board.yaml; `--sdk-root` is only echoed in the JSON envelope's `sdk` block.
     """
+    # These flags are declared, not consumed. `--sdk-root` is read solely to
+    # echo the resolved SDK in the envelope's `sdk` block, matching the retired
+    # v0.4.1 binary (measured: `diff --sdk-root <path>` reports
+    # `sdk.root`/`sdk.sourceTier` on both the success AND the
+    # board-yaml-missing failure envelope; `diff` never READS anything from the
+    # checkout). All of them are global flags (`tan.core.global_flags`), so
+    # every verb accepts them and a caller passing one through unconditionally
+    # must not get a parse error.
     del target, all_targets, verbose, no_color, non_interactive, ci
     resolved_format = resolve_format(output_format, ctx.obj, choices=OutputFormat)
     json_mode = resolved_format == "json"

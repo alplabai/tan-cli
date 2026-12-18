@@ -305,13 +305,11 @@ def inspect(
     target: str = typer.Option(None, "--target", hidden=True),
     all_targets: bool = typer.Option(False, "--all", hidden=True),
 ) -> None:
-    """Inspect resolved project/debug context values.
-
-    `--verbose`/`--no-color`/`--non-interactive`/`--ci`/`--target`/`--all` are
-    accepted and ignored: clap makes every one of them `global = true` in the
-    oracle, so `tan inspect --ci` (etc.) must not be a Click usage error even
-    though `inspect.rs` never reads any of them.
-    """
+    """Inspect resolved project/debug context values."""
+    # `--verbose`/`--no-color`/`--non-interactive`/`--ci`/`--target`/`--all`
+    # are accepted and ignored: they are global flags (`tan.core.global_flags`),
+    # so `tan inspect --ci` (etc.) must not be a Click usage error even though
+    # this command reads none of them.
     del verbose, no_color, non_interactive, ci, target, all_targets
     resolved_format = resolve_format(output_format, ctx.obj, choices=OutputFormat)
     json_mode = resolved_format == "json"
