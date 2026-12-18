@@ -139,27 +139,56 @@ def reset_line(transcript: str) -> str | None:
     return None
 
 
-def target_state(transcript: str) -> str:
-    """What a FAILED load session left behind, from what its transcript proves. Empty when
+def vector_problem(transcript: str, image: RamImage) -> str | None:
+    """The vector table `mem32` read back after `loadbin` when it is not the image's."""
+    window = _window(transcript, f"mem32 0x{image.base:X}, 0x2") or ""
+    if parse_mem32(window, image.base, 2) == (image.initial_sp, image.reset_vector):
+        return None
+    return (
+        f"the vector table read back at 0x{image.base:X} is not the image's "
+        f"({image.initial_sp:08X} {image.reset_vector:08X}): {window.strip() or 'no output'}"
+    )
+
+
+def target_state(transcript: str, image: RamImage) -> str:
+    """What a FAILED load session left behind, from what its stdout proves. Empty when
     J-Link echoed no command at all."""
     if "J-Link>" not in transcript:
         return ""
-    if start_problem(transcript) is None:
+    if start_problem(transcript) is None and vector_problem(transcript, image) is None:
         return "the image is running in an untrusted state"
     if _GO_ECHO.search(transcript):
         return "`go` was sent, so the core may be running in an untrusted state"
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
     if "Script processing completed." not in transcript:
         return f"the transcript stops before the start{partly}"
-    return f"the image was not started{partly}"
+    changed = (
+        "; the previous firmware was halted and its registers were changed, `tan reset` "
+        "restores the board" if f"J-Link>{takeover_lines(image)[0]}" in transcript else ""
+    )
+    return f"the image was not started{partly}{changed}"
 
 
-def load_problem(transcript: str, image: RamImage) -> str | None:
-    """Every reason not to trust a load session that J-Link itself called successful."""
-    problem = check_session(transcript, loadbin=True) or takeover_problem(transcript, image)
+def load_problem(transcript: str, image: RamImage, stderr: str = "") -> str | None:
+    """Every reason not to trust a load session that J-Link itself called successful.
+    `transcript` is its stdout; `stderr` is searched only for connect failures and resets.
+    An active exception comes first, next to any other problem: it needs `tan reset`, and
+    it can be what made another check fail."""
+    active = exception_problem(transcript, unread_is_problem=False)
+    other = _session_problem(transcript, image, stderr)
+    return " | ".join(filter(None, (active, other))) or exception_problem(transcript)
+
+
+def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | None:
+    """[`load_problem`] without the exception check."""
+    everything = f"{transcript}\n{stderr}"
+    problem = (
+        check_session(everything, loadbin=False) or start_problem(transcript)
+        or takeover_problem(transcript, image)
+    )
     if problem:
         return problem
-    reset = reset_line(transcript)
+    reset = reset_line(everything)
     if reset:
         return (
             "J-Link reported a reset or halt problem in the load session, which must not reset "
@@ -167,10 +196,4 @@ def load_problem(transcript: str, image: RamImage) -> str | None:
         )
     if _SKIPPED_RESET not in transcript:
         return f"J-Link did not say `{_SKIPPED_RESET}`, so `loadbin` may have reset the target"
-    window = _window(transcript, f"mem32 0x{image.base:X}, 0x2") or ""
-    if parse_mem32(window, image.base, 2) != (image.initial_sp, image.reset_vector):
-        return (
-            f"the vector table read back at 0x{image.base:X} is not the image's "
-            f"({image.initial_sp:08X} {image.reset_vector:08X}): {window.strip() or 'no output'}"
-        )
-    return exception_problem(transcript)
+    return vector_problem(transcript, image)

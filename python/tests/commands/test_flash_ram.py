@@ -5,6 +5,7 @@ No hardware: `_spawn_jlink` is a stub J-Link, and the ELF is a tiny fixture buil
 here with `struct`."""
 from __future__ import annotations
 
+import hashlib
 import os
 import struct
 from pathlib import Path
@@ -1635,19 +1636,80 @@ def test_a_command_tan_sent_without_an_echo_is_a_problem():
         assert f"did not run `{line}`" in ram_load_check.load_problem(gone, image)
 
 
+_CHANGED = (
+    "; the previous firmware was halted and its registers were changed, `tan reset` restores the board"
+)
+
+
 def test_the_target_state_follows_the_transcript():
-    state = ram_load_check.target_state
+    image = ram_run.plan_ram_image(ram_run.parse_elf(make_elf()), make_bin())
+
+    def state(text):
+        return ram_load_check.target_state(text, image)
+
     assert state("probe is busy\n") == ""
     assert state(CLEAN_LOAD) == "the image is running in an untrusted state"
     no_go = CLEAN_LOAD.replace("J-Link>go\n", "")
-    assert state(no_go) == "the image was not started and RAM may be partly written"
+    assert state(no_go) == f"the image was not started and RAM may be partly written{_CHANGED}"
+    # The script of that log had no register writes.
     assert state(ISSUE_1610_LOAD) == "the image was not started and RAM may be partly written"
     before_load = CLEAN_LOAD.partition("J-Link>loadbin")[0] + "Script processing completed.\n"
-    assert state(before_load) == "the image was not started"
+    assert state(before_load) == f"the image was not started{_CHANGED}"
+    before_writes = CLEAN_LOAD.partition("J-Link>WReg")[0] + "Script processing completed.\n"
+    assert state(before_writes) == "the image was not started"
     killed = CLEAN_LOAD.partition("J-Link>setpc")[0]
     assert state(killed) == "the transcript stops before the start and RAM may be partly written"
-    bad_load = CLEAN_LOAD.replace("O.K.\n", "Writing target memory failed.\nO.K.\n")
-    assert "`go` was sent, so the core may be running" in state(bad_load)
+    maybe = "`go` was sent, so the core may be running in an untrusted state"
+    assert state(CLEAN_LOAD.replace("O.K.\n", "Writing target memory failed.\nO.K.\n")) == maybe
+    assert state(CLEAN_LOAD.replace("= 20003000 00000101", "= 20040000 00000B59")) == maybe
+    assert state(CLEAN_LOAD.partition("J-Link>go\n")[0] + "J-Link>go\n") == maybe
+
+
+_GO_CUT = CLEAN_LOAD.partition("J-Link>go\n")[0] + "J-Link>go\n"
+
+
+@pytest.mark.parametrize("stdout,started", [
+    (_GO_CUT, False),
+    (_GO_CUT + "Memory map 'after startup completion point' is active\n", True),
+    (_GO_CUT + "J-Link>exit\n", True),
+])
+@pytest.mark.parametrize("stderr", ["", WRAPPER_STDERR])
+def test_a_start_needs_an_answer_after_go_in_stdout(tmp_path, monkeypatch, stdout, started, stderr):
+    """J-Link killed around `go`: the echo proves nothing, and stderr is not its answer."""
+    _setup(tmp_path, monkeypatch)
+    _failing_load(monkeypatch, stdout=stdout, stderr=stderr)
+    rc, data, _i, _l, _s = _run(tmp_path)
+    entry = data["entries"][0]
+    assert rc == 1 and entry["ram"].get("started", False) is started
+    assert entry["message"].endswith(
+        "; the image is running in an untrusted state" if started
+        else "; `go` was sent, so the core may be running in an untrusted state")
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_an_active_exception_is_named_before_another_failed_check(tmp_path, monkeypatch, success):
+    """An exception can spoil the XPSR answer; the `tan reset` advice must still be there."""
+    out = CLEAN_LOAD.replace("IPSR = 000 (NoException)", "IPSR = 00F (SysTick)").replace(
+        "XPSR = 01000000\n", "XPSR = 0100000F\n")
+    _setup(tmp_path, monkeypatch)
+    if success:
+        FakeJlink(monkeypatch, load_out=out)
+    else:
+        _failing_load(monkeypatch, stdout=out)
+    rc, data, _i, _l, _s = _run(tmp_path)
+    message = data["entries"][0]["message"]
+    assert rc == 1 and "did not confirm `WReg XPSR 0x01000000`: XPSR = 0100000F" in message
+    assert message.index("IPSR = 00F") < message.index("`tan reset`") < message.index("did not confirm")
+
+
+def test_the_load_script_is_the_one_the_bench_ran():
+    """The sha256 is that of the script d870ffc40 generates for the blink image. A change
+    here means that the recipe needs a new bench run."""
+    image = ram_run.RamImage(0, 0x47EC, 0x2000A2C8, 0x47ED, 64, None)
+    pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR, inhibit_retries=True)
+    script = ram_run.load_script(pre, "/t/image.bin", image)
+    assert hashlib.sha256(script.encode()).hexdigest() == (
+        "9053f6c5c76a2893656c77a5cd9763e48984ce067d0758704dcd93d30458c0ed")
 
 
 def test_a_failed_write_next_to_an_ok_fails_the_run(tmp_path, monkeypatch):
@@ -1713,7 +1775,7 @@ def test_an_exception_in_a_session_that_never_started_the_image_says_so(tmp_path
     rc, data, _i, _l, _s = _run(tmp_path)
     message = data["entries"][0]["message"]
     assert rc == 1 and "IPSR = 003" in message and "running" not in message
-    assert message.endswith("; the image was not started and RAM may be partly written")
+    assert message.endswith(f"; the image was not started and RAM may be partly written{_CHANGED}")
     assert "started" not in data["entries"][0]["ram"]
 
 
@@ -1745,7 +1807,11 @@ def test_a_write_or_read_back_that_is_not_confirmed_fails(tmp_path, monkeypatch,
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 1 and _codes(issues) == ["flash.ram-failed"]
     message = data["entries"][0]["message"]
-    assert named in message and message.endswith("; the image is running in an untrusted state")
+    ending = (
+        "; `go` was sent, so the core may be running in an untrusted state"
+        if "vector table" in named else "; the image is running in an untrusted state"
+    )
+    assert named in message and message.endswith(ending)
     assert data["entries"][0]["ram"]["started"] is True
 
 
@@ -1764,7 +1830,7 @@ def test_a_session_stopped_at_a_rejected_write_names_the_write(tmp_path, monkeyp
         "J-Link>WReg CONTROL_S 0x00000000\nERROR: refused\n\nScript processing completed.\n"))
     rc, data, _i, _l, _s = _run(tmp_path)
     message = data["entries"][0]["message"]
-    assert rc == 1 and message.endswith("; the image was not started")
+    assert rc == 1 and message.endswith(f"; the image was not started{_CHANGED}")
     assert "did not confirm `WReg CONTROL_S 0x00000000`: ERROR: refused" in message
 
 

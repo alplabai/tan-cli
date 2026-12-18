@@ -540,7 +540,8 @@ def check_session(transcript: str, *, loadbin: bool) -> str | None:
 
 def start_problem(transcript: str) -> str | None:
     """Why the transcript does not prove that `loadbin` wrote the image and `setpc` and `go`
-    started it, or `None`: the load-session part of [`check_session`]."""
+    started it, or `None`: the load-session part of [`check_session`]. Pass J-Link's stdout
+    alone: in a cut transcript, stderr text would read as the answer to the last command."""
     echoes = {
         word: next(
             (ln[len("J-Link>") :] for ln in transcript.splitlines() if ln.startswith(f"J-Link>{word} ")
@@ -571,6 +572,10 @@ def start_problem(transcript: str) -> str | None:
         for ln in go.splitlines()
     ):
         return f"go was rejected: {go.strip()}"
+    # The echo alone does not prove a start: J-Link can be killed right after printing it.
+    after = re.split(r"^J-Link>go\s*$", transcript, maxsplit=1, flags=re.MULTILINE)[-1]
+    if not re.search(r"^(?:J-Link>|Memory map '.*' is active)", after, re.MULTILINE):
+        return "J-Link printed nothing after `go`, so the start is not proven"
     return None
 
 

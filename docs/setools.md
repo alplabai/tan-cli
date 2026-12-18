@@ -571,8 +571,8 @@ Two fields in `data.entries[].ram` say whether the image reached the board:
   board and was started), whatever fails afterwards. It is absent when the entry failed
   before that point.
 * `ram.started` is `true` when the transcript proves that `loadbin`, `setpc` and `go` worked,
-  even if another check then failed the run. `started` without `loaded` means the image is
-  running in an untrusted state. `tan model run --device` keeps its `flash` block in both cases.
+  even if another check then failed the run. `started` without `loaded` means the image was
+  started but must not be trusted. `tan model run --device` keeps its `flash` block in both cases.
 
 `jlink.resetFailures` is also set when the run fails (tan-cli#1610). When J-Link falls back on
 its own to the reset pin (`Using fallback: Reset pin`) or to connect-under-reset, either of
@@ -610,7 +610,9 @@ J-Link must confirm every register and memory write, or the run fails with
 
 What was tested (2026-12-18, J-Link V9.74): a blink image linked at base `0x0`, on the M55-HE
 of one E1M-AEN803. `tan flash --ram` passed 5 loads out of 5 before the last four writes in
-the table were added; those four passed once, in a raw J-Link script with the same order.
+the table were added; those four passed once, in a raw J-Link script with the same order. A
+load over an image stuck in an interrupt handler (`IPSR = 00F`) was refused as designed, and
+passed after `tan reset`.
 Other images, load bases and boards are not tested.
 
 Two limits follow:

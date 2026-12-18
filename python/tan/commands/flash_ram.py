@@ -207,16 +207,16 @@ def _load_problem(report: dict[str, Any], outcome: Any, image: Any) -> str | Non
     stderr alone hid the J-Link error, which goes to stdout (tan-cli#1610). Sets `ram.started`
     when the transcript proves the load and the start, even if the run is then refused."""
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
-    if start_problem(transcript) is None:
+    if start_problem(outcome.stdout) is None:
         report["ram"]["started"] = True
     if outcome.success:
-        problem = load_problem(transcript, image)
+        problem = load_problem(outcome.stdout, image, outcome.stderr)
         if not problem:
             return None
         tail = [problem]
     else:
-        found = (takeover_problem(transcript, image, missing_is_problem=False),
-                 exception_problem(transcript, unread_is_problem=False))
+        found = (exception_problem(outcome.stdout, unread_is_problem=False),
+                 takeover_problem(outcome.stdout, image, missing_is_problem=False))
         tail = [*filter(None, found), *split_load_failure(fc._captured_lines(outcome))[1][-4:]]
     explaining, _rest = split_load_failure(fc._console_lines(transcript))
     if not explaining and not tail:
@@ -225,7 +225,7 @@ def _load_problem(report: dict[str, Any], outcome: Any, image: Any) -> str | Non
     resets = describe_fallbacks(reset_fallbacks(transcript))
     if resets:
         message += f"; the target was reset by J-Link's fallback ({resets})"
-    state = target_state(transcript)
+    state = target_state(outcome.stdout, image)
     return f"{message}; {state}" if state else message
 
 
@@ -574,9 +574,6 @@ def _run_ram_entry(
 
         report["jlink"].update({"dpidr": dpidr_in(transcript), "dpidrSource": "write-transcript"})
     unarmed = not armed
-    # Halt/reset trouble is surfaced like Flow D's reset failures (bench round 8): a load
-    # that only worked through J-Link's fallback chain is reported, never reported clean.
-    trouble = trouble_markers(transcript)
 
     # ── the watch samples (tan-cli#1436) ──
     watch_note = None
@@ -599,14 +596,9 @@ def _run_ram_entry(
 
     # ── the console ──
     message = f"{METHOD}[{entry_id}]: {summary}; running"
-    if check_trouble and not trouble:
+    if check_trouble:
         message += (
             "; the core check reported halt/reset trouble (" + ", ".join(check_trouble) + ")"
-        )
-    if trouble:
-        message += (
-            "; the load only worked through a J-Link fallback (" + ", ".join(trouble) + ") -- "
-            "the core did not halt/reset cleanly, so power-cycle before trusting this run"
         )
     if ctx.ram_console:
         if console is None:
@@ -640,7 +632,7 @@ def _run_ram_entry(
     return (
         0,
         entry("ok", 0, message, preflight_unarmed=unarmed,
-              reset_unconfirmed=bool(trouble or check_trouble), trcena_note=True, trcena_hold=hold,
+              reset_unconfirmed=bool(check_trouble), trcena_note=True, trcena_hold=hold,
               ram_watch_incomplete=watch_note, **warn_missing),
         lines,
     )
