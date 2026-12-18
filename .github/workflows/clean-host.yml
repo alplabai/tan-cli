@@ -55,7 +55,7 @@
 #    CHOSEN: both, on different triggers.
 #      - `freeze-and-smoke` builds the freeze per-platform (exactly what
 #        `getting-started.yml` and `release.yml`'s `build` job already do), on
-#        Linux per PR and on all four hosts per merge_group/push/dispatch --
+#        all four hosts on every PR, merge_group, push and dispatch --
 #        PRE-TAG, when a defect like these six needs to be caught, before a customer
 #        ever sees the tag.
 #      - `release-asset-smoke` downloads the actual uploaded asset and runs
@@ -182,12 +182,11 @@ permissions:
   contents: read
 
 jobs:
-  # tan-cli#1390: a `pull_request` freezes on Linux only; Windows and both
-  # macOS legs run on `merge_group` (and push / dispatch). None of these
-  # contexts is branch-protection-required, so the non-Linux legs simply do not
-  # exist on a PR rather than stub-passing. A matrix `include` cannot be
-  # filtered by an expression in place, so this job holds the full list below
-  # and emits it (Linux-only on a PR) for `freeze-and-smoke` to consume.
+  # Holds the host list and emits it, whole, for `freeze-and-smoke` to consume.
+  # tan-cli#1390 cut it to Linux on a `pull_request` and left the other three
+  # legs to the merge queue; with the queue off, the required `clean host
+  # (freeze): all legs` passed on PRs that had frozen one leg of four. So no
+  # event narrows this list (tan-cli#1613).
   matrix-plan:
     if: github.event_name != 'release'
     name: "clean host (freeze): matrix plan"
@@ -221,9 +220,6 @@ jobs:
           print(json.dumps(include))
           PYEOF
           )
-          if [ "${EVENT_NAME}" = "pull_request" ]; then
-            full=$(printf '%s' "$full" | python3 -c 'import json,sys; print(json.dumps([e for e in json.load(sys.stdin) if e["os"] == "ubuntu-latest"]))')
-          fi
           echo "include=${full}" >> "$GITHUB_OUTPUT"
           echo "event ${EVENT_NAME}: ${full}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -383,35 +379,58 @@ jobs:
         run: python python/scripts/measure_startup.py --tan "$TAN_BIN"
 
   # tan-cli#1392: ONE always-reported context that branch protection can
-  # require. After #1390 the Windows and both macOS legs exist only on
-  # `merge_group`/push/dispatch, and no `freeze-and-smoke` context is required,
-  # so a non-Linux freeze or smoke regression in a queued merge went red
-  # without blocking anything. On `pull_request` the matrix holds only the
-  # Linux leg, and the real check below reads it (tan-cli#1524: a red Linux
-  # freeze used to show this required context green). Everywhere, anything but
-  # `success` from the whole matrix -- a failed, cancelled or skipped leg, or a
-  # `matrix-plan` that never produced one -- fails this job.
+  # require (and `dev` does). No per-leg `freeze-and-smoke` context is required,
+  # so without this a red leg blocks nothing. The check below has no stub on
+  # any event (tan-cli#1524), and the matrix holds all four legs on a
+  # `pull_request` too (tan-cli#1613). Anything but `success` from the whole
+  # matrix -- a failed, cancelled or skipped leg, or a `matrix-plan` that never
+  # produced one -- fails this job, with ONE exception, on `pull_request` (into
+  # `dev` or `main`) and `merge_group` only: a macOS leg that was cancelled and
+  # that no runner ever took (the matrix rolls up to `abandoned`) is waived,
+  # and the step summary names it as NOT TESTED. See
+  # `scripts/ci/matrix_verdict.py`.
   freeze-and-smoke-all:
     needs: [matrix-plan, freeze-and-smoke]
     if: ${{ always() && github.event_name != 'release' }}
     name: "clean host (freeze): all legs"
     runs-on: ubuntu-latest
-    # Checks out nothing and evaluates two results; anything it cannot finish
-    # in 5 minutes is stuck, not slow (same reasoning as python-tests).
+    # Evaluates two results and lists its run's jobs at most three times (100 s
+    # worst case); anything it cannot finish in 5 minutes is stuck, not slow.
     timeout-minutes: 5
+    permissions:
+      actions: read # list this run's jobs
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # EXPECTED_LEGS must stay in step with `matrix-plan`'s list;
+      # `test_clean_host_aggregator.py` compares them.
       - name: verify every freeze-and-smoke leg succeeded
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EVENT_NAME: ${{ github.event_name }}
           PLAN_RESULT: ${{ needs.matrix-plan.result }}
-          FREEZE_RESULT: ${{ needs.freeze-and-smoke.result }}
+          MATRIX_RESULT: ${{ needs.freeze-and-smoke.result }}
+          MATRIX_PREFIX: "clean host (freeze): tan-"
+          LEG_PREFIX: "clean host (freeze): tan-"
+          EXPECTED_LEGS: |
+            clean host (freeze): tan-x86_64-pc-windows-msvc.exe
+            clean host (freeze): tan-x86_64-apple-darwin
+            clean host (freeze): tan-aarch64-apple-darwin
+            clean host (freeze): tan-x86_64-unknown-linux-gnu
         run: |
           set -euo pipefail
-          echo "matrix-plan: ${PLAN_RESULT}; freeze-and-smoke rolled-up result: ${FREEZE_RESULT}"
-          if [ "${PLAN_RESULT}" != "success" ] || [ "${FREEZE_RESULT}" != "success" ]; then
-            echo "::error::clean host (freeze) did not fully pass (matrix-plan: ${PLAN_RESULT}, freeze-and-smoke: ${FREEZE_RESULT}) -- at least one leg failed, was cancelled, or the matrix was skipped. This job exists only to give branch protection one required context; reporting green here would let a queued merge land with a red Windows/macOS freeze."
+          if [ "${PLAN_RESULT}" != "success" ]; then
+            echo "::error::matrix-plan concluded '${PLAN_RESULT}', so no freeze leg can be trusted to have run."
             exit 1
           fi
+          python3 scripts/ci/matrix_verdict.py
 
   # POST-PUBLISH confirmation: downloads the asset `install.sh`/`install.ps1`
   # actually fetch and runs the identical smoke test against those exact

@@ -51,6 +51,17 @@ ALLOWED: dict[str, str] = {
         "`flow_c_itcm_proven` field; until then the list lives here, in the "
         "one file that enforces it."
     ),
+    "camera_enable.py": (
+        "OK (mirrored): the `E1M-AEN` family-prefix refusal and the Alif "
+        "GPIO-port rule in `alp_orchestrate/camera_enable.py`, relocated "
+        "verbatim (alp-sdk#3137); the pad itself is read from the SoM's "
+        "`from-alif.tsv`, only the family gate is named here."
+    ),
+    "board_validator.py": (
+        "OK (ported): `camera_enable_pad_problems` limits the enable-pad check "
+        "to AEN SoMs with the same `E1M-AEN` family-prefix test as alp-sdk's "
+        "`alp_cli/validator.py` (alp-sdk#3137); no pad fact is stored here."
+    ),
     "explain_cmd.py": "OK: customer-facing prose; naming real parts is the feature",
     "hw_info.py": (
         "OK: EMITTED customer-facing prose, not a resolved fact. The `E1M-AEN801` "

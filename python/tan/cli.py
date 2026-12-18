@@ -21,7 +21,7 @@ import io
 import sys
 
 import typer
-from typer.core import TyperCommand
+from typer.core import TyperCommand, TyperOption
 
 from tan.core.global_flags import RELOCATABLE_FLAG_ARITY
 from tan.envelope import (
@@ -96,6 +96,28 @@ class _DispatchedCommand(TyperCommand):
         # collapse to "is this the envelope channel".
         _dispatched_json_mode = getattr(value, "value", value) == "json"
         return super().invoke(ctx)
+
+
+_typer_display_type_rich = TyperOption.display_type_rich
+
+
+def _display_type_rich(self, ctx):
+    """No metavar for an option that takes no value (tan-cli#1611).
+
+    typer 0.29's rich help panel (`rich_utils._print_options_panel`) prints
+    `display_type_rich()` for every option, and that method has no flag guard,
+    so every on/off flag and `--help` rendered as `--offline <bool>`. typer's
+    own plain formatter (`TyperOption.get_help_record`) already skips the type
+    when `is_flag or count`; this applies the same guard to the rich path.
+    Patched once on the class, so every command, the root group and each
+    `--help` option are covered. `tests/test_help_flag_metavar.py` pins it.
+    """
+    if self.is_flag or self.count:
+        return None
+    return _typer_display_type_rich(self, ctx)
+
+
+TyperOption.display_type_rich = _display_type_rich
 
 
 app = LazyTyper(add_completion=False, command_cls=_DispatchedCommand)

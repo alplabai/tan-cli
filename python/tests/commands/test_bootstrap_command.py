@@ -908,7 +908,7 @@ def test_an_absent_manifest_falls_back_but_says_so(tmp_path):
     sdk = make_sdk(tmp_path, manifest=None)
     facts = load_facts(str(sdk))
     assert facts.from_manifest is False
-    assert facts.zephyr_version == "v4.4.1"
+    assert facts.zephyr_version == "v4.5.0"
 
     env = envelope(
         run_tan(
@@ -917,7 +917,7 @@ def test_an_absent_manifest_falls_back_but_says_so(tmp_path):
         )
     )
     assert env["data"]["factsFromManifest"] is False
-    assert env["data"]["zephyrPin"] == "4.4.1"
+    assert env["data"]["zephyrPin"] == "4.5.0"
 
 
 def test_a_manifest_that_is_present_but_unreadable_is_not_an_absent_one(tmp_path):
@@ -1728,13 +1728,13 @@ def test_print_env_agrees_with_dry_run_on_an_adopted_zephyr_base(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _live_workspace(tmp_path: Path, *, zephyr_version: str = "4.4.1") -> tuple[Path, Path]:
+def _live_workspace(tmp_path: Path, *, zephyr_version: str = "4.5.0") -> tuple[Path, Path]:
     """A LIVE west workspace at `<tmp>/ws`, of the exact shape `west init -l
     alp-sdk` + `west update` leaves behind: `.west/config` naming `alp-sdk` as
     the manifest repo, and a `zephyr/` checkout carrying a VERSION file.
 
     `zephyr_version` picks which `_select_workspace` branch a `$ZEPHYR_BASE`
-    pointed here takes: the SDK pin ("4.4.1") -> REUSE, anything else -> STALE.
+    pointed here takes: the SDK pin ("4.5.0") -> REUSE, anything else -> STALE.
     Both set `WorkspacePlan.adopted`, and both therefore repoint `paths.venv_dir`
     at THIS tree's `.venv` -- which is what makes them the same hazard.
     """
@@ -2626,7 +2626,7 @@ def test_an_unusable_west_yml_falls_back_to_the_manifest_pin(shape, tmp_path):
             "--sdk-root", str(sdk), cwd=sdk.parent,
         )
     )
-    assert env["data"]["zephyrPin"] == "4.4.1"
+    assert env["data"]["zephyrPin"] == "4.5.0"
 
 
 @pytest.mark.parametrize("shape", ["file", "missing", "python-cmake-is-a-directory"])
@@ -4127,7 +4127,7 @@ def _foreign_zephyr_tree(root: Path, *, python_floor: str) -> Path:
     zephyr = root / "zephyr"
     (zephyr / "cmake" / "modules").mkdir(parents=True)
     (zephyr / "VERSION").write_text(
-        "VERSION_MAJOR = 4\nVERSION_MINOR = 5\nPATCHLEVEL = 0\nEXTRAVERSION =\n",
+        "VERSION_MAJOR = 4\nVERSION_MINOR = 6\nPATCHLEVEL = 0\nEXTRAVERSION =\n",
         encoding="utf-8",
     )
     (zephyr / "cmake" / "modules" / "python.cmake").write_text(

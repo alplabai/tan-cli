@@ -912,7 +912,7 @@ def un_edit_sensor_board_yaml_historical_note_boards_pointer(text: str) -> str:
 #: (a markdown file, so turned into real links rather than named in prose):
 #: both are real alp-sdk directories
 #: (`examples/peripheral-io/gpio-button-led`,
-#: `examples/peripheral-io/i2c-scanner`), pinned at `v0.18.0` per the current
+#: `examples/peripheral-io/i2c-scanner`), pinned at `v0.19.0-rc1` per the current
 #: vendor point's `- Ref:`, same as every other cross-repo link this tree
 #: carries. One substitution (both referents sit in the same sentence, turned
 #: into links together), byte-identical between the two SKUs (the per-SKU
@@ -925,11 +925,11 @@ _MINIMAL_README_EXAMPLE_POINTERS_EMITTED = (
 _MINIMAL_README_EXAMPLE_POINTERS_EDITED = (
     "Pin down which one BEFORE moving on to alp-sdk's\n"
     "[`examples/peripheral-io/gpio-button-led`]"
-    "(https://github.com/alplabai/alp-sdk/tree/v0.18.0/"
+    "(https://github.com/alplabai/alp-sdk/tree/v0.19.0-rc1/"
     "examples/peripheral-io/gpio-button-led)\n"
     "or\n"
     "[`examples/peripheral-io/i2c-scanner`]"
-    "(https://github.com/alplabai/alp-sdk/tree/v0.18.0/"
+    "(https://github.com/alplabai/alp-sdk/tree/v0.19.0-rc1/"
     "examples/peripheral-io/i2c-scanner)\n"
     "-- neither is part of this scaffolded project.\n"
 )
@@ -1142,32 +1142,6 @@ def un_edit_prj_conf_alp_conf_pregeneration(text: str) -> str:
     """Reverse prj.conf's pointer to the README's `tan generate` step back to
     the emit's bare script name."""
     return text.replace(_ALP_CONF_PREGEN_PRJ_CONF_EDITED, _ALP_CONF_PREGEN_PRJ_CONF_EMITTED)
-
-
-#: tan-cli#1600: alp-sdk#3157 (`65b7c5a64`) pinned `hw_rev: r2` under
-#: `som.sku` in every example, because an omitted `som.hw_rev` now prints a
-#: build warning and leaves the build open to a later `default_hw_rev` move.
-#: The vendor point predates that, so every vendored board.yaml carries the
-#: same one-line pin by hand; the tan-cli#1598 re-vendor past `65b7c5a64`
-#: brings it from the emit and retires these entries.
-_HW_REV_PIN_LINE = "  hw_rev: r2\n"
-_HW_REV_PIN_SITES: tuple[tuple[str, str], ...] = (
-    ("diagnostics", "E1M-AEN801"),
-    ("diagnostics", "E1M-V2N101"),
-    ("edge-ai", "E1M-AEN801"),
-    ("edge-ai", "E1M-V2N101"),
-    ("iot", "E1M-AEN801"),
-    ("minimal", "E1M-AEN801"),
-    ("minimal", "E1M-V2N101"),
-    ("multicore-mailbox", "E1M-AEN801"),
-    ("sensor", "E1M-AEN801"),
-    ("sensor", "E1M-V2N101"),
-)
-
-
-def un_edit_board_yaml_hw_rev_pin(text: str) -> str:
-    """Drop the one `  hw_rev: r2` line pinned under `som:`."""
-    return text.replace(_HW_REV_PIN_LINE, "", 1)
 
 
 #: `(template, sku, path)` for every vendored file the alp-sdk 34c11c9de emit
@@ -1547,14 +1521,6 @@ for _template, _sku, _path in _ALP_CONF_PREGEN_SITES:
         "carry and which writes nothing for a project outside alp-sdk's "
         "examples/; re-anchored on `tan generate --target zephyr-conf`",
         _ALP_CONF_PREGEN_UN_EDIT[_path],
-    )
-
-for _template, _sku in _HW_REV_PIN_SITES:
-    DELIBERATE_EDITS[(_template, _sku, "board.yaml", "hw_rev_pin")] = (
-        f"tan-cli#1600: {_template}/{_sku}/board.yaml pins `som.hw_rev: r2` as "
-        "alp-sdk#3157 (65b7c5a64) did for every example; the vendor point "
-        "predates it",
-        un_edit_board_yaml_hw_rev_pin,
     )
 
 

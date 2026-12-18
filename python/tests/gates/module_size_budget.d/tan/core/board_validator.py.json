@@ -5,20 +5,20 @@
   "lines": null,
   "long_functions": [
     [
-      61,
-      "camera_connector_problems"
-    ],
-    [
-      66,
+      72,
       "_check_cameras"
-    ],
-    [
-      75,
-      "_xref_pass"
     ],
     [
       78,
       "_check_chips_known"
+    ],
+    [
+      79,
+      "camera_connector_problems"
+    ],
+    [
+      80,
+      "_xref_pass"
     ]
   ]
 }

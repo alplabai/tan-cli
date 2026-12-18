@@ -487,12 +487,12 @@ def pinmux(
     """Show the E1M pinmux capability table (E1M pad -> silicon function) for
     a SoM family.
 
-    `--target`/`--all`/`--verbose`/`--quiet`/`--no-color`/`--non-interactive`/
-    `--ci` are declared, not consumed: `pinmux` reads only `--sku`/`--family`
-    plus the resolved SDK root (`crates/tan-cli/src/commands/pinmux.rs` never
-    touches `GlobalArgs::target`/`all`/`verbose`/`quiet`), but the oracle's
-    clap `GlobalArgs` are `global = true`, so every verb accepts all of them.
+    `--target`, `--all`, `--verbose`, `--quiet`, `--no-color`,
+    `--non-interactive` and `--ci` are accepted and ignored: `pinmux` reads
+    only `--sku`/`--family` and the resolved SDK root.
     """
+    # Those flags are declared, not consumed: they are global flags
+    # (`tan.core.global_flags`), so every verb accepts all of them.
     del target, all_targets, verbose, quiet, no_color, non_interactive, ci
     resolved_format = resolve_format(output_format, ctx.obj, choices=OutputFormat)
     json_mode = resolved_format == "json"

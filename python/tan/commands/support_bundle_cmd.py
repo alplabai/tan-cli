@@ -1004,10 +1004,10 @@ def support_bundle(
 ) -> None:
     """Export a diagnostic support bundle (inspect + trace + doctor).
 
-    `--all` is accepted and ignored, same as `tan trace`. `--quiet`/
-    `--no-color`/`--non-interactive`/`--ci` are `global = true` clap options
-    `support_bundle.rs` never reads.
+    `--all` is accepted and ignored, same as `tan trace`.
     """
+    # `--quiet`/`--no-color`/`--non-interactive`/`--ci` are hidden global flags
+    # (`tan.core.global_flags`) this command never reads.
     del quiet, no_color, non_interactive, ci, all_targets
     resolved_format = resolve_format(output_format, ctx.obj, choices=OutputFormat)
     json_mode = resolved_format == "json"

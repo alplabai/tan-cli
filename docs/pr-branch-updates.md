@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Who updates a PR branch, and when
 
-PRs into `dev` merge through the merge queue. This page says when a PR branch
-needs `dev` merged into it, and who does that, so two people do not update the
-same branch at the same time.
+PRs into `dev` merge directly, by squash, once the required checks pass. There
+is no merge queue. This page says when a PR branch needs `dev` merged into it,
+and who does that, so two people do not update the same branch at the same
+time.
 
 ## The rules
 
@@ -21,9 +22,8 @@ same branch at the same time.
 ## Why
 
 - `dev` does not require a branch to be up to date before it merges
-  (`required_status_checks.strict` is `false`). The merge queue builds every
-  entry on top of `dev` and the entries ahead of it, so a branch that is
-  behind but has no conflict can be queued as it is.
+  (`required_status_checks.strict` is `false`), so a branch that is behind but
+  has no conflict can be merged as it is.
 - Every push to a PR branch restarts its CI. An update that was not needed
   costs a full CI run, and it can collide with someone else's push.
 - On 2026-10-09 #1431 and #1433 were each updated from `dev` by two people
@@ -45,7 +45,47 @@ same branch at the same time.
 
 2. If you are not the author and the update cannot wait, comment on the PR
    before you start, and again when you have pushed.
-3. A branch that is in the merge queue rejects pushes. Take the PR out of the
-   queue first, or wait for the queue to eject it.
-4. While a planner re-sync PR is open, `docs/planner-resync.md` decides the
+3. While a planner re-sync PR is open, `docs/planner-resync.md` decides the
    merge order for planner PRs; these rules still decide who updates a branch.
+
+## When a macOS check passes without testing everything
+
+A macOS job can be cancelled before any runner takes it. Normally that means
+GitHub had no free macOS runner, but a run that someone cancels while the job is
+still queued looks the same. On a PR such a job does not block the merge:
+`python -- pytest across python/ (macos-latest)` and
+`clean host (freeze): all legs` still pass, with a warning and a step summary
+that name the macOS jobs that were **not tested**. A macOS job that ran and
+failed, or was cancelled after it started, still fails the check.
+
+This applies to every PR, including release PRs into `main`, and to merge-queue
+runs if the queue is ever turned back on. Pushes to `main`, release tags and
+runs that alp-sdk dispatches get no such waiver.
+
+If your change could behave differently on macOS, read that warning before you
+merge, and run the missing jobs again:
+
+```sh
+gh run rerun <run-id> --repo alplabai/tan-cli --failed
+```
+
+## After you merge: watch `dev`
+
+**Two PRs that each pass can break `dev` together.** A PR's checks run against
+`dev` as it was when they started. If another PR merges after that, nothing
+tests the two together before yours merges.
+
+The main test suite does not run on a push to `dev` either, so a break does not
+show up on the merge commit. Look for it in these places:
+
+- **The next PR.** Its checks run on that PR merged into the current `dev`. If
+  a PR fails on something it did not touch, suspect `dev` first.
+- **Your own checkout.** If a PR that touches the same area merged while your
+  checks were running, test `dev` right after you merge:
+
+  ```sh
+  git fetch origin dev && git switch --detach origin/dev
+  cd python && python -m pytest tests -q
+  ```
+
+If `dev` is broken, fix or revert it before merging anything else.

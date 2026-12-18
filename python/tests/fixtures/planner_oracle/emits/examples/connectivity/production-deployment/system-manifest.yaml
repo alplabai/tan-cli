@@ -44,36 +44,31 @@ storage:
   flash_device: mram_main
   status: blocked
   reason: storage entry 'app_data' (256 KiB at offset 5632 KiB) overruns flash device
-    'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0, hp_slot0,
-    mcuboot, reserved, storage) already occupy 5632 KiB of it
+    'mram_main' (capacity 5632 KiB)
 - name: mcuboot_primary
   fs: raw
   flash_device: mram_main
   status: blocked
-  reason: storage entry 'mcuboot_primary' (1024 KiB at offset 5632 KiB) overruns flash
-    device 'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0,
-    hp_slot0, mcuboot, reserved, storage) already occupy 5632 KiB of it
+  reason: storage entry 'mcuboot_primary' (1024 KiB at offset 5888 KiB) overruns flash
+    device 'mram_main' (capacity 5632 KiB)
 - name: mcuboot_scratch
   fs: raw
   flash_device: mram_main
   status: blocked
-  reason: storage entry 'mcuboot_scratch' (64 KiB at offset 5632 KiB) overruns flash
-    device 'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0,
-    hp_slot0, mcuboot, reserved, storage) already occupy 5632 KiB of it
+  reason: storage entry 'mcuboot_scratch' (64 KiB at offset 6912 KiB) overruns flash
+    device 'mram_main' (capacity 5632 KiB)
 - name: mcuboot_secondary
   fs: raw
   flash_device: mram_main
   status: blocked
-  reason: storage entry 'mcuboot_secondary' (1024 KiB at offset 5632 KiB) overruns
-    flash device 'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0,
-    hp_slot0, mcuboot, reserved, storage) already occupy 5632 KiB of it
+  reason: storage entry 'mcuboot_secondary' (1024 KiB at offset 6976 KiB) overruns
+    flash device 'mram_main' (capacity 5632 KiB)
 - name: settings
   fs: littlefs
   flash_device: mram_main
   status: blocked
-  reason: storage entry 'settings' (64 KiB at offset 5632 KiB) overruns flash device
-    'mram_main' (capacity 5632 KiB); the SoM's own regions (atoc, he_slot0, hp_slot0,
-    mcuboot, reserved, storage) already occupy 5632 KiB of it
+  reason: storage entry 'settings' (64 KiB at offset 8000 KiB) overruns flash device
+    'mram_main' (capacity 5632 KiB)
 memory:
 - name: mcuboot
   source: som_preset

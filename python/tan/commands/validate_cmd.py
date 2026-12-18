@@ -378,7 +378,7 @@ VALIDATE_ENGINE_ENV = "TAN_VALIDATE_ENGINE"
 
 #: tan-cli#270: the alp-sdk commit the in-process validator was audited against
 #: (the freshness gate asserts it equals `HAND_PORT_PINNED_SDK_COMMIT`).
-PORTED_FROM_SDK_COMMIT = "a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7"
+PORTED_FROM_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"
 
 #: Leading words of the finding `run_in_process_engine` writes for a crashed
 #: port (kept for display/tests; `_Result.crashed` is the structured signal).
@@ -1573,6 +1573,15 @@ def validate(
     board_yaml: str = typer.Option(
         None, "--board-yaml", metavar="PATH", help="Explicit board.yaml path."
     ),
+    # `--sdk-root` must stay declared HERE, as a same-named local option:
+    # it is a relocatable global flag (`tan.core.global_flags`), so
+    # `cli._reorder_global_flags` moves `tan --sdk-root X validate` to right
+    # after `validate`, and Click rejects it there as unrecognised without this
+    # declaration. That pre-subcommand position is the one the extension uses
+    # (`alpCli/vscodeAdapter.ts`'s `withSdkRoot`). Since tan-cli#376 it is also
+    # READ -- and VALIDATED against the loader marker (tan-cli#257/#258) -- by
+    # the non-`--offline` path's own SDK guard; `--offline` still ignores it
+    # entirely, consulting no checkout, and reports no `sdk` block.
     sdk_root: str = typer.Option(
         None, "--sdk-root", metavar="PATH", help="alp-sdk checkout root."
     ),
@@ -1588,16 +1597,7 @@ def validate(
     environment variable TAN_VALIDATE_ENGINE=subprocess to run the bound
     SDK's own scripts/validate_board_yaml.py instead.
 
-    `--sdk-root` must stay declared HERE, as a same-named local option, even
-    though clap makes it `global = true` in Rust
-    (`crates/tan-cli/src/cli.rs`): without it `cli._reorder_global_flags`
-    relocates the flag to right after `validate` and Click rejects it there as
-    unrecognised -- and the pre-subcommand position (`tan --sdk-root X
-    validate`) is the one the extension actually uses
-    (`alpCli/vscodeAdapter.ts`'s `withSdkRoot`). Since tan-cli#376 it is also
-    READ -- and VALIDATED against the loader marker (tan-cli#257/#258) -- by
-    the spawn path's own SDK guard; `--offline` still ignores it entirely,
-    having no subprocess to point anywhere, and reports no `sdk` block.
+    `--offline` ignores `--sdk-root` and reports no `sdk` block.
     """
     root, board_path = _resolve_board_path(project, board_yaml)
 

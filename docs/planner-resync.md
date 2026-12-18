@@ -32,7 +32,7 @@ The bot's re-sync PRs and hand-finished ones both use that prefix.
 
 ## In practice
 
-1. Before you queue a PR that touches the paths above, check for an open
+1. Before you merge a PR that touches the paths above, check for an open
    re-sync PR:
 
    ```sh
