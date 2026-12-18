@@ -2583,6 +2583,13 @@ PINNED_HASHES: dict[str, str] = {
 #: `scripts/alp_project_emit/dts.py` -> `tan/planner/project_emit/dts.py`:
 #: `_parse_board_macros` drops `#ifdef ALP_<BOARD>_HW_REV_<REV>` ... `#endif`
 #: blocks so only the un-guarded base routes are read.
+#:
+#: KNOWN DELIBERATE DIVERGENCE (tan-cli#1593): upstream's `_aen_routed_uart_pins`
+#: in `scripts/gen_zephyr_board.py` reads `aen/uart-flow-control.yaml` for every
+#: routed UART; tan's `_aen_uart_flow_control` reads it only when a route sets
+#: `rts_pad`/`cts_pad`. alp-sdk v0.18.0 does not ship the file, and the stock
+#: `e1m-evk` preset routes UART1, so reading it always broke that released SDK.
+#: With the file present the output is byte-identical. Keep this on a re-sync.
 HAND_PORT_PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 hand-ports
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was

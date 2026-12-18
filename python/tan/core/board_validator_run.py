@@ -81,6 +81,7 @@ def _run(board_path: str, sdk_root: Path) -> ValidatorRun:
     bind_sdk_root(sdk_root)
     from tan.planner import camera_enable
     from tan.planner.camera_owner import plan_cameras, resolve_cores
+    from tan.planner.sdk_compat import board_rev_routes
     from tan.planner.slugs import _BLOCK_SLUGS
 
     collector = validate_board_yaml(
@@ -92,6 +93,7 @@ def _run(board_path: str, sdk_root: Path) -> ValidatorRun:
             plan_cameras=plan_cameras,
             resolve_cores=resolve_cores,
             camera_enable=camera_enable,
+            board_rev_routes=board_rev_routes,
         ),
     )
     stderr = "".join(

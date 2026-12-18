@@ -1779,8 +1779,8 @@ def test_a_real_sdk_backed_board_passes_without_offline(tmp_path, monkeypatch):
     result = runner.invoke(app, ["validate", "--sdk-root", str(SDK), "--format", "json"])
 
     assert result.exit_code == int(ExitCode.SUCCESS), result.output
-    # The envelope contract is stdout; stderr may carry the hw_rev-default
-    # warning line and nothing else (tan-cli#1600).
+    # The envelope contract is stdout; the `tan init` board sets `som.hw_rev`,
+    # so stderr stays empty too (tan-cli#1600).
     spawned = json.loads(result.stdout)
     assert "WARNING" not in result.stdout
     assert result.stderr.strip() == "", result.stderr

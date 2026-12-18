@@ -212,8 +212,8 @@ def test_a_real_sdk_backed_board_passes_in_process(tmp_path, monkeypatch):
     result = runner.invoke(app, ["validate", "--sdk-root", str(SDK), "--format", "json"])
     assert spawned == []
     assert result.exit_code == int(ExitCode.SUCCESS), result.output
-    # The envelope contract is stdout; stderr may carry the hw_rev-default
-    # warning line and nothing else (tan-cli#1600).
+    # The envelope contract is stdout; the `tan init` board sets `som.hw_rev`,
+    # so stderr stays empty too (tan-cli#1600).
     envelope = json.loads(result.stdout)
     assert "WARNING" not in result.stdout
     assert result.stderr.strip() == "", result.stderr
@@ -403,6 +403,7 @@ def test_the_run_module_always_hands_the_validator_real_planner_callables(monkey
     assert len(seen) == 1
     facts = seen[0]
     assert callable(facts.plan_cameras) and callable(facts.resolve_cores)
+    assert callable(facts.board_rev_routes) and facts.camera_enable is not None
     assert facts.block_slugs and "button_led" in facts.block_slugs
     assert facts.repo_root == SDK
 

@@ -1076,6 +1076,20 @@ def _route_claims_function(inst: str, func: str) -> bool:
     return False
 
 
+def _aen_uart_flow_control(metadata_root: Path) -> dict[str, Any]:
+    """`uarts:` of uart-flow-control.yaml, for a route with RTS/CTS pads.
+
+    DIVERGES FROM alp-sdk, deliberately (tan-cli#1593): upstream reads the file
+    for every routed UART; tan also serves SDKs that predate it (v0.18.0).
+    """
+    path = metadata_root / "e1m_modules" / "aen" / "uart-flow-control.yaml"
+    if not path.is_file():
+        raise ZephyrBoardEmitError(
+            f"board.yaml sets rts_pad/cts_pad on an E1M UART route, which needs "
+            f"alp-sdk v0.19.0-rc1 or newer: this SDK has no {path}")
+    return _load_yaml(path).get("uarts") or {}
+
+
 def _aen_routed_uart_pins(
     metadata_root: Path, e1m_routes: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
@@ -1093,8 +1107,8 @@ def _aen_routed_uart_pins(
     pads = (_load_yaml(metadata_root / "pinmux" / "aen.yaml").get("pads") or [])
     by_func = {r["e1m_function"]: r for r in pads}
     by_pad = {r["e1m_pad"]: r for r in pads}
-    fc = (_load_yaml(metadata_root / "e1m_modules" / "aen" / "uart-flow-control.yaml")
-          .get("uarts") or {})
+    flow = any(r["rts_pad"] is not None for r in routed)  # both pads or neither
+    fc = _aen_uart_flow_control(metadata_root) if flow else {}
     out = []
     for r in routed:
         n = r["index"]
