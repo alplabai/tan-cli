@@ -174,9 +174,13 @@ def _xref_pass(
                        som_doc=som_doc, facts=facts,
                        routes=data.get("e1m_routes"))
     elif board_doc is not None:
+        # The carrier revision's routes, as the build resolves them (#3163).
+        from tan.planner.sdk_compat import board_rev_routes  # noqa: PLC0415
+        routes = board_rev_routes(
+            board_doc, data.get("hw_rev") or board_doc.get("default_hw_rev"))
         _check_cameras(data, path, collector, board_doc.get("camera_connectors"),
                        camera_module_dir=camera_module_dir, som_doc=som_doc,
-                       facts=facts, routes=board_doc.get("e1m_routes"))
+                       facts=facts, routes=routes)
 
 
 def camera_connector_problems(connectors: Any, e1m_routes: Any, *,

@@ -95,12 +95,12 @@ from an un-revendored SDK change.
   --sdk <7d58ef32>` is rc 0, **9/9** (template, sku) pairs PASS against this
   tree unchanged.
 
-- **Current vendor point (all templates):** **`bc9411a37`**
-  (`bc9411a378f9653ad6cdef606274ea93658a953e`, alp-sdk `dev`) — the tan-cli#1593 planner re-sync.
+- **Current vendor point (all templates):** **`3dd74f6e0`**
+  (`3dd74f6e073735591c712335afd16f62c80538a9`, alp-sdk `dev`) — the tan-cli#1593 planner re-sync.
   Scaffold inputs moved (alp-sdk#3157's `hw_rev: r2` pin in every example, #3146's V2M101..V2M106 DEEPX text,
   #3142/#3139-era `testcase.yaml` and `iot/E1M-AEN801/src/cc3501e_bridge.c` edits), so the tree was re-vendored
   by a 3-way merge per file (base = the old emit, theirs = the new emit, ours = the vendored bytes with their
-  deliberate edits); the ten `hw_rev_pin` DELIBERATE_EDITS retired. `scaffold_byte_parity.py --sdk <bc9411a37>`
+  deliberate edits); the ten `hw_rev_pin` DELIBERATE_EDITS retired. `scaffold_byte_parity.py --sdk <3dd74f6e0>`
   is rc 0, **10/10**. The pin moved in the same change as every other pin site.
 - **Prior vendor point (all templates):** **`a70eec741`**
   (`a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7`, alp-sdk `dev`) — the tan-cli#1585 planner re-sync. No
@@ -740,8 +740,8 @@ from an un-revendored SDK change.
   itself tagged `v0.16.0`, so the guard finds it and renders the version link
   instead of degrading to `main`. See the `eb96112b` bullet above for the
   full re-vendor.
-- Commit: **`bc9411a37`** (alp-sdk `dev`, full sha
-  `bc9411a378f9653ad6cdef606274ea93658a953e`) — the checkout the emit was RUN
+- Commit: **`3dd74f6e0`** (alp-sdk `dev`, full sha
+  `3dd74f6e073735591c712335afd16f62c80538a9`) — the checkout the emit was RUN
   against, matching the "Current vendor point" bullet above, asserted equal
   to it by
   `python/tests/core/test_template_integrity.py::

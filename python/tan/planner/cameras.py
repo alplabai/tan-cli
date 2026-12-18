@@ -29,6 +29,7 @@ import yaml
 
 from .camera_enable import ENABLE_ROUTE_RE, EnablePadError, alif_enable_pad
 from .camera_owner import CameraPlan, plan_cameras
+from .sdk_compat import board_rev_routes
 from .models import BoardProject, OrchestratorError, Slice
 from .paths import REPO
 
@@ -160,7 +161,9 @@ def zephyr_camera_enable_dts(project: BoardProject, slice_: Slice,
     if not mine or slice_.os != "zephyr":
         return ""
     connectors = _connectors(project)
-    routes = ((project.board_preset or {}).get("e1m_routes")
+    # The carrier revision's routes (#3163): an r<N> `route_overrides:` may
+    # move a camera-enable macro to another pad.
+    routes = (board_rev_routes(project.board_preset or {}, project.board_hw_rev)
               or project.raw.get("e1m_routes") or {})
     gpio = {e.get("macro"): e for e in routes.get("gpio") or []}
     nodes: list[str] = []

@@ -133,6 +133,8 @@ HAND_PORT_TAN_SIDE: dict[str, tuple[str, ...]] = {
     # Hand-ported into `sdk_compat.py` (`board_datecode` / `board_designator`),
     # the `sentinels.py` shape: no tan file of its own, no HAND_PORT_SOURCES row.
     "scripts/board_designator.py": ("tan/planner/sdk_compat.py",),
+    # Hand-ported into `sdk_compat.py` (the five carrier-revision route helpers).
+    "scripts/gen_board_header.py": ("tan/planner/sdk_compat.py",),
     "scripts/alp_cli/diagnostic.py": ("tan/core/board_diagnostic.py",),
     "scripts/alp_cli/yaml_pos.py": ("tan/core/board_yaml_pos.py",),
     "scripts/validate_board_yaml.py": ("tan/core/board_validator_run.py",),

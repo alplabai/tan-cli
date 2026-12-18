@@ -9,16 +9,16 @@
       "_check_cameras"
     ],
     [
-      76,
-      "_xref_pass"
-    ],
-    [
       78,
       "_check_chips_known"
     ],
     [
       79,
       "camera_connector_problems"
+    ],
+    [
+      80,
+      "_xref_pass"
     ]
   ]
 }

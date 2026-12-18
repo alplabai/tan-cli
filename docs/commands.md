@@ -39,7 +39,10 @@ includes `bootstrap`, `doctor`, `validate`, `generate`, `examples`, `sdk`,
 `monitor`, `probe`, `reset`, `scaffold`, `completion`, `diff`, `pinmux`,
 `inspect`, `trace`, `support-bundle`, `kconfig`, `faultdecode`, `model`, and
 `new-som`. `tan probe identify` / `tan probe read ADDR [WORDS]` is a read-only
-J-Link inspector (it never writes, erases, halts, resets or runs). `migrate`, `lock`, and `quality` forward to their
+J-Link inspector (tan sends no write, erase, halt, reset or run). `identify` reads the
+SW-DP ID at DP level with no CPU attach; `identify --attach` and `read` attach a CPU,
+and if that attach fails J-Link may fall back to connect under reset, which pulses
+nRESET (`probe.connect-under-reset`). `migrate`, `lock`, and `quality` forward to their
 corresponding `west alp-*` commands: `migrate` requires `--check`,
 `--preview`, or `--apply`; `quality` requires `--profile`. The other
 commands run directly in `tan`.

@@ -1471,7 +1471,12 @@ from tests.conftest import sdk_root
 #: HAND_PORT_AHEAD_OF_PIN into HAND_PORT_HASHES. Seeded from
 #: `planner_resync.py --to bc9411a37`; the proposal bot PR #1594 targeted
 #: `153c4c8f`, which includes #3163.
-PINNED_SDK_COMMIT = "bc9411a378f9653ad6cdef606274ea93658a953e"  # alp-sdk dev -- tan-cli#1593 re-sync
+#:
+#: tan-cli#1609 (alp-sdk#3163, carrier `hw_rev:` selector and revision routes) landed on
+#: dev against `a70eec74`; this re-sync moves the pin to alp-sdk#3165's merge `3dd74f6e0`,
+#: which carries it, so the `gen_board_header.py` hand-port row graduated too. The proposal
+#: bot PR #1594 targeted `153c4c8f`; nothing planner-relevant lies between `3dd74f6e0` and it.
+PINNED_SDK_COMMIT = "3dd74f6e073735591c712335afd16f62c80538a9"  # alp-sdk dev -- tan-cli#1593 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1515,15 +1520,15 @@ PINNED_HASHES: dict[str, str] = {
     "aperture.py": "2484931ad03a8f2e72d4f70d860a5b543bde66f1e0bcf10b6db98ecfd999a7fb",
     "buildplan.py": "d5edf948513e5748777b420a5531c0750f968e1c6e3894588bcdb8eb22087e13",
     "camera_owner.py": "61995f755650ccb1855ef2ea764c1df86925b5337be6eb747da9e248d591801d",
-    "cameras.py": "12dd513cdc7171fd75307ca6c68859ab5d7ce7c4e5e5429eef6514a69214f8d9",
+    "cameras.py": "210c35782017b381e5754abb98373c0db1d052f602212f685d17a61c75a4108e",
     "carveout.py": "92f48ed55a469120c4a434efd62d25b6307e02438e5d35d6b7950a45234d6371",
     "cli.py": "b2d9e82d62c5dd1668d4d893e148fb66efc50825b465c8f8385f9bf668572419",
     "headers.py": "243de94b61177571831aadb1fbdeed8888568a89d18ec6d96ae94d12b2a1cb97",
-    "kconfig.py": "7c7daa682f653bda97ba08f64e50fdf6aea8143fd3105c113caea7efc5892444",
+    "kconfig.py": "50c150462f31a8c2a4f224c45bb35cd822663554efee511391c3511e4bf826d2",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
     "linux_ownership.py": "7a393898eeb589713786ea8cd70cfc651b8f354c037da0d862016655a8f9ad3c",
-    "loader.py": "da4488a125f83fb41d02fbb1b14f1d551b3c65f41b595bf115015ce058b2f1db",
+    "loader.py": "02e57905a74c70d9b0cecb7349e64b4b50f6440355564a9bebe48e82928e329b",
     "manifest.py": "6038b392d96a15a889a28d6b1b6760f93473f2935605ce86baf4eadce43bd413",
     "memory.py": "6f47dfbe3dd3873afbba3b6736c1c43c3273fc2ff7fb0700a93fa2ff713c26f8",
     "memregion.py": "45d10e7ac94b0febbcf66df70324eb7b9a6fcc0dd09617d3de5aefc65b7c4879",
@@ -1534,7 +1539,7 @@ PINNED_HASHES: dict[str, str] = {
     "paths.py": "a2d8b74570f88ad223d797d6428a58fc3851dad6bb9a1ae2c2aa109db789bc93",
     "sdk_compat.py": "d83dd6125bb6b6e4703b6a7142e8bb2a1492a3cb6575cb96a8a9c611e7ea0f96",
     "secure.py": "d3725750cf20d4bcb9a3f7e5916a08307c3c28a4d6b3c9e4d104be187a68826d",
-    "slugs.py": "4e914a71468ec41529a970783f29501d1ec387ad748fc792cb6dfb53b9818adb",
+    "slugs.py": "58517401953cbf615ae9a27e80b162bf46df124d55237fea56192596ae5c7846",
     "topology.py": "3cf04e3d3be3c924b25defc1be16a2a5074cd94352dc1b7c0bf7c3709a401e5a",
     "validate.py": "20e93f8ad1788dae2739d3dbc654af832d8b1cb31478ffccad4f6c355cc3e687",
     "camera_enable.py": "6d8b60e98dc7c58dbf326f2114bf5c1ec54d87bf84d86bd4fdecf08dfa2ef2a1",
@@ -2574,7 +2579,7 @@ PINNED_HASHES: dict[str, str] = {
 #: `scripts/alp_project_emit/dts.py` -> `tan/planner/project_emit/dts.py`:
 #: `_parse_board_macros` drops `#ifdef ALP_<BOARD>_HW_REV_<REV>` ... `#endif`
 #: blocks so only the un-guarded base routes are read.
-HAND_PORT_PINNED_SDK_COMMIT = "bc9411a378f9653ad6cdef606274ea93658a953e"  # alp-sdk dev -- tan-cli#1593 hand-ports
+HAND_PORT_PINNED_SDK_COMMIT = "3dd74f6e073735591c712335afd16f62c80538a9"  # alp-sdk dev -- tan-cli#1593 hand-ports
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
@@ -2648,18 +2653,19 @@ HAND_PORT_HASHES: dict[str, str] = {
     "scripts/alp_project_loader.py": "9e879cbc0b6333af2f1b7febae957dfb1db2b55d3751dd4498f2397651a4fa09",
     "scripts/alp_template.py": "d700c9a7a0039f3fa3b2f0a7d2ce410a647301d3261ee6140118f416b6ea2b35",
     "scripts/alp_project_emit/__init__.py": "e8d8d4ed3ecc3f2fa1b74d4f8f7dd517f2dda3b6739a1c379ed0dfe63a15e16a",
-    "scripts/alp_project_emit/bom_netlist.py": "d2ccef0b4453aede2119cf9af1de7c1f97f2780f7cf1ec7e9b717aafaa8e32f8",
-    "scripts/alp_project_emit/dts.py": "c6f13b84c67f13fba8dfe4a3b4035a14f9e24414f550c9b07954223094e32b48",
+    "scripts/alp_project_emit/bom_netlist.py": "bf9082ae8255b68ace7aaaeb8af9bf7960a1af378fc54e6a0e0deae0fad697b6",
+    "scripts/alp_project_emit/dts.py": "bd0bf5c273ded44f91e5bd3937334f17b23455c4e8600fc64792681f6c00e1ab",
     "scripts/alp_project_emit/hw_info.py": "32704dc96f2e07f1dd4e5d409c14340eb6a8169dbb52f6110cfa6501e1ba6b4f",
     "scripts/alp_project_emit/native_sim.py": "e722349beee38bdf90156edf537e2a3bd93a7865bb1a42a18a03e32d84ae42ca",
     "scripts/alp_project_emit/west_libs.py": "3f23a5f3149c823f246a63117eb4912f05060fad958b231b578b8b73dcb1cbff",
     "scripts/alp_cli/diagnostic_format.py": "4008a7e362c0e3260653c78de377e686387ccdd91618d7cecbc859e21990c45c",
-    "scripts/alp_cli/validator.py": "7df3a8a2dbab1079e43bbfa4ad133efc45c9364ac5832a5aad49fe5d7f78fdf4",
+    "scripts/alp_cli/validator.py": "f1fbe696f7d7f07d96daf2192c26aa440b0f3d43a9d8a3229ad459877642e439",
     "scripts/alp_cli/diagnostic.py": "6a96eb120d73640196cefbd30d13e40a515d00d11368e440123594189cd16d96",
     "scripts/alp_cli/yaml_pos.py": "c83580d86a8f2bc575e20b44f4893847a6a08f765774861f2d29a8bd61ae5b74",
     "scripts/validate_board_yaml.py": "91e06880f068447f98a2c68f1ffb4b6da29c18d2fcadfa0232d982e6612557d4",
-    "scripts/alp_project.py": "289787803300e07cecca2aea294ae5e1a3270954ed35e53d2ec2e463548bd7dc",
+    "scripts/alp_project.py": "556900352273fa4e60f076bdfedc94ffe305f7a1d704d87df00f97621f6d5f67",
     "scripts/board_designator.py": "139c673653f7e332776069855999cc9ae7346f7c9316e0e48ecfeb69b8bdd813",
+    "scripts/gen_board_header.py": "3ee9ac1694fc3e38ec440138ede9df337b7288ccc7a89edc7a7121d0f920415d",
 }
 
 #: `tan/planner/`-relative path -> the alp-sdk-relative source path it was
@@ -2705,21 +2711,37 @@ HAND_PORT_SOURCES: dict[str, str] = {
 #: file, so a HAND_PORT_HASHES row would red the hand-port test and make
 #: `planner_resync.py` refuse the whole run ("absent" at the pin).
 #:
-#: `scripts/board_designator.py` (alp-sdk#3155, tan-cli#1600): new upstream at
-#: `65b7c5a64`, the one resolver for a revision's board datecode
-#: (`hw_revisions.<rN>.board_datecode` > family `board_datecode` > none).
-#: Hand-ported INTO `tan/planner/sdk_compat.py` as `board_datecode()` /
-#: `board_designator()` -- the `sentinels.py` shape: no tan file of its own, so
-#: no HAND_PORT_SOURCES row. Not pinned in HAND_PORT_HASHES yet because the pin
-#: (`a70eec741`) predates it, and moving the pin is owed to the hand-port
-#: re-sync of alp-sdk#3136/#3137 (tan-cli#1598). Verified: the sha256 below is
-#: unchanged at alp-sdk `0a4f346f2`.
+#: Currently empty: `scripts/board_designator.py` (alp-sdk#3155, tan-cli#1600)
+#: and `scripts/gen_board_header.py` (alp-sdk#3163, tan-cli#1601 / #1609) both
+#: graduated into HAND_PORT_HASHES when the pin reached `3dd74f6e0`. Both are
+#: hand-ported INTO `tan/planner/sdk_compat.py` (no tan file of their own, so
+#: no HAND_PORT_SOURCES row).
 #:
 #: `test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them` reds
-#: as soon as the bound HAND_PORT checkout carries one of these files, so the
-#: pin move cannot leave it untracked.
+#: as soon as the bound HAND_PORT checkout carries one of these files (or, for
+#: a file in HAND_PORT_AHEAD_OF_PIN_BASE, a version other than the pinned
+#: one), so the pin move cannot leave it untracked.
 HAND_PORT_AHEAD_OF_PIN: dict[str, tuple[str, str]] = {
 }
+
+#: HAND_PORT_AHEAD_OF_PIN sources that ALREADY exist at
+#: HAND_PORT_PINNED_SDK_COMMIT: path -> (the pin the hash was taken at, the
+#: file's sha256 there). While HAND_PORT_PINNED_SDK_COMMIT is still that pin
+#: and the bound checkout carries exactly this version, the pin has not
+#: reached the port and the graduation test passes; any other version means
+#: the pin moved. The skip is keyed on the pin too, so an upstream that later
+#: restores the old bytes cannot hide a moved pin. Delete the row when its
+#: source graduates.
+HAND_PORT_AHEAD_OF_PIN_BASE: dict[str, tuple[str, str]] = {
+}
+
+
+def test_ahead_of_pin_base_rows_are_ahead_of_pin_sources():
+    stray = set(HAND_PORT_AHEAD_OF_PIN_BASE) - set(HAND_PORT_AHEAD_OF_PIN)
+    assert not stray, (
+        f"{sorted(stray)} in HAND_PORT_AHEAD_OF_PIN_BASE but not in "
+        "HAND_PORT_AHEAD_OF_PIN; drop the stale row."
+    )
 
 
 def test_hand_ports_ahead_of_the_pin_are_not_also_pinned():
@@ -2743,6 +2765,9 @@ def test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them():
         if not upstream.is_file():
             continue
         current_hash = hashlib.sha256(upstream.read_bytes()).hexdigest()
+        if HAND_PORT_AHEAD_OF_PIN_BASE.get(rel_path) == (
+                HAND_PORT_PINNED_SDK_COMMIT, current_hash):
+            continue  # same pin, same pinned bytes: the pin has not moved
         if current_hash == audited_hash:
             reached.append(
                 f"{rel_path}: unchanged since {audited_at[:9]} -- move it into "
