@@ -4980,7 +4980,7 @@ def _run(
 
             rc, entry, lines = run_raw_entry(target, ctx)
         elif ram:
-            from tan.commands.flash_ram import run_ram_entry
+            from tan.commands.flash_ram import ram_warnings, run_ram_entry
 
             rc, entry, lines = run_ram_entry(target, ctx)
         else:
@@ -5120,9 +5120,8 @@ def _run(
                     issues.append(Issue("flash.runner-setup-warnings", "warning", note))
             else:
                 issues.append(Issue("flash.entry-failed", "error", entry.message))
-        if entry.ram_watch_incomplete:
-            text_lines.append(entry.ram_watch_incomplete)
-            issues.append(Issue("flash.ram-watch-incomplete", "warning", entry.ram_watch_incomplete))
+        if ram:  # after the entry's own error, so `issues[0]` stays the failure
+            text_lines.extend(ram_warnings(entry, issues))
         if entry.ram_console_missing:
             message = (
                 f"{entry.id}: --ram-console asked for the RAM console but this ELF has no "
@@ -5525,8 +5524,8 @@ def flash(
         "handler. Uses the same probe-selection guard, DPIDR preflight, trusted J-Link "
         "binary and --dry-run as a Flow D write. Needs exactly one slice (--core), which "
         "must be the M55 HE core, and --confirm (or ALP_FLASH_FORCE=1 / flash_args.confirm): "
-        "loadbin resets the whole device (AIRCR.SYSRESETREQ, which resets the Secure "
-        "Enclave) and replaces the running image. Detaching the debugger clears "
+        "it replaces the running image. Nothing is reset, so peripherals keep the state the "
+        "previous firmware left (tan reset first for a clean start). Detaching the debugger clears "
         "DEMCR.TRCENA, which stops the DWT cycle counter (CYCCNT) and ITM trace in the "
         "running image: firmware using them must set TRCENA again after start "
         "(flash.ram-debugger-detach-clears-trcena, an info issue on every --ram envelope).",

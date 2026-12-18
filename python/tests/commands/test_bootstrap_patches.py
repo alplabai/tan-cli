@@ -379,7 +379,8 @@ def test_the_verify_runs_after_the_pip_installs_by_default(tmp_path):
 
     [at] = _verify_index(planned)
     assert at == len(planned) - 1  # last: after zephyr reqs, SDK extras AND the editable install
-    assert "-e " in planned[at - 1]
+    assert planned[at - 1].endswith("zephyr-export")  # tan-cli#1616: between pip and patches
+    assert "-e " in planned[at - 2]
     assert data["noPatches"] is False
 
 
