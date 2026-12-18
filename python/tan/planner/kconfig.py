@@ -57,6 +57,7 @@ from .slugs import (
     _BLOCK_SLUGS,
     _CHIP_SUBSYSTEMS,
     _board_define_slug,
+    _board_hw_rev_define,
     _is_tbd,
     _slugs_from_helper_firmware,
     _slugs_from_on_module,
@@ -870,6 +871,13 @@ def _emit_som_caps(
                          "leaves silicon capabilities unpopulated "
                          "(SoM preset silicon_capabilities.unpopulated).")
         opt = f"-DALP_BOARD_{_board_define_slug(project.board_name)}"
+        # Carrier hw_rev selector for the generated routes header (#3163);
+        # None for the default revision, so its fragment is unchanged.
+        rev_def = _board_hw_rev_define(project)
+        if rev_def:
+            lines.append(f"# + carrier hw_rev {project.board_hw_rev}: selects "
+                         "that revision's routes in the generated board header.")
+            opt = f"{opt} -D{rev_def}"
         if som_def:
             opt = f"{opt} {som_def}"
         lines.append(f'CONFIG_COMPILER_OPT="{opt}"')
@@ -2384,6 +2392,12 @@ def _slice_local_conf(project: BoardProject, slice_: Slice) -> str:
                                     project.effective_metadata_root())
     if soc_symbol:
         lines.append(f'ALP_SDK_SOC ?= "{soc_symbol}"')
+    # Carrier hw_rev selector (#3163) -> recipe -DALP_BOARD_HW_REV_DEFINE ->
+    # an INTERFACE compile definition on alp_sdk_headers.  Only for a
+    # revision that changes routes, so the default stays byte-identical.
+    rev_def = _board_hw_rev_define(project)
+    if rev_def:
+        lines.append(f'ALP_SDK_BOARD_HW_REV_DEFINE ?= "{rev_def}"')
     auto_order = _inference_auto_order(project.som_preset)
     if auto_order:
         lines.append(f'ALP_SDK_INFERENCE_AUTO_ORDER ?= "{",".join(auto_order)}"')
@@ -2468,6 +2482,11 @@ def _slice_cmake_args(project: BoardProject, slice_: Slice) -> str:
     # extra_args for native_sim testcases).
     if project.board_name:
         lines.append(f"-DALP_BOARD_{_board_define_slug(project.board_name)}")
+    # Carrier hw_rev selector (#3163): a bare guard like ALP_BOARD_*, so a
+    # baremetal configure turns it into a real compile definition.
+    rev_def = _board_hw_rev_define(project)
+    if rev_def:
+        lines.append(f"-D{rev_def}")
     if slice_.toolchain:
         lines.append(f"-DALP_TOOLCHAIN={slice_.toolchain}")
     # `cameras:` -> the same -DSHIELD the build command carries.
