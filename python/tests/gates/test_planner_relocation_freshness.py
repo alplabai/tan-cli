@@ -2744,12 +2744,18 @@ HAND_PORT_AHEAD_OF_PIN: dict[str, tuple[str, str]] = {
 }
 
 #: HAND_PORT_AHEAD_OF_PIN sources that ALREADY exist at
-#: HAND_PORT_PINNED_SDK_COMMIT: path -> the file's sha256 there. While the
-#: bound checkout still carries exactly this version, the pin has not reached
-#: the port and the graduation test passes; any other version means the pin
-#: moved. Delete the row when its source graduates.
-HAND_PORT_AHEAD_OF_PIN_BASE: dict[str, str] = {
-    "scripts/gen_board_header.py": "4d1cbc4958c619442dfe25084f1fd2c950ff34666d9586dde534cdc77e8a2933",
+#: HAND_PORT_PINNED_SDK_COMMIT: path -> (the pin the hash was taken at, the
+#: file's sha256 there). While HAND_PORT_PINNED_SDK_COMMIT is still that pin
+#: and the bound checkout carries exactly this version, the pin has not
+#: reached the port and the graduation test passes; any other version means
+#: the pin moved. The skip is keyed on the pin too, so an upstream that later
+#: restores the old bytes cannot hide a moved pin. Delete the row when its
+#: source graduates.
+HAND_PORT_AHEAD_OF_PIN_BASE: dict[str, tuple[str, str]] = {
+    "scripts/gen_board_header.py": (
+        "a70eec7411d3e92bc9a60ef8bacf3cdcb8e2f2f7",
+        "4d1cbc4958c619442dfe25084f1fd2c950ff34666d9586dde534cdc77e8a2933",
+    ),
 }
 
 
@@ -2782,8 +2788,9 @@ def test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them():
         if not upstream.is_file():
             continue
         current_hash = hashlib.sha256(upstream.read_bytes()).hexdigest()
-        if current_hash == HAND_PORT_AHEAD_OF_PIN_BASE.get(rel_path):
-            continue  # still the pinned version: the pin has not moved
+        if HAND_PORT_AHEAD_OF_PIN_BASE.get(rel_path) == (
+                HAND_PORT_PINNED_SDK_COMMIT, current_hash):
+            continue  # same pin, same pinned bytes: the pin has not moved
         if current_hash == audited_hash:
             reached.append(
                 f"{rel_path}: unchanged since {audited_at[:9]} -- move it into "
