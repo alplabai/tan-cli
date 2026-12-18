@@ -330,7 +330,7 @@ _tan_complete() {
       COMPREPLY=( $(compgen -W "$global_flags --template --name --destination --preview --force" -- "$cur") )
       ;;
     probe)
-      COMPREPLY=( $(compgen -W "identify read $global_flags --core --project --build-root --probe-serial --probe-usb-path --jlink" -- "$cur") )
+      COMPREPLY=( $(compgen -W "identify read $global_flags --core --attach --project --build-root --probe-serial --probe-usb-path --jlink" -- "$cur") )
       ;;
     reset)
       COMPREPLY=( $(compgen -W "$global_flags --project --pulse-ms --confirm-console --expect --confirm-baud --confirm-timeout --confirm-window --probe-serial --probe-usb-path --jlink" -- "$cur") )

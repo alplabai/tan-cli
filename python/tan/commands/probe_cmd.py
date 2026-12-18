@@ -6,8 +6,10 @@ that, going through the machinery `tan flash --ram` already uses: the trusted
 J-Link binary (`resolve_jlink`), the probe-selection guard
 (`--probe-usb-path` / `--probe-serial`, the `ShowEmuList` TOCTOU check that is
 what the board-farm `JLINK_RUN_PLACE` shim hooks), `flash_cmd._execute` ->
-`_spawn_jlink`, and the `--ram` attach check's own scripts. Nothing is halted,
-written or reset: see `tan.core.probe_plan` for the script rules.
+`_spawn_jlink`, and the `--ram` attach check's own scripts. tan sends no halt,
+write or reset: see `tan.core.probe_plan` for the script rules. `identify` reads the
+DPIDR at DP level and attaches no CPU unless `--attach` is given, because a failed
+attach makes J-Link fall back to connect under reset on its own (tan-cli#1606).
 
 Flat verb command (like `tan sdk`): an unknown verb gets a real coded envelope,
 not a parser-level usage error.
@@ -58,6 +60,10 @@ VERBS = ("identify", "read")
 _SCHEMA_VERSION = fc._DATA_SCHEMA_VERSION  # the string "1", like every other command
 _SCRIPT_PREFIX = "tan-probe-"
 _GUARD_SCRIPT = (fc._DISABLE_FW_UPDATE + "ShowEmuList\nexit\n").splitlines()
+#: The DP-only identify session's argv (tan-cli#1606): no `-device`, `-if` or `-speed`, so
+#: nothing on the command line can lead J-Link into a CPU attach; the script sets SWD and
+#: the speed. The same shape `tan reset` and the probe guard spawn.
+_DP_ARGV = ("JLinkExe", "-NoGui", "1", "-CommanderScript")
 _Result = tuple[ExitCode, dict[str, Any], list[Issue], list[str]]
 
 
@@ -78,6 +84,7 @@ class _Run:
     report: dict[str, Any]
     issues: list[Issue] = field(default_factory=list)
     log: list[str] = field(default_factory=list)
+    attach: bool = False
 
 
 def _body(verb: str, report: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -189,18 +196,46 @@ def _prepare(
     return run
 
 
-def _session(run: _Run, label: str, script: str) -> tuple[str, str | None]:
+def _guard_mark(run: _Run) -> int:
+    """Arm the guard's `ShowEmuList` recording; the number of listings so far."""
+    if run.guard is None:
+        return 0
+    if run.guard.listings is None:
+        run.guard.listings = []
+    return len(run.guard.listings)
+
+
+def _log_guard(run: _Run, label: str, start: int) -> None:
+    """Each probe-pin verification spawned for this session goes into the transcript,
+    ahead of the session itself (tan-cli#1606: the saved log used to omit them)."""
+    for script, out in (run.guard.listings[start:] if run.guard is not None else []):
+        run.log.append(f"## guard before {label}: ShowEmuList script (exactly as sent)\n"
+                       f"{fc._DISABLE_FW_UPDATE + script}\n## stdout\n{out.stdout}\n"
+                       f"## stderr\n{out.stderr}\n")
+
+
+def _session(run: _Run, label: str, script: str, argv: tuple[str, ...] | None = None
+             ) -> tuple[str, str | None]:
     """Spawn one read-only session. `(transcript, problem)`; the text sent and the
-    output go to the run's transcript."""
+    output go to the run's transcript. A J-Link fallback to connect-under-reset is
+    reported as `probe.connect-under-reset`, never passed over."""
     sent = fc._DISABLE_FW_UPDATE + script
+    start = _guard_mark(run)
     out = fc._execute(
-        FlashPlan(argv=run.argv, ok_message="", jlink_script=script),
+        FlashPlan(argv=argv or run.argv, ok_message="", jlink_script=script),
         True, None, None, run.guard, jlink_exe=run.exe, script_prefix=_SCRIPT_PREFIX,
     )
+    _log_guard(run, label, start)
     text = f"{out.stdout}\n{out.stderr}"
     run.log.append(f"## {label} script (exactly as sent)\n{sent}\n## stdout\n{out.stdout}\n"
                    f"## stderr\n{out.stderr}\n")
     run.report.setdefault("scripts", {})[label] = sent.splitlines()
+    marker = pp.attach_reset_marker(text)
+    if marker:
+        run.issues.append(Issue(
+            "probe.connect-under-reset", "warning",
+            f"the {label} session's CPU attach failed and J-Link fell back to connect under "
+            f"reset, which can pulse nRESET: {marker!r}"))
     if run.guard is not None and run.guard.tripped:
         return text, run.guard.tripped
     problem = None if out.success else (fc._capture_tail(out) or "J-Link failed")
@@ -248,7 +283,9 @@ def _fail(run: _Run, message: str, *, read: bool = False) -> _Result:
 
 def _dpidr_issue(state: str, expected: str | None, dpidr: str | None) -> Issue:
     if state == "unread":
-        return Issue("probe.dpidr-unread", "error", "the connect banner reported no SW-DP ID")
+        return Issue("probe.dpidr-unread", "error",
+                     "J-Link reported no SW-DP ID (nothing read, or 0x00000000/0xFFFFFFFF: "
+                     "no SW-DP answered)")
     return Issue(
         "probe.dpidr-mismatch", "error",
         f"expected SW-DP IDR {expected} (manifest expect_dpidr) but the probe reported "
@@ -261,23 +298,54 @@ def _core_issue(message: str) -> Issue:
 
 
 def _identify(run: _Run) -> _Result:
-    text, problem = _session(run, "dpidr", pp.identity_script(run.pre))
+    """Session 1 reads the DPIDR at DP level, attaching no CPU. Only `--attach` goes on to
+    `connect` (and, for an HE attach, the ITCM corroboration), which can reset the target."""
+    text, problem = _session(run, "dpidr", pp.dp_script(run.pre), _DP_ARGV)
     if problem:
         return _fail(run, f"the DPIDR read failed: {problem}")
-    dpidr, att = _dp_id_value(text), attached_core(text)
-    verdict = ap_verdict(att)
+    dpidr = pp.parse_dp_read(text)
     state = pp.dpidr_state(run.expected, dpidr) or ("unread" if dpidr is None else None)
     ident = {
         "dpidr": dpidr, "expectedDpidr": run.expected,
         "dpidrMatch": None if not run.expected or dpidr is None else state is None,
-        "apAddr": (att or {}).get("apAddr"), "cpuid": (att or {}).get("cpuid"),
-        "core": verdict, "itcmVerdict": "not-checked", "apVerdict": verdict,
-        "attached": att, "isolation": None,
+        "apAddr": None, "cpuid": None, "core": "not-checked", "itcmVerdict": "not-checked",
+        "apVerdict": "not-checked", "attached": None, "isolation": None,
+        "mode": "attach" if run.attach else "dp-only", "mayReset": run.attach,
     }
     run.report["identity"] = ident
     if state:  # C: nothing else runs against a board that is not the expected one
         issue = _dpidr_issue(state, run.expected, dpidr)
         return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe identify: {issue.message}"], issue)
+    if not run.attach:
+        return _dp_only_result(run, ident)
+    text, problem = _session(run, "attach", pp.identity_script(run.pre))
+    if problem:
+        return _fail(run, f"the CPU attach failed: {problem}")
+    return _attached_result(run, ident, attached_core(text))
+
+
+def _manifest_note(run: _Run) -> list[Issue]:
+    if run.expected or any(i.code == "probe.no-manifest" for i in run.issues):
+        return []
+    why = "no system-manifest.yaml" if not run.report["manifestPresent"] else "no expect_dpidr armed"
+    return [Issue("probe.no-manifest", "info",
+                  f"{why} for the selected core; the DPIDR match was skipped")]
+
+
+def _dp_only_result(run: _Run, ident: dict[str, Any]) -> _Result:
+    claim = pp.claimed_core(run.core, run.selected_id)
+    note = Issue("probe.core-not-checked", "info",
+                 "identify read the SW-DP only (no CPU attach, no reset), so the core"
+                 + (f" (claimed {claim})" if claim else "") + " was not identified; pass --attach "
+                 "to attach and identify it (J-Link may then connect under reset, pulsing nRESET)")
+    line = f"probe identify: dpidr={ident['dpidr']} core=not-checked (DP-level read, no attach)"
+    return _finish(run, ExitCode.SUCCESS, [line], note, *_manifest_note(run))
+
+
+def _attached_result(run: _Run, ident: dict[str, Any], att: dict | None) -> _Result:
+    verdict = ap_verdict(att)
+    ident.update(apAddr=(att or {}).get("apAddr"), cpuid=(att or {}).get("cpuid"), core=verdict,
+                 apVerdict=verdict, attached=att)
     if pp.itcm_check_allowed(pp.is_he_target(run.core, run.selected_id), verdict):
         text2, problem = _session(run, "coreCheck", pp.core_script(run.pre))
         if problem:
@@ -295,12 +363,9 @@ def _identify(run: _Run) -> _Result:
     clash = pp.core_contradiction(pp.claimed_core(run.core, run.selected_id), verdict)
     if clash:
         extra.append(_core_issue(clash))
-    if not run.expected and not any(i.code == "probe.no-manifest" for i in run.issues):
-        why = "no system-manifest.yaml" if not run.report["manifestPresent"] else "no expect_dpidr armed"
-        extra.append(Issue("probe.no-manifest", "info",
-                           f"{why} for the selected core; the DPIDR match was skipped"))
+    extra.extend(_manifest_note(run))
     rc = ExitCode.RUNTIME_FAILURE if clash else ExitCode.SUCCESS
-    line = (f"probe identify: dpidr={dpidr} core={verdict} ap={ident['apAddr']} "
+    line = (f"probe identify: dpidr={ident['dpidr']} core={verdict} ap={ident['apAddr']} "
             f"cpuid={ident['cpuid']}")
     return _finish(run, rc, [line], *extra)
 
@@ -339,6 +404,7 @@ def _run(
     jlink_path: str | None,
     project_dir: str,
     enumerate_probes: Callable[[], Any] | None = None,
+    attach: bool = False,
 ) -> _Result:
     bad = ExitCode.VALIDATION_FAILURE
     if verb not in VERBS:
@@ -348,6 +414,9 @@ def _run(
     try:
         core = pp.normalise_core(core)
         if verb == "read":
+            if attach:
+                raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, "--attach is an identify option; "
+                                       "`tan probe read` always attaches")
             if address is None:
                 raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, "`tan probe read` needs an address")
             addr, words = pp.parse_read(address, count)
@@ -362,6 +431,7 @@ def _run(
                    project_dir, enumerate_probes)
     if not isinstance(run, _Run):
         return run
+    run.attach = attach
     return _identify(run) if verb == "identify" else _read(run, addr, words)
 
 
@@ -383,9 +453,15 @@ def probe(
         "slice's flash_args supply expect_dpidr (compared by identify), jlink_serial/jlink_speed."),
     core: str = typer.Option(
         None, "--core", metavar="m55_he|m55_hp",
-        help="The core you mean to probe; also picks the manifest slice. identify checks the "
-        "attach against it (probe.core-mismatch) and reads the ITCM windows only for m55_he. "
+        help="The core you mean to probe; also picks the manifest slice. identify --attach checks "
+        "the attach against it (probe.core-mismatch) and reads the ITCM windows only for m55_he. "
         "read refuses 0x50000000-0x5FFFFFFF on EVERY core (probe.read-unsafe-region)."),
+    attach: bool = typer.Option(
+        False, "--attach",
+        help="identify only: after the DP-level DPIDR read, attach a CPU (`connect`) to report "
+        "the access port, CPUID and core. MAY RESET THE TARGET: when the attach fails J-Link "
+        "falls back on its own to connect under reset, which pulses nRESET "
+        "(probe.connect-under-reset)."),
     probe_serial: str = typer.Option(None, "--probe-serial", metavar="SN", help="J-Link serial for this run."),
     probe_usb_path: str = typer.Option(
         None, "--probe-usb-path", metavar="BUS-PORT",
@@ -397,11 +473,16 @@ def probe(
         "never the project .venv)."),
     output_format: OutputFormat = typer.Option(None, "--format", help=FORMAT_HELP),
 ) -> None:
-    """READ-ONLY J-Link probe: `identify` (SW-DP ID, access port, CPUID, core verdict) and
-    `read ADDR [WORDS]` (a bounded `mem32`). Never writes, erases, halts, resets or runs.
+    """READ-ONLY J-Link probe: `identify` (the SW-DP ID, read at DP level with no CPU attach
+    and no reset; `--attach` adds the access port, CPUID and core verdict) and
+    `read ADDR [WORDS]` (a bounded `mem32`). tan sends no write, erase, halt, reset or run.
+    `identify --attach` and `read` attach a CPU: if that attach fails, J-Link itself may
+    fall back to connect under reset, which pulses nRESET (reported as
+    probe.connect-under-reset).
 
     \b
-    tan probe identify --probe-usb-path 3-4.2 --core m55_he --format json
+    tan probe identify --probe-usb-path 3-4.2 --format json
+    tan probe identify --attach --probe-usb-path 3-4.2 --core m55_he --format json
     tan probe read 0x80010000 4 --probe-usb-path 3-4.2
     """
     json_mode = resolve_format(output_format, ctx.obj, choices=OutputFormat) == "json"
@@ -421,6 +502,7 @@ def probe(
         exit_code, data, issues, lines = _run(
             verb, address, count, core if isinstance(core, str) else None, root,
             probe_serial, probe_usb_path, jlink if isinstance(jlink, str) else None, cwd,
+            attach=attach is True,
         )
     except Exception as err:  # noqa: BLE001 -- a tan bug is reported as one, with an envelope
         exit_code = ExitCode.INTERNAL_FAILURE

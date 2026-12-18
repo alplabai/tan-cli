@@ -4,16 +4,20 @@ safety rule and the read-only J-Link Commander scripts.
 
 `tan probe` exists so the bench never needs raw `JLinkExe` for two READ-ONLY
 questions: "which SW-DP / core is attached?" and "what do these words read?".
-Every script built here is `connect` plus `mem32` reads and `exit`; nothing in
-this module can emit a write, erase, `loadbin`, `setpc`, `go`, reset or
-`w1`/`w2`/`w4` command, and `FORBIDDEN_VERBS` is what the tests hold the
-generated scripts to.
+The default `identify` script reads the DPIDR at DP level (`SWDSelect`,
+`SWDReadDP 0`) and attaches no CPU (tan-cli#1606); every other script is
+`connect` plus `mem32` reads and `exit`. Nothing in this module can emit a
+write, erase, `loadbin`, `setpc`, `go`, reset or `w1`/`w2`/`w4` command, and
+`FORBIDDEN_VERBS` is what the tests hold the generated scripts to. A `connect`
+can still reset the target: when J-Link fails to attach it falls back on its own
+to "connect under reset", so the attaching scripts are opt-in or say so.
 """
 from __future__ import annotations
 
 import re
 from typing import Sequence
 
+from tan.core.dp_id import _dp_id_value
 from tan.core.ram_run import core_check_script, preamble
 
 CODE_BAD_ARGUMENT = "probe.bad-argument"
@@ -212,10 +216,55 @@ def dpidr_state(expected: str | None, actual: str | None) -> str | None:
         return "mismatch"
 
 
+#: Commander verbs that set up or make a CPU attach. J-Link answers a failed attach on its
+#: own with "Trying connect under reset", which can pulse nRESET (tan-cli#1606), so the
+#: default `identify` script carries none of them (the tests hold it to that).
+ATTACH_VERBS = ("connect", "device")
+
+#: J-Link Commander's answer to `SWDReadDP 0` ("Read DP register 0 = 0x...").
+_DP_READ = re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
+#: What a floating or unpowered SWDIO line reads back as: no SW-DP answered.
+_NO_DP = (0x00000000, 0xFFFFFFFF)
+
+
+#: The attach preamble lines the DP-level read keeps: probe selection, interface, speed.
+_DP_PREAMBLE_VERBS = ("selectemubysn", "si", "speed")
+
+
+def dp_script(pre: Sequence[str]) -> str:
+    """The DP-level DPIDR read (tan-cli#1606): `[SelectEmuBySN], si SWD, speed, SWDSelect,
+    SWDReadDP 0, exit`, taken from the attach preamble `pre` minus its `device`, AP-pin
+    `exec` and `connect` lines. No CPU is attached, so J-Link has no attach to fail and no
+    connect-under-reset to fall back to."""
+    keep = [ln for ln in pre if ln.split() and ln.split()[0].lower() in _DP_PREAMBLE_VERBS]
+    return "\n".join([*keep, "SWDSelect", "SWDReadDP 0", "exit"]) + "\n"
+
+
+def parse_dp_read(transcript: str) -> str | None:
+    """The DPIDR a [`dp_script`] session read, as J-Link printed it, or `None` when it
+    read nothing or only `0x00000000` / `0xFFFFFFFF` (no SW-DP answered). The
+    `SWDReadDP 0` answer leads; a `... with ID 0x...` / `DPIDR: 0x...` line (the
+    connect-banner wording `_dp_id_value` reads) is the fallback."""
+    match = _DP_READ.search(transcript)
+    value = match.group(1) if match else _dp_id_value(transcript)
+    if value is None or int(value, 16) in _NO_DP:
+        return None
+    return value
+
+
 def identity_script(pre: Sequence[str]) -> str:
-    """The DP IDR read: exactly the Flow D / --ram DPIDR preflight --
-    `[SelectEmuBySN], si SWD, speed, device, connect, exit`."""
+    """The `--attach` session: exactly the Flow D / --ram DPIDR preflight --
+    `[SelectEmuBySN], si SWD, speed, device, connect, exit`. `connect` attaches a CPU,
+    and J-Link may fall back to connect-under-reset when that fails."""
     return "\n".join([*pre, "exit"]) + "\n"
+
+
+def attach_reset_marker(transcript: str) -> str | None:
+    """J-Link's own line saying it fell back to connect-under-reset, or `None`."""
+    for line in transcript.splitlines():
+        if "connect under reset" in line.lower():
+            return line.strip()
+    return None
 
 
 def core_script(pre: Sequence[str]) -> str:
