@@ -143,9 +143,11 @@ def test_both_ceilings_are_defined_and_ordered():
         ceilings["TAN_MAX_ARTIFACT_BYTES_MUSL"]
         > ceilings["TAN_MAX_ARTIFACT_BYTES_DEFAULT"]
     ), "musl links libc statically and is the larger artifact"
-    # Both must stay well under the 34349423 B dirty-interpreter measurement, or
-    # the ceiling has stopped telling a dirty build from a legitimate one.
-    assert max(ceilings.values()) < 34_349_423 * 0.6, ceilings
+    # Both must stay well under the dirty-interpreter measurement, or the
+    # ceiling has stopped telling a dirty build from a legitimate one. 42731020 B
+    # is the typer 0.29 / pydantic-era figure (python:3.12-slim-bullseye, numpy +
+    # Pillow on top of the clean venv); the pre-pydantic figure was 34349423 B.
+    assert max(ceilings.values()) < 42_731_020 * 0.6, ceilings
 
 
 def test_version_line_matches_the_extension_regex():
