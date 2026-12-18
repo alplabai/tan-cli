@@ -5,12 +5,105 @@ All notable changes to `tan` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
-## [0.8.1] — Unreleased
+## [0.9.0-rc1] — 2026-12-18
+
+*A **pre-release**: `install.sh`/`install.ps1` and the VS Code extension keep
+installing `v0.8.0`; install this one by hand to test it. The planner is
+re-synced to alp-sdk `v0.19.0-rc1`, and `tan bootstrap` now targets Zephyr
+v4.5.0 and hal_alif v2.4.0 to match it. New: `tan flash` deploys a V2N / V2N-M1
+CM33 image over the running Linux, `tan build --core-define` sets a `-D` for one
+core, and V2N / V2M boards gain assignable SPI and I3C instances. Tested against
+alp-sdk `v0.19.0-rc1`.*
+
+### Added
+
+- **`tan flash` gains a `linux_mtd` backend that deploys a V2N / V2N-M1 CM33 image
+  over the running Linux on the A55.** The CM33 image lives inside `mtd1` (the FIP
+  partition) at `cm33_boot.xspi_offset` (0x1A0000), so tan erases and writes only
+  that window (`flash_erase` over the image's blocks, then `mtd_debug write`) and
+  never the partition; the offset and limits come from the SoC metadata's
+  `cm33_boot` of the bound SDK (never the manifest) and a real write refuses without
+  them, including `cm33_boot.mtd_name`, the `/proc/mtd` name the target partition must
+  carry (a manifest `partition_name` only cross-checks it).
+  Before copying it
+  checks the image is the padded CM33 image (zero pad, SP in SRAM0, Thumb reset
+  vector, <= `image_max`), then it reads the window back with `mtd_debug read` and
+  compares a sha256. The host comes from `flash_args.host` or `--target-host`;
+  `flash_args.flash_partition` is required and never defaulted, `mtd0` is always
+  refused, `/proc/mtd` must agree with the declared partition, and `--partition`
+  must agree with the manifest. ssh/scp run with `BatchMode=yes`. The envelope
+  records every step and the digest comparison and carries a `followUp` on what
+  running the new image takes (tan does none of it). New codes `flash.linux-mtd-*`;
+  see `docs/linux-mtd.md`. Not yet validated on silicon.
+
+- **`tan build --core-define CORE:NAME=VALUE` gives one core its own `-D` in a single run.** Repeatable, planned builds only, applied after any plain `-D` to that Zephyr slice alone (`--core-define m55_hp:SHIELD=a --core-define m55_he:SHIELD=b`), so a two-core project no longer needs two `--core` invocations whose second run wipes the first slice for a missing `-D` (tan-cli#1382). The per-slice stamp records each core's own set; the envelope reports them under `data.coreDefines`. Plain `-D` / `--core` are unchanged.
+
+- **V2N and V2M boards gain the assignable instances `e1m_spi1`, `e1m_spi2` and `e1m_i3c0`.** With alp-sdk v0.19.0-rc1 or newer, `ownership:` in `board.yaml` accepts them (the only candidate core is `a55`) and the system manifest lists them; the planner's Linux ownership devicetree renderer turns the SPI instances' `linux_cs_gpios` into `cs-gpios` (alp-sdk#3096, #1593).
+
+- **`tan build` reads a per-revision `board_datecode`, and warns when `board.yaml` omits `som.hw_rev`.** A `hw_revisions.<rN>` entry in a SoM family's `hw-revisions.yaml` may now declare its own `board_datecode:` (E1M-AEN R3 is board 2641-R3, while the family value is `2626`). It wins over the family value in `CONFIG_ALP_SDK_SOM_HW_REV` and `ALP_HW_BUILD_SOM_HW_REV`, so the build matches what alp-sdk's EEPROM tools write. When `som.hw_rev` is omitted and the family has more than one buildable revision, the planner prints `alp-sdk: WARNING: board.yaml does not set som.hw_rev, so this build targets ...` to stderr, never into stdout or a `--format json` envelope; the build output is unchanged. The `board.yaml` that `tan init` scaffolds from the vendored templates (diagnostics, edge-ai, iot, minimal, multicore-mailbox and sensor; not `minimal-app`) now pins `som.hw_rev: r2`, as alp-sdk's templates do since `65b7c5a64`; owners of an earlier module set their own revision there. Ported from alp-sdk `65b7c5a64` (alp-sdk#3155, tan-cli#1600).
+
+### Changed
+
+- **`flash.probe-ambiguous` with `--probe-usb-path` names the J-Link it ran.**
+  The refusal now gives the resolved binary and where it came from, and says
+  `--probe-usb-path` needs a masking wrapper first on `PATH` or `--jlink`
+  (tan-cli#1591).
+
+- **A `board.yaml` that sets `ota.provider` must now pin `offset_kib:` on every `storage:` entry.** With any provider other than `none`, `tan validate`, `tan build` and `tan generate` refuse the board and name the entries without one, because unpinned partitions move when another is added or renamed, which moves the OTA slots of devices already shipped. Add `offset_kib:` to each named entry; for a product already in the field, use the offsets its current build generates. SoM `memory_map:` regions are not affected (alp-sdk#2988, #1593).
+- **`tan bootstrap` targets Zephyr v4.5.0 and hal_alif v2.4.0, matching alp-sdk `v0.19.0-rc1`.** The vendored bootstrap manifest and toolchain lock are re-vendored from that pin, and the fallback Zephyr pin used when an SDK ships no `metadata/bootstrap.json` moves from v4.4.1 to v4.5.0. The Zephyr SDK stays at 1.0.1. A workspace bootstrapped for alp-sdk v0.18 (Zephyr v4.4.1) is now reported as stale and rebuilt.
+
+- **`tan probe identify`'s default envelope no longer identifies the core.** Without `--attach`, `identity.core`, `identity.apVerdict` and `identity.itcmVerdict` are `"not-checked"`, `identity.apAddr`, `identity.cpuid` and `identity.attached` are `null`, and the info issue `probe.core-not-checked` names `--attach`. `identity.mode` (`dp-only` / `attach`) and `identity.mayReset` are new. `probe.core-mismatch` and `probe.itcm-not-checked` come only from `identify --attach`, and `--attach` on `tan probe read` is `probe.bad-argument` (tan-cli#1606).
+
+- **Dependencies moved to current releases; typer is now `>=0.29.4,<0.30`.** typer 0.29 dropped click's `Parameter.type`, so `tan.output_format.declared_formats` now reads a `--format` option's choices from `param.type_descriptor.choices`; typer 0.29 also pulls in pydantic, which grows the frozen binary by about 4.2 MB, so the artifact ceilings in `python/scripts/artifact_ceilings.env` rise to 22000000 B (musl 22500000 B). The release lock is regenerated (pyinstaller 6.22.3, pyinstaller-hooks-contrib 2026.11, pyyaml 6.0.5, cbor2 6.3.0, certifi 2026.11.20, click 8.5.1, truststore 0.10.5, setuptools 84.2.1, plus typer's new pydantic 2.14.4 / pydantic-core 2.50.5 / annotated-types / typing-inspection), the live-resolved PyInstaller floor is `>=6.22.3`, `zizmor` is pinned at 1.33.1, and `actions/create-github-app-token` (v3.4.0) and `softprops/action-gh-release` (v3.0.5) are bumped, superseding #1596 and #1597.
+
+- **The README is now a two-minute read; the detail moved to `docs/`.** Install options and host prerequisites are in `docs/install.md`, the full walkthrough in `docs/quickstart.md`, command variants, SDK selection and Alp Platform pinning in `docs/commands.md`, JSON envelopes in `docs/automation.md`, the SDK relationship in `docs/architecture.md`, and contributor setup in `docs/development.md`. No command or behaviour changes.
 
 ### Fixed
 
-- `TAN_VERSION` moved to `0.8.1-rc1.dev0` off the published `v0.8.0` tag
-  (tan-cli#770's automated post-release bump).
+- **`tan bootstrap` now says when a checkout it moves may strand another project's `.alp/sdk-path`.** Run from outside a project (for example the parent of `proj/` and `alp-sdk/`), bootstrap resolved the checkout by discovery, moved it, and rewrote only a pin it had resolved through itself, so a project that `tan init --sdk-root` had pinned to the old path silently dropped to the `globalDefault` tier. tan keeps no list of the projects that pin a checkout, so every relocation now also reports `bootstrap.relocated-pins-stale` (a warning, exit code unchanged), naming the vacated path and the new one an affected `.alp/sdk-path` `sdkPath` must be changed to (tan-cli#1547).
+
+- **`tan flash --ram --core m55_he` and `tan probe --core m55_he` pin the M55-HE access port on the Ensemble E8.** J-Link's own AP scan attached to the first M55 it found, which is the HP's `0x00200000` when the resident image keeps the HP powered, so the RAM-run was refused with `flash.ram-core-mismatch` and could not be used on such a module at all. On E8 silicon (`alif:ensemble:e8` from the SDK metadata) the J-Link preamble now declares the HE AHB-AP with its address and pins it before `connect`. The core check reads the pinned address from the echoed command only when J-Link's banner confirms it used the user-specified AP map, and tags it `ap.apAddrSource: "pinned"` (else `"scanned"`); the ITCM comparison is then the identity evidence. Other silicon keeps J-Link's scan (tan-cli#1566).
+
+- **`tan build` passes the SDK-anchored default MCUboot signing key for AEN sysbuild plans, and the planner is re-synced to alp-sdk `65583f78a`.** The planner now adds an absolute `-DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE=${SDK_ROOT}/keys/mcuboot_shared_dev_ecdsa_p256.pem` when `boot.signing` is omitted on AEN with ECDSA-P256 (iot-fleet-ota, production-deployment), instead of letting Zephyr sign with MCUboot's bundled `root-ec-p256.pem`; an explicit `boot.signing.key_file` is resolved against the `board.yaml` directory, passed as an absolute `-D`, and refused with `OrchestratorError` when it is not a file. The re-sync also carries alp-sdk#3011 (blocked IPC carve-out warnings, unresolved-aperture refusal, OTA west module), #3046/#2953/#2952 (storage-mount `PARTITION_ID`, unrooted `--build-root` refusal, RZ/V2N SoC profile default) and the hand-ports of `gen_zephyr_board.py` and `west_libs.py`; the vendored scaffold templates, the planner oracle and the seam1 oracle are re-vendored (tan-cli#1569).
+
+- **The planner is re-synced to alp-sdk `a70eec741`, closing the parity drift.** `tan/planner/` now emits an AEN `storage` partition as disabled for a core outside the region's `accessible_from`, disables `lptimer0` by default on E8 boards, includes the E8 M55-HE-only peripherals dtsi on HE, chooses the GD32 TRNG as the V2N `zephyr,entropy` source, and ignores `#ifdef ALP_<BOARD>_HW_REV_<REV>` route overrides when reading the board header (tan-cli#1585, #1546).
+
+- **The probe command's `--build-root` takes the same value as `tan build`/`tan flash`.**
+  It looked only for `<root>/system-manifest.yaml`, so the build root `flash`
+  accepts (manifest at `<root>/build/`) reported `probe.no-manifest` and lost
+  `expect_dpidr` and the E8 HE access-port pin (tan-cli#1589). Both spellings
+  are found now.
+
+- **`tan build --build-root DIR` no longer refuses a `planPathMode: tokened`
+  plan.** The `${PROJECT_ROOT}` guard compared the board.yaml directory with
+  the build root, so any `--build-root` elsewhere failed with
+  `build.project-root-mismatch` although `--build-root` only moves the output
+  (tan-cli#1590). The check is removed, and the code with it: the build root
+  defaults to the board.yaml directory, the planner tokenizes every project
+  path, and a relative `appDir` already fails loudly before dispatch.
+
+- **The planner is re-synced to alp-sdk `v0.19.0-rc1`, closing the parity drift (#1593, #1598, #1599).** `tan/planner/` now enables every routed E1M UART in the AEN board files (pinctrl group, `alp-uartN` alias, `hw-flow-control` when both `rts_pad` and `cts_pad` are set) and `tan --emit zephyr-board` passes the project's `e1m_routes` through; a camera connector's `enable` becomes an `alp,camera-enable` devicetree node (optional `enable_delay_ms`) appended to the slice overlay, with matching `tan validate` checks; `security.psa` reports a failed SoM memory-map resolve instead of a misleading unresolved-reference error. The vendored scaffold templates are re-vendored (alp-sdk now pins `hw_rev: r2` in every example, so tan's own pin and its stderr allowance are retired) and the template-integrity allowlist follows the V2M101..V2M106 DEEPX wording. `rts_pad`/`cts_pad` on an AEN UART route need alp-sdk v0.19.0-rc1 or newer, which ships `metadata/e1m_modules/aen/uart-flow-control.yaml`; a routed UART without them still works with alp-sdk v0.18.0, and is now enabled in the board files there too.
+- **The camera enable pin, `tan validate`'s camera check and `zephyr-board` output follow the carrier `hw_rev:`.** They now use the routes of the selected board revision, including its `route_overrides:` and `route_removals:` (alp-sdk#3163, #1593).
+- **Mender's `ota.poll_interval_s` now sets the update-poll interval.** The Yocto `local.conf` gets `MENDER_UPDATE_POLL_INTERVAL_SECONDS` instead of `MENDER_INVENTORY_INTERVAL` (alp-sdk#2988, #1593).
+- **An alp-sdk checkout nested inside the project directory now tokenizes as `${SDK_ROOT}` in the build plan.** Its paths used to come out as `${PROJECT_ROOT}/<sdk>/...` (alp-sdk#2988, #1593).
+
+- **A carrier `hw_rev:` in `board.yaml` now changes the build, not only the header.** Setting top-level `hw_rev: r3` on `preset: e1m-evk` (the 2641-R3 E1M EVK) used to reach only a build that also hand-added `-DALP_E1M_EVK_HW_REV_R3`; every other surface used the base routes. The planner now defines that selector for every backend (Zephyr `CONFIG_COMPILER_OPT`, baremetal `-D`, Yocto `ALP_SDK_BOARD_HW_REV_DEFINE ?=`), and `--emit composed-route-table`, `carrier-netlist` and `dts-overlay` plus the `pins:` check apply the revision's `route_overrides:` / `route_removals:`. The route-table emits refuse an unknown or unbuildable carrier revision. The default revision and any revision without route changes produce byte-identical output. Ported from alp-sdk `3dd74f6e0` (alp-sdk#3163, tan-cli#1601).
+
+- **`tan probe identify` no longer attaches a CPU, so it can no longer reset the target.** Its J-Link script ran `device Cortex-M55` + `connect`, and when that attach failed J-Link fell back on its own to `Trying connect under reset`, which can pulse nRESET on a board the command called read-only. `identify` now reads the DPIDR at DP level (`SWDSelect`, `SWDReadDP 0`) from a `JLinkExe -NoGui 1 -CommanderScript` spawn with no `-device`, `-if` or `-speed`. The access port, CPUID and core verdict need the new `--attach` flag, which the help and `identity.mayReset: true` mark as able to reset the target; it runs only after the DPIDR matched, so a wrong board is never attached. Any attaching session (`identify --attach`, `read`) whose transcript shows the connect-under-reset fallback reports the `probe.connect-under-reset` warning. The saved `tan probe` transcript now also records each `ShowEmuList` probe-pin verification that ran before a session (tan-cli#1606).
+- **`tan build` refuses a workspace whose Zephyr is not the one the SDK pins.** An alp-sdk on Zephyr v4.5.0 built in a v4.4.1 workspace failed in devicetree (`undefined node label 'lptimer0'`) and the envelope said only `slice m55_he terminated with exit code: 1`. Before a dispatching build of a plan with a Zephyr slice, tan now compares the SDK's `west.yml` `zephyr` revision with the workspace's `zephyr/VERSION` exactly as `tan doctor`'s `zephyrVersion` check does: any `MAJOR.MINOR.PATCH` difference is `build.zephyr-version-mismatch` (exit 1, nothing built, both versions named), and an unreadable `west.yml` or `zephyr/VERSION`, or an untagged pin, is the `build.zephyr-version-unchecked` info (tan-cli#1606).
+
+- **The nightly clean-container e2e run no longer reds on `bootstrap.zephyr-requirements`.** Zephyr v4.5.0's `requirements.txt` pulls in `tree-sitter-cmake`, which publishes only a Windows wheel, so on Linux pip builds it from source and needs a C compiler and `Python.h`. Scenario B of `scripts/e2e-full.sh` now installs `build-essential` and `python3-dev` (tan-cli#1607).
+
+- **`tan flash --ram` loads the image without resetting the target.** On an E1M-AEN803 M55-HE the load could not complete: J-Link's implicit reset does not reset that core, so it fell back to pulsing the reset pin and to connect-under-reset, lost the core's access port and wrote nothing. tan now halts the core, clears the previous firmware's stack limits, interrupts, SysTick and MPU setup, and loads with `loadbin ..., noreset`. Because nothing is reset, peripherals keep the state the previous firmware left. If the core was inside an exception when it was halted, the run fails with `flash.ram-failed`: run `tan reset`, then retry. `--confirm` is still required, because the run replaces the running image (tan-cli#1610).
+- **A failed `tan flash --ram` says why, and resets J-Link did on its own are reported.** `flash.ram-failed` used to show only the J-Link wrapper's stderr; it now lists J-Link's own error lines with counts first, says when a fallback reset the target, and says whether the image was started. `jlink.resetFailures` is set on a failed run too, `jlink.resetFallbacks` counts reset-pin and connect-under-reset fallbacks, and the new `flash.ram-reset-fallback` warning reports them. Any reset or halt trouble during the load session now fails the run; it used to be a warning. The new `ram.started` field is `true` when the image was loaded and started, even if the run then failed, and `tan model run --device` keeps its `flash` block in that case (tan-cli#1610).
+
+- **`--help` no longer prints `<bool>` after on/off flags.** Since typer 0.29.4 every flag rendered as if it took a value (`--offline <bool>`, `--help <bool>`), which misled users and broke alp-sdk's `scripts/check_tan_docs_surface.py`. Flags now show no metavar in any command's help, and value options keep theirs (`PATH`, `<text|json|diagnostic-v1|sarif>`). The help of `validate`, `debug-config`, `diff`, `explain`, `faultdecode`, `inspect`, `pinmux`, `support-bundle` and `trace` also no longer prints maintainer notes about the retired Rust CLI (tan-cli#1611).
+
+- **Required Windows and macOS checks run on every PR again.** `python -- pytest across python/ (windows-latest)` and `(macos-latest)` passed on PRs without running a test, because their shards were left to a merge queue that is now off. `clean host (freeze): all legs` likewise ran only its Linux leg. All of them now do the full work on every PR. The one exception is a macOS job that is cancelled before any runner takes it, normally because GitHub has none free: it does not block a PR (into `dev` or `main`), and the check names it as not tested. Pushes to `main`, release tags and runs dispatched by alp-sdk allow no exception. `docs/pr-branch-updates.md` describes merging into `dev` without a queue (tan-cli#1613).
+
+- **`tan bootstrap` registers the Zephyr CMake package again with Zephyr v4.5.0, and warns when it can't.** `west zephyr-export` ran before the Python packages it needs were installed, so on a new workspace it failed with `No module named 'jsonschema'` and bootstrap still reported success without mentioning it. It now runs after the Python installs. If it still fails, bootstrap completes with the new `bootstrap.zephyr-export` warning, which gives the cause and the command to retry. `tan build` does not use the registration, but plain CMake, or `west build` without `ZEPHYR_BASE` set, may not find the workspace's Zephyr. If the cause is a missing Python module, `tan build` can fail too; re-run `tan bootstrap` (without `--no-pip`). The hint for a failed Zephyr requirements install no longer assumes the cause is `hidapi`, which only some alp-sdk versions install: on Linux it now also names the compiler and Python headers (tan-cli#1616).
+
+- **`tan flash` refuses a `yocto_wic` target that is in use on the host.** A mistyped `flash_args.target` (`/dev/sda`) passed the block-device check and `dd` overwrote the workstation's root disk. The real write now refuses a target that is mounted or swap (`/proc/self/mountinfo` maj:min resolved through `/sys/dev/block`, `/proc/swaps`), that the kernel holds in ANY mount namespace (`open(O_RDONLY | O_EXCL)` on the device and each partition returns `EBUSY` -- so a container handed the host's `/dev/sdX` is covered), or that has `holders` (opened LUKS, assembled md, an LV in use), with the new `flash.yocto-wic-target-in-use`. The target is identified by device number, so a `mknod` alias or a real-node `/dev/root` still matches. It fails closed: when the mount table, `/proc/swaps`, sysfs or the claim probe cannot be read the target is refused. **A real `yocto_wic` write on macOS or Windows is therefore now always refused** (no `/sys/dev/block`); `--dry-run` previews are unaffected. Ported from alp-sdk#3085 and kept behaviourally identical to alp-sdk's `_require_unused_device`.
 
 ## [0.8.0] — 2026-11-05
 

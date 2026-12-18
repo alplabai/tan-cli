@@ -149,4 +149,10 @@
 # neither that release nor that pre-release number, only that both sort above
 # it in SemVer and PEP 440 alike. CHANGELOG home is `## [0.8.1] — Unreleased`,
 # per `release_target()`.
-TAN_VERSION = "0.8.1-rc1.dev0"
+#
+# 0.9.0-rc1 RELEASE BUMP (2026-12-18). The `.dev0` tail comes off and the minor
+# moves: four additive features landed since `v0.8.0` (the `linux_mtd` backend,
+# `--core-define`, the V2N/V2M SPI/I3C instances, per-revision
+# `board_datecode`). A pre-release because the planner and the bootstrap pins
+# moved to alp-sdk `v0.19.0-rc1` (Zephyr v4.5.0).
+TAN_VERSION = "0.9.0-rc1"
