@@ -88,7 +88,7 @@ def os_label(host: str) -> str:
 # ---------------------------------------------------------------------------
 
 #: FALLBACK Zephyr pin, used only when the SDK has no `metadata/bootstrap.json`.
-ZEPHYR_VERSION = "v4.4.1"
+ZEPHYR_VERSION = "v4.5.0"
 
 #: FALLBACK west requirement -- a FLOOR, not a pin. Mirrors `west.pipSpec`.
 WEST_REQUIREMENT = "west>=0.14.0"
