@@ -596,7 +596,9 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] 
 * `identify` reads the DPIDR at DP level first: `[SelectEmuBySN <sn>]`, `si SWD`,
   `speed <khz>`, `SWDSelect`, `SWDReadDP 0`, `exit`, spawned as `JLinkExe -NoGui 1
   -CommanderScript` (no `-device`, `-if` or `-speed`, and no `device` or `connect` line). A
-  `0x00000000` or `0xFFFFFFFF` answer means no SW-DP answered and counts as unread. It
+  `0x00000000` or `0xFFFFFFFF` answer means no SW-DP answered and counts as unread. The
+  answer tan parses is J-Link's own `Read DP register 0 = 0x4C013477` line (bench-captured
+  on 2026-12-18 with JLinkExe V9.74 on an E1M-AEN EVK; the tests pin that transcript). It
   reports `identity.{dpidr, expectedDpidr, dpidrMatch, apAddr, cpuid, core, itcmVerdict,
   apVerdict, attached, isolation, mode, mayReset}`. With a built project it compares the
   SW-DP ID with the selected slice's `expect_dpidr`; a difference (`probe.dpidr-mismatch`)
@@ -635,6 +637,7 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] 
   (`jlink.device`, `jlink.deviceSubstitutedFrom`).
 * The envelope's `scripts` hold the exact text sent for each probe session, including the
   `exec DisableAutoUpdateFW` first line; `guard.script` is the `ShowEmuList` verification
-  that runs before each of them. The full transcript is written to
+  that runs before each of them. The full transcript, each `ShowEmuList` verification
+  included ahead of the session it guarded (tan-cli#1606), is written to
   `<build_root>/flash-logs/probe-<verb>-<ts>.log` (`$XDG_CACHE_HOME/tan/probe-logs`, else
   `~/.cache/tan/probe-logs`, when there is no build root; the oldest are pruned) and reported as `transcriptPath`. Temp scripts are `tan-probe-*.jlink`.

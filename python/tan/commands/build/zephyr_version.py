@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tan.core.venv import west_workspace_dir
-from tan.core.zephyr_skew import MISMATCH, PATCHLEVEL, zephyr_skew
+from tan.core.zephyr_skew import MISMATCH, zephyr_skew
 from tan.envelope import Issue
 
 
@@ -37,6 +37,4 @@ def zephyr_version_issues(
     kind, message = verdict
     if kind == MISMATCH:
         return [Issue("build.zephyr-version-mismatch", "error", message)]
-    if kind == PATCHLEVEL:
-        return [Issue("build.zephyr-patchlevel-mismatch", "warning", message)]
     return [Issue("build.zephyr-version-unchecked", "info", message)]

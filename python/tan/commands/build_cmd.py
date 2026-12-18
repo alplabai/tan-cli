@@ -1411,7 +1411,7 @@ def _build(
             ExitCode.RUNTIME_FAILURE,
         )
     # tan-cli#1606: SDK west.yml Zephyr pin vs the workspace's zephyr/VERSION, before
-    # anything is written; a MAJOR.MINOR skew refuses, the rest ride along as issues.
+    # anything is written; any MAJOR.MINOR.PATCH skew refuses, an unchecked note rides along.
     zephyr_issues = zephyr_version_issues(
         Path(build_root), sdk_root, has_zephyr_slice=any(sl.backend == "zephyr" for sl in plan.slices)
     ) if mode == _MODE_NATIVE else []

@@ -39,10 +39,13 @@ def test_a_major_mismatch_is_an_error():
     assert kind == zs.MISMATCH
 
 
-def test_a_patch_only_mismatch_is_a_warning_and_still_names_both():
-    kind, message = zs.zephyr_skew(west_yml("v4.4.1"), version_file(4, 4, 0), WS)
-    assert kind == zs.PATCHLEVEL
-    assert "v4.4.1" in message and "v4.4.0" in message and "building anyway" in message
+@pytest.mark.parametrize("pin,have", [("v4.4.1", (4, 4, 0)), ("v4.5.0", (4, 5, 99))])
+def test_a_patch_only_mismatch_is_an_error_too(pin, have):
+    """Full MAJOR.MINOR.PATCH, as `doctor.zephyr-version` (tan-cli#159): never a
+    MAJOR.MINOR truncation."""
+    kind, message = zs.zephyr_skew(west_yml(pin), version_file(*have), WS)
+    assert kind == zs.MISMATCH
+    assert pin in message and "v{}.{}.{}".format(*have) in message
 
 
 @pytest.mark.parametrize("body", [None, "", "VERSION_MAJOR = 4\n"])
@@ -52,11 +55,38 @@ def test_a_missing_or_unparsable_version_file_is_reported_unchecked(body):
     assert f"{WS}/zephyr/VERSION" in message and "did not run" in message
 
 
-@pytest.mark.parametrize("body", [None, west_yml("main"), west_yml("0123abcd"), "manifest: {}\n"])
+def test_an_unreadable_west_yml_says_so():
+    kind, message = zs.zephyr_skew(None, version_file(4, 5, 0), WS)
+    assert kind == zs.UNCHECKED and "west.yml is missing or unreadable" in message
+
+
+@pytest.mark.parametrize("body", [west_yml("main"), west_yml("0123abcd"), "manifest: {}\n"])
 def test_a_west_yml_with_no_tagged_zephyr_is_reported_unchecked(body):
     kind, message = zs.zephyr_skew(body, version_file(4, 5, 0), WS)
-    assert kind == zs.UNCHECKED and "west.yml" in message
+    assert kind == zs.UNCHECKED and "names no tagged `zephyr` revision" in message
 
 
 def test_a_prerelease_pin_compares_on_its_release_triple():
     assert zs.zephyr_skew(west_yml("v4.5.0-rc1"), version_file(4, 5, 0), WS) is None
+
+
+def test_extraversion_is_ignored_as_doctor_ignores_it():
+    """An rc workspace (`EXTRAVERSION = rc1`) against the release pin compares equal, in
+    both checks: `parse_zephyr_version_file` does not read EXTRAVERSION."""
+    body = version_file(4, 5, 0).replace("EXTRAVERSION =", "EXTRAVERSION = rc1")
+    assert zs.zephyr_skew(west_yml("v4.5.0"), body, WS) is None
+
+
+@pytest.mark.parametrize("pin,have", [
+    ("v4.5.0", (4, 5, 0)), ("v4.5.0", (4, 4, 1)), ("v4.4.1", (4, 4, 0)), ("v4.5.0", (4, 5, 99)),
+    ("v4.5.0-rc1", (4, 5, 0)), ("v3.7.0", (4, 5, 0)),
+])
+def test_the_verdict_agrees_with_doctor_zephyr_version(pin, have):
+    from tan.commands.doctor_cmd import zephyr_version_preflight_check
+    from tan.core.bootstrap import parse_west_zephyr_pin, parse_zephyr_version_file
+
+    body, yml = version_file(*have), west_yml(pin)
+    doctor = zephyr_version_preflight_check(
+        parse_zephyr_version_file(body), parse_west_zephyr_pin(yml))
+    verdict = zs.zephyr_skew(yml, body, WS)
+    assert (doctor.status == "fail") == (verdict is not None and verdict[0] == zs.MISMATCH)

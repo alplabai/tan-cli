@@ -37,6 +37,20 @@ def _banner(ap="he", dpidr="0x4C013477"):
     return out + "CPUID register: 0x411FD220\nFound Cortex-M55 r1p0, Little endian.\n"
 
 
+#: tan-cli#1606: the DP-level identify session as JLinkExe V9.74 printed it, bench-captured
+#: on 2026-12-18 (e1m-aen-evk-01, J-Link V13): verbatim, only the DPIDR is substituted.
+BENCH_DP_TRANSCRIPT = (
+    "J-Link>SWDSelect\n"
+    "Select SWD by sending SWD switching sequence.\n"
+    "J-Link>SWDReadDP 0\n"
+    "Read DP register 0 = 0x4C013477\n"
+)
+
+
+def dp_transcript(dpidr="0x4C013477"):
+    return BENCH_DP_TRANSCRIPT.replace("0x4C013477", dpidr)
+
+
 def _dump(addr, words):
     return f"{addr:08X} = " + " ".join(f"{w:08X}" for w in words) + "\n"
 
@@ -56,7 +70,7 @@ class FakeJlink:
         self.argvs.append(list(argv))
         out = _banner(self.ap, self.dpidr)
         if "SWDReadDP" in script:  # the DP-level read prints no attach banner
-            out = f"Select SWD by sending SWD switching sequence.\nRead DP register 0 = {self.dpidr}\n"
+            out = dp_transcript(self.dpidr)
         elif "ShowEmuList" in script:
             out = f"J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link\n"
         elif "mem32 0x0," in script:
@@ -223,7 +237,24 @@ def test_attach_is_an_identify_option_only(env, monkeypatch):
     assert rc != 0 and codes(issues) == ["probe.bad-argument"] and jl.scripts == []
 
 
+@pytest.mark.parametrize("attach,sessions", [(False, ["dpidr"]), (True, ["dpidr", "attach", "coreCheck"])])
+def test_the_saved_transcript_records_each_guard_listing(env, monkeypatch, attach, sessions):
+    """tan-cli#1606 bench finding: the log held only the probe sessions, not the
+    `ShowEmuList` probe-pin verification that ran before each of them."""
+    FakeJlink(monkeypatch)
+    _rc, data, _i, _l = _run(env, "identify", build_root=_manifest(env), core="m55_he",
+                             attach=attach)
+    assert data["guard"]["runsBeforeEachSession"] is True
+    log = open(data["transcriptPath"], encoding="utf-8").read()
+    for label in sessions:
+        head = f"## guard before {label}: ShowEmuList script (exactly as sent)\n"
+        assert head + "exec DisableAutoUpdateFW\nShowEmuList\nexit\n" in log
+        assert log.index(head) < log.index(f"## {label} script (exactly as sent)")
+    assert log.count(f"Serial number: {SERIAL}") == len(sessions)
+
+
 def test_parse_dp_read():
+    assert pp.parse_dp_read(BENCH_DP_TRANSCRIPT) == "0x4C013477"  # the real JLinkExe V9.74 output
     assert pp.parse_dp_read("Read DP register 0 = 0x4C013477\n") == "0x4C013477"
     assert pp.parse_dp_read("Found SW-DP with ID 0x4C013477\n") == "0x4C013477"
     assert pp.parse_dp_read("Read DP register 0 = 0xFFFFFFFF\n") is None

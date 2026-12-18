@@ -30,7 +30,6 @@ from tests.commands.test_build_root_and_materialise_policy import (
 
 _ZEPHYR_CODES = (
     "build.zephyr-version-mismatch",
-    "build.zephyr-patchlevel-mismatch",
     "build.zephyr-version-unchecked",
 )
 
@@ -73,12 +72,13 @@ def test_a_minor_mismatch_refuses_the_build_before_anything_is_written(tmp_path)
     assert written_tree(project) == []
 
 
-def test_a_patch_only_mismatch_warns_and_builds(tmp_path):
-    _proc, env, _project = _build(tmp_path, "v4.4.1", (4, 4, 0))
-    assert "build.zephyr-version-mismatch" not in codes(env)
-    [warn] = [i for i in env["issues"] if i["code"] == "build.zephyr-patchlevel-mismatch"]
-    assert warn["severity"] == "warning" and "v4.4.1" in warn["message"]
-    assert env["data"] is not None and env["data"]["slices"]
+def test_a_patch_only_mismatch_refuses_too(tmp_path):
+    """Same full-version comparison as `doctor.zephyr-version` (tan-cli#159)."""
+    proc, env, project = _build(tmp_path, "v4.4.1", (4, 4, 0))
+    assert proc.returncode == 1 and env["data"] is None
+    assert codes(env) == ["build.zephyr-version-mismatch"], env["issues"]
+    assert "v4.4.1" in env["issues"][0]["message"] and "v4.4.0" in env["issues"][0]["message"]
+    assert written_tree(project) == []
 
 
 def test_a_match_says_nothing(tmp_path):

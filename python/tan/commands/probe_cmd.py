@@ -196,16 +196,36 @@ def _prepare(
     return run
 
 
+def _guard_mark(run: _Run) -> int:
+    """Arm the guard's `ShowEmuList` recording; the number of listings so far."""
+    if run.guard is None:
+        return 0
+    if run.guard.listings is None:
+        run.guard.listings = []
+    return len(run.guard.listings)
+
+
+def _log_guard(run: _Run, label: str, start: int) -> None:
+    """Each probe-pin verification spawned for this session goes into the transcript,
+    ahead of the session itself (tan-cli#1606: the saved log used to omit them)."""
+    for script, out in (run.guard.listings[start:] if run.guard is not None else []):
+        run.log.append(f"## guard before {label}: ShowEmuList script (exactly as sent)\n"
+                       f"{fc._DISABLE_FW_UPDATE + script}\n## stdout\n{out.stdout}\n"
+                       f"## stderr\n{out.stderr}\n")
+
+
 def _session(run: _Run, label: str, script: str, argv: tuple[str, ...] | None = None
              ) -> tuple[str, str | None]:
     """Spawn one read-only session. `(transcript, problem)`; the text sent and the
     output go to the run's transcript. A J-Link fallback to connect-under-reset is
     reported as `probe.connect-under-reset`, never passed over."""
     sent = fc._DISABLE_FW_UPDATE + script
+    start = _guard_mark(run)
     out = fc._execute(
         FlashPlan(argv=argv or run.argv, ok_message="", jlink_script=script),
         True, None, None, run.guard, jlink_exe=run.exe, script_prefix=_SCRIPT_PREFIX,
     )
+    _log_guard(run, label, start)
     text = f"{out.stdout}\n{out.stderr}"
     run.log.append(f"## {label} script (exactly as sent)\n{sent}\n## stdout\n{out.stdout}\n"
                    f"## stderr\n{out.stderr}\n")

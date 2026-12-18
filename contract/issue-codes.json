@@ -3746,15 +3746,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/build_cmd.py",
-      "note": "tan-cli#1606: before a dispatching build (`tan build`, `tan build --execute`, `tan run`) of a plan with a Zephyr slice, the SDK's `west.yml` pins Zephyr at one `MAJOR.MINOR` and the resolved west workspace's `zephyr/VERSION` is at another. Refused before anything is materialised: exit 1, `data` null. The message names both versions, the workspace and the fix (`tan bootstrap` / `west update`). Same comparison and parsers as `doctor.zephyr-version`. Bench: alp-sdk on v4.5.0 built in a v4.4.1 workspace failed in devicetree (`undefined node label 'lptimer0'`) with only `build.slice-failed`. `--plan` and `--materialise` compile nothing and are not checked. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
-    },
-    {
-      "code": "build.zephyr-patchlevel-mismatch",
-      "status": "reserved",
-      "severity": "warning",
-      "consumer": "none",
-      "emittedBy": "python/tan/commands/build/zephyr_version.py",
-      "note": "tan-cli#1606: the SDK's `west.yml` Zephyr pin and the workspace `zephyr/VERSION` agree on `MAJOR.MINOR` and differ only in the patch level. A warning, not a refusal: alp-sdk's `docs/zephyr-version-policy.md` records a Zephyr patch release within one line as 'no API change, no recompile needed beyond a `west update`'. The message names both versions and the fix. Never changes `ok` or the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1606: before a dispatching build (`tan build`, `tan build --execute`, `tan run`) of a plan with a Zephyr slice, the SDK's `west.yml` Zephyr pin and the resolved west workspace's `zephyr/VERSION` differ at any of `MAJOR.MINOR.PATCH` (a patch-level skew included, never a `MAJOR.MINOR` truncation -- tan-cli#159). Refused before anything is materialised: exit 1, `data` null. The message names both versions, the workspace and the fix (`tan bootstrap` / `west update`). Same comparison and parsers as `doctor.zephyr-version` (`parse_west_zephyr_pin` / `parse_zephyr_version_file`, compared as full version strings; a test pins the two verdicts together). Like doctor, pre-release suffixes are ignored: the pin's `-rcN` is dropped and the workspace's `EXTRAVERSION` is not read, so an rc workspace against the matching release pin compares equal and emits nothing. Bench: alp-sdk on v4.5.0 built in a v4.4.1 workspace failed in devicetree (`undefined node label 'lptimer0'`) with only `build.slice-failed`. `--plan` and `--materialise` compile nothing and are not checked. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "build.zephyr-version-unchecked",
@@ -3762,7 +3754,7 @@
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/build/zephyr_version.py",
-      "note": "tan-cli#1606: a west workspace resolved for a plan with a Zephyr slice, but the Zephyr pin check could not run: the workspace's `zephyr/VERSION` is missing or has no `VERSION_MAJOR`/`VERSION_MINOR`, or the SDK's `west.yml` names no tagged `zephyr` revision (a branch or SHA). The message names which. Never changes `ok` or the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1606: a west workspace resolved for a plan with a Zephyr slice, but the Zephyr pin check could not run: the workspace's `zephyr/VERSION` is missing or has no `VERSION_MAJOR`/`VERSION_MINOR`, the SDK's `west.yml` is missing or unreadable, or it names no tagged `zephyr` revision (a branch or SHA). The message names which. Never changes `ok` or the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "build.workspace-unresolved",

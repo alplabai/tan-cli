@@ -107,10 +107,11 @@ What those commands do:
    it names a different tree they say so (`build.zephyr-base-ignored`, info;
    the `zephyrBase` doctor check). To build against another tree, run `tan`
    from that workspace. Before it builds, `tan build` also compares that
-   `zephyr/VERSION` with the Zephyr the SDK's `west.yml` pins: a different
-   `MAJOR.MINOR` refuses the build (`build.zephyr-version-mismatch`, naming
-   both versions; run `tan bootstrap`), a different patch level only warns
-   (`build.zephyr-patchlevel-mismatch`).
+   `zephyr/VERSION` with the Zephyr the SDK's `west.yml` pins: any
+   difference in `MAJOR.MINOR.PATCH`, a patch level included, refuses the
+   build (`build.zephyr-version-mismatch`, naming both versions; run
+   `tan bootstrap`). It is the same check `tan doctor` reports as
+   `zephyrVersion`.
 3. `init` creates a Zephyr application and pins the SDK checkout in
    `.alp/sdk-path`.
 4. `validate` checks `board.yaml` and related metadata.
