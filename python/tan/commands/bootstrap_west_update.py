@@ -8,6 +8,7 @@ single one times out. One slow connection used to fail the whole bootstrap.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 
@@ -16,24 +17,24 @@ from collections.abc import Callable
 WEST_UPDATE_ATTEMPTS = 3
 WEST_UPDATE_BACKOFF_S = 15
 
-#: How git reports a connection that failed or broke off, lower case. Errors a
-#: second attempt cannot fix (a bad revision, a full disk, 403/404) match none.
+#: git's prefix for every HTTP failure. The rest of the line is curl's or the TLS
+#: library's text, which differs per platform, so it is not matched by wording.
+_ACCESS_ERROR = "unable to access"
+
+#: The access errors a second attempt cannot fix: 4xx except 429, and certificates.
+_PERMANENT_ACCESS_ERROR = re.compile(r"returned error: 4(?!29)|certificate")
+
+#: A connection that broke off outside that prefix, lower case.
 _TRANSPORT_ERRORS = (
     "timed out",
-    "timeout was reached",
     "could not resolve host",
-    "temporary failure in name resolution",
-    "failed to connect to",
-    "couldn't connect to server",
     "connection refused",
     "connection reset",
-    "recv failure",
     "early eof",
     "rpc failed",
+    "bytes missing",
     "the remote end hung up",
     "unexpected disconnect",
-    "returned error: 429",
-    "returned error: 5",
 )
 
 #: `Runner.run` joins the lines it keeps with this.
@@ -47,19 +48,27 @@ _SCAN_LINES = 100_000
 _REPORT_LINES = 4
 
 
+def _is_download_failure(line: str) -> bool:
+    # git's checkout notice quotes a commit subject, which can say anything.
+    if line.startswith("head is now at "):
+        return False
+    if _ACCESS_ERROR in line:
+        return _PERMANENT_ACCESS_ERROR.search(line) is None
+    return any(error in line for error in _TRANSPORT_ERRORS)
+
+
 def worth_retrying(detail: str) -> bool:
     """Whether a failed `west update` may succeed if run again.
 
     `""` means text mode: the output went straight to the terminal, so the cause
     is unknown, and a needless retry costs less than a failed bootstrap.
+
+    tan's own INSTALL_TIMEOUT_S ("did not finish within") matches nothing here:
+    another hour would not help.
     """
-    text = detail.lower()
-    if not text.strip():
+    if not detail.strip():
         return True
-    # tan's own INSTALL_TIMEOUT_S, not a download: another hour will not help.
-    if "and was killed" in text:
-        return False
-    return any(error in text for error in _TRANSPORT_ERRORS)
+    return any(_is_download_failure(line) for line in detail.lower().split(_LINE_SEPARATOR))
 
 
 def run_west_update(
@@ -79,4 +88,6 @@ def run_west_update(
             f"(attempt {attempt + 1} of {WEST_UPDATE_ATTEMPTS})"
         )
         time.sleep(wait)
-    return _LINE_SEPARATOR.join(detail.split(_LINE_SEPARATOR)[-_REPORT_LINES:])
+    detail = _LINE_SEPARATOR.join(detail.split(_LINE_SEPARATOR)[-_REPORT_LINES:])
+    # JSON mode prints no progress, so the message is the only place that says it.
+    return f"{detail} (after {attempt} attempts)" if detail and attempt > 1 else detail
