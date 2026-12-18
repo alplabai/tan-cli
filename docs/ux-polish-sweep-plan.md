@@ -194,7 +194,7 @@ git commit -m "feat(cli): group the 32 subcommands into six help panels"
 > "refusing them at exit 1 is worse than listing them" argument above no
 > longer applies to them. Kept here as the historical record of this task's
 > own decision, not current guidance; see `build_cmd.py`'s module docstring
-> and `README.md`'s `--ci` section for the shipped behaviour.
+> and [automation.md](automation.md)'s `--ci` section for the shipped behaviour.
 
 Do not put a version number in the replacement string. The comment at `build_cmd.py:168-171` records why: it previously said "Deferred to v0.6.0" while the release it meant was renumbered to 0.5.0, and *"a help string that names the release a flag will appear in is a promise tan cannot keep true."* The issue link is the durable pointer.
 

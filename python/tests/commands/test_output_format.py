@@ -101,7 +101,9 @@ def _accepted_values(command: object) -> frozenset[str]:
     for param in getattr(command, "params", ()):
         if "--format" not in getattr(param, "opts", ()):
             continue
-        return frozenset(getattr(param.type, "choices", ()) or ())
+        # typer >=0.29: choices live on the descriptor (Enum members or str)
+        found = getattr(param.type_descriptor, "choices", None) or ()
+        return frozenset(str(getattr(c, "value", c)) for c in found)
     return frozenset()
 
 

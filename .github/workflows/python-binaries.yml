@@ -91,7 +91,7 @@ env:
   # already be stale. `release.yml`/`clean-host.yml` remain the only
   # hash-verified, reproducible builds; this workflow (`workflow_dispatch`
   # only, publishes nothing) stays an unpinned canary on purpose.
-  BUILD_DEPS: pyinstaller>=6.10
+  BUILD_DEPS: pyinstaller>=6.22.3
   # Debian 11, i.e. glibc 2.31 -- NOT the runner's own image.
   #
   # The floor is 2.29 and it comes from the BUNDLED CPython, not the bootloader:
