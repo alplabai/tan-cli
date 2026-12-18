@@ -999,10 +999,13 @@ else
     # Installed here so scenario B can reach a real ARM ELF. That tan's own
     # prerequisite list omits it -- and that the SDK's failure never names it --
     # is a separate customer-facing gap, filed as tan-cli#424.
-    note "B: installing cmake ninja-build xz-utils wget python3-venv file via '$APT' (mode=$APT_MODE)"
+    # build-essential + python3-dev: Zephyr v4.5.0's requirements.txt pulls in
+    # tree-sitter-cmake (tan-cli#1607), which ships only a Windows wheel, so on
+    # Linux pip builds it from source and needs a compiler and Python.h.
+    note "B: installing cmake ninja-build xz-utils wget python3-venv file build-essential python3-dev via '$APT' (mode=$APT_MODE)"
     # shellcheck disable=SC2086  # $APT is deliberately word-split (may be "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get")
     $APT install -y -qq --no-install-recommends \
-      cmake ninja-build xz-utils wget python3-venv file >"$WORK/apt-b.log" 2>&1
+      cmake ninja-build xz-utils wget python3-venv file build-essential python3-dev >"$WORK/apt-b.log" 2>&1
   fi
 
   # tan-cli#1189: the pair that decides whether tan's tan-cli#992

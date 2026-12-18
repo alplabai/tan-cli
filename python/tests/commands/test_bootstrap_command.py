@@ -3997,6 +3997,9 @@ def test_zephyr_requirements_hint_is_gated_on_the_real_host():
     linux = zephyr_requirements_hint(LINUX)
     assert "apt-get" in linux
     assert "LNK1104" not in linux
+    # tan-cli#1607: tree-sitter-cmake has no Linux wheel, so the source build
+    # needs a compiler and Python.h, not only the hidapi headers.
+    assert "build-essential" in linux and "python3-dev" in linux
 
     # macOS/other: no GUESSED package name -- that would just repeat the
     # wrong-OS defect against a different OS.
