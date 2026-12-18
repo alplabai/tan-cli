@@ -71,6 +71,8 @@ def rig(tmp_path, monkeypatch):
     (rig.project / "board.yaml").write_text("som:\n  sku: E1M-AEN801\n", encoding="utf-8")
     (rig.sdk / "scripts").mkdir(parents=True)
     (rig.sdk / "scripts" / "alp_project.py").write_text("", encoding="utf-8")
+    for catalogue in ("e1m_modules", "boards"):
+        (rig.sdk / "metadata" / catalogue).mkdir(parents=True)
     monkeypatch.chdir(rig.project)
     monkeypatch.delenv(generate_cmd.EXECUTOR_ENV, raising=False)
     emit = generate_cmd.planner_emit
@@ -185,6 +187,17 @@ def test_a_validator_crash_is_a_warning_and_the_run_goes_on(rig, capsys, crash):
         ("generate.board-not-validated", "warning")
     ]
     assert "not a verdict on board.yaml" in env["issues"][0]["message"]
+
+
+@pytest.mark.parametrize("catalogue", ["e1m_modules", "boards"])
+def test_an_incomplete_sdk_is_not_blamed_on_the_board(rig, capsys, catalogue):
+    """Without its catalogue every SKU or `preset:` looks unknown."""
+    rig.full = REFUSED
+    (rig.sdk / "metadata" / catalogue).rmdir()
+    code, env = _generate(capsys, sdk_root=str(rig.sdk))
+    assert code == 0
+    assert [i["code"] for i in env["issues"]] == ["generate.board-not-validated"]
+    assert catalogue in env["issues"][0]["message"]
 
 
 def test_validator_warnings_do_not_fail_or_clutter_a_run(rig, capsys):

@@ -15,7 +15,8 @@ SDK's own validator, which is also why `TAN_GENERATE_EXECUTOR=subprocess` is the
 way out when the port and an SDK of another version disagree.
 
 Not a verdict on the board, so never a refusal: the port crashing on this
-checkout. The run continues as it did before the gate, with one warning.
+checkout, or refusing a board against a checkout without its SoM or board
+catalogue. The run continues as it did before the gate, with one warning.
 
 Validator warnings are not reported on a run that generates: `alp_project.py`
 prints none there either, and CMake runs this command on every configure. `tan
@@ -35,6 +36,9 @@ UNGATED_MODES = frozenset({"ipc-contract-h", "os-topology"})
 
 #: Emits it validates but renders without `load_board_yaml`.
 ROUTE_TABLE_MODES = frozenset({"carrier-netlist", "composed-route-table"})
+
+#: What the validator looks a SKU and a `preset:` up in.
+CATALOGUE_DIRS = ("metadata/e1m_modules", "metadata/boards")
 
 
 @dataclass(frozen=True)
@@ -81,6 +85,10 @@ def judge_board(board_path: Path, sdk_root: Path, engine: Mapping[str, str]) -> 
         return BoardGate(notice=_not_validated(stderr.strip().splitlines()[-1]))
     if result.outcome == validate_cmd.OUTCOME_CLEAN:
         return BoardGate()
+    # A checkout without these fails every SKU and `preset:` as unknown.
+    missing = [d for d in CATALOGUE_DIRS if not (sdk_root / d).is_dir()]
+    if missing:
+        return BoardGate(notice=_not_validated(f"{sdk_root / missing[0]} is missing"))
 
     if result.link_code is not None:
         issues = [Issue(result.link_code, f.severity, f.message) for f in result.findings]
