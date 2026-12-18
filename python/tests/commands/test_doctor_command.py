@@ -1749,7 +1749,7 @@ def test_readme_quickstart_names_the_current_zephyr_sdk_install_command():
     guarded above by `test_zephyr_sdk_install_version_matches_the_real_
     toolchain_lock`) while the README goes silently stale, sending a customer
     to install a toolchain version alp-sdk no longer pins."""
-    text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    text = (REPO_ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8")
     command = doctor_cmd.zephyr_sdk_install_command()
     assert command in text, (
         f"README.md's quickstart must contain the literal `{command}` -- not "
