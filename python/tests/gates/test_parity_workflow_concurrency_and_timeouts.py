@@ -2,8 +2,8 @@
 """Every workflow job must be bounded, and every PR run must supersede itself.
 
 tan-cli#812. `parity.yml` is the heaviest PR-triggered workflow in the repo (six
-jobs, one of them a 15-leg `os` x `shard` matrix) and it produced FOUR of the
-five required contexts while carrying neither a `concurrency:` group nor a
+jobs, one of them a 15-leg `os` x `shard` matrix) and it produces FOUR of
+`dev`'s six required contexts. It used to do that while carrying neither a `concurrency:` group nor a
 single `timeout-minutes:` -- the only PR-triggered workflow with neither. A
 superseded push therefore ran its previous suite to completion while ci.yml,
 clean-host.yml and getting-started.yml cancelled theirs, and a wedged leg on a
@@ -109,7 +109,7 @@ _TIMEOUT_EXPR_INT_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?![A-Za-z0-9_.])")
 #: a job from parity.yml is visible here instead of quietly shrinking what this
 #: gate covers. tan-cli#812's own suggested fix listed only the first four --
 #: `python-tests` was missing from it, and `python-tests` is the job whose
-#: three matrix legs ARE three of the five required contexts.
+#: three matrix legs ARE three of `dev`'s six required contexts.
 _PARITY_JOBS = (
     "seam1-plan-shape",
     "seam2",

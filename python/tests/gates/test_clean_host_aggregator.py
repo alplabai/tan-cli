@@ -43,7 +43,8 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "clean-host.yml"
 AGGREGATOR = "freeze-and-smoke-all"
 REQUIRED_NAME = "clean host (freeze): all legs"
 AGGREGATOR_IF = "${{ always() && github.event_name != 'release' }}"
-GITHUB_JOB_RESULTS = ("success", "failure", "cancelled", "skipped")
+#: `abandoned` is what a matrix rolls up to when no runner ever took a leg.
+GITHUB_JOB_RESULTS = ("success", "failure", "cancelled", "skipped", "abandoned")
 ALL_HOSTS = ["macos-15", "macos-15-intel", "ubuntu-latest", "windows-latest"]
 
 

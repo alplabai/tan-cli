@@ -1,5 +1,6 @@
 {
-  "recorded_from": "GET /repos/alplabai/tan-cli/actions/runs/50049351274/attempts/1/jobs (merge_group, 2026-12-17), five fields kept per job. GitHub never gave the macos-latest 2/4 and 3/4 shards a runner.",
+  "recorded_from": "GET /repos/alplabai/tan-cli/actions/runs/50049351274/attempts/1/jobs (merge_group, 2026-12-17), five fields kept per job. No runner ever took the macos-latest 2/4 and 3/4 shards. matrix_result is the `needs.python-tests-shard.result` that run's aggregator printed.",
+  "matrix_result": "abandoned",
   "total_count": 23,
   "jobs": [
     {"name": "first blink -- tan bootstrap -> init -> build", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354237", "labels": ["ubuntu-latest"]},

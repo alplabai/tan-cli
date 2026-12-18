@@ -1,5 +1,6 @@
 {
   "recorded_from": "GET /repos/alplabai/tan-cli/actions/runs/50049351516/attempts/1/jobs (merge_group, 2026-12-17), five fields kept per job. Every leg ran and passed.",
+  "matrix_result": "success",
   "total_count": 7,
   "jobs": [
     {"name": "clean host (freeze): matrix plan", "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1000354239", "labels": ["ubuntu-latest"]},

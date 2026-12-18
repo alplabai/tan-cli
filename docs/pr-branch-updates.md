@@ -50,11 +50,17 @@ time.
 
 ## When a macOS check passes without testing everything
 
-GitHub sometimes cancels a macOS job because no runner was free. On a PR that
-does not block the merge: `python -- pytest across python/ (macos-latest)` and
+A macOS job can be cancelled before any runner takes it. Normally that means
+GitHub had no free macOS runner, but a run that someone cancels while the job is
+still queued looks the same. On a PR such a job does not block the merge:
+`python -- pytest across python/ (macos-latest)` and
 `clean host (freeze): all legs` still pass, with a warning and a step summary
 that name the macOS jobs that were **not tested**. A macOS job that ran and
 failed, or was cancelled after it started, still fails the check.
+
+This applies to every PR, including release PRs into `main`, and to merge-queue
+runs if the queue is ever turned back on. Pushes to `main`, release tags and
+runs that alp-sdk dispatches get no such waiver.
 
 If your change could behave differently on macOS, read that warning before you
 merge, and run the missing jobs again:
@@ -62,8 +68,6 @@ merge, and run the missing jobs again:
 ```sh
 gh run rerun <run-id> --repo alplabai/tan-cli --failed
 ```
-
-Pushes to `main` and releases get no such waiver.
 
 ## After you merge: watch `dev`
 

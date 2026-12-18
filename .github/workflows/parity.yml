@@ -3346,12 +3346,15 @@ jobs:
   # `needs.<job>.result` for a MATRIX job is ONE rolled-up result across the
   # WHOLE matrix (15 legs: 3 os x 5), not per-os. When that is not `success`:
   #
-  #   * on a `pull_request` or `merge_group`, the script lists this attempt's
-  #     jobs and judges each context on its OWN os's shards. It waives exactly
-  #     one case: a macOS shard GitHub cancelled without ever giving it a
-  #     runner. Hosted macOS capacity ran short on 11 of 13 runs measured
-  #     2026-12-18, which would block every PR (tan-cli#1613, same policy as
-  #     alp-sdk#3158). The step summary names each shard that was NOT tested.
+  #   * on a `pull_request` (into `dev` or `main`) or `merge_group`, the script
+  #     lists this attempt's jobs and judges each context on its OWN os's
+  #     shards. It waives exactly one case: a macOS shard that was cancelled
+  #     and that no runner ever took. Such a shard rolls the matrix up to
+  #     `abandoned`, even beside real failures, so only the listing can tell
+  #     them apart. It happened on 11 of 13 runs measured 2026-12-18, normally
+  #     a hosted macOS runner shortage, and would block most PRs (tan-cli#1613,
+  #     same policy as alp-sdk#3158). The step summary names each shard that
+  #     was NOT tested.
   #   * on every other event -- push to `main`, `repository_dispatch`, and
   #     release.yml's `workflow_call`, whose event is the tag `push` -- it
   #     fails. No waiver, so a release never ships on one.
@@ -3374,8 +3377,8 @@ jobs:
     # paragraph is about: THREE of `dev`'s six required contexts are these legs'
     # `name:` strings, so a wedged instance here is precisely the "blocks the PR
     # for the 360-minute default" case. The job checks out this repo, installs
-    # nothing and makes at most one `gh api` listing, so
-    # anything it cannot finish in 5 is stuck, not slow.
+    # nothing and lists its run's jobs at most three times (100 s worst case),
+    # so anything it cannot finish in 5 is stuck, not slow.
     timeout-minutes: 5
     # `actions: read` lists this run's jobs. release.yml's `python-gates` must
     # grant it too, or a tag dies in `startup_failure`.

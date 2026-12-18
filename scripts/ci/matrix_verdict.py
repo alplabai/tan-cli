@@ -3,19 +3,24 @@
 """Pass or fail a required context from the matrix legs behind it (tan-cli#1613).
 
 GitHub gives a dependent job ONE result for a whole matrix. That is too coarse
-when hosted macOS runners run short: GitHub cancels a macOS leg it never gave a
-runner, and the rolled-up `cancelled` would block every PR.
+when hosted macOS runners run short. A leg no runner takes is listed by the jobs
+API as `cancelled` with an empty `runner_name`, and it makes the whole matrix
+roll up to `abandoned` -- even when other legs really failed (run 50254201420:
+14 failed, 1 never taken). So the roll-up alone can neither pass nor waive.
 
-So on a `pull_request` or `merge_group` whose matrix did not succeed, this lists
-the run attempt's jobs and judges only the legs the context stands for. ONE
-case is waived: a macOS leg that was cancelled without ever getting a runner
-(same policy as alp-sdk#3158). Waived legs are named as NOT TESTED.
+On a `pull_request` (into any branch) or `merge_group` whose matrix did not
+succeed, this lists the run attempt's jobs and judges only the legs the context
+stands for. ONE case is waived: a macOS leg that was cancelled and that no
+runner ever took (same policy as alp-sdk#3158). That is normally a runner
+shortage, but a run cancelled while the leg was still queued looks the same.
+Waived legs are named as NOT TESTED.
 
 Every other event is strict: only a fully successful matrix passes, and the API
 is not consulted. A release never ships on a waiver.
 
-Anything unexpected fails: an API error, an incomplete listing, a missing,
-duplicate or extra leg, or a state this script does not know.
+Anything unexpected fails: a duplicate or extra leg, or a state this script does
+not know. An API error or a listing that is not complete yet is retried a few
+times first, then fails too.
 
 Environment:
   EVENT_NAME     `github.event_name`
@@ -24,6 +29,7 @@ Environment:
   LEG_PREFIX     how the legs this context stands for are named
   EXPECTED_LEGS  those legs' exact names, one per line
   REPO, RUN_ID, RUN_ATTEMPT, GH_TOKEN  for `gh api`
+  MATRIX_VERDICT_RETRY_SECONDS  optional wait between listings (tests set 0)
 """
 
 from __future__ import annotations
@@ -32,39 +38,50 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 WAIVER_EVENTS = ("pull_request", "merge_group")
+#: Roll-ups the per-leg listing may overrule. Any other value fails outright.
+LISTED_RESULTS = ("abandoned", "cancelled", "failure")
+#: Worst case 3 x 30 s + 2 x 5 s = 100 s, inside the jobs' 5-minute timeout.
+ATTEMPTS = 3
+GH_TIMEOUT_SECONDS = 30
+RETRY_SECONDS = "5"
 
 
 class Refused(Exception):
     """The context must fail, for the reason in the message."""
 
 
+class NotReady(Refused):
+    """As `Refused`, but listing the jobs again may settle it."""
+
+
 def list_jobs(repo: str, run_id: str, attempt: str) -> list[dict]:
-    """Every job of this run attempt, or `Refused`."""
+    """Every job of this run attempt, or `NotReady`."""
     path = f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
     try:
         proc = subprocess.run(
             ["gh", "api", "--paginate", "--slurp", path],
-            capture_output=True, text=True, check=False, timeout=120,
+            capture_output=True, text=True, check=False, timeout=GH_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise Refused(f"could not list this run's jobs: {exc}") from exc
+        raise NotReady(f"could not list this run's jobs: {exc}") from exc
     if proc.returncode != 0:
-        raise Refused(f"could not list this run's jobs: {proc.stderr.strip()}")
+        raise NotReady(f"could not list this run's jobs: {proc.stderr.strip()}")
     try:
         pages = json.loads(proc.stdout)
         jobs = [job for page in pages for job in page["jobs"]]
         totals = {page["total_count"] for page in pages}
     except (ValueError, KeyError, TypeError) as exc:
-        raise Refused(f"could not read this run's job list: {exc!r}") from exc
+        raise NotReady(f"could not read this run's job list: {exc!r}") from exc
     if totals != {len(jobs)}:
-        raise Refused(f"job list is incomplete: got {len(jobs)}, GitHub reports {sorted(totals)}")
+        raise NotReady(f"job list is incomplete: got {len(jobs)}, GitHub reports {sorted(totals)}")
     return jobs
 
 
-def never_got_a_macos_runner(job: dict) -> bool:
-    """GitHub cancelled this macOS leg before any runner took it."""
+def no_macos_runner_took_it(job: dict) -> bool:
+    """This macOS leg was cancelled before any runner took it."""
     labels = job["labels"]
     return (
         job["conclusion"] == "cancelled"
@@ -79,20 +96,27 @@ def judge(jobs: list[dict], matrix_prefix: str, leg_prefix: str, expected: list[
     legs = [job for job in jobs if job["name"].startswith(leg_prefix)]
     names = sorted(job["name"] for job in legs)
     if not expected or names != sorted(expected):
-        raise Refused(f"expected exactly the legs {sorted(expected)}, found {names}")
+        missing = set(expected) - set(names)
+        raise (NotReady if missing else Refused)(
+            f"expected exactly the legs {sorted(expected)}, found {names}"
+        )
 
-    waived, bad = [], []
+    waived, bad, unfinished = [], [], []
     for job in legs:
         state = f"{job['status']}/{job['conclusion']}, runner {job['runner_name'] or 'none'}"
         print(f"{job['name']}: {state}")
-        if job["status"] == "completed" and job["conclusion"] == "success":
+        if job["status"] != "completed":
+            unfinished.append(f"{job['name']} ({state})")
+        elif job["conclusion"] == "success":
             continue
-        if job["status"] == "completed" and never_got_a_macos_runner(job):
+        elif no_macos_runner_took_it(job):
             waived.append(job["name"])
         else:
             bad.append(f"{job['name']} ({state})")
     if bad:
         raise Refused("did not pass: " + "; ".join(bad))
+    if unfinished:
+        raise NotReady("did not finish: " + "; ".join(unfinished))
 
     # The matrix did not succeed, so some leg of it must say why.
     if all(j["conclusion"] == "success" for j in jobs if j["name"].startswith(matrix_prefix)):
@@ -108,14 +132,21 @@ def verdict(env: dict[str, str]) -> list[str]:
         return []
     if event not in WAIVER_EVENTS:
         raise Refused(f"the matrix concluded '{result}', and '{event}' runs allow no waiver")
-    if result not in ("failure", "cancelled"):
+    if result not in LISTED_RESULTS:
         raise Refused(f"the matrix concluded '{result}'")
     expected = [line.strip() for line in env["EXPECTED_LEGS"].splitlines() if line.strip()]
-    jobs = list_jobs(env["REPO"], env["RUN_ID"], env["RUN_ATTEMPT"])
-    try:
-        return judge(jobs, env["MATRIX_PREFIX"], env["LEG_PREFIX"], expected)
-    except (KeyError, TypeError, AttributeError) as exc:
-        raise Refused(f"a listed job has an unexpected shape: {exc!r}") from exc
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            jobs = list_jobs(env["REPO"], env["RUN_ID"], env["RUN_ATTEMPT"])
+            return judge(jobs, env["MATRIX_PREFIX"], env["LEG_PREFIX"], expected)
+        except NotReady as exc:
+            if attempt == ATTEMPTS:
+                raise
+            print(f"attempt {attempt} of {ATTEMPTS}: {exc}; listing the jobs again")
+            time.sleep(float(env.get("MATRIX_VERDICT_RETRY_SECONDS", RETRY_SECONDS)))
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise Refused(f"a listed job has an unexpected shape: {exc!r}") from exc
+    raise Refused("no attempt reached a verdict")
 
 
 def main() -> int:
@@ -129,7 +160,8 @@ def main() -> int:
         return 0
     message = (
         f"PASS, but {len(waived)} macOS leg(s) were NOT TESTED: "
-        f"{'; '.join(waived)}. GitHub never gave them a runner."
+        f"{'; '.join(waived)}. They were cancelled and no runner ever took them, "
+        "normally a hosted macOS runner shortage."
     )
     print(f"::warning::{message}")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

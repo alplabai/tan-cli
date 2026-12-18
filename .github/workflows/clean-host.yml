@@ -384,17 +384,18 @@ jobs:
   # any event (tan-cli#1524), and the matrix holds all four legs on a
   # `pull_request` too (tan-cli#1613). Anything but `success` from the whole
   # matrix -- a failed, cancelled or skipped leg, or a `matrix-plan` that never
-  # produced one -- fails this job, with ONE exception, on `pull_request` and
-  # `merge_group` only: a macOS leg GitHub cancelled without ever giving it a
-  # runner is waived, and the step summary names it as NOT TESTED. See
+  # produced one -- fails this job, with ONE exception, on `pull_request` (into
+  # `dev` or `main`) and `merge_group` only: a macOS leg that was cancelled and
+  # that no runner ever took (the matrix rolls up to `abandoned`) is waived,
+  # and the step summary names it as NOT TESTED. See
   # `scripts/ci/matrix_verdict.py`.
   freeze-and-smoke-all:
     needs: [matrix-plan, freeze-and-smoke]
     if: ${{ always() && github.event_name != 'release' }}
     name: "clean host (freeze): all legs"
     runs-on: ubuntu-latest
-    # Evaluates two results and makes at most one `gh api` listing; anything it
-    # cannot finish in 5 minutes is stuck, not slow (same as python-tests).
+    # Evaluates two results and lists its run's jobs at most three times (100 s
+    # worst case); anything it cannot finish in 5 minutes is stuck, not slow.
     timeout-minutes: 5
     permissions:
       actions: read # list this run's jobs
