@@ -5524,8 +5524,8 @@ def flash(
         "handler. Uses the same probe-selection guard, DPIDR preflight, trusted J-Link "
         "binary and --dry-run as a Flow D write. Needs exactly one slice (--core), which "
         "must be the M55 HE core, and --confirm (or ALP_FLASH_FORCE=1 / flash_args.confirm): "
-        "loadbin resets the whole device (AIRCR.SYSRESETREQ, which resets the Secure "
-        "Enclave) and replaces the running image. Detaching the debugger clears "
+        "it replaces the running image. Nothing is reset, so peripherals keep the state the "
+        "previous firmware left (tan reset first for a clean start). Detaching the debugger clears "
         "DEMCR.TRCENA, which stops the DWT cycle counter (CYCCNT) and ITM trace in the "
         "running image: firmware using them must set TRCENA again after start "
         "(flash.ram-debugger-detach-clears-trcena, an info issue on every --ram envelope).",

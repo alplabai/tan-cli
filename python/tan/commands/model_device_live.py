@@ -73,7 +73,7 @@ class LiveRefusal:
 
     issues: list[Issue]
     exit_code: ExitCode = ExitCode.VALIDATION_FAILURE
-    #: The `flash` provenance block when the image WAS RAM-loaded and reset before
+    #: The `flash` provenance block when the image WAS RAM-loaded and started before
     #: the refusal (tan-cli#1417); `None` when nothing reached the board.
     flash: dict | None = None
 
@@ -194,8 +194,8 @@ def live_console(context: ProjectContext, label: str | None, live: LiveOptions) 
         # own `flash.nothing-flashed` / `flash.confirm-required` follow it.
         return LiveRefusal([Issue(
             "model.device-confirm-required", "error",
-            "A live device run RAM-loads the image and resets the whole device (including the Secure "
-            "Enclave); nothing was run: "
+            "A live device run halts the core and replaces the running image with a RAM-loaded one; "
+            "nothing was run: "
             f"{confirm_gate_note('--confirm was not given', 'run on the device')}.",
         ), *flash_issues])
     failed = int(code) != 0 or entry.get("status") == "failed"
@@ -212,7 +212,7 @@ def live_console(context: ProjectContext, label: str | None, live: LiveOptions) 
             exit_code = ExitCode.VALIDATION_FAILURE
         else:
             exit_code = ExitCode(int(code)) if int(code) else ExitCode.RUNTIME_FAILURE
-        # tan-cli#1497: a failure AFTER the image was loaded and the device reset
+        # tan-cli#1497: a failure AFTER the image was loaded and started
         # (Flow C's `ram.loaded`) still happened to the board: keep the provenance.
         loaded = bool((entry.get("ram") or {}).get("loaded"))
         return LiveRefusal(flash_issues, exit_code,

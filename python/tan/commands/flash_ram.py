@@ -17,11 +17,12 @@ lives behind `tan flash`. A `run --ram` would re-expose a third copy of it.
 2. verify the probe (the same `_ProbeGuard` as a Flow D write: ShowEmuList, TOCTOU
    re-check, shared-serial handshake, `exec DisableAutoUpdateFW`), run the read-only
    DPIDR preflight when `expect_dpidr`/`jlink_device` arm it, then ONE J-Link session:
-   `connect; halt; loadbin zephyr.bin <base>; setpc <reset handler>; go`. `loadbin`
-   resets the core, which loads SP from the vector table; the PC is set from the
-   vector table's reset handler (refused if it disagrees with the ELF entry).
-   `WReg` is not accepted by J-Link Commander here (bench notes), so SP is not
-   written by hand -- the vector-table SP is reported, not applied;
+   `connect; halt; Regs; <stack limits, MSP, NVIC>; loadbin zephyr.bin <base>, noreset;
+   mem32 <base>; setpc <reset handler>; go` (`tan.core.ram_run.load_script`). NOTHING is
+   reset, so peripherals keep the state the previous firmware left. tan writes MSP_S from
+   the vector table and sets the PC from its reset handler (refused if that disagrees with
+   the ELF entry). A core halted inside an exception (IPSR not 0) is refused: no debugger
+   write clears one (alp-sdk#2422), so it needs `tan reset` first;
 3. with `--ram-console`, wait `--wait` seconds and read `ram_console_buf`
    (address and size from the ELF symbol, never hardcoded) in a second session
    through `mem8`, decode it and report it.
@@ -76,15 +77,20 @@ from tan.core.ram_run import (
     RamRunError,
     check_session,
     decode_console,
-    describe_fallbacks,
     load_script,
     parse_elf,
     plan_ram_image,
     preamble,
     read_back,
     read_script,
+)
+from tan.core.ram_load_check import (
+    describe_fallbacks,
+    exception_problem,
+    load_problem,
     reset_fallbacks,
     split_load_failure,
+    takeover_problem,
 )
 from tan.envelope import Issue
 
@@ -192,27 +198,32 @@ def _session(report: dict[str, Any], label: str, *args: Any, **kw: Any) -> Any:
     return outcome
 
 
-def _load_problem(outcome: Any) -> str | None:
+def _load_problem(outcome: Any, image: Any) -> str | None:
     """Why the load session failed, or `None`: J-Link's explaining lines with counts, then
     the usual output tail (stderr first), then what is known about the target. The wrapper's
     stderr alone hid the J-Link error, which goes to stdout (tan-cli#1610)."""
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
     if outcome.success:
-        problem = check_session(transcript, loadbin=True)
+        problem = load_problem(transcript, image)
         if not problem:
             return None
         tail = [problem]
     else:
-        tail = split_load_failure(fc._captured_lines(outcome))[1][-4:]
+        found = (takeover_problem(transcript),
+                 exception_problem(transcript, unread_is_problem=False))
+        tail = [*filter(None, found), *split_load_failure(fc._captured_lines(outcome))[1][-4:]]
     explaining, _rest = split_load_failure(fc._console_lines(transcript))
     if not explaining and not tail:
         tail = [f"exited rc={outcome.returncode}"]
     message = "the load session failed: " + " | ".join([*explaining, *tail])
     resets = describe_fallbacks(reset_fallbacks(transcript))
     if resets:
-        message += (
-            f"; the target was reset by J-Link's fallback ({resets}) and the load session did "
-            "not complete, so RAM may be partly written and the state of the core is unknown"
+        completed = outcome.success and not check_session(transcript, loadbin=True)
+        message += f"; the target was reset by J-Link's fallback ({resets}) and " + (
+            "the image was started after it, so do not trust this run"
+            if completed else
+            "the load session did not complete, so RAM may be partly written and the state of "
+            "the core is unknown"
         )
     return message
 
@@ -337,7 +348,8 @@ def _run_ram_entry(
 
     try:
         staged = _stage_image(stack, bin_bytes)
-        pre = preamble(serial, speed, device, ap_addr=he_ap_for(silicon_out[0] if silicon_out else None))
+        ap_addr = he_ap_for(silicon_out[0] if silicon_out else None)
+        pre = preamble(serial, speed, device, ap_addr=ap_addr, inhibit_retries=True)
     except (OSError, FlashPlanError, RamRunError) as err:
         return fail(f"cannot prepare the RAM-run ({err})")
     # `image.base`/`entry` and the console address/size are ints rendered with
@@ -366,7 +378,7 @@ def _run_ram_entry(
         "elf": elf_path, "binary": bin_path, "stagedImage": staged, "loadAddress": f"0x{image.base:08X}",
         "size": image.size, "entry": f"0x{image.entry:08X}",
         "initialSp": f"0x{image.initial_sp:08X}",
-        "spNote": "from the vector table; applied by loadbin's reset, not written by tan",
+        "spNote": "from the vector table; written to MSP_S by tan before the start, no reset",
         "wait": ctx.ram_wait, "writesMram": False,
         "holdSession": hold,
     }
@@ -402,8 +414,7 @@ def _run_ram_entry(
         return 0, entry("ok", 0, msg, trcena_note=True, trcena_hold=hold, **warn_missing), lines
 
     # ── the confirm gate (bench round 7) ──
-    # `loadbin` resets the core through AIRCR.SYSRESETREQ, a full-device reset that also
-    # resets the Secure Enclave, and the run REPLACES the running image: it is gated like
+    # The run halts the core and REPLACES the running image, without a reset: it is gated like
     # every other write. Without --confirm (or ALP_FLASH_FORCE=1 / flash_args.confirm) it
     # previews and exits non-zero, exactly as an unconfirmed flash does.
     try:
@@ -413,8 +424,8 @@ def _run_ram_entry(
     if not confirmed:
         msg = (
             f"{METHOD}[{entry_id}]: would run -- {summary} -- NOT run: "
-            f"{confirm_gate_note('--confirm was not given')}. --ram resets the whole device "
-            "(AIRCR.SYSRESETREQ, which resets the Secure Enclave) and replaces the running image."
+            f"{confirm_gate_note('--confirm was not given')}. --ram halts the core and replaces the "
+            "running image. It resets nothing: peripherals keep the previous firmware's state."
         )
         lines.append(f"  {msg}")
         return 0, entry("planned", 0, msg, **warn_missing), lines
@@ -526,10 +537,10 @@ def _run_ram_entry(
     _save_transcript(ctx, entry_id, report, load, outcome)
     if guard is not None and guard.tripped:
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
-    problem = _load_problem(outcome)
+    problem = _load_problem(outcome, image)
     if problem:
         return fail(problem)
-    # tan-cli#1497: from here the image IS on the board and the device was reset,
+    # tan-cli#1497: from here the image IS on the board and was started,
     # whatever fails next; `model run --device` reads this to keep its provenance.
     report["ram"]["loaded"] = True
     loaded_on = attached_core(transcript)
@@ -569,7 +580,7 @@ def _run_ram_entry(
     # ── the watch samples (tan-cli#1436) ──
     watch_note = None
     if watches:
-        samples = ram_watch.parse_samples(transcript, watches, watch_ms)
+        samples = ram_watch.parse_samples(ram_watch.after_go(transcript), watches, watch_ms)
         report["watch"] = samples
         report["ram"]["watch"]["spawnMs"] = spawn_ms
         missing = sum(1 for s in samples if s["values"] is None)

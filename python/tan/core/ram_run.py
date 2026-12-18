@@ -340,11 +340,15 @@ def ap_pin_lines(ap_addr: int) -> list[str]:
     ]
 
 
-def preamble(serial: str | None, speed: int, device: str, ap_addr: int | None = None) -> list[str]:
+def preamble(
+    serial: str | None, speed: int, device: str, ap_addr: int | None = None,
+    inhibit_retries: bool = False,
+) -> list[str]:
     """Everything up to and including `connect`, shared by both sessions. `serial` and
     `device` must be plain tokens and `speed` an int, or this refuses -- they are
     the only free-form values in either script. `ap_addr` (optional) pins the attach to
-    that AHB-AP before `connect` (`ap_pin_lines`)."""
+    that AHB-AP before `connect` (`ap_pin_lines`). `inhibit_retries` (the `--ram` sessions
+    only, tan-cli#1610) sends `exec InhibitConnectRetries = 1` ahead of the pin."""
     if not isinstance(speed, int) or isinstance(speed, bool) or speed <= 0:
         raise RamRunError(f"J-Link speed {speed!r} is not a positive integer")
     for label, value in (("serial", serial), ("device", device)):
@@ -352,7 +356,27 @@ def preamble(serial: str | None, speed: int, device: str, ap_addr: int | None = 
             raise RamRunError(f"the J-Link {label} {value!r} is not a plain token")
     lines = [f"SelectEmuBySN {serial}"] if serial else []
     pin = ap_pin_lines(ap_addr) if ap_addr is not None else []
-    return [*lines, "si SWD", f"speed {speed}", f"device {device}", *pin, "connect"]
+    inhibit = ["exec InhibitConnectRetries = 1"] if inhibit_retries else []
+    return [*lines, "si SWD", f"speed {speed}", f"device {device}", *inhibit, *pin, "connect"]
+
+
+#: Arm v8-M NVIC_ICER0 and NVIC_ICPR0: 16 words each disable and unpend every interrupt.
+_NVIC_CLEAR_BASES = (0xE000E180, 0xE000E280)
+
+
+def takeover_lines(image: RamImage) -> list[str]:
+    """What replaces a reset (tan-cli#1610): the previous firmware's stack limits are cleared,
+    or the new image faults on its first push, and its interrupts are disabled and unpended.
+    Peripherals are NOT touched: they keep the state that firmware left."""
+    stack = [  # not bench-proven yet; drop these two lines to go back to the proven script
+        "WReg CONTROL_S 0x00000000",
+        f"WReg MSP_S 0x{image.initial_sp:08X}",
+    ]
+    return [
+        "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
+        *stack,
+        *(f"w4 0x{base + 4 * i:08X} 0xFFFFFFFF" for base in _NVIC_CLEAR_BASES for i in range(16)),
+    ]
 
 
 def load_script(
@@ -364,10 +388,12 @@ def load_script(
 ) -> str:
     # Every address below is an `int` rendered with `0x%X`, never a string; the
     # caller passes only a path it staged itself (and already validated).
-    """`connect; halt; loadbin; setpc; go` -- the proven Flow C load session.
-    `loadbin` resets the core and re-reads the vector table (SP); `setpc` enters
-    the reset handler. No MRAM address appears anywhere. `after_go` are extra read-only
-    lines run in the same session once the image is going (`tan.core.ram_watch`).
+    """`connect; halt; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; go`.
+    Nothing here resets the target: on the E8's M55-HE AIRCR.SYSRESETREQ does not reset the
+    core, so `loadbin`'s implicit reset fell back to the reset pin and lost the HE access
+    port (bench 2026-12-18, tan-cli#1610). `Regs` gives the IPSR and `mem32` the vector table
+    that `ram_load_check.load_problem` checks. No MRAM address appears anywhere. `after_go` are extra
+    read-only lines run in the same session once the image is going (`tan.core.ram_watch`).
 
     `hold_ms > 0` (experimental hold mode, `TAN_FLASH_RAM_HOLD=1`, tan-cli#1372) keeps the
     session open for that long after `go` with a plain `Sleep <ms>`: no halt, no register
@@ -376,7 +402,8 @@ def load_script(
     if any(c in binary_path for c in "\r\n\0"):
         raise RamRunError("the image path carries a control character")
     return "\n".join(
-        [*pre, "halt", f"loadbin {binary_path} 0x{image.base:X}", f"setpc 0x{image.entry:X}", "go", *after_go,
+        [*pre, "halt", "Regs", *takeover_lines(image), f"loadbin {binary_path} 0x{image.base:X}, noreset",
+         f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", "go", *after_go,
          *([f"Sleep {int(hold_ms)}"] if hold_ms > 0 else []), "exit"]
     ) + "\n"
 
@@ -482,13 +509,13 @@ def check_session(transcript: str, *, loadbin: bool) -> str | None:
     did not happen, a session that never reached `Script processing
     completed.` (the J-Link process died mid-way -- NOT a reported command
     failure), a `loadbin` that did not say `O.K.`, or a rejected `setpc`/`go`.
+    `tan.core.ram_load_check.load_problem` adds the checks of the `--ram` load script.
 
     For the LOAD session (`loadbin=True`) the transcript must PROVE the load: the
     `loadbin` echo with an `O.K.` after it, a `setpc` echo with nothing but blank
     lines after it, and a `go` echo with at most the memory-map banner after it. A
-    transcript that does not echo them cannot confirm the load -- a STALE image
-    already in ITCM could otherwise boot and be read back as this run's -- so it is
-    refused ("cannot confirm the load"). `None` when the transcript is clean."""
+    transcript without those echoes cannot confirm the load (a STALE image already in
+    ITCM could boot and pass for this run's). `None` when the transcript is clean."""
     for marker in _CONNECT_FAILURES:
         if marker in transcript:
             return f"J-Link reported `{marker}`"
@@ -646,58 +673,6 @@ RAM_RUN_TROUBLE_MARKERS = (
 def trouble_markers(transcript: str) -> tuple[str, ...]:
     """Every halt/reset-trouble marker present in `transcript`, in marker order."""
     return tuple(m for m in RAM_RUN_TROUBLE_MARKERS if m in transcript)
-
-
-#: J-Link's fallbacks that reset the target without tan asking (tan-cli#1606, #1610).
-#: Matched case-insensitively: V9.74 words the second one `Trying connect under reset`
-#: and `Executing connect under reset`.
-_RESET_PIN_FALLBACK = "using fallback: reset pin"
-_CONNECT_UNDER_RESET = "connect under reset"
-#: The J-Link lines that explain a failed load session (tan-cli#1610).
-_LOAD_FAILURE_MARKERS = (
-    "s_reset_st never gets set",
-    _RESET_PIN_FALLBACK,
-    "attach to cpu failed",
-    _CONNECT_UNDER_RESET,
-    "writing target memory failed",
-)
-
-
-def attach_reset_marker(transcript: str) -> str | None:
-    """J-Link's own line saying it fell back to connect-under-reset, or `None`."""
-    for line in transcript.splitlines():
-        if _CONNECT_UNDER_RESET in line.lower():
-            return line.strip()
-    return None
-
-
-def reset_fallbacks(transcript: str) -> dict[str, int]:
-    """How many lines report each J-Link reset fallback."""
-    lines = transcript.lower().splitlines()
-    return {
-        "resetPin": sum(_RESET_PIN_FALLBACK in ln for ln in lines),
-        "connectUnderReset": sum(_CONNECT_UNDER_RESET in ln for ln in lines),
-    }
-
-
-def describe_fallbacks(counts: dict) -> str:
-    """`reset pin x4, connect under reset x6`; empty when neither happened."""
-    named = (("reset pin", "resetPin"), ("connect under reset", "connectUnderReset"))
-    return ", ".join(f"{label} x{counts[key]}" for label, key in named if counts.get(key))
-
-
-def split_load_failure(lines: Sequence[str]) -> tuple[list[str], list[str]]:
-    """`(explaining, rest)`: the lines that carry a load-failure marker, one per marker
-    combination in order of appearance with ` (xN)` when repeated, and every other line."""
-    seen: dict[tuple[str, ...], list] = {}
-    rest: list[str] = []
-    for line in lines:
-        key = tuple(m for m in _LOAD_FAILURE_MARKERS if m in line.lower())
-        if key:
-            seen.setdefault(key, [line.strip(), 0])[1] += 1
-        else:
-            rest.append(line)
-    return [f"{text} (x{n})" if n > 1 else text for text, n in seen.values()], rest
 
 
 _MEM32_LINE = re.compile(r"^([0-9A-Fa-f]{8}) = ((?:[0-9A-Fa-f]{8}(?:\s+|$))+)$")

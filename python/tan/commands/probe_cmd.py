@@ -43,10 +43,10 @@ from tan.core.flash_plan import (
 )
 from tan.core.global_flags import accept_global_flags
 from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV, resolve_jlink
+from tan.core.ram_load_check import attach_reset_marker
 from tan.core.ram_run import (
     RamRunError,
     ap_verdict,
-    attach_reset_marker,
     attached_core,
     check_session,
     core_check,
