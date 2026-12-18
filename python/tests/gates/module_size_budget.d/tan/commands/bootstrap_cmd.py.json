@@ -33,12 +33,12 @@
       "check_prerequisites"
     ],
     [
-      77,
-      "pip_phase"
+      76,
+      "west_phase"
     ],
     [
       77,
-      "west_phase"
+      "pip_phase"
     ],
     [
       79,
