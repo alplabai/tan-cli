@@ -311,7 +311,7 @@ import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -442,9 +442,11 @@ def _sdk_direction(sdk_root: Path) -> str | None:
     return None
 
 
-def skew_warning(sdk_root: Path) -> str | None:
+def skew_warning(sdk_root: Path, engine_env: str = VALIDATE_ENGINE_ENV) -> str | None:
     """Message for `validate.sdk-validator-newer`, or None when the bound
-    checkout's validator sources are the ones the port was audited against."""
+    checkout's validator sources are the ones the port was audited against.
+    *engine_env* is the variable whose `subprocess` value reaches the SDK's own
+    validator from the calling command (`tan generate` has its own)."""
     from tan.core.board_validator_skew import skewed_sources
 
     skewed = skewed_sources(sdk_root)
@@ -453,7 +455,7 @@ def skew_warning(sdk_root: Path) -> str | None:
     version = _bound_sdk_version(sdk_root)
     ported = PORTED_FROM_SDK_COMMIT[:8]
     direction = _sdk_direction(sdk_root)
-    fallback = f"run with {VALIDATE_ENGINE_ENV}=subprocess to use the SDK's own validator."
+    fallback = f"run with {engine_env}=subprocess to use the SDK's own validator."
     if direction == "older":
         return (
             f"the bound alp-sdk ({version}) has validator sources older than the ones "
@@ -477,12 +479,16 @@ def skew_warning(sdk_root: Path) -> str | None:
     )
 
 
-def run_in_process_engine(board_path: str, sdk_root: Path) -> tuple[int, str, _Result]:
+def run_in_process_engine(
+    board_path: str, sdk_root: Path, *, load: bool = True
+) -> tuple[int, str, _Result]:
     """The default engine: `(status, stderr, result)`, crash-as-skew handling
-    included. Shared by `tan validate` and `tan diff` so both give one verdict."""
-    from tan.core.board_validator_run import run_board_validator
+    included. Shared by `tan validate`, `tan diff` and `tan generate` so all
+    give one verdict. `load=False` stops after the diagnostics stage, before
+    `load_board_yaml` (tan-cli#1618)."""
+    from tan.core.board_validator_run import run_board_diagnostics, run_board_validator
 
-    run = run_board_validator(board_path, sdk_root)
+    run = (run_board_validator if load else run_board_diagnostics)(board_path, sdk_root)
     result = analyze_validator_output(run.status, run.stderr)
     if _is_interpreter_crash(run.stderr):
         # See the "Version skew" paragraph of the module docstring: a crash on a
@@ -509,6 +515,8 @@ def run_in_process_engine(board_path: str, sdk_root: Path) -> tuple[int, str, _R
             result.outcome,
             (_synthesised_finding(result.outcome, run.stderr, used_workspace_venv=True),),
         )
+    if run.link_code is not None:
+        result = replace(result, link_code=run.link_code)
     return run.status, run.stderr, result
 
 
@@ -762,6 +770,9 @@ class _Result:
     #: True when tan's in-process validator crashed, so board.yaml was never
     #: judged (tan-cli#1523); `tan diff` branches on this, not on message text.
     crashed: bool = False
+    #: `ValidatorRun.link_code`, for `tan generate`, which reports that refusal
+    #: under its own code.
+    link_code: str | None = None
 
 
 class BoardShapeError(Exception):
@@ -1346,6 +1357,15 @@ def _issue_message(finding: _Finding) -> str:
     if finding.doc_uri:
         message += f"\n  see: {finding.doc_uri}"
     return message
+
+
+def verdict_issues(result: _Result) -> list[Issue]:
+    """`issues[]` for one validator verdict: one `validate.<outcome>` per finding.
+    Shared with `tan generate`'s gate so both report one board identically."""
+    return [
+        Issue(f"validate.{result.outcome}", finding.severity, _issue_message(finding))
+        for finding in result.findings
+    ]
 
 
 def _emit(
@@ -1943,13 +1963,7 @@ def validate(
                         )
 
 
-        issues = [
-            *sdk_context_issues,
-            *(
-                Issue(f"validate.{result.outcome}", finding.severity, _issue_message(finding))
-                for finding in result.findings
-            ),
-        ]
+        issues = [*sdk_context_issues, *verdict_issues(result)]
         reported_findings = result.findings
         if skew_message is not None:
             # Non-fatal: never changes the outcome or exit code. Kept 1:1 with
