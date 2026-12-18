@@ -50,6 +50,9 @@ class PlannerFacts:
     # The `tan.planner.camera_enable` leaf (ENABLE_ROUTE_RE, EnablePadError,
     # alif_enable_pad); absent, the camera `enable` checks are skipped.
     camera_enable: Any = None
+    # `tan.planner.sdk_compat.board_rev_routes`; absent, a preset's base
+    # `e1m_routes:` are used, without the carrier revision's overrides.
+    board_rev_routes: Callable[..., Any] | None = None
 
 
 def fast_safe_load(text: str) -> Any:
@@ -175,9 +178,10 @@ def _xref_pass(
                        routes=data.get("e1m_routes"))
     elif board_doc is not None:
         # The carrier revision's routes, as the build resolves them (#3163).
-        from tan.planner.sdk_compat import board_rev_routes  # noqa: PLC0415
-        routes = board_rev_routes(
-            board_doc, data.get("hw_rev") or board_doc.get("default_hw_rev"))
+        routes = board_doc.get("e1m_routes")
+        if facts.board_rev_routes is not None:
+            routes = facts.board_rev_routes(
+                board_doc, data.get("hw_rev") or board_doc.get("default_hw_rev"))
         _check_cameras(data, path, collector, board_doc.get("camera_connectors"),
                        camera_module_dir=camera_module_dir, som_doc=som_doc,
                        facts=facts, routes=routes)
