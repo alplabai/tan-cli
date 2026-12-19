@@ -527,8 +527,14 @@ manifest that still declares `flash_method: swd_probe` is refused by name.
 
 ## `tan flash --ram`: is the probe on the HE core? (tan-cli#1354)
 
-A generic `Cortex-M55` attach picks whichever M55 access port J-Link finds, and its
-`Found Cortex-M55 r1p0` line is identical for the HE and the HP core. Before it loads
+A generic `Cortex-M55` attach picks whichever M55 access port J-Link finds -- except on
+`alif:ensemble:e8`, where tan pins the HE AHB-AP `0x00300000` before `connect`
+(`exec CORESIGHT_AddAP` + `exec CORESIGHT_SetIndexAHBAPToUse`, tan-cli#1566); other silicon
+keeps the scan. `tan probe` pins the same way for `--core m55_he` on its attaching sessions
+(the default DP-level `identify` read touches no access port). A pinned address is tan's
+own, so the AP verdict is true by construction (`ap.apAddrSource` is `pinned`, honoured only
+when J-Link's banner says it used the user-specified AP map); the ITCM read below is then
+the identity check. The `Found Cortex-M55 r1p0` line is identical for the HE and the HP core. Before it loads
 anything, `--ram` runs one read-only session (`connect`, then three `mem32` reads --
 no halt, no write) and decides from two independent facts:
 
@@ -553,13 +559,72 @@ HE window is a conflict that refuses. An HP access port refuses with
 own Core-found AP is compared with the check's: a different AP, or HP, fails the entry with
 `flash.ram-core-mismatch` and reports both (`jlink.attachedCore`, `jlink.attachedCoreAtLoad`).
 
-Halt/reset trouble in the load transcript (`CPU could not be halted`, `Could not find
-core`, `SYSRESETREQ has confused core`, `Reset: Failed`, `CPU may have not been reset`) is
-reported as `jlink.resetFailures` plus the `flash.jlink-reset-unconfirmed` warning, and the
-message says the load only worked through a J-Link fallback. The words read and the verdicts are in
-`ram.coreCheck`. `ram.loaded` (`data.entries[].ram`) is `true` once the load session is
-proven (the image is on the board and the device was reset), whatever fails afterwards; it is
-absent when the entry failed before that point.
+Halt/reset trouble (`CPU could not be halted`, `Could not find core`, `SYSRESETREQ has
+confused core`, `Reset: Failed`, `CPU may have not been reset`) is reported as
+`jlink.resetFailures`. In the core check it is also the `flash.jlink-reset-unconfirmed`
+warning; in the load session it fails the run (see below). The words read and the verdicts
+are in `ram.coreCheck`.
+
+Two fields in `data.entries[].ram` say whether the image reached the board:
+
+* `ram.loaded` is `true` once every check of the load session passed (the image is on the
+  board and was started), whatever fails afterwards. It is absent when the entry failed
+  before that point.
+* `ram.started` is `true` when the transcript proves that `loadbin`, `setpc` and `go` worked,
+  even if another check then failed the run. `started` without `loaded` means the image was
+  started but must not be trusted. `tan model run --device` keeps its `flash` block in both cases.
+
+`jlink.resetFailures` is also set when the run fails (tan-cli#1610). When J-Link falls back on
+its own to the reset pin (`Using fallback: Reset pin`) or to connect-under-reset, either of
+which can pulse nRESET, `jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
+and the `sessions` they happened in: `coreCheck`, `load`, `consoleRead`) and the
+`flash.ram-reset-fallback` warning reports them, on success and on failure. In the load
+session any reset fails the run, because nothing in it may reset the target: either fallback,
+a `Reset: ` line, an implicit reset, `AIRCR.SYSRESETREQ`, `VECTRESET` or the halt/reset
+trouble above. The run also fails if `loadbin` does not say `Skipping reset & halt of MCU
+before download.` A failed load session's `flash.ram-failed` message lists J-Link's own error
+lines with counts before the output tail, says when a fallback reset the target, and says
+whether the image was started. The DPIDR preflight session is not counted.
+
+### The load does not reset the target (tan-cli#1610)
+
+On the E8's M55-HE `AIRCR.SYSRESETREQ` does not reset the core (bench, E1M-AEN803, J-Link
+V9.74, 2026-12-18). `loadbin`'s implicit reset therefore fell back to the reset pin, the HE
+access port `0x00300000` went away and the write failed. The load session now sends
+`loadbin <image> <base>, noreset` and prepares the core itself: it halts it, clears
+`MSPLIM_S` and `PSPLIM_S`, disables and unpends every NVIC interrupt, sends the writes below,
+loads, reads the two vector-table words back and starts at the reset handler. The `--ram`
+sessions also send `exec InhibitConnectRetries = 1` before `connect`; `tan probe` does not.
+
+| Command | Purpose |
+|---|---|
+| `WReg CONTROL_S 0x00000000` | select the main stack, privileged |
+| `WReg MSP_S <initial SP>` | the vector table's initial SP |
+| `w4 0xE000E010 0x0` | SysTick off |
+| `w4 0xE000ED04 0x0A000000` | unpend PendSV and SysTick |
+| `w4 0xE000ED94 0x0` | MPU off |
+| `WReg XPSR 0x01000000` | Thumb state, flags clear (sent after `setpc`) |
+
+J-Link must confirm every register and memory write, or the run fails with
+`flash.ram-failed`. Only the Secure registers are written, because the image is Secure.
+
+What was tested (2026-12-18, J-Link V9.74): the complete script through `tan flash --ram`, on
+the M55-HE of one E1M-AEN803, with images linked at base `0x0`. Four loads of a blink image
+and one load of an image that gets stuck in an interrupt handler passed. A blink load over
+that stuck image was refused as designed (`IPSR = 00F`); after `tan reset` it passed (the
+fourth of the four). Other images, load bases and boards are not tested.
+
+Two limits follow:
+
+* **Peripherals keep the state the previous firmware left.** Clocks, pins, DMA and
+  peripheral registers are not reset. Run `tan reset` first if the image needs a clean start.
+* **A core halted inside an exception cannot take a new image.** No debugger write clears an
+  active exception (alp-sdk#2422). tan reads `IPSR` from the halt output; if it is not `000`,
+  or cannot be read, the run fails with `flash.ram-failed`. tan checks this after the session,
+  so the image is usually already running, in an untrusted state; the message says so. Run
+  `tan reset`, then retry; tan does not retry by itself.
+
+`--confirm` is still required, because the run replaces the running image.
 
 A stale alp-sdk checkout whose SoM presets are `schema_version: 1` now says so
 (`unsupported SoM preset schema_version 1 (tan needs 2) -- update alp-sdk`) wherever
@@ -568,28 +633,46 @@ metadata notes (`tan size` keeps its own `size.som-schema-version-skipped`).
 
 ## `tan probe`: read-only J-Link identity and memory read (tan-cli#1406)
 
-Two read-only questions that used to need raw `JLinkExe`. Neither verb halts, writes,
-erases, resets or runs anything: every generated Commander script is `connect` plus
+Two read-only questions that used to need raw `JLinkExe`. tan sends no halt, write,
+erase, reset or run command: the default `identify` script reads the DPIDR at DP level
+(`SWDSelect`, `SWDReadDP 0`), and every other generated Commander script is `connect` plus
 `mem32` reads and `exit` (a test scans for `w1`/`w2`/`w4`, `erase`, `loadbin`, `setpc`,
 `go`, `reset` and `halt`). Probe selection, the trusted J-Link binary and the
 `ShowEmuList` verification before each spawn are the ones `tan flash` uses, so a
 probe-selection refusal reuses `flash.probe-ambiguous` / `-not-found` /
 `-selector-conflict` / `-verify-failed` verbatim.
 
+**A `connect` can reset the target (tan-cli#1606).** When J-Link fails to attach a CPU it
+falls back on its own to `Trying connect under reset`, which can pulse nRESET. So the default
+`identify` attaches no CPU at all; `identify --attach` and `read` do, and a transcript that
+shows the fallback is reported as the `probe.connect-under-reset` warning.
+
 ```sh
-tan probe identify [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] [--jlink PATH] [--build-root DIR]
+tan probe identify [--attach] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] [--jlink PATH] [--build-root DIR]
 tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] [--jlink PATH]
 ```
 
-* `identify` runs the DPIDR preflight script first and reports `identity.{dpidr,
-  expectedDpidr, dpidrMatch, apAddr, cpuid, core, itcmVerdict, apVerdict, isolation}`. With a
-  built project it compares the SW-DP ID with the selected slice's `expect_dpidr`; a
-  difference (`probe.dpidr-mismatch`) or no ID (`probe.dpidr-unread`) exits 1 and **no further
-  session runs**. Only when the target is the M55-HE (`--core m55_he`, or the manifest's
-  selected slice is the HE) does it then run the `--ram` attach check (`mem32 0x0` and
-  `mem32 0x58000000`, bench-proven only from an HE attach). For an HP or unknown target the
-  verdict comes from the DPIDR banner's Core-found APAddr alone and `itcmVerdict` is
-  `not-checked`. An attach that contradicts `--core` is `probe.core-mismatch` (exit 1).
+* `identify` reads the DPIDR at DP level first: `[SelectEmuBySN <sn>]`, `si SWD`,
+  `speed <khz>`, `SWDSelect`, `SWDReadDP 0`, `exit`, spawned as `JLinkExe -NoGui 1
+  -CommanderScript` (no `-device`, `-if` or `-speed`, and no `device` or `connect` line). A
+  `0x00000000` or `0xFFFFFFFF` answer means no SW-DP answered and counts as unread. The
+  answer tan parses is J-Link's own `Read DP register 0 = 0x4C013477` line (bench-captured
+  on 2026-12-18 with JLinkExe V9.74 on an E1M-AEN EVK; the tests pin that transcript). It
+  reports `identity.{dpidr, expectedDpidr, dpidrMatch, apAddr, cpuid, core, itcmVerdict,
+  apVerdict, attached, isolation, mode, mayReset}`. With a built project it compares the
+  SW-DP ID with the selected slice's `expect_dpidr`; a difference (`probe.dpidr-mismatch`)
+  or no ID (`probe.dpidr-unread`) exits 1 and **no further session runs**, with or without
+  `--attach`.
+* Without `--attach`, that is all: `identity.mode` is `dp-only`, `identity.mayReset` is
+  `false`, `core` / `apVerdict` / `itcmVerdict` are `not-checked`, `apAddr` / `cpuid` /
+  `attached` are `null`, and the info issue `probe.core-not-checked` names `--attach`.
+* `--attach` (`identity.mode: "attach"`, `identity.mayReset: true`) then runs the DPIDR
+  preflight script (`device`, `connect`, `exit`) and reads the core from its banner. Only
+  when the target is the M55-HE (`--core m55_he`, or the manifest's selected slice is the HE)
+  does it then run the `--ram` attach check (`mem32 0x0` and `mem32 0x58000000`,
+  bench-proven only from an HE attach). For an HP or unknown target the verdict comes from
+  the attach banner's Core-found APAddr alone and `itcmVerdict` is `not-checked`. An attach
+  that contradicts `--core` is `probe.core-mismatch` (exit 1).
   With no manifest, or no `expect_dpidr`, an info issue `probe.no-manifest` says the match was
   skipped; an existing but unparsable manifest is the `probe.manifest-unusable` warning.
 * `read` returns `read.data` as hex words. `addr` is plain hex (`0x...`) or decimal, 4-byte
@@ -602,8 +685,8 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] 
   (`probe.read-unsafe-region`), before a J-Link is spawned: from the HE that window is the HP ITCM
   alias (reading it leaves the core unhaltable until a PIN reset), and tan does not read it
   from any attach.
-* `identify` skips the ITCM corroboration (`itcmVerdict: "not-checked"`) unless the target is
-  the HE AND session 1's banner placed the attach on the HE access port; it then emits the
+* `identify --attach` skips the ITCM corroboration (`itcmVerdict: "not-checked"`) unless the
+  target is the HE AND the attach session's banner placed the attach on the HE access port; it then emits the
   info issue `probe.itcm-not-checked` naming the reason and the fix (`--core m55_he`). An AP
   that contradicts the claimed core (`--core`, else the manifest's selected slice) is
   `probe.core-mismatch`.
@@ -613,6 +696,7 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] 
   (`jlink.device`, `jlink.deviceSubstitutedFrom`).
 * The envelope's `scripts` hold the exact text sent for each probe session, including the
   `exec DisableAutoUpdateFW` first line; `guard.script` is the `ShowEmuList` verification
-  that runs before each of them. The full transcript is written to
+  that runs before each of them. The full transcript, each `ShowEmuList` verification
+  included ahead of the session it guarded (tan-cli#1606), is written to
   `<build_root>/flash-logs/probe-<verb>-<ts>.log` (`$XDG_CACHE_HOME/tan/probe-logs`, else
   `~/.cache/tan/probe-logs`, when there is no build root; the oldest are pruned) and reported as `transcriptPath`. Temp scripts are `tan-probe-*.jlink`.

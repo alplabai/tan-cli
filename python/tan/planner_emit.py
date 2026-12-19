@@ -305,9 +305,19 @@ def render_tree(
             f"(known: {sorted(project.cores.keys())})")
 
     from tan.planner.paths import METADATA_ROOT  # noqa: PLC0415
+    from tan.planner.project_loader import (  # noqa: PLC0415
+        _resolve_inline_or_preset_board,
+    )
+    from tan.planner.sdk_compat import board_rev_routes  # noqa: PLC0415
     from tan.planner.zephyr_board import emit_zephyr_board  # noqa: PLC0415
 
-    files = emit_zephyr_board(project.sku, core, METADATA_ROOT)
+    # The board's routed `e1m_routes` (alp-sdk#3136: routed E1M UARTs become
+    # board-file nodes), resolved the way `alp_project.py` does.
+    board = _resolve_inline_or_preset_board(project.raw, METADATA_ROOT)
+    # The carrier revision's routes, as every other route surface applies them
+    # (alp-sdk#3163).
+    files = emit_zephyr_board(project.sku, core, METADATA_ROOT,
+                              board_rev_routes(board, project.board_hw_rev))
     return {relpath.split("/", 1)[1]: content for relpath, content in files.items()}
 
 

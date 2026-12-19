@@ -89,10 +89,12 @@ applicable".
 ## Gates this touches
 
 <!-- Tick what your diff makes relevant and confirm each is green LOCALLY.
-     The five required contexts on dev and main are:
+     The six required contexts on dev are:
        seam1 -- plan-shape parity
        python -- pytest across python/ (ubuntu-latest / windows-latest / macos-latest)
-       zizmor · workflow security -->
+       zizmor · workflow security
+       clean host (freeze): all legs
+     main requires all of them except the last. -->
 
 - [ ] `.github/workflows/**` changed → `zizmor` clean, and every new job carries `timeout-minutes`.
 - [ ] A module grew → `python/tests/gates/test_module_size_budget.py`. Regenerate with

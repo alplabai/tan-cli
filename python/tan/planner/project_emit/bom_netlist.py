@@ -17,13 +17,30 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ..loader import _load_yaml
+from ..loader import (
+    _load_yaml,
+    check_board_hw_rev_buildable,
+    check_board_hw_rev_known,
+)
 from ..project_loader import (
     _compose_route,
     _hwrev_pad_route_overrides,
     _resolve_pad_routes,
 )
+from ..sdk_compat import board_rev_routes
 from ..som_metadata import _resolve_silicon_variant
+
+
+def _check_carrier_hw_rev(board_preset: dict[str, Any],
+                          hw_rev: str | None) -> None:
+    """Refuse a carrier hw_rev the board's `hw_revisions:` table does not
+    declare, or declares unbuildable -- the loader's own two carrier
+    refusals, called here because this emit path resolves the board on its
+    own (the SoM side has the matching gate in `_hwrev_pad_route_overrides`).
+    A board with no table is not judged (alp-sdk#3163)."""
+    name = board_preset.get("name")
+    check_board_hw_rev_known(name, hw_rev, board_preset)
+    check_board_hw_rev_buildable(name, hw_rev, board_preset)
 
 
 # ---------------------------------------------------------------------
@@ -71,7 +88,13 @@ def _composed_route_rows(
     board_entries: list[tuple[str, dict[str, Any]]] = []
     seen_from_board: set[str] = set()
     if board_preset is not None:
-        e1m_routes = board_preset.get("e1m_routes") or {}
+        # The carrier revision (board.yaml top-level `hw_rev:`, else the
+        # preset's `default_hw_rev`) applies its `route_overrides:` /
+        # `route_removals:` exactly as the generated board header does
+        # (#3163); before, every carrier revision emitted the base routes.
+        board_hw_rev = project.get("hw_rev") or board_preset.get("default_hw_rev")
+        _check_carrier_hw_rev(board_preset, board_hw_rev)
+        e1m_routes = board_rev_routes(board_preset, board_hw_rev)
         for category, entries in e1m_routes.items():
             if not isinstance(entries, list):
                 continue

@@ -62,15 +62,15 @@ from pathlib import Path
 from tan.core.bootstrap import fallback_facts
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-README = REPO_ROOT / "README.md"
+README = REPO_ROOT / "docs" / "install.md"  # install section lives here, not the root README
 INSTALL_SH = REPO_ROOT / "install.sh"
 
 #: The heading the installer instructions live under, and the one that ends the
 #: section. Scope matters: "From source" below it legitimately names `git` and
 #: `python3` as things the READER must have, and those are not claims about the
 #: prebuilt installer.
-_INSTALLER_HEADING = "### Installer (recommended)"
-_SECTION_END = "### From source"
+_INSTALLER_HEADING = "## Installer (recommended)"
+_SECTION_END = "## From source"
 
 #: The "What a build needs" section's own heading/end markers, and the
 #: per-OS bullet shape inside it (`- **Linux:** \`git\`, ...`). tan-cli#698:
@@ -79,7 +79,7 @@ _SECTION_END = "### From source"
 #: `TODO(#698)` Windows placeholder pass, since `git`/`cmake`/`ninja`/`python`
 #: are all already used elsewhere in the document for unrelated reasons (the
 #: Linux/macOS bullets, `git clone` in the Quickstart, ...).
-_BUILD_NEEDS_HEADING = "### What a build needs"
+_BUILD_NEEDS_HEADING = "## What a build needs"
 _BUILD_NEEDS_END = "## Quickstart"
 _OS_BULLET = re.compile(r"-\s+\*\*(?P<label>[^:*]+):\*\*(?P<body>.*?)(?=\n-\s+\*\*|\n\n)", re.S)
 
@@ -161,7 +161,8 @@ def _build_tools_windows() -> tuple[str, ...]:
 
 @functools.cache
 def _readme() -> str:
-    return README.read_text(encoding="utf-8")
+    # The install section and the quickstart moved out of the root README.
+    return README.read_text(encoding="utf-8") + (REPO_ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8")
 
 
 @functools.cache

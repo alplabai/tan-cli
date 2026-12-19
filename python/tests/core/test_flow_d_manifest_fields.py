@@ -437,11 +437,12 @@ def _resolved_cores(loader_mod, soc_spec: dict, som_preset: dict):
     # instead of letting it read the module-level bound one. These inputs
     # never leave the dicts above, so the bound root is the right answer here
     # -- the argument exists so a `--metadata-root` project cannot be
-    # validated against a tree it was not resolved from.
+    # validated against a tree it was not resolved from. `board_hw_rev` is
+    # keyword-only and required since tan-cli#1601 (alp-sdk#3163); no board.
     cores, _ipc = loader_mod._validate_topology_cores(
         {"cores": {"m55_hp": core_entry}}, som_preset, soc_spec,
         som_preset.get("sku", "E1M-AEN801"), "alif:ensemble:e8", {}, None,
-        loader_mod.METADATA_ROOT)
+        loader_mod.METADATA_ROOT, board_hw_rev=None)
     return cores
 
 

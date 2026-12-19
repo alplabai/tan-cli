@@ -2352,20 +2352,26 @@ def debug_config(
 ) -> None:
     """Generate (or preview) a VS Code launch.json debug configuration.
 
-    `--sdk-root` is read, but only as a best-effort, silent enrichment
-    (alp-sdk#1026): a resolved checkout's `metadata/**` fills whatever the
-    build itself did not already resolve (`_fill_debug_probe_identity_from_sdk`),
-    but is never shelled and never reported as an `sdk` envelope dependency,
-    matching the module docstring above. clap makes `--sdk-root` `global =
-    true` in Rust regardless, so `tan --sdk-root X debug-config` must not be a
-    parse error even when `X` names no real checkout -- an unresolvable value
-    changes nothing in the envelope (the fallback silently finds nothing),
-    same as the oracle.
+    An alp-sdk checkout (`--sdk-root`, or found automatically) fills in debug
+    probe details the build did not already resolve, and a `--core` it does not
+    list can be refused. If `--sdk-root` names no checkout, tan does not report
+    it or look for another one, and those details stay as placeholders.
     """
+    # A resolved checkout's `metadata/**` is a best-effort, silent enrichment
+    # (alp-sdk#1026): it fills whatever the build itself did not already resolve
+    # (`_fill_debug_probe_identity_from_sdk`), but is never shelled and never
+    # reported as an `sdk` envelope dependency, matching the module docstring.
+    # It can also refuse an unknown `--core` (`_sdk_core_refusal_authority`).
+    # `--sdk-root` is a relocatable global flag (`tan.core.global_flags`), so
+    # `tan --sdk-root X debug-config` must not be a parse error even when `X`
+    # names no real checkout. Such a value is NOT the same as omitting the flag:
+    # it is the terminal tier of `resolve_sdk_tiered`, so no other checkout is
+    # searched for and the enrichment silently finds nothing.
+    #
     # `--format` is accepted BEFORE the subcommand too (`tan --format json
-    # debug-config ...`, which is what the committed goldens invoke and what
-    # clap's `global = true` gives the Rust); the root callback records it and
-    # this option overrides it when repeated after the command name.
+    # debug-config ...`, which is what the committed goldens invoke); the root
+    # callback records it and this option overrides it when repeated after the
+    # command name.
     resolved_format = resolve_format(output_format, ctx.obj, choices=OutputFormat)
     json_mode = resolved_format == "json"
 

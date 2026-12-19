@@ -369,27 +369,141 @@ def check(
     return "; ".join(reasons)
 
 
+def family_buildable_revisions(metadata_root: Path,
+                               family_dir: Optional[str]) -> list[str]:
+    """The `hw_revisions:` keys of a SoM family a build may target.
+
+    "Buildable" is exactly `revision_buildable()` answering True: present,
+    and `status:` not `reserved` / `tbd` / missing.  Ordered by revision
+    number (`r2` before `r10`), not lexically.  [] for no family / no table.
+    """
+    if not family_dir:
+        return []
+    table = load_family_table(metadata_root, family_dir)
+    revisions = _hw_revisions(table) or {}
+    keys = [k for k in revisions if revision_buildable(table, k) is True]
+    return sorted(keys, key=lambda k: (len(k), k))
+
+
+# `board_datecode()` / `board_designator()` are HAND-PORTED from alp-sdk's
+# dependency-free leaf `scripts/board_designator.py` (alp-sdk#3155,
+# tan-cli#1600).  Upstream's `sdk_compat.py` imports them from that top-level
+# module and re-exports them; tan has no `scripts/` on `sys.path`, so they are
+# defined here instead, with the same resolution order.  The upstream source
+# is tracked by `HAND_PORT_AHEAD_OF_PIN` in
+# `tests/gates/test_planner_relocation_freshness.py`.
+def board_datecode(table: Any, hw_rev: Optional[str]) -> Optional[str]:
+    """The YYWW board-number datecode for `hw_rev`, or None.
+
+    `table` is a parsed `metadata/e1m_modules/<family>/hw-revisions.yaml`.  A
+    revision that is a different PCB (E1M-AEN R3 is board 2641-R3, R2 is
+    2626-R2) declares its own `board_datecode:` on its `hw_revisions.<rN>`
+    entry, and that wins.  Otherwise the family-level `board_datecode:`
+    applies.  None when neither declares one.
+    """
+    if not isinstance(table, dict):
+        return None
+    revisions = table.get("hw_revisions")
+    entry = revisions.get(hw_rev) if hw_rev and isinstance(revisions, dict) else None
+    datecode = entry.get("board_datecode") if isinstance(entry, dict) else None
+    if not datecode:
+        datecode = table.get("board_datecode")
+    return str(datecode) if datecode else None
+
+
 def board_designator(table: Any, hw_rev: Optional[str]) -> Optional[str]:
     """Compose the full board designator for a revision, e.g. `2626-r2`.
 
-    The physical board is `E1M-AEN-2626-R2`: `2626` is a YYWW datecode carried by
-    the Altium board number and declared once, per family, as `board_datecode:`
-    in `hw-revisions.yaml`.  A module whose identity says only `r2` cannot be tied
-    back to its board number, so the identity written into the EEPROM -- and the
-    build-side value the boot banner compares it against -- both carry the
-    composed form.
+    The physical board is `E1M-AEN-2626-R2`: `2626` is a YYWW datecode carried
+    by the Altium board number.  A module whose identity says only `r2` cannot
+    be tied back to its board number, so the identity written into the EEPROM
+    -- and the build-side value the boot banner compares it against
+    (`CONFIG_ALP_SDK_SOM_HW_REV`, `ALP_HW_BUILD_SOM_HW_REV`) -- both carry the
+    composed form, with the datecode resolved by `board_datecode()`.
 
     IMPORTANT: this is NOT a replacement for the bare revision key.  `hw_rev`
     stays `r2` everywhere it is used as a LOOKUP KEY (board.yaml, the loader's
     `family_revision_known()` check, `pad_route_overrides`).  Composing there
     would break the lookup.  Only the identity/compare surfaces use this.
 
-    Returns the bare `hw_rev` unchanged when the family declares no datecode, so
-    families that have not adopted one are untouched.
+    Returns the bare `hw_rev` unchanged when neither the revision nor its
+    family declares a datecode, so families that have not adopted one are
+    untouched.
     """
     if not hw_rev:
         return hw_rev
     if not isinstance(table, dict):
         return hw_rev
-    datecode = table.get("board_datecode")
+    datecode = board_datecode(table, hw_rev)
     return f"{datecode}-{hw_rev}" if datecode else hw_rev
+
+
+# `apply_rev_routes()` .. `board_rev_routes()` are HAND-PORTED from alp-sdk's
+# `scripts/gen_board_header.py` (alp-sdk#3163, tan-cli#1601), the generator of
+# the board routes header whose `#ifdef ALP_<BOARD>_HW_REV_<REV>` blocks they
+# describe.  Upstream's planner imports them from that top-level script; tan
+# has no `scripts/` on `sys.path`, so they live here.  The upstream source is
+# tracked by `HAND_PORT_AHEAD_OF_PIN` in
+# `tests/gates/test_planner_relocation_freshness.py`.
+def apply_rev_routes(routes: dict[str, Any], rev: dict[str, Any]) -> dict[str, Any]:
+    """Routes as one hardware revision sees them: the base `e1m_routes:`
+    with that revision's `route_overrides:` (same section shape; an entry
+    replaces the base entry carrying the same `macro`, else is appended)
+    and `route_removals:` (macros the revision does not have) applied.
+    A revision with neither resolves to the base routes unchanged."""
+    over = rev.get("route_overrides") or {}
+    gone = set(rev.get("route_removals") or [])
+    out: dict[str, Any] = {}
+    # YAML order, not set order: a set walk varies with string hash
+    # randomisation, which reorders the generated header between runs.
+    for sec in list(routes) + [s for s in over if s not in routes]:
+        merged = [e for e in routes.get(sec) or [] if e["macro"] not in gone]
+        for new in over.get(sec) or []:
+            for i, e in enumerate(merged):
+                if e["macro"] == new["macro"]:
+                    merged[i] = new
+                    break
+            else:
+                merged.append(new)
+        out[sec] = merged
+    return out
+
+
+def rev_changes_routes(rev: Optional[dict[str, Any]]) -> bool:
+    """True when a `hw_revisions.<rN>` entry overrides or removes routes,
+    i.e. when the generated header carries an `#ifdef` block for it."""
+    rev = rev or {}
+    return bool(rev.get("route_overrides") or rev.get("route_removals"))
+
+
+def rev_selector_define(board_name: str, rev_id: str) -> str:
+    """`E1M-EVK`, `r3` -> `ALP_E1M_EVK_HW_REV_R3`: the macro the generated
+    header's per-revision block keys on.  A rev key may carry `-` (schema
+    `^[a-z0-9_-]+$`), which is not a C identifier character, so it maps to
+    `_` (`r3-a` -> `..._HW_REV_R3_A`)."""
+    rev = rev_id.upper().replace("-", "_")
+    slug = board_name.lower().replace("-", "_")
+    return f"ALP_{slug.upper()}_HW_REV_{rev}"
+
+
+def board_rev_selector(board: Optional[dict[str, Any]],
+                       rev_id: Optional[str]) -> Optional[str]:
+    """The selector macro a build must define for carrier revision `rev_id`
+    of `board` (a resolved board preset), or None when that revision does
+    not change routes -- the default revision and route-identical ones emit
+    nothing, so their builds stay byte-identical (#3163)."""
+    board = board or {}
+    if not (board.get("name") and rev_id):
+        return None
+    if not rev_changes_routes((board.get("hw_revisions") or {}).get(rev_id)):
+        return None
+    return rev_selector_define(board["name"], rev_id)
+
+
+def board_rev_routes(board: dict[str, Any], rev_id: Optional[str]) -> dict[str, Any]:
+    """`e1m_routes:` as carrier revision `rev_id` sees them (base routes when
+    `rev_id` is unset or names no revision).  Shared by every route surface
+    so it applies the same overrides as the generated header."""
+    routes = board.get("e1m_routes") or {}
+    rev = (board.get("hw_revisions") or {}).get(rev_id) if rev_id else None
+    return apply_rev_routes(routes, rev) if rev_changes_routes(rev) else routes

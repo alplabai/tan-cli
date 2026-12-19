@@ -635,89 +635,91 @@ _ALLOWED_CROSS_SKU_MENTIONS: dict[tuple[str, str, str], int] = {
     # rewrite is what retired the `deepx_v2m_note`/README.md and
     # `deepx_v2m102_scope` DELIBERATE_EDITS entries (entries 5 and 10 in
     # MANIFEST.md's "Deliberate edits on top of the emit").
-    ("edge-ai-starter", "E1M-AEN301", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-AEN301", "E1M-V2N102"): 1,
-    ("edge-ai-starter", "E1M-AEN401", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-AEN401", "E1M-V2N102"): 1,
-    ("edge-ai-starter", "E1M-AEN501", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-AEN501", "E1M-V2N102"): 1,
-    ("edge-ai-starter", "E1M-AEN601", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-AEN601", "E1M-V2N102"): 1,
-    ("edge-ai-starter", "E1M-AEN701", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-AEN701", "E1M-V2N102"): 1,
-    ("edge-ai-starter", "E1M-AEN801", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-AEN801", "E1M-V2N102"): 1,
-    # Same rewrite, the other new mention: the AEN trees' `board.yaml`
-    # comment still carries the OLD `deepx_v2m_note` DELIBERATE_EDITS text
-    # ("Flip som.sku ... to E1M-V2M101"), which is why E1M-V2M101's count
-    # below is unchanged at 2 (README + board.yaml) -- but the README's own
-    # new SKU-neutral sentence adds a first-ever E1M-V2M102 mention (1, from
-    # README.md alone) that the old "Flip ... to E1M-V2M101" sentence never
-    # named.
-    ("edge-ai-starter", "E1M-AEN301", "E1M-V2M102"): 1,
-    ("edge-ai-starter", "E1M-AEN401", "E1M-V2M102"): 1,
-    ("edge-ai-starter", "E1M-AEN501", "E1M-V2M102"): 1,
-    ("edge-ai-starter", "E1M-AEN601", "E1M-V2M102"): 1,
-    ("edge-ai-starter", "E1M-AEN701", "E1M-V2M102"): 1,
-    ("edge-ai-starter", "E1M-AEN801", "E1M-V2M102"): 1,
+    # tan-cli#1599 (alp-sdk#3146, the bc9411a37 re-vendor): the DEEPX sentence
+    # in every `edge-ai-starter` README now names the endpoints of the
+    # populated range -- "E1M-V2M101..E1M-V2M106 -- not on E1M-V2N101..
+    # E1M-V2N106" -- so each tree sees the V2M/V2N endpoints (101, 106) it is
+    # not itself, once each; the AEN trees' `board.yaml` correction keeps
+    # naming E1M-V2M101 a second time. The old per-SKU 102/103 entries are
+    # gone with the sentence that carried them. A real cross-reference
+    # (what does and does not carry DEEPX), not a substitution gap; the
+    # counts below were read off every planned tree, not assumed.
     ("edge-ai-starter", "E1M-AEN301", "E1M-V2M101"): 2,
+    ("edge-ai-starter", "E1M-AEN301", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-AEN301", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-AEN301", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-AEN401", "E1M-V2M101"): 2,
+    ("edge-ai-starter", "E1M-AEN401", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-AEN401", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-AEN401", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-AEN501", "E1M-V2M101"): 2,
+    ("edge-ai-starter", "E1M-AEN501", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-AEN501", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-AEN501", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-AEN601", "E1M-V2M101"): 2,
+    ("edge-ai-starter", "E1M-AEN601", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-AEN601", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-AEN601", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-AEN701", "E1M-V2M101"): 2,
+    ("edge-ai-starter", "E1M-AEN701", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-AEN701", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-AEN701", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-AEN801", "E1M-V2M101"): 2,
-    # tan-cli#1218: E1M-AEN803 (a memory-population variant of E1M-AEN801's
-    # Ensemble E8 module, added to the SKU catalogue after the entries
-    # above) renders this tree byte-identical to E1M-AEN801's for the same
-    # DEEPX re-scaffold sentence in README.md and board.yaml -- the same
-    # legitimate pointer, not a substitution gap; verified by diffing the
-    # planned content, not assumed from the naming.
+    ("edge-ai-starter", "E1M-AEN801", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-AEN801", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-AEN801", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-AEN803", "E1M-V2M101"): 2,
-    # tan-cli#1292 (review of tan-cli#1291; alp-sdk#2281 adds
-    # E1M-V2M103/E1M-V2N103 to the SKU catalogue, and the re-vendor at
-    # `79c834e65` widens the SKU-neutral DEEPX sentence to name all THREE
-    # SKUs per family instead of two -- "...E1M-V2M101/E1M-V2M102/
-    # E1M-V2M103 -- not on E1M-V2N101/E1M-V2N102/E1M-V2N103..."). Every one
-    # of the six V2M/V2N-family SKUs now sees its five siblings as foreign,
-    # 1 mention each (from the one shared sentence, verified by dumping
-    # every SKU's planned `README.md` and confirming each occurrence sits
-    # inside it) -- 6*5 = 30 entries, replacing the prior 4-SKU (12-entry)
-    # block. The AEN family is UNAFFECTED: `E1M-AEN801`'s `deepx_v2m_note`
-    # `DELIBERATE_EDITS` correction is a fixed re-scaffold-command sentence
-    # naming only `E1M-V2M101` (see `scaffold_byte_parity.py`), not the
-    # SKU-neutral one, so it does not grow a third/sixth mention when the
-    # SKU-neutral sentence does -- measured, not assumed: every
-    # `E1M-AEN*`/`E1M-V2M101` hit above is unchanged at count 2.
-    ("edge-ai-starter", "E1M-V2M101", "E1M-V2M102"): 1,
-    ("edge-ai-starter", "E1M-V2M101", "E1M-V2M103"): 1,
+    ("edge-ai-starter", "E1M-AEN803", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-AEN803", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-AEN803", "E1M-V2N106"): 1,
+    ("edge-ai-starter", "E1M-V2M101", "E1M-V2M106"): 1,
     ("edge-ai-starter", "E1M-V2M101", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-V2M101", "E1M-V2N102"): 1,
-    ("edge-ai-starter", "E1M-V2M101", "E1M-V2N103"): 1,
+    ("edge-ai-starter", "E1M-V2M101", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-V2M102", "E1M-V2M101"): 1,
-    ("edge-ai-starter", "E1M-V2M102", "E1M-V2M103"): 1,
+    ("edge-ai-starter", "E1M-V2M102", "E1M-V2M106"): 1,
     ("edge-ai-starter", "E1M-V2M102", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-V2M102", "E1M-V2N102"): 1,
-    ("edge-ai-starter", "E1M-V2M102", "E1M-V2N103"): 1,
+    ("edge-ai-starter", "E1M-V2M102", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-V2M103", "E1M-V2M101"): 1,
-    ("edge-ai-starter", "E1M-V2M103", "E1M-V2M102"): 1,
+    ("edge-ai-starter", "E1M-V2M103", "E1M-V2M106"): 1,
     ("edge-ai-starter", "E1M-V2M103", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-V2M103", "E1M-V2N102"): 1,
-    ("edge-ai-starter", "E1M-V2M103", "E1M-V2N103"): 1,
+    ("edge-ai-starter", "E1M-V2M103", "E1M-V2N106"): 1,
+    ("edge-ai-starter", "E1M-V2M104", "E1M-V2M101"): 1,
+    ("edge-ai-starter", "E1M-V2M104", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-V2M104", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-V2M104", "E1M-V2N106"): 1,
+    ("edge-ai-starter", "E1M-V2M105", "E1M-V2M101"): 1,
+    ("edge-ai-starter", "E1M-V2M105", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-V2M105", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-V2M105", "E1M-V2N106"): 1,
+    ("edge-ai-starter", "E1M-V2M106", "E1M-V2M101"): 1,
+    ("edge-ai-starter", "E1M-V2M106", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-V2M106", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-V2N101", "E1M-V2M101"): 1,
-    ("edge-ai-starter", "E1M-V2N101", "E1M-V2M102"): 1,
-    ("edge-ai-starter", "E1M-V2N101", "E1M-V2M103"): 1,
-    ("edge-ai-starter", "E1M-V2N101", "E1M-V2N102"): 1,
-    ("edge-ai-starter", "E1M-V2N101", "E1M-V2N103"): 1,
+    ("edge-ai-starter", "E1M-V2N101", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-V2N101", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-V2N102", "E1M-V2M101"): 1,
-    ("edge-ai-starter", "E1M-V2N102", "E1M-V2M102"): 1,
-    ("edge-ai-starter", "E1M-V2N102", "E1M-V2M103"): 1,
+    ("edge-ai-starter", "E1M-V2N102", "E1M-V2M106"): 1,
     ("edge-ai-starter", "E1M-V2N102", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-V2N102", "E1M-V2N103"): 1,
+    ("edge-ai-starter", "E1M-V2N102", "E1M-V2N106"): 1,
     ("edge-ai-starter", "E1M-V2N103", "E1M-V2M101"): 1,
-    ("edge-ai-starter", "E1M-V2N103", "E1M-V2M102"): 1,
-    ("edge-ai-starter", "E1M-V2N103", "E1M-V2M103"): 1,
+    ("edge-ai-starter", "E1M-V2N103", "E1M-V2M106"): 1,
     ("edge-ai-starter", "E1M-V2N103", "E1M-V2N101"): 1,
-    ("edge-ai-starter", "E1M-V2N103", "E1M-V2N102"): 1,
+    ("edge-ai-starter", "E1M-V2N103", "E1M-V2N106"): 1,
+    ("edge-ai-starter", "E1M-V2N104", "E1M-V2M101"): 1,
+    ("edge-ai-starter", "E1M-V2N104", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-V2N104", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-V2N104", "E1M-V2N106"): 1,
+    ("edge-ai-starter", "E1M-V2N105", "E1M-V2M101"): 1,
+    ("edge-ai-starter", "E1M-V2N105", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-V2N105", "E1M-V2N101"): 1,
+    ("edge-ai-starter", "E1M-V2N105", "E1M-V2N106"): 1,
+    ("edge-ai-starter", "E1M-V2N106", "E1M-V2M101"): 1,
+    ("edge-ai-starter", "E1M-V2N106", "E1M-V2M106"): 1,
+    ("edge-ai-starter", "E1M-V2N106", "E1M-V2N101"): 1,
+    # tan-cli#1569: `multicore-mailbox`'s `board.yaml` comment names the SoM
+    # preset files of BOTH E1M-AEN801 and E1M-AEN803 (the shared `sram_ipc`
+    # carve-out row) -- a real cross-reference, not a substitution gap.
+    ("multicore-mailbox", "E1M-AEN801", "E1M-AEN803"): 1,
 }
 
 

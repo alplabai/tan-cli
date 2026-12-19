@@ -155,7 +155,9 @@ from tan.core.bootstrap import (
     yocto_only_refusal,
     zephyr_requirements_hint,
 )
+from tan.commands.bootstrap_export import export_phase
 from tan.commands.bootstrap_patches import patches_phase
+from tan.commands.bootstrap_west_update import run_west_update
 from tan.core.fs_confine import resolve_confined
 from tan.core.global_flags import accept_global_flags
 from tan.core.scaffold import sdk_pointer_json, top_level_key_name
@@ -1141,9 +1143,9 @@ def _append_git_config_override(env: dict[str, str], key: str, value: str) -> No
 def west_phase(
     ws: Workspace, venv: VenvBin, log: Log, runner: Runner, reuse: bool
 ) -> str | None:
-    """Install west into the venv, then `west init -l` / `west update` /
-    `west zephyr-export`, then the legibility guard. `reuse` short-circuits all
-    of it (the guard included), exactly as both scripts do for a workspace
+    """Install west into the venv, then `west init -l` / `west update`, then the
+    legibility guard (`west zephyr-export` waits for pip: `export_phase`).
+    `reuse` short-circuits all of it, exactly as both scripts do for a workspace
     adopted from `$ZEPHYR_BASE`. `None` on success, else the fatal message."""
     # west into the venv (NOT global / --user) so the system interpreter cannot
     # break it. `west.pipSpec` is a manifest FLOOR, not a hard pin.
@@ -1192,16 +1194,12 @@ def west_phase(
         log.line(f"alp-sdk workspace already initialised at {workspace}")
         log.line("Running 'west update' (shallow + narrow)")
 
-    detail = runner.run(
-        _west_argv(venv, list(ws.facts.west_update_args)),
-        cwd=ws.workspace_dir,
-        extra_env=FORCE_GIT_LONG_PATHS_ENV if ws.is_windows else None,
-    )
+    update_argv = _west_argv(venv, list(ws.facts.west_update_args))
+    git_env = FORCE_GIT_LONG_PATHS_ENV if ws.is_windows else None
+    detail = run_west_update(lambda tail: runner.run(
+        update_argv, cwd=ws.workspace_dir, extra_env=git_env, tail_lines=tail), log.line)
     if detail is not None:
         return die("west update failed", detail)
-    # Failure deliberately IGNORED (`|| true` in bootstrap.sh, no rc check in
-    # bootstrap.ps1).
-    runner.run(_west_argv(venv, list(ws.facts.west_export_args)), cwd=ws.workspace_dir)
 
     # Legibility guard: fail at bootstrap time -- not at first `tan build` -- if
     # the workspace manifest does not register the `alp-*` extension commands.
@@ -1244,9 +1242,9 @@ def pip_phase(ws: Workspace, venv: VenvBin, log: Log, runner: Runner, host: str)
         argv = [_abs(venv.python), "-m", "pip", "install", "-q", "-r", _abs(requirements)]
         detail = runner.run(argv, isolated=True)
         if detail is not None:
-            # Non-fatal, but "check manually" told the reader nothing. Measured
-            # on a stock ubuntu-24.04 runner the failure is `hidapi` building
-            # from source, needing pkg-config + the libusb-1.0 headers -- and
+            # Non-fatal, but "check manually" told the reader nothing. The
+            # measured failures are packages pip builds from source: `hidapi`,
+            # `tree-sitter-cmake` (which ones depends on the alp-sdk) -- and
             # the workspace still LOOKS complete afterwards, so it surfaces far
             # from the cause. The remedy is OS-gated (tan-cli#285): the Linux
             # `apt-get` line was printed unconditionally before, including on
@@ -3501,6 +3499,22 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
             previous_project_pin, project_pin_root = _relocate_project_pin(
                 active_tier, root, old_project.root, sdk_root, dry_run
             )
+            # tan-cli#1547: any OTHER project pinning the vacated checkout is now
+            # stranded on `globalDefault`; tan keeps no list of them, so say so.
+            whose = (
+                "this project's .alp/sdk-path was updated, but any other project"
+                if active_tier == "projectPin"
+                else "any project"
+            )
+            log.warn(
+                "relocated-pins-stale",
+                f"{whose} whose .alp/sdk-path names {_native(old_root)} "
+                f"{'would no longer resolve' if dry_run else 'no longer resolves'} -- "
+                f"tan does not track which projects pin a checkout, so it cannot "
+                f"update them. Such a project falls through to the globalDefault tier "
+                f"(sdk.project-pin-unresolved) until its .alp/sdk-path `sdkPath` is "
+                f"changed to {_native(sdk_root)}.",
+            )
             relocation_undo = RelocationUndo(
                 old_root=old_root,
                 previous_pointer=previous_pointer,
@@ -3715,6 +3729,11 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
         if ceiling is not None:
             log.warn(*ceiling)
         pip_phase(ws, venv, log, runner, host)
+
+    # tan-cli#1616: AFTER pip, which installs what the export imports. Still
+    # attempted under `--no-pip` or a failed install: the venv may already have it.
+    if venv is not None and not no_west and not plan.reuse:
+        export_phase(ws, venv, log, runner)
 
     # tan-cli#1296: AFTER pip (`west patch` imports pykwalify, which the pip
     # phase installs) and independent of the toolchain phase below -- neither

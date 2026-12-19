@@ -47,6 +47,12 @@ class PlannerFacts:
     block_slugs: frozenset[str] = frozenset()
     plan_cameras: Callable[..., Any] | None = None
     resolve_cores: Callable[..., Any] | None = None
+    # The `tan.planner.camera_enable` leaf (ENABLE_ROUTE_RE, EnablePadError,
+    # alif_enable_pad); absent, the camera `enable` checks are skipped.
+    camera_enable: Any = None
+    # `tan.planner.sdk_compat.board_rev_routes`; absent, a preset's base
+    # `e1m_routes:` are used, without the carrier revision's overrides.
+    board_rev_routes: Callable[..., Any] | None = None
 
 
 def fast_safe_load(text: str) -> Any:
@@ -168,16 +174,23 @@ def _xref_pass(
     if not isinstance(preset, str):
         _check_cameras(data, path, collector, data.get("camera_connectors"),
                        camera_module_dir=camera_module_dir, inline=True,
-                       som_doc=som_doc, facts=facts)
+                       som_doc=som_doc, facts=facts,
+                       routes=data.get("e1m_routes"))
     elif board_doc is not None:
+        # The carrier revision's routes, as the build resolves them (#3163).
+        routes = board_doc.get("e1m_routes")
+        if facts.board_rev_routes is not None:
+            routes = facts.board_rev_routes(
+                board_doc, data.get("hw_rev") or board_doc.get("default_hw_rev"))
         _check_cameras(data, path, collector, board_doc.get("camera_connectors"),
                        camera_module_dir=camera_module_dir, som_doc=som_doc,
-                       facts=facts)
+                       facts=facts, routes=routes)
 
 
 def camera_connector_problems(connectors: Any, e1m_routes: Any, *,
                               shield_dir: Path,
-                              families: Any = None) -> list[str]:
+                              families: Any = None,
+                              enable_route_re: Any = None) -> list[str]:
     """Cross-checks of `camera_connectors:` that the schema cannot express,
     shared by this validator (inline project boards) and
     scripts/validate_metadata.py (board presets):
@@ -217,6 +230,23 @@ def camera_connector_problems(connectors: Any, e1m_routes: Any, *,
             if macro is not None and macro not in known:
                 msgs.append(f"camera_connectors.{name}.{field}: `{macro}` is not a "
                             f"macro in e1m_routes.{section}")
+        enable = c.get("enable")
+        if isinstance(enable, str):
+            sels = {sel.get("gpio") for sel in (c.get("select") or [])
+                    if isinstance(sel, dict)}
+            if enable in sels:
+                msgs.append(f"camera_connectors.{name}.enable: `{enable}` is also a "
+                            f"`select` gpio of this connector (one pad cannot be both "
+                            f"the mux select and the supply enable)")
+            route = next((e for e in (routes.get("gpio") or [])
+                          if isinstance(e, dict) and e.get("macro") == enable), None)
+            if (route is not None and enable_route_re is not None
+                    and not enable_route_re.match(str(route.get("e1m")))):
+                msgs.append(f"camera_connectors.{name}.enable: `{enable}` is "
+                            f"{route.get('e1m')}, not an E1M_GPIO_IO<n> route")
+        if "enable_delay_ms" in c and c.get("enable") is None:
+            msgs.append(f"camera_connectors.{name}.enable_delay_ms: needs `enable` "
+                        f"(the delay follows the enable GPIO)")
         if c.get("linux"):
             if name != "CAM0":
                 msgs.append(f"camera_connectors.{name}.linux: only CAM0 has a Linux "
@@ -238,6 +268,39 @@ def camera_connector_problems(connectors: Any, e1m_routes: Any, *,
     return msgs
 
 
+def camera_enable_pad_problems(connectors: Any, e1m_routes: Any, som_doc: Any,
+                               data: dict[str, Any], cameras: list,
+                               facts: PlannerFacts) -> list[str]:
+    """ALP-B003 text for a `cameras:`-selected connector whose `enable` cannot
+    become a SoC GPIO on this project's SoM -- exactly what the build refuses
+    (`tan/planner/camera_enable.py`).  Only AEN SoMs have a Zephyr camera
+    path; a Linux camera (V2N/V2M) drives its enable from the generated DT."""
+    ce = facts.camera_enable
+    if ce is None or not isinstance(connectors, dict) or not isinstance(som_doc, dict):
+        return []
+    som = data.get("som") if isinstance(data.get("som"), dict) else {}
+    sku = som.get("sku")
+    if not isinstance(sku, str) or not sku.startswith("E1M-AEN"):
+        return []
+    gpio = {e.get("macro"): e for e in ((e1m_routes or {}).get("gpio") or [])
+            if isinstance(e, dict)}
+    msgs: list[str] = []
+    for entry in cameras:
+        name = entry.get("connector") if isinstance(entry, dict) else None
+        macro = (connectors.get(name) or {}).get("enable") if name in connectors else None
+        route = gpio.get(macro)
+        m = ce.ENABLE_ROUTE_RE.match(str((route or {}).get("e1m", "")))
+        if macro is None or m is None:
+            continue  # absent, or not an IO route (reported by camera_connector_problems)
+        try:
+            ce.alif_enable_pad(int(m.group(1)), som_doc.get("silicon"), sku,
+                               facts.repo_root / "metadata",
+                               facts.repo_root / "zephyr" / "dts" / "alif")
+        except ce.EnablePadError as exc:
+            msgs.append(f"camera_connectors.{name}.enable: `{macro}`: {exc}")
+    return msgs
+
+
 def _check_cameras(
     data: dict[str, Any],
     path: Path,
@@ -248,6 +311,7 @@ def _check_cameras(
     facts: PlannerFacts,
     inline: bool = False,
     som_doc: Any = None,
+    routes: Any = None,
 ) -> None:
     """ALP-B003 for camera declarations the schema cannot judge:
 
@@ -275,12 +339,17 @@ def _check_cameras(
         for message in camera_connector_problems(
                 connectors, data.get("e1m_routes"),
                 shield_dir=facts.repo_root / "zephyr" / "boards" / "shields",
-                families=[fam] if fam else None):
+                families=[fam] if fam else None,
+                enable_route_re=(facts.camera_enable.ENABLE_ROUTE_RE
+                                 if facts.camera_enable else None)):
             report("camera_connectors", message)
 
     cameras = data.get("cameras")
     if not isinstance(cameras, list):
         return
+    for message in camera_enable_pad_problems(connectors, routes, som_doc, data,
+                                              cameras, facts):
+        report("camera_connectors" if inline else "cameras", message)
     known_connectors = sorted(connectors) if isinstance(connectors, dict) else []
     seen: set[str] = set()
     for entry in cameras:

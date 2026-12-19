@@ -204,7 +204,7 @@ jobs:
       #
       # No `pip install` before it: the script imports only the stdlib, so this
       # gate cannot fail for a reason unrelated to versions.
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: tag == TAN_VERSION == pyproject
@@ -318,6 +318,9 @@ jobs:
       # where it files/refreshes the planner-drift tracker. A tag build simply
       # never reaches it.
       issues: write
+      # Same static check: `parity.yml`'s `python-tests` declares it to list its
+      # run's jobs on a PR (tan-cli#1613). A tag run is strict and never does.
+      actions: read
 
   # One PyInstaller freeze of `python/` per runner. There is no cross-build step
   # and there cannot be one: PyInstaller freezes the interpreter it is running
@@ -414,7 +417,7 @@ jobs:
       # 3.12 is the floor python/pyproject.toml declares, and the floor is what
       # ships: `tan build` bakes the interpreter into every Zephyr slice and
       # Zephyr's own python.cmake rejects anything older.
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ !matrix.container }}
         with:
           python-version: "3.12"
@@ -686,7 +689,7 @@ jobs:
       # be published as a release asset.
       - name: upload the measured glibc floor
         if: ${{ matrix.container }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: glibc-floor
           path: python/dist/glibc-floor.txt
@@ -700,7 +703,7 @@ jobs:
       # entries (`pywin32-ctypes`, `pefile`, `macholib`). Its own artifact,
       # same reasoning as glibc-floor above -- never a release asset.
       - name: upload the resolved dependency inventory
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-inventory-${{ matrix.asset }}
           path: python/dependency-inventory.txt
@@ -760,7 +763,7 @@ jobs:
       - name: stage asset
         shell: bash
         run: cp "python/dist/tan.${{ matrix.archive_ext }}" "${{ matrix.asset }}"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
@@ -801,12 +804,12 @@ jobs:
       # `pattern: tan-*` and not "everything": assets/ is published verbatim
       # (`files: assets/*`), so anything else this workflow uploads must be
       # fetched separately or it becomes a release asset by accident.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: tan-*
           path: assets
           merge-multiple: true
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: glibc-floor
           path: meta
@@ -1015,7 +1018,7 @@ jobs:
       # `make_latest` is spelled as an explicit "true"/"false" string because the
       # action takes a string, not a boolean.
       - name: publish release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: assets/*
           fail_on_unmatched_files: true
@@ -1106,7 +1109,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -1135,7 +1138,7 @@ jobs:
 
       - name: Publish to PyPI
         if: ${{ env.PYPI_PUBLISH_ENABLED == 'true' }}
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist
 
@@ -1351,7 +1354,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
           ref: dev
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -1421,9 +1424,10 @@ jobs:
           # planner-resync.yml states its own (that file's header, and the
           # body it writes at its "open the PR" step). A PR opened by
           # GITHUB_TOKEN does not trigger `pull_request` workflows, so none
-          # of dev's five required checks -- `seam1 -- plan-shape parity`,
-          # `python -- pytest across python/` on ubuntu/windows/macos, and
-          # `zizmor · workflow security` -- start by themselves here. Left
+          # of dev's six required checks -- `seam1 -- plan-shape parity`,
+          # `python -- pytest across python/` on ubuntu/windows/macos,
+          # `zizmor · workflow security` and
+          # `clean host (freeze): all legs` -- start by themselves here. Left
           # unsaid, this PR sits unmergeable with no explanation and a human
           # has to work out why, which is the toil tan-cli#770 exists to
           # remove rather than relocate.

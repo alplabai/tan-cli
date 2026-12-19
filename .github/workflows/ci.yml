@@ -12,9 +12,9 @@
 # `test (*)` legs, `msrv`) were cargo jobs on `crates/` that tan-cli#269
 # deleted, and it listed the replacements as work still to do.
 #
-# Re-measured 2026-08-18, `gh api
-# repos/alplabai/tan-cli/branches/<b>/protection`. `main` and `dev` require the
-# IDENTICAL FIVE contexts, all of which run today:
+# Re-measured 2026-12-18, `gh api
+# repos/alplabai/tan-cli/branches/<b>/protection`. `main` and `dev` both
+# require these five contexts:
 #
 #     seam1 -- plan-shape parity
 #     python -- pytest across python/ (ubuntu-latest)
@@ -22,10 +22,18 @@
 #     python -- pytest across python/ (macos-latest)
 #     zizmor · workflow security
 #
-# Four come from parity.yml; `zizmor · workflow security` is THIS file's
-# `workflow-security` job. `enforce_admins` is true on both.
+# and `dev` ALONE requires a sixth:
 #
-# ONE INTENTIONAL DIFFERENCE, and it is not cosmetic: `strict` is **true on
+#     clean host (freeze): all legs
+#
+# Four come from parity.yml; `zizmor · workflow security` is THIS file's
+# `workflow-security` job; the sixth is clean-host.yml's
+# `freeze-and-smoke-all`. `enforce_admins` is true on both. The `dev merge
+# queue` ruleset (20736786) is DISABLED, so a PR's own runs are the only runs
+# these contexts get before it merges (tan-cli#1613): a job that defers work to
+# `merge_group` defers it to nothing.
+#
+# `strict` differs on purpose, and it is not cosmetic: it is **true on
 # `main`, false on `dev`**. On `main` a PR must be up to date with the base
 # before it can merge, so each merge sends the others back for a rebase and a
 # full re-run; on `dev` it does not, which is what makes several open PRs
@@ -41,7 +49,7 @@
 # -q` from `python/`, with and without `ALP_SDK_ROOT`.
 #
 # Re-measure rather than trusting this block; it is a snapshot and this is the
-# second time it went stale:
+# third time it went stale:
 #
 #     gh api repos/alplabai/tan-cli/branches/main/protection \
 #       --jq '.required_status_checks | {strict, contexts}'
@@ -57,7 +65,8 @@ on:
   push:
     branches: [main]
   pull_request:
-  # A `dev` merge queue is coming online: without this
+  # The `dev` merge queue is OFF (see the header), so nothing raises this event
+  # today. Kept so the queue can be re-enabled: without this
   # trigger, a queued PR would wait forever on required contexts
   # (`python -- pytest across python/ (*)`, `zizmor · workflow security`) that
   # `merge_group` events never fire -- this workflow only ran on `push`/
@@ -237,7 +246,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12" # pyproject's requires-python floor
       # tan-cli#907 wired this step in; tan-cli#1057 split the data it
@@ -652,7 +661,7 @@ jobs:
         with:
           persist-credentials: false
           repository: alplabai/alp-sdk
-          ref: 84132b98a53a9f0e5ef9e7622a38c6d637439873
+          ref: 94725ffb19db99d643918b2d1d6d8126783bc577
           fetch-tags: true
           path: alp-sdk
       # The binding is ASSERTED, not assumed (tan-cli#392). `tests/conftest.py`
@@ -971,7 +980,7 @@ jobs:
       # THE INTERPRETER POLICY, ceiling half -- see this job's header comment
       # above, parity.yml's seam1 block, and the gate that enforces the pair,
       # python/tests/gates/test_interpreter_policy.py.
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.x" # ceiling -- NOT the floor every other job pins
       # Reported, not assumed: `"3.x"` resolves on GitHub's schedule, so the
@@ -1036,7 +1045,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12" # pyproject's requires-python floor
       # Derived, never hardcoded: a pin written here would be a SECOND place to
@@ -1133,7 +1142,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       # PINNED, for the same reason the actions above are: a linter that
@@ -1142,7 +1151,7 @@ jobs:
       # a reviewed edit here -- Dependabot does not see a version inside a
       # `run:` step.
       - name: install zizmor
-        run: pip install "zizmor==1.29.0"
+        run: pip install "zizmor==1.33.1"
       # `--min-severity medium`, and NOT also `--min-confidence medium`: all 26
       # `artipacked` findings are Low confidence, so adding that flag silently
       # drops the whole credential-persistence audit. Measured, not assumed.

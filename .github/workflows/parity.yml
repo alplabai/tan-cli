@@ -67,7 +67,8 @@ on:
   # body on every send. Do not "tidy" it onto a feature branch only.
   repository_dispatch:
     types: [alp-sdk-planner-change]
-  # A `dev` merge queue is coming online: without this
+  # The `dev` merge queue is OFF (ruleset 20736786, disabled 2026-12-17), so
+  # nothing raises this event today. Kept so it can be re-enabled: without this
   # trigger, a queued PR would wait forever on the three required contexts
   # this file produces (`python -- pytest across python/ (ubuntu-latest|
   # windows-latest|macos-latest)`) and on `seam1 -- plan-shape parity`, none
@@ -988,7 +989,25 @@ env:
   # `pinctrl_som_power` group; the planner oracle was re-captured and is
   # byte-identical (the oracle modes do not render the Zephyr board); scaffold
   # parity is 10/10 unchanged.
-  PINNED_SDK_TAG: 84132b98a53a9f0e5ef9e7622a38c6d637439873
+  # `84132b98a` -> `65583f78a` (alp-sdk `dev`, tan-cli#1569, alp-sdk#3033's
+  # SDK-anchored signing key): the same lockstep sites move together. Unlike the
+  # last few re-syncs this one moved scaffold inputs, so the vendored tree was
+  # re-vendored (`scaffold_byte_parity.py` 10/10), the planner oracle re-captured
+  # in full (735 emits), and the seam1 oracle re-vendored from alp-sdk's copies.
+  # `65583f78a` -> `a70eec741` (alp-sdk `dev`, tan-cli#1585 / #1546): the same
+  # lockstep sites move together. Two hand-ports (`zephyr_board.py`,
+  # `project_emit/dts.py`), no mirrored-module change; the planner oracle was
+  # re-captured (only AEN `system-manifest.yaml` moved) and scaffold parity is
+  # 10/10 with no re-vendor.
+  # `a70eec741` -> `bc9411a37` (alp-sdk `dev`, tan-cli#1593 / #1598 / #1599, the
+  # parent of alp-sdk#3163): the same lockstep sites move together.
+  # `bc9411a37` -> `3dd74f6e0` (alp-sdk#3165's merge, which carries alp-sdk#3163,
+  # tan-cli#1609): the same lockstep sites move together.
+  # `3dd74f6e0` -> `94725ffb1` (alp-sdk `v0.19.0-rc1`, tan-cli#1593): the same
+  # lockstep sites move together; no planner source changed. The planner oracle was
+  # re-captured: the plan's `sdkVersion` `"0.18.0"` -> `"0.19.0-rc1"` in all 105
+  # `build-plan.json` goldens, no other emit line. Scaffold parity is 10/10.
+  PINNED_SDK_TAG: 94725ffb19db99d643918b2d1d6d8126783bc577
 
   # THE FROZEN PLANNER ORACLE (tan-cli#509). Deliberately its OWN pin, and
   # deliberately one that does NOT track `PINNED_SDK_TAG` MECHANICALLY (the
@@ -1319,7 +1338,7 @@ env:
   # `0dee99fb5` -> `183b05509` -> `a5a137c7b` (tan-cli#1393). Re-captured with the same
   # command; every emit byte-identical, only `PROVENANCE.txt`'s `alp-sdk ref`
   # moved.
-  PINNED_PLANNER_ORACLE_SDK_REF: 84132b98a53a9f0e5ef9e7622a38c6d637439873
+  PINNED_PLANNER_ORACLE_SDK_REF: 94725ffb19db99d643918b2d1d6d8126783bc577
 
 permissions:
   # Least privilege by default (tan-cli#435). Every job here READS: this
@@ -1549,7 +1568,7 @@ jobs:
       # `python/tests/gates/test_interpreter_policy.py` enforces the pair
       # (which jobs may float, which must pin, and that the floating full-suite
       # job still selects the whole suite).
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.x" # ceiling -- see the policy note above
 
@@ -1901,6 +1920,7 @@ jobs:
           # not there).
           for t in test_relocated_planner_modules_match_the_pinned_sdk_audit \
                    test_hand_ported_planner_modules_match_their_pinned_sdk_source \
+                   test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them \
                    test_strict_loaders_matches_its_pinned_sdk_source; do
             if ! grep -qF "test_planner_relocation_freshness.py::${t} PASSED" /tmp/gates.log; then
               echo "::error::${t} did not PASS in this job -- ALP_SDK_ROOT, ALP_SDK_HAND_PORT_ROOT and ALP_SDK_STRICT_LOADERS_ROOT are all bound here, so a SKIP means the oracle checkout this job cloned did not resolve (or the test regressed to fail-open), not an absent root."
@@ -2282,7 +2302,7 @@ jobs:
       # `tan` under test IS this interpreter now (tan-cli#269 retired the
       # self-contained cargo binary), so a floating newest-3.x would decide
       # what the seam executes.
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -2500,7 +2520,7 @@ jobs:
 
       - name: upload seam2 logs
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: seam2-logs
           path: |
@@ -2586,7 +2606,7 @@ jobs:
       # Pinned, NOT `3.x`, for the same reason seam2 pins it: `tan` IS this
       # interpreter now (tan-cli#269), and `python/pyproject.toml` floors at
       # 3.12.
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -2790,7 +2810,7 @@ jobs:
 
       - name: upload first-blink logs
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: first-blink-logs
           path: |
@@ -2940,12 +2960,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # tan-cli#1390: a `pull_request` runs the Linux legs only; the Windows
-        # and macOS legs run on `merge_group` (and push / dispatch / the
-        # release.yml `workflow_call`, whose `github.event_name` is the
-        # caller's). The `python-tests` aggregator below still reports all
-        # three required contexts on a `pull_request`.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        # All three on EVERY event, `pull_request` included (tan-cli#1613).
+        # tan-cli#1390 ran only Linux on a PR and left the rest to the merge
+        # queue; with the queue off, a PR merged with neither having run. No
+        # path filter either: this suite reads `changelog.d/`, `CHANGELOG.md`,
+        # `contract/`, `.github/workflows/` and `docs/quickstart.md`, so only 1
+        # of the last 100 merged PRs could have skipped. A literal list, pinned
+        # by `test_parity_cross_os_contexts_run_on_prs.py`.
+        os: [ubuntu-latest, windows-latest, macos-latest]
         # pytest-shard is 0-INDEXED (--shard-id runs 0..num-shards-1). The
         # matrix values here ARE the --shard-id args passed below, unmodified
         # -- deliberately NOT [1,2,3,4] with a subtraction applied later,
@@ -3069,7 +3091,7 @@ jobs:
           ref: ${{ env.PINNED_PLANNER_ORACLE_SDK_REF }}
           path: alp-sdk-planner-oracle
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -3327,24 +3349,23 @@ jobs:
   # red on a shard failure -- a skipped required context does not block a
   # merge the way a red one does, so that shape is silently worse than no
   # gate. `if: always()` forces this job to run regardless of the shard
-  # matrix's outcome, and the step below then reads
-  # `needs.python-tests-shard.result` explicitly and `exit 1`s on anything
-  # that is not `success` (failure, cancelled, OR skipped) -- so this job can
-  # never report green off the back of a shard job that did not cleanly pass.
+  # matrix's outcome, and `scripts/ci/matrix_verdict.py` below then decides.
   #
   # `needs.<job>.result` for a MATRIX job is ONE rolled-up result across the
-  # WHOLE matrix (12 legs: 3 os x 4 shards), not per-os -- GitHub exposes no
-  # per-leg `needs` result. DELIBERATE CHOICE, spelled out rather than left
-  # for a reader to guess: accept that a shard failure on ANY os reds all
-  # THREE aggregate legs below, rather than build a per-os signal (e.g. one
-  # intermediate rollup job per os, or a status artefact written by each
-  # shard and read back here by os). This is imprecise -- a windows-only
-  # shard failure will also red the macos/ubuntu required contexts -- but it
-  # is the simplest shape that cannot silently pass, which is the one
-  # invariant that actually matters: the aggregate must never be green while
-  # any shard was not green. Revisit only if the imprecision itself becomes
-  # the complaint (PRs redded on an os they didn't touch often enough that
-  # per-os attribution earns the added machinery).
+  # WHOLE matrix (15 legs: 3 os x 5), not per-os. When that is not `success`:
+  #
+  #   * on a `pull_request` (into `dev` or `main`) or `merge_group`, the script
+  #     lists this attempt's jobs and judges each context on its OWN os's
+  #     shards. It waives exactly one case: a macOS shard that was cancelled
+  #     and that no runner ever took. Such a shard rolls the matrix up to
+  #     `abandoned`, even beside real failures, so only the listing can tell
+  #     them apart. It happened on 11 of 13 runs measured 2026-12-18, normally
+  #     a hosted macOS runner shortage, and would block most PRs (tan-cli#1613,
+  #     same policy as alp-sdk#3158). The step summary names each shard that
+  #     was NOT tested.
+  #   * on every other event -- push to `main`, `repository_dispatch`, and
+  #     release.yml's `workflow_call`, whose event is the tag `push` -- it
+  #     fails. No waiver, so a release never ships on one.
   python-tests:
     name: "python -- pytest across python/ (${{ matrix.os }})"
     needs: python-tests-shard
@@ -3354,47 +3375,53 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     # Always ubuntu-latest regardless of `matrix.os`: this job does no
-    # OS-specific work (no checkout, no pytest, no pip install) -- `matrix.os`
+    # OS-specific work (no pytest, no pip install) -- `matrix.os`
     # exists ONLY to reproduce the three required `name:` strings above, one
     # job instance per string. Running it on `matrix.os` itself would pay for
     # a windows/macos runner just to evaluate one `if` and would leave the
     # three legs racing three different runner queues for zero benefit.
     runs-on: ubuntu-latest
     # tan-cli#812 did not list this job, and it is the one its own impact
-    # paragraph is about: THREE of the five required contexts are these legs'
+    # paragraph is about: THREE of `dev`'s six required contexts are these legs'
     # `name:` strings, so a wedged instance here is precisely the "blocks the PR
-    # for the 360-minute default" case. The job checks out nothing, installs
-    # nothing and runs one `if` -- measured 0 minutes on run 32039025829 -- so
-    # anything it cannot finish in 5 is stuck, not slow.
+    # for the 360-minute default" case. The job checks out this repo, installs
+    # nothing and lists its run's jobs at most three times (100 s worst case),
+    # so anything it cannot finish in 5 is stuck, not slow.
     timeout-minutes: 5
+    # `actions: read` lists this run's jobs. release.yml's `python-gates` must
+    # grant it too, or a tag dies in `startup_failure`.
+    permissions:
+      actions: read
+      contents: read
     steps:
-      # tan-cli#1390: on a `pull_request` only the Linux shards exist, so the
-      # windows/macos required contexts are reported as a stub pass. The gate
-      # is the exact event name: `merge_group`, `push`, dispatch and the
-      # release.yml `workflow_call` all fall through to the real check below,
-      # where a missing/skipped shard matrix is a failure.
-      - name: stub pass (skipped on pull_request; runs in merge_group)
-        if: ${{ github.event_name == 'pull_request' && matrix.os != 'ubuntu-latest' }}
+      - name: checkout tan-cli
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Same rule as every other job in this file -- see seam1's comment.
+          ref: ${{ github.event_name == 'repository_dispatch' && 'dev' || '' }}
+
+      # No `if:` and no stub: every leg, on every event, reads the real result
+      # (tan-cli#1613). EXPECTED_LEGS must stay in step with the shard matrix;
+      # `test_parity_cross_os_contexts_run_on_prs.py` compares them.
+      - name: verify every python-tests-shard leg succeeded
         shell: bash
         env:
-          LEG_OS: ${{ matrix.os }}
-        run: |
-          set -euo pipefail
-          msg="python-tests-shard (${LEG_OS}) skipped on pull_request; runs in merge_group"
-          echo "${msg}"
-          echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: verify every python-tests-shard leg succeeded
-        if: ${{ !(github.event_name == 'pull_request' && matrix.os != 'ubuntu-latest') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          result="${{ needs.python-tests-shard.result }}"
-          echo "python-tests-shard rolled-up result: ${result}"
-          if [ "${result}" != "success" ]; then
-            echo "::error::python-tests-shard did not report success (result: ${result}) -- at least one (os, shard) leg failed, was cancelled, or the whole matrix was skipped. This job exists only to reproduce the required-context name; treating anything but 'success' here as green would report a passing gate for a Python suite that did not fully pass."
-            exit 1
-          fi
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EVENT_NAME: ${{ github.event_name }}
+          MATRIX_RESULT: ${{ needs.python-tests-shard.result }}
+          MATRIX_PREFIX: "python -- pytest shard ("
+          LEG_PREFIX: "python -- pytest shard (${{ matrix.os }} "
+          EXPECTED_LEGS: |
+            python -- pytest shard (${{ matrix.os }} 0/4)
+            python -- pytest shard (${{ matrix.os }} 1/4)
+            python -- pytest shard (${{ matrix.os }} 2/4)
+            python -- pytest shard (${{ matrix.os }} 3/4)
+            python -- pytest shard (${{ matrix.os }} parity, whole)
+        run: python3 scripts/ci/matrix_verdict.py
 
   # tan-cli#485 (#320 recurred): the ONE signal that actually catches
   # tan/planner/ drift -- this `python-tests` job, dispatched by an alp-sdk
@@ -3683,7 +3710,7 @@ jobs:
           ref: ${{ env.PINNED_PLANNER_ORACLE_SDK_REF }}
           path: alp-sdk-planner-oracle
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 

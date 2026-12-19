@@ -19,7 +19,7 @@ name = "tan-cli"
 # source of truth -- never edited alone. `0.5.0-rc5.dev0` -> `0.5.0rc5.dev0`
 # (the two spellings are not interchangeable and cannot be string-compared);
 # `python/scripts/version_check.py` owns that mapping and CI runs it.
-version = "0.8.0"
+version = "0.9.0rc1"
 description = "The Alp Lab build CLI: one board.yaml to firmware, across MCU and MPU cores."
 readme = "README.md"
 # PEP 639 SPDX-expression form, NOT the `{ text = ... }` table -- and it is
@@ -86,16 +86,18 @@ requires-python = ">=3.12"
 # and it only works because the vendored `UsageError.show()` still exits via
 # `SystemExit`, which `CliRunner` catches generically (see the docstring at
 # that function). That is stable across the vendored-click line -- measured
-# clean (`tests/test_cli_skeleton.py` + `tests/gates`) against both 0.26.0 and
-# 0.27.0, the only two releases of that line so far -- but it is an
+# clean (full suite + `tests/gates`) against 0.29.4 -- but it is an
 # implementation detail of typer's private fork, not a contract, so nothing
-# says a `0.28` won't change what `get_command()` returns or how its group
+# says a `0.30` won't change what `get_command()` returns or how its group
 # raises. Uncapped, a resolver is free to pick that day's newest typer for a
 # `pip install ./python` -- the documented path on win32/arm64 and
 # linux/arm64, the two hosts with no frozen asset -- and hand it a CLI built
 # against a private surface that may no longer exist.
 #
-# The floor moved off `>=0.12` for the same "measure, don't guess" reason:
+# The floor is `0.29.4` because 0.29 dropped click's `Parameter.type` (a param's
+# choice set now lives on `param.type_descriptor.choices`), which
+# `tan.output_format.declared_formats` reads; 0.26-0.28 do not carry that.
+# It had moved off `>=0.12` for the same "measure, don't guess" reason:
 # `typer==0.12.0` on PyPI is a metapackage stub (`requires_dist` is just
 # `typer-slim[standard]==0.12.0` + `typer-cli==0.12.0`), not a working install
 # of the real `typer` module -- a floor including it was already claiming
@@ -106,7 +108,7 @@ requires-python = ">=3.12"
 # well still work -- it was not the question this port needed answered.
 #
 # `tests/gates/test_typer_click_bound.py` fails if the installed typer drifts
-# outside `<0.28`, or if the private surface this range assumes (`TyperCommand`
+# outside `<0.30`, or if the private surface this range assumes (`TyperCommand`
 # descending from `typer._click.core.Command`, and a `SystemExit`-raising
 # `UsageError`) goes away from an in-range version -- so a version bump here is
 # a decision, not a drift.
@@ -133,7 +135,7 @@ requires-python = ">=3.12"
 # `optional-dependencies`). `tests/gates/test_declared_dependencies.py` fails on
 # this exact shape otherwise -- an eager import of an undeclared distribution.
 dependencies = [
-  "typer>=0.26,<0.28",
+  "typer>=0.29.4,<0.30",
   "rich>=13",
   "pyyaml>=6",
   "jsonschema>=4.18",

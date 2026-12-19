@@ -101,6 +101,7 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 import typer
 
 from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
+from tan.core.block_busy import HostFs, unused_device_refusal
 from tan.core.mram_link import CODE_NOT_MRAM_LINKED
 from tan.core.link_refusal import RAM_RUN_ONLY_METHOD, ram_run_only_project_refusal
 from tan.core.shapes import is_file as _is_file
@@ -124,6 +125,7 @@ from tan.core.flash_plan import (
     FAIL,
     FLASH_POLICY_RECOVERY_ONLY,
     FLOW_D_METHOD,
+    LINUX_MTD_METHOD,
     PIPE,
     SKIP,
     FlashInputs,
@@ -188,6 +190,7 @@ from tan.core.atoc_guard_messages import (
 )
 from tan.core.global_flags import accept_global_flags
 from tan.core.jlink_probe import (
+    CODE_AMBIGUOUS,
     CODE_NOT_FOUND,
     CODE_VERIFY_FAILED,
     SYSFS_USB_DEVICES,
@@ -262,6 +265,9 @@ from tan.envelope import Envelope, Issue, Project, SdkInfo, emit
 from tan.exit_codes import ExitCode
 from tan.output_format import FORMAT_HELP, OutputFormat, resolve_format
 from tan.core.shapes import is_sdk_root
+
+#: Host view for the yocto_wic in-use check; tests swap it for a fake.
+YOCTO_WIC_HOST_FS = HostFs()
 
 #: `data.schemaVersion` -- the STRING "1", not the integer. Rust serializes it
 #: as `&'static str` and the extension compares it as one.
@@ -2264,6 +2270,10 @@ class _Context:
     readback: bool = False
     #: `--no-reset` (tan-cli#1445): Flow D sends no reset/run commands after the write.
     no_reset: bool = False
+    #: `--target-host` / `--partition` (tan-cli#1314): the `linux_mtd` backend's ssh host
+    #: override and the partition the operator expects (must agree with the manifest).
+    target_host: str | None = None
+    target_partition: str | None = None
     #: `--jlink PATH` (tan-cli#1336): the explicit J-Link binary, a CLI input.
     jlink_path: str | None = None
     #: Read-only J-Link enumeration, injectable so tests never touch real USB.
@@ -2358,6 +2368,12 @@ class _ProbeGuard:
     fresh: bool = False
     #: Temp-file prefix for the guard's own `ShowEmuList` script (`tan probe`: `tan-probe-`).
     script_prefix: str | None = None
+    #: How the J-Link binary was found (`resolve_jlink().source`), for the
+    #: `--probe-usb-path` hint in an ambiguous verdict. `None` where unknown.
+    jlink_source: str | None = None
+    #: When a list, each `ShowEmuList` spawn's `(script, outcome)` is appended for the
+    #: caller's transcript (`tan probe`, tan-cli#1606). `None`: not recorded.
+    listings: list | None = None
 
     def env(self) -> dict[str, str] | None:
         """`TAN_PROBE_USB_PATH`, for a wrapper to cross-check its mask."""
@@ -2422,6 +2438,8 @@ def _guard_verdict(
         [spawned[0], "-NoGui", "1", "-CommanderScript"], "ShowEmuList\nexit\n", True,
         _PREFLIGHT_TIMEOUT_S, on_path_bin, workspace, resolved[0], no_stdin=True, **extra,
     )
+    if guard.listings is not None:
+        guard.listings.append(("ShowEmuList\nexit\n", outcome))
     if not outcome.success or outcome.returncode != 0:
         tail = (outcome.stderr.strip() or outcome.stdout.strip())[-300:]
         return (
@@ -2431,9 +2449,24 @@ def _guard_verdict(
             "nothing about which probe would be opened. Refusing to write.",
             None,
         )
-    return verify_listing(
+    code, msg, isolation = verify_listing(
         guard.selection.serial, guard.selection.usb_path, guard.selection.candidates,
         f"{outcome.stdout}\n{outcome.stderr}",
+    )
+    return code, _usb_path_hint(code, msg, guard, program), isolation
+
+
+def _usb_path_hint(code: str | None, msg: str | None, guard: _ProbeGuard, program: str) -> str | None:
+    """tan-cli#1591: the operator already passed --probe-usb-path, so an ambiguous
+    verdict also says which J-Link tan ran and what the option needs."""
+    if code != CODE_AMBIGUOUS or guard.selection.usb_path is None:
+        return msg
+    origin = f" ({guard.jlink_source})" if guard.jlink_source else ""
+    return (
+        f"{msg} tan resolved the J-Link binary `{program}`{origin}, which did not "
+        f"attest isolation to {guard.selection.usb_path}: --probe-usb-path needs a "
+        "masking wrapper first on PATH (or passed as --jlink) that hides the other "
+        "probes and prints TAN_PROBE_ISOLATED_USB_PATH."
     )
 
 
@@ -3169,6 +3202,15 @@ def _flash_entry_body(
     # The absolutised `build_dir` only matters where the guard reads files under
     # it; an entry the guard does not cover keeps the manifest's own argv.
     flash_args = entry_flash_args if guard.guarded else target.flash_args
+    if method == LINUX_MTD_METHOD:
+        # tan-cli#1314: a multi-step ssh/scp deploy, not one argv; see flash_linux_mtd.
+        from tan.commands.flash_linux_mtd import run_linux_mtd_entry
+
+        lines.append(_entry_head(kind, entry_id, method, target.flash_method))
+        return run_linux_mtd_entry(
+            target, ctx, artefact_path=artefact_path, flash_args=flash_args,
+            entry=entry, lines=lines, report=report,
+        )
     # Set only on the Flow D SETOOLS-auto-sign path below, and only when THIS
     # run's own sign actually ran -- carried past the `if` block so the
     # eventual success message (tan-cli#373) can name which SETOOLS install
@@ -3219,7 +3261,10 @@ def _flash_entry_body(
             # Pinned -> verify the serial. Unpinned on a host that cannot
             # enumerate -> verify there is exactly ONE emulator at all.
             if selection.serial is not None or selection.visible is None:
-                probe_guard = _ProbeGuard(selection, snapshot, ctx.enumerate_probes, probe_echo)
+                probe_guard = _ProbeGuard(
+                    selection, snapshot, ctx.enumerate_probes, probe_echo,
+                    jlink_source=found.source if found else None,
+                )
         if selection is not None and selection.refusal_code is not None:
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
             lines.append(f"  FAIL: {selection.refusal}")
@@ -3562,6 +3607,14 @@ def _flash_entry_body(
             if refusal is not None:
                 lines.append(f"  FAIL: {refusal}")
                 return 1, entry(method, "failed", 1, refusal), lines
+            # Mounted / swap / backs the host's root disk: `confirm` alone is
+            # no barrier, so refuse (fails closed when /proc or /sys is unreadable).
+            busy = unused_device_refusal(wic_target, YOCTO_WIC_HOST_FS)
+            if busy is not None:
+                lines.append(f"  FAIL: {busy}")
+                return 1, entry(
+                    method, "failed", 1, busy, issue_code="flash.yocto-wic-target-in-use"
+                ), lines
 
     # tan-cli#609: METHOD-INDEPENDENT, decided by `DPIDR_GUARD_COVERAGE` inside
     # `dpidr_preflight_unarmed` rather than by a single hardcoded method. The
@@ -4597,6 +4650,8 @@ def _run(
     readback: bool = False,
     no_reset: bool = False,
     jlink_path: str | None = None,
+    target_host: str | None = None,
+    target_partition: str | None = None,
     ram: bool = False,
     ram_console: bool = False,
     ram_wait: float = 1.5,
@@ -4831,6 +4886,8 @@ def _run(
         readback=readback,
         no_reset=no_reset,
         jlink_path=jlink_path,
+        target_host=target_host,
+        target_partition=target_partition,
         ram=ram,
         ram_console=ram_console,
         ram_wait=ram_wait,
@@ -4885,6 +4942,13 @@ def _run(
             [f"flash: {m}" for _, m in unsupported],
             sdk,
         )
+    if target_host or target_partition:
+        from tan.commands.flash_linux_mtd import ignored_options_note
+
+        note = ignored_options_note(plan.targets, select_flash_method)
+        if note:
+            text_lines.append(note)
+            issues.append(Issue("flash.linux-mtd-option-ignored", "warning", note))
     if replace_atoc and ram:
         # tan-cli#1267: a RAM-run writes nothing to MRAM, so there is no ATOC for
         # the override to apply to. Said out loud rather than dropped, the same
@@ -4916,7 +4980,7 @@ def _run(
 
             rc, entry, lines = run_raw_entry(target, ctx)
         elif ram:
-            from tan.commands.flash_ram import run_ram_entry
+            from tan.commands.flash_ram import ram_warnings, run_ram_entry
 
             rc, entry, lines = run_ram_entry(target, ctx)
         else:
@@ -4958,6 +5022,13 @@ def _run(
             )
             text_lines.append(required)
             issues.append(Issue("flash.probe-isolation-required", "warning", required))
+        if entry.extra.get("linuxMtd", {}).get("tempFileRemoved") is False:
+            message = (
+                f"{entry.id}: the temp files {', '.join(entry.extra['linuxMtd']['tempFiles'])} "
+                "could not be removed from the target's /tmp; delete them by hand."
+            )
+            text_lines.append(message)
+            issues.append(Issue("flash.linux-mtd-cleanup-failed", "warning", message))
         if entry.recovery_armed:
             # tan-cli#611. Emitted BEFORE the entry's own outcome lines are
             # counted, and to both channels for the same reason `flash.dpidr-
@@ -5016,10 +5087,15 @@ def _run(
                 issues.append(Issue("flash.setools-untrusted-source", "error", entry.message))
             elif entry.issue_code == "flash.write-sector-overlap":
                 issues.append(Issue("flash.write-sector-overlap", "error", entry.message))
+            elif entry.issue_code and entry.issue_code.startswith("flash.linux-mtd-"):
+                # tan-cli#1314: the literals live in `tan.core.flash_linux_mtd`.
+                issues.append(Issue(entry.issue_code, "error", entry.message))
             elif entry.issue_code == "flash.readback-mismatch":
                 issues.append(Issue("flash.readback-mismatch", "error", entry.message))
             elif entry.issue_code == "flash.readback-failed":
                 issues.append(Issue("flash.readback-failed", "error", entry.message))
+            elif entry.issue_code == "flash.yocto-wic-target-in-use":
+                issues.append(Issue("flash.yocto-wic-target-in-use", "error", entry.message))
             elif entry.issue_code == "flash.device-config-missing":
                 # tan-cli#1322: a literal `Issue(...)` for the static code gate.
                 issues.append(Issue("flash.device-config-missing", "error", entry.message))
@@ -5044,9 +5120,8 @@ def _run(
                     issues.append(Issue("flash.runner-setup-warnings", "warning", note))
             else:
                 issues.append(Issue("flash.entry-failed", "error", entry.message))
-        if entry.ram_watch_incomplete:
-            text_lines.append(entry.ram_watch_incomplete)
-            issues.append(Issue("flash.ram-watch-incomplete", "warning", entry.ram_watch_incomplete))
+        if ram:  # after the entry's own error, so `issues[0]` stays the failure
+            text_lines.extend(ram_warnings(entry, issues))
         if entry.ram_console_missing:
             message = (
                 f"{entry.id}: --ram-console asked for the RAM console but this ELF has no "
@@ -5449,8 +5524,8 @@ def flash(
         "handler. Uses the same probe-selection guard, DPIDR preflight, trusted J-Link "
         "binary and --dry-run as a Flow D write. Needs exactly one slice (--core), which "
         "must be the M55 HE core, and --confirm (or ALP_FLASH_FORCE=1 / flash_args.confirm): "
-        "loadbin resets the whole device (AIRCR.SYSRESETREQ, which resets the Secure "
-        "Enclave) and replaces the running image. Detaching the debugger clears "
+        "it replaces the running image. Nothing is reset, so peripherals keep the state the "
+        "previous firmware left (tan reset first for a clean start). Detaching the debugger clears "
         "DEMCR.TRCENA, which stops the DWT cycle counter (CYCCNT) and ITM trace in the "
         "running image: firmware using them must set TRCENA again after start "
         "(flash.ram-debugger-detach-clears-trcena, an info issue on every --ram envelope).",
@@ -5532,6 +5607,22 @@ def flash(
         "the project's workspace .venv, and never from the manifest. Used for the "
         "probe listing, the DPIDR preflight, the write and --readback alike, and "
         "reported as jlink.binary.",
+    ),
+    target_host: str = typer.Option(
+        None,
+        "--target-host",
+        metavar="HOST",
+        help="linux_mtd (tan-cli#1314): the V2N / V2N-M1 board's ssh host, overriding "
+        "flash_args.host. ssh/scp run with BatchMode=yes (key auth only, no password prompt).",
+    ),
+    partition: str = typer.Option(
+        None,
+        "--partition",
+        metavar="MTDN",
+        help="linux_mtd (tan-cli#1314): the MTD partition you expect to be written (e.g. mtd1). "
+        "Never a default and never an override: it must equal the manifest's "
+        "flash_args.flash_partition, else the run refuses "
+        "(flash.linux-mtd-partition-mismatch). mtd0 is always refused.",
     ),
     no_reset: bool = typer.Option(
         False,
@@ -5690,6 +5781,8 @@ def flash(
             readback=readback if isinstance(readback, bool) else False,
             no_reset=no_reset if isinstance(no_reset, bool) else False,
             jlink_path=jlink if isinstance(jlink, str) else None,
+            target_host=target_host if isinstance(target_host, str) else None,
+            target_partition=partition if isinstance(partition, str) else None,
             ram=ram if isinstance(ram, bool) else False,
             ram_console=ram_console if isinstance(ram_console, bool) else False,
             ram_wait=float(wait) if isinstance(wait, (int, float)) else 1.5,

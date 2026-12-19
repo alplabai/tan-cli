@@ -908,7 +908,7 @@ def test_an_absent_manifest_falls_back_but_says_so(tmp_path):
     sdk = make_sdk(tmp_path, manifest=None)
     facts = load_facts(str(sdk))
     assert facts.from_manifest is False
-    assert facts.zephyr_version == "v4.4.1"
+    assert facts.zephyr_version == "v4.5.0"
 
     env = envelope(
         run_tan(
@@ -917,7 +917,7 @@ def test_an_absent_manifest_falls_back_but_says_so(tmp_path):
         )
     )
     assert env["data"]["factsFromManifest"] is False
-    assert env["data"]["zephyrPin"] == "4.4.1"
+    assert env["data"]["zephyrPin"] == "4.5.0"
 
 
 def test_a_manifest_that_is_present_but_unreadable_is_not_an_absent_one(tmp_path):
@@ -1440,6 +1440,45 @@ def test_a_relocating_bootstrap_updates_the_project_pin_it_resolved_through(tmp_
     assert "sdk.project-pin-unresolved" not in codes(later)
 
 
+def test_a_relocation_from_outside_the_project_names_the_pin_it_strands(tmp_path):
+    """tan-cli#1547: `proj/.alp/sdk-path` pins a sibling checkout, and
+    `tan bootstrap --workspace <ws>` runs from their shared PARENT, so it
+    resolves the checkout by discovery, not through the pin, and moves it.
+    The pin cannot be rewritten (tan keeps no list of the projects pinning a
+    checkout), so the project silently drops to `globalDefault` -- the run
+    that broke it must say so, naming the vacated path and the new one."""
+    home = tmp_path / "home"
+    env_extra = {"HOME": str(home), "USERPROFILE": str(home)}
+    sdk = make_sdk(tmp_path, tools=[PRESENT_TOOL])
+    proj = sdk.parent / "proj"  # the issue's `t/proj` beside `t/alp-sdk`
+    (proj / ".alp").mkdir(parents=True)
+    (proj / ".alp" / "sdk-path").write_text(
+        json.dumps({"sdkPath": str(sdk), "updatedAt": "2026-01-01T00:00:00Z"}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "new-ws"
+
+    env = envelope(
+        run_tan(
+            "bootstrap", "--no-west", "--no-pip", "--format", "json",
+            "--workspace", str(workspace), cwd=sdk.parent, env_extra=env_extra,
+        )
+    )
+    assert env["exitCode"] == 0, env["issues"]
+    assert env["sdk"]["sourceTier"] != "projectPin"
+    assert "bootstrap.workspace-relocated" in codes(env)
+    stale = [i for i in env["issues"] if i["code"] == "bootstrap.relocated-pins-stale"]
+    assert len(stale) == 1, codes(env)
+    assert stale[0]["severity"] == "warning"
+    assert str(sdk) in stale[0]["message"]
+    assert str(workspace / sdk.name) in stale[0]["message"]
+
+    # The stranding itself, unchanged: the project now falls through.
+    later = envelope(run_tan("sdk", "current", "--format", "json", cwd=proj, env_extra=env_extra))
+    assert later["data"]["sourceTier"] == "globalDefault"
+    assert "sdk.project-pin-unresolved" in codes(later)
+
+
 def test_a_relocation_rollback_restores_the_project_pin_it_rewrote(tmp_path):
     """tan-cli#644 review: the project-pin rewrite proven above must roll back
     exactly like the global default pointer already does (tan-cli#284) when a
@@ -1689,13 +1728,13 @@ def test_print_env_agrees_with_dry_run_on_an_adopted_zephyr_base(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _live_workspace(tmp_path: Path, *, zephyr_version: str = "4.4.1") -> tuple[Path, Path]:
+def _live_workspace(tmp_path: Path, *, zephyr_version: str = "4.5.0") -> tuple[Path, Path]:
     """A LIVE west workspace at `<tmp>/ws`, of the exact shape `west init -l
     alp-sdk` + `west update` leaves behind: `.west/config` naming `alp-sdk` as
     the manifest repo, and a `zephyr/` checkout carrying a VERSION file.
 
     `zephyr_version` picks which `_select_workspace` branch a `$ZEPHYR_BASE`
-    pointed here takes: the SDK pin ("4.4.1") -> REUSE, anything else -> STALE.
+    pointed here takes: the SDK pin ("4.5.0") -> REUSE, anything else -> STALE.
     Both set `WorkspacePlan.adopted`, and both therefore repoint `paths.venv_dir`
     at THIS tree's `.venv` -- which is what makes them the same hazard.
     """
@@ -2214,15 +2253,17 @@ def test_a_dry_run_writes_nothing_and_reports_every_step_it_would_have_run(tmp_p
 
     planned = env["data"]["plannedCommands"]
     # Order IS the contract: venv, then pip-bootstrap, then west, then the pip
-    # phase. Both bootstrap scripts are the oracle for that order.
+    # phase, then the CMake export, which imports what pip installed
+    # (tan-cli#1616; alp-sdk#3188 makes the same move in both scripts).
     assert "-m venv" in planned[0]
     assert planned[1].endswith("-m pip install --upgrade -q pip wheel")
     assert "pip install --upgrade -q west>=0.14.0" in planned[2]
     assert planned[3].endswith(f"init -l {sdk}")
     assert planned[4].endswith("update --narrow -o=--depth=1")
-    assert planned[5].endswith("zephyr-export")
-    assert planned[-2].endswith("-m pip install -q jsonschema imgtool")
-    assert planned[-1].endswith(f"-m pip install -q -e {sdk}")
+    assert planned[-3].endswith("-m pip install -q jsonschema imgtool")
+    assert planned[-2].endswith(f"-m pip install -q -e {sdk}")
+    assert planned[-1].endswith("zephyr-export")
+    assert len(planned) == 8  # the export moved; it is not planned twice
 
 
 def test_a_dry_run_with_a_toolchain_manifest_plans_the_pinned_bundle_download(tmp_path):
@@ -2587,7 +2628,7 @@ def test_an_unusable_west_yml_falls_back_to_the_manifest_pin(shape, tmp_path):
             "--sdk-root", str(sdk), cwd=sdk.parent,
         )
     )
-    assert env["data"]["zephyrPin"] == "4.4.1"
+    assert env["data"]["zephyrPin"] == "4.5.0"
 
 
 @pytest.mark.parametrize("shape", ["file", "missing", "python-cmake-is-a-directory"])
@@ -3956,6 +3997,9 @@ def test_zephyr_requirements_hint_is_gated_on_the_real_host():
     linux = zephyr_requirements_hint(LINUX)
     assert "apt-get" in linux
     assert "LNK1104" not in linux
+    # tan-cli#1607: tree-sitter-cmake has no Linux wheel, so the source build
+    # needs a compiler and Python.h, not only the hidapi headers.
+    assert "build-essential" in linux and "python3-dev" in linux
 
     # macOS/other: no GUESSED package name -- that would just repeat the
     # wrong-OS defect against a different OS.
@@ -4088,7 +4132,7 @@ def _foreign_zephyr_tree(root: Path, *, python_floor: str) -> Path:
     zephyr = root / "zephyr"
     (zephyr / "cmake" / "modules").mkdir(parents=True)
     (zephyr / "VERSION").write_text(
-        "VERSION_MAJOR = 4\nVERSION_MINOR = 5\nPATCHLEVEL = 0\nEXTRAVERSION =\n",
+        "VERSION_MAJOR = 4\nVERSION_MINOR = 6\nPATCHLEVEL = 0\nEXTRAVERSION =\n",
         encoding="utf-8",
     )
     (zephyr / "cmake" / "modules" / "python.cmake").write_text(

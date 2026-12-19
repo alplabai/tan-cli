@@ -183,6 +183,14 @@ def _collect(address: int, words: int, dumps: list[tuple[int, list[int]]]) -> li
     return values if len(values) == words else None
 
 
+def after_go(transcript: str) -> str:
+    """The transcript from the `go` echo on: the load session also reads memory BEFORE `go`
+    (the vector-table check, tan-cli#1610), and that read is not a sample. Unchanged when
+    `go` was not echoed."""
+    echo = re.search(r"^J-Link>go\s*$", transcript, re.MULTILINE)
+    return transcript[echo.end():] if echo else transcript
+
+
 def parse_samples(transcript: str, specs: Sequence[WatchSpec], duration_ms: int) -> list[dict]:
     """The envelope's `data.watch[]`: one entry per scheduled sample, in order, each
     `{address, words, index, elapsedMs, values}`; `values` is `None` when its dump is

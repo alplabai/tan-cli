@@ -14,6 +14,7 @@ from tan.cli import app
 from tan.commands import flash_cmd, probe_cmd
 from tan.core import probe_plan as pp
 from tan.core.jlink_probe import JLinkProbe
+from tan.core import ram_run
 from tan.core.ram_run import preamble
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -36,6 +37,20 @@ def _banner(ap="he", dpidr="0x4C013477"):
     return out + "CPUID register: 0x411FD220\nFound Cortex-M55 r1p0, Little endian.\n"
 
 
+#: tan-cli#1606: the DP-level identify session as JLinkExe V9.74 printed it, bench-captured
+#: on 2026-12-18 (e1m-aen-evk-01, J-Link V13): verbatim, only the DPIDR is substituted.
+BENCH_DP_TRANSCRIPT = (
+    "J-Link>SWDSelect\n"
+    "Select SWD by sending SWD switching sequence.\n"
+    "J-Link>SWDReadDP 0\n"
+    "Read DP register 0 = 0x4C013477\n"
+)
+
+
+def dp_transcript(dpidr="0x4C013477"):
+    return BENCH_DP_TRANSCRIPT.replace("0x4C013477", dpidr)
+
+
 def _dump(addr, words):
     return f"{addr:08X} = " + " ".join(f"{w:08X}" for w in words) + "\n"
 
@@ -44,6 +59,7 @@ class FakeJlink:
     def __init__(self, monkeypatch, *, dpidr="0x4C013477", ap="he", mem=None, itcm_he=ITCM,
                  itcm_local=ITCM):
         self.scripts: list[str] = []
+        self.argvs: list[list[str]] = []
         self.dpidr, self.ap, self.mem = dpidr, ap, mem or {}
         self.itcm_he, self.itcm_local = itcm_he, itcm_local
         monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
@@ -51,8 +67,11 @@ class FakeJlink:
     def _spawn(self, argv, script, capture, timeout, venv_bin=None, workspace=None,
                executable=None, **kw):
         self.scripts.append(script)
+        self.argvs.append(list(argv))
         out = _banner(self.ap, self.dpidr)
-        if "ShowEmuList" in script:
+        if "SWDReadDP" in script:  # the DP-level read prints no attach banner
+            out = dp_transcript(self.dpidr)
+        elif "ShowEmuList" in script:
             out = f"J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link\n"
         elif "mem32 0x0," in script:
             out += _dump(0, self.itcm_local) + _dump(0x58000000, self.itcm_he)
@@ -113,7 +132,8 @@ def codes(issues):
 
 def test_identify_happy_path_matches_the_manifest(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
-    rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env), core="m55_he")
+    rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env), core="m55_he",
+                               attach=True)
     assert rc == 0 and issues == []
     ident = data["identity"]
     assert ident["dpidr"] == "0x4C013477" and ident["expectedDpidr"] == "0x4C013477"
@@ -121,7 +141,124 @@ def test_identify_happy_path_matches_the_manifest(env, monkeypatch):
     assert ident["apAddr"] == "0x00300000" and ident["cpuid"] == "0x411FD220"
     assert ident["core"] == "he" and ident["itcmVerdict"] == "match"
     assert "isolation" in ident and data["writes"] is False
-    assert len(jl.probe_scripts()) == 2
+    assert ident["mode"] == "attach" and ident["mayReset"] is True
+    # tan-cli#1606: the DP-level read, then the attach, then the ITCM corroboration
+    assert len(jl.probe_scripts()) == 3
+
+
+# ── identify: the default DP-level read (tan-cli#1606) ──────────────────────
+
+
+def test_identify_default_reads_the_dpidr_at_dp_level_with_no_attach_or_reset(env, monkeypatch):
+    jl = FakeJlink(monkeypatch)
+    rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env), core="m55_he")
+    assert rc == 0 and codes(issues) == ["probe.core-not-checked"]
+    assert issues[0].severity == "info" and "--attach" in issues[0].message
+    ident = data["identity"]
+    assert ident["dpidr"] == "0x4C013477" and ident["dpidrMatch"] is True
+    assert ident["mode"] == "dp-only" and ident["mayReset"] is False
+    # every field the attach path emits is still present, unfilled
+    assert ident["core"] == ident["apVerdict"] == ident["itcmVerdict"] == "not-checked"
+    assert ident["apAddr"] is None and ident["cpuid"] is None and ident["attached"] is None
+    assert "isolation" in ident and "expectedDpidr" in ident
+    [script] = jl.probe_scripts()
+    # the --probe-usb-path selection's serial still pins the probe
+    assert script == f"SelectEmuBySN {SERIAL}\nsi SWD\nspeed 4000\nSWDSelect\nSWDReadDP 0\nexit\n"
+    verbs = pp.script_verbs(script)
+    assert not set(verbs) & set(pp.ATTACH_VERBS) and not set(verbs) & set(pp.FORBIDDEN_VERBS)
+    assert data["scripts"]["dpidr"][0] == "exec DisableAutoUpdateFW"
+
+
+def test_identify_default_argv_carries_no_device_interface_or_speed(env, monkeypatch):
+    jl = FakeJlink(monkeypatch)
+    _run(env, "identify", build_root=_manifest(env))
+    [argv] = [a for a, s in zip(jl.argvs, jl.scripts) if "SWDReadDP" in s]
+    assert not {"-device", "-if", "-speed", "-AutoConnect"} & set(argv)
+
+
+def test_identify_default_keeps_the_probe_serial_and_speed(env, monkeypatch):
+    jl = FakeJlink(monkeypatch)
+    slices = [("m55_he", f"{{jlink_serial: '{SERIAL}', jlink_speed: 1000}}")]
+    _run(env, "identify", build_root=_manifest(env, slices=slices))
+    assert jl.probe_scripts() == [
+        f"SelectEmuBySN {SERIAL}\nsi SWD\nspeed 1000\nSWDSelect\nSWDReadDP 0\nexit\n"
+    ]
+
+
+def test_identify_default_on_an_e8_he_sends_no_ap_pin(env, monkeypatch):
+    from tan.commands import build_output
+
+    (env / "metadata").mkdir()
+    monkeypatch.setattr(probe_cmd, "resolve_metadata_sdk_root", lambda *_a: env)
+    monkeypatch.setattr(
+        build_output, "read_sdk_som_and_soc", lambda *a, **k: ("alif:ensemble:e8", "V", [], 0, [])
+    )
+    jl = FakeJlink(monkeypatch)
+    _run(env, "identify", build_root=_manifest(env), core="m55_he")
+    assert not any("CORESIGHT" in s or "connect" in s.split() for s in jl.probe_scripts())
+
+
+@pytest.mark.parametrize("value", ["0xFFFFFFFF", "0x00000000", "garbage"])
+def test_identify_default_refuses_a_dp_that_did_not_answer(env, monkeypatch, value):
+    jl = FakeJlink(monkeypatch, dpidr=value)
+    rc, data, issues, _ = _run(env, "identify")
+    assert rc == 1 and codes(issues) == ["probe.dpidr-unread"]
+    assert data["identity"]["dpidr"] is None and len(jl.probe_scripts()) == 1
+
+
+def test_identify_attach_with_a_wrong_board_never_attaches(env, monkeypatch):
+    jl = FakeJlink(monkeypatch, dpidr="0x0BE12477")
+    rc, _d, issues, _ = _run(env, "identify", build_root=_manifest(env), attach=True)
+    assert rc == 1 and codes(issues) == ["probe.dpidr-mismatch"]
+    assert [s for s in jl.probe_scripts() if "connect" in s.split()] == []
+
+
+def test_a_connect_under_reset_fallback_is_reported_not_passed_over(env, monkeypatch):
+    jl = FakeJlink(monkeypatch)
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        out = real(argv, script, *a, **kw)
+        if "connect" in script.split():
+            out = flash_cmd._Outcome(success=True, returncode=0, stdout=(
+                "Failed to attach to CPU. Trying connect under reset.\n" + out.stdout))
+        return out
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    rc, data, issues, _ = _run(env, "identify", core="m55_hp", attach=True)
+    reset = [i for i in issues if i.code == "probe.connect-under-reset"]
+    assert reset and reset[0].severity == "warning" and "nRESET" in reset[0].message
+    assert data["identity"]["mayReset"] is True
+
+
+def test_attach_is_an_identify_option_only(env, monkeypatch):
+    jl = FakeJlink(monkeypatch)
+    rc, _d, issues, _ = _run(env, "read", "0x80010000", "1", attach=True)
+    assert rc != 0 and codes(issues) == ["probe.bad-argument"] and jl.scripts == []
+
+
+@pytest.mark.parametrize("attach,sessions", [(False, ["dpidr"]), (True, ["dpidr", "attach", "coreCheck"])])
+def test_the_saved_transcript_records_each_guard_listing(env, monkeypatch, attach, sessions):
+    """tan-cli#1606 bench finding: the log held only the probe sessions, not the
+    `ShowEmuList` probe-pin verification that ran before each of them."""
+    FakeJlink(monkeypatch)
+    _rc, data, _i, _l = _run(env, "identify", build_root=_manifest(env), core="m55_he",
+                             attach=attach)
+    assert data["guard"]["runsBeforeEachSession"] is True
+    log = open(data["transcriptPath"], encoding="utf-8").read()
+    for label in sessions:
+        head = f"## guard before {label}: ShowEmuList script (exactly as sent)\n"
+        assert head + "exec DisableAutoUpdateFW\nShowEmuList\nexit\n" in log
+        assert log.index(head) < log.index(f"## {label} script (exactly as sent)")
+    assert log.count(f"Serial number: {SERIAL}") == len(sessions)
+
+
+def test_parse_dp_read():
+    assert pp.parse_dp_read(BENCH_DP_TRANSCRIPT) == "0x4C013477"  # the real JLinkExe V9.74 output
+    assert pp.parse_dp_read("Read DP register 0 = 0x4C013477\n") == "0x4C013477"
+    assert pp.parse_dp_read("Found SW-DP with ID 0x4C013477\n") == "0x4C013477"
+    assert pp.parse_dp_read("Read DP register 0 = 0xFFFFFFFF\n") is None
+    assert pp.parse_dp_read("Could not read DP register\n") is None
 
 
 def test_the_schema_version_is_the_string_every_other_command_uses(env, monkeypatch):
@@ -132,7 +269,7 @@ def test_the_schema_version_is_the_string_every_other_command_uses(env, monkeypa
 
 def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
-    _run(env, "identify", build_root=_manifest(env))
+    _run(env, "identify", build_root=_manifest(env), attach=True)
     from tan.core.flash_plan import FlashInputs, flow_d_preflight_script
 
     flash_args = {"jlink_device": "Cortex-M55", "expect_dpidr": "0x4C013477", "jlink_serial": SERIAL}
@@ -140,28 +277,37 @@ def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
         FlashInputs(artefact="x.elf", flash_args=flash_args, core_id="m55_he", sku="S",
                     dry_run=False, force_confirm=False)
     )
-    assert jl.probe_scripts()[0] == shared
+    # tan-cli#1606: the --attach session (after the DP-level read) is the preflight, verbatim
+    assert jl.probe_scripts()[1] == shared
 
 
-def test_identify_flags_a_mismatch_and_runs_no_second_session(env, monkeypatch):
+@pytest.mark.parametrize("attach", [False, True])
+def test_identify_flags_a_mismatch_and_runs_no_second_session(env, monkeypatch, attach):
     jl = FakeJlink(monkeypatch, dpidr="0x0BE12477")
-    rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env), core="m55_he")
+    rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env), core="m55_he",
+                               attach=attach)
     assert rc == 1 and codes(issues) == ["probe.dpidr-mismatch"]
     assert data["identity"]["dpidr"] == "0x0BE12477" and data["identity"]["dpidrMatch"] is False
     assert len(jl.probe_scripts()) == 1  # C: no core-check against the wrong board
 
 
-def test_identify_unread_dpidr_stops_after_session_one(env, monkeypatch):
+@pytest.mark.parametrize("attach", [False, True])
+def test_identify_unread_dpidr_stops_after_session_one(env, monkeypatch, attach):
     jl = FakeJlink(monkeypatch)
     monkeypatch.setattr(jl, "dpidr", "garbage")
-    rc, _d, issues, _ = _run(env, "identify", build_root=_manifest(env), core="m55_he")
+    rc, _d, issues, _ = _run(env, "identify", build_root=_manifest(env), core="m55_he",
+                             attach=attach)
     assert rc == 1 and codes(issues) == ["probe.dpidr-unread"] and len(jl.probe_scripts()) == 1
 
 
 def test_identify_without_a_manifest_says_the_match_was_skipped(env, monkeypatch):
     FakeJlink(monkeypatch)
-    rc, data, issues, _ = _run(env, "identify")
+    rc, data, issues, _ = _run(env, "identify", attach=True)
     assert rc == 0 and codes(issues) == ["probe.itcm-not-checked", "probe.no-manifest"]
+    assert all(i.severity == "info" for i in issues)
+    assert data["identity"]["expectedDpidr"] is None and data["identity"]["dpidrMatch"] is None
+    rc, data, issues, _ = _run(env, "identify")  # tan-cli#1606: the default DP-level read
+    assert rc == 0 and codes(issues) == ["probe.core-not-checked", "probe.no-manifest"]
     assert all(i.severity == "info" for i in issues)
     assert data["identity"]["expectedDpidr"] is None and data["identity"]["dpidrMatch"] is None
 
@@ -170,7 +316,8 @@ def test_identify_without_a_manifest_says_the_match_was_skipped(env, monkeypatch
 def test_identify_reads_the_he_window_only_for_an_he_target(env, monkeypatch, core):
     jl = FakeJlink(monkeypatch, ap="hp")
     slices = [("m55_hp", "{expect_dpidr: '0x4C013477'}")]
-    rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env, slices=slices), core=core)
+    rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env, slices=slices), core=core,
+                               attach=True)
     assert rc == 0, issues
     assert data["identity"]["itcmVerdict"] == "not-checked" and data["identity"]["core"] == "hp"
     assert not any("mem32" in sc for sc in jl.probe_scripts())
@@ -186,7 +333,7 @@ def test_the_itcm_session_follows_the_actual_attach_not_the_claim(env, monkeypat
     jl = FakeJlink(monkeypatch, ap=ap)
     root = _manifest(env)  # one armed HE slice
     got_rc, data, issues, _ = _run(env, "identify", build_root=root,
-                                   core="m55_he" if claim == "core" else None)
+                                   core="m55_he" if claim == "core" else None, attach=True)
     assert not any("mem32" in sc for sc in jl.scripts), jl.scripts
     assert data["identity"]["itcmVerdict"] == "not-checked"
     assert got_rc == rc and codes(issues) == expect_codes
@@ -195,10 +342,10 @@ def test_the_itcm_session_follows_the_actual_attach_not_the_claim(env, monkeypat
 def test_the_skipped_itcm_check_is_explained(env, monkeypatch):
     FakeJlink(monkeypatch, ap="hp")
     slices = [("m55_he", "{jlink_serial: '1'}"), ("m55_hp", "{jlink_serial: '1'}")]
-    _rc, _d, issues, _ = _run(env, "identify", build_root=_manifest(env, slices=slices))
+    _rc, _d, issues, _ = _run(env, "identify", build_root=_manifest(env, slices=slices), attach=True)
     note = [i for i in issues if i.code == "probe.itcm-not-checked"][0]
     assert note.severity == "info" and "--core m55_he" in note.message
-    _rc, _d, issues, _ = _run(env, "identify", core="m55_hp")
+    _rc, _d, issues, _ = _run(env, "identify", core="m55_hp", attach=True)
     assert "m55_hp" in [i for i in issues if i.code == "probe.itcm-not-checked"][0].message
 
 
@@ -211,14 +358,14 @@ def test_the_window_message_is_core_neutral(env, monkeypatch):
 
 def test_identify_he_target_from_the_manifest_slice_runs_the_core_check(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
-    _run(env, "identify", build_root=_manifest(env))  # no --core: the one slice is HE
+    _run(env, "identify", build_root=_manifest(env), attach=True)  # no --core: the one slice is HE
     assert any("mem32 0x0," in sc for sc in jl.probe_scripts())
 
 
 @pytest.mark.parametrize("core,ap", [("m55_he", "hp"), ("m55_hp", "he")])
 def test_identify_with_a_contradicted_core_is_an_error(env, monkeypatch, core, ap):
     FakeJlink(monkeypatch, ap=ap)
-    rc, _d, issues, _ = _run(env, "identify", core=core)
+    rc, _d, issues, _ = _run(env, "identify", core=core, attach=True)
     assert rc == 1 and "probe.core-mismatch" in codes(issues)
 
 
@@ -340,16 +487,36 @@ def test_a_part_number_jlink_device_is_substituted_and_reported(env, monkeypatch
 
 # ── scripts, transcript, envelope ───────────────────────────────────────────
 
-ALLOWED = {"selectemubysn", "si", "speed", "device", "connect", "mem32", "exit", "exec", "showemulist"}
+#: tan-cli#1606 added the two DP-level verbs (`swdselect`, `swdreaddp`) the default
+#: identify sends; both are reads, neither attaches a CPU.
+ALLOWED = {"selectemubysn", "si", "speed", "device", "connect", "mem32", "exit", "exec", "showemulist",
+           "swdselect", "swdreaddp"}
+
+
+def test_probe_does_not_send_the_ram_only_inhibit(env, monkeypatch):
+    """`exec InhibitConnectRetries` belongs to `tan flash --ram` alone (tan-cli#1610)."""
+    jl = FakeJlink(monkeypatch)
+    _run(env, "identify", core="m55_he", build_root=_manifest(env), attach=True)
+    _run(env, "read", "0x80010000", "4")
+    attaching = [s for s in jl.scripts if "connect" in s.split()]
+    assert attaching and not any("InhibitConnectRetries" in s for s in jl.scripts)
+    assert pp.make_preamble("123", 4000, "Cortex-M55", 0x00300000) == [
+        "SelectEmuBySN 123", "si SWD", "speed 4000", "device Cortex-M55",
+        "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000",
+        "exec CORESIGHT_SetIndexAHBAPToUse = 0", "connect",
+    ]
 
 
 def test_no_probe_script_contains_a_mutating_verb(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
     _run(env, "identify", build_root=_manifest(env))
+    _run(env, "identify", build_root=_manifest(env), attach=True)
     _run(env, "read", "0x80010000", "4")
     scripts = jl.scripts[:]
     pre = preamble("123", 4000, "Cortex-M55")
-    scripts += [pp.identity_script(pre), pp.core_script(pre), pp.read_script(pre, 0x80010000, 256)]
+    scripts += [pp.identity_script(pre), pp.core_script(pre), pp.read_script(pre, 0x80010000, 256),
+                pp.dp_script(pre),
+                pp.dp_script(preamble("123", 4000, "Cortex-M55", ap_addr=0x00300000))]
     assert len(scripts) >= 5
     for script in scripts:
         verbs = pp.script_verbs(script)
@@ -472,3 +639,47 @@ def test_a_core_with_no_slice_is_reported_in_the_envelope(env, monkeypatch):
     FakeJlink(monkeypatch, ap="hp")
     rc, _d, issues, _ = _run(env, "read", "0x80010000", "1", core="m55_hp", build_root=_manifest(env))
     assert rc == 0 and codes(issues) == ["probe.no-manifest"] and "no slice" in issues[0].message
+
+
+# tan-cli#1566: the same E8 HE pin as `tan flash --ram`.
+@pytest.mark.parametrize(
+    "silicon, core, pinned",
+    [
+        ("alif:ensemble:e8", "m55_he", True),
+        ("alif:ensemble:e4", "m55_he", False),
+        ("alif:ensemble:e8", "m55_hp", False),
+    ],
+)
+def test_the_he_pin_reaches_probe_only_for_an_e8_he_attach(env, monkeypatch, silicon, core, pinned):
+    from tan.commands import build_output
+
+    (env / "metadata").mkdir()
+    monkeypatch.setattr(probe_cmd, "resolve_metadata_sdk_root", lambda *_a: env)
+    monkeypatch.setattr(
+        build_output, "read_sdk_som_and_soc", lambda *a, **k: (silicon, "V", [], 0, [])
+    )
+    jl = FakeJlink(monkeypatch)
+    slices = [(core, "{jlink_device: Cortex-M55}")]
+    _run(env, "identify", build_root=_manifest(env, slices=slices), core=core, attach=True)
+    pin = "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000"
+    # tan-cli#1606: the pin belongs to the attaching sessions; the DP-level read has no AP
+    dp = [s for s in jl.probe_scripts() if "SWDReadDP" in s]
+    assert len(dp) == 1 and pin not in dp[0]
+    scripts = [s for s in jl.probe_scripts() if "SWDReadDP" not in s]
+    assert scripts and all((pin in s) is pinned for s in scripts)
+    if pinned:  # the pin sits right before `connect`, as in the --ram attach
+        assert all(
+            s.splitlines()[s.splitlines().index("connect") - 2 : s.splitlines().index("connect")]
+            == ram_run.ap_pin_lines(ram_run.HE_AP_ADDR)
+            for s in scripts
+        )
+
+
+def test_build_root_is_the_dir_above_build_as_for_flash(env, monkeypatch):
+    """tan-cli#1589: the `--build-root` value `tan build`/`tan flash` take
+    (manifest at <root>/build/) also finds the manifest here."""
+    _manifest(env)
+    _rc, data, issues, _ = _run(env, "identify", build_root=str(env), core="m55_he")
+    assert data["manifestPresent"] is True
+    assert data["buildRoot"] == str(env / "build")  # where the manifest was found, as flash
+    assert "probe.no-manifest" not in codes(issues)

@@ -321,17 +321,69 @@ def plan_ram_image(
 _SAFE_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
-def preamble(serial: str | None, speed: int, device: str) -> list[str]:
+def ap_pin_lines(ap_addr: int) -> list[str]:
+    """J-Link Commander lines that pin the attach to the AHB-AP at `ap_addr` (tan-cli#1566).
+
+    On the Ensemble E8 (a CoreSight SoC-600 / DPv3 part) J-Link's own AP scan attaches to
+    the FIRST M55 it finds: the HP's 0x00200000 when the resident image keeps the HP
+    powered, the HE's 0x00300000 otherwise. Declaring the AP with its address and making
+    it the AHB-AP to use removes that dependency. `CORESIGHT_SetIndexAHBAPToUse` alone is
+    not enough on DPv3: with a user AP map J-Link skips detection and cannot read an AP
+    whose address it was not given. Bench, E1M-AEN803 (labgrid e1m-aen-evk-01,
+    2026-11-08): Addr=0x00300000 -> `AP[0]: Core found`, CPUID 0x411FD220; the control
+    Addr=0x00200000 with the HP powered off -> `Could not find core`."""
+    if not isinstance(ap_addr, int) or isinstance(ap_addr, bool) or not 0 <= ap_addr <= 0xFFFFFFFF:
+        raise RamRunError(f"AP address {ap_addr!r} is not a 32-bit integer")
+    return [
+        f"exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x{ap_addr:08X}",
+        "exec CORESIGHT_SetIndexAHBAPToUse = 0",
+    ]
+
+
+def preamble(
+    serial: str | None, speed: int, device: str, ap_addr: int | None = None,
+    inhibit_retries: bool = False,
+) -> list[str]:
     """Everything up to and including `connect`, shared by both sessions. `serial` and
     `device` must be plain tokens and `speed` an int, or this refuses -- they are
-    the only free-form values in either script."""
+    the only free-form values in either script. `ap_addr` (optional) pins the attach to
+    that AHB-AP before `connect` (`ap_pin_lines`). `inhibit_retries` (the `--ram` sessions
+    only, tan-cli#1610) sends `exec InhibitConnectRetries = 1` ahead of the pin."""
     if not isinstance(speed, int) or isinstance(speed, bool) or speed <= 0:
         raise RamRunError(f"J-Link speed {speed!r} is not a positive integer")
     for label, value in (("serial", serial), ("device", device)):
         if value is not None and not _SAFE_TOKEN.match(value):
             raise RamRunError(f"the J-Link {label} {value!r} is not a plain token")
     lines = [f"SelectEmuBySN {serial}"] if serial else []
-    return [*lines, "si SWD", f"speed {speed}", f"device {device}", "connect"]
+    pin = ap_pin_lines(ap_addr) if ap_addr is not None else []
+    inhibit = ["exec InhibitConnectRetries = 1"] if inhibit_retries else []
+    return [*lines, "si SWD", f"speed {speed}", f"device {device}", *inhibit, *pin, "connect"]
+
+
+#: Arm v8-M NVIC_ICER0 and NVIC_ICPR0: 16 words each disable and unpend every interrupt.
+_NVIC_CLEAR_BASES = (0xE000E180, 0xE000E280)
+#: Core state a reset used to clear, in this order: SYST_CSR = 0 (SysTick off, so it cannot
+#: pend again), ICSR = PENDSVCLR | PENDSTCLR (the NVIC words do not reach these two), and
+#: MPU_CTRL = 0 (the old regions would judge the new image).
+_CORE_CLEAR_LINES = ("w4 0xE000E010 0x0", "w4 0xE000ED04 0x0A000000", "w4 0xE000ED94 0x0")
+#: Thumb bit set, flags and IT state clear. Sent after `setpc`, as in the bench run; `setpc`
+#: did not change XPSR there, so the order is not critical. It does NOT end an active
+#: exception (alp-sdk#2422), so the IPSR check stays.
+XPSR_LINE = "WReg XPSR 0x01000000"
+
+
+def takeover_lines(image: RamImage) -> list[str]:
+    """What replaces a reset (tan-cli#1610): the previous firmware's stack limits are cleared,
+    or the new image faults on its first push, its interrupts are disabled and unpended, and
+    SysTick and the MPU are off. Secure registers only: tan loads Secure images. Peripherals
+    are NOT touched. `ram_load_check.takeover_problem` requires an answer to every line.
+    PRIMASK is left as it was (often 1): Zephyr clears it when it switches to main."""
+    return [
+        "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
+        "WReg CONTROL_S 0x00000000", f"WReg MSP_S 0x{image.initial_sp:08X}",
+        *(f"w4 0x{base + 4 * i:08X} 0xFFFFFFFF" for base in _NVIC_CLEAR_BASES for i in range(16)),
+        *_CORE_CLEAR_LINES,
+    ]
 
 
 def load_script(
@@ -343,10 +395,12 @@ def load_script(
 ) -> str:
     # Every address below is an `int` rendered with `0x%X`, never a string; the
     # caller passes only a path it staged itself (and already validated).
-    """`connect; halt; loadbin; setpc; go` -- the proven Flow C load session.
-    `loadbin` resets the core and re-reads the vector table (SP); `setpc` enters
-    the reset handler. No MRAM address appears anywhere. `after_go` are extra read-only
-    lines run in the same session once the image is going (`tan.core.ram_watch`).
+    """`connect; halt; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; <XPSR>; go`.
+    Nothing here resets the target: on the E8's M55-HE AIRCR.SYSRESETREQ does not reset the
+    core, so `loadbin`'s implicit reset fell back to the reset pin and lost the HE access
+    port (bench 2026-12-18, tan-cli#1610). `Regs` gives the IPSR and `mem32` the vector table
+    that `ram_load_check.load_problem` checks. No MRAM address appears anywhere. `after_go` are extra
+    read-only lines run in the same session once the image is going (`tan.core.ram_watch`).
 
     `hold_ms > 0` (experimental hold mode, `TAN_FLASH_RAM_HOLD=1`, tan-cli#1372) keeps the
     session open for that long after `go` with a plain `Sleep <ms>`: no halt, no register
@@ -355,7 +409,8 @@ def load_script(
     if any(c in binary_path for c in "\r\n\0"):
         raise RamRunError("the image path carries a control character")
     return "\n".join(
-        [*pre, "halt", f"loadbin {binary_path} 0x{image.base:X}", f"setpc 0x{image.entry:X}", "go", *after_go,
+        [*pre, "halt", "Regs", *takeover_lines(image), f"loadbin {binary_path} 0x{image.base:X}, noreset",
+         f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", XPSR_LINE, "go", *after_go,
          *([f"Sleep {int(hold_ms)}"] if hold_ms > 0 else []), "exit"]
     ) + "\n"
 
@@ -456,18 +511,22 @@ def _window(transcript: str, echo: str) -> str | None:
     return None
 
 
+#: J-Link's line for a `loadbin` whose write failed.
+WRITE_FAILED = "Writing target memory failed"
+
+
 def check_session(transcript: str, *, loadbin: bool) -> str | None:
     """The refusals `ram-run.sh` makes on a session transcript: a connect that
     did not happen, a session that never reached `Script processing
     completed.` (the J-Link process died mid-way -- NOT a reported command
     failure), a `loadbin` that did not say `O.K.`, or a rejected `setpc`/`go`.
+    `tan.core.ram_load_check.load_problem` adds the checks of the `--ram` load script.
 
     For the LOAD session (`loadbin=True`) the transcript must PROVE the load: the
     `loadbin` echo with an `O.K.` after it, a `setpc` echo with nothing but blank
     lines after it, and a `go` echo with at most the memory-map banner after it. A
-    transcript that does not echo them cannot confirm the load -- a STALE image
-    already in ITCM could otherwise boot and be read back as this run's -- so it is
-    refused ("cannot confirm the load"). `None` when the transcript is clean."""
+    transcript without those echoes cannot confirm the load (a STALE image already in
+    ITCM could boot and pass for this run's). `None` when the transcript is clean."""
     for marker in _CONNECT_FAILURES:
         if marker in transcript:
             return f"J-Link reported `{marker}`"
@@ -476,8 +535,13 @@ def check_session(transcript: str, *, loadbin: bool) -> str | None:
             "the J-Link transcript has no 'Script processing completed.' line -- the "
             "process crashed, was killed or was truncated before finishing"
         )
-    if not loadbin:
-        return None
+    return start_problem(transcript) if loadbin else None
+
+
+def start_problem(transcript: str) -> str | None:
+    """Why the transcript does not prove that `loadbin` wrote the image and `setpc` and `go`
+    started it, or `None`: the load-session part of [`check_session`]. Pass J-Link's stdout
+    alone: in a cut transcript, stderr text would read as the answer to the last command."""
     echoes = {
         word: next(
             (ln[len("J-Link>") :] for ln in transcript.splitlines() if ln.startswith(f"J-Link>{word} ")
@@ -493,6 +557,8 @@ def check_session(transcript: str, *, loadbin: bool) -> str | None:
             + ", ".join(missing) + " (expected `J-Link>loadbin ...`, `J-Link>setpc ...`, `J-Link>go`)"
         )
     load = _window(transcript, echoes["loadbin"])
+    if load and WRITE_FAILED.lower() in load.lower():
+        return f"loadbin reported `{WRITE_FAILED}`"  # even next to an `O.K.`
     if load is None or "O.K." not in load.split():
         return "loadbin did not report 'O.K.' -- refusing to treat this as a fresh load"
     bad = _window(transcript, echoes["setpc"])
@@ -506,11 +572,21 @@ def check_session(transcript: str, *, loadbin: bool) -> str | None:
         for ln in go.splitlines()
     ):
         return f"go was rejected: {go.strip()}"
+    # The echo alone does not prove a start: J-Link can be killed right after printing it.
+    after = re.split(r"^J-Link>go\s*$", transcript, maxsplit=1, flags=re.MULTILINE)[-1]
+    if not re.search(r"^(?:J-Link>|Memory map '.*' is active)", after, re.MULTILINE):
+        return "J-Link printed nothing after `go`, so the start is not proven"
     return None
 
 
 _AP_ADDR = re.compile(r"AP\[(\d+)\]\s*\(APAddr\s+(0x[0-9A-Fa-f]+)\)")
 _AP_CORE_FOUND = re.compile(r"AP\[(\d+)\]:\s*Core found")
+#: A user-specified AP map (`ap_pin_lines`, tan-cli#1566) makes J-Link skip its AP scan,
+#: so no `AP[n] (APAddr ...)` line appears; the address comes from the echoed command.
+_AP_PINNED = re.compile(r"CORESIGHT_AddAP\s*=\s*Index=(\d+)\b[^\n]*?\bAddr=(0x[0-9A-Fa-f]+)")
+#: J-Link's banner line proving it accepted the pinned map; without it the echoed
+#: `CORESIGHT_AddAP` is only what tan SENT, not what J-Link used.
+_AP_MAP_ACCEPTED = re.compile(r"AP map detection skipped|User specified AP map")
 _CPUID = re.compile(r"CPUID register:\s*(0x[0-9A-Fa-f]+)")
 _FOUND = re.compile(r"^Found Cortex-M\S*.*$", re.MULTILINE)
 
@@ -531,6 +607,12 @@ def attached_core(transcript: str) -> dict | None:
     transcript names no Core-found AP. More than one distinct Core-found AP is
     reported as `multiple`."""
     addrs = {int(m.group(1)): m.group(2) for m in _AP_ADDR.finditer(transcript)}
+    pinned: set[int] = set()
+    if _AP_MAP_ACCEPTED.search(transcript):
+        for m in _AP_PINNED.finditer(transcript):
+            if int(m.group(1)) not in addrs:
+                addrs[int(m.group(1))] = m.group(2)
+                pinned.add(int(m.group(1)))
     found = [int(m.group(1)) for m in _AP_CORE_FOUND.finditer(transcript)]
     cpuid = _CPUID.search(transcript)
     line = _FOUND.search(transcript)
@@ -545,6 +627,10 @@ def attached_core(transcript: str) -> dict | None:
     }
     if len(ports) > 1:
         out["multiple"] = [addrs.get(p) for p in ports]
+    elif out["apAddr"] is not None:
+        # `pinned`: the address is the one tan wrote, so the HE verdict is true by
+        # construction and the ITCM comparison is the independent identity evidence.
+        out["apAddrSource"] = "pinned" if ports[0] in pinned else "scanned"
     return out
 
 
@@ -609,6 +695,7 @@ RAM_RUN_TROUBLE_MARKERS = (
 def trouble_markers(transcript: str) -> tuple[str, ...]:
     """Every halt/reset-trouble marker present in `transcript`, in marker order."""
     return tuple(m for m in RAM_RUN_TROUBLE_MARKERS if m in transcript)
+
 
 _MEM32_LINE = re.compile(r"^([0-9A-Fa-f]{8}) = ((?:[0-9A-Fa-f]{8}(?:\s+|$))+)$")
 

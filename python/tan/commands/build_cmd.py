@@ -104,8 +104,16 @@ from tan.commands.build.token_substitution import (
     deferred_placeholder_issues,
 )
 from tan.commands.build.workspace_patches import workspace_patch_issues
+from tan.commands.build.zephyr_version import zephyr_version_issues
 from tan.commands.build.toolchain import ToolchainResolution, resolve_toolchain_root
-from tan.core.user_defines import UserDefineError, apply_user_defines, define_pairs, user_defines_problem
+from tan.core.user_defines import (
+    UserDefineError,
+    apply_core_defines,
+    apply_user_defines,
+    define_pairs,
+    parse_core_defines,
+    user_defines_problem,
+)
 from tan.core.board_files import all_topology_boards, unmatched_board_file_messages
 from tan.core.plain_zephyr_plan import board_target_problem, normalise_defines, plain_zephyr_plan
 from tan.core.build_plan import BuildPlan, PlanParseError, parse_build_plan
@@ -1304,6 +1312,8 @@ def _build(
     # already carries its defines in `plain_plan_text`.
     defines: list[str] | None = None,
     define_cores: list[str] | None = None,
+    # tan-cli#1579: `{coreId: [-DNAME=VALUE]}` applied to that slice only.
+    core_defines: dict[str, list[str]] | None = None,
 ) -> tuple[ExitCode, dict, list[Issue]]:
     define_slices: list[str] = []
     if plain_plan_text is not None:
@@ -1322,6 +1332,15 @@ def _build(
             except UserDefineError as err:
                 raise BuildError(err.code, err.message, ExitCode.VALIDATION_FAILURE) from err
             plan = parse_build_plan(text)
+    slice_defines: dict[str, list[str]] = {c: list(defines or []) for c in define_slices}
+    if core_defines:
+        try:
+            text = apply_core_defines(text, core_defines)
+        except UserDefineError as err:
+            raise BuildError(err.code, err.message, ExitCode.VALIDATION_FAILURE) from err
+        plan = parse_build_plan(text)
+        for c, d in core_defines.items():
+            slice_defines[c] = slice_defines.get(c, []) + d
 
     if mode == _MODE_PLAN:
         # Parsed (so a plan that will not load is still refused with its own
@@ -1343,7 +1362,6 @@ def _build(
         plan, demotions = apply_plan_token_substitution(
             plan,
             board_yaml_path=board_yaml,
-            exec_base=build_root,
             sdk_root=sdk_root,
             python=build_python.python,
             toolchain_root=toolchain.root,
@@ -1391,6 +1409,15 @@ def _build(
             "`<project>/build/system-manifest.yaml`, so building elsewhere "
             "would leave them reading a stale or missing manifest",
             ExitCode.RUNTIME_FAILURE,
+        )
+    # tan-cli#1606: SDK west.yml Zephyr pin vs the workspace's zephyr/VERSION, before
+    # anything is written; any MAJOR.MINOR.PATCH skew refuses, an unchecked note rides along.
+    zephyr_issues = zephyr_version_issues(
+        Path(build_root), sdk_root, has_zephyr_slice=any(sl.backend == "zephyr" for sl in plan.slices)
+    ) if mode == _MODE_NATIVE else []
+    if zephyr_issues and zephyr_issues[0].severity == "error":  # at most one issue
+        raise BuildError(
+            "build.zephyr-version-mismatch", zephyr_issues[0].message, ExitCode.RUNTIME_FAILURE
         )
 
     # MATERIALISE only for the demotions (tan-cli#565): `_MODE_NATIVE` already
@@ -1453,7 +1480,7 @@ def _build(
         json_mode=json_mode,
         pristine=pristine,
         slice_refusals=_python_refusals(build_python, demotions, mode),
-        user_defines={c: define_pairs(defines) for c in define_slices} if defines else None,
+        user_defines={c: define_pairs(d) for c, d in slice_defines.items()} or None,
     )
 
     any_failed = any(o.status not in ("succeeded", "skipped") for o in outcomes)
@@ -1504,6 +1531,7 @@ def _build(
     issues.extend(deferred_issues)
     issues.extend(python_issues)
     issues.extend(patch_issues)
+    issues.extend(zephyr_issues)
     # The sdk-switch-pristine wipe (issue #52) must not be stderr-only in
     # JSON mode -- the VS Code extension only ever sees the envelope, not
     # `_stream`'s output. Verbatim oracle codes/severity
@@ -1553,6 +1581,8 @@ def _build(
     }
     if defines and define_slices:
         data["defines"] = {"args": list(defines), "slices": define_slices}
+    if core_defines:
+        data["coreDefines"] = {c: list(d) for c, d in core_defines.items()}
     return exit_code, data, issues
 
 
@@ -1710,6 +1740,15 @@ def build(
         help="Scope -D to the Zephyr slice(s) with this coreId, repeatable "
         "(default: every Zephyr slice).",
     ),
+    core_define: list[str] = typer.Option(
+        None,
+        "--core-define",
+        metavar="CORE:NAME=VALUE",
+        help="A CMake definition for ONE Zephyr slice (its coreId), repeatable, so one "
+        "run can give each core its own -D (`--core-define m55_hp:SHIELD=a "
+        "--core-define m55_he:SHIELD=b`); added after any plain -D (tan-cli#1579). "
+        "Planned (board.yaml) builds only.",
+    ),
     output_format: OutputFormat = typer.Option(OutputFormat.TEXT, "--format", help=FORMAT_HELP),
     pristine: bool = typer.Option(
         False,
@@ -1855,6 +1894,16 @@ def build(
             ExitCode.VALIDATION_FAILURE,
             json_mode,
         )
+    core_defines: dict[str, list[str]] = {}
+    if core_define:
+        if board is not None:
+            _refuse("build.conflicting-flags", "`--core-define` needs a planned build; with "
+                    "`--board` there is one slice, use `-D`.", ExitCode.VALIDATION_FAILURE, json_mode)
+        core_defines, bad = parse_core_defines(core_define)
+        if bad is not None and bad[0] == "build.define-reserved":
+            _refuse("build.define-reserved", bad[1], ExitCode.VALIDATION_FAILURE, json_mode)
+        if bad is not None:
+            _refuse("build.invalid-argument", bad[1], ExitCode.VALIDATION_FAILURE, json_mode)
     plain_plan_text: str | None = None
     # The raw flag, kept before `sdk_root` is reassigned to the RESOLVED root (None
     # for a rejected flag) so the refusal below can name what the caller typed.
@@ -2033,6 +2082,7 @@ def build(
             plain_plan_text=plain_plan_text,
             defines=normalise_defines(define or [])[0],
             define_cores=list(core) if core else None,
+            core_defines=core_defines or None,
         )
     except BuildError as err:
         message = err.message

@@ -451,6 +451,8 @@ _KNOWN_CODE_FORWARDS: frozenset[tuple[str, str]] = frozenset(
         ("tan/commands/kconfig_cmd.py", "code"),  # `Issue(code, ...)` inside `_fail`'s OWN body --
         # `_fail`'s literal `code=` call sites are already caught by the plain
         # `code=` keyword scan above; this is only its internal forward.
+        ("tan/commands/flash_cmd.py", "entry.issue_code"),  # `flash.linux-mtd-*` (tan-cli#1314), the
+        # literals are `code=` keywords in `tan/core/flash_linux_mtd.py`.
         ("tan/commands/flash_cmd.py", "code"),  # `Issue(code, ...)` inside `_error`'s OWN body --
         # `_error` is itself in `_FULL_CODE_CALLABLES`.
         ("tan/commands/image_cmd.py", "n.code"),  # <- _Notice, one per bundle-assembly gap
@@ -810,12 +812,18 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # 36 since tan-cli#1559: `_check_release_sum` and its two warns are gone
         # (the sum is fetched only to explain a mismatch, inside
         # `_report_fetch_failure`'s existing `toolchain-pin-mismatch` warn).
-        expected_calls=36,
+        # 37 since tan-cli#1547: a relocation also warns
+        # `bootstrap.relocated-pins-stale` (registered).
+        expected_calls=37,
         # tan-cli#1296: `bootstrap_patches.py` also calls `log.warn` -- twice,
         # with the `FAILED`/`UNCHECKED` constants (declared below in
         # `_FORWARDER_SUFFIXES`). Without this the new file's emits were
         # invisible to the gate, which scans only the template's own file.
-        also_scan={"tan/commands/bootstrap_patches.py": 2},
+        # tan-cli#1616: `bootstrap_export.py` likewise, once, with its `FAILED`.
+        also_scan={
+            "tan/commands/bootstrap_patches.py": 2,
+            "tan/commands/bootstrap_export.py": 1,
+        },
         sites=1,
     ),
     ("tan/commands/bootstrap_cmd.py", "_refusal"): dict(
@@ -1309,6 +1317,10 @@ _FORWARDER_SUFFIXES: dict[tuple[str, str], dict] = {
     ),
     ("tan/commands/bootstrap_patches.py", "UNCHECKED"): dict(
         suffixes=frozenset({"west-patches-unchecked"}), sites=1
+    ),
+    # tan-cli#1616: `log.warn(FAILED, ...)` in bootstrap_export.py.
+    ("tan/commands/bootstrap_export.py", "FAILED"): dict(
+        suffixes=frozenset({"zephyr-export"}), sites=1
     ),
 }
 

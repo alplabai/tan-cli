@@ -52,7 +52,7 @@ mismatch.)
 
 **Not building from source?** Every version tag publishes a prebuilt archive per
 platform, and `install.sh` / `install.ps1` fetch and verify one for you — see
-the root [`README.md`](../README.md#install). That is the supported path for
+the root [`README.md`](../docs/install.md). That is the supported path for
 someone who just wants the command.
 
 `tan init` needs no alp-sdk checkout: the scaffold templates ship inside `tan`.

@@ -1422,7 +1422,65 @@ from tests.conftest import sdk_root
 #: `scripts/alp_orchestrate/` file moved (`planner_resync.py`: up to date). The
 #: planner oracle re-captured with only `sdkVersion` changed (`0.17.0-rc2` ->
 #: `0.17.0`, all 103 build-plan emits).
-PINNED_SDK_COMMIT = "84132b98a53a9f0e5ef9e7622a38c6d637439873"  # alp-sdk v0.17.0 -- no planner source moved since 7584a356
+#: `84132b98a` -> `65583f78a` (alp-sdk `dev`, v0.18.0 + 42 commits, tan-cli#1569):
+#: eight mirrored files moved (`buildplan.py`, `carveout.py`, `headers.py`,
+#: `kconfig.py`, `loader.py`, `orchestrator.py`, `partition.py`, `secure.py`).
+#: `planner_resync.py` 3-way merged five cleanly; `orchestrator.py` and
+#: `secure.py` (alp-sdk#3033's sysbuild signing-key change) had already been
+#: ported by this same PR, so their merge was a no-op; `loader.py`'s only delta
+#: is a comment (the AEN OPTIGA DNP wording, alp-sdk#2958/#2990), applied by hand
+#: because the bot's merge read tan's own rewording of that line as a conflict.
+#: Behavioural: alp-sdk#3033 (SDK-anchored default MCUboot signing key), #3011
+#: (blocked IPC carve-out warning, unresolved-aperture refusal, OTA west module),
+#: #3046/#2953/#2952 (storage-mounts PARTITION_ID, unrooted --build-root refusal,
+#: RZ/V2N SoC profile default). Planner oracle fully re-captured at this commit
+#: (735 emits over 105 boards) and the scaffold re-vendored (10/10).
+#: `65583f78a` -> `a70eec741` (alp-sdk `dev`, tan-cli#1585 / #1546): NO mirrored
+#: `scripts/alp_orchestrate/` module moved upstream in the range, so every
+#: `PINNED_HASHES` entry below is byte-for-byte unchanged and only the pin
+#: moves. The range holds 21 commits; three touch planner sources (#3081 AEN
+#: HE-only storage/lptimer0, #3080 V2N GD32 TRNG entropy, #3082 EVK hw_rev r3
+#: routes), all in the two hand-port sources audited under
+#: `HAND_PORT_PINNED_SDK_COMMIT`. Ruled out: #3085 (`scripts/flash_backends/
+#: yocto_wic.py`, not in the planner; tan's yocto_wic port is a separate PR),
+#: #3095 (an AEN kconfig fragment, `zephyr/kconfigs/vendor-alif-peripherals.
+#: kconfig`), #3091 (Alif lptimer counter driver), and #3082's
+#: `scripts/gen_board_header.py` (tan has no counterpart); the rest are
+#: backends/drivers/Yocto/CI/fuzz/examples. Planner oracle fully re-captured
+#: (735 emits over 105 boards): only 76 AEN `system-manifest.yaml` files
+#: changed (the storage region's narrowed `accessible_from`), and the scaffold
+#: needed no re-vendor (10/10).
+#:
+#: FORWARD-PORTED without moving this pin (tan-cli#1600, alp-sdk#3155 at
+#: `65b7c5a64`): `sdk_compat.py`'s `family_buildable_revisions()` and
+#: per-revision `board_datecode` resolution, and `loader.py`'s
+#: `_warn_hw_rev_defaulted()` + its `load_board_yaml` call. The next re-sync
+#: past `65b7c5a64` sees both files change; that delta is already here, except
+#: upstream's `from board_designator import ...`, which tan replaces with the
+#: inline hand-port. The tan-cli#1598 re-sync (this pin) deleted
+#: `tests/parity/_hw_rev_default_stderr.py`: every example now sets `hw_rev: r2`.
+#: tan-cli#1593 / #1598 / #1599 re-sync to alp-sdk `bc9411a37` (the parent of
+#: alp-sdk#3163, deliberately: the carrier-hw_rev port is tan-cli#1609 and moves
+#: the pin past it). Ports: #3137 (`camera_enable.py` new module, `cameras.py`,
+#: `buildplan.py` overlay append, `validate.py`, the validator's `enable` checks in
+#: `tan/core/board_validator.py`), #3136 (`zephyr_board.py` routed-UART pinctrl +
+#: `alp-uartN` + flow control, `planner_emit.py` passing `e1m_routes`), the
+#: `loader.py` PSA memory-map raise (#3098), and the rest of the mechanical
+#: mirror (`linux_ownership`/`ownership`/`orchestrator`/`partition`/`kconfig`,
+#: #3107/#3113/#3139). `board_designator.py` graduated from
+#: HAND_PORT_AHEAD_OF_PIN into HAND_PORT_HASHES. Seeded from
+#: `planner_resync.py --to bc9411a37`; the proposal bot PR #1594 targeted
+#: `153c4c8f`, which includes #3163.
+#:
+#: tan-cli#1609 (alp-sdk#3163, carrier `hw_rev:` selector and revision routes) landed on
+#: dev against `a70eec74`; this re-sync moves the pin to alp-sdk#3165's merge `3dd74f6e0`,
+#: which carries it, so the `gen_board_header.py` hand-port row graduated too. The proposal
+#: bot PR #1594 targeted `153c4c8f`; nothing planner-relevant lies between `3dd74f6e0` and it.
+#:
+#: tan-cli#1593 then moved both pins on to alp-sdk `v0.19.0-rc1` (`94725ffb1`): no
+#: `scripts/alp_orchestrate/` file and no tracked hand-port source changed since `3dd74f6e0`
+#: (`planner_resync.py --to 94725ffb1` reports up to date), so no hash moved.
+PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1464,34 +1522,31 @@ PINNED_HASHES: dict[str, str] = {
     "__main__.py": "77b98caf27ba425b888a19f8727683bba23e7c24ebb4b6aa1874e5316a291d27",
     "__init__.py": "c75159718e19d13c64618e6fbe2f475265fa0a9bf727b85cadb4102e80c42d83",
     "aperture.py": "2484931ad03a8f2e72d4f70d860a5b543bde66f1e0bcf10b6db98ecfd999a7fb",
-    "buildplan.py": "17bca79ceeae97f5d2b02a437b181235891eafa661f0693235a99bb2bcacbe7c",
+    "buildplan.py": "d5edf948513e5748777b420a5531c0750f968e1c6e3894588bcdb8eb22087e13",
     "camera_owner.py": "61995f755650ccb1855ef2ea764c1df86925b5337be6eb747da9e248d591801d",
-    "cameras.py": "0e90fcb270a59c24d46c0303319b72f782973b37ea32b50cc98eccadeefc90f5",
-    "carveout.py": "aa3b6d9ef8bafcd7ffe94f2ff1a591b44c8296c3a794f33007883ac963c8c863",
+    "cameras.py": "210c35782017b381e5754abb98373c0db1d052f602212f685d17a61c75a4108e",
+    "carveout.py": "92f48ed55a469120c4a434efd62d25b6307e02438e5d35d6b7950a45234d6371",
     "cli.py": "b2d9e82d62c5dd1668d4d893e148fb66efc50825b465c8f8385f9bf668572419",
-    "headers.py": "8fdfde5abdd9b8eafbc71e180f3c7843f5f6ff913b1dc5ef113304c2218ff573",
-    "kconfig.py": "564c5f51dfa4b5ed4bdf3abbdb00c051c29e26005c32bf4ff1f5073ebe1a7551",
+    "headers.py": "243de94b61177571831aadb1fbdeed8888568a89d18ec6d96ae94d12b2a1cb97",
+    "kconfig.py": "50c150462f31a8c2a4f224c45bb35cd822663554efee511391c3511e4bf826d2",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
-    "linux_ownership.py": "6545d851e8520e576d896608bfebcef74631b320284f50973d4de32e774135aa",
-    # alp-sdk#2762 changes upstream loader.py (~lines 1405-1413: refuses
-    # `diagnostics.link` != auto). The re-sync that took it (#1394) did NOT port
-    # that refusal: tan's `link_target.apply_link_target` (called at the end of
-    # tan's `load_board_yaml`) replaces it with the real HE-only feature.
-    "loader.py": "c4b1bfda8d1a8df7dc8eb994887a3a3b8a0d759dcda91fb9a47535db859e22b0",
+    "linux_ownership.py": "7a393898eeb589713786ea8cd70cfc651b8f354c037da0d862016655a8f9ad3c",
+    "loader.py": "02e57905a74c70d9b0cecb7349e64b4b50f6440355564a9bebe48e82928e329b",
     "manifest.py": "6038b392d96a15a889a28d6b1b6760f93473f2935605ce86baf4eadce43bd413",
     "memory.py": "6f47dfbe3dd3873afbba3b6736c1c43c3273fc2ff7fb0700a93fa2ff713c26f8",
     "memregion.py": "45d10e7ac94b0febbcf66df70324eb7b9a6fcc0dd09617d3de5aefc65b7c4879",
     "models.py": "76026caf0b0d2da8efbdeba0f5e3564580841a829f9b152c023b8b4bae4f2a86",
-    "orchestrator.py": "d4f6b83d85132a6f5a954104779294dd111771be24028239b7e96caeee1541d7",
-    "ownership.py": "b4738efacd19f2d833b1adef38e375bc50017c279cc4069b744d0496304efb8b",
-    "partition.py": "837fb76f6a7fe288c863541c98ddcbf1af5ca206f051922d12db06a8670025d8",
+    "orchestrator.py": "c8ef29e62395ba55fbfb78828413369bae5906e0fcfb41d5d5d16789d3e876d8",
+    "ownership.py": "8e451fe9e0dc20eceda10da11f9c405b1b1e15bbab58fad5180b9183670f63e9",
+    "partition.py": "aa2dcadafd299be74493ec835877e1925faf51f8b0614557118999849517ed53",
     "paths.py": "a2d8b74570f88ad223d797d6428a58fc3851dad6bb9a1ae2c2aa109db789bc93",
-    "sdk_compat.py": "255494c4397912d800ab695a48ff35b9ab9233bc8c5136893cc39488ee6234c3",
-    "secure.py": "f804a5e7419c761698667449f527a920735a691b3864e97ea87fc3bf74a711ff",
-    "slugs.py": "4e914a71468ec41529a970783f29501d1ec387ad748fc792cb6dfb53b9818adb",
+    "sdk_compat.py": "d83dd6125bb6b6e4703b6a7142e8bb2a1492a3cb6575cb96a8a9c611e7ea0f96",
+    "secure.py": "d3725750cf20d4bcb9a3f7e5916a08307c3c28a4d6b3c9e4d104be187a68826d",
+    "slugs.py": "58517401953cbf615ae9a27e80b162bf46df124d55237fea56192596ae5c7846",
     "topology.py": "3cf04e3d3be3c924b25defc1be16a2a5074cd94352dc1b7c0bf7c3709a401e5a",
-    "validate.py": "0981ca5a07d5dc5845bbcd13c4f00534285490e52ab2ef8fd8022188b8a850e6",
+    "validate.py": "20e93f8ad1788dae2739d3dbc654af832d8b1cb31478ffccad4f6c355cc3e687",
+    "camera_enable.py": "6d8b60e98dc7c58dbf326f2114bf5c1ec54d87bf84d86bd4fdecf08dfa2ef2a1",
 }
 
 #: alp-sdk commit the SDK-SIDE SOURCE FILES in HAND_PORT_HASHES were last
@@ -2504,7 +2559,38 @@ PINNED_HASHES: dict[str, str] = {
 #: AUDIT `7584a3562` -> `84132b98a` (alp-sdk `v0.17.0`, tan-cli#1258): no hand-port
 #: source moved; hashes unchanged. The range's two `scripts/*.py` edits
 #: (`check_cross_platform.py`, `select_aen_twister.py`) are SDK-only gates.
-HAND_PORT_PINNED_SDK_COMMIT = "84132b98a53a9f0e5ef9e7622a38c6d637439873"  # alp-sdk v0.17.0 -- no hand-port source moved
+#: AUDIT `84132b98a` -> `65583f78a` (tan-cli#1569): two hand-port sources moved,
+#: both ported by hand into the modules the table names.
+#: `scripts/gen_zephyr_board.py` -> `tan/planner/zephyr_board.py`: the AEN
+#: SRAM0 bounds/overlap check for RAM-class `memory_map` rows (`sram_ipc`), the
+#: CMSDK watchdog dtsi include on E4/E8, the `&gpioN` status-okay block for
+#: SoM power-domain pads, and the V2N OpenAMP tail's `ipc0` (`alp,ipc-v2n-rpmsg`)
+#: node replacing `mbox_consumer`. `scripts/alp_project_emit/west_libs.py` ->
+#: `tan/planner/project_emit/west_libs.py`: Mender is now a standalone west
+#: project (`_OTA_PROVIDER_WEST_PROJECTS`), never a `name-allowlist` entry.
+#: Verified, not assumed: the planner oracle re-captured at this commit passes
+#: byte-for-byte against tan's own emit under `tests/parity/`.
+#: AUDIT `65583f78a` -> `a70eec741` (tan-cli#1585): two hand-port sources moved,
+#: both ported by hand and each pinned by a test in
+#: `tests/planner/test_resync_alp_sdk_a70eec74.py`.
+#: `scripts/gen_zephyr_board.py` -> `tan/planner/zephyr_board.py`: an AEN
+#: `storage` partition whose `memory_map` region excludes the core
+#: (`accessible_from`) is kept but emitted `status = "disabled"`
+#: (`_aen_unowned_partitions`, only on disjoint-slot0 layouts); E8 boards emit
+#: `&lptimer0 { status = "disabled"; }` (per-app timer); E8 M55-HE boards
+#: include `alif/ensemble_e8_he_peripherals.dtsi`; the V2N CM33 tree chooses
+#: `zephyr,entropy = &gd32_trng` and declares the `alp,gd32-trng` node (#2951).
+#: `scripts/alp_project_emit/dts.py` -> `tan/planner/project_emit/dts.py`:
+#: `_parse_board_macros` drops `#ifdef ALP_<BOARD>_HW_REV_<REV>` ... `#endif`
+#: blocks so only the un-guarded base routes are read.
+#:
+#: KNOWN DELIBERATE DIVERGENCE (tan-cli#1593): upstream's `_aen_routed_uart_pins`
+#: in `scripts/gen_zephyr_board.py` reads `aen/uart-flow-control.yaml` for every
+#: routed UART; tan's `_aen_uart_flow_control` reads it only when a route sets
+#: `rts_pad`/`cts_pad`. alp-sdk v0.18.0 does not ship the file, and the stock
+#: `e1m-evk` preset routes UART1, so reading it always broke that released SDK.
+#: With the file present the output is byte-identical. Keep this on a re-sync.
+HAND_PORT_PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 hand-ports
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
@@ -2572,29 +2658,25 @@ HAND_PORT_PINNED_SDK_COMMIT = "84132b98a53a9f0e5ef9e7622a38c6d637439873"  # alp-
 #: is in `HAND_PORT_SOURCES` below; `test_hand_port_tan_side.py`'s
 #: `HAND_PORT_TAN_SIDE` is where their tan files are named.
 HAND_PORT_HASHES: dict[str, str] = {
-    "scripts/gen_zephyr_board.py": "d416fcabf1c737b7244918bafab2c570a73efe1de8bafd98ceab1ea7f94bbc3c",
+    "scripts/gen_zephyr_board.py": "094823d38e02331644d0902ba6a8295f18e9e4c262e4b9df53c954decdc3377e",
     "scripts/sentinels.py": "54c0b5c4211a638f1a6141340e76b2bc7e32935b8c61ba5e8948e2da1ab81d9c",
     "scripts/whole_device_alias.py": "a38abb18da876dfcb95edf7332a2a057bcf16da524f2fa9b7b367a00222756f5",
     "scripts/alp_project_loader.py": "9e879cbc0b6333af2f1b7febae957dfb1db2b55d3751dd4498f2397651a4fa09",
     "scripts/alp_template.py": "d700c9a7a0039f3fa3b2f0a7d2ce410a647301d3261ee6140118f416b6ea2b35",
     "scripts/alp_project_emit/__init__.py": "e8d8d4ed3ecc3f2fa1b74d4f8f7dd517f2dda3b6739a1c379ed0dfe63a15e16a",
-    "scripts/alp_project_emit/bom_netlist.py": "d2ccef0b4453aede2119cf9af1de7c1f97f2780f7cf1ec7e9b717aafaa8e32f8",
-    "scripts/alp_project_emit/dts.py": "cb6d4278e2fc886a23c28f2ef30b4ae9714738071219f7c29cbccbbeb1bc1782",
+    "scripts/alp_project_emit/bom_netlist.py": "bf9082ae8255b68ace7aaaeb8af9bf7960a1af378fc54e6a0e0deae0fad697b6",
+    "scripts/alp_project_emit/dts.py": "bd0bf5c273ded44f91e5bd3937334f17b23455c4e8600fc64792681f6c00e1ab",
     "scripts/alp_project_emit/hw_info.py": "32704dc96f2e07f1dd4e5d409c14340eb6a8169dbb52f6110cfa6501e1ba6b4f",
     "scripts/alp_project_emit/native_sim.py": "e722349beee38bdf90156edf537e2a3bd93a7865bb1a42a18a03e32d84ae42ca",
-    "scripts/alp_project_emit/west_libs.py": "04c31b53ef9198a08faa2f0c2222a6dfc9fbcbf0ecb6deaafc7e064567354e44",
+    "scripts/alp_project_emit/west_libs.py": "3f23a5f3149c823f246a63117eb4912f05060fad958b231b578b8b73dcb1cbff",
     "scripts/alp_cli/diagnostic_format.py": "4008a7e362c0e3260653c78de377e686387ccdd91618d7cecbc859e21990c45c",
-    "scripts/alp_cli/validator.py": "ce44ba907c411f763e39b07c168f959dd4455da20d3ffba9f8c28eaa5a1f810d",
-    # tan-cli#270: `tan validate` runs these four IN-PROCESS now instead of
-    # spawning the SDK's script. `validator.py` above was already pinned for the
-    # two schema helpers `tan/planner/loader.py` copied; it is now ALSO the source
-    # of `tan/core/board_validator{,_schema,_compat}.py`. Byte-identical at
-    # `HAND_PORT_PINNED_SDK_COMMIT` and at alp-sdk `origin/dev` `4c7d2d34`
-    # (the commit the port was cut from; verified by hashing both).
+    "scripts/alp_cli/validator.py": "f1fbe696f7d7f07d96daf2192c26aa440b0f3d43a9d8a3229ad459877642e439",
     "scripts/alp_cli/diagnostic.py": "6a96eb120d73640196cefbd30d13e40a515d00d11368e440123594189cd16d96",
     "scripts/alp_cli/yaml_pos.py": "c83580d86a8f2bc575e20b44f4893847a6a08f765774861f2d29a8bd61ae5b74",
     "scripts/validate_board_yaml.py": "91e06880f068447f98a2c68f1ffb4b6da29c18d2fcadfa0232d982e6612557d4",
-    "scripts/alp_project.py": "c505f9dfad7557715929cbe190830fe21268695891b637b28752c0de65389afd",
+    "scripts/alp_project.py": "556900352273fa4e60f076bdfedc94ffe305f7a1d704d87df00f97621f6d5f67",
+    "scripts/board_designator.py": "139c673653f7e332776069855999cc9ae7346f7c9316e0e48ecfeb69b8bdd813",
+    "scripts/gen_board_header.py": "3ee9ac1694fc3e38ec440138ede9df337b7288ccc7a89edc7a7121d0f920415d",
 }
 
 #: `tan/planner/`-relative path -> the alp-sdk-relative source path it was
@@ -2632,6 +2714,88 @@ HAND_PORT_SOURCES: dict[str, str] = {
     # rather than joining this bundle.
     "strict_loaders.py": "scripts/strict_loaders.py",
 }
+
+#: Hand-port sources ported AHEAD of HAND_PORT_PINNED_SDK_COMMIT: alp-sdk-
+#: relative path -> (the alp-sdk commit the port was audited against, the
+#: file's sha256 there). A file only goes in HAND_PORT_HASHES once the pin
+#: reaches a commit that has it -- before that, the pinned checkout has no such
+#: file, so a HAND_PORT_HASHES row would red the hand-port test and make
+#: `planner_resync.py` refuse the whole run ("absent" at the pin).
+#:
+#: Currently empty: `scripts/board_designator.py` (alp-sdk#3155, tan-cli#1600)
+#: and `scripts/gen_board_header.py` (alp-sdk#3163, tan-cli#1601 / #1609) both
+#: graduated into HAND_PORT_HASHES when the pin reached `3dd74f6e0`. Both are
+#: hand-ported INTO `tan/planner/sdk_compat.py` (no tan file of their own, so
+#: no HAND_PORT_SOURCES row).
+#:
+#: `test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them` reds
+#: as soon as the bound HAND_PORT checkout carries one of these files (or, for
+#: a file in HAND_PORT_AHEAD_OF_PIN_BASE, a version other than the pinned
+#: one), so the pin move cannot leave it untracked.
+HAND_PORT_AHEAD_OF_PIN: dict[str, tuple[str, str]] = {
+}
+
+#: HAND_PORT_AHEAD_OF_PIN sources that ALREADY exist at
+#: HAND_PORT_PINNED_SDK_COMMIT: path -> (the pin the hash was taken at, the
+#: file's sha256 there). While HAND_PORT_PINNED_SDK_COMMIT is still that pin
+#: and the bound checkout carries exactly this version, the pin has not
+#: reached the port and the graduation test passes; any other version means
+#: the pin moved. The skip is keyed on the pin too, so an upstream that later
+#: restores the old bytes cannot hide a moved pin. Delete the row when its
+#: source graduates.
+HAND_PORT_AHEAD_OF_PIN_BASE: dict[str, tuple[str, str]] = {
+}
+
+
+def test_ahead_of_pin_base_rows_are_ahead_of_pin_sources():
+    stray = set(HAND_PORT_AHEAD_OF_PIN_BASE) - set(HAND_PORT_AHEAD_OF_PIN)
+    assert not stray, (
+        f"{sorted(stray)} in HAND_PORT_AHEAD_OF_PIN_BASE but not in "
+        "HAND_PORT_AHEAD_OF_PIN; drop the stale row."
+    )
+
+
+def test_hand_ports_ahead_of_the_pin_are_not_also_pinned():
+    """A source is either ahead of the pin or pinned, never both."""
+    both = set(HAND_PORT_AHEAD_OF_PIN) & set(HAND_PORT_HASHES)
+    assert not both, (
+        f"{sorted(both)} is in HAND_PORT_HASHES and HAND_PORT_AHEAD_OF_PIN. "
+        "Drop it from HAND_PORT_AHEAD_OF_PIN once the pin reaches it."
+    )
+
+
+def test_hand_ports_ahead_of_the_pin_graduate_when_the_pin_reaches_them():
+    """Once HAND_PORT_PINNED_SDK_COMMIT reaches a commit that has a source in
+    HAND_PORT_AHEAD_OF_PIN, the source must move into HAND_PORT_HASHES -- and
+    if it changed since the recorded audit, the delta must be ported first.
+    Reads the same root as the hand-port test; skips without it."""
+    root = _hand_port_sdk_root()
+    reached: list[str] = []
+    for rel_path, (audited_at, audited_hash) in HAND_PORT_AHEAD_OF_PIN.items():
+        upstream = root / rel_path
+        if not upstream.is_file():
+            continue
+        current_hash = hashlib.sha256(upstream.read_bytes()).hexdigest()
+        if HAND_PORT_AHEAD_OF_PIN_BASE.get(rel_path) == (
+                HAND_PORT_PINNED_SDK_COMMIT, current_hash):
+            continue  # same pin, same pinned bytes: the pin has not moved
+        if current_hash == audited_hash:
+            reached.append(
+                f"{rel_path}: unchanged since {audited_at[:9]} -- move it into "
+                f"HAND_PORT_HASHES as {audited_hash} and drop it from "
+                "HAND_PORT_AHEAD_OF_PIN"
+            )
+        else:
+            reached.append(
+                f"{rel_path}: sha256 {current_hash} != {audited_hash} audited at "
+                f"{audited_at[:9]} -- port the delta, then move it into "
+                "HAND_PORT_HASHES with the new hash"
+            )
+    assert not reached, (
+        "the bound HAND_PORT checkout (HAND_PORT_PINNED_SDK_COMMIT "
+        f"{HAND_PORT_PINNED_SDK_COMMIT}) now carries hand-port source(s) "
+        "tracked only as ahead of the pin:\n  " + "\n  ".join(reached)
+    )
 
 
 def test_hand_port_sources_declares_its_one_strict_loaders_exception():

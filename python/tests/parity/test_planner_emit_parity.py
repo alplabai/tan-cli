@@ -739,7 +739,7 @@ def _tan_generate(args: list[str], destination: Path,
         check=False,
     )
     assert proc.returncode == 0, f"tan generate {args} -> {proc.returncode}: {proc.stdout}{proc.stderr}"
-    assert proc.stderr.strip() == "", f"stderr must stay empty under --format json: {proc.stderr}"
+    assert proc.stderr.strip() == "", f"stderr must be empty under --format json: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())  # exactly one document
     assert envelope["issues"] == [], envelope["issues"]
     # `--output` writes a FILE; the artefact must never also be on stdout.
@@ -918,7 +918,7 @@ def _tan_generate_tree(args: list[str], destination: Path,
     )
     assert proc.returncode == 0, (
         f"tan generate {args} -> {proc.returncode}: {proc.stdout}{proc.stderr}")
-    assert proc.stderr.strip() == "", f"stderr must stay empty: {proc.stderr}"
+    assert proc.stderr.strip() == "", f"stderr must be empty: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())
     assert envelope["issues"] == [], envelope["issues"]
     assert envelope["data"]["written"] == [str(destination)]
@@ -1736,7 +1736,7 @@ def _tan_generate_failing(args: list[str], destination: Path,
         check=False,
     )
     assert proc.returncode != 0, f"expected a refusal, got 0: {proc.stdout}"
-    assert proc.stderr.strip() == "", f"stderr must stay empty: {proc.stderr}"
+    assert proc.stderr.strip() == "", f"stderr must be empty: {proc.stderr}"
     envelope = json.loads(proc.stdout.strip())  # a traceback would not parse
     assert envelope["issues"], "a refusal with no issue is unreportable"
     return envelope
@@ -2172,7 +2172,8 @@ def test_a_missing_board_header_is_a_coded_envelope(tmp_path):
         check=False,
     )
     assert proc.returncode != 0, proc.stdout
-    assert proc.stderr.strip() == "", proc.stderr
+    assert proc.stderr.strip() == "", (
+        f"stderr must be empty: {proc.stderr}")
     envelope = json.loads(proc.stdout.strip())
     assert envelope["issues"][0]["code"] == "generate.emit-failed", envelope["issues"]
     assert "board header" in envelope["issues"][0]["message"], envelope["issues"]
