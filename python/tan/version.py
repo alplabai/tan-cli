@@ -149,4 +149,18 @@
 # neither that release nor that pre-release number, only that both sort above
 # it in SemVer and PEP 440 alike. CHANGELOG home is `## [0.8.1] — Unreleased`,
 # per `release_target()`.
-TAN_VERSION = "0.8.1-rc1.dev0"
+#
+# 0.9.0-rc1 RELEASE BUMP (2026-12-18). The `.dev0` tail comes off and the minor
+# moves: four additive features landed since `v0.8.0` (the `linux_mtd` backend,
+# `--core-define`, the V2N/V2M SPI/I3C instances, per-revision
+# `board_datecode`). A pre-release because the planner and the bootstrap pins
+# moved to alp-sdk `v0.19.0-rc1` (Zephyr v4.5.0).
+#
+# v0.9.0-rc1 published 2026-12-19 (tan-cli#770's automated post-release bump):
+# the development line still carried the published tag's exact version, the
+# state `version_check.py --not-released` exists to refuse. TAN_VERSION moves
+# to `0.9.0-rc2.dev0` -- a `.devN` tail on the next pre-release -- which
+# promises neither that release nor that pre-release number, only that both
+# sort above it in SemVer and PEP 440 alike. CHANGELOG home is `## [0.9.0] —
+# Unreleased`, per `release_target()`.
+TAN_VERSION = "0.9.0-rc2.dev0"
