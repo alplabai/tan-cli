@@ -58,6 +58,11 @@ subprocess and arrive as an exit code now propagates into this process, and
 `tan.planner.loader` reports a missing dependency by calling `sys.exit` -- a
 `SystemExit`, which no `except Exception` would stop.
 
+**board.yaml is validated before the first write** (tan-cli#1618), for the same
+targets `alp_project.py` validates it for: a board `tan validate` refuses is
+refused here with the same `validate.*` issues at exit 2 and nothing is written.
+See `tan.commands.generate_validation`.
+
 Exit codes, verbatim from the oracle: missing board / unresolved SDK / bad
 target / unresolvable SKU are ValidationFailure (2); a too-old interpreter is
 RuntimeFailure (1); any target whose emit failed is WriteFailure (3), as is
@@ -103,6 +108,7 @@ import typer
 # which interpreter name the SDK's own scripts run under -- a PATH name, never
 # `sys.executable`, which is `tan` itself once PyInstaller has frozen it.
 from tan import planner_emit
+from tan.commands.generate_validation import judge_board
 from tan.commands.sdk_cmd import NO_SDK_NEXT_STEPS
 from tan.core.sdk_discovery import with_sdk_search
 from tan.commands.doctor_cmd import probe, resolve_manifest_python_floor
@@ -262,6 +268,15 @@ class GenerateError(Exception):
         self.message = message
         self.exit_code = exit_code
         self.extra_issues = extra_issues
+
+
+class BoardRefusedError(Exception):
+    """The validator refused board.yaml (tan-cli#1618). Carries the whole
+    `issues[]`: one refusal here is as many issues as the validator found."""
+
+    def __init__(self, issues: list[Issue]) -> None:
+        super().__init__("board.yaml was refused by the validator")
+        self.issues = issues
 
 
 def zephyr_board_dir_name(sku: str, core_id: str) -> str | None:
@@ -1316,6 +1331,12 @@ def generate(
                     )
                 )
 
+        # tan-cli#1618: the validator gate, after the argument guards and ahead
+        # of everything that writes (see `generate_validation`).
+        gate = judge_board(board_path, resolved_sdk, engine)
+        if gate.refusal:
+            raise BoardRefusedError([*issues, *gate.refusal])
+
         # LAST of the guards, because it is the only one that WRITES: it creates
         # the parent directory (and, for `zephyr-board`, the output directory
         # itself). Running it earlier would leave strays behind for a run the
@@ -1394,6 +1415,8 @@ def generate(
         # violation) and this code (info, nothing was checked).
         for note in dict.fromkeys(schema_skip_advisories):
             issues.append(Issue("generate.metadata-schema-unchecked", "info", note))
+        if gate.notice is not None:
+            issues.append(gate.notice)
 
         # APPENDED, after the per-target issues: what the user asked for comes
         # first and this is context about how it ran. Never omitted, though --
@@ -1421,6 +1444,15 @@ def generate(
             issues.append(divergence)
     except GenerateError as err:
         refuse(err)
+        return
+    except BoardRefusedError as err:
+        finish(
+            targets=(),
+            written=[],
+            failed=[],
+            issues=err.issues,
+            exit_code=ExitCode.VALIDATION_FAILURE,
+        )
         return
     except Exception as err:  # noqa: BLE001 -- the backstop; see the module docstring
         # `typer.Exit` cannot reach here: it is raised only from `_finish`,

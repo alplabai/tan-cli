@@ -8,7 +8,9 @@ status, a stdout and a stderr -- so `tan.commands.validate_cmd` feeds it through
 the SAME `analyze_validator_output` it always fed a spawned script's output
 through, and the exit-code map, the issue codes and the envelope shape do not
 move. `tests/parity/test_board_validator_parity.py` runs both engines over a
-fixture corpus and asserts the three values are identical.
+fixture corpus and asserts the three values are identical. One deliberate
+exception: where the script dies on a wrong type its schema pass already
+reported, this returns that finding (tan-cli#1618).
 
 Two stages, as in the script:
 
@@ -29,8 +31,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from tan.core.board_diagnostic import render
+from tan.core.board_diagnostic import DiagnosticCollector, render
 from tan.core.board_validator import PlannerFacts, validate_board_yaml
+from tan.core.link_refusal import refusal_code
 
 #: The script's own exit statuses (`validate_board_yaml.py`), unchanged.
 EXIT_SDK_REVISION_UNSUPPORTED = 3
@@ -45,6 +48,9 @@ class ValidatorRun:
     status: int
     stdout: str
     stderr: str
+    #: A `diagnostics.link: itcm` refusal's own `build.link-itcm-*` code, which
+    #: the rendered text does not carry (tan-cli#1350).
+    link_code: str | None = None
 
 
 def _traceback_stderr(exc: BaseException) -> str:
@@ -59,13 +65,23 @@ def _traceback_stderr(exc: BaseException) -> str:
 
 def run_board_validator(board_path: str, sdk_root: Path) -> ValidatorRun:
     """Validate *board_path* against the metadata of the SDK at *sdk_root*."""
+    return _guarded(board_path, sdk_root, load=True)
+
+
+def run_board_diagnostics(board_path: str, sdk_root: Path) -> ValidatorRun:
+    """Stage 1 alone: what alp-sdk's `alp_project._validate_and_load` runs, for
+    the emits there that never call `load_board_yaml` (tan-cli#1618)."""
+    return _guarded(board_path, sdk_root, load=False)
+
+
+def _guarded(board_path: str, sdk_root: Path, *, load: bool) -> ValidatorRun:
     try:
-        return _run(board_path, Path(sdk_root))
+        return _run(board_path, Path(sdk_root), load=load)
     except Exception as exc:  # the script's uncaught-exception exit 1
         return ValidatorRun(1, "", _traceback_stderr(exc))
 
 
-def _run(board_path: str, sdk_root: Path) -> ValidatorRun:
+def _run(board_path: str, sdk_root: Path, *, load: bool) -> ValidatorRun:
     path = Path(board_path)
     if not path.is_file():
         return ValidatorRun(1, "", f"FAIL {path}: file not found\n")
@@ -84,24 +100,35 @@ def _run(board_path: str, sdk_root: Path) -> ValidatorRun:
     from tan.planner.sdk_compat import board_rev_routes
     from tan.planner.slugs import _BLOCK_SLUGS
 
-    collector = validate_board_yaml(
-        path,
-        metadata_root=sdk_root / "metadata",
-        facts=PlannerFacts(
-            repo_root=sdk_root,
-            block_slugs=_BLOCK_SLUGS,
-            plan_cameras=plan_cameras,
-            resolve_cores=resolve_cores,
-            camera_enable=camera_enable,
-            board_rev_routes=board_rev_routes,
-        ),
-    )
+    collector = DiagnosticCollector()
+    try:
+        validate_board_yaml(
+            path,
+            metadata_root=sdk_root / "metadata",
+            facts=PlannerFacts(
+                repo_root=sdk_root,
+                block_slugs=_BLOCK_SLUGS,
+                plan_cameras=plan_cameras,
+                resolve_cores=resolve_cores,
+                camera_enable=camera_enable,
+                board_rev_routes=board_rev_routes,
+            ),
+            collector=collector,
+        )
+    except Exception:
+        # A wrong type the schema pass already reported (`i2c: [X]`) can crash a
+        # later pass. The finding is the answer, not the crash (tan-cli#1618);
+        # the script has no such rescue and dies with its traceback.
+        if not collector.has_errors():
+            raise
     stderr = "".join(
         render(diag, source_text=source_text, color=False) + "\n"
         for diag in collector
     )
     if collector.has_errors():
         return ValidatorRun(1, "", stderr)
+    if not load:
+        return ValidatorRun(0, "", stderr)
 
     from tan.planner import (
         OrchestratorError,
@@ -126,7 +153,9 @@ def _run(board_path: str, sdk_root: Path) -> ValidatorRun:
             EXIT_SDK_REVISION_UNSUPPORTED, "", f"{stderr}FAIL sdk-compat: {exc}\n"
         )
     except OrchestratorError as exc:
-        return ValidatorRun(1, "", f"{stderr}FAIL consistency: {exc}\n")
+        return ValidatorRun(
+            1, "", f"{stderr}FAIL consistency: {exc}\n", refusal_code(exc)
+        )
 
     warnings = sum(1 for diag in collector if diag.severity == "warning")
     verdict = f"{path}: clean ({warnings} warning(s))" if warnings else f"{path}: clean"

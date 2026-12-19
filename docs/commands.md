@@ -26,6 +26,14 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Explain a template or generation target | `tan explain` |
 | Show help | `tan <command> --help` |
 
+`tan generate` checks `board.yaml` first. If the board is wrong, it exits 2 with
+the diagnostics `tan validate` reports and writes nothing. The targets
+`ipc-contract-h` and `os-topology` skip this check, and `carrier-netlist` and
+`composed-route-table` run only its first stage. If the check cannot run on your
+alp-sdk, the files are still generated, with the warning
+`generate.board-not-validated`. Validator warnings are not shown; run
+`tan validate` for those.
+
 When a project's `build/system-manifest.yaml` names more than one debug
 target class (e.g. a `yocto` A-cluster slice beside a `zephyr` M-core slice),
 `debug-config` exits 2 with `debug-config.target-kind-ambiguous`; pass
