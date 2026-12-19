@@ -217,7 +217,7 @@ def test_a_planner_that_fails_on_the_same_sdk_keeps_its_answer_and_the_warning(r
         "build.plan-unavailable", "build.board-not-validated",
     ]
     # The planner refused, so the warning must not claim the board is unjudged.
-    assert "any refusal reported with this one comes from planning" in env["issues"][1]["message"]
+    assert "any error reported with this one comes from a later step" in env["issues"][1]["message"]
 
 
 @pytest.mark.parametrize("command", ["build", "run"])

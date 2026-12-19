@@ -96,11 +96,12 @@ def _without_the_itcm_refusal(result: Any, clean: str) -> Any:
 
 
 def _not_validated(cause: str) -> Issue:
-    # Not "not a verdict": the planner may still refuse the board after this.
+    # Not "not a verdict": a later step (planning included) may still fail.
     return Issue(
         "build.board-not-validated",
         "warning",
         "board.yaml was not checked by the validator before building, because "
-        "the validator could not run on this alp-sdk; any refusal reported with "
-        f"this one comes from planning. Underlying error: {cause}",
+        "the validator could not run on this alp-sdk; any error reported with "
+        "this one comes from a later step, not from the validator. Underlying "
+        f"error: {cause}",
     )

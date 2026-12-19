@@ -43,8 +43,8 @@ at exit 1 with `build.plan-unavailable`, such as an unknown key, SKU, `preset:` 
 `hw_rev`, now stop there instead. A `diagnostics.link: itcm` board keeps its
 `build.link-itcm-*` code. If the check cannot run on your alp-sdk, the
 build goes on with the warning `build.board-not-validated`, which stays in the
-result even if the build fails later; a refusal shown beside it comes from
-planning. `tan build --plan-from` and
+result even if the build fails later; an error shown beside it comes from a
+later step, not from the validator. `tan build --plan-from` and
 `tan build --board` skip the check, because they do not plan a `board.yaml`.
 
 If tan's validator refuses a board that your alp-sdk's own validator accepts, set
