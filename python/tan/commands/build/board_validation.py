@@ -78,14 +78,29 @@ def _sdk_validator(board_path: Path, sdk_root: Path, _load: bool) -> tuple[str, 
     result = validate_cmd.analyze_validator_output(out.returncode, out.stderr)
     if result.outcome == validate_cmd.OUTCOME_FAILED:
         result = replace(result, crashed=True)
-    return out.stderr, result
+    return out.stderr, _without_the_itcm_refusal(result, validate_cmd.OUTCOME_CLEAN)
+
+
+#: What the SDK's loader says of EVERY `diagnostics.link` board: only tan's
+#: planner implements it (ADR-0026). Its last check, so nothing else failed.
+_SDK_ITCM_REFUSAL = "consistency: diagnostics.link: itcm is implemented by `tan build` only"
+
+
+def _without_the_itcm_refusal(result: Any, clean: str) -> Any:
+    """*result* minus that refusal, which is about the SDK's planner, not the
+    board: tan's planner then judges the link under its `build.link-itcm-*`."""
+    errors = [f for f in result.findings if f.severity == "error"]
+    if len(errors) != 1 or not errors[0].message.startswith(_SDK_ITCM_REFUSAL):
+        return result
+    return replace(result, outcome=clean, findings=())
 
 
 def _not_validated(cause: str) -> Issue:
+    # Not "not a verdict": the planner may still refuse the board after this.
     return Issue(
         "build.board-not-validated",
         "warning",
-        "board.yaml was not validated before building: the validator could not "
-        "run on this alp-sdk. This is not a verdict on board.yaml. "
-        f"Underlying error: {cause}",
+        "board.yaml was not checked by the validator before building, because "
+        "the validator could not run on this alp-sdk; any refusal reported with "
+        f"this one comes from planning. Underlying error: {cause}",
     )

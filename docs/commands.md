@@ -37,17 +37,22 @@ alp-sdk, the files are still generated, with the warning
 `tan build` and `tan run` make the same check before they write a file or start a
 tool, `tan build --materialise` included. A wrong board exits 2 with the
 `validate.*` codes `tan validate` reports, each finding led by
-`board.yaml:line:column` where the validator names one. Boards that used to stop
+`path:line:column` where the validator names one, with the path as given or
+relative to the current directory. Boards that used to stop
 at exit 1 with `build.plan-unavailable`, such as an unknown key, SKU, `preset:` or
-`hw_rev`, now stop there instead. If the check cannot run on your alp-sdk, the
+`hw_rev`, now stop there instead. A `diagnostics.link: itcm` board keeps its
+`build.link-itcm-*` code. If the check cannot run on your alp-sdk, the
 build goes on with the warning `build.board-not-validated`, which stays in the
-result even if the build fails later. `tan build --plan-from` and
+result even if the build fails later; a refusal shown beside it comes from
+planning. `tan build --plan-from` and
 `tan build --board` skip the check, because they do not plan a `board.yaml`.
 
 If tan's validator refuses a board that your alp-sdk's own validator accepts, set
 `TAN_VALIDATE_ENGINE=subprocess` for `tan build`, `tan run` or `tan validate`: the
 check then runs that alp-sdk's `scripts/validate_board_yaml.py`. A refusal says so
-with the warning `validate.sdk-validator-newer` when the two may differ.
+with the warning `validate.sdk-validator-newer` when the two may differ. For
+`tan build` and `tan run`, that alp-sdk's refusal of every `diagnostics.link` board
+is not counted: only tan's planner implements the link, and judges it.
 
 When a project's `build/system-manifest.yaml` names more than one debug
 target class (e.g. a `yocto` A-cluster slice beside a `zephyr` M-core slice),

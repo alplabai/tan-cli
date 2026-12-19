@@ -27,6 +27,7 @@ them beside its errors.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -131,11 +132,23 @@ def judge(
         ]
     else:
         # Located, since `data` carries no position (tan-cli#1626).
-        issues = validate_cmd.verdict_issues(_yaml_located(result, stderr), where=board_path.name)
+        issues = validate_cmd.verdict_issues(
+            _yaml_located(result, stderr), where=_shown(board_path)
+        )
     advisory = None if skew is None else validate_cmd.skew_warning(sdk_root, **skew)
     if advisory is not None:
         issues.append(Issue("validate.sdk-validator-newer", "warning", advisory))
     return BoardGate(refusal=tuple(issues))
+
+
+def _shown(board_path: Path) -> str:
+    """*board_path* relative to the current directory, so a terminal or IDE can
+    open `path:line:col`; absolute when there is no relative path (another
+    drive)."""
+    try:
+        return Path(os.path.relpath(board_path)).as_posix()
+    except ValueError:
+        return board_path.as_posix()
 
 
 #: PyYAML's own 1-based mark, as the validator prints it under `ALP-B000`.

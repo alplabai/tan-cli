@@ -267,6 +267,9 @@ def _run(
     atoc_unqueryable: bool = False,
     # tan-cli#1267: defaulted for the same reason.
     replace_atoc: bool = False,
+    # tan-cli#1626: receives `build.board-not-validated`, so `run` can still
+    # report it when something raises past this function.
+    board_notices: list[Issue] | None = None,
 ) -> tuple[ExitCode, dict[str, Any] | None, list[Issue], list[str]]:
     """Everything between the resolved paths and the envelope. Returns
     `(exit_code, data, issues, text_lines)`."""
@@ -276,7 +279,8 @@ def _run(
     # that never reaches dispatch (an early `BuildError`, or a monkeypatched
     # `_build` stub in a test).
     execute.reset_last_manifest_write()
-    board_notices: list[Issue] = []
+    if board_notices is None:
+        board_notices = []
     try:
         build_exit, build_data, build_issues = _build(
             plan_from=None,
@@ -488,6 +492,7 @@ def run(
     sdk_tier = "none"
     sdk_broken_pin: str | None = None
     sdk_foreign_default: str | None = None
+    board_notices: list[Issue] = []
     try:
         # Same resolution `build_cmd.build` performs (`run` builds via the same
         # engine, so it must anchor on the same project) -- see that function for
@@ -575,12 +580,19 @@ def run(
                 atoc_unqueryable=atoc_unqueryable,
                 replace_atoc=replace_atoc,
                 json_mode=json_mode,
+                board_notices=board_notices,
             )
     except Exception as err:  # noqa: BLE001 -- see build_cmd.build's identical guard
         exit_code = ExitCode.INTERNAL_FAILURE
         data = None
-        issues = [Issue("run.internal-failure", "error", f"{type(err).__name__}: {err}")]
-        text_lines = [f"run: internal failure: {type(err).__name__}: {err}"]
+        issues = [
+            Issue("run.internal-failure", "error", f"{type(err).__name__}: {err}"),
+            *board_notices,
+        ]
+        text_lines = [
+            f"run: internal failure: {type(err).__name__}: {err}",
+            *(f"{i.severity}: {i.message}" for i in board_notices),
+        ]
 
     # tan-cli#263 review: `run` builds via the same engine as `build` and must
     # disclose the same silently-missed project pin.

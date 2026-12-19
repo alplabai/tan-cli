@@ -53,6 +53,7 @@ def rig(tmp_path, monkeypatch):
         sdk = tmp_path / "alp-sdk"
         verdict = CLEAN
         plan_error = None
+        dispatch_error = None
 
         def tan(self, *argv):
             return _tan(*argv, "--sdk-root", str(self.sdk))
@@ -82,6 +83,8 @@ def rig(tmp_path, monkeypatch):
 
     def dispatch(*_args, **_kwargs):
         rig.calls.append("dispatch")
+        if rig.dispatch_error is not None:
+            raise rig.dispatch_error
         return [], []
 
     monkeypatch.setattr(board_validator_run, "run_board_validator", validator)
@@ -192,7 +195,7 @@ def test_a_validator_crash_is_a_warning_and_the_build_goes_on(rig, crash, argv):
     assert [(i["code"], i["severity"]) for i in env["issues"]] == [
         ("build.board-not-validated", "warning")
     ]
-    assert "not a verdict on board.yaml" in env["issues"][0]["message"]
+    assert "was not checked by the validator" in env["issues"][0]["message"]
 
 
 @pytest.mark.parametrize("catalogue", ["e1m_modules", "boards", "socs"])
@@ -212,6 +215,19 @@ def test_a_planner_that_fails_on_the_same_sdk_keeps_its_answer_and_the_warning(r
     assert code == 1
     assert [i["code"] for i in env["issues"]] == [
         "build.plan-unavailable", "build.board-not-validated",
+    ]
+    # The planner refused, so the warning must not claim the board is unjudged.
+    assert "any refusal reported with this one comes from planning" in env["issues"][1]["message"]
+
+
+@pytest.mark.parametrize("command", ["build", "run"])
+def test_an_internal_failure_keeps_the_warning(rig, command):
+    rig.verdict = CRASHED
+    rig.dispatch_error = ZeroDivisionError("boom")
+    code, env = rig.tan(command)
+    assert code == 5
+    assert [i["code"] for i in env["issues"]] == [
+        f"{command}.internal-failure", "build.board-not-validated",
     ]
 
 
@@ -298,7 +314,7 @@ def test_text_mode_keeps_the_warning_on_a_later_failure(rig, blocked_build_dir):
     rig.verdict = CRASHED
     result = CliRunner().invoke(_APP, ["build", "--sdk-root", str(rig.sdk)])
     assert result.exit_code != 0
-    assert "was not validated before building" in result.stderr
+    assert "was not checked by the validator before building" in result.stderr
 
 
 def test_setup_refusals_come_before_the_verdict(rig):
@@ -377,6 +393,42 @@ def test_the_sdks_own_validator_failing_to_run_is_not_a_verdict(rig, sdk_engine,
     assert [i["code"] for i in env["issues"]] == ["build.board-not-validated"]
 
 
+_SDK_ITCM = (
+    "sys.stderr.write('FAIL consistency: diagnostics.link: itcm is implemented by "
+    "`tan build` only (ADR-0026: tan owns the planner); ...\\n'); sys.exit(1)"
+)
+
+
+def test_the_sdks_refusal_of_every_itcm_board_is_left_to_tans_planner(rig, sdk_engine):
+    """That refusal is about the SDK's own planner, which ignores the knob."""
+    sdk_engine(_SDK_ITCM)
+    code, env = rig.tan("build", "--materialise")
+    assert (code, env["issues"]) == (0, [])
+    assert "plan" in rig.calls
+
+
+def test_the_itcm_refusal_does_not_hide_another_error(rig, sdk_engine):
+    sdk_engine(
+        "sys.stderr.write('error[ALP-B003]: nope\\n  --> board.yaml:3:4\\n')\n" + _SDK_ITCM
+    )
+    code, env = rig.tan("build")
+    assert code == 2
+    assert "plan" not in rig.calls
+
+
+def test_a_board_elsewhere_is_named_by_the_path_given(rig):
+    """`path:line:col` a terminal or IDE can open from where tan ran."""
+    other = rig.project.parent / "other"
+    other.mkdir()
+    (other / "my.yaml").write_text("som:\n  sku: E1M-AEN801\n", encoding="utf-8")
+    rig.verdict = REFUSED
+    code, env = rig.tan("build", "--board-yaml", "../other/my.yaml")
+    assert code == 2
+    assert [i["message"][:30] for i in env["issues"]] == [
+        "../other/my.yaml:1:1: ALP-B009", "../other/my.yaml:2:8: ALP-B003",
+    ]
+
+
 # ───────────────────────── against a real alp-sdk ─────────────────────────
 
 needs_sdk = pytest.mark.skipif(SDK is None, reason="set ALP_SDK_ROOT to a real alp-sdk checkout")
@@ -451,6 +503,33 @@ def test_the_sdks_own_validator_judges_the_build_as_it_judges_validate(
     assert _files(project) == ["board.yaml"]
     assert _tan("validate", "--sdk-root", str(SDK))[0] == 2
     assert _same_findings(env, _tan("validate", "--sdk-root", str(SDK))[1])
+
+
+_ITCM_HE = "som:\n  sku: E1M-AEN803\ncores:\n  m55_he:\n    os: zephyr\n    app: ./app\n"
+_ITCM_HP = "som:\n  sku: E1M-AEN801\ncores:\n  m55_hp:\n    os: zephyr\n    app: ./app\n"
+
+
+@needs_sdk
+@pytest.mark.parametrize(
+    ("board", "expected"),
+    [(_ITCM_HE + "diagnostics:\n  link: itcm\n  console: ram\n", (0, [])),
+     (_ITCM_HP + "diagnostics:\n  link: itcm\n", (2, ["build.link-itcm-unsupported"]))],
+    ids=["he-builds", "hp-keeps-its-code"],
+)
+def test_the_sdks_own_validator_leaves_itcm_to_tans_planner(
+    bound_sdk_root, any_host_python, tmp_path, monkeypatch, board, expected  # noqa: F811
+):
+    """The SDK's loader refuses every `diagnostics.link` board (ADR-0026)."""
+    monkeypatch.setenv(validate_cmd.VALIDATE_ENGINE_ENV, "subprocess")
+    monkeypatch.setattr(
+        sdk_discovery, "_planner_python_resolution", lambda *_a: (sys.executable, True)
+    )
+    project = tmp_path / "project"
+    (project / "app").mkdir(parents=True)
+    (project / "board.yaml").write_text(board, encoding="utf-8")
+    monkeypatch.chdir(project)
+    code, env = _tan("build", "--materialise", "--sdk-root", str(SDK))
+    assert (code, [i["code"] for i in env["issues"]]) == expected, env["issues"]
 
 
 @pytest.fixture

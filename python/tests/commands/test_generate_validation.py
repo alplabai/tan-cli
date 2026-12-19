@@ -129,6 +129,17 @@ def test_a_refused_board_writes_nothing_and_reports_the_validators_diagnostics(
     assert _files(rig.project) == ["board.yaml"]
 
 
+def test_a_board_elsewhere_is_named_by_the_path_given(rig, capsys):
+    """`path:line:col` a terminal or IDE can open from where tan ran."""
+    other = rig.project.parent / "other"
+    other.mkdir()
+    (other / "my.yaml").write_text("som:\n  sku: E1M-AEN801\n", encoding="utf-8")
+    rig.full = REFUSED
+    code, env = _generate(capsys, sdk_root=str(rig.sdk), board_yaml="../other/my.yaml")
+    assert code == 2
+    assert env["issues"][1]["message"].startswith("../other/my.yaml:2:8: ALP-B003")
+
+
 def test_a_refusal_leaves_the_previous_outputs_alone(rig, capsys):
     assert _generate(capsys, sdk_root=str(rig.sdk))[0] == 0
     before = _files(rig.project)
