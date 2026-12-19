@@ -276,6 +276,7 @@ def _run(
     # that never reaches dispatch (an early `BuildError`, or a monkeypatched
     # `_build` stub in a test).
     execute.reset_last_manifest_write()
+    board_notices: list[Issue] = []
     try:
         build_exit, build_data, build_issues = _build(
             plan_from=None,
@@ -283,6 +284,7 @@ def _run(
             sdk_root=sdk_root,
             sdk_root_for_stamp=sdk_root_for_stamp,
             board_yaml=board_yaml,
+            board_notices=board_notices,
         )
     except BuildError as err:
         # A CODED refusal (no SDK, no board.yaml, an unparsable plan, ...),
@@ -292,7 +294,8 @@ def _run(
         build_exit, build_data, build_issues = (
             err.exit_code,
             None,
-            err.issues or [Issue(err.code, "error", err.message)],
+            # tan-cli#1626: an unjudged board stays reported on a later failure.
+            [*(err.issues or [Issue(err.code, "error", err.message)]), *board_notices],
         )
     build_ok = build_exit == ExitCode.SUCCESS
 

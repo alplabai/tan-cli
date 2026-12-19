@@ -113,14 +113,18 @@ def test_a_refused_board_writes_nothing_and_reports_the_validators_diagnostics(
     code, env = _generate(capsys, sdk_root=str(rig.sdk), **kwargs)
     assert code == 2
     assert env["data"] == {"schemaVersion": "1", "targets": [], "written": [], "failed": []}
-    # Exactly what `tan validate` reports for the same verdict, warnings included.
+    # What `tan validate` reports for the same verdict, warnings included, each
+    # led by where it is (tan-cli#1626).
     verdict = validate_cmd.analyze_validator_output(REFUSED.status, REFUSED.stderr)
-    assert env["issues"] == [i.as_dict() for i in validate_cmd.verdict_issues(verdict)]
+    expected = validate_cmd.verdict_issues(verdict, where="board.yaml")
+    assert env["issues"] == [i.as_dict() for i in expected]
     assert [(i["code"], i["severity"]) for i in env["issues"]] == [
         ("validate.schema-violation", "warning"),
         ("validate.schema-violation", "error"),
     ]
-    assert env["issues"][1]["message"].startswith("ALP-B003: camera_connectors.CAM0")
+    assert env["issues"][1]["message"].startswith(
+        "board.yaml:2:8: ALP-B003: camera_connectors.CAM0"
+    )
     # Not even the parent directory `--output` would have created.
     assert _files(rig.project) == ["board.yaml"]
 

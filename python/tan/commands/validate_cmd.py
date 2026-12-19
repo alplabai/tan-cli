@@ -1362,11 +1362,17 @@ def _issue_message(finding: _Finding) -> str:
     return message
 
 
-def verdict_issues(result: _Result) -> list[Issue]:
+def verdict_issues(result: _Result, where: str | None = None) -> list[Issue]:
     """`issues[]` for one validator verdict: one `validate.<outcome>` per finding.
-    Shared with `tan generate`'s gate so both report one board identically."""
+    Shared with the `tan generate`/`tan build` gate, which passes *where* (the
+    file name) to lead each located message with `where:line:col: `."""
     return [
-        Issue(f"validate.{result.outcome}", finding.severity, _issue_message(finding))
+        Issue(
+            f"validate.{result.outcome}",
+            finding.severity,
+            (f"{where}:{finding.line}:{finding.col}: " if where and finding.line else "")
+            + _issue_message(finding),
+        )
         for finding in result.findings
     ]
 

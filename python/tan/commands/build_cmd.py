@@ -274,7 +274,8 @@ class BuildError(Exception):
 
 class BoardRefusedError(BuildError):
     """The validator refused board.yaml (tan-cli#1626): as many issues as it
-    found. `code`/`message` are the first error's."""
+    found. `code`/`message` are the first error's, for a caller of `_emit_plan`
+    that reads one code (`test_link_target_itcm.py`); the envelope uses `issues`."""
 
     def __init__(self, issues: tuple[Issue, ...]) -> None:
         first = next((i for i in issues if i.severity == "error"), issues[0])
@@ -1342,9 +1343,13 @@ def _build(
     define_cores: list[str] | None = None,
     # tan-cli#1579: `{coreId: [-DNAME=VALUE]}` applied to that slice only.
     core_defines: dict[str, list[str]] | None = None,
+    # tan-cli#1626: receives `build.board-not-validated`. A successful run
+    # reports it here; a caller that catches a `BuildError` adds it itself.
+    board_notices: list[Issue] | None = None,
 ) -> tuple[ExitCode, dict, list[Issue]]:
     define_slices: list[str] = []
-    board_notices: list[Issue] = []
+    if board_notices is None:
+        board_notices = []
     if plain_plan_text is not None:
         text = plain_plan_text
         try:
@@ -1354,14 +1359,7 @@ def _build(
         if defines:
             define_slices = [sl.core_id for sl in plan.slices]
     else:
-        try:
-            text, plan = _acquire_plan(plan_from, sdk_root, board_yaml, board_notices)
-        except BuildError as err:
-            # Planning can trip over the same broken SDK: keep saying the board
-            # was never judged.
-            if board_notices:
-                err.issues = [Issue(err.code, "error", err.message), *board_notices]
-            raise
+        text, plan = _acquire_plan(plan_from, sdk_root, board_yaml, board_notices)
         if defines:
             try:
                 text, define_slices = apply_user_defines(text, defines, define_cores)
@@ -1977,6 +1975,7 @@ def build(
     sdk_broken_pin: str | None = None
     sdk_foreign_default: str | None = None
     sdk_divergence: Issue | None = None
+    board_notices: list[Issue] = []
     try:
         cwd = Path.cwd()
         workspace_root = cwd if project is None else Path(os.path.join(str(cwd), project))
@@ -2120,6 +2119,7 @@ def build(
             defines=normalise_defines(define or [])[0],
             define_cores=list(core) if core else None,
             core_defines=core_defines or None,
+            board_notices=board_notices,
         )
     except BuildError as err:
         message = err.message
@@ -2133,7 +2133,8 @@ def build(
             else:
                 message = with_sdk_search(message, workspace_root)
         exit_code, data = err.exit_code, None
-        issues = err.issues or [Issue(err.code, "error", message)]
+        # A later failure must not hide that the board was never judged.
+        issues = [*(err.issues or [Issue(err.code, "error", message)]), *board_notices]
     except Exception as err:  # noqa: BLE001 -- see below
         # The port's most-repeated defect class: an uncaught exception
         # escapes as a raw traceback, stdout stays empty, and the
@@ -2142,7 +2143,10 @@ def build(
         # one -- with an envelope.
         exit_code = ExitCode.INTERNAL_FAILURE
         data = None
-        issues = [Issue("build.internal-failure", "error", f"{type(err).__name__}: {err}")]
+        issues = [
+            Issue("build.internal-failure", "error", f"{type(err).__name__}: {err}"),
+            *board_notices,
+        ]
 
     # These facts are all about how the SDK ROOT was RESOLVED, so all are
     # prepended ahead of whatever the build itself reported, and all survive a

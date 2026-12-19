@@ -9,6 +9,8 @@ wiring. The second runs the issue's boards against a real alp-sdk checkout
 from __future__ import annotations
 
 import json
+import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,7 +22,7 @@ from tan.commands import build_cmd, flash_cmd, validate_cmd
 from tan.commands.build_cmd import build
 from tan.commands.run_cmd import run
 from tan.commands.validate_cmd import validate
-from tan.core import board_validator, board_validator_run
+from tan.core import board_validator, board_validator_run, sdk_discovery
 from tan.core.board_validator_run import ValidatorRun
 from tests.commands.test_generate_validation import CLEAN, CRASHED, REFUSED, _camera_board, _files
 from tests.planner._baremetal_support import SDK, bound_sdk_root  # noqa: F401
@@ -112,9 +114,14 @@ def test_a_refused_board_runs_nothing_and_reports_the_validators_diagnostics(
     assert env["ok"] is False
     # The shape every other coded build refusal has.
     assert env["data"] is None
-    # Exactly what `tan validate` reports for the same verdict, warnings included.
+    # What `tan validate` reports for the same verdict, warnings included, each
+    # led by where it is: `data` carries no position.
     verdict = validate_cmd.analyze_validator_output(REFUSED.status, REFUSED.stderr)
-    assert env["issues"] == [i.as_dict() for i in validate_cmd.verdict_issues(verdict)]
+    expected = validate_cmd.verdict_issues(verdict, where="board.yaml")
+    assert env["issues"] == [i.as_dict() for i in expected]
+    assert env["issues"][1]["message"].startswith(
+        "board.yaml:2:8: ALP-B003: camera_connectors.CAM0"
+    )
     assert rig.calls == ["validate"]
     assert _files(rig.project) == ["board.yaml"]
 
@@ -225,6 +232,75 @@ def test_a_refusal_with_a_code_of_its_own_keeps_it(rig, verdict, expected):
     assert [i["code"] for i in env["issues"]] == [expected]
 
 
+def test_a_yaml_error_is_placed_where_pyyaml_found_it(rig):
+    """The validator's own `-->` for it is not parsed, and says 1:1 anyway."""
+    rig.verdict = ValidatorRun(
+        1,
+        "",
+        "error[ALP-B000]: YAML parse error: while parsing a flow mapping\n"
+        '  in "<unicode string>", line 1, column 6:\n'
+        "    som: {sku\n"
+        "         ^\n"
+        "  --> board.yaml:1:1\n",
+    )
+    _code, env = rig.tan("build")
+    assert [i["message"] for i in env["issues"]] == [
+        "board.yaml:1:6: ALP-B000: YAML parse error: while parsing a flow mapping"
+    ]
+
+
+def test_a_link_refusal_keeps_the_planners_own_text(rig):
+    rig.verdict = ValidatorRun(
+        1, "", "FAIL consistency: needs m55_he\n", "build.link-itcm-unsupported"
+    )
+    _code, env = rig.tan("build")
+    assert [i["message"] for i in env["issues"]] == ["needs m55_he"]
+
+
+def test_a_refusal_names_one_code_for_a_caller_that_reads_one(rig):
+    """`_emit_plan`'s direct callers read `code`, as `test_link_target_itcm.py`
+    does; it is the first error, not the warning ahead of it."""
+    rig.verdict = REFUSED
+    with pytest.raises(build_cmd.BuildError) as refused:
+        build_cmd._emit_plan(str(rig.sdk), str(rig.project / "board.yaml"))
+    err = refused.value
+    assert (err.code, err.exit_code) == ("validate.schema-violation", 2)
+    assert err.message.startswith("board.yaml:2:8: ALP-B003")
+    assert [i.severity for i in err.issues] == ["warning", "error"]
+
+
+@pytest.fixture
+def blocked_build_dir(rig):
+    """A file where `build/` must go: materialising then fails."""
+    (rig.project / "build").write_text("", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("argv", "failure"),
+    [
+        (["build", "--materialise"], "build.materialise-failed"),
+        (["build"], "build.materialise-failed"),
+        (["run"], "build.materialise-failed"),
+        (["build", "-D", "CONFIG_X=y", "--core", "nosuch"], "build.invalid-argument"),
+    ],
+    ids=" ".join,
+)
+def test_a_later_failure_keeps_saying_the_board_was_not_judged(
+    rig, blocked_build_dir, argv, failure
+):
+    rig.verdict = CRASHED
+    _code, env = rig.tan(*argv)
+    assert env["ok"] is False
+    assert [i["code"] for i in env["issues"]] == [failure, "build.board-not-validated"]
+
+
+def test_text_mode_keeps_the_warning_on_a_later_failure(rig, blocked_build_dir):
+    rig.verdict = CRASHED
+    result = CliRunner().invoke(_APP, ["build", "--sdk-root", str(rig.sdk)])
+    assert result.exit_code != 0
+    assert "was not validated before building" in result.stderr
+
+
 def test_setup_refusals_come_before_the_verdict(rig):
     """No file to judge, or no alp-sdk to judge it with: not the board's fault."""
     rig.verdict = REFUSED
@@ -245,13 +321,60 @@ def test_an_undecodable_board_is_the_files_fault(rig):
     assert rig.calls == []
 
 
-def test_a_refusal_on_a_skewed_sdk_points_at_tan_validate(rig):
-    """`tan build` has no engine switch, so it must not offer one."""
+def test_a_refusal_on_a_skewed_sdk_names_the_way_to_the_sdks_own_validator(rig):
     rig.verdict = REFUSED
     (rig.sdk / "scripts" / "validate_board_yaml.py").write_text("# other\n", encoding="utf-8")
     _code, env = rig.tan("build")
     assert env["issues"][-1]["code"] == "validate.sdk-validator-newer"
-    assert "run `tan validate` with TAN_VALIDATE_ENGINE=subprocess" in env["issues"][-1]["message"]
+    assert "run `tan build` with TAN_VALIDATE_ENGINE=subprocess" in env["issues"][-1]["message"]
+
+
+@pytest.fixture
+def sdk_engine(rig, monkeypatch):
+    """`TAN_VALIDATE_ENGINE=subprocess`, with the SDK's validator a script the
+    test writes through `sdk_engine(body)`; tan's port would refuse."""
+    monkeypatch.setenv(validate_cmd.VALIDATE_ENGINE_ENV, "subprocess")
+    monkeypatch.setattr(
+        sdk_discovery, "_planner_python_resolution", lambda *_a: (sys.executable, True)
+    )
+    rig.verdict = REFUSED
+
+    def write(body: str) -> None:
+        (rig.sdk / "scripts" / "validate_board_yaml.py").write_text(
+            f"import sys\n{body}\n", encoding="utf-8"
+        )
+
+    return write
+
+
+def test_the_sdks_own_validator_can_let_a_board_through(rig, sdk_engine):
+    sdk_engine("sys.exit(0)")
+    code, env = rig.tan("build", "--materialise")
+    assert (code, env["issues"]) == (0, [])
+    assert "validate" not in rig.calls
+
+
+def test_the_sdks_own_validator_refuses_with_its_own_findings(rig, sdk_engine):
+    sdk_engine(
+        "sys.stderr.write('error[ALP-B003]: nope\\n  --> board.yaml:3:4\\n'); sys.exit(1)"
+    )
+    code, env = rig.tan("build")
+    assert code == 2
+    # No skew advisory: there is no port in the way to drift.
+    assert [(i["code"], i["message"]) for i in env["issues"]] == [
+        ("validate.schema-violation", "board.yaml:3:4: ALP-B003: nope")
+    ]
+
+
+@pytest.mark.parametrize(
+    "body", ["raise KeyError('x')", None], ids=["crash", "no-script"]
+)
+def test_the_sdks_own_validator_failing_to_run_is_not_a_verdict(rig, sdk_engine, body):
+    if body is not None:
+        sdk_engine(body)
+    code, env = rig.tan("build", "--materialise")
+    assert code == 0
+    assert [i["code"] for i in env["issues"]] == ["build.board-not-validated"]
 
 
 # ───────────────────────── against a real alp-sdk ─────────────────────────
@@ -281,16 +404,53 @@ def test_the_boards_from_the_issue_are_refused_as_tan_validate_refuses_them(
     monkeypatch.chdir(project)
     code, env = _tan(*argv, "--sdk-root", str(SDK))
     assert (code, env["data"]) == (2, None), env
-    assert any("ALP-B003" in i["message"] and text in i["message"] for i in env["issues"])
+    assert any(
+        re.match(r"board\.yaml:\d+:\d+: ALP-B003", i["message"]) and text in i["message"]
+        for i in env["issues"]
+    ), env["issues"]
     assert _files(project) == ["board.yaml"]
     code, verdict = _tan("validate", "--sdk-root", str(SDK))
     assert code == 2
 
-    # The skew advisory, if this checkout draws one, names each command's own way out.
-    def findings(document):
-        return [i for i in document["issues"] if i["code"] != "validate.sdk-validator-newer"]
+    assert _same_findings(env, verdict)
 
-    assert findings(env) == findings(verdict)
+
+def _same_findings(build_env: dict, validate_env: dict) -> bool:
+    """`tan build` reports what `tan validate` does, each located finding led by
+    `board.yaml:L:C: `. The skew advisory, if this checkout draws one, names
+    each command's own way out, so it is left out."""
+    def findings(document, located):
+        return [
+            (i["code"], i["severity"], re.sub(r"^board\.yaml:\d+:\d+: ", "", i["message"])
+             if located else i["message"])
+            for i in document["issues"] if i["code"] != "validate.sdk-validator-newer"
+        ]
+
+    return findings(build_env, True) == findings(validate_env, False)
+
+
+@needs_sdk
+def test_the_sdks_own_validator_judges_the_build_as_it_judges_validate(
+    bound_sdk_root, tmp_path, monkeypatch  # noqa: F811
+):
+    """`TAN_VALIDATE_ENGINE=subprocess`: both commands run the checkout's own
+    `validate_board_yaml.py`, under this interpreter (it has its dependencies)."""
+    monkeypatch.setenv(validate_cmd.VALIDATE_ENGINE_ENV, "subprocess")
+    resolve = lambda *_a: (sys.executable, True)  # noqa: E731
+    monkeypatch.setattr(sdk_discovery, "_planner_python_resolution", resolve)
+    monkeypatch.setattr(validate_cmd, "_planner_python_resolution", resolve)
+    monkeypatch.setattr(
+        board_validator_run, "run_board_validator", lambda *_a: pytest.fail("ran tan's port")
+    )
+    project = tmp_path / "project"
+    _camera_board(project, enable_delay_ms=50)
+    monkeypatch.chdir(project)
+    code, env = _tan("build", "--materialise", "--sdk-root", str(SDK))
+    assert (code, env["data"]) == (2, None), env
+    assert any(re.match(r"board\.yaml:\d+:\d+: ALP-B003", i["message"]) for i in env["issues"])
+    assert _files(project) == ["board.yaml"]
+    assert _tan("validate", "--sdk-root", str(SDK))[0] == 2
+    assert _same_findings(env, _tan("validate", "--sdk-root", str(SDK))[1])
 
 
 @pytest.fixture
