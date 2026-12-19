@@ -35,10 +35,19 @@ alp-sdk, the files are still generated, with the warning
 `tan validate` for those.
 
 `tan build` and `tan run` make the same check before they write a file or start a
-tool, `tan build --materialise` included. If the check cannot run on your alp-sdk,
-the build goes on with the warning `build.board-not-validated`.
-`tan build --plan-from` and `tan build --board` skip the check, because they do not
-plan a `board.yaml`.
+tool, `tan build --materialise` included. A wrong board exits 2 with the
+`validate.*` codes `tan validate` reports, each finding led by
+`board.yaml:line:column` where the validator names one. Boards that used to stop
+at exit 1 with `build.plan-unavailable`, such as an unknown key, SKU, `preset:` or
+`hw_rev`, now stop there instead. If the check cannot run on your alp-sdk, the
+build goes on with the warning `build.board-not-validated`, which stays in the
+result even if the build fails later. `tan build --plan-from` and
+`tan build --board` skip the check, because they do not plan a `board.yaml`.
+
+If tan's validator refuses a board that your alp-sdk's own validator accepts, set
+`TAN_VALIDATE_ENGINE=subprocess` for `tan build`, `tan run` or `tan validate`: the
+check then runs that alp-sdk's `scripts/validate_board_yaml.py`. A refusal says so
+with the warning `validate.sdk-validator-newer` when the two may differ.
 
 When a project's `build/system-manifest.yaml` names more than one debug
 target class (e.g. a `yocto` A-cluster slice beside a `zephyr` M-core slice),
