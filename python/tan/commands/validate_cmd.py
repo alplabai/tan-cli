@@ -442,11 +442,14 @@ def _sdk_direction(sdk_root: Path) -> str | None:
     return None
 
 
-def skew_warning(sdk_root: Path, engine_env: str = VALIDATE_ENGINE_ENV) -> str | None:
+def skew_warning(
+    sdk_root: Path, engine_env: str = VALIDATE_ENGINE_ENV, run: str = "run"
+) -> str | None:
     """Message for `validate.sdk-validator-newer`, or None when the bound
     checkout's validator sources are the ones the port was audited against.
     *engine_env* is the variable whose `subprocess` value reaches the SDK's own
-    validator from the calling command (`tan generate` has its own)."""
+    validator from the calling command (`tan generate` has its own). *run* names
+    another command when the caller has no such variable (`tan build`)."""
     from tan.core.board_validator_skew import skewed_sources
 
     skewed = skewed_sources(sdk_root)
@@ -455,7 +458,7 @@ def skew_warning(sdk_root: Path, engine_env: str = VALIDATE_ENGINE_ENV) -> str |
     version = _bound_sdk_version(sdk_root)
     ported = PORTED_FROM_SDK_COMMIT[:8]
     direction = _sdk_direction(sdk_root)
-    fallback = f"run with {engine_env}=subprocess to use the SDK's own validator."
+    fallback = f"{run} with {engine_env}=subprocess to use the SDK's own validator."
     if direction == "older":
         return (
             f"the bound alp-sdk ({version}) has validator sources older than the ones "

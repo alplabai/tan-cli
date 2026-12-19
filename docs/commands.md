@@ -34,6 +34,12 @@ alp-sdk, the files are still generated, with the warning
 `generate.board-not-validated`. Validator warnings are not shown; run
 `tan validate` for those.
 
+`tan build` and `tan run` make the same check before they write a file or start a
+tool, `tan build --materialise` included. If the check cannot run on your alp-sdk,
+the build goes on with the warning `build.board-not-validated`.
+`tan build --plan-from` and `tan build --board` skip the check, because they do not
+plan a `board.yaml`.
+
 When a project's `build/system-manifest.yaml` names more than one debug
 target class (e.g. a `yocto` A-cluster slice beside a `zephyr` M-core slice),
 `debug-config` exits 2 with `debug-config.target-kind-ambiguous`; pass

@@ -88,6 +88,7 @@ from pathlib import Path
 
 import typer
 
+from tan.commands.build.board_validation import judge_board_for_build
 from tan.commands.build.execute import (
     KNOWN_BACKENDS,
     SliceOutcome,
@@ -267,6 +268,18 @@ class BuildError(Exception):
         self.code = code
         self.message = message
         self.exit_code = exit_code
+        #: The whole `issues[]` when one code and message are not enough.
+        self.issues: list[Issue] = []
+
+
+class BoardRefusedError(BuildError):
+    """The validator refused board.yaml (tan-cli#1626): as many issues as it
+    found. `code`/`message` are the first error's."""
+
+    def __init__(self, issues: tuple[Issue, ...]) -> None:
+        first = next((i for i in issues if i.severity == "error"), issues[0])
+        super().__init__(first.code, first.message, ExitCode.VALIDATION_FAILURE)
+        self.issues = list(issues)
 
 
 def _stream(line: str) -> None:
@@ -424,8 +437,12 @@ class _Heartbeat:
             self._clear_locked()
 
 
-def _emit_plan(sdk_root: str | None, board_yaml: str | None) -> str:
-    """Plan `board_yaml` against the SDK at `sdk_root`.
+def _emit_plan(
+    sdk_root: str | None, board_yaml: str | None, notices: list[Issue] | None = None
+) -> str:
+    """Plan `board_yaml` against the SDK at `sdk_root`, refusing a board the
+    validator refuses (tan-cli#1626). A board nobody could judge is planned
+    anyway, with the warning added to `notices`.
 
     IN-PROCESS, always. `tan.planner_root.emit` binds the SDK root -- which is
     where `metadata/**` and the fact-reader modules still live (ADR-0017) -- and
@@ -488,6 +505,14 @@ def _emit_plan(sdk_root: str | None, board_yaml: str | None) -> str:
             ExitCode.RUNTIME_FAILURE,
         )
 
+    # Here, not in `_build`: every route that plans a board.yaml comes through,
+    # `tan run` included, and the setup refusals above keep their own codes.
+    gate = judge_board_for_build(Path(board_yaml), Path(sdk_root))
+    if gate.refusal:
+        raise BoardRefusedError(gate.refusal)
+    if gate.notice is not None and notices is not None:
+        notices.append(gate.notice)
+
     try:
         from tan.planner_root import emit as _plan_emit
     except ImportError as err:  # pragma: no cover -- planner absent from this build
@@ -538,7 +563,10 @@ def _emit_plan(sdk_root: str | None, board_yaml: str | None) -> str:
 
 
 def _acquire_plan(
-    plan_from: str | None, sdk_root: str | None, board_yaml: str | None
+    plan_from: str | None,
+    sdk_root: str | None,
+    board_yaml: str | None,
+    notices: list[Issue] | None = None,
 ) -> tuple[str, BuildPlan]:
     """`(source text, parsed plan)`. The TEXT comes back too because
     `_MODE_PLAN` echoes it: the oracle's plan output is a raw passthrough, not
@@ -564,7 +592,7 @@ def _acquire_plan(
                 ExitCode.RUNTIME_FAILURE,
             ) from err
     else:
-        text = _emit_plan(sdk_root, board_yaml)
+        text = _emit_plan(sdk_root, board_yaml, notices)
 
     try:
         return text, parse_build_plan(text)
@@ -1316,6 +1344,7 @@ def _build(
     core_defines: dict[str, list[str]] | None = None,
 ) -> tuple[ExitCode, dict, list[Issue]]:
     define_slices: list[str] = []
+    board_notices: list[Issue] = []
     if plain_plan_text is not None:
         text = plain_plan_text
         try:
@@ -1325,7 +1354,14 @@ def _build(
         if defines:
             define_slices = [sl.core_id for sl in plan.slices]
     else:
-        text, plan = _acquire_plan(plan_from, sdk_root, board_yaml)
+        try:
+            text, plan = _acquire_plan(plan_from, sdk_root, board_yaml, board_notices)
+        except BuildError as err:
+            # Planning can trip over the same broken SDK: keep saying the board
+            # was never judged.
+            if board_notices:
+                err.issues = [Issue(err.code, "error", err.message), *board_notices]
+            raise
         if defines:
             try:
                 text, define_slices = apply_user_defines(text, defines, define_cores)
@@ -1457,7 +1493,7 @@ def _build(
         return (
             ExitCode.SUCCESS,
             {"schemaVersion": "1", "baseDir": build_root, "written": written},
-            demotion_issues + deferred_issues + python_issues,
+            demotion_issues + deferred_issues + python_issues + board_notices,
         )
 
     # Cleared before dispatch, mirroring `run_cmd.py`'s own pattern, so a
@@ -1530,6 +1566,7 @@ def _build(
     issues.extend(_plan_warning_issues(plan.warnings))
     issues.extend(deferred_issues)
     issues.extend(python_issues)
+    issues.extend(board_notices)
     issues.extend(patch_issues)
     issues.extend(zephyr_issues)
     # The sdk-switch-pristine wipe (issue #52) must not be stderr-only in
@@ -2095,7 +2132,8 @@ def build(
                 message = rejected_sdk_root_message(sdk_root_flag, "Nothing was built.")
             else:
                 message = with_sdk_search(message, workspace_root)
-        exit_code, data, issues = err.exit_code, None, [Issue(err.code, "error", message)]
+        exit_code, data = err.exit_code, None
+        issues = err.issues or [Issue(err.code, "error", message)]
     except Exception as err:  # noqa: BLE001 -- see below
         # The port's most-repeated defect class: an uncaught exception
         # escapes as a raw traceback, stdout stays empty, and the

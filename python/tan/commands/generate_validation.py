@@ -21,11 +21,13 @@ catalogue. The run continues as it did before the gate, with one warning.
 Validator warnings are not reported on a run that generates: `alp_project.py`
 prints none there either. `tan validate` is where they are read. A refusal lists
 them beside its errors.
+
+`judge` is the part `tan build` shares (`build/board_validation.py`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,7 +58,29 @@ def judge_board(board_path: Path, sdk_root: Path, engine: Mapping[str, str]) -> 
     gated = {mode for mode, how in engine.items() if how == "in-process"} - UNGATED_MODES
     if not gated:
         return BoardGate()
+    # Imported here: `generate_cmd` imports this module.
+    from tan.commands.generate_cmd import EXECUTOR_ENV  # noqa: PLC0415
 
+    return judge(
+        board_path,
+        sdk_root,
+        load=bool(gated - ROUTE_TABLE_MODES),
+        not_validated=_not_validated,
+        skew={"engine_env": EXECUTOR_ENV},
+    )
+
+
+def judge(
+    board_path: Path,
+    sdk_root: Path,
+    *,
+    load: bool,
+    not_validated: Callable[[str], Issue],
+    skew: Mapping[str, str],
+) -> BoardGate:
+    """The verdict itself, shared with `tan build` (tan-cli#1626). The caller
+    words what is its own: the *not_validated* warning, given the cause, and the
+    way to the SDK's own validator (*skew*, for `validate_cmd.skew_warning`)."""
     # Ahead of the engine, as `tan validate` does: an undecodable file is the
     # user's to fix and would otherwise look like a crash of the port.
     try:
@@ -74,30 +98,29 @@ def judge_board(board_path: Path, sdk_root: Path, engine: Mapping[str, str]) -> 
 
     # Imported here: `validate_cmd` imports `generate_cmd` at module scope.
     from tan.commands import validate_cmd  # noqa: PLC0415
-    from tan.commands.generate_cmd import EXECUTOR_ENV  # noqa: PLC0415
 
     try:
         _status, stderr, result = validate_cmd.run_in_process_engine(
-            str(board_path), sdk_root, load=bool(gated - ROUTE_TABLE_MODES)
+            str(board_path), sdk_root, load=load
         )
     except (Exception, SystemExit) as err:  # noqa: BLE001 -- tan's fault, not the board's
-        return BoardGate(notice=_not_validated(f"{type(err).__name__}: {err}"))
+        return BoardGate(notice=not_validated(f"{type(err).__name__}: {err}"))
     if result.crashed:
-        return BoardGate(notice=_not_validated(stderr.strip().splitlines()[-1]))
+        return BoardGate(notice=not_validated(stderr.strip().splitlines()[-1]))
     if result.outcome == validate_cmd.OUTCOME_CLEAN:
         return BoardGate()
     # A checkout without these fails every SKU and `preset:` as unknown.
     missing = [d for d in CATALOGUE_DIRS if not (sdk_root / d).is_dir()]
     if missing:
-        return BoardGate(notice=_not_validated(f"{sdk_root / missing[0]} is missing"))
+        return BoardGate(notice=not_validated(f"{sdk_root / missing[0]} is missing"))
 
     if result.link_code is not None:
         issues = [Issue(result.link_code, f.severity, f.message) for f in result.findings]
     else:
         issues = validate_cmd.verdict_issues(result)
-    skew = validate_cmd.skew_warning(sdk_root, EXECUTOR_ENV)
-    if skew is not None:
-        issues.append(Issue("validate.sdk-validator-newer", "warning", skew))
+    advisory = validate_cmd.skew_warning(sdk_root, **skew)
+    if advisory is not None:
+        issues.append(Issue("validate.sdk-validator-newer", "warning", advisory))
     return BoardGate(refusal=tuple(issues))
 
 

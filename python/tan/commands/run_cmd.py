@@ -292,7 +292,7 @@ def _run(
         build_exit, build_data, build_issues = (
             err.exit_code,
             None,
-            [Issue(err.code, "error", err.message)],
+            err.issues or [Issue(err.code, "error", err.message)],
         )
     build_ok = build_exit == ExitCode.SUCCESS
 
