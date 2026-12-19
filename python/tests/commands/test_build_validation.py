@@ -293,9 +293,15 @@ def test_the_boards_from_the_issue_are_refused_as_tan_validate_refuses_them(
     assert findings(env) == findings(verdict)
 
 
+@pytest.fixture
+def any_host_python(monkeypatch):
+    """`build.host-python-unsuitable` is about the machine (no `west` there)."""
+    monkeypatch.setattr(build_cmd, "_host_python_issues", lambda *_a: [])
+
+
 @needs_sdk
 def test_a_valid_board_still_materialises_and_says_nothing(
-    bound_sdk_root, tmp_path, monkeypatch  # noqa: F811
+    bound_sdk_root, any_host_python, tmp_path, monkeypatch  # noqa: F811
 ):
     project = tmp_path / "project"
     _camera_board(project, enable="MY_CAM_EN")
@@ -308,7 +314,7 @@ def test_a_valid_board_still_materialises_and_says_nothing(
 
 @needs_sdk
 def test_a_crash_on_a_valid_board_still_builds_with_the_warning(
-    bound_sdk_root, tmp_path, monkeypatch  # noqa: F811
+    bound_sdk_root, any_host_python, tmp_path, monkeypatch  # noqa: F811
 ):
     def crash(*_args, **_kwargs):
         raise KeyError("new_field")
