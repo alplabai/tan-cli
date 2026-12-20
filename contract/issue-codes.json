@@ -1262,6 +1262,14 @@
       "note": "RETIRED by tan-cli#732, which removed the swd_probe flash backend entirely -- the field-update path, update_channel: alp_ota_spi_bridge, is untouched and stays; this was swd_probe's local-write path only. This code was the machine-readable half of a caveat on an swd_probe ELF/HEX write whose core never halted (added closing tan-cli#540; see the git history of this entry for the full mechanism, now deleted with _swd_probe_qualified_message/_swd_probe_halt_markers/jlink_commander_script). Pre-consumer -- nothing in alp-sdk-vscode matched this code, so retiring it is not a breaking wire change. RESERVED: this spelling must never be reused for a different verdict, which is what the frozen/retired gate asserts."
     },
     {
+      "code": "generate.board-not-validated",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/generate_validation.py",
+      "note": "Added by tan-cli#1618. `tan generate` validates board.yaml before its first write; this says tan's in-process validator crashed on the bound alp-sdk, or that alp-sdk has no SoM, board or SoC catalogue to check against, so the board was never judged and the run went on as it did before that gate. NOT a verdict on board.yaml, which is why it is not `validate.failed` (severity `error`, a failed run): the same crash under `tan validate` is that command's whole answer, here it is only a check that did not happen. A board the validator does refuse arrives under the `validate.*` codes instead, at exit 2. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+    },
+    {
       "code": "generate.in-process-unavailable",
       "status": "reserved",
       "severity": "warning",
@@ -1972,6 +1980,14 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/build_cmd.py",
       "note": "tan-cli#1317: no host Python on PATH is both at or above the effective Python floor (the same one `tan doctor` computes, `tan.core.python_floor`) and able to import `west`, and no workspace venv exists, so `tan build` will not bake a bare `-DPython3_EXECUTABLE=python3` that lets CMake pick a shadowing older interpreter (or a venv python without west). `error`: a PER-SLICE failure on the native dispatch, for a `${PYTHON}` slice that would otherwise run -- applied after executionPolicy`s null-command/missing-tool skips, so a slice skipped for a missing `west` stays skipped. `warning`: `--materialise` (CMake never runs) -- the bare fallback stays. The message names every candidate interpreter and why it failed (too old / no `west` module). Resolved by `tan.core.host_python`, shared with doctor's `hostPython` (which warns, same id, in the same situation). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "build.board-not-validated",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build/board_validation.py",
+      "note": "Added by tan-cli#1626, the `tan build` / `tan run` twin of `generate.board-not-validated`. Both commands validate board.yaml before planning it; this says the validator (tan's in-process port, or the alp-sdk's own `validate_board_yaml.py` under `TAN_VALIDATE_ENGINE=subprocess`) crashed or could not run on the bound alp-sdk, or that alp-sdk has no SoM, board or SoC catalogue to check against, so the board was never judged and the run went on as it did before that gate. It stays in `issues[]` when the build later fails for another reason, `build.internal-failure` / `run.internal-failure` included; a error beside it comes from a later step (planning, materialising or building), not from the validator. A board the validator does refuse arrives under the `validate.*` codes (or its own `build.link-itcm-*`) instead, at exit 2. Under `TAN_VALIDATE_ENGINE=subprocess` the alp-sdk loader's refusal of every `diagnostics.link` board (ADR-0026: only tan's planner implements it) is not counted, so tan's planner judges the link under `build.link-itcm-*`. Not emitted for `--plan-from` or `--board`, which plan no board.yaml. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "build.plan-unavailable",

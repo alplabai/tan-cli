@@ -447,6 +447,8 @@ _KNOWN_CODE_FORWARDS: frozenset[tuple[str, str]] = frozenset(
         ("tan/commands/explain_cmd.py", "err.code"),  # <- ExplainError
         ("tan/commands/run_cmd.py", "err.code"),  # <- BuildError (run retags build's own refusal)
         ("tan/commands/generate_cmd.py", "err.code"),  # <- GenerateError
+        ("tan/commands/generate_validation.py", "result.link_code"),  # <- LinkTargetError's
+        # `build.link-itcm-*`, carried through `ValidatorRun.link_code` (tan-cli#1618)
         ("tan/commands/kconfig_cmd.py", "err.code"),  # <- _CoreResolutionError (via `code=err.code`)
         ("tan/commands/kconfig_cmd.py", "code"),  # `Issue(code, ...)` inside `_fail`'s OWN body --
         # `_fail`'s literal `code=` call sites are already caught by the plain

@@ -34,6 +34,7 @@ from tan.commands.generate_cmd import (
     resolve_targets,
     zephyr_board_dir_name,
 )
+from tan.core import board_validator_run
 from tan.exit_codes import ExitCode
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -938,7 +939,15 @@ def test_quiet_drops_the_summary_but_never_an_issue(tmp_path):
 
 
 def _stub_in_process(monkeypatch, *, available=True, text="in-process\n"):
-    """Make the in-process engine usable without an alp-sdk checkout."""
+    """Make the in-process engine usable without an alp-sdk checkout. The
+    validator half keeps the board.yaml gate (tan-cli#1618, covered by
+    `test_generate_validation.py`) from binding the planner to a stand-in SDK
+    for the rest of the session."""
+    for name in ("run_board_validator", "run_board_diagnostics"):
+        monkeypatch.setattr(
+            board_validator_run, name,
+            lambda *_a: board_validator_run.ValidatorRun(0, "", ""),
+        )
     monkeypatch.setattr(
         generate_cmd.planner_emit, "unavailable",
         lambda root: None if available else "no planner here",

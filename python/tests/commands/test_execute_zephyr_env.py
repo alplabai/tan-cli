@@ -20,6 +20,7 @@ purpose) never produces real Zephyr CMake evidence; `test_execute_zephyr_
 guard.py` owns that guard's own coverage."""
 import json
 import os
+import platform
 import shutil
 import sys
 from pathlib import Path
@@ -334,17 +335,23 @@ def test_a_plan_pinned_zephyr_base_survives_both_the_fill_and_the_pop(tmp_path, 
 # --------------------------------------------------------------------------
 
 
+_HOST = tp.running_host_key(sys.platform, platform.machine())
+
+
 def _small_toolchain_manifest(*, version: str = "1.0.1") -> str:
     return json.dumps(
         {
             "zephyrSdk": {
                 "version": version,
                 "baseUrl": "https://example.invalid/",
+                # One row per installed component for the running host, so
+                # a stamp has rows to match (tan-cli#1634).
                 "artifacts": [
                     {
-                        "host": "linux-x86_64", "component": "minimal-sdk",
-                        "filename": "x.tar.xz", "sizeBytes": 1, "sha256": "a" * 64,
+                        "host": _HOST, "component": component,
+                        "filename": f"{component}.tar.xz", "sizeBytes": 1, "sha256": "a" * 64,
                     }
+                    for component in tp.INSTALLED_COMPONENTS
                 ],
             }
         }
@@ -359,7 +366,7 @@ def _write_toolchain_manifest(sdk_root: Path, manifest_text: str) -> None:
 
 def _write_verified_stamp(store_dir: Path, manifest: tp.ToolchainManifest) -> None:
     store_dir.mkdir(parents=True, exist_ok=True)
-    stamp = tp.ToolchainStamp(manifest.version, manifest.digest(), "arm-zephyr-eabi-gcc 14.3.0")
+    stamp = tp.new_stamp(manifest, _HOST, "arm-zephyr-eabi-gcc 14.3.0")
     (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(stamp), encoding="utf-8")
 
 
@@ -406,6 +413,35 @@ def test_fills_zephyr_sdk_install_dir_from_tans_verified_store(tmp_path, monkeyp
     _point_home_at(monkeypatch, home)
     store_dir = home / ".alp" / "toolchains" / tp.store_dir_name(manifest.version)
     _write_verified_stamp(store_dir, manifest)
+    out_file = tmp_path / "env.json"
+
+    out = execute_slices(
+        parse_build_plan(_plan(_probe_cmd(out_file))),
+        build_root=build_root,
+        env_lookup=lambda k: None,
+        gap_fillers=[],
+        on_output=lambda s: None,
+        sdk_root=str(sdk_root),
+    )
+
+    assert out[0].status == "succeeded", out[0].message
+    seen = json.loads(out_file.read_text(encoding="utf-8"))
+    assert Path(seen["ZEPHYR_SDK_INSTALL_DIR"]).samefile(store_dir)
+
+
+def test_a_pre_1634_stamp_still_fills_zephyr_sdk_install_dir(tmp_path, monkeypatch):
+    """tan-cli#1634: upgrading tan over a store an older tan stamped (whole-
+    file digest, no `pinDigest`) must keep the build finding the SDK."""
+    real_ws, sdk_root, build_root = _make_workspace(tmp_path)
+    manifest_text = _small_toolchain_manifest()
+    _write_toolchain_manifest(sdk_root, manifest_text)
+    manifest = tp.parse_toolchain_manifest(manifest_text)
+    home = tmp_path / "home"
+    _point_home_at(monkeypatch, home)
+    store_dir = home / ".alp" / "toolchains" / tp.store_dir_name(manifest.version)
+    store_dir.mkdir(parents=True)
+    legacy = tp.ToolchainStamp(manifest.version, manifest.whole_file_digest(), "arm-zephyr-eabi-gcc 14.3.0")
+    (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(legacy), encoding="utf-8")
     out_file = tmp_path / "env.json"
 
     out = execute_slices(

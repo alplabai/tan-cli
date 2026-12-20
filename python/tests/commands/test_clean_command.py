@@ -252,11 +252,19 @@ def test_classify_covers_every_arm():
 
 
 @pytest.mark.skipif(not WINDOWS, reason="drive-relative paths are a Windows shape")
-def test_a_drive_relative_slice_build_dir_stays_its_own_target(tmp_path):
+def test_a_drive_relative_slice_build_dir_stays_its_own_target(tmp_path, monkeypatch):
     """`Path(build_root) / "C:rel"` re-reads a drive-relative value as relative
     to the base and would answer "already covered by the build-root removal",
     silently dropping a target the oracle reports. Measured against the Rust
-    binary: a manifest `build_dir: "C:rel"` yields an `absent` target entry."""
+    binary: a manifest `build_dir: "C:rel"` yields an `absent` target entry.
+
+    `C:rel` resolves against drive C:'s own current directory, which Windows
+    keeps per drive. An earlier test's `monkeypatch.chdir` into a folder on C:
+    leaves it there when the session runs from another drive (CI checks out on
+    D:), so pin it to a folder outside the build tree and the project."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
     build = str(tmp_path / "build")
     assert not _subsumed_by_build_root(build, "C:rel")
     project = str(tmp_path / "proj")

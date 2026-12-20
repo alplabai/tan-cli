@@ -1899,6 +1899,14 @@ def test_a_fallback_on_an_incomplete_checkout_says_so(tmp_path):
     assert "emit-registry-v1.json" in fallbacks[0]["message"], fallbacks[0]
 
 
+def _assert_refused_by_the_validator(envelope: dict) -> None:
+    """tan-cli#1618: a board the validator refuses never reaches the renderer."""
+    assert envelope["exitCode"] == 2, envelope
+    assert {i["code"] for i in envelope["issues"]} == {"validate.schema-violation"}, (
+        envelope["issues"])
+    assert envelope["data"]["written"] == [], envelope["data"]
+
+
 def test_a_missing_som_preset_is_a_coded_envelope(tmp_path):
     """A SKU the board schema ACCEPTS but `metadata/e1m_modules/` has no preset
     for. `NOT-A-REAL-SKU` above never reaches the loader -- the schema pattern
@@ -1916,7 +1924,7 @@ def test_a_missing_som_preset_is_a_coded_envelope(tmp_path):
         ["--target", "zephyr-conf", "--board-yaml", str(board)],
         tmp_path / "alp.conf",
     )
-    assert all(i["code"].startswith("generate.") for i in envelope["issues"]), envelope
+    _assert_refused_by_the_validator(envelope)
     assert "NX9999" in json.dumps(envelope["issues"]), envelope["issues"]
 
 
@@ -2037,9 +2045,13 @@ def test_a_malformed_board_is_a_coded_envelope_for_every_relocated_target(
         ["--target", target, "--board-yaml", str(board), *extra],
         tmp_path / "out",
     )
-    assert envelope["exitCode"] in (2, 3), envelope
-    assert all(i["code"].startswith("generate.") for i in envelope["issues"]), (
-        envelope["issues"])
+    if target == "zephyr-board":
+        # Refused ahead of the validator: its output directory needs the SKU.
+        assert envelope["exitCode"] in (2, 3), envelope
+        assert all(i["code"].startswith("generate.") for i in envelope["issues"]), (
+            envelope["issues"])
+        return
+    _assert_refused_by_the_validator(envelope)
 
 
 @pytest.mark.parametrize("target,extra", _LAST_RELOCATED, ids=_LAST_RELOCATED_IDS)
@@ -2064,7 +2076,7 @@ def test_a_missing_som_preset_is_a_coded_envelope_for_every_relocated_target(
         ["--target", target, "--board-yaml", str(board), *extra],
         tmp_path / "out",
     )
-    assert all(i["code"].startswith("generate.") for i in envelope["issues"]), envelope
+    _assert_refused_by_the_validator(envelope)
     assert "NX9999" in json.dumps(envelope["issues"]), envelope["issues"]
 
 
@@ -2215,7 +2227,7 @@ def test_an_unresolvable_board_preset_is_a_coded_envelope(tmp_path):
         ["--target", "carrier-netlist", "--board-yaml", str(board)],
         tmp_path / "carrier-netlist.json",
     )
-    assert envelope["issues"][0]["code"] == "generate.emit-failed", envelope["issues"]
+    _assert_refused_by_the_validator(envelope)
     assert "no-such-carrier-board" in envelope["issues"][0]["message"]
 
 

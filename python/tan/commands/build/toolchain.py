@@ -100,6 +100,8 @@ it would demote every slice on that host -- which is precisely the defect
 tan-cli#547 reports.
 """
 import os
+import platform
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -293,7 +295,7 @@ def verified_store_dir(sdk_root: str | None) -> Path | None:
     if stamp_text is None:
         return None
     stamp = _tp.parse_stamp(stamp_text)
-    if not _tp.stamp_matches_pin(stamp, manifest):
+    if not _tp.stamp_matches_pin(stamp, manifest, _tp.running_host_key(sys.platform, platform.machine())):
         return None
     return store_dir
 
