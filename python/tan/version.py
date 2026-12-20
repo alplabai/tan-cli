@@ -163,4 +163,9 @@
 # promises neither that release nor that pre-release number, only that both
 # sort above it in SemVer and PEP 440 alike. CHANGELOG home is `## [0.9.0] —
 # Unreleased`, per `release_target()`.
-TAN_VERSION = "0.9.0-rc2.dev0"
+#
+# 0.9.0-rc2 RELEASE BUMP (2026-12-20). The `.dev0` tail comes off; the minor
+# stays. A second pre-release so the narrowed toolchain stamp digest
+# (tan-cli#1634) ships before alp-sdk adds `llvm-toolchain` rows to
+# `metadata/toolchains.json`, which an older tan reads as a stale stamp.
+TAN_VERSION = "0.9.0-rc2"
