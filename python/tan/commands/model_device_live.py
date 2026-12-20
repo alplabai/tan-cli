@@ -185,6 +185,7 @@ def live_console(context: ProjectContext, label: str | None, live: LiveOptions) 
         ram=True,
         ram_console=True,
         ram_wait=live.wait,
+        ram_result_gate=False,  # tan-cli#1643: the model parser judges RESULT lines (#1387)
     )
     entries = data.get("entries") or []
     entry = entries[0] if entries else {}

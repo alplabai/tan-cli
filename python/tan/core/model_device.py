@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from statistics import mean, median, stdev
 from typing import Any
 
+from tan.core.console_verdict import RESULT_FAIL, RESULT_PASS
 from tan.model.measure import EnergyMeasurement, RunResult, windowed_delta
 
 #: +-5% agreement band between the ENERGY-W-measured clock and the DT constant.
@@ -69,7 +70,7 @@ _WARN_WRAP_RE = re.compile(r"^ENERGY-WARN (active|idle) window (\d+) ms exceeds 
 _PAIR_SKIP_RE = re.compile(r"^ENERGY-PAIR (\d+) SKIPPED")
 
 #: The app's own verdict that its energy delta is noise (tan-cli#1387).
-_DEVICE_UNRESOLVED = "RESULT FAIL: delta not resolvable"
+_DEVICE_UNRESOLVED = f"{RESULT_FAIL}: delta not resolvable"
 
 #: aen-inference-energy's `NOISE_SIGMA`: a pair-to-pair mean must clear this
 #: many standard errors of the mean (`spread / sqrt(pairs)`) to be a result.
@@ -213,11 +214,11 @@ def parse_console(text: str) -> ParsedCapture:
             warn.append(line)
         elif line.startswith("RESULT ") and " WARN: " in line:
             warn.append("WARN: " + line.split(" WARN: ", 1)[1])
-        elif line.startswith("RESULT FAIL:"):
+        elif line.startswith(f"{RESULT_FAIL}:"):
             warn.append(line)
             if line.startswith(_DEVICE_UNRESOLVED):
                 energy_verdict = line
-        elif line.startswith("RESULT PASS:") and "mJ/inference" in line:
+        elif line.startswith(f"{RESULT_PASS}:") and "mJ/inference" in line:
             energy_verdict = line
         elif line.startswith("ENERGY-PAIR "):
             m = _PAIR_SKIP_RE.match(line)

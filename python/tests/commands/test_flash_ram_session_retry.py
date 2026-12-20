@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: Apache-2.0
+"""`tan flash --ram` on the 2026-12-20 E1M-AEN803 M55-HE bench failures:
+
+* tan-cli#1639 -- a JLinkExe crash (rc=139) in the read-only core check, or a DPIDR
+  preflight whose banner tan cannot recognise, is retried a bounded number of times and
+  every failed attempt's transcript is kept; the load (a write) is never retried.
+* tan-cli#1640 -- the preflight refusal says what a RAM-run refused (a RAM load, not an
+  MRAM write) and names the probe selector in use.
+* tan-cli#1643 -- a `--ram-console` that reports `RESULT FAIL` fails the run.
+
+No hardware: the J-Link is `FakeJlink` from `test_flash_ram`, with scripted answers."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from tan.commands import flash_cmd
+from tan.core.jlink_probe import JLinkProbe
+from tests.commands.test_flash_ram import (
+    SERIAL,
+    FakeJlink,
+    _codes,
+    _manifest,
+    _run,
+    _setup,
+    core_check_out,
+)
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
+
+ARMED = _manifest("{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}")
+CRASH = (
+    "JLinkExe crashed (rc=139) on attempt 1/3 -- this invocation carries a write operation, "
+    "refusing to retry a write, surfacing rc=139\n"
+)
+UNRECOGNISED = "some unrecognised probe banner\n"
+
+
+class ScriptedJlink(FakeJlink):
+    """`FakeJlink` whose preflight and core-check answers are `(stdout, rc)` queues; the
+    last answer repeats once the queue runs out."""
+
+    def __init__(self, monkeypatch, *, preflight=(), check=(), **kw):
+        super().__init__(monkeypatch, **kw)
+        self.preflight, self.check = list(preflight), list(check)
+
+    @staticmethod
+    def _next(queue):
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def _spawn(self, argv, script, capture, timeout, venv_bin=None, workspace=None,
+               executable=None, **kw):
+        kind = self.kind(script)
+        queue = {"preflight": self.preflight, "check": self.check}.get(kind)
+        if not queue:
+            return super()._spawn(argv, script, capture, timeout, venv_bin, workspace, executable, **kw)
+        self.scripts.append(script)
+        self.exes.append(executable)
+        out, rc = self._next(queue)
+        return flash_cmd._Outcome(success=rc == 0, stdout=out, returncode=rc)
+
+
+def _kinds(jl):
+    return [jl.kind(s) for s in jl.scripts]
+
+
+# ── tan-cli#1639: retries and kept transcripts ──────────────────────────────
+
+
+def test_a_crashed_core_check_is_retried_and_its_transcript_kept(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = ScriptedJlink(monkeypatch, check=[(CRASH, 139), (core_check_out(), 0)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    assert _kinds(jl) == ["check", "check", "load"]
+    jlink = data["entries"][0]["jlink"]
+    (failed,) = jlink["failedSessions"]
+    assert failed["session"] == "coreCheck" and failed["attempt"] == 1 and failed["rc"] == 139
+    assert failed["attempts"] == 2
+    with open(failed["transcriptPath"], encoding="utf-8") as fh:
+        log = fh.read()
+    assert "rc=139" in log and "refusing to retry a write" in log and "mem32 0x58000000" in log
+    assert os.path.dirname(failed["transcriptPath"]) == os.path.dirname(jlink["transcriptPath"])
+    assert jlink["retriedSessions"] == ["coreCheck"]
+    assert "flash.ram-session-retried" in _codes(issues)
+
+
+def test_a_core_check_that_keeps_crashing_refuses_and_names_the_transcript(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = ScriptedJlink(monkeypatch, check=[(CRASH, 139)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-core-unconfirmed"
+    assert _kinds(jl) == ["check", "check", "check"]  # bounded, and nothing was loaded
+    entry = data["entries"][0]
+    paths = [s["transcriptPath"] for s in entry["jlink"]["failedSessions"]]
+    assert len(paths) == 3 and all(os.path.isfile(p) for p in paths)
+    assert f"J-Link transcript: {paths[-1]}" in entry["message"]
+    assert "3 failed attempt(s) of 3, last rc=139" in entry["message"]
+
+
+def test_a_core_check_that_did_not_crash_is_not_retried(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = ScriptedJlink(monkeypatch, check=[("Cannot connect to target.\nScript processing completed.\n", 1)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-core-unconfirmed"
+    assert _kinds(jl) == ["check"]
+    assert data["entries"][0]["jlink"]["failedSessions"][0]["rc"] == 1
+
+
+def test_an_unrecognised_preflight_banner_is_retried(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    jl = ScriptedJlink(
+        monkeypatch, preflight=[(UNRECOGNISED, 0), ("Found SW-DP with ID 0x4C013477\n", 0)]
+    )
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    assert _kinds(jl) == ["preflight", "preflight", "check", "load"]
+    jlink = data["entries"][0]["jlink"]
+    assert jlink["dpidr"] == "0x4C013477" and jlink["dpidrSource"] == "preflight"
+    assert [s["session"] for s in jlink["failedSessions"]] == ["preflight"]
+    assert "flash.ram-session-retried" in _codes(issues)
+
+
+def test_a_preflight_that_stays_unrecognised_refuses_with_its_transcript(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    jl = ScriptedJlink(monkeypatch, preflight=[(UNRECOGNISED, 0)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.entry-failed"
+    assert _kinds(jl) == ["preflight"] * 3
+    entry = data["entries"][0]
+    last = entry["jlink"]["failedSessions"][-1]
+    with open(last["transcriptPath"], encoding="utf-8") as fh:
+        log = fh.read()
+    assert UNRECOGNISED.strip() in log and "connect" in log
+    assert f"J-Link transcript: {last['transcriptPath']}" in entry["message"]
+
+
+def test_a_preflight_that_reads_another_board_is_refused_at_once(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    jl = ScriptedJlink(monkeypatch, preflight=[("Found SW-DP with ID 0x0BE12477\n", 0)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.entry-failed"
+    assert _kinds(jl) == ["preflight"]
+    assert "0x0BE12477" in data["entries"][0]["message"]
+
+
+def test_a_failed_load_is_never_retried(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, load_out="J-Link>loadbin x\nSegmentation fault\n")
+    rc, _data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    assert _kinds(jl).count("load") == 1
+
+
+# ── tan-cli#1640: the refusal's wording ─────────────────────────────────────
+
+
+def test_the_ram_refusal_says_ram_and_names_the_usb_path(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    ScriptedJlink(monkeypatch, preflight=[(UNRECOGNISED, 0)], emulators=[SERIAL])
+    rc, data, _issues, _l, _s = _run(
+        tmp_path, probe_usb_path="3-4.3",
+        enumerate_probes=lambda: [JLinkProbe("3-4.1", "000603000869"), JLinkProbe("3-4.3", SERIAL)],
+    )
+    message = data["entries"][0]["message"]
+    assert rc == 1
+    assert "refusing to load the image into the RAM of an unidentified board" in message
+    assert "MRAM" not in message and "jlink_serial" not in message
+    assert "alif_mram_jlink" not in message
+    assert "USB port 3-4.3 (--probe-usb-path)" in message
+
+
+def test_the_ram_refusal_names_the_manifest_serial_when_nothing_else_selects(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=_manifest(
+        "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55, "
+        f"jlink_serial: '{SERIAL}'}}"
+    ))
+    ScriptedJlink(monkeypatch, preflight=[("Cannot connect to target.\n", 1)], emulators=[SERIAL])
+    rc, data, _issues, _l, _s = _run(tmp_path, enumerate_probes=lambda: [JLinkProbe("3-4.1", SERIAL)])
+    message = data["entries"][0]["message"]
+    assert rc == 1 and "MRAM" not in message
+    assert f"serial {SERIAL} (flash_args.jlink_serial)" in message
+
+
+# ── tan-cli#1643: the console verdict ───────────────────────────────────────
+
+
+def test_a_result_fail_console_fails_the_run(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, console=b"bench\r\nRESULT FAIL: 1 self-check failure(s)\r\n")
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-console-result-fail"
+    entry = data["entries"][0]
+    assert entry["status"] == "failed"
+    assert entry["ramConsole"]["result"] == "fail"
+    assert entry["ramConsole"]["resultLine"] == "RESULT FAIL: 1 self-check failure(s)"
+    assert "RESULT FAIL: 1 self-check failure(s)" in entry["ramConsole"]["text"]
+    assert entry["ram"]["loaded"] is True  # the load itself worked
+    assert "flash.ram-debugger-detach-clears-trcena" in _codes(issues)
+
+
+def test_a_result_pass_console_is_ok_and_says_pass(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch)  # the default console ends `RESULT PASS`
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 0, (data, issues)
+    assert data["entries"][0]["ramConsole"]["result"] == "pass"
+
+
+def test_a_console_without_a_verdict_is_ok_and_null(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, console=b"hello\r\n")
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 0, (data, issues)
+    console = data["entries"][0]["ramConsole"]
+    assert console["result"] is None and console["resultLine"] is None
+
+
+def test_the_model_tier_can_turn_the_gate_off(tmp_path, monkeypatch):
+    """`tan model run --device` reads the verdict itself (tan-cli#1387)."""
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, console=b"RESULT FAIL: delta not resolvable\r\n")
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True, ram_result_gate=False)
+    assert rc == 0, (data, issues)
+    assert data["entries"][0]["ramConsole"]["result"] == "fail"

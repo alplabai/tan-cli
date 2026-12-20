@@ -2318,6 +2318,22 @@
       "note": "Added closing tan-cli#1313. EMISSION CONDITION: `tan flash --ram` (AEN Flow C RAM-run) could not complete: no or ambiguous slice selected (it RAM-runs exactly one slice, picked with --core), the ELF or its sibling zephyr.bin is unreadable, mismatched or not a little-endian ELF32, the vector table disagrees with the ELF entry point or carries a non-RAM SP, no trusted J-Link binary was found, the DPIDR preflight or probe guard refused, the load session did not reach 'Script processing completed.' or its loadbin did not report 'O.K.' (or also reported 'Writing target memory failed') or its setpc was rejected, a register or memory write tan sent was not confirmed, the vector table read back differs, J-Link reported any reset or halt trouble during the load session or did not confirm that loadbin skipped its reset, the core was halted inside an exception or its IPSR could not be read (tan-cli#1610: run `tan reset`, then retry), or the --ram-console read came back incomplete. The image may or may not be running on the board after a load-session or read failure -- the message says which. A probe-selection refusal reports its own flash.probe-* code instead. Deliberately an error and distinct from flash.entry-failed (which is the Flow D / generic write failure). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.ram-console-result-fail",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_cmd.py",
+      "note": "Added closing tan-cli#1643. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image, read ram_console_buf, and the console carries a RESULT FAIL verdict line (a line starting `RESULT FAIL` followed by the end of the line, a colon or white space; tan.core.console_verdict, the same RESULT PASS / RESULT FAIL prefixes the on-device model parser reads). Any RESULT FAIL line decides it, even with a later RESULT PASS. The entry fails (status failed, exit non-zero) although the load worked: data.entries[].ram.loaded is true, and data.entries[].ramConsole carries the text, `result` (pass, fail or null) and `resultLine`. A console with no verdict line, or one ending RESULT PASS, is not affected. `tan model run --device` / `ab --device` turn this check off and report the verdict their own way (tan-cli#1387). Before this change the run returned ok: true and the failure was visible only in the console text. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-session-retried",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram.py",
+      "note": "Added closing tan-cli#1639. EMISSION CONDITION: a read-only J-Link session of `tan flash --ram` failed and passed on a retry -- the DPIDR preflight (retried when JLinkExe crashed, i.e. exit status 129..159 or a negative signal status, or when its connect banner named no SW-DP ID and no `Cannot connect to target.` / `Cannot connect to J-Link.` refusal) or the core check (retried only when JLinkExe crashed). At most 3 attempts, 2 s apart. Neither session writes anything, so a retry cannot change the board; the load session writes ITCM and is never retried. The message lists the failed attempts' transcripts, which are kept under <build>/flash-logs/ram_run-<core>-<preflight|coreCheck>-<UTC>.log and listed in data.entries[].jlink.failedSessions[] (session, attempt, attempts, rc, transcriptPath or transcriptError, transcriptTail); data.entries[].jlink.retriedSessions names the sessions. A warning: the run went on and its own outcome stands. When every attempt fails the run is refused as before (flash.entry-failed for the preflight, flash.ram-core-unconfirmed for the core check) and the refusal names the last transcript. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.ram-core-unsupported",
       "status": "reserved",
       "severity": "error",

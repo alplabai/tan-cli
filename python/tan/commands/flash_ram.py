@@ -56,10 +56,19 @@ from tan.core.flash_plan import (
     fa_int_checked,
     fa_str,
     fa_str_checked,
+    flow_d_preflight_script,
     validate_commander_path,
     validate_identifier,
 )
+from tan.core.console_verdict import console_result
+from tan.commands.flash_ram_sessions import read_only, retried_warning, transcript_note
 from tan.core.jlink_binary import resolve_jlink
+from tan.core.ram_preflight import (
+    core_check_retryable,
+    preflight_retryable,
+    ram_run_wording,
+    retry_read_only,
+)
 from tan.core import ram_watch
 from tan.core.ram_run import (
     HE_AP_ADDR,
@@ -107,6 +116,8 @@ DEFAULT_WAIT_S = 1.5
 HOLD_ENV = "TAN_FLASH_RAM_HOLD"
 #: J-Link's own attach profile for a live core (the script's `JLINK_DEVICE_READ`).
 _DEFAULT_ATTACH_DEVICE = "Cortex-M55"
+#: tan-cli#1643: the image ran and its RAM console printed `RESULT FAIL`.
+CODE_CONSOLE_RESULT_FAIL = "flash.ram-console-result-fail"
 
 #: The silicon whose M55-HE access port (0x00300000) is bench-proven (tan-cli#1566).
 #: Only that silicon pins it; any other part keeps J-Link's own AP scan, and the
@@ -245,7 +256,85 @@ def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     if entry.ram_watch_incomplete:
         lines.append(entry.ram_watch_incomplete)
         issues.append(Issue("flash.ram-watch-incomplete", "warning", entry.ram_watch_incomplete))
+    retried = retried_warning(entry.id, entry.extra)
+    if retried:
+        lines.append(retried)
+        issues.append(Issue("flash.ram-session-retried", "warning", retried))
     return lines
+
+
+def _preflight(
+    report: dict[str, Any], ctx: Any, entry_id: str, elf_path: str, flash_args: Any,
+    guard: Any, exe: Any, target: FlashTarget,
+) -> tuple[str | None, dict[str, Any]]:
+    """The read-only DPIDR preflight, retried on a crash or a banner with no SW-DP ID
+    (tan-cli#1639), worded for a RAM-run and the probe selector in use (tan-cli#1640; the
+    manifest's own `jlink_serial`, not the one `--probe-usb-path` resolved to). Returns
+    `(refusal or None, facts)`; a refusal after a spawn names its transcript."""
+    inputs = FlashInputs(
+        artefact=elf_path, flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
+        dry_run=False, force_confirm=ctx.force_confirm,
+    )
+    manifest_args = target.flash_args
+    serial = manifest_args.get("jlink_serial") if isinstance(manifest_args, dict) else None
+    wording = ram_run_wording(
+        probe_usb_path=ctx.probe_usb_path, probe_serial=ctx.probe_serial,
+        manifest_serial=serial if isinstance(serial, str) else None,
+    )
+    facts: dict[str, Any] = {}
+
+    def run() -> tuple[str | None, Any]:
+        facts.clear()
+        spawned: list[Any] = []
+        refusal = fc._flow_d_preflight(
+            inputs, ctx.venv_bin, ctx.workspace, probe_guard=guard, facts=facts,
+            jlink_exe=exe, wording=wording, outcome_out=spawned,
+        )
+        return refusal, (spawned[0] if spawned and refusal is not None else None)
+
+    def retryable(result: tuple[str | None, Any]) -> bool:
+        outcome = result[1]
+        if outcome is None or (guard is not None and guard.tripped):
+            return False
+        return preflight_retryable(f"{outcome.stdout}\n{outcome.stderr}", outcome.returncode)
+
+    def script() -> str:
+        try:
+            prepared = flow_d_preflight_script(inputs, FLOW_D_METHOD)
+        except FlashPlanError as err:
+            return f"(not rebuilt: {err})\n"
+        return prepared[0] if prepared else "(no preflight script)\n"
+
+    refusal, outcome = read_only(
+        report, ctx, entry_id, "preflight", script, run, retryable, lambda r: r[1]
+    )
+    if refusal is not None and outcome is not None:
+        refusal += transcript_note(report, "preflight")
+    return refusal, facts
+
+
+def _core_check(
+    report: dict[str, Any], ctx: Any, entry_id: str, argv: tuple[str, ...], pre: list[str],
+    guard: Any, exe: Any,
+) -> Any:
+    """The read-only core check, retried only when JLinkExe crashed (tan-cli#1639)."""
+    script = core_check_script(pre)
+    plan = FlashPlan(argv=argv, ok_message="", jlink_script=script)
+
+    def run() -> Any:
+        return _session(report, "coreCheck", plan, True, ctx.venv_bin, ctx.workspace, guard,
+                        jlink_exe=exe)
+
+    def failed(outcome: Any) -> Any:
+        text = f"{outcome.stdout}\n{outcome.stderr}"
+        return outcome if not outcome.success or check_session(text, loadbin=False) else None
+
+    def retryable(outcome: Any) -> bool:
+        if guard is not None and guard.tripped:
+            return False
+        return failed(outcome) is not None and core_check_retryable(outcome.returncode)
+
+    return read_only(report, ctx, entry_id, "coreCheck", script, run, retryable, failed)
 
 
 def _run_ram_entry(
@@ -445,14 +534,7 @@ def _run_ram_entry(
         if refusal is not None:
             return fail(refusal, None, probe_refusal=guard.tripped_code)
         guard.fresh = True
-    facts: dict[str, Any] = {}
-    refusal = fc._flow_d_preflight(
-        FlashInputs(
-            artefact=elf_path, flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
-            dry_run=False, force_confirm=ctx.force_confirm,
-        ),
-        ctx.venv_bin, ctx.workspace, probe_guard=guard, facts=facts, jlink_exe=exe,
-    )
+    refusal, facts = _preflight(report, ctx, entry_id, elf_path, flash_args, guard, exe, target)
     if refusal is not None:
         tripped = guard is not None and guard.tripped == refusal
         return fail(refusal, None, probe_refusal=guard.tripped_code if tripped else None)
@@ -464,10 +546,7 @@ def _run_ram_entry(
     # local ITCM at 0x0 against the HE window 0x58000000 -- two read-only `mem32`s, no halt,
     # no write, and the HP window is never read. Only an HE access port proceeds; HP
     # evidence refuses and --assume-he can never override it.
-    check = _session(
-        report, "coreCheck", FlashPlan(argv=argv, ok_message="", jlink_script=core_check_script(pre)),
-        True, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
-    )
+    check = _core_check(report, ctx, entry_id, argv, pre, guard, exe)
     if guard is not None and guard.tripped:
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
     check_text = f"{check.stdout}\n{check.stderr}"
@@ -509,6 +588,7 @@ def _run_ram_entry(
                     "(HE 0x00300000), or the check session could not be read. "
                 )
                 + "Refusing to load."
+                + transcript_note(report, "coreCheck")
                 + (
                     " --assume-he overrides this at your own risk (the bench has seen the "
                     "generic attach land on HE 6 of 6 times, which is not proof); it never "
@@ -624,9 +704,17 @@ def _run_ram_entry(
             except RamRunError as err:
                 return fail(f"the image is running but {err}")
             text = decode_console(data)
+            result, result_line = console_result(text)
             ram_console.update(
-                {"bytesRead": len(data), "textBytes": len(text.encode()), "text": text}
+                {"bytesRead": len(data), "textBytes": len(text.encode()), "text": text,
+                 "result": result, "resultLine": result_line}
             )
+            if result == "fail" and getattr(ctx, "ram_result_gate", True):
+                return fail(
+                    f"the image was loaded and ran, but its RAM console reported `{result_line}`",
+                    CODE_CONSOLE_RESULT_FAIL, trcena_note=True, trcena_hold=hold,
+                    ram_watch_incomplete=watch_note,
+                )
             message += f"; read {len(data)} B of {CONSOLE_SYMBOL} ({len(text)} chars)"
     lines.append(f"  ok: {message}")
     return (

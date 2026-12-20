@@ -115,6 +115,22 @@ after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
 
+With `--ram-console`, the console's `RESULT PASS` / `RESULT FAIL` line is reported as
+`ramConsole.result` (`pass`, `fail` or `null`, with the line in `ramConsole.resultLine`).
+A `RESULT FAIL` anywhere in the console fails the run with
+`flash.ram-console-result-fail` and a non-zero exit, although the image was loaded
+and ran (`ram.loaded: true`). `tan model run --device` reads the verdict itself and is
+not failed by it.
+
+The two read-only J-Link sessions before the load, the DPIDR preflight and the core
+check, are retried up to 3 times, 2 s apart: the preflight when JLinkExe crashes or its
+connect banner names no SW-DP ID, the core check only when JLinkExe crashes. Another
+SW-DP ID, or `Cannot connect to target.`, refuses at once. The load writes ITCM and is
+never retried. Every failed attempt's transcript is kept as
+`<build>/flash-logs/ram_run-<core>-<preflight|coreCheck>-<UTC>.log` and listed in
+`jlink.failedSessions[]`. A refusal names the last transcript, and a run that passed
+only on a retry warns with `flash.ram-session-retried`.
+
 Experimental (tan-cli#1372, off by default, pending a bench A/B): with `--ram-console`,
 setting `TAN_FLASH_RAM_HOLD=1` keeps the load session open for the `--wait` window
 (`... go; Sleep <wait_ms>; exit`, no halt after `go`, no DEMCR/DWT write) and the
