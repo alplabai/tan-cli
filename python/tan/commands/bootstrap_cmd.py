@@ -73,6 +73,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 
 import typer
@@ -251,7 +252,14 @@ def _global_default_fix_hint() -> str:
 WORKSPACE_BLOCKING: tuple[str, ...] = (
     "zephyr-requirements", "sdk-extras", "editable-install", "toolchain-install",
     "west-patches-failed", "toolchain-pin-mismatch", "toolchain-pin-unverified",
+    "llvm-install",
 )
+
+
+class ExtraToolchain(str, Enum):
+    """`--toolchain` values: opt-in toolchains installed beside the GNU one."""
+
+    LLVM = "llvm"
 
 
 class Log:
@@ -1651,34 +1659,36 @@ def _report_fetch_failure(
     manifest: toolchain_provision.ToolchainManifest,
     art: toolchain_provision.ToolchainArtifact,
     outcome,
+    *,
+    what: str = "the cross toolchain",
 ) -> None:
     filename = art.filename
     if outcome.kind == "mismatch":
         diagnosis = f" {_mismatch_diagnosis(manifest, art, outcome.got_sha256 or None)}"
         log.warn(
             "toolchain-pin-mismatch",
-            f"cannot acquire the cross toolchain: {outcome.message}.{diagnosis} Nothing was "
+            f"cannot acquire {what}: {outcome.message}.{diagnosis} Nothing was "
             f"stamped. Do not bypass this; update the pin in alp-sdk only after the new "
             f"archive is reviewed.",
         )
     elif outcome.kind == "unverified":
         log.warn(
             "toolchain-pin-unverified",
-            f"cannot acquire the cross toolchain: could not download {filename} to "
+            f"cannot acquire {what}: could not download {filename} to "
             f"check it against alp-sdk's pin ({outcome.message}). Check "
             f"ALL_PROXY/HTTPS_PROXY/NO_PROXY or re-run `tan bootstrap`.",
         )
     elif outcome.kind == "missing":
         log.warn(
             "toolchain-install",
-            f"cannot acquire the cross toolchain: {filename} is not published where "
+            f"cannot acquire {what}: {filename} is not published where "
             f"alp-sdk's metadata/toolchains.json pins it ({outcome.message}) -- the pin "
             f"names an upstream release asset that does not exist. Re-running will not help.",
         )
     else:
         log.warn(
             "toolchain-install",
-            _augment_with_low_disk_note(root, f"cannot acquire the cross toolchain: {outcome.message}"),
+            _augment_with_low_disk_note(root, f"cannot acquire {what}: {outcome.message}"),
         )
 
 
@@ -2996,6 +3006,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     workspace: str | None,
     dry_run: bool,
     json_mode: bool,
+    extra_toolchains: tuple[ExtraToolchain, ...] = (),
 ) -> tuple[Outcome, Project, SdkInfo | None]:
     """The whole command, as a sequence of early refusals then the four phases.
 
@@ -3782,6 +3793,11 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
         )
     else:
         toolchain_phase(ws, log, runner, sdk_root, venv, is_windows=is_windows)
+    # alp-sdk#3200 step 2: explicit opt-in only, after (and into) the GNU store.
+    if ExtraToolchain.LLVM in extra_toolchains:
+        from tan.commands.bootstrap_llvm import llvm_phase  # noqa: PLC0415
+
+        llvm_phase(log, runner, sdk_root, is_windows=is_windows)
 
     venv_bin_dir = venv.bin_dir if venv else facts.venv_bin_dir(is_windows)
     text = optional_libs_block(facts, host)
@@ -4322,6 +4338,19 @@ def bootstrap(
             "not need the cross toolchain at all."
         ),
     ),
+    toolchain: list[ExtraToolchain] = typer.Option(
+        [],
+        "--toolchain",
+        metavar="NAME",
+        help=(
+            "Also install an opt-in toolchain into the Zephyr SDK store. `llvm` "
+            "downloads the pinned Zephyr SDK LLVM/Clang toolchain (llvm-toolchain in "
+            "metadata/toolchains.json; source, sizes and sha256 are printed before the "
+            "download) into <store>/llvm, hashed against alp-sdk's pin. Passing it is the "
+            "consent; `tan build` never downloads it. Needs the GNU store installed "
+            "first. GNU stays installed and stays the default compiler."
+        ),
+    ),
     no_patches: bool = typer.Option(
         False,
         "--no-patches",
@@ -4396,6 +4425,7 @@ def bootstrap(
             workspace=workspace,
             dry_run=dry_run,
             json_mode=json_mode,
+            extra_toolchains=tuple(toolchain),
         )
     except Exception as err:  # noqa: BLE001
         # The port's most-repeated defect class: an uncaught exception escapes as

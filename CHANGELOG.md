@@ -5,6 +5,18 @@ All notable changes to `tan` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **`tan bootstrap --toolchain llvm` installs the Zephyr SDK LLVM/Clang toolchain that alp-sdk pins.** It downloads this host's `llvm-toolchain` row of `metadata/toolchains.json` from the official sdk-ng release, checks the sha256 against the pin, and installs it as `llvm/` in the existing Zephyr SDK store, beside `cmake/zephyr/llvm/`. Nothing installs LLVM unless you pass the flag, and `tan build` never downloads it. GNU stays installed and stays the default compiler (alp-sdk#3200, #1634).
+  - It needs the GNU store installed and verified first; run `tan bootstrap` without `--no-toolchain`/`--no-west` before, or in the same run.
+  - Before the download, text mode prints the archive, its source URL, size, sha256, the free disk it needs and where the licence is recorded. The disk need is alp-sdk's `measuredFootprint.extractedBytes.llvmToolchain.<host>` plus 15% and the archive; an alp-sdk without that field gets a stated 3 GiB estimate.
+  - After extraction, `llvm/bin/clang --version` and `llvm/bin/ld.lld --version` must run and `llvm/lib/clang-runtimes` must exist, or nothing is moved into place.
+  - LLVM gets its own stamp, `.alp-toolchain-stamp.llvm-toolchain.json`. The GNU stamp and its digest do not change, so tan 0.9.0-rc2 sharing the store still sees a valid install.
+  - Failures report `bootstrap.llvm-install`, or the existing `bootstrap.toolchain-pin-mismatch` / `bootstrap.toolchain-pin-unverified` / `bootstrap.toolchain-install` for download, hash and extraction failures, and fail the run unless `--allow-partial`.
+- **`tan doctor` has an `llvmToolchain` row.** Not installed is a pass ("not installed (on demand)"); an install shows its clang and ld.lld versions; a stamp for another pin or host, a failed install probe, or a tree without a stamp is a warning, `doctor.llvm-toolchain`. No SDK, or no LLVM row for this host, is `unknown`.
+
 ## [0.9.0-rc2] — 2026-12-20
 
 *A **pre-release**: `install.sh`/`install.ps1` and the VS Code extension keep

@@ -22,7 +22,8 @@ artifact's `sha256`/`baseUrl` rotating under an UNCHANGED version string (a
 corrected pin, a re-signed release). [`ToolchainManifest.digest`] hashes
 only the facts tan installs from -- the version, `baseUrl`, and this host's
 `minimal-sdk` + `arm-zephyr-eabi-toolchain` rows -- so a `_comment` edit or a
-row for a component tan does not fetch (`llvm-toolchain`) leaves every
+row for a component this stamp does not cover (`llvm-toolchain`, stamped
+separately by `tan.core.toolchain_llvm`) leaves every
 install valid (tan-cli#1634). Until #1634 it hashed the whole file; a stamp
 from then is still honoured while its version and this host's per-artifact
 sha256 match (`tan.core.toolchain_legacy_pins`).
@@ -53,8 +54,9 @@ TOOLCHAIN_COMPONENT = "arm-zephyr-eabi"
 STAMP_FILENAME = ".alp-toolchain-stamp.json"
 
 #: The `toolchains.json` components `tan bootstrap` installs -- the only rows
-#: [`ToolchainManifest.digest`] hashes. A row for any other component (e.g.
-#: `llvm-toolchain`) joins this only once tan installs it.
+#: [`ToolchainManifest.digest`] hashes. `llvm-toolchain` never joins it: the
+#: opt-in LLVM install has its own stamp (`tan.core.toolchain_llvm`), so this
+#: digest -- and every stamp an older tan wrote -- does not move.
 INSTALLED_COMPONENTS = ("minimal-sdk", f"{TOOLCHAIN_COMPONENT}-toolchain")
 
 #: Sibling-directory naming for an in-progress/interrupted acquisition.

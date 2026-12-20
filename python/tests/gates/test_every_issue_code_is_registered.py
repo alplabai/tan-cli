@@ -825,6 +825,8 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         also_scan={
             "tan/commands/bootstrap_patches.py": 2,
             "tan/commands/bootstrap_export.py": 1,
+            # alp-sdk#3200 step 2: the opt-in LLVM install's refusals and failures.
+            "tan/commands/bootstrap_llvm.py": 10,
         },
         sites=1,
     ),
@@ -1051,7 +1053,9 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         skip_if_keyword="code",
         kebab=True,
         # 85 (tan-cli#1571): the `platform` check.
-        expected_calls=85,
+        # 89 (alp-sdk#3200 step 2): `llvm_toolchain_check`'s four arms, one
+        # new code, `doctor.llvm-toolchain` (registered; only the warn arm emits).
+        expected_calls=89,
         sites=1,
     ),
     ("tan/commands/west_forward_cmd.py", "_run_forward"): dict(
@@ -1323,6 +1327,11 @@ _FORWARDER_SUFFIXES: dict[tuple[str, str], dict] = {
     # tan-cli#1616: `log.warn(FAILED, ...)` in bootstrap_export.py.
     ("tan/commands/bootstrap_export.py", "FAILED"): dict(
         suffixes=frozenset({"zephyr-export"}), sites=1
+    ),
+    # alp-sdk#3200 step 2: `log.warn(FAILED, ...)` in bootstrap_llvm.py -- ten
+    # sites, one code (`bootstrap.llvm-install`, registered).
+    ("tan/commands/bootstrap_llvm.py", "FAILED"): dict(
+        suffixes=frozenset({"llvm-install"}), sites=10
     ),
 }
 

@@ -371,6 +371,14 @@
       "note": "tan-cli#1616: recorded via `Log.warn` in `export_phase`. `west zephyr-export`, which runs after the pip installs because it imports `jsonschema` since Zephyr v4.5.0, failed, so the workspace's Zephyr could not be registered as a CMake package; an earlier registration, if any, is unchanged. Plain CMake, or `west build` without `ZEPHYR_BASE`, may not find this Zephyr. The message carries the command to retry and, in JSON mode, the first exception of the output. `tan build` sets `ZEPHYR_BASE` itself and does not use the registration (it can still fail if the cause is a missing Python package), hence deliberately NOT a `WORKSPACE_BLOCKING` member: the run still reports `complete.` and exits 0. Never fired for a reused `$ZEPHYR_BASE` workspace or under `--no-west`, where the step is skipped. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
     },
     {
+      "code": "bootstrap.llvm-install",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/bootstrap_llvm.py",
+      "note": "alp-sdk#3200 step 2: recorded via `Log.warn` in `llvm_phase`, which runs only under the explicit `tan bootstrap --toolchain llvm` opt-in and installs the pinned `llvm-toolchain` row of `metadata/toolchains.json` into the GNU store as `<store>/llvm`, stamped separately in `.alp-toolchain-stamp.llvm-toolchain.json`. A `WORKSPACE_BLOCKING` member: the caller asked for LLVM, so not getting it fails the run. Covers an unreadable manifest, an unsupported host, no single `llvm-toolchain` row for this host, a GNU store that is not installed and verified, an adopted `$ALP_TOOLCHAIN_ROOT` tree tan will not replace, missing 7-Zip for a `.7z` archive, insufficient disk, a clang/ld.lld/clang-runtimes probe failure, a failed move into place, and a failed stamp write. Download, hash and extraction failures reuse `bootstrap.toolchain-pin-mismatch`, `bootstrap.toolchain-pin-unverified` and `bootstrap.toolchain-install`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
+    },
+    {
       "code": "bootstrap.toolchain-install",
       "status": "reserved",
       "severity": "warning",
@@ -3182,6 +3190,14 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/doctor_cmd.py",
       "note": "tan-cli#1192: `devicetree_lint_check` -- will Zephyr's diagnostics-only `dtc` pass (`zephyr/cmake/modules/dts.cmake`'s `if(DTC)` block, `-E unit_address_vs_reg` / `-Wunique_unit_address_if_enabled`) run for a build on this host? `severity` is `warning` and only ever `warning`: of the check's three arms two are `pass` (`checks_to_issues()` raises no issue for those) and the third is `warn`, never `fail` -- a host with no usable `dtc` still builds a real `zephyr.elf`, so exit 4 would be wrong. The `warn` arm is NOT the no-`dtc` case, which is the ordinary supported state since tan-cli#1178 made `tan bootstrap` acquire the Zephyr SDK with `--no-hosttools`; it is the case where a `dtc` IS installed but Zephyr's own `find_package(Dtc 1.4.6)` rejects it and `FindDtc.cmake` resets DTC to `DTC-NOTFOUND` with no message. Partially reverses the `doctor_cmd` module docstring's recorded decision that `dtc`/`gperf` were deliberately not ported from the frozen Rust oracle's `--build` vocabulary -- that decision's premise (the SDK always shipped a `dtc`) was removed by tan-cli#1178; `gperf` stays unported. Not reported by `tan support-bundle`: `support_bundle_cmd._HOST_CHECK_ORDER` names five host checks and this is not one of them. The `doctor.` prefix is applied by `checks_to_issues()`'s `check.code or f\"doctor.{kebab_check_name(check.name)}\"`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+    },
+    {
+      "code": "doctor.llvm-toolchain",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/doctor_cmd.py",
+      "note": "alp-sdk#3200 step 2: `llvm_toolchain_check` -- the opt-in Zephyr SDK LLVM toolchain in `<store>/llvm`. Only the `warn` arm emits an issue: a tree with no LLVM stamp, a stamp for another host or another `llvm-toolchain` row than the current pin, a stamp without a passing install probe, or a stamped tree whose clang is gone. Not installed is a `pass` (installed on demand by `tan bootstrap --toolchain llvm`); no SDK or no LLVM row for this host is `unknown`. The `doctor.` prefix is applied by `checks_to_issues()`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
     },
     {
       "code": "doctor.toolchain",
