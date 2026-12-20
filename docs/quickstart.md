@@ -190,10 +190,12 @@ tan bootstrap --sdk-root ./alp-sdk --workspace /path/to/alp-workspace
 written: the west topdir is always the checkout's parent, so this **moves**
 the `alp-sdk` checkout itself to `/path/to/alp-workspace/alp-sdk` and updates
 the machine-global `~/.alp/sdk-default` pointer to it. If that pointer
-already names a different SDK, `bootstrap` saves the old file as
-`~/.alp/sdk-default.bak` first and warns `bootstrap.global-default-replaced`;
-under `--no-west` (which still moves the checkout) it keeps the old pointer
-and warns `bootstrap.global-default-kept` instead (tan-cli#1645). Run this before
+already names a different SDK, `bootstrap` first saves the old file as a
+new `~/.alp/sdk-default.<UTC time>.bak` and warns
+`bootstrap.global-default-replaced`, naming the backup. Under `--no-west`
+(which still moves the checkout) it keeps an old pointer that names a working
+alp-sdk and warns `bootstrap.global-default-kept` instead; a pointer it cannot
+read is always kept (tan-cli#1645). Run this before
 anything else that references `--sdk-root ./alp-sdk` by its old path, or
 those calls stop resolving; if a project's `.alp/sdk-path` already pins the
 old location, re-run `tan init`/`tan bootstrap` from that project after the

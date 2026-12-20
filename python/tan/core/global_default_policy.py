@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Whether a relocating `tan bootstrap` may rewrite `~/.alp/sdk-default`
-(tan-cli#1645). Pure: bytes and paths in, a decision and messages out.
+(tan-cli#1645). Pure: a snapshot and paths in, a decision and messages out.
 
 `~/.alp/sdk-default` is shared by every project that passes no `--sdk-root`.
 A relocation used to overwrite it unconditionally, so a pointer that named a
@@ -9,19 +9,21 @@ The rule:
 
 * no pointer yet, or it already names the checkout being moved (old or new
   location): write it -- the pointer follows the move, nothing is lost;
-* it names a different SDK (or cannot be read) and this run installs a west
-  workspace (no `--no-west`): replace it, after the caller backs the old
-  bytes up, and warn `bootstrap.global-default-replaced`;
-* the same under `--no-west`: keep it and warn `bootstrap.global-default-kept`.
-  A `--no-west` run installs no workspace for that SDK to be the default of;
-  the project's own `~/.alp/sdk-defaults.json` entry still resolves the moved
-  checkout from the project directory.
+* the path exists but cannot be read (permissions, a dangling symlink, not a
+  regular file): keep it -- bytes tan cannot read cannot be backed up;
+* it names a different SDK: replace it (after the caller backs the old bytes
+  up) when this run installs a west workspace, or when the old value is
+  useless anyway -- unparseable, or naming a path with no alp-sdk checkout;
+* otherwise (`--no-west`, old value still a live SDK): keep it. A `--no-west`
+  run installs no workspace for the moved checkout to be the default of; the
+  project's own `~/.alp/sdk-defaults.json` entry still resolves it.
 """
 
 from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 from enum import Enum
 
 
@@ -33,8 +35,21 @@ class GlobalDefaultAction(str, Enum):
     KEEP = "keep"
 
 
+@dataclass(frozen=True)
+class PointerSnapshot:
+    """`~/.alp/sdk-default` before this run: `raw` when it could be read,
+    `error` when the path exists but could not be, neither when absent."""
+
+    raw: bytes | None = None
+    error: str | None = None
+
+    @property
+    def absent(self) -> bool:
+        return self.raw is None and self.error is None
+
+
 def pointer_sdk_path(raw: bytes | None) -> str | None:
-    """The `sdkPath` in a pointer file's bytes; `None` when absent or unreadable."""
+    """The `sdkPath` in a pointer file's bytes; `None` when absent or unparseable."""
     if raw is None:
         return None
     try:
@@ -53,34 +68,52 @@ def _same_path(a: str, b: str) -> bool:
 
 
 def decide_global_default(
-    previous: bytes | None, old_root: str, new_root: str, *, installing: bool
+    previous: PointerSnapshot,
+    old_root: str,
+    new_root: str,
+    *,
+    installing: bool,
+    target_is_sdk: bool,
 ) -> GlobalDefaultAction:
-    """`previous` is the pointer's bytes before this run (`None` = no file)."""
-    if previous is None:
+    """`target_is_sdk`: whether the old pointer's `sdkPath` is a live alp-sdk."""
+    if previous.absent:
         return GlobalDefaultAction.WRITE
-    target = pointer_sdk_path(previous)
+    if previous.error is not None:
+        return GlobalDefaultAction.KEEP
+    target = pointer_sdk_path(previous.raw)
     if target is not None and (_same_path(target, old_root) or _same_path(target, new_root)):
         return GlobalDefaultAction.WRITE
-    return GlobalDefaultAction.REPLACE if installing else GlobalDefaultAction.KEEP
+    if installing or target is None or not target_is_sdk:
+        return GlobalDefaultAction.REPLACE
+    return GlobalDefaultAction.KEEP
 
 
-def _describe(previous: bytes | None) -> str:
-    target = pointer_sdk_path(previous)
-    return target if target is not None else "an unreadable value"
+def describe(previous: PointerSnapshot, *, target_is_sdk: bool = True) -> str:
+    """The old value, as a warning names it."""
+    if previous.absent:
+        return "nothing (there was no pointer)"
+    if previous.error is not None:
+        return f"an unreadable file ({previous.error})"
+    target = pointer_sdk_path(previous.raw)
+    if target is None:
+        return "an unparseable value"
+    return target if target_is_sdk else f"{target} (no alp-sdk checkout there)"
 
 
-#: Why a different default was kept: `--no-west`, or the backup failed.
+#: Why the old default stays. `{error}` / `{backup}` filled by the caller.
 KEPT_NO_WEST = "--no-west installs no workspace to make the default"
+KEPT_UNREADABLE = "it could not be read, so it could not be backed up"
 KEPT_BACKUP_FAILED = "its old value could not be backed up to {backup} ({error})"
+KEPT_WRITE_FAILED = "the new pointer could not be written ({error})"
 
 
 def kept_message(
-    previous: bytes | None, new_root: str, pointer: str, reason: str, *, dry_run: bool
+    previous_text: str, new_root: str, pointer: str, reason: str, *, dry_run: bool
 ) -> str:
     """`bootstrap.global-default-kept`: names the kept and the unused value."""
     verb = "would leave" if dry_run else "left"
     return (
-        f"{verb} the default SDK in {pointer} at {_describe(previous)}, not the relocated "
+        f"{verb} the default SDK in {pointer} at {previous_text}, not the relocated "
         f"checkout {new_root}: {reason}. This project still resolves {new_root} through "
         f"~/.alp/sdk-defaults.json; to make it the default for every project, run "
         f"`tan bootstrap` without --no-west, or edit {pointer} (tan-cli#1645)."
@@ -88,15 +121,15 @@ def kept_message(
 
 
 def replaced_message(
-    previous: bytes | None, new_root: str, pointer: str, backup: str, *, dry_run: bool
+    previous_text: str, new_root: str, pointer: str, backup: str, *, dry_run: bool
 ) -> str:
     """`bootstrap.global-default-replaced`: names old, new and the backup."""
     if dry_run:
         return (
-            f"would change the default SDK in {pointer} from {_describe(previous)} to "
-            f"{new_root}, after copying the old value to {backup} (tan-cli#1645)."
+            f"would change the default SDK in {pointer} from {previous_text} to "
+            f"{new_root}, after backing the old value up in {backup} (tan-cli#1645)."
         )
     return (
-        f"changed the default SDK in {pointer} from {_describe(previous)} to {new_root}; "
+        f"changed the default SDK in {pointer} from {previous_text} to {new_root}; "
         f"the old value is saved in {backup} (tan-cli#1645)."
     )

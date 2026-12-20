@@ -556,8 +556,10 @@ def test_relocation_rollback_pointer_restore_failure_never_recommends_a_refused_
     """bootstrap_cmd.py:2172 -- the checkout moved back after a later step
     failed, but the pointer restore that follows it did not, so the default
     SDK may still name the vacated path. Forces that exact failure with a
-    pre-existing DIRECTORY at `~/.alp/sdk-default`: `_undo_relocation`'s
-    `unlink`/`write_bytes` then raises `OSError` instead of degrading
+    pre-existing DIRECTORY at `~/.alp/sdk-defaults.json` (the registry; since
+    tan-cli#1645 a directory at `~/.alp/sdk-default` is an unreadable pointer
+    that bootstrap keeps and never restores): `_undo_relocation`'s `unlink`
+    then raises `OSError` instead of degrading
     silently -- cross-platform, unlike a chmod-based permission-denied
     repro (the same reasoning `test_a_successful_move_back_with_a_failed_
     pointer_restore_is_not_reported_as_still_relocated` gives for avoiding
@@ -570,7 +572,7 @@ def test_relocation_rollback_pointer_restore_failure_never_recommends_a_refused_
     # `test_a_relocation_is_rolled_back_when_a_later_step_fails` uses.
     (workspace / ".venv").write_text("not a directory", encoding="utf-8")
     home = tmp_path / "fake-home"  # `run_tan` derives this from `cwd.parent`
-    (home / ".alp" / "sdk-default").mkdir(parents=True)
+    (home / ".alp" / "sdk-defaults.json").mkdir(parents=True)
 
     proc = run_tan(
         "bootstrap", "--format", "json",
