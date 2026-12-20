@@ -1481,17 +1481,19 @@ from tests.conftest import sdk_root
 #: `scripts/alp_orchestrate/` file and no tracked hand-port source changed since `3dd74f6e0`
 #: (`planner_resync.py --to 94725ffb1` reports up to date), so no hash moved.
 #:
-#: FORWARD-PORTED without moving this pin (tan-cli#1634, alp-sdk#3216 at
-#: `0d2018149`, `build.compiler: gnu | llvm`): the new `compiler.py` (held in
-#: EXEMPT_FROM_RELOCATION_TRACKING until the pin reaches it), and the
-#: `buildplan.py` / `loader.py` / `models.py` / `orchestrator.py` /
-#: `validate.py` hunks of that commit. The pin cannot move to `0d2018149` in
-#: the same change: the range also carries alp-sdk#3208 (per-core build
-#: choices, `build_choices.py` + `kconfig.py`/`loader.py`/`models.py`/
-#: `validate.py`), which is not ported. Until the planner oracle is
-#: re-captured past `0d2018149`, `test_planner_oracle_regression.py` sees the
-#: new `-DALP_REQUESTED_COMPILER=gnu` on every Zephyr build-plan emit.
-PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 re-sync
+#: tan-cli#1634 re-sync `94725ffb1` -> `0d2018149` (alp-sdk#3216's merge). Two
+#: commits touch `scripts/alp_orchestrate/`, both ported by hand (the 3-way
+#: merge in `planner_resync.py` conflicts on every touched file):
+#: alp-sdk#3208 (per-core `build:` / `cache:` / `runtime:` and
+#: `memory.workqueue_stack_kib` / `diagnostics.log_mode`: new `build_choices.py`
+#: relocated verbatim, plus its `kconfig.py` / `loader.py` / `models.py` /
+#: `validate.py` hunks) and alp-sdk#3216 (project-wide `build.compiler`: new
+#: `compiler.py`, plus `buildplan.py` / `loader.py` / `models.py` /
+#: `orchestrator.py` / `validate.py`). Pinned by
+#: `tests/planner/test_build_compiler_3200.py` and
+#: `tests/planner/test_build_choices_3208.py`. Planner oracle re-captured at
+#: this commit.
+PINNED_SDK_COMMIT = "0d2018149b03cc96016770b4120512ce5728ab0a"  # alp-sdk dev -- tan-cli#1634 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1533,22 +1535,24 @@ PINNED_HASHES: dict[str, str] = {
     "__main__.py": "77b98caf27ba425b888a19f8727683bba23e7c24ebb4b6aa1874e5316a291d27",
     "__init__.py": "c75159718e19d13c64618e6fbe2f475265fa0a9bf727b85cadb4102e80c42d83",
     "aperture.py": "2484931ad03a8f2e72d4f70d860a5b543bde66f1e0bcf10b6db98ecfd999a7fb",
-    "buildplan.py": "d5edf948513e5748777b420a5531c0750f968e1c6e3894588bcdb8eb22087e13",
+    "build_choices.py": "524e6789a339c85e4a80dc04b8cbc92af5426abb8610eb7624b0fd865140596b",
+    "buildplan.py": "097f7a6312a4f49d37ceb0bb3716fc3db86a747a2b110c5877e8c12ebe4c8ce7",
     "camera_owner.py": "61995f755650ccb1855ef2ea764c1df86925b5337be6eb747da9e248d591801d",
     "cameras.py": "210c35782017b381e5754abb98373c0db1d052f602212f685d17a61c75a4108e",
     "carveout.py": "92f48ed55a469120c4a434efd62d25b6307e02438e5d35d6b7950a45234d6371",
     "cli.py": "b2d9e82d62c5dd1668d4d893e148fb66efc50825b465c8f8385f9bf668572419",
+    "compiler.py": "2866396e9a30a60c6fdd163800dbda1f3611194ae05451fc9fba2f15292d6508",
     "headers.py": "243de94b61177571831aadb1fbdeed8888568a89d18ec6d96ae94d12b2a1cb97",
-    "kconfig.py": "50c150462f31a8c2a4f224c45bb35cd822663554efee511391c3511e4bf826d2",
+    "kconfig.py": "de90d57c047ecb5a66b933dc42da9d0a04c51e1f42d28a279c80526a4568cb38",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
     "linux_ownership.py": "7a393898eeb589713786ea8cd70cfc651b8f354c037da0d862016655a8f9ad3c",
-    "loader.py": "02e57905a74c70d9b0cecb7349e64b4b50f6440355564a9bebe48e82928e329b",
+    "loader.py": "9c224a08f427434dec4e40ca532a7bfc5baf256f4508d214679216792b140bbc",
     "manifest.py": "6038b392d96a15a889a28d6b1b6760f93473f2935605ce86baf4eadce43bd413",
     "memory.py": "6f47dfbe3dd3873afbba3b6736c1c43c3273fc2ff7fb0700a93fa2ff713c26f8",
     "memregion.py": "45d10e7ac94b0febbcf66df70324eb7b9a6fcc0dd09617d3de5aefc65b7c4879",
-    "models.py": "76026caf0b0d2da8efbdeba0f5e3564580841a829f9b152c023b8b4bae4f2a86",
-    "orchestrator.py": "c8ef29e62395ba55fbfb78828413369bae5906e0fcfb41d5d5d16789d3e876d8",
+    "models.py": "3240d50db34a7841fc50bc19f2b55d693a85d190f27cc97e19f305b5f6cebfb3",
+    "orchestrator.py": "b218852e89aea57a922fb77f99e1e06069d41d8ee1c442b31992ad8a4a848d33",
     "ownership.py": "8e451fe9e0dc20eceda10da11f9c405b1b1e15bbab58fad5180b9183670f63e9",
     "partition.py": "aa2dcadafd299be74493ec835877e1925faf51f8b0614557118999849517ed53",
     "paths.py": "a2d8b74570f88ad223d797d6428a58fc3851dad6bb9a1ae2c2aa109db789bc93",
@@ -1556,7 +1560,7 @@ PINNED_HASHES: dict[str, str] = {
     "secure.py": "d3725750cf20d4bcb9a3f7e5916a08307c3c28a4d6b3c9e4d104be187a68826d",
     "slugs.py": "58517401953cbf615ae9a27e80b162bf46df124d55237fea56192596ae5c7846",
     "topology.py": "3cf04e3d3be3c924b25defc1be16a2a5074cd94352dc1b7c0bf7c3709a401e5a",
-    "validate.py": "20e93f8ad1788dae2739d3dbc654af832d8b1cb31478ffccad4f6c355cc3e687",
+    "validate.py": "2ff0e21ef5c129bbe5adae6ea789f6fcc14cfbdf8f3bac1c93bbdc3655cd08e1",
     "camera_enable.py": "6d8b60e98dc7c58dbf326f2114bf5c1ec54d87bf84d86bd4fdecf08dfa2ef2a1",
 }
 
@@ -2601,7 +2605,12 @@ PINNED_HASHES: dict[str, str] = {
 #: `rts_pad`/`cts_pad`. alp-sdk v0.18.0 does not ship the file, and the stock
 #: `e1m-evk` preset routes UART1, so reading it always broke that released SDK.
 #: With the file present the output is byte-identical. Keep this on a re-sync.
-HAND_PORT_PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 hand-ports
+#: AUDIT `94725ffb1` -> `0d2018149` (tan-cli#1634): one hand-port source moved.
+#: `scripts/alp_cli/validator.py` -> `tan/core/board_validator.py`:
+#: alp-sdk#3193 made CSI-2 lane polarity a camera-module property, so
+#: `camera_connector_problems` no longer checks a connector's `lane_polarity`
+#: length (the field left `camera_connectors:` in both schemas).
+HAND_PORT_PINNED_SDK_COMMIT = "0d2018149b03cc96016770b4120512ce5728ab0a"  # alp-sdk dev -- tan-cli#1634 hand-ports
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
@@ -2681,7 +2690,7 @@ HAND_PORT_HASHES: dict[str, str] = {
     "scripts/alp_project_emit/native_sim.py": "e722349beee38bdf90156edf537e2a3bd93a7865bb1a42a18a03e32d84ae42ca",
     "scripts/alp_project_emit/west_libs.py": "3f23a5f3149c823f246a63117eb4912f05060fad958b231b578b8b73dcb1cbff",
     "scripts/alp_cli/diagnostic_format.py": "4008a7e362c0e3260653c78de377e686387ccdd91618d7cecbc859e21990c45c",
-    "scripts/alp_cli/validator.py": "f1fbe696f7d7f07d96daf2192c26aa440b0f3d43a9d8a3229ad459877642e439",
+    "scripts/alp_cli/validator.py": "2a25ce198e515dca4d2cc6509026b63a7407f9ae5ff45662d483ac11eb15c800",
     "scripts/alp_cli/diagnostic.py": "6a96eb120d73640196cefbd30d13e40a515d00d11368e440123594189cd16d96",
     "scripts/alp_cli/yaml_pos.py": "c83580d86a8f2bc575e20b44f4893847a6a08f765774861f2d29a8bd61ae5b74",
     "scripts/validate_board_yaml.py": "91e06880f068447f98a2c68f1ffb4b6da29c18d2fcadfa0232d982e6612557d4",
@@ -2965,12 +2974,6 @@ EXEMPT_FROM_RELOCATION_TRACKING: frozenset[str] = frozenset({
     # `tan build --board` writes. Tan-native -- it composes the planner's own
     # loader helpers and `_slice_flash_recipe`; alp-sdk has no such module.
     "plain_slice.py",
-    # tan-cli#1634: forward-ported from alp-sdk `scripts/alp_orchestrate/
-    # compiler.py` at `0d2018149` (alp-sdk#3216, `build.compiler`), which is
-    # AHEAD of PINNED_SDK_COMMIT -- the pinned checkout has no such file, so a
-    # PINNED_HASHES row would red. Same shape `aperture.py` had: it moves into
-    # PINNED_HASHES at the re-sync that takes the pin past `0d2018149`.
-    "compiler.py",
     # `aperture.py` RETIRED from this set at the eff266b6 -> 15b2f32c bump
     # (tan-cli#1239/#1223): PINNED_SDK_COMMIT now advances past alp-sdk#1365
     # split B, the commit that added `scripts/alp_orchestrate/aperture.py`,
