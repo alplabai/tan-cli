@@ -1,0 +1,16 @@
+SPDX-License-Identifier: Apache-2.0
+
+PROVENANCE -- python/tests/fixtures/toolchains_llvm_pin/toolchains.json
+=======================================================================
+
+Copied from : alplabai/alp-sdk branch feat/llvm-toolchain-pin
+              @ 1a329bc1bef66c0afe1f557cd3144c405621d8d1,
+              metadata/toolchains.json (git blob 8e39f5a2)
+Issue       : tan-cli#1634
+
+alp-sdk's toolchains.json with the three `llvm-toolchain` rows (alp-sdk#3200)
+added beside the Zephyr SDK 1.0.1 rows tan installs. Used only to prove that
+those rows do not move `ToolchainManifest.digest` and do not invalidate a
+stamp written against the vendored contract/fixtures/toolchains/toolchains.json.
+It is not the vendored contract fixture: that one is re-vendored after the
+alp-sdk change merges. Never hand-edit; replace it by copying the file again.

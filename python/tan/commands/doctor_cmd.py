@@ -1406,21 +1406,18 @@ def toolchain_check(sdk_root: str | None) -> Check:
             scope="project",
         )
     if stamp is not None:
+        reason = toolchain_provision.stamp_mismatch_reason(stamp, manifest)
         if adopted:
             return Check(
                 "toolchain",
                 "fail",
-                f"{store_dir} carries a verification stamp for a different pin (this "
-                f"checkout now pins {manifest.version}) -- "
-                f"{_adopted_store_remedy(store_dir)}",
+                f"{store_dir} {reason} -- {_adopted_store_remedy(store_dir)}",
                 scope="project",
             )
         return Check(
             "toolchain",
             "fail",
-            f"{store_dir} carries a verification stamp for a different pin (this "
-            f"checkout now pins {manifest.version}) -- run `tan bootstrap` to "
-            f"acquire the current pin.",
+            f"{store_dir} {reason} -- run `tan bootstrap` to acquire the current pin.",
             "tan bootstrap",
             scope="project",
         )

@@ -359,7 +359,7 @@ def _write_toolchain_manifest(sdk_root: Path, manifest_text: str) -> None:
 
 def _write_verified_stamp(store_dir: Path, manifest: tp.ToolchainManifest) -> None:
     store_dir.mkdir(parents=True, exist_ok=True)
-    stamp = tp.ToolchainStamp(manifest.version, manifest.digest(), "arm-zephyr-eabi-gcc 14.3.0")
+    stamp = tp.ToolchainStamp(manifest.version, manifest.whole_file_digest(), "arm-zephyr-eabi-gcc 14.3.0")
     (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(stamp), encoding="utf-8")
 
 

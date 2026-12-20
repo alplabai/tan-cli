@@ -1613,7 +1613,7 @@ def test_collect_shows_toolchain_pass_while_zephyr_sdk_fails_on_a_stamp_with_no_
 
     store_dir = home / ".alp" / "toolchains" / tp.store_dir_name(manifest.version)
     store_dir.mkdir(parents=True)
-    stamp = tp.ToolchainStamp(manifest.version, manifest.digest(), "arm-zephyr-eabi-gcc 14.3.0")
+    stamp = tp.ToolchainStamp(manifest.version, manifest.whole_file_digest(), "arm-zephyr-eabi-gcc 14.3.0")
     (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(stamp), encoding="utf-8")
 
     checks = {c.name: c for c in doctor_cmd._collect(str(sdk_root))}

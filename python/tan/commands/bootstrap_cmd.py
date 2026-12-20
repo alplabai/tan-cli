@@ -1471,6 +1471,7 @@ def _finish_toolchain_install(
     tmp_dir: Path,
     store_dir: Path,
     *,
+    host_key: str,
     root_adopted: bool,
     is_windows: bool,
 ) -> None:
@@ -1541,9 +1542,7 @@ def _finish_toolchain_install(
         )
         return
     stamp_text = toolchain_provision.render_stamp(
-        toolchain_provision.ToolchainStamp(
-            manifest.version, manifest.digest(), triple, pin_checked=True, bundle_pin_checked=True
-        )
+        toolchain_provision.new_stamp(manifest, host_key, triple)
     )
     try:
         atomic_write_text(store_dir / toolchain_provision.STAMP_FILENAME, stamp_text)
@@ -1718,6 +1717,7 @@ def _acquire_toolchain(
     leaf: str,
     store_dir: Path,
     *,
+    host_key: str,
     root_adopted: bool,
     is_windows: bool,
 ) -> None:
@@ -1765,7 +1765,8 @@ def _acquire_toolchain(
     ):
         return
     _finish_toolchain_install(
-        log, manifest, tmp_dir, store_dir, root_adopted=root_adopted, is_windows=is_windows
+        log, manifest, tmp_dir, store_dir,
+        host_key=host_key, root_adopted=root_adopted, is_windows=is_windows,
     )
 
 
@@ -1889,7 +1890,7 @@ def toolchain_phase(
     try:
         _acquire_toolchain(
             log, runner, manifest, root, leaf, store_dir,
-            root_adopted=root_adopted, is_windows=is_windows,
+            host_key=host_key, root_adopted=root_adopted, is_windows=is_windows,
         )
     finally:
         if not runner.dry_run:

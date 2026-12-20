@@ -182,7 +182,7 @@ def test_wreckage_glob_pattern_only_matches_this_leafs_own_tmp_siblings():
 # ---------------------------------------------------------------------------
 
 
-def _manifest(version="1.0.1", extra=""):
+def _manifest(version="1.0.1", extra="", sha="a"):
     return tp.parse_toolchain_manifest(
         json.dumps(
             {
@@ -192,7 +192,7 @@ def _manifest(version="1.0.1", extra=""):
                     "artifacts": [
                         {
                             "host": "linux-x86_64", "component": "minimal-sdk",
-                            "filename": "x.tar.xz", "sizeBytes": 1, "sha256": "a" * 64,
+                            "filename": "x.tar.xz", "sizeBytes": 1, "sha256": sha * 64,
                         }
                     ],
                 },
@@ -202,34 +202,188 @@ def _manifest(version="1.0.1", extra=""):
     )
 
 
+HOST = "linux-x86_64"
+
+
 def test_no_stamp_is_never_valid():
     assert tp.stamp_matches_pin(None, _manifest()) is False
+    assert tp.stamp_verdict(None, _manifest()) is tp.StampVerdict.NO_STAMP
 
 
 def test_a_stamp_for_the_current_pin_is_valid():
     manifest = _manifest()
-    stamp = tp.ToolchainStamp(manifest.version, manifest.digest(), "arm-zephyr-eabi-gcc 14.3.0")
+    stamp = tp.new_stamp(manifest, HOST, "arm-zephyr-eabi-gcc 14.3.0")
     assert tp.stamp_matches_pin(stamp, manifest) is True
 
 
 def test_a_stamp_naming_a_different_version_is_invalid_even_with_a_stale_digest_copied_over():
     old = _manifest(version="1.0.0")
-    stamp = tp.ToolchainStamp(old.version, old.digest(), "triple")
+    stamp = tp.new_stamp(old, HOST, "triple")
     new = _manifest(version="1.0.1")
-    assert tp.stamp_matches_pin(stamp, new) is False
+    assert tp.stamp_verdict(stamp, new) is tp.StampVerdict.VERSION_CHANGED
 
 
 def test_version_skew_masquerading_as_health_the_adr_0021_case():
     """'a stamped 1.0.1 store against a moved pin is a Fail with a fix, not
-    "a toolchain exists"' -- the manifest's own BYTES rotated (a corrected
-    sha256, a re-signed release) while the version string stayed put. The
-    digest must catch what a bare version compare cannot.
+    "a toolchain exists"' -- an installed artifact's sha256 rotated (a
+    corrected pin, a re-signed release) while the version string stayed put.
+    The digest must catch what a bare version compare cannot.
     """
-    before = _manifest(version="1.0.1", extra="before")
-    stamp = tp.ToolchainStamp(before.version, before.digest(), "triple")
-    after = _manifest(version="1.0.1", extra="after-the-pin-moved")
-    assert before.digest() != after.digest()
-    assert tp.stamp_matches_pin(stamp, after) is False
+    before = _manifest(sha="a")
+    stamp = tp.new_stamp(before, HOST, "triple")
+    after = _manifest(sha="b")
+    assert before.digest(HOST) != after.digest(HOST)
+    assert tp.stamp_verdict(stamp, after) is tp.StampVerdict.PIN_CHANGED
+
+
+# ---------------------------------------------------------------------------
+# tan-cli#1634 -- the digest covers only what tan installs
+# ---------------------------------------------------------------------------
+
+#: alp-sdk feat/llvm-toolchain-pin's toolchains.json: the vendored pin plus
+#: three `llvm-toolchain` rows (see the fixture's PROVENANCE.txt).
+LLVM_PIN_MANIFEST = (
+    Path(__file__).resolve().parents[1] / "fixtures" / "toolchains_llvm_pin" / "toolchains.json"
+).read_text(encoding="utf-8")
+
+ALL_HOSTS = ("linux-x86_64", "windows-x86_64", "macos-aarch64")
+
+
+def _edited(text, edit):
+    doc = json.loads(text)
+    edit(doc)
+    return tp.parse_toolchain_manifest(json.dumps(doc, indent=2))
+
+
+@pytest.mark.parametrize("host", ALL_HOSTS)
+def test_llvm_rows_do_not_move_the_digest(host):
+    vendored = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    with_llvm = tp.parse_toolchain_manifest(LLVM_PIN_MANIFEST)
+    assert any(a.component == "llvm-toolchain" for a in with_llvm.artifacts_for_host(host))
+    assert vendored.whole_file_digest() != with_llvm.whole_file_digest()
+    assert vendored.digest(host) == with_llvm.digest(host)
+
+
+def test_a_comment_edit_does_not_move_the_digest():
+    before = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    after = _edited(REAL_TOOLCHAINS_MANIFEST, lambda d: d.update(_comment="reworded"))
+    assert before.digest(HOST) == after.digest(HOST)
+
+
+def test_another_hosts_row_does_not_move_this_hosts_digest():
+    def edit(doc):
+        for a in doc["zephyrSdk"]["artifacts"]:
+            if a["host"] == "windows-x86_64":
+                a["sha256"] = "0" * 64
+
+    before = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    after = _edited(REAL_TOOLCHAINS_MANIFEST, edit)
+    assert before.digest("linux-x86_64") == after.digest("linux-x86_64")
+    assert before.digest("windows-x86_64") != after.digest("windows-x86_64")
+
+
+@pytest.mark.parametrize("component", tp.INSTALLED_COMPONENTS)
+def test_changing_an_installed_rows_sha256_moves_the_digest(component):
+    def edit(doc):
+        for a in doc["zephyrSdk"]["artifacts"]:
+            if a["host"] == HOST and a["component"] == component:
+                a["sha256"] = "0" * 64
+
+    before = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    after = _edited(REAL_TOOLCHAINS_MANIFEST, edit)
+    assert before.digest(HOST) != after.digest(HOST)
+    stamp = tp.new_stamp(before, HOST, "triple")
+    assert tp.stamp_verdict(stamp, after) is tp.StampVerdict.PIN_CHANGED
+
+
+def test_changing_the_version_moves_the_digest():
+    before = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    after = _edited(REAL_TOOLCHAINS_MANIFEST, lambda d: d["zephyrSdk"].update(version="1.0.2"))
+    assert before.digest(HOST) != after.digest(HOST)
+    stamp = tp.new_stamp(before, HOST, "triple")
+    assert tp.stamp_verdict(stamp, after) is tp.StampVerdict.VERSION_CHANGED
+
+
+def test_a_new_stamp_survives_the_llvm_pin_and_round_trips():
+    vendored = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    stamp = tp.parse_stamp(tp.render_stamp(tp.new_stamp(vendored, HOST, "triple")))
+    assert stamp is not None and stamp.host == HOST and stamp.pin_digest == vendored.digest(HOST)
+    assert tp.stamp_matches_pin(stamp, tp.parse_toolchain_manifest(LLVM_PIN_MANIFEST))
+
+
+def test_a_new_stamp_keeps_the_whole_file_digest_an_older_tan_reads():
+    vendored = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    doc = json.loads(tp.render_stamp(tp.new_stamp(vendored, HOST, "triple")))
+    assert doc["schemaVersion"] == 2
+    assert doc["manifestDigest"] == vendored.whole_file_digest()
+
+
+def _legacy_stamp_text(manifest):
+    """A stamp exactly as tan wrote it before tan-cli#1634."""
+    return json.dumps(
+        {
+            "schemaVersion": 1, "version": manifest.version,
+            "manifestDigest": manifest.whole_file_digest(),
+            "targetTriple": "arm-zephyr-eabi", "pinChecked": True, "bundlePinChecked": True,
+        }
+    )
+
+
+def test_an_old_stamp_from_the_vendored_pin_is_accepted_once_llvm_rows_land():
+    vendored = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    stamp = tp.parse_stamp(_legacy_stamp_text(vendored))
+    assert stamp is not None and stamp.pin_digest is None
+    assert tp.stamp_verdict(stamp, tp.parse_toolchain_manifest(LLVM_PIN_MANIFEST)) is tp.StampVerdict.MATCH
+
+
+def test_an_old_stamp_is_refused_when_an_installed_sha256_changed():
+    vendored = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    stamp = tp.parse_stamp(_legacy_stamp_text(vendored))
+
+    def edit(doc):
+        doc["zephyrSdk"]["artifacts"][0]["sha256"] = "0" * 64
+
+    assert tp.stamp_verdict(stamp, _edited(LLVM_PIN_MANIFEST, edit)) is tp.StampVerdict.PIN_CHANGED
+
+
+def test_an_old_stamp_from_an_unpublished_file_matches_only_that_file():
+    manifest = _manifest(extra="local edit")
+    stamp = tp.parse_stamp(_legacy_stamp_text(manifest))
+    assert tp.stamp_verdict(stamp, manifest) is tp.StampVerdict.MATCH
+    assert tp.stamp_verdict(stamp, _manifest(extra="another edit")) is tp.StampVerdict.PIN_CHANGED
+
+
+def test_the_legacy_table_names_every_published_file_tan_vendored():
+    from tan.core.toolchain_legacy_pins import LEGACY_WHOLE_FILE_PINS
+
+    for text in (REAL_TOOLCHAINS_MANIFEST, LLVM_PIN_MANIFEST):
+        manifest = tp.parse_toolchain_manifest(text)
+        legacy = LEGACY_WHOLE_FILE_PINS[manifest.whole_file_digest()]
+        assert legacy.version == manifest.version
+        for (host, component), sha in legacy.sha256_by_row.items():
+            (row,) = [a for a in manifest.artifacts_for_host(host) if a.component == component]
+            assert row.sha256 == sha
+
+
+def test_the_mismatch_reason_tells_a_version_change_from_a_pin_text_change():
+    vendored = tp.parse_toolchain_manifest(REAL_TOOLCHAINS_MANIFEST)
+    bumped = _edited(REAL_TOOLCHAINS_MANIFEST, lambda d: d["zephyrSdk"].update(version="1.0.2"))
+    version_reason = tp.stamp_mismatch_reason(tp.new_stamp(vendored, HOST, "t"), bumped)
+    assert "stamp for Zephyr SDK 1.0.1, but this checkout now pins 1.0.2" in version_reason
+
+    def edit(doc):
+        doc["zephyrSdk"]["artifacts"][0]["sha256"] = "0" * 64
+
+    moved = _edited(REAL_TOOLCHAINS_MANIFEST, edit)
+    pin_reason = tp.stamp_mismatch_reason(tp.new_stamp(vendored, HOST, "t"), moved)
+    assert "the version this checkout still pins" in pin_reason
+    assert "pinned archives in metadata/toolchains.json" in pin_reason
+    legacy_reason = tp.stamp_mismatch_reason(
+        tp.parse_stamp(_legacy_stamp_text(_manifest(extra="x"))), _manifest(extra="y")
+    )
+    assert "the version this checkout still pins" in legacy_reason
+    assert "predates per-artifact pin records" in legacy_reason
+    assert len({version_reason, pin_reason, legacy_reason}) == 3
 
 
 def test_stamp_round_trips_through_render_and_parse():

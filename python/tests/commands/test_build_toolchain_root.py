@@ -457,7 +457,7 @@ def _sdk_root_with_manifest(tmp_path, manifest_text: str = _MANIFEST_TEXT):
 
 def _write_stamp(store_dir, manifest, *, digest=None) -> None:
     store_dir.mkdir(parents=True, exist_ok=True)
-    stamp = tp.ToolchainStamp(manifest.version, digest or manifest.digest(), "triple")
+    stamp = tp.ToolchainStamp(manifest.version, digest or manifest.whole_file_digest(), "triple")
     (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(stamp), encoding="utf-8")
 
 

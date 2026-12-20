@@ -92,7 +92,7 @@ def test_a_verified_stamp_matching_the_pin_is_a_pass(tmp_path, monkeypatch):
     store_dir = tmp_path / "home" / ".alp" / "toolchains" / tp.store_dir_name(manifest.version)
     store_dir.mkdir(parents=True)
     _plant_gcc(store_dir)
-    stamp = tp.ToolchainStamp(manifest.version, manifest.digest(), "arm-zephyr-eabi-gcc 14.3.0")
+    stamp = tp.ToolchainStamp(manifest.version, manifest.whole_file_digest(), "arm-zephyr-eabi-gcc 14.3.0")
     (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(stamp), encoding="utf-8")
 
     check = doctor_cmd.toolchain_check(sdk_root)
@@ -110,7 +110,7 @@ def test_a_stamp_over_a_deleted_compiler_is_a_fail_not_verified(tmp_path, monkey
     manifest = tp.parse_toolchain_manifest(MANIFEST)
     store_dir = tmp_path / "home" / ".alp" / "toolchains" / tp.store_dir_name(manifest.version)
     store_dir.mkdir(parents=True)
-    stamp = tp.ToolchainStamp(manifest.version, manifest.digest(), "arm-zephyr-eabi-gcc 14.3.0")
+    stamp = tp.ToolchainStamp(manifest.version, manifest.whole_file_digest(), "arm-zephyr-eabi-gcc 14.3.0")
     (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(stamp), encoding="utf-8")
 
     check = doctor_cmd.toolchain_check(sdk_root)
@@ -154,7 +154,7 @@ def test_a_stamp_for_a_moved_pin_is_a_fail_not_a_pass_version_skew_masquerading_
 
     check = doctor_cmd.toolchain_check(sdk_root)
     assert check.status == "fail"
-    assert "different pin" in check.detail
+    assert "the version this checkout still pins" in check.detail
 
 
 def test_a_stamp_for_a_moved_pin_is_a_fail_even_with_a_real_compiler_in_the_store(
@@ -183,7 +183,7 @@ def test_a_stamp_for_a_moved_pin_is_a_fail_even_with_a_real_compiler_in_the_stor
 
     check = doctor_cmd.toolchain_check(sdk_root)
     assert check.status == "fail"
-    assert "different pin" in check.detail
+    assert "the version this checkout still pins" in check.detail
 
 
 def test_a_host_toolchain_at_the_pinned_version_is_a_pass_not_a_fail(tmp_path, monkeypatch):
@@ -277,7 +277,7 @@ def test_doctor_and_bootstrap_agree_by_construction_same_verdict_function(tmp_pa
     disagree."""
     _point_home_at(monkeypatch, tmp_path)
     manifest = tp.parse_toolchain_manifest(MANIFEST)
-    stamp = tp.ToolchainStamp(manifest.version, manifest.digest(), "triple")
+    stamp = tp.ToolchainStamp(manifest.version, manifest.whole_file_digest(), "triple")
     from tan.commands import bootstrap_cmd
 
     doctor_verdict = tp.stamp_matches_pin(stamp, manifest)
@@ -291,7 +291,7 @@ def _stamp(root: Path) -> None:
     manifest = tp.parse_toolchain_manifest(MANIFEST)
     root.mkdir(parents=True, exist_ok=True)
     (root / tp.STAMP_FILENAME).write_text(
-        tp.render_stamp(tp.ToolchainStamp(manifest.version, manifest.digest(), "arm-zephyr-eabi")),
+        tp.render_stamp(tp.ToolchainStamp(manifest.version, manifest.whole_file_digest(), "arm-zephyr-eabi")),
         encoding="utf-8",
     )
 
@@ -341,7 +341,7 @@ def test_adopted_root_with_a_different_pin_stamp_does_not_offer_bootstrap(tmp_pa
 
     check = doctor_cmd.toolchain_check(sdk_root)
     assert check.status == "fail"
-    assert "different pin" in check.detail
+    assert "stamp for Zephyr SDK 0.0.1-other, but this checkout now pins 1.0.1" in check.detail
     assert "will not repair" in check.detail
     assert not check.fix
 
@@ -358,3 +358,68 @@ def test_adopted_root_with_an_unstamped_existing_dir_does_not_offer_bootstrap(tm
     assert check.status == "fail"
     assert "will not repair" in check.detail
     assert not check.fix
+
+
+# ---------------------------------------------------------------------------
+# tan-cli#1634 -- the stamp follows what tan installs, not the file's bytes
+# ---------------------------------------------------------------------------
+
+_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+_VENDORED = (
+    Path(__file__).resolve().parents[3] / "contract" / "fixtures" / "toolchains" / "toolchains.json"
+).read_text(encoding="utf-8")
+_WITH_LLVM = (_FIXTURES / "toolchains_llvm_pin" / "toolchains.json").read_text(encoding="utf-8")
+
+
+def _stamped_store(tmp_path: Path, stamp_text: str) -> Path:
+    store_dir = tmp_path / "home" / ".alp" / "toolchains" / tp.store_dir_name("1.0.1")
+    store_dir.mkdir(parents=True)
+    _plant_gcc(store_dir)
+    (store_dir / tp.STAMP_FILENAME).write_text(stamp_text, encoding="utf-8")
+    return store_dir
+
+
+def test_an_old_format_stamp_still_passes_after_the_llvm_rows_land(tmp_path, monkeypatch):
+    """A stamp written by a pre-#1634 tan against the vendored pin -- whole-file
+    digest, no `pinDigest` -- must not force a reinstall when alp-sdk adds
+    `llvm-toolchain` rows: its version and installed sha256 rows still match."""
+    _point_home_at(monkeypatch, tmp_path)
+    vendored = tp.parse_toolchain_manifest(_VENDORED)
+    old_stamp = json.dumps(
+        {
+            "schemaVersion": 1, "version": "1.0.1", "manifestDigest": vendored.whole_file_digest(),
+            "targetTriple": "arm-zephyr-eabi", "pinChecked": True, "bundlePinChecked": True,
+        }
+    )
+    _stamped_store(tmp_path, old_stamp)
+    check = doctor_cmd.toolchain_check(_sdk_with_manifest(tmp_path, _WITH_LLVM))
+    assert check.status == "pass", check.detail
+
+
+def test_doctor_words_a_same_version_pin_change_apart_from_a_version_change(tmp_path, monkeypatch):
+    _point_home_at(monkeypatch, tmp_path)
+    vendored = tp.parse_toolchain_manifest(_VENDORED)
+    _stamped_store(tmp_path, tp.render_stamp(tp.new_stamp(vendored, "linux-x86_64", "t")))
+    moved = json.loads(_WITH_LLVM)
+    for row in moved["zephyrSdk"]["artifacts"]:
+        if row["host"] == "linux-x86_64" and row["component"] == "minimal-sdk":
+            row["sha256"] = "0" * 64
+
+    check = doctor_cmd.toolchain_check(_sdk_with_manifest(tmp_path, json.dumps(moved)))
+    assert check.status == "fail"
+    assert "stamp for Zephyr SDK 1.0.1, the version this checkout still pins" in check.detail
+    assert "pinned archives in metadata/toolchains.json" in check.detail
+    assert "now pins" not in check.detail
+    assert check.fix == "tan bootstrap"
+
+
+def test_doctor_names_both_versions_when_the_version_changed(tmp_path, monkeypatch):
+    _point_home_at(monkeypatch, tmp_path)
+    vendored = tp.parse_toolchain_manifest(_VENDORED)
+    # The store leaf is keyed by the PIN's version, so plant a stamp naming an
+    # older version inside it -- the shape a hand-copied store would have.
+    _stamped_store(tmp_path, tp.render_stamp(tp.ToolchainStamp("1.0.0", "0" * 64, "t")))
+    check = doctor_cmd.toolchain_check(_sdk_with_manifest(tmp_path, _VENDORED))
+    assert check.status == "fail"
+    assert f"stamp for Zephyr SDK 1.0.0, but this checkout now pins {vendored.version}" in check.detail
+    assert "still pins" not in check.detail

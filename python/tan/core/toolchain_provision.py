@@ -19,11 +19,13 @@ toolchain exists'". A version bump already changes [`store_dir_name`]'s own
 directory, so two DIFFERENT versions can never collide on disk -- the digest
 exists for the narrower case a version number alone cannot catch: an
 artifact's `sha256`/`baseUrl` rotating under an UNCHANGED version string (a
-corrected pin, a re-signed release). [`ToolchainManifest.digest`] hashes the
-manifest's own raw bytes, so that case invalidates a stamp too, at the one
-cost of also invalidating it on a comment-only edit -- the safe direction to
-err in, matching `zephyr_python_floor`'s own "prefer the fact over the cached
-memory of it" reasoning doctor already applies one layer up.
+corrected pin, a re-signed release). [`ToolchainManifest.digest`] hashes
+only the facts tan installs from -- the version, `baseUrl`, and this host's
+`minimal-sdk` + `arm-zephyr-eabi-toolchain` rows -- so a `_comment` edit or a
+row for a component tan does not fetch (`llvm-toolchain`) leaves every
+install valid (tan-cli#1634). Until #1634 it hashed the whole file; a stamp
+from then is still honoured while its version and per-artifact sha256 match
+(`tan.core.toolchain_legacy_pins`).
 
 **Directory-exists is never the success predicate anywhere in this module.**
 [`stamp_matches_pin`] is the ONLY verdict function, and it takes a *parsed*
@@ -31,9 +33,12 @@ stamp plus a *parsed* manifest -- never a boolean "does the path exist".
 """
 from __future__ import annotations
 
+import enum
 import hashlib
 import json
 from dataclasses import dataclass
+
+from tan.core.toolchain_legacy_pins import LEGACY_WHOLE_FILE_PINS
 
 #: The one cross-toolchain ADR 0021 Lane 1 acquires. The SDK's own
 #: `toolchains.json` / `--gnu-toolchains` vocabulary spells it exactly this way.
@@ -44,6 +49,11 @@ TOOLCHAIN_COMPONENT = "arm-zephyr-eabi"
 #: probe below has actually run and the installed `sdk_version` file has been
 #: read back and compared -- never on the download merely finishing.
 STAMP_FILENAME = ".alp-toolchain-stamp.json"
+
+#: The `toolchains.json` components `tan bootstrap` installs -- the only rows
+#: [`ToolchainManifest.digest`] hashes. A row for any other component (e.g.
+#: `llvm-toolchain`) joins this only once tan installs it.
+INSTALLED_COMPONENTS = ("minimal-sdk", f"{TOOLCHAIN_COMPONENT}-toolchain")
 
 #: Sibling-directory naming for an in-progress/interrupted acquisition.
 #: Nothing else under a toolchain root ever produces this suffix, so a
@@ -194,15 +204,35 @@ class ToolchainManifest:
     #: older manifest shape that predates it -- [`required_bytes`] treats that
     #: as "cannot preflight", not as "zero bytes needed".
     extracted_bytes_whole_sdk: int | None
-    #: The exact bytes read from disk -- what [`digest`] hashes. Kept
-    #: verbatim (not re-serialised) so the digest is of what alp-sdk actually
-    #: shipped, not of this reader's own re-encoding of it.
+    #: The exact text read from disk -- what [`whole_file_digest`] hashes.
     raw_text: str
 
-    def digest(self) -> str:
-        """A stable identity for "the pin this manifest declares" -- sha256 of
-        the file's own raw bytes. See the module docstring for why the WHOLE
-        file, not just the artifact rows."""
+    def digest(self, host_key: str) -> str:
+        """The identity of what `tan bootstrap` installs on `host_key`: sha256
+        of a canonical JSON of the version, `baseUrl` and that host's
+        [`INSTALLED_COMPONENTS`] rows (filename, sizeBytes, sha256). Nothing
+        else in the file -- comments, footprint notes, other hosts' rows, rows
+        for components tan does not install -- moves it (tan-cli#1634)."""
+        rows = sorted(
+            (a.component, a.filename, a.size_bytes, a.sha256)
+            for a in self.artifacts
+            if a.host == host_key and a.component in INSTALLED_COMPONENTS
+        )
+        facts = {
+            "version": self.version,
+            "baseUrl": self.base_url,
+            "host": host_key,
+            "artifacts": [
+                {"component": c, "filename": f, "sizeBytes": s, "sha256": h} for c, f, s, h in rows
+            ],
+        }
+        canonical = json.dumps(facts, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def whole_file_digest(self) -> str:
+        """sha256 of the whole file -- the pre-tan-cli#1634 stamp digest. Still
+        written to `manifestDigest` so an older tan sharing the store keeps
+        reading a new stamp as valid while the file is unchanged."""
         return hashlib.sha256(self.raw_text.encode("utf-8")).hexdigest()
 
     def artifacts_for_host(self, host_key: str) -> tuple[ToolchainArtifact, ...]:
@@ -341,26 +371,41 @@ class ToolchainStamp:
     #: the release `sha256.sum` and tan never saw its bytes, so a `pinChecked`
     #: stamp without this must not be described as fully pin-checked.
     bundle_pin_checked: bool = False
+    #: The host whose rows were installed and [`ToolchainManifest.digest`]
+    #: (`pin_digest`) was taken for. Both `None` on a stamp written before
+    #: tan-cli#1634, whose `manifest_digest` is the only pin record.
+    host: str | None = None
+    pin_digest: str | None = None
+
+
+def new_stamp(
+    manifest: ToolchainManifest, host_key: str, target_triple: str, *,
+    pin_checked: bool = True, bundle_pin_checked: bool = True,
+) -> ToolchainStamp:
+    """The stamp `tan bootstrap` writes after installing `manifest`'s rows for
+    `host_key`: the narrow pin digest, plus the whole-file digest an older
+    tan sharing this store still reads."""
+    return ToolchainStamp(
+        manifest.version, manifest.whole_file_digest(), target_triple,
+        pin_checked, bundle_pin_checked, host_key, manifest.digest(host_key),
+    )
 
 
 def render_stamp(stamp: ToolchainStamp) -> str:
-    """The stamp file's exact bytes. `schemaVersion` for the same forward-
-    compatibility reason every other tan/alp-sdk fact file carries one."""
-    return (
-        json.dumps(
-            {
-                "schemaVersion": 1,
-                "version": stamp.version,
-                "manifestDigest": stamp.manifest_digest,
-                "targetTriple": stamp.target_triple,
-                "pinChecked": stamp.pin_checked,
-                "bundlePinChecked": stamp.bundle_pin_checked,
-            },
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n"
-    )
+    """The stamp file's exact bytes. `schemaVersion` 2 adds `host` and
+    `pinDigest` (tan-cli#1634); every schema-1 key keeps its meaning, so an
+    older tan reads a schema-2 stamp as before."""
+    doc: dict[str, object] = {
+        "schemaVersion": 1,
+        "version": stamp.version,
+        "manifestDigest": stamp.manifest_digest,
+        "targetTriple": stamp.target_triple,
+        "pinChecked": stamp.pin_checked,
+        "bundlePinChecked": stamp.bundle_pin_checked,
+    }
+    if stamp.host is not None and stamp.pin_digest is not None:
+        doc.update(schemaVersion=2, host=stamp.host, pinDigest=stamp.pin_digest)
+    return json.dumps(doc, indent=2, sort_keys=True) + "\n"
 
 
 def parse_stamp(text: str) -> ToolchainStamp | None:
@@ -378,12 +423,18 @@ def parse_stamp(text: str) -> ToolchainStamp | None:
     triple = doc.get("targetTriple")
     if not (isinstance(version, str) and isinstance(digest, str) and isinstance(triple, str)):
         return None
+    host = doc.get("host")
+    pin_digest = doc.get("pinDigest")
+    if not (isinstance(host, str) and isinstance(pin_digest, str)):
+        host = pin_digest = None
     return ToolchainStamp(
         version,
         digest,
         triple,
         doc.get("pinChecked") is True,
         doc.get("bundlePinChecked") is True,
+        host,
+        pin_digest,
     )
 
 
@@ -403,21 +454,79 @@ def stamp_provenance(stamp: ToolchainStamp | None) -> str:
     return "installed before tan compared archives with the alp-sdk pin, so its archives were never checked against it"
 
 
-def stamp_matches_pin(stamp: ToolchainStamp | None, manifest: ToolchainManifest) -> bool:
-    """The ONE verdict function -- `False` for "no stamp" (`None`) and `False`
-    for a stamp naming a different version OR a manifest whose bytes rotated
-    under an unchanged version. Never asked "does the directory exist";
-    callers that only have a path must read+parse the stamp file first.
+class StampVerdict(enum.Enum):
+    MATCH = "match"
+    NO_STAMP = "no-stamp"
+    #: The stamp names a different Zephyr SDK version than the pin.
+    VERSION_CHANGED = "version-changed"
+    #: Same version, but the pinned rows tan installs differ from what was
+    #: installed -- or, for a pre-#1634 stamp, cannot be shown to be the same.
+    PIN_CHANGED = "pin-changed"
+
+
+def stamp_verdict(stamp: ToolchainStamp | None, manifest: ToolchainManifest) -> StampVerdict:
+    """The ONE verdict function. A schema-2 stamp matches when its
+    `pin_digest` equals [`ToolchainManifest.digest`] for the host it names. A
+    pre-tan-cli#1634 stamp matches when its whole-file digest is the current
+    file's, or names a published file (`LEGACY_WHOLE_FILE_PINS`) whose
+    version and per-artifact sha256 rows the current pin still carries.
+    Never asked "does the directory exist"; callers that only have a path
+    must read+parse the stamp file first.
 
     This is ADR 0021's "a stamped 1.0.1 store against a moved pin is a Fail
     with a fix, not 'a toolchain exists'" made literal: `doctor`'s `toolchain`
-    check and `bootstrap`'s skip-if-already-installed step both call this,
-    and only this, so they cannot independently drift on what "still valid"
-    means.
+    check, `bootstrap`'s skip-if-already-installed step and `build`'s store
+    lookup all call this, so they cannot drift on what "still valid" means.
     """
     if stamp is None:
+        return StampVerdict.NO_STAMP
+    if stamp.version != manifest.version:
+        return StampVerdict.VERSION_CHANGED
+    if stamp.host is not None and stamp.pin_digest is not None:
+        matched = stamp.pin_digest == manifest.digest(stamp.host)
+    else:
+        matched = stamp.manifest_digest == manifest.whole_file_digest() or _legacy_pin_still_holds(
+            stamp, manifest
+        )
+    return StampVerdict.MATCH if matched else StampVerdict.PIN_CHANGED
+
+
+def _legacy_pin_still_holds(stamp: ToolchainStamp, manifest: ToolchainManifest) -> bool:
+    legacy = LEGACY_WHOLE_FILE_PINS.get(stamp.manifest_digest)
+    if legacy is None or legacy.version != manifest.version:
         return False
-    return stamp.version == manifest.version and stamp.manifest_digest == manifest.digest()
+    current = {
+        (a.host, a.component): a.sha256 for a in manifest.artifacts if a.component in INSTALLED_COMPONENTS
+    }
+    return all(current.get(row) == sha for row, sha in legacy.sha256_by_row.items())
+
+
+def stamp_matches_pin(stamp: ToolchainStamp | None, manifest: ToolchainManifest) -> bool:
+    """[`stamp_verdict`] is [`StampVerdict.MATCH`]."""
+    return stamp_verdict(stamp, manifest) is StampVerdict.MATCH
+
+
+def stamp_mismatch_reason(stamp: ToolchainStamp, manifest: ToolchainManifest) -> str:
+    """Why `stamp` does not match `manifest`'s pin, for `tan doctor`. Words
+    "different version" apart from "same version, pin text changed", since
+    only the first means the pinned toolchain moved."""
+    if stamp.version != manifest.version:
+        return (
+            f"carries a verification stamp for Zephyr SDK {stamp.version}, but this "
+            f"checkout now pins {manifest.version}"
+        )
+    if stamp.pin_digest is None:
+        return (
+            f"carries a verification stamp for Zephyr SDK {manifest.version}, the version "
+            f"this checkout still pins, but metadata/toolchains.json changed since install "
+            f"and the stamp predates per-artifact pin records, so tan cannot show the "
+            f"installed archives are the ones pinned now"
+        )
+    return (
+        f"carries a verification stamp for Zephyr SDK {manifest.version}, the version "
+        f"this checkout still pins, but this host's pinned archives in "
+        f"metadata/toolchains.json (filename, size, sha256 or baseUrl) changed since install"
+    )
 
 
 # ---------------------------------------------------------------------------
