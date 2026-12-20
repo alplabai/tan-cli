@@ -343,7 +343,10 @@ def test_an_old_stamp_is_refused_when_an_installed_sha256_changed():
     def edit(doc):
         doc["zephyrSdk"]["artifacts"][0]["sha256"] = "0" * 64
 
-    assert tp.stamp_verdict(stamp, _edited(LLVM_PIN_MANIFEST, edit)) is tp.StampVerdict.PIN_CHANGED
+    moved = _edited(LLVM_PIN_MANIFEST, edit)
+    assert tp.stamp_verdict(stamp, moved) is tp.StampVerdict.PIN_CHANGED
+    # The table knows what this stamp installed, so the reason names the archives.
+    assert "pinned archives in metadata/toolchains.json" in tp.stamp_mismatch_reason(stamp, moved)
 
 
 def test_an_old_stamp_from_an_unpublished_file_matches_only_that_file():

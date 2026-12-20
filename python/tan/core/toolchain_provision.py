@@ -515,7 +515,7 @@ def stamp_mismatch_reason(stamp: ToolchainStamp, manifest: ToolchainManifest) ->
             f"carries a verification stamp for Zephyr SDK {stamp.version}, but this "
             f"checkout now pins {manifest.version}"
         )
-    if stamp.pin_digest is None:
+    if stamp.pin_digest is None and stamp.manifest_digest not in LEGACY_WHOLE_FILE_PINS:
         return (
             f"carries a verification stamp for Zephyr SDK {manifest.version}, the version "
             f"this checkout still pins, but metadata/toolchains.json changed since install "
@@ -524,8 +524,8 @@ def stamp_mismatch_reason(stamp: ToolchainStamp, manifest: ToolchainManifest) ->
         )
     return (
         f"carries a verification stamp for Zephyr SDK {manifest.version}, the version "
-        f"this checkout still pins, but this host's pinned archives in "
-        f"metadata/toolchains.json (filename, size, sha256 or baseUrl) changed since install"
+        f"this checkout still pins, but the pinned archives in metadata/toolchains.json "
+        f"(filename, size, sha256 or baseUrl) changed since install"
     )
 
 
