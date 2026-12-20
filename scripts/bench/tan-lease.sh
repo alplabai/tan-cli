@@ -11,6 +11,12 @@
 # session that never ran `acquire` here (but shares the user), and a lease left over from an
 # earlier acquisition, are both refused.
 #
+# A place this user already holds (`labgrid-client show` names `<host>/<user>`, as tan checks
+# it) is ADOPTED rather than refused (tan-cli#1646): the helper records the lease without a
+# release and re-acquire, so the place is never unreserved in between. A place held by anyone
+# else is refused, and so is one that already has a lease file (another session's lease).
+# `release` releases the labgrid place either way.
+#
 #   eval "$(scripts/bench/tan-lease.sh acquire e1m-aen-evk-02)"   # sets TAN_LEASE_NONCE in THIS shell
 #   JLINK_RUN_PLACE=e1m-aen-evk-02 tan flash --raw ... --confirm
 #   scripts/bench/tan-lease.sh release e1m-aen-evk-02
@@ -30,19 +36,37 @@ dir="$HOME/.cache/alplab-leases"
 file="$dir/$place.lease"
 
 changed_of() { labgrid-client -p "$place" show | sed -n 's/^  changed: //p'; }
+# Every distinct `  acquired:` value, trimmed (tan's raw_write.lease_holder reads the same lines).
+holders_of() {
+    labgrid-client -p "$place" show \
+        | sed -n 's/^  acquired:[[:space:]]*//p' | sed 's/[[:space:]]*$//' | sort -u
+}
 
 if [ "$cmd" = acquire ]; then
     [ ! -e "$file" ] || { echo "tan-lease: $file exists -- another session holds $place, or run release first" >&2; exit 1; }
     umask 077
     mkdir -p "$dir"
     chmod 700 "$dir"
-    # Acquire first: a refused acquire must not leave a lease behind. If the place was
-    # already acquired outside this helper, `acquire` fails here and no lease is written.
-    labgrid-client -p "$place" acquire >&2
+    # tan compares the holder against socket.gethostname() + the real uid's name.
+    me="$(uname -n)/$(id -urn)"
+    holder="$(holders_of)"
+    adopted=0
+    if [ -z "$holder" ] || [ "$holder" = None ]; then
+        # Acquire first: a refused acquire must not leave a lease behind.
+        labgrid-client -p "$place" acquire >&2
+    elif [ "$holder" = "$me" ]; then
+        adopted=1
+        echo "tan-lease: $place is already acquired by $me; adopting it without a release" >&2
+    else
+        # Another user, another host, or several `acquired:` values: never adopt.
+        echo "tan-lease: $place is acquired by '$(printf '%s' "$holder" | tr '\n' ' ')', not $me -- refusing" >&2
+        exit 1
+    fi
     changed="$(changed_of)"
     [ "$(printf '%s\n' "$changed" | wc -l)" = 1 ] && [ -n "$changed" ] || {
         echo "tan-lease: labgrid reports no single 'changed:' value for $place; not writing a lease tan could not bind to this acquisition" >&2
-        labgrid-client -p "$place" release >&2 || true
+        # An adopted place was held before this helper ran: leave it held.
+        [ "$adopted" = 1 ] || labgrid-client -p "$place" release >&2 || true
         exit 1
     }
     nonce="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"

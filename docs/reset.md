@@ -152,6 +152,12 @@ every session of one user, so without the nonce a second session could pulse nRE
 a board the first is using and destroy its VBAT/BKRAM evidence. Any failure is
 `reset.reservation-required` (exit 1), nothing spawned.
 
+If you already hold the place (for example to read the board before the reset),
+`tan-lease.sh acquire` adopts it instead of refusing (tan-cli#1646): it checks that
+`labgrid-client show` names you (`<host>/<user>`) as the holder, writes the lease for
+the current acquisition and prints the nonce, with no release in between. A place held
+by anyone else, or one that already has a lease file, is still refused.
+
 Without a place, the guarded two-pass path with a real JLinkExe is unchanged.
 Timing seen on evk-02: about 47 s from start to pulse single-spawn and about 96 s
 two-pass; that is the wrapper's latency (#1462), not tan's.
