@@ -820,7 +820,9 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # install warns `bootstrap.llvm-removed` (registered, severity info).
         # 39: the GNU store replacement refuses with `toolchain-install` while
         # another run holds the store's LLVM lock.
-        expected_calls=39,
+        # 40 since tan-cli#1645: `log.warn(*global_default.warning)` after a
+        # relocation (`bootstrap.global-default-replaced` / `-kept`, registered).
+        expected_calls=40,
         # tan-cli#1296: `bootstrap_patches.py` also calls `log.warn` -- twice,
         # with the `FAILED`/`UNCHECKED` constants (declared below in
         # `_FORWARDER_SUFFIXES`). Without this the new file's emits were
@@ -1319,6 +1321,11 @@ _FORWARDER_SUFFIXES: dict[tuple[str, str], dict] = {
     ("tan/commands/bootstrap_cmd.py", "warn(*skew)"): dict(suffixes=frozenset({"python-floor-skew"}), sites=1),
     ("tan/commands/bootstrap_cmd.py", "warn(*ceiling)"): dict(
         suffixes=frozenset({"python-newer-than-verified"}), sites=1
+    ),
+    # tan-cli#1645: `log.warn(*global_default.warning)` unpacks the
+    # `(suffix, message)` pair `bootstrap_global_default.plan_global_default` returns.
+    ("tan/commands/bootstrap_cmd.py", "warn(*global_default.warning)"): dict(
+        suffixes=frozenset({"global-default-replaced", "global-default-kept"}), sites=1
     ),
     # tan-cli#1296: `log.warn(FAILED, ...)` / `log.warn(UNCHECKED, ...)` in
     # bootstrap_patches.py, whose module constants hold these two suffixes.

@@ -99,6 +99,10 @@ def two_projects(tmp_path_factory):
     (proj_b / "unrelated.txt").write_text("x", encoding="utf-8")
 
     for sdk, cwd, who in ((sdk_a, proj_a, "A"), (sdk_b, proj_b, "B")):
+        if who == "B":
+            # tan-cli#1645: a `--no-west` relocation no longer replaces a
+            # pointer naming a DIFFERENT SDK, so clear A's for B to write.
+            (home / ".alp" / "sdk-default").unlink()
         env = _envelope(
             run_tan_with_env(
                 "bootstrap", "--no-west", "--no-pip", "--format", "json",

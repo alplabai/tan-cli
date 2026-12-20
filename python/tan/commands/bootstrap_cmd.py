@@ -157,6 +157,10 @@ from tan.core.bootstrap import (
     zephyr_requirements_hint,
 )
 from tan.commands.bootstrap_export import export_phase
+from tan.commands.bootstrap_global_default import (
+    plan_global_default,
+    relocated_default_clause,
+)
 from tan.commands.bootstrap_patches import patches_phase
 from tan.commands.bootstrap_west_update import run_west_update
 from tan.core.fs_confine import resolve_confined
@@ -3503,19 +3507,24 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
             sdk_root = str(new_root)
             sdk = SdkInfo(sdk_root, active_tier)
             move_verb = "would move" if dry_run else "moved"
-            set_verb = "would set" if dry_run else "set"
+            # tan-cli#1645: never silently replace a DIFFERENT default.
+            global_default = plan_global_default(
+                previous_pointer, old_root, sdk_root, installing=not no_west,
+                dry_run=dry_run, home_alp=_home_alp_dir(), native=_native,
+            )
             log.warn(
                 "workspace-relocated",
                 f"{move_verb} the alp-sdk checkout from {_native(old_root)} to "
                 f"{_native(sdk_root)} so the west workspace "
                 f"(zephyr/modules/.west/venv) stays out of "
-                f"{_native(Path(old_root).parent)}, and {set_verb} it as your default SDK "
-                # `tan sdk switch --global` refuses in this build (tan-cli#305) --
-                # naming the pointer mechanism itself instead of a subcommand
-                # keeps this true even once that changes.
-                f"(to change later: {_global_default_fix_hint()}) "
-                f"(tan-cli#185)",
+                f"{_native(Path(old_root).parent)}"
+                + relocated_default_clause(
+                    global_default, dry_run=dry_run, no_west=no_west,
+                    fix_hint=_global_default_fix_hint(),
+                ),
             )
+            if global_default.warning is not None:
+                log.warn(*global_default.warning)
             # The project may live INSIDE the checkout, so rebase any
             # reported path under the OLD root onto the new one -- nothing
             # downstream may keep naming a location the checkout vacated.
@@ -3537,7 +3546,8 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
                 # pin `~/.alp/sdk-path` inside tan's OWN machine-global config
                 # dir, silencing the warning for essentially every project the
                 # user owns.
-                _write_global_sdk_pointer(sdk_root, written_for=root)
+                if global_default.write:
+                    _write_global_sdk_pointer(sdk_root, written_for=root)
                 # tan-cli#466: the origin-keyed sibling, ALONGSIDE (never
                 # instead of) the legacy pointer just above -- old tans read
                 # only the legacy file (skew-safe), new tans consult this
