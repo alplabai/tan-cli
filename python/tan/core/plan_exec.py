@@ -49,6 +49,9 @@ class ExecutionPolicy:
     unknown_backend: PolicyAction | None = None
     missing_tool: PolicyAction | None = None
     null_command: PolicyAction | None = None
+    #: alp-sdk#3200: present only on a plan with a `build.compiler: llvm`
+    #: slice; `fail` refuses the build when a listed component is absent.
+    missing_toolchain_component: PolicyAction | None = None
 
 
 def sep_for_key(var: str) -> str:

@@ -144,7 +144,8 @@ class Slice:
     recipe: Optional[str] = None
     machine: Optional[str] = None        # Yocto MACHINE
     board: Optional[str] = None          # Zephyr board target
-    toolchain: Optional[str] = None
+    toolchain: Optional[str] = None      # target identity (arm-zephyr-eabi)
+    compiler: str = "gnu"                # build.compiler, Zephyr only (alp-sdk#3200)
     peripherals: list[str] = field(default_factory=list)
     libraries: list[str] = field(default_factory=list)
     # Open-set escape hatch for libraries the SDK doesn't curate.  Each

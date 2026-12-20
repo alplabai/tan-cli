@@ -1480,6 +1480,17 @@ from tests.conftest import sdk_root
 #: tan-cli#1593 then moved both pins on to alp-sdk `v0.19.0-rc1` (`94725ffb1`): no
 #: `scripts/alp_orchestrate/` file and no tracked hand-port source changed since `3dd74f6e0`
 #: (`planner_resync.py --to 94725ffb1` reports up to date), so no hash moved.
+#:
+#: FORWARD-PORTED without moving this pin (tan-cli#1634, alp-sdk#3216 at
+#: `0d2018149`, `build.compiler: gnu | llvm`): the new `compiler.py` (held in
+#: EXEMPT_FROM_RELOCATION_TRACKING until the pin reaches it), and the
+#: `buildplan.py` / `loader.py` / `models.py` / `orchestrator.py` /
+#: `validate.py` hunks of that commit. The pin cannot move to `0d2018149` in
+#: the same change: the range also carries alp-sdk#3208 (per-core build
+#: choices, `build_choices.py` + `kconfig.py`/`loader.py`/`models.py`/
+#: `validate.py`), which is not ported. Until the planner oracle is
+#: re-captured past `0d2018149`, `test_planner_oracle_regression.py` sees the
+#: new `-DALP_REQUESTED_COMPILER=gnu` on every Zephyr build-plan emit.
 PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
@@ -2954,6 +2965,12 @@ EXEMPT_FROM_RELOCATION_TRACKING: frozenset[str] = frozenset({
     # `tan build --board` writes. Tan-native -- it composes the planner's own
     # loader helpers and `_slice_flash_recipe`; alp-sdk has no such module.
     "plain_slice.py",
+    # tan-cli#1634: forward-ported from alp-sdk `scripts/alp_orchestrate/
+    # compiler.py` at `0d2018149` (alp-sdk#3216, `build.compiler`), which is
+    # AHEAD of PINNED_SDK_COMMIT -- the pinned checkout has no such file, so a
+    # PINNED_HASHES row would red. Same shape `aperture.py` had: it moves into
+    # PINNED_HASHES at the re-sync that takes the pin past `0d2018149`.
+    "compiler.py",
     # `aperture.py` RETIRED from this set at the eff266b6 -> 15b2f32c bump
     # (tan-cli#1239/#1223): PINNED_SDK_COMMIT now advances past alp-sdk#1365
     # split B, the commit that added `scripts/alp_orchestrate/aperture.py`,

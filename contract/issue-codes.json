@@ -3813,6 +3813,14 @@
       "note": "tan-cli#1606: before a dispatching build (`tan build`, `tan build --execute`, `tan run`) of a plan with a Zephyr slice, the SDK's `west.yml` Zephyr pin and the resolved west workspace's `zephyr/VERSION` differ at any of `MAJOR.MINOR.PATCH` (a patch-level skew included, never a `MAJOR.MINOR` truncation -- tan-cli#159). Refused before anything is materialised: exit 1, `data` null. The message names both versions, the workspace and the fix (`tan bootstrap` / `west update`). Same comparison and parsers as `doctor.zephyr-version` (`parse_west_zephyr_pin` / `parse_zephyr_version_file`, compared as full version strings; a test pins the two verdicts together). Like doctor, pre-release suffixes are ignored: the pin's `-rcN` is dropped and the workspace's `EXTRAVERSION` is not read, so an rc workspace against the matching release pin compares equal and emits nothing. Bench: alp-sdk on v4.5.0 built in a v4.4.1 workspace failed in devicetree (`undefined node label 'lptimer0'`) with only `build.slice-failed`. `--plan` and `--materialise` compile nothing and are not checked. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "build.llvm-toolchain-missing",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build_cmd.py",
+      "note": "alp-sdk#3200 step 4 (tan-cli#1634): before a dispatching build (`tan build`, `tan build --execute`, `tan run`) of a plan with `executionPolicy.missingToolchainComponent: fail` and a slice whose `toolchain.components` lists `llvm-toolchain` (board.yaml `build.compiler: llvm`), the LLVM toolchain the west child would use is not usable. Checked in the order the child gets its Zephyr SDK: an inherited `ZEPHYR_SDK_INSTALL_DIR`, else a usable host `zephyr-sdk*` install (both need `llvm/bin/clang`, `llvm/bin/ld.lld` and `llvm/lib/clang-runtimes`), else tan's own verified store, which also needs a `.alp-toolchain-stamp.llvm-toolchain.json` matching the pin (`tan.commands.build.llvm_check`). Refused before anything is materialised: exit 1, `data` null. The message names the llvm cores, where tan looked, why it is not usable and the fix (`tan bootstrap --toolchain llvm`, or adding LLVM to a host SDK); `tan build` never downloads a toolchain. `--plan` and `--materialise` compile nothing and are not checked. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "build.zephyr-version-unchecked",
       "status": "reserved",
       "severity": "info",
