@@ -11,6 +11,8 @@ write, erase, `loadbin`, `setpc`, `go`, reset or `w1`/`w2`/`w4` command, and
 `FORBIDDEN_VERBS` is what the tests hold the generated scripts to. A `connect`
 can still reset the target: when J-Link fails to attach it falls back on its own
 to "connect under reset", so the attaching scripts are opt-in or say so.
+`tan probe regs` (tan-cli#1642), the one verb that halts and resumes, builds its
+scripts in `tan.core.probe_regs`, held to its own verb allowlist.
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ import re
 from typing import Sequence
 
 from tan.core.dp_id import _dp_id_value
-from tan.core.ram_run import core_check_script, preamble
+from tan.core.ram_run import HE_AP_ADDR, HP_AP_ADDR, core_check_script, preamble
 
 CODE_BAD_ARGUMENT = "probe.bad-argument"
 CODE_READ_TOO_LARGE = "probe.read-too-large"
@@ -32,6 +34,12 @@ DEFAULT_WORDS = 4
 #: The generic Cortex-M55 attach profile (the --ram attach check's own).
 DEFAULT_DEVICE = "Cortex-M55"
 CORES = ("m55_he", "m55_hp")
+
+#: The silicon whose M55 access ports are known (tan-cli#1566); the same value as
+#: `tan flash --ram`'s pin (`flash_ram._HE_AP_PINNED_SILICON`, held equal by a test).
+E8_SILICON = "alif:ensemble:e8"
+#: The Ensemble E8 AHB-AP of each core (tan-cli#1641): HE 0x00300000, HP 0x00200000.
+CORE_AP = {"m55_he": HE_AP_ADDR, "m55_hp": HP_AP_ADDR}
 
 #: The window a session attached to the M55-HE must never touch: reading the HP
 #: ITCM global alias from an HE attach leaves the core unhaltable until a PIN reset
@@ -185,6 +193,29 @@ def itcm_skip_reason(core: str | None, selected_id: str | None, verdict: str) ->
                 "from an HE attach; pass --core m55_he to corroborate an HE attach")
     return (f"the connect banner placed the attach on '{verdict}', not the M55-HE access port, "
             "so the HE-window read was not sent")
+
+
+def ap_pin(core: str | None, silicon: str | None) -> tuple[int | None, str | None]:
+    """`(AP address, source)` for an attach to `core` (tan-cli#1641).
+
+    The core names are the Ensemble's, so the core alone picks the E8 AP when the part
+    is not known (no manifest, or no SDK to read its SKU): source `core-name`. A known E8
+    pins from the part: source `silicon`. Any other known part keeps J-Link's scan
+    (`(None, None)`), as does an attach with no claimed core."""
+    if core not in CORE_AP:
+        return None, None
+    if silicon is None:
+        return CORE_AP[core], "core-name"
+    return (CORE_AP[core], "silicon") if silicon == E8_SILICON else (None, None)
+
+
+def core_name_hint(source: str | None) -> str:
+    """The fix a core refusal names when the AP came from the core name alone."""
+    if source != "core-name":
+        return ""
+    return ("; the part was not known (no usable system manifest), so tan pinned the "
+            "Ensemble E8 access port for this core name -- pass --build-root <the build root "
+            "of this board's image> so the part comes from its manifest")
 
 
 def claimed_core(core: str | None, selected_id: str | None) -> str | None:

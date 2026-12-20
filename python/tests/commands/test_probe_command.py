@@ -277,8 +277,11 @@ def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
         FlashInputs(artefact="x.elf", flash_args=flash_args, core_id="m55_he", sku="S",
                     dry_run=False, force_confirm=False)
     )
-    # tan-cli#1606: the --attach session (after the DP-level read) is the preflight, verbatim
-    assert jl.probe_scripts()[1] == shared
+    # tan-cli#1606: the --attach session (after the DP-level read) is the preflight, verbatim,
+    # plus (tan-cli#1641) the HE access-port pin the core name implies when no SDK names the
+    # part, right before `connect`
+    pin = "\n".join(ram_run.ap_pin_lines(ram_run.HE_AP_ADDR))
+    assert jl.probe_scripts()[1] == shared.replace("\nconnect\n", f"\n{pin}\nconnect\n")
 
 
 @pytest.mark.parametrize("attach", [False, True])
@@ -641,16 +644,17 @@ def test_a_core_with_no_slice_is_reported_in_the_envelope(env, monkeypatch):
     assert rc == 0 and codes(issues) == ["probe.no-manifest"] and "no slice" in issues[0].message
 
 
-# tan-cli#1566: the same E8 HE pin as `tan flash --ram`.
+# tan-cli#1566: the same E8 HE pin as `tan flash --ram`; tan-cli#1641: the HP's too.
 @pytest.mark.parametrize(
-    "silicon, core, pinned",
+    "silicon, core, ap",
     [
-        ("alif:ensemble:e8", "m55_he", True),
-        ("alif:ensemble:e4", "m55_he", False),
-        ("alif:ensemble:e8", "m55_hp", False),
+        ("alif:ensemble:e8", "m55_he", ram_run.HE_AP_ADDR),
+        ("alif:ensemble:e4", "m55_he", None),
+        ("alif:ensemble:e8", "m55_hp", ram_run.HP_AP_ADDR),
+        ("alif:ensemble:e4", "m55_hp", None),
     ],
 )
-def test_the_he_pin_reaches_probe_only_for_an_e8_he_attach(env, monkeypatch, silicon, core, pinned):
+def test_the_ap_pin_reaches_probe_only_for_an_e8_attach(env, monkeypatch, silicon, core, ap):
     from tan.commands import build_output
 
     (env / "metadata").mkdir()
@@ -658,21 +662,91 @@ def test_the_he_pin_reaches_probe_only_for_an_e8_he_attach(env, monkeypatch, sil
     monkeypatch.setattr(
         build_output, "read_sdk_som_and_soc", lambda *a, **k: (silicon, "V", [], 0, [])
     )
-    jl = FakeJlink(monkeypatch)
+    jl = FakeJlink(monkeypatch, ap=core.removeprefix("m55_"))
     slices = [(core, "{jlink_device: Cortex-M55}")]
-    _run(env, "identify", build_root=_manifest(env, slices=slices), core=core, attach=True)
-    pin = "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000"
+    _rc, data, _i, _l = _run(env, "identify", build_root=_manifest(env, slices=slices), core=core,
+                             attach=True)
     # tan-cli#1606: the pin belongs to the attaching sessions; the DP-level read has no AP
     dp = [s for s in jl.probe_scripts() if "SWDReadDP" in s]
-    assert len(dp) == 1 and pin not in dp[0]
+    assert len(dp) == 1 and "CORESIGHT" not in dp[0]
     scripts = [s for s in jl.probe_scripts() if "SWDReadDP" not in s]
-    assert scripts and all((pin in s) is pinned for s in scripts)
-    if pinned:  # the pin sits right before `connect`, as in the --ram attach
+    assert scripts and all(("CORESIGHT" in s) is (ap is not None) for s in scripts)
+    if ap is not None:  # the pin sits right before `connect`, as in the --ram attach
         assert all(
             s.splitlines()[s.splitlines().index("connect") - 2 : s.splitlines().index("connect")]
-            == ram_run.ap_pin_lines(ram_run.HE_AP_ADDR)
+            == ram_run.ap_pin_lines(ap)
             for s in scripts
         )
+        assert data["apPin"] == {"address": f"0x{ap:08X}", "source": "silicon", "silicon": silicon}
+    else:
+        assert data["apPin"] is None
+
+
+# ── tan-cli#1641: the core name alone picks the E8 access port ──────────────
+
+
+class ScanLandsOnHp(FakeJlink):
+    """The AEN803 bench shape of tan-cli#1641: J-Link's own AP scan finds the HP first, so
+    the attach lands on the HE only when the script pins the HE's AP."""
+
+    def _spawn(self, argv, script, *a, **kw):
+        pinned = {"0x00300000": "he", "0x00200000": "hp"}
+        self.ap = next((c for addr, c in pinned.items() if f"Addr={addr}" in script), "hp")
+        return super()._spawn(argv, script, *a, **kw)
+
+
+@pytest.mark.parametrize("build_root", ["none", "sku-unresolvable"])
+def test_read_on_the_he_with_no_known_part_pins_the_he_ap(env, monkeypatch, build_root):
+    jl = ScanLandsOnHp(monkeypatch, mem={0xE000ED28: (0x8200, 0, 0, 0)})
+    root = _manifest(env) if build_root == "sku-unresolvable" else str(env / "build")
+    rc, data, issues, _ = _run(env, "read", "0xE000ED28", "4", core="m55_he", build_root=root)
+    assert rc == 0 and "probe.core-mismatch" not in codes(issues), issues
+    assert data["read"]["data"][0] == "0x00008200"
+    assert data["apPin"] == {"address": "0x00300000", "source": "core-name", "silicon": None}
+    [script] = jl.probe_scripts()
+    assert "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000" in script
+
+
+def test_read_on_the_hp_with_no_manifest_pins_the_hp_ap(env, monkeypatch):
+    jl = ScanLandsOnHp(monkeypatch)
+    rc, data, issues, _ = _run(env, "read", "0x20000000", "1", core="m55_hp")
+    assert rc == 0, issues
+    assert data["apPin"]["address"] == "0x00200000" and data["apPin"]["source"] == "core-name"
+    assert "Addr=0x00200000" in jl.probe_scripts()[0]
+
+
+def test_a_core_name_pin_refusal_names_build_root(env, monkeypatch):
+    FakeJlink(monkeypatch, ap="hp")  # a part whose AP map is not the E8's
+    rc, data, issues, _ = _run(env, "read", "0x20000000", "1", core="m55_he")
+    assert rc == 1 and codes(issues) == ["probe.core-mismatch"] and "read" not in data
+    assert "--build-root" in issues[0].message and "part was not known" in issues[0].message
+
+
+def test_a_known_non_e8_part_keeps_the_scan_and_no_hint(env, monkeypatch):
+    from tan.commands import build_output
+
+    (env / "metadata").mkdir()
+    monkeypatch.setattr(probe_cmd, "resolve_metadata_sdk_root", lambda *_a: env)
+    monkeypatch.setattr(build_output, "read_sdk_som_and_soc",
+                        lambda *a, **k: ("alif:ensemble:e4", "V", [], 0, []))
+    jl = FakeJlink(monkeypatch, ap="hp")
+    rc, data, issues, _ = _run(env, "read", "0x20000000", "1", core="m55_he",
+                               build_root=_manifest(env))
+    assert data["apPin"] is None and "CORESIGHT" not in jl.probe_scripts()[0]
+    assert rc == 1 and "--build-root" not in issues[0].message
+
+
+def test_ap_pin_rule():
+    from tan.commands import flash_ram
+
+    assert pp.E8_SILICON == flash_ram._HE_AP_PINNED_SILICON
+    assert pp.ap_pin("m55_he", None) == (0x00300000, "core-name")
+    assert pp.ap_pin("m55_hp", None) == (0x00200000, "core-name")
+    assert pp.ap_pin("m55_he", "alif:ensemble:e8") == (0x00300000, "silicon")
+    assert pp.ap_pin("m55_hp", "alif:ensemble:e8") == (0x00200000, "silicon")
+    assert pp.ap_pin("m55_he", "alif:ensemble:e4") == (None, None)
+    assert pp.ap_pin(None, None) == (None, None)
+    assert pp.core_name_hint("silicon") == "" and "--build-root" in pp.core_name_hint("core-name")
 
 
 def test_build_root_is_the_dir_above_build_as_for_flash(env, monkeypatch):

@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`tan probe <identify|read>` -- READ-ONLY J-Link probes (tan-cli#1406).
+"""`tan probe <identify|read|regs>` -- J-Link probes (tan-cli#1406, #1642).
 
 The AEN bench dogfood needed raw `JLinkExe` for two read-only questions; this is
 that, going through the machinery `tan flash --ram` already uses: the trusted
 J-Link binary (`resolve_jlink`), the probe-selection guard
 (`--probe-usb-path` / `--probe-serial`, the `ShowEmuList` TOCTOU check that is
 what the board-farm `JLINK_RUN_PLACE` shim hooks), `flash_cmd._execute` ->
-`_spawn_jlink`, and the `--ram` attach check's own scripts. tan sends no halt,
-write or reset: see `tan.core.probe_plan` for the script rules. `identify` reads the
-DPIDR at DP level and attaches no CPU unless `--attach` is given, because a failed
-attach makes J-Link fall back to connect under reset on its own (tan-cli#1606).
+`_spawn_jlink`, and the `--ram` attach check's own scripts. No verb writes or
+resets, and `identify` / `read` send no halt: see `tan.core.probe_plan` for the
+script rules. `identify` reads the DPIDR at DP level and attaches no CPU unless
+`--attach` is given, because a failed attach makes J-Link fall back to connect
+under reset on its own (tan-cli#1606).
+`regs` (tan-cli#1642) is the one verb that halts: it gates the halt on a no-halt
+session's banner, then halts, reads and resumes (`tan.core.probe_regs`).
 
 Flat verb command (like `tan sdk`): an unknown verb gets a real coded envelope,
 not a parser-level usage error.
@@ -29,6 +32,7 @@ from tan.commands import flash_cmd as fc
 from tan.commands import flash_ram as fr
 from tan.commands.build_output import resolve_metadata_sdk_root
 from tan.core import probe_plan as pp
+from tan.core import probe_regs as pr
 from tan.core.dp_id import _dp_id_value
 from tan.core.system_manifest import effective_build_root, find_manifest
 from tan.core.flash_plan import (
@@ -57,7 +61,7 @@ from tan.exit_codes import ExitCode
 from tan.output_format import FORMAT_HELP, OutputFormat, resolve_format
 
 COMMAND = "probe"
-VERBS = ("identify", "read")
+VERBS = ("identify", "read", "regs")
 _SCHEMA_VERSION = fc._DATA_SCHEMA_VERSION  # the string "1", like every other command
 _SCRIPT_PREFIX = "tan-probe-"
 _GUARD_SCRIPT = (fc._DISABLE_FW_UPDATE + "ShowEmuList\nexit\n").splitlines()
@@ -137,12 +141,18 @@ def _attach_params(
     return pp.make_preamble(serial, speed, device, ap_addr), speed, fa_str(flash_args, "expect_dpidr")
 
 
-def _he_pin(core: str | None, project_dir: str, sku: str) -> int | None:
-    """The same E8 HE access-port pin `tan flash --ram` applies, so the two attach alike."""
-    if core != "m55_he":
-        return None
+def _ap_pin(core: str | None, project_dir: str, sku: str) -> tuple[int | None, dict | None]:
+    """`(address, report)` of the E8 access-port pin for `core` (tan-cli#1641): from the
+    manifest's part when it is known, else from the core name alone (`pp.ap_pin`).
+    `(None, None)` keeps J-Link's scan."""
+    if core not in pp.CORES:
+        return None, None
     sdk = resolve_metadata_sdk_root(None, project_dir)
-    return fr.he_ap_for(fr.silicon_for(str(sdk) if sdk else None, sku))
+    silicon = fr.silicon_for(str(sdk) if sdk else None, sku)
+    addr, source = pp.ap_pin(core, silicon)
+    if addr is None:
+        return None, None
+    return addr, {"address": f"0x{addr:08X}", "source": source, "silicon": silicon}
 
 
 def _prepare(
@@ -181,7 +191,7 @@ def _prepare(
         if selection is not None and (selection.serial is not None or selection.visible is None):
             guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, echo,
                                    script_prefix=_SCRIPT_PREFIX, jlink_source=found.source if found else None)
-        ap_addr = _he_pin((selected_id or core), project_dir, sku)
+        ap_addr, report["apPin"] = _ap_pin((core or selected_id), project_dir, sku)
         pre, speed, expected = _attach_params(flash_args, report["jlink"], ap_addr)
     except (FlashPlanError, RamRunError) as err:
         return _refuse(verb, Issue("probe.failed", "error", str(err)), report)
@@ -294,8 +304,10 @@ def _dpidr_issue(state: str, expected: str | None, dpidr: str | None) -> Issue:
     )
 
 
-def _core_issue(message: str) -> Issue:
-    return Issue("probe.core-mismatch", "error", message)
+def _core_issue(run: _Run, message: str) -> Issue:
+    """A core refusal; it names `--build-root` when the AP pin rested on the core name."""
+    source = (run.report.get("apPin") or {}).get("source")
+    return Issue("probe.core-mismatch", "error", message + pp.core_name_hint(source))
 
 
 def _identify(run: _Run) -> _Result:
@@ -363,7 +375,7 @@ def _attached_result(run: _Run, ident: dict[str, Any], att: dict | None) -> _Res
                            + pp.itcm_skip_reason(run.core, run.selected_id, verdict)))
     clash = pp.core_contradiction(pp.claimed_core(run.core, run.selected_id), verdict)
     if clash:
-        extra.append(_core_issue(clash))
+        extra.append(_core_issue(run, clash))
     extra.extend(_manifest_note(run))
     rc = ExitCode.RUNTIME_FAILURE if clash else ExitCode.SUCCESS
     line = (f"probe identify: dpidr={ident['dpidr']} core={verdict} ap={ident['apAddr']} "
@@ -379,7 +391,8 @@ def _read(run: _Run, addr: int, words: int) -> _Result:
     run.report["attached"] = {"dpidr": dpidr, "ap": att}
     state = pp.dpidr_state(run.expected, dpidr)
     clash = pp.core_contradiction(pp.claimed_core(run.core, run.selected_id), ap_verdict(att))
-    bad = _dpidr_issue(state, run.expected, dpidr) if state else (_core_issue(clash) if clash else None)
+    bad = _dpidr_issue(state, run.expected, dpidr) if state else (
+        _core_issue(run, clash) if clash else None)
     if bad:  # the words may belong to another board or core: not returned
         return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe read: {bad.message}"], bad)
     got = parse_mem32(text, addr, words)
@@ -392,6 +405,68 @@ def _read(run: _Run, addr: int, words: int) -> _Result:
     }
     lines = [f"probe read: 0x{addr + 4 * i:08X} = 0x{w:08X}" for i, w in enumerate(got)]
     return _finish(run, ExitCode.SUCCESS, lines)
+
+
+def _halt_gate(run: _Run, text: str, label: str) -> Issue | None:
+    """The `regs` attach check on one session's banner: the SW-DP ID against an armed
+    `expect_dpidr`, and an attach CONFIRMED on the claimed core's access port."""
+    dpidr, att = _dp_id_value(text), attached_core(text)
+    run.report.setdefault("attached", {})[label] = {"dpidr": dpidr, "ap": att}
+    state = pp.dpidr_state(run.expected, dpidr)
+    if state:
+        return _dpidr_issue(state, run.expected, dpidr)
+    why = pr.halt_refusal(pp.claimed_core(run.core, run.selected_id), ap_verdict(att))
+    return _core_issue(run, why) if why else None
+
+
+def _regs_issues(res: pr.RegsResult) -> list[Issue]:
+    out = []
+    if res.halt_problem:
+        out.append(Issue("probe.halt-failed", "error", res.halt_problem))
+    if res.incomplete:
+        out.append(Issue("probe.regs-incomplete", "error", res.incomplete))
+    if res.resume_problem:
+        out.append(Issue("probe.resume-unconfirmed", "warning", res.resume_problem))
+    if res.left_halted:
+        out.append(Issue("probe.left-halted", "info", "the core was already halted before tan "
+                         "halted it, so tan sent no `go` and left it halted, as found"))
+    return out
+
+
+def _regs(run: _Run) -> _Result:
+    """tan-cli#1642: session 1 reads DHCSR with no halt and gates on its banner; session 2
+    halts, reads the core and SCB registers and resumes only a core that was running."""
+    rc_bad = ExitCode.RUNTIME_FAILURE
+    if pp.claimed_core(run.core, run.selected_id) is None:  # nothing spawned yet
+        issue = Issue("probe.bad-argument", "error", pr.halt_refusal(None, "unidentified"))
+        return _finish(run, ExitCode.VALIDATION_FAILURE, [f"probe regs: {issue.message}"], issue)
+    text, problem = _session(run, "state", pr.state_script(run.pre))
+    if problem:
+        return _fail(run, f"the state read failed: {problem}", read=True)
+    bad = _halt_gate(run, text, "state")
+    if bad:  # nothing was halted
+        return _finish(run, rc_bad, [f"probe regs: {bad.message}"], bad)
+    before = pr.dhcsr_samples(text)
+    resume = pr.resume_after(before)
+    run.report["state"] = {"dhcsr": [pr.decode_dhcsr(v) for v in before], "resume": resume}
+    if resume is None:
+        return _fail(run, "DHCSR (0xE000EDF0) was not read twice; tan does not halt a core "
+                     "whose run state is unknown", read=True)
+    text, problem = _session(run, "regs", pr.halt_script(run.pre, resume))
+    if problem:
+        return _fail(run, f"the halt session failed: {problem}", read=True)
+    bad = _halt_gate(run, text, "regs")
+    if bad:  # the dump may be another core's: not returned
+        return _finish(run, rc_bad, [f"probe regs: {bad.message}"], bad)
+    res = pr.regs_result(text, resume)
+    run.report["regs"] = res.report
+    issues = _regs_issues(res)
+    rc = rc_bad if any(i.severity == "error" for i in issues) else ExitCode.SUCCESS
+    core = res.report.get("core", {})
+    lines = [f"probe regs: {k} = {v}" for k, v in {**core, **res.report.get("scb", {})}.items()]
+    if "exception" in res.report:
+        lines.append(f"probe regs: IPSR = {res.report['ipsr']} ({res.report['exception']})")
+    return _finish(run, rc, lines + [f"probe regs: {i.message}" for i in issues], *issues)
 
 
 def _run(
@@ -409,20 +484,21 @@ def _run(
 ) -> _Result:
     bad = ExitCode.VALIDATION_FAILURE
     if verb not in VERBS:
-        text = f"unknown verb {verb!r}; use `tan probe identify` or `tan probe read <addr> [words]`"
+        text = (f"unknown verb {verb!r}; use `tan probe identify`, `tan probe read <addr> "
+                "[words]` or `tan probe regs --core m55_he|m55_hp`")
         return _refuse(verb, Issue("probe.unknown-verb", "error", text), rc=bad)
     addr = words = None
     try:
         core = pp.normalise_core(core)
+        if attach and verb != "identify":
+            raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, "--attach is an identify option; "
+                                   f"`tan probe {verb}` always attaches")
         if verb == "read":
-            if attach:
-                raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, "--attach is an identify option; "
-                                       "`tan probe read` always attaches")
             if address is None:
                 raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, "`tan probe read` needs an address")
             addr, words = pp.parse_read(address, count)
         elif address is not None or count is not None:
-            raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, "`tan probe identify` takes no address")
+            raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, f"`tan probe {verb}` takes no address")
     except pp.ProbeArgError as err:
         return _refuse(verb, _arg_issue(err), rc=bad)
     message = pp.window_refusal(addr, words) if verb == "read" else None
@@ -433,12 +509,14 @@ def _run(
     if not isinstance(run, _Run):
         return run
     run.attach = attach
+    if verb == "regs":
+        return _regs(run)
     return _identify(run) if verb == "identify" else _read(run, addr, words)
 
 
 def probe(
     ctx: typer.Context,
-    verb: str = typer.Argument(..., metavar="VERB", help="`identify` or `read`."),
+    verb: str = typer.Argument(..., metavar="VERB", help="`identify`, `read` or `regs`."),
     address: str = typer.Argument(
         None, metavar="[ADDR]", help="read: first word address, plain hex (0x...) or decimal, "
         "4-byte aligned."),
@@ -454,9 +532,12 @@ def probe(
         "slice's flash_args supply expect_dpidr (compared by identify), jlink_serial/jlink_speed."),
     core: str = typer.Option(
         None, "--core", metavar="m55_he|m55_hp",
-        help="The core you mean to probe; also picks the manifest slice. identify --attach checks "
+        help="The core you mean to probe; also picks the manifest slice. On an Ensemble E8, or "
+        "when no manifest names the part, it pins that core's access port (HE 0x00300000, HP "
+        "0x00200000). identify --attach checks "
         "the attach against it (probe.core-mismatch) and reads the ITCM windows only for m55_he. "
-        "read refuses 0x50000000-0x5FFFFFFF on EVERY core (probe.read-unsafe-region)."),
+        "read refuses 0x50000000-0x5FFFFFFF on EVERY core (probe.read-unsafe-region). "
+        "regs needs it (or a one-slice manifest)."),
     attach: bool = typer.Option(
         False, "--attach",
         help="identify only: after the DP-level DPIDR read, attach a CPU (`connect`) to report "
@@ -474,17 +555,20 @@ def probe(
         "never the project .venv)."),
     output_format: OutputFormat = typer.Option(None, "--format", help=FORMAT_HELP),
 ) -> None:
-    """READ-ONLY J-Link probe: `identify` (the SW-DP ID, read at DP level with no CPU attach
-    and no reset; `--attach` adds the access port, CPUID and core verdict) and
-    `read ADDR [WORDS]` (a bounded `mem32`). tan sends no write, erase, halt, reset or run.
-    `identify --attach` and `read` attach a CPU: if that attach fails, J-Link itself may
-    fall back to connect under reset, which pulses nRESET (reported as
+    """J-Link probe: `identify` (the SW-DP ID, read at DP level with no CPU attach
+    and no reset; `--attach` adds the access port, CPUID and core verdict),
+    `read ADDR [WORDS]` (a bounded `mem32`) and `regs` (halt the core, read PC, LR, SP,
+    xPSR, CONTROL and the SCB fault registers, resume it if it was running). tan sends no
+    write, erase, reset or load; only `regs` halts and resumes.
+    `identify --attach`, `read` and `regs` attach a CPU: if that attach fails, J-Link itself
+    may fall back to connect under reset, which pulses nRESET (reported as
     probe.connect-under-reset).
 
     \b
     tan probe identify --probe-usb-path 3-4.2 --format json
     tan probe identify --attach --probe-usb-path 3-4.2 --core m55_he --format json
     tan probe read 0x80010000 4 --probe-usb-path 3-4.2
+    tan probe regs --core m55_he --probe-usb-path 3-4.2 --format json
     """
     json_mode = resolve_format(output_format, ctx.obj, choices=OutputFormat) == "json"
     probe_serial = probe_serial if isinstance(probe_serial, str) else None

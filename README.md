@@ -64,7 +64,7 @@ in [docs/quickstart.md](docs/quickstart.md).
 | `tan clean` | Remove build output |
 | `tan doctor` | Diagnose whether this host can build and flash |
 | `tan bootstrap` | Set up west, Zephyr, Python deps and the toolchain |
-| `tan probe`, `tan reset` | Read-only J-Link probe; one nRESET pulse |
+| `tan probe`, `tan reset` | J-Link probe (read-only identify/read; `regs` halts, reads and resumes); one nRESET pulse |
 | `tan model` | Build and screen AI models for the NPU |
 
 `tan --help` lists everything, and `tan <command> --help` documents the flags.
