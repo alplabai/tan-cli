@@ -1345,6 +1345,27 @@ def _read_toolchain_stamp(store_dir: Path) -> toolchain_provision.ToolchainStamp
     return toolchain_provision.parse_stamp(text) if text is not None else None
 
 
+def _upgrade_legacy_stamp(
+    log: Log,
+    store_dir: Path,
+    stamp: toolchain_provision.ToolchainStamp,
+    manifest: toolchain_provision.ToolchainManifest,
+    host_key: str,
+) -> None:
+    """Rewrite a pre-tan-cli#1634 stamp that still matches the pin as schema 2,
+    so a later alp-sdk edit outside the installed rows keeps it valid even for
+    a file the legacy table does not know. A failed write leaves the old stamp,
+    which still matches, so it is a note, not a warning."""
+    upgraded = toolchain_provision.upgraded_stamp(stamp, manifest, host_key)
+    try:
+        atomic_write_text(
+            store_dir / toolchain_provision.STAMP_FILENAME,
+            toolchain_provision.render_stamp(upgraded),
+        )
+    except OSError as err:
+        log.line(f"Could not update the toolchain stamp in {_native(store_dir)}: {err}")
+
+
 def _free_disk_bytes(root: Path) -> int | None:
     """`shutil.disk_usage` against the nearest EXISTING ancestor of `root` --
     `root` (usually `~/.alp/toolchains`) does not exist yet on a fresh host,
@@ -1837,10 +1858,13 @@ def toolchain_phase(
         _prune_tan_registrations(log, root)
     # A stamp alone is not enough: the compiler under it may have been deleted
     # since (tan-cli#1483), and then the install must be repaired, not skipped.
+    stamp = _read_toolchain_stamp(store_dir)
     if toolchain_provision.stamp_matches_pin(
-        _read_toolchain_stamp(store_dir), manifest
+        stamp, manifest, host_key
     ) and toolchain_provision.store_compiler_present(store_dir, is_windows=is_windows):
-        provenance = toolchain_provision.stamp_provenance(_read_toolchain_stamp(store_dir))
+        if stamp is not None and stamp.pin_digest is None and not runner.dry_run:
+            _upgrade_legacy_stamp(log, store_dir, stamp, manifest, host_key)
+        provenance = toolchain_provision.stamp_provenance(stamp)
         log.line(
             f"Cross toolchain already installed and stamped: {_native(store_dir)} ({provenance})"
         )

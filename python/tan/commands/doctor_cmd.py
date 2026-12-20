@@ -1365,7 +1365,8 @@ def toolchain_check(sdk_root: str | None) -> Check:
     stamp_text = _read_text(store_dir / toolchain_provision.STAMP_FILENAME)
     stamp = toolchain_provision.parse_stamp(stamp_text) if stamp_text is not None else None
     adopted = _toolchain_root_adopted()
-    if toolchain_provision.stamp_matches_pin(stamp, manifest):
+    host_key = toolchain_provision.running_host_key(sys.platform, platform.machine())
+    if toolchain_provision.stamp_matches_pin(stamp, manifest, host_key):
         if not toolchain_provision.store_compiler_present(store_dir, is_windows=os.name == "nt"):
             if adopted:
                 return Check(
@@ -1406,7 +1407,7 @@ def toolchain_check(sdk_root: str | None) -> Check:
             scope="project",
         )
     if stamp is not None:
-        reason = toolchain_provision.stamp_mismatch_reason(stamp, manifest)
+        reason = toolchain_provision.stamp_mismatch_reason(stamp, manifest, host_key)
         if adopted:
             return Check(
                 "toolchain",

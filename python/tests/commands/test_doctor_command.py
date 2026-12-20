@@ -26,6 +26,7 @@ first build died inside Zephyr's CMake configure pointing at Zephyr.
 import io
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -1594,6 +1595,9 @@ def test_collect_shows_toolchain_pass_while_zephyr_sdk_fails_on_a_stamp_with_no_
 
     sdk_root = tmp_path / "alp-sdk"
     (sdk_root / "metadata").mkdir(parents=True)
+    # Rows for the running host, so the stamp below matches and only the
+    # deleted compiler can fail the check (tan-cli#1634).
+    host = tp.running_host_key(sys.platform, platform.machine())
     manifest_text = json.dumps(
         {
             "zephyrSdk": {
@@ -1601,9 +1605,10 @@ def test_collect_shows_toolchain_pass_while_zephyr_sdk_fails_on_a_stamp_with_no_
                 "baseUrl": "https://example.invalid/",
                 "artifacts": [
                     {
-                        "host": "linux-x86_64", "component": "minimal-sdk",
-                        "filename": "x.tar.xz", "sizeBytes": 1, "sha256": "a" * 64,
+                        "host": host, "component": component,
+                        "filename": f"{component}.tar.xz", "sizeBytes": 1, "sha256": "a" * 64,
                     }
+                    for component in tp.INSTALLED_COMPONENTS
                 ],
             }
         }
@@ -1613,7 +1618,7 @@ def test_collect_shows_toolchain_pass_while_zephyr_sdk_fails_on_a_stamp_with_no_
 
     store_dir = home / ".alp" / "toolchains" / tp.store_dir_name(manifest.version)
     store_dir.mkdir(parents=True)
-    stamp = tp.ToolchainStamp(manifest.version, manifest.whole_file_digest(), "arm-zephyr-eabi-gcc 14.3.0")
+    stamp = tp.new_stamp(manifest, host, "arm-zephyr-eabi-gcc 14.3.0")
     (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(stamp), encoding="utf-8")
 
     checks = {c.name: c for c in doctor_cmd._collect(str(sdk_root))}

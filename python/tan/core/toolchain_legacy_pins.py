@@ -4,17 +4,25 @@
 Before tan-cli#1634 a stamp's `manifestDigest` was the sha256 of the WHOLE
 text of alp-sdk's `metadata/toolchains.json`, and the stamp recorded nothing
 else about the pin. Such a stamp cannot say which archives it installed, so
-this table maps every whole-file digest alp-sdk ever published to the
-per-artifact sha256 rows that file pinned. A legacy stamp is accepted only
-when its version AND those sha256 rows still equal the current pin
+this table maps known whole-file digests to the per-artifact sha256 rows
+that file pinned. A legacy stamp is accepted only when its version AND the
+running host's sha256 rows still equal the current pin
 (`toolchain_provision.stamp_verdict`), so a tan upgrade or an alp-sdk edit
-that does not touch an installed archive causes no reinstall.
+that does not touch an installed archive causes no reinstall. A stamp whose
+digest is not here matches only the exact file it was written against.
 
-Computed from every blob of `metadata/toolchains.json` in alplabai/alp-sdk's
-history (`git log --all -- metadata/toolchains.json`), LF line endings, as
-`read_text` hands them to `parse_toolchain_manifest`. Every one pins the
-same Zephyr SDK 1.0.1 archives. New stamps carry their own pin digest
-(`pinDigest`), so this table never grows.
+Computed from the blobs of `metadata/toolchains.json` found in
+alplabai/alp-sdk with `git log --all -- metadata/toolchains.json` on
+2026-12-20, LF line endings, as `read_text` hands them to
+`parse_toolchain_manifest`. Every one pins the same Zephyr SDK 1.0.1
+archives. Two of them (`8e39f5a2`, `9eb719b7`) are pre-merge revisions on
+alp-sdk's `feat/llvm-toolchain-pin` branch; the blob that branch merges as
+(alp-sdk#3200 step 2) differs from both and must be added here when it lands.
+
+The table can keep growing: tan releases from before tan-cli#1634 still write
+schema-1 stamps, so any alp-sdk `toolchains.json` someone bootstraps with
+such a tan is a file a stamp may name. Add each published revision's digest
+and rows; never remove one.
 """
 from __future__ import annotations
 
@@ -41,8 +49,9 @@ _ZEPHYR_SDK_1_0_1 = LegacyPin(
     },
 )
 
-#: Whole-file sha256 of each published `metadata/toolchains.json` -> its pin.
+#: Whole-file sha256 of each known `metadata/toolchains.json` -> its pin.
 #: The trailing comment is the alp-sdk blob id the digest was computed from.
+#: `8e39f5a2` and `9eb719b7` are pre-merge feat/llvm-toolchain-pin revisions.
 LEGACY_WHOLE_FILE_PINS: dict[str, LegacyPin] = {
     "16d26d4a29b1e44e787047f10029dd11ce5655233a5a3015a1be2a6741e0f478": _ZEPHYR_SDK_1_0_1,  # 1288ed5a
     "3883694cdc2a7bba2d5a7fa3bad8ea80dafe4986069403ddd74aadb0e6589cd7": _ZEPHYR_SDK_1_0_1,  # 168d5222

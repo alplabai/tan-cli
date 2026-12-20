@@ -24,12 +24,14 @@ only the facts tan installs from -- the version, `baseUrl`, and this host's
 `minimal-sdk` + `arm-zephyr-eabi-toolchain` rows -- so a `_comment` edit or a
 row for a component tan does not fetch (`llvm-toolchain`) leaves every
 install valid (tan-cli#1634). Until #1634 it hashed the whole file; a stamp
-from then is still honoured while its version and per-artifact sha256 match
-(`tan.core.toolchain_legacy_pins`).
+from then is still honoured while its version and this host's per-artifact
+sha256 match (`tan.core.toolchain_legacy_pins`).
 
 **Directory-exists is never the success predicate anywhere in this module.**
-[`stamp_matches_pin`] is the ONLY verdict function, and it takes a *parsed*
-stamp plus a *parsed* manifest -- never a boolean "does the path exist".
+[`stamp_verdict`] is the ONLY verdict function ([`stamp_matches_pin`] and
+[`stamp_mismatch_reason`] are views of it), and it takes a *parsed* stamp, a
+*parsed* manifest and the running host's key -- never a boolean "does the
+path exist".
 """
 from __future__ import annotations
 
@@ -38,7 +40,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from tan.core.toolchain_legacy_pins import LEGACY_WHOLE_FILE_PINS
+from tan.core.toolchain_legacy_pins import LEGACY_WHOLE_FILE_PINS, LegacyPin
 
 #: The one cross-toolchain ADR 0021 Lane 1 acquires. The SDK's own
 #: `toolchains.json` / `--gnu-toolchains` vocabulary spells it exactly this way.
@@ -391,6 +393,16 @@ def new_stamp(
     )
 
 
+def upgraded_stamp(stamp: ToolchainStamp, manifest: ToolchainManifest, host_key: str) -> ToolchainStamp:
+    """A matching pre-tan-cli#1634 `stamp` rewritten as schema 2 for
+    `host_key`, keeping what the original install checked (triple, pin flags).
+    Only for a stamp [`stamp_verdict`] has just called a MATCH."""
+    return new_stamp(
+        manifest, host_key, stamp.target_triple,
+        pin_checked=stamp.pin_checked, bundle_pin_checked=stamp.bundle_pin_checked,
+    )
+
+
 def render_stamp(stamp: ToolchainStamp) -> str:
     """The stamp file's exact bytes. `schemaVersion` 2 adds `host` and
     `pinDigest` (tan-cli#1634); every schema-1 key keeps its meaning, so an
@@ -459,19 +471,43 @@ class StampVerdict(enum.Enum):
     NO_STAMP = "no-stamp"
     #: The stamp names a different Zephyr SDK version than the pin.
     VERSION_CHANGED = "version-changed"
-    #: Same version, but the pinned rows tan installs differ from what was
-    #: installed -- or, for a pre-#1634 stamp, cannot be shown to be the same.
+    #: Same version, but the pinned rows tan installs on this host differ from
+    #: what the stamp recorded.
     PIN_CHANGED = "pin-changed"
+    #: Same version, a pre-#1634 stamp, and a changed file tan has no record
+    #: of, so it cannot show the installed archives are the pinned ones.
+    LEGACY_UNVERIFIABLE = "legacy-unverifiable"
+    #: The pin does not list exactly one row per [`INSTALLED_COMPONENTS`]
+    #: entry for this host, so there is nothing a stamp could match.
+    PIN_INCOMPLETE = "pin-incomplete"
+    #: A schema-2 stamp written for a different host than this one.
+    HOST_CHANGED = "host-changed"
 
 
-def stamp_verdict(stamp: ToolchainStamp | None, manifest: ToolchainManifest) -> StampVerdict:
-    """The ONE verdict function. A schema-2 stamp matches when its
-    `pin_digest` equals [`ToolchainManifest.digest`] for the host it names. A
+def running_host_key(sys_platform: str, machine: str) -> str:
+    """[`toolchain_host_key`]'s key, also for an unsupported host (whose key
+    the pin publishes no rows for, so its verdict is `PIN_INCOMPLETE`)."""
+    key = toolchain_host_key(sys_platform, machine)
+    return key.host_key if isinstance(key, UnsupportedHost) else key
+
+
+def _host_rows_complete(manifest: ToolchainManifest, host_key: str) -> bool:
+    rows = manifest.artifacts_for_host(host_key)
+    return all(sum(a.component == c for a in rows) == 1 for c in INSTALLED_COMPONENTS)
+
+
+def stamp_verdict(
+    stamp: ToolchainStamp | None, manifest: ToolchainManifest, host_key: str
+) -> StampVerdict:
+    """The ONE verdict function. `host_key` is the RUNNING host's key
+    ([`running_host_key`]). A schema-2 stamp matches when it names that host
+    and its `pin_digest` equals [`ToolchainManifest.digest`] for it. A
     pre-tan-cli#1634 stamp matches when its whole-file digest is the current
-    file's, or names a published file (`LEGACY_WHOLE_FILE_PINS`) whose
-    version and per-artifact sha256 rows the current pin still carries.
-    Never asked "does the directory exist"; callers that only have a path
-    must read+parse the stamp file first.
+    file's, or names a known file (`LEGACY_WHOLE_FILE_PINS`) whose version and
+    this host's per-artifact sha256 rows the current pin still carries. Either
+    way the pin must list exactly one row per installed component for the
+    host. Never asked "does the directory exist"; callers that only have a
+    path must read+parse the stamp file first.
 
     This is ADR 0021's "a stamped 1.0.1 store against a moved pin is a Fail
     with a fix, not 'a toolchain exists'" made literal: `doctor`'s `toolchain`
@@ -482,49 +518,64 @@ def stamp_verdict(stamp: ToolchainStamp | None, manifest: ToolchainManifest) -> 
         return StampVerdict.NO_STAMP
     if stamp.version != manifest.version:
         return StampVerdict.VERSION_CHANGED
+    if not _host_rows_complete(manifest, host_key):
+        return StampVerdict.PIN_INCOMPLETE
     if stamp.host is not None and stamp.pin_digest is not None:
-        matched = stamp.pin_digest == manifest.digest(stamp.host)
-    else:
-        matched = stamp.manifest_digest == manifest.whole_file_digest() or _legacy_pin_still_holds(
-            stamp, manifest
-        )
-    return StampVerdict.MATCH if matched else StampVerdict.PIN_CHANGED
-
-
-def _legacy_pin_still_holds(stamp: ToolchainStamp, manifest: ToolchainManifest) -> bool:
+        if stamp.host != host_key:
+            return StampVerdict.HOST_CHANGED
+        matched = stamp.pin_digest == manifest.digest(host_key)
+        return StampVerdict.MATCH if matched else StampVerdict.PIN_CHANGED
+    if stamp.manifest_digest == manifest.whole_file_digest():
+        return StampVerdict.MATCH
     legacy = LEGACY_WHOLE_FILE_PINS.get(stamp.manifest_digest)
-    if legacy is None or legacy.version != manifest.version:
-        return False
-    current = {
-        (a.host, a.component): a.sha256 for a in manifest.artifacts if a.component in INSTALLED_COMPONENTS
-    }
-    return all(current.get(row) == sha for row, sha in legacy.sha256_by_row.items())
+    if legacy is None:
+        return StampVerdict.LEGACY_UNVERIFIABLE
+    return StampVerdict.MATCH if _legacy_rows_hold(legacy, manifest, host_key) else StampVerdict.PIN_CHANGED
 
 
-def stamp_matches_pin(stamp: ToolchainStamp | None, manifest: ToolchainManifest) -> bool:
+def _legacy_rows_hold(legacy: LegacyPin, manifest: ToolchainManifest, host_key: str) -> bool:
+    # `stamp_verdict` already proved one row per component, so `current` is
+    # never missing one; a host absent from the table compares None != sha.
+    current = {a.component: a.sha256 for a in manifest.artifacts_for_host(host_key)}
+    return all(legacy.sha256_by_row.get((host_key, c)) == current[c] for c in INSTALLED_COMPONENTS)
+
+
+def stamp_matches_pin(
+    stamp: ToolchainStamp | None, manifest: ToolchainManifest, host_key: str
+) -> bool:
     """[`stamp_verdict`] is [`StampVerdict.MATCH`]."""
-    return stamp_verdict(stamp, manifest) is StampVerdict.MATCH
+    return stamp_verdict(stamp, manifest, host_key) is StampVerdict.MATCH
 
 
-def stamp_mismatch_reason(stamp: ToolchainStamp, manifest: ToolchainManifest) -> str:
-    """Why `stamp` does not match `manifest`'s pin, for `tan doctor`. Words
-    "different version" apart from "same version, pin text changed", since
-    only the first means the pinned toolchain moved."""
-    if stamp.version != manifest.version:
+def stamp_mismatch_reason(stamp: ToolchainStamp, manifest: ToolchainManifest, host_key: str) -> str:
+    """Why `stamp` does not match `manifest`'s pin, for `tan doctor`, worded
+    per [`StampVerdict`] -- "different version" apart from "same version, pin
+    text changed", since only the first means the pinned toolchain moved."""
+    verdict = stamp_verdict(stamp, manifest, host_key)
+    same = (
+        f"carries a verification stamp for Zephyr SDK {manifest.version}, the version "
+        f"this checkout still pins, but"
+    )
+    if verdict is StampVerdict.VERSION_CHANGED:
         return (
             f"carries a verification stamp for Zephyr SDK {stamp.version}, but this "
             f"checkout now pins {manifest.version}"
         )
-    if stamp.pin_digest is None and stamp.manifest_digest not in LEGACY_WHOLE_FILE_PINS:
+    if verdict is StampVerdict.LEGACY_UNVERIFIABLE:
         return (
-            f"carries a verification stamp for Zephyr SDK {manifest.version}, the version "
-            f"this checkout still pins, but metadata/toolchains.json changed since install "
-            f"and the stamp predates per-artifact pin records, so tan cannot show the "
-            f"installed archives are the ones pinned now"
+            f"{same} metadata/toolchains.json changed since install and the stamp "
+            f"predates per-artifact pin records, so tan cannot show the installed "
+            f"archives are the ones pinned now"
         )
+    if verdict is StampVerdict.PIN_INCOMPLETE:
+        return (
+            f"carries a verification stamp, but metadata/toolchains.json does not list "
+            f"exactly one {' and one '.join(INSTALLED_COMPONENTS)} row for {host_key}"
+        )
+    if verdict is StampVerdict.HOST_CHANGED:
+        return f"carries a verification stamp written on {stamp.host}, not this host ({host_key})"
     return (
-        f"carries a verification stamp for Zephyr SDK {manifest.version}, the version "
-        f"this checkout still pins, but the pinned archives in metadata/toolchains.json "
+        f"{same} the pinned archives in metadata/toolchains.json "
         f"(filename, size, sha256 or baseUrl) changed since install"
     )
 
