@@ -80,6 +80,26 @@ What those commands do:
    `hosttools/` bundle, so it needs no `file` on PATH; Zephyr treats `dtc`
    and `openocd` as optional and a real-silicon build needs neither, but if
    you want them, run the manual command below (and then you do need `file`).
+
+   **LLVM/Clang (opt-in).** `tan bootstrap --toolchain llvm` also installs
+   the Zephyr SDK LLVM toolchain alp-sdk pins (`llvm-toolchain` in
+   `metadata/toolchains.json`) into the same store as `llvm/`, where the
+   SDK's `cmake/zephyr/llvm/` finds it. Nothing installs it without the
+   flag, and `tan build` never downloads it; GNU stays installed and stays
+   the default compiler. The GNU store must already be verified (a normal
+   `tan bootstrap` first, or the same run). Before downloading, text mode
+   prints the archive, its source URL, size, sha256, the free disk it needs
+   (alp-sdk's measured extracted size plus 15% and the archive, ~2.1 GiB on
+   linux-x86_64) and where its licence is recorded. The archive is hashed
+   against the pin, extracted beside the store, and only moved into place
+   after `clang --version` and `ld.lld --version` run, `lib/clang-runtimes`
+   exists and the file bytes match alp-sdk's measurement. It gets its own
+   stamp, `.alp-toolchain-stamp.llvm-toolchain.json`; the GNU stamp is not
+   touched. The flag still downloads under `--no-toolchain`/`--no-west`, into
+   an already verified store only. On Windows, a store path long enough to
+   push the deepest LLVM file past MAX_PATH warns with
+   `bootstrap.llvm-long-path`; enable `LongPathsEnabled` or set a shorter
+   `ALP_TOOLCHAIN_ROOT`.
 2. If you skip the toolchain phase, or need to point at a different pin, run
    `west sdk install` by hand from inside the workspace venv:
 
@@ -147,7 +167,12 @@ Run `tan doctor` if setup or toolchain discovery fails; its `toolchain` check
 reports stamp-vs-pin for the resolved project (a version-skewed or
 never-verified install is a `fail` naming `tan bootstrap`, never a silent
 "looks present"), and its `zephyrSdk` check answers the broader "does any
-toolchain exist on this host at all" question, unconditionally. `tan doctor
+toolchain exist on this host at all" question, unconditionally. Its
+`llvmToolchain` row covers the opt-in LLVM toolchain: "not installed (on
+demand)" is a pass, an install shows its clang and ld.lld versions, and a
+stamp for another pin or host, a failed install probe, or a tree missing
+clang, ld.lld or `lib/clang-runtimes` warns with `doctor.llvm-toolchain` and
+names `tan bootstrap --toolchain llvm`. `tan doctor
 --fix` installs missing prerequisites, but only at a real, interactive
 terminal -- it is a no-op (exit 4) under a pipe, a redirect, or CI, so it is
 not a scripted-onboarding remedy. It never spawns `sudo` itself: it runs a

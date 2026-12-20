@@ -157,7 +157,11 @@ def test_a_7z_archive_with_no_extractor_is_an_install_failure(tmp_path, monkeypa
 LLVM_SHA = "c" * 64
 
 
-def _manifest_text(*, llvm_row: bool = True, footprint: int | None = 4096) -> str:
+#: The fake install below writes `clang` and `ld.lld` of one byte each.
+FAKE_TREE_BYTES = 2
+
+
+def _manifest_text(*, llvm_row: bool = True, footprint: int | None = FAKE_TREE_BYTES) -> str:
     rows = [
         {"host": "linux-x86_64", "component": "minimal-sdk", "filename": "x.tar.xz",
          "sizeBytes": 1, "sha256": "a" * 64},
@@ -288,7 +292,7 @@ def test_interrupted_wreckage_is_reclaimed(env, installs):
 def test_the_disk_preflight_refuses_with_the_number(env, installs, monkeypatch):
     sdk, store = env
     _install_gnu(sdk, store)
-    monkeypatch.setattr(bootstrap_cmd, "_free_disk_bytes", lambda root: 10)
+    monkeypatch.setattr(bootstrap_cmd, "_free_disk_bytes", lambda root: 1)
     log, _ = _phase(sdk)
     assert installs["n"] == 0
     assert "measured" in log.warnings[0][1] and "only 0.00 GiB free" in log.warnings[0][1]
@@ -344,6 +348,129 @@ def test_dry_run_plans_the_download_and_writes_nothing(env, installs):
     assert installs["n"] == 0 and log.warnings == []
     assert any("toolchain_llvm_linux-x86_64.tar.xz" in " ".join(p) for p in runner.planned)
     assert not store.exists()
+
+
+def test_dry_run_without_a_gnu_install_coming_says_it_would_refuse(env, installs):
+    sdk, _store_dir = env
+    log = bootstrap_cmd.Log(json_mode=True)
+    runner = bootstrap_cmd.Runner(json=True, dry_run=True)
+    bootstrap_llvm.llvm_phase(log, runner, str(sdk), is_windows=False, gnu_planned=False)
+    assert runner.planned == [] and log.warnings == []
+
+
+def test_a_run_holding_the_lock_is_never_swept_or_raced(env, installs):
+    """Concurrency: a second run must not delete the first run's live
+    `llvm.tmp-*` dirs, nor install over it."""
+    from tan.core.file_lock import exclusive_lock
+
+    sdk, store = env
+    _install_gnu(sdk, store)
+    live = store / "llvm.tmp-12345" / "llvm"
+    live.mkdir(parents=True)
+    with exclusive_lock(store / llvm.LLVM_LOCK_FILENAME) as held:
+        assert held
+        log, _ = _phase(sdk)
+    assert installs["n"] == 0 and live.is_dir()
+    assert log.warnings[0][0] == "llvm-install" and "another tan bootstrap" in log.warnings[0][1]
+    _phase(sdk)  # lock released: the leftover is now provably dead and swept
+    assert not live.exists() and (store / "llvm" / "bin" / "clang").is_file()
+
+
+def test_a_tree_whose_bytes_differ_from_the_measurement_is_not_stamped(env, installs):
+    sdk, store = env
+    (sdk / "metadata" / "toolchains.json").write_text(_manifest_text(footprint=999), encoding="utf-8")
+    _install_gnu(sdk, store)
+    log, _ = _phase(sdk)
+    assert [c for c, _ in log.warnings] == ["llvm-install"]
+    assert "999" in log.warnings[0][1] and "2 bytes" in log.warnings[0][1]
+    assert not (store / "llvm").exists() and not (store / llvm.LLVM_STAMP_FILENAME).exists()
+
+
+def test_no_figure_skips_the_size_check(env, installs):
+    sdk, store = env
+    (sdk / "metadata" / "toolchains.json").write_text(_manifest_text(footprint=None), encoding="utf-8")
+    _install_gnu(sdk, store)
+    log, _ = _phase(sdk)
+    assert log.warnings == [] and bootstrap_llvm.read_llvm_stamp(store) is not None
+
+
+def test_a_kill_between_swap_and_stamp_is_recovered_next_run(env, installs, monkeypatch):
+    """The new tree is in place but unstamped, the old one waits aside: the
+    next run sweeps the aside dir and replaces the unstamped tree."""
+    sdk, store = env
+    _install_gnu(sdk, store)
+    (store / "llvm" / "old").mkdir(parents=True)
+
+    kill = {"on": True}
+    real_write = bootstrap_llvm.atomic_write_text
+
+    def maybe_killed(path, text):
+        if kill["on"]:
+            raise OSError("simulated kill before the stamp")
+        real_write(path, text)
+
+    monkeypatch.setattr(bootstrap_llvm, "atomic_write_text", maybe_killed)
+    log, _ = _phase(sdk)
+    assert [c for c, _ in log.warnings] == ["llvm-install"]
+    assert (store / "llvm" / "bin" / "clang").is_file() and not (store / llvm.LLVM_STAMP_FILENAME).exists()
+    assert list(store.glob(f"{llvm.LLVM_OLD_PREFIX}*"))  # old tree kept until a stamp lands
+    kill["on"] = False
+    log, _ = _phase(sdk)
+    assert log.warnings == []
+    assert bootstrap_llvm.read_llvm_stamp(store) is not None
+    assert not list(store.glob("llvm.tmp-*")) and not (store / "llvm" / "old").exists()
+
+
+def test_an_old_stamp_is_removed_before_the_new_tree_moves_in(env, installs, monkeypatch):
+    """No crash point may leave a stamp over a tree it did not probe."""
+    sdk, store = env
+    _install_gnu(sdk, store)
+    _phase(sdk)
+    (store / "llvm" / "bin" / "ld.lld").unlink()  # broken: not "installed" any more
+    seen = []
+    real = fetch._rename_with_retry
+
+    def spy(src, dst):
+        seen.append((store / llvm.LLVM_STAMP_FILENAME).exists())
+        real(src, dst)
+
+    monkeypatch.setattr(fetch, "_rename_with_retry", spy)
+    log, _ = _phase(sdk)
+    assert log.warnings == [] and seen == [False, False]
+
+
+def test_a_missing_ld_lld_or_runtimes_is_not_installed(env, installs):
+    sdk, store = env
+    _install_gnu(sdk, store)
+    _phase(sdk)
+    import shutil as _sh
+
+    _sh.rmtree(store / "llvm" / "lib" / "clang-runtimes")
+    _phase(sdk)
+    assert installs["n"] == 2 and (store / "llvm" / "lib" / "clang-runtimes").is_dir()
+
+
+def test_a_gnu_store_replacement_reports_the_llvm_removal(tmp_path, monkeypatch):
+    """A GNU repair or pin rotation replaces the whole store; an LLVM install
+    in it goes too, and the run says so (text + an info issue)."""
+    manifest = tp.parse_toolchain_manifest(_manifest_text())
+    store = tmp_path / "store"
+    (store / "llvm" / "bin").mkdir(parents=True)
+    fresh = tmp_path / "fresh"
+    gcc = fresh.joinpath(*tp.gcc_binary_relpath(is_windows=False))
+    gcc.parent.mkdir(parents=True)
+    gcc.write_text("gcc", encoding="utf-8")
+    (fresh / "sdk_version").write_text("1.0.1\n", encoding="utf-8")
+    monkeypatch.setattr(bootstrap_cmd, "probe_status", lambda argv, *a, **kw: (True, "gcc 14\n"))
+    log = bootstrap_cmd.Log(json_mode=True)
+    bootstrap_cmd._finish_toolchain_install(
+        log, manifest, fresh, store, host_key="linux-x86_64", root_adopted=False, is_windows=False
+    )
+    assert not (store / "llvm").exists() and (store / tp.STAMP_FILENAME).is_file()
+    issues = log.take_issues(escalate_blocking=True)
+    assert [(i.code, i.severity) for i in issues] == [("bootstrap.llvm-removed", "info")]
+    assert "--toolchain llvm" in issues[0].message
+    assert "llvm-removed" not in bootstrap_cmd.WORKSPACE_BLOCKING
 
 
 def test_the_cli_documents_the_flag():

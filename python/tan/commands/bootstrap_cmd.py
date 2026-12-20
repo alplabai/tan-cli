@@ -255,6 +255,9 @@ WORKSPACE_BLOCKING: tuple[str, ...] = (
     "llvm-install",
 )
 
+#: Recorded codes that are facts, not problems: `severity: "info"` in `issues[]`.
+INFO_CODES: tuple[str, ...] = ("llvm-removed",)
+
 
 class ExtraToolchain(str, Enum):
     """`--toolchain` values: opt-in toolchains installed beside the GNU one."""
@@ -318,7 +321,8 @@ class Log:
         issues = [
             Issue(
                 f"bootstrap.{code}",
-                "error" if escalate_blocking and code in WORKSPACE_BLOCKING else "warning",
+                "error" if escalate_blocking and code in WORKSPACE_BLOCKING
+                else "info" if code in INFO_CODES else "warning",
                 msg,
             )
             for code, msg in self.warnings
@@ -1555,6 +1559,13 @@ def _finish_toolchain_install(
                 f"or unset ALP_TOOLCHAIN_ROOT, then re-run `tan bootstrap`.",
             )
             return
+        if _is_dir(store_dir / "llvm"):
+            log.warn(
+                "llvm-removed",
+                f"replacing the stale Zephyr SDK at {_native(store_dir)} also removes the "
+                f"LLVM toolchain installed in it; run `tan bootstrap --toolchain llvm` to "
+                f"install it again.",
+            )
         try:
             shutil.rmtree(store_dir)
         except OSError as err:
@@ -1661,6 +1672,7 @@ def _report_fetch_failure(
     outcome,
     *,
     what: str = "the cross toolchain",
+    retry: str = "tan bootstrap",
 ) -> None:
     filename = art.filename
     if outcome.kind == "mismatch":
@@ -1676,7 +1688,7 @@ def _report_fetch_failure(
             "toolchain-pin-unverified",
             f"cannot acquire {what}: could not download {filename} to "
             f"check it against alp-sdk's pin ({outcome.message}). Check "
-            f"ALL_PROXY/HTTPS_PROXY/NO_PROXY or re-run `tan bootstrap`.",
+            f"ALL_PROXY/HTTPS_PROXY/NO_PROXY or re-run `{retry}`.",
         )
     elif outcome.kind == "missing":
         log.warn(
@@ -3797,7 +3809,15 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     if ExtraToolchain.LLVM in extra_toolchains:
         from tan.commands.bootstrap_llvm import llvm_phase  # noqa: PLC0415
 
-        llvm_phase(log, runner, sdk_root, is_windows=is_windows)
+        if no_toolchain or no_west:
+            log.line(
+                "--toolchain llvm is explicit, so it still downloads LLVM under "
+                "--no-toolchain/--no-west -- into an already verified GNU store only"
+            )
+        llvm_phase(
+            log, runner, sdk_root, is_windows=is_windows,
+            gnu_planned=not (no_toolchain or no_west),
+        )
 
     venv_bin_dir = venv.bin_dir if venv else facts.venv_bin_dir(is_windows)
     text = optional_libs_block(facts, host)

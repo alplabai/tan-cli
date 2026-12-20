@@ -4,13 +4,18 @@ toolchain into the existing GNU store as `<store>/llvm` (alp-sdk#3200 step 2,
 tan-cli#1634). Opt-in only; `tan build` never downloads it.
 
 Order: the GNU store must already be verified (the minimal SDK's
-`cmake/zephyr/llvm/` is what makes `<store>/llvm` usable), then download +
-sha256 against the pin, extract into `<store>/llvm.tmp-<pid>`, probe `clang` and
-`ld.lld` there, move `llvm/` into place, and write the separate LLVM stamp
-LAST. Decisions live in `tan.core.toolchain_llvm`.
+`cmake/zephyr/llvm/` is what makes `<store>/llvm` usable); then, holding the
+store's LLVM lock, download + sha256 against the pin, extract into
+`<store>/llvm.tmp-<pid>`, probe `clang`, `ld.lld` and `lib/clang-runtimes`
+there and compare its size with alp-sdk's measurement, swap it in for any old
+`llvm/`, and write the separate LLVM stamp LAST. A stamp therefore only ever
+describes a tree that passed the probe; an unstamped `llvm/` (a kill between
+the swap and the stamp) is moved aside by the next run. Decisions live in
+`tan.core.toolchain_llvm`.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import platform
 import shutil
@@ -21,6 +26,7 @@ from typing import TYPE_CHECKING
 from tan.core import toolchain_llvm as llvm
 from tan.core import toolchain_provision as tp
 from tan.core.atomic_write import atomic_write_text
+from tan.core.file_lock import exclusive_lock
 from tan.core.probe import probe_status
 
 if TYPE_CHECKING:  # bootstrap_cmd imports THIS module lazily; no runtime import back
@@ -30,7 +36,11 @@ if TYPE_CHECKING:  # bootstrap_cmd imports THIS module lazily; no runtime import
 #: caller asked for LLVM explicitly, so not getting it fails the run.
 FAILED = "llvm-install"
 
+#: Non-blocking: the deepest LLVM path passes Windows MAX_PATH.
+LONG_PATH = "llvm-long-path"
+
 _WHAT = "the LLVM toolchain"
+_RETRY = "tan bootstrap --toolchain llvm"
 
 
 def _first_line(path: Path) -> str:
@@ -52,6 +62,16 @@ def probe_llvm(base: Path, *, is_windows: bool) -> tuple[str, str, bool]:
     return clang, lld, runtimes
 
 
+def content_bytes(tree: Path) -> int:
+    """Sum of `lstat` sizes of every file and symlink under `tree` (directories
+    excluded), the figure alp-sdk measured. Symlinks are never followed."""
+    total = 0
+    for root, _dirs, files in os.walk(tree):
+        for name in files:
+            total += os.lstat(os.path.join(root, name)).st_size
+    return total
+
+
 def read_llvm_stamp(store_dir: Path) -> llvm.LlvmStamp | None:
     try:
         text = (store_dir / llvm.LLVM_STAMP_FILENAME).read_text(encoding="utf-8")
@@ -61,10 +81,11 @@ def read_llvm_stamp(store_dir: Path) -> llvm.LlvmStamp | None:
 
 
 def _reclaim_wreckage(store_dir: Path) -> None:
-    """Delete an interrupted attempt's `llvm.tmp-*` siblings. Never raises."""
+    """Delete `llvm.tmp-*` leftovers. Called only while holding the store's
+    LLVM lock, so none of them can belong to a live run. Never raises."""
     try:
         for candidate in store_dir.glob(llvm.wreckage_glob_pattern()):
-            if candidate.is_dir():
+            if candidate.is_dir() and not candidate.is_symlink():
                 shutil.rmtree(candidate, ignore_errors=True)
     except OSError:
         pass
@@ -106,8 +127,7 @@ def _gnu_store_verified(store_dir: Path, manifest, host: str, *, is_windows: boo
 
 def _llvm_installed(store_dir: Path, manifest, host: str, *, is_windows: bool) -> bool:
     verdict = llvm.llvm_stamp_verdict(read_llvm_stamp(store_dir), manifest, host)
-    clang = store_dir.joinpath(*llvm.clang_relpath(is_windows=is_windows))
-    return verdict is llvm.LlvmVerdict.MATCH and clang.is_file()
+    return verdict is llvm.LlvmVerdict.MATCH and llvm.llvm_tree_complete(store_dir, is_windows=is_windows)
 
 
 def _preflight(log: Log, store_dir: Path, manifest, art, *, adopted: bool, is_windows: bool) -> bool:
@@ -115,21 +135,23 @@ def _preflight(log: Log, store_dir: Path, manifest, art, *, adopted: bool, is_wi
     from tan.commands.bootstrap_cmd import _free_disk_bytes  # noqa: PLC0415
     from tan.commands.bootstrap_toolchain_fetch import _find_seven_zip  # noqa: PLC0415
 
-    if adopted and (store_dir / llvm.LLVM_DIR).exists():
+    tree = store_dir / llvm.LLVM_DIR
+    if tree.exists() and adopted:
         log.warn(
             FAILED,
-            f"{store_dir / llvm.LLVM_DIR} exists but is not a verified tan LLVM install -- "
-            f"ALP_TOOLCHAIN_ROOT points at an adopted directory tan does not delete or "
-            f"repair on your behalf, so nothing was downloaded. Remove it yourself, then "
-            f"re-run `tan bootstrap --toolchain llvm`.",
+            f"{tree} exists but is not a verified tan LLVM install (no matching stamp, or "
+            f"clang, ld.lld or lib/clang-runtimes is missing) -- ALP_TOOLCHAIN_ROOT points "
+            f"at an adopted directory tan does not delete or repair on your behalf, so "
+            f"nothing was downloaded. Remove it yourself, then re-run `{_RETRY}`.",
         )
         return False
+    if tree.exists():
+        log.line(f"{tree} is not a verified LLVM install; it is replaced once the new one checks out")
     if art.filename.endswith(".7z") and _find_seven_zip() is None:
         log.warn(
             FAILED,
             f"No 7-Zip (7z, 7za, 7zr, 7zz or 7zzs) on PATH to extract {art.filename} -- "
-            f"install it (`winget install -e --id 7zip.7zip`), then re-run "
-            f"`tan bootstrap --toolchain llvm`.",
+            f"install it (`winget install -e --id 7zip.7zip`), then re-run `{_RETRY}`.",
         )
         return False
     need = llvm.llvm_disk_need(manifest, art)
@@ -138,27 +160,53 @@ def _preflight(log: Log, store_dir: Path, manifest, art, *, adopted: bool, is_wi
     if refusal is not None:
         log.warn(FAILED, f"cannot install {_WHAT}: {refusal}")
         return False
+    extract_dir = store_dir / f"{llvm.LLVM_TMP_PREFIX}{os.getpid()}"
+    long_path = llvm.long_path_warning(str(extract_dir), is_windows=is_windows)
+    if long_path is not None:
+        log.warn(LONG_PATH, long_path)
     for line in llvm.consent_lines(manifest, art, need):
         log.line(line)
     return True
 
 
-def _place(log: Log, extract_dir: Path, store_dir: Path) -> bool:
-    """Replace `<store>/llvm` with `extract_dir/llvm`. The old LLVM stamp goes
-    first, so no crash point leaves a stamp over a tree it did not check."""
+def _swap_in(log: Log, extract_dir: Path, store_dir: Path) -> Path | None:
+    """Move any old `llvm/` aside, then the new one in. Returns the aside dir
+    (maybe absent) for deletion after the stamp, or `None` after a warning.
+    The old stamp goes first, so no stamp ever names an unprobed tree."""
     from tan.commands.bootstrap_toolchain_fetch import _rename_with_retry  # noqa: PLC0415
 
     target = store_dir / llvm.LLVM_DIR
+    old = store_dir / f"{llvm.LLVM_OLD_PREFIX}{os.getpid()}"
     try:
         (store_dir / llvm.LLVM_STAMP_FILENAME).unlink(missing_ok=True)
-        if target.exists():
-            shutil.rmtree(target)
+        if target.exists() or target.is_symlink():
+            _rename_with_retry(target, old)
         _rename_with_retry(extract_dir / llvm.LLVM_DIR, target)
     except OSError as err:
         log.warn(FAILED, f"cannot move {extract_dir / llvm.LLVM_DIR} into {target}: {err}")
-        return False
-    shutil.rmtree(extract_dir, ignore_errors=True)
-    return True
+        return None
+    return old
+
+
+def _verify_extracted(log: Log, manifest, art, extract_dir: Path, *, is_windows: bool):
+    """Probe + size check on the extracted tree. The stamp, or `None` after a warning."""
+    clang, lld, runtimes = probe_llvm(extract_dir, is_windows=is_windows)
+    if not (clang and lld and runtimes):
+        log.warn(
+            FAILED,
+            f"{art.filename} extracted and matched the pin, but the probe failed in "
+            f"{extract_dir} (clang ran: {bool(clang)}, ld.lld ran: {bool(lld)}, "
+            f"lib/clang-runtimes present: {runtimes}) -- NOT moving it into place or "
+            f"stamping it. The next `{_RETRY}` reclaims it.",
+        )
+        return None
+    size = llvm.tree_size_refusal(
+        content_bytes(extract_dir / llvm.LLVM_DIR), llvm.measured_extracted_bytes(manifest, art.host)
+    )
+    if size is not None:
+        log.warn(FAILED, f"{art.filename} matched the pin, but {size} -- NOT stamping it. Re-run `{_RETRY}`.")
+        return None
+    return llvm.new_llvm_stamp(manifest, art, clang, lld, runtimes)
 
 
 def _install(log: Log, manifest, art, store_dir: Path, *, is_windows: bool) -> None:
@@ -174,32 +222,47 @@ def _install(log: Log, manifest, art, store_dir: Path, *, is_windows: bool) -> N
 
     outcome = _fetch_with_retries(attempt)
     if outcome.kind != "ok":
-        _report_fetch_failure(log, store_dir, manifest, art, outcome, what=_WHAT)
+        _report_fetch_failure(log, store_dir, manifest, art, outcome, what=_WHAT, retry=_RETRY)
         return
-    clang, lld, runtimes = probe_llvm(extract_dir, is_windows=is_windows)
-    if not (clang and lld and runtimes):
-        log.warn(
-            FAILED,
-            f"{art.filename} extracted and matched the pin, but the probe failed in "
-            f"{extract_dir} (clang ran: {bool(clang)}, ld.lld ran: {bool(lld)}, "
-            f"lib/clang-runtimes present: {runtimes}) -- NOT moving it into place or "
-            f"stamping it. The next `tan bootstrap` reclaims it.",
-        )
+    stamp = _verify_extracted(log, manifest, art, extract_dir, is_windows=is_windows)
+    old = _swap_in(log, extract_dir, store_dir) if stamp is not None else None
+    if old is None:
         return
-    if not _place(log, extract_dir, store_dir):
-        return
-    stamp = llvm.new_llvm_stamp(manifest, art, clang, lld, runtimes)
     try:
         atomic_write_text(store_dir / llvm.LLVM_STAMP_FILENAME, llvm.render_llvm_stamp(stamp))
     except OSError as err:
         log.warn(FAILED, f"LLVM installed in {store_dir} but its stamp could not be written: {err}")
         return
-    log.line(f"LLVM toolchain installed, probed and stamped: {store_dir / llvm.LLVM_DIR} ({clang}; {lld})")
+    shutil.rmtree(old, ignore_errors=True)
+    shutil.rmtree(extract_dir, ignore_errors=True)
+    log.line(
+        f"LLVM toolchain installed, probed and stamped: {store_dir / llvm.LLVM_DIR} "
+        f"({stamp.clang_version}; {stamp.lld_version})"
+    )
 
 
-def llvm_phase(log: Log, runner: Runner, sdk_root: str, *, is_windows: bool) -> None:
-    """Install the pinned LLVM toolchain. Runs after the GNU phase; every
-    failure is `log.warn(FAILED | toolchain-pin-*)`, which blocks `complete.`."""
+def _plan(log: Log, runner: Runner, manifest, art, store_dir: Path, *, gnu_ok: bool, gnu_planned: bool) -> None:
+    """--dry-run: list the download only when a real run would reach it."""
+    if not (gnu_ok or gnu_planned):
+        log.line(
+            f"--toolchain llvm would refuse: {store_dir} holds no verified Zephyr SDK "
+            f"{manifest.version} + arm-zephyr-eabi install, and this run does not install one"
+        )
+        return
+    when = "" if gnu_ok else " after the GNU install above"
+    runner.planned.append(
+        ["#", "tan", "downloads", manifest.base_url.rstrip("/") + "/" + art.filename,
+         f"(sha256 checked against alp-sdk's pin {art.sha256})", f"into {store_dir / llvm.LLVM_DIR}{when}"]
+    )
+
+
+def llvm_phase(
+    log: Log, runner: Runner, sdk_root: str, *, is_windows: bool, gnu_planned: bool = True
+) -> None:
+    """Install the pinned LLVM toolchain. Runs after the GNU phase;
+    `gnu_planned` says whether that phase ran (it is skipped under
+    `--no-toolchain`/`--no-west`). Every failure is `log.warn(FAILED |
+    toolchain-*)`, which blocks `complete.`."""
     from tan.commands.bootstrap_cmd import _toolchain_root_and_leaf  # noqa: PLC0415
 
     resolved = _resolve(log, sdk_root)
@@ -208,13 +271,11 @@ def llvm_phase(log: Log, runner: Runner, sdk_root: str, *, is_windows: bool) -> 
     manifest, host, art = resolved
     root, leaf, adopted = _toolchain_root_and_leaf(manifest)
     store_dir = root / leaf
+    gnu_ok = _gnu_store_verified(store_dir, manifest, host, is_windows=is_windows)
     if runner.dry_run:
-        runner.planned.append(
-            ["#", "tan", "downloads", manifest.base_url.rstrip("/") + "/" + art.filename,
-             f"(sha256 checked against alp-sdk's pin {art.sha256})", f"into {store_dir / llvm.LLVM_DIR}"]
-        )
+        _plan(log, runner, manifest, art, store_dir, gnu_ok=gnu_ok, gnu_planned=gnu_planned)
         return
-    if not _gnu_store_verified(store_dir, manifest, host, is_windows=is_windows):
+    if not gnu_ok:
         log.warn(
             FAILED,
             f"cannot install {_WHAT}: it goes into the Zephyr SDK store {store_dir}, which "
@@ -222,6 +283,23 @@ def llvm_phase(log: Log, runner: Runner, sdk_root: str, *, is_windows: bool) -> 
             f"Run `tan bootstrap` without --no-toolchain/--no-west first.",
         )
         return
+    with contextlib.ExitStack() as stack:
+        try:
+            held = stack.enter_context(exclusive_lock(store_dir / llvm.LLVM_LOCK_FILENAME))
+        except OSError as err:
+            log.warn(FAILED, f"cannot lock {store_dir / llvm.LLVM_LOCK_FILENAME}: {err}")
+            return
+        if not held:
+            log.warn(
+                FAILED,
+                f"another tan bootstrap is installing {_WHAT} into {store_dir} right now; "
+                f"let it finish, then re-run `{_RETRY}`.",
+            )
+            return
+        _locked(log, manifest, host, art, store_dir, adopted=adopted, is_windows=is_windows)
+
+
+def _locked(log: Log, manifest, host: str, art, store_dir: Path, *, adopted: bool, is_windows: bool) -> None:
     _reclaim_wreckage(store_dir)
     if _llvm_installed(store_dir, manifest, host, is_windows=is_windows):
         log.line(f"LLVM toolchain already installed and stamped: {store_dir / llvm.LLVM_DIR}")

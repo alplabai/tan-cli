@@ -816,7 +816,9 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # `_report_fetch_failure`'s existing `toolchain-pin-mismatch` warn).
         # 37 since tan-cli#1547: a relocation also warns
         # `bootstrap.relocated-pins-stale` (registered).
-        expected_calls=37,
+        # 38 (alp-sdk#3200 step 2): replacing a stale store that held an LLVM
+        # install warns `bootstrap.llvm-removed` (registered, severity info).
+        expected_calls=38,
         # tan-cli#1296: `bootstrap_patches.py` also calls `log.warn` -- twice,
         # with the `FAILED`/`UNCHECKED` constants (declared below in
         # `_FORWARDER_SUFFIXES`). Without this the new file's emits were
@@ -826,7 +828,7 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
             "tan/commands/bootstrap_patches.py": 2,
             "tan/commands/bootstrap_export.py": 1,
             # alp-sdk#3200 step 2: the opt-in LLVM install's refusals and failures.
-            "tan/commands/bootstrap_llvm.py": 10,
+            "tan/commands/bootstrap_llvm.py": 14,
         },
         sites=1,
     ),
@@ -1328,10 +1330,14 @@ _FORWARDER_SUFFIXES: dict[tuple[str, str], dict] = {
     ("tan/commands/bootstrap_export.py", "FAILED"): dict(
         suffixes=frozenset({"zephyr-export"}), sites=1
     ),
-    # alp-sdk#3200 step 2: `log.warn(FAILED, ...)` in bootstrap_llvm.py -- ten
-    # sites, one code (`bootstrap.llvm-install`, registered).
+    # alp-sdk#3200 step 2: `log.warn(FAILED, ...)` in bootstrap_llvm.py -- 13
+    # sites, one code (`bootstrap.llvm-install`); `LONG_PATH` once
+    # (`bootstrap.llvm-long-path`). Both registered.
     ("tan/commands/bootstrap_llvm.py", "FAILED"): dict(
-        suffixes=frozenset({"llvm-install"}), sites=10
+        suffixes=frozenset({"llvm-install"}), sites=13
+    ),
+    ("tan/commands/bootstrap_llvm.py", "LONG_PATH"): dict(
+        suffixes=frozenset({"llvm-long-path"}), sites=1
     ),
 }
 

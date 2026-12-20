@@ -68,6 +68,43 @@ def test_the_gnu_digest_and_an_rc2_stamp_are_unchanged_by_llvm_rows():
     assert tp.STAMP_FILENAME != llvm.LLVM_STAMP_FILENAME
 
 
+RC2 = Path(__file__).resolve().parents[1] / "fixtures" / "llvm_rc2_store"
+
+
+def test_a_real_rc2_gnu_stamp_still_matches_and_is_not_an_llvm_stamp():
+    """The bytes tan 0.9.0-rc2 wrote on gw for this exact alp-sdk manifest
+    (llvm-toolchain rows included; see PROVENANCE.txt). This branch must read
+    it as a match, compute the same digest rc2 recorded, and not touch it."""
+    stamp_text = (RC2 / "rc2-gnu-stamp.json").read_text(encoding="utf-8")
+    manifest = tp.parse_toolchain_manifest((RC2 / "toolchains-8da6928f.json").read_text(encoding="utf-8"))
+    stamp = tp.parse_stamp(stamp_text)
+    assert stamp is not None and stamp.host == "linux-x86_64"
+    assert tp.stamp_verdict(stamp, manifest, "linux-x86_64") is tp.StampVerdict.MATCH
+    assert stamp.pin_digest == manifest.digest("linux-x86_64")
+    assert stamp.manifest_digest == manifest.whole_file_digest()
+    assert tp.render_stamp(stamp) == stamp_text  # this tan writes rc2's exact bytes
+    assert llvm.parse_llvm_stamp(stamp_text) is None
+    assert llvm.llvm_artifact(manifest, "linux-x86_64").size_bytes == 263061912
+
+
+def test_the_windows_long_path_warning():
+    short = "C:\\Users\\ab\\.alp\\toolchains\\zephyr-sdk-1.0.1-arm-zephyr-eabi\\llvm.tmp-1234"
+    assert llvm.long_path_warning(short, is_windows=True) is None
+    deep = "C:\\" + "x" * (llvm.WINDOWS_MAX_PATH_CHARS - llvm.LLVM_LONGEST_MEMBER_CHARS - 4)
+    assert len(deep) + 1 + llvm.LLVM_LONGEST_MEMBER_CHARS == llvm.WINDOWS_MAX_PATH_CHARS
+    assert llvm.long_path_warning(deep, is_windows=True) is None
+    warning = llvm.long_path_warning(deep + "y", is_windows=True)
+    assert warning is not None and "260 characters" in warning
+    assert "LongPathsEnabled" in warning and "ALP_TOOLCHAIN_ROOT" in warning
+    assert llvm.long_path_warning("/" + "x" * 400, is_windows=False) is None
+
+
+def test_the_tree_size_must_equal_the_measurement():
+    assert llvm.tree_size_refusal(1735066632, 1735066632) is None
+    assert llvm.tree_size_refusal(5, None) is None
+    assert "1735066631" in llvm.tree_size_refusal(1735066631, 1735066632)
+
+
 def test_the_row_digest_covers_that_row_only():
     a = tp.parse_toolchain_manifest(_with_llvm())
     edited = json.loads(_with_llvm())

@@ -1467,8 +1467,8 @@ def llvm_toolchain_check(sdk_root: str | None) -> Check:
             scope="project",
         )
     verdict = toolchain_llvm.llvm_stamp_verdict(stamp, manifest, host)
-    clang = store_dir.joinpath(*toolchain_llvm.clang_relpath(is_windows=os.name == "nt"))
-    if verdict is toolchain_llvm.LlvmVerdict.MATCH and clang.is_file():
+    complete = toolchain_llvm.llvm_tree_complete(store_dir, is_windows=os.name == "nt")
+    if verdict is toolchain_llvm.LlvmVerdict.MATCH and complete:
         return Check(
             "llvmToolchain", "pass",
             f"LLVM {manifest.version} installed at {tree}; pin-checked and probed at "
@@ -1476,7 +1476,7 @@ def llvm_toolchain_check(sdk_root: str | None) -> Check:
             scope="project",
         )
     reason = (
-        "its clang is gone" if verdict is toolchain_llvm.LlvmVerdict.MATCH
+        "its clang, ld.lld or lib/clang-runtimes is gone" if verdict is toolchain_llvm.LlvmVerdict.MATCH
         else toolchain_llvm.llvm_mismatch_reason(verdict, stamp, manifest, host)
     )
     fix = None if _toolchain_root_adopted() else "tan bootstrap --toolchain llvm"

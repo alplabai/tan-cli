@@ -51,6 +51,25 @@ CLANG_RUNTIMES_RELPATH = ("lib", "clang-runtimes")
 LLVM_FALLBACK_EXTRACTED_BYTES = 3 * (1 << 30)
 
 
+#: Where a replaced `llvm/` waits until the new one is stamped. Matches
+#: [`wreckage_glob_pattern`], so a kill before its deletion is swept next run.
+LLVM_OLD_PREFIX = f"{LLVM_TMP_PREFIX}old-"
+
+#: Held (an OS advisory lock, released when the process dies) for the whole
+#: LLVM phase. Only the holder sweeps `llvm.tmp-*`, so a sweep can never delete
+#: a live run's extract or download dir -- including `llvm.tmp-dl-*`, whose
+#: random suffix carries no pid to check.
+LLVM_LOCK_FILENAME = ".alp-llvm-install.lock"
+
+#: Longest member path inside the pinned archive, counted from (and including)
+#: `llvm/`: 168 characters on linux-x86_64 and windows-x86_64, measured by
+#: alp-sdk#3214 (its `measuredFootprint.notes`).
+LLVM_LONGEST_MEMBER_CHARS = 168
+
+#: Win32 MAX_PATH (260) less the terminating NUL.
+WINDOWS_MAX_PATH_CHARS = 259
+
+
 def wreckage_glob_pattern() -> str:
     """The glob run inside the store to find an interrupted LLVM attempt."""
     return f"{LLVM_TMP_PREFIX}*"
@@ -62,6 +81,50 @@ def clang_relpath(*, is_windows: bool) -> tuple[str, ...]:
 
 def lld_relpath(*, is_windows: bool) -> tuple[str, ...]:
     return (LLVM_DIR, "bin", "ld.lld.exe" if is_windows else "ld.lld")
+
+
+def llvm_tree_complete(store_dir, *, is_windows: bool) -> bool:
+    """`clang`, `ld.lld` and `lib/clang-runtimes` all present under
+    `store_dir/llvm` -- the same three paths the install probe checked."""
+    try:
+        return (
+            store_dir.joinpath(*clang_relpath(is_windows=is_windows)).is_file()
+            and store_dir.joinpath(*lld_relpath(is_windows=is_windows)).is_file()
+            and store_dir.joinpath(LLVM_DIR, *CLANG_RUNTIMES_RELPATH).is_dir()
+        )
+    except OSError:
+        return False
+
+
+def long_path_warning(extract_dir: str, *, is_windows: bool) -> str | None:
+    """On Windows, a warning when the deepest extracted path would pass
+    MAX_PATH. Not a refusal: with `LongPathsEnabled` the install works."""
+    if not is_windows:
+        return None
+    longest = len(extract_dir.rstrip("\\/")) + 1 + LLVM_LONGEST_MEMBER_CHARS
+    if longest <= WINDOWS_MAX_PATH_CHARS:
+        return None
+    return (
+        f"the deepest LLVM file would be {longest} characters long under {extract_dir} "
+        f"(Windows MAX_PATH is {WINDOWS_MAX_PATH_CHARS}); extraction or later tools may "
+        "fail unless long paths are enabled. Enable them (HKLM\\SYSTEM\\CurrentControlSet\\"
+        "Control\\FileSystem LongPathsEnabled=1, then sign out and in) or set a shorter "
+        "ALP_TOOLCHAIN_ROOT."
+    )
+
+
+def tree_size_refusal(content_bytes: int, measured: int | None) -> str | None:
+    """`None` when the extracted tree's file + symlink bytes equal alp-sdk's
+    measured `extractedBytes.llvmToolchain.<host>`, or no figure is pinned.
+    Exact on purpose: measured on gw, linux-x86_64's 116487 files + 12 symlinks
+    sum to 1735066632, the pinned figure to the byte; directories are not
+    counted, so the filesystem does not move it."""
+    if measured is None or content_bytes == measured:
+        return None
+    return (
+        f"the extracted tree holds {content_bytes} bytes of files, but alp-sdk "
+        f"measured {measured} for this archive -- a partial or altered extraction"
+    )
 
 
 def llvm_rows(manifest: ToolchainManifest, host_key: str) -> tuple[ToolchainArtifact, ...]:

@@ -47,9 +47,11 @@ def sdk(tmp_path, monkeypatch):
 
 
 def _install(store: Path, manifest_text: str, *, probe_ok: bool = True) -> None:
-    clang = store.joinpath(*llvm.clang_relpath(is_windows=os.name == "nt"))
-    clang.parent.mkdir(parents=True)
-    clang.write_text("x", encoding="utf-8")
+    win = os.name == "nt"
+    for rel in (llvm.clang_relpath(is_windows=win), llvm.lld_relpath(is_windows=win)):
+        store.joinpath(*rel).parent.mkdir(parents=True, exist_ok=True)
+        store.joinpath(*rel).write_text("x", encoding="utf-8")
+    store.joinpath(llvm.LLVM_DIR, *llvm.CLANG_RUNTIMES_RELPATH).mkdir(parents=True)
     manifest = tp.parse_toolchain_manifest(manifest_text)
     art = llvm.llvm_artifact(manifest, HOST)
     stamp = llvm.new_llvm_stamp(manifest, art, "clang version 20.1.8", "LLD 20.1.8" if probe_ok else "", True)
@@ -69,6 +71,20 @@ def test_an_installed_toolchain_passes_with_its_versions(sdk):
     check = doctor_cmd.llvm_toolchain_check(str(checkout))
     assert check.status == "pass"
     assert "clang version 20.1.8" in check.detail and "LLD 20.1.8" in check.detail
+
+
+@pytest.mark.parametrize("gone", ["ld.lld", "clang-runtimes"])
+def test_a_stamped_tree_missing_a_probed_path_warns(sdk, gone):
+    import shutil
+
+    checkout, store = sdk
+    _install(store, _manifest())
+    if gone == "ld.lld":
+        store.joinpath(*llvm.lld_relpath(is_windows=os.name == "nt")).unlink()
+    else:
+        shutil.rmtree(store.joinpath(llvm.LLVM_DIR, *llvm.CLANG_RUNTIMES_RELPATH))
+    check = doctor_cmd.llvm_toolchain_check(str(checkout))
+    assert check.status == "warn" and "is gone" in check.detail
 
 
 def test_a_moved_pin_warns(sdk):
