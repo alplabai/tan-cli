@@ -190,8 +190,16 @@ def test_a_clean_install_is_verified_and_stamped(tmp_path, monkeypatch, installs
     manifest, _ = bootstrap_cmd.load_toolchain_manifest(sdk_root)
     store_dir = _store_dir(tmp_path)
     stamp = bootstrap_cmd._read_toolchain_stamp(store_dir)
-    assert tp.stamp_matches_pin(stamp, manifest) is True
+    assert tp.stamp_matches_pin(stamp, manifest, "linux-x86_64") is True
     assert stamp.pin_checked and stamp.bundle_pin_checked
+    # tan-cli#1634: a schema-2 stamp, naming this host and its narrow digest,
+    # with the whole-file digest an older tan still reads.
+    doc = json.loads((store_dir / tp.STAMP_FILENAME).read_text(encoding="utf-8"))
+    assert doc["schemaVersion"] == 2
+    assert doc["host"] == "linux-x86_64"
+    assert doc["pinDigest"] == manifest.digest("linux-x86_64")
+    assert doc["manifestDigest"] == manifest.whole_file_digest()
+    assert doc["version"] == "1.0.1" and doc["targetTriple"]
     assert (store_dir / "sdk_version").is_file()
     assert (store_dir / "gnu" / "arm-zephyr-eabi" / "bin" / "arm-zephyr-eabi-gcc").is_file()
     assert (installs.minimal_calls, installs.toolchain_calls) == (1, 1)
@@ -209,6 +217,58 @@ def test_a_second_bootstrap_skips_without_downloading_again(tmp_path, monkeypatc
     assert second_log.blocking() == []
     assert second_log.warnings == []
     assert (installs.minimal_calls, installs.toolchain_calls) == (1, 1)
+
+
+def _legacy_stamp_json(manifest) -> str:
+    """A stamp exactly as tan wrote it before tan-cli#1634."""
+    return json.dumps(
+        {
+            "schemaVersion": 1, "version": manifest.version,
+            "manifestDigest": manifest.whole_file_digest(),
+            "targetTriple": "arm-zephyr-eabi-gcc 14.3.0", "pinChecked": True, "bundlePinChecked": False,
+        }
+    )
+
+
+def test_a_matching_legacy_stamp_is_skipped_and_rewritten_as_schema_2(
+    tmp_path, monkeypatch, installs
+):
+    """tan-cli#1634: the skip path upgrades a pre-#1634 stamp it accepted, so
+    a later edit outside the installed rows cannot invalidate it."""
+    _point_home_at(monkeypatch, tmp_path)
+    sdk_root = _make_sdk_with_toolchains(tmp_path, _small_manifest())
+    _linux(monkeypatch)
+    _run_phase(tmp_path, sdk_root)
+    manifest, _ = bootstrap_cmd.load_toolchain_manifest(sdk_root)
+    store_dir = _store_dir(tmp_path)
+    (store_dir / tp.STAMP_FILENAME).write_text(_legacy_stamp_json(manifest), encoding="utf-8")
+
+    log, _ = _run_phase(tmp_path, sdk_root)
+
+    assert log.blocking() == [] and log.warnings == []
+    assert (installs.minimal_calls, installs.toolchain_calls) == (1, 1)
+    doc = json.loads((store_dir / tp.STAMP_FILENAME).read_text(encoding="utf-8"))
+    assert doc["schemaVersion"] == 2
+    assert doc["host"] == "linux-x86_64"
+    assert doc["pinDigest"] == manifest.digest("linux-x86_64")
+    assert doc["manifestDigest"] == manifest.whole_file_digest()
+    # What the original install checked is carried over, never upgraded.
+    assert (doc["pinChecked"], doc["bundlePinChecked"]) == (True, False)
+    assert doc["targetTriple"] == "arm-zephyr-eabi-gcc 14.3.0"
+
+
+def test_a_dry_run_never_rewrites_a_legacy_stamp(tmp_path, monkeypatch, installs):
+    _point_home_at(monkeypatch, tmp_path)
+    sdk_root = _make_sdk_with_toolchains(tmp_path, _small_manifest())
+    _linux(monkeypatch)
+    _run_phase(tmp_path, sdk_root)
+    manifest, _ = bootstrap_cmd.load_toolchain_manifest(sdk_root)
+    stamp_path = _store_dir(tmp_path) / tp.STAMP_FILENAME
+    stamp_path.write_text(_legacy_stamp_json(manifest), encoding="utf-8")
+
+    _run_phase(tmp_path, sdk_root, dry_run=True)
+
+    assert stamp_path.read_text(encoding="utf-8") == _legacy_stamp_json(manifest)
 
 
 def test_a_stamped_store_whose_compiler_was_deleted_is_repaired_not_skipped(
@@ -366,7 +426,9 @@ def test_a_transient_failure_followed_by_a_success_still_verifies_and_stamps(
     assert installs.minimal_calls == 3
     assert log.blocking() == []
     manifest, _ = bootstrap_cmd.load_toolchain_manifest(sdk_root)
-    assert tp.stamp_matches_pin(bootstrap_cmd._read_toolchain_stamp(_store_dir(tmp_path)), manifest)
+    assert tp.stamp_matches_pin(
+        bootstrap_cmd._read_toolchain_stamp(_store_dir(tmp_path)), manifest, "linux-x86_64"
+    )
 
 
 def test_a_missing_release_asset_is_not_retried_and_does_not_blame_the_proxy(
@@ -498,7 +560,9 @@ def test_a_failed_probe_under_an_adopted_root_still_lets_a_retry_recover(tmp_pat
     )
     second_log, _ = _run_phase(tmp_path, sdk_root)
     assert second_log.blocking() == []
-    assert tp.stamp_matches_pin(bootstrap_cmd._read_toolchain_stamp(store_dir), manifest) is True
+    assert tp.stamp_matches_pin(
+        bootstrap_cmd._read_toolchain_stamp(store_dir), manifest, "linux-x86_64"
+    ) is True
 
 
 def test_wreckage_from_a_killed_prior_attempt_is_reclaimed_before_a_new_one_starts(

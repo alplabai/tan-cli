@@ -61,3 +61,41 @@ The stamp records what its install was checked against, and `tan doctor` and
 | `bundlePinChecked: true` | tan-cli#1556 and later | both archives were hashed against the alp-sdk pin |
 | `pinChecked: true` only | tan-cli#1496 to #1556 | the toolchain archive was pin-hashed; the minimal bundle was checked by west against the release sum only |
 | neither | before tan-cli#1496 | the archives were never compared with the pin |
+
+The stamp also records which pin it was checked against. That record has two
+schemas (`toolchain_provision.stamp_verdict` decides both):
+
+| `schemaVersion` | Written by | Pin record |
+|---|---|---|
+| 2 | tan-cli#1634 and later | `host` (e.g. `linux-x86_64`) and `pinDigest`, plus `manifestDigest` (see below) |
+| 1 | before tan-cli#1634 | `manifestDigest` only: sha256 of the whole `metadata/toolchains.json` |
+
+`pinDigest` is sha256 of a canonical JSON (sorted keys, no whitespace) of
+only what `tan bootstrap` installs: `zephyrSdk.version`, `zephyrSdk.baseUrl`,
+the host key, and that host's `minimal-sdk` and `arm-zephyr-eabi-toolchain`
+rows (`filename`, `sizeBytes`, `sha256`). A schema-2 stamp still writes the
+whole-file `manifestDigest`, so an older tan sharing the store reads it as
+valid while the file is unchanged.
+
+A schema-2 stamp matches when its `host` is the running host and its
+`pinDigest` equals the current pin's for that host. A schema-1 stamp
+matches when its `manifestDigest` is the current file's, or names a
+`toolchains.json` revision tan knows (`tan/core/toolchain_legacy_pins.py`)
+whose version and this host's two sha256 values the current pin still
+carries. `tan bootstrap` rewrites a matching schema-1 stamp as schema 2.
+Either way the pin must list exactly one `minimal-sdk` and one
+`arm-zephyr-eabi-toolchain` row for the host.
+
+A stamp stays valid across:
+
+- edits to `_comment`, `measuredFootprint` or any other field outside the rows above;
+- rows for a component tan does not install, such as `llvm-toolchain`;
+- changes to another host's rows.
+
+A stamp is invalidated by:
+
+- a different `zephyrSdk.version` (`tan doctor`: "stamp for Zephyr SDK X, but this checkout now pins Y");
+- a changed `baseUrl`, or a changed `filename`, `sizeBytes` or `sha256` in this host's two rows (`tan doctor`: "the version this checkout still pins, but the pinned archives ... changed since install");
+- a schema-1 stamp over a changed file that tan has no record of (`tan doctor` says the stamp predates per-artifact pin records);
+- a schema-2 stamp written on another host;
+- a pin that lists no row, or more than one, for an installed component on this host.

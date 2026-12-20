@@ -20,7 +20,10 @@ running this suite and a developer box with `/opt/zephyr-sdk-0.16.5` would
 otherwise flip half of these. `_scan_roots` itself is pinned separately, by
 composition.
 """
+import dataclasses
 import json
+import platform
+import sys
 
 import pytest
 
@@ -432,16 +435,21 @@ def test_the_token_is_found_through_a_json_escaped_dollar(monkeypatch):
 # under that fresh HOME here too.
 # ---------------------------------------------------------------------------
 
+_HOST = tp.running_host_key(sys.platform, platform.machine())
+
 _MANIFEST_TEXT = json.dumps(
     {
         "zephyrSdk": {
             "version": "1.0.1",
             "baseUrl": "https://example.invalid/",
+            # One row per installed component for the running host, so a
+            # stamp has rows to match (tan-cli#1634).
             "artifacts": [
                 {
-                    "host": "linux-x86_64", "component": "minimal-sdk",
-                    "filename": "x.tar.xz", "sizeBytes": 1, "sha256": "a" * 64,
+                    "host": _HOST, "component": component,
+                    "filename": f"{component}.tar.xz", "sizeBytes": 1, "sha256": "a" * 64,
                 }
+                for component in tp.INSTALLED_COMPONENTS
             ],
         }
     }
@@ -455,9 +463,16 @@ def _sdk_root_with_manifest(tmp_path, manifest_text: str = _MANIFEST_TEXT):
     return sdk_root
 
 
-def _write_stamp(store_dir, manifest, *, digest=None) -> None:
+def _write_stamp(store_dir, manifest, *, digest=None, legacy=False) -> None:
+    """A schema-2 stamp for the running host; `digest` overrides its
+    `pinDigest`, `legacy=True` writes a pre-tan-cli#1634 whole-file stamp."""
     store_dir.mkdir(parents=True, exist_ok=True)
-    stamp = tp.ToolchainStamp(manifest.version, digest or manifest.digest(), "triple")
+    if legacy:
+        stamp = tp.ToolchainStamp(manifest.version, digest or manifest.whole_file_digest(), "triple")
+    else:
+        stamp = tp.new_stamp(manifest, _HOST, "triple")
+        if digest is not None:
+            stamp = dataclasses.replace(stamp, pin_digest=digest)
     (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(stamp), encoding="utf-8")
 
 
@@ -514,6 +529,33 @@ def test_verified_store_dir_returns_the_store_when_the_stamp_matches_the_pin(tmp
     result = verified_store_dir(str(sdk_root))
     assert result is not None
     assert result.resolve() == store_dir.resolve()
+
+
+def test_verified_store_dir_still_trusts_a_matching_pre_1634_stamp(tmp_path):
+    """tan-cli#1634: a whole-file stamp from an older tan, over an unchanged
+    file, keeps `ZEPHYR_SDK_INSTALL_DIR` wired after upgrading tan."""
+    sdk_root = _sdk_root_with_manifest(tmp_path)
+    manifest = tp.parse_toolchain_manifest(_MANIFEST_TEXT)
+    from tan.commands.build import toolchain as bt
+
+    store_dir = bt._toolchain_store_scan_root() / tp.store_dir_name(manifest.version)
+    _write_stamp(store_dir, manifest, legacy=True)
+
+    assert verified_store_dir(str(sdk_root)) is not None
+
+
+def test_verified_store_dir_refuses_a_stamp_from_another_host(tmp_path):
+    sdk_root = _sdk_root_with_manifest(tmp_path)
+    manifest = tp.parse_toolchain_manifest(_MANIFEST_TEXT)
+    from tan.commands.build import toolchain as bt
+
+    store_dir = bt._toolchain_store_scan_root() / tp.store_dir_name(manifest.version)
+    store_dir.mkdir(parents=True)
+    other = "windows-x86_64" if _HOST != "windows-x86_64" else "linux-x86_64"
+    stamp = dataclasses.replace(tp.new_stamp(manifest, _HOST, "triple"), host=other)
+    (store_dir / tp.STAMP_FILENAME).write_text(tp.render_stamp(stamp), encoding="utf-8")
+
+    assert verified_store_dir(str(sdk_root)) is None
 
 
 # ---------------------------------------------------------------------------
