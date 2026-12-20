@@ -190,6 +190,25 @@ def test_non_sysbuild_slice_extra_conf_file_still_stripped():
     assert not _fails(oracle, mutated)
 
 
+def _with_extra_arg(arg: str) -> tuple[dict, dict]:
+    oracle = _load("multicore_rpmsg-aen")
+    mutated = copy.deepcopy(oracle)
+    sl = mutated["slices"][_first_commanded_slice(mutated)]
+    sl["command"]["args"] = list(sl["command"]["args"]) + [arg]
+    return oracle, mutated
+
+
+def test_requested_compiler_gnu_arg_stripped():
+    """alp-sdk #3200: every Zephyr slice gains `-DALP_REQUESTED_COMPILER=gnu`."""
+    assert not _fails(*_with_extra_arg("-DALP_REQUESTED_COMPILER=gnu"))
+
+
+def test_requested_compiler_llvm_arg_still_fails():
+    """Every oracle board is a default-compiler project: `=llvm` is a real
+    change, not the intended delta."""
+    assert _fails(*_with_extra_arg("-DALP_REQUESTED_COMPILER=llvm"))
+
+
 def test_project_relpath_derives_boardyaml_directory():
     assert s._project_relpath(
         {"boardYaml": "examples/audio/i2s-tone/board.yaml"}
