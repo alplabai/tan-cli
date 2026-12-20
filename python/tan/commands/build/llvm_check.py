@@ -50,10 +50,10 @@ def _bootstrap_fix() -> str:
     return f"run `{LLVM_INSTALL_COMMAND}`"
 
 
-def _host_fix(what: str) -> str:
+def _host_fix(instead: str) -> str:
     return (
-        f"add the Zephyr SDK LLVM toolchain (`llvm/`) to {what}, or stop using it so tan's "
-        f"own store is used and run `{LLVM_INSTALL_COMMAND}`"
+        f"add the Zephyr SDK LLVM toolchain (`llvm/`) to that Zephyr SDK, or {instead} so "
+        f"tan's own store is used and run `{LLVM_INSTALL_COMMAND}`"
     )
 
 
@@ -101,7 +101,7 @@ def llvm_toolchain_refusal(plan: BuildPlan, sdk_root: str | None) -> str | None:
             return None
         return llvm_refusal_message(
             cores, f"ZEPHYR_SDK_INSTALL_DIR ({env_dir})", _HOST_TREE_REASON,
-            _host_fix("that Zephyr SDK, or unset ZEPHYR_SDK_INSTALL_DIR"),
+            _host_fix("unset ZEPHYR_SDK_INSTALL_DIR"),
         )
     hosts = usable_host_toolchains(sdk_root)
     if hosts:
@@ -110,6 +110,6 @@ def llvm_toolchain_refusal(plan: BuildPlan, sdk_root: str | None) -> str | None:
         names = ", ".join(h.as_posix() for h in hosts)
         return llvm_refusal_message(
             cores, f"the host Zephyr SDK ({names})", _HOST_TREE_REASON,
-            _host_fix("that Zephyr SDK"),
+            _host_fix("move it out of the scanned directories"),
         )
     return _store_refusal(cores, sdk_root, is_windows)
