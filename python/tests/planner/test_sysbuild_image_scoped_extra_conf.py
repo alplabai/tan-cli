@@ -79,7 +79,8 @@ def test_sysbuild_slice_carries_the_image_scoped_extra_conf_file(
 ) -> None:
     z = _zephyr_slice(tmp_path, _V2N_BOOT_MCUBOOT, "board.yaml")
     args = z["command"]["args"]
-    # alp-sdk#3200: every Zephyr slice ends with the compiler request.
+    # alp-sdk#3200: every Zephyr slice carries the compiler request; with no
+    # camera shield (which would append `-DSHIELD=` after it) it is last here.
     assert args[-1] == "-DALP_REQUESTED_COMPILER=gnu"
     args = args[:-1]
 

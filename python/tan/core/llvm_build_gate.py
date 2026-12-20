@@ -25,7 +25,8 @@ def llvm_slice_ids(plan: BuildPlan) -> list[str]:
     `llvm-toolchain`, in plan order."""
     out = []
     for sl in plan.slices:
-        components = sl.toolchain.get("components") if isinstance(sl.toolchain, dict) else None
+        toolchain = getattr(sl, "toolchain", None)
+        components = toolchain.get("components") if isinstance(toolchain, dict) else None
         if isinstance(components, list) and LLVM_COMPONENT in components:
             out.append(sl.core_id)
     return out
@@ -34,9 +35,13 @@ def llvm_slice_ids(plan: BuildPlan) -> list[str]:
 def needs_llvm_check(plan: BuildPlan) -> list[str]:
     """The llvm slices to check, or `[]` when nothing needs checking.
 
-    Only `missingToolchainComponent: fail` is enforced: alp-sdk emits the key
-    only with `fail`, and a plan without it (a GNU-only plan, or an SDK
-    before alp-sdk#3200) asks for no check."""
+    Limits, on purpose (alp-sdk emits nothing else today):
+      * only `missingToolchainComponent: fail` is enforced. alp-sdk emits the
+        key only with `fail`; `skip`, or no key (a GNU-only plan, or an SDK
+        before alp-sdk#3200), asks for no check, and no slice is skipped;
+      * only `llvm-toolchain` is checked. `minimal-sdk` and
+        `arm-zephyr-eabi-toolchain` are the GNU SDK every Zephyr slice
+        already needs, which the GNU toolchain checks cover."""
     policy = plan.execution_policy
     if policy is None or policy.missing_toolchain_component is not PolicyAction.FAIL:
         return []

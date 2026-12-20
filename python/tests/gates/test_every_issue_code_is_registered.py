@@ -1059,7 +1059,9 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # 85 (tan-cli#1571): the `platform` check.
         # 89 (alp-sdk#3200 step 2): `llvm_toolchain_check`'s four arms, one
         # new code, `doctor.llvm-toolchain` (registered; only the warn arm emits).
-        expected_calls=89,
+        # 87 (tan-cli#1634 review): those arms fold into one `Check(...)` after
+        # the `unknown` one; same name and code, no new code.
+        expected_calls=87,
         sites=1,
     ),
     ("tan/commands/west_forward_cmd.py", "_run_forward"): dict(

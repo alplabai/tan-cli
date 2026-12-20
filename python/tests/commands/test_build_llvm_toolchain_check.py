@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands.build import llvm_check
+from tan.commands.build import llvm_check, llvm_sdk
 from tan.core import toolchain_llvm as llvm
 from tan.core import toolchain_provision as tp
 from tan.core.build_plan import parse_build_plan
@@ -99,8 +99,8 @@ def store_env(tmp_path, monkeypatch):
     (checkout / "metadata" / "toolchains.json").write_text(_manifest(), encoding="utf-8")
     store = tmp_path / "store"
     store.mkdir()
-    monkeypatch.setattr(llvm_check, "usable_host_toolchains", lambda _sdk: [])
-    monkeypatch.setattr(llvm_check, "verified_store_dir", lambda _sdk: store)
+    monkeypatch.setattr(llvm_sdk, "usable_host_toolchains", lambda _sdk: [])
+    monkeypatch.setattr(llvm_sdk, "verified_store_dir", lambda _sdk: store)
     return str(checkout), store
 
 
@@ -150,7 +150,7 @@ def test_an_adopted_store_names_the_manual_fix(store_env, monkeypatch, tmp_path)
 
 def test_no_verified_gnu_store_refuses(store_env, monkeypatch):
     checkout, _store = store_env
-    monkeypatch.setattr(llvm_check, "verified_store_dir", lambda _sdk: None)
+    monkeypatch.setattr(llvm_sdk, "verified_store_dir", lambda _sdk: None)
     msg = llvm_check.llvm_toolchain_refusal(_plan(), checkout)
     assert msg is not None and "GNU Zephyr SDK it extends is not installed and verified" in msg
 
@@ -170,11 +170,75 @@ def test_a_host_sdk_is_checked_directly(store_env, monkeypatch, tmp_path):
     checkout, _store = store_env
     host = tmp_path / "zephyr-sdk-1.0.1"
     host.mkdir()
-    monkeypatch.setattr(llvm_check, "usable_host_toolchains", lambda _sdk: [host])
+    monkeypatch.setattr(llvm_sdk, "usable_host_toolchains", lambda _sdk: [host])
     msg = llvm_check.llvm_toolchain_refusal(_plan(), checkout)
     assert msg is not None and f"the host Zephyr SDK ({host.as_posix()})" in msg
     _llvm_tree(host)
     assert llvm_check.llvm_toolchain_refusal(_plan(), checkout) is None
+    assert llvm_check.llvm_store_overrides(_plan(), checkout, os.environ.get) == {}
+
+
+def test_a_host_sdk_without_llvm_yields_to_a_store_with_llvm(store_env, monkeypatch, tmp_path):
+    """The schema: the executor picks an SDK that has every listed component.
+    tan's store, holding LLVM, is handed to the Clang slice instead of the
+    host SDK CMake would otherwise find."""
+    checkout, store = store_env
+    host = tmp_path / "zephyr-sdk-1.0.1"
+    host.mkdir()
+    monkeypatch.setattr(llvm_sdk, "usable_host_toolchains", lambda _sdk: [host])
+    _llvm_tree(store)
+    _stamp(store, _manifest())
+    assert llvm_check.llvm_toolchain_refusal(_plan(), checkout) is None
+    assert llvm_check.llvm_store_overrides(_plan(), checkout, os.environ.get) == {"m55_he": store}
+
+
+def test_mixed_host_sdks_without_a_store_refuse_as_ambiguous(store_env, monkeypatch, tmp_path):
+    checkout, _store = store_env
+    with_llvm, without = tmp_path / "zephyr-sdk-a", tmp_path / "zephyr-sdk-b"
+    without.mkdir()
+    _llvm_tree(with_llvm)
+    monkeypatch.setattr(llvm_sdk, "usable_host_toolchains", lambda _sdk: [with_llvm, without])
+    msg = llvm_check.llvm_toolchain_refusal(_plan(), checkout)
+    assert msg is not None and "only some of them have llvm/" in msg
+    assert "set ZEPHYR_SDK_INSTALL_DIR to one that has llvm/" in msg
+
+
+def test_several_host_sdks_all_with_llvm_pass(store_env, monkeypatch, tmp_path):
+    checkout, _store = store_env
+    hosts = [tmp_path / "zephyr-sdk-a", tmp_path / "zephyr-sdk-b"]
+    for h in hosts:
+        _llvm_tree(h)
+    monkeypatch.setattr(llvm_sdk, "usable_host_toolchains", lambda _sdk: hosts)
+    assert llvm_check.llvm_toolchain_refusal(_plan(), checkout) is None
+
+
+def test_a_plan_env_pin_wins_over_the_inherited_dir(store_env, monkeypatch, tmp_path):
+    """zephyr_env.py's order: the slice's plan `env` pin, then the inherited
+    value, then tan's store."""
+    checkout, store = store_env
+    inherited, pinned = tmp_path / "inherited", tmp_path / "pinned"
+    _llvm_tree(inherited)
+    pinned.mkdir()
+    monkeypatch.setenv("ZEPHYR_SDK_INSTALL_DIR", str(inherited))
+    _llvm_tree(store)
+    _stamp(store, _manifest())
+    doc = _llvm_plan_doc()
+    doc["slices"][0]["env"] = {"ZEPHYR_SDK_INSTALL_DIR": str(pinned)}
+    plan = parse_build_plan(json.dumps(doc))
+    msg = llvm_check.llvm_toolchain_refusal(plan, checkout)
+    assert msg is not None and f"the plan's ZEPHYR_SDK_INSTALL_DIR pin ({pinned})" in msg
+    assert llvm_check.llvm_store_overrides(plan, checkout, os.environ.get) == {}
+
+
+def test_an_inherited_file_path_counts_like_the_executor(store_env, monkeypatch, tmp_path):
+    """`exists()`, not `is_dir()`: the executor defers to any inherited path
+    that exists, so the check looks there too."""
+    checkout, _store = store_env
+    not_a_dir = tmp_path / "sdk-file"
+    not_a_dir.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("ZEPHYR_SDK_INSTALL_DIR", str(not_a_dir))
+    msg = llvm_check.llvm_toolchain_refusal(_plan(), checkout)
+    assert msg is not None and f"ZEPHYR_SDK_INSTALL_DIR ({not_a_dir})" in msg
 
 
 # --- end to end -----------------------------------------------------------------

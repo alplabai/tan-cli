@@ -154,8 +154,7 @@ def _gnu_store_verified(store_dir: Path, manifest, host: str, *, is_windows: boo
 
 
 def _llvm_installed(store_dir: Path, manifest, host: str, *, is_windows: bool) -> bool:
-    verdict = llvm.llvm_stamp_verdict(read_llvm_stamp(store_dir), manifest, host)
-    return verdict is llvm.LlvmVerdict.MATCH and llvm.llvm_tree_complete(store_dir, is_windows=is_windows)
+    return llvm.store_llvm_state(store_dir, manifest, host, is_windows=is_windows).installed
 
 
 def _preflight(log: Log, store_dir: Path, manifest, art, *, adopted: bool, is_windows: bool) -> bool:

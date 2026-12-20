@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Project-wide `build.compiler: gnu | llvm` (alp-sdk#3200, alp-sdk#3216 at
-`0d2018149`; tan-cli#1634), forward-ported into `tan/planner/`.
+`0d2018149`; tan-cli#1634), ported into `tan/planner/`.
 
 The unit tests run with no alp-sdk checkout (`bound_sdk_root` binds a stub).
 The parity tests at the bottom emit alp-sdk's own `tests/fixtures/
@@ -197,13 +197,14 @@ def test_the_emit_matches_alp_sdk_snapshot(bound_sdk_root, name) -> None:  # noq
     assert _compiler_fields(got) == _compiler_fields(want)
 
 
-def test_a_default_project_requests_gnu_last(bound_sdk_root) -> None:  # noqa: F811
-    if not _has_fixture("compiler-llvm"):
-        pytest.skip("ALP_SDK_ROOT has no tests/fixtures/compiler-llvm (alp-sdk before #3216)")
+def test_a_default_project_requests_gnu(bound_sdk_root) -> None:  # noqa: F811
+    """No camera shield in this example, so the request is the last arg."""
+    board = SDK / "examples" / "multicore" / "mproc-mailbox" / "board.yaml" if SDK else None
+    if board is None or not board.is_file():
+        pytest.skip("ALP_SDK_ROOT has no examples/multicore/mproc-mailbox")
     from tan.planner.buildplan import emit_build_plan
     from tan.planner.loader import load_board_yaml
 
-    board = SDK / "examples" / "multicore" / "mproc-mailbox" / "board.yaml"
     plan = json.loads(emit_build_plan(load_board_yaml(board), board_yaml=board,
                                       build_root=Path("build")))
     zephyr = [s for s in plan["slices"] if s["backend"] == "zephyr"]

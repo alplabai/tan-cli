@@ -144,6 +144,7 @@ from pathlib import Path
 
 import typer
 
+from tan.commands.build.llvm_sdk import resolve_llvm_sdk
 from tan.commands.build.toolchain import _is_toolchain_wreckage, _toolchain_store_scan_root
 from tan.commands.flash_cmd import _tool_available
 from tan.commands.sdk_cmd import (
@@ -1445,7 +1446,12 @@ def llvm_toolchain_check(sdk_root: str | None) -> Check:
     Not installed is a `pass` ("on demand"): GNU is the default compiler and
     nothing needs LLVM until a project asks for it. A stamp that no longer
     matches the pin, a failed install probe, or an unstamped/missing tree is a
-    `warn`. Reads the stamp only; doctor does not re-run clang."""
+    `warn`. Reads the stamp only; doctor does not re-run clang.
+
+    Reports on the SDK a Clang build would use (`llvm_sdk.resolve_llvm_sdk`,
+    the same resolver `tan build` refuses with): a pinned or host SDK that
+    holds LLVM passes; a verified store install a build could not use (an
+    inherited `ZEPHYR_SDK_INSTALL_DIR` without LLVM, say) warns."""
     manifest = _read_toolchain_manifest(sdk_root)
     host = toolchain_provision.running_host_key(sys.platform, platform.machine())
     if manifest is None or toolchain_llvm.llvm_artifact(manifest, host) is None:
@@ -1455,38 +1461,37 @@ def llvm_toolchain_check(sdk_root: str | None) -> Check:
             f"for {host} -- nothing to check.",
             scope="project",
         )
+    sdk = resolve_llvm_sdk(sdk_root, {}, os.environ.get)
     store_dir = _toolchain_store_dir(manifest)
-    stamp_text = _read_text(store_dir / toolchain_llvm.LLVM_STAMP_FILENAME)
-    stamp = toolchain_llvm.parse_llvm_stamp(stamp_text) if stamp_text is not None else None
+    state = toolchain_llvm.store_llvm_state(store_dir, manifest, host, is_windows=os.name == "nt")
     tree = store_dir / toolchain_llvm.LLVM_DIR
-    if stamp is None and not tree.exists():
-        return Check(
-            "llvmToolchain", "pass",
+    status, fix = "pass", None
+    if sdk.ok and sdk.store_override is None:
+        detail = (
+            f"a Clang build uses {sdk.where}, which has llvm/bin/clang, llvm/bin/ld.lld and "
+            f"llvm/lib/clang-runtimes."
+        )
+    elif not state.present:
+        detail = (
             f"LLVM {manifest.version}: not installed (on demand) -- `tan bootstrap "
-            f"--toolchain llvm` installs it into {tree}.",
-            scope="project",
+            f"--toolchain llvm` installs it into {tree}."
         )
-    verdict = toolchain_llvm.llvm_stamp_verdict(stamp, manifest, host)
-    complete = toolchain_llvm.llvm_tree_complete(store_dir, is_windows=os.name == "nt")
-    if verdict is toolchain_llvm.LlvmVerdict.MATCH and complete:
-        return Check(
-            "llvmToolchain", "pass",
+    elif state.installed:
+        detail = (
             f"LLVM {manifest.version} installed at {tree}; pin-checked and probed at "
-            f"install: {stamp.clang_version}; {stamp.lld_version}.",
-            scope="project",
+            f"install: {state.stamp.clang_version}; {state.stamp.lld_version}."
         )
-    reason = (
-        "its clang, ld.lld or lib/clang-runtimes is gone" if verdict is toolchain_llvm.LlvmVerdict.MATCH
-        else toolchain_llvm.llvm_mismatch_reason(verdict, stamp, manifest, host)
-    )
-    fix = None if _toolchain_root_adopted() else "tan bootstrap --toolchain llvm"
-    return Check(
-        "llvmToolchain", "warn",
-        f"{tree} is not a verified LLVM install: {reason} -- "
-        f"{'remove it yourself (ALP_TOOLCHAIN_ROOT is adopted)' if fix is None else f'run `{fix}`'}.",
-        fix,
-        scope="project",
-    )
+        if not sdk.ok:
+            status = "warn"
+            detail += f" But a Clang build would use {sdk.where}: {sdk.reason} -- {sdk.fix}."
+    else:
+        status = "warn"
+        fix = None if _toolchain_root_adopted() else "tan bootstrap --toolchain llvm"
+        detail = (
+            f"{tree} is not a verified LLVM install: {state.reason} -- "
+            f"{'remove it yourself (ALP_TOOLCHAIN_ROOT is adopted)' if fix is None else f'run `{fix}`'}."
+        )
+    return Check("llvmToolchain", status, detail, fix, scope="project")
 
 
 def _read_toolchain_manifest(sdk_root: str | None) -> toolchain_provision.ToolchainManifest | None:
