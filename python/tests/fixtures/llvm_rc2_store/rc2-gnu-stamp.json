@@ -1,0 +1,10 @@
+{
+  "bundlePinChecked": true,
+  "host": "linux-x86_64",
+  "manifestDigest": "b44e1c914e96d14070f632dca418f72c341fe0905108f1edd9b950963ad20e5a",
+  "pinChecked": true,
+  "pinDigest": "d14da5473fd7948bbff41d1b13ea5f267ce5d81c9f879c511a5cae90b20fe70e",
+  "schemaVersion": 2,
+  "targetTriple": "arm-zephyr-eabi-gcc (Zephyr SDK 1.0.1) 14.3.0",
+  "version": "1.0.1"
+}

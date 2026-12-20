@@ -268,3 +268,32 @@ def install_pinned_minimal_sdk(
         except OSError as err:
             return FetchOutcome("install", f"cannot move the SDK into {tmp_dir}: {err}")
     return FetchOutcome("ok")
+
+
+def install_pinned_llvm(base_url: str, art: ToolchainArtifact, extract_dir: Path) -> FetchOutcome:
+    """Download + hash + extract the LLVM archive into `extract_dir` (a fresh
+    `<store>/llvm.tmp-<pid>`), which must then hold exactly one top-level
+    `llvm/` directory. The download scratch is a `llvm.tmp-dl-*` sibling,
+    deleted on every path; the caller probes and moves `extract_dir/llvm`."""
+    from tan.core.toolchain_llvm import LLVM_DIR, LLVM_TMP_PREFIX  # noqa: PLC0415
+
+    if extract_dir.exists():
+        return FetchOutcome("install", f"{extract_dir} already exists; refusing to merge into it")
+    url = base_url.rstrip("/") + "/" + art.filename
+    with tempfile.TemporaryDirectory(
+        dir=extract_dir.parent, prefix=f"{LLVM_TMP_PREFIX}dl-", ignore_cleanup_errors=True,
+    ) as scratch:
+        archive = Path(scratch) / art.filename
+        got = _download(url, archive, art)
+        if got.kind != "ok":
+            return got
+        err = _extract(archive, extract_dir)
+        if err is not None:
+            return FetchOutcome("install", f"extracting {art.filename} failed: {err}")
+    entries = list(extract_dir.iterdir())
+    if len(entries) != 1 or entries[0].name != LLVM_DIR or not entries[0].is_dir() or entries[0].is_symlink():
+        names = sorted(e.name for e in entries)
+        return FetchOutcome(
+            "install", f"{art.filename} must hold exactly one top-level {LLVM_DIR}/ directory, found {names}"
+        )
+    return FetchOutcome("ok")
