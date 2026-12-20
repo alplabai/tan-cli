@@ -5,6 +5,10 @@ The OS drops the lock when the holder exits, however it exits (SIGKILL, power
 loss aside), so a lock file left on disk never blocks a later run: holding it
 is the proof, not the file existing. `fcntl.flock` on POSIX, `msvcrt.locking`
 on one byte on Windows.
+
+Per host only, in practice: on NFS, `flock` may be local to each client (it
+depends on the kernel and mount), so two machines sharing a store over NFS
+may not be serialised by it.
 """
 from __future__ import annotations
 

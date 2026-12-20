@@ -9,8 +9,10 @@ store's LLVM lock, download + sha256 against the pin, extract into
 `<store>/llvm.tmp-<pid>`, probe `clang`, `ld.lld` and `lib/clang-runtimes`
 there and compare its size with alp-sdk's measurement, swap it in for any old
 `llvm/`, and write the separate LLVM stamp LAST. A stamp therefore only ever
-describes a tree that passed the probe; an unstamped `llvm/` (a kill between
-the swap and the stamp) is moved aside by the next run. Decisions live in
+describes a tree that passed the probe. An unstamped `llvm/` (a kill between
+the swap and the stamp) is moved aside and replaced by the next run only in a
+tan-owned store; under an adopted `ALP_TOOLCHAIN_ROOT` tan refuses and tells
+the user to remove it by hand, as for the GNU store. Decisions live in
 `tan.core.toolchain_llvm`.
 """
 from __future__ import annotations
@@ -18,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import os
 import platform
+import secrets
 import shutil
 import sys
 from pathlib import Path
@@ -64,9 +67,15 @@ def probe_llvm(base: Path, *, is_windows: bool) -> tuple[str, str, bool]:
 
 def content_bytes(tree: Path) -> int:
     """Sum of `lstat` sizes of every file and symlink under `tree` (directories
-    excluded), the figure alp-sdk measured. Symlinks are never followed."""
+    excluded), the figure alp-sdk measured. Symlinks are never followed.
+    Raises `OSError` when any part of the tree cannot be read: a walk that
+    silently skipped a directory would under-count and mislead."""
+
+    def unreadable(err: OSError) -> None:
+        raise err
+
     total = 0
-    for root, _dirs, files in os.walk(tree):
+    for root, _dirs, files in os.walk(tree, onerror=unreadable):
         for name in files:
             total += os.lstat(os.path.join(root, name)).st_size
     return total
@@ -89,6 +98,25 @@ def _reclaim_wreckage(store_dir: Path) -> None:
                 shutil.rmtree(candidate, ignore_errors=True)
     except OSError:
         pass
+
+
+def remove_store_unless_llvm_busy(store_dir: Path) -> bool:
+    """For the GNU phase replacing a stale store: `False`, removing nothing,
+    while another run holds the store's LLVM lock; else `rmtree` the store and
+    return `True` (`OSError` from the removal propagates). On POSIX the lock is
+    held through the removal. Windows cannot delete the open lock file, so
+    there it is released first, which leaves a window of one `rmtree` call for
+    an LLVM run to start; that run then fails on the vanished store instead of
+    stamping anything. A store without the lock file (rc2, or no LLVM run yet)
+    gains one here only for the moment before it is deleted."""
+    with exclusive_lock(store_dir / llvm.LLVM_LOCK_FILENAME) as held:
+        if not held:
+            return False
+        if os.name != "nt":
+            shutil.rmtree(store_dir)
+            return True
+    shutil.rmtree(store_dir)
+    return True
 
 
 def _resolve(log: Log, sdk_root: str):
@@ -176,7 +204,7 @@ def _swap_in(log: Log, extract_dir: Path, store_dir: Path) -> Path | None:
     from tan.commands.bootstrap_toolchain_fetch import _rename_with_retry  # noqa: PLC0415
 
     target = store_dir / llvm.LLVM_DIR
-    old = store_dir / f"{llvm.LLVM_OLD_PREFIX}{os.getpid()}"
+    old = store_dir / f"{llvm.LLVM_OLD_PREFIX}{os.getpid()}-{secrets.token_hex(4)}"
     try:
         (store_dir / llvm.LLVM_STAMP_FILENAME).unlink(missing_ok=True)
         if target.exists() or target.is_symlink():
@@ -200,9 +228,12 @@ def _verify_extracted(log: Log, manifest, art, extract_dir: Path, *, is_windows:
             f"stamping it. The next `{_RETRY}` reclaims it.",
         )
         return None
-    size = llvm.tree_size_refusal(
-        content_bytes(extract_dir / llvm.LLVM_DIR), llvm.measured_extracted_bytes(manifest, art.host)
-    )
+    try:
+        extracted = content_bytes(extract_dir / llvm.LLVM_DIR)
+    except OSError as err:
+        log.warn(FAILED, f"cannot read the extracted tree in {extract_dir} to check its size: {err} -- NOT stamping it.")
+        return None
+    size = llvm.tree_size_refusal(extracted, llvm.measured_extracted_bytes(manifest, art.host))
     if size is not None:
         log.warn(FAILED, f"{art.filename} matched the pin, but {size} -- NOT stamping it. Re-run `{_RETRY}`.")
         return None

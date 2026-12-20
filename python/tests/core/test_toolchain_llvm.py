@@ -99,10 +99,14 @@ def test_the_windows_long_path_warning():
     assert llvm.long_path_warning("/" + "x" * 400, is_windows=False) is None
 
 
-def test_the_tree_size_must_equal_the_measurement():
-    assert llvm.tree_size_refusal(1735066632, 1735066632) is None
+def test_the_tree_size_is_a_lower_bound():
+    measured = 1735066632
+    assert llvm.tree_size_refusal(measured, measured) is None
+    assert llvm.tree_size_refusal(measured + 4096, measured) is None
+    assert llvm.tree_size_refusal(int(measured * 0.99), measured) is None  # -1 %
+    refusal = llvm.tree_size_refusal(int(measured * 0.97), measured)  # -3 %
+    assert refusal is not None and str(measured) in refusal and "partial" in refusal
     assert llvm.tree_size_refusal(5, None) is None
-    assert "1735066631" in llvm.tree_size_refusal(1735066631, 1735066632)
 
 
 def test_the_row_digest_covers_that_row_only():

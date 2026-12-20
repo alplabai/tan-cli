@@ -340,6 +340,26 @@ def test_an_unverified_tree_under_an_adopted_root_is_never_replaced(env, install
     log, _ = _phase(sdk)
     assert installs["n"] == 0 and (store / "llvm" / "mine").is_dir()
     assert log.warnings[0][0] == "llvm-install"
+    assert "Remove it yourself" in log.warnings[0][1] and "ALP_TOOLCHAIN_ROOT" in log.warnings[0][1]
+    assert not list(store.glob(f"{llvm.LLVM_OLD_PREFIX}*"))  # never moved aside
+
+
+def test_an_unstamped_complete_tree_under_an_adopted_root_is_refused_too(env, installs, monkeypatch, tmp_path):
+    """The kill-between-swap-and-stamp shape: a full but unstamped `llvm/`.
+    Tan-owned stores move it aside; an adopted root refuses with guidance."""
+    sdk, _ = env
+    root = tmp_path / "adopted2"
+    monkeypatch.setenv("ALP_TOOLCHAIN_ROOT", str(root))
+    store = root / tp.store_dir_name("1.0.1")
+    _install_gnu(sdk, store)
+    for rel in (llvm.clang_relpath(is_windows=False), llvm.lld_relpath(is_windows=False)):
+        store.joinpath(*rel).parent.mkdir(parents=True, exist_ok=True)
+        store.joinpath(*rel).write_text("x", encoding="utf-8")
+    store.joinpath(llvm.LLVM_DIR, *llvm.CLANG_RUNTIMES_RELPATH).mkdir(parents=True)
+    log, _ = _phase(sdk)
+    assert installs["n"] == 0
+    assert [c for c, _ in log.warnings] == ["llvm-install"] and "Remove it yourself" in log.warnings[0][1]
+    assert (store / "llvm" / "bin" / "clang").is_file() and not (store / llvm.LLVM_STAMP_FILENAME).exists()
 
 
 def test_dry_run_plans_the_download_and_writes_nothing(env, installs):
@@ -471,6 +491,79 @@ def test_a_gnu_store_replacement_reports_the_llvm_removal(tmp_path, monkeypatch)
     assert [(i.code, i.severity) for i in issues] == [("bootstrap.llvm-removed", "info")]
     assert "--toolchain llvm" in issues[0].message
     assert "llvm-removed" not in bootstrap_cmd.WORKSPACE_BLOCKING
+
+
+def test_an_unreadable_extracted_tree_is_an_llvm_install_failure(env, installs, monkeypatch):
+    sdk, store = env
+    _install_gnu(sdk, store)
+
+    real_lstat = os.lstat
+    inside = f"{llvm.LLVM_TMP_PREFIX}{os.getpid()}{os.sep}{llvm.LLVM_DIR}{os.sep}"
+
+    def denied(path, *a, **kw):
+        if inside in os.fspath(path):  # only the extracted tree content_bytes walks
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_lstat(path, *a, **kw)
+
+    monkeypatch.setattr(bootstrap_llvm.os, "lstat", denied)
+    log, _ = _phase(sdk)
+    monkeypatch.setattr(bootstrap_llvm.os, "lstat", real_lstat)
+    assert [c for c, _ in log.warnings] == ["llvm-install"]
+    assert "cannot read the extracted tree" in log.warnings[0][1]
+    assert not (store / "llvm").exists() and not (store / llvm.LLVM_STAMP_FILENAME).exists()
+
+
+def test_a_walk_error_is_not_silently_skipped(tmp_path, monkeypatch):
+    def walk_fails(top, onerror=None, **kw):
+        onerror(OSError(13, "Permission denied", str(top)))
+        return iter(())
+
+    monkeypatch.setattr(bootstrap_llvm.os, "walk", walk_fails)
+    with pytest.raises(OSError):
+        bootstrap_llvm.content_bytes(tmp_path)
+
+
+def test_a_gnu_store_replacement_waits_for_a_running_llvm_install(tmp_path, monkeypatch):
+    """A GNU repair must not delete the store under a live LLVM install."""
+    from tan.core.file_lock import exclusive_lock
+
+    manifest = tp.parse_toolchain_manifest(_manifest_text())
+    store = tmp_path / "store"
+    (store / "llvm" / "bin").mkdir(parents=True)
+    fresh = tmp_path / "fresh"
+    gcc = fresh.joinpath(*tp.gcc_binary_relpath(is_windows=False))
+    gcc.parent.mkdir(parents=True)
+    gcc.write_text("gcc", encoding="utf-8")
+    (fresh / "sdk_version").write_text("1.0.1\n", encoding="utf-8")
+    monkeypatch.setattr(bootstrap_cmd, "probe_status", lambda argv, *a, **kw: (True, "gcc 14\n"))
+    log = bootstrap_cmd.Log(json_mode=True)
+    with exclusive_lock(store / llvm.LLVM_LOCK_FILENAME) as held:
+        assert held
+        bootstrap_cmd._finish_toolchain_install(
+            log, manifest, fresh, store, host_key="linux-x86_64", root_adopted=False, is_windows=False
+        )
+    assert (store / "llvm" / "bin").is_dir() and fresh.is_dir()
+    assert [c for c, _ in log.warnings] == ["toolchain-install"]
+    assert "installing the LLVM toolchain" in log.warnings[0][1]
+
+
+def test_the_aside_dir_is_unique_and_swept(env, installs, monkeypatch):
+    sdk, store = env
+    _install_gnu(sdk, store)
+    (store / "llvm").mkdir()
+    names = []
+    real = fetch._rename_with_retry
+
+    def spy(src, dst):
+        names.append(Path(dst).name)
+        real(src, dst)
+
+    monkeypatch.setattr(fetch, "_rename_with_retry", spy)
+    _phase(sdk)
+    aside = names[0]
+    assert aside.startswith(f"{llvm.LLVM_OLD_PREFIX}{os.getpid()}-") and len(aside) > len(llvm.LLVM_OLD_PREFIX) + 8
+    assert Path(store / aside).match(llvm.wreckage_glob_pattern())
+    assert not (store / aside).exists()
 
 
 def test_the_cli_documents_the_flag():

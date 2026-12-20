@@ -1559,21 +1559,31 @@ def _finish_toolchain_install(
                 f"or unset ALP_TOOLCHAIN_ROOT, then re-run `tan bootstrap`.",
             )
             return
-        if _is_dir(store_dir / "llvm"):
-            log.warn(
-                "llvm-removed",
-                f"replacing the stale Zephyr SDK at {_native(store_dir)} also removes the "
-                f"LLVM toolchain installed in it; run `tan bootstrap --toolchain llvm` to "
-                f"install it again.",
-            )
+        from tan.commands.bootstrap_llvm import remove_store_unless_llvm_busy  # noqa: PLC0415
+
+        had_llvm = _is_dir(store_dir / "llvm")
         try:
-            shutil.rmtree(store_dir)
+            if not remove_store_unless_llvm_busy(store_dir):
+                log.warn(
+                    "toolchain-install",
+                    f"cannot replace the stale Zephyr SDK at {_native(store_dir)}: another "
+                    f"tan bootstrap is installing the LLVM toolchain into it right now. Let "
+                    f"it finish, then re-run `tan bootstrap` (it reclaims {_native(tmp_dir)}).",
+                )
+                return
         except OSError as err:
             log.warn(
                 "toolchain-install",
                 f"cannot replace the stale directory at {_native(store_dir)}: {err}",
             )
             return
+        if had_llvm:
+            log.warn(
+                "llvm-removed",
+                f"replacing the stale Zephyr SDK at {_native(store_dir)} also removed the "
+                f"LLVM toolchain installed in it; run `tan bootstrap --toolchain llvm` to "
+                f"install it again.",
+            )
     try:
         os.replace(tmp_dir, store_dir)
     except OSError as err:

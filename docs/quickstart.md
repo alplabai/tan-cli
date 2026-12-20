@@ -93,7 +93,7 @@ What those commands do:
    linux-x86_64) and where its licence is recorded. The archive is hashed
    against the pin, extracted beside the store, and only moved into place
    after `clang --version` and `ld.lld --version` run, `lib/clang-runtimes`
-   exists and the file bytes match alp-sdk's measurement. It gets its own
+   exists and the file bytes reach at least 98% of alp-sdk's measurement. It gets its own
    stamp, `.alp-toolchain-stamp.llvm-toolchain.json`; the GNU stamp is not
    touched. The flag still downloads under `--no-toolchain`/`--no-west`, into
    an already verified store only. On Windows, a store path long enough to

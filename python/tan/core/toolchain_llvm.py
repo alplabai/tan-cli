@@ -113,17 +113,29 @@ def long_path_warning(extract_dir: str, *, is_windows: bool) -> str | None:
     )
 
 
+#: The extracted tree's file + symlink bytes may fall this far below alp-sdk's
+#: measured figure before tan calls it partial.
+TREE_SIZE_MIN_RATIO = 0.98
+
+
 def tree_size_refusal(content_bytes: int, measured: int | None) -> str | None:
-    """`None` when the extracted tree's file + symlink bytes equal alp-sdk's
-    measured `extractedBytes.llvmToolchain.<host>`, or no figure is pinned.
-    Exact on purpose: measured on gw, linux-x86_64's 116487 files + 12 symlinks
-    sum to 1735066632, the pinned figure to the byte; directories are not
-    counted, so the filesystem does not move it."""
-    if measured is None or content_bytes == measured:
+    """`None` unless the extracted tree's file + symlink bytes are below
+    [`TREE_SIZE_MIN_RATIO`] of alp-sdk's `extractedBytes.llvmToolchain.<host>`;
+    `None` too when no figure is pinned.
+
+    A lower bound, not equality. The field is documented as `du -sb` apparent
+    size, and only linux-x86_64 was checked to the byte (1735066632 on gw). The
+    windows figure came from Git Bash `du -sb` on NTFS and 7-Zip's total, and
+    macos-aarch64's from ext4, not APFS, so a few bytes of filesystem or
+    symlink-handling difference must not refuse every install with no way out.
+    This only has to catch a clearly partial tree; the store lock already rules
+    out a concurrent run, and the sha256 pin rules out a different archive."""
+    if measured is None or content_bytes >= measured * TREE_SIZE_MIN_RATIO:
         return None
     return (
-        f"the extracted tree holds {content_bytes} bytes of files, but alp-sdk "
-        f"measured {measured} for this archive -- a partial or altered extraction"
+        f"the extracted tree holds {content_bytes} bytes of files, less than "
+        f"{int(TREE_SIZE_MIN_RATIO * 100)}% of the {measured} alp-sdk measured for "
+        f"this archive -- a partial extraction"
     )
 
 
