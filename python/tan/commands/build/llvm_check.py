@@ -25,7 +25,7 @@ def llvm_toolchain_refusal(
 ) -> str | None:
     """The `build.llvm-toolchain-missing` message, or `None` when the plan
     asks for no LLVM check or every Clang slice's SDK holds LLVM. Slices that
-    fail the same way are named together; the first failure is reported."""
+    fail the same way are named together, and every such group is reported."""
     cores = set(needs_llvm_check(plan))
     if not cores:
         return None
@@ -38,8 +38,10 @@ def llvm_toolchain_refusal(
             failures.setdefault((sdk.where, sdk.reason or "", sdk.fix or ""), []).append(sl.core_id)
     if not failures:
         return None
-    (where, reason, fix), failed = next(iter(failures.items()))
-    return llvm_refusal_message(failed, where, reason, fix)
+    return " ".join(
+        llvm_refusal_message(failed, where, reason, fix)
+        for (where, reason, fix), failed in failures.items()
+    )
 
 
 def llvm_store_overrides(

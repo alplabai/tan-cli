@@ -117,7 +117,9 @@ def resolve_llvm_sdk(
             Path(pin), f"the plan's {_KEY} pin ({pin})",
             "add the Zephyr SDK LLVM toolchain (`llvm/`) to that Zephyr SDK", win,
         )
-    env_dir = inherited(_KEY)
+    # A blank plan pin still pins: `zephyr_env_overrides` never fills the key
+    # then, so the child gets "" and CMake scans the host, not the inherited dir.
+    env_dir = inherited(_KEY) if _KEY not in slice_env else None
     if _exists(env_dir):
         return _pinned(
             Path(env_dir), f"{_KEY} ({env_dir})",

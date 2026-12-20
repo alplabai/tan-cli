@@ -1471,6 +1471,8 @@ def llvm_toolchain_check(sdk_root: str | None) -> Check:
             f"a Clang build uses {sdk.where}, which has llvm/bin/clang, llvm/bin/ld.lld and "
             f"llvm/lib/clang-runtimes."
         )
+        if state.present and not state.installed:
+            detail += f" tan's own LLVM install at {tree} is not usable: {state.reason}."
     elif not state.present:
         detail = (
             f"LLVM {manifest.version}: not installed (on demand) -- `tan bootstrap "
@@ -1483,6 +1485,7 @@ def llvm_toolchain_check(sdk_root: str | None) -> Check:
         )
         if not sdk.ok:
             status = "warn"
+            fix = sdk.fix
             detail += f" But a Clang build would use {sdk.where}: {sdk.reason} -- {sdk.fix}."
     else:
         status = "warn"

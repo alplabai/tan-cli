@@ -145,6 +145,18 @@ def test_reports_the_host_sdk_a_clang_build_would_use(sdk, monkeypatch, tmp_path
     monkeypatch.setattr(llvm_sdk, "usable_host_toolchains", lambda _sdk: [host])
     check = doctor_cmd.llvm_toolchain_check(str(checkout))
     assert check.status == "pass" and "the host Zephyr SDK" in check.detail
+    assert "not usable" not in check.detail
+
+
+def test_a_host_sdk_pass_still_names_a_broken_store_install(sdk, monkeypatch, tmp_path):
+    checkout, store = sdk
+    host = tmp_path / "zephyr-sdk-1.0.1"
+    _tree(host)
+    monkeypatch.setattr(llvm_sdk, "usable_host_toolchains", lambda _sdk: [host])
+    _install(store, _manifest(llvm_sha="d" * 64))
+    check = doctor_cmd.llvm_toolchain_check(str(checkout))
+    assert check.status == "pass" and "the host Zephyr SDK" in check.detail
+    assert "is not usable" in check.detail and "different llvm-toolchain row" in check.detail
 
 
 def test_a_store_install_a_build_cannot_use_warns(sdk, monkeypatch, tmp_path):
@@ -157,3 +169,4 @@ def test_a_store_install_a_build_cannot_use_warns(sdk, monkeypatch, tmp_path):
     monkeypatch.setenv("ZEPHYR_SDK_INSTALL_DIR", str(other))
     check = doctor_cmd.llvm_toolchain_check(str(checkout))
     assert check.status == "warn" and f"ZEPHYR_SDK_INSTALL_DIR ({other})" in check.detail
+    assert check.fix and "unset ZEPHYR_SDK_INSTALL_DIR" in check.fix

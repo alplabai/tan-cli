@@ -230,6 +230,35 @@ def test_a_plan_env_pin_wins_over_the_inherited_dir(store_env, monkeypatch, tmp_
     assert llvm_check.llvm_store_overrides(plan, checkout, os.environ.get) == {}
 
 
+def test_a_blank_plan_pin_skips_the_inherited_dir(store_env, monkeypatch, tmp_path):
+    """`zephyr_env_overrides` never overrides a key the plan pins, so a blank
+    pin reaches the child as "" and CMake scans the host: the inherited dir,
+    LLVM or not, is not what the slice builds with."""
+    checkout, _store = store_env
+    inherited, host = tmp_path / "inherited", tmp_path / "zephyr-sdk-1.0.1"
+    _llvm_tree(inherited)
+    host.mkdir()
+    monkeypatch.setenv("ZEPHYR_SDK_INSTALL_DIR", str(inherited))
+    monkeypatch.setattr(llvm_sdk, "usable_host_toolchains", lambda _sdk: [host])
+    doc = _llvm_plan_doc()
+    doc["slices"][0]["env"] = {"ZEPHYR_SDK_INSTALL_DIR": ""}
+    msg = llvm_check.llvm_toolchain_refusal(parse_build_plan(json.dumps(doc)), checkout)
+    assert msg is not None and f"the host Zephyr SDK ({host.as_posix()})" in msg
+
+
+def test_every_failing_core_group_is_named(store_env, tmp_path):
+    checkout, _store = store_env
+    pinned = tmp_path / "pinned"
+    pinned.mkdir()
+    doc = plan_doc(slices=[_llvm_slice("m55_he"), _llvm_slice("m55_hp")])
+    doc["executionPolicy"]["missingToolchainComponent"] = "fail"
+    doc["slices"][1]["env"] = {"ZEPHYR_SDK_INSTALL_DIR": str(pinned)}
+    msg = llvm_check.llvm_toolchain_refusal(parse_build_plan(json.dumps(doc)), checkout)
+    assert msg is not None
+    assert "`m55_he`" in msg and "tan's toolchain store" in msg
+    assert "`m55_hp`" in msg and f"the plan's ZEPHYR_SDK_INSTALL_DIR pin ({pinned})" in msg
+
+
 def test_an_inherited_file_path_counts_like_the_executor(store_env, monkeypatch, tmp_path):
     """`exists()`, not `is_dir()`: the executor defers to any inherited path
     that exists, so the check looks there too."""
