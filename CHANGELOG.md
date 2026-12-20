@@ -5,12 +5,40 @@ All notable changes to `tan` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
-## [0.9.0] — Unreleased
+## [0.9.0-rc2] — 2026-12-20
+
+*A **pre-release**: `install.sh`/`install.ps1` and the VS Code extension keep
+installing `v0.8.0`; install this one by hand to test it. The toolchain stamp
+`tan bootstrap` writes now covers only what tan installs, so an alp-sdk that
+adds `llvm-toolchain` rows to `metadata/toolchains.json` no longer makes every
+existing install look stale. `tan generate`, `tan build` and `tan run` now
+refuse a `board.yaml` that `tan validate` refuses, with exit 2 and the
+validator's diagnostics.*
+
+### Changed
+
+- **`tan generate` validates `board.yaml` first and writes nothing when the board is wrong.** It used to write files at exit 0 for boards `alp_project.py` refuses, such as a camera `enable_delay_ms` without `enable`, an `enable` pin that is also a `select`, or an `enable` on a pad the Alif SoC does not own. Such a board now exits 2 with the diagnostics `tan validate` reports (`validate.*` codes, `ALP-Bxxx` in the message), and no target is written, where a bare run could leave some files behind. If `tan generate` starts failing, run `tan validate` and fix what it names; scripts that expect exit 3 or `generate.emit-failed` for a bad board must accept exit 2 and `validate.*` (#1618).
+  - `--target ipc-contract-h` and `--target os-topology` are not validated, as in `alp_project.py`.
+  - Validator warnings neither fail a run nor show up in a successful one; `tan validate` lists them.
+  - If tan's validator crashes on the bound alp-sdk, or that alp-sdk copy is missing its SoM, board or SoC data, generation goes on without the check and adds the warning `generate.board-not-validated`.
+  - The check uses tan's own rules. Rules only a newer alp-sdk has are not applied, and a successful run does not say so; `tan validate` does (`validate.sdk-validator-newer`). `TAN_GENERATE_EXECUTOR=subprocess` uses that SDK's own checks.
+- **`tan validate` names the mistake when a value has the wrong type under `cameras`, `camera_connectors` or `e1m_routes`.** It used to crash on some of these, such as `i2c: [MY_I2C]`, and blame the alp-sdk version (#1618).
+
+- **`tan build` and `tan run` validate `board.yaml` first and do nothing when the board is wrong.** They used to build some boards `tan validate` refuses, such as a camera `enable_delay_ms` without `enable`, an `enable` pin that is also a `select`, or an `enable` on a pad the Alif SoC does not own. Such a board now exits 2 with the diagnostics `tan validate` reports (`validate.*` codes, `ALP-Bxxx` in the message, led by `path:line:column` where the validator names one, with the path as given or relative to the current directory), and no file is written and no tool is started. If `tan build` starts failing, run `tan validate` and fix what it names (#1626).
+  - A wrong board `tan build` already refused, such as one with an unknown key, SKU, `preset:` or `hw_rev`, also changes from exit 1 with `build.plan-unavailable` to exit 2 with `validate.*`. Scripts that match the old pair must accept the new one. `build.link-itcm-*` refusals keep their code, exit 2 and message.
+  - The VS Code extension shows exit 2 as a warning, so such a build failure now shows in yellow where it used to show as a red error.
+  - If tan's validator refuses a board that the bound alp-sdk's own validator accepts, set `TAN_VALIDATE_ENGINE=subprocess` for `tan build` or `tan run`, as for `tan validate`: the check then runs that alp-sdk's `scripts/validate_board_yaml.py`. The refusal's `validate.sdk-validator-newer` warning says so when the two may differ. That alp-sdk's refusal of every `diagnostics.link` board is not counted, so a `diagnostics.link: itcm` board builds, or keeps its `build.link-itcm-*` refusal, as it does without the setting.
+  - `--plan-from` and `--board` are not validated: neither plans a `board.yaml`.
+  - Validator warnings neither fail a build nor show up in a successful one; `tan validate` lists them.
+  - If the validator crashes on the bound alp-sdk, or that alp-sdk copy is missing its SoM, board or SoC data, the build goes on without the check and reports the warning `build.board-not-validated`, also when the build then fails for another reason, an internal failure included. An error reported beside that warning comes from a later step, not from the validator.
+- **`tan generate`'s refusal of a wrong `board.yaml` names the file, line and column**, as `path:line:column:` ahead of each finding that has one. `tan validate`'s own messages are unchanged (#1626).
 
 ### Fixed
 
-- `TAN_VERSION` moved to `0.9.0-rc2.dev0` off the published `v0.9.0-rc1` tag
-  (tan-cli#770's automated post-release bump).
+- **An alp-sdk edit that does not touch the toolchain tan installs no longer breaks an existing install.** The verification stamp `tan bootstrap` writes now records only what it installed: the Zephyr SDK version, `baseUrl`, and this host's `minimal-sdk` and `arm-zephyr-eabi-toolchain` rows. A comment edit or a new row for another component, such as alp-sdk's `llvm-toolchain`, leaves `tan doctor` passing, `tan build` finding the SDK, and `tan bootstrap` skipping the download (#1634).
+  - Stamps written by earlier tan releases stay valid while their version and this host's archive sha256 values still match the pin, so upgrading tan does not reinstall the toolchain. `tan bootstrap` rewrites such a stamp in the new format.
+  - A new stamp names the host it was installed on, and is not valid on another host. Older tan releases still read it.
+  - When the stamp does not match, `tan doctor` now says whether the pinned Zephyr SDK version changed or only the pinned archives did; it used to call both "a different pin".
 
 ## [0.9.0-rc1] — 2026-12-18
 
