@@ -100,7 +100,12 @@ root `tan build --build-root` wrote to.
 With `tan build --build-root PATH` outside the project, the generated files
 (`alp_sysbuild.conf`, each core's `alp.conf`) are written under `PATH/build`
 and the `west build` arguments that name them point there too; the app
-sources still come from the project.
+sources still come from the project. A plan that names these paths with the
+`${BUILD_ROOT}` token gets `PATH/build` (the plan's `buildRoot` under the
+`--build-root` PATH, or under the project when none is given) substituted for
+it, like `${PROJECT_ROOT}`; tan then moves nothing else. An older plan without
+the token still has its `${PROJECT_ROOT}/build/...` arguments moved to
+`PATH/build`.
 
 `tan build --plan-from FILE --execute` (and a plain `tan build` or `tan run`)
 writes `build/system-manifest.yaml` from the plan's `boardYaml`. A relative

@@ -4,13 +4,17 @@ import json
 
 import pytest
 
-from tan.core.build_plan import parse_build_plan
+from tan.core.build_plan import BuildPlan, parse_build_plan
 from tan.core.plan_tokens import (
+    TOKEN_BUILD_ROOT,
     DemotedSlice,
     LeftoverToken,
     TokenValues,
     UnknownPlanPathMode,
+    UnresolvedBuildRoot,
     UnresolvedToolchainRoot,
+    build_root_value,
+    plan_uses_token,
     sdk_commit_mismatches,
     substitute_plan_tokens,
 )
@@ -437,3 +441,76 @@ def test_structural_sweep_no_token_survives_anywhere_in_the_plan():
 
     serialised = json.dumps(dataclasses.asdict(out))
     assert "${" not in serialised, serialised
+
+
+# ---------------------------------------------------------------------------
+# ${BUILD_ROOT} (alp-sdk#3223, tan-cli#1665)
+# ---------------------------------------------------------------------------
+
+
+def _build_root_plan() -> BuildPlan:
+    doc = json.loads(
+        _tokened(
+            "${PROJECT_ROOT}/board.yaml",
+            _slice(
+                env='{"OUT": "${BUILD_ROOT}/c1"}',
+                env_append_path='{"PATH": ["${BUILD_ROOT}/bin"]}',
+                cmd_args='["build", "-DSB_CONF_FILE=${BUILD_ROOT}/alp_sysbuild.conf"]',
+            ),
+        )
+    )
+    doc["slices"][0]["postCommands"] = [
+        {"tool": "cmake", "args": ["--build", "${BUILD_ROOT}/c1"], "cwd": None}
+    ]
+    return parse_build_plan(json.dumps(doc))
+
+
+def test_build_root_is_substituted_in_args_post_commands_env_and_env_append_path():
+    out, demoted = substitute_plan_tokens(_build_root_plan(), values(build_root="/out/build"))
+    sl = out.slices[0]
+    assert demoted == []
+    assert sl.command.args == ["build", "-DSB_CONF_FILE=/out/build/alp_sysbuild.conf"]
+    assert sl.post_commands[0].args == ["--build", "/out/build/c1"]
+    assert sl.env == {"OUT": "/out/build/c1"}
+    assert sl.env_append_path == {"PATH": ["/out/build/bin"]}
+
+
+@pytest.mark.parametrize("unresolved", [None, ""])
+def test_unresolved_build_root_is_refused_never_substituted_as_empty(unresolved):
+    with pytest.raises(UnresolvedBuildRoot) as e:
+        substitute_plan_tokens(_build_root_plan(), values(build_root=unresolved))
+    assert e.value.field == "slices[0].env.OUT"
+
+
+def test_a_plan_without_build_root_needs_no_value():
+    plan = parse_build_plan(_tokened("${PROJECT_ROOT}/board.yaml", _slice()))
+    out, _ = substitute_plan_tokens(plan, values())
+    assert out.slices[0].build_dir == "build/c1"
+
+
+@pytest.mark.parametrize(
+    "base, build_root, want",
+    [
+        ("/out", "build", "/out/build"),
+        ("/out/", "build/", "/out/build"),
+        ("C:\\out", "build", "C:/out/build"),
+        ("/out", "", "/out"),
+        ("/out", "./build", "/out/build"),
+    ],
+)
+def test_build_root_value_joins_base_and_plan_build_root_once(base, build_root, want):
+    assert build_root_value(base, build_root) == want
+
+
+def test_plan_uses_token_sees_slices_and_shared_artefacts_only():
+    assert plan_uses_token(_build_root_plan(), TOKEN_BUILD_ROOT)
+    plain = parse_build_plan(_tokened("${PROJECT_ROOT}/board.yaml", _slice()))
+    assert not plan_uses_token(plain, TOKEN_BUILD_ROOT)
+    shared = parse_build_plan(
+        _tokened(
+            "/w/board.yaml",
+            _slice(),
+            shared='[{"path": "build/x.h", "contents": "${BUILD_ROOT}"}]',
+        )
+    )
+    assert plan_uses_token(shared, TOKEN_BUILD_ROOT)

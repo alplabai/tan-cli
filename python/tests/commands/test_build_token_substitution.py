@@ -391,3 +391,83 @@ def test_sysbuild_image_prefix_follows_a_relocated_project_root(sdk_root):
         "-Dbar_EXTRA_CONF_FILE=/b/bar/build/m55_hp-zephyr/alp.conf",
     ]
     assert he[-1] == "-Dalp-stock-shim_EXTRA_CONF_FILE=/b/bar/build/m55_he-zephyr/alp.conf"
+
+
+# ---------------------------------------------------------------------------
+# alp-sdk#3223 / tan-cli#1665: ${BUILD_ROOT} replaces the path relocation
+# ---------------------------------------------------------------------------
+
+
+def _build_root_plan(arg_prefix: str) -> str:
+    """One sysbuild slice whose generated files are named under `arg_prefix`
+    (`${BUILD_ROOT}` for a new plan, `${PROJECT_ROOT}/build` for an old one),
+    plus a `${PROJECT_ROOT}/build/...` env value no relocation may touch on a
+    new plan."""
+    return """{
+  "schemaVersion": 1, "generatedBy": "g", "planPathMode": "tokened",
+  "boardYaml": "${PROJECT_ROOT}/board.yaml", "sku": "S", "buildRoot": "build",
+  "slices": [
+    { "coreId": "m33", "backend": "zephyr", "buildDir": "build/m33-zephyr",
+      "appDir": "${PROJECT_ROOT}/m33", "configArtefacts": [], "toolchain": null,
+      "artifacts": {}, "debug": {},
+      "command": { "tool": "west", "cwd": "build/m33-zephyr", "args": [
+        "build", "-b", "b", "${PROJECT_ROOT}/m33", "--sysbuild", "--",
+        "-DSB_CONF_FILE=PFX/alp_sysbuild.conf",
+        "-Dm33_EXTRA_CONF_FILE=PFX/m33-zephyr/alp.conf"] },
+      "env": {"KEEP": "${PROJECT_ROOT}/build/keep"}, "envAppendPath": {} }
+  ],
+  "sharedArtefacts": [], "warnings": []
+}""".replace("PFX", arg_prefix)
+
+
+def _substitute_build_root(plan_text: str, sdk_root, base_dir: str | None):
+    out, _ = apply_plan_token_substitution(
+        parse_build_plan(plan_text),
+        board_yaml_path="/p/proj/board.yaml",
+        sdk_root=str(sdk_root),
+        python="python3",
+        toolchain_root=None,
+        base_dir=base_dir,
+    )
+    return out.slices[0]
+
+
+def test_build_root_token_lands_generated_files_under_the_build_root(sdk_root):
+    sl = _substitute_build_root(_build_root_plan("${BUILD_ROOT}"), sdk_root, "/elsewhere")
+    assert sl.command.args[-2:] == [
+        "-DSB_CONF_FILE=/elsewhere/build/alp_sysbuild.conf",
+        "-Dm33_EXTRA_CONF_FILE=/elsewhere/build/m33-zephyr/alp.conf",
+    ]
+    # Relocation did not run: a plain ${PROJECT_ROOT}/build path stays put.
+    assert sl.env == {"KEEP": "/p/proj/build/keep"}
+
+
+def test_build_root_token_defaults_to_the_project_dir(sdk_root):
+    sl = _substitute_build_root(_build_root_plan("${BUILD_ROOT}"), sdk_root, None)
+    assert sl.command.args[-2] == "-DSB_CONF_FILE=/p/proj/build/alp_sysbuild.conf"
+
+
+def test_old_plan_without_the_token_is_still_relocated(sdk_root):
+    sl = _substitute_build_root(
+        _build_root_plan("${PROJECT_ROOT}/build"), sdk_root, "/elsewhere"
+    )
+    assert sl.command.args[-2:] == [
+        "-DSB_CONF_FILE=/elsewhere/build/alp_sysbuild.conf",
+        "-Dm33_EXTRA_CONF_FILE=/elsewhere/build/m33-zephyr/alp.conf",
+    ]
+    assert sl.env == {"KEEP": "/elsewhere/build/keep"}
+
+
+def test_build_root_token_rescopes_the_sysbuild_image_prefix(sdk_root):
+    """alp-sdk#866 still holds with ${BUILD_ROOT}: emitted for app dir `foo`,
+    built from `m33`, the image-scoped alp.conf is renamed to `m33_`."""
+    text = _build_root_plan("${BUILD_ROOT}").replace("-Dm33_EXTRA", "-Dfoo_EXTRA")
+    sl = _substitute_build_root(text, sdk_root, "/elsewhere")
+    assert sl.command.args[-1] == "-Dm33_EXTRA_CONF_FILE=/elsewhere/build/m33-zephyr/alp.conf"
+
+
+def test_a_still_unknown_token_is_refused(sdk_root):
+    with pytest.raises(TokenSubstitutionError) as e:
+        _substitute_build_root(_build_root_plan("${BUILD_ROOT2}"), sdk_root, "/elsewhere")
+    assert e.value.code == "build.plan-token-unresolved"
+    assert "`${BUILD_ROOT2}`" in e.value.message

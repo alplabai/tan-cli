@@ -117,3 +117,45 @@ def test_non_sysbuild_slice_keeps_the_bare_extra_conf_file(
     assert args[-1].startswith("-DEXTRA_CONF_FILE=")
     assert args[-1].endswith(f"/{z['buildDir']}/alp.conf")
     assert not any("_EXTRA_CONF_FILE=" in a for a in args)
+
+
+def test_build_root_token_rescopes_the_image_conf_under_another_build_root(
+    tmp_path: Path,
+) -> None:
+    """alp-sdk#3223 / tan-cli#1665: the real plan with its `${PROJECT_ROOT}/build`
+    paths written as `${BUILD_ROOT}` (the shape alp-sdk will emit), built with
+    `--build-root` elsewhere: `SB_CONF_FILE` and the image-scoped alp.conf land
+    under that root, the image prefix still names the app dir, and the
+    board.yaml-relative signing key stays in the project."""
+    from tan.commands.build.token_substitution import apply_plan_token_substitution
+    from tan.core.build_plan import parse_build_plan
+    from tan.planner import load_board_yaml
+    from tan.planner.buildplan import emit_build_plan
+
+    proj = tmp_path / "proj"
+    (proj / "keys").mkdir(parents=True)
+    (proj / "keys" / "dev_rsa.pem").write_text("pem", encoding="utf-8")
+    board = proj / "board.yaml"
+    board.write_text(textwrap.dedent(_V2N_BOOT_MCUBOOT).lstrip("\n"), encoding="utf-8")
+    text = emit_build_plan(load_board_yaml(board), board_yaml=board, build_root=Path("build"))
+    tokened = text.replace("${PROJECT_ROOT}/build/", "${BUILD_ROOT}/")
+    assert "${BUILD_ROOT}/alp_sysbuild.conf" in tokened
+
+    out = tmp_path / "out"
+    plan, _ = apply_plan_token_substitution(
+        parse_build_plan(tokened),
+        board_yaml_path=str(board),
+        sdk_root=str(SDK),
+        python="python3",
+        toolchain_root=None,
+        base_dir=out.as_posix(),
+    )
+    z = next(s for s in plan.slices if s.backend == "zephyr" and s.command)
+    args = z.command.args
+    assert f"-DSB_CONF_FILE={out.as_posix()}/build/alp_sysbuild.conf" in args
+    assert f"-Dm33_EXTRA_CONF_FILE={out.as_posix()}/{z.build_dir}/alp.conf" in args
+    assert any(
+        a.startswith("-DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE=")
+        and f"{proj.as_posix()}/keys/dev_rsa.pem" in a
+        for a in args
+    )

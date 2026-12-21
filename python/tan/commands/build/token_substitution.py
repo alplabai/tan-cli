@@ -27,9 +27,13 @@ from tan.core.plan_tokens import (
     LeftoverToken,
     PLAN_TOKEN_NAMES,
     PLAN_PATH_MODE_TOKENED,
+    TOKEN_BUILD_ROOT,
     TokenValues,
     UnknownPlanPathMode,
+    UnresolvedBuildRoot,
     UnresolvedToolchainRoot,
+    build_root_value,
+    plan_uses_token,
     sdk_commit_mismatches,
     substitute_plan_tokens,
 )
@@ -236,6 +240,27 @@ def deferred_placeholder_issues(
     return issues
 
 
+def _token_values(
+    plan: BuildPlan,
+    sdk_root: str,
+    project_root: str,
+    python: str,
+    toolchain_root: str | None,
+    base_dir: str | None,
+) -> TokenValues:
+    """Every token value, resolved once. `${BUILD_ROOT}` (alp-sdk#3223) is the
+    plan's `buildRoot` under `base_dir`, or under the project dir when no
+    `--build-root` moved it."""
+    base = base_dir if base_dir is not None else project_root
+    return TokenValues(
+        sdk_root=sdk_root,
+        project_root=project_root,
+        python=python,
+        toolchain_root=toolchain_root,
+        build_root=build_root_value(base, plan.build_root),
+    )
+
+
 def apply_plan_token_substitution(
     plan: BuildPlan,
     *,
@@ -268,9 +293,9 @@ def apply_plan_token_substitution(
     (see `DeferredPolicy` for the exact rule). A caller that passes nothing
     still gets the exemption -- it just cannot report it.
 
-    `base_dir` (tan-cli#1653) is the build root materialise writes under. When
-    it is not `${PROJECT_ROOT}`, args naming `${PROJECT_ROOT}/<buildRoot>/...`
-    are moved there (`tan.core.plan_relocation.relocate_build_root`)."""
+    `base_dir` (tan-cli#1653) is where materialise writes; `${BUILD_ROOT}` is
+    `<base_dir>/<plan buildRoot>` (alp-sdk#3223). Only a plan without that token
+    has `${PROJECT_ROOT}/<buildRoot>/...` args moved there (`relocate_build_root`)."""
     if plan.plan_path_mode is None:
         return plan, []
     if plan.plan_path_mode != PLAN_PATH_MODE_TOKENED:
@@ -330,9 +355,7 @@ def apply_plan_token_substitution(
                 f"`--sdk-root` at the checkout the plan names.",
             )
 
-    values = TokenValues(
-        sdk_root=sdk_root, project_root=project_root, python=python, toolchain_root=toolchain_root
-    )
+    values = _token_values(plan, sdk_root, project_root, python, toolchain_root, base_dir)
     policy = DeferredPolicy(plan.deferred_placeholders)
     try:
         out, demoted = substitute_plan_tokens(plan, values, policy)
@@ -341,10 +364,12 @@ def apply_plan_token_substitution(
             "build.plan-token-unresolved",
             f"plan is `planPathMode: tokened` but field `{e.field}` still names the literal "
             f"token `{e.token}` after substitution -- an SDK-side token this CLI does not "
-            f"resolve (only ${{SDK_ROOT}}, ${{PROJECT_ROOT}}, ${{PYTHON}}, ${{TOOLCHAIN_ROOT}} "
-            f"are known). Upgrade tan, or check the plan for a bug."
+            f"resolve (only ${{SDK_ROOT}}, ${{PROJECT_ROOT}}, ${{PYTHON}}, ${{TOOLCHAIN_ROOT}}, "
+            f"${{BUILD_ROOT}} are known). Upgrade tan, or check the plan for a bug."
             + _deferred_extra_note(plan, e, policy),
         ) from e
+    except UnresolvedBuildRoot as e:
+        raise TokenSubstitutionError("build.plan-token-unresolved", str(e)) from e
     except UnresolvedToolchainRoot as e:
         raise TokenSubstitutionError(
             "build.toolchain-root-unresolved",
@@ -363,7 +388,7 @@ def apply_plan_token_substitution(
     # the substituted app dir so a relocated plan still configures its image
     # (see `tan.core.sysbuild_image` for why this rewrites rather than refuses).
     out = rescope_sysbuild_extra_conf(out)
-    if base_dir is not None:
+    if base_dir is not None and not plan_uses_token(plan, TOKEN_BUILD_ROOT):
         out = relocate_build_root(out, project_root=project_root, base_dir=base_dir)
 
     slice_demotions = [
