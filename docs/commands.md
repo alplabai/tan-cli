@@ -115,20 +115,35 @@ after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
 
-With `--ram-console`, the console's `RESULT PASS` / `RESULT FAIL` line is reported as
-`ramConsole.result` (`pass`, `fail` or `null`, with the line in `ramConsole.resultLine`).
-A `RESULT FAIL` anywhere in the console fails the run with
-`flash.ram-console-result-fail` and a non-zero exit, although the image was loaded
-and ran (`ram.loaded: true`). `tan model run --device` reads the verdict itself and is
-not failed by it.
+With `--ram-console`, the console's verdict is reported as `ramConsole.result` (`pass`,
+`fail` or `null`, with the deciding line in `ramConsole.resultLine`). A verdict line
+starts with `RESULT PASS` or `RESULT FAIL`, optionally after one `[tag]` and one
+`word:` tag, and is followed by the end of the line, white space, `:` or `(`. So
+`RESULT FAIL: ...`, `[se] RESULT FAIL: ...`, `f2: RESULT FAIL (no buffer)` and
+`[evkdemo] ENCODER: RESULT PASS -- ...` match; `RESULT PASSED` and a mention inside a
+sentence do not. A `RESULT FAIL` line anywhere in the console fails the run with
+`flash.ram-console-result-fail` and a non-zero exit, although the image was loaded and
+ran (`ram.loaded: true`); otherwise the last `RESULT PASS` line makes it `pass`.
+`result` reports what `ram_console_buf` holds when it is read: a ring buffer that
+wrapped or was cut short can have lost the verdict (`null`), and a verdict found is not
+proof that this image wrote it. `tan model run --device` reads the verdict itself and
+is not failed by it.
 
 The two read-only J-Link sessions before the load, the DPIDR preflight and the core
-check, are retried up to 3 times, 2 s apart: the preflight when JLinkExe crashes or its
-connect banner names no SW-DP ID, the core check only when JLinkExe crashes. Another
-SW-DP ID, or `Cannot connect to target.`, refuses at once. The load writes ITCM and is
-never retried. Every failed attempt's transcript is kept as
-`<build>/flash-logs/ram_run-<core>-<preflight|coreCheck>-<UTC>.log` and listed in
-`jlink.failedSessions[]`. A refusal names the last transcript, and a run that passed
+check, are retried up to 3 times, 2 s apart. The preflight is retried when JLinkExe
+crashes (exit status 129..159, or a negative signal status) or exits 0 with a banner
+that names no SW-DP ID; a banner naming any SW-DP ID (another board), `Cannot connect
+to target.` / `Cannot connect to J-Link.`, and any other non-zero exit (such as the
+board-farm wrapper's rc 96 for a USB-path mismatch) refuse at once. The core check is
+retried only when JLinkExe crashes, and not when what it printed already names the
+M55-HP access port 0x00200000: an HP access port named by any attempt refuses with
+`flash.ram-core-mismatch`. `ram.coreCheck.attempts[]` reports every attempt (rc,
+verdict, access port, session error). When `TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE` is
+set, the board-farm wrapper already retries the preflight, so tan runs it once
+(`jlink.preflightAttempts: 1`); the wrapper does not retry the core check, so tan still
+does. The load writes ITCM and is never retried. Every failed attempt's transcript is
+kept as `<build>/flash-logs/ram_run-<core>-<preflight|coreCheck>-<UTC>.log` and listed
+in `jlink.failedSessions[]`. A refusal names the last transcript, and a run that passed
 only on a retry warns with `flash.ram-session-retried`.
 
 Experimental (tan-cli#1372, off by default, pending a bench A/B): with `--ram-console`,

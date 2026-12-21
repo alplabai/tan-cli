@@ -65,6 +65,19 @@ def _kinds(jl):
     return [jl.kind(s) for s in jl.scripts]
 
 
+@pytest.fixture(autouse=True)
+def _no_wrapper(monkeypatch):
+    """A bench shell may carry the board-farm wrapper's variables; these tests set them
+    only where they mean to."""
+    for key in ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE"):
+        monkeypatch.delenv(key, raising=False)
+
+
+HP_CRASH = (
+    "AP[2] (APAddr 0x00200000): AHB-AP (IDR: 0x34770008)\nAP[2]: Core found\n" + CRASH
+)
+
+
 # ── tan-cli#1639: retries and kept transcripts ──────────────────────────────
 
 
@@ -145,6 +158,69 @@ def test_a_preflight_that_reads_another_board_is_refused_at_once(tmp_path, monke
     assert "0x0BE12477" in data["entries"][0]["message"]
 
 
+def test_another_board_then_a_crash_is_refused_at_once(tmp_path, monkeypatch):
+    """The GD32 bridge's 0x0BE12477 shares the AEN probes' serial on the board farm: a
+    session that read it and then crashed must not get a second chance to pass."""
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    jl = ScriptedJlink(
+        monkeypatch,
+        preflight=[("Found SW-DP with ID 0x0BE12477\n" + CRASH, 139),
+                   ("Found SW-DP with ID 0x4C013477\n", 0)],
+    )
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.entry-failed"
+    assert _kinds(jl) == ["preflight"]
+    assert "0x0BE12477" in data["entries"][0]["message"]
+
+
+def test_a_wrapper_refusal_is_not_retried(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    jl = ScriptedJlink(monkeypatch, preflight=[("wrong board: usb path mismatch\n", 96)])
+    rc, _data, _issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _kinds(jl) == ["preflight"]
+
+
+def test_under_the_wrapper_only_the_core_check_is_retried_by_tan(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    monkeypatch.setenv("JLINK_RUN_PLACE", "e1m-aen-evk-01")
+    jl = ScriptedJlink(monkeypatch, preflight=[(UNRECOGNISED, 0)])
+    rc, data, _issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _kinds(jl) == ["preflight"]  # the wrapper owns these retries
+    assert data["entries"][0]["jlink"]["preflightAttempts"] == 1
+    _setup(tmp_path, monkeypatch)
+    jl = ScriptedJlink(monkeypatch, check=[(CRASH, 139), (core_check_out(), 0)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    assert _kinds(jl) == ["check", "check", "load"]
+
+
+def test_a_crashed_core_check_that_named_the_hp_is_hp_evidence(tmp_path, monkeypatch):
+    for kw in ({}, {"assume_he": True}):
+        _setup(tmp_path, monkeypatch)
+        jl = ScriptedJlink(monkeypatch, check=[(HP_CRASH, 139), (core_check_out(), 0)])
+        rc, data, issues, _l, _s = _run(tmp_path, **kw)
+        assert rc == 1 and _codes(issues)[0] == "flash.ram-core-mismatch", kw
+        assert _kinds(jl) == ["check"]  # not retried, nothing loaded
+        check = data["entries"][0]["ram"]["coreCheck"]
+        assert check["verdict"] == "hp"
+        assert check["attempts"] == [{
+            "attempt": 1, "rc": 139, "verdict": "unreadable", "apAddr": "0x00200000",
+            "sessionError": check["attempts"][0]["sessionError"],
+        }]
+
+
+def test_every_core_check_attempt_is_reported(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    ScriptedJlink(monkeypatch, check=[(CRASH, 139), (CRASH, 139), (core_check_out(), 0)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    attempts = data["entries"][0]["ram"]["coreCheck"]["attempts"]
+    assert [(a["attempt"], a["rc"], a["verdict"]) for a in attempts] == [
+        (1, 139, "unreadable"), (2, 139, "unreadable"), (3, 0, "he"),
+    ]
+    assert attempts[2]["apAddr"] == "0x00300000" and attempts[2]["sessionError"] is None
+
+
 def test_a_failed_load_is_never_retried(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch, load_out="J-Link>loadbin x\nSegmentation fault\n")
@@ -197,7 +273,18 @@ def test_a_result_fail_console_fails_the_run(tmp_path, monkeypatch):
     assert entry["ramConsole"]["resultLine"] == "RESULT FAIL: 1 self-check failure(s)"
     assert "RESULT FAIL: 1 self-check failure(s)" in entry["ramConsole"]["text"]
     assert entry["ram"]["loaded"] is True  # the load itself worked
+    # The success path's qualifiers survive the failure (the manifest arms no DPIDR check).
     assert "flash.ram-debugger-detach-clears-trcena" in _codes(issues)
+    assert "flash.dpidr-preflight-unarmed" in _codes(issues)
+
+
+def test_a_tagged_result_fail_line_fails_the_run(tmp_path, monkeypatch):
+    """The shapes alp-sdk's own examples print (`[se] RESULT FAIL: ...`)."""
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, console=b"[se] RESULT FAIL: read_product_info -> -5\r\n")
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-console-result-fail"
+    assert data["entries"][0]["ramConsole"]["resultLine"] == "[se] RESULT FAIL: read_product_info -> -5"
 
 
 def test_a_result_pass_console_is_ok_and_says_pass(tmp_path, monkeypatch):

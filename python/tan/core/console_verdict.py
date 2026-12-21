@@ -12,9 +12,12 @@ import re
 RESULT_PASS = "RESULT PASS"
 RESULT_FAIL = "RESULT FAIL"
 
-#: A verdict is the line's first word pair, followed by the end of the line, a colon
-#: or white space -- so `RESULT PASSED` or `XRESULT FAIL` is not one.
-_VERDICT_RE = re.compile(r"^RESULT (PASS|FAIL)(?=$|[\s:])")
+#: A verdict starts the line, after at most one `[tag]` and one `word:` tag -- the
+#: shapes alp-sdk's examples print: `RESULT FAIL: ...`, `[se] RESULT FAIL: ...`,
+#: `f%d: RESULT FAIL (no buffer)`, `[evkdemo] ENCODER: RESULT PASS -- ...`. It is
+#: followed by the end of the line, white space, `:` or `(`. `RESULT PASSED`,
+#: `XRESULT FAIL` and a mention inside a sentence are not verdicts.
+_VERDICT_RE = re.compile(r"^(?:\[[^\]]*\]\s*)?(?:[\w.-]+:\s*)?RESULT (PASS|FAIL)(?=$|[\s:(])")
 
 
 def line_verdict(line: str) -> str | None:
@@ -28,7 +31,9 @@ def console_result(text: str) -> tuple[str | None, str | None]:
 
     Any `RESULT FAIL` line makes it `"fail"` (the first one is returned), so a later
     PASS cannot hide an earlier failure; otherwise the last `RESULT PASS` line makes it
-    `"pass"`; a console with neither is `(None, None)`."""
+    `"pass"`; a console with neither is `(None, None)`. This reads what the buffer
+    holds: a wrapped or truncated ring buffer can have lost the verdict, and a verdict
+    found is not proof that this image wrote it."""
     passed: str | None = None
     for raw in text.splitlines():
         verdict = line_verdict(raw)

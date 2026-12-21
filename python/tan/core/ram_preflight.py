@@ -6,16 +6,20 @@ are worth a retry (tan-cli#1639) and how a refusal is worded (tan-cli#1640). Pur
 and the core check (`connect`, two `mem32` reads) write nothing, so a second attempt
 cannot change the board. The load session writes ITCM and is never retried. A retry
 is bounded (`READ_ONLY_ATTEMPTS`) and only answers a failure that says nothing about
-the board: a JLinkExe crash, or a connect banner that names no SW-DP ID. A banner
-that names ANOTHER SW-DP ID is a different board and is refused at once; so is a
-SEGGER target-level refusal (`Cannot connect to target.`), which is a wiring or
-probe-selection fault a retry does not fix."""
+the board: a JLinkExe crash, or an exit 0 whose connect banner names no SW-DP ID. A
+banner that names ANOTHER SW-DP ID is a different board and is refused at once, even
+if JLinkExe then crashed; so is a SEGGER target-level refusal (`Cannot connect to
+target.`), any other non-zero exit (a wrapper's refusal), and a crashed core check
+that had already named the HP access port. Under the board-farm wrapper tan does not
+add preflight retries of its own (`preflight_attempts`)."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Callable, TypeVar
 
 from tan.core.dp_id import _CONNECT_FAILED_TARGET_RE, _dp_id_reported
+from tan.core.ram_run import ap_verdict, attached_core
 
 #: Attempts of one read-only session, the first included.
 READ_ONLY_ATTEMPTS = 3
@@ -32,18 +36,40 @@ def crashed(returncode: int) -> bool:
 
 
 def preflight_retryable(text: str, returncode: int) -> bool:
-    """A failed DPIDR preflight worth another attempt: JLinkExe crashed, or its banner
-    names no SW-DP ID and no target-level refusal (empty, unrecognised, or the probe
-    still re-enumerating)."""
+    """A failed DPIDR preflight worth another attempt. Never when the banner names ANY
+    SW-DP ID: a refused preflight already ruled out the expected one, so another board
+    answered (crash or not), and the next attempt must not be the one that lets the load
+    through. Otherwise a JLinkExe crash, or an exit 0 whose banner carries no
+    target-level refusal (empty or unrecognised). Every other non-zero exit stands --
+    a wrapper's own refusal included (the board-farm shim's rc 96 is "wrong board,
+    stop")."""
+    if _dp_id_reported(text):
+        return False
     if crashed(returncode):
         return True
-    return not _dp_id_reported(text) and _CONNECT_FAILED_TARGET_RE.search(text) is None
+    return returncode == 0 and _CONNECT_FAILED_TARGET_RE.search(text) is None
 
 
-def core_check_retryable(returncode: int) -> bool:
-    """A failed core check worth another attempt: only a JLinkExe crash. Any verdict the
+def core_check_retryable(text: str, returncode: int) -> bool:
+    """A failed core check worth another attempt: only a JLinkExe crash, and not when
+    what it printed before crashing already names the HP access port. Any verdict the
     session did reach (HP, a contradiction, an unplaceable AP) stands."""
-    return crashed(returncode)
+    if not crashed(returncode):
+        return False
+    return ap_verdict(attached_core(text)) != "hp"
+
+
+#: Set by the board-farm J-Link wrapper's callers; the wrapper retries the read-only
+#: preflight itself (and refuses to retry the core check, whose `exec` lines it counts
+#: as writes).
+WRAPPER_ENV = ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE")
+
+
+def preflight_attempts(env: Mapping[str, str]) -> int:
+    """How many times tan runs the DPIDR preflight: once under the board-farm wrapper
+    (it owns those retries, so they are not multiplied), else `READ_ONLY_ATTEMPTS`. The
+    core check keeps tan's own retries either way."""
+    return 1 if any(env.get(key) for key in WRAPPER_ENV) else READ_ONLY_ATTEMPTS
 
 
 def retry_read_only(
