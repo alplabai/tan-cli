@@ -532,6 +532,72 @@ def test_native_sim_target_survives_a_write_failure(tmp_path, monkeypatch):
     assert outcome.native_sim_target is True
 
 
+# ------------------------- tan-cli#1664: a failed write removes the stale manifest
+
+
+def _stale(tmp_path) -> Path:
+    stale = tmp_path / "build" / "system-manifest.yaml"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("slices: []  # previous run\n", encoding="utf-8")
+    (tmp_path / "build" / "keep.txt").write_text("not ours\n", encoding="utf-8")
+    return stale
+
+
+def _emit_raises(*_a, **_k):
+    raise RuntimeError("planner refused the board")
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no-sdk-root", "no-board-yaml", "emit-error"],
+)
+def test_a_failed_write_removes_the_previous_manifest_and_nothing_else(tmp_path, monkeypatch, case):
+    import tan.planner_root as planner_root
+
+    stale = _stale(tmp_path)
+    monkeypatch.setattr(planner_root, "emit", _emit_raises)
+    sdk_root, board_yaml, expected = {
+        "no-sdk-root": (None, None, "no alp-sdk checkout resolved"),
+        "no-board-yaml": (_sdk_shaped(tmp_path), "", "no board.yaml to project it from"),
+        "emit-error": (
+            _sdk_shaped(tmp_path), str(tmp_path / "board.yaml"), "planner refused the board"
+        ),
+    }[case]
+    outcome = write_post_build_manifest(
+        sdk_root=sdk_root, board_yaml=board_yaml, base=str(tmp_path),
+        plan_build_root="build", results=[],
+    )
+    assert outcome.write_failed_reason is not None
+    assert expected in outcome.write_failed_reason
+    assert not stale.exists()
+    assert (tmp_path / "build" / "keep.txt").is_file()
+
+
+def test_a_successful_write_replaces_the_previous_manifest(tmp_path, monkeypatch):
+    import tan.planner_root as planner_root
+
+    stale = _stale(tmp_path)
+    monkeypatch.setattr(planner_root, "emit", lambda *a, **k: _FIXTURE_MANIFEST)
+    outcome = write_post_build_manifest(
+        sdk_root=_sdk_shaped(tmp_path), board_yaml=str(tmp_path / "board.yaml"),
+        base=str(tmp_path), plan_build_root="build", results=[],
+    )
+    assert outcome.write_failed_reason is None
+    assert "previous run" not in stale.read_text(encoding="utf-8")
+
+
+def test_a_stale_manifest_that_cannot_be_removed_is_named(tmp_path):
+    # A directory where the file goes: neither written nor removable.
+    (tmp_path / "build" / "system-manifest.yaml").mkdir(parents=True)
+    outcome = write_post_build_manifest(
+        sdk_root=None, board_yaml=None, base=str(tmp_path),
+        plan_build_root="build", results=[],
+    )
+    assert outcome.write_failed_reason is not None
+    assert outcome.write_failed_reason.startswith("no alp-sdk checkout resolved")
+    assert "could not be removed and is stale" in outcome.write_failed_reason
+
+
 # ------------------------------------------------ tan-cli#407: the two ladders
 #
 # The DISAGREEMENT above is deliberate and oracle-measured. What #407 reports is

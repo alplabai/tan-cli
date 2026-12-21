@@ -286,8 +286,8 @@ class _ManifestWriteSignal:
     #: widening it would need that caller's own unpacking to change too.
     #: [`last_manifest_write_failure`] exposes this one separately for
     #: `tan.commands.build_cmd._build`, which folds it into the JSON
-    #: envelope's `issues` as the `build.manifest-write-failed` warning --
-    #: see that module's own call site.
+    #: envelope's `issues` as the `build.manifest-write-failed` error and
+    #: fails the build (tan-cli#1664, `tan.core.manifest_outcome`).
     write_failed_reason: str | None = None
 
 
@@ -1840,11 +1840,11 @@ def _write_manifest_after_dispatch(
     if outcome.write_failed_reason is not None:
         # Not silent -- mirrors the Rust oracle's identical `eprintln!` (via
         # `on_output`, this port's stderr-streaming callback: this function
-        # has no envelope/issues list of its own to fold a warning `Issue`
+        # has no envelope/issues list of its own to fold an `Issue`
         # into). `tan.commands.build_cmd._build` folds the SAME reason into
-        # the JSON envelope's `issues` as `build.manifest-write-failed`
-        # (`last_manifest_write_failure()`, see that module's own call
-        # site) -- so the envelope-side half this docstring used to call
+        # the JSON envelope's `issues` as the `build.manifest-write-failed`
+        # error that fails the build (`last_manifest_write_failure()`,
+        # tan-cli#1664) -- so the envelope-side half this docstring used to call
         # "out of this unit's scope" is covered too; this line is the
         # text-mode/stderr half only. Unlike the oracle (`execute/mod.rs`
         # gates its `eprintln!` on `text_mode`), this call fires in BOTH
