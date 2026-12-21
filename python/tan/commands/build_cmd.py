@@ -125,9 +125,9 @@ from tan.core.plan_exec import (
     CROSS_DRIVE_MSG,
     MISSING_TOOL_RE,
     PolicyAction,
-    normalize_path,
     resolve_action,
 )
+from tan.core.cli_paths import anchor_sdk_root
 from tan.core.west_workspace_refusal import WORKSPACE_UNRESOLVED_MSG
 from tan.commands.build.host_python import refusal_message, resolve_build_python
 from tan.core.plan_relocation import (
@@ -749,12 +749,11 @@ def _dispatch(
     (issue #52) keys its stamp comparison on. Without it every stamp
     comparison degrades to "unresolved", which never wipes anything -- see
     `tan.core.plan_exec.sdk_stamp_key`. `sdk_root_for_stamp` is the SAME
-    checkout, NORMALIZED and anchored on the workspace root (`build()`'s own
-    `tan.core.plan_exec.normalize_path(workspace_root / sdk_root)`) -- passed
-    separately so a relative `--sdk-root ../alp-sdk` keys the stamp
-    IDENTICALLY to the absolute form `tan sdk switch` would pin for the same
-    checkout (tan-cli#163), without changing what `sdk_root` itself
-    substitutes for `${SDK_ROOT}` or reports as `sdk.root`.
+    checkout, NORMALIZED (`tan.core.cli_paths.anchor_sdk_root`) so a
+    relative `--sdk-root ../alp-sdk` keys the stamp IDENTICALLY to the
+    absolute form `tan sdk switch` would pin for the same checkout
+    (tan-cli#163). A `--sdk-root` flag reaches here already anchored on the
+    cwd (tan-cli#1660); `sdk.root` still reports the flag as typed.
 
     Held slices are also threaded into `execute_slices` as `held_outcomes`
     (tan-cli #89 MINOR 4, oracle `execute/mod.rs:379-400`): `execute_slices`
@@ -2098,7 +2097,12 @@ def build(
         if sdk_tier == "sdkRootFlag" and not is_sdk_root(resolved_sdk_root):
             resolved_sdk_root = None
         sdk_root = str(resolved_sdk_root) if resolved_sdk_root is not None else None
+        # `sdk.root` echoes the flag verbatim; the engine and the sdk-switch
+        # stamp (tan-cli#163) get it anchored on the cwd, never on `--project`
+        # (tan-cli#1651, #1660 -- see `tan.core.cli_paths`).
         sdk = SdkInfo(sdk_root, sdk_tier) if sdk_root is not None else None
+        anchored = anchor_sdk_root(sdk_root, sdk_tier, cwd=cwd, workspace_root=workspace_root)
+        sdk_root, sdk_root_for_stamp = anchored.engine, anchored.stamp
         if board is not None:
             plain_plan_text = plain_zephyr_plan(
                 _abs_posix(str(workspace_root)),
@@ -2106,17 +2110,6 @@ def build(
                 normalise_defines(define or [])[0],
                 core_id=_plain_core_id(board, sdk_root),
             )
-        # Absolute, `.`/`..`-collapsed, anchored on `workspace_root` -- what the
-        # sdk-switch-pristine guard actually compares (tan-cli#163), kept
-        # SEPARATE from `sdk_root` itself: an explicit `--sdk-root` is a
-        # documented, supported relative form, and `sdk_root` unchanged still
-        # feeds `${SDK_ROOT}` token substitution and the `sdk.root` envelope
-        # field verbatim, matching the Rust oracle's own split between
-        # `normalized_sdk_root_str` (stamp-only) and the raw `resolve_sdk_root`
-        # result used everywhere else.
-        sdk_root_for_stamp = (
-            str(normalize_path(workspace_root / sdk_root)) if sdk_root is not None else None
-        )
         # tan-cli#236: `boardYaml` reported only when the file really exists --
         # `board_yaml` itself stays unfiltered for `_build` below, which needs the
         # unconditional path.

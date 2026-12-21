@@ -64,7 +64,7 @@ from tan.commands.build import execute
 from tan.commands.build_cmd import BuildError, _build
 from tan.core.flash_plan import resolve_artefact_path
 from tan.core.global_flags import accept_global_flags
-from tan.core.plan_exec import normalize_path
+from tan.core.cli_paths import anchor_sdk_root
 from tan.core.run import RunAction, decide_run_action, native_sim_exe_beside, native_sim_slice
 from tan.core.sdk_discovery import (
     _abs_posix,
@@ -554,14 +554,10 @@ def run(
             )
         sdk_root = str(resolved_sdk_root) if resolved_sdk_root is not None else None
         sdk = SdkInfo(sdk_root, sdk_tier) if sdk_root is not None else None
-        # Same normalized, workspace-root-anchored stamp identity `build_cmd.build`
-        # computes (tan-cli#163) -- `_build` now requires it (the sdk-switch-
-        # pristine guard's stamp comparison, threaded through from `execute_slices`
-        # rather than self-discovered), and `run` reuses the same engine so it must
-        # resolve it the same way, not just `sdk_root` itself.
-        sdk_root_for_stamp = (
-            str(normalize_path(workspace_root / sdk_root)) if sdk_root is not None else None
-        )
+        # Same engine root + stamp identity `build_cmd.build` computes: a
+        # `--sdk-root` anchors on the cwd, not `--project` (tan-cli#1660, #163).
+        anchored = anchor_sdk_root(sdk_root, sdk_tier, cwd=cwd, workspace_root=workspace_root)
+        sdk_root, sdk_root_for_stamp = anchored.engine, anchored.stamp
         # tan-cli#236: `boardYaml` reported only when the file really exists -- an
         # explicit `--board-yaml` skips the `is_file()` discovery guard above.
         project_obj = Project.resolved(build_root, board_yaml)
