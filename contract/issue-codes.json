@@ -555,11 +555,10 @@
     {
       "code": "build.manifest-write-failed",
       "status": "reserved",
-      "severity": "warning",
+      "severity": "error",
       "consumer": "none",
-      "emittedBy": "crates/tan-cli/src/commands/build/execute/mod.rs",
-      "literal": "code: \"build.manifest-write-failed\"",
-      "note": "Registered by tan-cli#219, which added the emit-site direction of the gate: every literal issue code under crates/ must appear in this registry at some status. Pre-consumer -- nothing in alp-sdk-vscode matches this code, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+      "emittedBy": "python/tan/core/manifest_outcome.py",
+      "note": "tan-cli#1664: a dispatching build (`tan build`, `tan build --plan-from FILE --execute`, `tan build --board`, `tan run`) ran its slices but could not write `build/system-manifest.yaml`, which `tan flash`/`size`/`image` read: no alp-sdk root resolved, the plan has no `boardYaml`, the planner's system-manifest emit failed, or the file write itself failed. Was a `warning` under `ok: true`; now an `error`, `ok: false`, exit 1 (`RuntimeFailure`, as `build.slice-failed`), first in `issues` when it is the only reason the build failed. The previous run's `system-manifest.yaml` at that path is removed; when that removal also fails the message says the file is stale. `data` still carries the slice results. `--plan-from` alone and `--materialise` dispatch nothing, write no manifest and never emit this. Registered by tan-cli#219. Pre-consumer -- nothing in alp-sdk-vscode matches this code, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "build.sdk-switch-pristine",

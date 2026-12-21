@@ -18,8 +18,8 @@ Two cases, both functions of the substituted plan:
 Both are heuristics over a plan that does not say where its build root or its
 `boardYaml` is anchored. Follow-ups: alp-sdk#3223 (emit a `${BUILD_ROOT}` token
 and define `boardYaml`'s anchor), tan-cli#1665 (retire this heuristic once it
-lands), tan-cli#1664 (`build.manifest-write-failed` still rides under
-`ok: true`).
+lands). Since tan-cli#1664 a manifest that still cannot be written fails the
+build (`build.manifest-write-failed`).
 """
 
 from __future__ import annotations

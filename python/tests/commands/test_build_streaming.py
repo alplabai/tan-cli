@@ -39,6 +39,7 @@ import time
 from tan.commands import build_cmd
 from tests.commands.test_build_command import (
     ALL_ARTEFACTS,
+    assert_built_but_no_manifest,
     envelope_of,
     project,  # noqa: F401 -- pytest fixture, imported for its side effect
     run_tan,
@@ -298,7 +299,7 @@ def test_json_format_stdout_carries_no_heartbeat_bytes(project):
     )
 
     env = envelope_of(proc)  # json.loads on the WHOLE of stdout
-    assert proc.returncode == 0, env
+    assert_built_but_no_manifest(proc, env)
     assert "\r" not in proc.stdout
     assert "still building" not in proc.stdout
     # `Envelope.to_json` is compact (`separators=(",", ":")`, no indent) plus

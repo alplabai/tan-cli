@@ -121,6 +121,7 @@ from tan.core.plain_zephyr_plan import board_target_problem, normalise_defines, 
 from tan.core.build_plan import BuildPlan, PlanParseError, parse_build_plan
 from tan.core.global_flags import accept_global_flags
 from tan.core.link_refusal import refusal_code
+from tan.core.manifest_outcome import fold_manifest_outcome
 from tan.core.plan_exec import (
     CROSS_DRIVE_MSG,
     MISSING_TOOL_RE,
@@ -1605,25 +1606,11 @@ def _build(
     # immediately above.
     issues.extend(last_configure_cache_issues())
 
-    manifest_reason = last_manifest_write_failure()
-    # The plain route (`--board`) has its own writer (tan-cli#1381), so a failed
-    # write there is as real as on the planned route (tan-cli#1517).
-    if manifest_reason is not None:
-        # A failed manifest write used to report only through `on_output`
-        # (stderr) -- so the envelope said `ok: true, issues: []` while
-        # `system-manifest.yaml` still named the PREVIOUS run's status and
-        # artefact, which `tan size` re-derives and `tan flash` would go on
-        # to program. Verbatim oracle code/message
-        # (`crates/tan-cli/src/commands/build/execute/mod.rs:809-814`):
-        # dropping this half is exactly how a stale manifest used to look
-        # identical to `ok: true`.
-        issues.append(
-            Issue(
-                "build.manifest-write-failed",
-                "warning",
-                f"system-manifest.yaml was not updated — {manifest_reason}",
-            )
-        )
+    # tan-cli#1664: a dispatching build promises the `system-manifest.yaml`
+    # `tan flash` reads, on the planned and the plain (`--board`, tan-cli#1381)
+    # route alike, so a failed write fails the build. The writer has already
+    # removed any previous run's manifest.
+    exit_code = fold_manifest_outcome(exit_code, issues, last_manifest_write_failure())
 
     data = {
         "schemaVersion": "1",
