@@ -71,6 +71,60 @@ def test_a_manifest_that_cannot_be_written_fails_the_build(project, monkeypatch,
         assert (project / artefact).is_file(), artefact
 
 
+def test_an_out_of_tree_build_root_loses_its_own_stale_manifest_only(project, monkeypatch, tmp_path):
+    monkeypatch.delenv("ALP_SDK_ROOT", raising=False)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    theirs = other / "build" / "system-manifest.yaml"
+    theirs.parent.mkdir(parents=True)
+    theirs.write_text("slices: []  # previous run\n", encoding="utf-8")
+    ours = project / "build" / "system-manifest.yaml"
+    ours.parent.mkdir(parents=True)
+    ours.write_text("slices: []  # the project's own\n", encoding="utf-8")
+
+    plan = write_plan(project, two_slice_plan(ALL_ARTEFACTS))
+    proc = run_tan(
+        "build", "--plan-from", str(plan), "--execute", "--build-root", str(other),
+        "--format", "json", cwd=project,
+    )
+
+    assert_built_but_no_manifest(proc, envelope_of(proc))
+    assert not theirs.exists()
+    assert ours.read_text(encoding="utf-8") == "slices: []  # the project's own\n"
+
+
+@pytest.mark.parametrize("flash", [False, True])
+def test_tan_run_fails_on_the_manifest_write(project, monkeypatch, flash):
+    """`tan run` shares `_build`: driven here through the real engine on a
+    scratch plan (no SDK, so the write really fails). With `--flash` this used
+    to be `run.manifest-stale`; it is now the build's own error."""
+    from tan.commands import build_cmd, run_cmd
+    from tan.exit_codes import ExitCode
+
+    monkeypatch.delenv("ALP_SDK_ROOT", raising=False)
+    monkeypatch.chdir(project)
+    plan = write_plan(project, two_slice_plan(ALL_ARTEFACTS))
+    real_build = build_cmd._build
+
+    def build_from_plan(**kwargs):
+        return real_build(**{**kwargs, "plan_from": str(plan)})
+
+    monkeypatch.setattr(run_cmd, "_build", build_from_plan)
+    exit_code, data, issues, _text = run_cmd._run(
+        build_root=str(project), sdk_root=None, sdk_root_for_stamp=None, board_yaml=None,
+        flash=flash, core=None, json_mode=True,
+    )
+
+    assert exit_code == ExitCode.RUNTIME_FAILURE
+    codes = [i.code for i in issues]
+    assert codes[0] == "build.manifest-write-failed", codes
+    assert issues[0].severity == "error"
+    assert "run.manifest-stale" not in codes
+    assert {s["coreId"]: s["status"] for s in data["slices"]} == {
+        "aaa_probe": "ok", "zzz_nocmd": "skipped",
+    }
+
+
 def test_text_mode_fails_too(project, monkeypatch):
     monkeypatch.delenv("ALP_SDK_ROOT", raising=False)
     plan = write_plan(project, two_slice_plan(ALL_ARTEFACTS))

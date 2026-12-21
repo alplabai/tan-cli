@@ -123,7 +123,10 @@ file cannot be written. The previous run's `system-manifest.yaml` is removed,
 so `tan flash`, `tan size` and `tan image` cannot use a stale one. If that file
 cannot be removed either, the error says it is stale. `data.slices` still
 reports each slice. `tan build --plan-from FILE` alone and `--materialise` run
-nothing and write no manifest.
+nothing and write no manifest. For `tan run`, this error replaces the
+`run.manifest-stale` that `tan run --flash` on a hardware target used to
+report for the same failure (also exit 1). A `native_sim` `tan run` whose
+manifest write fails now stops at the build and does not run the executable.
 
 `diagnostics.console:` in `board.yaml` accepts `auto`, `ram`, `uart` and `alp`;
 `alp` is an alias of `uart` and produces identical output.

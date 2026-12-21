@@ -313,7 +313,12 @@ def test_plain_route_manifest_write_failure_reaches_the_envelope(world):
     finally:
         world["out"].joinpath("build").chmod(0o755)
         manifest.chmod(0o644)
-    assert "build.manifest-write-failed" in [i["code"] for i in env["issues"]]
+    # tan-cli#1664: the failed write fails the build, and the old manifest,
+    # which the read-only dir keeps from being removed, is named as stale.
+    assert env["ok"] is False and env["exitCode"] == 1, env
+    (issue,) = [i for i in env["issues"] if i["code"] == "build.manifest-write-failed"]
+    assert issue["severity"] == "error"
+    assert "could not be removed and is stale" in issue["message"], issue
 
 
 def test_plain_route_rejected_sdk_root_names_the_flag(world, tmp_path):
