@@ -153,22 +153,25 @@ a board the first is using and destroy its VBAT/BKRAM evidence. Any failure is
 `reset.reservation-required` (exit 1), nothing spawned.
 
 Plain `tan-lease.sh acquire` refuses a place that is already acquired, including by
-you. If this session already holds the place with its own `labgrid-client acquire`
-(for example to read the board before the reset), lease it without releasing it
-(tan-cli#1646) by proving which acquisition you made:
+you. A bench flow that must keep the place reserved throughout (for example to read
+the board before the reset) holds it at the start and adopts it for the reset
+(tan-cli#1646), so the place is never released in between:
 
 ```sh
-labgrid-client -p <place> acquire
-changed="$(labgrid-client -p <place> show | sed -n 's/^  changed: //p')"   # right after
+eval "$(scripts/bench/tan-lease.sh hold <place>)"            # start of the flow: TAN_HOLD_NONCE
 # ... read the board ...
-eval "$(scripts/bench/tan-lease.sh acquire --adopt "$changed" <place>)"
+eval "$(scripts/bench/tan-lease.sh acquire --adopt <place>)" # TAN_LEASE_NONCE
+JLINK_RUN_PLACE=<place> tan reset --probe-usb-path <path> ...
+scripts/bench/tan-lease.sh release <place>   # removes the adopted lease only
+scripts/bench/tan-lease.sh release <place>   # releases the hold and the place
 ```
 
-`--adopt` writes the lease only when one `labgrid-client show` names you
-(`<host>/<user>`) as the single holder and still reports that `changed:` value, so a
-place released or re-acquired since, held by anyone else, or already leased is refused.
-The lease records `adopted=1`, and `tan-lease.sh release <place>` then removes only the
-lease: the labgrid place stays acquired for the session that acquired it to release.
+`hold` acquires the place and writes a 0600 hold record with a private hold nonce.
+`--adopt` writes the lease only when `TAN_HOLD_NONCE` matches that record, the record's
+`changed:` is still the place's current one, and `labgrid-client show` names you
+(`<host>/<user>`) as the single holder. A place held with a plain
+`labgrid-client acquire` has no hold record and can never be adopted: release it and
+use `hold` (or plain `acquire`) instead. The adopted lease records `adopted=1`.
 
 Without a place, the guarded two-pass path with a real JLinkExe is unchanged.
 Timing seen on evk-02: about 47 s from start to pulse single-spawn and about 96 s
