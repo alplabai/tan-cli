@@ -81,6 +81,13 @@ single() {
 record_value() {
     sed -n "s/^$2=//p" "$1"
 }
+# Whether record $1's single `<key>=` value equals $3. Compared in the shell, so a nonce
+# never reaches an external command's argv (where `ps` would show it).
+record_has() {
+    local value
+    value="$(record_value "$1" "$2")"
+    [ -n "$3" ] && [ "$value" = "$3" ]
+}
 new_nonce() {
     head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'
 }
@@ -97,6 +104,10 @@ prepare_dir() {
     chmod 700 "$dir"
 }
 # Acquire the place, then read its single `changed:` from one show; release it on failure.
+# Accepted race (tan-cli#1646 review): between the acquire, the show and the record write,
+# another session of the SAME user could release and re-acquire the place. The record would
+# then name that session's `changed:`; tan's lease check still binds to the holder and that
+# value, and a release/re-acquire by anyone after the write makes the record stale.
 acquire_place() {
     local show
     # Explicit `|| return`: `set -e` does not apply inside a function called from `||`.
@@ -134,8 +145,8 @@ acquire)
             || { echo "tan-lease: TAN_HOLD_NONCE is not set to a hold nonce -- only a place this shell took with \`tan-lease.sh hold $place\` can be adopted" >&2; exit 1; }
         { [ -f "$holdfile" ] && [ ! -L "$holdfile" ]; } \
             || { echo "tan-lease: no hold record for $place ($holdfile) -- a plain labgrid-client acquire can never be adopted" >&2; exit 1; }
-        if [ "$(record_value "$holdfile" place)" != "$place" ] \
-            || ! grep -qxF "hold_nonce=$hold_nonce" "$holdfile"; then
+        if ! record_has "$holdfile" place "$place" \
+            || ! record_has "$holdfile" hold_nonce "$hold_nonce"; then
             echo "tan-lease: TAN_HOLD_NONCE in this shell is not the nonce of $place's hold -- not yours to adopt" >&2
             exit 1
         fi
@@ -171,18 +182,18 @@ acquire)
     ;;
 release)
     # The lease first: an adopted lease sits on top of a hold and is released before it.
-    if [ -f "$file" ]; then
-        grep -qxF "nonce=${TAN_LEASE_NONCE:-no-nonce}" "$file" \
+    if [ -f "$file" ] && [ ! -L "$file" ]; then
+        record_has "$file" nonce "${TAN_LEASE_NONCE:-}" \
             || { echo "tan-lease: TAN_LEASE_NONCE in this shell is not the nonce of $place's lease -- not yours to release" >&2; exit 1; }
-        if grep -qxF "adopted=1" "$file"; then
+        if record_has "$file" adopted 1; then
             rm -f "$file"
             echo "tan-lease: removed the adopted lease on $place; the place stays held -- run release again to release the hold" >&2
         else
             rm -f "$file"
             labgrid-client -p "$place" release >&2
         fi
-    elif [ -f "$holdfile" ]; then
-        grep -qxF "hold_nonce=${TAN_HOLD_NONCE:-no-nonce}" "$holdfile" \
+    elif [ -f "$holdfile" ] && [ ! -L "$holdfile" ]; then
+        { record_has "$holdfile" place "$place" && record_has "$holdfile" hold_nonce "${TAN_HOLD_NONCE:-}"; } \
             || { echo "tan-lease: TAN_HOLD_NONCE in this shell is not the nonce of $place's hold -- not yours to release" >&2; exit 1; }
         rm -f "$holdfile"
         labgrid-client -p "$place" release >&2

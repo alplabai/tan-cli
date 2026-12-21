@@ -173,6 +173,15 @@ scripts/bench/tan-lease.sh release <place>   # releases the hold and the place
 `labgrid-client acquire` has no hold record and can never be adopted: release it and
 use `hold` (or plain `acquire`) instead. The adopted lease records `adopted=1`.
 
+A session that died without `release` leaves its records behind, and `hold`/`acquire`
+then refuse with `... exists`. After checking with `labgrid-client -p <place> show` that
+no live session of yours still uses the place, clear it by hand:
+
+```sh
+rm -f ~/.cache/alplab-leases/<place>.lease ~/.cache/alplab-leases/<place>.hold
+labgrid-client -p <place> release
+```
+
 Without a place, the guarded two-pass path with a real JLinkExe is unchanged.
 Timing seen on evk-02: about 47 s from start to pulse single-spawn and about 96 s
 two-pass; that is the wrapper's latency (#1462), not tan's.

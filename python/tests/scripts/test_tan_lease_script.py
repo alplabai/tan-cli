@@ -221,6 +221,28 @@ def test_a_plain_labgrid_hold_can_never_be_adopted(tmp_path):
     assert bench.calls() == []
 
 
+def test_a_symlinked_hold_record_is_refused(tmp_path):
+    bench = Bench(tmp_path)
+    hold_nonce = bench.hold()
+    real = bench.hold_record.with_name("elsewhere.hold")
+    bench.hold_record.rename(real)
+    bench.hold_record.symlink_to(real)
+    proc = bench.run("acquire", "--adopt", PLACE, TAN_HOLD_NONCE=hold_nonce)
+    _refused(bench, proc, "no hold record")
+
+
+def test_a_hold_record_naming_another_place_is_refused(tmp_path):
+    bench = Bench(tmp_path)
+    hold_nonce = bench.hold()
+    text = bench.hold_record.read_text(encoding="utf-8")
+    bench.hold_record.write_text(text.replace(f"place={PLACE}", "place=e1m-aen-evk-01"),
+                                 encoding="utf-8")
+    proc = bench.run("acquire", "--adopt", PLACE, TAN_HOLD_NONCE=hold_nonce)
+    _refused(bench, proc, "not the nonce")
+    released = bench.run("release", PLACE, TAN_HOLD_NONCE=hold_nonce)
+    assert released.returncode == 1 and bench.holder() == ME
+
+
 @pytest.mark.parametrize(
     "holder",
     [f"{HOST}/someone-else", f"other-{HOST}/{ME.split('/', 1)[1]}", f"{ME}x", ME[:-1], "None"],
