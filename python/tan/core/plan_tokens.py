@@ -2,7 +2,8 @@
 """Pure build-plan token substitution (alp-sdk #865, "hermetic build plans").
 
 A **tokened** plan (`planPathMode: "tokened"`) carries literal placeholders --
-`${SDK_ROOT}` / `${PROJECT_ROOT}` / `${PYTHON}` / `${TOOLCHAIN_ROOT}` -- in its
+`${SDK_ROOT}` / `${PROJECT_ROOT}` / `${PYTHON}` / `${TOOLCHAIN_ROOT}` /
+`${BUILD_ROOT}` -- in its
 path-bearing string fields instead of baking in the emitting machine's
 absolute paths. This module is the CONSUMER side: ONE blind string-
 substitution pass swapping the tokens for tan's already-resolved values, plus
@@ -52,6 +53,7 @@ slice built from the stock-image token has none) -- `None` passes through
 untouched, the same as `command.cwd`.
 """
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -68,6 +70,10 @@ TOKEN_SDK_ROOT = "${SDK_ROOT}"
 TOKEN_PROJECT_ROOT = "${PROJECT_ROOT}"
 TOKEN_PYTHON = "${PYTHON}"
 TOKEN_TOOLCHAIN_ROOT = "${TOOLCHAIN_ROOT}"
+#: alp-sdk#3223: `<materialise base dir>/<plan buildRoot>`, where tan writes
+#: the plan's generated files. Replaces tan's string-shape relocation of
+#: `${PROJECT_ROOT}/<buildRoot>` paths (tan-cli#1665).
+TOKEN_BUILD_ROOT = "${BUILD_ROOT}"
 
 
 @dataclass(frozen=True)
@@ -84,12 +90,61 @@ class TokenValues:
     substituting `""` would turn `${TOOLCHAIN_ROOT}/bin/cmake` into the bare
     `/bin/cmake` and sail past the leftover-token guard with nothing left to
     catch -- the same hole `sdk_root` refuses.
+
+    `build_root` is the `${BUILD_ROOT}` value
+    (`tan.core.plan_build_root.build_root_value`). `None`
+    or blank leaves the token unsubstituted, so a plan that uses it is refused
+    with `UnresolvedBuildRoot`, never built against `""`.
     """
 
     sdk_root: str
     project_root: str
     python: str
     toolchain_root: str | None
+    build_root: str | None = None
+
+
+def _command_sites(base: str, cmd: SliceCommand) -> Iterator[tuple[str, str]]:
+    if cmd.cwd is not None:
+        yield f"{base}.cwd", cmd.cwd
+    for j, arg in enumerate(cmd.args):
+        yield f"{base}.args[{j}]", arg
+
+
+def _slice_sites(i: int, sl: Slice) -> Iterator[tuple[str, str]]:
+    yield f"slices[{i}].buildDir", sl.build_dir
+    if sl.app_dir is not None:
+        yield f"slices[{i}].appDir", sl.app_dir
+    for j, art in enumerate(sl.config_artefacts):
+        yield f"slices[{i}].configArtefacts[{j}].path", art["path"]
+        yield f"slices[{i}].configArtefacts[{j}].contents", art["contents"]
+    for key, value in sorted(sl.env.items()):
+        yield f"slices[{i}].env.{key}", value
+    for key, values_list in sorted(sl.env_append_path.items()):
+        for k, value in enumerate(values_list):
+            yield f"slices[{i}].envAppendPath.{key}[{k}]", value
+    if sl.command is not None:
+        yield from _command_sites(f"slices[{i}].command", sl.command)
+    for j, step in enumerate(sl.post_commands):
+        yield from _command_sites(f"slices[{i}].postCommands[{j}]", step)
+
+
+def substituted_sites(plan: BuildPlan) -> Iterator[tuple[str, str]]:
+    """`(field, raw value)` for every string `substitute_plan_tokens`
+    substitutes, named and ordered as it names them in errors. A test pins
+    the two together field by field."""
+    yield "boardYaml", plan.board_yaml
+    for i, sl in enumerate(plan.slices):
+        yield from _slice_sites(i, sl)
+    for i, art in enumerate(plan.shared_artefacts):
+        yield f"sharedArtefacts[{i}].path", art["path"]
+        yield f"sharedArtefacts[{i}].contents", art["contents"]
+
+
+def plan_uses_token(plan: BuildPlan, token: str) -> bool:
+    """Whether `token` appears in a field `substitute_plan_tokens` would
+    substitute (`substituted_sites`)."""
+    return any(token in value for _, value in substituted_sites(plan))
 
 
 #: The artefact kinds a placeholder may stay in, told apart by the artefact's
@@ -102,7 +157,14 @@ KIND_KCONFIG = "kconfig"
 KIND_BITBAKE = "bitbake"
 
 PLAN_TOKEN_NAMES = frozenset(
-    t[2:-1] for t in (TOKEN_SDK_ROOT, TOKEN_PROJECT_ROOT, TOKEN_PYTHON, TOKEN_TOOLCHAIN_ROOT)
+    t[2:-1]
+    for t in (
+        TOKEN_SDK_ROOT,
+        TOKEN_PROJECT_ROOT,
+        TOKEN_PYTHON,
+        TOKEN_TOOLCHAIN_ROOT,
+        TOKEN_BUILD_ROOT,
+    )
 )
 _BRACE_NAME = re.compile(r"\$\{(" + DEFERRED_PLACEHOLDER_NAME.pattern + r")\}")
 
@@ -200,7 +262,7 @@ class PlanTokenError(Exception):
 
 class LeftoverToken(PlanTokenError):
     """A `${...}`-shaped token survived substitution -- an unknown token (a
-    5th token this CLI doesn't resolve), an unterminated `${` (truncation/
+    token this CLI doesn't resolve), an unterminated `${` (truncation/
     typo), or a plan bug."""
 
     def __init__(self, field: str, token: str, deferrable: bool = False) -> None:
@@ -222,6 +284,17 @@ class UnresolvedToolchainRoot(PlanTokenError):
         super().__init__(
             f"plan field `{field}` names `{TOKEN_TOOLCHAIN_ROOT}` but no toolchain root is "
             f"resolved on this host"
+        )
+        self.field = field
+
+
+class UnresolvedBuildRoot(PlanTokenError):
+    """The plan names `${BUILD_ROOT}` but the caller resolved no build root."""
+
+    def __init__(self, field: str) -> None:
+        super().__init__(
+            f"plan field `{field}` names `{TOKEN_BUILD_ROOT}` but no build root is resolved. "
+            f"Pass `--build-root <DIR>` or `--project <DIR>`."
         )
         self.field = field
 
@@ -262,6 +335,8 @@ def _apply(values: TokenValues, raw: str) -> str:
     root = _resolved_toolchain_root(values)
     if root is not None:
         out = out.replace(TOKEN_TOOLCHAIN_ROOT, root)
+    if values.build_root:
+        out = out.replace(TOKEN_BUILD_ROOT, values.build_root)
     return out
 
 
@@ -304,6 +379,9 @@ def _sub_field_lenient(
         if found is None:
             break
         start, token = found
+        if token == TOKEN_BUILD_ROOT:
+            # `_apply` replaced every occurrence when a build root was given.
+            raise UnresolvedBuildRoot(field)
         if token != TOKEN_TOOLCHAIN_ROOT:
             if deferred is not None:
                 if deferred.admit(field, token, artefact_path, substituted, start):
@@ -499,7 +577,7 @@ def substitute_plan_tokens(
     plan: BuildPlan, values: TokenValues, deferred: DeferredPolicy | None = None
 ) -> tuple[BuildPlan, list[DemotedSlice]]:
     """ONE blind string-substitution pass over every path-bearing string
-    field of `plan`, swapping the four literal tokens for `values`. A no-op
+    field of `plan`, swapping the five literal tokens for `values`. A no-op
     -- byte-identical, empty demotion list -- when `plan.plan_path_mode` is
     absent. `UnknownPlanPathMode` when it's present but not exactly
     `"tokened"`.

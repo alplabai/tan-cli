@@ -142,8 +142,8 @@ def test_a_plan_without_the_key_refuses_even_when_board_yaml_writes_the_value(tm
         "plan is `planPathMode: tokened` but field "
         "`slices[0].configArtefacts[0].contents` still names the literal token "
         "`${MENDER_TENANT_TOKEN}` after substitution -- an SDK-side token this CLI does "
-        "not resolve (only ${SDK_ROOT}, ${PROJECT_ROOT}, ${PYTHON}, ${TOOLCHAIN_ROOT} "
-        "are known). Upgrade tan, or check the plan for a bug."
+        "not resolve (only ${SDK_ROOT}, ${PROJECT_ROOT}, ${PYTHON}, ${TOOLCHAIN_ROOT}, "
+        "${BUILD_ROOT} are known). Upgrade tan, or check the plan for a bug."
         " If `${MENDER_TENANT_TOKEN}` is a placeholder meant for the build host or the "
         "device, it is accepted only when the plan's `deferredPlaceholders` lists "
         "`MENDER_TENANT_TOKEN` (alplabai/alp-sdk#2696); this plan carries no "
@@ -202,7 +202,9 @@ def test_a_name_that_only_resembles_a_plan_token_is_an_ordinary_placeholder(tmp_
     assert f"`{token}`" in _refused(tmp_path, _plan(contents=f"X={token}\n"))
 
 
-@pytest.mark.parametrize("name", ["SDK_ROOT", "PROJECT_ROOT", "PYTHON", "TOOLCHAIN_ROOT"])
+@pytest.mark.parametrize(
+    "name", ["SDK_ROOT", "PROJECT_ROOT", "PYTHON", "TOOLCHAIN_ROOT", "BUILD_ROOT"]
+)
 def test_real_plan_tokens_are_substituted_not_deferred(tmp_path, name):
     """Listing a plan token as deferred must not stop it being substituted (or,
     for an unresolved TOOLCHAIN_ROOT, demoted)."""
@@ -398,6 +400,19 @@ def test_a_listed_plan_token_is_a_planner_bug_warning_and_never_exempt(tmp_path)
         "deferred; ignoring the entries"
     )
     assert info.code == "build.deferred-placeholder"
+
+
+def test_a_listed_build_root_token_is_a_planner_bug_warning(tmp_path):
+    """alp-sdk#3223: `${BUILD_ROOT}` is a plan path token like the other four."""
+    doc = _plan(extra={"deferredPlaceholders": ["BUILD_ROOT"]}, contents="X=${BUILD_ROOT}\n")
+    out, deferred = _apply(tmp_path, doc, BOARD_WITHOUT)
+    assert deferred == []
+    assert out.slices[0].config_artefacts[0]["contents"] == (
+        f"X={(tmp_path / 'proj').as_posix()}/build\n"
+    )
+    (warn,) = deferred_placeholder_issues(out, deferred)
+    assert "[deferred-placeholders-plan-token]" in warn.message
+    assert "`BUILD_ROOT`" in warn.message
 
 
 def test_malformed_warning_text_depends_on_the_plan_being_tokened():

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import json
 import shutil
 import subprocess
 
@@ -391,3 +392,130 @@ def test_sysbuild_image_prefix_follows_a_relocated_project_root(sdk_root):
         "-Dbar_EXTRA_CONF_FILE=/b/bar/build/m55_hp-zephyr/alp.conf",
     ]
     assert he[-1] == "-Dalp-stock-shim_EXTRA_CONF_FILE=/b/bar/build/m55_he-zephyr/alp.conf"
+
+
+# ---------------------------------------------------------------------------
+# alp-sdk#3223 / tan-cli#1665: ${BUILD_ROOT} replaces the path relocation
+# ---------------------------------------------------------------------------
+
+
+def _build_root_plan(arg_prefix: str, keep: str = "${PROJECT_ROOT}/keys/dev_rsa.pem") -> str:
+    """One sysbuild slice whose generated files are named under `arg_prefix`
+    (`${BUILD_ROOT}` for a new plan, `${PROJECT_ROOT}/build` for an old one),
+    plus a `KEEP` env value: a project path outside the build root by
+    default."""
+    return """{
+  "schemaVersion": 1, "generatedBy": "g", "planPathMode": "tokened",
+  "boardYaml": "${PROJECT_ROOT}/board.yaml", "sku": "S", "buildRoot": "build",
+  "slices": [
+    { "coreId": "m33", "backend": "zephyr", "buildDir": "build/m33-zephyr",
+      "appDir": "${PROJECT_ROOT}/m33", "configArtefacts": [], "toolchain": null,
+      "artifacts": {}, "debug": {},
+      "command": { "tool": "west", "cwd": "build/m33-zephyr", "args": [
+        "build", "-b", "b", "${PROJECT_ROOT}/m33", "--sysbuild", "--",
+        "-DSB_CONF_FILE=PFX/alp_sysbuild.conf",
+        "-Dm33_EXTRA_CONF_FILE=PFX/m33-zephyr/alp.conf"] },
+      "env": {"KEEP": "KEEPV"}, "envAppendPath": {} }
+  ],
+  "sharedArtefacts": [], "warnings": []
+}""".replace("PFX", arg_prefix).replace("KEEPV", keep)
+
+
+def _substitute_build_root(plan_text: str, sdk_root, base_dir: str | None):
+    out, _ = apply_plan_token_substitution(
+        parse_build_plan(plan_text),
+        board_yaml_path="/p/proj/board.yaml",
+        sdk_root=str(sdk_root),
+        python="python3",
+        toolchain_root=None,
+        base_dir=base_dir,
+    )
+    return out.slices[0]
+
+
+def test_build_root_token_lands_generated_files_under_the_build_root(sdk_root):
+    sl = _substitute_build_root(_build_root_plan("${BUILD_ROOT}"), sdk_root, "/elsewhere")
+    assert sl.command.args[-2:] == [
+        "-DSB_CONF_FILE=/elsewhere/build/alp_sysbuild.conf",
+        "-Dm33_EXTRA_CONF_FILE=/elsewhere/build/m33-zephyr/alp.conf",
+    ]
+    # A project path outside the build root (a signing key) stays in the project.
+    assert sl.env == {"KEEP": "/p/proj/keys/dev_rsa.pem"}
+
+
+def test_mixed_plan_is_refused_when_the_build_root_moves(sdk_root):
+    """A `${BUILD_ROOT}` plan is never relocated, so a `${PROJECT_ROOT}/build`
+    path in it would miss the files materialise wrote under `/elsewhere`."""
+    text = _build_root_plan("${BUILD_ROOT}", keep="${PROJECT_ROOT}/build/keep")
+    with pytest.raises(TokenSubstitutionError) as e:
+        _substitute_build_root(text, sdk_root, "/elsewhere")
+    assert e.value.code == "build.plan-mixed-build-root"
+    assert "`slices[0].env.KEEP`" in e.value.message
+    assert "Nothing was built." in e.value.message
+
+
+@pytest.mark.parametrize("base", [None, "/p/proj", "/p/proj/"])
+def test_mixed_plan_is_not_refused_when_the_build_root_is_the_project(sdk_root, base):
+    text = _build_root_plan("${BUILD_ROOT}", keep="${PROJECT_ROOT}/build/keep")
+    sl = _substitute_build_root(text, sdk_root, base)
+    # Nothing relocated twice: both spellings land in /p/proj/build.
+    assert sl.env == {"KEEP": "/p/proj/build/keep"}
+    assert sl.command.args[-2] == "-DSB_CONF_FILE=/p/proj/build/alp_sysbuild.conf"
+
+
+def test_token_plan_with_build_root_inside_the_project_is_not_relocated_twice(sdk_root):
+    """`--build-root <proj>/build`: `${BUILD_ROOT}` is `<proj>/build/build`,
+    and no relocation moves it again."""
+    sl = _substitute_build_root(_build_root_plan("${BUILD_ROOT}"), sdk_root, "/p/proj/build")
+    assert sl.command.args[-2] == "-DSB_CONF_FILE=/p/proj/build/build/alp_sysbuild.conf"
+
+
+@pytest.mark.parametrize("bad", ["/abs", "../up", "C:\\build"])
+def test_unanchorable_build_root_is_plan_invalid(sdk_root, bad):
+    text = _build_root_plan("${BUILD_ROOT}").replace(
+        '"buildRoot": "build"', json.dumps({"buildRoot": bad})[1:-1]
+    )
+    with pytest.raises(TokenSubstitutionError) as e:
+        _substitute_build_root(text, sdk_root, "/elsewhere")
+    assert e.value.code == "build.plan-invalid"
+
+
+def test_old_plan_with_an_odd_build_root_is_not_refused(sdk_root):
+    """The `buildRoot` guards run only for a plan that names `${BUILD_ROOT}`."""
+    text = _build_root_plan("${PROJECT_ROOT}/build").replace(
+        '"buildRoot": "build"', '"buildRoot": "../up"'
+    )
+    _substitute_build_root(text, sdk_root, None)
+
+
+def test_build_root_token_defaults_to_the_project_dir(sdk_root):
+    sl = _substitute_build_root(_build_root_plan("${BUILD_ROOT}"), sdk_root, None)
+    assert sl.command.args[-2] == "-DSB_CONF_FILE=/p/proj/build/alp_sysbuild.conf"
+
+
+def test_old_plan_without_the_token_is_still_relocated(sdk_root):
+    sl = _substitute_build_root(
+        _build_root_plan("${PROJECT_ROOT}/build", keep="${PROJECT_ROOT}/build/keep"),
+        sdk_root,
+        "/elsewhere",
+    )
+    assert sl.command.args[-2:] == [
+        "-DSB_CONF_FILE=/elsewhere/build/alp_sysbuild.conf",
+        "-Dm33_EXTRA_CONF_FILE=/elsewhere/build/m33-zephyr/alp.conf",
+    ]
+    assert sl.env == {"KEEP": "/elsewhere/build/keep"}
+
+
+def test_build_root_token_rescopes_the_sysbuild_image_prefix(sdk_root):
+    """alp-sdk#866 still holds with ${BUILD_ROOT}: emitted for app dir `foo`,
+    built from `m33`, the image-scoped alp.conf is renamed to `m33_`."""
+    text = _build_root_plan("${BUILD_ROOT}").replace("-Dm33_EXTRA", "-Dfoo_EXTRA")
+    sl = _substitute_build_root(text, sdk_root, "/elsewhere")
+    assert sl.command.args[-1] == "-Dm33_EXTRA_CONF_FILE=/elsewhere/build/m33-zephyr/alp.conf"
+
+
+def test_a_still_unknown_token_is_refused(sdk_root):
+    with pytest.raises(TokenSubstitutionError) as e:
+        _substitute_build_root(_build_root_plan("${BUILD_ROOT2}"), sdk_root, "/elsewhere")
+    assert e.value.code == "build.plan-token-unresolved"
+    assert "`${BUILD_ROOT2}`" in e.value.message
