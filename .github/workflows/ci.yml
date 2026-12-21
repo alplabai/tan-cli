@@ -652,6 +652,10 @@ jobs:
       # in the SAME change as the other lockstep sites -- see `parity.yml`'s
       # `PINNED_SDK_TAG` comment.
       #
+      # `0d2018149` -> `023002f0b` (tan-cli#1650, alp-sdk#3217 + #3215 + #3205),
+      # moved in the SAME change as the other lockstep sites -- see
+      # `parity.yml`'s `PINNED_SDK_TAG` comment.
+      #
       # KEEP THE `ref:` LINE DIRECTLY UNDER `repository:` -- no comment
       # between them. `python/scripts/pin_move_verify.py`'s
       # `_CI_SDK_PARITY_REF` matches the two lines as an adjacent pair and

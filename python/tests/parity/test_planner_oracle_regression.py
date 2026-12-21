@@ -62,7 +62,7 @@ is not. Bytes per mode across the 100 captured boards:
     dts-reservations      353 B/file    substantive
     ipc-contract-h        367 B/file    stub on 99 of 100
     dts-partitions        310 B/file    stub on ALL 100
-    tfm-conf       7 B/file    empty on 98 of 100
+    tfm-conf                0 B/file    empty on ALL (alp-sdk#3217: no example has a `/ns` target)
 
 `build-plan` and `system-manifest` carry 996 KB of the fixture's 1.14 MB.
 `dts-partitions` is a stub everywhere because NO example board declares

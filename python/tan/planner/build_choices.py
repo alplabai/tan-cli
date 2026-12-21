@@ -15,7 +15,7 @@ contradicts an explicit assignment in the app's conf files (or a line already
 in the fragment) is refused with an OrchestratorError.  Agreement is fine.
 
 RELOCATED verbatim from alp-sdk `scripts/alp_orchestrate/build_choices.py`
-(alp-sdk#3208, at `0d2018149`).
+(alp-sdk#3208, #3205, #3217, at `023002f0b`).
 """
 from __future__ import annotations
 
