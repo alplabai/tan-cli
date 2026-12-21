@@ -278,6 +278,7 @@ def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
                     dry_run=False, force_confirm=False)
     )
     # tan-cli#1606: the --attach session (after the DP-level read) is the preflight, verbatim
+    # (tan-cli#1641: a manifest whose SKU tan cannot resolve gets no access-port pin)
     assert jl.probe_scripts()[1] == shared
 
 
@@ -641,16 +642,17 @@ def test_a_core_with_no_slice_is_reported_in_the_envelope(env, monkeypatch):
     assert rc == 0 and codes(issues) == ["probe.no-manifest"] and "no slice" in issues[0].message
 
 
-# tan-cli#1566: the same E8 HE pin as `tan flash --ram`.
+# tan-cli#1566: the same E8 HE pin as `tan flash --ram`; tan-cli#1641: the HP's too.
 @pytest.mark.parametrize(
-    "silicon, core, pinned",
+    "silicon, core, ap",
     [
-        ("alif:ensemble:e8", "m55_he", True),
-        ("alif:ensemble:e4", "m55_he", False),
-        ("alif:ensemble:e8", "m55_hp", False),
+        ("alif:ensemble:e8", "m55_he", ram_run.HE_AP_ADDR),
+        ("alif:ensemble:e4", "m55_he", None),
+        ("alif:ensemble:e8", "m55_hp", ram_run.HP_AP_ADDR),
+        ("alif:ensemble:e4", "m55_hp", None),
     ],
 )
-def test_the_he_pin_reaches_probe_only_for_an_e8_he_attach(env, monkeypatch, silicon, core, pinned):
+def test_the_ap_pin_reaches_probe_only_for_an_e8_attach(env, monkeypatch, silicon, core, ap):
     from tan.commands import build_output
 
     (env / "metadata").mkdir()
@@ -658,21 +660,24 @@ def test_the_he_pin_reaches_probe_only_for_an_e8_he_attach(env, monkeypatch, sil
     monkeypatch.setattr(
         build_output, "read_sdk_som_and_soc", lambda *a, **k: (silicon, "V", [], 0, [])
     )
-    jl = FakeJlink(monkeypatch)
+    jl = FakeJlink(monkeypatch, ap=core.removeprefix("m55_"))
     slices = [(core, "{jlink_device: Cortex-M55}")]
-    _run(env, "identify", build_root=_manifest(env, slices=slices), core=core, attach=True)
-    pin = "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000"
+    _rc, data, _i, _l = _run(env, "identify", build_root=_manifest(env, slices=slices), core=core,
+                             attach=True)
     # tan-cli#1606: the pin belongs to the attaching sessions; the DP-level read has no AP
     dp = [s for s in jl.probe_scripts() if "SWDReadDP" in s]
-    assert len(dp) == 1 and pin not in dp[0]
+    assert len(dp) == 1 and "CORESIGHT" not in dp[0]
     scripts = [s for s in jl.probe_scripts() if "SWDReadDP" not in s]
-    assert scripts and all((pin in s) is pinned for s in scripts)
-    if pinned:  # the pin sits right before `connect`, as in the --ram attach
+    assert scripts and all(("CORESIGHT" in s) is (ap is not None) for s in scripts)
+    if ap is not None:  # the pin sits right before `connect`, as in the --ram attach
         assert all(
             s.splitlines()[s.splitlines().index("connect") - 2 : s.splitlines().index("connect")]
-            == ram_run.ap_pin_lines(ram_run.HE_AP_ADDR)
+            == ram_run.ap_pin_lines(ap)
             for s in scripts
         )
+        assert data["apPin"] == {"address": f"0x{ap:08X}", "source": "silicon", "silicon": silicon}
+    else:
+        assert data["apPin"] == {"address": None, "source": "scan", "silicon": silicon}
 
 
 def test_build_root_is_the_dir_above_build_as_for_flash(env, monkeypatch):

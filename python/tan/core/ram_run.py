@@ -597,6 +597,9 @@ _FOUND = re.compile(r"^Found Cortex-M\S*.*$", re.MULTILINE)
 #: 0x00300000)` is the AHB-AP carrying the M55 debug).
 HE_AP_ADDR = 0x00300000
 HP_AP_ADDR = 0x00200000
+#: The silicon those two access ports are bench-proven on (tan-cli#1566). `tan flash
+#: --ram` and `tan probe` pin them only for this part (`probe_plan.ap_pin`).
+E8_SILICON = "alif:ensemble:e8"
 
 
 def attached_core(transcript: str) -> dict | None:

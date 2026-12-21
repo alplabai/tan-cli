@@ -1,0 +1,28 @@
+SPDX-License-Identifier: Apache-2.0
+
+PROVENANCE — python/tests/fixtures/jlink_halt_m55_he_v974.txt
+=============================================================
+
+Captured on : 2026-12-21
+Target      : E1M-AEN803, M55-HE (Alif Ensemble E8), running a Zephyr app from ITCM
+Tool        : SEGGER J-Link Commander V9.74 (DLL V9.74), J-Link PLUS firmware V13
+Command     : `tan probe regs --core m55_he` from branch fix/probe-1641-1642 @ 30819100
+              (the halt session, AP pinned to APAddr 0x00300000)
+Issue       : tan-cli#1642 (bench re-check of `tan probe regs`)
+
+What the file is
+----------------
+The halt session's JLinkExe stdout, verbatim from the `J-Link>si SWD` echo to
+`Script processing completed.`, with two edits:
+
+  * Dropped ahead of `J-Link>si SWD`: the J-Link header, the
+    `exec DisableAutoUpdateFW` / `SelectEmuBySN` echoes and the emulator
+    banner (probe serial number, uptime, licences, VTref). No target command
+    ran before `si SWD`.
+  * Dropped: the `J-Link>regs` echo and its dump. That capture's script sent
+    `halt` then `regs`; both printed the identical dump, so `regs` was removed
+    from the halt script and the file models the script tan now sends.
+
+No host name, user name, path or USB location of the bench is in the file.
+The register values (PC 0x00005EC8, DFSR 0x00000001 = HALTED only, DHCSR
+0x00130003 after the halt and 0x05110001 after `go`) are the real ones.

@@ -11,6 +11,8 @@ write, erase, `loadbin`, `setpc`, `go`, reset or `w1`/`w2`/`w4` command, and
 `FORBIDDEN_VERBS` is what the tests hold the generated scripts to. A `connect`
 can still reset the target: when J-Link fails to attach it falls back on its own
 to "connect under reset", so the attaching scripts are opt-in or say so.
+`tan probe regs` (tan-cli#1642), the one verb that halts and resumes, builds its
+scripts in `tan.core.probe_regs`, held to its own verb allowlist.
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ import re
 from typing import Sequence
 
 from tan.core.dp_id import _dp_id_value
-from tan.core.ram_run import core_check_script, preamble
+from tan.core.ram_run import E8_SILICON, HE_AP_ADDR, HP_AP_ADDR, core_check_script, preamble
 
 CODE_BAD_ARGUMENT = "probe.bad-argument"
 CODE_READ_TOO_LARGE = "probe.read-too-large"
@@ -32,6 +34,16 @@ DEFAULT_WORDS = 4
 #: The generic Cortex-M55 attach profile (the --ram attach check's own).
 DEFAULT_DEVICE = "Cortex-M55"
 CORES = ("m55_he", "m55_hp")
+
+#: The Ensemble E8 AHB-AP of each core (tan-cli#1641): HE 0x00300000, HP 0x00200000.
+CORE_AP = {"m55_he": HE_AP_ADDR, "m55_hp": HP_AP_ADDR}
+#: The SW-DP ID the E1M-AEN Ensemble answers (bench, e1m-aen-evk-01; the GD32 bridge
+#: probe that shares its serial answers 0x0BE12477). Required at DP level, before any
+#: `connect`, for a core-name or HP pin and for every `regs` (tan-cli#1642 review).
+AEN_DPIDR = 0x4C013477
+#: The CPUID of the Ensemble M55s (bench, tan-cli#1566: `AP[0]: Core found`, CPUID
+#: 0x411FD220). `regs` halts nothing whose attach banner reports another CPUID.
+M55_CPUID = 0x411FD220
 
 #: The window a session attached to the M55-HE must never touch: reading the HP
 #: ITCM global alias from an HE attach leaves the core unhaltable until a PIN reset
@@ -185,6 +197,50 @@ def itcm_skip_reason(core: str | None, selected_id: str | None, verdict: str) ->
                 "from an HE attach; pass --core m55_he to corroborate an HE attach")
     return (f"the connect banner placed the attach on '{verdict}', not the M55-HE access port, "
             "so the HE-window read was not sent")
+
+
+def ap_pin(
+    core: str | None, silicon: str | None, manifest_present: bool
+) -> tuple[int | None, str | None]:
+    """`(AP address, source)` for an attach to `core` (tan-cli#1641).
+
+    * a manifest whose part resolves to the E8: that core's AP, source `silicon`;
+    * a manifest whose part resolves to anything else: J-Link's scan, source `scan`;
+    * a manifest whose SKU tan could not resolve (no SDK, no SKU): NO pin, source
+      `part-unresolved` -- tan does not assume an E8 for a part a manifest names;
+    * NO manifest: the core names are the Ensemble's, so the core alone picks the E8 AP,
+      source `core-name`. The command gates that pin on the DP-level SW-DP read
+      (`needs_dp_gate`) before any `connect`.
+    `(None, None)` when no core is claimed."""
+    if core not in CORE_AP:
+        return None, None
+    if not manifest_present:
+        return CORE_AP[core], "core-name"
+    if silicon is None:
+        return None, "part-unresolved"
+    return (CORE_AP[core], "silicon") if silicon == E8_SILICON else (None, "scan")
+
+
+def needs_dp_gate(verb: str, core: str | None, pin_source: str | None) -> bool:
+    """Whether a DP-level SW-DP read (no CPU attach) must show `AEN_DPIDR` (or the
+    manifest's `expect_dpidr`) before any `connect`: every `regs`, every core-name pin,
+    and every HP pin -- J-Link failing to find a powered-off HP at its pinned AP falls back
+    to connect under reset, which pulses nRESET (tan-cli#1606)."""
+    pinned = pin_source in ("silicon", "core-name")
+    return verb == "regs" or pin_source == "core-name" or (pinned and core == "m55_hp")
+
+
+def pin_hint(source: str | None) -> str:
+    """The fix a core refusal names for how the AP was (not) chosen."""
+    if source == "core-name":
+        return ("; no system manifest was found, so tan pinned the Ensemble E8 access port "
+                "for this core name -- pass --build-root <the build root of this board's "
+                "image> so the part comes from its manifest")
+    if source == "part-unresolved":
+        return ("; the manifest names a SKU tan could not resolve to a part (no alp-sdk "
+                "metadata found), so no access port was pinned -- pass --sdk-root <alp-sdk "
+                "checkout>")
+    return ""
 
 
 def claimed_core(core: str | None, selected_id: str | None) -> str | None:

@@ -3972,7 +3972,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify` or `read`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify`, `read` or `regs` (tan-cli#1642). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.read-failed",
@@ -3980,7 +3980,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Also `tan probe regs` (tan-cli#1642): its no-halt DHCSR session or its halt session failed, or DHCSR was not read twice before the halt (then nothing is halted). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.failed",
@@ -3996,7 +3996,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Since tan-cli#1641/#1642 review, a gated run -- every `regs`, and any `identify --attach` / `read` whose access port is pinned from the core name or is the HP's -- requires that ID, else the E1M-AEN SW-DP 0x4C013477, from a DP-level read (`data.dpGate`) BEFORE any `connect`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.dpidr-unread",
@@ -4004,7 +4004,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: J-Link reported no SW-DP ID at all. Since tan-cli#1606 identify reads it with `SWDSelect` + `SWDReadDP 0`, and `0x00000000` / `0xFFFFFFFF` (no SW-DP answered) also count as unread. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: J-Link reported no SW-DP ID at all. Since tan-cli#1606 identify reads it with `SWDSelect` + `SWDReadDP 0`, and `0x00000000` / `0xFFFFFFFF` (no SW-DP answered) also count as unread. Also the gated DP-level read of `read` / `regs` (tan-cli#1641/#1642 review): nothing attaches after it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.internal-failure",
@@ -4020,7 +4020,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. The attach contradicts `--core` (`--core m55_he` on an HP attach, or `--core m55_hp` on an HE attach), judged from the Core-found access port (and the ITCM corroboration on an HE target). identify exits 1; read returns no words. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. The attach contradicts `--core` (`--core m55_he` on an HP attach, or `--core m55_hp` on an HE attach), judged from the Core-found access port (and the ITCM corroboration on an HE target). identify exits 1; read returns no words. `regs` (tan-cli#1642) is stricter: before any halt it also refuses an attach NOT CONFIRMED on the claimed core (the Core-found access port and, for the HE, local ITCM 0x0 matching the HE global window 0x58000000), and a CPUID other than 0x411FD220 (Cortex-M55). When the access port was pinned from the core name alone because no manifest exists (tan-cli#1641, `data.apPin.source` `core-name`), the message says so and names `--build-root`; when a manifest's SKU could not be resolved and no AP was pinned (`part-unresolved`), it names `--sdk-root`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.manifest-unusable",
@@ -4060,7 +4060,71 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which can pulse nRESET. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`, `regs`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which can pulse nRESET. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.halt-failed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642: `tan probe regs` sent `halt` but it did not land: J-Link printed `CPU could not be halted`, `Failed to halt CPU` or `CPU is not halted`, or the DHCSR read after the halt does not show S_HALT (bit 17) or was not read. No registers are returned (`data.regs` has no `core`/`scb`). Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.regs-incomplete",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642: `tan probe regs` halted the core but J-Link's register dump or the SCB `mem32` reads did not carry every register it needs (PC, LR, SP, XPSR, CONTROL; ICSR, VTOR, CCR, SHCSR, CFSR, HFSR, DFSR, MMFAR, BFAR, CPACR). What was read is still returned, and `data.regs.missing` names the rest. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.resume-unconfirmed",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642: `tan probe regs` found the core running and sent a halt session meant to end with `go`, but no DHCSR read after `go` shows S_HALT clear -- the session crashed or failed after attaching, its banner was refused after the halt, the halt did not land, or DHCSR still shows S_HALT. The core may be left halted; the message names the recovery (a J-Link Commander `go`, or `tan reset`). Not emitted when the session shows no attach evidence at all (no `Core found` / CPUID banner line, no output after the `halt` echo, no DHCSR sample) or never spawned (a probe-guard refusal); a connect-failure line alone does not suppress it, since J-Link retries a failed connect. Never changes the exit code on its own. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.regs-reset-detected",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642 review: `tan probe regs` saw a reset. In the no-halt session (J-Link's connect-under-reset fallback, or S_RESET_ST, DHCSR bit 25, in either sample) nothing is halted and no registers are returned: the core's state is no longer the one asked about. In the halt session (the fallback line, or S_RESET_ST in the first DHCSR after the halt: a reset between the sessions) the registers are returned with `data.regs.trusted` false: they are post-reset, not the running core's. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.jlink-crashed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally (crashed, e.g. SIGSEGV with rc=139 inside the emulator open; timed out and was killed; or another abnormal exit -- the message says which) with no target command output seen -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- and ended the same way on its one retry. This is decided from MISSING output: nothing reached the target unless its output was lost. For the `regs` halt session meant to resume the core, a hedged `probe.resume-unconfirmed` follows with how to check DHCSR and resume. A spawn failure (JLinkExe never started) is not this code and is not retried. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.jlink-retried",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally with no target command output seen (see `probe.jlink-crashed`; nothing reached the target unless its output was lost), so tan retried it once -- safe, since the retry re-sends the same script. Both attempts are in the transcript. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.part-unresolved",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose SKU tan could not resolve to a part (no alp-sdk metadata found, or no SKU). tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.left-halted",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642: `tan probe regs` read DHCSR before halting and found the core already halted (S_HALT in either sample), so it sent no `go` and left the core halted, as it found it (`data.regs.resumed` false). Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "doctor.platform",
