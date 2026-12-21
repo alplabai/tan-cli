@@ -104,9 +104,13 @@ sources still come from the project.
 
 `tan build --plan-from FILE --execute` (and a plain `tan build` or `tan run`)
 writes `build/system-manifest.yaml` from the plan's `boardYaml`. A relative
-`boardYaml` is looked up under the SDK root, then under the build root, never
-the current directory. If it names no file, or two different ones, the build
-stops before anything is written with `build.plan-board-yaml-unresolved`.
+`boardYaml` is looked up under the SDK root, the build root and the current
+directory. It must be the same file as the board.yaml the build uses (from
+`--board-yaml`, `--project` or the current directory), else the build stops
+with `build.plan-board-yaml-mismatch`. If it names no file, the build's own
+board.yaml is used; with none of either, or if the lookups find two different
+files, it stops with `build.plan-board-yaml-unresolved`. Both stop before
+anything is written.
 
 `diagnostics.console:` in `board.yaml` accepts `auto`, `ram`, `uart` and `alp`;
 `alp` is an alias of `uart` and produces identical output.

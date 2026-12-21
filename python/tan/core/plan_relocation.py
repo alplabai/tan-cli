@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run a build plan somewhere other than where it was planned.
 
-Two cases, both pure functions of the substituted plan:
+Two cases, both functions of the substituted plan:
 
 - `relocate_build_root` (tan-cli#1653): with `--build-root` away from the
   board.yaml's directory, tan materialises the plan's generated files under
@@ -11,8 +11,15 @@ Two cases, both pure functions of the substituted plan:
   A bare `${PROJECT_ROOT}` (the app source dir) stays where it is.
 - `resolve_plan_board_yaml` (tan-cli#1647): a `--plan-from` file can carry a
   relative `boardYaml` (alp-sdk emits it as given to `--input`). The post-build
-  system-manifest is projected from that path, so it must resolve to one file
-  before anything is built, never against the process cwd.
+  system-manifest is projected from that path, so it must resolve to one file,
+  and to the same board.yaml `${PROJECT_ROOT}` was taken from, before anything
+  is built.
+
+Both are heuristics over a plan that does not say where its build root or its
+`boardYaml` is anchored. Follow-ups: alp-sdk#3223 (emit a `${BUILD_ROOT}` token
+and define `boardYaml`'s anchor), tan-cli#1665 (retire this heuristic once it
+lands), tan-cli#1664 (`build.manifest-write-failed` still rides under
+`ok: true`).
 """
 
 from __future__ import annotations
@@ -26,7 +33,12 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 from tan.core.build_plan import BuildPlan, Slice, SliceCommand
 
-__all__ = ["PlanBoardYamlError", "relocate_build_root", "resolve_plan_board_yaml"]
+__all__ = [
+    "PlanBoardYamlError",
+    "PlanBoardYamlMismatch",
+    "relocate_build_root",
+    "resolve_plan_board_yaml",
+]
 
 
 def _posix(path: str) -> str:
@@ -34,9 +46,10 @@ def _posix(path: str) -> str:
 
 
 def _rewriter(old: str, new: str) -> Callable[[str], str]:
-    # Whole path components only: `<old>/x`, `<old>;...`, `<old>"` or `<old>`
-    # at the end, never `<old>-other`.
-    pattern = re.compile(re.escape(old) + r"(?=[/;\"']|$)")
+    # Whole path components only: `<old>` followed by `/`, a list or arg
+    # separator (`;` `:` `,`), a quote, `>`, whitespace, or the end -- never
+    # `<old>-other` or `<old>x`.
+    pattern = re.compile(re.escape(old) + r"(?=[/;:,\"'>\s]|$)")
     return lambda value: pattern.sub(lambda _m: new, value)
 
 
@@ -59,7 +72,13 @@ def relocate_build_root(plan: BuildPlan, *, project_root: str, base_dir: str) ->
     """`plan` with every `<project_root>/<buildRoot>` path in a slice command,
     post-command, `env` or `envAppendPath` value moved to
     `<base_dir>/<buildRoot>`, where materialise writes the files. Unchanged
-    when the two roots are the same."""
+    when the two roots are the same.
+
+    `configArtefacts` and `sharedArtefacts` are not touched: their `path` is
+    already relative to the build root (materialise writes it under
+    `base_dir`), and their `contents` are file bodies the planner owns. No
+    alp-sdk plan names `${PROJECT_ROOT}/<buildRoot>` inside one (every example
+    `board.yaml` scanned: only command args do)."""
     project = _posix(project_root)
     base = _posix(base_dir)
     if project == base:
@@ -77,8 +96,21 @@ class PlanBoardYamlError(Exception):
         self.message = message
 
 
+class PlanBoardYamlMismatch(PlanBoardYamlError):
+    """The plan's `boardYaml` is a different file from the board.yaml the
+    build itself resolved (the one `${PROJECT_ROOT}` comes from)."""
+
+
 def _is_absolute(path: str) -> bool:
     return PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()
+
+
+def _distinct(paths: list[str], same_file: Callable[[str, str], bool]) -> list[str]:
+    out: list[str] = []
+    for p in paths:
+        if not any(same_file(p, q) for q in out):
+            out.append(p)
+    return out
 
 
 def resolve_plan_board_yaml(
@@ -86,14 +118,26 @@ def resolve_plan_board_yaml(
     *,
     sdk_root: str | None,
     base_dir: str,
+    cwd: str | None,
+    cli_board_yaml: str | None,
     is_file: Callable[[str], bool] = os.path.isfile,
     same_file: Callable[[str, str], bool] = os.path.samefile,
 ) -> BuildPlan:
-    """`plan` with `boardYaml` made absolute. A relative path is tried under
-    the SDK root (alp-sdk emits repo-relative paths) and under `base_dir` (the
-    build root). Raises `PlanBoardYamlError` when no candidate is a file, or
-    when two candidates are different files. A plan without `boardYaml` is
-    returned unchanged."""
+    """`plan` with `boardYaml` made absolute.
+
+    A relative path is tried under the SDK root (alp-sdk emits repo-relative
+    paths), the build root and `cwd` (where it resolved before tan-cli#1647).
+    `cli_board_yaml` is the board.yaml this build resolved from `--board-yaml`,
+    `--project` or the cwd -- the one `${PROJECT_ROOT}` is substituted from:
+
+    - two candidates that are different files raise `PlanBoardYamlError`;
+    - one candidate that is a different file from an existing `cli_board_yaml`
+      raises `PlanBoardYamlMismatch` (the slices would build one project while
+      the manifest `tan flash` reads describes another);
+    - no candidate falls back to an existing `cli_board_yaml`, else raises
+      `PlanBoardYamlError`.
+
+    A plan without `boardYaml` is returned unchanged."""
     raw = plan.board_yaml
     if not raw:
         return plan
@@ -101,23 +145,38 @@ def resolve_plan_board_yaml(
     if _is_absolute(path):
         candidates = [path]
     else:
-        roots = [r for r in (sdk_root, base_dir) if r]
-        candidates = list(dict.fromkeys(posixpath.normpath(posixpath.join(_posix(r), path)) for r in roots))
-    hits = [c for c in candidates if is_file(c)]
-    if not hits:
-        looked = ", ".join(f"`{c}`" for c in candidates)
-        raise PlanBoardYamlError(
-            f"the plan's boardYaml `{raw}` is not a file (looked at {looked}), so "
-            "`system-manifest.yaml`, which `tan flash` reads, could not be written "
-            "for this build. Nothing was built. Re-emit the plan with an absolute "
-            "board.yaml path, or pass the `--sdk-root` it is relative to."
+        roots = [r for r in (sdk_root, base_dir, cwd) if r]
+        candidates = list(
+            dict.fromkeys(posixpath.normpath(posixpath.join(_posix(r), path)) for r in roots)
         )
-    if len(hits) > 1 and not same_file(hits[0], hits[1]):
+    hits = _distinct([c for c in candidates if is_file(c)], same_file)
+    if len(hits) > 1:
+        named = ", ".join(f"`{h}`" for h in hits)
         raise PlanBoardYamlError(
-            f"the plan's boardYaml `{raw}` names two different files (`{hits[0]}` "
-            f"under the SDK root and `{hits[1]}` under the build root). Nothing was "
+            f"the plan's boardYaml `{raw}` names different files ({named}). Nothing was "
             "built. Re-emit the plan with an absolute board.yaml path."
         )
-    if hits[0] == raw:
+    cli = cli_board_yaml.replace("\\", "/") if cli_board_yaml and is_file(cli_board_yaml) else None
+    if not hits:
+        if cli is None:
+            looked = ", ".join(f"`{c}`" for c in candidates)
+            raise PlanBoardYamlError(
+                f"the plan's boardYaml `{raw}` is not a file (looked at {looked}) and this "
+                "build resolved no board.yaml of its own, so `system-manifest.yaml`, which "
+                "`tan flash` reads, could not be written. Nothing was built. Re-emit the "
+                "plan with an absolute board.yaml path, or pass `--board-yaml`/`--project`."
+            )
+        resolved = cli
+    else:
+        resolved = hits[0]
+        if cli is not None and not same_file(resolved, cli):
+            raise PlanBoardYamlMismatch(
+                f"the plan's boardYaml `{raw}` resolves to `{resolved}`, but this build "
+                f"uses `{cli}` (from `--board-yaml`/`--project`/the current directory): "
+                "the slices would build one project while `system-manifest.yaml`, which "
+                "`tan flash` reads, describes the other. Nothing was built. Point "
+                "`--project`/`--board-yaml` at the plan's board.yaml, or re-emit the plan."
+            )
+    if resolved == raw:
         return plan
-    return replace(plan, board_yaml=hits[0])
+    return replace(plan, board_yaml=resolved)

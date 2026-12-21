@@ -1,15 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
-"""tan-cli#1647: `tan build --plan-from FILE --execute` with a relative
+"""`tan build` running a plan away from where it was planned.
+
+tan-cli#1647: `tan build --plan-from FILE --execute` with a relative
 `boardYaml` (alp-sdk emits it as given to `--input`, e.g.
 `tests/fixtures/compiler-llvm/board.yaml`). The post-build manifest used to
 resolve it against the cwd, fail, and leave `system-manifest.yaml` stale under
-`ok: true`. It now resolves under the SDK root or the build root before
-anything runs, and a path that names no file is refused."""
+`ok: true`. It now resolves before anything runs, to the board.yaml the build
+itself uses.
+
+tan-cli#1653: `--build-root` outside the project. The args naming generated
+files must name the files materialise actually wrote."""
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
+import typer
+from typer.testing import CliRunner
+
+import tan.commands.build.execute as execute_module
+from tan.commands import build_cmd
+from tan.commands.build.manifest import PostBuildManifest
 from tests.commands.test_build_root_and_materialise_policy import (
     codes,
     envelope_of,
@@ -34,6 +47,19 @@ def _layout(tmp_path: Path) -> tuple[Path, Path, Path]:
     return sdk, proj, elsewhere
 
 
+def _fixture(sdk: Path) -> Path:
+    fixture = sdk / _REL
+    fixture.parent.mkdir(parents=True)
+    fixture.write_text("som:\n  sku: E1M-TEST\n", encoding="utf-8")
+    return fixture
+
+
+def _rel_plan(directory: Path) -> Path:
+    doc = plan_doc()
+    doc["boardYaml"] = _REL
+    return write_plan(directory, doc)
+
+
 def _build(plan: Path, sdk: Path, proj: Path, cwd: Path):
     return run_tan(
         "build", "--plan-from", str(plan), "--execute", "--sdk-root", str(sdk),
@@ -41,32 +67,97 @@ def _build(plan: Path, sdk: Path, proj: Path, cwd: Path):
     )
 
 
-def test_relative_board_yaml_naming_no_file_is_refused_before_anything_runs(tmp_path):
-    sdk, proj, elsewhere = _layout(tmp_path)
-    doc = plan_doc()
-    doc["boardYaml"] = _REL
-    plan = write_plan(elsewhere, doc)
-    proc = _build(plan, sdk, proj, elsewhere)
+def _invoke(argv: list[str]):
+    app = typer.Typer()
+    app.command("build")(build_cmd.build)
+    # A one-command Typer app IS that command: argv starts at its options.
+    result = CliRunner().invoke(app, argv[1:])
+    assert result.stdout.strip(), result.output
+    return json.loads(result.stdout)
+
+
+def test_board_yaml_naming_no_file_with_no_project_board_yaml_is_refused(tmp_path):
+    sdk, _proj, elsewhere = _layout(tmp_path)
+    proc = _build(_rel_plan(elsewhere), sdk, elsewhere, elsewhere)
     env = envelope_of(proc)
     assert proc.returncode == 1, env
     assert env["ok"] is False
     assert codes(env) == ["build.plan-board-yaml-unresolved"], env["issues"]
     assert _REL in env["issues"][0]["message"]
+    assert written_tree(elsewhere) == []
+
+
+def test_board_yaml_other_than_the_projects_own_is_refused(tmp_path):
+    """The slices would build `proj` while the manifest `tan flash` reads is
+    projected from the SDK fixture."""
+    sdk, proj, elsewhere = _layout(tmp_path)
+    fixture = _fixture(sdk)
+    proc = _build(_rel_plan(elsewhere), sdk, proj, elsewhere)
+    env = envelope_of(proc)
+    assert proc.returncode == 1, env
+    assert codes(env) == ["build.plan-board-yaml-mismatch"], env["issues"]
+    message = env["issues"][0]["message"].replace("\\", "/")
+    assert fixture.as_posix() in message
+    assert (proj / "board.yaml").as_posix() in message
     assert written_tree(proj) == []
 
 
-def test_relative_board_yaml_resolves_under_the_sdk_root_not_the_cwd(tmp_path):
-    sdk, proj, elsewhere = _layout(tmp_path)
-    fixture = sdk / _REL
-    fixture.parent.mkdir(parents=True)
-    fixture.write_text("som:\n  sku: E1M-TEST\n", encoding="utf-8")
-    doc = plan_doc()
-    doc["boardYaml"] = _REL
-    plan = write_plan(elsewhere, doc)
-    proc = _build(plan, sdk, proj, elsewhere)
-    env = envelope_of(proc)
+def test_relative_board_yaml_reaches_the_manifest_step_absolute(tmp_path, monkeypatch):
+    """The issue's own shape: `--project` is the SDK fixture, cwd elsewhere."""
+    sdk, _proj, elsewhere = _layout(tmp_path)
+    fixture = _fixture(sdk)
+    seen: list[str | None] = []
+
+    def _capture(**kwargs):
+        seen.append(kwargs["board_yaml"])
+        return PostBuildManifest(write_failed_reason=None, native_sim_target=None)
+
+    monkeypatch.setattr(execute_module, "write_post_build_manifest", _capture)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.chdir(elsewhere)
+    env = _invoke([
+        "build", "--plan-from", str(_rel_plan(elsewhere)), "--execute", "--sdk-root",
+        str(sdk), "--project", str(fixture.parent), "--format", "json",
+    ])
     assert "build.plan-board-yaml-unresolved" not in codes(env), env["issues"]
-    # Reached dispatch (empty PATH: the slice is skipped as a missing tool).
+    assert "build.plan-board-yaml-mismatch" not in codes(env), env["issues"]
     assert "build.missing-tool" in codes(env), env["issues"]
-    for issue in env["issues"]:
-        assert "file not found: tests" not in issue["message"], issue
+    assert seen == [fixture.as_posix()]
+
+
+def test_build_root_outside_the_project_args_name_the_written_files(tmp_path, monkeypatch):
+    """tan-cli#1653 through the CLI: every generated file a `-DSB_CONF_FILE` /
+    `-D<image>_EXTRA_CONF_FILE` arg names is one `--materialise` wrote."""
+    sdk, proj, elsewhere = _layout(tmp_path)
+    out = tmp_path / "outside"
+    doc = plan_doc(tokened=True)
+    doc["boardYaml"] = "${PROJECT_ROOT}/board.yaml"
+    doc["sharedArtefacts"] = [{"path": "build/alp_sysbuild.conf", "contents": "SB_CONFIG_X=y\n"}]
+    sl = doc["slices"][0]
+    sl.update(backend="zephyr", buildDir="build/m55_hp-zephyr", appDir="${PROJECT_ROOT}")
+    sl["configArtefacts"] = [{"path": "build/m55_hp-zephyr/alp.conf", "contents": "CONFIG_A=y\n"}]
+    sl["command"] = {"tool": "west", "cwd": "build/m55_hp-zephyr", "args": [
+        "build", "-b", "brd", "${PROJECT_ROOT}", "--sysbuild", "--",
+        "-DSB_CONF_FILE=${PROJECT_ROOT}/build/alp_sysbuild.conf",
+        "-Dproj_EXTRA_CONF_FILE=${PROJECT_ROOT}/build/m55_hp-zephyr/alp.conf",
+    ]}
+    plans: list = []
+    real = build_cmd.materialise_plan
+    monkeypatch.setattr(
+        build_cmd, "materialise_plan", lambda plan, root: (plans.append(plan), real(plan, root))[1]
+    )
+    env = _invoke([
+        "build", "--plan-from", str(write_plan(elsewhere, doc)), "--materialise",
+        "--build-root", str(out), "--sdk-root", str(sdk), "--project", str(proj),
+        "--format", "json",
+    ])
+    assert env["ok"] is True, env
+    named = {
+        m.group(1)
+        for arg in plans[0].slices[0].command.args
+        if (m := re.match(r"^-D(?:SB_CONF_FILE|\w+_EXTRA_CONF_FILE)=(.*)$", arg))
+    }
+    written = {(out / p).as_posix() for p in env["data"]["written"]}
+    assert named == written
+    assert all(Path(p).is_file() for p in named)
+    assert not (proj / "build").exists()
