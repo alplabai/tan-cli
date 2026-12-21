@@ -6,7 +6,9 @@ Reads the `.config` files a build just produced; the comparison is
 """
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+import sys
+import traceback
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from tan.commands.build.manifest import build_dir_overridden
@@ -24,39 +26,42 @@ from tan.envelope import Issue
 
 def _read(path: Path) -> str | None:
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        return path.read_bytes().decode("utf-8", errors="replace")
     except (OSError, ValueError):
         return None
 
 
-def _images(build: Path) -> Iterator[tuple[str | None, bool, Path]]:
+def _images(build: Path) -> list[tuple[str | None, bool, Path]]:
     """`(image, is main app, build dir)`; one unnamed image without sysbuild.
-    Yields nothing for a `domains.yaml` that does not parse."""
+    Empty for a `domains.yaml` that does not parse."""
     if not (build / "domains.yaml").exists():
-        yield None, True, build
-        return
+        return [(None, True, build)]
     parsed = parse_domains(_read(build / "domains.yaml") or "")
-    if parsed is not None:
-        main, images = parsed
-        for name, directory in images.items():
-            yield name, name == main, Path(directory)
+    if parsed is None:
+        return []
+    main, images = parsed
+    return [(name, name == main, Path(directory)) for name, directory in images.items()]
 
 
 def _slice_issues(sl: Slice, outcome, defines: Sequence[str], build_root: Path) -> list[Issue]:
     issues: list[Issue] = []
-    for image, main_app, directory in _images(build_root / (sl.command.cwd or "") / "build"):
+    images = _images(build_root / (sl.command.cwd or "") / "build")
+    # The output does not say which image a warning belongs to, so with several
+    # images Kconfig's reason is left out rather than given to the wrong one.
+    warnings = outcome.kconfig_warnings if len(images) == 1 else ()
+    for image, main_app, directory in images:
         requested = requested_symbols(defines, image, main_app=main_app)
         text = _read(directory / "zephyr" / ".config") if requested else None
         if text is None:
             continue
         for drop in dropped_defines(requested, parse_dotconfig(text)):
-            deps = unsatisfied_dependencies(drop, outcome.kconfig_drops)
+            deps = unsatisfied_dependencies(drop, warnings)
             message = dropped_define_message(sl.core_id, image, drop, deps)
             issues.append(Issue("build.define-not-applied", "warning", message))
     return issues
 
 
-def dropped_define_issues(
+def _all_issues(
     plan: BuildPlan, outcomes: Sequence, slice_defines: Mapping[str, Sequence[str]], build_root: Path
 ) -> list[Issue]:
     """One warning per dropped symbol, for the slices that built.
@@ -76,3 +81,20 @@ def dropped_define_issues(
         ):
             issues.extend(_slice_issues(sl, outcome, defines, build_root))
     return issues
+
+
+def dropped_define_issues(
+    plan: BuildPlan, outcomes: Sequence, slice_defines: Mapping[str, Sequence[str]], build_root: Path
+) -> list[Issue]:
+    """[`_all_issues`], or nothing when the check itself breaks: a bug here must
+    not fail a good build. The traceback goes to stderr, which is never the
+    envelope channel, so the bug stays visible."""
+    try:
+        return _all_issues(plan, outcomes, slice_defines, build_root)
+    except Exception:  # noqa: BLE001 -- see the docstring
+        print(
+            "note: tan could not check whether Kconfig kept the -D CONFIG_* values "
+            f"(a tan bug; the build is not affected):\n{traceback.format_exc()}",
+            file=sys.stderr,
+        )
+        return []

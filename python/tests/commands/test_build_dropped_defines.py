@@ -34,9 +34,9 @@ def _config(build, text):
     (build / "zephyr" / ".config").write_text(text, encoding="utf-8")
 
 
-def _check(root, defines, *, status="succeeded", **plan_kwargs):
+def _check(root, defines, *, status="succeeded", warnings=(), **plan_kwargs):
     plan = parse_build_plan(_plan_text(**plan_kwargs))
-    outcomes = [SimpleNamespace(status=status, kconfig_drops=()) for _ in plan.slices]
+    outcomes = [SimpleNamespace(status=status, kconfig_warnings=warnings) for _ in plan.slices]
     return dropped_define_issues(plan, outcomes, defines, root)
 
 
@@ -75,7 +75,7 @@ def test_a_non_zephyr_slice_is_not_checked(tmp_path):
     _config(_slice_build(tmp_path), "# CONFIG_LTO is not set\n")
     plan = json.loads(_plan_text())
     plan["slices"][0]["backend"] = "yocto"
-    outcome = SimpleNamespace(status="succeeded", kconfig_drops=())
+    outcome = SimpleNamespace(status="succeeded", kconfig_warnings=())
     defines = {"rtss_he": ["-DCONFIG_LTO=y"]}
     assert dropped_define_issues(parse_build_plan(json.dumps(plan)), [outcome], defines, tmp_path) == []
 
@@ -110,6 +110,44 @@ def test_unparsable_domains_yaml_checks_nothing(tmp_path):
     _config(build, "# CONFIG_LTO is not set\n")
     (build / "domains.yaml").write_text("[", encoding="utf-8")
     assert _check(tmp_path, {"rtss_he": ["-DCONFIG_LTO=y"]}) == []
+
+
+REASON = (
+    "warning: LTO (defined at a:1) was assigned the value 'y' but got the value 'n'. "
+    "Check these unsatisfied dependencies: FOO (=n). See http://docs"
+)
+
+
+@pytest.mark.parametrize("images,shown", [(("app",), True), (("mcuboot", "app"), False)])
+def test_sysbuild_gives_kconfigs_reason_only_when_its_image_is_known(tmp_path, images, shown):
+    """One reason in the output, several images: it may be the other image's."""
+    build = _slice_build(tmp_path)
+    _domains(build, *images)
+    for image in images:
+        _config(build / image, "# CONFIG_LTO is not set\n")
+    defines = ["-DCONFIG_LTO=y", "-Dmcuboot_CONFIG_LTO=y"]
+    issues = _check(tmp_path, {"rtss_he": defines}, warnings=(REASON,))
+    assert len(issues) == len(images)
+    assert all(("FOO (=n)" in i.message) is shown for i in issues)
+
+
+def test_a_numeric_image_name_is_checked(tmp_path):
+    build = _slice_build(tmp_path)
+    _domains(build, "01", default="01")
+    _config(build / "01", "# CONFIG_LTO is not set\n")
+    (issue,) = _check(tmp_path, {"rtss_he": ["-D01_CONFIG_LTO=y"]})
+    assert "image `01`" in issue.message
+
+
+def test_a_bug_in_the_check_is_reported_on_stderr_and_does_not_raise(tmp_path, monkeypatch, capsys):
+    def broken(_text):
+        raise RuntimeError("boom")
+
+    _config(_slice_build(tmp_path), "# CONFIG_LTO is not set\n")
+    monkeypatch.setattr("tan.commands.build.define_check.parse_dotconfig", broken)
+    assert _check(tmp_path, {"rtss_he": ["-DCONFIG_LTO=y"]}) == []
+    captured = capsys.readouterr()
+    assert captured.out == "" and "RuntimeError: boom" in captured.err
 
 
 @pytest.fixture

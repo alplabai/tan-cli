@@ -18,10 +18,7 @@ from dataclasses import dataclass
 _DEFINE = re.compile(r"-D([^:=]+)(?::[A-Za-z]+)?=(.*)", re.DOTALL)
 _SET = re.compile(r"(CONFIG_\w+)=(.*)")
 _NOT_SET = re.compile(r"# (CONFIG_\w+) is not set")
-_KCONFIG_DROP = re.compile(
-    r"warning: (?P<name>\w+) \(.*?was assigned the value '(?P<asked>.*?)' but got the value"
-    r" '.*?'\.(?: Check these unsatisfied dependencies: (?P<deps>.*?)\. See http)?"
-)
+_ASSIGNED = ") was assigned the value '"
 #: Longest Kconfig warning paragraph kept, in lines.
 _MAX_PARAGRAPH = 200
 
@@ -46,8 +43,9 @@ class KconfigDrop:
 def parse_dotconfig(text: str) -> dict[str, str]:
     """`CONFIG_X` -> value as spelled; `# CONFIG_X is not set` reads as `n`."""
     out: dict[str, str] = {}
-    for raw in text.splitlines():
-        line = raw.strip()
+    # Not `splitlines()`: a string value may hold U+2028, U+0085 or a form feed.
+    for raw in text.split("\n"):
+        line = raw.removesuffix("\r")
         if m := _SET.fullmatch(line):
             out[m.group(1)] = m.group(2)
         elif m := _NOT_SET.fullmatch(line):
@@ -60,12 +58,14 @@ def parse_domains(domains_yaml: str) -> tuple[str, dict[str, str]] | None:
     import yaml  # noqa: PLC0415 -- `import tan.cli` must not pay for it (tan-cli#810)
 
     try:
-        doc = yaml.safe_load(domains_yaml)
+        # BaseLoader: every scalar stays text, so an image named `01` keeps its name.
+        doc = yaml.load(domains_yaml, Loader=yaml.BaseLoader)
         images = {d["name"]: d["build_dir"] for d in doc["domains"]}
-        default = str(doc["default"])
-    except (yaml.YAMLError, KeyError, TypeError):
+        default = doc["default"]
+    except (yaml.YAMLError, KeyError, TypeError, ValueError):
         return None
-    if default not in images or not all(isinstance(v, str) for kv in images.items() for v in kv):
+    texts = (default, *images, *images.values())
+    if not all(isinstance(t, str) for t in texts) or default not in images:
         return None
     return default, images
 
@@ -136,11 +136,12 @@ class KconfigDropWatcher:
     """Collects Kconfig's dropped-assignment warnings from a build's output.
 
     `kconfig.py` wraps each warning at 100 columns and ends it with a blank
-    line, so lines are joined back into a paragraph before matching."""
+    line, so lines are joined back into one text. Parsing is left to
+    [`parse_kconfig_drop`]: this runs inside the build's output loop."""
 
     def __init__(self) -> None:
         self._paragraph: list[str] = []
-        self._drops: list[KconfigDrop] = []
+        self._warnings: list[str] = []
 
     def feed(self, line: str) -> None:
         text = line.strip()
@@ -153,21 +154,39 @@ class KconfigDropWatcher:
             self._paragraph.append(text)
 
     def _flush(self) -> None:
-        if self._paragraph and (m := _KCONFIG_DROP.match(" ".join(self._paragraph))):
-            self._drops.append(KconfigDrop(f"CONFIG_{m['name']}", m["asked"], m["deps"]))
+        text = " ".join(self._paragraph)
+        if _ASSIGNED in text:
+            self._warnings.append(text)
         self._paragraph = []
 
-    def drops(self) -> tuple[KconfigDrop, ...]:
+    def warnings(self) -> tuple[str, ...]:
         self._flush()
-        return tuple(self._drops)
+        return tuple(self._warnings)
 
 
-def unsatisfied_dependencies(drop: DroppedDefine, seen: Iterable[KconfigDrop]) -> str | None:
-    """Kconfig's own dependency text for `drop`. None when it printed none, or
-    when two sysbuild images printed different ones: the output does not say
-    which image a warning belongs to."""
+def parse_kconfig_drop(warning: str) -> KconfigDrop | None:
+    """`warning: X (defined at ...) was assigned the value 'y' but got the value
+    'n'. Check these unsatisfied dependencies: <deps>. See http...`. Split on the
+    fixed phrases in order, not by regex: this text can be long, and a
+    backtracking pattern is quadratic or worse on it."""
+    name, _, rest = warning.removeprefix("warning: ").partition(" (")
+    _, assigned, rest = rest.partition(_ASSIGNED)
+    asked, got, rest = rest.partition("' but got the value '")
+    if not (name and assigned and got):
+        return None
+    _, _, rest = rest.partition("'. Check these unsatisfied dependencies: ")
+    deps, see, _ = rest.partition(". See http")
+    return KconfigDrop(f"CONFIG_{name}", asked, deps if see else None)
+
+
+def unsatisfied_dependencies(drop: DroppedDefine, warnings: Iterable[str]) -> str | None:
+    """Kconfig's own dependency text for `drop`, out of ONE image's configure
+    output. None when it printed none, or more than one different text."""
     asked, _ = _unquote(drop.requested)
-    texts = {k.deps for k in seen if k.symbol == drop.symbol and same_value(asked, k.asked)}
+    seen = (parse_kconfig_drop(w) for w in warnings)
+    texts = {
+        k.deps for k in seen if k and k.symbol == drop.symbol and same_value(asked, k.asked)
+    }
     return texts.pop() if len(texts) == 1 else None
 
 

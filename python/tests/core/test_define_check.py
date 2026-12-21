@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """`tan.core.define_check`: requested `-D CONFIG_*` vs the final `.config` (tan-cli#1649)."""
+import time
+
 import pytest
 
 from tan.core.define_check import (
@@ -9,6 +11,7 @@ from tan.core.define_check import (
     dropped_defines,
     parse_domains,
     parse_dotconfig,
+    parse_kconfig_drop,
     requested_symbols,
     same_value,
     unsatisfied_dependencies,
@@ -28,11 +31,11 @@ Parsing Kconfig
 """
 
 
-def _drops(text):
+def _warnings(text):
     watcher = KconfigDropWatcher()
     for line in text.splitlines():
         watcher.feed(line)
-    return watcher.drops()
+    return watcher.warnings()
 
 
 def test_parse_dotconfig_spellings():
@@ -119,10 +122,10 @@ def test_parse_domains():
 
 @pytest.mark.parametrize(
     "text",
-    ["", "[", "- a", "default: app\ndomains: []\n", "default: app\ndomains:\n  - name: app\n",
+    ["", "[", "- a", "default: app\ndomains:\n  - {name: [2001-99-99], build_dir: /b}\n", "default: app\ndomains: []\n", "default: app\ndomains:\n  - name: app\n",
      "default: [a]\ndomains:\n  - {name: a, build_dir: /b}\n",
      "default: a\ndomains:\n  - {name: [a], build_dir: /b}\n",
-     "default: a\ndomains:\n  - {name: a, build_dir: 3}\n"],
+     "default: a\ndomains:\n  - {name: a, build_dir: [3]}\n"],
 )
 def test_parse_domains_refuses_another_shape(text):
     assert parse_domains(text) is None
@@ -130,7 +133,7 @@ def test_parse_domains_refuses_another_shape(text):
 
 def test_kconfig_text_is_unwrapped_from_real_output():
     drop = DroppedDefine("CONFIG_LTO", "CONFIG_LTO", "y", None)
-    deps = unsatisfied_dependencies(drop, _drops(KCONFIG_OUTPUT))
+    deps = unsatisfied_dependencies(drop, _warnings(KCONFIG_OUTPUT))
     assert deps == "(!NATIVE_LIBRARY) (=n)"
     message = dropped_define_message("m55_he", None, drop, deps)
     for part in ("`m55_he`", "`-D CONFIG_LTO=y`", "no `CONFIG_LTO`", "(!NATIVE_LIBRARY) (=n)"):
@@ -143,7 +146,8 @@ def test_kconfig_text_of_the_issue_report():
         "Check these unsatisfied dependencies: (!(GEN_ISR_TABLES || GEN_IRQ_VECTOR_TABLE) || "
         "ISR_TABLES_LOCAL_DECLARATION) (=n). See http://x"
     )
-    (drop,) = _drops(text)  # no blank line after it: flushed at the end of the output
+    (warning,) = _warnings(text)  # no blank line after it: flushed at the end of the output
+    drop = parse_kconfig_drop(warning)
     assert drop.deps == (
         "(!(GEN_ISR_TABLES || GEN_IRQ_VECTOR_TABLE) || ISR_TABLES_LOCAL_DECLARATION) (=n)"
     )
@@ -153,17 +157,17 @@ def test_kconfig_text_missing_other_value_or_ambiguous():
     drop = DroppedDefine("CONFIG_LTO", "CONFIG_LTO", "y", "n")
     assert unsatisfied_dependencies(drop, ()) is None
     other = KCONFIG_OUTPUT.replace("value 'y'", "value 'm'")
-    assert unsatisfied_dependencies(drop, _drops(other)) is None
+    assert unsatisfied_dependencies(drop, _warnings(other)) is None
     no_deps = KCONFIG_OUTPUT.replace("Check\nthese unsatisfied dependencies: (!NATIVE_LIBRARY) (=n). ", "")
-    assert len(_drops(no_deps)) == 1 and unsatisfied_dependencies(drop, _drops(no_deps)) is None
-    # Two sysbuild images, two different reasons: the output cannot say whose is whose.
+    assert len(_warnings(no_deps)) == 1 and unsatisfied_dependencies(drop, _warnings(no_deps)) is None
+    # Two different reasons for one symbol: neither can be picked.
     two = KCONFIG_OUTPUT + KCONFIG_OUTPUT.replace("NATIVE_LIBRARY", "OTHER")
-    assert unsatisfied_dependencies(drop, _drops(two)) is None
-    assert unsatisfied_dependencies(drop, _drops(KCONFIG_OUTPUT * 2)) == "(!NATIVE_LIBRARY) (=n)"
+    assert unsatisfied_dependencies(drop, _warnings(two)) is None
+    assert unsatisfied_dependencies(drop, _warnings(KCONFIG_OUTPUT * 2)) == "(!NATIVE_LIBRARY) (=n)"
 
 
 def test_unrelated_warnings_are_ignored():
-    assert _drops("warning: unused variable 'x'\n  int x;\nwarning: y\n\nLTO\n") == ()
+    assert _warnings("warning: unused variable 'x'\n  int x;\nwarning: y\n\nLTO\n") == ()
 
 
 def test_message_names_the_image_and_the_value_it_got():
@@ -171,3 +175,30 @@ def test_message_names_the_image_and_the_value_it_got():
     message = dropped_define_message("m55_he", "mcuboot", drop, None)
     assert "image `mcuboot`" in message and "`-D mcuboot_CONFIG_A=5`" in message
     assert "`CONFIG_A=4`" in message and "Kconfig" not in message
+
+
+@pytest.mark.parametrize("name", ["01", "1e3", "on", "2001-99-99"])
+def test_an_image_name_stays_text(name):
+    """YAML would read `01` as 1, `on` as true, and raise ValueError on the date."""
+    text = f"default: {name}\ndomains:\n  - name: {name}\n    build_dir: /b\n"
+    assert parse_domains(text) == (name, {name: "/b"})
+
+
+def test_a_warning_repeating_the_phrases_parses_quickly():
+    phrase = "LTO (defined at a:1) was assigned the value 'y' but got the value 'n'. "
+    text = "warning: " + phrase * 20_000
+    start = time.perf_counter()
+    (warning,) = _warnings(text)
+    drop = parse_kconfig_drop(warning)
+    unfinished = parse_kconfig_drop("warning: LTO (" + ") was assigned the value 'y " * 20_000)
+    assert time.perf_counter() - start < 2.0
+    assert (drop.symbol, drop.asked, drop.deps) == ("CONFIG_LTO", "y", None)
+    assert unfinished is None
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u0085", "\x0c", "\x1e"])
+def test_only_a_newline_ends_a_config_line(char):
+    value = f'"a{char}b"'
+    config = parse_dotconfig(f"CONFIG_S={value}\r\nCONFIG_A=y\n")
+    assert config == {"CONFIG_S": value, "CONFIG_A": "y"}
+    assert dropped_defines(requested_symbols([f"-DCONFIG_S={value}"]), config) == []

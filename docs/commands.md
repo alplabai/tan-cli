@@ -144,7 +144,9 @@ Kconfig drops a symbol whose dependencies are not met; the build still succeeds
 (`ok: true`, exit 0), and the warning `build.define-not-applied` names the core,
 the requested value and the value it got. It adds Kconfig's unsatisfied
 dependencies when this run's configure printed them; a rebuild that reuses the
-existing `.config` does not print them again. In a sysbuild project a plain
+existing `.config` does not print them again, and a sysbuild project with several
+images leaves them out, because the output does not say which image they belong
+to. In a sysbuild project a plain
 `CONFIG_X` is checked in the main application's `.config`, and
 `<image>_CONFIG_X` (for example `mcuboot_CONFIG_X`) in that image's. Not checked:
 `SB_CONFIG_*`, a prefix that names no image, a slice that failed to build, and a

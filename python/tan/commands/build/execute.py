@@ -98,7 +98,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tan.commands.build.user_defines_wipe import reconcile_user_defines, stamp_user_defines
-from tan.core.define_check import KconfigDrop, KconfigDropWatcher
+from tan.core.define_check import KconfigDropWatcher
 from tan.core.user_defines import insert_after_dashdash
 from tan.commands.build.configure_inputs import (
     discover_configure_inputs,
@@ -269,7 +269,7 @@ class SliceOutcome:
     manifest_message: str | None = None
     #: Kconfig warnings about assignments it dropped, from this run's output
     #: (tan-cli#1649).
-    kconfig_drops: tuple[KconfigDrop, ...] = ()
+    kconfig_warnings: tuple[str, ...] = ()
 
 
 def _skip_or_fail(
@@ -1785,7 +1785,7 @@ def execute_slices(
                 slice_build_dir,
                 resolved_tool=outcome_resolved_tool,
                 manifest_message=manifest_message,
-                kconfig_drops=kconfig_watcher.drops(),
+                kconfig_warnings=kconfig_watcher.warnings(),
             )
         )
 
