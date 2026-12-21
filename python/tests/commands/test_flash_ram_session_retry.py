@@ -17,6 +17,12 @@ import pytest
 
 from tan.commands import flash_cmd
 from tan.core.jlink_probe import JLinkProbe
+from tests.core.jlink_crash_transcripts import (
+    CONNECTED_BANNER,
+    POST_TARGET_CRASH,
+    PRE_TARGET_CRASH,
+    PRE_TARGET_CRASH_STDERR,
+)
 from tests.commands.test_flash_ram import (
     SERIAL,
     FakeJlink,
@@ -41,9 +47,10 @@ class ScriptedJlink(FakeJlink):
     """`FakeJlink` whose preflight and core-check answers are `(stdout, rc)` queues; the
     last answer repeats once the queue runs out."""
 
-    def __init__(self, monkeypatch, *, preflight=(), check=(), **kw):
+    def __init__(self, monkeypatch, *, preflight=(), check=(), load=(), read=(), **kw):
         super().__init__(monkeypatch, **kw)
         self.preflight, self.check = list(preflight), list(check)
+        self.load, self.read = list(load), list(read)
 
     @staticmethod
     def _next(queue):
@@ -52,12 +59,14 @@ class ScriptedJlink(FakeJlink):
     def _spawn(self, argv, script, capture, timeout, venv_bin=None, workspace=None,
                executable=None, **kw):
         kind = self.kind(script)
-        queue = {"preflight": self.preflight, "check": self.check}.get(kind)
-        if not queue:
+        queue = {"preflight": self.preflight, "check": self.check, "load": self.load,
+                 "read": self.read}.get(kind)
+        answer = self._next(queue) if queue else None
+        if answer is None:  # unscripted, or `None` in the queue: the stock answer
             return super()._spawn(argv, script, capture, timeout, venv_bin, workspace, executable, **kw)
         self.scripts.append(script)
         self.exes.append(executable)
-        out, rc = self._next(queue)
+        out, rc = answer
         return flash_cmd._Outcome(success=rc == 0, stdout=out, returncode=rc)
 
 
@@ -239,7 +248,7 @@ def test_a_crashed_core_check_that_named_the_hp_is_hp_evidence(tmp_path, monkeyp
         assert data["entries"][0]["jlink"]["attachedCore"]["apAddr"] == "0x00200000"
         assert check["attempts"] == [{
             "attempt": 1, "rc": 139, "verdict": "unreadable", "apAddr": "0x00200000",
-            "sessionError": check["attempts"][0]["sessionError"],
+            "sessionError": check["attempts"][0]["sessionError"], "crashStage": "after-target",
         }]
 
 
@@ -261,6 +270,91 @@ def test_a_failed_load_is_never_retried(tmp_path, monkeypatch):
     rc, _data, issues, _l, _s = _run(tmp_path)
     assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
     assert _kinds(jl).count("load") == 1
+
+
+# ── tan-cli#1639: a crash before any target access (the bench's V9.74 segfault) ──
+
+PRE_CRASH = PRE_TARGET_CRASH + PRE_TARGET_CRASH_STDERR
+POST_CRASH = POST_TARGET_CRASH + PRE_TARGET_CRASH_STDERR
+
+
+@pytest.mark.parametrize("place", [None, "e1m-aen-evk-01"])
+def test_a_pre_target_preflight_crash_is_retried_and_passes_on_attempt_2(tmp_path, monkeypatch, place):
+    """Under the wrapper too: it refuses to retry a script holding `device`/`connect`."""
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    if place:
+        monkeypatch.setenv("JLINK_RUN_PLACE", place)
+    jl = ScriptedJlink(monkeypatch, preflight=[(PRE_CRASH, 139), (CONNECTED_BANNER, 0)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    assert _kinds(jl) == ["preflight", "preflight", "check", "load"]
+    jlink = data["entries"][0]["jlink"]
+    assert jlink["preflightAttempts"] == 2
+    assert jlink["preTargetCrashRetries"] == [{"session": "preflight", "attempt": 1, "rc": 139}]
+    (failed,) = jlink["failedSessions"]
+    assert failed["crashStage"] == "before-target"
+    with open(failed["transcriptPath"], encoding="utf-8") as fh:
+        assert "S/N: 600000000" in fh.read()
+    assert "crash" not in jlink
+    warning = next(i for i in issues if i.code == "flash.ram-session-retried")
+    assert "while opening the emulator" in warning.message
+
+
+def test_a_pre_target_preflight_crash_on_every_attempt_reports_the_crash(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    monkeypatch.setenv("JLINK_RUN_PLACE", "e1m-aen-evk-01")
+    jl = ScriptedJlink(monkeypatch, preflight=[(PRE_CRASH, 139)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.jlink-crashed"
+    assert _kinds(jl) == ["preflight"] * 3  # bounded; nothing checked or loaded
+    entry = data["entries"][0]
+    message = entry["message"]
+    assert "rc=139" in message and "before any target command ran" in message
+    assert "SW-DP IDR" not in message and "SWD wiring" not in message
+    last = entry["jlink"]["failedSessions"][-1]["transcriptPath"]
+    assert f"J-Link transcript: {last}" in message
+    assert entry["jlink"]["crash"] == {
+        "session": "preflight", "rc": 139, "stage": "before-target", "attempts": 3,
+        "transcriptPath": last,
+    }
+    assert len(entry["jlink"]["preTargetCrashRetries"]) == 2
+
+
+def test_under_the_wrapper_a_post_target_preflight_crash_is_not_retried_by_tan(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    monkeypatch.setenv("JLINK_RUN_PLACE", "e1m-aen-evk-01")
+    jl = ScriptedJlink(monkeypatch, preflight=[(POST_CRASH, 139), (CONNECTED_BANNER, 0)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _kinds(jl) == ["preflight"]
+    assert _codes(issues)[0] == "flash.jlink-crashed"
+    entry = data["entries"][0]
+    assert "after the session reached the target" in entry["message"]
+    assert entry["jlink"]["crash"]["stage"] == "after-target"
+    assert "preTargetCrashRetries" not in entry["jlink"]
+
+
+def test_a_pre_target_load_crash_is_retried(tmp_path, monkeypatch):
+    """Nothing reached the target, so even the load (a write) may run again."""
+    _setup(tmp_path, monkeypatch)
+    jl = ScriptedJlink(monkeypatch, load=[(PRE_CRASH, 139), None])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    assert _kinds(jl) == ["check", "load", "load"]
+    jlink = data["entries"][0]["jlink"]
+    assert jlink["preTargetCrashRetries"] == [{"session": "load", "attempt": 1, "rc": 139}]
+    assert jlink["retriedSessions"] == ["load"]
+
+
+@pytest.mark.parametrize("place", [None, "e1m-aen-evk-01"])
+def test_a_load_that_crashed_after_reaching_the_target_is_never_retried(tmp_path, monkeypatch, place):
+    _setup(tmp_path, monkeypatch)
+    if place:
+        monkeypatch.setenv("JLINK_RUN_PLACE", place)
+    jl = ScriptedJlink(monkeypatch, load=[(POST_CRASH, 139), None])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    assert _kinds(jl).count("load") == 1
+    assert "preTargetCrashRetries" not in data["entries"][0]["jlink"]
 
 
 # ── tan-cli#1640: the refusal's wording ─────────────────────────────────────

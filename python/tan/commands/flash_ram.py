@@ -62,8 +62,10 @@ from tan.core.console_verdict import console_result
 from tan.commands.flash_ram_sessions import (
     check_summary,
     core_check_attempts,
+    crash_code,
     preflight,
     retried_warning,
+    retry_pre_target,
     transcript_note,
 )
 from tan.core.jlink_binary import resolve_jlink
@@ -460,7 +462,7 @@ def _run_ram_entry(
     refusal, facts = preflight(report, ctx, entry_id, elf_path, flash_args, guard, exe, target)
     if refusal is not None:
         tripped = guard is not None and guard.tripped == refusal
-        return fail(refusal, None, probe_refusal=guard.tripped_code if tripped else None)
+        return fail(refusal, crash_code(report), probe_refusal=guard.tripped_code if tripped else None)
     report["jlink"].update({"dpidr": facts.get("dpidr"), "dpidrSource": "preflight" if facts else "none"})
     report["jlink"]["attachedCore"] = None
 
@@ -520,7 +522,7 @@ def _run_ram_entry(
     # ── load + go ──
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=load)
     started = time.monotonic()
-    outcome = _session(
+    outcome = retry_pre_target(report, ctx, entry_id, "load", load, lambda: _session(
         report, "load", plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
         timeout_s=(
             max(fc._FLASH_TIMEOUT_S, ram_watch.session_timeout_s(watches, watch_ms))
@@ -529,7 +531,7 @@ def _run_ram_entry(
             if hold_ms
             else None
         ),
-    )
+    ))
     spawn_ms = int(round((time.monotonic() - started) * 1000))
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
     _save_transcript(ctx, entry_id, report, load, outcome)
@@ -606,10 +608,10 @@ def _run_ram_entry(
         else:
             if not watches and not hold:  # a watch/hold session already ran the whole --wait window
                 time.sleep(max(ctx.ram_wait, 0.0))
-            read = _session(
+            read = retry_pre_target(report, ctx, entry_id, "consoleRead", read_script(pre, *console), lambda: _session(
                 report, "consoleRead", FlashPlan(argv=argv, ok_message="", jlink_script=read_script(pre, *console)),
                 True, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
-            )
+            ))
             if guard is not None and guard.tripped:
                 return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
             bad = None if read.success else (fc._capture_tail(read) or "J-Link failed")

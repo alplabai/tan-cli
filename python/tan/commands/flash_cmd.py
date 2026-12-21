@@ -5082,6 +5082,8 @@ def _run(
                 issues.append(Issue("flash.ram-failed", "error", entry.message))
             elif entry.issue_code == "flash.ram-console-result-fail":
                 issues.append(Issue("flash.ram-console-result-fail", "error", entry.message))
+            elif entry.issue_code == "flash.jlink-crashed":
+                issues.append(Issue("flash.jlink-crashed", "error", entry.message))
             elif entry.issue_code == "flash.raw-invalid":
                 issues.append(Issue("flash.raw-invalid", "error", entry.message))
             elif entry.issue_code == "flash.raw-reservation-required":

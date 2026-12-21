@@ -6,7 +6,10 @@ Which failure is worth a retry is `tan.core.ram_preflight`'s decision; this modu
 the attempts and writes each failed one to
 `<build>/flash-logs/ram_run-<core>-<session>-<UTC>.log`, the directory the load
 transcript already uses. `data.entries[].jlink.failedSessions[]` lists them, and a
-refusal names the last one. The load session writes ITCM and never comes here."""
+refusal names the last one. The load session writes ITCM and comes here only through
+`retry_pre_target`: it (and the console read) is run again only when JLinkExe crashed
+while opening the emulator, before any target command (`tan.core.jlink_crash`). A last
+attempt that crashed is refused as `flash.jlink-crashed` (`crash_message`)."""
 from __future__ import annotations
 
 import os
@@ -15,12 +18,20 @@ import time
 from typing import Any, Callable, TypeVar
 
 from tan.commands import flash_cmd as fc
+from tan.core.dp_id import _dp_id_reported
 from tan.core.flash_plan import (
     FLOW_D_METHOD,
     FlashInputs,
     FlashPlan,
     FlashPlanError,
     flow_d_preflight_script,
+)
+from tan.core.jlink_crash import (
+    BEFORE_TARGET,
+    crash_refusal,
+    crash_stage,
+    crashed_before_target,
+    last_attempt_crashed,
 )
 from tan.core.ram_preflight import (
     READ_ONLY_ATTEMPTS,
@@ -36,6 +47,10 @@ T = TypeVar("T")
 
 #: The `method` prefix of every `--ram` log file (`flash_ram.METHOD`).
 _METHOD = "ram_run"
+#: The sessions that write nothing on the target.
+_READ_ONLY = ("preflight", "coreCheck", "consoleRead")
+#: tan-cli#1639: the last attempt of a session JLinkExe crashed in.
+CODE_JLINK_CRASHED = "flash.jlink-crashed"
 
 
 def save_session(ctx: Any, entry_id: str, label: str, script: str, outcome: Any) -> dict[str, Any]:
@@ -81,10 +96,16 @@ def read_only(
         if outcome is None:
             continue
         text = script() if callable(script) else script
+        stage = crash_stage(_text(outcome), outcome.returncode)
         jlink.setdefault("failedSessions", []).append(
-            {"session": label, "attempt": n, "attempts": len(results),
+            {"session": label, "attempt": n, "attempts": len(results), "crashStage": stage,
              **save_session(ctx, entry_id, label, text, outcome)}
         )
+        if stage == BEFORE_TARGET and n < len(results):
+            # tan-cli#1639: tan itself retried a crash that touched no target.
+            jlink.setdefault("preTargetCrashRetries", []).append(
+                {"session": label, "attempt": n, "rc": outcome.returncode}
+            )
     if len(results) > 1 and failed(results[-1]) is None:
         jlink.setdefault("retriedSessions", []).append(label)
     return results
@@ -112,10 +133,18 @@ def retried_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     if not retried:
         return None
     paths = [s.get("transcriptPath") for s in jlink.get("failedSessions", ()) if s["session"] in retried]
+    early = sorted({r["session"] for r in jlink.get("preTargetCrashRetries", ())})
+    parts = [f"the read-only {s} session writes nothing" for s in retried if s in _READ_ONLY]
+    if early:
+        parts.append(
+            f"JLinkExe crashed in {', '.join(early)} while opening the emulator, before "
+            "any target command, so that attempt touched nothing"
+        )
+    why = "; ".join(parts) + ", so the retry cannot change the board"
     return (
-        f"{entry_id}: the read-only {', '.join(retried)} session failed and passed on a retry "
-        "(nothing is written in it, so the retry cannot change the board); the failed "
-        f"attempts' J-Link transcripts: {', '.join(p or 'not saved' for p in paths)}"
+        f"{entry_id}: the {', '.join(retried)} session failed and passed on a retry "
+        f"({why}); the failed attempts' J-Link transcripts: "
+        f"{', '.join(p or 'not saved' for p in paths)}"
     )
 
 
@@ -137,11 +166,10 @@ def preflight(
     report: dict[str, Any], ctx: Any, entry_id: str, elf_path: str, flash_args: Any,
     guard: Any, exe: Any, target: Any,
 ) -> tuple[str | None, dict[str, Any]]:
-    """The read-only DPIDR preflight, retried per `preflight_retryable` (tan-cli#1639; under
-    the board-farm wrapper its crashes are the wrapper's to retry), and worded for a
-    RAM-run and the probe selector in use (tan-cli#1640; the manifest's own
-    `jlink_serial`, not the one `--probe-usb-path` resolved to). Returns
-    `(refusal or None, facts)`; a refusal after a spawn names its transcript."""
+    """The read-only DPIDR preflight, retried per `preflight_retryable` (tan-cli#1639) and
+    worded for a RAM-run and the probe selector in use (tan-cli#1640, `_wording`).
+    `(refusal or None, facts)`; a refusal after a spawn names its transcript, and a
+    crashed last attempt is refused by `crash_message`."""
     inputs = FlashInputs(
         artefact=elf_path, flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
         dry_run=False, force_confirm=ctx.force_confirm,
@@ -181,8 +209,49 @@ def preflight(
     report["jlink"]["preflightAttempts"] = len(spawns)
     report["jlink"]["crashRetriesBy"] = "wrapper" if wrapped else "tan"
     if refusal is not None and outcome is not None:
-        refusal += transcript_note(report, "preflight")
+        crash = crash_message(report, "preflight", outcome, len(spawns))
+        refusal = crash or refusal + transcript_note(report, "preflight")
     return refusal, facts
+
+
+def crash_message(report: dict[str, Any], label: str, outcome: Any, attempts: int) -> str | None:
+    """The `flash.jlink-crashed` refusal when the last attempt of `label` crashed, and
+    `jlink.crash` set to its facts; `None` otherwise. A banner that names a SW-DP ID keeps
+    its wrong-board refusal (another board answered before the crash)."""
+    text = _text(outcome)
+    if not last_attempt_crashed(outcome.returncode) or _dp_id_reported(text):
+        return None
+    stage = crash_stage(text, outcome.returncode)
+    kept = [s for s in report["jlink"].get("failedSessions", ()) if s["session"] == label]
+    path = kept[-1].get("transcriptPath") if kept else None
+    report["jlink"]["crash"] = {
+        "session": label, "rc": outcome.returncode, "stage": stage, "attempts": attempts,
+        "transcriptPath": path,
+    }
+    return crash_refusal(label, outcome.returncode, stage, attempts, path)
+
+
+def crash_code(report: dict[str, Any]) -> str | None:
+    """`flash.jlink-crashed` when `crash_message` decided the refusal, else `None`."""
+    return CODE_JLINK_CRASHED if (report.get("jlink") or {}).get("crash") else None
+
+
+def retry_pre_target(
+    report: dict[str, Any], ctx: Any, entry_id: str, label: str, script: str,
+    run: Callable[[], Any],
+) -> Any:
+    """Run a session that is not read-only (the load) or whose result is not otherwise
+    retried (the console read), again only when JLinkExe crashed before any target
+    command (tan-cli#1639); the last attempt's outcome. A crash after the target was
+    reached is never retried here."""
+
+    def pre_target(outcome: Any) -> Any:
+        return outcome if crashed_before_target(_text(outcome), outcome.returncode) else None
+
+    return read_only(
+        report, ctx, entry_id, label, script, run, lambda o: pre_target(o) is not None,
+        pre_target,
+    )[-1]
 
 
 def core_check_attempts(
@@ -216,7 +285,8 @@ def check_summary(
     """`(verdict, evidence, session error or None, transcript, attempts)` of the core
     check: the last attempt decides, except that an HP access port named by ANY attempt
     (a crashed one included) makes it `hp`, which `--assume-he` never overrides.
-    `attempts` is every attempt's rc, verdict, access port and session error."""
+    `attempts` is every attempt's rc, verdict, access port, session error and crash stage
+    (`before-target`, `after-target`, or `None` when it did not crash)."""
     rows, attempts = [], []
     for n, outcome in enumerate(checks, 1):
         text = _text(outcome)
@@ -225,7 +295,8 @@ def check_summary(
         verdict, evidence = ("unreadable", {}) if bad else core_check(text)
         rows.append((verdict, evidence, bad, text))
         attempts.append({"attempt": n, "rc": outcome.returncode, "verdict": verdict,
-                         "apAddr": (attached_core(text) or {}).get("apAddr"), "sessionError": bad})
+                         "apAddr": (attached_core(text) or {}).get("apAddr"), "sessionError": bad,
+                         "crashStage": crash_stage(text, outcome.returncode)})
     verdict, evidence, bad, text = rows[-1]
     hp = [r[3] for r in rows if ap_verdict(attached_core(r[3])) == "hp"]
     if hp and verdict not in ("hp", "conflict-hp"):

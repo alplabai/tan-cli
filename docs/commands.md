@@ -146,11 +146,30 @@ set, tan runs through the board-farm J-Link wrapper. The wrapper retries only JL
 crashes (SIGSEGV rc 139, SIGABRT rc 134) of an invocation it classes read-only, up to 3
 times, and exits 7 when every attempt crashed; it classes the preflight read-only and
 the core check not. So under the wrapper tan does not retry a preflight crash
-(`jlink.crashRetriesBy: wrapper`), but still retries the preflight's re-enumerating and
+after target access (`jlink.crashRetriesBy: wrapper`), but still retries the preflight's re-enumerating and
 exit-0 unrecognised-banner cases, which the wrapper does not, and still retries a core
 check crash. `jlink.preflightAttempts` is the number of preflight sessions tan ran (0
-when no preflight is armed). The load writes ITCM and is never retried. Every failed attempt's transcript is
-kept as `<build>/flash-logs/ram_run-<core>-<preflight|coreCheck>-<UTC>.log` and listed
+when no preflight is armed). The load writes ITCM and is never retried once it reached
+the target.
+
+A JLinkExe crash that never reached the target is tan's to retry in every session
+kind (the preflight, the core check, the load and the console read), under the wrapper
+too, which refuses to retry a script holding `device`/`connect`. tan places a crash
+there only when the transcript shows JLinkExe processing the script, every echoed
+command just opens the emulator (`exec DisableAutoUpdateFW`, `SelectEmuBySN`, `USB`), and
+no line shows target access (`Connecting to target`, a SW-DP ID, an access port, a
+`Device "..." selected` line); the bench's JLinkExe V9.74 segfault right after the
+`S/N:` line is that case. A crash tan cannot place counts as after the target. Each such
+retry is listed in `jlink.preTargetCrashRetries[]`, and every failed attempt in
+`jlink.failedSessions[]` and `ram.coreCheck.attempts[]` carries `crashStage`
+(`before-target`, `after-target` or `null`). When the preflight's last attempt crashed
+(a signal exit such as rc 139 or 134, or the wrapper's 7) and named no SW-DP ID, the run
+fails with `flash.jlink-crashed`: the message names the rc, before or after target
+access, and the kept transcript, with no wiring advice, and `jlink.crash` carries the
+same facts.
+
+Every failed attempt's transcript is
+kept as `<build>/flash-logs/ram_run-<core>-<session>-<UTC>.log` and listed
 in `jlink.failedSessions[]`. A refusal names the last transcript, and a run that passed
 only on a retry warns with `flash.ram-session-retried`.
 
