@@ -10,9 +10,10 @@ alp.conf, an absent field emits nothing, and an invalid value is refused
 core, the generated fragment or the app's own prj.conf).
 
 PORTED from alp-sdk `tests/scripts/test_board_build_choices.py` at
-`0d2018149` (alp-sdk#3208, tan-cli#1634): only the imports and `_write_board`
-differ. Needs an alp-sdk checkout at or after alp-sdk#3208 (`ALP_SDK_ROOT`);
-skips without one.
+`023002f0b` (alp-sdk#3208, #3205; tan-cli#1634, #1650): only the imports and
+`_write_board` differ, and `test_zephyr_kconfig_speed_default` stays upstream
+(it evaluates alp-sdk's own zephyr/Kconfig). Needs an alp-sdk checkout at or
+after alp-sdk#3208 (`ALP_SDK_ROOT`); skips without one.
 """
 
 from __future__ import annotations
@@ -152,6 +153,43 @@ def test_optimization_agreeing_with_app_conf_ok(tmp_path: Path) -> None:
     _with_app(tmp_path, "CONFIG_SPEED_OPTIMIZATIONS=y\n")
     live = _live(_conf(tmp_path, _aen_board("build: {optimization: speed}")))
     assert "CONFIG_SPEED_OPTIMIZATIONS=y" in live
+
+
+def test_optimization_absent_leaves_speed_default_to_kconfig(
+        tmp_path: Path) -> None:
+    """alp-sdk#3205: omitted -> no optimisation line; the -O2 default is
+    Kconfig's.
+
+    The alp.conf emits CONFIG_ALP_SDK=y on every Zephyr slice, and alp-sdk's
+    zephyr/Kconfig defaults the COMPILER_OPTIMIZATIONS choice to
+    SPEED_OPTIMIZATIONS for such images, so the slice still builds at -O2.
+    """
+    live = _live(_conf(tmp_path, _aen_board()))
+    assert "CONFIG_ALP_SDK=y" in live
+    assert not [line for line in live if "_OPTIMIZATIONS" in line]
+
+
+def test_size_opt_out_emits_size(tmp_path: Path) -> None:
+    """The documented one-line opt-out: `optimization: size`."""
+    live = _live(_conf(tmp_path, _aen_board("build: {optimization: size}")))
+    assert "CONFIG_SIZE_OPTIMIZATIONS=y" in live
+    assert "CONFIG_SPEED_OPTIMIZATIONS=y" not in live
+
+
+def test_size_opt_out_agrees_with_app_size_pin(tmp_path: Path) -> None:
+    """board.yaml `size` next to a prj.conf size pin is agreement, not a clash."""
+    _with_app(tmp_path, "CONFIG_SIZE_OPTIMIZATIONS=y\n")
+    live = _live(_conf(tmp_path, _aen_board("build: {optimization: size}")))
+    assert live.count("CONFIG_SIZE_OPTIMIZATIONS=y") == 1
+
+
+def test_speed_refused_against_app_size_pin(tmp_path: Path) -> None:
+    """An app kept at -Os (prj.conf) refuses an explicit board.yaml `speed`."""
+    _with_app(tmp_path, "CONFIG_SIZE_OPTIMIZATIONS=y\n")
+    with pytest.raises(OrchestratorError,
+                       match=r"build\.optimization.*SIZE_OPTIMIZATIONS=y "
+                             r"\(same Kconfig choice\)"):
+        _conf(tmp_path, _aen_board("build: {optimization: speed}"))
 
 
 def test_lto_true_brings_local_isr_tables(tmp_path: Path) -> None:

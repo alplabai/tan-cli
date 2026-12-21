@@ -62,7 +62,7 @@ is not. Bytes per mode across the 100 captured boards:
     dts-reservations      353 B/file    substantive
     ipc-contract-h        367 B/file    stub on 99 of 100
     dts-partitions        310 B/file    stub on ALL 100
-    tfm-sysbuild-conf       7 B/file    empty on 98 of 100
+    tfm-conf       7 B/file    empty on 98 of 100
 
 `build-plan` and `system-manifest` carry 996 KB of the fixture's 1.14 MB.
 `dts-partitions` is a stub everywhere because NO example board declares
@@ -128,7 +128,7 @@ _EXTENSION = {
     "dts-reservations": ".dtsi",
     "dts-partitions": ".dtsi",
     "storage-mounts-c": ".c",
-    "tfm-sysbuild-conf": ".conf",
+    "tfm-conf": ".conf",
 }
 
 #: The substitution `capture_planner_oracle.py` applied. A contract between the
@@ -257,7 +257,7 @@ def render(board, mode):
             "dts-reservations": pkg.emit_dts_reservations,
             "dts-partitions": pkg.emit_dts_partitions,
             "storage-mounts-c": pkg.emit_storage_mounts_c,
-            "tfm-sysbuild-conf": pkg.emit_tfm_sysbuild_conf,
+            "tfm-conf": pkg.emit_tfm_conf,
         }[mode]
         return ("ok", emitter(project))
     except Exception as err:

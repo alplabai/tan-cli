@@ -79,10 +79,11 @@ def test_sysbuild_slice_carries_the_image_scoped_extra_conf_file(
 ) -> None:
     z = _zephyr_slice(tmp_path, _V2N_BOOT_MCUBOOT, "board.yaml")
     args = z["command"]["args"]
-    # alp-sdk#3200: every Zephyr slice carries the compiler request; with no
-    # camera shield (which would append `-DSHIELD=` after it) it is last here.
-    assert args[-1] == "-DALP_REQUESTED_COMPILER=gnu"
-    args = args[:-1]
+    # alp-sdk#3200 / #3217: every Zephyr slice carries the compiler request and
+    # the PSA key-slot count (empty when unset); with no
+    # camera shield (which would append `-DSHIELD=` after them) they are last here.
+    assert args[-2:] == ["-DALP_REQUESTED_COMPILER=gnu", "-DALP_PSA_KEY_SLOTS="]
+    args = args[:-2]
 
     assert "--sysbuild" in args
     # The board.yaml-relative key rides as an anchored -D after the conf file.
@@ -107,8 +108,8 @@ def test_non_sysbuild_slice_keeps_the_bare_extra_conf_file(
 ) -> None:
     z = _zephyr_slice(tmp_path, _V2N_NO_BOOT, "board-noboot.yaml")
     args = z["command"]["args"]
-    assert args[-1] == "-DALP_REQUESTED_COMPILER=gnu"
-    args = args[:-1]
+    assert args[-2:] == ["-DALP_REQUESTED_COMPILER=gnu", "-DALP_PSA_KEY_SLOTS="]
+    args = args[:-2]
 
     assert "--sysbuild" not in args
     assert not any(a.startswith("-DSB_CONF_FILE=") for a in args)

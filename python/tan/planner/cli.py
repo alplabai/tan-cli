@@ -41,9 +41,10 @@ from . import (
     emit_kconfig,
     emit_storage_mounts_c,
     emit_system_manifest,
+    emit_tfm_conf,
     load_board_yaml,
 )
-from .buildplan import _shared_artefact, _shared_tfm_conf
+from .buildplan import _shared_artefact
 from .paths import REPO
 from .template import (
     TemplateError,
@@ -59,7 +60,7 @@ if False:  # typing-only; keeps the runtime import graph unchanged
 #: served by `emit_artefact`.
 ORCHESTRATOR_MODES = (
     "system-manifest", "ipc-contract-h", "dts-reservations", "dts-partitions",
-    "storage-mounts-c", "tfm-sysbuild-conf", "build-plan", "kconfig",
+    "storage-mounts-c", "tfm-conf", "build-plan", "kconfig",
 )
 
 #: The rest of `--emit`: `alp_project.py`'s modes, served by `tan.planner_emit`.
@@ -100,8 +101,8 @@ def emit_artefact(project: "BoardProject", mode: str, *, board_yaml: Path,
         # always printed the empty table in that case, so keep it byte-identical.
         return (_shared_artefact(project, "generated/storage_mount_table.c")
                 or emit_storage_mounts_c(project))
-    if mode == "tfm-sysbuild-conf":
-        return _shared_tfm_conf(project)
+    if mode == "tfm-conf":
+        return emit_tfm_conf(project)
     if mode == "build-plan":
         return emit_build_plan(project, board_yaml=board_yaml,
                                build_root=build_root)

@@ -179,13 +179,24 @@ def test_storage_flash_device_resolves_against_the_requested_tree(
 def test_psa_backing_store_resolves_against_the_requested_tree(
         planner, alternate_tree, tmp_path):
     """Stage 5.  No `storage:` block at all, so the reference can only resolve
-    through `resolve_memory_map` -- the call that read the wrong root."""
+    through `resolve_memory_map` -- the call that read the wrong root.
+
+    No PSA backing store is wired to the build (alp-sdk#3217 / #3218), so the
+    load still ends in a refusal; WHICH one tells the two trees apart: the
+    requested tree resolves the reference and refuses it as not wired, the
+    bound tree cannot resolve it at all."""
     board = _board(tmp_path,
                    "security:\n"
                    "  psa:\n"
                    f"    its_storage: {_DEVICE}\n")
-    project = planner.load_board_yaml(board, metadata_root=alternate_tree)
-    assert project.security["psa"]["its_storage"] == _DEVICE
+    with pytest.raises(planner.OrchestratorError) as excinfo:
+        planner.load_board_yaml(board, metadata_root=alternate_tree)
+    msg = str(excinfo.value)
+    assert f"security.psa.its_storage: {_DEVICE}" in msg
+    assert "not wired" in msg
+    assert "does not resolve" not in msg
+    with pytest.raises(planner.OrchestratorError, match="does not resolve"):
+        planner.load_board_yaml(board)
 
 
 def test_the_partition_resolver_reads_the_same_tree_the_loader_did(
