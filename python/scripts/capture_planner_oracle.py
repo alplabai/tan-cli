@@ -71,16 +71,24 @@ USAGE
 for an exported tree (`git archive`) that carries no `.git`. It is recorded in
 PROVENANCE.txt and is the only thing that says which implementation these bytes
 came from.
+
+The new capture is written to a sibling of the output directory and swapped in
+once it is complete (`fixture_swap.py`, tan-cli#1652). A run that fails prints
+an `On disk:` line saying which capture is there. If a sync client such as
+OneDrive keeps the fixture locked for longer than the tool waits, capture
+outside the synced folder with `--out`: see `docs/planner-resync.md`.
 """
 
 from __future__ import annotations
 
 import argparse
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixture_swap import MARKER, FixtureSwap  # noqa: E402
 
 #: The emit modes captured, in the order `test_planner_emit_parity.py` lists
 #: them. Kept as a literal rather than imported from the test so that the
@@ -247,9 +255,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path,
                         default=Path(__file__).resolve().parents[1]
                         / "tests" / "fixtures" / "planner_oracle",
-                        help="fixture root to (re)write")
+                        help="fixture root to (re)write; seed a directory outside the "
+                             "checkout with a copy of the committed fixture first, "
+                             "because the synthetic boards are read from it")
     args = parser.parse_args(argv)
 
+    swap = FixtureSwap(args.out)
+    try:
+        return _capture(args, swap)
+    except OSError as err:
+        swap.abandon()
+        raise SystemExit(
+            f"capture failed: {err}\n{swap.describe()}\n"
+            "If a sync client or another program holds these files, pause it and "
+            "try again, or capture to a directory outside the synced folder with "
+            "--out (docs/planner-resync.md)."
+        ) from err
+    except BaseException:
+        swap.abandon()
+        print(swap.describe(), file=sys.stderr)
+        raise
+
+
+def _capture(args: argparse.Namespace, swap: FixtureSwap) -> int:
     sdk: Path = args.sdk.resolve()
     planner = sdk / "scripts" / "alp_orchestrate" / "__init__.py"
     if not planner.is_file():
@@ -266,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     if not boards:
         raise SystemExit(f"{sdk}/examples has no board.yaml -- nothing to capture.")
 
+    swap.recover()  # before the synthetic boards are read from `--out`
     captured: list[tuple[Path, str]] = []
     errors = 0
     for board in boards:
@@ -293,9 +322,9 @@ def main(argv: list[str] | None = None) -> int:
     # Synthetic boards live in the fixture (tan-cli#1424), not in the SDK's
     # examples/, so the error-contract branch of the regression test never
     # depends on an example alp-sdk may delete. Goldens sit beside the
-    # board.yaml, outside `emits/`, which is rmtree'd below.
+    # board.yaml, outside `emits/`, which is written from scratch below.
     synthetic = args.out / "synthetic"
-    synthetic_captured: list[tuple[Path, str]] = []
+    synthetic_captured: list[tuple[Path, Path, str]] = []
     synthetic_boards = sorted(synthetic.rglob("board.yaml"))
     synthetic_errors = 0
     for board in synthetic_boards:
@@ -310,25 +339,27 @@ def main(argv: list[str] | None = None) -> int:
                     f"carries a {offender} after normalisation."
                 )
             if kind == "ok":
-                target = board.parent / (mode + _EXTENSION[mode])
-                stale = board.parent / (mode + ".error")
+                target = Path(relative) / (mode + _EXTENSION[mode])
+                stale = Path(relative) / (mode + ".error")
             else:
-                target = board.parent / (mode + ".error")
-                stale = board.parent / (mode + _EXTENSION[mode])
+                target = Path(relative) / (mode + ".error")
+                stale = Path(relative) / (mode + _EXTENSION[mode])
                 body = f"{kind}\n{body}"
                 synthetic_errors += 1
-            # A board that flips between refusing and emitting must not leave
-            # the other-suffix golden behind: the test would pick whichever
-            # it found first.
-            stale.unlink(missing_ok=True)
-            synthetic_captured.append((target, body))
-    for target, body in synthetic_captured:
-        with open(target, "w", encoding="utf-8", newline="") as handle:
+            synthetic_captured.append((target, stale, body))
+
+    # Everything is rendered and accepted; only now is anything written, and
+    # until `commit` only to the staging directory.
+    swap.stage(without="emits")
+    for target, stale, body in synthetic_captured:
+        # A board that flips between refusing and emitting must not leave the
+        # other-suffix golden behind: the test would pick whichever it found
+        # first.
+        (swap.staged / stale).unlink(missing_ok=True)
+        with open(swap.staged / target, "w", encoding="utf-8", newline="") as handle:
             handle.write(body)
 
-    emits = args.out / "emits"
-    if emits.exists():
-        shutil.rmtree(emits)
+    emits = swap.staged / "emits"
     for target, body in captured:
         destination = emits / target
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -338,13 +369,13 @@ def main(argv: list[str] | None = None) -> int:
             handle.write(body)
 
     total_bytes = sum(len(b.encode("utf-8")) for _, b in captured)
-    args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "PROVENANCE.txt").write_text(
+    (swap.staged / MARKER).write_text(
         _provenance(ref, sdk, len(boards), len(captured), errors, total_bytes,
                     len(synthetic_boards), len(synthetic_captured),
                     synthetic_errors),
         encoding="utf-8", newline="",
     )
+    swap.commit()
     print(f"captured {len(captured)} emits over {len(boards)} boards "
           f"({errors} error-contract) = {total_bytes:,} B, from alp-sdk {ref}")
     return 0
@@ -378,7 +409,8 @@ the one above unless there is a reason to move -- and run, from `python/`:
 
 An exported tree (`git archive`) has no `.git`, so `--sdk-ref` is required
 there. The tool refuses to write if any emit still carries a host path, a
-timestamp or another volatile value after normalisation.
+timestamp or another volatile value after normalisation. If the fixture stays
+locked (a synced folder on Windows), see `docs/planner-resync.md` for `--out`.
 
 WHEN TO REGENERATE, AND WHAT THE DIFF MEANS. Whenever
 `tests/parity/test_planner_oracle_regression.py` goes red for a change you

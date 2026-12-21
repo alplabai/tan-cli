@@ -90,3 +90,7 @@ pip/
 
 # code-review-graph local graph DB; per-checkout, never commit
 /.code-review-graph/
+# Staging and backup directories of python/scripts/capture_planner_oracle.py
+# (tan-cli#1652); one can outlive a run whose clean-up was locked.
+/python/tests/fixtures/.planner_oracle.new/
+/python/tests/fixtures/.planner_oracle.old/
