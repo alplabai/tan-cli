@@ -229,6 +229,12 @@ one-off override:
 tan build --sdk-root /path/to/alp-sdk
 ```
 
+A relative `--sdk-root` or `--project` is resolved against the directory you
+run `tan` in, not against each other: `tan build --sdk-root alp-sdk --project
+alp-sdk/examples/peripheral-io/hello-world` uses `./alp-sdk`. Paths written
+inside `board.yaml` (such as `cores.<id>.app`) resolve against the project
+directory.
+
 `tan sdk list`, `tan sdk current` and `tan sdk remove <version|path>` work
 today (`remove` refuses the active or pinned install, or a path outside the
 cache root, unless `--force`). `tan sdk install` and
