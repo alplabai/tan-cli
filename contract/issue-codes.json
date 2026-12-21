@@ -3970,7 +3970,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Since tan-cli#1641/#1642 review, a gated run -- every `regs`, and any `identify --attach` / `read` whose access port is pinned from the core name or is the HP's -- requires that ID, else the E1M-AEN SW-DP 0x4C013477, from a DP-level read (`data.dpGate`) BEFORE any `connect`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.dpidr-unread",
@@ -3978,7 +3978,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: J-Link reported no SW-DP ID at all. Since tan-cli#1606 identify reads it with `SWDSelect` + `SWDReadDP 0`, and `0x00000000` / `0xFFFFFFFF` (no SW-DP answered) also count as unread. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: J-Link reported no SW-DP ID at all. Since tan-cli#1606 identify reads it with `SWDSelect` + `SWDReadDP 0`, and `0x00000000` / `0xFFFFFFFF` (no SW-DP answered) also count as unread. Also the gated DP-level read of `read` / `regs` (tan-cli#1641/#1642 review): nothing attaches after it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.internal-failure",
@@ -3994,7 +3994,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. The attach contradicts `--core` (`--core m55_he` on an HP attach, or `--core m55_hp` on an HE attach), judged from the Core-found access port (and the ITCM corroboration on an HE target). identify exits 1; read returns no words. `regs` (tan-cli#1642) is stricter: it also refuses, before any halt, an attach NOT CONFIRMED on the claimed core's access port. When the access port was pinned from the core name alone because no manifest named the part (tan-cli#1641, `data.apPin.source` `core-name`), the message says so and names `--build-root`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. The attach contradicts `--core` (`--core m55_he` on an HP attach, or `--core m55_hp` on an HE attach), judged from the Core-found access port (and the ITCM corroboration on an HE target). identify exits 1; read returns no words. `regs` (tan-cli#1642) is stricter: before any halt it also refuses an attach NOT CONFIRMED on the claimed core (the Core-found access port and, for the HE, local ITCM 0x0 matching the HE global window 0x58000000), and a CPUID other than 0x411FD220 (Cortex-M55). When the access port was pinned from the core name alone because no manifest exists (tan-cli#1641, `data.apPin.source` `core-name`), the message says so and names `--build-root`; when a manifest's SKU could not be resolved and no AP was pinned (`part-unresolved`), it names `--sdk-root`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.manifest-unusable",
@@ -4058,7 +4058,23 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1642: `tan probe regs` found the core running, halted it, read it and sent `go`, but the DHCSR read after `go` still shows S_HALT or was not read: the core may still be halted. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1642: `tan probe regs` found the core running and sent a halt session meant to end with `go`, but no DHCSR read after `go` shows S_HALT clear -- the session crashed or failed after attaching, its banner was refused after the halt, the halt did not land, or DHCSR still shows S_HALT. The core may be left halted; the message names the recovery (a J-Link Commander `go`, or `tan reset`). Not emitted when the session never attached (a connect failure) or never spawned (a probe-guard refusal). Never changes the exit code on its own. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.regs-reset-detected",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642 review: `tan probe regs` saw a reset. In the no-halt session (J-Link's connect-under-reset fallback, or S_RESET_ST, DHCSR bit 25, in either sample) nothing is halted and no registers are returned: the core's state is no longer the one asked about. In the halt session (the fallback line) the registers are returned with `data.regs.trusted` false: they are post-reset, not the running core's. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.part-unresolved",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose SKU tan could not resolve to a part (no alp-sdk metadata found, or no SKU). tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.left-halted",

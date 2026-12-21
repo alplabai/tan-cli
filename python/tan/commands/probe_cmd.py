@@ -141,22 +141,24 @@ def _attach_params(
     return pp.make_preamble(serial, speed, device, ap_addr), speed, fa_str(flash_args, "expect_dpidr")
 
 
-def _ap_pin(core: str | None, project_dir: str, sku: str) -> tuple[int | None, dict | None]:
-    """`(address, report)` of the E8 access-port pin for `core` (tan-cli#1641): from the
-    manifest's part when it is known, else from the core name alone (`pp.ap_pin`).
-    `(None, None)` keeps J-Link's scan."""
+def _ap_pin(core: str | None, where: tuple[str, str | None], sku: str, present: bool
+            ) -> tuple[int | None, dict | None]:
+    """`(address, report)` of the E8 access-port pin for `core` (tan-cli#1641, `pp.ap_pin`):
+    from the manifest's part when it resolves, from the core name only when there is no
+    manifest. `where` is `(project dir, --sdk-root)`. `report` is `None` with no claimed
+    core; its `address` is `None` when J-Link scans."""
     if core not in pp.CORES:
         return None, None
-    sdk = resolve_metadata_sdk_root(None, project_dir)
-    silicon = fr.silicon_for(str(sdk) if sdk else None, sku)
-    addr, source = pp.ap_pin(core, silicon)
-    if addr is None:
-        return None, None
-    return addr, {"address": f"0x{addr:08X}", "source": source, "silicon": silicon}
+    sdk = resolve_metadata_sdk_root(where[1], where[0]) if present else None
+    silicon = fr.silicon_for(str(sdk) if sdk else None, sku) if present else None
+    addr, source = pp.ap_pin(core, silicon, present)
+    return addr, {"address": None if addr is None else f"0x{addr:08X}", "source": source,
+                  "silicon": silicon}
 
 
 def _prepare(
-    verb, core, build_root, probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes
+    verb, core, build_root, probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes,
+    sdk_root=None,
 ) -> _Run | _Result:
     slices, present, warning, sku = _load_slices(build_root)
     build_root = effective_build_root(build_root, fc._is_file)
@@ -165,8 +167,7 @@ def _prepare(
         "core": core, "buildRoot": build_root, "writes": False, "manifestPresent": present,
     }
     warn = [warning] if warning else []
-    if note:
-        warn.append(Issue("probe.no-manifest", "info", note))
+    warn += [Issue("probe.no-manifest", "info", note)] if note else []
     if ambiguity:
         return _refuse(verb, Issue("probe.failed", "error", ambiguity), report)
     found = resolve_jlink(jlink_path, project_dir=project_dir)
@@ -191,7 +192,8 @@ def _prepare(
         if selection is not None and (selection.serial is not None or selection.visible is None):
             guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, echo,
                                    script_prefix=_SCRIPT_PREFIX, jlink_source=found.source if found else None)
-        ap_addr, report["apPin"] = _ap_pin((core or selected_id), project_dir, sku)
+        ap_addr, report["apPin"] = _ap_pin((core or selected_id), (project_dir, sdk_root), sku,
+                                           present)
         pre, speed, expected = _attach_params(flash_args, report["jlink"], ap_addr)
     except (FlashPlanError, RamRunError) as err:
         return _refuse(verb, Issue("probe.failed", "error", str(err)), report)
@@ -200,8 +202,7 @@ def _prepare(
     report["guard"] = {"script": _GUARD_SCRIPT, "runsBeforeEachSession": guard is not None,
                        "note": "the probe-pin verification, spawned before each session below"}
     argv = ("JLinkExe", "-device", report["jlink"]["device"], "-if", "SWD", "-speed", str(speed),
-            "-NoGui", "1",
-            "-CommanderScript")
+            "-NoGui", "1", "-CommanderScript")
     run = _Run(verb, core, build_root, exe, pre, argv, guard, echo, expected, selected_id, report)
     run.issues.extend(warn)
     return run
@@ -284,30 +285,66 @@ def _finish(run: _Run, rc: ExitCode, lines: list[str], *more: Issue) -> _Result:
 
 
 def _fail(run: _Run, message: str, *, read: bool = False) -> _Result:
-    if run.guard is not None and run.guard.tripped:
-        issue = Issue(f"flash.probe-{run.guard.tripped_code}", "error", run.guard.tripped)
-    else:
-        issue = (Issue("probe.read-failed", "error", message) if read
-                 else Issue("probe.failed", "error", message))
+    issue = _problem_issue(run, message, read)
     return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe {run.verb}: {issue.message}"], issue)
 
 
-def _dpidr_issue(state: str, expected: str | None, dpidr: str | None) -> Issue:
+def _problem_issue(run: _Run, message: str, read: bool) -> Issue:
+    if run.guard is not None and run.guard.tripped:
+        return Issue(f"flash.probe-{run.guard.tripped_code}", "error", run.guard.tripped)
+    return (Issue("probe.read-failed", "error", message) if read
+            else Issue("probe.failed", "error", message))
+
+
+def _dpidr_issue(state: str, expected: str | None, dpidr: str | None,
+                 why: str = "manifest expect_dpidr") -> Issue:
     if state == "unread":
         return Issue("probe.dpidr-unread", "error",
                      "J-Link reported no SW-DP ID (nothing read, or 0x00000000/0xFFFFFFFF: "
                      "no SW-DP answered)")
     return Issue(
         "probe.dpidr-mismatch", "error",
-        f"expected SW-DP IDR {expected} (manifest expect_dpidr) but the probe reported "
+        f"expected SW-DP IDR {expected} ({why}) but the probe reported "
         f"{dpidr}: a different board is attached",
     )
 
 
+def _pin_source(run: _Run) -> str | None:
+    return (run.report.get("apPin") or {}).get("source")
+
+
 def _core_issue(run: _Run, message: str) -> Issue:
-    """A core refusal; it names `--build-root` when the AP pin rested on the core name."""
-    source = (run.report.get("apPin") or {}).get("source")
-    return Issue("probe.core-mismatch", "error", message + pp.core_name_hint(source))
+    """A core refusal; it names `--build-root` / `--sdk-root` when the AP pin rested on the
+    core name or no pin was made for an unresolved part."""
+    return Issue("probe.core-mismatch", "error", message + pp.pin_hint(_pin_source(run)))
+
+
+def _gate_dpidr(run: _Run) -> str | None:
+    """The SW-DP ID a gated run requires: the manifest's `expect_dpidr`, else the AEN's
+    (`pp.needs_dp_gate`); `None` when the run is not gated."""
+    claim = pp.claimed_core(run.core, run.selected_id)
+    if not pp.needs_dp_gate(run.verb, claim, _pin_source(run)):
+        return run.expected
+    return run.expected or f"0x{pp.AEN_DPIDR:08X}"
+
+
+def _gate_why(run: _Run) -> str:
+    if run.expected:
+        return "manifest expect_dpidr"
+    return ("the E1M-AEN Ensemble SW-DP, required at DP level before a core-name or HP "
+            "access-port pin attaches and before `regs` halts anything")
+
+
+def _dp_gate(run: _Run) -> Issue | None:
+    """A DP-level SW-DP read with no CPU attach (tan-cli#1642 review), run before any
+    `connect` of a gated run: a different board, or no board, refuses with nothing attached."""
+    text, problem = _session(run, "dpGate", pp.dp_script(run.pre), _DP_ARGV)
+    if problem:
+        return _problem_issue(run, f"the DP-level DPIDR read failed: {problem}", False)
+    dpidr, want = pp.parse_dp_read(text), _gate_dpidr(run)
+    state = pp.dpidr_state(want, dpidr) or ("unread" if dpidr is None else None)
+    run.report["dpGate"] = {"dpidr": dpidr, "required": want, "match": state is None}
+    return _dpidr_issue(state, want, dpidr, _gate_why(run)) if state else None
 
 
 def _identify(run: _Run) -> _Result:
@@ -317,17 +354,18 @@ def _identify(run: _Run) -> _Result:
     if problem:
         return _fail(run, f"the DPIDR read failed: {problem}")
     dpidr = pp.parse_dp_read(text)
-    state = pp.dpidr_state(run.expected, dpidr) or ("unread" if dpidr is None else None)
+    want = _gate_dpidr(run) if run.attach else run.expected  # an --attach pin is gated
+    state = pp.dpidr_state(want, dpidr) or ("unread" if dpidr is None else None)
     ident = {
-        "dpidr": dpidr, "expectedDpidr": run.expected,
-        "dpidrMatch": None if not run.expected or dpidr is None else state is None,
+        "dpidr": dpidr, "expectedDpidr": want,
+        "dpidrMatch": None if not want or dpidr is None else state is None,
         "apAddr": None, "cpuid": None, "core": "not-checked", "itcmVerdict": "not-checked",
         "apVerdict": "not-checked", "attached": None, "isolation": None,
         "mode": "attach" if run.attach else "dp-only", "mayReset": run.attach,
     }
     run.report["identity"] = ident
     if state:  # C: nothing else runs against a board that is not the expected one
-        issue = _dpidr_issue(state, run.expected, dpidr)
+        issue = _dpidr_issue(state, want, dpidr, _gate_why(run))
         return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe identify: {issue.message}"], issue)
     if not run.attach:
         return _dp_only_result(run, ident)
@@ -384,14 +422,19 @@ def _attached_result(run: _Run, ident: dict[str, Any], att: dict | None) -> _Res
 
 
 def _read(run: _Run, addr: int, words: int) -> _Result:
+    gated = pp.needs_dp_gate(run.verb, pp.claimed_core(run.core, run.selected_id), _pin_source(run))
+    bad = _dp_gate(run) if gated else None
+    if bad:  # nothing attached
+        return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe read: {bad.message}"], bad)
     text, problem = _session(run, "read", pp.read_script(run.pre, addr, words))
     if problem:
         return _fail(run, f"the read failed: {problem}", read=True)
     dpidr, att = _dp_id_value(text), attached_core(text)
     run.report["attached"] = {"dpidr": dpidr, "ap": att}
-    state = pp.dpidr_state(run.expected, dpidr)
+    want = _gate_dpidr(run)
+    state = pp.dpidr_state(want, dpidr)
     clash = pp.core_contradiction(pp.claimed_core(run.core, run.selected_id), ap_verdict(att))
-    bad = _dpidr_issue(state, run.expected, dpidr) if state else (
+    bad = _dpidr_issue(state, want, dpidr, _gate_why(run)) if state else (
         _core_issue(run, clash) if clash else None)
     if bad:  # the words may belong to another board or core: not returned
         return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe read: {bad.message}"], bad)
@@ -407,15 +450,27 @@ def _read(run: _Run, addr: int, words: int) -> _Result:
     return _finish(run, ExitCode.SUCCESS, lines)
 
 
-def _halt_gate(run: _Run, text: str, label: str) -> Issue | None:
-    """The `regs` attach check on one session's banner: the SW-DP ID against an armed
-    `expect_dpidr`, and an attach CONFIRMED on the claimed core's access port."""
+def _halt_gate(run: _Run, text: str, label: str, itcm: bool) -> Issue | None:
+    """The `regs` identity check on one session's banner (`data.attached.<label>`): the
+    SW-DP ID, CPUID `pp.M55_CPUID` and an attach CONFIRMED on the claimed core -- for the
+    HE with `itcm` (session 1) the AP AND matching ITCM words (`core_check`), since a pinned
+    AP's address is tan's own and cannot confirm the core by itself."""
     dpidr, att = _dp_id_value(text), attached_core(text)
-    run.report.setdefault("attached", {})[label] = {"dpidr": dpidr, "ap": att}
-    state = pp.dpidr_state(run.expected, dpidr)
+    entry = run.report.setdefault("attached", {})[label] = {"dpidr": dpidr, "ap": att}
+    want = _gate_dpidr(run)
+    state = pp.dpidr_state(want, dpidr) or ("unread" if dpidr is None else None)
     if state:
-        return _dpidr_issue(state, run.expected, dpidr)
-    why = pr.halt_refusal(pp.claimed_core(run.core, run.selected_id), ap_verdict(att))
+        return _dpidr_issue(state, want, dpidr, _gate_why(run))
+    why = pr.cpuid_refusal((att or {}).get("cpuid"), pp.M55_CPUID)
+    if why:
+        return _core_issue(run, why)
+    verdict = ap_verdict(att)
+    if itcm:
+        _combined, evidence = core_check(text)
+        entry["itcmVerdict"] = evidence["itcmVerdict"]
+        if evidence["itcmVerdict"] != "match":
+            verdict = f"{verdict}, ITCM {evidence['itcmVerdict']}"
+    why = pr.halt_refusal(pp.claimed_core(run.core, run.selected_id), verdict)
     return _core_issue(run, why) if why else None
 
 
@@ -433,35 +488,89 @@ def _regs_issues(res: pr.RegsResult) -> list[Issue]:
     return out
 
 
-def _regs(run: _Run) -> _Result:
-    """tan-cli#1642: session 1 reads DHCSR with no halt and gates on its banner; session 2
-    halts, reads the core and SCB registers and resumes only a core that was running."""
-    rc_bad = ExitCode.RUNTIME_FAILURE
-    if pp.claimed_core(run.core, run.selected_id) is None:  # nothing spawned yet
+def _stop(run: _Run, *issues: Issue, rc: ExitCode = ExitCode.RUNTIME_FAILURE) -> _Result:
+    return _finish(run, rc, [f"probe {run.verb}: {i.message}" for i in issues], *issues)
+
+
+def _regs_precheck(run: _Run) -> _Result | None:
+    """The refusals that spawn nothing: no claimed core, or a manifest part tan could not
+    resolve (no access port is assumed for it)."""
+    if pp.claimed_core(run.core, run.selected_id) is None:
         issue = Issue("probe.bad-argument", "error", pr.halt_refusal(None, "unidentified"))
-        return _finish(run, ExitCode.VALIDATION_FAILURE, [f"probe regs: {issue.message}"], issue)
-    text, problem = _session(run, "state", pr.state_script(run.pre))
+        return _stop(run, issue, rc=ExitCode.VALIDATION_FAILURE)
+    if _pin_source(run) == "part-unresolved":
+        issue = Issue("probe.part-unresolved", "error",
+                      "`tan probe regs` halts nothing on a part it cannot name" + pp.pin_hint(
+                          "part-unresolved"))
+        return _stop(run, issue, rc=ExitCode.VALIDATION_FAILURE)
+    return None
+
+
+def _regs_state(run: _Run) -> bool | _Result:
+    """Session 1 (no halt): the identity gate, DHCSR twice and the reset checks. Returns
+    whether session 2 resumes the core, or the refusal (nothing halted)."""
+    he = pp.claimed_core(run.core, run.selected_id) == "m55_he"
+    text, problem = _session(run, "state", pr.state_script(run.pre, he))
     if problem:
         return _fail(run, f"the state read failed: {problem}", read=True)
-    bad = _halt_gate(run, text, "state")
-    if bad:  # nothing was halted
-        return _finish(run, rc_bad, [f"probe regs: {bad.message}"], bad)
+    bad = _halt_gate(run, text, "state", itcm=he)
+    if bad:
+        return _stop(run, bad)
     before = pr.dhcsr_samples(text)
     resume = pr.resume_after(before)
     run.report["state"] = {"dhcsr": [pr.decode_dhcsr(v) for v in before], "resume": resume}
+    if attach_reset_marker(text) or pr.reset_seen(before):
+        return _stop(run, Issue(
+            "probe.regs-reset-detected", "error",
+            "the no-halt session shows a reset (J-Link's connect-under-reset fallback, or "
+            "S_RESET_ST in DHCSR): the core's state is not the one asked about, so nothing "
+            "was halted"))
     if resume is None:
         return _fail(run, "DHCSR (0xE000EDF0) was not read twice; tan does not halt a core "
                      "whose run state is unknown", read=True)
+    return resume
+
+
+def _resume_issues(run: _Run, text: str, resume: bool) -> list[Issue]:
+    if run.guard is not None and run.guard.tripped:  # the halt session never spawned
+        return []
+    why = pr.resume_problem(text, resume)
+    return [Issue("probe.resume-unconfirmed", "warning", why)] if why else []
+
+
+def _regs(run: _Run) -> _Result:
+    """tan-cli#1642: a DP-level SW-DP gate, session 1 (no halt, identity + DHCSR), then
+    session 2 halts, reads the core and SCB registers and resumes only a running core."""
+    refused = _regs_precheck(run)
+    if refused:
+        return refused
+    bad = _dp_gate(run)
+    if bad:  # nothing attached
+        return _stop(run, bad)
+    resume = _regs_state(run)
+    if not isinstance(resume, bool):
+        return resume
     text, problem = _session(run, "regs", pr.halt_script(run.pre, resume))
-    if problem:
-        return _fail(run, f"the halt session failed: {problem}", read=True)
-    bad = _halt_gate(run, text, "regs")
+    if problem:  # the halt may have run: say whether the core was resumed
+        issue = _problem_issue(run, f"the halt session failed: {problem}", True)
+        return _stop(run, issue, *_resume_issues(run, text, resume))
+    bad = _halt_gate(run, text, "regs", itcm=False)
     if bad:  # the dump may be another core's: not returned
-        return _finish(run, rc_bad, [f"probe regs: {bad.message}"], bad)
+        return _stop(run, bad, *_resume_issues(run, text, resume))
+    return _regs_report(run, text, resume)
+
+
+def _regs_report(run: _Run, text: str, resume: bool) -> _Result:
     res = pr.regs_result(text, resume)
     run.report["regs"] = res.report
     issues = _regs_issues(res)
-    rc = rc_bad if any(i.severity == "error" for i in issues) else ExitCode.SUCCESS
+    res.report["trusted"] = not attach_reset_marker(text)
+    if not res.report["trusted"]:
+        issues.insert(0, Issue(
+            "probe.regs-reset-detected", "error",
+            "the halt session shows J-Link's connect-under-reset fallback: the registers are "
+            "post-reset (regs.trusted false), not the state of the running core"))
+    rc = ExitCode.RUNTIME_FAILURE if any(i.severity == "error" for i in issues) else ExitCode.SUCCESS
     core = res.report.get("core", {})
     lines = [f"probe regs: {k} = {v}" for k, v in {**core, **res.report.get("scb", {})}.items()]
     if "exception" in res.report:
@@ -481,6 +590,7 @@ def _run(
     project_dir: str,
     enumerate_probes: Callable[[], Any] | None = None,
     attach: bool = False,
+    sdk_root: str | None = None,
 ) -> _Result:
     bad = ExitCode.VALIDATION_FAILURE
     if verb not in VERBS:
@@ -505,7 +615,7 @@ def _run(
     if message:  # every core, no J-Link spawned
         return _refuse(verb, Issue("probe.read-unsafe-region", "error", message), rc=bad)
     run = _prepare(verb, core, build_root, probe_serial, probe_usb_path, jlink_path,
-                   project_dir, enumerate_probes)
+                   project_dir, enumerate_probes, sdk_root)
     if not isinstance(run, _Run):
         return run
     run.attach = attach
@@ -532,12 +642,17 @@ def probe(
         "slice's flash_args supply expect_dpidr (compared by identify), jlink_serial/jlink_speed."),
     core: str = typer.Option(
         None, "--core", metavar="m55_he|m55_hp",
-        help="The core you mean to probe; also picks the manifest slice. On an Ensemble E8, or "
-        "when no manifest names the part, it pins that core's access port (HE 0x00300000, HP "
-        "0x00200000). identify --attach checks "
+        help="The core you mean to probe; also picks the manifest slice. It pins that core's E8 "
+        "access port (HE 0x00300000, HP 0x00200000) when the manifest's part is the E8, or when "
+        "there is no manifest -- then only after a DP-level SW-DP read shows 0x4C013477. "
+        "identify --attach checks "
         "the attach against it (probe.core-mismatch) and reads the ITCM windows only for m55_he. "
         "read refuses 0x50000000-0x5FFFFFFF on EVERY core (probe.read-unsafe-region). "
         "regs needs it (or a one-slice manifest)."),
+    sdk_root: str = typer.Option(
+        None, "--sdk-root", metavar="PATH",
+        help="The alp-sdk checkout whose metadata names the manifest SKU's part (otherwise the "
+        "project's pin, the machine default, then a walk up)."),
     attach: bool = typer.Option(
         False, "--attach",
         help="identify only: after the DP-level DPIDR read, attach a CPU (`connect`) to report "
@@ -568,7 +683,7 @@ def probe(
     tan probe identify --probe-usb-path 3-4.2 --format json
     tan probe identify --attach --probe-usb-path 3-4.2 --core m55_he --format json
     tan probe read 0x80010000 4 --probe-usb-path 3-4.2
-    tan probe regs --core m55_he --probe-usb-path 3-4.2 --format json
+    tan probe regs --core m55_he --probe-usb-path <bus-port> --format json
     """
     json_mode = resolve_format(output_format, ctx.obj, choices=OutputFormat) == "json"
     probe_serial = probe_serial if isinstance(probe_serial, str) else None
@@ -587,7 +702,7 @@ def probe(
         exit_code, data, issues, lines = _run(
             verb, address, count, core if isinstance(core, str) else None, root,
             probe_serial, probe_usb_path, jlink if isinstance(jlink, str) else None, cwd,
-            attach=attach is True,
+            attach=attach is True, sdk_root=sdk_root if isinstance(sdk_root, str) else None,
         )
     except Exception as err:  # noqa: BLE001 -- a tan bug is reported as one, with an envelope
         exit_code = ExitCode.INTERNAL_FAILURE

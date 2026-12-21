@@ -60,9 +60,8 @@ from tan.core.flash_plan import (
     validate_identifier,
 )
 from tan.core.jlink_binary import resolve_jlink
-from tan.core import ram_watch
+from tan.core import probe_plan, ram_watch
 from tan.core.ram_run import (
-    HE_AP_ADDR,
     CODE_CONSOLE_SYMBOL_MISSING,
     CODE_CORE_MISMATCH,
     CODE_CORE_UNCONFIRMED,
@@ -108,11 +107,6 @@ HOLD_ENV = "TAN_FLASH_RAM_HOLD"
 #: J-Link's own attach profile for a live core (the script's `JLINK_DEVICE_READ`).
 _DEFAULT_ATTACH_DEVICE = "Cortex-M55"
 
-#: The silicon whose M55-HE access port (0x00300000) is bench-proven (tan-cli#1566).
-#: Only that silicon pins it; any other part keeps J-Link's own AP scan, and the
-#: Core-found check after the attach still guards both.
-_HE_AP_PINNED_SILICON = "alif:ensemble:e8"
-
 
 def core_check_basis(evidence: dict[str, Any]) -> str:
     """What `ram.coreCheck` rests on: a pinned AP is tan's own address, so the ITCM
@@ -131,8 +125,10 @@ def core_check_basis(evidence: dict[str, Any]) -> str:
 
 
 def he_ap_for(silicon: str | None) -> int | None:
-    """The HE access port to pin for this silicon, or None to let J-Link scan."""
-    return HE_AP_ADDR if silicon == _HE_AP_PINNED_SILICON else None
+    """The HE access port to pin for this silicon, or None to let J-Link scan. Only
+    `ram_run.E8_SILICON` pins it (tan-cli#1566); any other part, or an unknown one, keeps
+    J-Link's own AP scan, and the Core-found check after the attach still guards both."""
+    return probe_plan.ap_pin("m55_he", silicon, manifest_present=True)[0]
 
 
 def silicon_for(sdk_root: str | None, sku: str | None) -> str | None:
