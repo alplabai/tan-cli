@@ -378,7 +378,7 @@ VALIDATE_ENGINE_ENV = "TAN_VALIDATE_ENGINE"
 
 #: tan-cli#270: the alp-sdk commit the in-process validator was audited against
 #: (the freshness gate asserts it equals `HAND_PORT_PINNED_SDK_COMMIT`).
-PORTED_FROM_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"
+PORTED_FROM_SDK_COMMIT = "0d2018149b03cc96016770b4120512ce5728ab0a"
 
 #: Leading words of the finding `run_in_process_engine` writes for a crashed
 #: port (kept for display/tests; `_Result.crashed` is the structured signal).

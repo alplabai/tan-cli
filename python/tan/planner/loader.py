@@ -43,6 +43,7 @@ from tan.core.metadata_schema import (
 )
 
 from . import sdk_compat
+from .compiler import resolve_compiler
 from .models import (
     BoardProject,
     IpcEntry,
@@ -60,6 +61,7 @@ from .som_metadata import _sku_family, resolve_memory_map
 from .strict_loaders import DuplicateKeyError, strict_json_loads, strict_yaml_load
 from .topology import _default_os_from_core_type
 from .validate import (
+    _enforce_compiler_choice,
     _enforce_loader_rules,
     _enforce_os_matches_core_class,
     _validate_consistency,
@@ -603,6 +605,9 @@ def _slice_from_resolved(
         iot=dict(entry.get("iot") or {}),
         memory=dict(entry.get("memory") or {}),
         power=dict(entry.get("power") or {}),
+        build=dict(entry.get("build") or {}),
+        cache=dict(entry.get("cache") or {}),
+        runtime=dict(entry.get("runtime") or {}),
         # Absent -> True (the core has a HW console); only a SoM preset's
         # `topology.<id>.hw_console: false` marks a headless core.
         hw_console=bool(entry.get("hw_console", True)),
@@ -1095,6 +1100,9 @@ def _validate_topology_cores(
         )
         _enforce_flow_d_preflight_pair(slice_, variant_debug, sku)
         _enforce_loader_rules(slice_, metadata_root)
+        slice_.compiler = resolve_compiler(
+            slice_, (project.get("build") or {}).get("compiler"))
+        _enforce_compiler_choice(slice_)
         _enforce_os_matches_core_class(
             slice_, soc_core_type_by_id.get(core_id, ""))
         cores[core_id] = slice_
