@@ -25,10 +25,10 @@ from tan.core.flash_plan import (
 from tan.core.ram_preflight import (
     READ_ONLY_ATTEMPTS,
     core_check_retryable,
-    preflight_attempts,
     preflight_retryable,
     ram_run_wording,
     retry_read_only,
+    wrapper_in_use,
 )
 from tan.core.ram_run import ap_verdict, attached_core, check_session, core_check, core_check_script
 
@@ -123,12 +123,22 @@ def _text(outcome: Any) -> str:
     return f"{outcome.stdout}\n{outcome.stderr}"
 
 
+def _wording(ctx: Any, target: Any) -> Any:
+    """The RAM-run refusal wording for the selector in use: the CLI's, else the
+    manifest's own `jlink_serial` (not the one `--probe-usb-path` resolved to)."""
+    serial = target.flash_args.get("jlink_serial") if isinstance(target.flash_args, dict) else None
+    return ram_run_wording(
+        probe_usb_path=ctx.probe_usb_path, probe_serial=ctx.probe_serial,
+        manifest_serial=serial if isinstance(serial, str) else None,
+    )
+
+
 def preflight(
     report: dict[str, Any], ctx: Any, entry_id: str, elf_path: str, flash_args: Any,
     guard: Any, exe: Any, target: Any,
 ) -> tuple[str | None, dict[str, Any]]:
-    """The read-only DPIDR preflight, retried per `preflight_retryable` (tan-cli#1639) --
-    once only under the board-farm wrapper, which retries it itself -- and worded for a
+    """The read-only DPIDR preflight, retried per `preflight_retryable` (tan-cli#1639; under
+    the board-farm wrapper its crashes are the wrapper's to retry), and worded for a
     RAM-run and the probe selector in use (tan-cli#1640; the manifest's own
     `jlink_serial`, not the one `--probe-usb-path` resolved to). Returns
     `(refusal or None, facts)`; a refusal after a spawn names its transcript."""
@@ -136,12 +146,10 @@ def preflight(
         artefact=elf_path, flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
         dry_run=False, force_confirm=ctx.force_confirm,
     )
-    serial = target.flash_args.get("jlink_serial") if isinstance(target.flash_args, dict) else None
-    wording = ram_run_wording(
-        probe_usb_path=ctx.probe_usb_path, probe_serial=ctx.probe_serial,
-        manifest_serial=serial if isinstance(serial, str) else None,
-    )
+    wording = _wording(ctx, target)
     facts: dict[str, Any] = {}
+    wrapped = wrapper_in_use(os.environ)
+    spawns: list[Any] = []
 
     def run() -> tuple[str | None, Any]:
         facts.clear()
@@ -150,13 +158,14 @@ def preflight(
             inputs, ctx.venv_bin, ctx.workspace, probe_guard=guard, facts=facts,
             jlink_exe=exe, wording=wording, outcome_out=spawned,
         )
+        spawns.extend(spawned)
         return refusal, (spawned[0] if spawned and refusal is not None else None)
 
     def retryable(result: tuple[str | None, Any]) -> bool:
         outcome = result[1]
         if outcome is None or (guard is not None and guard.tripped):
             return False
-        return preflight_retryable(_text(outcome), outcome.returncode)
+        return preflight_retryable(_text(outcome), outcome.returncode, wrapped=wrapped)
 
     def script() -> str:
         try:
@@ -165,11 +174,12 @@ def preflight(
             return f"(not rebuilt: {err})\n"
         return prepared[0] if prepared else "(no preflight script)\n"
 
-    limit = preflight_attempts(os.environ)
-    report["jlink"]["preflightAttempts"] = limit
     refusal, outcome = read_only(
-        report, ctx, entry_id, "preflight", script, run, retryable, lambda r: r[1], limit
+        report, ctx, entry_id, "preflight", script, run, retryable, lambda r: r[1]
     )[-1]
+    # JLinkExe spawns the preflight made: 0 when no preflight is armed.
+    report["jlink"]["preflightAttempts"] = len(spawns)
+    report["jlink"]["crashRetriesBy"] = "wrapper" if wrapped else "tan"
     if refusal is not None and outcome is not None:
         refusal += transcript_note(report, "preflight")
     return refusal, facts
@@ -217,6 +227,8 @@ def check_summary(
         attempts.append({"attempt": n, "rc": outcome.returncode, "verdict": verdict,
                          "apAddr": (attached_core(text) or {}).get("apAddr"), "sessionError": bad})
     verdict, evidence, bad, text = rows[-1]
-    if verdict != "conflict-hp" and any(ap_verdict(attached_core(r[3])) == "hp" for r in rows):
-        verdict = "hp"
+    hp = [r[3] for r in rows if ap_verdict(attached_core(r[3])) == "hp"]
+    if hp and verdict not in ("hp", "conflict-hp"):
+        # The evidence is the attempt that named the HP port, not a later one.
+        verdict, evidence = "hp", core_check(hp[0])[1]
     return verdict, evidence, bad, text, attempts

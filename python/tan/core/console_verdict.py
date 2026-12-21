@@ -16,7 +16,8 @@ RESULT_FAIL = "RESULT FAIL"
 #: shapes alp-sdk's examples print: `RESULT FAIL: ...`, `[se] RESULT FAIL: ...`,
 #: `f%d: RESULT FAIL (no buffer)`, `[evkdemo] ENCODER: RESULT PASS -- ...`. It is
 #: followed by the end of the line, white space, `:` or `(`. `RESULT PASSED`,
-#: `XRESULT FAIL` and a mention inside a sentence are not verdicts.
+#: `XRESULT FAIL`, a mention inside a sentence and a Zephyr log-subsystem line
+#: (`<inf> app: RESULT ...`) are not verdicts.
 _VERDICT_RE = re.compile(r"^(?:\[[^\]]*\]\s*)?(?:[\w.-]+:\s*)?RESULT (PASS|FAIL)(?=$|[\s:(])")
 
 

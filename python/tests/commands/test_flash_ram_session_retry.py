@@ -180,13 +180,44 @@ def test_a_wrapper_refusal_is_not_retried(tmp_path, monkeypatch):
     assert rc == 1 and _kinds(jl) == ["preflight"]
 
 
-def test_under_the_wrapper_only_the_core_check_is_retried_by_tan(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("out", "rc"), [(CRASH, 139), ("JLinkExe crashed on every attempt\n", 7)])
+def test_under_the_wrapper_a_preflight_crash_is_the_wrappers_to_retry(tmp_path, monkeypatch, out, rc):
+    """The board-farm wrapper retries crashes of a read-only invocation itself (up to 3)
+    and exits 7 when all of them crashed: tan adds no crash retries on top."""
     _setup(tmp_path, monkeypatch, manifest=ARMED)
     monkeypatch.setenv("JLINK_RUN_PLACE", "e1m-aen-evk-01")
-    jl = ScriptedJlink(monkeypatch, preflight=[(UNRECOGNISED, 0)])
-    rc, data, _issues, _l, _s = _run(tmp_path)
-    assert rc == 1 and _kinds(jl) == ["preflight"]  # the wrapper owns these retries
-    assert data["entries"][0]["jlink"]["preflightAttempts"] == 1
+    jl = ScriptedJlink(monkeypatch, preflight=[(out, rc), ("Found SW-DP with ID 0x4C013477\n", 0)])
+    rc_, data, _issues, _l, _s = _run(tmp_path)
+    assert rc_ == 1 and _kinds(jl) == ["preflight"]
+    jlink = data["entries"][0]["jlink"]
+    assert jlink["preflightAttempts"] == 1 and jlink["crashRetriesBy"] == "wrapper"
+
+
+def test_under_the_wrapper_tan_still_retries_an_unrecognised_banner(tmp_path, monkeypatch):
+    """The wrapper does not retry an exit-0 run whose banner tan cannot place; tan does."""
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    monkeypatch.setenv("TAN_JLINK_WRAPPER", "/opt/bench/bin/JLinkExe")
+    jl = ScriptedJlink(
+        monkeypatch, preflight=[(UNRECOGNISED, 0), ("Found SW-DP with ID 0x4C013477\n", 0)]
+    )
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    assert _kinds(jl) == ["preflight", "preflight", "check", "load"]
+    assert data["entries"][0]["jlink"]["preflightAttempts"] == 2
+
+
+def test_an_unarmed_preflight_reports_no_attempts(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)  # no expect_dpidr: nothing to preflight
+    jl = FakeJlink(monkeypatch)
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    assert "preflight" not in _kinds(jl)
+    assert data["entries"][0]["jlink"]["preflightAttempts"] == 0
+
+
+def test_under_the_wrapper_tan_still_retries_the_core_check(tmp_path, monkeypatch):
+    """The wrapper never retries the core check (it counts its `exec` lines as writes)."""
+    monkeypatch.setenv("JLINK_RUN_PLACE", "e1m-aen-evk-01")
     _setup(tmp_path, monkeypatch)
     jl = ScriptedJlink(monkeypatch, check=[(CRASH, 139), (core_check_out(), 0)])
     rc, data, issues, _l, _s = _run(tmp_path)
@@ -203,6 +234,9 @@ def test_a_crashed_core_check_that_named_the_hp_is_hp_evidence(tmp_path, monkeyp
         assert _kinds(jl) == ["check"]  # not retried, nothing loaded
         check = data["entries"][0]["ram"]["coreCheck"]
         assert check["verdict"] == "hp"
+        # The evidence is the attempt that named the HP port.
+        assert check["ap"]["apAddr"] == "0x00200000" and check["apVerdict"] == "hp"
+        assert data["entries"][0]["jlink"]["attachedCore"]["apAddr"] == "0x00200000"
         assert check["attempts"] == [{
             "attempt": 1, "rc": 139, "verdict": "unreadable", "apAddr": "0x00200000",
             "sessionError": check["attempts"][0]["sessionError"],

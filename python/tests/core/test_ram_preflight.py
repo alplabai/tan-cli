@@ -24,6 +24,8 @@ def test_an_ordinary_exit_is_not_a_crash(rc):
     assert not rp.crashed(rc)
 
 
+#: SEGGER's wording for a probe still re-enumerating (tan-cli#312, rc3 bench).
+REENUMERATING = "Connecting to J-Link ...FAILED: Cannot connect to the probe/programmer.\n"
 #: A banner that got as far as naming the M55-HP's access port before JLinkExe died.
 HP_BANNER = "AP[2] (APAddr 0x00200000): AHB-AP (IDR: 0x34770008)\nAP[2]: Core found\n"
 HE_BANNER = "AP[3] (APAddr 0x00300000): AHB-AP (IDR: 0x34770008)\nAP[3]: Core found\n"
@@ -54,12 +56,20 @@ def test_a_crashed_core_check_that_already_named_the_hp_is_not_retried():
         ("Found SW-DP with ID 0x0BE12477\n", 139, False),
         ("Found SW-DP with ID 0x0BE12477\n" + CRASH, -11, False),
         ("Found SW-DP with ID 0x0BE12477\n", 0, False),
-        # Any other non-zero exit stands: the board-farm shim's rc 96 is "wrong board, stop".
+        # The board-farm wrapper's refusals stand: 96 "wrong board, stop", 7 "every
+        # attempt crashed" -- even with a re-enumerating probe in the output.
         ("TAN_PROBE_ISOLATED_USB_PATH=3-4.1\n", 96, False),
+        ("", 7, False),
+        (REENUMERATING, 96, False),
+        (REENUMERATING, 7, False),
+        # The probe still re-enumerating is retried whatever the exit status.
+        (REENUMERATING, 1, True),
+        (REENUMERATING, 0, True),
+        # Any other non-zero exit stands.
         ("", 1, False),
-        ("Connecting to J-Link ...FAILED: Cannot connect to the probe/programmer.\n", 1, False),
         ("InitTarget() end\nCannot connect to target.\n", 1, False),  # wiring
         ("InitTarget() end\nCannot connect to target.\n", 0, False),
+        (REENUMERATING + "Cannot connect to target.\n", 1, False),
         ("Cannot connect to J-Link.\n", 1, False),  # a refused serial
     ],
 )
@@ -68,16 +78,33 @@ def test_which_preflight_failures_retry(text, rc, retry):
 
 
 @pytest.mark.parametrize(
-    ("env", "attempts"),
+    ("text", "rc", "retry"),
     [
-        ({}, 3),
-        ({"TAN_JLINK_WRAPPER": "/opt/bench/bin/JLinkExe"}, 1),
-        ({"JLINK_RUN_PLACE": "e1m-aen-evk-01"}, 1),
-        ({"TAN_JLINK_WRAPPER": "", "JLINK_RUN_PLACE": ""}, 3),
+        (CRASH, 139, False),  # the wrapper already retried the crash; it is its to retry
+        ("", 134, False),
+        ("", 7, False),
+        ("some unrecognised probe banner\n", 0, True),  # the wrapper does not retry this
+        ("", 0, True),
+        (REENUMERATING, 1, True),
+        ("Found SW-DP with ID 0x0BE12477\n", 0, False),
+        ("TAN_PROBE_ISOLATED_USB_PATH=3-4.1\n", 96, False),
     ],
 )
-def test_the_wrapper_owns_the_preflight_retries(env, attempts):
-    assert rp.preflight_attempts(env) == attempts
+def test_under_the_wrapper_tan_leaves_crashes_to_it(text, rc, retry):
+    assert rp.preflight_retryable(text, rc, wrapped=True) is retry
+
+
+@pytest.mark.parametrize(
+    ("env", "wrapped"),
+    [
+        ({}, False),
+        ({"TAN_JLINK_WRAPPER": "/opt/bench/bin/JLinkExe"}, True),
+        ({"JLINK_RUN_PLACE": "e1m-aen-evk-01"}, True),
+        ({"TAN_JLINK_WRAPPER": "", "JLINK_RUN_PLACE": ""}, False),
+    ],
+)
+def test_the_wrapper_is_detected(env, wrapped):
+    assert rp.wrapper_in_use(env) is wrapped
 
 
 def test_retry_read_only_stops_on_the_first_non_retryable_result():

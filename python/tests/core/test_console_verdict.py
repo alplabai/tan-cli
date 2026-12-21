@@ -28,6 +28,9 @@ from tan.core.console_verdict import console_result, line_verdict
         ("result fail", None),
         ("the check printed RESULT FAIL earlier", None),
         ("[a] [b] RESULT FAIL", None),
+        # Deferred Zephyr log lines are not verdicts (documented: use printk).
+        ("[00:00:01.000,000] <inf> app: RESULT FAIL: x", None),
+        ("<err> app: RESULT FAIL: x", None),
         ("", None),
     ],
 )

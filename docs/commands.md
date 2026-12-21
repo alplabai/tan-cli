@@ -121,7 +121,8 @@ starts with `RESULT PASS` or `RESULT FAIL`, optionally after one `[tag]` and one
 `word:` tag, and is followed by the end of the line, white space, `:` or `(`. So
 `RESULT FAIL: ...`, `[se] RESULT FAIL: ...`, `f2: RESULT FAIL (no buffer)` and
 `[evkdemo] ENCODER: RESULT PASS -- ...` match; `RESULT PASSED` and a mention inside a
-sentence do not. A `RESULT FAIL` line anywhere in the console fails the run with
+sentence do not. A Zephyr log-subsystem line (`[00:00:01.000,000] <inf> app: RESULT
+FAIL ...`) is not a verdict either: print the verdict with `printk`. A `RESULT FAIL` line anywhere in the console fails the run with
 `flash.ram-console-result-fail` and a non-zero exit, although the image was loaded and
 ran (`ram.loaded: true`); otherwise the last `RESULT PASS` line makes it `pass`.
 `result` reports what `ram_console_buf` holds when it is read: a ring buffer that
@@ -131,17 +132,24 @@ is not failed by it.
 
 The two read-only J-Link sessions before the load, the DPIDR preflight and the core
 check, are retried up to 3 times, 2 s apart. The preflight is retried when JLinkExe
-crashes (exit status 129..159, or a negative signal status) or exits 0 with a banner
-that names no SW-DP ID; a banner naming any SW-DP ID (another board), `Cannot connect
-to target.` / `Cannot connect to J-Link.`, and any other non-zero exit (such as the
-board-farm wrapper's rc 96 for a USB-path mismatch) refuse at once. The core check is
+crashes (exit status 129..159, or a negative signal status), when the probe is still
+re-enumerating (`Cannot connect to the probe/programmer.`, whatever the exit status),
+or when it exits 0 with a banner that names no SW-DP ID. A banner naming any SW-DP ID
+(another board), `Cannot connect to target.` / `Cannot connect to J-Link.`, the
+board-farm wrapper's own refusals (96: USB-path mismatch, wrong board; 7: every one of
+its crash retries crashed) and any other non-zero exit refuse at once. The core check is
 retried only when JLinkExe crashes, and not when what it printed already names the
 M55-HP access port 0x00200000: an HP access port named by any attempt refuses with
 `flash.ram-core-mismatch`. `ram.coreCheck.attempts[]` reports every attempt (rc,
 verdict, access port, session error). When `TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE` is
-set, the board-farm wrapper already retries the preflight, so tan runs it once
-(`jlink.preflightAttempts: 1`); the wrapper does not retry the core check, so tan still
-does. The load writes ITCM and is never retried. Every failed attempt's transcript is
+set, tan runs through the board-farm J-Link wrapper. The wrapper retries only JLinkExe
+crashes (SIGSEGV rc 139, SIGABRT rc 134) of an invocation it classes read-only, up to 3
+times, and exits 7 when every attempt crashed; it classes the preflight read-only and
+the core check not. So under the wrapper tan does not retry a preflight crash
+(`jlink.crashRetriesBy: wrapper`), but still retries the preflight's re-enumerating and
+exit-0 unrecognised-banner cases, which the wrapper does not, and still retries a core
+check crash. `jlink.preflightAttempts` is the number of preflight sessions tan ran (0
+when no preflight is armed). The load writes ITCM and is never retried. Every failed attempt's transcript is
 kept as `<build>/flash-logs/ram_run-<core>-<preflight|coreCheck>-<UTC>.log` and listed
 in `jlink.failedSessions[]`. A refusal names the last transcript, and a run that passed
 only on a retry warns with `flash.ram-session-retried`.
