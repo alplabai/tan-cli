@@ -11,7 +11,9 @@ as `<store>/llvm`, the `${ZEPHYR_SDK_INSTALL_DIR}/llvm` the minimal SDK's
 keeps reading its stamp as valid. LLVM gets [`LLVM_STAMP_FILENAME`], whose
 digest covers its own row only.
 
-No IO here; `tan.commands.bootstrap_llvm` and `doctor_cmd` do the reads.
+No writes or downloads here. The only reads are the read-only probes
+[`llvm_tree_complete`] and [`store_llvm_state`], the one install verdict
+`tan build`, `tan doctor` and `tan bootstrap --toolchain llvm` share.
 """
 from __future__ import annotations
 
@@ -345,3 +347,38 @@ def llvm_mismatch_reason(verdict: LlvmVerdict, stamp: LlvmStamp | None, manifest
     if verdict is LlvmVerdict.NO_ROW:
         return f"metadata/toolchains.json lists no single llvm-toolchain row for {host_key}"
     return "it has no LLVM verification stamp"
+
+
+@dataclass(frozen=True)
+class LlvmStoreState:
+    """The one LLVM-install verdict for tan's store, shared by `tan build`,
+    `tan doctor` and `tan bootstrap --toolchain llvm`."""
+
+    installed: bool
+    #: A stamp or an `llvm/` tree is there at all (`False` = never installed).
+    present: bool
+    stamp: LlvmStamp | None
+    #: Why it is not installed; `None` when `installed`.
+    reason: str | None
+
+
+def store_llvm_state(store_dir, manifest: ToolchainManifest, host_key: str, *, is_windows: bool) -> LlvmStoreState:
+    """Read-only: the LLVM stamp in `store_dir` must match the pin AND the
+    tree must still hold clang, ld.lld and lib/clang-runtimes."""
+    try:
+        text = store_dir.joinpath(LLVM_STAMP_FILENAME).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = None
+    stamp = parse_llvm_stamp(text) if text is not None else None
+    try:
+        tree_exists = store_dir.joinpath(LLVM_DIR).exists()
+    except OSError:
+        tree_exists = False
+    if stamp is None and not tree_exists:
+        return LlvmStoreState(False, False, None, "LLVM is not installed (it is opt-in)")
+    verdict = llvm_stamp_verdict(stamp, manifest, host_key)
+    if verdict is not LlvmVerdict.MATCH:
+        return LlvmStoreState(False, True, stamp, llvm_mismatch_reason(verdict, stamp, manifest, host_key))
+    if not llvm_tree_complete(store_dir, is_windows=is_windows):
+        return LlvmStoreState(False, True, stamp, "its clang, ld.lld or lib/clang-runtimes is gone")
+    return LlvmStoreState(True, True, stamp, None)

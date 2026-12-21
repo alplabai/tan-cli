@@ -433,7 +433,15 @@ def host_scan_has_toolchain(sdk_root: str | None) -> bool:
 
     Never raises: an unresolvable path reads as itself, matching
     `_candidates`'s own `except OSError` fallbacks."""
+    return bool(usable_host_toolchains(sdk_root))
+
+
+def usable_host_toolchains(sdk_root: str | None) -> list[Path]:
+    """Every install [`host_scan_has_toolchain`] counts, resolved, in scan
+    order. The LLVM check (`llvm_check.py`, alp-sdk#3200) needs the
+    directories themselves, not just whether one exists."""
     manifest = _read_manifest(sdk_root)
+    found: list[Path] = []
     store_leaf: Path | None = None
     if manifest is not None:
         try:
@@ -449,8 +457,8 @@ def host_scan_has_toolchain(sdk_root: str | None) -> bool:
         if store_leaf is not None and resolved.is_relative_to(store_leaf):
             continue
         if _host_toolchain_is_usable(resolved):
-            return True
-    return False
+            found.append(resolved)
+    return found
 
 
 def resolve_toolchain_root() -> ToolchainResolution:

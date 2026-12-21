@@ -5,16 +5,16 @@
   "lines": null,
   "long_functions": [
     [
-      72,
+      71,
       "_check_cameras"
+    ],
+    [
+      73,
+      "camera_connector_problems"
     ],
     [
       78,
       "_check_chips_known"
-    ],
-    [
-      79,
-      "camera_connector_problems"
     ],
     [
       81,

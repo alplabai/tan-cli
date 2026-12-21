@@ -550,18 +550,18 @@ def test_workspace_relocated_note_never_recommends_a_refused_subcommand(tmp_path
     assert "sdk-default" in message
 
 
-def test_relocation_rollback_pointer_restore_failure_never_recommends_a_refused_subcommand(
+def test_relocation_rollback_registry_restore_failure_never_recommends_a_refused_subcommand(
     tmp_path,
 ):
     """bootstrap_cmd.py:2172 -- the checkout moved back after a later step
-    failed, but the pointer restore that follows it did not, so the default
-    SDK may still name the vacated path. Forces that exact failure with a
-    pre-existing DIRECTORY at `~/.alp/sdk-default`: `_undo_relocation`'s
-    `unlink`/`write_bytes` then raises `OSError` instead of degrading
-    silently -- cross-platform, unlike a chmod-based permission-denied
-    repro (the same reasoning `test_a_successful_move_back_with_a_failed_
-    pointer_restore_is_not_reported_as_still_relocated` gives for avoiding
-    chmod, applied through a real subprocess instead of a monkeypatch)."""
+    failed, but the default-SDK registry restore that follows it did not, so
+    `~/.alp/sdk-defaults.json` may still name the vacated path. Forces that
+    failure with a pre-existing DIRECTORY at `~/.alp/sdk-defaults.json`:
+    `_undo_relocation`'s `unlink` then raises `OSError` instead of degrading
+    silently -- cross-platform, unlike a chmod-based permission-denied repro.
+    (Before tan-cli#1645 this used a directory at `~/.alp/sdk-default`; that
+    is now an unreadable pointer bootstrap keeps and never restores, covered
+    by `test_bootstrap_global_default_command.py`.)"""
     sdk = make_sdk(tmp_path, tools=[PRESENT_TOOL])
     workspace = tmp_path / "elsewhere"
     workspace.mkdir()
@@ -570,7 +570,7 @@ def test_relocation_rollback_pointer_restore_failure_never_recommends_a_refused_
     # `test_a_relocation_is_rolled_back_when_a_later_step_fails` uses.
     (workspace / ".venv").write_text("not a directory", encoding="utf-8")
     home = tmp_path / "fake-home"  # `run_tan` derives this from `cwd.parent`
-    (home / ".alp" / "sdk-default").mkdir(parents=True)
+    (home / ".alp" / "sdk-defaults.json").mkdir(parents=True)
 
     proc = run_tan(
         "bootstrap", "--format", "json",
@@ -585,9 +585,10 @@ def test_relocation_rollback_pointer_restore_failure_never_recommends_a_refused_
         i["message"] for i in env["issues"]
         if i["code"] == "bootstrap.workspace-relocation-rolled-back"
     )
-    # Proves this hit the moved-back-but-pointer-stuck branch (2172), not the
-    # clean-restore one beside it (unchanged, untouched by this sweep).
+    # Proves this hit the moved-back-but-registry-stuck branch (2172), not the
+    # clean-restore one beside it.
     assert "could not be restored" in message
+    assert "registry" in message
     assert_no_refused_subcommand_named(message)
     assert "sdk-default" in message
 
