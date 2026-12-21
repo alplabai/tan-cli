@@ -188,7 +188,11 @@ def test_planned_build_core_define_overrides_for_its_core_only(world):
         "-D", "CONFIG_LTO=y", "--core-define", "rtss_hp:CONFIG_LTO=n",
         "--core-define", "rtss_hp:CONFIG_A=n",
     )
-    assert env["exitCode"] == 0, env["issues"]
+    # This synthetic two-slice plan names no board.yaml, so its manifest write fails.
+    assert [s["status"] for s in env["data"]["slices"]] == ["ok", "ok"], env["issues"]
+    assert [i["code"] for i in env["issues"] if i["severity"] == "error"] == [
+        "build.manifest-write-failed"
+    ]
     he, hp = _messages(env)
     assert "`rtss_he`" in he and "`-D CONFIG_LTO=y`" in he
     assert "`rtss_hp`" in hp and "`-D CONFIG_A=n`" in hp and "`CONFIG_A=y`" in hp
