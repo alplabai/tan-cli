@@ -63,30 +63,49 @@ def _retry(action: Callable[[], object], retry_on: type[OSError]) -> None:
     action()
 
 
-def _clear_read_only(func, path, exc: BaseException) -> None:
-    """`shutil.rmtree` error handler: make ``path`` writable and try it again."""
-    if isinstance(exc, FileNotFoundError):
-        return
-    if func not in (os.unlink, os.rmdir) or _is_link(Path(path)):
-        raise exc  # `chmod` on a link would change its target
-    os.chmod(path, os.lstat(path).st_mode | stat.S_IRWXU)
-    func(path)
+def _add_owner_access(path: Path | str) -> None:
+    if not _is_link(Path(path)):  # `chmod` on a link would change its target
+        os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | stat.S_IRWXU)
 
 
 def delete_tree(path: Path) -> None:
-    """Delete ``path``, retrying for a bounded time. Raises when it stays locked."""
+    """Delete ``path``, one of this tool's own directories, whatever is read-only
+    inside it, retrying for a bounded time. Raises when it stays locked."""
+
+    def make_writable(func, failed, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):
+            return
+        _add_owner_access(failed)  # Windows: the entry itself must be writable
+        if Path(failed) != path:
+            _add_owner_access(Path(failed).parent)  # POSIX: its directory must be
+        if func not in (os.unlink, os.rmdir):
+            raise exc  # an unreadable directory: the next attempt can enter it
+        func(failed)
 
     def attempt() -> None:
         _refuse_link(path)
+        if not _present(path):
+            return
+        _add_owner_access(path)
         marker = path / MARKER
         if _present(marker):
-            if not _is_link(marker):
-                os.chmod(marker, stat.S_IREAD | stat.S_IWRITE)
+            _add_owner_access(marker)
             marker.unlink()
-        if _present(path):
-            shutil.rmtree(path, onexc=_clear_read_only)
+        shutil.rmtree(path, onexc=make_writable)
 
     _retry(attempt, OSError)
+
+
+def _clear_leftover(path: Path) -> None:
+    """Delete what an earlier run left, or stop and say how to do it by hand."""
+    try:
+        delete_tree(path)
+    except OSError as err:
+        raise SystemExit(
+            f"could not delete {path}, which an earlier run left ({err}). Close or pause "
+            "any program that uses it (a sync client, for example) and delete that "
+            "directory by hand, then capture again."
+        ) from err
 
 
 def _rename(source: Path, target: Path) -> None:
@@ -112,7 +131,7 @@ class FixtureSwap:
         self.staged = self.out.with_name(f".{self.out.name}.tan-capture-new")
         self.previous = self.out.with_name(f".{self.out.name}.tan-capture-old")
         self._staging = False  # `staged` was created by this run
-        self._replacing: bool | None = None  # set by `commit`: was there an `out`?
+        self._replacing: bool | None = None  # set by `stage`: was there an `out`?
         self._swapped = False  # both renames succeeded
 
     def prepare(self) -> None:
@@ -120,9 +139,13 @@ class FixtureSwap:
         run that was killed or could not clean up."""
         _refuse_link(self.previous)
         _refuse_link(self.staged)
+        for path in (self.out, self.previous, self.staged):
+            if _present(path) and not path.is_dir():
+                raise SystemExit(f"{path} is a file, but this tool needs a directory there. "
+                                 "Move the file away, then capture again.")
         if _present(self.previous):
             if _complete(self.out):
-                delete_tree(self.previous)
+                _clear_leftover(self.previous)
             elif _present(self.out):
                 raise SystemExit(
                     f"cannot tell which capture to keep: {self.out} has no {MARKER}, so it "
@@ -142,8 +165,10 @@ class FixtureSwap:
         if _complete(self.staged) and not _complete(self.out):
             raise SystemExit(
                 f"{self.staged} holds a complete capture from an earlier run, and there is "
-                f"no complete one at {self.out}. Rename it to {self.out} to use it, or "
-                "delete it, then capture again."
+                f"no complete one at {self.out}. To use it, "
+                + (f"first move {self.out} away, then " if _present(self.out) else "")
+                + f"rename {self.staged} to {self.out}. To discard it, delete it. "
+                "Then capture again."
             )
         for directory, folders, files in os.walk(self.out):
             for name in (*folders, *files):
@@ -158,9 +183,10 @@ class FixtureSwap:
         ``--out`` directory may hold files that are not this tool's.
         """
         if _present(self.staged):
-            delete_tree(self.staged)
+            _clear_leftover(self.staged)
         self._staging = True
-        if not self.out.exists():
+        self._replacing = _present(self.out)
+        if not self._replacing:
             self.staged.mkdir(parents=True)
             return
 
@@ -180,7 +206,9 @@ class FixtureSwap:
 
     def commit(self) -> None:
         """Swap `staged` in. On return the new content is complete at ``out``."""
-        self._replacing = _present(self.out)
+        if not self._replacing and _present(self.out):
+            raise SystemExit(f"{self.out} did not exist when this capture started, and "
+                             "something else has created it since.")
         try:
             if self._replacing:
                 _rename(self.out, self.previous)
@@ -198,46 +226,61 @@ class FixtureSwap:
                       f"be deleted ({err}). Delete {self.previous} by hand, or let the "
                       "next capture do it.", file=sys.stderr)
 
-    def _is_new(self) -> bool:
+    def _out_is_original(self) -> bool:
+        """Whether ``out`` is what was there before this run. `prepare` leaves no
+        `previous`, so one that exists now means ``out`` was moved aside."""
+        return self._replacing is None or (self._replacing and not _present(self.previous))
+
+    def _out_is_new(self) -> bool:
         """Whether ``out`` is this run's capture. The disk answers when an
-        interrupt landed between the second rename and the flag: `prepare` left
-        no `previous`, so one that exists means ``out`` was moved aside."""
-        if self._swapped:
-            return True
-        return self._replacing is not None and _present(self.out) and (
-            _present(self.previous) or not self._replacing)
+        interrupt landed between the second rename and the flag: `staged` is
+        gone, and what is at ``out`` is complete and not the original."""
+        return self._swapped or (
+            not self._out_is_original() and not _present(self.staged) and _complete(self.out))
 
     def abandon(self) -> None:
         """After a failure, drop what this run staged, unless it is complete and
-        there is nothing at ``out``."""
-        if not self._staging or self._is_new() or not _present(self.staged):
+        ``out`` does not hold the original."""
+        if not self._staging or self._out_is_new() or not _present(self.staged):
             return
-        if _complete(self.staged) and not _present(self.out):
+        if _complete(self.staged) and not (_present(self.out) and self._out_is_original()):
             return
         try:
             delete_tree(self.staged)
         except OSError as err:
-            print(f"note: could not delete {self.staged} ({err}); the next capture "
-                  "will try again.", file=sys.stderr)
+            print(f"note: could not delete {self.staged} ({err}). Delete it by hand, or "
+                  "let the next capture do it.", file=sys.stderr)
 
     def describe(self) -> str:
-        """Which capture is on disk."""
-        doubt = f"it may be incomplete, because it has no {MARKER}"
-        if self._is_new():
+        """Which capture is on disk, and where."""
+        doubt = f"may be incomplete, because it has no {MARKER}"
+        if _present(self.out) and not self.out.is_dir():
+            return f"On disk: {self.out} is a file, not a capture."
+        if self._out_is_new():
             return f"On disk: the complete NEW capture, at {self.out}."
-        if _present(self.out):
-            if _complete(self.out):
-                return f"On disk: the PREVIOUS capture, unchanged, at {self.out}."
-            return f"On disk: {self.out} as it was before this run; {doubt}."
-        text = f"On disk: NOTHING at {self.out}."
-        new_kept = _complete(self.staged)
-        if new_kept:
-            text += f" The complete NEW capture is at {self.staged}."
-        if _complete(self.previous):
-            return (f"{text} The complete PREVIOUS capture is at {self.previous}; "
-                    "the next capture puts it back first.")
+        stray = _present(self.out) and not self._out_is_original()
+        if stray:
+            text = (f"On disk: {self.out} is NOT a capture from this tool; something else "
+                    "created it during this run.")
+        elif not _present(self.out):
+            text = f"On disk: NOTHING at {self.out}."
+        elif _complete(self.out):
+            text = f"On disk: the PREVIOUS capture, unchanged, at {self.out}."
+        else:
+            text = f"On disk: {self.out} as it was before this run; it {doubt}."
+
+        if _present(self.staged):
+            which = "NEW capture" if self._staging else "capture from an earlier run"
+            text += (f" The complete {which} is at {self.staged}." if _complete(self.staged)
+                     else f" What is at {self.staged} {doubt}.")
         if _present(self.previous):
-            text += f" An earlier directory is at {self.previous}; {doubt}."
-        if new_kept:
-            text += f" Rename the one to keep to {self.out}."
+            text += (f" The complete PREVIOUS capture is at {self.previous}."
+                     if _complete(self.previous) else f" What is at {self.previous} {doubt}.")
+
+        if not _present(self.out) and _complete(self.previous):
+            text += " The next capture puts the previous one back first."
+        elif not _complete(self.out) or stray:
+            if _complete(self.staged) or _present(self.previous):
+                first = f"Move {self.out} away, then rename" if _present(self.out) else "Rename"
+                text += f" {first} the one to keep to {self.out}."
         return text

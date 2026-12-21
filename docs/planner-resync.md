@@ -70,10 +70,14 @@ says what is there:
   back first.
 - **"May be incomplete".** That directory has no `PROVENANCE.txt`, which is
   written last and deleted first. Restore the fixture with `git restore`.
+- **"Is NOT a capture from this tool".** Another program created something at the
+  fixture path during the run. Move it away, then rename the capture you want to
+  keep, which the line names, to the fixture path.
 
 A run that was killed prints no such line; run the tool again. It clears up what
 it can be sure about and otherwise stops, names the directories and leaves the
-choice to you. It also refuses a fixture that contains a symlink or junction.
+choice to you. It also refuses a fixture that contains a symlink or junction,
+and a plain file where it needs a directory.
 
 If a sync client (OneDrive on Windows) or another program keeps the fixture
 locked, pause it, or capture outside the synced folder with `--out`:

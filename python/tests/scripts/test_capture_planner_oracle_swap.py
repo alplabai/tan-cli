@@ -268,7 +268,7 @@ def test_an_incomplete_leftover_is_never_restored(rig, capsys):
         capture()
     assert not out.exists() and old.exists()
     said = capsys.readouterr().err
-    assert "may be incomplete" in said and "puts it back" not in said
+    assert "may be incomplete" in said and "puts the previous one back" not in said
 
 
 def test_a_stale_partial_new_is_replaced(rig):
@@ -351,9 +351,11 @@ def test_modes_are_kept_and_the_owner_can_write(rig):
     capture, _, out = rig
     (out / "unrelated.txt").chmod(0o555)
     (out / "synthetic" / "s").chmod(0o555)
+    out.chmod(0o555)
     assert capture() == 0
     assert stat.S_IMODE((out / "unrelated.txt").stat().st_mode) == 0o755
     assert stat.S_IMODE((out / "synthetic" / "s").stat().st_mode) == 0o755
+    assert _siblings(out) == []  # a read-only directory must not outlive the run
 
 
 def test_a_staged_capture_that_vanishes_is_rolled_back(rig, monkeypatch, capsys):
@@ -434,7 +436,7 @@ def test_an_interrupt_during_the_rollback_keeps_both(rig, monkeypatch, capsys):
     assert _snapshot(old) == before
     _assert_new(new)
     said = capsys.readouterr().err
-    assert "On disk: NOTHING at" in said and "puts it back first" in said
+    assert "On disk: NOTHING at" in said and "puts the previous one back first" in said
 
 
 def test_an_interrupt_during_the_final_delete_reports_the_new_capture(rig, monkeypatch, capsys):
@@ -466,3 +468,111 @@ def test_a_second_interrupt_during_the_clean_up_still_says_what_is_on_disk(
         capture()
     assert _snapshot(out) == before
     assert "On disk: the PREVIOUS capture" in capsys.readouterr().err
+
+
+def _hook_rename(monkeypatch, source_name: str, action, when: str) -> None:
+    """Run ``action`` just before or after the first rename of ``source_name``."""
+    real, done = os.rename, []
+
+    def fake(source, target):
+        hit = Path(source).name == source_name and not done
+        if hit:
+            done.append(True)
+        if hit and when == "before":
+            action()
+        real(source, target)
+        if hit and when == "after":
+            action()
+
+    monkeypatch.setattr(os, "rename", fake)
+
+
+def test_an_out_recreated_between_the_renames_is_not_called_new(rig, monkeypatch, capsys):
+    capture, _, out = rig
+    before = _snapshot(out)
+    old, new = _pair(out)
+    _hook_rename(monkeypatch, out.name, lambda: _write(out / "emits" / "x", "stray"), "after")
+    with pytest.raises(SystemExit):
+        capture()
+    assert _snapshot(out) == {"emits/x": "stray"}
+    assert _snapshot(old) == before
+    _assert_new(new)
+    said = capsys.readouterr().err
+    assert "is NOT a capture from this tool" in said and "On disk: the" not in said
+    assert str(old) in said and str(new) in said
+    assert f"Move {out} away, then rename the one to keep" in said
+
+
+def test_an_out_that_appears_during_the_first_rename_is_not_called_new(
+    rig, monkeypatch, capsys, tmp_path
+):
+    capture, _, out = rig
+    out.rename(tmp_path / "aside")
+    _, new = _pair(out)
+    _hook_rename(monkeypatch, new.name, lambda: _write(out / "emits" / "x", "stray"), "before")
+    with pytest.raises(SystemExit):
+        capture()
+    assert _snapshot(out) == {"emits/x": "stray"} and (new / "PROVENANCE.txt").is_file()
+    said = capsys.readouterr().err
+    assert "is NOT a capture from this tool" in said and str(new) in said
+
+    # The next run keeps it too, and says what to do in which order.
+    monkeypatch.undo()
+    sys.modules.pop("alp_orchestrate", None)
+    with pytest.raises(SystemExit) as refusal:
+        capture()
+    assert f"first move {out} away, then rename {new} to {out}" in str(refusal.value)
+    said = capsys.readouterr().err
+    assert f"The complete capture from an earlier run is at {new}" in said
+
+
+def test_an_out_that_appears_while_rendering_is_never_replaced(
+    rig, monkeypatch, capsys, tmp_path
+):
+    capture, _, out = rig
+    out.rename(tmp_path / "aside")
+    real = os.replace
+
+    def fake(source, target, *args, **kwargs):  # the marker is written before `commit`
+        real(source, target, *args, **kwargs)
+        out.mkdir()
+
+    monkeypatch.setattr(os, "replace", fake)
+    with pytest.raises(SystemExit, match="something else has created it"):
+        capture()
+    assert list(out.iterdir()) == [] and (_pair(out)[1] / "PROVENANCE.txt").is_file()
+    assert "is NOT a capture from this tool" in capsys.readouterr().err
+
+
+def test_a_leftover_that_stays_locked_names_the_manual_step(rig, monkeypatch):
+    capture, _, out = rig
+    old, _ = _pair(out)
+    _write(old / "locked" / "x.json", "leftover")
+    before = _snapshot(out)
+    _lock(monkeypatch, "rmdir", lambda p, *a: Path(p).name == "locked")
+    with pytest.raises(SystemExit, match="by hand") as refusal:
+        capture()
+    assert str(old) in str(refusal.value)
+    assert _snapshot(out) == before
+
+
+@pytest.mark.parametrize("which", ["out", "old", "new"])
+def test_a_plain_file_in_the_way_is_refused(rig, tmp_path, which):
+    capture, _, out = rig
+    path = {"out": out, "old": _pair(out)[0], "new": _pair(out)[1]}[which]
+    if which == "out":
+        out.rename(tmp_path / "aside")
+    path.write_text("a file", encoding="utf-8")
+    with pytest.raises(SystemExit, match="is a file, but this tool needs a directory"):
+        capture()
+    assert path.read_text(encoding="utf-8") == "a file"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no owner/exec mode bits")
+def test_an_unreadable_directory_in_a_leftover_is_deleted(rig):
+    capture, _, out = rig
+    old, _ = _pair(out)
+    _write(old / "closed" / "x.json", "leftover")
+    (old / "closed").chmod(0)
+    assert capture() == 0
+    assert _siblings(out) == []
