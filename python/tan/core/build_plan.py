@@ -185,6 +185,9 @@ def _policy(raw: Any) -> ExecutionPolicy | None:
         unknown_backend=_action(raw.get("unknownBackend"), "executionPolicy.unknownBackend"),
         missing_tool=_action(raw.get("missingTool"), "executionPolicy.missingTool"),
         null_command=_action(raw.get("nullCommand"), "executionPolicy.nullCommand"),
+        missing_toolchain_component=_action(
+            raw.get("missingToolchainComponent"), "executionPolicy.missingToolchainComponent"
+        ),
     )
 
 

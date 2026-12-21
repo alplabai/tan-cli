@@ -115,6 +115,7 @@ from tan.commands.build.manifest import (
     zephyr_boilerplate_loaded,
 )
 from tan.commands.build.materialise import MaterialiseError, confine_to_build_root
+from tan.commands.build.llvm_check import llvm_store_overrides
 from tan.commands.build.toolchain import host_scan_has_toolchain, verified_store_dir
 from tan.core.plan_exec import (
     CROSS_DRIVE_MSG,
@@ -1230,6 +1231,9 @@ def execute_slices(
     verified_store = (
         verified_store_dir(sdk_root) if not host_scan_has_toolchain(sdk_root) else None
     )
+    # alp-sdk#3200: a Clang slice needs an SDK holding LLVM. When the host
+    # SDK lacks it and tan's verified store has it, that slice gets the store.
+    llvm_stores = llvm_store_overrides(plan, sdk_root, env_lookup)
 
     for sl in plan.slices:
         if sl.backend not in KNOWN_BACKENDS:
@@ -1351,7 +1355,7 @@ def execute_slices(
                 sl.env,
                 sl.env_append_path,
                 env_lookup,
-                toolchain_store=verified_store,
+                toolchain_store=llvm_stores.get(sl.core_id, verified_store),
             ),
         ]
         # Bound to a name rather than inlined into the `update` call: the
