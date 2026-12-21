@@ -88,7 +88,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture_swap import MARKER, FixtureSwap  # noqa: E402
+from fixture_swap import FixtureSwap  # noqa: E402
 
 #: The emit modes captured, in the order `test_planner_emit_parity.py` lists
 #: them. Kept as a literal rather than imported from the test so that the
@@ -261,23 +261,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     swap = FixtureSwap(args.out)
+    done = False
     try:
-        return _capture(args, swap)
+        _capture(args, swap)
+        done = True
+        return 0
     except OSError as err:
-        swap.abandon()
         raise SystemExit(
-            f"capture failed: {err}\n{swap.describe()}\n"
+            f"capture failed: {err}\n"
             "If a sync client or another program holds these files, pause it and "
             "try again, or capture to a directory outside the synced folder with "
             "--out (docs/planner-resync.md)."
         ) from err
-    except BaseException:
-        swap.abandon()
-        print(swap.describe(), file=sys.stderr)
-        raise
+    finally:
+        if not done:
+            try:
+                swap.abandon()
+            finally:  # a second Ctrl+C during the clean-up must not lose this line
+                print(swap.describe(), file=sys.stderr)
 
 
-def _capture(args: argparse.Namespace, swap: FixtureSwap) -> int:
+def _capture(args: argparse.Namespace, swap: FixtureSwap) -> None:
     sdk: Path = args.sdk.resolve()
     planner = sdk / "scripts" / "alp_orchestrate" / "__init__.py"
     if not planner.is_file():
@@ -294,7 +298,7 @@ def _capture(args: argparse.Namespace, swap: FixtureSwap) -> int:
     if not boards:
         raise SystemExit(f"{sdk}/examples has no board.yaml -- nothing to capture.")
 
-    swap.recover()  # before the synthetic boards are read from `--out`
+    swap.prepare()  # before the synthetic boards are read from `--out`
     captured: list[tuple[Path, str]] = []
     errors = 0
     for board in boards:
@@ -369,16 +373,13 @@ def _capture(args: argparse.Namespace, swap: FixtureSwap) -> int:
             handle.write(body)
 
     total_bytes = sum(len(b.encode("utf-8")) for _, b in captured)
-    (swap.staged / MARKER).write_text(
+    swap.seal(  # PROVENANCE.txt goes in last: it marks the capture as complete
         _provenance(ref, sdk, len(boards), len(captured), errors, total_bytes,
                     len(synthetic_boards), len(synthetic_captured),
-                    synthetic_errors),
-        encoding="utf-8", newline="",
-    )
+                    synthetic_errors))
     swap.commit()
     print(f"captured {len(captured)} emits over {len(boards)} boards "
           f"({errors} error-contract) = {total_bytes:,} B, from alp-sdk {ref}")
-    return 0
 
 
 def _provenance(ref: str, sdk: Path, boards: int, emits: int,

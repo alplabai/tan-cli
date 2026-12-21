@@ -124,7 +124,7 @@ def test_a_directory_that_stays_locked_against_deletion_leaves_the_new_capture(
     _assert_new(out)
     assert "could not be deleted" in capsys.readouterr().err
     monkeypatch.undo()
-    assert _siblings(out) == [".planner_oracle.old"]
+    assert _siblings(out) == [".planner_oracle.tan-capture-old"]
 
 
 def test_a_brief_delete_lock_is_waited_out(rig, monkeypatch):
@@ -145,18 +145,49 @@ def test_read_only_files_do_not_stop_a_capture(rig):
     assert _siblings(out) == []
 
 
+def _pair(out: Path) -> tuple[Path, Path]:
+    """The ``(old, new)`` sibling directories."""
+    return (out.with_name(".planner_oracle.tan-capture-old"),
+            out.with_name(".planner_oracle.tan-capture-new"))
+
+
+def _link(link: Path, target: Path) -> None:
+    """A directory link inside `tmp_path`: a junction on Windows (needs no
+    privilege), a symlink elsewhere."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def _interrupt_rename(monkeypatch, *when: tuple[str, str, str]) -> None:
+    """Ctrl+C at a rename: each item is (source name, target name, before|after)."""
+    real = os.rename
+
+    def fake(source, target):
+        key = (Path(source).name, Path(target).name)
+        if (*key, "before") in when:
+            raise KeyboardInterrupt
+        real(source, target)
+        if (*key, "after") in when:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "rename", fake)
+
+
 @pytest.mark.parametrize("step", ["first", "second"])
-def test_a_locked_rename_keeps_the_complete_old_capture(rig, monkeypatch, step):
+def test_a_locked_rename_keeps_the_complete_old_capture(rig, monkeypatch, capsys, step):
     capture, _, out = rig
     before = _snapshot(out)
-    source = out.name if step == "first" else f".{out.name}.new"
+    source = out.name if step == "first" else _pair(out)[1].name
     _lock(monkeypatch, "rename", lambda p, *a: Path(p).name == source)
-    with pytest.raises(SystemExit) as failure:
+    with pytest.raises(SystemExit, match="--out"):
         capture()
     assert _snapshot(out) == before
     assert _siblings(out) == []
-    assert "On disk: the PREVIOUS capture" in str(failure.value)
-    assert "--out" in str(failure.value)
+    assert "On disk: the PREVIOUS capture" in capsys.readouterr().err
 
 
 def test_a_failed_rollback_names_both_captures_and_the_next_run_recovers(
@@ -166,11 +197,11 @@ def test_a_failed_rollback_names_both_captures_and_the_next_run_recovers(
     before = _snapshot(out)
     # Only the first rename works: the swap and its rollback both fail.
     _lock(monkeypatch, "rename", lambda p, target: Path(target).name == out.name)
-    with pytest.raises(SystemExit) as failure:
+    with pytest.raises(SystemExit):
         capture()
-    assert "On disk: NOTHING at" in str(failure.value)
-    old, new = out.with_name(f".{out.name}.old"), out.with_name(f".{out.name}.new")
-    assert str(old) in str(failure.value) and str(new) in str(failure.value)
+    old, new = _pair(out)
+    said = capsys.readouterr().err
+    assert "On disk: NOTHING at" in said and str(old) in said and str(new) in said
     assert _snapshot(old) == before
     _assert_new(new)
 
@@ -182,17 +213,169 @@ def test_a_failed_rollback_names_both_captures_and_the_next_run_recovers(
     assert _siblings(out) == []
 
 
-def test_an_incomplete_leftover_is_never_restored(rig):
+def test_a_locked_rename_on_a_first_capture_keeps_the_new_one(
+    rig, monkeypatch, capsys, tmp_path
+):
+    """Finding 2: with nothing at `--out`, the staged capture is the only one."""
     capture, _, out = rig
-    old = out.with_name(f".{out.name}.old")
+    out.rename(tmp_path / "aside")
+    _lock(monkeypatch, "rename", lambda p, *a: True)
+    with pytest.raises(SystemExit):
+        capture()
+    _, new = _pair(out)
+    kept = _snapshot(new)
+    assert "PROVENANCE.txt" in kept and len(kept) == 1 + 2 * 7
+    said = capsys.readouterr().err
+    assert f"The complete NEW capture is at {new}" in said and "Rename the one to keep" in said
+
+    # The next run does not delete it either; it asks.
+    monkeypatch.undo()
+    sys.modules.pop("alp_orchestrate", None)
+    with pytest.raises(SystemExit, match="holds a complete capture from an earlier run"):
+        capture()
+    assert _snapshot(new) == kept and not out.exists()
+
+
+def test_a_leftover_old_beside_a_complete_out_is_deleted(rig):
+    capture, _, out = rig
+    _write(_pair(out)[0] / "emits" / "x.json", "leftover")
+    assert capture() == 0
+    _assert_new(out)
+    assert _siblings(out) == []
+
+
+def test_a_leftover_old_beside_an_incomplete_out_is_refused(rig, capsys):
+    """Finding 1: `--out` is a fragment, so the leftover may be the good one."""
+    capture, _, out = rig
+    old, _ = _pair(out)
+    out.rename(old)
+    _write(out / "synthetic" / "s" / "board.yaml", "s")
+    before, fragment = _snapshot(old), _snapshot(out)
+    with pytest.raises(SystemExit, match="cannot tell which capture to keep") as refusal:
+        capture()
+    assert str(out) in str(refusal.value) and str(old) in str(refusal.value)
+    assert _snapshot(old) == before and _snapshot(out) == fragment
+    assert "may be incomplete" in capsys.readouterr().err
+
+
+def test_an_incomplete_leftover_is_never_restored(rig, capsys):
+    """Finding 7: `On disk:` must not promise that the next run restores it."""
+    capture, _, out = rig
+    old, _ = _pair(out)
     out.rename(old)
     (old / "PROVENANCE.txt").unlink()  # what an interrupted delete leaves
     with pytest.raises(SystemExit, match="may be incomplete"):
         capture()
     assert not out.exists() and old.exists()
+    said = capsys.readouterr().err
+    assert "may be incomplete" in said and "puts it back" not in said
 
 
-def test_a_failure_while_writing_keeps_the_complete_old_capture(rig, monkeypatch):
+def test_a_stale_partial_new_is_replaced(rig):
+    capture, _, out = rig
+    _write(_pair(out)[1] / "emits" / "examples" / "stale" / "x.json", "half")
+    assert capture() == 0
+    _assert_new(out)
+    assert _siblings(out) == []
+
+
+def test_the_marker_is_written_last(rig, monkeypatch):
+    """Finding 6: until everything else is there, the staged copy is unmarked."""
+    capture, _, out = rig
+    real, seen = os.replace, []
+
+    def spy(source, target, *args, **kwargs):
+        if Path(target) == _pair(out)[1] / "PROVENANCE.txt":
+            seen.append((Path(target).exists(), len(_snapshot(Path(target).parent))))
+        return real(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", spy)
+    assert capture() == 0
+    # 21 emits, board.yaml, unrelated.txt and the marker's own partial file.
+    assert seen == [(False, 24)]
+
+
+def test_foreign_siblings_and_a_wrong_sdk_path_delete_nothing(rig, tmp_path):
+    """Finding 3."""
+    capture, sdk, out = rig
+    for name in (".planner_oracle.old", ".planner_oracle.new"):
+        _write(out.parent / name / "mine.txt", "user data")
+    assert capture() == 0
+    assert _siblings(out) == [".planner_oracle.new", ".planner_oracle.old"]
+
+    for directory in _pair(out):
+        _write(directory / "file.txt", "left alone")
+    (sdk / "scripts" / "alp_orchestrate" / "__init__.py").unlink()
+    with pytest.raises(SystemExit, match="no longer ships the planner"):
+        capture()
+    assert all((d / "file.txt").exists() for d in _pair(out))
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["old", "new"])
+def test_a_linked_sibling_is_refused_and_its_target_untouched(rig, tmp_path, which):
+    """Finding 4."""
+    capture, _, out = rig
+    target = tmp_path / "elsewhere"
+    _write(target / "PROVENANCE.txt", "someone else's")
+    _link(_pair(out)[which], target)
+    before = _snapshot(out)
+    with pytest.raises(SystemExit, match="symlink or junction"):
+        capture()
+    assert _snapshot(target) == {"PROVENANCE.txt": "someone else's"}
+    assert _snapshot(out) == before
+
+
+def test_delete_tree_itself_refuses_a_link(rig, tmp_path):
+    target = tmp_path / "elsewhere"
+    _write(target / "PROVENANCE.txt", "someone else's")
+    _link(tmp_path / "link", target)
+    with pytest.raises(SystemExit, match="symlink or junction"):
+        sys.modules["fixture_swap"].delete_tree(tmp_path / "link")
+    assert (target / "PROVENANCE.txt").exists()
+
+
+def test_a_link_inside_out_is_refused(rig, tmp_path):
+    """Finding 8."""
+    capture, _, out = rig
+    target = tmp_path / "elsewhere"
+    _write(target / "file.txt", "outside")
+    _link(out / "synthetic" / "linked", target)
+    with pytest.raises(SystemExit, match="symlink or junction"):
+        capture()
+    assert (target / "file.txt").exists() and _siblings(out) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no owner/exec mode bits")
+def test_modes_are_kept_and_the_owner_can_write(rig):
+    """Finding 8."""
+    capture, _, out = rig
+    (out / "unrelated.txt").chmod(0o555)
+    (out / "synthetic" / "s").chmod(0o555)
+    assert capture() == 0
+    assert stat.S_IMODE((out / "unrelated.txt").stat().st_mode) == 0o755
+    assert stat.S_IMODE((out / "synthetic" / "s").stat().st_mode) == 0o755
+
+
+def test_a_staged_capture_that_vanishes_is_rolled_back(rig, monkeypatch, capsys):
+    """Finding 5."""
+    capture, _, out = rig
+    before = _snapshot(out)
+    _, new = _pair(out)
+    real = os.rename
+
+    def fake(source, target):
+        real(source, target)
+        if Path(source).name == out.name:
+            new.rename(out.parent.parent / "taken away")
+
+    monkeypatch.setattr(os, "rename", fake)
+    with pytest.raises(SystemExit):
+        capture()
+    assert _snapshot(out) == before
+    assert "On disk: the PREVIOUS capture" in capsys.readouterr().err
+
+
+def test_a_failure_while_writing_keeps_the_complete_old_capture(rig, monkeypatch, capsys):
     capture, _, out = rig
     before = _snapshot(out)
     real = Path.mkdir
@@ -203,10 +386,11 @@ def test_a_failure_while_writing_keeps_the_complete_old_capture(rig, monkeypatch
         return real(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "mkdir", full)
-    with pytest.raises(SystemExit, match="On disk: the PREVIOUS capture"):
+    with pytest.raises(SystemExit, match="No space left"):
         capture()
     assert _snapshot(out) == before
     assert _siblings(out) == []
+    assert "On disk: the PREVIOUS capture" in capsys.readouterr().err
 
 
 def test_a_refused_emit_changes_nothing(rig, capsys):
@@ -220,7 +404,40 @@ def test_a_refused_emit_changes_nothing(rig, capsys):
     assert "On disk: the PREVIOUS capture" in capsys.readouterr().err
 
 
-def test_an_interrupt_during_the_clean_up_reports_the_new_capture(rig, monkeypatch, capsys):
+@pytest.mark.parametrize("at", ["after the first rename", "after the second rename"])
+def test_an_interrupt_around_the_renames_is_reported_truthfully(rig, monkeypatch, capsys, at):
+    capture, _, out = rig
+    before = _snapshot(out)
+    old, new = _pair(out)
+    first = at == "after the first rename"
+    _interrupt_rename(monkeypatch, (
+        (out.name, old.name, "after") if first else (new.name, out.name, "after")))
+    with pytest.raises(KeyboardInterrupt):
+        capture()
+    said = capsys.readouterr().err
+    if first:
+        assert _snapshot(out) == before and _siblings(out) == []
+        assert "On disk: the PREVIOUS capture" in said
+    else:
+        _assert_new(out)
+        assert "On disk: the complete NEW capture" in said
+
+
+def test_an_interrupt_during_the_rollback_keeps_both(rig, monkeypatch, capsys):
+    capture, _, out = rig
+    before = _snapshot(out)
+    old, new = _pair(out)
+    _interrupt_rename(
+        monkeypatch, (out.name, old.name, "after"), (old.name, out.name, "before"))
+    with pytest.raises(KeyboardInterrupt):
+        capture()
+    assert _snapshot(old) == before
+    _assert_new(new)
+    said = capsys.readouterr().err
+    assert "On disk: NOTHING at" in said and "puts it back first" in said
+
+
+def test_an_interrupt_during_the_final_delete_reports_the_new_capture(rig, monkeypatch, capsys):
     capture, _, out = rig
 
     def interrupt(*_args, **_kwargs):
@@ -231,3 +448,21 @@ def test_an_interrupt_during_the_clean_up_reports_the_new_capture(rig, monkeypat
         capture()
     _assert_new(out)
     assert "On disk: the complete NEW capture" in capsys.readouterr().err
+
+
+def test_a_second_interrupt_during_the_clean_up_still_says_what_is_on_disk(
+    rig, monkeypatch, capsys
+):
+    """Finding 9: the first lands in the swap, the second in `abandon`."""
+    capture, _, out = rig
+    before = _snapshot(out)
+    _interrupt_rename(monkeypatch, (out.name, _pair(out)[0].name, "before"))
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("shutil.rmtree", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        capture()
+    assert _snapshot(out) == before
+    assert "On disk: the PREVIOUS capture" in capsys.readouterr().err

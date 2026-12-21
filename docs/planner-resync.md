@@ -57,12 +57,23 @@ A re-sync that moves the pinned alp-sdk commit also re-captures
 python scripts/capture_planner_oracle.py --sdk <alp-sdk checkout> --sdk-ref <full commit>
 ```
 
-The tool writes the new capture to `.planner_oracle.new` next to the fixture
-and swaps it in once it is complete, retrying for a few seconds when a file is
-locked. If it fails, the `On disk:` line says whether the previous or the new
-capture is there; it is never a mixture. In the rare case that the swap can't
-be undone, the line names the directories that hold the two complete captures,
-and the next run puts the previous one back first.
+The tool writes the new capture to a sibling of the fixture,
+`.planner_oracle.tan-capture-new`, and swaps it in once it is complete. A
+locked file is retried for a few seconds. When a run fails, its `On disk:` line
+says what is there:
+
+- **The previous or the new capture.** The fixture is that capture as a whole,
+  never a mixture.
+- **Nothing at the fixture path.** The swap failed half-way and could not be
+  undone, or there was no fixture before. The line names the directories that
+  hold the captures. If the complete previous one is there, the next run puts it
+  back first.
+- **"May be incomplete".** That directory has no `PROVENANCE.txt`, which is
+  written last and deleted first. Restore the fixture with `git restore`.
+
+A run that was killed prints no such line; run the tool again. It clears up what
+it can be sure about and otherwise stops, names the directories and leaves the
+choice to you. It also refuses a fixture that contains a symlink or junction.
 
 If a sync client (OneDrive on Windows) or another program keeps the fixture
 locked, pause it, or capture outside the synced folder with `--out`:
