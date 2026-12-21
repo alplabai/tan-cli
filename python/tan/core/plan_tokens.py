@@ -52,9 +52,9 @@ the same as its siblings. `appDir` is nullable per the SDK schema (a Yocto
 slice built from the stock-image token has none) -- `None` passes through
 untouched, the same as `command.cwd`.
 """
-import posixpath
 import re
-from dataclasses import dataclass, fields, is_dataclass, replace
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from typing import Any
 
 from tan.core.build_plan import (
@@ -91,7 +91,8 @@ class TokenValues:
     `/bin/cmake` and sail past the leftover-token guard with nothing left to
     catch -- the same hole `sdk_root` refuses.
 
-    `build_root` is the `${BUILD_ROOT}` value (see `build_root_value`). `None`
+    `build_root` is the `${BUILD_ROOT}` value
+    (`tan.core.plan_build_root.build_root_value`). `None`
     or blank leaves the token unsubstituted, so a plan that uses it is refused
     with `UnresolvedBuildRoot`, never built against `""`.
     """
@@ -103,32 +104,47 @@ class TokenValues:
     build_root: str | None = None
 
 
-def build_root_value(base_dir: str, plan_build_root: str) -> str:
-    """`${BUILD_ROOT}`: `plan_build_root` (e.g. `build`) under the
-    materialise base dir (`tan build --build-root`, the project dir by
-    default), forward-slashed. The plan's `buildRoot` is applied once here;
-    `base_dir` never carries it."""
-    base = base_dir.replace("\\", "/").rstrip("/") or "/"
-    rel = plan_build_root.replace("\\", "/").strip("/")
-    return posixpath.normpath(posixpath.join(base, rel)) if rel else base
+def _command_sites(base: str, cmd: SliceCommand) -> Iterator[tuple[str, str]]:
+    if cmd.cwd is not None:
+        yield f"{base}.cwd", cmd.cwd
+    for j, arg in enumerate(cmd.args):
+        yield f"{base}.args[{j}]", arg
 
 
-def _uses_token(value: Any, token: str) -> bool:
-    if isinstance(value, str):
-        return token in value
-    if isinstance(value, dict):
-        return any(_uses_token(v, token) for v in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_uses_token(v, token) for v in value)
-    if is_dataclass(value) and not isinstance(value, type):
-        return any(_uses_token(getattr(value, f.name), token) for f in fields(value))
-    return False
+def _slice_sites(i: int, sl: Slice) -> Iterator[tuple[str, str]]:
+    yield f"slices[{i}].buildDir", sl.build_dir
+    if sl.app_dir is not None:
+        yield f"slices[{i}].appDir", sl.app_dir
+    for j, art in enumerate(sl.config_artefacts):
+        yield f"slices[{i}].configArtefacts[{j}].path", art["path"]
+        yield f"slices[{i}].configArtefacts[{j}].contents", art["contents"]
+    for key, value in sorted(sl.env.items()):
+        yield f"slices[{i}].env.{key}", value
+    for key, values_list in sorted(sl.env_append_path.items()):
+        for k, value in enumerate(values_list):
+            yield f"slices[{i}].envAppendPath.{key}[{k}]", value
+    if sl.command is not None:
+        yield from _command_sites(f"slices[{i}].command", sl.command)
+    for j, step in enumerate(sl.post_commands):
+        yield from _command_sites(f"slices[{i}].postCommands[{j}]", step)
+
+
+def substituted_sites(plan: BuildPlan) -> Iterator[tuple[str, str]]:
+    """`(field, raw value)` for every string `substitute_plan_tokens`
+    substitutes, named and ordered as it names them in errors. A test pins
+    the two together field by field."""
+    yield "boardYaml", plan.board_yaml
+    for i, sl in enumerate(plan.slices):
+        yield from _slice_sites(i, sl)
+    for i, art in enumerate(plan.shared_artefacts):
+        yield f"sharedArtefacts[{i}].path", art["path"]
+        yield f"sharedArtefacts[{i}].contents", art["contents"]
 
 
 def plan_uses_token(plan: BuildPlan, token: str) -> bool:
-    """Whether `token` appears in any field `substitute_plan_tokens` touches
-    (`boardYaml`, every slice, `sharedArtefacts`)."""
-    return _uses_token((plan.board_yaml, plan.slices, plan.shared_artefacts), token)
+    """Whether `token` appears in a field `substitute_plan_tokens` would
+    substitute (`substituted_sites`)."""
+    return any(token in value for _, value in substituted_sites(plan))
 
 
 #: The artefact kinds a placeholder may stay in, told apart by the artefact's
@@ -277,7 +293,8 @@ class UnresolvedBuildRoot(PlanTokenError):
 
     def __init__(self, field: str) -> None:
         super().__init__(
-            f"plan field `{field}` names `{TOKEN_BUILD_ROOT}` but no build root is resolved"
+            f"plan field `{field}` names `{TOKEN_BUILD_ROOT}` but no build root is resolved. "
+            f"Pass `--build-root <DIR>` or `--project <DIR>`."
         )
         self.field = field
 

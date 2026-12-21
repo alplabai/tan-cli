@@ -32,12 +32,12 @@ from tan.core.plan_tokens import (
     UnknownPlanPathMode,
     UnresolvedBuildRoot,
     UnresolvedToolchainRoot,
-    build_root_value,
     plan_uses_token,
     sdk_commit_mismatches,
     substitute_plan_tokens,
 )
 from tan.envelope import Issue
+from tan.core.plan_build_root import InvalidBuildRoot, build_root_value, mixed_build_root_field
 from tan.core.plan_relocation import relocate_build_root
 from tan.core.subprocess_env import spawn_env
 from tan.core.sysbuild_image import rescope_sysbuild_extra_conf
@@ -250,15 +250,49 @@ def _token_values(
 ) -> TokenValues:
     """Every token value, resolved once. `${BUILD_ROOT}` (alp-sdk#3223) is the
     plan's `buildRoot` under `base_dir`, or under the project dir when no
-    `--build-root` moved it."""
-    base = base_dir if base_dir is not None else project_root
+    `--build-root` moved it; resolved (and its guards run) only for a plan
+    that names it, so an older plan is never refused for its `buildRoot`."""
+    build_root = None
+    if plan_uses_token(plan, TOKEN_BUILD_ROOT):
+        base = base_dir if base_dir is not None else project_root
+        try:
+            build_root = build_root_value(base, plan.build_root)
+        except InvalidBuildRoot as e:
+            raise TokenSubstitutionError("build.plan-invalid", f"{e} -- nothing was built.") from e
+        _refuse_mixed_build_root(plan, project_root, base)
     return TokenValues(
         sdk_root=sdk_root,
         project_root=project_root,
         python=python,
         toolchain_root=toolchain_root,
-        build_root=build_root_value(base, plan.build_root),
+        build_root=build_root,
     )
+
+
+def _same_dir(a: str, b: str) -> bool:
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return a.replace("\\", "/").rstrip("/") == b.replace("\\", "/").rstrip("/")
+
+
+def _refuse_mixed_build_root(plan: BuildPlan, project_root: str, base: str) -> None:
+    """A `${BUILD_ROOT}` plan is never relocated, so with the build root away
+    from the project a `${PROJECT_ROOT}/<buildRoot>/...` path in the same plan
+    would name a file materialise did not write there. Refuse it."""
+    if _same_dir(project_root, base):
+        return
+    field = mixed_build_root_field(plan)
+    if field is not None:
+        raise TokenSubstitutionError(
+            "build.plan-mixed-build-root",
+            f"plan field `{field}` names a build-root path as "
+            f"`${{PROJECT_ROOT}}/{plan.build_root}/...` while other fields use "
+            f"`${{BUILD_ROOT}}`, so with `--build-root` `{base}` its generated files would "
+            f"be split across two directories. Nothing was built. Re-emit the plan with an "
+            f"alp-sdk that writes `${{BUILD_ROOT}}` for every build-root path, or build "
+            f"without `--build-root`.",
+        )
 
 
 def apply_plan_token_substitution(

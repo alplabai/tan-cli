@@ -13,10 +13,10 @@ from tan.core.plan_tokens import (
     UnknownPlanPathMode,
     UnresolvedBuildRoot,
     UnresolvedToolchainRoot,
-    build_root_value,
     plan_uses_token,
     sdk_commit_mismatches,
     substitute_plan_tokens,
+    substituted_sites,
 )
 
 LEGACY = """{
@@ -488,29 +488,48 @@ def test_a_plan_without_build_root_needs_no_value():
     assert out.slices[0].build_dir == "build/c1"
 
 
-@pytest.mark.parametrize(
-    "base, build_root, want",
-    [
-        ("/out", "build", "/out/build"),
-        ("/out/", "build/", "/out/build"),
-        ("C:\\out", "build", "C:/out/build"),
-        ("/out", "", "/out"),
-        ("/out", "./build", "/out/build"),
-    ],
-)
-def test_build_root_value_joins_base_and_plan_build_root_once(base, build_root, want):
-    assert build_root_value(base, build_root) == want
+def _token_everywhere() -> BuildPlan:
+    t = "${BUILD_ROOT}"
+    doc = json.loads(
+        _tokened(
+            f"{t}/board.yaml",
+            _slice(
+                build_dir=f"{t}/c1",
+                app_dir=f"{t}/app",
+                env=f'{{"A": "{t}/a"}}',
+                env_append_path=f'{{"P": ["{t}/p"]}}',
+                cmd_cwd=f"{t}/c1",
+                cmd_args=f'["build", "{t}/arg"]',
+                config_artefacts=f'[{{"path": "{t}/c.conf", "contents": "X={t}"}}]',
+            ),
+            shared=f'[{{"path": "{t}/s.h", "contents": "/* {t} */"}}]',
+        )
+    )
+    doc["slices"][0]["postCommands"] = [{"tool": "t", "args": [f"{t}/post"], "cwd": f"{t}/c1"}]
+    return parse_build_plan(json.dumps(doc))
 
 
-def test_plan_uses_token_sees_slices_and_shared_artefacts_only():
+def test_substituted_sites_are_exactly_the_fields_substitution_replaces():
+    """The `${BUILD_ROOT}` detection (`plan_uses_token`) reads
+    `substituted_sites`; it must see every occurrence substitution replaces,
+    and each listed site must come out substituted under the same name."""
+    plan = _token_everywhere()
+    in_plan = json.dumps(dataclasses.asdict(plan)).count(TOKEN_BUILD_ROOT)
+    in_sites = sum(v.count(TOKEN_BUILD_ROOT) for _, v in substituted_sites(plan))
+    assert in_plan == in_sites == 13
+    out, _ = substitute_plan_tokens(plan, values(build_root="/B"))
+    assert TOKEN_BUILD_ROOT not in json.dumps(dataclasses.asdict(out))
+    for (field, raw), (out_field, sub) in zip(
+        substituted_sites(plan), substituted_sites(out), strict=True
+    ):
+        assert (out_field, sub) == (field, raw.replace(TOKEN_BUILD_ROOT, "/B"))
+
+
+def test_plan_uses_token_reads_only_substituted_sites():
     assert plan_uses_token(_build_root_plan(), TOKEN_BUILD_ROOT)
     plain = parse_build_plan(_tokened("${PROJECT_ROOT}/board.yaml", _slice()))
     assert not plan_uses_token(plain, TOKEN_BUILD_ROOT)
-    shared = parse_build_plan(
-        _tokened(
-            "/w/board.yaml",
-            _slice(),
-            shared='[{"path": "build/x.h", "contents": "${BUILD_ROOT}"}]',
-        )
-    )
-    assert plan_uses_token(shared, TOKEN_BUILD_ROOT)
+    # A warning text is not substituted, so it does not count.
+    doc = json.loads(_tokened("/w/board.yaml", _slice()))
+    doc["warnings"] = [{"code": "x", "message": "${BUILD_ROOT}"}]
+    assert not plan_uses_token(parse_build_plan(json.dumps(doc)), TOKEN_BUILD_ROOT)
