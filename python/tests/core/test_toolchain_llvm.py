@@ -24,8 +24,15 @@ LINUX_LLVM_ROW = {
 
 
 def _with_llvm(text: str = REAL, *, footprint: dict | None = None, row: dict | None = None) -> str:
+    """`text` with `row` as its ONLY llvm-toolchain row and no measured LLVM
+    footprint unless given. The vendored pin carries a row and a footprint per
+    host since alp-sdk#3200 step 2 merged; they are dropped first so each test
+    controls exactly what LLVM pin it sees."""
     doc = json.loads(text)
-    doc["zephyrSdk"]["artifacts"].append(dict(row or LINUX_LLVM_ROW))
+    doc["zephyrSdk"]["artifacts"] = [
+        a for a in doc["zephyrSdk"]["artifacts"] if a["component"] != llvm.LLVM_COMPONENT
+    ] + [dict(row or LINUX_LLVM_ROW)]
+    doc["measuredFootprint"]["extractedBytes"].pop("llvmToolchain", None)
     if footprint is not None:
         doc["measuredFootprint"]["extractedBytes"]["llvmToolchain"] = footprint
     return json.dumps(doc, indent=2)
