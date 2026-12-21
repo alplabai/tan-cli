@@ -130,6 +130,7 @@ from tan.core.plan_exec import (
 )
 from tan.core.west_workspace_refusal import WORKSPACE_UNRESOLVED_MSG
 from tan.commands.build.host_python import refusal_message, resolve_build_python
+from tan.core.plan_relocation import PlanBoardYamlError, resolve_plan_board_yaml
 from tan.core.plan_tokens import TOKEN_TOOLCHAIN_ROOT, DeferredPlaceholder
 from tan.core.sdk_discovery import (
     _abs_posix,
@@ -1403,6 +1404,7 @@ def _build(
             toolchain_advice=toolchain.advice,
             deferred_out=deferred,
             project_root=build_root if plain_plan_text is not None else None,
+            base_dir=build_root,
         )
     except TokenSubstitutionError as err:
         # RuntimeFailure for every code this pass raises, `build.plan-invalid`
@@ -1445,6 +1447,15 @@ def _build(
             "would leave them reading a stale or missing manifest",
             ExitCode.RUNTIME_FAILURE,
         )
+    # tan-cli#1647: the manifest is projected from the plan's boardYaml; resolve it now,
+    # never against the cwd. No SDK root: no projection, and the manifest step says so.
+    if mode == _MODE_NATIVE and plain_plan_text is None and sdk_root is not None:
+        try:
+            plan = resolve_plan_board_yaml(plan, sdk_root=sdk_root, base_dir=build_root)
+        except PlanBoardYamlError as err:
+            raise BuildError(
+                "build.plan-board-yaml-unresolved", err.message, ExitCode.RUNTIME_FAILURE
+            ) from err
     # tan-cli#1606: SDK west.yml Zephyr pin vs the workspace's zephyr/VERSION, before
     # anything is written; any MAJOR.MINOR.PATCH skew refuses, an unchecked note rides along.
     zephyr_issues = zephyr_version_issues(

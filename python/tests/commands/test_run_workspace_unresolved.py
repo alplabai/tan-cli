@@ -42,7 +42,9 @@ def test_run_surfaces_build_workspace_unresolved_for_a_west_slice(tmp_path, monk
     monkeypatch.setattr(execute_module.subprocess, "Popen", _must_not_spawn)
 
     cmd = json.dumps({"tool": "west", "args": _real_zephyr_build_args(str(app / "app")), "cwd": None})
-    text = _plan(cmd)
+    # The plan's boardYaml must name a file once an SDK resolves (tan-cli#1647).
+    (app / "board.yaml").write_text("som:\n  sku: S\n", encoding="utf-8")
+    text = _plan(cmd).replace('"/w/board.yaml"', json.dumps((app / "board.yaml").as_posix()))
     monkeypatch.setattr(build_cmd, "_acquire_plan", lambda *a, **k: (text, parse_build_plan(text)))
 
     exit_code, _data, issues, _lines = run_cmd._run(

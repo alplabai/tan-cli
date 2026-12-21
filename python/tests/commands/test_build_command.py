@@ -1311,6 +1311,8 @@ def test_build_resolves_the_sdk_tan_init_pinned_with_no_sdk_root_flag_and_no_env
     (alp_dir / "sdk-path").write_text(
         json.dumps({"sdkPath": str(sdk)}), encoding="utf-8", newline=""
     )
+    # The plan's boardYaml must name a file once an SDK resolves (tan-cli#1647).
+    (project / "board.yaml").write_text("som:\n  sku: E1M-TEST\n", encoding="utf-8")
 
     plan = write_plan(project, two_slice_plan(ALL_ARTEFACTS))
     proc = run_tan(
@@ -1432,6 +1434,7 @@ def test_a_slice_still_naming_toolchain_root_is_routed_not_spawned(
     sdk = project / "sdk"
     (sdk / "scripts").mkdir(parents=True)
     (sdk / "scripts" / "alp_project.py").write_text("", encoding="utf-8", newline="")
+    (project / "board.yaml").write_text("som:\n  sku: E1M-TEST\n", encoding="utf-8")
 
     doc = two_slice_plan(ALL_ARTEFACTS)
     doc["planPathMode"] = "tokened"
@@ -1499,6 +1502,7 @@ def test_a_slice_naming_toolchain_root_builds_on_a_host_that_has_one(project, tm
     sdk = project / "sdk"
     (sdk / "scripts").mkdir(parents=True)
     (sdk / "scripts" / "alp_project.py").write_text("", encoding="utf-8", newline="")
+    (project / "board.yaml").write_text("som:\n  sku: E1M-TEST\n", encoding="utf-8")
     toolchain = tmp_path / "zephyr-sdk-1.0.1"
     toolchain.mkdir()
 
