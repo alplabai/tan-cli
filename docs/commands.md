@@ -138,6 +138,18 @@ nothing and write no manifest. For `tan run`, this error replaces the
 report for the same failure (also exit 1). A `native_sim` `tan run` whose
 manifest write fails now stops at the build and does not run the executable.
 
+After a Zephyr slice builds, `tan build` compares every `CONFIG_*` symbol passed
+with `-D` or `--core-define` with the slice's final `zephyr/.config`. Zephyr's
+Kconfig drops a symbol whose dependencies are not met; the build still succeeds
+(`ok: true`, exit 0), and the warning `build.define-not-applied` names the core,
+the requested value and the value it got. It adds Kconfig's unsatisfied
+dependencies when this run's configure printed them; a rebuild that reuses the
+existing `.config` does not print them again. In a sysbuild project a plain
+`CONFIG_X` is checked in the main application's `.config`, and
+`<image>_CONFIG_X` (for example `mcuboot_CONFIG_X`) in that image's. Not checked:
+`SB_CONFIG_*`, a prefix that names no image, a slice that failed to build, and a
+slice whose build directory is redirected with `-d`/`--build-dir`.
+
 `diagnostics.console:` in `board.yaml` accepts `auto`, `ram`, `uart` and `alp`;
 `alp` is an alias of `uart` and produces identical output.
 
