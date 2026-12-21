@@ -215,6 +215,34 @@ def test_a_reset_in_session_one_halts_nothing(env, monkeypatch, kw):
     assert "probe.left-halted" not in codes(issues) and jl.halted() == []
 
 
+def test_a_reset_between_the_sessions_marks_the_registers_untrusted(env, monkeypatch):
+    """re-review item 2: S_RESET_ST in the first DHCSR after the halt -- the core was reset
+    after session 1 (watchdog, Secure Enclave, another tool)."""
+    RegsJlink(monkeypatch, after_halt=HALTED | (1 << 25))
+    rc, data, issues, _ = _regs(env)
+    assert rc == 1 and codes(issues)[0] == "probe.regs-reset-detected", issues
+    assert "S_RESET_ST" in issues[0].message and data["regs"]["trusted"] is False
+
+
+def test_regs_on_the_hp_needs_an_e8_manifest(env, monkeypatch):
+    """re-review item 3: both M55s report CPUID 0x411FD220 and the HP has no safe
+    corroboration read, so a pin assumed from the core name alone halts nothing."""
+    jl = RegsJlink(monkeypatch, ap="hp")
+    rc, _d, issues, _ = _regs(env, core="m55_hp")
+    assert rc == 2 and codes(issues) == ["probe.bad-argument"] and jl.scripts == []
+    assert "--build-root" in issues[0].message and "m55_hp" in issues[0].message
+    from tan.commands import build_output
+
+    (env / "metadata").mkdir()
+    monkeypatch.setattr(probe_cmd, "resolve_metadata_sdk_root", lambda *_a: env)
+    monkeypatch.setattr(build_output, "read_sdk_som_and_soc",
+                        lambda *a, **k: ("alif:ensemble:e8", "V", [], 0, []))
+    rc, data, issues, _ = _regs(env, core="m55_hp",
+                                build_root=_manifest(env, slices=[("m55_hp", "{}")]))
+    assert rc == 0 and data["apPin"]["source"] == "silicon", issues
+    assert not any("0x58000000" in s or "0x50000000" in s for s in jl.scripts)
+
+
 def test_a_reset_in_the_halt_session_marks_the_registers_untrusted(env, monkeypatch):
     RegsJlink(monkeypatch, reset_in="halt")
     rc, data, issues, _ = _regs(env)
@@ -230,6 +258,24 @@ def test_a_crashed_halt_session_reports_the_core_may_be_left_halted(env, monkeyp
     rc, _d, issues, _ = _regs(env)
     assert rc == 1 and codes(issues) == ["probe.read-failed", "probe.resume-unconfirmed"]
     assert "go" in issues[1].message and "tan reset" in issues[1].message
+
+
+def test_a_retried_connect_that_then_halts_still_reports_the_resume(env, monkeypatch):
+    """re-review item 1: a transient connect-failure line before a successful attach and
+    halt is no proof that nothing was halted."""
+    jl = RegsJlink(monkeypatch, crash_halt=True)
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        out = real(argv, script, *a, **kw)
+        if "halt" not in script.splitlines():
+            return out
+        return flash_cmd._Outcome(success=out.success, returncode=out.returncode,
+                                  stdout="Cannot connect to target.\n" + out.stdout)
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    rc, _d, issues, _ = _regs(env)
+    assert rc == 1 and "probe.resume-unconfirmed" in codes(issues), issues
 
 
 def test_a_session_two_gate_refusal_still_checks_the_resume(env, monkeypatch):
@@ -347,9 +393,17 @@ def test_resume_problem_rule():
     halted, running = _dump(pr.DHCSR, (HALTED,)), _dump(pr.DHCSR, (RUNNING,))
     assert pr.resume_problem(halted + running, True) is None
     assert "left halted" in pr.resume_problem(halted + halted, True)
-    assert "left halted" in pr.resume_problem("J-Link>halt\n", True)  # crashed mid-way
+    assert "left halted" in pr.resume_problem(_banner("he") + "J-Link>halt\n", True)  # crashed
+    assert pr.resume_problem("J-Link>halt\n", True) is None  # no attach evidence at all
     assert pr.resume_problem("Cannot connect to target.\n", True) is None  # never attached
     assert pr.resume_problem(halted, False) is None
+    # re-review item 1: J-Link retried the connect -- a transient failure line, then a real
+    # attach and halt, and the session died before the post-`go` DHCSR read
+    retried = ("Cannot connect to target.\n" + _banner("he") + "J-Link>halt\n" + REG_DUMP
+               + "J-Link>regs\n")
+    assert "left halted" in pr.resume_problem(retried, True)
+    assert "left halted" in pr.resume_problem("Could not connect\nJ-Link>halt\nPC = 0\n", True)
+    assert pr.attach_evidence(retried) and not pr.attach_evidence("Cannot connect\nJ-Link>halt\n")
 
 
 def test_exception_names():

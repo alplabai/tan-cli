@@ -4058,7 +4058,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1642: `tan probe regs` found the core running and sent a halt session meant to end with `go`, but no DHCSR read after `go` shows S_HALT clear -- the session crashed or failed after attaching, its banner was refused after the halt, the halt did not land, or DHCSR still shows S_HALT. The core may be left halted; the message names the recovery (a J-Link Commander `go`, or `tan reset`). Not emitted when the session never attached (a connect failure) or never spawned (a probe-guard refusal). Never changes the exit code on its own. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1642: `tan probe regs` found the core running and sent a halt session meant to end with `go`, but no DHCSR read after `go` shows S_HALT clear -- the session crashed or failed after attaching, its banner was refused after the halt, the halt did not land, or DHCSR still shows S_HALT. The core may be left halted; the message names the recovery (a J-Link Commander `go`, or `tan reset`). Not emitted when the session shows no attach evidence at all (no `Core found` / CPUID banner line, no output after the `halt` echo, no DHCSR sample) or never spawned (a probe-guard refusal); a connect-failure line alone does not suppress it, since J-Link retries a failed connect. Never changes the exit code on its own. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.regs-reset-detected",
@@ -4066,7 +4066,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1642 review: `tan probe regs` saw a reset. In the no-halt session (J-Link's connect-under-reset fallback, or S_RESET_ST, DHCSR bit 25, in either sample) nothing is halted and no registers are returned: the core's state is no longer the one asked about. In the halt session (the fallback line) the registers are returned with `data.regs.trusted` false: they are post-reset, not the running core's. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1642 review: `tan probe regs` saw a reset. In the no-halt session (J-Link's connect-under-reset fallback, or S_RESET_ST, DHCSR bit 25, in either sample) nothing is halted and no registers are returned: the core's state is no longer the one asked about. In the halt session (the fallback line, or S_RESET_ST in the first DHCSR after the halt: a reset between the sessions) the registers are returned with `data.regs.trusted` false: they are post-reset, not the running core's. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.part-unresolved",

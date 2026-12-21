@@ -34,7 +34,7 @@ from typing import Any, Sequence
 
 from tan.core import faultdecode
 from tan.core.probe_plan import window_refusal
-from tan.core.ram_run import _CONNECT_FAILURES, _MEM32_LINE, core_check_script
+from tan.core.ram_run import _AP_CORE_FOUND, _CPUID, _MEM32_LINE, core_check_script
 
 DHCSR = 0xE000EDF0
 S_HALT, S_RESET_ST = 17, 25
@@ -161,6 +161,22 @@ def reset_seen(samples: Sequence[int]) -> bool:
     return any(_bit(s, S_RESET_ST) for s in samples)
 
 
+def halt_reset(transcript: str, under_reset: bool) -> str | None:
+    """Why the halt session's registers are post-reset, else `None`: J-Link's
+    connect-under-reset fallback, or S_RESET_ST in the first DHCSR after the halt (a reset
+    between the sessions -- watchdog, Secure Enclave, another tool). S_RESET_ST clears on
+    read, so a DHCSR read J-Link makes itself during `connect` can hide it."""
+    if under_reset:
+        return ("the halt session shows J-Link's connect-under-reset fallback: the registers "
+                "are post-reset (regs.trusted false), not the state of the running core")
+    samples = dhcsr_samples(transcript)
+    if samples and _bit(samples[0], S_RESET_ST):
+        return ("DHCSR after the halt shows S_RESET_ST (bit 25): the core was reset after "
+                "the no-halt session, so the registers (regs.trusted false) are not the state "
+                "session 1 found")
+    return None
+
+
 def _echo_index(lines: list[str], verb: str) -> int | None:
     return next((i for i, ln in enumerate(lines) if ln.strip() == f"J-Link>{verb}"), None)
 
@@ -177,11 +193,24 @@ def halt_output(transcript: str) -> str:
     return "\n".join(lines[start:] if end is None else lines[start:start + 1 + end])
 
 
+def attach_evidence(transcript: str) -> bool:
+    """Did the session reach a core? A `Core found` / CPUID banner line, any output after
+    the `halt` echo, or any DHCSR sample. A connect-failure marker alone proves nothing:
+    J-Link retries a failed connect and may attach on the next try."""
+    if _AP_CORE_FOUND.search(transcript) or _CPUID.search(transcript) or dhcsr_samples(transcript):
+        return True
+    lines = transcript.splitlines()
+    start = _echo_index(lines, "halt")
+    return start is not None and any(
+        ln.strip() and not ln.startswith("J-Link>") for ln in lines[start + 1:])
+
+
 def resume_problem(transcript: str, resume: bool) -> str | None:
     """Why the core may be left halted after a halt session that was meant to resume it:
     no DHCSR after `go` with S_HALT clear. `None` when nothing was to be resumed, when it
-    was confirmed, or when the session never attached (nothing was halted)."""
-    if not resume or any(m in transcript for m in _CONNECT_FAILURES):
+    was confirmed, or when the session shows no evidence it ever attached (nothing was
+    halted) -- judged from `attach_evidence`, never from a connect-failure marker."""
+    if not resume or not attach_evidence(transcript):
         return None
     samples = dhcsr_samples(transcript)
     after = samples[1] if len(samples) > 1 else None
@@ -237,6 +266,19 @@ def halt_refusal(claim: str | None, verdict: str) -> str | None:
         return (f"--core {claim}, but the attach was not confirmed on the M55-{want.upper()} "
                 f"(verdict {verdict}); tan halts only a confirmed core")
     return None
+
+
+def hp_pin_refusal(claim: str | None, pin_source: str | None) -> str | None:
+    """`regs --core m55_hp` only on a part a manifest names as an Ensemble E8. Both M55s
+    report CPUID 0x411FD220 and there is no safe HP corroboration read (the HP ITCM window
+    0x50000000 is never read), so the HP's identity rests on the access-port pin alone; a
+    pin taken from the core name with no manifest is not enough to halt on."""
+    if claim != "m55_hp" or pin_source != "core-name":
+        return None
+    return ("`tan probe regs --core m55_hp` needs a system manifest whose part resolves to an "
+            "Ensemble E8 (pass --build-root, and --sdk-root if the SKU does not resolve): the "
+            "HP's identity rests on the access-port pin alone, and with no manifest that pin "
+            "is only assumed from the core name")
 
 
 def cpuid_refusal(cpuid: str | None, expected: int) -> str | None:

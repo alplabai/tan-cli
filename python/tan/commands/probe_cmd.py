@@ -493,10 +493,13 @@ def _stop(run: _Run, *issues: Issue, rc: ExitCode = ExitCode.RUNTIME_FAILURE) ->
 
 
 def _regs_precheck(run: _Run) -> _Result | None:
-    """The refusals that spawn nothing: no claimed core, or a manifest part tan could not
-    resolve (no access port is assumed for it)."""
-    if pp.claimed_core(run.core, run.selected_id) is None:
-        issue = Issue("probe.bad-argument", "error", pr.halt_refusal(None, "unidentified"))
+    """The refusals that spawn nothing: no claimed core, an HP claim with no manifest, or a
+    manifest part tan could not resolve (no access port is assumed for it)."""
+    claim = pp.claimed_core(run.core, run.selected_id)
+    why = pr.halt_refusal(None, "unidentified") if claim is None else pr.hp_pin_refusal(
+        claim, _pin_source(run))
+    if why:
+        issue = Issue("probe.bad-argument", "error", why)
         return _stop(run, issue, rc=ExitCode.VALIDATION_FAILURE)
     if _pin_source(run) == "part-unresolved":
         issue = Issue("probe.part-unresolved", "error",
@@ -564,12 +567,10 @@ def _regs_report(run: _Run, text: str, resume: bool) -> _Result:
     res = pr.regs_result(text, resume)
     run.report["regs"] = res.report
     issues = _regs_issues(res)
-    res.report["trusted"] = not attach_reset_marker(text)
-    if not res.report["trusted"]:
-        issues.insert(0, Issue(
-            "probe.regs-reset-detected", "error",
-            "the halt session shows J-Link's connect-under-reset fallback: the registers are "
-            "post-reset (regs.trusted false), not the state of the running core"))
+    why = pr.halt_reset(text, attach_reset_marker(text))
+    res.report["trusted"] = why is None
+    if why:
+        issues.insert(0, Issue("probe.regs-reset-detected", "error", why))
     rc = ExitCode.RUNTIME_FAILURE if any(i.severity == "error" for i in issues) else ExitCode.SUCCESS
     core = res.report.get("core", {})
     lines = [f"probe regs: {k} = {v}" for k, v in {**core, **res.report.get("scb", {})}.items()]
@@ -680,9 +681,9 @@ def probe(
     probe.connect-under-reset).
 
     \b
-    tan probe identify --probe-usb-path 3-4.2 --format json
-    tan probe identify --attach --probe-usb-path 3-4.2 --core m55_he --format json
-    tan probe read 0x80010000 4 --probe-usb-path 3-4.2
+    tan probe identify --probe-usb-path <bus-port> --format json
+    tan probe identify --attach --probe-usb-path <bus-port> --core m55_he --format json
+    tan probe read 0x80010000 4 --probe-usb-path <bus-port>
     tan probe regs --core m55_he --probe-usb-path <bus-port> --format json
     """
     json_mode = resolve_format(output_format, ctx.obj, choices=OutputFormat) == "json"
