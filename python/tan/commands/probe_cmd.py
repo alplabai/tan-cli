@@ -355,7 +355,7 @@ def _gate_dpidr(run: _Run) -> str | None:
 def _gate_why(run: _Run) -> str:
     if run.expected:
         return "manifest expect_dpidr"
-    return ("the E1M-AEN Ensemble SW-DP, required at DP level before a core-name or HP "
+    return ("the Alif Ensemble SW-DP, required at DP level before a core-name or HP "
             "access-port pin attaches and before `regs` halts anything")
 
 
