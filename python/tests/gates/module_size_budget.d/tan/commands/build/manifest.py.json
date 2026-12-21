@@ -5,8 +5,12 @@
   "lines": null,
   "long_functions": [
     [
-      185,
+      61,
       "write_post_build_manifest"
+    ],
+    [
+      154,
+      "_emit_and_write"
     ]
   ]
 }
