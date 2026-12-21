@@ -24,6 +24,12 @@ function of the substituted command. Refusing would make every relocated
 tokened plan for a `boot:`/OTA project unbuildable, when the planner already
 said exactly how to fix it. Any other `-D<x>_EXTRA_CONF_FILE` (one naming
 `mcuboot`, say) is not this slice's `alp.conf` and is left alone.
+
+The same applies to an llvm slice's `-D<image>_ZEPHYR_TOOLCHAIN_VARIANT=zephyr/llvm`
+(alp-sdk#3216): left stale, sysbuild configures the app image with GCC and
+alp-sdk's `ALP_REQUESTED_COMPILER` guard fails the build. It is identified by
+its value `zephyr/llvm`, and renamed only when it is the command's one
+image-scoped variant arg, so the rename stays unambiguous.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ from dataclasses import replace
 from tan.core.build_plan import BuildPlan, Slice, SliceCommand
 
 _IMAGE_SCOPED = re.compile(r"^-D(?P<image>[^=]+)_EXTRA_CONF_FILE=(?P<value>.*)$", re.S)
+_IMAGE_VARIANT = re.compile(r"^-D(?P<image>[^=]+)_ZEPHYR_TOOLCHAIN_VARIANT=zephyr/llvm$")
 
 #: `west build` options that take a separate value -- skipped when locating
 #: the positional app-dir argument (same set alp-sdk's seam1 comparator uses).
@@ -62,20 +69,25 @@ def _is_slice_alp_conf(value: str, build_dir: str) -> bool:
 
 
 def rescope_command(command: SliceCommand, build_dir: str) -> SliceCommand:
-    """`command` with its per-core `-D<image>_EXTRA_CONF_FILE` renamed to the
-    image `west build` will create; unchanged when not sysbuild, when the app
-    dir is unknown, or when the prefix already matches."""
+    """`command` with its per-core `-D<image>_EXTRA_CONF_FILE` and its llvm
+    `-D<image>_ZEPHYR_TOOLCHAIN_VARIANT=zephyr/llvm` renamed to the image
+    `west build` will create; unchanged when not sysbuild, when the app dir is
+    unknown, or when the prefix already matches."""
     args = command.args
     if "--sysbuild" not in args:
         return command
     image = west_app_dir_basename(args)
     if image is None:
         return command
+    variants = [a for a in args if isinstance(a, str) and _IMAGE_VARIANT.match(a)]
     new_args = []
     for arg in args:
         m = _IMAGE_SCOPED.match(arg) if isinstance(arg, str) else None
         if m and m.group("image") != image and _is_slice_alp_conf(m.group("value"), build_dir):
             arg = f"-D{image}_EXTRA_CONF_FILE={m.group('value')}"
+        v = _IMAGE_VARIANT.match(arg) if isinstance(arg, str) and len(variants) == 1 else None
+        if v and v.group("image") != image:
+            arg = f"-D{image}_ZEPHYR_TOOLCHAIN_VARIANT=zephyr/llvm"
         new_args.append(arg)
     if new_args == args:
         return command

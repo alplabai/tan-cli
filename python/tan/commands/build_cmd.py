@@ -104,6 +104,7 @@ from tan.commands.build.token_substitution import (
     apply_plan_token_substitution,
     deferred_placeholder_issues,
 )
+from tan.commands.build.llvm_check import llvm_toolchain_refusal
 from tan.commands.build.workspace_patches import workspace_patch_issues
 from tan.commands.build.zephyr_version import zephyr_version_issues
 from tan.commands.build.toolchain import ToolchainResolution, resolve_toolchain_root
@@ -1453,6 +1454,10 @@ def _build(
         raise BuildError(
             "build.zephyr-version-mismatch", zephyr_issues[0].message, ExitCode.RUNTIME_FAILURE
         )
+    # alp-sdk#3200: a Clang build with no LLVM toolchain refuses before west runs.
+    llvm_refusal = llvm_toolchain_refusal(plan, sdk_root) if mode == _MODE_NATIVE else None
+    if llvm_refusal is not None:
+        raise BuildError("build.llvm-toolchain-missing", llvm_refusal, ExitCode.RUNTIME_FAILURE)
 
     # MATERIALISE only for the demotions (tan-cli#565): `_MODE_NATIVE` already
     # routes them, per slice, through `_dispatch`'s own `missing_tool` seam, and

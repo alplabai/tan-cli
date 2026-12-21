@@ -117,6 +117,9 @@ def _validate_consistency(project: "BoardProject") -> None:
     5. WARNING (not error): `cores.<id>.power.sleep_mode != disabled`
        with no `wakeup_sources:` declared; device will sleep but can't
        wake.
+    6. `cores.<id>.build:` / `cache:` / `runtime:` /
+       `memory.workqueue_stack_kib` only on a Zephyr core (#3204), and
+       `cache.<x>: true` only on a core that has that cache.
 
     Also enforces the `extra_libraries:` invariants the schema can't
     cleanly express (P2.1):
@@ -304,6 +307,61 @@ def _validate_consistency(project: "BoardProject") -> None:
                 file=sys.stderr,
             )
 
+    # ---- Rule 6: per-core build choices are Zephyr-only (#3204) ---
+    for core_id, slice_ in project.cores.items():
+        _enforce_zephyr_build_choices(project, core_id, slice_)
+
+
+# Per-core blocks whose only emitter is the Zephyr alp.conf (#3204).  The
+# older `memory:` / `power:` blocks are silently ignored off Zephyr; these are
+# refused instead, so a Yocto or bare-metal core never carries a setting that
+# looks applied and is not.
+_ZEPHYR_ONLY_CORE_BLOCKS = ("build", "cache", "runtime")
+
+# Cortex-M cores whose Zephyr CPU symbol selects CPU_HAS_DCACHE and
+# CPU_HAS_ICACHE (arch/arm/core/cortex_m/Kconfig, Zephyr v4.5.0).  On any
+# other core CONFIG_DCACHE / CONFIG_ICACHE have an unmet `depends on`, so a
+# `=y` would be dropped with only a Kconfig warning (the #874 class).
+_CORES_WITH_CACHES = frozenset({"cortex-m52", "cortex-m55", "cortex-m85"})
+
+
+def _soc_core_type(project: "BoardProject", core_id: str) -> str:
+    """Lower-case `type` of `core_id` in the SoC spec, or "" when unknown."""
+    for core in (project.soc_spec or {}).get("cores") or []:
+        if core.get("id") == core_id and isinstance(core.get("type"), str):
+            return core["type"].lower()
+    return ""
+
+
+def _enforce_zephyr_build_choices(project: "BoardProject", core_id: str,
+                                  slice_: Slice) -> None:
+    """Refuse the #3204 build-choice fields where they cannot take effect."""
+    if slice_.os == "off":
+        return
+    set_blocks = [f"{name}:" for name in _ZEPHYR_ONLY_CORE_BLOCKS
+                  if getattr(slice_, name)]
+    if (slice_.memory or {}).get("workqueue_stack_kib") is not None:
+        set_blocks.append("memory.workqueue_stack_kib")
+    if slice_.os != "zephyr":
+        if set_blocks:
+            raise OrchestratorError(
+                f"core '{core_id}' (os: {slice_.os}) sets "
+                f"{', '.join(set_blocks)}, which only a Zephyr slice can "
+                f"use (each maps to Zephyr Kconfig in the core's alp.conf). "
+                f"Remove it from cores.{core_id}.")
+        return
+    cache = slice_.cache or {}
+    wanted = [key for key in ("dcache", "icache") if cache.get(key) is True]
+    if wanted:
+        core_type = _soc_core_type(project, core_id)
+        if core_type and core_type not in _CORES_WITH_CACHES:
+            raise OrchestratorError(
+                f"core '{core_id}' ({core_type}) sets cache."
+                f"{'/'.join(wanted)}: true, but this core has no such "
+                f"cache (Zephyr's CONFIG_DCACHE / CONFIG_ICACHE depend on "
+                f"CPU_HAS_DCACHE / CPU_HAS_ICACHE).  Drop the key or set "
+                f"it to false.")
+
 
 def _enforce_os_matches_core_class(slice_: Slice, core_type: str) -> None:
     """The runtime follows the core class and is not user-selectable
@@ -354,6 +412,33 @@ def _enforce_baremetal_app_rule(slice_: Slice) -> None:
         raise OrchestratorError(
             f"core '{slice_.core_id}': os: baremetal requires `app:` "
             f"pointing at a CMakeLists.txt directory")
+
+
+#: `toolchain:` values that name a compiler rather than a target identity.
+#: Before alp-sdk#3200 `toolchain: llvm` was accepted and only renamed the
+#: plan's toolchain id -- the build still ran GCC.
+_COMPILER_NAMES_AS_TOOLCHAIN = ("llvm", "clang", "zephyr/llvm")
+
+
+def _enforce_compiler_choice(slice_: Slice) -> None:
+    """`build.compiler` (alp-sdk#3200): a resolved compiler is gnu or llvm,
+    and Clang is never spelled as `toolchain: llvm`."""
+    if slice_.os == "off":
+        return
+    # Defensive: the schema enum already limits build.compiler, but a loader
+    # caller that skips schema validation must not quietly build with GCC.
+    if slice_.compiler not in ("gnu", "llvm"):
+        raise OrchestratorError(
+            f"core '{slice_.core_id}': compiler '{slice_.compiler}' is not "
+            f"gnu or llvm (check board.yaml build.compiler)")
+    toolchain = (slice_.toolchain or "").strip().lower()
+    if toolchain in _COMPILER_NAMES_AS_TOOLCHAIN:
+        raise OrchestratorError(
+            f"core '{slice_.core_id}': `toolchain: {slice_.toolchain}` names "
+            f"a compiler, but `toolchain` is the target identity "
+            f"(e.g. arm-zephyr-eabi) and never selected Clang -- the build "
+            f"ran GCC.  Set the project-wide `build.compiler: llvm` and drop "
+            f"the `toolchain:` override.")
 
 
 def _enforce_loader_rules(slice_: Slice, metadata_root: Path) -> None:

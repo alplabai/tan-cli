@@ -1,0 +1,1 @@
+- **`tan validate` no longer checks a board's `camera_connectors.<n>.lane_polarity` length (port of alp-sdk#3193).** CSI-2 lane polarity is now a camera-module property in alp-sdk, and the field left `camera_connectors:` in both board schemas.

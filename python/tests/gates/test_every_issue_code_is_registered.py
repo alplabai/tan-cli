@@ -820,7 +820,9 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # install warns `bootstrap.llvm-removed` (registered, severity info).
         # 39: the GNU store replacement refuses with `toolchain-install` while
         # another run holds the store's LLVM lock.
-        expected_calls=39,
+        # 40 since tan-cli#1645: `log.warn(*global_default.warning)` after a
+        # relocation (`bootstrap.global-default-replaced` / `-kept`, registered).
+        expected_calls=40,
         # tan-cli#1296: `bootstrap_patches.py` also calls `log.warn` -- twice,
         # with the `FAILED`/`UNCHECKED` constants (declared below in
         # `_FORWARDER_SUFFIXES`). Without this the new file's emits were
@@ -1059,7 +1061,9 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # 85 (tan-cli#1571): the `platform` check.
         # 89 (alp-sdk#3200 step 2): `llvm_toolchain_check`'s four arms, one
         # new code, `doctor.llvm-toolchain` (registered; only the warn arm emits).
-        expected_calls=89,
+        # 87 (tan-cli#1634 review): those arms fold into one `Check(...)` after
+        # the `unknown` one; same name and code, no new code.
+        expected_calls=87,
         sites=1,
     ),
     ("tan/commands/west_forward_cmd.py", "_run_forward"): dict(
@@ -1319,6 +1323,11 @@ _FORWARDER_SUFFIXES: dict[tuple[str, str], dict] = {
     ("tan/commands/bootstrap_cmd.py", "warn(*skew)"): dict(suffixes=frozenset({"python-floor-skew"}), sites=1),
     ("tan/commands/bootstrap_cmd.py", "warn(*ceiling)"): dict(
         suffixes=frozenset({"python-newer-than-verified"}), sites=1
+    ),
+    # tan-cli#1645: `log.warn(*global_default.warning)` unpacks the
+    # `(suffix, message)` pair `bootstrap_global_default.plan_global_default` returns.
+    ("tan/commands/bootstrap_cmd.py", "warn(*global_default.warning)"): dict(
+        suffixes=frozenset({"global-default-replaced", "global-default-kept"}), sites=1
     ),
     # tan-cli#1296: `log.warn(FAILED, ...)` / `log.warn(UNCHECKED, ...)` in
     # bootstrap_patches.py, whose module constants hold these two suffixes.
