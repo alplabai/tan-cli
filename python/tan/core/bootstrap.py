@@ -915,7 +915,7 @@ def fallback_facts(min_python: tuple[int, int]) -> BootstrapFacts:
     """
     return BootstrapFacts(
         zephyr_version=ZEPHYR_VERSION,
-        zephyr_requirements_path="zephyr/scripts/requirements.txt",
+        zephyr_requirements_path="zephyr/scripts/requirements-base.txt",
         venv_dir_name=".venv",
         venv_posix_bin_dir="bin",
         venv_windows_bin_dir="Scripts",
@@ -949,7 +949,9 @@ def fallback_facts(min_python: tuple[int, int]) -> BootstrapFacts:
         west_export_args=("zephyr-export",),
         west_extension_guard="alp-migrate",
         pip_bootstrap_upgrade=("pip", "wheel"),
-        pip_sdk_extras=("jsonschema", "imgtool"),
+        pip_sdk_extras=(
+            "jsonschema", "imgtool", "ply>=3.10", "natsort", "junitparser>=3.0.0", "pytest>=9.0.3",
+        ),
         pip_editable_install=TOKEN_SDK_ROOT,
         env=(
             ("ZEPHYR_BASE", f"{TOKEN_WORKSPACE_DIR}/zephyr"),

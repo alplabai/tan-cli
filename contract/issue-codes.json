@@ -358,7 +358,7 @@
       "status": "reserved",
       "severity": "warning",
       "consumer": "none -- no consumer matches this code yet; registered so a future one has a stable spelling to bind to rather than inventing its own",
-      "consumerEffect": "None today. Reserved for alp-sdk-vscode to notice that installing Zephyr's own `requirements.txt` into the venv reported a problem -- the customer's venv may be missing packages a Zephyr build later needs.",
+      "consumerEffect": "None today. Reserved for alp-sdk-vscode to notice that installing Zephyr's own Python requirements file (`zephyr.requirementsPath`) into the venv reported a problem -- the customer's venv may be missing packages a Zephyr build later needs.",
       "emittedBy": "python/tan/commands/bootstrap_cmd.py",
       "note": "tan-cli#111 registry audit: recorded via `Log::warn` in `pip_phase`, the same non-fatal pattern as `pip-upgrade`/`sdk-extras`/`editable-install`. Only fires when the SDK's Zephyr requirements file exists on disk."
     },
