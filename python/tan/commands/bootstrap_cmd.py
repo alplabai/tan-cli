@@ -165,6 +165,7 @@ from tan.commands.bootstrap_global_default import (
 from tan.commands.bootstrap_patches import patches_phase
 from tan.commands.bootstrap_west_update import run_west_update
 from tan.core.fs_confine import resolve_confined
+from tan.core.planned_command import planned_command
 from tan.core.global_flags import accept_global_flags
 from tan.core.scaffold import sdk_pointer_json, top_level_key_name
 from tan.core.sdk_default_registry import (
@@ -1279,8 +1280,8 @@ def pip_phase(ws: Workspace, venv: VenvBin, log: Log, runner: Runner, host: str)
                 f"{zephyr_requirements_hint(host)}{tail}",
             )
 
-    # SDK-side extras: alp_project.py needs jsonschema; the MCUboot dev-key
-    # script needs imgtool. bootstrap.sh space-joins the list in its info line;
+    # SDK-side extras: alp_project.py needs jsonschema, the MCUboot dev-key
+    # script imgtool, `twister` start-up the rest. bootstrap.sh space-joins the info line;
     # bootstrap.ps1 comma-joins it.
     extras = list(ws.facts.pip_sdk_extras)
     rendered = ", ".join(extras) if ws.is_windows else " ".join(extras)
@@ -2613,7 +2614,7 @@ def _data(
         # `--dry-run` only: the argv every step WOULD have spawned, in order. A
         # key that appears only under the flag that produces it, so a normal run
         # keeps the oracle's exact key set.
-        data["plannedCommands"] = [" ".join(argv) for argv in planned]
+        data["plannedCommands"] = [planned_command(argv) for argv in planned]
     return data
 
 
