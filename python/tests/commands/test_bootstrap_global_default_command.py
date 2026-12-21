@@ -142,6 +142,8 @@ def test_a_rollback_leaves_a_kept_unreadable_pointer_untouched(tmp_path):
     assert "--no-west" not in kept and "permissions" in kept
     rolled_back = _message(env, "bootstrap.workspace-relocation-rolled-back")
     assert "could not be restored" not in rolled_back
+    assert "left the default SDK pointer as it was" in rolled_back
+    assert "restored the previous default SDK" not in rolled_back
     assert pointer_dir.is_dir()
     assert (pointer_dir / "inside.txt").read_text(encoding="utf-8") == "keep me"
     assert _backups(home_alp) == []

@@ -3672,8 +3672,10 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
                 log.warn(
                     "workspace-relocation-rolled-back",
                     f"{step} failed after the checkout was moved to {_native(moved_to)} -- "
-                    f"moved it back to {_native(relocation_undo.old_root)} and restored "
-                    f"the previous default SDK. Anything {step} already created under "
+                    f"moved it back to {_native(relocation_undo.old_root)} and "
+                    + ("restored the previous default SDK" if relocation_undo.pointer_written
+                       else "left the default SDK pointer as it was (this run never changed it)")
+                    + f". Anything {step} already created under "
                     f"{_native(moved_to)} (a partial venv/west checkout) was left on "
                     f"disk -- delete {_native(moved_to)} by hand if you do not want it.",
                 )
