@@ -1281,7 +1281,7 @@ def pip_phase(ws: Workspace, venv: VenvBin, log: Log, runner: Runner, host: str)
             )
 
     # SDK-side extras: alp_project.py needs jsonschema, the MCUboot dev-key
-    # script imgtool, `twister` the rest. bootstrap.sh space-joins the info line;
+    # script imgtool, `twister` start-up the rest. bootstrap.sh space-joins the info line;
     # bootstrap.ps1 comma-joins it.
     extras = list(ws.facts.pip_sdk_extras)
     rendered = ", ".join(extras) if ws.is_windows else " ".join(extras)

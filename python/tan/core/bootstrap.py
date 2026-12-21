@@ -908,7 +908,11 @@ def _resolve_install_commands(
 def fallback_facts(min_python: tuple[int, int]) -> BootstrapFacts:
     """The hand-ported facts, for an SDK with no `metadata/bootstrap.json`.
 
-    LAST-KNOWN values transcribed from the pre-#917 scripts. The manifest wins
+    Copied from the manifest of the alp-sdk tan is pinned to (vendored as
+    `contract/fixtures/bootstrap/manifest.json`, which a test holds this to), NOT
+    from the older SDKs that reach it. Those (alp-sdk v0.6.0-v0.13.0, Zephyr
+    v4.4.0) therefore lack `tabulate`, `gcovr` and `pyocd`, which that Zephyr has
+    only outside `requirements-base.txt`: tan-cli#1616. The manifest wins
     outright when present, so an SDK-side pin bump reaches tan without a tan
     release; `check_bootstrap_manifest.py` does not scan this file, so treat
     every literal below as stale-by-default.
