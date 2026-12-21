@@ -535,8 +535,9 @@ manifest that still declares `flash_method: swd_probe` is refused by name.
 A generic `Cortex-M55` attach picks whichever M55 access port J-Link finds -- except on
 `alif:ensemble:e8`, where tan pins the HE AHB-AP `0x00300000` before `connect`
 (`exec CORESIGHT_AddAP` + `exec CORESIGHT_SetIndexAHBAPToUse`, tan-cli#1566); other silicon
-keeps the scan. `tan probe` pins the same way for `--core m55_he` on its attaching sessions
-(the default DP-level `identify` read touches no access port). A pinned address is tan's
+keeps the scan. `tan probe` pins on its attaching sessions for both cores (HE `0x00300000`,
+HP `0x00200000`), and also when there is no manifest (tan-cli#1641, see below); the
+default DP-level `identify` read touches no access port. A pinned address is tan's
 own, so the AP verdict is true by construction (`ap.apAddrSource` is `pinned`, honoured only
 when J-Link's banner says it used the user-specified AP map); the ITCM read below is then
 the identity check. The `Found Cortex-M55 r1p0` line is identical for the HE and the HP core. Before it loads
@@ -653,8 +654,8 @@ falls back on its own to `Trying connect under reset`, which can pulse nRESET. S
 shows the fallback is reported as the `probe.connect-under-reset` warning.
 
 ```sh
-tan probe identify [--attach] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] [--jlink PATH] [--build-root DIR]
-tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] [--jlink PATH]
+tan probe identify [--attach] [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH] [--build-root DIR]
+tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH]
 ```
 
 * `identify` reads the DPIDR at DP level first: `[SelectEmuBySN <sn>]`, `si SWD`,
@@ -695,6 +696,40 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] 
   info issue `probe.itcm-not-checked` naming the reason and the fix (`--core m55_he`). An AP
   that contradicts the claimed core (`--core`, else the manifest's selected slice) is
   `probe.core-mismatch`.
+* **The core name picks the access port (tan-cli#1641).** On an attaching session
+  (`identify --attach`, `read`, `regs`) with a claimed core (`--core`, else the manifest's
+  selected slice), tan pins that core's Ensemble E8 AHB-AP before `connect`: M55-HE
+  `0x00300000`, M55-HP `0x00200000`. `data.apPin` is `{address, source, silicon}`:
+  * `source: "silicon"` -- the manifest's part resolves to `alif:ensemble:e8`: pinned.
+  * `source: "core-name"` -- there is **no** manifest: the core names are the Ensemble's,
+    so the core alone picks the E8 AP. If it still lands on the other core, the
+    `probe.core-mismatch` message names `--build-root`.
+  * `source: "part-unresolved"` -- a manifest names a SKU tan cannot resolve (no alp-sdk
+    metadata found, `--sdk-root` names one): **no** pin, tan does not assume an E8. The
+    `probe.core-mismatch` message names `--sdk-root`, and `regs` refuses
+    (`probe.part-unresolved`) before any spawn.
+  * `source: "scan"` -- a known other part: J-Link's own scan, `address: null`.
+
+  Without the pin J-Link attaches to the first M55 it finds, which on an E1M-AEN803 running
+  an HE image is the HP, and `--core m55_he` was refused with `probe.core-mismatch`.
+* **A DP-level SW-DP gate before a risky attach (tan-cli#1641/#1642 review).** A core-name
+  pin, any HP pin, and every `regs` first read the SW-DP ID at DP level (no `device`, no
+  `connect`, no AP), and must see the manifest's `expect_dpidr`, else the E1M-AEN SW-DP
+  `0x4C013477` (`data.dpGate: {dpidr, required, match}`; `identify --attach` uses its own
+  DP-level read). Otherwise `probe.dpidr-mismatch` / `probe.dpidr-unread` and nothing
+  attaches. **An HP pin can still reset the board:** with the HP powered off J-Link finds no
+  core at `0x00200000`, and its own connect-under-reset fallback pulses nRESET, rebooting a
+  board that runs an HE image (tan-cli#1606). The DP gate only proves the board is an AEN;
+  use `--core m55_hp` only when the HP is known to be powered. With no manifest, the E8
+  access-port map is **assumed** for any part whose SW-DP answers `0x4C013477`: the gate
+  cannot tell an E8 from another Ensemble behind the same SW-DP ID.
+* The only `0x50000000`-`0x5FFFFFFF` address any probe session reads is the HE global ITCM
+  window `0x58000000` (the HE corroboration); the HP window `0x50000000` is never read.
+  `probe read` still refuses the whole `0x50000000`-`0x5FFFFFFF` range for a user address:
+  the bench hazard is the HP window, whose read from an HE session wedges the HE, and a
+  blanket range refusal keeps any user read clear of it. The internal identity read is a
+  fixed 4-word read of `0x58000000`, the HE's own ITCM seen through the global map -- the
+  same corroboration `tan flash --ram` runs -- and never comes near `0x50000000`.
 * The manifest's selected slice supplies `jlink_serial` / `jlink_speed` / `jlink_device`
   whether or not `expect_dpidr` is armed. Several slices that pin different serials need
   `--core`. A part-number `jlink_device` is replaced by `Cortex-M55` and the report says so
@@ -705,3 +740,107 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path 3-4.2] 
   included ahead of the session it guarded (tan-cli#1606), is written to
   `<build_root>/flash-logs/probe-<verb>-<ts>.log` (`$XDG_CACHE_HOME/tan/probe-logs`, else
   `~/.cache/tan/probe-logs`, when there is no build root; the oldest are pruned) and reported as `transcriptPath`. Temp scripts are `tan-probe-*.jlink`.
+
+## `tan probe regs`: halt, read the core and fault registers, resume (tan-cli#1642)
+
+The one `tan probe` verb that halts. It replaces the raw OpenOCD / JLinkExe round-trip of an
+M55 fault investigation: is the core asleep, locked up or halted, where is it, and what do
+the fault registers say.
+
+```sh
+tan probe regs --core m55_he|m55_hp [--probe-usb-path <bus-port>] [--jlink PATH] [--build-root DIR] [--sdk-root DIR]
+```
+
+It takes the same probe selection, trusted J-Link, `ShowEmuList` verification and
+access-port pin as `read`. `regs` needs a core: `--core`, or a manifest with one slice
+(`probe.bad-argument` otherwise), and a part it can name (`probe.part-unresolved` for a
+manifest SKU tan cannot resolve). `regs --core m55_hp` also needs a manifest whose part
+resolves to `alif:ensemble:e8` (`--build-root`, plus `--sdk-root` if needed; with no
+manifest it is `probe.bad-argument`): the HP's identity rests on the access-port pin
+alone -- both M55s report CPUID `0x411FD220`, and there is no safe HP corroboration read
+(its ITCM window `0x50000000` is never read) -- so a pin merely assumed from the core name
+is not enough to halt on. These refusals spawn nothing. Then three sessions:
+
+0. **DP-level SW-DP gate, no attach.** `SWDSelect`, `SWDReadDP 0`: the ID must be the
+   manifest's `expect_dpidr`, else `0x4C013477` (`data.dpGate`). Otherwise
+   `probe.dpidr-mismatch` / `probe.dpidr-unread`, and nothing attaches.
+1. **No halt.** `connect`, `mem32 0xE000EDF0, 0x1` twice (DHCSR) and, for the HE, the ITCM
+   corroboration `mem32 0x0, 0x4` + `mem32 0x58000000, 0x4` (never `0x50000000`), `exit`.
+   Nothing is halted unless the banner shows the required SW-DP ID, CPUID `0x411FD220`
+   (Cortex-M55) and a Core-found AP on the claimed core, and, for the HE, the local ITCM
+   words equal the HE global window (`itcmVerdict: "match"`): a pinned AP's address is
+   tan's own, so the ITCM words are the independent identity evidence. Any miss is
+   `probe.core-mismatch` (or the DPIDR codes). A J-Link connect-under-reset fallback in
+   this session, or S_RESET_ST (DHCSR bit 25) in either sample, is
+   `probe.regs-reset-detected`: the core's state is no longer the one asked about, so
+   nothing is halted. DHCSR not read twice is `probe.read-failed`. `state.dhcsr` reports
+   both samples decoded (`halted`, `sleeping`, `lockup`, `retiredSinceLastRead`,
+   `resetSinceLastRead`, `debugEnabled`) and `state.resume`.
+2. **Halt, read, resume.** `connect`, `halt` (J-Link prints the register dump for it, so no
+   `regs` is sent), DHCSR, then `mem32` of ICSR + VTOR
+   (`0xE000ED04`), CCR (`0xE000ED14`), SHCSR + CFSR + HFSR + DFSR + MMFAR + BFAR
+   (`0xE000ED24`) and CPACR (`0xE000ED88`). Only when both DHCSR samples showed the core
+   running does the script end with `go` and one more DHCSR read; a core that was already
+   halted is left halted (`probe.left-halted`, info). This session's banner is checked
+   again (SW-DP ID, CPUID, AP); a refusal returns no registers.
+
+`data.attached` is `{state: {dpidr, ap, itcmVerdict}, regs: {dpidr, ap}}`: the banner of
+each attaching session (`ap` is `attached_core`'s shape, as `read.attached`; `itcmVerdict`
+only for an HE `state`). The report:
+
+* `regs.core`: every hex `NAME = value` of the `halt` dump except the FP registers, named
+  as J-Link prints them, upper-cased (`SP(R13)` / `R14(LR)` become `SP` / `LR`): PC, LR,
+  SP, R0-R12, XPSR, EPSR, IPSR, MSP, PSP, CFBP, CONTROL, FAULTMASK, BASEPRI, PRIMASK,
+  MSPLIM, PSPLIM, the ARMv8-M `_S` / `_NS` banked copies, FPSCR and CYCLECNT.
+* `regs.fp`: FPS0-FPS31. `regs.unparsed`: `NAME = value` pairs whose value is not a hex
+  word (`APSR = nZcvQ`), verbatim. Nothing the dump prints is dropped.
+* `regs.ipsr` and `regs.exception` (from XPSR bits 0-8), `regs.scb` (the ten SCB words,
+  raw).
+* `regs.fault`: CFSR/HFSR/DFSR decoded, the same shape as `tan faultdecode --format json`,
+  with DFSR.HALTED (bit 0) masked -- tan's own `halt` sets it, so it would make every
+  healthy core read as faulted. `regs.fault.dfsrMasked` names what was masked; the raw
+  DFSR stays in `regs.scb.DFSR`, and any other DFSR bit (BKPT, DWTTRAP, ...) still counts.
+* `regs.dhcsrAfterHalt`, `regs.resumed`, `regs.dhcsrAfterResume`, `regs.missing` /
+  `regs.optionalMissing` (MSP, PSP) and `regs.trusted`.
+
+* A halt that did not land (one of `CPU could not be halted`, `Failed to halt CPU`, `CPU
+  is not halted` in the `halt` command's own output, or DHCSR without S_HALT) is
+  `probe.halt-failed` and returns no registers.
+* A dump missing PC, LR, SP, XPSR, CONTROL (or a banked CONTROL) or an SCB word is
+  `probe.regs-incomplete`; what was read is still returned.
+* A connect-under-reset fallback in the halt session, or S_RESET_ST in the first DHCSR
+  after the halt (a reset between the sessions: watchdog, Secure Enclave, another tool), is
+  `probe.regs-reset-detected` with `regs.trusted: false`: the registers are post-reset.
+  S_RESET_ST clears on read, so a DHCSR read J-Link makes during `connect` can hide it.
+* **Whenever the halt session was meant to resume** and no DHCSR after `go` shows S_HALT
+  clear -- the session crashed after attaching, its banner was refused after the halt, the
+  halt failed, or DHCSR still shows S_HALT -- `probe.resume-unconfirmed` (warning) says
+  the core may be left halted and names the recovery: a J-Link Commander `go` on the same
+  probe, or `tan reset --probe-usb-path <bus-port>`. It is skipped only when the session
+  shows no attach evidence at all (no `Core found` / CPUID banner line, no output after the
+  `halt` echo, no DHCSR sample). A connect-failure line alone does not skip it: J-Link
+  retries a failed connect and may attach on the next try. A session that died after
+  echoing `halt` also counts as attached: its output may be lost.
+* **A JLinkExe session that ends with no target output** (the bench saw a SIGSEGV, rc=139,
+  inside the emulator open, right after `S/N:`): when the session shows no `Script
+  processing completed.`, no `J-Link>si` echo and no attach evidence, no target command
+  output was seen, so nothing reached the target unless its output was lost. tan retries
+  that session once (`probe.jlink-retried`, info; both attempts are in the transcript),
+  which is safe because the retry re-sends the same script. If the retry ends the same way
+  it is `probe.jlink-crashed`; the message says whether JLinkExe crashed, timed out and was
+  killed, or exited abnormally. Because that verdict rests on MISSING output, a `regs` halt
+  session meant to resume the core also gets a hedged `probe.resume-unconfirmed` naming
+  how to check DHCSR (`mem32 0xE000EDF0, 0x1`, bit 17 S_HALT) and resume. This applies to
+  every `tan probe` session. A spawn failure (`could not spawn: ...`, JLinkExe never
+  started) is not retried. A crash after target output was seen is `probe.read-failed`,
+  plus `probe.resume-unconfirmed` when a halt may have run.
+* A refusal before any J-Link spawn (`probe.bad-argument`, `probe.part-unresolved`)
+  carries no `guard` and no `transcriptPath`: nothing ran.
+
+The scripts are held to `halt` and `go` beyond `read`'s verbs: no write, reset, erase or
+load; every `mem32` address is in the System Control Space except the HE ITCM
+corroboration pair. The register-dump parser is pinned by a JLinkExe V9.74 capture of an
+E1M-AEN803 M55-HE halt session (`python/tests/fixtures/jlink_halt_m55_he_v974.txt`). The
+`regs` sessions do not send `exec InhibitConnectRetries = 1` (`tan flash --ram`'s
+connect-retry inhibit, tan-cli#1610): whether it changes a probe attach is not
+bench-checked yet.

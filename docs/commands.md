@@ -13,6 +13,7 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Flash an existing build | `tan flash --confirm` (an Alif Flow D slice also needs `--atoc-unqueryable`, which acknowledges the whole-ATOC replacement rather than arming the write; a Flow A slice refused by the `alif_flash` runner's ATOC guard takes `--replace-atoc` instead — see [SETOOLS setup](setools.md)) |
 | RAM-run an AEN image over J-Link (no MRAM write) | `tan flash --ram --core m55_he --confirm` (see the note below on `DEMCR.TRCENA`) |
 | Read the attached SW-DP / core, or a few words of memory (read-only J-Link) | `tan probe identify`, `tan probe read 0x80010000 4` (see [`tan probe`](setools.md#tan-probe-read-only-j-link-identity-and-memory-read-tan-cli1406)) |
+| Halt a core, read PC/LR/SP/xPSR/CONTROL and the SCB fault registers, resume it | `tan probe regs --core m55_he` (see [`tan probe regs`](setools.md#tan-probe-regs-halt-read-the-core-and-fault-registers-resume-tan-cli1642)) |
 | Pulse nRESET once through J-Link (no flash, no halt) | `tan reset --probe-usb-path 3-4.2` (see [`tan reset`](reset.md)) |
 | Inspect firmware size | `tan size` |
 | Create an image | `tan image` |
@@ -67,8 +68,10 @@ includes `bootstrap`, `doctor`, `validate`, `generate`, `examples`, `sdk`,
 `monitor`, `probe`, `reset`, `scaffold`, `completion`, `diff`, `pinmux`,
 `inspect`, `trace`, `support-bundle`, `kconfig`, `faultdecode`, `model`, and
 `new-som`. `tan probe identify` / `tan probe read ADDR [WORDS]` is a read-only
-J-Link inspector (tan sends no write, erase, halt, reset or run). `identify` reads the
-SW-DP ID at DP level with no CPU attach; `identify --attach` and `read` attach a CPU,
+J-Link inspector (tan sends no write, erase, halt, reset or run). `tan probe regs
+--core m55_he|m55_hp` halts the core, reads its core and SCB fault registers and
+resumes it only if it was running; it writes and resets nothing. `identify` reads the
+SW-DP ID at DP level with no CPU attach; `identify --attach`, `read` and `regs` attach a CPU,
 and if that attach fails J-Link may fall back to connect under reset, which pulses
 nRESET (`probe.connect-under-reset`). `migrate`, `lock`, and `quality` forward to their
 corresponding `west alp-*` commands: `migrate` requires `--check`,

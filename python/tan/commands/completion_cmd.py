@@ -330,7 +330,7 @@ _tan_complete() {
       COMPREPLY=( $(compgen -W "$global_flags --template --name --destination --preview --force" -- "$cur") )
       ;;
     probe)
-      COMPREPLY=( $(compgen -W "identify read $global_flags --core --attach --project --build-root --probe-serial --probe-usb-path --jlink" -- "$cur") )
+      COMPREPLY=( $(compgen -W "identify read regs $global_flags --core --attach --project --build-root --probe-serial --probe-usb-path --jlink" -- "$cur") )
       ;;
     reset)
       COMPREPLY=( $(compgen -W "$global_flags --project --pulse-ms --confirm-console --expect --confirm-baud --confirm-timeout --confirm-window --probe-serial --probe-usb-path --jlink" -- "$cur") )
@@ -413,7 +413,7 @@ _tan() {
     'completion:Generate shell completion script'
     'diff:Show board normalization diff'
     'presets:List SDK presets'
-    'probe:Read-only J-Link identity and memory read'
+    'probe:J-Link identity, memory read and core/fault registers'
     'reset:One bare nRESET pulse through J-Link'
     'pinmux:Show pinmux capability table'
     'explain:Explain templates and targets'
