@@ -129,6 +129,15 @@ def transcript_note(report: dict[str, Any], label: str) -> str:
     )
 
 
+def retry_note(report: dict[str, Any], label: str) -> str:
+    """` (after a retried pre-target JLinkExe crash)` for a refusal of `label` when tan
+    retried such a crash in it, else ""."""
+    retries = (report.get("jlink") or {}).get("preTargetCrashRetries", ())
+    if any(r["session"] == label for r in retries):
+        return " (after a retried pre-target JLinkExe crash)"
+    return ""
+
+
 def retried_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     """The `flash.ram-session-retried` text when a read-only session passed only on a
     retry, else `None`."""
@@ -141,8 +150,10 @@ def retried_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     parts = []
     read_only_retried = [s for s in retried if s in _READ_ONLY]
     if read_only_retried:
+        one = len(read_only_retried) == 1
         parts.append(
-            f"{', '.join(read_only_retried)} writes nothing, so its retry cannot change the board"
+            f"{', '.join(read_only_retried)} {'writes' if one else 'write'} nothing, so "
+            f"{'its retry' if one else 'their retries'} cannot change the board"
         )
     if early:
         parts.append(

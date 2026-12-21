@@ -397,6 +397,7 @@ def test_a_load_retry_that_fails_otherwise_is_not_reported_as_passed(tmp_path, m
     assert "retriedSessions" not in jlink
     assert "flash.ram-session-retried" not in _codes(issues)
     assert [s["attempt"] for s in jlink["failedSessions"]] == [1, 2]
+    assert "(after a retried pre-target JLinkExe crash)" in data["entries"][0]["message"]
 
 
 def test_a_pre_target_console_read_crash_is_retried(tmp_path, monkeypatch):
@@ -417,6 +418,7 @@ def test_a_console_read_retry_that_fails_otherwise_is_not_reported_as_passed(tmp
     jl = ScriptedJlink(monkeypatch, read=[PRE_CRASH, second])
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
     assert rc == 1 and "RAM console read failed" in data["entries"][0]["message"]
+    assert "(after a retried pre-target JLinkExe crash)" in data["entries"][0]["message"]
     assert _kinds(jl) == ["check", "load", "read", "read"]
     jlink = data["entries"][0]["jlink"]
     assert "retriedSessions" not in jlink

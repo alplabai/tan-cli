@@ -66,6 +66,7 @@ from tan.commands.flash_ram_sessions import (
     preflight,
     retried_warning,
     retry_console_read,
+    retry_note,
     retry_pre_target,
     transcript_note,
 )
@@ -540,7 +541,7 @@ def _run_ram_entry(
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
     problem = _load_problem(report, outcome, image)
     if problem:
-        return fail(problem)
+        return fail(problem + retry_note(report, "load"))
     # tan-cli#1497: from here the image IS on the board and was started,
     # whatever fails next; `model run --device` reads this to keep its provenance.
     report["ram"]["loaded"] = True
@@ -618,7 +619,7 @@ def _run_ram_entry(
             bad = None if read.success else (fc._capture_tail(read) or "J-Link failed")
             bad = bad or check_session(f"{read.stdout}\n{read.stderr}", loadbin=False)
             if bad:
-                return fail(f"the image is running but the RAM console read failed: {bad}")
+                return fail(f"the image is running but the RAM console read failed: {bad}{retry_note(report, 'consoleRead')}")
             try:
                 data = read_back(f"{read.stdout}\n{read.stderr}", console[0], console[1])
             except RamRunError as err:

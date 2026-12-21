@@ -24,7 +24,13 @@ selected (`flash_args.jlink_serial`, `--probe-serial`, or the serial `--probe-us
 resolved to). Without one, J-Link opens the emulator on the first command that needs it,
 `si SWD`; the same crash then follows an echoed `si SWD`, is placed after the target,
 and is not retried -- except in the DPIDR preflight and the core check, which retry
-their crashes either way (the core check unless it named the HP access port)."""
+their crashes either way (the core check unless it named the HP access port).
+
+Known limit: stdout that was lost exactly at a line boundary, right after a complete
+emulator-open line, looks the same as the bench crash and is still placed before the
+target. The worst case is one extra attempt of a session that did reach the target --
+for the load, a second RAM-only `loadbin ... noreset` of the same image; nothing is
+written to MRAM."""
 from __future__ import annotations
 
 import re
