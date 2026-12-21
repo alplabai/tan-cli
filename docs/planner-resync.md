@@ -79,7 +79,7 @@ it can be sure about and otherwise stops, names the directories and leaves the
 choice to you. It also refuses a fixture that contains a symlink or junction,
 and a plain file where it needs a directory.
 
-If a sync client (OneDrive on Windows) or another program keeps the fixture
+If a cloud-sync client or another program keeps the fixture
 locked, pause it, or capture outside the synced folder with `--out`:
 
 1. Copy the whole committed `planner_oracle/` directory to the scratch

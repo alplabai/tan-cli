@@ -74,8 +74,8 @@ came from.
 
 The new capture is written to a sibling of the output directory and swapped in
 once it is complete (`fixture_swap.py`, tan-cli#1652). A run that fails prints
-an `On disk:` line saying which capture is there. If a sync client such as
-OneDrive keeps the fixture locked for longer than the tool waits, capture
+an `On disk:` line saying which capture is there. If a cloud-sync client
+keeps the fixture locked for longer than the tool waits, capture
 outside the synced folder with `--out`: see `docs/planner-resync.md`.
 """
 

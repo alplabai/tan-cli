@@ -2,7 +2,7 @@
 """Replace a fixture directory as a whole, or not at all (tan-cli#1652).
 
 `capture_planner_oracle.py` used to delete `emits/` and then write the new one.
-Under a syncing folder on Windows (OneDrive) that delete fails part-way with
+In a cloud-synced folder on Windows, that delete fails part-way with
 `WinError 5`, which leaves a mixture of two captures. Here the new content is
 written completely to a sibling directory and swapped in with two renames.
 
