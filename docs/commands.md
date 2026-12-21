@@ -97,6 +97,22 @@ refuses a target that holds a `board.yaml`.
 `system-manifest.yaml` from a build root other than `<project>/build`, the same
 root `tan build --build-root` wrote to.
 
+With `tan build --build-root PATH` outside the project, the generated files
+(`alp_sysbuild.conf`, each core's `alp.conf`) are written under `PATH/build`
+and the `west build` arguments that name them point there too; the app
+sources still come from the project.
+
+`tan build --plan-from FILE --execute` (and a plain `tan build` or `tan run`)
+writes `build/system-manifest.yaml` from the plan's `boardYaml`. A relative
+`boardYaml` is looked up under the SDK root, the build root and the current
+directory. It must be the same file as the board.yaml the build uses (from
+`--board-yaml`, `--project` or the current directory), else the build stops
+with `build.plan-board-yaml-mismatch`. If the lookups find several different
+files, the one that is the build's own board.yaml is used. If it names no
+file, the build's own board.yaml is used. With neither, or with several files
+none of which is the build's own, it stops with
+`build.plan-board-yaml-unresolved`. Both stop before anything is written.
+
 `diagnostics.console:` in `board.yaml` accepts `auto`, `ram`, `uart` and `alp`;
 `alp` is an alias of `uart` and produces identical output.
 

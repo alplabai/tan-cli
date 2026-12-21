@@ -34,6 +34,7 @@ from tan.core.plan_tokens import (
     substitute_plan_tokens,
 )
 from tan.envelope import Issue
+from tan.core.plan_relocation import relocate_build_root
 from tan.core.subprocess_env import spawn_env
 from tan.core.sysbuild_image import rescope_sysbuild_extra_conf
 from tan.core.tool_lookup import resolve_tool
@@ -245,6 +246,7 @@ def apply_plan_token_substitution(
     toolchain_advice: str = NO_TOOLCHAIN_ADVICE,
     deferred_out: list[DeferredPlaceholder] | None = None,
     project_root: str | None = None,
+    base_dir: str | None = None,
 ) -> tuple[BuildPlan, list[SliceDemotion]]:
     """Apply the build-plan token-substitution pass to `plan` before
     materialise writes anything or a slice command runs. A no-op unless
@@ -264,7 +266,11 @@ def apply_plan_token_substitution(
     `deferred_out` (tan-cli#1302), when given, receives every `${NAME}` that
     was deliberately left standing in a `configArtefacts[*].contents` value
     (see `DeferredPolicy` for the exact rule). A caller that passes nothing
-    still gets the exemption -- it just cannot report it."""
+    still gets the exemption -- it just cannot report it.
+
+    `base_dir` (tan-cli#1653) is the build root materialise writes under. When
+    it is not `${PROJECT_ROOT}`, args naming `${PROJECT_ROOT}/<buildRoot>/...`
+    are moved there (`tan.core.plan_relocation.relocate_build_root`)."""
     if plan.plan_path_mode is None:
         return plan, []
     if plan.plan_path_mode != PLAN_PATH_MODE_TOKENED:
@@ -357,6 +363,8 @@ def apply_plan_token_substitution(
     # the substituted app dir so a relocated plan still configures its image
     # (see `tan.core.sysbuild_image` for why this rewrites rather than refuses).
     out = rescope_sysbuild_extra_conf(out)
+    if base_dir is not None:
+        out = relocate_build_root(out, project_root=project_root, base_dir=base_dir)
 
     slice_demotions = [
         SliceDemotion(
