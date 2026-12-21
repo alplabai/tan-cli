@@ -145,6 +145,23 @@ def test_candidates_that_are_different_files_are_refused() -> None:
         _resolve("board.yaml", files=files, base="/sdk")
 
 
+def test_the_builds_own_board_yaml_breaks_a_tie_between_candidates() -> None:
+    """Before tan-cli#1647 the cwd candidate won; it still does when it is the
+    board.yaml the build uses, so the slices and the manifest agree."""
+    files = {"/sdk/board.yaml", "/work/board.yaml"}
+    out = _resolve("board.yaml", files=files, base="/sdk", cli="/work/board.yaml")
+    assert out.board_yaml == "/work/board.yaml"
+    out = _resolve("board.yaml", files=files, base="/sdk", cli="/sdk/board.yaml")
+    assert out.board_yaml == "/sdk/board.yaml"
+
+
+def test_a_tie_the_builds_own_board_yaml_does_not_pick_is_refused() -> None:
+    files = {"/sdk/board.yaml", "/work/board.yaml", "/w/proj/other.yaml"}
+    with pytest.raises(PlanBoardYamlError, match="none is the board.yaml") as e:
+        _resolve("board.yaml", files=files, base="/sdk", cli="/w/proj/other.yaml")
+    assert not isinstance(e.value, PlanBoardYamlMismatch)
+
+
 def test_a_board_yaml_other_than_the_builds_own_is_refused() -> None:
     files = {"/sdk/tests/fixtures/x/board.yaml", "/w/proj/board.yaml"}
     with pytest.raises(PlanBoardYamlMismatch) as e:

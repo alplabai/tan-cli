@@ -130,7 +130,9 @@ def resolve_plan_board_yaml(
     `cli_board_yaml` is the board.yaml this build resolved from `--board-yaml`,
     `--project` or the cwd -- the one `${PROJECT_ROOT}` is substituted from:
 
-    - two candidates that are different files raise `PlanBoardYamlError`;
+    - candidates that are different files resolve to the one that is
+      `cli_board_yaml`; when none (or no `cli_board_yaml`) picks one out,
+      `PlanBoardYamlError`;
     - one candidate that is a different file from an existing `cli_board_yaml`
       raises `PlanBoardYamlMismatch` (the slices would build one project while
       the manifest `tan flash` reads describes another);
@@ -150,13 +152,19 @@ def resolve_plan_board_yaml(
             dict.fromkeys(posixpath.normpath(posixpath.join(_posix(r), path)) for r in roots)
         )
     hits = _distinct([c for c in candidates if is_file(c)], same_file)
-    if len(hits) > 1:
-        named = ", ".join(f"`{h}`" for h in hits)
-        raise PlanBoardYamlError(
-            f"the plan's boardYaml `{raw}` names different files ({named}). Nothing was "
-            "built. Re-emit the plan with an absolute board.yaml path."
-        )
     cli = cli_board_yaml.replace("\\", "/") if cli_board_yaml and is_file(cli_board_yaml) else None
+    if len(hits) > 1:
+        # The build's own board.yaml breaks the tie when it is exactly one of them.
+        picked = [h for h in hits if cli is not None and same_file(h, cli)]
+        if len(picked) != 1:
+            named = ", ".join(f"`{h}`" for h in hits)
+            raise PlanBoardYamlError(
+                f"the plan's boardYaml `{raw}` names different files ({named}), and none "
+                "is the board.yaml this build uses. Nothing was built. Re-emit the plan "
+                "with an absolute board.yaml path, or point `--project`/`--board-yaml` "
+                "at one of them."
+            )
+        hits = picked
     if not hits:
         if cli is None:
             looked = ", ".join(f"`{c}`" for c in candidates)

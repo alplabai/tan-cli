@@ -107,10 +107,11 @@ writes `build/system-manifest.yaml` from the plan's `boardYaml`. A relative
 `boardYaml` is looked up under the SDK root, the build root and the current
 directory. It must be the same file as the board.yaml the build uses (from
 `--board-yaml`, `--project` or the current directory), else the build stops
-with `build.plan-board-yaml-mismatch`. If it names no file, the build's own
-board.yaml is used; with none of either, or if the lookups find two different
-files, it stops with `build.plan-board-yaml-unresolved`. Both stop before
-anything is written.
+with `build.plan-board-yaml-mismatch`. If the lookups find several different
+files, the one that is the build's own board.yaml is used. If it names no
+file, the build's own board.yaml is used. With neither, or with several files
+none of which is the build's own, it stops with
+`build.plan-board-yaml-unresolved`. Both stop before anything is written.
 
 `diagnostics.console:` in `board.yaml` accepts `auto`, `ram`, `uart` and `alp`;
 `alp` is an alias of `uart` and produces identical output.
