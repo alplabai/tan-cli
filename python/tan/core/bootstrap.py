@@ -908,14 +908,18 @@ def _resolve_install_commands(
 def fallback_facts(min_python: tuple[int, int]) -> BootstrapFacts:
     """The hand-ported facts, for an SDK with no `metadata/bootstrap.json`.
 
-    LAST-KNOWN values transcribed from the pre-#917 scripts. The manifest wins
+    Copied from the manifest of the alp-sdk tan is pinned to (vendored as
+    `contract/fixtures/bootstrap/manifest.json`, which a test holds this to), NOT
+    from the older SDKs that reach it. Those (alp-sdk v0.6.0-v0.13.0, Zephyr
+    v4.4.0) therefore lack `tabulate`, `gcovr` and `pyocd`, which that Zephyr has
+    only outside `requirements-base.txt`: tan-cli#1616. The manifest wins
     outright when present, so an SDK-side pin bump reaches tan without a tan
     release; `check_bootstrap_manifest.py` does not scan this file, so treat
     every literal below as stale-by-default.
     """
     return BootstrapFacts(
         zephyr_version=ZEPHYR_VERSION,
-        zephyr_requirements_path="zephyr/scripts/requirements.txt",
+        zephyr_requirements_path="zephyr/scripts/requirements-base.txt",
         venv_dir_name=".venv",
         venv_posix_bin_dir="bin",
         venv_windows_bin_dir="Scripts",
@@ -949,7 +953,9 @@ def fallback_facts(min_python: tuple[int, int]) -> BootstrapFacts:
         west_export_args=("zephyr-export",),
         west_extension_guard="alp-migrate",
         pip_bootstrap_upgrade=("pip", "wheel"),
-        pip_sdk_extras=("jsonschema", "imgtool"),
+        pip_sdk_extras=(
+            "jsonschema", "imgtool", "ply>=3.10", "natsort", "junitparser>=3.0.0", "pytest>=9.0.3",
+        ),
         pip_editable_install=TOKEN_SDK_ROOT,
         env=(
             ("ZEPHYR_BASE", f"{TOKEN_WORKSPACE_DIR}/zephyr"),
