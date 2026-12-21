@@ -195,7 +195,8 @@ new `~/.alp/sdk-default.<UTC time>.bak` and warns
 `bootstrap.global-default-replaced`, naming the backup. Under `--no-west`
 (which still moves the checkout) it keeps an old pointer that names a working
 alp-sdk and warns `bootstrap.global-default-kept` instead; a pointer it cannot
-read is always kept (tan-cli#1645). Run this before
+read is always kept (tan-cli#1645). Backups accumulate, one per replace, and
+any you no longer need can be deleted. Run this before
 anything else that references `--sdk-root ./alp-sdk` by its old path, or
 those calls stop resolving; if a project's `.alp/sdk-path` already pins the
 old location, re-run `tan init`/`tan bootstrap` from that project after the

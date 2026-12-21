@@ -157,6 +157,7 @@ def test_a_failed_backup_keeps_the_old_default(tmp_path, monkeypatch):
     code, message = plan.warning
     assert code == "global-default-kept"
     assert "disk full" in message and OTHER in message
+    assert "writable" in message and "--no-west" not in message
 
 
 def test_a_failed_pointer_write_says_kept_not_changed(tmp_path):
@@ -167,6 +168,7 @@ def test_a_failed_pointer_write_says_kept_not_changed(tmp_path):
     assert calls == ["write"] and not plan.write and not plan.written
     code, message = plan.warning
     assert code == "global-default-kept" and "read-only file system" in message
+    assert "writable" in message and "--no-west" not in message
     assert "changed" not in message
 
 
@@ -175,6 +177,7 @@ def test_an_unreadable_pointer_is_never_written(tmp_path):
                                   installing=True)
     assert calls == [] and not plan.write
     assert plan.warning[0] == "global-default-kept" and "Permission denied" in plan.warning[1]
+    assert "permissions" in plan.warning[1] and "--no-west" not in plan.warning[1]
     assert _backups(home_alp) == []
 
 

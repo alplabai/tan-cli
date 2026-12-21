@@ -100,23 +100,46 @@ def describe(previous: PointerSnapshot, *, target_is_sdk: bool = True) -> str:
     return target if target_is_sdk else f"{target} (no alp-sdk checkout there)"
 
 
-#: Why the old default stays. `{error}` / `{backup}` filled by the caller.
-KEPT_NO_WEST = "--no-west installs no workspace to make the default"
-KEPT_UNREADABLE = "it could not be read, so it could not be backed up"
-KEPT_BACKUP_FAILED = "its old value could not be backed up to {backup} ({error})"
-KEPT_WRITE_FAILED = "the new pointer could not be written ({error})"
+#: Why the old default stays, and what to do about it: `(reason, advice)`.
+#: `{error}` / `{backup}` / `{pointer}` are filled by `kept_message`'s caller.
+KEPT_NO_WEST = (
+    "--no-west installs no workspace to make the default",
+    "to make it the default for every project, run `tan bootstrap` without --no-west, "
+    "or edit {pointer}",
+)
+KEPT_UNREADABLE = (
+    "it could not be read, so it could not be backed up",
+    "fix its permissions, or move away what is at {pointer} (a directory or a dangling "
+    "symlink), then run `tan bootstrap` again",
+)
+KEPT_BACKUP_FAILED = (
+    "its old value could not be backed up to {backup} ({error})",
+    "make the directory of {pointer} writable (or free disk space), then run "
+    "`tan bootstrap` again",
+)
+KEPT_WRITE_FAILED = (
+    "the new pointer could not be written ({error})",
+    "make {pointer} and its directory writable, then run `tan bootstrap` again",
+)
 
 
 def kept_message(
-    previous_text: str, new_root: str, pointer: str, reason: str, *, dry_run: bool
+    previous_text: str,
+    new_root: str,
+    pointer: str,
+    why: tuple[str, str],
+    *,
+    dry_run: bool,
+    **fill: object,
 ) -> str:
-    """`bootstrap.global-default-kept`: names the kept and the unused value."""
+    """`bootstrap.global-default-kept`: names the kept and the unused value, and
+    gives the advice that fits `why` (one of the `KEPT_*` pairs)."""
+    reason, advice = (part.format(pointer=pointer, **fill) for part in why)
     verb = "would leave" if dry_run else "left"
     return (
         f"{verb} the default SDK in {pointer} at {previous_text}, not the relocated "
         f"checkout {new_root}: {reason}. This project still resolves {new_root} through "
-        f"~/.alp/sdk-defaults.json; to make it the default for every project, run "
-        f"`tan bootstrap` without --no-west, or edit {pointer} (tan-cli#1645)."
+        f"~/.alp/sdk-defaults.json; {advice} (tan-cli#1645)."
     )
 
 

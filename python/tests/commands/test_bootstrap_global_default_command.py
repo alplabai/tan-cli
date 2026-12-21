@@ -116,6 +116,37 @@ def test_two_replacing_runs_keep_both_old_values(tmp_path):
     assert "projB" in pointer["sdkPath"]
 
 
+def test_a_rollback_leaves_a_kept_unreadable_pointer_untouched(tmp_path):
+    """A directory at `~/.alp/sdk-default` cannot be read or backed up, so it
+    is kept; the rollback after a failing venv step must not touch it either."""
+    home_alp = tmp_path / "fake-home" / ".alp"
+    pointer_dir = home_alp / "sdk-default"
+    pointer_dir.mkdir(parents=True)
+    (pointer_dir / "inside.txt").write_text("keep me", encoding="utf-8")
+    sdk = make_sdk(tmp_path, tools=[PRESENT_TOOL])
+    workspace = tmp_path / "target-ws"
+    workspace.mkdir()
+    (workspace / ".venv").write_text("not a directory", encoding="utf-8")
+
+    proc = run_tan(
+        "bootstrap", "--format", "json",
+        "--sdk-root", str(sdk), "--workspace", str(workspace), cwd=sdk.parent,
+    )
+    env = envelope(proc)
+
+    assert proc.returncode != 0
+    issue_codes = codes(env)
+    assert "bootstrap.global-default-kept" in issue_codes
+    assert "bootstrap.workspace-relocation-rolled-back" in issue_codes
+    kept = _message(env, "bootstrap.global-default-kept")
+    assert "--no-west" not in kept and "permissions" in kept
+    rolled_back = _message(env, "bootstrap.workspace-relocation-rolled-back")
+    assert "could not be restored" not in rolled_back
+    assert pointer_dir.is_dir()
+    assert (pointer_dir / "inside.txt").read_text(encoding="utf-8") == "keep me"
+    assert _backups(home_alp) == []
+
+
 def test_a_rolled_back_replace_restores_the_old_default_and_keeps_the_backup(tmp_path):
     """The installing path (no --no-west) replaces a live default after backing
     it up; a later failing step rolls the relocation back and puts it back."""

@@ -122,8 +122,8 @@ def plan_global_default(
     pointer, shown_root = native(home_alp / POINTER_NAME), native(new_root)
     old_text = describe(previous, target_is_sdk=live or target is None)
 
-    def kept(reason: str) -> GlobalDefaultPlan:
-        message = kept_message(old_text, shown_root, pointer, reason, dry_run=dry_run)
+    def kept(why: tuple[str, str], **fill: object) -> GlobalDefaultPlan:
+        message = kept_message(old_text, shown_root, pointer, why, dry_run=dry_run, **fill)
         return GlobalDefaultPlan(False, ("global-default-kept", message))
 
     if action is GlobalDefaultAction.KEEP:
@@ -138,13 +138,13 @@ def plan_global_default(
         try:
             backup = backup_pointer(home_alp, previous.raw or b"")
         except OSError as err:
-            return kept(KEPT_BACKUP_FAILED.format(backup=native(home_alp / BACKUP_GLOB), error=err))
+            return kept(KEPT_BACKUP_FAILED, backup=native(home_alp / BACKUP_GLOB), error=err)
     if dry_run:
         return GlobalDefaultPlan(True, None)
     try:
         write_pointer()
     except OSError as err:
-        return kept(KEPT_WRITE_FAILED.format(error=err))
+        return kept(KEPT_WRITE_FAILED, error=err)
     if backup is None:
         return GlobalDefaultPlan(True, None, written=True)
     message = replaced_message(old_text, shown_root, pointer, native(backup), dry_run=False)
