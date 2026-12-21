@@ -118,6 +118,71 @@ after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
 
+With `--ram-console`, the console's verdict is reported as `ramConsole.result` (`pass`,
+`fail` or `null`, with the deciding line in `ramConsole.resultLine`). A verdict line
+starts with `RESULT PASS` or `RESULT FAIL`, optionally after one `[tag]` and one
+`word:` tag, and is followed by the end of the line, white space, `:` or `(`. So
+`RESULT FAIL: ...`, `[se] RESULT FAIL: ...`, `f2: RESULT FAIL (no buffer)` and
+`[evkdemo] ENCODER: RESULT PASS -- ...` match; `RESULT PASSED` and a mention inside a
+sentence do not. A Zephyr log-subsystem line (`[00:00:01.000,000] <inf> app: RESULT
+FAIL ...`) is not a verdict either: print the verdict with `printk`. A `RESULT FAIL` line anywhere in the console fails the run with
+`flash.ram-console-result-fail` and a non-zero exit, although the image was loaded and
+ran (`ram.loaded: true`); otherwise the last `RESULT PASS` line makes it `pass`.
+`result` reports what `ram_console_buf` holds when it is read: a ring buffer that
+wrapped or was cut short can have lost the verdict (`null`), and a verdict found is not
+proof that this image wrote it. `tan model run --device` reads the verdict itself and
+is not failed by it.
+
+The two read-only J-Link sessions before the load, the DPIDR preflight and the core
+check, are retried up to 3 times, 2 s apart. The preflight is retried when JLinkExe
+crashes (exit status 129..159, or a negative signal status), when the probe is still
+re-enumerating (`Cannot connect to the probe/programmer.`, whatever the exit status),
+or when it exits 0 with a banner that names no SW-DP ID. A banner naming any SW-DP ID
+(another board), `Cannot connect to target.` / `Cannot connect to J-Link.`, the
+board-farm wrapper's own refusals (96: USB-path mismatch, wrong board; 7: every one of
+its crash retries crashed) and any other non-zero exit refuse at once. The core check is
+retried only when JLinkExe crashes, and not when what it printed already names the
+M55-HP access port 0x00200000: an HP access port named by any attempt refuses with
+`flash.ram-core-mismatch`. `ram.coreCheck.attempts[]` reports every attempt (rc,
+verdict, access port, session error, crash stage). When `TAN_JLINK_WRAPPER` or
+`JLINK_RUN_PLACE` is set, tan runs through the board-farm J-Link wrapper
+(`jlink.wrapperInUse`). The wrapper retries only JLinkExe crashes (SIGSEGV rc 139,
+SIGABRT rc 134) of an invocation it classes read-only, up to 3 times, and exits 7 when
+every attempt crashed. It classes any script holding `device` or `connect` as a write,
+so it retries none of the `--ram` sessions, the preflight included. tan therefore makes
+the same retries with or without the wrapper (`jlink.crashRetriesBy: tan`).
+`jlink.preflightAttempts` is the number of preflight sessions tan ran (0 when no
+preflight is armed). The load writes ITCM and is never retried once it reached the
+target.
+
+A JLinkExe crash that never reached the target is retried in every session kind (the
+preflight, the core check, the load and the console read). tan places a crash there
+only when JLinkExe's stdout shows it processing the script, every echoed command just
+opens the emulator (`exec DisableAutoUpdateFW`, `SelectEmuBySN`, `USB`), no line shows
+target access (`Connecting to target`, a SW-DP ID, an access port, a `Device "..."
+selected` line), and the last line is a complete, newline-terminated line J-Link prints
+while opening the emulator (`S/N:`, `Firmware:`, `Hardware version:`, `J-Link uptime`,
+`Connecting to J-Link ...O.K.`, `License(s):`, `USB speed mode:`, `VTref=`). The bench's
+JLinkExe V9.74 segfault right after the `S/N:` line is that case. A crash tan cannot
+place counts as after the target. `SelectEmuBySN` is sent only when a J-Link serial is
+selected (`flash_args.jlink_serial`, `--probe-serial`, or the serial `--probe-usb-path`
+resolved to); without one, J-Link opens the emulator on `si SWD`, so the same crash
+follows a target command, counts as after the target, and is retried only in the
+preflight and the core check, which retry their crashes either way. A load or console
+read whose retry then fails in another way is not reported as passed on a retry. Each
+retry of a crash before the target is listed in `jlink.preTargetCrashRetries[]`, and every failed attempt in
+`jlink.failedSessions[]` and `ram.coreCheck.attempts[]` carries `crashStage`
+(`before-target`, `after-target` or `null`). When the preflight's last attempt crashed
+(a signal exit such as rc 139 or 134, or the wrapper's 7) and named no SW-DP ID, the run
+fails with `flash.jlink-crashed`: the message names the rc, before or after target
+access, and the kept transcript, with no wiring advice, and `jlink.crash` carries the
+same facts.
+
+Every failed attempt's transcript is
+kept as `<build>/flash-logs/ram_run-<core>-<session>-<UTC>.log` and listed
+in `jlink.failedSessions[]`. A refusal names the last transcript, and a run that passed
+only on a retry warns with `flash.ram-session-retried`.
+
 Experimental (tan-cli#1372, off by default, pending a bench A/B): with `--ram-console`,
 setting `TAN_FLASH_RAM_HOLD=1` keeps the load session open for the `--wait` window
 (`... go; Sleep <wait_ms>; exit`, no halt after `go`, no DEMCR/DWT write) and the

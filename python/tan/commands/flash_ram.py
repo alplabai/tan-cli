@@ -44,7 +44,6 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.core.flash_plan import (
     FLOW_D_METHOD,
-    FlashInputs,
     FlashPlan,
     FlashPlanError,
     FlashTarget,
@@ -59,6 +58,18 @@ from tan.core.flash_plan import (
     validate_commander_path,
     validate_identifier,
 )
+from tan.core.console_verdict import console_result
+from tan.commands.flash_ram_sessions import (
+    check_summary,
+    core_check_attempts,
+    crash_code,
+    preflight,
+    retried_warning,
+    retry_console_read,
+    retry_note,
+    retry_pre_target,
+    transcript_note,
+)
 from tan.core.jlink_binary import resolve_jlink
 from tan.core import probe_plan, ram_watch
 from tan.core.ram_run import (
@@ -68,7 +79,6 @@ from tan.core.ram_run import (
     OVERRIDABLE_VERDICTS,
     trouble_markers,
     ap_verdict,
-    core_check,
     core_check_script,
     apertures_for,
     attached_core,
@@ -106,6 +116,8 @@ DEFAULT_WAIT_S = 1.5
 HOLD_ENV = "TAN_FLASH_RAM_HOLD"
 #: J-Link's own attach profile for a live core (the script's `JLINK_DEVICE_READ`).
 _DEFAULT_ATTACH_DEVICE = "Cortex-M55"
+#: tan-cli#1643: the image ran and its RAM console printed `RESULT FAIL`.
+CODE_CONSOLE_RESULT_FAIL = "flash.ram-console-result-fail"
 
 
 def core_check_basis(evidence: dict[str, Any]) -> str:
@@ -241,6 +253,10 @@ def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     if entry.ram_watch_incomplete:
         lines.append(entry.ram_watch_incomplete)
         issues.append(Issue("flash.ram-watch-incomplete", "warning", entry.ram_watch_incomplete))
+    retried = retried_warning(entry.id, entry.extra)
+    if retried:
+        lines.append(retried)
+        issues.append(Issue("flash.ram-session-retried", "warning", retried))
     return lines
 
 
@@ -441,17 +457,10 @@ def _run_ram_entry(
         if refusal is not None:
             return fail(refusal, None, probe_refusal=guard.tripped_code)
         guard.fresh = True
-    facts: dict[str, Any] = {}
-    refusal = fc._flow_d_preflight(
-        FlashInputs(
-            artefact=elf_path, flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
-            dry_run=False, force_confirm=ctx.force_confirm,
-        ),
-        ctx.venv_bin, ctx.workspace, probe_guard=guard, facts=facts, jlink_exe=exe,
-    )
+    refusal, facts = preflight(report, ctx, entry_id, elf_path, flash_args, guard, exe, target)
     if refusal is not None:
         tripped = guard is not None and guard.tripped == refusal
-        return fail(refusal, None, probe_refusal=guard.tripped_code if tripped else None)
+        return fail(refusal, crash_code(report), probe_refusal=guard.tripped_code if tripped else None)
     report["jlink"].update({"dpidr": facts.get("dpidr"), "dpidrSource": "preflight" if facts else "none"})
     report["jlink"]["attachedCore"] = None
 
@@ -460,23 +469,14 @@ def _run_ram_entry(
     # local ITCM at 0x0 against the HE window 0x58000000 -- two read-only `mem32`s, no halt,
     # no write, and the HP window is never read. Only an HE access port proceeds; HP
     # evidence refuses and --assume-he can never override it.
-    check = _session(
-        report, "coreCheck", FlashPlan(argv=argv, ok_message="", jlink_script=core_check_script(pre)),
-        True, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
-    )
+    checks = core_check_attempts(report, ctx, entry_id, argv, pre, guard, exe, _session)
     if guard is not None and guard.tripped:
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
-    check_text = f"{check.stdout}\n{check.stderr}"
-    bad = None if check.success else (fc._capture_tail(check) or "J-Link failed")
-    bad = bad or check_session(check_text, loadbin=False)
-    if bad:
-        verdict, evidence = "unreadable", {}
-    else:
-        verdict, evidence = core_check(check_text)
+    verdict, evidence, bad, check_text, attempts = check_summary(checks)
     report["ram"]["coreCheck"] = {
         "verdict": verdict, **evidence, "assumeHe": bool(ctx.assume_he),
         "basis": core_check_basis(evidence),
-        **({"sessionError": bad} if bad else {}),
+        **({"sessionError": bad} if bad else {}), "attempts": attempts,
     }
     report["jlink"]["attachedCore"] = evidence.get("ap")
     # Halt/reset trouble the CHECK session itself reported (it halts nothing, but a
@@ -505,6 +505,7 @@ def _run_ram_entry(
                     "(HE 0x00300000), or the check session could not be read. "
                 )
                 + "Refusing to load."
+                + transcript_note(report, "coreCheck")
                 + (
                     " --assume-he overrides this at your own risk (the bench has seen the "
                     "generic attach land on HE 6 of 6 times, which is not proof); it never "
@@ -519,7 +520,7 @@ def _run_ram_entry(
     # ── load + go ──
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=load)
     started = time.monotonic()
-    outcome = _session(
+    outcome = retry_pre_target(report, ctx, entry_id, "load", load, lambda: _session(
         report, "load", plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
         timeout_s=(
             max(fc._FLASH_TIMEOUT_S, ram_watch.session_timeout_s(watches, watch_ms))
@@ -528,7 +529,7 @@ def _run_ram_entry(
             if hold_ms
             else None
         ),
-    )
+    ))
     spawn_ms = int(round((time.monotonic() - started) * 1000))
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
     _save_transcript(ctx, entry_id, report, load, outcome)
@@ -536,7 +537,7 @@ def _run_ram_entry(
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
     problem = _load_problem(report, outcome, image)
     if problem:
-        return fail(problem)
+        return fail(problem + retry_note(report, "load"))
     # tan-cli#1497: from here the image IS on the board and was started,
     # whatever fails next; `model run --device` reads this to keep its provenance.
     report["ram"]["loaded"] = True
@@ -605,24 +606,33 @@ def _run_ram_entry(
         else:
             if not watches and not hold:  # a watch/hold session already ran the whole --wait window
                 time.sleep(max(ctx.ram_wait, 0.0))
-            read = _session(
+            read = retry_console_read(report, ctx, entry_id, read_script(pre, *console), lambda: _session(
                 report, "consoleRead", FlashPlan(argv=argv, ok_message="", jlink_script=read_script(pre, *console)),
                 True, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
-            )
+            ))
             if guard is not None and guard.tripped:
                 return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
             bad = None if read.success else (fc._capture_tail(read) or "J-Link failed")
             bad = bad or check_session(f"{read.stdout}\n{read.stderr}", loadbin=False)
             if bad:
-                return fail(f"the image is running but the RAM console read failed: {bad}")
+                return fail(f"the image is running but the RAM console read failed: {bad}{retry_note(report, 'consoleRead')}")
             try:
                 data = read_back(f"{read.stdout}\n{read.stderr}", console[0], console[1])
             except RamRunError as err:
                 return fail(f"the image is running but {err}")
             text = decode_console(data)
+            result, result_line = console_result(text)
             ram_console.update(
-                {"bytesRead": len(data), "textBytes": len(text.encode()), "text": text}
+                {"bytesRead": len(data), "textBytes": len(text.encode()), "text": text,
+                 "result": result, "resultLine": result_line}
             )
+            if result == "fail" and ctx.ram_result_gate:
+                return fail(
+                    f"the image was loaded and ran, but its RAM console reported `{result_line}`",
+                    CODE_CONSOLE_RESULT_FAIL, preflight_unarmed=unarmed,
+                    reset_unconfirmed=bool(check_trouble), trcena_note=True, trcena_hold=hold,
+                    ram_watch_incomplete=watch_note, **warn_missing,
+                )
             message += f"; read {len(data)} B of {CONSOLE_SYMBOL} ({len(text)} chars)"
     lines.append(f"  ok: {message}")
     return (
