@@ -4069,6 +4069,22 @@
       "note": "tan-cli#1642 review: `tan probe regs` saw a reset. In the no-halt session (J-Link's connect-under-reset fallback, or S_RESET_ST, DHCSR bit 25, in either sample) nothing is halted and no registers are returned: the core's state is no longer the one asked about. In the halt session (the fallback line, or S_RESET_ST in the first DHCSR after the halt: a reset between the sessions) the registers are returned with `data.regs.trusted` false: they are post-reset, not the running core's. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "probe.jlink-crashed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session crashed (e.g. SIGSEGV, rc=139, inside the emulator open) before any target command ran -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- and crashed the same way on its one retry. Nothing reached the target, so the core was not touched (no `probe.resume-unconfirmed`). Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.jlink-retried",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session crashed before any target command ran (see `probe.jlink-crashed`), so tan retried it once -- safe, nothing reached the target. Both attempts are in the transcript. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "probe.part-unresolved",
       "status": "reserved",
       "severity": "error",

@@ -720,6 +720,11 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path <bus-po
   cannot tell an E8 from another Ensemble behind the same SW-DP ID.
 * The only `0x50000000`-`0x5FFFFFFF` address any probe session reads is the HE global ITCM
   window `0x58000000` (the HE corroboration); the HP window `0x50000000` is never read.
+  `probe read` still refuses the whole `0x50000000`-`0x5FFFFFFF` range for a user address:
+  the bench hazard is the HP window, whose read from an HE session wedges the HE, and a
+  blanket range refusal keeps any user read clear of it. The internal identity read is a
+  fixed 4-word read of `0x58000000`, the HE's own ITCM seen through the global map -- the
+  same corroboration `tan flash --ram` runs -- and never comes near `0x50000000`.
 * The manifest's selected slice supplies `jlink_serial` / `jlink_speed` / `jlink_device`
   whether or not `expect_dpidr` is armed. Several slices that pin different serials need
   `--core`. A part-number `jlink_device` is replaced by `Cortex-M55` and the report says so
@@ -766,7 +771,8 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
    nothing is halted. DHCSR not read twice is `probe.read-failed`. `state.dhcsr` reports
    both samples decoded (`halted`, `sleeping`, `lockup`, `retiredSinceLastRead`,
    `resetSinceLastRead`, `debugEnabled`) and `state.resume`.
-2. **Halt, read, resume.** `connect`, `halt`, `regs`, DHCSR, then `mem32` of ICSR + VTOR
+2. **Halt, read, resume.** `connect`, `halt` (J-Link prints the register dump for it, so no
+   `regs` is sent), DHCSR, then `mem32` of ICSR + VTOR
    (`0xE000ED04`), CCR (`0xE000ED14`), SHCSR + CFSR + HFSR + DFSR + MMFAR + BFAR
    (`0xE000ED24`) and CPACR (`0xE000ED88`). Only when both DHCSR samples showed the core
    running does the script end with `go` and one more DHCSR read; a core that was already
@@ -775,13 +781,22 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
 
 `data.attached` is `{state: {dpidr, ap, itcmVerdict}, regs: {dpidr, ap}}`: the banner of
 each attaching session (`ap` is `attached_core`'s shape, as `read.attached`; `itcmVerdict`
-only for an HE `state`). The report is `regs.core` (PC, LR, SP, XPSR, CONTROL, plus MSP,
-PSP and any ARMv8-M banked `MSP_S`/`MSP_NS`/`PSP_S`/`PSP_NS`/`CONTROL_S`/`CONTROL_NS`
-J-Link prints, as named), `regs.ipsr` and `regs.exception` (from XPSR bits 0-8), `regs.scb`
-(the ten SCB words), `regs.fault` (CFSR/HFSR/DFSR decoded, the same shape as `tan
-faultdecode --format json`), `regs.dhcsrAfterHalt`, `regs.resumed`,
-`regs.dhcsrAfterResume`, `regs.missing` / `regs.optionalMissing` (MSP, PSP) and
-`regs.trusted`.
+only for an HE `state`). The report:
+
+* `regs.core`: every hex `NAME = value` of the `halt` dump except the FP registers, named
+  as J-Link prints them, upper-cased (`SP(R13)` / `R14(LR)` become `SP` / `LR`): PC, LR,
+  SP, R0-R12, XPSR, EPSR, IPSR, MSP, PSP, CFBP, CONTROL, FAULTMASK, BASEPRI, PRIMASK,
+  MSPLIM, PSPLIM, the ARMv8-M `_S` / `_NS` banked copies, FPSCR and CYCLECNT.
+* `regs.fp`: FPS0-FPS31. `regs.unparsed`: `NAME = value` pairs whose value is not a hex
+  word (`APSR = nZcvQ`), verbatim. Nothing the dump prints is dropped.
+* `regs.ipsr` and `regs.exception` (from XPSR bits 0-8), `regs.scb` (the ten SCB words,
+  raw).
+* `regs.fault`: CFSR/HFSR/DFSR decoded, the same shape as `tan faultdecode --format json`,
+  with DFSR.HALTED (bit 0) masked -- tan's own `halt` sets it, so it would make every
+  healthy core read as faulted. `regs.fault.dfsrMasked` names what was masked; the raw
+  DFSR stays in `regs.scb.DFSR`, and any other DFSR bit (BKPT, DWTTRAP, ...) still counts.
+* `regs.dhcsrAfterHalt`, `regs.resumed`, `regs.dhcsrAfterResume`, `regs.missing` /
+  `regs.optionalMissing` (MSP, PSP) and `regs.trusted`.
 
 * A halt that did not land (one of `CPU could not be halted`, `Failed to halt CPU`, `CPU
   is not halted` in the `halt` command's own output, or DHCSR without S_HALT) is
@@ -799,12 +814,22 @@ faultdecode --format json`), `regs.dhcsrAfterHalt`, `regs.resumed`,
   probe, or `tan reset --probe-usb-path <bus-port>`. It is skipped only when the session
   shows no attach evidence at all (no `Core found` / CPUID banner line, no output after the
   `halt` echo, no DHCSR sample). A connect-failure line alone does not skip it: J-Link
-  retries a failed connect and may attach on the next try.
+  retries a failed connect and may attach on the next try. A session that died after
+  echoing `halt` also counts as attached: its output may be lost.
+* **A JLinkExe crash before the target** (the bench saw a SIGSEGV, rc=139, inside the
+  emulator open, right after `S/N:`): when the session shows no `Script processing
+  completed.`, no `J-Link>si` echo and no attach evidence, nothing reached the target, so
+  tan retries that session once (`probe.jlink-retried`, info; both attempts are in the
+  transcript). If the retry crashes the same way it is `probe.jlink-crashed`: the core was
+  not touched. This applies to every `tan probe` session. A crash after the target was
+  reached is `probe.read-failed`, plus `probe.resume-unconfirmed` when a halt may have run.
+* A refusal before any J-Link spawn (`probe.bad-argument`, `probe.part-unresolved`)
+  carries no `guard` and no `transcriptPath`: nothing ran.
 
-The scripts are held to `halt`, `regs` and `go` beyond `read`'s verbs: no write, reset,
-erase or load; every `mem32` address is in the System Control Space except the HE ITCM
-corroboration pair. The register-dump parser follows J-Link Commander's `PC = ...`,
-`SP(R13)= ...`, `R14(LR) = ...`, `XPSR = ...`, `CONTROL = ...` layout; the tests pin that
-layout from a written sample, not a bench capture yet. The `regs` sessions do not send
+The scripts are held to `halt` and `go` beyond `read`'s verbs: no write, reset, erase or
+load; every `mem32` address is in the System Control Space except the HE ITCM
+corroboration pair. The register-dump parser is pinned by a JLinkExe V9.74 capture of an
+E1M-AEN803 M55-HE halt session (`python/tests/fixtures/jlink_halt_m55_he_v974.txt`). The
+`regs` sessions do not send
 `exec InhibitConnectRetries = 1` (`tan flash --ram`'s connect-retry inhibit, tan-cli#1610):
 whether it changes a probe attach is not bench-checked yet.

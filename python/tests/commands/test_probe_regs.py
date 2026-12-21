@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -38,6 +39,13 @@ SCB = {0xE000ED04: (0x00000803, 0x80010000), 0xE000ED14: (0x00000200,),
        0xE000ED24: (0x00000000, 0x00008200, 0x40000000, 0x00000000, 0xE000EDF8, 0x2000F000),
        0xE000ED88: (0x00F00000,)}
 UNDER_RESET = "Failed to attach to CPU. Trying connect under reset."
+#: The bench SIGSEGV (JLinkExe V9.74, rc=139): the output stops in the emulator open, right
+#: after `S/N:`, before `si SWD` -- nothing reached the target.
+EARLY_CRASH = ("SEGGER J-Link Commander V9.74 (Compiled Sep  2 2026 12:35:07)\n"
+               "J-Link>exec DisableAutoUpdateFW\nJ-Link>SelectEmuBySN 000603000000\n"
+               "Connecting to J-Link ...O.K.\nFirmware: J-Link V13 compiled Aug 26 2026 13:07:02\n"
+               "Hardware version: V13.00\nS/N: 603000000\n")
+FIXTURE = (Path(__file__).resolve().parents[1] / "fixtures" / "jlink_halt_m55_he_v974.txt")
 
 
 def _dump(addr, words):
@@ -49,12 +57,16 @@ class RegsJlink:
 
     def __init__(self, monkeypatch, *, ap="he", dpidr="0x4C013477", cpuid="0x411FD220",
                  before=(RUNNING, RUNNING), after_halt=HALTED, after_go=RUNNING, halt_marker=None,
-                 dump=REG_DUMP, itcm_he=ITCM, reset_in=None, crash_halt=False):
+                 dump=REG_DUMP, itcm_he=ITCM, reset_in=None, crash_halt=False, halt_stdout=None,
+                 early_crashes=0):
         self.scripts: list[str] = []
         self.ap, self.dpidr, self.cpuid, self.before = ap, dpidr, cpuid, list(before)
         self.after = [after_halt, after_go]
         self.halt_marker, self.dump, self.itcm_he = halt_marker, dump, itcm_he
         self.reset_in, self.crash_halt = reset_in, crash_halt
+        #: a whole recorded halt-session stdout; and how many halt spawns crash in the
+        #: emulator open, before any target command (the bench SIGSEGV)
+        self.halt_stdout, self.early_crashes = halt_stdout, early_crashes
         monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
 
     def _answer(self, line, kind, dhcsr):
@@ -63,8 +75,6 @@ class RegsJlink:
             return (UNDER_RESET + "\n" if self.reset_in == kind else "") + out
         if line == "halt":
             return f"{self.halt_marker}\n" if self.halt_marker else self.dump
-        if line == "regs":
-            return self.dump
         if line.startswith("mem32"):
             a, _n = (int(x.strip().rstrip(","), 16) for x in line.split()[1:3])
             if a == pr.DHCSR:
@@ -82,11 +92,17 @@ class RegsJlink:
             return flash_cmd._Outcome(success=True, returncode=0,
                                       stdout=dp_transcript(self.dpidr) + "Script processing completed.\n")
         kind = "halt" if "halt" in script.splitlines() else "state"
+        if kind == "halt" and self.early_crashes:
+            self.early_crashes -= 1
+            return flash_cmd._Outcome(success=False, stdout=EARLY_CRASH, returncode=139,
+                                      stderr="Segmentation fault (core dumped)\n")
+        if kind == "halt" and self.halt_stdout is not None:
+            return flash_cmd._Outcome(success=True, stdout=self.halt_stdout, returncode=0)
         dhcsr = list(self.before) if kind == "state" else list(self.after)
         out = ""
         for line in script.splitlines():
             out += f"J-Link>{line}\n" + self._answer(line, kind, dhcsr)
-            if kind == "halt" and self.crash_halt and line == "regs":
+            if kind == "halt" and self.crash_halt and line == "halt":
                 return flash_cmd._Outcome(success=False, stdout=out, returncode=1)
         return flash_cmd._Outcome(success=True, stdout=out + "Script processing completed.\n",
                                   returncode=0)
@@ -112,11 +128,12 @@ def test_regs_halts_reads_and_resumes_a_running_core(env, monkeypatch):
     assert "halt" not in state.splitlines() and state.count("mem32 0xE000EDF0, 0x1") == 2
     assert "mem32 0x0, 0x4" in state and "mem32 0x58000000, 0x4" in state  # HE ITCM check
     assert halt.splitlines()[-3:] == ["go", "mem32 0xE000EDF0, 0x1", "exit"]
-    assert halt.splitlines().index("halt") < halt.splitlines().index("regs")
+    assert "halt" in halt.splitlines() and "regs" not in halt.splitlines()  # halt dumps once
     regs = data["regs"]
-    assert regs["core"] == {"PC": "0x8001A60E", "LR": "0xFFFFFFF9", "SP": "0x20004BD0",
-                            "MSP": "0x20004BD0", "PSP": "0x00000000", "XPSR": "0x61000003",
-                            "CONTROL": "0x00000000"}
+    assert regs["core"].items() >= {"PC": "0x8001A60E", "LR": "0xFFFFFFF9", "SP": "0x20004BD0",
+                                    "MSP": "0x20004BD0", "PSP": "0x00000000",
+                                    "XPSR": "0x61000003", "CONTROL": "0x00000000"}.items()
+    assert regs["core"]["R1"] == "0x20004C00" and regs["unparsed"] == ["APSR = nZCvq"]
     assert regs["ipsr"] == 3 and regs["exception"] == "HardFault"
     assert regs["scb"]["CFSR"] == "0x00008200" and regs["scb"]["HFSR"] == "0x40000000"
     assert regs["scb"]["BFAR"] == "0x2000F000" and regs["scb"]["VTOR"] == "0x80010000"
@@ -253,6 +270,46 @@ def test_a_reset_in_the_halt_session_marks_the_registers_untrusted(env, monkeypa
 # ── review item 3: a halt session that fails says the core may stay halted ──
 
 
+def test_the_bench_halt_session_through_the_command(env, monkeypatch):
+    RegsJlink(monkeypatch, halt_stdout=FIXTURE.read_text())
+    rc, data, issues, _ = _regs(env)
+    assert rc == 0 and issues == [], issues
+    assert data["regs"]["fault"]["fault_detected"] is False and data["regs"]["trusted"] is True
+    assert data["attached"]["regs"]["dpidr"] == "0x4C013477"
+
+
+def test_an_emulator_open_crash_is_retried_once_and_touches_nothing(env, monkeypatch):
+    """Bench re-check item 4: JLinkExe SIGSEGV (rc=139) in the emulator open, before `si
+    SWD`. Nothing reached the target, so one retry is safe."""
+    jl = RegsJlink(monkeypatch, early_crashes=1)
+    rc, data, issues, _ = _regs(env)
+    assert rc == 0 and codes(issues) == ["probe.jlink-retried"], issues
+    assert issues[0].severity == "info" and "not touched" in issues[0].message
+    assert len(jl.halted()) == 2 and data["regs"]["core"]["PC"] == "0x8001A60E"
+
+
+def test_two_emulator_open_crashes_say_the_core_is_untouched(env, monkeypatch):
+    jl = RegsJlink(monkeypatch, early_crashes=2)
+    rc, data, issues, _ = _regs(env)
+    assert rc == 1 and codes(issues) == ["probe.jlink-retried", "probe.jlink-crashed"], issues
+    assert "not touched" in issues[1].message and "regs" not in data
+    assert len(jl.halted()) == 2  # one retry, no more
+
+
+def test_crashed_before_target_rule():
+    assert pr.crashed_before_target(EARLY_CRASH)
+    assert not pr.crashed_before_target(EARLY_CRASH + "J-Link>si SWD\n")
+    assert not pr.crashed_before_target(EARLY_CRASH + "Script processing completed.\n")
+    assert not pr.crashed_before_target(_banner("he"))
+
+
+def test_a_refusal_before_any_spawn_claims_no_guard_and_no_transcript(env, monkeypatch):
+    jl = RegsJlink(monkeypatch)
+    rc, data, issues, _ = _regs(env, core="m55_hp")
+    assert rc == 2 and jl.scripts == [] and codes(issues) == ["probe.bad-argument"]
+    assert "guard" not in data and "transcriptPath" not in data
+
+
 def test_a_crashed_halt_session_reports_the_core_may_be_left_halted(env, monkeypatch):
     RegsJlink(monkeypatch, crash_halt=True)
     rc, _d, issues, _ = _regs(env)
@@ -339,7 +396,8 @@ def test_an_incomplete_dump_is_an_error_with_what_was_read(env, monkeypatch):
     RegsJlink(monkeypatch, dump="PC = 8001A60E, CycleCnt = 00000000\n")
     rc, data, issues, _ = _regs(env)
     assert rc == 1 and codes(issues) == ["probe.regs-incomplete"]
-    assert data["regs"]["core"] == {"PC": "0x8001A60E"} and "LR" in data["regs"]["missing"]
+    assert data["regs"]["core"] == {"PC": "0x8001A60E", "CYCLECNT": "0x00000000"}
+    assert "LR" in data["regs"]["missing"]
     assert data["regs"]["optionalMissing"] == ["MSP", "PSP"]
 
 
@@ -373,11 +431,49 @@ def test_the_cli_emits_the_regs_envelope(env, monkeypatch):
 # ── the pure half (tan.core.probe_regs) ─────────────────────────────────────
 
 
-def test_parse_core_regs_skips_memory_dumps_and_keeps_the_last_value():
-    text = REG_DUMP + "E000EDF0 = 01030003\n" + REG_DUMP.replace("8001A60E", "8001A610")
-    regs = pr.parse_core_regs(text)
-    assert regs["PC"] == 0x8001A610 and regs["LR"] == 0xFFFFFFF9 and regs["CONTROL"] == 0
-    assert "E000EDF0" not in regs and "APSR" not in regs
+def test_parse_dump_reads_only_the_halt_output_and_skips_memory_dumps():
+    text = ("J-Link>connect\nTAN_X=3-4.1\nJ-Link>halt\n" + REG_DUMP + "J-Link>mem32 0xE000EDF0, 0x1\n"
+            "E000EDF0 = 01030003\n")
+    dump = pr.parse_dump(text)
+    assert dump.core["PC"] == 0x8001A60E and dump.core["LR"] == 0xFFFFFFF9
+    assert dump.core["CONTROL"] == 0 and dump.core["R12"] == 0 and dump.core["CFBP"] == 0
+    assert "E000EDF0" not in dump.core and "TAN_X" not in dump.core
+    assert dump.unparsed == ["APSR = nZCvq"] and dump.fp == {}
+
+
+def test_the_bench_captured_halt_session_parses_completely():
+    """The JLinkExe V9.74 halt session of an E1M-AEN803 M55-HE (see the PROVENANCE file):
+    every register it printed lands in core / fp / unparsed, and DFSR.HALTED -- set by
+    tan's own halt -- is not reported as a fault."""
+    text = FIXTURE.read_text()
+    res = pr.regs_result(text, True)
+    r = res.report
+    assert res.halt_problem is None and res.incomplete is None and res.resume_problem is None
+    assert r["core"]["PC"] == "0x00005EC8" and r["core"]["LR"] == "0x00005E77"
+    assert r["core"]["SP"] == "0x2002A470" and r["core"]["XPSR"] == "0x49000000"
+    assert r["core"]["R12"] == "0xE000E010" and r["core"]["R11"] == "0xFFFFFFFA"
+    assert r["core"]["CYCLECNT"] == "0x59013762" and r["core"]["CFBP"] == "0x0E000100"
+    for name, value in {"FAULTMASK": 0, "BASEPRI": 1, "PRIMASK": 0, "MSPLIM": 0x20028D30,
+                        "PSPLIM": 0x20029530, "MSPLIM_S": 0x20028D30, "MSPLIM_NS": 0,
+                        "PSPLIM_S": 0x20029530, "PSPLIM_NS": 0, "CONTROL_S": 0x0E,
+                        "CONTROL_NS": 0x04, "FAULTMASK_S": 0, "BASEPRI_S": 1, "PRIMASK_NS": 0,
+                        "MSP_NS": 0xFFFFFFFC, "FPSCR": 0x60040000, "EPSR": 0x01000000}.items():
+        assert r["core"][name] == f"0x{value:08X}", name
+    assert len(r["fp"]) == 32 and r["fp"]["FPS13"] == "0xBFA00000"
+    assert r["unparsed"] == ["APSR = nZcvQ"]
+    assert r["missing"] == [] and r["optionalMissing"] == []
+    assert r["ipsr"] == 0 and r["exception"] == "Thread"
+    assert r["scb"]["DFSR"] == "0x00000001"  # raw, HALTED from tan's own halt
+    assert r["fault"]["fault_detected"] is False and r["fault"]["dfsrMasked"] == ["HALTED"]
+    assert r["dhcsrAfterHalt"]["halted"] is True and r["dhcsrAfterResume"]["halted"] is False
+
+
+def test_a_real_dfsr_bit_beside_halted_is_still_a_fault():
+    scb = {"CFSR": 0, "HFSR": 0, "DFSR": 0x00000003}  # HALTED + BKPT
+    fault = pr.fault_report(scb)
+    assert fault["fault_detected"] is True and fault["dfsrMasked"] == ["HALTED"]
+    assert [f["name"] for f in fault["flags"]] == ["BKPT"]
+    assert pr.fault_report({"CFSR": 0, "HFSR": 0, "DFSR": 0})["dfsrMasked"] == []
 
 
 def test_dhcsr_decode_and_the_resume_and_reset_rules():
@@ -394,7 +490,9 @@ def test_resume_problem_rule():
     assert pr.resume_problem(halted + running, True) is None
     assert "left halted" in pr.resume_problem(halted + halted, True)
     assert "left halted" in pr.resume_problem(_banner("he") + "J-Link>halt\n", True)  # crashed
-    assert pr.resume_problem("J-Link>halt\n", True) is None  # no attach evidence at all
+    # died after echoing `halt`: its output may be lost, so the core may be halted
+    assert "left halted" in pr.resume_problem("J-Link>halt\n", True)
+    assert pr.resume_problem("J-Link>connect\nScript processing completed.\n", True) is None
     assert pr.resume_problem("Cannot connect to target.\n", True) is None  # never attached
     assert pr.resume_problem(halted, False) is None
     # re-review item 1: J-Link retried the connect -- a transient failure line, then a real

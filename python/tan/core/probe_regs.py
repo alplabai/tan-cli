@@ -12,19 +12,19 @@ The command runs three J-Link Commander sessions; the two that attach are built 
    session's banner reports the expected SW-DP ID, CPUID `probe_plan.M55_CPUID` and a
    Core-found AP on the claimed core (plus, for the HE, matching ITCM words), and unless
    it shows no connect-under-reset fallback and no S_RESET_ST in DHCSR (`reset_seen`).
-2. `halt_script`: `connect`, `halt`, `regs`, `mem32` reads of DHCSR and the SCB, then --
-   only when session 1 found the core running -- `go` and one more DHCSR read, so a core
-   that was already halted is left halted ("as found").
+2. `halt_script`: `connect`, `halt` (J-Link prints the register dump for it), `mem32`
+   reads of DHCSR and the SCB, then -- only when session 1 found the core running -- `go`
+   and one more DHCSR read, so a core that was already halted is left halted ("as found").
 
 The verbs are held to `ALLOWED_VERBS` (the tests scan every script): beyond the read
-set there is `halt`, `regs` and `go`, never a write, reset, erase or load. Every `mem32`
+set there is `halt` and `go`, never a write, reset, erase or load. Every `mem32`
 address is a System Control Space register except the two HE ITCM corroboration reads,
 and `scripts_touch_window` lets the tests prove nothing else enters 0x50000000-0x5FFFFFFF.
 
 Register addresses and bit positions are the ARMv8-M architecture's (System Control
-Space, DHCSR, IPSR exception numbers); no vendor value is used. The register-dump parser
-follows J-Link Commander's `PC = ...` / `SP(R13)= ...` layout from a written sample, not a
-bench capture yet.
+Space, DHCSR, DFSR, IPSR exception numbers); no vendor value is used. The register-dump
+parser is pinned by a JLinkExe V9.74 capture from an E1M-AEN803 M55-HE
+(`tests/fixtures/jlink_halt_m55_he_v974.txt`).
 """
 from __future__ import annotations
 
@@ -47,9 +47,11 @@ SCB_READS: tuple[tuple[int, tuple[str, ...]], ...] = (
 )
 STATE_SAMPLES = 2
 ALLOWED_VERBS = frozenset({
-    "selectemubysn", "si", "speed", "device", "exec", "connect", "mem32", "halt", "regs",
-    "go", "exit",
+    "selectemubysn", "si", "speed", "device", "exec", "connect", "mem32", "halt", "go", "exit",
 })
+#: DFSR.HALTED (bit 0): set by tan's own `halt`, so it is masked out of the fault decode
+#: (the raw DFSR stays in `regs.scb`).
+DFSR_HALTED = 1 << 0
 #: The registers a usable report must carry; a banked ARMv8-M spelling satisfies one.
 REQUIRED: dict[str, tuple[str, ...]] = {
     "PC": ("PC",), "LR": ("LR",), "SP": ("SP",), "XPSR": ("XPSR",),
@@ -59,16 +61,18 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 OPTIONAL: dict[str, tuple[str, ...]] = {
     "MSP": ("MSP", "MSP_S", "MSP_NS"), "PSP": ("PSP", "PSP_S", "PSP_NS"),
 }
-#: J-Link's register-dump spellings, mapped to one name each. The ARMv8-M banked names
-#: are kept as they are; no layout is assumed for them.
+#: J-Link's spellings of PC/LR/SP, mapped to one name each. Every other name in the dump
+#: is kept as printed (upper-cased): R0-R12, CFBP, the mask registers, the stack limits,
+#: the ARMv8-M `_S`/`_NS` banked copies, FPSCR, CycleCnt -- none is dropped.
 _ALIASES = {
-    "PC": "PC", "R15": "PC", "R15(PC)": "PC", "PC(R15)": "PC",
-    "LR": "LR", "R14": "LR", "R14(LR)": "LR", "LR(R14)": "LR",
-    "SP": "SP", "R13": "SP", "SP(R13)": "SP", "R13(SP)": "SP",
-    "MSP": "MSP", "PSP": "PSP", "XPSR": "XPSR", "CONTROL": "CONTROL",
-    **{n: n for n in ("MSP_S", "MSP_NS", "PSP_S", "PSP_NS", "CONTROL_S", "CONTROL_NS")},
+    "R15": "PC", "R15(PC)": "PC", "PC(R15)": "PC",
+    "R14": "LR", "R14(LR)": "LR", "LR(R14)": "LR",
+    "R13": "SP", "SP(R13)": "SP", "R13(SP)": "SP",
 }
-_REG = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*(?:\([A-Za-z0-9]+\))?)\s*=\s*([0-9A-Fa-f]{1,8})\b")
+#: `NAME = value` pairs of the dump; `value` is taken up to a space, comma or colon.
+_PAIR = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*(?:\([A-Za-z0-9]+\))?)\s*=\s*([^\s,:]+)")
+_HEX = re.compile(r"[0-9A-Fa-f]{1,8}")
+_FP_REG = re.compile(r"FPS\d+")
 #: What J-Link prints when the halt did not land (matched only in the `halt` command's
 #: own output, `halt_output`).
 HALT_FAILURES = ("CPU could not be halted", "Failed to halt CPU", "CPU is not halted")
@@ -97,8 +101,9 @@ def state_script(pre: Sequence[str], he: bool) -> str:
 
 
 def halt_script(pre: Sequence[str], resume: bool) -> str:
-    """Session 2: `halt`, `regs`, DHCSR, the SCB words, then `go` + DHCSR when `resume`."""
-    lines = [*pre, "halt", "regs", _mem32(DHCSR, 1)]
+    """Session 2: `halt` (J-Link prints the register dump for it, so no `regs`), DHCSR,
+    the SCB words, then `go` + DHCSR when `resume`."""
+    lines = [*pre, "halt", _mem32(DHCSR, 1)]
     lines += [_mem32(addr, len(names)) for addr, names in SCB_READS]
     if resume:
         lines += ["go", _mem32(DHCSR, 1)]
@@ -182,15 +187,24 @@ def _echo_index(lines: list[str], verb: str) -> int | None:
 
 
 def halt_output(transcript: str) -> str:
-    """What J-Link printed for `halt`: from its `J-Link>halt` echo to the `J-Link>regs`
-    echo. Without the echo the whole transcript (conservative: a failure marker anywhere
-    then counts)."""
+    """What J-Link printed for `halt` (the register dump, or its failure line): from its
+    `J-Link>halt` echo to the next `J-Link>` echo. Without the echo the whole transcript
+    (conservative: a failure marker anywhere then counts)."""
     lines = transcript.splitlines()
     start = _echo_index(lines, "halt")
     if start is None:
         return transcript
-    end = _echo_index(lines[start + 1:], "regs")
+    end = next((i for i, ln in enumerate(lines[start + 1:]) if ln.startswith("J-Link>")), None)
     return "\n".join(lines[start:] if end is None else lines[start:start + 1 + end])
+
+
+def crashed_before_target(transcript: str) -> bool:
+    """JLinkExe died before any target command ran: no `Script processing completed.`,
+    no `J-Link>si` echo (the first target-interface command, after the emulator open) and
+    no attach evidence. Nothing reached the target, so a retry is safe."""
+    if "Script processing completed." in transcript or attach_evidence(transcript):
+        return False
+    return not any(ln.strip().lower().startswith("j-link>si ") for ln in transcript.splitlines())
 
 
 def attach_evidence(transcript: str) -> bool:
@@ -209,8 +223,11 @@ def resume_problem(transcript: str, resume: bool) -> str | None:
     """Why the core may be left halted after a halt session that was meant to resume it:
     no DHCSR after `go` with S_HALT clear. `None` when nothing was to be resumed, when it
     was confirmed, or when the session shows no evidence it ever attached (nothing was
-    halted) -- judged from `attach_evidence`, never from a connect-failure marker."""
-    if not resume or not attach_evidence(transcript):
+    halted) -- judged from `attach_evidence`, never from a connect-failure marker. A
+    session that died after echoing `halt` counts as attached: its output may be lost."""
+    crashed_in_halt = ("Script processing completed." not in transcript
+                       and _echo_index(transcript.splitlines(), "halt") is not None)
+    if not resume or not (attach_evidence(transcript) or crashed_in_halt):
         return None
     samples = dhcsr_samples(transcript)
     after = samples[1] if len(samples) > 1 else None
@@ -221,18 +238,32 @@ def resume_problem(transcript: str, resume: bool) -> str | None:
             f"the core may be left halted -- {RECOVERY}")
 
 
-def parse_core_regs(transcript: str) -> dict[str, int]:
-    """The core registers of J-Link's `halt` / `regs` dump; the LAST value of each wins
-    (the `regs` output). `mem32` dump lines are skipped, unknown names ignored."""
-    regs: dict[str, int] = {}
-    for raw in transcript.splitlines():
-        if _MEM32_LINE.match(raw.strip()):
+@dataclass
+class Dump:
+    """J-Link's register dump for `halt`: `core` (every hex `NAME = value` but the FP
+    registers), `fp` (FPS0-FPS31) and `unparsed` (`NAME = value` pairs whose value is not
+    a hex word, e.g. `APSR = nZcvQ`, kept verbatim) -- nothing it printed is dropped."""
+
+    core: dict[str, int]
+    fp: dict[str, int]
+    unparsed: list[str]
+
+
+def parse_dump(transcript: str) -> Dump:
+    """Parse the `halt` command's own output (`halt_output`); `mem32` lines are skipped."""
+    dump = Dump({}, {}, [])
+    for raw in halt_output(transcript).splitlines():
+        if raw.startswith("J-Link>") or _MEM32_LINE.match(raw.strip()):
             continue
-        for name, value in _REG.findall(raw):
-            key = _ALIASES.get(name.upper())
-            if key:
-                regs[key] = int(value, 16)
-    return regs
+        for name, value in _PAIR.findall(raw):
+            key = _ALIASES.get(name.upper(), name.upper())
+            if not _HEX.fullmatch(value):
+                dump.unparsed.append(f"{name} = {value}")
+            elif _FP_REG.fullmatch(key):
+                dump.fp[key] = int(value, 16)
+            else:
+                dump.core[key] = int(value, 16)
+    return dump
 
 
 def parse_scb(transcript: str) -> dict[str, int]:
@@ -313,19 +344,33 @@ def _absent(core: dict[str, int], table: dict[str, tuple[str, ...]]) -> list[str
     return [name for name, spellings in table.items() if not any(s in core for s in spellings)]
 
 
+def fault_report(scb: dict[str, int]) -> dict[str, Any] | None:
+    """The CFSR/HFSR/DFSR decode with DFSR.HALTED masked: tan's own `halt` sets it, so on
+    a healthy core it would read as a fault. `dfsrMasked` names what was masked; the raw
+    DFSR stays in `regs.scb`."""
+    if not all(k in scb for k in ("CFSR", "HFSR", "DFSR")):
+        return None
+    fault = faultdecode.decode(cfsr=scb["CFSR"], hfsr=scb["HFSR"],
+                               dfsr=scb["DFSR"] & ~DFSR_HALTED,
+                               bfar=scb.get("BFAR"), mmfar=scb.get("MMFAR"))
+    out = faultdecode.report_to_json(fault, None)
+    out["dfsrMasked"] = ["HALTED"] if scb["DFSR"] & DFSR_HALTED else []
+    return out
+
+
 def _registers(res: RegsResult, transcript: str) -> None:
-    core, scb = parse_core_regs(transcript), parse_scb(transcript)
+    dump, scb = parse_dump(transcript), parse_scb(transcript)
+    core = dump.core
     missing = _absent(core, REQUIRED) + [
         n for _a, names in SCB_READS for n in names if n not in scb]
-    res.report.update(core=_hexmap(core), scb=_hexmap(scb), missing=missing,
-                      optionalMissing=_absent(core, OPTIONAL))
+    res.report.update(core=_hexmap(core), fp=_hexmap(dump.fp), unparsed=dump.unparsed,
+                      scb=_hexmap(scb), missing=missing, optionalMissing=_absent(core, OPTIONAL))
     if "XPSR" in core:
         ipsr = core["XPSR"] & 0x1FF
         res.report.update(ipsr=ipsr, exception=exception_name(ipsr))
-    if all(k in scb for k in ("CFSR", "HFSR", "DFSR")):
-        fault = faultdecode.decode(cfsr=scb["CFSR"], hfsr=scb["HFSR"], dfsr=scb["DFSR"],
-                                   bfar=scb.get("BFAR"), mmfar=scb.get("MMFAR"))
-        res.report["fault"] = faultdecode.report_to_json(fault, None)
+    fault = fault_report(scb)
+    if fault is not None:
+        res.report["fault"] = fault
     if missing:
         res.incomplete = "J-Link's output did not carry " + ", ".join(missing)
 
