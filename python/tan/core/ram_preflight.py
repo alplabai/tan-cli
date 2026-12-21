@@ -12,9 +12,10 @@ banner names no SW-DP ID. A banner that names ANOTHER SW-DP ID is a different bo
 is refused at once, even if JLinkExe then crashed; so is a SEGGER target-level refusal
 (`Cannot connect to target.`), the board-farm wrapper's own refusals (96, 7), any other
 non-zero exit, and a crashed core check that had already named the HP access port.
-Under the board-farm wrapper, preflight crashes after target access are the wrapper's
-to retry (`wrapper_in_use`). A crash that touched no target (`tan.core.jlink_crash`)
-is tan's to retry in every session kind, under the wrapper too."""
+tan retries these itself, under the board-farm wrapper too: the wrapper refuses to
+retry any script holding `device`/`connect`, the preflight and core check included. A
+crash that touched no target (`tan.core.jlink_crash`) is tan's to retry in every
+session kind, the load included."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -22,7 +23,7 @@ from dataclasses import dataclass
 from typing import Callable, TypeVar
 
 from tan.core.dp_id import _CONNECT_FAILED_TARGET_RE, _connect_failed_outright, _dp_id_reported
-from tan.core.jlink_crash import crashed, crashed_before_target
+from tan.core.jlink_crash import crashed
 from tan.core.ram_run import ap_verdict, attached_core
 
 #: Attempts of one read-only session, the first included.
@@ -37,29 +38,26 @@ T = TypeVar("T")
 WRAPPER_STOP_CODES = frozenset({7, 96})
 
 
-def preflight_retryable(text: str, returncode: int, *, wrapped: bool = False) -> bool:
+def preflight_retryable(text: str, returncode: int) -> bool:
     """A failed DPIDR preflight worth another attempt.
 
     Never when the banner names ANY SW-DP ID: a refused preflight already ruled out the
     expected one, so another board answered (crash or not), and the next attempt must
     not be the one that lets the load through. Never on the wrapper's 96 or 7. Then:
 
-    * a JLinkExe crash that touched no target (`crashed_before_target`: it died while
-      opening the emulator), always -- the wrapper refuses to retry a script holding
-      `device`/`connect`, so nobody else would;
-    * any other JLinkExe crash -- by tan only without the board-farm wrapper (`wrapped`):
-      the wrapper retries crashes of a read-only invocation itself (up to 3) and exits 7
-      when every attempt crashed, so tan does not multiply them;
+    * a JLinkExe crash, before or after target access -- the preflight writes nothing,
+      and the board-farm wrapper refuses to retry it (it holds `device`/`connect`), so
+      tan does, under the wrapper too;
     * the probe still re-enumerating (`Cannot connect to the probe/programmer.`), with
       no target-level refusal, whatever the exit status;
     * an exit 0 whose banner names no SW-DP ID and carries no target-level refusal
-      (empty or unrecognised) -- the wrapper does not retry this one, so tan does.
+      (empty or unrecognised).
 
     Every other non-zero exit stands."""
     if _dp_id_reported(text) or returncode in WRAPPER_STOP_CODES:
         return False
     if crashed(returncode):
-        return not wrapped or crashed_before_target(text, returncode)
+        return True
     if _connect_failed_outright(text):
         return True
     return returncode == 0 and _CONNECT_FAILED_TARGET_RE.search(text) is None
@@ -76,17 +74,17 @@ def core_check_retryable(text: str, returncode: int) -> bool:
 
 #: Set when tan runs through the board-farm J-Link wrapper. The wrapper retries only
 #: JLinkExe crashes (SIGSEGV rc 139, SIGABRT rc 134) of an invocation it classes
-#: read-only, up to 3 times, and exits 7 when all of them crashed. It classes the DPIDR
-#: preflight read-only, and the core check (its `exec` lines) not, so it never retries
-#: the core check.
+#: read-only, up to 3 times, and exits 7 when all of them crashed. It classes any script
+#: holding `device` or `connect` as a write, so it retries none of the `--ram` sessions
+#: (the bench transcript: "this invocation carries a write operation, refusing to retry
+#: a write").
 WRAPPER_ENV = ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE")
 
 
 def wrapper_in_use(env: Mapping[str, str]) -> bool:
-    """Whether the board-farm wrapper sits between tan and JLinkExe. Under it tan leaves
-    preflight crashes after target access to the wrapper (`preflight_retryable(
-    wrapped=True)`); everything else, the core check and pre-target crashes included,
-    keeps tan's own retries."""
+    """Whether the board-farm wrapper sits between tan and JLinkExe (reported as
+    `jlink.wrapperInUse`). It changes no retry decision: the wrapper retries none of the
+    `--ram` sessions, so tan retries them itself either way."""
     return any(env.get(key) for key in WRAPPER_ENV)
 
 

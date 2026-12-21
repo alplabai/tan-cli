@@ -84,19 +84,23 @@ def read_only(
     retryable: Callable[[T], bool],
     failed: Callable[[T], Any],
     limit: int = READ_ONLY_ATTEMPTS,
+    keep_single: bool = True,
 ) -> list[T]:
     """Run a read-only session up to `limit` times; every attempt's result, in order.
     `failed(result)` is the attempt's `_Outcome` when that attempt failed (its transcript
     is kept), else `None`. A session that passed only after a failure is listed in
-    `jlink.retriedSessions`."""
+    `jlink.retriedSessions`. `keep_single=False` keeps no transcript when only one
+    attempt ran (the caller keeps that one itself)."""
     results = retry_read_only(lambda _n: run(), retryable, sleep=time.sleep, limit=limit)
     jlink = report["jlink"]
+    if not keep_single and len(results) == 1:
+        return results
     for n, result in enumerate(results, 1):
         outcome = failed(result)
         if outcome is None:
             continue
         text = script() if callable(script) else script
-        stage = crash_stage(_text(outcome), outcome.returncode)
+        stage = crash_stage(outcome.stdout, outcome.returncode, outcome.stderr)
         jlink.setdefault("failedSessions", []).append(
             {"session": label, "attempt": n, "attempts": len(results), "crashStage": stage,
              **save_session(ctx, entry_id, label, text, outcome)}
@@ -134,13 +138,18 @@ def retried_warning(entry_id: str, report: dict[str, Any]) -> str | None:
         return None
     paths = [s.get("transcriptPath") for s in jlink.get("failedSessions", ()) if s["session"] in retried]
     early = sorted({r["session"] for r in jlink.get("preTargetCrashRetries", ())})
-    parts = [f"the read-only {s} session writes nothing" for s in retried if s in _READ_ONLY]
+    parts = []
+    read_only_retried = [s for s in retried if s in _READ_ONLY]
+    if read_only_retried:
+        parts.append(
+            f"{', '.join(read_only_retried)} writes nothing, so its retry cannot change the board"
+        )
     if early:
         parts.append(
             f"JLinkExe crashed in {', '.join(early)} while opening the emulator, before "
-            "any target command, so that attempt touched nothing"
+            "any target command, so the failed attempt touched nothing"
         )
-    why = "; ".join(parts) + ", so the retry cannot change the board"
+    why = "; ".join(parts)
     return (
         f"{entry_id}: the {', '.join(retried)} session failed and passed on a retry "
         f"({why}); the failed attempts' J-Link transcripts: "
@@ -176,7 +185,6 @@ def preflight(
     )
     wording = _wording(ctx, target)
     facts: dict[str, Any] = {}
-    wrapped = wrapper_in_use(os.environ)
     spawns: list[Any] = []
 
     def run() -> tuple[str | None, Any]:
@@ -193,7 +201,7 @@ def preflight(
         outcome = result[1]
         if outcome is None or (guard is not None and guard.tripped):
             return False
-        return preflight_retryable(_text(outcome), outcome.returncode, wrapped=wrapped)
+        return preflight_retryable(_text(outcome), outcome.returncode)
 
     def script() -> str:
         try:
@@ -207,7 +215,8 @@ def preflight(
     )[-1]
     # JLinkExe spawns the preflight made: 0 when no preflight is armed.
     report["jlink"]["preflightAttempts"] = len(spawns)
-    report["jlink"]["crashRetriesBy"] = "wrapper" if wrapped else "tan"
+    # The wrapper counts `connect` as a write and retries none of it: tan does.
+    report["jlink"].update(crashRetriesBy="tan", wrapperInUse=wrapper_in_use(os.environ))
     if refusal is not None and outcome is not None:
         crash = crash_message(report, "preflight", outcome, len(spawns))
         refusal = crash or refusal + transcript_note(report, "preflight")
@@ -221,14 +230,14 @@ def crash_message(report: dict[str, Any], label: str, outcome: Any, attempts: in
     text = _text(outcome)
     if not last_attempt_crashed(outcome.returncode) or _dp_id_reported(text):
         return None
-    stage = crash_stage(text, outcome.returncode)
+    stage = crash_stage(outcome.stdout, outcome.returncode, outcome.stderr)
     kept = [s for s in report["jlink"].get("failedSessions", ()) if s["session"] == label]
     path = kept[-1].get("transcriptPath") if kept else None
     report["jlink"]["crash"] = {
         "session": label, "rc": outcome.returncode, "stage": stage, "attempts": attempts,
         "transcriptPath": path,
     }
-    return crash_refusal(label, outcome.returncode, stage, attempts, path)
+    return crash_refusal(label, outcome.returncode, stage, attempts, path, before_load=True)
 
 
 def crash_code(report: dict[str, Any]) -> str | None:
@@ -238,20 +247,33 @@ def crash_code(report: dict[str, Any]) -> str | None:
 
 def retry_pre_target(
     report: dict[str, Any], ctx: Any, entry_id: str, label: str, script: str,
-    run: Callable[[], Any],
+    run: Callable[[], Any], failed: Callable[[Any], bool] = lambda o: not o.success,
 ) -> Any:
     """Run a session that is not read-only (the load) or whose result is not otherwise
     retried (the console read), again only when JLinkExe crashed before any target
     command (tan-cli#1639); the last attempt's outcome. A crash after the target was
-    reached is never retried here."""
+    reached is never retried here. `failed(outcome)` says whether an attempt failed for
+    any reason, so a retry that then fails otherwise is not reported as passed."""
 
-    def pre_target(outcome: Any) -> Any:
-        return outcome if crashed_before_target(_text(outcome), outcome.returncode) else None
+    def retryable(outcome: Any) -> bool:
+        return crashed_before_target(outcome.stdout, outcome.returncode, outcome.stderr)
 
     return read_only(
-        report, ctx, entry_id, label, script, run, lambda o: pre_target(o) is not None,
-        pre_target,
+        report, ctx, entry_id, label, script, run, retryable,
+        lambda o: o if failed(o) else None, keep_single=False,
     )[-1]
+
+
+def retry_console_read(
+    report: dict[str, Any], ctx: Any, entry_id: str, script: str, run: Callable[[], Any],
+) -> Any:
+    """`retry_pre_target` for the console read: an attempt that exited 0 but never
+    reached `Script processing completed.` failed too."""
+
+    def failed(outcome: Any) -> bool:
+        return not outcome.success or bool(check_session(_text(outcome), loadbin=False))
+
+    return retry_pre_target(report, ctx, entry_id, "consoleRead", script, run, failed)
 
 
 def core_check_attempts(
@@ -296,7 +318,7 @@ def check_summary(
         rows.append((verdict, evidence, bad, text))
         attempts.append({"attempt": n, "rc": outcome.returncode, "verdict": verdict,
                          "apAddr": (attached_core(text) or {}).get("apAddr"), "sessionError": bad,
-                         "crashStage": crash_stage(text, outcome.returncode)})
+                         "crashStage": crash_stage(outcome.stdout, outcome.returncode, outcome.stderr)})
     verdict, evidence, bad, text = rows[-1]
     hp = [r[3] for r in rows if ap_verdict(attached_core(r[3])) == "hp"]
     if hp and verdict not in ("hp", "conflict-hp"):

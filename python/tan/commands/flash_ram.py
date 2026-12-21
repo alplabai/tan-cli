@@ -65,6 +65,7 @@ from tan.commands.flash_ram_sessions import (
     crash_code,
     preflight,
     retried_warning,
+    retry_console_read,
     retry_pre_target,
     transcript_note,
 )
@@ -608,7 +609,7 @@ def _run_ram_entry(
         else:
             if not watches and not hold:  # a watch/hold session already ran the whole --wait window
                 time.sleep(max(ctx.ram_wait, 0.0))
-            read = retry_pre_target(report, ctx, entry_id, "consoleRead", read_script(pre, *console), lambda: _session(
+            read = retry_console_read(report, ctx, entry_id, read_script(pre, *console), lambda: _session(
                 report, "consoleRead", FlashPlan(argv=argv, ok_message="", jlink_script=read_script(pre, *console)),
                 True, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
             ))

@@ -80,18 +80,20 @@ def test_which_preflight_failures_retry(text, rc, retry):
 @pytest.mark.parametrize(
     ("text", "rc", "retry"),
     [
-        (CRASH, 139, False),  # the wrapper already retried the crash; it is its to retry
-        ("", 134, False),
+        # The wrapper refuses to retry the preflight ("refusing to retry a write"), so
+        # tan retries every crash; it only stops on the wrapper's own 7 and 96.
+        (CRASH, 139, True),
+        ("", 134, True),
         ("", 7, False),
-        ("some unrecognised probe banner\n", 0, True),  # the wrapper does not retry this
+        ("some unrecognised probe banner\n", 0, True),
         ("", 0, True),
         (REENUMERATING, 1, True),
         ("Found SW-DP with ID 0x0BE12477\n", 0, False),
         ("TAN_PROBE_ISOLATED_USB_PATH=3-4.1\n", 96, False),
     ],
 )
-def test_under_the_wrapper_tan_leaves_crashes_to_it(text, rc, retry):
-    assert rp.preflight_retryable(text, rc, wrapped=True) is retry
+def test_tan_retries_a_preflight_crash_itself(text, rc, retry):
+    assert rp.preflight_retryable(text, rc) is retry
 
 
 @pytest.mark.parametrize(
