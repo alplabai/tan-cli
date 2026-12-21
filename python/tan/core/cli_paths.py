@@ -13,6 +13,7 @@ joined onto the build root, i.e. the project -- so `tan build --sdk-root sdk
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,9 +26,14 @@ SDK_ROOT_FLAG_TIER = "sdkRootFlag"
 def anchor_cli_path(raw: str, cwd: Path) -> Path:
     """`raw` as typed on the command line, made absolute against `cwd`.
 
-    Lexical only (no symlink resolution, no filesystem access); an absolute
-    `raw` is returned normalised and otherwise unchanged."""
-    return normalize_path(cwd / raw)
+    Deliberately NOT `..`-collapsed: `is_sdk_root` validates the path as
+    typed, and on POSIX `link/../alp-sdk` follows the symlink, so collapsing
+    it lexically could validate one checkout and build another. An absolute
+    `raw` is returned unchanged. A Windows drive-relative path on another
+    drive (`D:sdk` with the cwd on `C:`) survives the join still relative,
+    so it is resolved against that drive's own cwd instead."""
+    anchored = cwd / raw
+    return anchored if anchored.is_absolute() else Path(os.path.abspath(anchored))
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,6 @@ def anchor_sdk_root(
     if sdk_root is None:
         return AnchoredSdkRoot(None, None)
     if tier == SDK_ROOT_FLAG_TIER:
-        anchored = str(anchor_cli_path(sdk_root, cwd))
-        return AnchoredSdkRoot(anchored, anchored)
+        anchored = anchor_cli_path(sdk_root, cwd)
+        return AnchoredSdkRoot(str(anchored), str(normalize_path(anchored)))
     return AnchoredSdkRoot(sdk_root, str(normalize_path(workspace_root / sdk_root)))
