@@ -98,6 +98,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tan.commands.build.user_defines_wipe import reconcile_user_defines, stamp_user_defines
+from tan.core.define_check import KconfigDropWatcher
 from tan.core.user_defines import insert_after_dashdash
 from tan.commands.build.configure_inputs import (
     discover_configure_inputs,
@@ -266,6 +267,9 @@ class SliceOutcome:
     #: transient (this run's stdout/envelope only) -- see
     #: [`_write_manifest_after_dispatch`]'s use of this field.
     manifest_message: str | None = None
+    #: Kconfig warnings about assignments it dropped, from this run's output
+    #: (tan-cli#1649).
+    kconfig_warnings: tuple[str, ...] = ()
 
 
 def _skip_or_fail(
@@ -1580,6 +1584,7 @@ def execute_slices(
         # never reads a previous one's leftover.
         saw_no_workspace = False
         saw_no_zephyr_sdk = False
+        kconfig_watcher = KconfigDropWatcher()  # tan-cli#1649
         # `None` means "persist `message` verbatim" -- only a post-build
         # refusal that carries host detail sets it (tan-cli#615 review,
         # MAJOR 1). Re-bound per iteration so one slice's redaction can never
@@ -1592,6 +1597,7 @@ def execute_slices(
                 saw_no_workspace = True
             if _ZEPHYR_SDK_MISSING_MSG in line:
                 saw_no_zephyr_sdk = True
+            kconfig_watcher.feed(line)
             on_output(line)
 
         # tan-cli#550: the spawn itself lives in [`_spawn_step`] so the
@@ -1779,6 +1785,7 @@ def execute_slices(
                 slice_build_dir,
                 resolved_tool=outcome_resolved_tool,
                 manifest_message=manifest_message,
+                kconfig_warnings=kconfig_watcher.warnings(),
             )
         )
 

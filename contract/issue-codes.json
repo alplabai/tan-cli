@@ -358,7 +358,7 @@
       "status": "reserved",
       "severity": "warning",
       "consumer": "none -- no consumer matches this code yet; registered so a future one has a stable spelling to bind to rather than inventing its own",
-      "consumerEffect": "None today. Reserved for alp-sdk-vscode to notice that installing Zephyr's own `requirements.txt` into the venv reported a problem -- the customer's venv may be missing packages a Zephyr build later needs.",
+      "consumerEffect": "None today. Reserved for alp-sdk-vscode to notice that installing Zephyr's own Python requirements file (`zephyr.requirementsPath`) into the venv reported a problem -- the customer's venv may be missing packages a Zephyr build later needs.",
       "emittedBy": "python/tan/commands/bootstrap_cmd.py",
       "note": "tan-cli#111 registry audit: recorded via `Log::warn` in `pip_phase`, the same non-fatal pattern as `pip-upgrade`/`sdk-extras`/`editable-install`. Only fires when the SDK's Zephyr requirements file exists on disk."
     },
@@ -594,6 +594,14 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/build/execute.py",
       "note": "Added by tan-cli#655: `tan build` was reporting success while silently ignoring a newly-added `app.overlay` (or a removed one, or a new `boards/<board>.conf` fragment) on an already-configured project -- CMake's own `DTC_OVERLAY_FILE`/`CONF_FILE` cache (set the first time Zephyr's `configuration_files.cmake` auto-discovery ran, `if(NOT DEFINED ...)`) never re-discovers a file that did not exist at that first configure, no matter how many times tan reconfigures afterward. `execute._maybe_reset_stale_configure_cache` detects the discoverable set changing (a same-process fingerprint, not a plan field) and appends `-UDTC_OVERLAY_FILE -UCONF_FILE` to the next configure; this code carries that reset into the JSON envelope (mirroring `build.sdk-switch-pristine`'s own reasoning) so a `--format json` caller sees it too, not only the `on_output` stream. Python-only: no `crates/` equivalent exists or ever will (crates/ is frozen). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+    },
+    {
+      "code": "build.define-not-applied",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build/define_check.py",
+      "note": "Added by tan-cli#1649. A `CONFIG_*` symbol the user passed with `-D` or `--core-define` has another value in the slice's final `zephyr/.config`: Zephyr's Kconfig drops an assignment whose dependencies are not met and only warns on the configure output. One issue per symbol, naming the core, the requested value and the value it got, with Kconfig's unsatisfied dependencies when this run's configure printed them (a rebuild that reuses the `.config` prints none; left out when sysbuild builds several images, since the output does not name the image). Advisory: never changes `ok` or the exit code. With sysbuild a plain `CONFIG_X` is checked in the main application's `.config` and `<image>_CONFIG_X` in that image's. NOT emitted for a slice that did not build, for a build dir redirected with `-d`/`--build-dir`, for `SB_CONFIG_*`, or when `.config` cannot be read. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "build.slice-failed",
