@@ -230,7 +230,12 @@ reservation (`flash.raw-reservation-required` otherwise, failing closed):
 (tan-cli#1457: labgrid's holder is `<host>/<user>` for every session of a user, so the
 holder alone cannot tell sessions apart; acquire with
 `eval "$(scripts/bench/tan-lease.sh acquire <place>)"`, release with
-`scripts/bench/tan-lease.sh release <place>`);
+`scripts/bench/tan-lease.sh release <place>`; a place this session already acquired with
+`labgrid-client acquire` is leased without a release by
+`eval "$(scripts/bench/tan-lease.sh acquire --adopt <changed> <place>)"`, where `<changed>`
+is the `changed:` value `labgrid-client show` reported right after that acquire and must
+still be current -- tan-cli#1646, see `docs/reset.md`; releasing an adopted lease leaves
+the place acquired);
 the lease also records the place's labgrid `changed:` timestamp (updated on every acquire/release) and
 the gate refuses a lease whose value no longer matches, so a lease left over from an earlier
 acquisition is stale; `--raw` is unsupported where POSIX `pwd`/`grp`/uid are missing (Windows);

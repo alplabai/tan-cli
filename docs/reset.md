@@ -152,11 +152,23 @@ every session of one user, so without the nonce a second session could pulse nRE
 a board the first is using and destroy its VBAT/BKRAM evidence. Any failure is
 `reset.reservation-required` (exit 1), nothing spawned.
 
-If you already hold the place (for example to read the board before the reset),
-`tan-lease.sh acquire` adopts it instead of refusing (tan-cli#1646): it checks that
-`labgrid-client show` names you (`<host>/<user>`) as the holder, writes the lease for
-the current acquisition and prints the nonce, with no release in between. A place held
-by anyone else, or one that already has a lease file, is still refused.
+Plain `tan-lease.sh acquire` refuses a place that is already acquired, including by
+you. If this session already holds the place with its own `labgrid-client acquire`
+(for example to read the board before the reset), lease it without releasing it
+(tan-cli#1646) by proving which acquisition you made:
+
+```sh
+labgrid-client -p <place> acquire
+changed="$(labgrid-client -p <place> show | sed -n 's/^  changed: //p')"   # right after
+# ... read the board ...
+eval "$(scripts/bench/tan-lease.sh acquire --adopt "$changed" <place>)"
+```
+
+`--adopt` writes the lease only when one `labgrid-client show` names you
+(`<host>/<user>`) as the single holder and still reports that `changed:` value, so a
+place released or re-acquired since, held by anyone else, or already leased is refused.
+The lease records `adopted=1`, and `tan-lease.sh release <place>` then removes only the
+lease: the labgrid place stays acquired for the session that acquired it to release.
 
 Without a place, the guarded two-pass path with a real JLinkExe is unchanged.
 Timing seen on evk-02: about 47 s from start to pulse single-spawn and about 96 s
