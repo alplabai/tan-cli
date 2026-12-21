@@ -296,11 +296,15 @@ afterwards keeps that SDK, for every sysbuild image, even when the west workspac
 holds another alp-sdk checkout. Building again with another `--sdk-root` replaces it.
 
 To add your own Zephyr modules, set `EXTRA_ZEPHYR_MODULES` in the environment or pass
-`tan build -D "EXTRA_ZEPHYR_MODULES=/path/one;/path/two"`; tan combines both with the
-SDK and records the result. Every `tan build` writes this list again, so a value set
-by hand with `cmake -DEXTRA_ZEPHYR_MODULES=...` lasts only until the next `tan build`.
-If a shell that runs `cmake` by hand exports `EXTRA_ZEPHYR_MODULES` naming a different
-alp-sdk, Zephyr uses that one.
+`tan build -D "EXTRA_ZEPHYR_MODULES=/path/one;/path/two"`. The older spelling
+`ZEPHYR_EXTRA_MODULES` works in both places too. tan combines them into the one
+recorded list. The SDK selected for the build is always last, so it wins over any
+other alp-sdk in your lists; use `--sdk-root` to build with a different one.
+
+Every `tan build` writes this list again. A value set by hand with
+`cmake -DEXTRA_ZEPHYR_MODULES=...` or `cmake -DZEPHYR_EXTRA_MODULES=...` lasts only
+until the next `tan build`. If a shell that runs `cmake` by hand exports either
+variable naming a different alp-sdk, Zephyr uses that one.
 
 `tan sdk list`, `tan sdk current` and `tan sdk remove <version|path>` work
 today (`remove` refuses the active or pinned install, or a path outside the

@@ -1575,7 +1575,7 @@ def execute_slices(
         # user's) is applied after the unset and can never be erased by it.
         spawn_args = insert_after_separator(spawn_args, stale_overlay_args)
         if is_west and sl.backend == "zephyr":  # tan-cli#1656: keep the SDK on a re-configure
-            spawn_args, env = pin_extra_modules(spawn_args, env)
+            spawn_args, env = pin_extra_modules(spawn_args, env, sdk_root_path)
 
         # tan-cli#336: watch the slice's own stdout for west's literal
         # "could not find a workspace" message so a failure carrying it can

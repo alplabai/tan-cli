@@ -1750,7 +1750,7 @@ def test_west_build_pins_the_resolved_workspace_over_an_ancestor_west(tmp_path, 
     original_build_dir = str(build_root / "build" / "c1" / "build")
     assert argv_probe.read_text(encoding="utf-8") == repr(
         ["-d", original_build_dir, "-b", "board", "/app",
-         "--", f"-DEXTRA_ZEPHYR_MODULES={sdk_root.as_posix()}"]  # tan-cli#1656
+         "--", "-UZEPHYR_EXTRA_MODULES", f"-DEXTRA_ZEPHYR_MODULES={sdk_root.as_posix()}"]  # tan-cli#1656
     )
 
 
