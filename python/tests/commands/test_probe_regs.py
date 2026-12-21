@@ -39,12 +39,12 @@ SCB = {0xE000ED04: (0x00000803, 0x80010000), 0xE000ED14: (0x00000200,),
        0xE000ED24: (0x00000000, 0x00008200, 0x40000000, 0x00000000, 0xE000EDF8, 0x2000F000),
        0xE000ED88: (0x00F00000,)}
 UNDER_RESET = "Failed to attach to CPU. Trying connect under reset."
-#: The bench SIGSEGV (JLinkExe V9.74, rc=139): the output stops in the emulator open, right
-#: after `S/N:`, before `si SWD` -- nothing reached the target.
+#: The shape of the bench SIGSEGV (JLinkExe V9.74, rc=139): the output stops in the
+#: emulator open, right after `S/N:`, before `si SWD`. Synthetic serial, not a real probe.
 EARLY_CRASH = ("SEGGER J-Link Commander V9.74 (Compiled Sep  2 2026 12:35:07)\n"
-               "J-Link>exec DisableAutoUpdateFW\nJ-Link>SelectEmuBySN 000603000000\n"
+               "J-Link>exec DisableAutoUpdateFW\nJ-Link>SelectEmuBySN 000123456789\n"
                "Connecting to J-Link ...O.K.\nFirmware: J-Link V13 compiled Aug 26 2026 13:07:02\n"
-               "Hardware version: V13.00\nS/N: 603000000\n")
+               "Hardware version: V13.00\nS/N: 123456789\n")
 FIXTURE = (Path(__file__).resolve().parents[1] / "fixtures" / "jlink_halt_m55_he_v974.txt")
 
 
@@ -278,22 +278,51 @@ def test_the_bench_halt_session_through_the_command(env, monkeypatch):
     assert data["attached"]["regs"]["dpidr"] == "0x4C013477"
 
 
-def test_an_emulator_open_crash_is_retried_once_and_touches_nothing(env, monkeypatch):
+def test_an_emulator_open_crash_is_retried_once(env, monkeypatch):
     """Bench re-check item 4: JLinkExe SIGSEGV (rc=139) in the emulator open, before `si
-    SWD`. Nothing reached the target, so one retry is safe."""
+    SWD`. No target output was seen, and a retry re-sends the same script, so it is safe."""
     jl = RegsJlink(monkeypatch, early_crashes=1)
     rc, data, issues, _ = _regs(env)
     assert rc == 0 and codes(issues) == ["probe.jlink-retried"], issues
-    assert issues[0].severity == "info" and "not touched" in issues[0].message
+    assert issues[0].severity == "info" and "crashed (exit 139)" in issues[0].message
+    assert "unless its output was lost" in issues[0].message
     assert len(jl.halted()) == 2 and data["regs"]["core"]["PC"] == "0x8001A60E"
 
 
-def test_two_emulator_open_crashes_say_the_core_is_untouched(env, monkeypatch):
+def test_two_emulator_open_crashes_hedge_the_resume(env, monkeypatch):
+    """Review of c6342e75 item 1: "no target output" is decided from MISSING output, so a
+    halt session meant to resume still says how to check and resume the core."""
     jl = RegsJlink(monkeypatch, early_crashes=2)
     rc, data, issues, _ = _regs(env)
-    assert rc == 1 and codes(issues) == ["probe.jlink-retried", "probe.jlink-crashed"], issues
-    assert "not touched" in issues[1].message and "regs" not in data
+    assert rc == 1 and codes(issues) == [
+        "probe.jlink-retried", "probe.jlink-crashed", "probe.resume-unconfirmed"], issues
+    assert "unless its output was lost" in issues[1].message and "regs" not in data
+    assert "not touched" not in issues[1].message
+    assert "0xE000EDF0" in issues[2].message and "tan reset" in issues[2].message
     assert len(jl.halted()) == 2  # one retry, no more
+
+
+def test_two_crashes_on_an_already_halted_core_add_no_resume_warning(env, monkeypatch):
+    RegsJlink(monkeypatch, early_crashes=2, before=(HALTED, HALTED))
+    rc, _d, issues, _ = _regs(env)
+    assert rc == 1 and codes(issues) == ["probe.jlink-retried", "probe.jlink-crashed"], issues
+
+
+def test_a_spawn_failure_is_not_retried(env, monkeypatch):
+    """Review of c6342e75 item 2: JLinkExe never started -- nothing to retry."""
+    jl = RegsJlink(monkeypatch)
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        if "halt" in script.splitlines():
+            jl.scripts.append(script)
+            return flash_cmd._Outcome(success=False, stderr="could not spawn: [Errno 2] x")
+        return real(argv, script, *a, **kw)
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    rc, _d, issues, _ = _regs(env)
+    assert rc == 1 and codes(issues) == ["probe.read-failed"], issues
+    assert len(jl.halted()) == 1
 
 
 def test_crashed_before_target_rule():
@@ -301,6 +330,10 @@ def test_crashed_before_target_rule():
     assert not pr.crashed_before_target(EARLY_CRASH + "J-Link>si SWD\n")
     assert not pr.crashed_before_target(EARLY_CRASH + "Script processing completed.\n")
     assert not pr.crashed_before_target(_banner("he"))
+    assert not pr.crashed_before_target("\ncould not spawn: [Errno 2] No such file\n")
+    assert pr.abnormal_exit(EARLY_CRASH, 139) == "crashed (exit 139)"
+    assert pr.abnormal_exit("timed out after 60s and was killed", -9) == "timed out and was killed"
+    assert pr.abnormal_exit(EARLY_CRASH, 1) == "exited abnormally (exit 1)"
 
 
 def test_a_refusal_before_any_spawn_claims_no_guard_and_no_transcript(env, monkeypatch):

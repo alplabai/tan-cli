@@ -816,13 +816,19 @@ only for an HE `state`). The report:
   `halt` echo, no DHCSR sample). A connect-failure line alone does not skip it: J-Link
   retries a failed connect and may attach on the next try. A session that died after
   echoing `halt` also counts as attached: its output may be lost.
-* **A JLinkExe crash before the target** (the bench saw a SIGSEGV, rc=139, inside the
-  emulator open, right after `S/N:`): when the session shows no `Script processing
-  completed.`, no `J-Link>si` echo and no attach evidence, nothing reached the target, so
-  tan retries that session once (`probe.jlink-retried`, info; both attempts are in the
-  transcript). If the retry crashes the same way it is `probe.jlink-crashed`: the core was
-  not touched. This applies to every `tan probe` session. A crash after the target was
-  reached is `probe.read-failed`, plus `probe.resume-unconfirmed` when a halt may have run.
+* **A JLinkExe session that ends with no target output** (the bench saw a SIGSEGV, rc=139,
+  inside the emulator open, right after `S/N:`): when the session shows no `Script
+  processing completed.`, no `J-Link>si` echo and no attach evidence, no target command
+  output was seen, so nothing reached the target unless its output was lost. tan retries
+  that session once (`probe.jlink-retried`, info; both attempts are in the transcript),
+  which is safe because the retry re-sends the same script. If the retry ends the same way
+  it is `probe.jlink-crashed`; the message says whether JLinkExe crashed, timed out and was
+  killed, or exited abnormally. Because that verdict rests on MISSING output, a `regs` halt
+  session meant to resume the core also gets a hedged `probe.resume-unconfirmed` naming
+  how to check DHCSR (`mem32 0xE000EDF0, 0x1`, bit 17 S_HALT) and resume. This applies to
+  every `tan probe` session. A spawn failure (`could not spawn: ...`, JLinkExe never
+  started) is not retried. A crash after target output was seen is `probe.read-failed`,
+  plus `probe.resume-unconfirmed` when a halt may have run.
 * A refusal before any J-Link spawn (`probe.bad-argument`, `probe.part-unresolved`)
   carries no `guard` and no `transcriptPath`: nothing ran.
 
@@ -830,6 +836,6 @@ The scripts are held to `halt` and `go` beyond `read`'s verbs: no write, reset, 
 load; every `mem32` address is in the System Control Space except the HE ITCM
 corroboration pair. The register-dump parser is pinned by a JLinkExe V9.74 capture of an
 E1M-AEN803 M55-HE halt session (`python/tests/fixtures/jlink_halt_m55_he_v974.txt`). The
-`regs` sessions do not send
-`exec InhibitConnectRetries = 1` (`tan flash --ram`'s connect-retry inhibit, tan-cli#1610):
-whether it changes a probe attach is not bench-checked yet.
+`regs` sessions do not send `exec InhibitConnectRetries = 1` (`tan flash --ram`'s
+connect-retry inhibit, tan-cli#1610): whether it changes a probe attach is not
+bench-checked yet.

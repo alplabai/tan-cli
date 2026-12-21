@@ -198,13 +198,43 @@ def halt_output(transcript: str) -> str:
     return "\n".join(lines[start:] if end is None else lines[start:start + 1 + end])
 
 
+#: `flash_cmd._execute`'s wording when JLinkExe never started, and when it was killed.
+SPAWN_FAILED, TIMED_OUT = "could not spawn:", "and was killed"
+
+
 def crashed_before_target(transcript: str) -> bool:
-    """JLinkExe died before any target command ran: no `Script processing completed.`,
-    no `J-Link>si` echo (the first target-interface command, after the emulator open) and
-    no attach evidence. Nothing reached the target, so a retry is safe."""
-    if "Script processing completed." in transcript or attach_evidence(transcript):
+    """JLinkExe ran but ended before any target command's output: no `Script processing
+    completed.`, no `J-Link>si` echo (the first target-interface command, after the
+    emulator open) and no attach evidence. Decided from MISSING output, so it cannot rule
+    out a target command whose output was lost; a retry is still safe, since it re-sends
+    the same script. A spawn failure (JLinkExe never started) is not this, and not retried."""
+    if SPAWN_FAILED in transcript or "Script processing completed." in transcript:
+        return False
+    if attach_evidence(transcript):
         return False
     return not any(ln.strip().lower().startswith("j-link>si ") for ln in transcript.splitlines())
+
+
+def abnormal_exit(transcript: str, returncode: int) -> str:
+    """How JLinkExe ended, in words: killed on a timeout, a crash (SIGSEGV: exit 139 or
+    -11, or the shell's `Segmentation fault`), else an abnormal exit with its code."""
+    if TIMED_OUT in transcript:
+        return "timed out and was killed"
+    if returncode in (139, -11) or "Segmentation fault" in transcript:
+        return f"crashed (exit {returncode})"
+    return f"exited abnormally (exit {returncode})"
+
+
+#: What a session that ended before any target output can and cannot say.
+NO_TARGET_OUTPUT = ("no target command output was seen (no `J-Link>si` echo), so nothing "
+                    "reached the target unless its output was lost")
+
+
+def crash_resume_note() -> str:
+    """The hedged resume warning for a halt session that ended with no target output."""
+    return ("the halt session (meant to end with `go`) ended twice with " + NO_TARGET_OUTPUT
+            + "; if it did, the core may be left halted -- read DHCSR (`mem32 0xE000EDF0, "
+            "0x1`, bit 17 S_HALT) to check, and " + RECOVERY)
 
 
 def attach_evidence(transcript: str) -> bool:

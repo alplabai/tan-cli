@@ -90,8 +90,8 @@ class _Run:
     issues: list[Issue] = field(default_factory=list)
     log: list[str] = field(default_factory=list)
     attach: bool = False
-    #: the session whose JLinkExe crashed before reaching the target, its retry included
-    crashed: str | None = None
+    #: `(session, how it ended)` when JLinkExe ended with no target output, retry included
+    crashed: tuple[str, str] | None = None
 
 
 def _body(verb: str, report: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -253,12 +253,11 @@ def _session(run: _Run, label: str, script: str, argv: tuple[str, ...] | None = 
     if not out.success and not tripped and pr.crashed_before_target(text):
         run.issues.append(Issue(
             "probe.jlink-retried", "info",
-            f"JLinkExe crashed (exit {out.returncode}) before reaching the target in the {label} "
-            "session -- no target command ran, so the core was not touched -- and tan retried "
-            "it once"))
+            f"JLinkExe {pr.abnormal_exit(text, out.returncode)} in the {label} session; "
+            f"{pr.NO_TARGET_OUTPUT}. tan retried it once (the same script)"))
         out, text = _spawn(run, f"{label} (retry)", script, argv)
         if not out.success and pr.crashed_before_target(text):
-            run.crashed = label
+            run.crashed = (label, pr.abnormal_exit(text, out.returncode))
     marker = attach_reset_marker(text)
     if marker:
         run.issues.append(Issue(
@@ -313,10 +312,10 @@ def _problem_issue(run: _Run, message: str, read: bool) -> Issue:
     if run.guard is not None and run.guard.tripped:
         return Issue(f"flash.probe-{run.guard.tripped_code}", "error", run.guard.tripped)
     if run.crashed:
+        label, how = run.crashed
         return Issue("probe.jlink-crashed", "error", (
-            f"JLinkExe crashed before reaching the target in the {run.crashed} session, and "
-            "again on the one retry; no target command ran, so the core was not touched "
-            "(see transcriptPath)"))
+            f"JLinkExe {how} in the {label} session, as on the first try; "
+            f"{pr.NO_TARGET_OUTPUT} (see transcriptPath)"))
     return (Issue("probe.read-failed", "error", message) if read
             else Issue("probe.failed", "error", message))
 
@@ -560,8 +559,11 @@ def _regs_state(run: _Run) -> bool | _Result:
 
 
 def _resume_issues(run: _Run, text: str, resume: bool) -> list[Issue]:
-    if (run.guard is not None and run.guard.tripped) or run.crashed:  # nothing was halted
+    if run.guard is not None and run.guard.tripped:  # the halt session never spawned
         return []
+    if run.crashed:  # no target output seen, but it may have been lost: hedge
+        hedge = Issue("probe.resume-unconfirmed", "warning", pr.crash_resume_note())
+        return [hedge] if resume else []
     why = pr.resume_problem(text, resume)
     return [Issue("probe.resume-unconfirmed", "warning", why)] if why else []
 

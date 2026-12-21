@@ -4074,7 +4074,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session crashed (e.g. SIGSEGV, rc=139, inside the emulator open) before any target command ran -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- and crashed the same way on its one retry. Nothing reached the target, so the core was not touched (no `probe.resume-unconfirmed`). Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally (crashed, e.g. SIGSEGV with rc=139 inside the emulator open; timed out and was killed; or another abnormal exit -- the message says which) with no target command output seen -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- and ended the same way on its one retry. This is decided from MISSING output: nothing reached the target unless its output was lost. For the `regs` halt session meant to resume the core, a hedged `probe.resume-unconfirmed` follows with how to check DHCSR and resume. A spawn failure (JLinkExe never started) is not this code and is not retried. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.jlink-retried",
@@ -4082,7 +4082,7 @@
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session crashed before any target command ran (see `probe.jlink-crashed`), so tan retried it once -- safe, nothing reached the target. Both attempts are in the transcript. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally with no target command output seen (see `probe.jlink-crashed`; nothing reached the target unless its output was lost), so tan retried it once -- safe, since the retry re-sends the same script. Both attempts are in the transcript. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.part-unresolved",
