@@ -276,6 +276,18 @@ resolved against the directory you run `tan` in, not against each other:
 uses `./alp-sdk`. Paths written inside `board.yaml` (such as
 `cores.<id>.app`) resolve against the project directory.
 
+`tan build` records the selected alp-sdk in the build directory's CMake cache, as
+the last entry of `EXTRA_ZEPHYR_MODULES`. Running `cmake <build-dir>` by hand
+afterwards keeps that SDK, for every sysbuild image, even when the west workspace
+holds another alp-sdk checkout. Building again with another `--sdk-root` replaces it.
+
+To add your own Zephyr modules, set `EXTRA_ZEPHYR_MODULES` in the environment or pass
+`tan build -D "EXTRA_ZEPHYR_MODULES=/path/one;/path/two"`; tan combines both with the
+SDK and records the result. Every `tan build` writes this list again, so a value set
+by hand with `cmake -DEXTRA_ZEPHYR_MODULES=...` lasts only until the next `tan build`.
+If a shell that runs `cmake` by hand exports `EXTRA_ZEPHYR_MODULES` naming a different
+alp-sdk, Zephyr uses that one.
+
 `tan sdk list`, `tan sdk current` and `tan sdk remove <version|path>` work
 today (`remove` refuses the active or pinned install, or a path outside the
 cache root, unless `--force`). `tan sdk install` and
