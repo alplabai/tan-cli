@@ -218,6 +218,24 @@
       "note": "tan-cli#1547. Fires on every relocation, beside `bootstrap.workspace-relocated` (`would` wording under --dry-run). Only the pin the run itself resolved through (tier `projectPin`) is rewritten (tan-cli#644); any other pin naming the old path falls through to `globalDefault` with `sdk.project-pin-unresolved`."
     },
     {
+      "code": "bootstrap.global-default-replaced",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none -- no consumer matches this code yet; registered so a future one has a stable spelling to bind to rather than inventing its own",
+      "consumerEffect": "None today. Says that a relocating `tan bootstrap` changed `~/.alp/sdk-default` from a different value to the relocated checkout, naming the old value, the new one, and the backup file `~/.alp/sdk-default.<UTC>.bak` that holds the old bytes.",
+      "emittedBy": "python/tan/commands/bootstrap_global_default.py",
+      "note": "tan-cli#1645. On a relocation when the pointer already existed and named neither the old nor the new checkout location: without --no-west always; under --no-west only when the old value is unparseable or names a path with no alp-sdk checkout. A backup is never overwritten -- each replace writes a new timestamped file, or reuses one already holding the same bytes. The backup is written before the pointer; a failed backup or pointer write turns this into `bootstrap.global-default-kept`. `would` wording under --dry-run, which writes neither file."
+    },
+    {
+      "code": "bootstrap.global-default-kept",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none -- no consumer matches this code yet; registered so a future one has a stable spelling to bind to rather than inventing its own",
+      "consumerEffect": "None today. Says that a relocating `tan bootstrap` left `~/.alp/sdk-default` naming a different SDK, and names both. The project's own `~/.alp/sdk-defaults.json` entry still resolves the relocated checkout from the project directory.",
+      "emittedBy": "python/tan/commands/bootstrap_global_default.py",
+      "note": "tan-cli#1645. Fires under --no-west when the old value still names a live alp-sdk (no workspace is installed for the moved one to be the default of); when the pointer exists but cannot be read (permissions, a dangling symlink, not a regular file -- unreadable bytes cannot be backed up); or when the backup or the pointer write failed. `bootstrap.workspace-relocated` then says the default was left as it was, and a rollback leaves the pointer untouched."
+    },
+    {
       "code": "bootstrap.workspace-invalid",
       "status": "reserved",
       "severity": "error",
