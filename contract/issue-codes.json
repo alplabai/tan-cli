@@ -3166,7 +3166,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/monitor_session.py",
-      "note": "`tan monitor --break-uboot` was asked for the interactive console without a terminal on stdin; pass `--non-interactive` to stop after the break-in. Pre-consumer (tan-cli#1315) -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` once a consumer binds to it."
+      "note": "`tan monitor --break-uboot` was asked for the interactive console without a terminal on stdin; pass `--non-interactive` to stop after the break-in. Since tan-cli#1693 also `monitor_cmd.py`: plain `tan monitor` without `--port` and without a terminal, refused before the port it found is opened. Pre-consumer (tan-cli#1315) -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` once a consumer binds to it."
     },
     {
       "code": "monitor.pyserial-missing",

@@ -50,13 +50,6 @@ def test_only_built_in_ports_are_named_but_not_used():
     assert "`tan monitor --port COM1`" in message
 
 
-def test_macos_cu_and_tty_names_are_one_device():
-    cu = SerialPort("/dev/cu.usbmodem1", "Board", 0x2E8A, 0x000C, "20-1")
-    tty = cu._replace(device="/dev/tty.usbmodem1")
-    assert choose_port([tty, cu]).port == cu
-    assert choose_port([tty]).port == tty
-
-
 def test_a_debug_probe_port_alone_is_not_chosen():
     port, message = choose_port([JLINK, COM1])
     assert port is None

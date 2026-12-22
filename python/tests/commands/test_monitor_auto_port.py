@@ -23,6 +23,7 @@ app.command("monitor")(monitor)
 runner = CliRunner()
 
 CAPTURE = ["--format", "json", "--capture", "--duration", "0.1"]
+REAL_CAN_OPEN = monitor_cmd._can_open  # the `host` fixture replaces it
 
 
 def info(device, description="n/a", vid=None, pid=None, location=None):
@@ -70,6 +71,7 @@ def host(monkeypatch):
             lambda port, baud, capture=False: opened.append(port) or FakePort(),
         )
         monkeypatch.setattr(monitor_cmd, "_can_open", lambda device: True)
+        monkeypatch.setattr(monitor_session, "_stdin_is_tty", lambda: True)
         return opened
 
     monkeypatch.delenv(monitor_cmd._TEST_PORTS_ENV, raising=False)
@@ -142,26 +144,74 @@ def test_every_other_case_refuses_and_opens_nothing(host, ports):
         ["--break-uboot", "--non-interactive", "--format", "json"],
     ],
 )
-def test_scripted_data_needs_a_port_the_user_named(host, monkeypatch, args):
+def test_scripted_data_needs_a_port_the_user_named(host, args):
     opened = host(BOARD)
-    monkeypatch.setattr(sys, "argv", ["tan", "monitor", *args])
     doc = refusal(runner.invoke(app, args))
     assert opened == []
     assert doc["data"]["availablePorts"] == [ENTRY]
     cause, port, step = doc["issues"][0]["message"].split("\n")
     assert "tan sends no data to a port it chose itself" in cause
     assert "/dev/ttyUSB0" in port
-    assert f"`tan monitor {' '.join(args)} --port /dev/ttyUSB0`" in step
+    assert step == (
+        "If it is the console, run the same command again with `--port /dev/ttyUSB0`."
+    )
 
 
-def test_scripted_data_is_refused_in_text_mode_too(host, monkeypatch):
+def test_scripted_data_is_refused_in_text_mode_too(host):
     opened = host(BOARD)
-    monkeypatch.setattr(sys, "argv", ["tan", "monitor", "--break-uboot", "--prompt", "=> "])
-    result = runner.invoke(app, ["--break-uboot", "--prompt", "=> "])
+    result = runner.invoke(app, ["--break-uboot"])
     assert result.exit_code == 1 and opened == []
     assert "monitor: using" not in result.stderr
-    quoted = '"=> "' if sys.platform == "win32" else "'=> '"
-    assert f"`tan monitor --break-uboot --prompt {quoted} --port /dev/ttyUSB0`" in result.stderr
+    assert "again with `--port /dev/ttyUSB0`" in result.stderr
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("ports", [(BOARD,), (BOARD, SECOND), ()])
+def test_no_refusal_repeats_what_the_user_wanted_to_send(host, monkeypatch, ports, fmt):
+    """A `--send` value can be a console password, and logs keep the output."""
+    host(*ports)
+    args = ["--capture", "--duration", "0.1", "--format", fmt,
+            "--send", "hunter2&b", "--send-on", "login:|=>"]
+    monkeypatch.setattr(sys, "argv", ["tan", "monitor", *args])
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1
+    assert "no --port given" in result.output
+    assert "hunter2" not in result.output and "login" not in result.output
+
+
+def test_the_console_without_a_terminal_opens_no_port_tan_chose(host, monkeypatch):
+    opened = host(BOARD)
+    monkeypatch.setattr(monitor_session, "_stdin_is_tty", lambda: False)
+    with pytest.raises(MonitorError) as refused:
+        monitor_cmd._run_monitor(None, 115200, False)
+    assert refused.value.code == "monitor.no-tty"
+    result = runner.invoke(app, [])
+    assert result.exit_code == 1 and opened == []
+    assert "monitor: using" not in result.stderr
+    assert "needs a terminal" in result.stderr
+    assert "`tan monitor --capture --duration 30`" in result.stderr
+
+
+def test_without_a_terminal_capture_and_an_explicit_port_still_work(host, monkeypatch):
+    opened = host(BOARD)
+    monkeypatch.setattr(monitor_session, "_stdin_is_tty", lambda: False)
+    assert runner.invoke(app, CAPTURE).exit_code == 0
+    assert runner.invoke(app, ["--port", "/dev/ttyUSB0"]).exit_code == 0
+    assert opened == ["/dev/ttyUSB0", "/dev/ttyUSB0"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such permission check")
+def test_a_port_that_vanished_is_not_called_forbidden(host, monkeypatch):
+    opened = host()
+    monkeypatch.setattr(monitor_cmd, "_can_open", REAL_CAN_OPEN)
+    answers = [[info("/dev/tan-test-gone", "USB UART", 0x0403, 0x6015)]]
+    monkeypatch.setattr(
+        sys.modules["serial.tools.list_ports"], "comports",
+        lambda: answers.pop() if answers else [],
+    )
+    doc = refusal(runner.invoke(app, CAPTURE))
+    assert opened == []
+    assert "port '/dev/tan-test-gone' not found" in doc["issues"][0]["message"]
 
 
 def test_scripted_data_with_several_ports_lists_them(host):

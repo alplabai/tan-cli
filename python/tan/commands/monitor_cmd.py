@@ -68,7 +68,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import stat
 import subprocess
 import sys
@@ -301,7 +300,7 @@ def _port_is_usable(port: str, enumerated: set[str]) -> bool:
 
 
 def _ports_data(ports: list[SerialPort]) -> list[dict[str, str]]:
-    return [SerialPort(*port).as_dict() for port in ports]
+    return [port.as_dict() for port in ports]
 
 
 def _no_port(message: str, ports: list[SerialPort]) -> MonitorError:
@@ -314,8 +313,13 @@ def _no_port(message: str, ports: list[SerialPort]) -> MonitorError:
 
 
 def _can_open(device: str) -> bool:
-    """Whether this user may open `device`. Windows has no such permission."""
-    return sys.platform == "win32" or os.access(device, os.R_OK | os.W_OK)
+    """False only for a node that exists and this user may not open. Windows has
+    no such permission; a node that vanished is left to the "not found" check."""
+    return (
+        sys.platform == "win32"
+        or not os.path.exists(device)
+        or os.access(device, os.R_OK | os.W_OK)
+    )
 
 
 def _access_group(device: str) -> str | None:
@@ -334,21 +338,15 @@ def _access_group(device: str) -> str | None:
         return None
 
 
-def _command_with_port(device: str) -> str:
-    """The user's own command line plus `--port`, ready to paste."""
-    argv = ["tan", *sys.argv[1:], "--port", device]
-    return subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
-
-
 def _find_port(list_only: bool, writes: bool) -> tuple[SerialPort, str]:
     """The port to use without `--port` and the line naming it, or the refusal.
     `writes`: the options make tan send data without a key press."""
-    ports = [SerialPort(*port) for port in _available_ports()]
+    ports = _available_ports()
     port, message = choose_port(ports)
     if port is None:
         raise _no_port(message, ports)
     if writes:
-        raise _no_port(no_write_message(port, _command_with_port(port.device)), ports)
+        raise _no_port(no_write_message(port), ports)
     if list_only:
         raise _no_port(list_only_message(port), ports)
     if not _can_open(port.device):
@@ -362,7 +360,7 @@ def _refuse_listing_ports(reason: str) -> MonitorError:
     carries the same information the oracle prints line-by-line to stderr."""
     ports = _available_ports()
     if ports:
-        listing = "; ".join(f"{p[0]}  {p[1]}".rstrip() for p in ports)
+        listing = "; ".join(f"{p.device}  {p.description}".rstrip() for p in ports)
         message = f"{reason} -- available serial ports: {listing}"
     else:
         message = f"{reason} -- no serial ports detected on this host."
@@ -488,7 +486,7 @@ def _run_monitor(
             ExitCode.VALIDATION_FAILURE,
             {"schemaVersion": DATA_SCHEMA_VERSION, "port": port},
         )
-    if not _port_is_usable(port, {p[0] for p in _available_ports()}):
+    if not _port_is_usable(port, {p.device for p in _available_ports()}):
         raise _refuse_listing_ports(f"port '{port}' not found")
 
     if capture_opts is not None:
@@ -536,6 +534,17 @@ def _run_on_found_port(
         list_only=json_mode and capture_opts is None,
         writes=break_opts is not None or (action_spec is not None and bool(action_spec.sends)),
     )
+    if capture_opts is None:
+        from tan.commands import monitor_session  # noqa: PLC0415 (it imports this module)
+
+        if not monitor_session._stdin_is_tty():
+            raise MonitorError(
+                "monitor.no-tty",
+                "the interactive console needs a terminal on stdin.\nRun it in a terminal, or "
+                "record without one, for example `tan monitor --capture --duration 30`.",
+                ExitCode.RUNTIME_FAILURE,
+                {"schemaVersion": DATA_SCHEMA_VERSION, "port": found.device, "baud": baud},
+            )
     if not json_mode:
         print(f"monitor: {line}", file=sys.stderr)
     chosen = {"autoSelectedPort": found.as_dict()}

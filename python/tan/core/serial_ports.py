@@ -59,19 +59,6 @@ class Choice(NamedTuple):
     message: str
 
 
-def _without_macos_twins(ports: list[SerialPort]) -> list[SerialPort]:
-    """macOS has `/dev/cu.X` and `/dev/tty.X` for one device; keep `cu.X`,
-    because opening `tty.X` waits for a carrier signal."""
-    names = {p.device for p in ports}
-    return [
-        p for p in ports
-        if not (
-            p.device.startswith("/dev/tty.")
-            and "/dev/cu." + p.device.removeprefix("/dev/tty.") in names
-        )
-    ]
-
-
 def _refusal(cause: str, ports: list[SerialPort], next_step: str) -> Choice:
     listing = "".join(f"\n  {p.label()}" for p in ports)
     return Choice(None, f"no --port given, and {cause}:{listing}\n{next_step}")
@@ -79,7 +66,6 @@ def _refusal(cause: str, ports: list[SerialPort], next_step: str) -> Choice:
 
 def choose_port(ports: list[SerialPort]) -> Choice:
     """The only USB serial port that is not a debug probe's own, or a refusal."""
-    ports = _without_macos_twins(ports)
     usb = [p for p in ports if p.vid is not None]
     probes = [p for p in usb if p.vid == SEGGER_VID]
     candidates = [p for p in usb if p.vid != SEGGER_VID]
@@ -143,11 +129,12 @@ def list_only_message(port: SerialPort) -> str:
     )
 
 
-def no_write_message(port: SerialPort, command: str) -> str:
+def no_write_message(port: SerialPort) -> str:
     """The only USB port can be a power supply or a service UART, so `--send`
-    and `--break-uboot` need a port the user named."""
+    and `--break-uboot` need a port the user named. The user's command line is
+    not repeated: a `--send` value can be a password."""
     return (
         "no --port given, and tan sends no data to a port it chose itself, because it may "
         f"not be the board's console:\n  {port.label()}\n"
-        f"If it is the console, run `{command}`."
+        f"If it is the console, run the same command again with `--port {port.device}`."
     )
