@@ -2459,7 +2459,7 @@ def _guard_verdict(
             CODE_VERIFY_FAILED,
             f"the read-only J-Link listing did not complete cleanly (rc "
             f"{outcome.returncode}: {tail or 'no output'}); a partial listing proves "
-            "nothing about which probe would be opened. Refusing to write.",
+            "nothing about which probe would be opened. This J-Link session was not started.",
             None,
         )
     code, msg, isolation = verify_listing(

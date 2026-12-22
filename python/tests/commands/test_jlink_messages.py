@@ -181,6 +181,14 @@ def test_no_probe_starts_no_session(bench, command):
         "No J-Link probe was found. Connect the probe over USB and run the command again.")
 
 
+def test_a_failed_listing_before_a_read_does_not_talk_about_writing(bench):
+    bench.listings = [Spawned(LISTING.stdout, returncode=3)]
+    rc, _d, issues = bench.run("read 0x80010000")
+    assert rc == 1 and bench.sessions() == []
+    assert error(issues).code == "flash.probe-verify-failed"
+    assert "writ" not in error(issues).message.lower()
+
+
 @pytest.mark.parametrize("command", ["reset", "read 0x80010000"])
 def test_several_probes(bench, command):
     bench.probes = [OTHER, PROBE]
