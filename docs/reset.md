@@ -71,8 +71,8 @@ written, erased or flashed. A test holds the generated script to that verb list.
 * With `JLINK_RUN_PLACE` set, `--probe-usb-path` given AND the J-Link program being
   the board-farm wrapper, `tan reset` makes ONE J-Link spawn
   (`data.singleSpawn: true`) and does not run the `ShowEmuList` verification pass
-  first: each pass through the wrapper costs tens of seconds, longer than a STOP
-  window. "Being the wrapper" means its realpath equals that of the absolute path
+  first: on a host with a USB fault each pass can cost tens of seconds, longer than
+  a STOP window. "Being the wrapper" means its realpath equals that of the absolute path
   in `TAN_JLINK_WRAPPER`, which must be outside the cwd and owned by root or you,
   with no world- or foreign-group-writable node on either path chain (the rule
   `tan flash --raw` uses; `data.wrapper` says whether it held, see below). A real
