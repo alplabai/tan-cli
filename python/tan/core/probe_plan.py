@@ -12,7 +12,8 @@ write, erase, `loadbin`, `setpc`, `go`, reset or `w1`/`w2`/`w4` command, and
 can still reset the target: when J-Link fails to attach it falls back on its own
 to "connect under reset", so the attaching scripts are opt-in or say so.
 `tan probe regs` (tan-cli#1642), the one verb that halts and resumes, builds its
-scripts in `tan.core.probe_regs`, held to its own verb allowlist.
+scripts in `tan.core.probe_regs`, held to its own verb allowlist. `tan probe dump`
+(tan-cli#1670) builds its `savebin` script in `tan.core.probe_dump`.
 """
 from __future__ import annotations
 
@@ -93,7 +94,7 @@ def parse_read(address: str, count: str | int | None) -> tuple[int, int]:
         raise ProbeArgError(
             CODE_READ_TOO_LARGE,
             f"{words} words requested; `tan probe read` returns at most {MAX_WORDS} "
-            "(1 KiB) per call",
+            "(1 KiB) per call; `tan probe dump` saves a larger region to a file",
         )
     if addr + 4 * words > 0x100000000:
         raise ProbeArgError(CODE_BAD_ARGUMENT, "the read would run past the 32-bit address space")
@@ -114,7 +115,7 @@ def touches_unsafe_window(address: int, words: int) -> bool:
     return address <= hi and address + 4 * words - 1 >= lo
 
 
-def window_refusal(address: int, words: int) -> str | None:
+def window_refusal(address: int, words: int, verb: str = "read") -> str | None:
     """The refusal for ANY overlap with 0x50000000-0x5FFFFFFF, on every core -- there is
     no HP exception: a bench-proven-safe HP read is not something an attach check can
     establish (a multiple-AP banner or `conflict-hp` still looks HP-ish), so the window
@@ -122,7 +123,7 @@ def window_refusal(address: int, words: int) -> str | None:
     if not touches_unsafe_window(address, words):
         return None
     return (
-        f"refusing to read 0x{address:08X}..0x{address + 4 * words - 1:08X}: `tan probe read` "
+        f"refusing to read 0x{address:08X}..0x{address + 4 * words - 1:08X}: `tan probe {verb}` "
         "refuses 0x50000000-0x5FFFFFFF on every core. From the HE that window is the HP ITCM "
         "alias (reading it leaves the core unhaltable until a PIN reset), and tan does not "
         "read it from any attach."

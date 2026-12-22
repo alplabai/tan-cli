@@ -4011,7 +4011,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe read` asked for more than 256 words (1 KiB). Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe read` asked for more than 256 words (1 KiB), or `tan probe dump` (tan-cli#1670) for more than 64 MiB. Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.read-unsafe-region",
@@ -4019,7 +4019,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe read` overlaps 0x50000000-0x5FFFFFFF. Refused on EVERY core, before any J-Link spawn: an M55-HE session must not touch that window (reading the HP ITCM alias from an HE attach leaves the core unhaltable until a PIN reset, bench round 8, tan-cli#1354), and an attach check cannot prove a bench-safe HP read. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe read` or any part of a `tan probe dump` range (tan-cli#1670) overlaps 0x50000000-0x5FFFFFFF. Refused on EVERY core, before any J-Link spawn: an M55-HE session must not touch that window (reading the HP ITCM alias from an HE attach leaves the core unhaltable until a PIN reset, bench round 8, tan-cli#1354), and an attach check cannot prove a bench-safe HP read. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.bad-argument",
@@ -4027,7 +4027,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. A `tan probe` argument was not plain hex (0x...) or decimal, was not 4-byte aligned, ran past the 32-bit space, or the verb/--core value was malformed. Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. A `tan probe` argument was not plain hex (0x...) or decimal, was not 4-byte aligned, ran past the 32-bit space, or the verb/--core value was malformed. Also `tan probe dump` (tan-cli#1670) with a length that is not a multiple of 4, or an --out that is missing, is a directory, has no existing parent directory or cannot stand in a J-Link script line. Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.unknown-verb",
@@ -4035,7 +4035,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify`, `read` or `regs` (tan-cli#1642). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify`, `read`, `dump` (tan-cli#1670) or `regs` (tan-cli#1642). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.read-failed",
@@ -4043,7 +4043,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Also `tan probe regs` (tan-cli#1642): its no-halt DHCSR session or its halt session failed, or DHCSR was not read twice before the halt (then nothing is halted). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Also `tan probe regs` (tan-cli#1642): its no-halt DHCSR session or its halt session failed, or DHCSR was not read twice before the halt (then nothing is halted). Also `tan probe dump` (tan-cli#1670): the `savebin` session failed, J-Link's file is not the full length, or the --out file could not be written; no partial file is left. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.failed",
@@ -4123,7 +4123,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`, `regs`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which can pulse nRESET. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`, `dump`, `regs`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which can pulse nRESET. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.halt-failed",
@@ -4180,6 +4180,14 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
       "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose part tan could not resolve: no alp-sdk metadata for its SKU and, since tan-cli#1679, no `hw_info.silicon` in the manifest either. tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.out-exists",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "Added closing tan-cli#1670. EMISSION CONDITION: `tan probe dump ADDR LENGTH --out FILE` without `--force`, and FILE already exists. Normally refused before any J-Link spawn (exit 2); if the file appears while the region is read, the finished dump is dropped instead (exit 1, emitted by python/tan/commands/probe_dump.py). The existing file is not changed. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.part-conflict",

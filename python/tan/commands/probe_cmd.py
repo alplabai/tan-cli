@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`tan probe <identify|read|regs>` -- J-Link probes (tan-cli#1406, #1642).
+"""`tan probe <identify|read|dump|regs>` -- J-Link probes (tan-cli#1406, #1642, #1670).
 
 The AEN bench dogfood needed raw `JLinkExe` for two read-only questions; this is
 that, going through the machinery `tan flash --ram` already uses: the trusted
@@ -7,7 +7,7 @@ J-Link binary (`resolve_jlink`), the probe-selection guard
 (`--probe-usb-path` / `--probe-serial`, the `ShowEmuList` TOCTOU check that is
 what the board-farm `JLINK_RUN_PLACE` shim hooks), `flash_cmd._execute` ->
 `_spawn_jlink`, and the `--ram` attach check's own scripts. No verb writes or
-resets, and `identify` / `read` send no halt: see `tan.core.probe_plan` for the
+resets, and `identify` / `read` / `dump` (`probe_dump`) send no halt: see `tan.core.probe_plan` for the
 script rules. `identify` reads the DPIDR at DP level and attaches no CPU unless
 `--attach` is given, because a failed attach makes J-Link fall back to connect
 under reset on its own (tan-cli#1606).
@@ -34,6 +34,7 @@ from tan.commands.build_output import resolve_metadata_sdk_root
 from tan.core import probe_plan as pp
 from tan.core import probe_regs as pr
 from tan.core.dp_id import _dp_id_value
+from tan.core.probe_dump import CODE_OUT_EXISTS, DumpRequest, memory_target
 from tan.core.system_manifest import effective_build_root, find_manifest
 from tan.core.flash_plan import (
     _DEFAULT_JLINK_SPEED,
@@ -61,7 +62,7 @@ from tan.exit_codes import ExitCode
 from tan.output_format import FORMAT_HELP, OutputFormat, resolve_format
 
 COMMAND = "probe"
-VERBS = ("identify", "read", "regs")
+VERBS = ("identify", "read", "dump", "regs")
 _SCHEMA_VERSION = fc._DATA_SCHEMA_VERSION  # the string "1", like every other command
 _SCRIPT_PREFIX = "tan-probe-"
 _GUARD_SCRIPT = (fc._DISABLE_FW_UPDATE + "ShowEmuList\nexit\n").splitlines()
@@ -92,6 +93,8 @@ class _Run:
     attach: bool = False
     #: `(session, how it ended)` when JLinkExe ended with no target output, retry included
     crashed: tuple[str, str] | None = None
+    #: a session's time limit when the default is too short (a large `dump`)
+    timeout_s: float | None = None
 
 
 def _body(verb: str, report: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -105,6 +108,10 @@ def _refuse(verb, issue, data=None, rc=ExitCode.RUNTIME_FAILURE) -> _Result:
 def _arg_issue(err: pp.ProbeArgError) -> Issue:
     if err.code == pp.CODE_READ_TOO_LARGE:
         return Issue("probe.read-too-large", "error", str(err))
+    if err.code == pp.CODE_READ_UNSAFE_REGION:
+        return Issue("probe.read-unsafe-region", "error", str(err))
+    if err.code == CODE_OUT_EXISTS:
+        return Issue("probe.out-exists", "error", str(err))
     return Issue("probe.bad-argument", "error", str(err))
 
 
@@ -248,6 +255,7 @@ def _spawn(run: _Run, label: str, script: str, argv: tuple[str, ...] | None) -> 
     out = fc._execute(
         FlashPlan(argv=argv or run.argv, ok_message="", jlink_script=script),
         True, None, None, run.guard, jlink_exe=run.exe, script_prefix=_SCRIPT_PREFIX,
+        timeout_s=run.timeout_s,
     )
     _log_guard(run, label, start)
     run.log.append(f"## {label} script (exactly as sent)\n{fc._DISABLE_FW_UPDATE + script}\n"
@@ -462,30 +470,41 @@ def _attached_result(run: _Run, ident: dict[str, Any], att: dict | None) -> _Res
     return _finish(run, rc, [line], *extra)
 
 
-def _read(run: _Run, addr: int, words: int) -> _Result:
-    gated = pp.needs_dp_gate(run.verb, pp.claimed_core(run.core, run.selected_id), _pin_source(run))
-    bad = _dp_gate(run) if gated else None
-    if bad:  # nothing attached
-        return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe read: {bad.message}"], bad)
-    text, problem = _session(run, "read", pp.read_script(run.pre, addr, words))
-    if problem:
-        return _fail(run, f"the read failed: {problem}", read=True)
+def read_gate(run: _Run) -> Issue | None:
+    """The DP-level SW-DP read ahead of a `read` or `dump` whose pin needs one."""
+    claim = pp.claimed_core(run.core, run.selected_id)
+    return _dp_gate(run) if pp.needs_dp_gate(run.verb, claim, _pin_source(run)) else None
+
+
+def attach_issue(run: _Run, text: str) -> Issue | None:
+    """Why a `read` or `dump` session's own banner is the wrong board or core, or `None`."""
     dpidr, att = _dp_id_value(text), attached_core(text)
     run.report["attached"] = {"dpidr": dpidr, "ap": att}
     want = _gate_dpidr(run)
     state = pp.dpidr_state(want, dpidr)
+    if state:
+        return _dpidr_issue(state, want, dpidr, _gate_why(run))
     clash = pp.core_contradiction(pp.claimed_core(run.core, run.selected_id), ap_verdict(att))
-    bad = _dpidr_issue(state, want, dpidr, _gate_why(run)) if state else (
-        _core_issue(run, clash) if clash else None)
+    return _core_issue(run, clash) if clash else None
+
+
+def _read(run: _Run, addr: int, words: int) -> _Result:
+    bad = read_gate(run)
+    if bad:  # nothing attached
+        return _stop(run, bad)
+    text, problem = _session(run, "read", pp.read_script(run.pre, addr, words))
+    if problem:
+        return _fail(run, f"the read failed: {problem}", read=True)
+    bad = attach_issue(run, text)
     if bad:  # the words may belong to another board or core: not returned
-        return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe read: {bad.message}"], bad)
+        return _stop(run, bad)
     got = parse_mem32(text, addr, words)
     if got is None:
         return _fail(run, f"J-Link returned no complete dump for {words} words at 0x{addr:08X}",
                      read=True)
     run.report["read"] = {
         "address": f"0x{addr:08X}", "words": words, "bytes": 4 * words,
-        "data": [f"0x{w:08X}" for w in got], "attached": att,
+        "data": [f"0x{w:08X}" for w in got], "attached": run.report["attached"]["ap"],
     }
     lines = [f"probe read: 0x{addr + 4 * i:08X} = 0x{w:08X}" for i, w in enumerate(got)]
     return _finish(run, ExitCode.SUCCESS, lines)
@@ -636,48 +655,51 @@ def _run(
     enumerate_probes: Callable[[], Any] | None = None,
     attach: bool = False,
     sdk_root: str | None = None,
+    out: str | None = None,
+    force: bool = False,
 ) -> _Result:
     bad = ExitCode.VALIDATION_FAILURE
     if verb not in VERBS:
         text = (f"unknown verb {verb!r}; use `tan probe identify`, `tan probe read <addr> "
-                "[words]` or `tan probe regs --core m55_he|m55_hp`")
+                "[words]`, `tan probe dump <addr> <length> --out <file>` or `tan probe regs "
+                "--core m55_he|m55_hp`")
         return _refuse(verb, Issue("probe.unknown-verb", "error", text), rc=bad)
-    addr = words = None
     try:
         core = pp.normalise_core(core)
         if attach and verb != "identify":
             raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, "--attach is an identify option; "
                                    f"`tan probe {verb}` always attaches")
-        if verb == "read":
-            if address is None:
-                raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, "`tan probe read` needs an address")
-            addr, words = pp.parse_read(address, count)
-        elif address is not None or count is not None:
-            raise pp.ProbeArgError(pp.CODE_BAD_ARGUMENT, f"`tan probe {verb}` takes no address")
-    except pp.ProbeArgError as err:
+        target = memory_target(verb, address, count, out, force)
+    except pp.ProbeArgError as err:  # no J-Link spawned
         return _refuse(verb, _arg_issue(err), rc=bad)
-    message = pp.window_refusal(addr, words) if verb == "read" else None
-    if message:  # every core, no J-Link spawned
-        return _refuse(verb, Issue("probe.read-unsafe-region", "error", message), rc=bad)
     run = _prepare(verb, core, build_root, probe_serial, probe_usb_path, jlink_path,
                    project_dir, enumerate_probes, sdk_root)
     if not isinstance(run, _Run):
         return run
     run.attach = attach
+    if isinstance(target, DumpRequest):
+        from tan.commands.probe_dump import dump  # it imports this module
+
+        return dump(run, target)
     if verb == "regs":
         return _regs(run)
-    return _identify(run) if verb == "identify" else _read(run, addr, words)
+    return _identify(run) if target is None else _read(run, *target)
 
 
 def probe(
     ctx: typer.Context,
-    verb: str = typer.Argument(..., metavar="VERB", help="`identify`, `read` or `regs`."),
+    verb: str = typer.Argument(..., metavar="VERB", help="`identify`, `read`, `dump` or `regs`."),
     address: str = typer.Argument(
-        None, metavar="[ADDR]", help="read: first word address, plain hex (0x...) or decimal, "
+        None, metavar="[ADDR]", help="read, dump: first address, plain hex (0x...) or decimal, "
         "4-byte aligned."),
     count: str = typer.Argument(
-        None, metavar="[WORDS]", help="read: 32-bit words to read (default 4, at most 256; "
-        "more is probe.read-too-large)."),
+        None, metavar="[WORDS|LENGTH]", help="read: 32-bit words to read (default 4, at most "
+        "256; more is probe.read-too-large). dump: length in BYTES, a multiple of 4, at most "
+        "64 MiB."),
+    out: str = typer.Option(
+        None, "--out", metavar="FILE", help="dump only: the file to write. It is written only "
+        "when the whole region was read; an existing file is refused (probe.out-exists)."),
+    force: bool = typer.Option(False, "--force", help="dump only: overwrite an existing --out FILE."),
     project: str = typer.Option(None, "--project", metavar="PATH", help="Project root (defaults to '.')."),
     build_root: str = typer.Option(
         None, "--build-root", metavar="PATH",
@@ -692,7 +714,7 @@ def probe(
         "there is no manifest -- then only after a DP-level SW-DP read shows 0x4C013477. "
         "identify --attach checks "
         "the attach against it (probe.core-mismatch) and reads the ITCM windows only for m55_he. "
-        "read refuses 0x50000000-0x5FFFFFFF on EVERY core (probe.read-unsafe-region). "
+        "read and dump refuse 0x50000000-0x5FFFFFFF on EVERY core (probe.read-unsafe-region). "
         "regs needs it (or a one-slice manifest)."),
     sdk_root: str = typer.Option(
         None, "--sdk-root", metavar="PATH",
@@ -717,10 +739,11 @@ def probe(
 ) -> None:
     """J-Link probe: `identify` (the SW-DP ID, read at DP level with no CPU attach
     and no reset; `--attach` adds the access port, CPUID and core verdict),
-    `read ADDR [WORDS]` (a bounded `mem32`) and `regs` (halt the core, read PC, LR, SP,
+    `read ADDR [WORDS]` (a bounded `mem32`), `dump ADDR LENGTH --out FILE` (save a region to
+    a file that `tan flash --raw FILE@ADDR` can restore) and `regs` (halt the core, read PC, LR, SP,
     xPSR, CONTROL and the SCB fault registers, resume it if it was running). tan sends no
     write, erase, reset or load; only `regs` halts and resumes.
-    `identify --attach`, `read` and `regs` attach a CPU: if that attach fails, J-Link itself
+    `identify --attach`, `read`, `dump` and `regs` attach a CPU: if that attach fails, J-Link itself
     may fall back to connect under reset, which pulses nRESET (reported as
     probe.connect-under-reset).
 
@@ -728,6 +751,7 @@ def probe(
     tan probe identify --probe-usb-path <bus-port> --format json
     tan probe identify --attach --probe-usb-path <bus-port> --core m55_he --format json
     tan probe read 0x80010000 4 --probe-usb-path <bus-port>
+    tan probe dump 0x80010000 0x4000 --out he_slot0.bin --probe-usb-path <bus-port>
     tan probe regs --core m55_he --probe-usb-path <bus-port> --format json
     """
     json_mode = resolve_format(output_format, ctx.obj, choices=OutputFormat) == "json"
@@ -748,6 +772,7 @@ def probe(
             verb, address, count, core if isinstance(core, str) else None, root,
             probe_serial, probe_usb_path, jlink if isinstance(jlink, str) else None, cwd,
             attach=attach is True, sdk_root=sdk_root if isinstance(sdk_root, str) else None,
+            out=out if isinstance(out, str) else None, force=force is True,
         )
     except Exception as err:  # noqa: BLE001 -- a tan bug is reported as one, with an envelope
         exit_code = ExitCode.INTERNAL_FAILURE

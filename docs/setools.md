@@ -218,7 +218,7 @@ does not wake an Alif E8 that is in a correctly configured STOP, and a board lef
 ### `--raw <file>@<addr>`: byte-exact sector restore
 
 `tan flash --core <id> --raw he_slot0.bin@0x80010000 --raw atoc.bin@0x8057C000
---confirm [--readback]` puts `savebin` backups back exactly. One slice's J-Link
+--confirm [--readback]` puts `tan probe dump` or J-Link `savebin` backups back exactly. One slice's J-Link
 part profile and the Flow D probe guard, `loadbin` + `verifybin` per blob, **no
 reset**, no signing. Every address is an explicit `0x` literal, 16 KiB
 sector-aligned; every blob a whole number of sectors; all inside the SKU's MRAM
@@ -665,7 +665,7 @@ metadata notes (`tan size` keeps its own `size.som-schema-version-skipped`).
 Two read-only questions that used to need raw `JLinkExe`. tan sends no halt, write,
 erase, reset or run command: the default `identify` script reads the DPIDR at DP level
 (`SWDSelect`, `SWDReadDP 0`), and every other generated Commander script is `connect` plus
-`mem32` reads and `exit` (a test scans for `w1`/`w2`/`w4`, `erase`, `loadbin`, `setpc`,
+`mem32` reads (`savebin` for `dump`) and `exit` (a test scans for `w1`/`w2`/`w4`, `erase`, `loadbin`, `setpc`,
 `go`, `reset` and `halt`). Probe selection, the trusted J-Link binary and the
 `ShowEmuList` verification before each spawn are the ones `tan flash` uses, so a
 probe-selection refusal reuses `flash.probe-ambiguous` / `-not-found` /
@@ -673,12 +673,13 @@ probe-selection refusal reuses `flash.probe-ambiguous` / `-not-found` /
 
 **A `connect` can reset the target (tan-cli#1606).** When J-Link fails to attach a CPU it
 falls back on its own to `Trying connect under reset`, which can pulse nRESET. So the default
-`identify` attaches no CPU at all; `identify --attach` and `read` do, and a transcript that
+`identify` attaches no CPU at all; `identify --attach`, `read` and `dump` do, and a transcript that
 shows the fallback is reported as the `probe.connect-under-reset` warning.
 
 ```sh
 tan probe identify [--attach] [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH] [--build-root DIR]
 tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH]
+tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH]
 ```
 
 * `identify` reads the DPIDR at DP level first: `[SelectEmuBySN <sn>]`, `si SWD`,
@@ -715,13 +716,27 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path <bus-po
   (`probe.read-unsafe-region`), before a J-Link is spawned: from the HE that window is the HP ITCM
   alias (reading it leaves the core unhaltable until a PIN reset), and tan does not read it
   from any attach.
+* `dump` saves a region to a file (tan-cli#1670), for a backup or to compare flash before and
+  after a run. `length` is in **bytes**, a multiple of 4, at most 64 MiB
+  (`probe.read-too-large`). It has the probe selection, access-port pin, SW-DP ID check, core
+  check and `0x50000000`-`0x5FFFFFFF` refusal of `read`, the last one for the whole range. The
+  session is `connect`, one `savebin` and `exit`, with `-ExitOnError 1`.
+  * `--out FILE` appears only when the session passed every check and the file has the full
+    length. After a failure (`probe.read-failed`) there is no partial file, and a file that
+    was already there is unchanged.
+  * An existing `FILE` is refused (`probe.out-exists`) unless `--force` is given.
+  * The envelope reports `dump.{address, length, path, sha256}`.
+  * `tan flash --raw FILE@ADDR` takes the file back. It writes whole 16 KiB sectors, so use an
+    address and a length that are multiples of `0x4000`:
+    `tan probe dump 0x80010000 0x4000 --out he_slot0.bin`.
+  * The tests use a fake J-Link. The command has not been run on a board yet.
 * `identify --attach` skips the ITCM corroboration (`itcmVerdict: "not-checked"`) unless the
   target is the HE AND the attach session's banner placed the attach on the HE access port; it then emits the
   info issue `probe.itcm-not-checked` naming the reason and the fix (`--core m55_he`). An AP
   that contradicts the claimed core (`--core`, else the manifest's selected slice) is
   `probe.core-mismatch`.
 * **The core name picks the access port (tan-cli#1641).** On an attaching session
-  (`identify --attach`, `read`, `regs`) with a claimed core (`--core`, else the manifest's
+  (`identify --attach`, `read`, `dump`, `regs`) with a claimed core (`--core`, else the manifest's
   selected slice), tan pins that core's Ensemble E8 AHB-AP before `connect`: M55-HE
   `0x00300000`, M55-HP `0x00200000`. `data.apPin` is `{address, source, silicon}`:
   * `source: "silicon"` -- the manifest's part resolves to `alif:ensemble:e8`: pinned. The
