@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""tan-cli#1693: the one place that starts J-Link. No hardware and no J-Link: the programs
-started here are small Python scripts."""
+"""tan-cli#1693: the one place that runs J-Link sessions. No hardware and no J-Link: `spawn`
+is a stub that answers from a list."""
 from __future__ import annotations
 
 import os
-import sys
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from tan.commands import jlink_runner as jr
+from tan.commands.jlink_process import Spawned
 from tan.core.jlink_binary import JlinkBinary
 from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError, ProbeSelection, probe_set
 from tan.core.jlink_session import Cause, Kind, Outcome
@@ -18,208 +19,228 @@ from tests.core.jlink_crash_transcripts import (
     CONNECTED_BANNER, POST_TARGET_CRASH, PRE_TARGET_CRASH,
 )
 
-SERIAL = "000999000001"
+SERIAL = "000600000000"  # the one in the recorded transcripts
 PROBE = JLinkProbe("3-4.2", SERIAL)
-LISTED = jr.Spawned(f"J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link\n",
-                    returncode=0)
-OK = jr.Spawned(CONNECTED_BANNER + "Script processing completed.\n", returncode=0)
-BEFORE = jr.Spawned(PRE_TARGET_CRASH, returncode=139)
-AFTER = jr.Spawned(POST_TARGET_CRASH, returncode=139)
-TIMEOUT = jr.Spawned(CONNECTED_BANNER, timed_out=True)
 
 
-# ── a real process ──────────────────────────────────────────────────────────
+def listed(*serials, extra=""):
+    return Spawned(extra + "".join(
+        f"J-Link[{n}]: Connection: USB, Serial number: {s}, ProductName: J-Link\n"
+        for n, s in enumerate(serials)), returncode=0)
 
 
-def _alive(pid: int) -> bool:
-    if os.name == "nt":
-        import ctypes
-
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        code = ctypes.c_ulong()
-        kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-        kernel32.CloseHandle(handle)
-        return code.value == 259  # STILL_ACTIVE
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-
-
-#: A wrapper that starts the "J-Link", writes both PIDs and waits, as on a test bench.
-WRAPPER = """
-import os, subprocess, sys, time
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-with open(sys.argv[1] + ".part", "w") as fh:
-    fh.write(f"{os.getpid()} {child.pid}")
-os.replace(sys.argv[1] + ".part", sys.argv[1])
-print("Connecting to J-Link", flush=True)
-time.sleep(120)
-"""
-
-
-def test_a_timeout_stops_the_whole_process_tree(tmp_path):
-    script, pids = tmp_path / "wrapper.py", tmp_path / "pids"
-    script.write_text(WRAPPER, encoding="utf-8")
-    start = time.monotonic()
-    out = jr.run_process([sys.executable, str(script), str(pids)], sys.executable, 5)
-    assert out.timed_out and out.stopped and not out.success and time.monotonic() - start < 60
-    assert "timed out after 5s and was killed" in out.stderr
-    assert "Connecting to J-Link" in out.stdout  # what it had printed is kept
-    parent, child = (int(p) for p in pids.read_text().split())
-    end = time.monotonic() + 5
-    while (_alive(parent) or _alive(child)) and time.monotonic() < end:
-        time.sleep(0.05)
-    assert not _alive(parent) and not _alive(child)
-
-
-def test_an_interrupt_also_stops_the_process(tmp_path, monkeypatch):
-    stopped = []
-    monkeypatch.setattr(jr, "kill_tree", lambda proc: stopped.append(proc) or proc.kill())
-
-    def interrupt(self, *_a, **_k):
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(jr.subprocess.Popen, "communicate", interrupt)
-    with pytest.raises(KeyboardInterrupt):
-        jr.run_process([sys.executable, "-c", "pass"], sys.executable, 5)
-    [proc] = stopped
-    proc.wait(timeout=10)
-    proc.stdout.close()
-    proc.stderr.close()
-
-
-def test_a_missing_program_is_not_started(tmp_path):
-    out = jr.run_process(["JLinkExe"], str(tmp_path / "none"), 5)
-    assert not out.started and not out.success and "could not spawn" in out.stderr
-
-
-def test_spawn_sends_the_preamble_and_removes_the_script_file():
-    """Python plays J-Link: it gets the script path as its last argument."""
-    show = "import sys; print(sys.argv[-1]); print(open(sys.argv[-1]).read())"
-    out = jr.spawn([sys.executable, "-c", show], "si SWD\nexit\n", 30, sys.executable)
-    path, *lines = out.stdout.split()
-    assert out.success and lines[:2] == ["exec", "DisableAutoUpdateFW"] and lines[-1] == "exit"
-    assert os.path.basename(path).startswith("tan-jlink-") and not os.path.exists(path)
-
-
-# ── sessions with a stub program ────────────────────────────────────────────
+OK = Spawned(CONNECTED_BANNER + "Script processing completed.\n", returncode=0)
+BEFORE = Spawned(PRE_TARGET_CRASH, returncode=139)
+AFTER = Spawned(POST_TARGET_CRASH, returncode=139)
+TIMEOUT = Spawned(CONNECTED_BANNER, timed_out=True)
 
 
 class Stub:
-    """Answers every `spawn` from a list; the last answer repeats."""
+    """Answers every `spawn` from a list; the last answer repeats. `clock` is the time, and
+    every start takes `takes` seconds of it."""
 
-    def __init__(self, monkeypatch, sessions, listings=(LISTED,)):
-        self.sessions, self.listings = list(sessions), list(listings)
+    def __init__(self, monkeypatch, sessions, listings=(listed(SERIAL),), takes=0.0):
+        self.sessions, self.listings, self.takes = list(sessions), list(listings), takes
         self.sent: list[SimpleNamespace] = []
         self.waits: list[float] = []
+        self.clock = 1000.0
         monkeypatch.setattr(jr, "spawn", self._spawn)
         monkeypatch.setattr(jr, "_sleep", self.waits.append)
+        monkeypatch.setattr(jr, "_clock", lambda: self.clock)
 
     def _spawn(self, argv, script, timeout, exe, *, extra_env=None, script_prefix=""):
         self.sent.append(SimpleNamespace(argv=argv, script=script, timeout=timeout, env=extra_env))
+        self.clock += min(self.takes, timeout)
         queue = self.listings if script == jr.LISTING else self.sessions
-        return queue.pop(0) if len(queue) > 1 else queue[0]
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
 
     def scripts(self):
         return [s.script for s in self.sent if s.script != jr.LISTING]
 
 
-def _guard(enumerate_probes=lambda: [PROBE]):
-    selection = ProbeSelection(serial=SERIAL, usb_path="3-4.2", source="flag", visible=1)
+def _guard(enumerate_probes=lambda: [PROBE], serial=SERIAL, usb_path="3-4.2", visible=1, **kw):
+    selection = ProbeSelection(serial=serial, usb_path=usb_path, source="flag", visible=visible, **kw)
     return SimpleNamespace(
-        selection=selection, snapshot=probe_set([PROBE]), enumerate_probes=enumerate_probes, echo={},
-        env=lambda: {"TAN_PROBE_USB_PATH": "3-4.2"}, tripped=None, tripped_code=None,
-        jlink_source=None)
+        selection=selection, snapshot=probe_set(enumerate_probes()) if visible is None else
+        probe_set([PROBE]), enumerate_probes=enumerate_probes, echo={},
+        env=lambda: {"TAN_PROBE_USB_PATH": usb_path} if usb_path else None, tripped=None,
+        tripped_code=None, jlink_source=None)
 
 
-def _runner(tmp_path, guard=None):
+def _unpinned():
+    """A host that cannot list USB devices (macOS, Windows), and no serial was given."""
+    return _guard(lambda: None, serial=None, usb_path=None, visible=None)
+
+
+def _runner(tmp_path, guard=None, **kw):
     return jr.JlinkRunner(JlinkBinary("/x/JLinkExe", "flag"), "tan test",
-                          str(tmp_path / "logs" / "t.log"), guard)
+                          str(tmp_path / "logs" / "t-20260101T000000Z.log"), guard or _guard(), **kw)
 
 
-def _outcomes(res):
-    return [a.outcome for a in res.attempts]
+def _write(kind=Kind.MRAM_WRITE, **kw):
+    """A write job with all it needs."""
+    return jr.Job(kind, "w", "w\n", **{
+        "check": lambda _f: None, "expected_dpidr": "0x4C013477", "identify": lambda: True, **kw})
 
 
-def test_a_crashed_read_is_repeated_and_every_try_is_recorded(tmp_path, monkeypatch):
-    stub = Stub(monkeypatch, [AFTER, TIMEOUT, OK])
+def _outcomes(res, session="x"):
+    return [a.outcome for a in res.attempts if a.session == session]
+
+
+# ── what is repeated ────────────────────────────────────────────────────────
+
+
+def test_every_try_of_a_session_without_connect_is_recorded(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [AFTER, AFTER, OK])
     runner = _runner(tmp_path)
-    res = runner.run(jr.Job(Kind.READ, "read", "exit\n"))
-    assert res.ok and _outcomes(res) == [Outcome.CRASHED_AFTER_TARGET, Outcome.TIMED_OUT, Outcome.OK]
+    res = runner.run(jr.Job(Kind.IDENTIFY, "x", "exit\n"))
+    assert res.ok and _outcomes(res) == [Outcome.CRASHED_AFTER_TARGET] * 2 + [Outcome.OK]
     assert stub.waits == [2.0, 2.0] and res.facts.completed and len(res.seen) == 3
     link = runner.connection()
-    assert link["cause"] is None and [a["attempt"] for a in link["attempts"]] == [1, 2, 3]
+    assert link["cause"] is None
+    assert [a["attempt"] for a in link["attempts"] if a["session"] == "x"] == [1, 2, 3]
     text = open(link["transcriptPath"], encoding="utf-8").read()
-    assert text.startswith("# tan test\n") and text.count("## stdout") == 3
-    assert text.count("## read (retry) script (exactly as sent)\nexec DisableAutoUpdateFW\n") == 2
-    assert all(s.argv[1:3] == ["-NoGui", "1"] and s.timeout == 300.0 for s in stub.sent)
+    assert text.startswith("# tan test\n") and text.count("## stdout") == 6
+    assert text.count("## x (retry) script (exactly as sent)\nexec DisableAutoUpdateFW\n") == 2
+    assert all(s.argv[1:3] == ["-NoGui", "1"] and s.timeout == 180.0 for s in stub.sent)
 
 
-def test_three_tries_and_no_more(tmp_path, monkeypatch):
-    stub = Stub(monkeypatch, [AFTER])
+@pytest.mark.parametrize("first,starts", [(AFTER, 3), (BEFORE, 3), (TIMEOUT, 2)])
+def test_three_tries_after_a_crash_and_two_after_a_time_limit(tmp_path, monkeypatch, first, starts):
+    stub = Stub(monkeypatch, [first])
     res = _runner(tmp_path).run(jr.Job(Kind.IDENTIFY, "x", "exit\n"))
-    assert len(stub.sent) == 3 and res.cause is Cause.JLINK_CRASHED and not res.ok
+    assert len(stub.scripts()) == starts and not res.ok
+
+
+@pytest.mark.parametrize("kind", [Kind.IDENTIFY, Kind.ATTACH, Kind.READ])
+@pytest.mark.parametrize("first,starts", [(BEFORE, 2), (AFTER, 1), (TIMEOUT, 1)])
+def test_a_session_with_connect_is_repeated_only_before_the_target(
+        tmp_path, monkeypatch, kind, first, starts):
+    stub = Stub(monkeypatch, [first, OK])
+    _runner(tmp_path).run(jr.Job(kind, "x", "connect\nexit\n"))
+    assert len(stub.scripts()) == starts
+
+
+def test_nothing_is_repeated_after_a_connect_under_reset(tmp_path, monkeypatch):
+    """SYNTHETIC: no crash that also shows the fallback was recorded."""
+    text = PRE_TARGET_CRASH.replace(
+        "S/N:", "Attach to CPU failed. Executing connect under reset.\nS/N:")
+    stub = Stub(monkeypatch, [Spawned(text, returncode=139), OK])
+    assert not _runner(tmp_path).run(jr.Job(Kind.READ, "x", "connect\nexit\n")).ok
+    assert len(stub.scripts()) == 1
 
 
 @pytest.mark.parametrize("kind,first,starts", [
     (Kind.RAM_LOAD, BEFORE, 2), (Kind.RAM_LOAD, AFTER, 1), (Kind.RAM_LOAD, TIMEOUT, 1),
+    (Kind.MRAM_WRITE, BEFORE, 1), (Kind.MRAM_WRITE, AFTER, 1), (Kind.MRAM_WRITE, TIMEOUT, 1),
     (Kind.RESET, BEFORE, 1), (Kind.RESET, AFTER, 1), (Kind.RESET, TIMEOUT, 1),
 ])
 def test_a_session_that_changes_the_board(tmp_path, monkeypatch, kind, first, starts):
     stub = Stub(monkeypatch, [first, OK])
-    assert _runner(tmp_path).run(jr.Job(kind, "x", "x\n")).ok is (starts == 2)
-    assert len(stub.sent) == starts
-
-
-@pytest.mark.parametrize("answers,identified,starts,state", [
-    ([BEFORE, OK], True, 2, "done"), ([BEFORE, OK], False, 1, "not-started"),
-    ([BEFORE], True, 2, "not-started"), ([BEFORE, AFTER], True, 2, "unknown"),
-    ([AFTER, OK], True, 1, "unknown"), ([TIMEOUT, OK], True, 1, "unknown"),
-])
-def test_an_mram_write_is_repeated_once_after_a_new_identify(
-        tmp_path, monkeypatch, answers, identified, starts, state):
-    stub, asked = Stub(monkeypatch, answers), []
-    job = jr.Job(Kind.MRAM_WRITE, "w", "w\n", identify=lambda: asked.append(1) or identified)
-    res = _runner(tmp_path).run(job)
-    assert len(stub.sent) == starts and res.write_state == state
-    assert len(asked) == (1 if answers[0] is BEFORE else 0)
-
-
-def test_an_mram_write_without_an_identify_is_never_repeated(tmp_path, monkeypatch):
-    stub = Stub(monkeypatch, [BEFORE, OK])
-    assert not _runner(tmp_path).run(jr.Job(Kind.MRAM_WRITE, "w", "w\n")).ok
-    assert len(stub.sent) == 1
+    assert _runner(tmp_path).run(_write(kind)).ok is (starts == 2)
+    assert len(stub.scripts()) == starts
 
 
 def test_the_wrong_chip_is_never_asked_twice(tmp_path, monkeypatch):
     stub = Stub(monkeypatch, [TIMEOUT])  # its cut transcript has the SW-DP ID 0x4C013477
-    res = _runner(tmp_path).run(jr.Job(Kind.READ, "x", "x\n", expected_dpidr="0x0BE12477"))
-    assert len(stub.sent) == 1 and res.cause is Cause.WRONG_CHIP
+    res = _runner(tmp_path).run(jr.Job(Kind.IDENTIFY, "x", "x\n", expected_dpidr="0x0BE12477"))
+    assert len(stub.scripts()) == 1 and res.cause is Cause.WRONG_CHIP
 
 
-def test_a_j_link_that_could_not_be_stopped_is_not_joined_by_a_second(tmp_path, monkeypatch):
-    stub = Stub(monkeypatch, [jr.Spawned(timed_out=True, stopped=False)])
+@pytest.mark.parametrize("ending", [{"timed_out": True}, {"returncode": 139}])
+def test_a_j_link_that_may_still_run_is_not_joined_by_a_second(tmp_path, monkeypatch, ending):
+    stub = Stub(monkeypatch, [Spawned(PRE_TARGET_CRASH, stopped=False, **ending)])
+    res = _runner(tmp_path).run(jr.Job(Kind.IDENTIFY, "x", "x\n"))
+    assert len(stub.scripts()) == 1 and "may still hold the probe" in res.message()
+
+
+def test_a_probe_check_that_may_still_run_says_so_too(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [OK], [Spawned(timed_out=True, stopped=False)])
     res = _runner(tmp_path).run(jr.Job(Kind.READ, "x", "x\n"))
-    assert len(stub.sent) == 1 and "may still hold the probe" in res.message()
+    assert res.refused and len(stub.sent) == 1 and res.stopped is False
+    assert "may still hold the probe" in res.message()
+
+
+def test_the_whole_command_has_one_time_limit(tmp_path, monkeypatch):
+    """Every start hangs: on 2725d5c5 one read could take 42 minutes."""
+    stub = Stub(monkeypatch, [Spawned(timed_out=True)], takes=1e9)
+    runner = _runner(tmp_path)
+    for label in ("a", "b", "c", "d"):
+        stub.listings = [listed(SERIAL)]
+        res = runner.run(jr.Job(Kind.IDENTIFY, label, "x\n"))
+    assert stub.clock - 1000.0 <= 900.0
+    assert res.refused and res.message() == (
+        "The command reached its total time limit of 900 s before it could go on. Check the "
+        "probe and its cable, then run the command again.")
+    assert res.cause is Cause.TIMED_OUT
 
 
 def test_prepare_runs_before_every_attempt(tmp_path, monkeypatch):
-    Stub(monkeypatch, [AFTER, OK])
+    Stub(monkeypatch, [BEFORE, OK])
     calls = []
     _runner(tmp_path).run(jr.Job(Kind.READ, "x", "x\n", prepare=lambda: calls.append(1)))
     assert len(calls) == 2
+
+
+def test_only_options_from_the_fixed_list_are_sent(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [OK])
+    with pytest.raises(ValueError, match="-CommandFile"):
+        _runner(tmp_path).run(jr.Job(Kind.READ, "x", "x\n", ("-CommandFile", "other.jlink")))
+    assert stub.scripts() == []
+
+
+# ── a write ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", [Kind.MRAM_WRITE, Kind.RAM_LOAD])
+@pytest.mark.parametrize("lacks,name", [
+    ({"check": None}, "a check of the output"), ({"identify": None}, "an identify step"),
+    ({"expected_dpidr": None}, "an expected SW-DP ID"),
+])
+def test_a_write_that_lacks_a_check_is_refused(tmp_path, monkeypatch, kind, lacks, name):
+    stub = Stub(monkeypatch, [OK])
+    with pytest.raises(ValueError, match=name):
+        _runner(tmp_path).run(_write(kind, **lacks))
+    assert stub.sent == []
+
+
+@pytest.mark.parametrize("kind", [Kind.MRAM_WRITE, Kind.RAM_LOAD, Kind.RESET])
+def test_a_job_that_changes_the_board_needs_a_probe_check(tmp_path, monkeypatch, kind):
+    stub = Stub(monkeypatch, [OK])
+    runner = _runner(tmp_path)
+    runner.guard = None
+    with pytest.raises(ValueError, match="a probe check"):
+        runner.run(_write(kind))
+    assert stub.sent == []
+
+
+def test_a_board_that_is_not_identified_is_not_written(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [OK])
+    res = _runner(tmp_path).run(_write(identify=lambda: False))
+    assert not res.ok and stub.sent == [] and res.write_state == "not-started"
+
+
+@pytest.mark.parametrize("answer,read_back,ok,state", [
+    (OK, lambda: True, True, "done"), (OK, lambda: False, False, "unknown"),
+    (OK, None, True, "unknown"), (BEFORE, lambda: True, False, "not-started"),
+    (Spawned(started=False, error="gone"), None, False, "not-started"),
+    (AFTER, lambda: True, False, "unknown"), (TIMEOUT, None, False, "unknown"),
+])
+def test_a_write_is_done_only_after_a_matching_read_back(
+        tmp_path, monkeypatch, answer, read_back, ok, state):
+    Stub(monkeypatch, [answer])
+    res = _runner(tmp_path).run(_write(read_back=read_back))
+    assert res.write_state == state and res.ok is ok
 
 
 # ── the probe check before a session ────────────────────────────────────────
 
 
 def test_the_probe_is_checked_before_every_attempt(tmp_path, monkeypatch):
-    stub = Stub(monkeypatch, [AFTER, OK])
+    stub = Stub(monkeypatch, [BEFORE, OK])
     guard = _guard()
     assert _runner(tmp_path, guard).run(jr.Job(Kind.READ, "x", "x\n")).ok
     assert [s.script == jr.LISTING for s in stub.sent] == [True, False, True, False]
@@ -232,21 +253,27 @@ def test_a_probe_that_is_re_enumerating_is_waited_for(tmp_path, monkeypatch):
     seen = [[], [PROBE]]
     guard = _guard(lambda: seen.pop(0) if len(seen) > 1 else seen[0])
     res = _runner(tmp_path, guard).run(jr.Job(Kind.RESET, "pulse", "r0\n"))
-    assert res.ok and _outcomes(res) == [Outcome.PROBE_LOST, Outcome.OK, Outcome.OK]
+    assert res.ok and [a.outcome for a in res.attempts] == [
+        Outcome.PROBE_LOST, Outcome.OK, Outcome.OK]
     assert stub.scripts() == ["r0\n"] and stub.waits == [2.0]
 
 
 @pytest.mark.parametrize("now,outcome,tries", [
-    ([], Outcome.PROBE_LOST, 3),
+    ([], Outcome.PROBE_LOST, 2),
     ([PROBE, JLinkProbe("3-9", "1")], Outcome.PROBE_CHANGED, 1),
     ([JLinkProbe("3-4.2", "1")], Outcome.PROBE_CHANGED, 1),
 ])
-def test_another_set_of_probes_stops_the_session(tmp_path, monkeypatch, now, outcome, tries):
+@pytest.mark.parametrize("before_listing", [0, 1])
+def test_another_set_of_probes_stops_the_session(
+        tmp_path, monkeypatch, now, outcome, tries, before_listing):
+    """Also when they change while `ShowEmuList` runs, which can take most of a minute."""
     stub = Stub(monkeypatch, [OK])
-    guard = _guard(lambda: now)
+    seen = [[PROBE]] * before_listing + [now]
+    guard = _guard(lambda: seen.pop(0) if len(seen) > 1 else seen[0])
     res = _runner(tmp_path, guard).run(jr.Job(Kind.RESET, "pulse", "r0\n"))
     assert res.refused and res.outcome is outcome and len(res.attempts) == tries
-    assert stub.sent == [] and guard.tripped_code == "verify-failed" and guard.tripped
+    assert stub.scripts() == [] and guard.tripped_code == "verify-failed"
+    assert res.cause.value == outcome.value and res.message()
 
 
 def test_an_unreadable_usb_tree_stops_the_session(tmp_path, monkeypatch):
@@ -260,12 +287,60 @@ def test_an_unreadable_usb_tree_stops_the_session(tmp_path, monkeypatch):
     assert res.cause is None and len(res.attempts) == 1  # not "the probe is gone"
 
 
-def test_a_listing_without_the_selected_probe_stops_the_session(tmp_path, monkeypatch):
-    other = jr.Spawned("J-Link[0]: Connection: USB, Serial number: 1, ProductName: J-Link\n",
-                       returncode=0)
-    stub = Stub(monkeypatch, [OK], [other])
-    res = _runner(tmp_path, _guard()).run(jr.Job(Kind.READ, "x", "x\n"))
-    assert res.refused and stub.scripts() == [] and res.cause is Cause.PROBE_LOST
+@pytest.mark.parametrize("guard", [_guard, _unpinned])
+def test_no_listed_probe_means_no_session(tmp_path, monkeypatch, guard):
+    stub = Stub(monkeypatch, [OK], [listed()])
+    res = _runner(tmp_path, guard()).run(jr.Job(Kind.RESET, "x", "r0\n"))
+    assert res.refused and stub.scripts() == []
+
+
+def test_a_serial_that_was_never_seen_is_not_a_lost_probe(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [OK], [listed("1", "2")])
+    guard = _guard(lambda: None, usb_path=None, visible=None)
+    res = _runner(tmp_path, guard).run(jr.Job(Kind.READ, "x", "x\n"))
+    assert res.refused and res.cause is Cause.NO_PROBE and len(stub.sent) == 1  # no repeat
+    assert SERIAL in res.message() and "1, 2" in res.message() and "no longer" not in res.message()
+
+
+# ── the same probe all the way ──────────────────────────────────────────────
+
+
+def test_the_probe_of_the_first_check_is_used_from_then_on(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [OK], [listed(SERIAL), listed("999")])
+    runner = _runner(tmp_path, _unpinned())
+    res = runner.run(jr.Job(Kind.READ, "x", "x\n"))
+    assert res.ok and stub.scripts() == [f"SelectEmuBySN {SERIAL}\nx\n"]
+    assert res.script == f"exec DisableAutoUpdateFW\nSelectEmuBySN {SERIAL}\nx\n"
+    second = runner.run(jr.Job(Kind.READ, "y", "y\n"))
+    assert second.refused and second.cause is Cause.PROBE_CHANGED and len(stub.scripts()) == 1
+
+
+@pytest.mark.parametrize("answer", [
+    Spawned(OK.stdout.replace("S/N: 600000000", "S/N: 700000000"), returncode=0),
+    Spawned("TAN_PROBE_ISOLATED_USB_PATH=3-9\n" + OK.stdout, returncode=0),
+    Spawned(PRE_TARGET_CRASH.replace("S/N: 600000000", "S/N: 700000000"), returncode=139),
+])
+@pytest.mark.parametrize("list_probes", [True, False])
+def test_a_session_with_another_probe_is_never_ok(tmp_path, monkeypatch, answer, list_probes):
+    stub = Stub(monkeypatch, [answer, OK])
+    res = _runner(tmp_path, list_probes=list_probes).run(jr.Job(Kind.IDENTIFY, "x", "x\n"))
+    assert not res.ok and res.cause is Cause.PROBE_CHANGED and len(stub.scripts()) == 1
+    assert "opened another probe" in res.message() and "600000000" in res.message()
+
+
+def test_without_the_listing_the_usb_devices_are_still_checked(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [OK])
+    guard = _guard(lambda: [JLinkProbe("3-9", "1")])
+    res = _runner(tmp_path, guard, list_probes=False).run(jr.Job(Kind.RESET, "x", "r0\n"))
+    assert res.cause is Cause.PROBE_CHANGED and stub.sent == []
+
+
+def test_a_wrapper_for_another_place_is_a_changed_probe(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [OK], [listed(SERIAL, extra="TAN_PROBE_ISOLATED_USB_PATH=3-9\n")])
+    guard = _guard()
+    res = _runner(tmp_path, guard).run(jr.Job(Kind.READ, "x", "x\n"))
+    assert res.cause is Cause.PROBE_CHANGED and guard.tripped_code == "ambiguous"
+    assert "3-9" in res.message() and "3-4.2" in res.message() and stub.scripts() == []
 
 
 # ── the transcript file ─────────────────────────────────────────────────────
@@ -287,3 +362,45 @@ def test_an_unwritable_transcript_does_not_fail_the_session(tmp_path, monkeypatc
     runner = _runner(tmp_path)
     assert runner.run(jr.Job(Kind.READ, "x", "x\n")).ok
     assert runner.transcript_error and runner.connection()["transcriptPath"] is None
+
+
+def test_runs_in_the_same_second_never_share_a_file(tmp_path, monkeypatch):
+    path = str(tmp_path / "logs" / "p-20260101T000000Z.log")
+    monkeypatch.setattr(os.path, "lexists", lambda _p: False)  # as if both had just looked
+    start, names = threading.Barrier(8), []
+
+    def write(n):
+        start.wait()
+        names.append((jr._create(path, f"run {n}\n"), f"run {n}\n"))
+
+    threads = [threading.Thread(target=write, args=(n,)) for n in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len({name for name, _t in names}) == 8
+    assert all(open(name, encoding="utf-8").read() == text for name, text in names)
+
+
+def test_only_old_transcripts_of_the_same_command_are_removed(tmp_path):
+    def make(name, age_s):
+        path = tmp_path / name
+        path.write_text("x")
+        os.utime(path, (time.time() - age_s,) * 2)
+        return path
+
+    old = [make(f"p-202501{n:02}T000000Z.log", 1e6) for n in range(1, 16)]
+    other = make("p-x-20240101T000000Z.log", 1e6)
+    running = make("p-20240101T000000Z.log", 60)  # the oldest name, but just written to
+    jr._create(str(tmp_path / "p-20260101T000000Z.log"), "new\n")
+    assert running.exists() and other.exists() and not old[0].exists() and old[-1].exists()
+
+
+@pytest.mark.parametrize("during_check", [True, False])
+def test_ctrl_c_keeps_the_transcript(tmp_path, monkeypatch, during_check):
+    err = KeyboardInterrupt()
+    err.jlink_output = Spawned("Connecting to J-Link\n", "tan was interrupted")
+    Stub(monkeypatch, [err], [err] if during_check else [listed(SERIAL)])
+    runner = _runner(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        runner.run(jr.Job(Kind.READ, "x", "x\n"))
+    text = open(runner.transcript_path, encoding="utf-8").read()
+    assert "(interrupted)" in text and "Connecting to J-Link\n" in text

@@ -2,6 +2,8 @@
 """tan-cli#1693: the J-Link session policy as a table, and the words for each cause."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tan.core import jlink_output as jo
@@ -12,51 +14,62 @@ from tests.core.jlink_crash_transcripts import (
 )
 
 BEFORE, AFTER = Outcome.CRASHED_BEFORE_TARGET, Outcome.CRASHED_AFTER_TARGET
-TRANSIENT = {BEFORE, AFTER, Outcome.TIMED_OUT, Outcome.PROBE_LOST}
+UNTOUCHED = {BEFORE: 3}
 #: kind -> {outcome: tries in all}; every outcome that is not listed is never repeated.
 TRIES = {
-    Kind.IDENTIFY: {o: 3 for o in TRANSIENT},
-    Kind.READ: {o: 3 for o in TRANSIENT},
-    Kind.RAM_LOAD: {BEFORE: 3},
-    Kind.MRAM_WRITE: {BEFORE: 2},
+    Kind.IDENTIFY: {BEFORE: 3, AFTER: 3, Outcome.TIMED_OUT: 2, Outcome.PROBE_LOST: 2},
+    Kind.ATTACH: UNTOUCHED,
+    Kind.READ: UNTOUCHED,
+    Kind.RAM_LOAD: UNTOUCHED,
+    Kind.MRAM_WRITE: {},
     Kind.RESET: {},
 }
+RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts"
 
 
+@pytest.mark.parametrize("connects", [False, True])
 @pytest.mark.parametrize("kind", Kind)
 @pytest.mark.parametrize("outcome", Outcome)
-def test_the_policy_table(kind, outcome):
+def test_the_policy_table(kind, outcome, connects):
     if outcome is Outcome.OK:
-        assert js.next_step(kind, outcome, 1) is Step.DONE
+        assert js.next_step(kind, outcome, 1, connects=connects) is Step.DONE
         return
-    again = Step.IDENTIFY_THEN_RETRY if kind is Kind.MRAM_WRITE else Step.RETRY
     tries = TRIES[kind].get(outcome, 1)
+    if connects and outcome is not BEFORE:  # whatever its kind, `connect` can reset the board
+        tries = 1
     for n in range(1, 5):
-        assert js.next_step(kind, outcome, n) is (again if n < tries else Step.STOP)
+        want = Step.RETRY if n < tries else Step.STOP
+        assert js.next_step(kind, outcome, n, connects=connects) is want
 
 
 @pytest.mark.parametrize("kind", Kind)
 @pytest.mark.parametrize("outcome", [o for o in Outcome if o is not Outcome.OK])
-def test_the_wrong_chip_the_hp_core_or_a_survivor_bars_every_repeat(kind, outcome):
+def test_what_bars_every_repeat(kind, outcome):
     for identity in Identity:
         assert js.next_step(kind, outcome, 1, identity=identity) is Step.STOP
     assert js.next_step(kind, outcome, 1, stopped=False) is Step.STOP
+    assert js.next_step(kind, outcome, 1, reset_seen=True) is Step.STOP
 
 
-@pytest.mark.parametrize("outcome", [o for o in Outcome if o is not Outcome.OK])
-def test_a_read_that_halts_the_core_is_repeated_only_before_the_target(outcome):
-    want = Step.RETRY if outcome is BEFORE else Step.STOP
-    assert js.next_step(Kind.READ, outcome, 1, halts=True) is want
+def test_connects():
+    assert js.connects("si SWD\nConnect\nexit\n")
+    assert not js.connects("exec InhibitConnectRetries = 1\nSWDReadDP 0\n")
 
 
-@pytest.mark.parametrize("outcomes,state", [
-    ([Outcome.OK], "done"), ([BEFORE, Outcome.OK], "done"), ([], "not-started"),
-    ([BEFORE], "not-started"), ([BEFORE, BEFORE], "not-started"), ([AFTER], "unknown"),
-    ([BEFORE, AFTER], "unknown"), ([Outcome.TIMED_OUT], "unknown"), ([Outcome.FAILED], "unknown"),
+@pytest.mark.parametrize("outcomes,read_back,state", [
+    ([Outcome.OK], True, "done"), ([BEFORE, Outcome.OK], True, "done"),
+    ([Outcome.OK], False, "unknown"), ([], False, "not-started"), ([BEFORE], False, "not-started"),
+    ([Outcome.JLINK_NOT_STARTED], False, "not-started"), ([AFTER], True, "unknown"),
+    ([BEFORE, AFTER], False, "unknown"), ([Outcome.TIMED_OUT], False, "unknown"),
+    ([Outcome.FAILED], False, "unknown"),
 ])
-def test_the_write_state(outcomes, state):
-    assert js.write_state(Kind.MRAM_WRITE, outcomes) == state
+def test_the_write_state(outcomes, read_back, state):
+    assert js.write_state(Kind.MRAM_WRITE, outcomes, read_back=read_back) == state
     assert js.write_state(Kind.READ, outcomes) is None
+
+
+def test_the_command_limit_leaves_room_for_a_longer_session():
+    assert js.command_limit_s(300.0) == 900.0 and js.command_limit_s(5000.0) > 5000.0
 
 
 # ── sorting an attempt ──────────────────────────────────────────────────────
@@ -65,13 +78,17 @@ def test_the_write_state(outcomes, state):
 @pytest.mark.parametrize("args,kw,outcome", [
     ((PRE_TARGET_CRASH, PRE_TARGET_CRASH_STDERR, 139), {}, BEFORE),
     ((POST_TARGET_CRASH, "", 139), {}, AFTER),
+    ((PRE_TARGET_CRASH, "", 0xC0000005), {}, BEFORE),
     (("", "", 139), {}, AFTER),  # no output proves nothing
-    (("", "could not spawn", -1), {"started": False}, Outcome.JLINK_MISSING),
+    (("", "", 7), {}, AFTER),  # every try of the wrapper crashed
+    (("", "could not spawn", -1), {"started": False}, Outcome.JLINK_NOT_STARTED),
     ((CONNECTED_BANNER, "", -1), {"timed_out": True}, Outcome.TIMED_OUT),
     (("Script processing completed.\n", "", 0), {}, Outcome.OK),
     (("", "", 0), {"problem": "no completion line"}, Outcome.FAILED),
     (("Cannot connect to J-Link.\n", "", 1), {}, Outcome.PROBE_LOST),
     (("Cannot connect to J-Link.\n", "", 1), {"probe_seen": False}, Outcome.NO_PROBE),
+    (("S/N: 1\nCannot connect to J-Link.\n", "", 1), {}, Outcome.FAILED),  # it was opened
+    (("The J-Link is in use.\n", "", 1), {}, Outcome.PROBE_BUSY),  # synthetic wording
     (("VTref=0.000V\nCannot connect to target.\n", "", 1), {}, Outcome.NO_TARGET_POWER),
     (("VTref=1.780V\nCannot connect to target.\n", "", 1), {}, Outcome.CORE_UNREACHABLE),
     (("", "", 1), {}, Outcome.FAILED),
@@ -80,8 +97,36 @@ def test_classify(args, kw, outcome):
     assert js.classify(*args, **kw) is outcome
 
 
+@pytest.mark.parametrize("ending", [
+    {"returncode": 0}, {"returncode": 139}, {"returncode": -1, "timed_out": True}])
+def test_a_refused_firmware_block_stops_everything(ending):
+    """SYNTHETIC: no J-Link that refuses the command was recorded."""
+    text = PRE_TARGET_CRASH.replace("AutoUpdateFW\n", "AutoUpdateFW\nFAILED (returned: -1)\n")
+    outcome = js.classify(text, "", **ending)
+    assert outcome is Outcome.FIRMWARE_BLOCK_FAILED
+    assert js.next_step(Kind.IDENTIFY, outcome, 1) is Step.STOP
+
+
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
+def test_a_recorded_failed_connect_is_not_a_lost_probe(version):
+    """The session selects no probe, so its healthy part has `J-Link connection not
+    established yet`. On 2725d5c5 that made it a lost probe, repeated three times, and each
+    try can reset the board."""
+    text = (RECORDED / version / "connect-wrong-ap.txt").read_text(encoding="utf-8")
+    problem = jo.session_problem(jo.read(text))
+    assert js.classify(text, "", 0, problem=problem) is Outcome.CORE_UNREACHABLE
+
+
+def test_the_recorded_crashes():
+    """Only a probe selected with `SelectEmuBySN` makes the place of the crash certain."""
+    crash = {n: (RECORDED / "V9.74" / f"crash-{n}.txt").read_text(encoding="utf-8")
+             for n in ("open", "flash-ram")}
+    assert js.classify(crash["flash-ram"], "", 139) is BEFORE
+    assert js.classify(crash["open"], "", 139) is AFTER
+
+
 def test_a_crash_with_newer_exec_result_lines_is_placed_the_same():
-    """SYNTHETIC wording of V9.88 and later in a recorded V9.74 crash."""
+    """SYNTHETIC: the V10.16 result line in a recorded V9.74 crash."""
     text = PRE_TARGET_CRASH.replace("AutoUpdateFW\n", "AutoUpdateFW\nOK (returned: 0)\n")
     assert text != PRE_TARGET_CRASH and js.classify(text, "", 139) is BEFORE
 
@@ -104,16 +149,18 @@ def test_the_command_line_and_the_preamble():
     assert all(js.time_limit_s(kind) > 0 for kind in Kind)
 
 
+@pytest.mark.parametrize("options", [
+    ("-CommandFile", "x"), ("-SelectEmuBySN", "1"), ("-speed",), ("-device", "-AutoConnect")])
+def test_other_options_are_refused(options):
+    with pytest.raises(ValueError):
+        js.session_argv(options)
+
+
 def _result(kind, outcome, text="", tries=1, **kw):
     rows = tuple(js.Attempt("x", kind, n + 1, outcome, 139) for n in range(tries))
     return js.SessionResult(kind, outcome, js.cause_of(outcome), rows, None, (jo.read(text),),
-                            limit_s=60.0, write_state=js.write_state(kind, [outcome]), **kw)
-
-
-def test_no_power_has_the_voltage_and_the_next_step():
-    assert _result(Kind.READ, Outcome.NO_TARGET_POWER, "VTref=0.000V\n").message() == (
-        "The probe works, but the board has no power (target voltage 0.0 V). Switch the board "
-        "on and run the command again.")
+                            **{"limit_s": 60.0, "write_state": js.write_state(kind, [outcome]),
+                               "problem": "why", "program": "/x/JLinkExe", **kw})
 
 
 @pytest.mark.parametrize("outcome", [o for o in Outcome if js.cause_of(o)])
@@ -125,18 +172,57 @@ def test_every_cause_has_a_cause_and_a_next_step(outcome):
 def test_the_messages_of_a_session_that_may_have_changed_the_board():
     crash = _result(Kind.MRAM_WRITE, AFTER, returncode=139).message()
     assert "crashed (exit 139)" in crash and "write state is unknown" in crash
-    assert "may already have been sent" in _result(Kind.RESET, Outcome.TIMED_OUT).message()
-    assert "may already" not in _result(Kind.RESET, BEFORE).message()
-    assert "on each of 3 tries" in _result(Kind.READ, AFTER, tries=3).message()
-    assert "End the J-Link process" in _result(Kind.READ, Outcome.TIMED_OUT, stopped=False).message()
+    assert "on each of 3 tries" in _result(Kind.IDENTIFY, AFTER, tries=3).message()
+    for outcome in (AFTER, Outcome.TIMED_OUT):
+        assert "End the J-Link process" in _result(Kind.READ, outcome, stopped=False).message()
 
 
-def test_a_crash_of_a_known_bad_version_says_what_to_install():
-    text = "SEGGER J-Link Commander V9.40 (Compiled x)\n"
-    assert "install V9.46 or newer" in _result(Kind.READ, AFTER, text).message()
+@pytest.mark.parametrize("outcome", [BEFORE, AFTER, Outcome.TIMED_OUT])
+def test_a_reset_says_whether_its_command_was_seen(outcome):
+    none = _result(Kind.RESET, outcome, "J-Link>exec DisableAutoUpdateFW\n").message()
+    assert none.endswith("No reset command was seen in the output of J-Link, so run the command "
+                         "again.")
+    sent = _result(Kind.RESET, outcome, "J-Link>r0\nJ-Link>sleep 100\n").message()
+    assert "may already have been sent" in sent and "No reset command" not in sent
+
+
+def test_a_windows_crash_is_named_in_hex():
+    assert "crashed (exit 0xC0000005)" in _result(Kind.READ, AFTER, returncode=0xC0000005).message()
+
+
+@pytest.mark.parametrize("version,advice", [
+    ("V9.40", "J-Link V9.40 has no Alif MRAM flash loader, so install V9.46 or newer."),
+    ("V9.74", "J-Link V9.74 crashes now and then when it opens the probe, so install a newer one."),
+])
+def test_a_crash_of_a_known_bad_version_says_what_to_install(version, advice):
+    text = f"SEGGER J-Link Commander {version} (Compiled x)\n"
+    assert _result(Kind.READ, AFTER, text).message().endswith(advice)
 
 
 def test_causes():
     assert js.cause_of(Outcome.OK) is None and js.cause_of(Outcome.FAILED) is None
+    assert js.cause_of(Outcome.OK, Identity.WRONG_CHIP) is None
     assert js.cause_of(Outcome.FAILED, Identity.WRONG_CHIP) is Cause.WRONG_CHIP
-    assert {js.cause_of(o) for o in Outcome} | {Cause.WRONG_CHIP, None} == {*Cause, None}
+    assert {js.cause_of(o) for o in Outcome} | {
+        Cause.WRONG_CHIP, Cause.JLINK_MISSING, None} == {*Cause, None}
+
+
+# ── hidden repeats ──────────────────────────────────────────────────────────
+
+
+def _rows(*rows):
+    attempts = tuple(js.Attempt(*r[:5], starts=r[5] if len(r) > 5 else 1) for r in rows)
+    return js.retries(js.SessionResult(Kind.READ, Outcome.OK, None, attempts, None))
+
+
+def test_every_repeat_is_reported():
+    check, read = "probe check before read", Kind.READ
+    ok = (check, Kind.IDENTIFY, 1, Outcome.OK, 0)
+    assert _rows(ok, ("read", read, 1, Outcome.OK, 0)) is None
+    text = _rows((check, Kind.IDENTIFY, 1, Outcome.TIMED_OUT, -1),
+                 (check, Kind.IDENTIFY, 2, Outcome.OK, 0), ("read", read, 1, Outcome.OK, 0))
+    assert text == ("JLinkExe timed out and was stopped in the probe check before read session, so "
+                    "tan ran the same script again (2 tries in all)")
+    assert "started J-Link 3 times in the read session" in _rows(
+        ok, ("read", read, 1, Outcome.OK, 0, 3))
+    assert "every try crashed (exit 7)" in _rows(ok, ("read", read, 1, AFTER, 7))

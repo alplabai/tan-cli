@@ -46,9 +46,9 @@ UNDER_RESET = "Failed to attach to CPU. Trying connect under reset."
 #: emulator open, right after `S/N:`, before `si SWD`. Synthetic serial, not a real probe.
 EARLY_CRASH = ("SEGGER J-Link Commander V9.74 (Compiled Sep  2 2026 12:35:07)\n"
                "J-Link Command File read successfully.\nProcessing script file...\n"
-               "J-Link>exec DisableAutoUpdateFW\nJ-Link>SelectEmuBySN 000123456789\n"
+               "J-Link>exec DisableAutoUpdateFW\nJ-Link>SelectEmuBySN 000999000001\n"
                "Connecting to J-Link ...O.K.\nFirmware: J-Link V13 compiled Aug 26 2026 13:07:02\n"
-               "Hardware version: V13.00\nS/N: 123456789\n")
+               "Hardware version: V13.00\nS/N: 999000001\n")
 FIXTURE = (Path(__file__).resolve().parents[1] / "fixtures" / "jlink_halt_m55_he_v974.txt")
 
 

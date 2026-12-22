@@ -35,7 +35,7 @@ from tan.core import trusted_path
 from tan.core.flash_plan import FlashPlanError
 from tan.core.global_flags import accept_global_flags
 from tan.core.jlink_output import JlinkFacts, session_problem
-from tan.core.jlink_probe import HANDSHAKE_PREFIX, USB_PATH_ENV, parse_handshakes
+from tan.core.jlink_probe import HANDSHAKE_PREFIX, parse_handshakes
 from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV
 from tan.envelope import Envelope, Issue
 from tan.exit_codes import ExitCode
@@ -68,41 +68,55 @@ def _select(data, probe_serial, probe_usb_path, jlink_path, project_dir, enumera
         data["probe"] = echo
     if selection is not None and selection.refusal_code is not None:
         data["connection"] = jr.connection_data(jr.selection_cause(selection))
-        return _fail(data, Issue(f"flash.probe-{selection.refusal_code}", "error", selection.refusal or ""))
-    guard = None
-    if selection is not None and (selection.serial is not None or selection.visible is None):
-        guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, echo)
+        return _fail(data, Issue(f"flash.probe-{selection.refusal_code}", "error",
+                                 jr.selection_words(selection, snapshot)))
+    guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, echo)
     return guard, flash_args.get("jlink_serial")
 
 
-def _pulse(data, found, guard, script: str, usb_path: str | None, fast: bool) -> js.SessionResult:
+def _pulse(data, found, guard, script: str, fast: bool) -> js.SessionResult:
     """The one pulse session. `fast` (a masking wrapper is in use, named by
     JLINK_RUN_PLACE, and --probe-usb-path was given): no ShowEmuList pass before
     the pulse -- the wrapper itself refuses a TAN_PROBE_USB_PATH that is not its
     place's port (exit 96) before opening any probe, and the pulse is judged
-    afterwards by the TAN_PROBE_ISOLATED_USB_PATH handshake. Otherwise the
-    runner's probe check runs first. No -if, no -autoconnect, no -device:
-    Commander opens the probe lazily on `r0`."""
-    runner = jr.JlinkRunner(found, "tan reset", jr.transcript_file("reset"),
-                            None if fast else guard, script_prefix=_SCRIPT_PREFIX)
+    afterwards by the TAN_PROBE_ISOLATED_USB_PATH handshake and the `S/N:` line.
+    Otherwise the runner's probe check runs first. No -if, no -autoconnect, no
+    -device: Commander opens the probe lazily on `r0`."""
+    runner = jr.JlinkRunner(found, "tan reset", jr.transcript_file("reset"), guard,
+                            script_prefix=_SCRIPT_PREFIX, list_probes=not fast)
     res = runner.run(jr.Job(
-        js.Kind.RESET, "pulse", script, ("-ExitOnError", "1"), check=_pulse_problem,
-        extra_env={USB_PATH_ENV: usb_path} if fast else None))
+        js.Kind.RESET, "pulse", script, ("-ExitOnError", "1"), check=_pulse_problem))
     data["connection"] = runner.connection()
+    if runner.transcript_error is not None:
+        data["transcriptError"] = runner.transcript_error
+    if res.script is not None:  # the runner may have put the probe's serial in front
+        data["script"] = res.script.splitlines()
     return res
 
 
 def _pulse_problem(facts: JlinkFacts) -> str | None:
     """Output that means the pulse did not happen, although J-Link exited 0."""
+    if js.unpowered(facts):
+        return js.no_power(facts)
     return session_problem(facts) or ("J-Link reported a failed command" if facts.failed else None)
+
+
+def _with_retries(result: _Result, res: js.SessionResult) -> _Result:
+    """The result, with every hidden repeat of J-Link reported first."""
+    retried = js.retries(res)
+    if retried is None:
+        return result
+    rc, data, issues, lines = result
+    return rc, data, [Issue("probe.jlink-retried", "info", retried), *issues], lines
 
 
 def _verdict(data, res: js.SessionResult, guard, fast, usb_path) -> Issue | None:
     """The refusal / failure for the finished session, else `None`."""
     if res.refused:
-        own = res.outcome in (js.Outcome.SEVERAL_PROBES, js.Outcome.PROBE_CHANGED)
-        text = (None if own else res.message()) or res.problem or ""
+        text = res.message() or res.problem or ""
         return Issue(f"flash.probe-{guard.tripped_code}", "error", text)
+    if res.outcome is js.Outcome.PROBE_CHANGED:
+        return Issue("flash.probe-verify-failed", "error", res.message() or "")
     if not res.ok:
         text = res.message() or f"the nRESET pulse did not complete: {res.problem}"
         return Issue("reset.failed", "error", text)
@@ -236,7 +250,7 @@ def _run(
     drain = rc_mod.Drain(ser) if ser is not None else None
     try:
         spawn_started = time.monotonic()
-        res = _pulse(data, found, guard, script, probe_usb_path, fast)
+        res = _pulse(data, found, guard, script, fast)
         exit_ts = res.ended_at or time.monotonic()  # J-Link's own exit
         stuck, initial = None, []
         if drain is not None:
@@ -250,9 +264,9 @@ def _run(
             "note": "jlinkSpawnSeconds includes any wrapper preamble before the pulse itself",
         }
         problem = _verdict(data, res, guard, fast, probe_usb_path)
-        if problem is not None:
-            return _fail(data, problem)
-        return _finish_pulse(data, ser, confirm, pulse_ms, b"".join(initial), exit_ts, stuck)
+        done = _fail(data, problem) if problem is not None else _finish_pulse(
+            data, ser, confirm, pulse_ms, b"".join(initial), exit_ts, stuck)
+        return _with_retries(done, res)
     finally:
         if drain is not None:
             try:

@@ -34,6 +34,7 @@ from tan.commands.jlink_runner import (
     connection_data,
     find_jlink,
     selection_cause,
+    selection_words,
     transcript_file,
 )
 from tan.core import jlink_session as js
@@ -204,10 +205,11 @@ def _prepare(
         if selection is not None and selection.refusal_code is not None:
             data = {**report, **({"probe": echo} if echo else {}),
                     "connection": connection_data(selection_cause(selection))}
-            issue = Issue(f"flash.probe-{selection.refusal_code}", "error", selection.refusal or "")
+            issue = Issue(f"flash.probe-{selection.refusal_code}", "error",
+                          selection_words(selection, snapshot))
             return _refuse(verb, issue, data)
         guard = None
-        if selection is not None and (selection.serial is not None or selection.visible is None):
+        if selection is not None:  # `None`: a malformed serial, refused by `_attach_params`
             guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, echo,
                                    jlink_source=found.source)
         ap_addr, report["apPin"] = _ap_pin((core or selected_id), (project_dir, sdk_root), part,
@@ -235,7 +237,9 @@ def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attac
     options = job.pop("options", run.options if attach else ())
     res = run.jlink.run(Job(kind, label, script, options, check=session_problem,
                             expected_dpidr=_gate_dpidr(run), **job))
-    retried = _retried(res, label)
+    if res.script is not None:  # the runner may have put the probe's serial in front
+        run.report["scripts"][label] = res.script.splitlines()
+    retried = js.retries(res)
     if retried:
         run.issues.append(Issue("probe.jlink-retried", "info", retried))
     marker = next((f.reset_fallback for f in res.seen if f.reset_fallback), None)
@@ -245,21 +249,6 @@ def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attac
             f"the {label} session's CPU attach failed and J-Link fell back to connect under "
             f"reset, which can pulse nRESET: {marker!r}"))
     return res
-
-
-def _retried(res: js.SessionResult, label: str) -> str | None:
-    """What failed before the last try, or `None` when there was one try."""
-    tries = [a for a in res.attempts if a.session == label]
-    failed = tries if res.refused else tries[:-1]
-    if not failed:
-        return None
-    how = {Outcome.TIMED_OUT: "timed out and was stopped",
-           Outcome.PROBE_LOST: "lost the probe"}
-    first = failed[0]
-    text = how.get(first.outcome, f"crashed (exit {first.returncode})")
-    reach = "" if res.seen[0].reached_target else f"; {pr.NO_TARGET_OUTPUT}"
-    return (f"JLinkExe {text} in the {label} session{reach}. tan retried it with the same script "
-            f"({len(tries)} tries in all)")
 
 
 def _finish(run: _Run, rc: ExitCode, lines: list[str], *more: Issue) -> _Result:
@@ -292,10 +281,10 @@ def session_issue(run: _Run, res: js.SessionResult, what: str, read: bool) -> Is
     """The issue for a failed session: the cause and the next step when the cause has a
     name, else J-Link's own last words."""
     if res.refused:
-        # An ambiguous or changed set of probes has its own, longer advice.
-        own = res.outcome in (Outcome.SEVERAL_PROBES, Outcome.PROBE_CHANGED)
-        text = (None if own else res.message()) or res.problem or ""
+        text = res.message() or res.problem or ""
         return Issue(f"flash.probe-{run.jlink.guard.tripped_code}", "error", text)
+    if res.outcome is Outcome.PROBE_CHANGED:
+        return Issue("flash.probe-verify-failed", "error", res.message() or "")
     text = res.message() or f"{what}: {res.problem}"
     if no_target_output(res):
         return Issue("probe.jlink-crashed", "error", text)
@@ -307,7 +296,8 @@ def no_target_output(res: js.SessionResult) -> bool:
     """J-Link started but ended early, and no target command's output was seen. Decided from
     MISSING output, so it says nothing certain; it picks `probe.jlink-crashed` and never a
     retry."""
-    return (res.returncode != 0 and res.outcome is not Outcome.JLINK_MISSING
+    named = (Outcome.JLINK_NOT_STARTED, Outcome.PROBE_BUSY, Outcome.FIRMWARE_BLOCK_FAILED)
+    return (res.returncode != 0 and res.outcome not in named
             and not res.facts.completed and not res.facts.reached_target)
 
 
@@ -323,7 +313,7 @@ def _dpidr_issue(run: _Run, state: str, expected: str | None, facts: JlinkFacts,
     if js.unpowered(facts):
         run.jlink.cause = Cause.NO_TARGET_POWER
         return Issue("probe.dpidr-unread", "error", js.no_power(facts))
-    run.jlink.cause = Cause.CORE_UNREACHABLE
+    run.jlink.cause = Cause.CORE_UNREACHABLE if facts.no_sw_dp else None
     return Issue("probe.dpidr-unread", "error",
                  "J-Link reported no SW-DP ID (nothing read, or 0x00000000/0xFFFFFFFF: no SW-DP "
                  "answered). Check the debug cable and the board's power, and run the command "
@@ -389,7 +379,7 @@ def _identify(run: _Run) -> _Result:
         return _stop(run, _dpidr_issue(run, state, want, res.facts, _gate_why(run)))
     if not run.attach:
         return _dp_only_result(run, ident)
-    res = session(run, "attach", pp.identity_script(run.pre), kind=Kind.IDENTIFY)
+    res = session(run, "attach", pp.identity_script(run.pre), kind=Kind.ATTACH)
     if not res.ok:
         return session_failed(run, res, "the CPU attach failed")
     return _attached_result(run, ident, res.facts.attached)
@@ -590,7 +580,7 @@ def _regs(run: _Run) -> _Result:
     resume = _regs_state(run)
     if not isinstance(resume, bool):
         return resume
-    res = session(run, "regs", pr.halt_script(run.pre, resume), halts=True)
+    res = session(run, "regs", pr.halt_script(run.pre, resume))
     if not res.ok:  # the halt may have run: say whether the core was resumed
         issue = session_issue(run, res, "the halt session failed", True)
         return _stop(run, issue, *_resume_issues(res, resume))

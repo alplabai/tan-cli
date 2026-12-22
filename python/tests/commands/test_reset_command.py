@@ -176,7 +176,7 @@ def test_jlink_argv_is_the_proven_one(env, monkeypatch):
 
 #: J-Link V9.74's ending in the emulator open, before the first target command. Synthetic.
 _EARLY_CRASH = ("Processing script file...\nJ-Link>exec DisableAutoUpdateFW\n"
-                "Connecting to J-Link ...O.K.\nFirmware: J-Link V13\nS/N: 123456789\n")
+                "Connecting to J-Link ...O.K.\nFirmware: J-Link V13\nS/N: 999000001\n")
 
 
 @pytest.mark.parametrize("out,cause", [

@@ -6,10 +6,11 @@ It names the kinds of session tan runs, sorts how a session ended, decides what 
 J-Link program and applies this. `tan probe` and `tan reset` use it today; `ram-load` and
 `mram-write` are here for the `tan flash` paths, which still have their own code.
 
-The rule behind the table: a session that only reads may be repeated, a session that
-changes the board may be repeated only when it is proven that it never reached the board
-(`jlink_crash.crash_stage`), and nothing is repeated once the wrong chip or the M55-HP
-answered.
+The rule behind the table: a session that sends `connect` can reset the board, so it is
+repeated only when it is proven that it never reached the board (`jlink_crash.crash_stage`).
+A session without `connect` only reads and may be repeated after any crash. A reset pulse
+and an MRAM write are never repeated, and nothing is repeated once the wrong chip, the
+M55-HP or another probe answered.
 """
 from __future__ import annotations
 
@@ -17,9 +18,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Sequence
 
-from tan.core.jlink_crash import BEFORE_TARGET, crash_stage, last_attempt_crashed
-from tan.core.jlink_output import JlinkFacts, read, version_advice
+from tan.core.jlink_crash import (
+    BEFORE_TARGET, WRAPPER_ALL_CRASHED, crash_stage, last_attempt_crashed, windows_crash_status,
+)
+from tan.core.jlink_output import JlinkFacts, commands, read, version_advice
 from tan.core.probe_plan import dpidr_state
+from tan.core.probe_regs import NO_TARGET_OUTPUT
 from tan.core.ram_run import ap_verdict
 
 #: Always the first line of a script: a firmware update can make a cloned probe unusable.
@@ -29,6 +33,8 @@ RETRY_DELAY_S = 2.0
 
 class Kind(StrEnum):
     IDENTIFY = "identify"
+    #: `tan probe identify --attach`: it sends `connect`, which can reset the board
+    ATTACH = "attach"
     READ = "read"
     RAM_LOAD = "ram-load"
     MRAM_WRITE = "mram-write"
@@ -41,30 +47,39 @@ class Outcome(StrEnum):
     #: also a crash whose place is not known
     CRASHED_AFTER_TARGET = "crashed-after-target"
     TIMED_OUT = "timed-out"
-    #: a probe tan had seen is not there (it may still be re-enumerating on USB)
+    #: a probe this run has seen is not there (it may still be re-enumerating on USB)
     PROBE_LOST = "probe-lost"
-    #: the visible probes are not the ones the selection was made from
+    #: J-Link would open, or has opened, another probe than the one tan checked
     PROBE_CHANGED = "probe-changed"
+    PROBE_BUSY = "probe-busy"
     NO_PROBE = "no-probe"
     SEVERAL_PROBES = "several-probes"
     NO_TARGET_POWER = "no-target-power"
     CORE_UNREACHABLE = "core-unreachable"
-    JLINK_MISSING = "jlink-missing"
+    #: J-Link refused `exec DisableAutoUpdateFW`
+    FIRMWARE_BLOCK_FAILED = "firmware-block-failed"
+    JLINK_NOT_STARTED = "jlink-not-started"
     #: it failed for a reason this module does not name
     FAILED = "failed"
 
 
 class Cause(StrEnum):
-    """`data.connection.cause`; `null` when nothing failed or the reason is not one of these."""
+    """`data.connection.cause`; `null` when nothing failed or tan does not know the reason."""
 
     NO_PROBE = "no-probe"
     SEVERAL_PROBES = "several-probes"
     PROBE_LOST = "probe-lost"
+    PROBE_CHANGED = "probe-changed"
+    PROBE_BUSY = "probe-busy"
     NO_TARGET_POWER = "no-target-power"
     CORE_UNREACHABLE = "core-unreachable"
     WRONG_CHIP = "wrong-chip"
     JLINK_CRASHED = "jlink-crashed"
     TIMED_OUT = "timed-out"
+    FIRMWARE_BLOCK_FAILED = "firmware-block-failed"
+    #: there is a J-Link program, but the system could not start it
+    JLINK_NOT_STARTED = "jlink-not-started"
+    #: tan found no J-Link program
     JLINK_MISSING = "jlink-missing"
 
 
@@ -72,8 +87,6 @@ class Step(StrEnum):
     DONE = "done"
     STOP = "stop"
     RETRY = "retry"
-    #: identify the board again, and repeat only when that passes
-    IDENTIFY_THEN_RETRY = "identify-then-retry"
 
 
 class Identity(StrEnum):
@@ -83,78 +96,101 @@ class Identity(StrEnum):
     HP_CORE = "hp-core"
 
 
-_CAUSES = {
-    Outcome.CRASHED_BEFORE_TARGET: Cause.JLINK_CRASHED,
-    Outcome.CRASHED_AFTER_TARGET: Cause.JLINK_CRASHED,
-    Outcome.TIMED_OUT: Cause.TIMED_OUT,
-    Outcome.PROBE_LOST: Cause.PROBE_LOST,
-    Outcome.PROBE_CHANGED: Cause.PROBE_LOST,
-    Outcome.NO_PROBE: Cause.NO_PROBE,
-    Outcome.SEVERAL_PROBES: Cause.SEVERAL_PROBES,
-    Outcome.NO_TARGET_POWER: Cause.NO_TARGET_POWER,
-    Outcome.CORE_UNREACHABLE: Cause.CORE_UNREACHABLE,
-    Outcome.JLINK_MISSING: Cause.JLINK_MISSING,
-}
-
-_TRANSIENT = frozenset({
-    Outcome.CRASHED_BEFORE_TARGET, Outcome.CRASHED_AFTER_TARGET, Outcome.TIMED_OUT,
-    Outcome.PROBE_LOST,
-})
 _UNTOUCHED = frozenset({Outcome.CRASHED_BEFORE_TARGET})
-#: kind -> (the outcomes that may be repeated, tries in all)
-_REPEAT: dict[Kind, tuple[frozenset[Outcome], int]] = {
-    Kind.IDENTIFY: (_TRANSIENT, 3),
-    Kind.READ: (_TRANSIENT, 3),
-    Kind.RAM_LOAD: (_UNTOUCHED, 3),
-    Kind.MRAM_WRITE: (_UNTOUCHED, 2),
-    Kind.RESET: (frozenset(), 1),
+_CRASHES = _UNTOUCHED | {Outcome.CRASHED_AFTER_TARGET}
+#: outcome -> tries in all, where the kind allows a repeat
+_TRIES = {
+    Outcome.CRASHED_BEFORE_TARGET: 3, Outcome.CRASHED_AFTER_TARGET: 3,
+    Outcome.TIMED_OUT: 2, Outcome.PROBE_LOST: 2,
+}
+#: kind -> the outcomes that may be repeated
+_REPEAT: dict[Kind, frozenset[Outcome]] = {
+    Kind.IDENTIFY: frozenset(_TRIES),
+    Kind.ATTACH: _UNTOUCHED,
+    Kind.READ: _UNTOUCHED,
+    Kind.RAM_LOAD: _UNTOUCHED,
+    Kind.MRAM_WRITE: frozenset(),
+    Kind.RESET: frozenset(),
 }
 #: Seconds. A test bench's wrapper alone takes 39 to 50 s before J-Link starts
 #: (docs/reset.md), so the short sessions get 180. The write limits are long because
 #: stopping a write half way is worse than waiting.
 _TIME_LIMIT_S = {
-    Kind.IDENTIFY: 180.0, Kind.READ: 300.0, Kind.RAM_LOAD: 900.0, Kind.MRAM_WRITE: 900.0,
-    Kind.RESET: 180.0,
+    Kind.IDENTIFY: 180.0, Kind.ATTACH: 180.0, Kind.READ: 300.0, Kind.RAM_LOAD: 900.0,
+    Kind.MRAM_WRITE: 900.0, Kind.RESET: 180.0,
 }
+#: All sessions, probe checks and waits of one command together.
+COMMAND_LIMIT_S = 900.0
+#: With less than this left nothing is started: a wrapper needs up to 50 s, and a reset pulse
+#: must not be stopped half way.
+MIN_START_S = 60.0
 
 
 def time_limit_s(kind: Kind) -> float:
     return _TIME_LIMIT_S[kind]
 
 
+def command_limit_s(session_limit_s: float) -> float:
+    """The limit of a command with such a session: a session with a longer limit of its own
+    (a large dump) also needs room for its probe check, the SW-DP check and that one's."""
+    return max(COMMAND_LIMIT_S, session_limit_s + 3 * _TIME_LIMIT_S[Kind.IDENTIFY])
+
+
 def cause_of(outcome: Outcome, identity: Identity | None = None) -> Cause | None:
-    if outcome is Outcome.OK:
-        return None
-    return Cause.WRONG_CHIP if identity is Identity.WRONG_CHIP else _CAUSES.get(outcome)
+    if outcome in (Outcome.OK, Outcome.FAILED):
+        return Cause.WRONG_CHIP if identity is Identity.WRONG_CHIP and outcome is not Outcome.OK else None
+    if identity is Identity.WRONG_CHIP and outcome is not Outcome.PROBE_CHANGED:
+        return Cause.WRONG_CHIP
+    return Cause.JLINK_CRASHED if outcome in _CRASHES else Cause(outcome.value)
+
+
+def connects(script: str) -> bool:
+    return any(line.strip().lower() == "connect" for line in script.splitlines())
 
 
 def next_step(
     kind: Kind, outcome: Outcome, tries: int, *, identity: Identity | None = None,
-    halts: bool = False, stopped: bool = True,
+    connects: bool = False, reset_seen: bool = False, stopped: bool = True,
 ) -> Step:
     """What follows a session's `tries`-th attempt.
 
-    `halts`: the session also halts the core (`tan probe regs`), so it is repeated only
-    when it never reached the target. `stopped` is `False` when a timed-out J-Link could
-    not be killed: it still holds the probe, so a second one must not start."""
+    `connects`: the script sends `connect`, whatever its kind. `reset_seen`: J-Link fell back
+    to connect under reset. `stopped` is `False` when a part of J-Link may still run: it
+    would still hold the probe, so a second one must not start."""
     if outcome is Outcome.OK:
         return Step.DONE
-    allowed, limit = _REPEAT[kind]
-    if halts:
-        allowed &= _UNTOUCHED
-    if identity is not None or not stopped or outcome not in allowed or tries >= limit:
+    allowed = _REPEAT[kind] & _UNTOUCHED if connects else _REPEAT[kind]
+    barred = identity is not None or reset_seen or not stopped
+    if barred or outcome not in allowed or tries >= _TRIES[outcome]:
         return Step.STOP
-    return Step.IDENTIFY_THEN_RETRY if kind is Kind.MRAM_WRITE else Step.RETRY
+    return Step.RETRY
 
 
-def write_state(kind: Kind, outcomes: Sequence[Outcome]) -> str | None:
-    """For an MRAM write, from every attempt that was started: `done`, `not-started` (each
-    one is proven to have ended before the target) or `unknown`. `None` for other kinds."""
+_WRITES = (Kind.RAM_LOAD, Kind.MRAM_WRITE)
+
+
+def missing_checks(
+    kind: Kind, *, probe_check: bool, expected_dpidr: bool, identify: bool, check: bool
+) -> list[str]:
+    """What a job that changes the board lacks. Such a job is refused before any start."""
+    needed = {"a probe check": probe_check}
+    if kind in _WRITES:
+        needed |= {"an expected SW-DP ID": expected_dpidr, "an identify step": identify,
+                   "a check of the output": check}
+    elif kind is not Kind.RESET:
+        return []
+    return [name for name, there in needed.items() if not there]
+
+
+def write_state(kind: Kind, outcomes: Sequence[Outcome], *, read_back: bool = False) -> str | None:
+    """For an MRAM write, from every attempt: `not-started` (J-Link never started, or is
+    proven to have ended before the target), `done` (`read_back`: a separate read of the
+    memory matched) or `unknown`. `None` for other kinds."""
     if kind is not Kind.MRAM_WRITE:
         return None
-    if outcomes and outcomes[-1] is Outcome.OK:
-        return "done"
-    return "not-started" if all(o in _UNTOUCHED for o in outcomes) else "unknown"
+    if all(o in _UNTOUCHED or o is Outcome.JLINK_NOT_STARTED for o in outcomes):
+        return "not-started"
+    return "done" if outcomes[-1] is Outcome.OK and read_back else "unknown"
 
 
 # ── judging a transcript ────────────────────────────────────────────────────
@@ -169,6 +205,8 @@ def unpowered(facts: JlinkFacts) -> bool:
 
 def failure_in(facts: JlinkFacts, *, probe_seen: bool) -> Outcome:
     """Why a failed session failed, from what J-Link printed."""
+    if facts.probe_busy:
+        return Outcome.PROBE_BUSY
     if facts.probe_error:
         return Outcome.PROBE_LOST if probe_seen else Outcome.NO_PROBE
     if unpowered(facts):
@@ -184,7 +222,10 @@ def classify(
 ) -> Outcome:
     """How one attempt ended. `problem` is the caller's own objection to an exit-0 session."""
     if not started:
-        return Outcome.JLINK_MISSING
+        return Outcome.JLINK_NOT_STARTED
+    facts = read(f"{stdout}\n{stderr}")
+    if facts.firmware_block_error:
+        return Outcome.FIRMWARE_BLOCK_FAILED
     if timed_out:
         return Outcome.TIMED_OUT
     if last_attempt_crashed(returncode):
@@ -192,7 +233,7 @@ def classify(
         return Outcome.CRASHED_BEFORE_TARGET if before else Outcome.CRASHED_AFTER_TARGET
     if returncode == 0 and problem is None:
         return Outcome.OK
-    return failure_in(read(f"{stdout}\n{stderr}"), probe_seen=probe_seen)
+    return failure_in(facts, probe_seen=probe_seen)
 
 
 def identity_in(facts: JlinkFacts, expected_dpidr: str | None) -> Identity | None:
@@ -207,6 +248,9 @@ def identity_in(facts: JlinkFacts, expected_dpidr: str | None) -> Identity | Non
 #: The option that names the script file. SEGGER documents `-CommandFile` today;
 #: `-CommanderScript` is the older name, which every version tan was tested with accepts.
 SCRIPT_OPTION = "-CommanderScript"
+#: The only options a job may add, each with one value. Any other one could open another
+#: probe or run another script in front of `SCRIPT_PREAMBLE`.
+ALLOWED_OPTIONS = ("-device", "-if", "-speed", "-ExitOnError")
 
 
 def full_script(script: str) -> str:
@@ -216,6 +260,11 @@ def full_script(script: str) -> str:
 def session_argv(options: Sequence[str] = ()) -> list[str]:
     """The command line for `options`, up to the script path that follows: always with
     `-NoGui 1`, so that J-Link never waits on a dialog nobody sees."""
+    names, values = options[::2], options[1::2]
+    if len(names) != len(values) or any(n not in ALLOWED_OPTIONS for n in names) or any(
+            v.startswith("-") for v in values):
+        raise ValueError(f"J-Link options {list(options)} are not from the fixed list "
+                         f"{', '.join(ALLOWED_OPTIONS)}")
     return ["JLinkExe", "-NoGui", "1", *options, SCRIPT_OPTION]
 
 
@@ -231,6 +280,8 @@ class Attempt:
     attempt: int
     outcome: Outcome
     returncode: int | None
+    #: how often J-Link started in this attempt: a wrapper may repeat it by itself
+    starts: int = 1
 
     def as_dict(self) -> dict[str, Any]:
         return {"session": self.session, "kind": self.kind.value, "attempt": self.attempt,
@@ -253,13 +304,19 @@ class SessionResult:
     returncode: int | None = None
     #: why the session failed, in J-Link's or the caller's words
     problem: str | None = None
-    #: the probe check refused the last attempt, so J-Link did not run the script for it
+    #: tan's own message, where it can say more than the sentence for the cause
+    words: str | None = None
+    #: tan stopped before the last attempt, so J-Link did not run the script for it
     refused: bool = False
     stopped: bool = True
     write_state: str | None = None
     #: monotonic clock when the last started attempt ended
     ended_at: float | None = None
     limit_s: float = 0.0
+    #: the J-Link program
+    program: str = ""
+    #: the script as last sent; `None` when none was
+    script: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -271,10 +328,16 @@ class SessionResult:
         return self.seen[-1] if self.seen else _NOTHING
 
     def message(self) -> str | None:
-        """The two sentences for the user, or `None` when the cause has no name."""
-        if self.cause is None:
-            return None
-        return explain(self.cause, self)
+        """What is wrong and what to do next, or `None` when the cause has no name."""
+        if self.words is not None:
+            return self.words
+        return None if self.cause is None else explain(self.cause, self)
+
+
+def exit_text(returncode: int | None) -> str:
+    """`exit 139`, and a Windows crash status in hex, the way Windows documents it."""
+    status = None if returncode is None else windows_crash_status(returncode)
+    return f"exit {returncode}" if status is None else f"exit 0x{status:08X}"
 
 
 def _tries(result: SessionResult) -> str:
@@ -282,11 +345,13 @@ def _tries(result: SessionResult) -> str:
     return f" on each of {n} tries" if n > 1 else ""
 
 
-def _after_unknown(result: SessionResult) -> str | None:
-    """The next step when a session that changes the board ended at an unknown point."""
+def _after_change(result: SessionResult) -> str | None:
+    """The next step when a session that changes the board did not end well."""
     if result.refused:
         return None
-    if result.kind is Kind.RESET and result.outcome is not Outcome.CRASHED_BEFORE_TARGET:
+    if result.kind is Kind.RESET:
+        if "r0" not in commands(result.facts.text):
+            return ("No reset command was seen in the output of J-Link, so run the command again.")
         return ("The reset pulse may already have been sent and tan does not send it twice, so "
                 "check the board before you run the command again.")
     if result.write_state == "unknown":
@@ -295,28 +360,37 @@ def _after_unknown(result: SessionResult) -> str | None:
     return None
 
 
+_SURVIVOR = ("tan could not stop all of it, so it may still hold the probe. End the J-Link "
+             "process, then run the command again.")
+
+
 def _crashed(result: SessionResult) -> str:
-    code = f" (exit {result.returncode})" if result.returncode is not None else ""
+    code = f" ({exit_text(result.returncode)})" if result.returncode is not None else ""
+    if not result.stopped:
+        return f"The J-Link program crashed{code} and {_SURVIVOR}"
     advice = version_advice(result.facts.version)
-    after = _after_unknown(result) or (
+    after = _after_change(result) or (
         f"{advice}." if advice else
         "Run the command again, and update the J-Link software if it keeps crashing.")
     return f"The J-Link program crashed{code}{_tries(result)}. {after}"
 
 
 def _timed_out(result: SessionResult) -> str:
+    late = f"The J-Link program did not finish within {result.limit_s:.0f} s"
     if not result.stopped:
-        return (f"The J-Link program did not finish within {result.limit_s:.0f} s and tan could "
-                "not stop it, so it may still hold the probe. End the J-Link process, then run "
-                "the command again.")
-    after = _after_unknown(result) or "Unplug the probe, plug it in and run the command again."
-    return (f"The J-Link program did not finish within {result.limit_s:.0f} s{_tries(result)} "
-            f"and tan stopped it. {after}")
+        return f"{late} and {_SURVIVOR}"
+    after = _after_change(result) or "Unplug the probe, plug it in and run the command again."
+    return f"{late}{_tries(result)} and tan stopped it. {after}"
 
 
 def no_power(facts: JlinkFacts) -> str:
     return (f"The probe works, but the board has no power (target voltage {facts.volts:.1f} V). "
             "Switch the board on and run the command again.")
+
+
+def out_of_time(limit_s: float) -> str:
+    return (f"The command reached its total time limit of {limit_s:.0f} s before it could go on. "
+            "Check the probe and its cable, then run the command again.")
 
 
 SENTENCES = {
@@ -326,14 +400,18 @@ SENTENCES = {
                           "use. Choose one with --probe-usb-path or --probe-serial.",
     Cause.PROBE_LOST: "The J-Link probe is no longer on USB. Check its cable and run the command "
                       "again.",
+    Cause.PROBE_CHANGED: "J-Link does not use the probe that tan checked. Check which board is "
+                         "connected and run the command again.",
+    # NOT PROVEN: there is no recording of a busy probe yet (see `jlink_output._PROBE_BUSY`).
+    Cause.PROBE_BUSY: "Another program seems to use the J-Link probe. Close it, for example a "
+                      "debugger or a second tan, and run the command again.",
     Cause.CORE_UNREACHABLE: "The probe works, but it cannot connect to the core. Check the debug "
                             "cable, reset the board and run the command again.",
     Cause.WRONG_CHIP: "The chip that answered is not the expected one. Choose the right board with "
                       "--probe-usb-path or --probe-serial and run the command again.",
-    Cause.JLINK_MISSING: "The J-Link program was not found or could not be started (tan looks at "
-                         "--jlink, TAN_JLINK, PATH and the SEGGER install folders, never in the "
-                         "project's .venv). Install the SEGGER J-Link software, or name the "
-                         "program with --jlink.",
+    Cause.JLINK_MISSING: "The J-Link program was not found (tan looks at --jlink, TAN_JLINK, PATH "
+                         "and the SEGGER install folders, never in the project's .venv). Install "
+                         "the SEGGER J-Link software, or name the program with --jlink.",
 }
 
 
@@ -345,4 +423,40 @@ def explain(cause: Cause, result: SessionResult) -> str:
         return _timed_out(result)
     if cause is Cause.NO_TARGET_POWER:
         return no_power(result.facts)
+    if cause is Cause.FIRMWARE_BLOCK_FAILED:
+        return (f"J-Link refused `{SCRIPT_PREAMBLE.strip()}` ({result.problem}), so it could "
+                "change the firmware of the probe. Install another J-Link version, or name one "
+                "with --jlink.")
+    if cause is Cause.JLINK_NOT_STARTED:
+        return (f"The J-Link program {result.program} could not be started ({result.problem}). "
+                "Correct that, or name another program with --jlink.")
     return SENTENCES[cause]
+
+
+_HOW = {Outcome.TIMED_OUT: "timed out and was stopped", Outcome.PROBE_LOST: "lost the probe"}
+
+
+def retries(result: SessionResult) -> str | None:
+    """Every repeat behind `result`, or `None`: tan's own, those of the probe checks and
+    those a wrapper made."""
+    rows: dict[str, list[Attempt]] = {}
+    for row in result.attempts:
+        rows.setdefault(row.session, []).append(row)
+    notes = []
+    for name, tries in rows.items():
+        first = tries[0]
+        if len(tries) > 1:
+            how = _HOW.get(first.outcome, f"crashed ({exit_text(first.returncode)})")
+            notes.append(f"JLinkExe {how} in the {name} session, so tan ran the same script "
+                         f"again ({len(tries)} tries in all)")
+        starts = max(t.starts for t in tries)
+        if starts > 1:
+            notes.append(f"the J-Link wrapper started J-Link {starts} times in the {name} session")
+        if any(t.returncode == WRAPPER_ALL_CRASHED and t.outcome in _CRASHES for t in tries):
+            notes.append(f"the J-Link wrapper had repeated the {name} session itself and every try "
+                         f"crashed (exit {WRAPPER_ALL_CRASHED})")
+    if not notes:
+        return None
+    if result.seen and result.seen[0] is not result.facts and not result.seen[0].reached_target:
+        notes.append(f"in the first try {NO_TARGET_OUTPUT}")
+    return "; ".join(notes)

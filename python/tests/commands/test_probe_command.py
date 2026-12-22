@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import flash_cmd, jlink_runner, probe_cmd
+from tan.commands import flash_cmd, jlink_process, jlink_runner, probe_cmd
 from tan.commands.jlink_runner import Spawned
 from tan.core import jlink_output
 from tan.core import probe_plan as pp
@@ -557,7 +557,7 @@ def test_real_spawn_path_prefix_name_and_a_failing_session(env, monkeypatch):
         seen.append((os.path.basename(path), open(path, encoding="utf-8").read()))
         return Spawned(stderr="Cannot connect to target.", returncode=1)
 
-    monkeypatch.setattr(jlink_runner, "run_process", fake_spawn)
+    monkeypatch.setattr(jlink_process, "run_process", fake_spawn)
     rc, _d, issues, _ = _run(env, "identify", build_root=_manifest(env))
     assert rc == 1 and issues
     assert seen, "nothing was spawned"

@@ -1,0 +1,291 @@
+# SPDX-License-Identifier: Apache-2.0
+"""tan-cli#1693: what `tan probe` and `tan reset` say, and report, when J-Link fails. The
+whole message is compared: one sentence with what is wrong, one with what to do next. No
+hardware: `jlink_runner.spawn` answers from a list; "recorded" text is from
+`fixtures/jlink_transcripts`, everything else is synthetic."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from tan.commands import jlink_runner, probe_cmd, reset_cmd
+from tan.commands.jlink_process import Spawned
+from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables")
+
+RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts"
+SERIAL = "000000000000"  # as in the recordings
+PROBE, OTHER = JLinkProbe("3-4.2", SERIAL), JLinkProbe("3-4.1", "000999000001")
+LISTING = Spawned(f"J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link\n",
+                  returncode=0)
+DONE = "Script processing completed.\n"
+RESET_OK = Spawned(f"S/N: 000000000\nVTref=1.780V\nJ-Link>r0\nJ-Link>r1\n{DONE}", returncode=0)
+DP_OK = Spawned(f"S/N: 000000000\nVTref=1.780V\nRead DP register 0 = 0x4C013477\n{DONE}",
+                returncode=0)
+
+
+def recorded(version, name, returncode=0):
+    return Spawned((RECORDED / version / f"{name}.txt").read_text(encoding="utf-8"),
+                   returncode=returncode)
+
+
+class Bench:
+    def __init__(self, tmp_path, monkeypatch):
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        self.program, self.tmp_path = str(tools / "JLinkExe"), tmp_path
+        Path(self.program).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        os.chmod(self.program, 0o755)
+        monkeypatch.setenv("PATH", str(tools))
+        for name in ("TAN_JLINK", reset_cmd.PLACE_ENV):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+        monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
+        monkeypatch.setattr(jlink_runner, "spawn", self._spawn)
+        self.probes, self.listings, self.answers = [PROBE], [LISTING], [DP_OK]
+        self.sent: list[str] = []
+
+    def _spawn(self, argv, script, timeout, exe, **_kw):
+        self.sent.append(script)
+        queue = self.listings if script == jlink_runner.LISTING else self.answers
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def _enumerate(self):
+        if isinstance(self.probes, Exception):
+            raise self.probes
+        return self.probes
+
+    def run(self, command, serial=None, usb=None):
+        """`(exit code, data, issues)` of `reset` or `probe <command>`."""
+        if command == "reset":
+            result = reset_cmd._run(100, serial, usb, None, str(self.tmp_path),
+                                    enumerate_probes=self._enumerate)
+        else:
+            verb, *args = command.split()
+            address = args[0] if args and args[0] != "--attach" else None
+            result = probe_cmd._run(
+                verb, address, "1" if address else None, None, str(self.tmp_path / "build"), serial,
+                usb, None, str(self.tmp_path), enumerate_probes=self._enumerate,
+                attach="--attach" in args)
+        return result[:3]
+
+    def sessions(self):
+        return [s for s in self.sent if s != jlink_runner.LISTING]
+
+
+@pytest.fixture
+def bench(tmp_path, monkeypatch):
+    return Bench(tmp_path, monkeypatch)
+
+
+def error(issues):
+    return next(i for i in issues if i.severity == "error")
+
+
+# ── J-Link did not run ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("command", ["reset", "identify"])
+def test_a_program_that_cannot_start_is_not_called_missing(bench, command):
+    bench.listings = [Spawned(started=False, stderr="could not spawn: Permission denied",
+                              error="Permission denied")]
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and data["connection"]["cause"] == "jlink-not-started"
+    assert error(issues).message == (
+        f"The J-Link program {bench.program} could not be started (Permission denied). Correct "
+        "that, or name another program with --jlink.")
+    assert len(bench.sent) == 1
+
+
+@pytest.mark.parametrize("command", ["reset", "identify"])
+def test_a_busy_probe(bench, command):
+    """NOT PROVEN: the J-Link line is made up, a busy probe is still to be recorded."""
+    bench.answers = [Spawned("The J-Link is already in use.\n", returncode=1)]
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and data["connection"]["cause"] == "probe-busy" and len(bench.sessions()) == 1
+    assert error(issues).message == (
+        "Another program seems to use the J-Link probe. Close it, for example a debugger or a "
+        "second tan, and run the command again.")
+    assert error(issues).code != "probe.jlink-crashed"
+
+
+@pytest.mark.parametrize("command", ["reset", "identify"])
+def test_a_refused_firmware_block_stops_before_the_session(bench, command):
+    bench.listings = [Spawned("J-Link>exec DisableAutoUpdateFW\nFAILED (returned: -1)\n"
+                              + LISTING.stdout, returncode=0)]
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and data["connection"]["cause"] == "firmware-block-failed"
+    assert bench.sessions() == [] and error(issues).message == (
+        "J-Link refused `exec DisableAutoUpdateFW` (FAILED (returned: -1)), so it could change the "
+        "firmware of the probe. Install another J-Link version, or name one with --jlink.")
+
+
+def test_a_crash_of_v974_says_to_install_a_newer_one(bench):
+    bench.answers = [recorded("V9.74", "crash-flash-ram", 139)]
+    rc, data, issues = bench.run("identify")
+    assert rc == 1 and data["connection"]["cause"] == "jlink-crashed" and len(bench.sessions()) == 3
+    assert error(issues).message == (
+        "The J-Link program crashed (exit 139) on each of 3 tries. J-Link V9.74 crashes now and "
+        "then when it opens the probe, so install a newer one.")
+
+
+def test_a_crashed_reset_without_a_reset_command_says_so(bench):
+    bench.answers = [recorded("V9.74", "crash-flash-ram", 139)]
+    rc, _d, issues = bench.run("reset")
+    assert rc == 1 and len(bench.sessions()) == 1 and error(issues).message == (
+        "The J-Link program crashed (exit 139). No reset command was seen in the output of "
+        "J-Link, so run the command again.")
+
+
+# ── which probe ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("command", ["reset", "identify", "read 0x80010000"])
+def test_no_probe_starts_no_session(bench, command):
+    bench.probes, bench.listings = [], [Spawned(DONE, returncode=0)]
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and data["connection"]["cause"] == "no-probe" and bench.sessions() == []
+    assert error(issues).message == (
+        "No J-Link probe was found. Connect the probe over USB and run the command again.")
+
+
+@pytest.mark.parametrize("command", ["reset", "read 0x80010000"])
+def test_several_probes(bench, command):
+    bench.probes = [OTHER, PROBE]
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and data["connection"]["cause"] == "several-probes" and bench.sent == []
+    assert error(issues).message == (
+        "Several J-Link probes are connected and tan cannot tell which one to use. Choose one with "
+        "--probe-usb-path or --probe-serial. Found: 3-4.1 (serial 999000001), 3-4.2 (serial 0).")
+
+
+@pytest.mark.parametrize("command", ["reset", "read 0x80010000"])
+def test_probes_that_share_a_serial(bench, command):
+    bench.probes = [PROBE, JLinkProbe("3-9", SERIAL)]
+    rc, data, issues = bench.run(command, usb="3-4.2")
+    assert rc == 1 and data["connection"]["cause"] == "several-probes" and bench.sessions() == []
+    assert error(issues).code == "flash.probe-ambiguous" and error(issues).message == (
+        "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use a "
+        "J-Link wrapper that shows only the wanted probe and prints "
+        f"TAN_PROBE_ISOLATED_USB_PATH=3-4.2. Found: 3-4.2, 3-9. J-Link program: {bench.program}.")
+
+
+@pytest.mark.parametrize("command", ["reset", "read 0x80010000"])
+def test_a_wrong_serial_is_not_a_lost_probe(bench, command):
+    rc, data, issues = bench.run(command, serial="123")
+    assert rc == 1 and data["connection"]["cause"] == "no-probe" and bench.sent == []
+    assert error(issues).code == "flash.probe-not-found" and error(issues).message == (
+        "There is no J-Link probe with serial 123. Check the serial and the cable, then run the "
+        "command again. Found: 3-4.2 (serial 0).")
+    bench.probes = None  # a host that cannot list USB devices: J-Link's own list decides
+    rc, data, issues = bench.run(command, serial="123")
+    assert rc == 1 and data["connection"]["cause"] == "no-probe" and len(bench.sent) == 1
+    assert error(issues).message == (
+        "J-Link does not find the probe with serial 123. Check --probe-serial and the cable, then "
+        f"run the command again. Found: {SERIAL}.")
+
+
+def test_an_unknown_reason_has_no_cause(bench):
+    bench.probes = ProbeEnumerationError("3-4.2: idVendor is unreadable")
+    rc, data, issues = bench.run("reset")
+    assert rc == 1 and data["connection"]["cause"] is None and "idVendor" in error(issues).message
+    bench.probes = [PROBE]
+    bench.answers = [Spawned(f"S/N: 000000000\nVTref=1.780V\n{DONE}", returncode=0)]
+    rc, data, issues = bench.run("identify")  # it ended well and has no SW-DP line at all
+    assert rc == 1 and error(issues).code == "probe.dpidr-unread"
+    assert data["connection"]["cause"] is None
+
+
+@pytest.mark.parametrize("command,harm", [
+    ("reset", " The wrong board may have been changed."), ("identify", "")])
+def test_a_session_that_opened_another_probe(bench, command, harm):
+    bench.answers = [Spawned(a.stdout.replace("S/N: 000000000", "S/N: 999000001"), returncode=0)
+                     for a in ((RESET_OK if command == "reset" else DP_OK),)]
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and data["connection"]["cause"] == "probe-changed" and len(bench.sessions()) == 1
+    assert error(issues).code == "flash.probe-verify-failed" and error(issues).message == (
+        f"J-Link opened another probe (serial 999000001) than the one tan checked (serial {SERIAL}, "
+        f"USB path 3-4.2).{harm} Check which board is connected before you run the command again.")
+
+
+# ── the board ───────────────────────────────────────────────────────────────
+
+
+def test_a_reset_of_a_board_without_power_fails(bench):
+    bench.answers = [Spawned(RESET_OK.stdout.replace("1.780V", "0.000V"), returncode=0)]
+    rc, data, issues = bench.run("reset")
+    assert rc == 1 and data["connection"]["cause"] == "no-target-power"
+    assert error(issues).message == (
+        "The probe works, but the board has no power (target voltage 0.0 V). Switch the board on "
+        "and run the command again.")
+
+
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
+@pytest.mark.parametrize("command", ["identify --attach", "read 0x80010000"])
+def test_a_recorded_failed_connect_runs_once(bench, command, version):
+    """The recordings select no probe. The connect under reset in them can reset the board."""
+    bench.answers = [recorded(version, "connect-wrong-ap")]
+    if "--attach" in command:
+        bench.answers.insert(0, DP_OK)
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and sum("connect" in s.split() for s in bench.sessions()) == 1
+    assert data["connection"]["cause"] == "core-unreachable"
+    assert "probe.connect-under-reset" in [i.code for i in issues]
+    assert error(issues).message == (
+        "The probe works, but it cannot connect to the core. Check the debug cable, reset the "
+        "board and run the command again.")
+
+
+@pytest.mark.parametrize("ending", [{"returncode": 139}, {"timed_out": True}])
+@pytest.mark.parametrize("command", ["identify --attach", "read 0x80010000"])
+def test_a_connect_that_may_have_run_is_not_repeated(bench, command, ending):
+    cut = recorded("V9.74", "connect").stdout.split("CPUID register")[0]
+    bench.answers = [Spawned(cut, **ending)]
+    if "--attach" in command:
+        bench.answers.insert(0, DP_OK)
+    rc, _d, _i = bench.run(command)
+    assert rc == 1 and sum("connect" in s.split() for s in bench.sessions()) == 1
+
+
+# ── what is reported beside the error ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("command", ["reset", "identify"])
+@pytest.mark.parametrize("first,text", [
+    ([Spawned(timed_out=True), LISTING], "timed out and was stopped in the probe check"),
+    ([Spawned(("SEGGER J-Link Commander V10.16 (Compiled x)\n") * 2 + LISTING.stdout,
+              returncode=0)], "wrapper started J-Link 2 times in the probe check"),
+])
+def test_a_hidden_retry_is_reported(bench, command, first, text):
+    bench.listings, bench.answers = list(first), [RESET_OK if command == "reset" else DP_OK]
+    rc, _d, issues = bench.run(command)
+    [note] = [i for i in issues if i.code == "probe.jlink-retried"]
+    assert rc == 0 and note.severity == "info" and text in note.message
+
+
+@pytest.mark.parametrize("command", ["reset", "identify"])
+def test_the_wrappers_own_retries_are_reported(bench, command):
+    bench.answers = [Spawned(returncode=7)]
+    rc, _d, issues = bench.run(command)
+    assert rc == 1 and "every try crashed (exit 7)" in next(
+        i.message for i in issues if i.code == "probe.jlink-retried")
+
+
+def test_reset_reports_a_transcript_it_could_not_write(bench, monkeypatch):
+    (bench.tmp_path / "file").write_text("not a directory")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(bench.tmp_path / "file"))
+    bench.answers = [RESET_OK]
+    rc, data, _i = bench.run("reset")
+    assert rc == 0 and data["transcriptError"] and data["connection"]["transcriptPath"] is None
+
+
+def test_reset_pins_the_probe_it_checked(bench):
+    """Without a USB list and a serial, the pulse goes to the probe of the check."""
+    bench.probes, bench.answers = None, [RESET_OK]
+    rc, data, _i = bench.run("reset")
+    [script] = bench.sessions()
+    assert rc == 0 and script.startswith(f"SelectEmuBySN {SERIAL}\nr0\n")
+    assert data["script"] == ["exec DisableAutoUpdateFW", *script.splitlines()]
