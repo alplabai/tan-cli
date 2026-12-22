@@ -11,8 +11,9 @@ The test is strict, so that a crash it cannot place is never called harmless:
 
 * the transcript must show JLinkExe processing the script (`Processing script
   file...`), so the output was not lost wholesale;
-* every echoed command (`J-Link>...`) must be one that only opens the emulator
-  (`exec DisableAutoUpdateFW`, `SelectEmuBySN`, `USB`);
+* tan's own first line, `exec DisableAutoUpdateFW`, must be echoed, and every echoed
+  command (`J-Link>...`, only at the start of a line) must be one that only opens the
+  emulator (`exec DisableAutoUpdateFW`, `SelectEmuBySN`, `USB`);
 * no line may show target access (`Connecting to target`, a SW-DP ID, an access
   port, a `Device "..." selected` line, a target-level refusal);
 * the last stdout line must be a complete line J-Link prints while opening the
@@ -37,6 +38,7 @@ import re
 
 #: Echoed commands that only select and open the emulator; none reaches the target.
 _EMULATOR_OPEN_RE = re.compile(r"^(exec\s+DisableAutoUpdateFW|SelectEmuBySN\b.*|USB\b.*)?$", re.I)
+_FW_BLOCK_RE = re.compile(r"^exec\s+DisableAutoUpdateFW$", re.I)
 #: An echoed J-Link Commander command (`J-Link>si SWD`).
 _ECHO_RE = re.compile(r"^J-Link>(.*)$", re.M)
 #: Lines that only appear once the target interface is in use.
@@ -113,7 +115,11 @@ def touched_no_target(stdout: str, stderr: str = "") -> bool:
     # Complete: newline-terminated, so a line cut off mid-print is not taken as one.
     if not lines or not _OPENED_LINE_RE.match(lines[-1]) or not stdout.rstrip(" \t\r").endswith("\n"):
         return False
-    return all(_EMULATOR_OPEN_RE.match(cmd.strip()) for cmd in _ECHO_RE.findall(stdout))
+    echoed = [cmd.strip() for cmd in _ECHO_RE.findall(stdout)]
+    # A prompt inside a line is a cut or mixed output, and no echo at all proves nothing.
+    return (stdout.count("J-Link>") == len(echoed)
+            and any(_FW_BLOCK_RE.match(cmd) for cmd in echoed)
+            and all(_EMULATOR_OPEN_RE.match(cmd) for cmd in echoed))
 
 
 def crash_stage(stdout: str, returncode: int, stderr: str = "") -> str | None:
