@@ -481,8 +481,13 @@ class JlinkRunner:
 
     def _several(self, serials: list[str], places: list[str]) -> str:
         chosen, program = self.guard.selection, f"J-Link program: {self.binary.path}."
-        if chosen.serial is None:
-            return f"{js.SENTENCES[Cause.SEVERAL_PROBES]} Found: {', '.join(serials)}."
+        if chosen.serial is None:  # tan could not list the USB devices, so a USB path is no help
+            words = js.SENTENCES[Cause.SEVERAL_PROBES]
+            if len({canon_serial(s) for s in serials}) == 1:
+                words = ("Several J-Link probes have the same serial, and J-Link cannot tell them "
+                         "apart. Unplug the others, or use a J-Link wrapper that shows only the "
+                         "wanted probe.")
+            return f"{words} Found: {', '.join(serials)}."
         found = ", ".join(chosen.candidates or places or serials)
         path = chosen.usb_path or "<its USB path>"
         return ("Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use "
@@ -623,6 +628,9 @@ def selection_words(selection: Any, snapshot: Any) -> str:
     found = f"Found: {_probes(snapshot)}."
     if selection.refusal_code == CODE_AMBIGUOUS:
         if selection.serial is None:
+            if len({serial for _path, serial in snapshot or ()}) == 1:
+                return ("Several J-Link probes with the same serial are connected and tan cannot "
+                        f"tell which one to use. Choose one with --probe-usb-path. {found}")
             return f"{js.SENTENCES[Cause.SEVERAL_PROBES]} {found}"
         return (f"Several J-Link probes have the serial {selection.serial}. Choose one with "
                 f"--probe-usb-path. {found}")
