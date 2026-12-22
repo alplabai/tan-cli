@@ -199,11 +199,17 @@ def transcript_paths(value: Any) -> Iterator[str]:
             yield from transcript_paths(item)
 
 
-def jlink_facts(text: str) -> tuple[set[str], set[str]]:
-    """`(versions, firmware strings)` in one transcript."""
+def jlink_facts(text: str) -> tuple[set[str], set[str], set[str]]:
+    """`(versions, firmware strings, probe serial numbers)` in one transcript."""
     versions = re.findall(r"^(?:SEGGER J-Link Commander|DLL version) (V\d+\.\d+[a-z]?)\b", text, re.M)
     firmware = re.findall(r"^Firmware: (.+?)\s*$", text, re.M)
-    return set(versions), set(firmware)
+    serials = re.findall(r"^S/N: (\d+)\s*$", text, re.M)
+    return set(versions), {without_serials(f) for f in firmware}, set(serials)
+
+
+def without_serials(text: str) -> str:
+    """`text` without any number that is long enough to be a serial number. Paths stay whole."""
+    return re.sub(r"(?<![\w/\\.\-])\d{6,}(?![\w/\\.\-])", "<number>", text)
 
 
 # ── judging a run ───────────────────────────────────────────────────────────
@@ -645,6 +651,13 @@ def full_release_test(report: Report) -> bool:
     return all(report.planned.get(s, 0) >= n for s, n in RELEASE_RUNS.items())
 
 
+def probe_known(report: Report) -> bool:
+    """Whether one value names the probe in every run, so that a change would be seen."""
+    runs = report.counted()
+    return bool(runs) and any(
+        all(r["board"][key] is not None for r in runs) for key in ("sameSerial", "usbPath"))
+
+
 def verdict(report: Report) -> tuple[int, list[str]]:
     """`(exit code, reasons)`. A proven failure wins over a missing value."""
     failures: list[str] = []
@@ -672,6 +685,8 @@ def verdict(report: Report) -> tuple[int, list[str]]:
         unknown = sum(1 for r in counted if not r[key])
         if unknown:
             missing.append(f"the {name} is not known in {unknown} of {len(counted)} runs")
+    if counted and not probe_known(report):
+        missing.append("the probe is not known in every run")
     for stage, planned in report.planned.items():
         if len(report.of(stage)) < planned:
             missing.append(f"{stage}: only {len(report.of(stage))} of {planned} runs were done")
@@ -725,12 +740,11 @@ def _same(report: Report, key: str) -> str:
 
 
 def _probe_text(report: Report) -> str:
-    seen = [{r["board"][key] for r in report.counted()} for key in ("serial", "usbPath")]
-    if any(len(values - {None}) > 1 for values in seen):
+    boards = [r["board"] for r in report.counted()]
+    if (any(b["sameSerial"] is False for b in boards)
+            or len({b["usbPath"] for b in boards} - {None}) > 1):
         return "CHANGED"
-    if any(values and None not in values for values in seen):
-        return "the same probe in every run"
-    return "probe identity not known"
+    return "the same probe in every run" if probe_known(report) else "probe identity not known"
 
 
 def _retries_text(runs: list[dict[str, Any]]) -> str:
@@ -815,7 +829,8 @@ class Test:
         self.lock = FlashLock()
         self.images: list[Image] = []
         self.held: dict[int, str] = {}  # address -> what the last flash left there
-        self.board: dict[str, str | None] = {}  # the first known chip ID and probe
+        self.board: dict[str, str | None] = {}  # the first known chip ID and USB path
+        self.serial: str | None = None  # the first known probe; never printed or saved
         self.board_left_alone = False  # a flash may still be writing: touch nothing
         self.started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -862,11 +877,20 @@ class Test:
             "schemaVersion": 1, "startedAt": self.started,
             "savedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "complete": self.report.finished, "exitCode": code, "reasons": reasons,
-            "note": "This file can hold serial numbers, paths and user names. Do not publish it.",
-            "tan": self.tan, "arguments": sys.argv[1:],
+            "note": "This file can hold paths and user names. Do not publish it.",
+            "tan": self.tan, "arguments": self._arguments(),
             "fullReleaseTest": full_release_test(self.report), **vars(self.report),
         }
         self._replace("results.json", json.dumps(body, indent=1) + "\n")
+
+    def _arguments(self) -> list[str]:
+        """This program's arguments without the serial number of a probe."""
+        out: list[str] = []
+        for part in self.args.given:
+            if out and out[-1].endswith("--probe-serial"):
+                part = re.sub(r"[^=]+$", "<number>", part)  # also in `--ram-arg=<value>`
+            out.append(without_serials(re.sub(r"(--probe-serial=).+", r"\1<number>", part)))
+        return out
 
     def _replace(self, name: str, text: str) -> None:
         """Write a whole new file, then rename it: an interruption leaves the old or the new one."""
@@ -930,17 +954,21 @@ class Test:
         else:
             code = -1 if ended.returncode is None else ended.returncode
             result, reason, held = judge(kind, code, envelope, image, self.held)
-        board = board_ids(kind, envelope)
+        copies, versions, firmware, serials = self._keep_transcripts(envelope, stem, since)
+        board: dict[str, Any] = board_ids(kind, envelope)
+        same_serial = self._same_serial(board.pop("serial"), serials)
+        changed = same_serial is False
         if result == OK:
             # A value one command leaves out is not known, which is no change.
             self.board = {key: self.board.get(key) or value for key, value in board.items()}
-            if any(value not in (None, self.board[key]) for key, value in board.items()):
-                result, reason = CHANGED, "the chip ID or the probe is not the one the test began with"
+            changed |= any(value not in (None, self.board[key]) for key, value in board.items())
+        if changed and result in (OK, FAILED):
+            result, reason = CHANGED, "the chip ID or the probe is not the one the test began with"
         elif result == FAILED and self._is_setup(stage, number, envelope):
             result = SETUP
+        board["sameSerial"] = same_serial  # not the number itself
         if writes:
             self.held = held
-        copies, versions, firmware = self._keep_transcripts(envelope, stem, since)
         run = {
             "stage": stage, "number": number, "kind": kind, "result": result, "reason": reason,
             "seconds": round(ended.seconds, 3), "exitCode": ended.returncode, "project": project,
@@ -961,6 +989,15 @@ class Test:
             raise CannotRun("a program that tan started could not be stopped, "
                             "so the probe may still be in use", f"process {ended.pid}")
         return run
+
+    def _same_serial(self, from_tan: str | None, from_transcripts: set[str]) -> bool | None:
+        """Whether every serial number of this run is the first one seen, `None` when neither tan
+        nor a transcript names one. USB pads the number with zeros, J-Link Commander may not."""
+        found = {serial.strip().lstrip("0") for serial in (from_tan or "", *from_transcripts)} - {""}
+        if not found:
+            return None
+        self.serial = self.serial or min(found)
+        return found == {self.serial}
 
     def _is_setup(self, stage: str, number: int, envelope: Any) -> bool:
         """Whether tan refused because of the bench or the command line. Only the first run of a
@@ -984,12 +1021,13 @@ class Test:
 
     def _keep_transcripts(
         self, envelope: Any, stem: Path, since: float
-    ) -> tuple[list[str], set[str], set[str]]:
+    ) -> tuple[list[str], set[str], set[str], set[str]]:
         """Copy this run's transcripts, because tan keeps only the newest 10, and read them. One
         that is missing or older than the run makes the facts of the whole run "not known"."""
         copies: list[str] = []
         versions: set[str] = set()
         firmware: set[str] = set()
+        serials: set[str] = set()
         usable = True
         for index, source in enumerate(dict.fromkeys(transcript_paths(_dict(envelope).get("data"))), 1):
             target = Path(f"{stem}.transcript-{index}.log")
@@ -1005,7 +1043,8 @@ class Test:
             found = jlink_facts(text)
             versions |= found[0]
             firmware |= found[1]
-        return (copies, versions, firmware) if usable else (copies, set(), set())
+            serials |= found[2]
+        return (copies, versions, firmware, serials) if usable else (copies, set(), set(), set())
 
     # -- the parts --
 
@@ -1127,6 +1166,8 @@ class Test:
                 self.report.problems.append("flash: not started, because an earlier run failed")
                 break
             self.stage(name)
+            if any(r["result"] == CHANGED for r in self.report.runs):
+                return
         if not self.stop.count and not self.board_left_alone:
             self.check("after")
         self.report.finished = not self.stop.count and not self.board_left_alone
@@ -1140,8 +1181,9 @@ class Test:
             say(f"Cannot go on: {err}" + (f"\n  {err.detail}" if err.detail else ""))
         except Exception as err:  # noqa: BLE001 -- the runs so far must still be reported
             self.report.problems.append(f"an unexpected error ended the test ({type(err).__name__})")
-            self.report.details.append(traceback.format_exc())
-            say(traceback.format_exc())
+            text = without_serials(traceback.format_exc())
+            self.report.details.append(text)
+            say(text)
         if self.stop.count:
             self.report.problems.insert(0, "interrupted by the user")
         self.report.current = None
@@ -1223,6 +1265,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_INCOMPLETE
     p = parser()
     args = p.parse_args(argv)
+    args.given = sys.argv[1:] if argv is None else argv
     chosen = set(args.stage or (STAGES if args.write_flash else STAGES[:2]))
     args.stage = [s for s in STAGES if s in chosen]
     if "flash" in chosen and not args.write_flash:

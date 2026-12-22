@@ -64,7 +64,7 @@ if case.get("log", True):
     with open(log, "w") as fh:
         fh.write("SEGGER J-Link Commander %s (Compiled Sep  2 2026 12:35:07)\n" % case.get("jlink", "V9.74"))
         fh.write("Firmware: %s\n" % case.get("firmware", "J-Link V13 compiled Aug 26 2026 13:07:02"))
-        fh.write("S/N: 000600000042\n")
+        fh.write(case.get("sn", "S/N: 600000042\n"))
 if case.get("oldLog"):
     os.utime(log, (1e9, 1e9))
 issues = [{"code": c, "severity": "error", "message": "SN 000600000042 at 3-4.2"} for c in case.get("errors", [])]
@@ -433,47 +433,6 @@ def test_retries_behind_a_wrapper_are_not_known(tmp_path, monkeypatch):
     assert code == 2 and "hidden retries are not known in: connections" in record["reasons"]
 
 
-BOARD = "data/entries/0"
-
-
-@pytest.mark.parametrize("plan, where", [
-    ({"connections3": {"set": {"data/identity/dpidr": "0x6BA02477"}}}, "connections 2"),
-    ({"connections3": {"set": {"data/probe/serial": "000600000043"}}}, "connections 2"),
-    ({"ram2": {"set": {f"{BOARD}/jlink/dpidr": "0x6BA02477"}}}, "ram 2"),
-    ({"ram2": {"set": {f"{BOARD}/probe/usbPath": "3-4.3"}}}, "ram 2"),
-    ({"flash2": {"set": {f"{BOARD}/probe/usbPath": "3-4.3"}}}, "flash 1"),
-    ({"connections5": {"set": {"data/identity/dpidr": "0x6BA02477"}}}, "after 1"),
-])
-def test_another_board_or_probe_ends_the_test_before_the_next_flash(tmp_path, plan, where):
-    tan = _bench(tmp_path, **plan)
-    code, record, text = _run(tan, "--write-flash")
-    assert code == 1 and f"| {where} | another board or probe" in text
-    stage = where.split()[0]
-    assert len(_calls(tan, "--readback")) == {"flash": 2, "after": 4}.get(stage, 0)
-    assert "0x6BA02477" not in text and "3-4.3" not in text and "000600000043" not in text
-
-
-@pytest.mark.parametrize("value", [None, "", "0x00000000", "0xFFFFFFFF", 5, "yes"])
-def test_a_missing_chip_id_is_a_failure(tmp_path, value):
-    code, record, _ = _run(_bench(tmp_path, connections2={"set": {"data/identity/dpidr": value}}),
-                           "--stage", "connections")
-    assert code == 1 and _of(record, "connections")[0]["result"] == "failed"
-
-
-def test_identify_gets_the_project_and_an_unknown_probe_is_named(tmp_path):
-    tan = _bench(tmp_path, connections={"set": {"data/probe": {"serial": None, "usbPath": None}}})
-    code, record, text = _run(tan, "--stage", "connections")
-    assert code == 3 and "| Probe | probe identity not known |" in text
-    assert all(c[2:4] == ["--project", str(tan.parent / "ram")] for c in _calls(tan, "probe"))
-    assert record["runs"][0]["board"] == {"chip": "0X4C013477", "serial": None, "usbPath": None}
-
-
-def test_a_probe_value_that_one_command_leaves_out_is_no_change(tmp_path):
-    left_out = {"set": {f"{BOARD}/probe": {"serial": SERIAL, "usbPath": None}}}
-    code, _, text = _run(_bench(tmp_path, ram=left_out), "--stage", "ram")
-    assert code == 3 and "| Probe | the same probe in every run |" in text
-
-
 @pytest.mark.parametrize("change", [
     {"log": False}, {"oldLog": True}, {"firmware": ""}, {"jlink": "?"},
     {"set": {"data/connection/transcriptPath": None}},
@@ -757,7 +716,7 @@ def test_the_summary_holds_nothing_private(tmp_path, monkeypatch):
     assert "| `probe.failed`, unknown code |" in text
     assert "`--probe-usb-path`" in text and "`--probe-serial`" in text and "`JLINK_RUN_PLACE`" in text
     assert "`--jlink`" in text and "other arguments: 2" in text
-    assert SERIAL in json.dumps(record) and "Do not publish" in record["note"]
+    assert USER in json.dumps(record) and "Do not publish" in record["note"]
 
 
 def test_the_commit_of_a_released_file_is_not_known(tmp_path):

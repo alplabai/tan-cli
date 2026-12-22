@@ -146,7 +146,7 @@ The results are in a new folder, `board-repeat-test-<time>`, or the one named wi
 * `summary.md` is for a public issue. It holds no serial number, path, user name, host name or
   USB path.
 * `results.json` holds every run and is saved after each one. **Do not publish it or the `runs`
-  folder**: they can hold serial numbers, paths and user names.
+  folder**: they can hold paths and user names, and `runs` also holds serial numbers.
 * `runs` holds tan's output for each run and copies of the J-Link transcripts, because tan itself
   keeps only the newest 10.
 
@@ -163,9 +163,15 @@ A value that is not known is not a pass. **tan up to 0.9.0-rc4 does not list its
 in `data.connection.attempts`, so with those versions the best result is "incomplete".** The same
 is true when a wrapper script for JLinkExe is set with `TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE`.
 
-Where tan cannot tell which probe it used, the summary says "probe identity not known". Then the
-script notices a changed board only when the chip type differs: the chip ID is the same for every
-chip of one type.
+**Which probe.** The script compares the probe's serial number over all runs. It takes the number
+from tan and from the `S/N:` line of the J-Link transcript. Where neither names a probe, the summary
+says "probe identity not known" and the result is "incomplete". The number itself is never shown or
+written to `results.json`; tan's own output and the transcripts in `runs` do hold it.
+
+**Probes that share one serial number cannot be told apart this way.** On a bench with such probes,
+pass `--probe-usb-path`, so that the script compares the USB path as well. That works on Linux only.
+Another board on the same probe is noticed only when its chip type differs, because the chip ID is
+the same for every chip of one type.
 
 The summary names the tan commit when tan is installed from source. That tests the source, not the
 released file.
@@ -180,7 +186,7 @@ with the transcripts of the failed run, listed in `results.json`.
 | `failed` | tan reported an error, or success without the proof for it. The issue code names the error. After a failed connection or RAM run the stage goes on, up to 10 failures, to measure the rate. The flash stage does not start after an earlier failure. |
 | `failed: the flash was not confirmed by a read-back in a new session` | The data matched only inside the write session, where J-Link can answer from its cache. The new program probably put the chip to sleep. Use another program. |
 | `read-back mismatch` | The board does not hold the image. The test stops. Do not release. |
-| `another board or probe` | The chip ID or the probe changed. The stage stops. Check the cables, then start again. |
+| `another board or probe` | The chip ID or the probe changed. The test stops. Check the cables, then start again. |
 | `time limit` | A connection or RAM run took too long. tan and everything it started were stopped. |
 | `state unknown` | A flash took longer than `--flash-limit` (300 s). See below. |
 | `too many hidden retries` | The user saw no error, but the connection is not reliable. |
