@@ -890,7 +890,8 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
 
 ## Retries, time limits and `data.connection` (tan-cli#1693)
 
-`tan probe` and `tan reset` run J-Link through one module, so they have one set of rules.
+`tan probe`, `tan reset` and `tan doctor` run J-Link through one module, so they have one set of
+rules. `tan doctor` has no `data.connection`; its `jlinkConnection` check reports the result.
 `tan flash` still has its own and moves over later.
 
 | Session | Used by | Repeated after | Tries | Time limit |

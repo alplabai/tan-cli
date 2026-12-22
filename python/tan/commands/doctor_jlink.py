@@ -1,22 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
-"""How `tan doctor` finds J-Link Commander and reads its version (tan-cli#1694).
+"""How `tan doctor` finds J-Link Commander, reads its version and tests the connection to the
+board (tan-cli#1694).
 
-The same finder and the same way to start it as `tan flash`, so doctor judges the J-Link a
-flash would use: `resolve_jlink` (`TAN_JLINK`, PATH, the SEGGER install folders) and
-`_spawn_jlink` (`-NoGui 1`, `exec DisableAutoUpdateFW` as the first script line)."""
+The same finder as `tan flash`, so doctor judges the J-Link a flash would use, and the same
+sessions as `tan probe` (`tan.commands.jlink_runner`): `-NoGui 1`, and `exec
+DisableAutoUpdateFW` as the first script line."""
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Any, NamedTuple, Sequence
 
-from tan.commands.flash_cmd import _spawn_jlink
+from tan.commands import flash_cmd as fc
+from tan.commands import jlink_runner as jr
+from tan.commands import probe_cmd as pc
+from tan.core import jlink_session as js
+from tan.core import probe_plan as pp
+from tan.core.flash_plan import FlashPlanError
 from tan.core.jlink_binary import (
+    JlinkBinary,
     named_refusal,
     passed_over_note,
     resolve_jlink,
     skipped_note,
 )
-from tan.core.jlink_output import printed_version
+from tan.core.jlink_output import printed_version, session_problem
 from tan.core.probe import PROBE_TIMEOUT_S
+from tan.core.ram_run import RamRunError
 
 
 class Commander(NamedTuple):
@@ -38,25 +46,107 @@ def find_commander(project_dir: str) -> Commander:
     return Commander(problem=named_refusal(None), note=note)
 
 
+def _runner(jlink_exe: str, name: str, guard: Any = None) -> jr.JlinkRunner:
+    return jr.JlinkRunner(JlinkBinary(jlink_exe, "doctor"), "tan doctor", jr.transcript_file(name),
+                          guard, script_prefix="tan-doctor-")
+
+
 def jlink_banner(jlink_exe: str, timeout: int = PROBE_TIMEOUT_S) -> str | None:
     """What Commander prints when it starts, version first, or `None` when it printed
     nothing or could not run.
 
-    Its script only switches the probe firmware update off and exits, so no probe is
-    opened: an update written to a clone probe cannot be undone. There is no version
-    option (`-?` is refused, tan-cli#641). The output counts whatever the exit status is,
-    because the version is printed before Commander decides that.
+    Its script only switches the probe firmware update off and exits, so this start opens no
+    probe. There is no version option (`-?` is refused, tan-cli#641). The output counts
+    whatever the exit status is, because the version is printed before Commander decides that.
 
     Commander only: `JLinkGDBServerCL` runs no script and would hold its port until the
     timeout."""
-    outcome = _spawn_jlink(
-        [jlink_exe, "-NoGui", "1", "-CommanderScript"], "exit\n", True, timeout,
-        executable=jlink_exe, no_stdin=True, script_prefix="tan-doctor-",
-    )
-    return outcome.stdout or None
+    res = _runner(jlink_exe, "doctor-version").run(
+        jr.Job(js.Kind.IDENTIFY, "version", "exit\n", timeout_s=timeout))
+    return res.facts.text.strip() or None
 
 
 def banner_version(banner: str | None) -> tuple[int, int] | None:
     """The J-Link version a banner states, `(9, 50)` for V9.50."""
     version = printed_version(banner or "")
     return version[:2] if version else None
+
+
+# ── the connection ──────────────────────────────────────────────────────────
+
+#: `Check.status`, `.detail` and `.fix`
+_Verdict = tuple[str, str, "str | None"]
+
+
+def connection_verdict(commander: Commander, project_dir: str) -> _Verdict:
+    """Does the board answer over J-Link? The probe check and one DP-level read of the SW-DP
+    ID, as in `tan probe identify`: no `connect`, no halt, no reset, no write. A missing probe
+    or board is a warning, because a host can build without them."""
+    if commander.path is None:
+        return "unknown", "Not tested: tan has no J-Link program to run.", None
+    slices, *_rest = pc._load_slices(f"{project_dir}/build")
+    flash_args = _agreed([args for _core, args in slices])
+    ctx = fc._Context(
+        sku="", build_root="", sdk_root="", dry_run=False, skip_missing_tools=False,
+        force_confirm=False, capture=True, project_dir=project_dir)
+    try:
+        flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
+        pre, _speed, expected = pc._attach_params(flash_args, {})
+    except (FlashPlanError, RamRunError) as err:
+        return _warning(f"tan cannot use the project's system manifest: {err}")
+    if selection.refusal_code is not None:
+        return _warning(jr.selection_words(selection, snapshot))
+    runner = _runner(commander.path, "doctor", fc._ProbeGuard(selection, snapshot, None, None))
+    res = runner.run(jr.Job(js.Kind.IDENTIFY, "connection", pp.dp_script(pre),
+                            check=session_problem, expected_dpidr=expected))
+    problem = _why_not(res, expected)
+    notes = [js.retries(res), None if res.stopped else js.MAY_STILL_RUN,
+             js.firmware_doubt_words(res.firmware_doubt) if res.firmware_doubt else None]
+    said = " ".join(n for n in (problem or _works(runner, res, expected), *notes) if n)
+    return _warning(said, runner.transcript_path) if problem else ("pass", said, None)
+
+
+def _agreed(slices: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """What the slices of the project's build say about the connection, where they agree."""
+    agreed = {}
+    for key in ("jlink_serial", "jlink_speed", "expect_dpidr"):
+        values = [args[key] for args in slices if args.get(key) is not None]
+        if values and all(v == values[0] for v in values):
+            agreed[key] = values[0]
+    return agreed
+
+
+def _why_not(res: js.SessionResult, expected: str | None) -> str | None:
+    if not res.ok:
+        return res.message() or f"The connection test failed: {res.problem}."
+    if js.unpowered(res.facts):
+        return js.no_power(res.facts)
+    if res.facts.dpidr is None:
+        return ("The probe works, but the chip does not answer. Check the debug cable and the "
+                "board's power, and run the command again.")
+    if pp.dpidr_state(expected, res.facts.dpidr) is not None:
+        return (f"The chip that answered has the SW-DP ID {res.facts.dpidr}, but the project's "
+                f"build expects {expected}. Connect the board that the project is for, or build "
+                "for this one.")
+    return None
+
+
+def _works(runner: jr.JlinkRunner, res: js.SessionResult, expected: str | None) -> str:
+    facts = res.facts
+    chip = " (Alif Ensemble)" if int(facts.dpidr, 16) == pp.AEN_DPIDR else ""
+    match = ", as the project's build expects" if expected else ""
+    volts = "" if facts.volts is None else f", target voltage {facts.volts:.1f} V"
+    return (f"The J-Link probe (serial {runner.serial or facts.serial}) and the chip answer: SW-DP "
+            f"ID {facts.dpidr}{chip}{match}{volts}. The core and the console were not tested.")
+
+
+def _warning(words: str, transcript: str | None = None) -> _Verdict:
+    """`words` in terms of what `tan doctor` has: no `--jlink` and no `--probe-*` option."""
+    words = words.replace("--jlink", "TAN_JLINK")
+    if "--probe-" in words:
+        words += (" `tan doctor` does not have these options; `tan flash`, `tan probe` and "
+                  "`tan reset` do.")
+    fix = "Correct this, then test the connection alone with `tan probe identify`."
+    if transcript is not None:
+        fix += f" The J-Link transcript is {transcript}."
+    return "warn", words, fix

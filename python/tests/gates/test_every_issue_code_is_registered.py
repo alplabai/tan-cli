@@ -1063,7 +1063,8 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # new code, `doctor.llvm-toolchain` (registered; only the warn arm emits).
         # 87 (tan-cli#1634 review): those arms fold into one `Check(...)` after
         # the `unknown` one; same name and code, no new code.
-        expected_calls=87,
+        # 88 (tan-cli#1694): the `jlinkConnection` check, `doctor.jlink-connection`.
+        expected_calls=88,
         sites=1,
     ),
     ("tan/commands/west_forward_cmd.py", "_run_forward"): dict(

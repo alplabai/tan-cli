@@ -146,7 +146,8 @@ import typer
 
 from tan.commands.build.llvm_sdk import resolve_llvm_sdk
 from tan.commands.build.toolchain import _is_toolchain_wreckage, _toolchain_store_scan_root
-from tan.commands.doctor_jlink import banner_version, find_commander, jlink_banner
+from tan.commands.doctor_jlink import (
+    banner_version, connection_verdict, find_commander, jlink_banner)
 from tan.commands.sdk_cmd import (
     NO_SDK_NEXT_STEPS,
     global_default_pointer_fix_hint,
@@ -4361,10 +4362,8 @@ def _collect(
     setools_source = (
         "$SETOOLS_DIR" if os.environ.get("SETOOLS_DIR") else "the manifest's flash_args.setools_dir"
     )
-    # The Commander `tan flash` would run for this project (tan-cli#1694).
-    jlink = find_commander(
-        str(Path(board_yaml).parent) if board_yaml is not None else workspace_root
-    )
+    project_dir = str(Path(board_yaml).parent) if board_yaml is not None else workspace_root
+    jlink = find_commander(project_dir)  # the one `tan flash` would run (tan-cli#1694)
     _add(
         setools_check(
             setools_dir,
@@ -4384,6 +4383,7 @@ def _collect(
         jlink.path or on_path("JLinkGDBServerCL"), jlink_version, resolved_device, device_source,
         jlink.problem, jlink.note,
     ))
+    _add(Check("jlinkConnection", *connection_verdict(jlink, project_dir), scope="host"))
 
     # tan-cli#294 finding 5: LAST, mirroring `assemble_doctor_report`'s own
     # placement -- traces a report back to the SDK checkout that produced it.

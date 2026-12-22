@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The one place that runs J-Link sessions, for the commands that moved here
-(tan-cli#1693): `tan probe` and `tan reset` today.
+(tan-cli#1693): `tan probe`, `tan reset` and `tan doctor` today.
 
 `JlinkRunner` runs one `Job` after the other for one command: it checks the selected probe
 before each attempt, starts J-Link (`tan.commands.jlink_process`), checks that the session

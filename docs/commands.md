@@ -300,8 +300,13 @@ the "no J-Link binary found" message name it; use `--jlink` or `TAN_JLINK` to ru
 anyway. A wrapper script on `PATH` is accepted when it is named `JLinkExe`, or `JLink`
 in exactly this spelling.
 
-`tan doctor` starts Commander only to read its version. It switches the automatic probe
-firmware update off first and opens no probe.
+`tan doctor` starts Commander to read its version and to test the connection to the board
+(the `jlinkConnection` check). It switches the automatic probe firmware update off first.
+The test opens the probe and reads the target voltage and the chip's SW-DP ID, as
+`tan probe identify` does: no connect to a core, no halt, no reset, no write. When the
+project's build has a `jlink_serial` or an `expect_dpidr`, that probe is used and the ID is
+compared. No probe, no power, a busy probe or another chip is a warning. With several
+probes connected, tan lists them and tests none. The core and the console are not tested.
 
 ## Choosing an SDK
 
