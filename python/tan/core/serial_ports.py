@@ -15,8 +15,6 @@ from typing import NamedTuple
 #: its UART pins are wired, so it is listed but never chosen.
 SEGGER_VID = 0x1366
 
-_RERUN = "Run the same command with the port you want, for example `tan monitor --port {}`."
-
 
 class SerialPort(NamedTuple):
     """The `ListPortInfo` facts tan uses. `vid` is `None` for a port that is
@@ -83,7 +81,8 @@ def choose_port(ports: list[SerialPort]) -> Choice:
             f"tan found {len(candidates)} USB serial ports and cannot tell which one is "
             "the board's console",
             candidates + probes,
-            _RERUN.format(candidates[0].device),
+            # No port of the list as an example: it could be another board's.
+            "Run the same command again with `--port` and the name of your board's port.",
         )
     if probes:
         return _refusal(
@@ -91,14 +90,14 @@ def choose_port(ports: list[SerialPort]) -> Choice:
             "wired to the board's console",
             probes,
             "Connect the board's USB console cable, or, if the board's UART is wired to the "
-            f"probe, run `tan monitor --port {probes[0].device}`.",
+            "probe, run the same command again with `--port` and the name of the probe's port.",
         )
     if ports:
         return _refusal(
             "no USB serial port was found, only ports without USB data",
             ports,
-            "Connect the board's USB console cable, or, if one of these is the console, name "
-            f"it, for example `tan monitor --port {ports[0].device}`.",
+            "Connect the board's USB console cable, or, if one of these is the console, run the "
+            "same command again with `--port` and its name.",
         )
     return Choice(
         None,

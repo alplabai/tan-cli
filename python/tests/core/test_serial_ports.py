@@ -40,14 +40,17 @@ def test_two_uarts_of_one_chip_are_listed_and_not_chosen_by_number():
     assert "found 2 USB serial ports" in message
     assert "\n  /dev/ttyUSB0 (Quad UART, USB 0403:6011, location 3-4:1.0)" in message
     assert "\n  /dev/ttyUSB1 (Quad UART, USB 0403:6011, location 3-4:1.1)" in message
-    assert "`tan monitor --port /dev/ttyUSB0`" in message
+    # The next step names no port: the first of the list can be another board's.
+    step = message.splitlines()[-1]
+    assert "`--port`" in step and "ttyUSB" not in step
 
 
 def test_only_built_in_ports_are_named_but_not_used():
     port, message = choose_port([COM1, TTYS0])
     assert port is None
     assert "\n  COM1 (Communications Port (COM1))\n  /dev/ttyS0\n" in message
-    assert "`tan monitor --port COM1`" in message
+    step = message.splitlines()[-1]
+    assert "`--port`" in step and "COM1" not in step
 
 
 def test_a_debug_probe_port_alone_is_not_chosen():
