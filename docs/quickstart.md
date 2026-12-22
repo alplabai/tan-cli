@@ -110,7 +110,7 @@ What those commands do:
    ```
 
    This command does not check the download against the alp-sdk pin;
-   `tan bootstrap` does. On a minimal Linux host this also
+   `tan bootstrap` does. On a minimal Linux host the manual command also
    needs `file` on PATH (Debian/Ubuntu: `sudo apt-get install -y file`);
    without it the SDK's own host-tools step fails with "Host tools installation failed" and names nothing. alp-sdk's `metadata/bootstrap.json`
    (`manualInstallHints.posix.note[2]`) calls a missing `file` "WARN-only, not
