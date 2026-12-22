@@ -117,6 +117,7 @@ _PARITY_JOBS = (
     "python-tests-shard",
     "python-tests",
     "notify-planner-drift",
+    "vela-real-model",
     "release-sdk-parity",
 )
 

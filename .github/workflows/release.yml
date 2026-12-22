@@ -284,8 +284,8 @@ jobs:
   # see parity.yml's `workflow_call:` comment.
   #
   # tan-cli#889: this call is ALSO where `release-sdk-parity` lives (it rides
-  # inside parity.yml, gated `if: inputs.python_only`, so it never runs on a
-  # `pull_request`/`push`/`merge_group`/`repository_dispatch` -- only here).
+  # inside parity.yml and runs only here and on a `release/v*` pull request,
+  # where it finds the same failure before the tag -- tan-cli#1688).
   # Every other job this workflow reaches measures `tan/planner/` against
   # `PINNED_SDK_TAG` -- a dev-tracking pin, re-bumped by hand whenever alp-sdk's
   # contract surface moves, not "whatever alp-sdk has most recently

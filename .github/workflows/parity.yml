@@ -598,26 +598,12 @@ env:
   # value; it cannot resolve a tag to a commit without a checkout or network
   # access, so a state it cannot verify is treated as drifted.
   #
-  # OWED MOVE, STILL NOT MAKEABLE (tan-cli#791). `python-tests-shard` below
-  # binds `ALP_SDK_ROOT` to THIS tag, so this is the pin the relocated model
-  # engine is measured against -- and none of the three bumps above carry
-  # ADR-0028's artefacts; they moved this pin for reasons unrelated to the
-  # model-engine relocation. This checkout still predates every artefact
-  # ADR-0028 publishes on the alp-sdk side: `npu_toolchain.vela` in
-  # `metadata/socs/**` (alp-sdk `fff41087`), the `metadata/npu_ops/**`
-  # op-support tables, the deletion of `scripts/alp_model/` with the C
-  # fixtures regenerated to name the relocated generator (`ab6968e2`), and
-  # the public `tests/fixtures/models/person_detect_int8.tflite` real-model
-  # fixture (`4fd5fab5`). All four land together in alplabai/alp-sdk#1470,
-  # which is still OPEN, so there is no post-merge SHA to move this to yet.
-  # Until there is, twelve tests under `python/tests/model/` SKIP here rather
-  # than fail, each naming the one artefact it is missing
-  # (`python/tests/conftest.py`'s capability predicates). Move this -- in the
-  # same change as `ci.yml`'s `sdk_parity` `ref:` and both freshness pins, as
-  # always -- onto an alp-sdk commit carrying `npu_toolchain.vela`, in the
-  # SAME merge window as alp-sdk#1470. A pin left behind after #1470 merges
-  # leaves the whole relocated model engine unmeasured while these shards
-  # still report green.
+  # The move tan-cli#791 asked for is done: alp-sdk#1470 merged on 2026-09-25,
+  # and the pin now carries `npu_toolchain.vela` and the `metadata/npu_ops/**`
+  # tables. Two parts of ADR-0028 did not land with it: `scripts/alp_model/`
+  # is still in alp-sdk, so two tests in `python/tests/model/test_package.py`
+  # still skip, and `person_detect_int8.tflite` was never added (tan-cli#1682;
+  # the `vela-real-model` job below downloads it instead).
   #
   # `eb96112b` -> `722320a1` (tan-cli#996/#1001, the recovered planner
   # re-sync hand-port): moved together with `test_planner_relocation_
@@ -1672,7 +1658,8 @@ jobs:
       # `!inputs.python_only` block below and carrying no such condition of
       # its own. The gate it covers, `kconfig_fixture_parity.py`, runs in TWO
       # jobs: the `python_only`-skipped step below, and `release-sdk-parity`,
-      # which runs ONLY under `if: ${{ inputs.python_only }}` -- so gating
+      # which runs for a release tag (`inputs.python_only`) and for a pull
+      # request from a `release/v*` branch (tan-cli#1688) -- so gating
       # this self-test the way that block is gated would switch it off on
       # exactly the run where the gate is release-blocking. Needs no alp-sdk
       # checkout (it builds its own temp trees) and costs under a second, so
@@ -3154,19 +3141,10 @@ jobs:
           # ci.yml's bare `pip install -e ./python` (that shape is load-bearing
           # for test_declared_dependencies.py -- see ci.yml's own comment). This
           # job binds ALP_SDK_ROOT, so it is where tests/model/test_tensorio.py's
-          # tflite parse path AND tests/model/test_vela_yolo_internal.py's real
-          # Ethos-U/Vela compile of the public person_detect_int8.tflite fixture
-          # (alp-sdk#1470) WILL get exercised instead of perpetually skipping --
-          # once that PR merges. It has not: measured 2026-09-01, #1470 is OPEN
-          # and CONFLICTING, and `tests/fixtures/models/` both on alp-sdk `dev`
-          # and at this workflow's own PINNED_SDK_TAG carries only
-          # gen_tiny_model.py, gen_tiny_onnx.py, tiny_cnn.onnx and
-          # tiny_int8.tflite -- the 712-byte toy test_vela_yolo_internal.py
-          # deliberately refuses. So the vela leg installed here still SKIPS in
-          # every tan CI run today; installing the toolchain is necessary, not
-          # sufficient. (tan-cli#785. The earlier `alp-sdk#1471` here was the
-          # wrong PR -- that one is the bootstrap prerequisites.install.linux
-          # re-key, merged 2026-08-15.) `ethos-u-vela` ships cp312 wheels for
+          # tflite parse path and the vela tests on the tiny fixture run.
+          # tests/model/test_vela_yolo_internal.py still SKIPS here: it needs a
+          # real model, which the `vela-real-model` job below downloads
+          # (tan-cli#1682). `ethos-u-vela` ships cp312 wheels for
           # exactly this job's OS matrix (manylinux x86_64, win_amd64, macosx
           # arm64) at ~2 MB and is Apache-2.0 -- verified before adding it, not
           # assumed. DEEPX's `dxcom` and DRP-AI's TVM stay license-gated vendor
@@ -3570,6 +3548,40 @@ jobs:
             echo "::notice::filed a new drift-tracking issue"
           fi
 
+  # tan-cli#1682: compile a real int8 model with Vela for the two Ethos-U
+  # configurations of the Ensemble E8. The shards above install vela too, but
+  # alp-sdk ships only a 1-operator toy, so this proof skipped in every run.
+  # Setting TAN_REAL_INT8_MODEL turns every skip in that file into a failure.
+  # No `if:`, so a release tag runs it too, through release.yml's
+  # `python-gates`.
+  vela-real-model:
+    name: "model -- real int8 compile with vela"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: checkout tan-cli
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Same rule as every other job in this file -- see seam1's comment.
+          ref: ${{ github.event_name == 'repository_dispatch' && 'dev' || '' }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: install tan-cli[model-compile] + pytest
+        run: python -m pip install --quiet -e "./python[model-compile]" pytest
+
+      - name: download the model (pinned revision and sha256)
+        run: python python/scripts/fetch_person_detect_model.py "${RUNNER_TEMP}/person_detect_int8.tflite"
+
+      - name: compile it for ethos-u85-256 and ethos-u55-256
+        working-directory: python
+        run: |
+          TAN_REAL_INT8_MODEL="${RUNNER_TEMP}/person_detect_int8.tflite" \
+            python -m pytest -v tests/model/test_vela_yolo_internal.py
+
   # ---------------------------------------------------------------------------
   # tan-cli#889: every OTHER leg in this workflow measures tan against
   # `PINNED_SDK_TAG` (a dev-tracking ref, hand-bumped whenever alp-sdk's
@@ -3596,13 +3608,16 @@ jobs:
   # it fires AFTER gets to publish.
   #
   # This job closes that gap for the release path ONLY, without touching
-  # what a `pull_request`/`push`/`merge_group`/`repository_dispatch` run
-  # measures (ground rule: do not silently change non-release coverage).
-  # `if: inputs.python_only` is exactly "this workflow was called by
-  # release.yml's `python-gates` job" -- that input is `true` in no other
-  # caller (grep this repo's workflows for `python_only:` -- release.yml is
-  # the only hit), so this job is a no-op on every trigger except a version
-  # tag push.
+  # what any other run measures (ground rule: do not silently change
+  # non-release coverage). It runs in exactly two cases:
+  #   - `inputs.python_only`: release.yml's `python-gates` job called this
+  #     workflow for a version tag push. No other caller sets that input.
+  #   - a `pull_request` from a `release/v*` branch (tan-cli#1688). A tag
+  #     cannot be moved once pushed, so a release that cannot pass has to fail
+  #     before the tag: `v0.9.0-rc3` was tagged, failed here and published
+  #     nothing. `github.head_ref` is empty on every other event.
+  # The check is not a required context, so read it before merging a release
+  # PR. Re-run it before the tag if alp-sdk published in between.
   #
   # It resolves the alp-sdk ref itself, at release time, from alp-sdk's own
   # GitHub Releases API (`releases/latest` -- GitHub's own notion of "latest
@@ -3640,7 +3655,7 @@ jobs:
   # three-way) tells those two apart instead of failing on both.
   release-sdk-parity:
     name: "release -- parity vs published alp-sdk"
-    if: ${{ inputs.python_only }}
+    if: ${{ inputs.python_only || startsWith(github.head_ref, 'release/v') }}
     runs-on: ubuntu-latest
     # 45, matching `python-tests-shard`'s `parity, whole` leg (that job's own
     # comment records why 30 was rejected for this exact suite) -- NOT the
@@ -3679,7 +3694,7 @@ jobs:
       # the PR under review", because it runs on a `schedule`/`workflow_
       # dispatch`, disconnected from any specific tan tag. This job is
       # different in the one way that matters for that reasoning: it runs
-      # ONLY on `python_only: true` (a version-tag push, i.e. the moment a
+      # ONLY for a version-tag push or a `release/v*` PR (i.e. when a
       # specific tan release is being cut), so its question is not "is main
       # compatible with whatever alp-sdk ships next" but "does the artifact
       # about to be published under THIS tag still match the alp-sdk a
@@ -3694,14 +3709,27 @@ jobs:
       # tan rc cut on an alp-sdk rc floor is measured against the previous
       # stable alp-sdk and reds by construction. A stable tan tag keeps
       # `releases/latest`, unchanged. `/releases` lists newest-created first.
+      #
+      # On a release PR there is no tag yet and `github.ref_name` is
+      # `<number>/merge`, so the tag is taken from `TAN_VERSION`, which
+      # release.yml requires the pushed tag to equal. Not from the branch name:
+      # `release/v0.9.0-prep` would read as a pre-release.
       - name: resolve latest published alp-sdk release
         id: alp_sdk_release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAN_TAG: ${{ github.ref_name }}
+          TAN_TAG: ${{ github.event_name != 'pull_request' && github.ref_name || '' }}
         run: |
           set -euo pipefail
+          if [ -z "${TAN_TAG}" ]; then
+            version=$(sed -nE 's/^TAN_VERSION = "([^"]+)".*/\1/p' python/tan/version.py)
+            if [ -z "${version}" ]; then
+              echo "::error::no TAN_VERSION found in python/tan/version.py"
+              exit 1
+            fi
+            TAN_TAG="v${version}"
+          fi
           case "${TAN_TAG}" in
             *-*)
               tag=$(gh api 'repos/alplabai/alp-sdk/releases?per_page=30' \
