@@ -1,7 +1,7 @@
 THE FROZEN alp-sdk PLANNER ORACLE (tan-cli#509)
 ===============================================
 
-alp-sdk ref   023002f0b598abf42b06930542cc3dd4ba719a5b
+alp-sdk ref   f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0
 boards        105
 emits         735  (0 of them error-contract, captured as .error)
 bytes         3,123,119
@@ -22,7 +22,8 @@ the one above unless there is a reason to move -- and run, from `python/`:
 
 An exported tree (`git archive`) has no `.git`, so `--sdk-ref` is required
 there. The tool refuses to write if any emit still carries a host path, a
-timestamp or another volatile value after normalisation.
+timestamp or another volatile value after normalisation. If the fixture stays
+locked (a synced folder on Windows), see `docs/planner-resync.md` for `--out`.
 
 WHEN TO REGENERATE, AND WHAT THE DIFF MEANS. Whenever
 `tests/parity/test_planner_oracle_regression.py` goes red for a change you

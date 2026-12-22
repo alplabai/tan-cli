@@ -50,7 +50,7 @@ tan build
 tan flash
 ```
 
-`tan` builds one image per Zephyr core on the SoM: a core this `board.yaml` does not declare gets the SDK's idle `alp-stock-shim` image (on an E1M-AEN SoM, `m55_he` here, in `build/m55_he-zephyr/`); see [docs/heterogeneous-builds.md](https://github.com/alplabai/alp-sdk/blob/v0.19.0-rc1/docs/heterogeneous-builds.md).
+`tan` builds one image per Zephyr core on the SoM: a core this `board.yaml` does not declare gets the SDK's idle `alp-stock-shim` image (on an E1M-AEN SoM, `m55_he` here, in `build/m55_he-zephyr/`); see [docs/heterogeneous-builds.md](https://github.com/alplabai/alp-sdk/blob/v0.19.0-rc2/docs/heterogeneous-builds.md).
 
 ### Inside an SDK checkout (twister / CI)
 
@@ -76,13 +76,13 @@ one-line `som.sku` edit here.
      models/ is a child of this dir, not a sibling -- don't "fix" this. -->
 
 No model is shipped (stub + deterministic classifier/fallback). See
-[`models/README.md`](https://github.com/alplabai/alp-sdk/blob/v0.19.0-rc1/examples/ai/cold-chain-monitor/models/README.md) for the
+[`models/README.md`](https://github.com/alplabai/alp-sdk/blob/v0.19.0-rc2/examples/ai/cold-chain-monitor/models/README.md) for the
 autoencoder training recipe.
 
 ## Tests
 
 In the alp-sdk tree, unit tests live in
-[`tests/unit/cold_chain`](https://github.com/alplabai/alp-sdk/tree/v0.19.0-rc1/tests/unit/cold_chain) and run with:
+[`tests/unit/cold_chain`](https://github.com/alplabai/alp-sdk/tree/v0.19.0-rc2/tests/unit/cold_chain) and run with:
 
 ```
 twister -p native_sim/native/64 -T tests/unit/cold_chain

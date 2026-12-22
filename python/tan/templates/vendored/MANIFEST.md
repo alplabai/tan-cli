@@ -95,7 +95,14 @@ from an un-revendored SDK change.
   --sdk <7d58ef32>` is rc 0, **9/9** (template, sku) pairs PASS against this
   tree unchanged.
 
-- **Current vendor point (all templates):** **`023002f0b`**
+- **Current vendor point (all templates):** **`f35b289ba`**
+  (`f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0`, alp-sdk `v0.19.0-rc2`) — the tan-cli#1688 pin move.
+  Re-vendored by a 3-way merge per file (base = the old emit, theirs = the new emit, ours = the vendored
+  bytes with their deliberate edits): in all 19 changed files the emit differs only in the doc-link ref,
+  `v0.19.0-rc1` -> `v0.19.0-rc2`. The two `minimal` READMEs' `example_pointers` edit follows the same ref.
+  `scaffold_byte_parity.py --sdk <f35b289ba>` is rc 0, **10/10**. The pin moved in the same change as every
+  other pin site.
+- **Prior vendor point (all templates):** **`023002f0b`**
   (`023002f0b598abf42b06930542cc3dd4ba719a5b`, alp-sdk `dev`, alp-sdk#3226's merge) — the tan-cli#1650
   planner re-sync. No vendored byte changed: what moved in this range (`metadata/templates/board.yaml`'s
   build and PSA comments, `examples/connectivity/production-deployment`, `-Os` pins in a few AEN example
@@ -742,7 +749,7 @@ from an un-revendored SDK change.
     hand-edit that happens to match today is a copy that drifts tomorrow;
     the point of this tree is that it is generated.
 - Repo: `alplabai/alp-sdk`
-- Ref: `v0.19.0-rc1` — the ref every shipped doc link in this tree pins, and the
+- Ref: `v0.19.0-rc2` — the ref every shipped doc link in this tree pins, and the
   one `tests/core/test_template_integrity.py` reads off THIS line to check
   them against. It is the emit's OWN rendered ref rather than a hand-edit:
   the emit renders the link ref from the SDK's `VERSION` (dropping any
@@ -756,14 +763,14 @@ from an un-revendored SDK change.
   itself tagged `v0.16.0`, so the guard finds it and renders the version link
   instead of degrading to `main`. See the `eb96112b` bullet above for the
   full re-vendor.
-- Commit: **`023002f0b`** (alp-sdk `dev`, full sha
-  `023002f0b598abf42b06930542cc3dd4ba719a5b`) — the checkout the emit was RUN
+- Commit: **`f35b289ba`** (alp-sdk `v0.19.0-rc2`, full sha
+  `f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0`) — the checkout the emit was RUN
   against, matching the "Current vendor point" bullet above, asserted equal
   to it by
   `python/tests/core/test_template_integrity.py::
   test_the_manifest_states_one_vendor_point_not_two`.
 
-  This line used to say `0d2018149` (tan-cli#1634), and before that `94725ffb1` (tan-cli#1593), and before that `84132b98a` (tan-cli#1258), and before that `1d20103ba` (tan-cli#1487), and before that
+  This line used to say `023002f0b` (tan-cli#1650), and before that `0d2018149` (tan-cli#1634), and before that `94725ffb1` (tan-cli#1593), and before that `84132b98a` (tan-cli#1258), and before that `1d20103ba` (tan-cli#1487), and before that
   `5a612e24a` (tan-cli#1216), and before that
   `a5a137c7b` (tan-cli#1393), and before that
   `0dee99fb5` (tan-cli#1440), and before that
