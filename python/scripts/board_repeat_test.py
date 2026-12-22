@@ -41,8 +41,9 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPOSITORY / "python")]
 from board_repeat_judge import (  # noqa: E402
     FAILED, OK, WRAPPER_STARTS, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections,
-    ended_properly, file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_left_running, judge,
-    parse_envelope, read_image, read_ram_image, transcript_paths, without_serials, wrapper_repeats)
+    ended_properly, file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_is_native,
+    jlink_left_running, judge, parse_envelope, read_image, read_ram_image, transcript_paths,
+    without_serials, wrapper_repeats)
 from tan.core.jlink_session import Kind, command_limit_s, time_limit_s  # noqa: E402
 from tan.core.ram_run import apertures_for  # noqa: E402
 from tan.core.size import resolve_variant, sram_banks  # noqa: E402
@@ -85,10 +86,8 @@ MAX_STAGE_RETRIES = {"ram": 1, "flash": 0}
 
 EXIT_PASS, EXIT_FAIL, EXIT_INCOMPLETE, EXIT_PARTIAL = 0, 1, 2, 3
 
-#: With one of these set, tan may start a wrapper instead of JLinkExe itself.
-WRAPPER_ENV = ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE", "TAN_JLINK")
 #: Environment settings that change how tan connects or whether it writes.
-NOTED_ENV = (*WRAPPER_ENV, "ALP_FLASH_FORCE")
+NOTED_ENV = ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE", "TAN_JLINK", "ALP_FLASH_FORCE")
 
 #: tan refused because an option is missing: what to add.
 NEEDS_OPTION = {
@@ -621,8 +620,6 @@ class Test:
         self.args, self.tan, self.output, self.stop = args, tan, output, stop
         self.report = Report(planned={s: getattr(args, s) for s in args.stage})
         self.report.environment = [key for key in NOTED_ENV if os.environ.get(key)]
-        #: A wrapper around JLinkExe can repeat a session where tan cannot see it.
-        self.wrapped = any(os.environ.get(key) for key in WRAPPER_ENV)
         self.lock, self.flash = TestLock(), FlashRecord()
         self.images: dict[str, list[Any]] = {"ram": [], "flash": []}  # two of each, used in turn
         self.ram_files: dict[str, str | None] = {}  # path -> SHA-256 when it was checked
@@ -769,9 +766,12 @@ class Test:
         copies, texts = self._keep_transcripts(envelope, stem, since)
         facts = [jlink_facts(text) for text in texts]
         versions, firmware, serials = (set().union(*(f[n] for f in facts)) for n in range(3))
-        # A wrapper given with `--jlink` or found on `PATH` shows only by its line.
-        wrapped = self.wrapped or any(WRAPPER_STARTS in text for text in texts)
-        by_wrapper = wrapper_repeats(texts, envelope) if wrapped else 0
+        # A wrapper around JLinkExe can repeat a session where tan cannot see it.
+        native = jlink_is_native(envelope)
+        if native and not any(WRAPPER_STARTS in text for text in texts):
+            by_wrapper: int | None = 0
+        else:
+            by_wrapper = None if native is None else wrapper_repeats(texts, envelope)
         board: dict[str, Any] = board_ids(kind, envelope)
         same_serial = self._same_serial(board.pop("serial"), serials)
         changed = same_serial is False

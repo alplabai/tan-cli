@@ -200,11 +200,10 @@ hidden retries. When the line is missing in one call or does not fit what J-Link
 retries of that run are "not known". The rules for the line are in
 [What a wrapper prints](reset.md#what-a-wrapper-prints).
 
-The script expects the line in every run when `TAN_JLINK_WRAPPER`, `JLINK_RUN_PLACE` or `TAN_JLINK`
-is set, and in a run where at least one call printed it. `TAN_JLINK` can also name JLinkExe itself,
-which prints no such line. Then unset it and put the folder of JLinkExe on `PATH`, or the result is
-"incomplete". **The script cannot notice a wrapper that comes from `--jlink` or `PATH` and never
-prints the line.** Its repeats are then not counted.
+tan reports which program it started as JLinkExe. When that file is a script and not a compiled
+program, the board repeat test takes it for a wrapper. When tan does not name the file, or it cannot
+be read, the retries are "not known". **A compiled wrapper that never prints the line cannot be
+noticed**, and its repeats are not counted.
 
 **Which probe.** The script compares the probe's serial number over all runs. It takes the number
 from tan and from the `S/N:` line of the J-Link transcript. Where neither names a probe, the summary

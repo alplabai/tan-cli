@@ -21,6 +21,11 @@ NEEDED_SESSIONS = {"connections": ("identify",), "ram": ("ram-load", "read"),
 PROBE_CHECK = "probe check before "
 #: What a wrapper around JLinkExe prints once per call: how often it started J-Link in it.
 WRAPPER_STARTS = "TAN_JLINK_STARTS="
+#: How a compiled program begins: ELF, Windows, and macOS (thin and universal, 32 and 64 bits, both
+#: byte orders).
+NATIVE = (b"\x7fELF", b"MZ", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+          b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf",
+          b"\xbf\xba\xfe\xca")
 #: tan's own words for "a J-Link session was repeated".
 RETRY_CODES = {"probe.jlink-retried", "flash.ram-session-retried"}
 RETRY_LISTS = ("failedSessions", "retriedSessions", "preTargetCrashRetries")
@@ -139,6 +144,24 @@ def board_ids(kind: str, envelope: Any) -> dict[str, str | None]:
     if not found or any(f != found[0] for f in found):
         return {"chip": None, "serial": None, "usbPath": None}
     return found[0]
+
+
+def jlink_is_native(envelope: Any) -> bool | None:
+    """Whether the program that tan started as JLinkExe is a compiled one, so J-Link itself. A script
+    is a wrapper around it. `None` when tan does not name the program or it cannot be read."""
+    data = _dict(_dict(envelope).get("data"))
+    blocks = [b["jlink"] for b in (data, *(entries_of(envelope) or [])) if b.get("jlink") is not None]
+    starts = []
+    for block in blocks:
+        path = _match(r"(?s).+", _dict(block).get("binary"))
+        if path is None:
+            return None
+        try:
+            with open(path, "rb") as fh:  # the target of a link
+                starts.append(fh.read(4))
+        except (OSError, ValueError):
+            return None
+    return all(start.startswith(NATIVE) for start in starts) if starts else None
 
 
 def wrapper_repeats(texts: list[str], envelope: Any) -> int | None:

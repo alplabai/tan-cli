@@ -80,8 +80,10 @@ if case.get("retry"):
     attempts.insert(0, {**attempts[0], "outcome": "crashed-before-target", "returncode": -11})
     attempts[1]["attempt"] = 2
 data = {"connection": {"cause": None, "transcriptPath": log, "attempts": attempts}}
+named = [a[len("--jlink="):] for a in argv if a.startswith("--jlink=")]
+program = (named or [case.get("binary", os.path.join(here, "JLinkExe"))])[0]
 if stage == "connections":
-    data.update(verb="identify", identity={"dpidr": "0x4C013477"}, probe=probe)
+    data.update(verb="identify", identity={"dpidr": "0x4C013477"}, probe=probe, jlink={"binary": program})
 elif stage == "ram":
     elf, binary = (os.path.join(argv[1], "build", "zephyr" + end) for end in (".elf", ".bin"))
     data["entries"] = [
@@ -90,7 +92,7 @@ elif stage == "ram":
                  "loadAddress": "0x00000000", "size": os.path.getsize(binary)},
          "ramConsole": {"selected": "ram", "address": "0x20000BF0", "size": 16384, "result": None,
                         "text": "*** Booting ***\n%s\n" % os.path.basename(argv[1])},
-         "jlink": {"dpidr": "0x4C013477", "transcriptPath": log}},
+         "jlink": {"binary": program, "dpidr": "0x4C013477", "transcriptPath": log}},
         {"id": "m55_hp", "status": "skipped"}]
 else:
     writes, regions = [], []
@@ -104,7 +106,8 @@ else:
     entry = {"id": "m55_he", "status": "ok", "method": "alif_mram_jlink", "probe": probe,
              "plan": {"writes": writes, "atoc": {"address": "0x8057F5B0", "signedByTan": False}},
              "jlink": {} if preview else {
-                 "dpidr": "0x4C013477", "transcriptPath": log, "verification": "readback-verified",
+                 "binary": program, "dpidr": "0x4C013477", "transcriptPath": log,
+                 "verification": "readback-verified",
                  "readback": {"performed": True, "ok": True, "regions": regions},
                  "freshReadback": {"state": "verified"}, "reset": "pin-reset"}}
     data["entries"] = [entry, {"id": "helper", "status": "skipped"}]
@@ -171,6 +174,7 @@ def _bench(tmp_path: Path, **plan) -> Path:
         build.mkdir(parents=True)
         (build / "zephyr.elf").write_bytes(_elf())
         (build / "zephyr.bin").write_bytes(b"\0" * 64 + name.encode() + b"\n\0")
+    (folder / "JLinkExe").write_bytes(b"\x7fELF")  # J-Link itself, never started
     (folder / "fake.py").write_text(FAKE, encoding="utf-8")
     (folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
     for name in ("ram-a", "ram-b", "a", "b"):
@@ -450,7 +454,13 @@ def _call(starts: str = "TAN_JLINK_STARTS=1\n", banners: int = 1) -> str:
             + "SEGGER J-Link Commander V9.74 (Compiled x)\n" * banners + f"\n## stderr\n{starts}\n")
 
 
-@pytest.mark.parametrize("name", ["TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE", "TAN_JLINK"])
+def _wrapper(tmp_path: Path) -> str:
+    path = tmp_path / "farm" / "JLinkExe"
+    path.parent.mkdir()
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    return str(path)
+
+
 @pytest.mark.parametrize("change, code, retries", [
     ({"calls": _call()}, 3, 0),
     ({"calls": _call("TAN_JLINK_STARTS=2\n", 2)}, 3, 1),
@@ -461,9 +471,8 @@ def _call(starts: str = "TAN_JLINK_STARTS=1\n", banners: int = 1) -> str:
     ({"calls": _call("")}, 2, None),
     ({}, 2, None),
 ])
-def test_repeats_by_a_wrapper(tmp_path, monkeypatch, name, change, code, retries):
-    monkeypatch.setenv(name, "x")
-    good = {"calls": _call()}
+def test_repeats_by_a_wrapper(tmp_path, change, code, retries):
+    good = {"calls": _call(), "binary": _wrapper(tmp_path)}
     tan = _bench(tmp_path, connections=good, connections2={**good, "calls": "", **change})
     got, record, _ = _run(tan, "--stage", "connections")
     assert got == code and _of(record, "connections")[0]["retries"] == retries
@@ -471,8 +480,26 @@ def test_repeats_by_a_wrapper(tmp_path, monkeypatch, name, change, code, retries
     assert unknown == (retries is None)
 
 
-def test_the_line_of_a_wrapper_counts_without_any_setting(tmp_path):
-    """A wrapper can also come from `--jlink` or `PATH`, which the script does not see."""
+@pytest.mark.parametrize("option", [True, False], ids=["--jlink", "PATH"])
+@pytest.mark.parametrize("stage", ["connections", "ram", "flash"])
+def test_a_wrapper_that_never_prints_its_line_is_no_pass(tmp_path, stage, option):
+    """Three starts in one call and no line."""
+    wrapper, case = _wrapper(tmp_path), {"calls": _call("", 3)}
+    tan = _bench(tmp_path, **{stage: case if option else {**case, "binary": wrapper}})
+    extra = [f"--{stage}-arg=--jlink={wrapper}"] if option else []
+    code, record, _ = _run(tan, "--stage", stage, "--write-flash", *extra)
+    assert code == 2 and {r["retries"] for r in _of(record, stage)} == {None}
+
+
+def test_a_setting_that_names_jlink_itself_asks_for_no_line(tmp_path, monkeypatch):
+    tan = _bench(tmp_path)
+    for name in ("TAN_JLINK", "TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE"):
+        monkeypatch.setenv(name, str(tan.parent / "JLinkExe"))
+    code, record, _ = _run(tan, "--stage", "connections")
+    assert code == 3 and {r["retries"] for r in record["runs"]} == {0}
+
+
+def test_the_line_counts_also_from_a_native_program(tmp_path):
     plan = {"connections": {"calls": _call("TAN_JLINK_STARTS=3\n")}}
     code, record, _ = _run(_bench(tmp_path, **plan), "--stage", "connections")
     assert code == 1 and {r["retries"] for r in record["runs"]} == {2}

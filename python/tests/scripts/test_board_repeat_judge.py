@@ -141,6 +141,42 @@ def test_the_line_of_a_wrapper(calls, sessions, expected):
     assert brt.wrapper_repeats([text], envelope) == expected
 
 
+@pytest.mark.parametrize("start, expected", [
+    (b"\x7fELF\x02\x01", True), (b"MZ\x90\x00", True),
+    *((bytes.fromhex(magic) + b"\0\0", True) for magic in (
+        "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")),
+    (b"#!/bin/sh\n", False), (b"@echo off\r\n", False), (b"\x7fEL", False), (b"", False),
+    (None, None),  # no such file
+])
+def test_which_program_is_jlink_itself(tmp_path, start, expected):
+    path = tmp_path / "JLinkExe"
+    if start is not None:
+        path.write_bytes(start)
+    block = {"jlink": {"binary": str(path)}}
+    assert brt.jlink_is_native({"data": block}) is expected
+    assert brt.jlink_is_native({"data": {"entries": [block, {"status": "skipped"}]}}) is expected
+
+
+@pytest.mark.parametrize("data", [
+    {}, {"jlink": {}}, {"jlink": {"binary": None}}, {"jlink": {"binary": ""}}, {"jlink": {"binary": "a\0b"}},
+    {"jlink": {"binary": 0}}, {"jlink": "odd"}, {"entries": [{"jlink": {"binary": "."}}]},
+])
+def test_a_program_that_tan_does_not_name_is_not_known(data):
+    assert brt.jlink_is_native({"data": data}) is None
+
+
+def test_a_link_to_a_wrapper_is_a_wrapper(tmp_path):
+    (tmp_path / "wrapper").write_text("#!/bin/sh\n")
+    (tmp_path / "JLinkExe").write_bytes(b"\x7fELF")
+    try:
+        (tmp_path / "link").symlink_to(tmp_path / "wrapper")
+    except OSError:
+        pytest.skip("this user may not make links")
+    blocks = [{"jlink": {"binary": str(tmp_path / name)}} for name in ("JLinkExe", "link")]
+    assert brt.jlink_is_native({"data": blocks[1]}) is False
+    assert brt.jlink_is_native({"data": {"entries": blocks}}) is False
+
+
 # ── odd input ───────────────────────────────────────────────────────────────
 
 ODD = [None, True, 0, -1, 1.5, "", "x", [], [1], [[]], {}, {"a": 1}, [{}], [None]]
