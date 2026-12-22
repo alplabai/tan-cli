@@ -67,6 +67,61 @@ def test_an_unresolved_manifest_part_is_not_assumed_to_be_an_e8(env, monkeypatch
     assert "--sdk-root" in issues[0].message and "--build-root" not in issues[0].message
 
 
+def _with_silicon(env, silicon, **kw):
+    """`_manifest`, with `hw_info.silicon` as `tan build` writes it."""
+    root = _manifest(env, **kw)
+    path = env / "build" / "system-manifest.yaml"
+    text = path.read_text(encoding="utf-8").replace(
+        "hw_info: {sku: S}", f"hw_info: {{sku: S, silicon: '{silicon}'}}")
+    path.write_text(text, encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("core,address", [("m55_he", "0x00300000"), ("m55_hp", "0x00200000")])
+def test_without_an_sdk_the_manifests_silicon_pins_the_core(env, monkeypatch, core, address):
+    """tan-cli#1679: no alp-sdk root, but the build manifest names the chip."""
+    jl = ScanLandsOnHp(monkeypatch)
+    root = _with_silicon(env, "alif:ensemble:e8", slices=[(core, "{expect_dpidr: '0x4C013477'}")])
+    for verb, args in (("read", ("0x20000000", "1")), ("identify", (None, None))):
+        rc, data, issues, _ = _run(env, verb, *args, core=core, build_root=root,
+                                   attach=verb == "identify")
+        assert rc == 0, issues
+        assert data["apPin"] == {
+            "address": address, "source": "silicon", "silicon": "alif:ensemble:e8"}
+    assert all(f"Addr={address}" in s for s in jl.probe_scripts() if "connect" in s.split())
+    _rc, data, issues, _ = _run(env, "regs", core=core, build_root=root)
+    assert "probe.part-unresolved" not in codes(issues) and data["apPin"]["address"] == address
+
+
+def test_a_manifest_part_that_is_not_an_e8_keeps_the_scan(env, monkeypatch):
+    jl = FakeJlink(monkeypatch)
+    _rc, data, _i, _l = _run(env, "read", "0x20000000", "1", core="m55_he",
+                             build_root=_with_silicon(env, "alif:ensemble:e4"))
+    assert data["apPin"] == {"address": None, "source": "scan", "silicon": "alif:ensemble:e4"}
+    assert not any("CORESIGHT" in s for s in jl.probe_scripts())
+
+
+@pytest.mark.parametrize("verb,args", [("read", ("0x20000000", "1")), ("regs", (None, None)),
+                                       ("identify", (None, None))])
+def test_a_manifest_and_an_sdk_that_name_different_parts_are_refused(env, monkeypatch, verb, args):
+    _e8_sdk(env, monkeypatch, "alif:ensemble:e4")
+    jl = FakeJlink(monkeypatch)
+    rc, _d, issues, _ = _run(env, verb, *args, core="m55_he",
+                             build_root=_with_silicon(env, "alif:ensemble:e8"))
+    assert rc == 1 and codes(issues) == ["probe.part-conflict"] and jl.scripts == []
+    for text in ("alif:ensemble:e8", "alif:ensemble:e4", "hw_info.silicon", "--sdk-root"):
+        assert text in issues[0].message
+
+
+def test_manifest_part_rule():
+    e8, e4 = "alif:ensemble:e8", "alif:ensemble:e4"
+    assert pp.manifest_part("S", None, e8) == pp.manifest_part("S", e8, None) == e8
+    assert pp.manifest_part("S", e8, e8) == e8
+    assert pp.manifest_part("S", None, None) is None and pp.manifest_part("S", None, "") is None
+    with pytest.raises(pp.PartConflict):
+        pp.manifest_part("S", e4, e8)
+
+
 def test_read_on_the_hp_with_no_manifest_pins_the_hp_ap_after_the_dp_gate(env, monkeypatch):
     jl = ScanLandsOnHp(monkeypatch)
     rc, data, issues, _ = _run(env, "read", "0x20000000", "1", core="m55_hp")

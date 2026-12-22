@@ -199,6 +199,23 @@ def itcm_skip_reason(core: str | None, selected_id: str | None, verdict: str) ->
             "so the HE-window read was not sent")
 
 
+class PartConflict(ValueError):
+    """The manifest's part and the one alp-sdk gives for its SKU are different."""
+
+
+def manifest_part(sku: str, from_sdk: str | None, from_manifest: str | None) -> str | None:
+    """The part of a manifest (tan-cli#1679): what alp-sdk's metadata says for its SKU, else
+    the manifest's own `hw_info.silicon`; `None` when neither names one. Raises
+    `PartConflict` when both do and they differ."""
+    if from_sdk and from_manifest and from_sdk != from_manifest:
+        raise PartConflict(
+            f"the build manifest says {sku or 'this board'} carries {from_manifest} "
+            f"(hw_info.silicon), but the alp-sdk metadata says {from_sdk}; tan does not pick "
+            "one. Rebuild, or pass --sdk-root <the alp-sdk checkout this image was built with>"
+        )
+    return from_sdk or from_manifest or None
+
+
 def ap_pin(
     core: str | None, silicon: str | None, manifest_present: bool
 ) -> tuple[int | None, str | None]:
@@ -206,8 +223,9 @@ def ap_pin(
 
     * a manifest whose part resolves to the E8: that core's AP, source `silicon`;
     * a manifest whose part resolves to anything else: J-Link's scan, source `scan`;
-    * a manifest whose SKU tan could not resolve (no SDK, no SKU): NO pin, source
-      `part-unresolved` -- tan does not assume an E8 for a part a manifest names;
+    * a manifest whose part tan could not resolve (`manifest_part`: no alp-sdk metadata for
+      its SKU and no `hw_info.silicon`): NO pin, source `part-unresolved` -- tan does not
+      assume an E8 for a part a manifest names;
     * NO manifest: the core names are the Ensemble's, so the core alone picks the E8 AP,
       source `core-name`. The command gates that pin on the DP-level SW-DP read
       (`needs_dp_gate`) before any `connect`.
@@ -237,9 +255,9 @@ def pin_hint(source: str | None) -> str:
                 "for this core name -- pass --build-root <the build root of this board's "
                 "image> so the part comes from its manifest")
     if source == "part-unresolved":
-        return ("; the manifest names a SKU tan could not resolve to a part (no alp-sdk "
-                "metadata found), so no access port was pinned -- pass --sdk-root <alp-sdk "
-                "checkout>")
+        return ("; the manifest has no hw_info.silicon and names a SKU tan could not resolve "
+                "to a part (no alp-sdk metadata found), so no access port was pinned -- pass "
+                "--sdk-root <alp-sdk checkout>, or rebuild")
     return ""
 
 

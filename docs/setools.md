@@ -724,12 +724,16 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path <bus-po
   (`identify --attach`, `read`, `regs`) with a claimed core (`--core`, else the manifest's
   selected slice), tan pins that core's Ensemble E8 AHB-AP before `connect`: M55-HE
   `0x00300000`, M55-HP `0x00200000`. `data.apPin` is `{address, source, silicon}`:
-  * `source: "silicon"` -- the manifest's part resolves to `alif:ensemble:e8`: pinned.
+  * `source: "silicon"` -- the manifest's part resolves to `alif:ensemble:e8`: pinned. The
+    part comes from the alp-sdk metadata for the manifest's SKU, else from the manifest's own
+    `hw_info.silicon`, so no alp-sdk checkout is needed (tan-cli#1679). If both name a part
+    and they differ, tan refuses with `probe.part-conflict` before any spawn.
   * `source: "core-name"` -- there is **no** manifest: the core names are the Ensemble's,
     so the core alone picks the E8 AP. If it still lands on the other core, the
     `probe.core-mismatch` message names `--build-root`.
-  * `source: "part-unresolved"` -- a manifest names a SKU tan cannot resolve (no alp-sdk
-    metadata found, `--sdk-root` names one): **no** pin, tan does not assume an E8. The
+  * `source: "part-unresolved"` -- a manifest has no `hw_info.silicon` and names a SKU tan
+    cannot resolve (no alp-sdk metadata found, `--sdk-root` names one): **no** pin, tan does
+    not assume an E8. The
     `probe.core-mismatch` message names `--sdk-root`, and `regs` refuses
     (`probe.part-unresolved`) before any spawn.
   * `source: "scan"` -- a known other part: J-Link's own scan, `address: null`.

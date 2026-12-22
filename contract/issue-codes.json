@@ -4179,7 +4179,15 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose SKU tan could not resolve to a part (no alp-sdk metadata found, or no SKU). tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose part tan could not resolve: no alp-sdk metadata for its SKU and, since tan-cli#1679, no `hw_info.silicon` in the manifest either. tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.part-conflict",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "Added closing tan-cli#1679. EMISSION CONDITION: any `tan probe` verb with a claimed core (`--core`, else the manifest's selected slice) whose build manifest names one part in `hw_info.silicon` while the alp-sdk metadata found for the manifest's SKU names another. The part decides which access port tan pins, so tan does not pick one. The message names both parts and the fix (rebuild, or `--sdk-root`). Refused before any J-Link spawn. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.left-halted",

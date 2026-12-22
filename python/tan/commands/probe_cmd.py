@@ -108,12 +108,15 @@ def _arg_issue(err: pp.ProbeArgError) -> Issue:
     return Issue("probe.bad-argument", "error", str(err))
 
 
-def _load_slices(build_root: str) -> tuple[list[tuple[str, dict]], bool, Issue | None, str]:
-    """`(slices, manifest present, warning, sku)`. An existing but unusable manifest is a
-    `probe.manifest-unusable` warning: the comparison it would have armed is skipped."""
+def _load_slices(
+    build_root: str,
+) -> tuple[list[tuple[str, dict]], bool, Issue | None, tuple[str, str | None]]:
+    """`(slices, manifest present, warning, (sku, hw_info.silicon))`. An existing but unusable
+    manifest is a `probe.manifest-unusable` warning: the comparison it would have armed is
+    skipped."""
     path = find_manifest(build_root, fc._is_file)
     if not fc._is_file(path):
-        return [], False, None, ""
+        return [], False, None, ("", None)
     try:
         manifest = parse_system_manifest(fc._read(path))
     except Exception as err:  # noqa: BLE001 -- a broken manifest only loses the comparison
@@ -121,8 +124,9 @@ def _load_slices(build_root: str) -> tuple[list[tuple[str, dict]], bool, Issue |
             "probe.manifest-unusable", "warning",
             f"{path} exists but is not usable ({type(err).__name__}: {err}); the expect_dpidr "
             "comparison and the manifest's probe settings were skipped",
-        ), ""
-    return [(sl.core_id, sl.flash_args) for sl in manifest.slices], True, None, manifest.sku
+        ), ("", None)
+    slices = [(sl.core_id, sl.flash_args) for sl in manifest.slices]
+    return slices, True, None, (manifest.sku, manifest.silicon)
 
 
 def _attach_params(
@@ -143,26 +147,36 @@ def _attach_params(
     return pp.make_preamble(serial, speed, device, ap_addr), speed, fa_str(flash_args, "expect_dpidr")
 
 
-def _ap_pin(core: str | None, where: tuple[str, str | None], sku: str, present: bool
-            ) -> tuple[int | None, dict | None]:
+def _ap_pin(core: str | None, where: tuple[str, str | None], part: tuple[str, str | None],
+            present: bool) -> tuple[int | None, dict | None]:
     """`(address, report)` of the E8 access-port pin for `core` (tan-cli#1641, `pp.ap_pin`):
-    from the manifest's part when it resolves, from the core name only when there is no
-    manifest. `where` is `(project dir, --sdk-root)`. `report` is `None` with no claimed
-    core; its `address` is `None` when J-Link scans."""
+    from the manifest's part (`pp.manifest_part`), from the core name only when there is no
+    manifest. `where` is `(project dir, --sdk-root)`, `part` the manifest's `(sku,
+    hw_info.silicon)`. `report` is `None` with no claimed core; its `address` is `None` when
+    J-Link scans. Raises `pp.PartConflict`."""
     if core not in pp.CORES:
         return None, None
-    sdk = resolve_metadata_sdk_root(where[1], where[0]) if present else None
-    silicon = fr.silicon_for(str(sdk) if sdk else None, sku) if present else None
+    silicon = None
+    if present:
+        sdk = resolve_metadata_sdk_root(where[1], where[0])
+        found = fr.silicon_for(str(sdk) if sdk else None, part[0])
+        silicon = pp.manifest_part(part[0], found, part[1])
     addr, source = pp.ap_pin(core, silicon, present)
     return addr, {"address": None if addr is None else f"0x{addr:08X}", "source": source,
                   "silicon": silicon}
+
+
+def _prepare_issue(err: Exception) -> Issue:
+    if isinstance(err, pp.PartConflict):
+        return Issue("probe.part-conflict", "error", str(err))
+    return Issue("probe.failed", "error", str(err))
 
 
 def _prepare(
     verb, core, build_root, probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes,
     sdk_root=None,
 ) -> _Run | _Result:
-    slices, present, warning, sku = _load_slices(build_root)
+    slices, present, warning, part = _load_slices(build_root)
     build_root = effective_build_root(build_root, fc._is_file)
     flash_args, selected_id, ambiguity, note = pp.select_slice(slices, core)
     report: dict[str, Any] = {
@@ -194,11 +208,11 @@ def _prepare(
         if selection is not None and (selection.serial is not None or selection.visible is None):
             guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, echo,
                                    script_prefix=_SCRIPT_PREFIX, jlink_source=found.source if found else None)
-        ap_addr, report["apPin"] = _ap_pin((core or selected_id), (project_dir, sdk_root), sku,
+        ap_addr, report["apPin"] = _ap_pin((core or selected_id), (project_dir, sdk_root), part,
                                            present)
         pre, speed, expected = _attach_params(flash_args, report["jlink"], ap_addr)
-    except (FlashPlanError, RamRunError) as err:
-        return _refuse(verb, Issue("probe.failed", "error", str(err)), report)
+    except (FlashPlanError, RamRunError, pp.PartConflict) as err:
+        return _refuse(verb, _prepare_issue(err), report)
     if echo:
         report["probe"] = echo
     report["guard"] = {"script": _GUARD_SCRIPT, "runsBeforeEachSession": guard is not None,

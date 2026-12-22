@@ -102,6 +102,7 @@ class Manifest:
     slices: tuple[Slice, ...] = ()
     helper_mcus: tuple[HelperMcu, ...] = ()
     boot_order: tuple[Any, ...] = ()
+    silicon: str | None = None  #: `hw_info.silicon`, e.g. `alif:ensemble:e8`
 
 
 def _opt_str(raw: Any) -> str | None:
@@ -206,6 +207,7 @@ def parse_system_manifest(text: str) -> Manifest:
         slices=tuple(slices),
         helper_mcus=tuple(helpers),
         boot_order=tuple(_seq(doc.get("boot_order"))),
+        silicon=_opt_str(hw_info.get("silicon")) if isinstance(hw_info, dict) else None,
     )
 
 
