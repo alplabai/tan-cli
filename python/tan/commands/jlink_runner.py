@@ -365,7 +365,10 @@ class JlinkRunner:
         guard, tries = self.guard, 0
         if guard is None:
             self._recover()
-            return self._blocked(label, 1)
+            late = self.unsettled and not self.survivor  # no time was left to wait
+            if late:
+                self._row(f"{js.CHECK_BEFORE}{label}", Kind.IDENTIFY, 1, Outcome.TIMED_OUT)
+            return self._late() if late else self._blocked(label, 1)
         guard.tripped = guard.tripped_code = None
         while True:
             tries += 1
@@ -408,12 +411,15 @@ class JlinkRunner:
         return _Check(Outcome.JLINK_NOT_STOPPED, CODE_VERIFY_FAILED,
                       js.SENTENCES[Cause.JLINK_NOT_STOPPED])
 
+    def _late(self) -> _Check:
+        return _Check(Outcome.TIMED_OUT, CODE_VERIFY_FAILED, js.out_of_time(self.limit_s))
+
     def _check_probe(self, label: str, n: int) -> _Check:
         """One probe check: the USB list, `ShowEmuList`, and the USB list again, because the
-        listing can take most of a minute."""
+        listing can take most of a minute. When tan had to stop what the listing left behind, it
+        waits for the probe before that second look, so no session starts right after a stop."""
         name = f"{js.CHECK_BEFORE}{label}"
-        late = _Check(Outcome.TIMED_OUT, CODE_VERIFY_FAILED, js.out_of_time(self.limit_s))
-        check = late if self._too_late() else _usb_change(self.guard)
+        check = self._late() if self._too_late() else _usb_change(self.guard)
         if check is not None:
             self._row(name, Kind.IDENTIFY, n, check.outcome)
             return check
@@ -426,7 +432,8 @@ class JlinkRunner:
         if outcome is Outcome.OK:
             check = self._judge_listing(out.text)
             if check.outcome is Outcome.OK:
-                check = late if self._too_late() else _usb_change(self.guard) or check
+                self._recover()
+                check = self._late() if self._too_late() else _usb_change(self.guard) or check
         else:
             outcome, words = self._where_is_it(outcome)
             check = _Check(outcome, CODE_VERIFY_FAILED, words, problem)

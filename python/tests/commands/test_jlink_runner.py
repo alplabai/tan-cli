@@ -242,6 +242,40 @@ def test_the_next_session_waits_for_the_probe(
     assert earliest <= usb.next_start() <= latest
 
 
+@pytest.mark.parametrize("kind", [Kind.READ, Kind.RAM_LOAD])
+@pytest.mark.parametrize("gone,earliest,latest", [((0.0, 0.0), 3.0, 6.0), ((2.7, 4.2), 7.2, 8.0)])
+def test_a_session_waits_when_tan_cleaned_up_after_its_own_probe_check(
+        tmp_path, monkeypatch, kind, gone, earliest, latest):
+    """The list is good, but tan had to stop something it left behind."""
+    listing = listed(SERIAL)
+    listing.killed = True
+    stub = Stub(monkeypatch, [OK], [listing, listed(SERIAL)])
+    usb = Usb(monkeypatch, stub, gone)
+    runner = _runner(tmp_path, _guard(usb))
+    job = _write(kind) if kind is Kind.RAM_LOAD else jr.Job(kind, "w", "w\n")
+    assert runner.run(job).ok and stub.scripts() == [job.script] and not runner.unsettled
+    assert earliest <= usb.next_start() <= latest
+
+
+def test_no_session_when_the_probe_stays_away_after_the_probe_check(tmp_path, monkeypatch):
+    listing = listed(SERIAL)
+    listing.killed = True
+    stub = Stub(monkeypatch, [OK], [listing])
+    res = _runner(tmp_path, _guard(Usb(monkeypatch, stub, (1.0, 1e9)))).run(_write(Kind.RAM_LOAD))
+    assert res.refused and res.cause is Cause.PROBE_LOST and stub.scripts() == []
+
+
+@pytest.mark.parametrize("guarded", [True, False])
+def test_no_session_when_no_time_is_left_to_wait(tmp_path, monkeypatch, guarded):
+    stub = Stub(monkeypatch, [Spawned("", returncode=3, killed=True)])
+    runner = _runner(tmp_path)
+    runner.guard = runner.guard if guarded else None
+    runner.run(jr.Job(Kind.READ, "a", "a\n"))
+    stub.clock += 899.0
+    res = runner.run(jr.Job(Kind.READ, "b", "b\n"))
+    assert res.refused and res.cause is Cause.TIMED_OUT and stub.scripts() == ["a\n"]
+
+
 def test_a_probe_that_does_not_come_back_is_lost(tmp_path, monkeypatch):
     stub = Stub(monkeypatch, [TIMEOUT, OK])
     usb = Usb(monkeypatch, stub, (1.0, 1e9))
