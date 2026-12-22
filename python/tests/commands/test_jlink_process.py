@@ -9,12 +9,18 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tan.commands import jlink_process as jp
 
+LINUX = os.path.isfile("/proc/self/stat")
 posix = pytest.mark.skipif(os.name == "nt", reason="POSIX signals and process groups")
+linux = pytest.mark.skipif(not LINUX, reason="needs /proc")
+#: Before Python 3.13 macOS has no `os.waitid`: what a wrapper left behind is noticed there, but
+#: tan does not signal a group whose number may be free again.
+can_wait = pytest.mark.skipif(os.name != "nt" and not hasattr(os, "waitid"), reason="os.waitid")
 
 
 def _alive(pid: int) -> bool:
@@ -49,6 +55,8 @@ WRAPPER = """
 import os, signal, subprocess, sys, time
 pids, ending, *how = sys.argv[1:]
 quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if "detach" in how else {}
+if "no-marker" in how:
+    quiet["env"] = {k: v for k, v in os.environ.items() if k != "TAN_JLINK_RUN_ID"}
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
                          start_new_session="setsid" in how, **quiet)
 print("Connecting to J-Link", flush=True)
@@ -93,6 +101,7 @@ def test_a_timeout_stops_the_whole_process_tree(wrapper):
     assert _gone(wrapper.started())
 
 
+@can_wait
 @pytest.mark.parametrize("ending,returncode", [
     pytest.param("crash", -signal.SIGSEGV, marks=posix), ("3", 3)])
 def test_a_j_link_left_behind_by_its_wrapper_is_stopped(wrapper, ending, returncode):
@@ -104,24 +113,102 @@ def test_a_j_link_left_behind_by_its_wrapper_is_stopped(wrapper, ending, returnc
 
 
 @posix
-def test_a_survivor_that_holds_the_output_is_not_called_stopped(wrapper, monkeypatch):
-    """`setsid` hides it from the process group; its open output still gives it away."""
+@can_wait
+def test_a_j_link_left_behind_after_exit_0_is_stopped(wrapper):
+    out = jp.run_process(wrapper("0", "detach"), sys.executable, 30)
+    pids = wrapper.started()
+    assert out.success and not _alive(pids[1])
+
+
+@posix
+def test_a_j_link_that_stays_after_exit_0_is_not_called_stopped(wrapper, monkeypatch):
+    monkeypatch.setattr(jp, "kill_tree", lambda *_a: False)
+    out = jp.run_process(wrapper("0", "detach"), sys.executable, 30)
+    assert out.success and out.stopped is False
+
+
+@linux
+@pytest.mark.parametrize("ending", ["wait", "3", "0"])
+def test_a_j_link_that_left_the_process_group_is_found(wrapper, ending):
+    """`setsid`, and its output goes elsewhere: only tan's marker still names it."""
+    out = jp.run_process(wrapper(ending, "setsid", "detach"), sys.executable, 2)
+    pids = wrapper.started()
+    assert out.stopped and out.certain and not _alive(pids[1])
+
+
+@posix
+@pytest.mark.parametrize("ending", ["wait", "3"])
+def test_a_survivor_that_holds_the_output_is_not_called_stopped(wrapper, monkeypatch, ending):
+    """Without the marker and outside the group it cannot be found; its open output still
+    gives it away."""
     monkeypatch.setattr(jp, "_KILL_GRACE_S", 0.3)
-    out = jp.run_process(wrapper("wait", "setsid"), sys.executable, 2)
-    assert out.timed_out and out.stopped is False
-    assert "could not be stopped completely" in out.stderr
+    out = jp.run_process(wrapper(ending, "setsid", "no-marker"), sys.executable, 2)
+    assert out.stopped is False and out.timed_out is (ending == "wait")
+    assert "could not be stopped completely" in out.stderr or ending == "3"
+
+
+@linux
+@pytest.mark.parametrize("ending", ["crash", "3", "0", "wait"])
+def test_the_group_is_signalled_only_while_its_number_is_taken(wrapper, monkeypatch, ending):
+    """Once its first process is reaped, the number of the group can belong to others."""
+    real, late = os.killpg, []
+
+    def killpg(pid, sig):
+        if sig != 0 and not os.path.exists(f"/proc/{pid}"):
+            late.append(sig)
+        real(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    jp.run_process(wrapper(ending, "detach"), sys.executable, 2)
+    assert late == [] and not _alive(wrapper.started()[1])
+
+
+@linux
+def test_a_reused_process_number_gets_no_signal(monkeypatch):
+    """The PID and the marker fit, but the process started at another time."""
+    from tan.commands import jlink_proc_tree as pt
+
+    marker = pt.new_marker()
+    proc = subprocess.Popen(["sleep", "60"], env={**os.environ, **marker}, start_new_session=True)
+    try:
+        tree = pt.Tree(SimpleNamespace(pid=-1, returncode=0), marker[pt.MARKER])
+        assert list(tree._members()) == [proc.pid]
+        sent = []
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "kill", lambda pid, sig: sent.append(pid))
+            tree._signal(signal.SIGTERM)
+            patch.setattr(tree, "_members", lambda: {proc.pid: "1"})
+            tree._signal(signal.SIGTERM)
+        assert sent == [proc.pid]
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 @posix
 def test_no_permission_to_look_is_not_gone(monkeypatch):
-    def refused(_pid, _sig):
-        raise PermissionError
+    from tan.commands import jlink_proc_tree as pt
 
-    monkeypatch.setattr(jp.os, "killpg", refused)
-    monkeypatch.setattr(sys, "platform", "darwin")  # macOS says so for ended members too
+    def refused(_pid, _sig):
+        raise PermissionError  # macOS says so for ended members too
+
+    monkeypatch.setattr(pt, "SEES_ALL", False)
+    monkeypatch.setattr(os, "killpg", refused)
     proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
-    proc.wait(timeout=20)
-    assert jp._group_ended(proc, 0.05) is False
+    assert pt.Tree(proc, "x").reap(5) is False
+
+
+@posix
+@can_wait
+@pytest.mark.parametrize("ending", ["wait", "3", "0"])
+def test_without_proc_tan_does_not_claim_more_than_it_sees(wrapper, monkeypatch, ending):
+    """As on macOS: the group is stopped, but a program that left it would not be seen."""
+    from tan.commands import jlink_proc_tree as pt
+
+    monkeypatch.setattr(pt, "SEES_ALL", False)
+    out = jp.run_process(wrapper(ending, "detach"), sys.executable, 2)
+    assert _gone(wrapper.started()) and out.stopped and out.certain is False
+    assert "may still run" in out.stderr or ending != "wait"
 
 
 #: tan's side of an interrupted run: it says when J-Link is started and which exception came.
@@ -134,7 +221,8 @@ try:
     jp.run_process({argv!r}, sys.executable, 60)
 except BaseException as err:
     out = err.jlink_output
-    print(type(err).__name__, getattr(err, "code", ""), "Connecting" in out.stdout, flush=True)
+    print(type(err).__name__, getattr(err, "code", ""), "Connecting" in out.stdout,
+          "stopped" if out.stopped and out.certain else "may run", flush=True)
 """
 
 
@@ -147,13 +235,23 @@ def _tan(argv, extra=""):
 @posix
 @pytest.mark.parametrize("name,seen", [
     ("SIGTERM", "SystemExit 143 True"), ("SIGHUP", "SystemExit 129 True"),
-    ("SIGINT", "KeyboardInterrupt  True")])
+    ("SIGQUIT", "SystemExit 131 True"), ("SIGINT", "KeyboardInterrupt  True")])
 def test_a_signal_to_tan_stops_j_link_first(wrapper, name, seen):
     tan = _tan(wrapper("wait"))
     pids = wrapper.started()
     tan.send_signal(getattr(signal, name))
     out, _ = tan.communicate(timeout=30)
-    assert out.strip() == seen and not any(_alive(p) for p in pids)
+    how = "stopped" if LINUX else "may run"
+    assert out.strip() == f"{seen} {how}" and not any(_alive(p) for p in pids)
+
+
+@posix
+def test_an_interrupt_reports_a_j_link_it_could_not_stop(wrapper):
+    tan = _tan(wrapper("wait"), "jp.kill_tree = lambda *a: False")
+    wrapper.started()
+    tan.send_signal(signal.SIGINT)
+    out, _ = tan.communicate(timeout=30)
+    assert out.strip() == "KeyboardInterrupt  True may run"
 
 
 @posix
@@ -168,7 +266,7 @@ def test_a_second_ctrl_c_does_not_interrupt_the_stopping(wrapper):
     assert tan.stdout.readline().strip() == "stopping"
     tan.send_signal(signal.SIGINT)
     out, _ = tan.communicate(timeout=30)
-    assert out.strip() == "KeyboardInterrupt  True" and not any(_alive(p) for p in pids)
+    assert out.startswith("KeyboardInterrupt  True") and not any(_alive(p) for p in pids)
 
 
 def test_the_signal_handlers_are_put_back():

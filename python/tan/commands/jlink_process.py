@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """One J-Link process: start it, wait for it, and stop it with everything it started
-(tan-cli#1693). `tan.commands.jlink_runner` decides what is run and what follows.
+(tan-cli#1693). `tan.commands.jlink_runner` decides what is run and what follows;
+`jlink_proc_tree` (Linux, macOS) and `jlink_win_job` (Windows) know what belongs to it.
 
-What cannot be covered on Linux: a tan that is itself killed with SIGKILL leaves J-Link
-running, and a program that moves J-Link to another session (`setsid`) hides it from the
-process group. Such a survivor is noticed while it holds J-Link's output open."""
+What cannot be covered: on Linux and macOS a tan that is itself killed with SIGKILL leaves
+J-Link running."""
 from __future__ import annotations
 
 import os
@@ -16,12 +16,16 @@ import time
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from tan.commands import jlink_proc_tree as pt
 from tan.core import jlink_session as js
 from tan.core.subprocess_env import spawn_env
 
-#: Seconds a stopped process tree gets to end by itself, and then to be gone.
+#: Seconds the rest of the process tree gets to end after its first process has, then after
+#: SIGTERM, and then to be gone after SIGKILL.
+_SETTLE_S = 1.0
 _TERM_GRACE_S = 2.0
 _KILL_GRACE_S = 2.0
+_POLL_S = 0.02
 
 
 @dataclass
@@ -33,8 +37,11 @@ class Spawned:
     returncode: int = -1
     started: bool = True
     timed_out: bool = False
-    #: `False` when a part of the process tree survived, or tan does not know
+    #: `False` when a part of the process tree is known to run on, or may do so
     stopped: bool = True
+    #: tan can see every process that belongs to this start, so `stopped` is proven (Linux,
+    #: and Windows with a job object)
+    certain: bool = True
     #: the system's reason when J-Link was not started
     error: str | None = None
     limit_s: float = 0.0
@@ -81,11 +88,11 @@ def _unlink(path: str) -> None:
 
 
 class _Signals:
-    """While J-Link runs, the first Ctrl-C, SIGTERM or SIGHUP raises in tan, so that tan stops
-    J-Link before it ends. Later ones do nothing: they must not interrupt the stopping. A
-    signal during the start of the process waits for `ready`."""
+    """While J-Link runs, the first Ctrl-C, SIGTERM, SIGHUP or SIGQUIT raises in tan, so that
+    tan stops J-Link before it ends. Later ones do nothing: they must not interrupt the
+    stopping. A signal during the start of the process waits for `ready`."""
 
-    _NAMES = ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK")
+    _NAMES = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK")
 
     def __init__(self) -> None:
         self._old: dict[int, Any] = {}
@@ -125,33 +132,31 @@ class _Signals:
 def run_process(
     argv: list[str], exe: str, timeout: float, extra_env: Mapping[str, str] | None = None
 ) -> Spawned:
-    """Run `exe`. An exception that ends the wait carries the output so far as `jlink_output`."""
+    """Run `exe`. An exception that ends the wait carries the output so far, and whether
+    J-Link was stopped, as `jlink_output`."""
     if exe.lower().endswith((".cmd", ".bat")):
         argv = [exe, *argv[1:]]  # cmd.exe runs argv[0], whatever `executable` says
     with _Signals() as signals:
         try:
-            proc, job = _start(argv, exe, extra_env)
+            run = _start(argv, exe, extra_env)
         except (OSError, ValueError) as err:
             return _not_started(getattr(err, "strerror", None) or str(err))
         try:
             signals.ready()
-            return _wait(proc, job, timeout)
+            return run.wait(timeout)
         except BaseException as err:
             # Ctrl-C reaches tan only: J-Link is in another process group and would keep the probe.
-            kill_tree(proc, job)
-            out, err_text, _closed = _drain(proc)
-            err.jlink_output = Spawned(out, f"{err_text.rstrip()}\ntan was interrupted".lstrip())
+            stopped = run.stop()
+            err.jlink_output = run.result(stopped, "tan was interrupted")
             raise
         finally:
-            if job is not None:
-                job.close()
+            if run.job is not None:
+                run.job.close()
 
 
-def _start(
-    argv: list[str], exe: str, extra_env: Mapping[str, str] | None
-) -> tuple[subprocess.Popen, Any]:
-    """The process and, on Windows, the job object it runs in."""
-    where: dict[str, Any] = {"start_new_session": True}  # its own process group, for `kill_tree`
+def _start(argv: list[str], exe: str, extra_env: Mapping[str, str] | None) -> _Run:
+    marker, job = pt.new_marker(), None
+    where: dict[str, Any] = {"start_new_session": True}  # its own process group, for `Tree`
     if os.name == "nt":
         from tan.commands.jlink_win_job import (  # noqa: PLC0415 -- Windows only
             CREATE_SUSPENDED, start_in_job,
@@ -160,72 +165,109 @@ def _start(
         where = {"creationflags": CREATE_SUSPENDED}
     proc = subprocess.Popen(  # noqa: S603 -- `exe` is the resolved trusted program
         argv, executable=exe, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-        env=spawn_env(extra_env), **where)
-    return proc, start_in_job(proc) if os.name == "nt" else None
-
-
-def _wait(proc: subprocess.Popen, job: Any, timeout: float) -> Spawned:
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        gone = kill_tree(proc, job)
-        out, err, closed = _drain(proc)
-        how = "was killed" if gone and closed else "could not be stopped completely"
-        note = f"timed out after {timeout:.0f}s and {how}"
-        return Spawned(out, f"{err.rstrip()}\n{note}".lstrip(), -1, timed_out=True,
-                       stopped=gone and closed)
-    # A wrapper that crashed or gave up can leave J-Link behind.
-    stopped = proc.returncode == 0 or kill_tree(proc, job)
-    return Spawned(out or "", err or "", proc.returncode, stopped=stopped)
-
-
-def _drain(proc: subprocess.Popen) -> tuple[str, str, bool]:
-    """What the stopped process had printed, and whether its output is closed. An output that
-    stays open is held by a survivor."""
-    try:
-        out, err = proc.communicate(timeout=_KILL_GRACE_S)
-        return out or "", err or "", True
-    except subprocess.TimeoutExpired as exc:
-        return _text(exc.output), _text(exc.stderr), False
-    except (OSError, ValueError):
-        return "", "", False
-
-
-def _text(raw: Any) -> str:
-    return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw or ""
-
-
-def kill_tree(proc: subprocess.Popen, job: Any = None) -> bool:
-    """Stop `proc` and everything it started; whether all of it is proven to be gone."""
-    if job is not None:
-        return job.stop(_KILL_GRACE_S)
+        stderr=subprocess.PIPE, env=spawn_env({**(extra_env or {}), **marker}), **where)
     if os.name == "nt":
-        return _kill_tree_windows(proc)
-    # `start_new_session` made `proc.pid` the group's ID, also after `proc` itself has ended.
-    for sig, grace in ((signal.SIGTERM, _TERM_GRACE_S), (signal.SIGKILL, _KILL_GRACE_S)):
-        try:
-            os.killpg(proc.pid, sig)
-        except (ProcessLookupError, PermissionError):
-            pass  # all gone, or some run as another user: `_group_ended` tells which
-        if _group_ended(proc, grace):
-            return True
-    return False
+        job = start_in_job(proc)
+    return _Run(proc, job, pt.Tree(proc, marker[pt.MARKER]))
 
 
-def _group_ended(proc: subprocess.Popen, grace_s: float) -> bool:
-    end = time.monotonic() + grace_s
-    while True:
-        proc.poll()  # reap it, or it still counts as a member
+class _Output:
+    """Reads both pipes in threads, so that waiting for the process and for the end of its
+    output are two things: a program that runs on can hold the pipes open."""
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self._parts: tuple[list[bytes], list[bytes]] = ([], [])
+        self._threads = [
+            threading.Thread(target=self._read, args=(pipe, parts), daemon=True)
+            for pipe, parts in zip((proc.stdout, proc.stderr), self._parts)]
+        for thread in self._threads:
+            thread.start()
+
+    @staticmethod
+    def _read(pipe: Any, parts: list[bytes]) -> None:
         try:
-            os.killpg(proc.pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            pass  # there is something tan may not signal, so it is not known to be gone
-        if time.monotonic() >= end:
-            return False
-        time.sleep(0.02)
+            with pipe:
+                while chunk := os.read(pipe.fileno(), 65536):
+                    parts.append(chunk)
+        except (OSError, ValueError):
+            pass
+
+    def closed(self, grace_s: float) -> bool:
+        end = time.monotonic() + grace_s
+        for thread in self._threads:
+            thread.join(max(0.0, end - time.monotonic()))
+        return not any(thread.is_alive() for thread in self._threads)
+
+    def texts(self) -> list[str]:
+        return [b"".join(parts).decode("utf-8", errors="replace").replace("\r\n", "\n")
+                .replace("\r", "\n") for parts in self._parts]
+
+
+class _Run:
+    """One running J-Link with everything it started."""
+
+    def __init__(self, proc: subprocess.Popen, job: Any, tree: pt.Tree) -> None:
+        self.proc, self.job, self.tree = proc, job, tree
+        self.output = _Output(proc)
+        self.certain = pt.SEES_ALL if os.name != "nt" else job is not None
+
+    def wait(self, timeout: float) -> Spawned:
+        if not self._exited(timeout):
+            stopped = self.stop()
+            how = ("could not be stopped completely" if not stopped else "was killed"
+                   if self.certain else "a part of it may still run")
+            result = self.result(stopped, f"timed out after {timeout:.0f}s and {how}")
+            result.timed_out, result.returncode = True, -1
+            return result
+        return self.result(self._settle())
+
+    def _exited(self, timeout: float) -> bool:
+        """Wait for the first process, where possible without reaping it (see `Tree`)."""
+        if not hasattr(os, "waitid"):  # Windows, and macOS before Python 3.13
+            try:
+                self.proc.wait(timeout=timeout)
+                return True
+            except subprocess.TimeoutExpired:
+                return False
+        end = time.monotonic() + timeout
+        try:
+            while not pt.exited(self.proc.pid):
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(_POLL_S)
+        except ChildProcessError:  # tan runs with SIGCHLD ignored: the system has reaped it
+            self.proc.poll()
+        return True
+
+    def _settle(self) -> bool:
+        """After the first process has ended: is everything gone? A wrapper can leave J-Link
+        behind when it crashes or gives up, and also when it exits 0."""
+        if os.name == "nt":
+            quiet = self.proc.returncode == 0 and self.output.closed(_SETTLE_S)
+            return quiet or self.stop()
+        if self.tree.ended(_SETTLE_S) and self.output.closed(_SETTLE_S):
+            return self.tree.reap(_KILL_GRACE_S)
+        return self.stop()
+
+    def stop(self) -> bool:
+        """Stop all of it. An output that stays open is held by a program that still runs."""
+        gone = kill_tree(self)
+        return self.output.closed(_KILL_GRACE_S) and gone
+
+    def result(self, stopped: bool, note: str = "") -> Spawned:
+        out, err = self.output.texts()
+        code = self.proc.poll()
+        return Spawned(out, f"{err.rstrip()}\n{note}".lstrip() if note else err,
+                       -1 if code is None else code, stopped=stopped, certain=self.certain)
+
+
+def kill_tree(run: _Run) -> bool:
+    """Stop the process and everything it started; whether nothing is known to run any more."""
+    if run.job is not None:
+        return run.job.stop(_KILL_GRACE_S)
+    if os.name == "nt":
+        return _kill_tree_windows(run.proc)
+    return run.tree.stop(_TERM_GRACE_S, _KILL_GRACE_S)
 
 
 def _kill_tree_windows(proc: subprocess.Popen) -> bool:
