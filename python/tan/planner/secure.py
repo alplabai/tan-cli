@@ -416,10 +416,25 @@ def psa_crypto_cores(project: BoardProject) -> list[str]:
 
 
 def psa_key_slot_count(project: BoardProject) -> Optional[int]:
-    """`security.psa.persistent_slots` when board.yaml sets it, else None."""
+    """`security.psa.persistent_slots` when board.yaml sets it, else None.
+
+    DIVERGES FROM alp-sdk, deliberately (tan-cli#1675): refuses a value
+    outside 1..65535.  Upstream leaves the range to board.schema.json, but tan
+    also serves SDKs whose schema still accepts 0 (up to v0.19.0-rc1).
+    """
     psa = (project.security or {}).get("psa") or {}
     value = psa.get("persistent_slots")
-    return None if value is None else int(value)
+    if value is None:
+        return None
+    slots = int(value)
+    if not 1 <= slots <= 65535:
+        raise OrchestratorError(
+            f"board.yaml `security.psa.persistent_slots: {slots}` is outside "
+            f"1..65535.  It sets CONFIG_MBEDTLS_PSA_KEY_SLOT_COUNT, and PSA "
+            f"Crypto cannot hold a key without a slot.  Pick a value in that "
+            f"range, or drop `persistent_slots` to keep Zephyr's default of "
+            f"{PSA_KEY_SLOT_DEFAULT}.")
+    return slots
 
 
 def emit_psa_key_slot_conf(project: BoardProject) -> list[str]:

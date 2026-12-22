@@ -1520,6 +1520,13 @@ from tests.conftest import sdk_root
 #: Pinned by `tests/planner/test_security_psa_wiring_3217.py` and
 #: `tests/planner/test_system_manifest_enum_size_3215.py`. Planner oracle
 #: re-captured at this commit.
+#:
+#: KNOWN DELIBERATE DIVERGENCE (tan-cli#1675): tan's `secure.py`
+#: (`psa_key_slot_count`) refuses `security.psa.persistent_slots` outside
+#: 1..65535. Upstream leaves the range to `board.schema.json`, whose released
+#: versions up to `v0.19.0-rc1` accept 0. Keep the check on a re-sync until no
+#: supported alp-sdk accepts 0. Pinned by
+#: `tests/planner/test_psa_persistent_slots_range_1675.py`.
 PINNED_SDK_COMMIT = "023002f0b598abf42b06930542cc3dd4ba719a5b"  # alp-sdk dev -- tan-cli#1650 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
