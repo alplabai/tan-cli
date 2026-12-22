@@ -392,6 +392,57 @@ that did not prevent the mutation), and after the `ALP_FLASH_REQUIRE_DPIDR`
 gate — writing the right table to the wrong board is the worse of the two
 failures.
 
+### The boot list in memory (tan-cli#1696)
+
+**No command uses this yet.** `tan flash` still asks for the acknowledgement above.
+tan has the code to decode the list from memory bytes (`tan/core/atoc_table.py`) and
+to decide whether a write would lose a program (`tan/core/atoc_decision.py`).
+
+There is no vendor specification of the layout in our repositories. All of this was
+**observed**, in packages signed by `app-gen-toc` SE_FW_1.110.00 with one setting
+changed at a time, and in memory dumps. All values are little-endian.
+
+| Where | Content |
+|---|---|
+| last 16 bytes of the region | CRC-32 of the header and all entries, header address, package start, package size |
+| header, 0x20 bytes | `OEMTOC01`; +0x8 entry size (low half, 0x20) and entry count (high half); +0xC always `0x00020020`, meaning unknown; +0x10 text that looks like a part number |
+| entry, 0x20 bytes each | +0x0 address of its certificates, +0x4 size, +0x8 type (3 `DEVICE`, 4 program), +0xC flags, +0x10 version, +0x14 name, 8 characters |
+| certificates, one chain per entry | signed SHA-256 of the stored program, load address, size as decimal digits, encrypted yes/no; then, unsigned, the image address + `0x10000000` and the size |
+
+A name longer than 8 characters is cut: `MCUBOOT-HE` is stored as `MCUBOOT-`.
+A package can start below the `atoc` row of the metadata.
+
+The flags word:
+
+| Bits | Meaning |
+|---|---|
+| 0-3 | core: 0 `A32_0`, 1 `A32_1`, 2 `M55_HP`, 3 `M55_HE`. `0xF` names no core: it is on `DEVICE`, and `app-gen-toc` also writes it for `A32_2` and `A32_3` |
+| `0x10` `0x20` `0x40` `0x80` `0x100` | `compress`, `load`, `boot`, `encrypt`, `deferred` |
+
+Reading gives one of five states: `ok`, `empty` (the whole `atoc` region is blank and
+there is no signature in the bytes read), `damaged`, `unknown-format` or `unreadable`.
+
+The decision is `nothing-lost` only when all of this holds, and `ask` otherwise:
+
+- The board's list is `empty`, or it is `ok` and every entry is also in the new list
+  with the same name, core, image address and start flags. `DEVICE` must also have the
+  same signed hash. A new version of a program in the same place is a normal re-flash.
+- Every entry has a name tan or the alp-sdk bench scripts give to a single program
+  (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), runs in place from MRAM and is
+  signed. Names such as `MCUBOOT-`, `BOOTLOAD`, `A32_APP`, `HP_APP` and `HE_APP`, and
+  programs that are copied to RAM, compressed, encrypted or deferred, always lead to `ask`.
+- No name occurs twice, and the new list does not start two programs on one core.
+- tan reads the same names, addresses and size from the new package as its own
+  `app-package-map.txt` states, and the write contains the package and its programs.
+- The write, rounded to 16 KiB sectors, erases no program that it does not also write.
+
+The region comes from the SoM metadata (`memory_map` rows `atoc` and `mram_main`,
+`tan/core/atoc_region.py`). Both rows and the new package must end at the same address.
+
+To check the decoder against your own files, set `TAN_ATOC_DUMPS` to a folder with
+packages or full MRAM dumps and `TAN_ATOC_END` to the end address of the MRAM, then run
+`python -m pytest tests/core/test_atoc_real_dumps.py -s` in `python/`.
+
 ### Flow A: the `alif_flash` runner checks first — `--replace-atoc`
 
 This is a **Flow D** guard, and only a Flow D guard. A slice that stays on
