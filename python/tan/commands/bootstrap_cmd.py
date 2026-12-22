@@ -1853,6 +1853,7 @@ def toolchain_phase(
 
     Returns whether the user has nothing left to install by hand, so the
     closing notes can leave the manual toolchain install out (tan-cli#1690).
+    `--dry-run` previews a run that succeeds, so it returns True as well.
     """
     # tan-cli#990 review MINOR, considered and kept: a `sdk_root` with no
     # readable `metadata/toolchains.json` at all reports `WORKSPACE_BLOCKING`

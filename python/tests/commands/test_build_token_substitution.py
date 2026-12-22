@@ -160,7 +160,7 @@ def test_slice_confined_toolchain_root_is_demoted_not_a_hard_error(sdk_root):
     assert d.slice_index == 0
     assert d.core_id == "m33_sm"
     assert "slices[0].env.ZEPHYR_SDK_INSTALL_DIR" in d.reason
-    assert "ZEPHYR_SDK_INSTALL_DIR" in d.reason or "west sdk install" in d.reason
+    assert "`tan bootstrap`" in d.reason  # tan-cli#1690: the command that installs one
     # The literal token survives in the (never-dispatched) output plan --
     # not substituted blank.
     assert out.slices[0].env["ZEPHYR_SDK_INSTALL_DIR"] == "${TOOLCHAIN_ROOT}"
