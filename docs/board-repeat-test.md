@@ -74,9 +74,11 @@ diagnostics:
   link: itcm
 ```
 
-`hw_rev` is the revision of your module. It is the end of the module's board number: for board
-`E1M-AEN-2626-R2` write `r2`, for `E1M-AEN-2626-R1` write `r1`. The module also stores it in its
-EEPROM, as `2626-r2`; alp-sdk's `docs/board-id.md` describes how a program reads that.
+`hw_rev` is the hardware revision of your module, `r1` or `r2`. It is the last part of Alp Lab's
+board number: `E1M-AEN-2626-R2` is `r2`. We have not checked whether this number is printed on every
+module. If you cannot find it, ask the person who gave you the module or Alp Lab, and do not guess.
+A programmed module also stores it in its EEPROM; alp-sdk's `docs/board-id.md` describes how a
+program reads it.
 
 Replace `src/main.c` in each project with this, and write **the name of the project's own folder**
 in the text: `ram-a`, `ram-b`, `flash-a` or `flash-b`. The RAM stage looks for that name, and it makes
@@ -215,7 +217,8 @@ with the transcripts of the failed run, listed in `results.json`.
 | `failed` | tan reported an error, or success without the proof for it. The issue code names the error. After a failed connection or RAM run the stage goes on, up to 10 failures, to measure the rate. The flash stage does not start after an earlier failure. After a failed flash nothing more is started. |
 | `failed: the program was loaded, but it did not print its name` | The program did not start, or stopped before it printed. |
 | `failed: the reset after the flash was not confirmed` | The image is in the flash memory, but nothing shows that the board started it. |
-| `a J-Link that tan started may still be running` | tan ended without its result, or could not stop J-Link. The test stops at once. See below. |
+| `failed: J-Link had to reset the board to connect` | `flash.ram-reset-fallback` in the first RAM run can come from a sleeping program that was on the board. Reset the board and start again. |
+| `a flash may still be writing` or `a J-Link may still use the board` | tan ended late or without its result, or could not stop J-Link. The test stops at once. See below. |
 | `failed: the flash was not confirmed by a read-back in a new session` | The data matched only inside the write session, where J-Link can answer from its cache. The new program probably put the chip to sleep. Use another program. |
 | `read-back mismatch` | The board does not hold the image. The test stops. Do not release. |
 | `another board or probe` | The chip ID or the probe changed. The test stops. Check the cables, then start again. |
@@ -227,12 +230,18 @@ with the transcripts of the failed run, listed in `results.json`.
 **A flash over its time limit.** Stopping a flash half-way can leave a board that does not start,
 so the script does not stop it. It reports "state unknown", starts no other run and waits up to one
 more hour for tan to end. Ctrl-C during that wait ends the script and leaves tan running. tan's own
-time limit for a J-Link session (900 s) still applies. Do not unplug the board while tan runs.
-Afterwards read the flash back or flash again by hand before you trust the board.
+time limit for a J-Link session (900 s) still applies, so `--flash-limit` can be at most 900. Do not
+unplug the board while tan or J-Link runs, see the next paragraph. Afterwards read the flash back or
+flash again by hand before you trust the board.
 
 **A J-Link that may still run.** tan can end during a flash while the J-Link it started goes on
 writing. While a flash runs, the file `.cache/tan/board-repeat-test-flash.json` in your home folder
-holds tan's process number. The script removes it only when tan printed its complete result and
-ended with the exit code in it. While the file exists, no test starts. Look at the list of running
-programs: no `tan` and no `JLinkExe` (`JLink.exe` on Windows) may run. Wait for them to end, then
-delete the file. If a connection or RAM run reports it, make the same check; there is no file then.
+holds tan's process number. The script removes it only when tan printed its complete result within
+`--flash-limit`, and the flash either was ok or failed in less than 800 s. While the file exists, no
+test starts.
+
+**Do not stop tan or J-Link, and do not unplug or reset the board.** Look at the list of running
+programs and wait until no `tan` and no `JLinkExe` (`JLink.exe` on Windows) is left. Only then delete
+the file. If J-Link has not ended after more than an hour, treat the board as half written and flash
+it again by hand. If a connection or RAM run reports a J-Link that may still use the board, wait in
+the same way; there is no file then.

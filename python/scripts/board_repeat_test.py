@@ -56,6 +56,14 @@ STAGES = ("connections", "ram", "flash")
 RELEASE_RUNS = {"connections": 300, "ram": 50, "flash": 20}
 #: Seconds before a run counts as hanging.
 LIMITS = {"connections": 120.0, "ram": 300.0, "flash": 300.0}
+#: tan's own limit for a J-Link session. At that limit tan stops only the program it started, and a
+#: J-Link behind a wrapper can go on writing. `--flash-limit` must not be longer.
+TAN_FLASH_LIMIT_S = 900.0
+#: A flash that failed after this long can have failed at tan's limit.
+FLASH_LATE_S = 800.0
+#: What to do while a J-Link may still be at work.
+WAIT = ("Do not stop tan or J-Link, and do not unplug or reset the board. Look at the list of running "
+        "programs and wait until no tan and no JLinkExe (JLink.exe on Windows) is left.")
 #: How long to go on waiting for a flash after its limit before leaving it alone.
 FLASH_GRACE_S = 3600.0
 #: A connections or RAM stage ends after this many failures.
@@ -151,8 +159,7 @@ class FlashRecord:
 
     def __init__(self) -> None:
         self.path = Path.home() / ".cache" / "tan" / "board-repeat-test-flash.json"
-        self.advice = ("Make sure that no tan and no J-Link program runs, or the board can be left "
-                       f"half written. Then delete {self.path}")
+        self.advice = f"A flash may still be writing. {WAIT} Only then delete {self.path}"
 
     def check(self) -> None:
         if os.path.lexists(self.path):
@@ -720,15 +727,20 @@ class Test:
                 self.flash.release()
             raise
         envelope = parse_envelope(out.read_text(encoding="utf-8", errors="replace"))
-        if writes and ended_properly(ended.returncode, envelope):
+        # The record goes only when nothing can still be writing: tan ended by itself within our
+        # limit, and the flash was ok or failed long before tan's own limit.
+        if (writes and ended_properly(ended.returncode, envelope) and not ended.timed_out
+                and (ended.returncode == 0 or ended.seconds < FLASH_LATE_S)):
             self.flash.release()
-        elif writes or jlink_left_running(envelope):
+        elif writes:
             self.hands_off = True
-            self.report.problems.append(
-                "a J-Link that tan started may still be running. Make sure that no J-Link runs "
-                "before you use the board")
-            say("STATE UNKNOWN. " + (self.flash.advice if writes else
-                                     "Make sure that no J-Link program runs before you use the board."))
+            self.report.problems.append(f"a flash may still be writing. {WAIT} Only then delete the file "
+                                        "that the script named")
+            say(f"STATE UNKNOWN. {self.flash.advice}")
+        elif jlink_left_running(envelope):
+            self.hands_off = True
+            self.report.problems.append(f"a J-Link may still use the board. {WAIT}")
+            say(f"STATE UNKNOWN. A J-Link may still use the board. {WAIT}")
         held: dict[int, str] = {}
         if ended.timed_out and writes:
             result, reason = UNKNOWN, "the flash passed its time limit and was not stopped"
@@ -1099,6 +1111,8 @@ def main(argv: list[str] | None = None) -> int:
     args.stage = [s for s in STAGES if s in chosen]
     if "flash" in chosen and not args.write_flash:
         p.error("the flash stage writes the board's flash memory: add --write-flash to allow it")
+    if args.flash_limit > TAN_FLASH_LIMIT_S:
+        p.error(f"--flash-limit can be at most {TAN_FLASH_LIMIT_S:.0f}, because tan itself ends a flash then")
     if "ram" in chosen and len(args.ram_project) != 2:
         p.error("the ram stage needs --ram-project twice, with two projects that differ")
     if "flash" in chosen and len(args.flash_project) != 2:

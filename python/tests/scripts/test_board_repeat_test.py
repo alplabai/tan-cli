@@ -562,7 +562,7 @@ def test_a_flash_over_its_limit_is_left_to_finish(tmp_path, capsys):
     assert "STATE UNKNOWN" in capsys.readouterr().out and "| flash 1 | state unknown" in text
     assert record["runs"][-1]["stage"] == "flash"  # the board is not touched again
     assert "| Changed limits | `--flash-limit` 1.5 s |" in text
-    assert not _flash_record().exists()  # tan ended the flash itself after all
+    assert _flash_record().exists()  # tan ended, but a J-Link behind a wrapper may still write
 
 
 def _flash_record() -> Path:
@@ -591,7 +591,7 @@ def test_a_flash_left_running_blocks_the_next_test_until_the_user_has_looked(
     capsys.readouterr()
     assert brt.main(third) == 2  # tan is gone, but its J-Link may not be
     printed = capsys.readouterr().out
-    assert "Make sure that no tan and no J-Link program runs" in printed and str(_flash_record()) in printed
+    assert "A flash may still be writing. Do not stop tan" in printed and str(_flash_record()) in printed
     assert len((tan.parent / "calls.txt").read_text().splitlines()) == before  # tan did not start
     _flash_record().unlink()
     assert brt.main(fourth) == 3

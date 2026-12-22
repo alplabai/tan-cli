@@ -363,6 +363,7 @@ def _judge_ram(envelope: Any, image: RamImage, other: str) -> str | None:
     if entry is None or _dict(entry.get("ram")).get("loaded") is not True:
         return "tan reported success but no program loaded into RAM"
     if (entry.get("id") != image.entry or _console(entry) != image.console
+            or _address(entry["ram"].get("loadAddress")) != image.load[0]
             or any(entry["ram"].get(key) != path for key, path in image.files.items())):
         return "tan did not load the program that its preview named"
     if entry["ramConsole"].get("result") == "fail":

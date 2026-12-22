@@ -142,6 +142,6 @@ def test_no_wrong_type_anywhere_crashes_the_reading_or_makes_a_pass(tmp_path, ki
                 good += 1
                 free = {"serial", "usbPath", "session", "probe"} | (
                     # the preview names these, and only what was loaded counts afterwards
-                    {"loadAddress", "size", "writesMram"} if kind == "ram" else {"id"})
+                    {"size", "writesMram"} if kind == "ram" else {"id"})
                 assert set(path) & free, (path, odd)
     assert good

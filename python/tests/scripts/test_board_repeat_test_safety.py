@@ -39,8 +39,28 @@ def test_nothing_is_started_after_a_flash_that_is_not_good(tmp_path, capsys, num
     assert record["runs"][-1]["kind"] == "flash" and record["complete"] is False
     assert _flash_record().exists() == kept
     printed = capsys.readouterr().out
-    assert ("Make sure that no tan and no J-Link program runs" in printed) == kept
-    assert ("Make sure that no J-Link runs" in text) == kept
+    assert ("Do not stop tan or J-Link" in printed and str(_flash_record()) in printed) == kept
+    assert ("a flash may still be writing. Do not stop tan or J-Link" in text) == kept
+    assert str(_flash_record()) not in text
+
+
+@pytest.mark.parametrize("change, kept", [
+    ({}, False),  # it was ok, so its J-Link has ended
+    ({"errors": ["flash.failed"]}, True),
+])
+def test_a_flash_that_failed_near_the_limit_of_tan_keeps_its_record(tmp_path, monkeypatch, change, kept):
+    monkeypatch.setattr(brt, "FLASH_LATE_S", 0.0)
+    code, _, text = _run(_bench(tmp_path, flash2=change), *FLASH)
+    assert code == (1 if kept else 3) and _flash_record().exists() == kept
+    assert ("a flash may still be writing" in text) == kept
+
+
+def test_a_flash_limit_above_the_limit_of_tan_is_refused(tmp_path, capsys):
+    tan = _bench(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        brt.main(_args(tan, *FLASH, "--flash-limit", "901"))
+    assert stopped.value.code == 2 and "--flash-limit can be at most 900" in capsys.readouterr().err
+    assert _run(tan, *FLASH, "--flash-limit", "900")[0] == 3
 
 
 @pytest.mark.parametrize("change", [
@@ -52,7 +72,7 @@ def test_nothing_is_started_after_a_flash_that_is_not_good(tmp_path, capsys, num
 def test_a_jlink_that_was_not_stopped_ends_the_test_in_every_stage(tmp_path, stage, runs, change):
     code, record, text = _run(_bench(tmp_path, **{stage: change}))
     assert code == 1 and len(record["runs"]) == runs and record["runs"][-1]["result"] == "failed"
-    assert "Make sure that no J-Link runs" in text
+    assert "a J-Link may still use the board. Do not stop tan or J-Link" in text
 
 
 def test_only_one_test_runs_at_a_time(tmp_path):
@@ -187,6 +207,7 @@ def test_the_two_ram_programs_run_in_turn(tmp_path):
     {"data/entries/0/ramConsole/address": "0x20000000"},
     {"data/entries/0/ramConsole/result": "fail"},
     {"data/entries/0/ram/loaded": False}, {"data/entries/0/ram/binary": "other.bin"},
+    {"data/entries/0/ram/loadAddress": "0x02000000"}, {"data/entries/0/ram/loadAddress": None},
 ])
 def test_a_ram_run_without_its_own_text_is_a_failure(tmp_path, change):
     code, record, _ = _run(_bench(tmp_path, ram2={"set": change}), "--stage", "ram")
