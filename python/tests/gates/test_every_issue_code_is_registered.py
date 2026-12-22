@@ -1064,7 +1064,8 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # 87 (tan-cli#1634 review): those arms fold into one `Check(...)` after
         # the `unknown` one; same name and code, no new code.
         # 88 (tan-cli#1694): the `jlinkConnection` check, `doctor.jlink-connection`.
-        expected_calls=88,
+        # 89 (tan-cli#1694): `jlink_check` for a wrapper that refused; no new code.
+        expected_calls=89,
         sites=1,
     ),
     ("tan/commands/west_forward_cmd.py", "_run_forward"): dict(

@@ -148,7 +148,7 @@ from tan.commands.build.llvm_sdk import resolve_llvm_sdk
 from tan.commands.build.toolchain import _is_toolchain_wreckage, _toolchain_store_scan_root
 from tan.commands.doctor_jlink import (
     NOT_ASKED_FOR, banner_version, connection_verdict, find_commander, jlink_banner,
-    tests_connection)
+    stopped_line, tests_connection, usb_path_option)
 from tan.commands.sdk_cmd import (
     NO_SDK_NEXT_STEPS,
     global_default_pointer_fix_hint,
@@ -1807,6 +1807,7 @@ def jlink_check(
     device_source: str | None = None,
     problem: str | None = None,
     note: str = "",
+    stopped: str | None = None,
 ) -> Check:
     """`jlink` -- Flow D, the day-to-day burn path (J-Link direct MRAM flash over
     SWD, ~0.16 s, no SE-UART).
@@ -1846,6 +1847,7 @@ def jlink_check(
     tell which one they are looking at.
 
     `problem` and `note` come from `doctor_jlink.find_commander`; see `Commander` there.
+    `stopped` is `doctor_jlink.stopped_line`'s.
     """
     requirements = (
         f"Flow D needs the `{device}` part-number device profile (NOT the "
@@ -1869,6 +1871,14 @@ def jlink_check(
             f"(V{_fmt(JLINK_MIN_DLL)} or newer)."
         )
         return Check("jlink", "warn", f"{problem or missing} {requirements}", fix, scope="host")
+    if version is None and stopped is not None:  # a wrapper refused: no version problem
+        return Check(
+            "jlink", "warn",
+            f"J-Link tools found at {found}, but the program there stopped before J-Link started, "
+            f"so tan could not read the version: `{stopped}`.",
+            "See the `jlinkConnection` check, correct what stopped the program and run `tan "
+            "doctor` again.", scope="host",
+        )
     if version is None:
         return Check(
             "jlink",
@@ -3982,6 +3992,7 @@ def _collect(
     platform_result: tuple[dict | None, str, str] | None = None,
     on_check: Callable[[Check], None] | None = None,
     test_connection: bool = False,
+    chosen_probe: tuple[str | None, str | None] = (None, None),
 ) -> list[Check]:
     """Every probe, in report order. `probe`/`on_path`/`_read_text` are the
     three ways THIS function's own body touches the outside world, and none
@@ -4379,13 +4390,14 @@ def _collect(
 
     # A host with only the GDB server is reported as "found, version not readable":
     # `jlink_banner` must never start it, it would hold its port until the timeout.
-    jlink_version = banner_version(jlink_banner(jlink.path)) if jlink.path else None
+    banner = jlink_banner(jlink.path) if jlink.path else None
     resolved_device, device_source = jlink_flash_device(sdk_root)
     _add(jlink_check(
-        jlink.path or on_path("JLinkGDBServerCL"), jlink_version, resolved_device, device_source,
-        jlink.problem, jlink.note,
+        jlink.path or on_path("JLinkGDBServerCL"), banner_version(banner), resolved_device,
+        device_source, jlink.problem, jlink.note, stopped_line(banner),
     ))
-    verdict = connection_verdict(jlink, project_dir) if test_connection else NOT_ASKED_FOR
+    verdict = (connection_verdict(jlink, project_dir, *chosen_probe) if test_connection
+               else NOT_ASKED_FOR)
     _add(Check("jlinkConnection", *verdict, scope="host"))
 
     # tan-cli#294 finding 5: LAST, mirroring `assemble_doctor_report`'s own
@@ -4513,9 +4525,15 @@ def doctor(
         None,
         "--connection/--no-connection",
         help="Test the connection to the board over J-Link, read-only. The test uses the "
-        "probe and can disturb another program on it, such as a debug session. Without this "
-        "option, text output tests it and --format json does not.",
+        "probe and can disturb another program on it, such as a debug session, so close that "
+        "first. Without this option, text output tests it and --format json does not.",
     ),
+    probe_serial: str = typer.Option(
+        None, "--probe-serial", metavar="SN",
+        help="Test the connection through the J-Link with this serial, also with --format json."),
+    probe_usb_path: str = typer.Option(
+        None, "--probe-usb-path", metavar="BUS-PORT", callback=usb_path_option,
+        help="The same for the J-Link at this USB port path (e.g. 3-4.2)."),
 ) -> None:
     """Diagnose whether this host can build and flash."""
     json_mode = output_format == "json"
@@ -4640,7 +4658,9 @@ def doctor(
             broken_global_default=broken_global_default,
             platform_result=platform_result,
             on_check=_print_check if stream else None,
-            test_connection=tests_connection(connection, json_mode),
+            test_connection=tests_connection(
+                connection, json_mode, bool(probe_serial or probe_usb_path)),
+            chosen_probe=(probe_serial, probe_usb_path),
         )
         # tan-cli#91 / ADR 0021: `--fix` only ever RUNS anything when a human
         # is demonstrably present. `doctor` otherwise only REPORTS; this flag

@@ -996,13 +996,15 @@ that the probe's firmware is protected. The command goes on and its exit code st
 * `cause`: `null`, or why the last session failed: `no-probe`, `several-probes`, `probe-lost` (it
   was there, and USB or J-Link does not list it any more), `probe-not-opened` (it is there, but J-Link
   could not open it), `probe-changed`, `probe-busy`, `no-target-power` (the target voltage is below
-  1.0 V), `core-unreachable` (also when `identify --attach` ended well but shows no core),
+  1.0 V), `chip-not-answering` (the read of the SW-DP ID gave none: no board, a board that is switched
+  off, or the debug cable), `core-unreachable` (also when `identify --attach` ended well but shows no core),
   `wrong-chip`, `not-identified` (writes only), `jlink-crashed`, `timed-out`,
   `firmware-block-failed`, `jlink-not-started`, `jlink-not-stopped` or `jlink-missing`. When tan does
   not know the reason it is `null`, for example for a probe on USB that J-Link does not list.
   `probe-busy` means that another program, such as OpenOCD, holds the USB interface of the probe. Two
   J-Link programs of the same user share a probe, and J-Link prints nothing about it, so tan cannot
-  notice that. A wrapper that fails before it starts J-Link gives no cause either.
+  notice that. A wrapper that fails before it starts J-Link gives no cause either: the message says
+  that it stopped and quotes its first line, and the transcript has the rest.
 * `attempts`: every J-Link start and probe check, in order, as `{session, kind, attempt,
   outcome, returncode}`. `returncode` is `null` in a row for which no J-Link ran: tan stopped at the
   USB list, J-Link could not be started, or an earlier J-Link may still run.

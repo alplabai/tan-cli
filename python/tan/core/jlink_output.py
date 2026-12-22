@@ -25,6 +25,7 @@ from functools import cached_property
 from typing import Any
 
 from tan.core.dp_id import _dp_id_value
+from tan.core.jlink_probe import HANDSHAKE_PREFIX
 
 PROMPT = "J-Link>"
 #: `OK (returned: 0)` or its failing form, below the `exec` it belongs to.
@@ -262,10 +263,14 @@ class JlinkFacts:
         return [i for i in _DP_IDS.findall(self.text) if int(i, 16) not in _NO_DP]
 
     @property
-    def no_sw_dp(self) -> bool:
-        """J-Link asked the target and it did not answer, unlike "no answer was found"."""
-        return self.dpidr is None and (self.core_error or self.connect_error is not None
-                                       or _DP_READ.search(self.text) is not None)
+    def foreign_line(self) -> str | None:
+        """The first line of an output in which nothing shows that J-Link started: a wrapper's,
+        or the system's. `None` when J-Link did start or nothing was printed."""
+        if (self.version is not None or self.probe_opened or self.completed or self.probe_refusal
+                or commands(self.text)):
+            return None
+        lines = (ln.strip() for ln in self.text.splitlines())
+        return next((ln for ln in lines if ln and not ln.startswith(HANDSHAKE_PREFIX)), None)
 
     @cached_property
     def memory(self) -> dict[int, int]:

@@ -323,11 +323,8 @@ def _dpidr_issue(run: _Run, state: str, expected: str | None, facts: JlinkFacts,
     if js.unpowered(facts):
         run.jlink.cause = Cause.NO_TARGET_POWER
         return Issue("probe.dpidr-unread", "error", js.no_power(facts))
-    run.jlink.cause = Cause.CORE_UNREACHABLE if facts.no_sw_dp else None
-    return Issue("probe.dpidr-unread", "error",
-                 "J-Link reported no SW-DP ID (nothing read, or 0x00000000/0xFFFFFFFF: no SW-DP "
-                 "answered). Check the debug cable and the board's power, and run the command "
-                 "again.")
+    run.jlink.cause = Cause.CHIP_NOT_ANSWERING
+    return Issue("probe.dpidr-unread", "error", js.no_answer(facts))
 
 
 def _pin_source(run: _Run) -> str | None:

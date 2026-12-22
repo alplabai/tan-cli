@@ -254,11 +254,33 @@ def test_an_unknown_reason_has_no_cause(bench):
     bench.probes = ProbeEnumerationError("3-4.2: idVendor is unreadable")
     rc, data, issues = bench.run("reset")
     assert rc == 1 and data["connection"]["cause"] is None and "idVendor" in error(issues).message
-    bench.probes = [PROBE]
-    bench.answers = [Spawned(f"S/N: 000000000\nVTref=1.780V\n{DONE}", returncode=0)]
-    rc, data, issues = bench.run("identify")  # it ended well and has no SW-DP line at all
-    assert rc == 1 and error(issues).code == "probe.dpidr-unread"
-    assert data["connection"]["cause"] is None
+
+
+@pytest.mark.parametrize("answer", [
+    "Read DP register 0 = ERROR\n",  # recorded with V10.16 on a probe without a board
+    "Read DP register 0 = 0x00000000\n", ""])
+@pytest.mark.parametrize("command", ["identify", "identify --attach"])
+def test_a_chip_that_does_not_answer(bench, command, answer):
+    bench.answers = [Spawned(f"S/N: 000000000\nVTref=1.780V\n{answer}{DONE}", returncode=0)]
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and error(issues).code == "probe.dpidr-unread" and len(bench.sessions()) == 1
+    assert data["connection"]["cause"] == "chip-not-answering"
+    assert error(issues).message == (
+        "The probe works, but the chip does not answer. Check that a board is connected and "
+        "switched on, and check the debug cable, then run the command again. J-Link measured a "
+        "target voltage of 1.8 V, but that does not prove that a board is connected or switched on.")
+
+
+@pytest.mark.parametrize("command", ["reset", "identify"])
+def test_a_wrapper_that_stops_before_j_link_starts(bench, command):
+    """SYNTHETIC. Its guess at the cause is not repeated, because tan did not check it."""
+    bench.listings = [Spawned(stderr="wrap: no answer\n  The board is POWERED OFF.\n", returncode=5)]
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and data["connection"]["cause"] is None and bench.sessions() == []
+    assert error(issues).code == "flash.probe-verify-failed" and error(issues).message == (
+        f"The J-Link program or its wrapper ({bench.program}) stopped before J-Link started (exit "
+        "5): `wrap: no answer`. The probe is on USB. Another program may be using the probe. Close "
+        "it and run the command again.")
 
 
 @pytest.mark.parametrize("command,harm", [

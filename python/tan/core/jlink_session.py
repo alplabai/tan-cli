@@ -82,6 +82,8 @@ class Cause(StrEnum):
     PROBE_BUSY = "probe-busy"
     NO_TARGET_POWER = "no-target-power"
     CORE_UNREACHABLE = "core-unreachable"
+    #: the probe works, but the read of the SW-DP ID gave none: no board, no power or a bad cable
+    CHIP_NOT_ANSWERING = "chip-not-answering"
     WRONG_CHIP = "wrong-chip"
     JLINK_CRASHED = "jlink-crashed"
     TIMED_OUT = "timed-out"
@@ -515,6 +517,24 @@ def _timed_out(result: SessionResult) -> str:
 def no_power(facts: JlinkFacts) -> str:
     return (f"The probe works, but the board has no power (target voltage {facts.volts:.1f} V). "
             "Switch the board on, check the debug cable and run the command again.")
+
+
+def no_answer(facts: JlinkFacts) -> str:
+    """The SW-DP ID could not be read. The voltage is told, but as no proof: 1.780 V was
+    measured on a probe without any board."""
+    volts = "" if facts.volts is None else (
+        f" J-Link measured a target voltage of {facts.volts:.1f} V, but that does not prove that "
+        "a board is connected or switched on.")
+    return ("The probe works, but the chip does not answer. Check that a board is connected and "
+            f"switched on, and check the debug cable, then run the command again.{volts}")
+
+
+def stopped_early(program: str, returncode: int, line: str, on_usb: bool) -> str:
+    """The program ended before J-Link started. Only its first line is quoted: a wrapper may go
+    on with a guess at the cause, which tan has not checked."""
+    return (f"The J-Link program or its wrapper ({program}) stopped before J-Link started "
+            f"({exit_text(returncode)}): `{line}`.{' The probe is on USB.' if on_usb else ''} "
+            "Another program may be using the probe. Close it and run the command again.")
 
 
 def out_of_time(limit_s: float) -> str:

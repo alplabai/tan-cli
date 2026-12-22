@@ -164,19 +164,60 @@ def test_a_busy_probe(bench, version):
                           "The J-Link transcript is ") and Path(fix.split(" is ")[1][:-1]).is_file()
 
 
-def test_a_chip_that_does_not_answer(bench):
-    bench.answers = [Spawned(f"S/N: 000000000\nVTref=1.780V\n{DONE}", returncode=0)]
+@pytest.mark.parametrize("volts,measured", [
+    ("VTref=1.780V\n", " J-Link measured a target voltage of 1.8 V, but that does not prove that a "
+     "board is connected or switched on."), ("", "")])
+def test_a_chip_that_does_not_answer(bench, volts, measured):
+    """`Read DP register 0 = ERROR` is recorded (V10.16) on a probe without a board, where J-Link
+    still measured 1.780 V."""
+    bench.answers = [Spawned(f"S/N: 000000000\n{volts}Read DP register 0 = ERROR\n{DONE}",
+                             returncode=0)]
     status, detail, _fix = bench.verdict()
     assert status == "warn" and detail == (
-        "The probe works, but the chip does not answer. Check the debug cable and the board's "
-        "power, and run the command again.")
+        "The probe works, but the chip does not answer. Check that a board is connected and "
+        f"switched on, and check the debug cable, then run the command again.{measured}")
 
 
 @pytest.mark.parametrize("probes", [[], None])
 def test_no_probe(bench, probes):
+    """No wrapper: with a USB list tan sees it itself, else J-Link's empty list says so."""
     bench.probes, bench.listing = probes, listed()
     status, detail, _fix = bench.verdict()
-    assert status == "warn" and detail.startswith("No J-Link probe was found.")
+    assert status == "warn" and detail == (
+        "No J-Link probe was found. Connect the probe over USB and run the command again.")
+    assert bench.sent == ([] if probes == [] else [jlink_runner.LISTING])
+
+
+#: SYNTHETIC: a wrapper that guesses a cause and never starts J-Link.
+WRAPPER_STOP = Spawned(stderr="wrap: could not read the firmware of the probe.\n"
+                       "  The usual cause is that the board is POWERED OFF.\n", returncode=5)
+
+
+@pytest.mark.parametrize("probes,on_usb", [([PROBE], " The probe is on USB."), (None, "")])
+def test_a_wrapper_that_stops_is_quoted_with_its_first_line_only(bench, probes, on_usb):
+    bench.probes, bench.listing = probes, WRAPPER_STOP
+    status, detail, fix = bench.verdict()
+    assert status == "warn" and "POWERED OFF" not in detail + fix
+    assert detail == (
+        "The J-Link program or its wrapper (/x/JLinkExe) stopped before J-Link started (exit 5): "
+        f"`wrap: could not read the firmware of the probe.`.{on_usb} Another program may be using "
+        "the probe. Close it and run the command again.")
+
+
+def test_a_wrapper_that_stops_without_a_probe_on_usb(bench):
+    bench.probes, bench.listing = [], WRAPPER_STOP
+    assert bench.verdict()[1].startswith("No J-Link probe was found.")
+
+
+def test_a_version_the_wrapper_kept_back_is_no_version_problem(bench, monkeypatch):
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander("/x/JLinkExe"))
+    bench.answers = [WRAPPER_STOP]
+    checks = doctor_cmd._collect(None, workspace_root=str(bench.project))
+    [check] = [c for c in checks if c.name == "jlink"]
+    assert check.status == "warn" and check.detail == (
+        "J-Link tools found at /x/JLinkExe, but the program there stopped before J-Link started, so "
+        "tan could not read the version: `wrap: could not read the firmware of the probe.`.")
+    assert "V9.46" not in check.fix and "tan doctor" in check.fix
 
 
 @pytest.mark.parametrize("visible", [True, False])
@@ -187,7 +228,28 @@ def test_several_probes_are_listed_and_none_is_chosen(bench, visible):
     found = "3-4.1 (serial 999000001), 3-4.2 (serial 0)" if visible else f"{SERIAL}, {OTHER.serial}"
     assert status == "warn" and detail.startswith("Several J-Link probes") and found in detail
     assert set(bench.sent) <= {jlink_runner.LISTING}
-    assert "`tan doctor` does not have these options; `tan flash`, `tan probe` and" in detail
+    assert "Choose one with --probe-usb-path or --probe-serial." in detail
+
+
+@pytest.mark.parametrize("option", [
+    {"probe_serial": OTHER.serial}, {"probe_usb_path": "3-4.1"}])
+def test_one_of_several_probes_can_be_chosen(bench, option):
+    """It wins over the probe of the project's build."""
+    bench.manifest(jlink_serial=SERIAL)
+    bench.probes, bench.listing = [PROBE, OTHER], listed(SERIAL, OTHER.serial)
+    bench.answers = [Spawned(DP_OK.stdout.replace("S/N: 000000000", "S/N: 999000001"),
+                             returncode=0)]
+    status, detail, _fix = connection_verdict(
+        Commander("/x/JLinkExe"), str(bench.project), **option)
+    assert status == "pass" and OTHER.serial in detail
+    assert f"SelectEmuBySN {OTHER.serial}\n" in bench.sent[-1]
+
+
+def test_a_chosen_probe_that_is_not_there(bench):
+    status, detail, _fix = connection_verdict(
+        Commander("/x/JLinkExe"), str(bench.project), probe_usb_path="3-9")
+    assert status == "warn" and detail.startswith("There is no J-Link probe at USB path 3-9.")
+    assert bench.sent == []
 
 
 def test_a_program_that_cannot_start_names_the_setting_doctor_has(bench):
@@ -264,12 +326,35 @@ def _doctor(bench, monkeypatch, *argv):
 @pytest.mark.parametrize("argv,tested", [
     ((), True), (("--connection",), True), (("--no-connection",), False),
     (("--format", "json"), False), (("--format", "json", "--no-connection"), False),
-    (("--format", "json", "--connection"), True)])
+    (("--format", "json", "--connection"), True),
+    # naming a probe asks for the test
+    (("--format", "json", "--probe-usb-path", "3-4.2"), True),
+    (("--format", "json", "--probe-serial", SERIAL), True),
+    (("--no-connection", "--probe-serial", SERIAL), False)])
 def test_only_text_output_or_the_option_opens_the_probe(bench, monkeypatch, argv, tested):
     """An editor runs `tan doctor --format json` by itself, also during a debug session."""
     _doctor(bench, monkeypatch, *argv)
     assert bench.sent[0] == "exit\n"  # the version: opens no probe
     assert len(bench.sent) == (3 if tested else 1)
+
+
+@pytest.mark.parametrize("probes", [[], None])
+def test_tan_doctor_says_that_no_probe_was_found(bench, monkeypatch, probes):
+    """The whole command, with J-Link itself and no wrapper."""
+    bench.probes, bench.listing = probes, listed()
+    result = _doctor(bench, monkeypatch, "--format", "json", "--connection")
+    checks = {c["name"]: c for c in json.loads(result.stdout)["data"]["checks"]}
+    assert checks["jlinkConnection"]["status"] == "warn"
+    assert checks["jlinkConnection"]["detail"].startswith("No J-Link probe was found.")
+    assert "V9.74" in checks["jlink"]["detail"]
+
+
+def test_a_malformed_usb_path_is_a_usage_error_as_in_tan_probe():
+    app = typer.Typer()
+    app.command()(doctor_cmd.doctor)
+    result = CliRunner().invoke(app, ["--probe-usb-path", "nonsense"])
+    assert result.exit_code == 2 and "is not a USB port path like 3-4.2" in " ".join(
+        result.output.replace("│", " ").split())
 
 
 def test_the_json_report_says_that_the_connection_was_not_tested(bench, monkeypatch):

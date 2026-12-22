@@ -274,6 +274,8 @@ class JlinkRunner:
         outcome = Outcome.PROBE_CHANGED if words else self._judge(out, problem, no_core)
         if words is None:
             outcome, words = self._where_is_it(outcome)
+        if job.kind not in js.NEVER_CUT:  # there the state of the board matters more
+            words = words or self._stopped_early(outcome, out)
         self._row(job.label, job.kind, n, outcome, out)
         tally.outcomes.append(outcome)
         if out.started:
@@ -342,6 +344,14 @@ class JlinkRunner:
         if outcome is Outcome.PROBE_LOST and self.guard.snapshot:
             return Outcome.FAILED, _not_in_the_list(self.serial or self.guard.selection.serial)
         return outcome, None
+
+    def _stopped_early(self, outcome: Outcome, out: Spawned) -> str | None:
+        """tan's words when the program failed before J-Link started, as a wrapper can."""
+        line = read(out.text).foreign_line
+        if outcome is not Outcome.FAILED or out.success or line is None:
+            return None
+        on_usb = self.guard is not None and bool(self.guard.snapshot)
+        return js.stopped_early(self.binary.path, out.returncode, line, on_usb)
 
     def _row(
         self, label: str, kind: Kind, n: int, outcome: Outcome, out: Spawned | None = None
@@ -451,6 +461,7 @@ class JlinkRunner:
                 check = self._late() if self._too_late() else _usb_change(self.guard) or check
         else:
             outcome, words = self._where_is_it(outcome)
+            words = words or self._stopped_early(outcome, out)
             check = _Check(outcome, CODE_VERIFY_FAILED, words, problem)
         check.out = out
         self._row(name, Kind.IDENTIFY, n, check.outcome, out)

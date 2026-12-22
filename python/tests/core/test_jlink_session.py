@@ -248,7 +248,7 @@ def test_causes():
     assert js.cause_of(Outcome.OK, Identity.WRONG_CHIP) is None
     assert js.cause_of(Outcome.FAILED, Identity.WRONG_CHIP) is Cause.WRONG_CHIP
     assert {js.cause_of(o) for o in Outcome} | {
-        Cause.WRONG_CHIP, Cause.JLINK_MISSING, None} == {*Cause, None}
+        Cause.WRONG_CHIP, Cause.CHIP_NOT_ANSWERING, Cause.JLINK_MISSING, None} == {*Cause, None}
 
 
 # ── hidden repeats ──────────────────────────────────────────────────────────

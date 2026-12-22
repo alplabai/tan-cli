@@ -85,6 +85,18 @@ def test_another_chip_than_the_family_is_refused_before_the_load(tmp_path, monke
     assert BRIDGE_ID in data["entries"][0]["message"]
 
 
+def test_a_chip_that_does_not_answer(tmp_path, monkeypatch):
+    """The common wording, and what tan refused."""
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, dpidr="ERROR")
+    rc, data, _issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and jl.order == ["list", "preflight"]
+    assert data["connection"]["cause"] == "chip-not-answering"
+    assert ("The probe works, but the chip does not answer. Check that a board is connected and "
+            "switched on, and check the debug cable, then run the command again. Refusing to load "
+            "the image into the RAM of an unidentified board.") in data["entries"][0]["message"]
+
+
 def test_the_family_id_satisfies_the_require_switch(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     _aen(monkeypatch)

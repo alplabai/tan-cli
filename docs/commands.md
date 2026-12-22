@@ -303,13 +303,21 @@ connection to the board (the `jlinkConnection` check). It switches the automatic
 firmware update off first. The test uses the probe and can disturb another program on it,
 such as a debug session, so it does not always run: text output tests the connection,
 `--format json` does not and reports `unknown`. Choose with `--connection` or
-`--no-connection`.
+`--no-connection`. The test has not been tried beside another open debugger on the same
+probe, so it is better to close that program first.
 
 The test opens the probe and reads the target voltage and the chip's SW-DP ID, as
 `tan probe identify` does: no connect to a core, no halt, no reset, no write. When the
 project's build has a `jlink_serial` or an `expect_dpidr`, that probe is used and the ID is
 compared. No probe, no power, a busy probe or another chip is a warning. With several
-probes connected, tan lists them and tests none. The core and the console are not tested.
+probes connected, tan lists them and tests none; choose one with `--probe-serial SN` or
+`--probe-usb-path BUS-PORT`, which work as in `tan probe`. Either option also asks for the
+test with `--format json`, unless `--no-connection` is given. The core and the console are
+not tested.
+
+When the chip does not answer, tan also prints the target voltage that J-Link measured. It
+does not prove that a board is connected or switched on: about 1.8 V was measured on a probe
+without a board.
 
 ## Choosing an SDK
 
