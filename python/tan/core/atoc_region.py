@@ -65,21 +65,28 @@ def atoc_region(memory_map: Any) -> AtocRegion:
 def app_slots(memory_map: Any) -> dict[str, tuple[int, int]]:
     """`{core: (start, end)}` of the `<role>_slot0` rows, the core spelled as in the boot
     list (`M55_HE`). The bootloader's own row is never a slot. A slot must belong to one
-    core, lie in MRAM and share no byte with another row; otherwise `AtocRegionError`."""
+    core, lie in MRAM and share no byte with another row. `AtocRegionError` otherwise, and
+    for any row without a usable base and size: it could overlap a slot unseen."""
     region = atoc_region(memory_map)
-    rows = [r for r in memory_map if isinstance(r, Mapping) and r.get("name") != "mram_main"]
+    rows: list[tuple[Mapping[str, Any], tuple[int, int]]] = []
+    for row in memory_map:
+        span = _span(row) if isinstance(row, Mapping) else None
+        if span is None:
+            raise AtocRegionError("a row of the SoM memory_map has no usable base and size_kib")
+        if row.get("name") != "mram_main":
+            rows.append((row, span))
     slots: dict[str, tuple[int, int]] = {}
-    for row in rows:
-        name, cores, span = row.get("name"), row.get("accessible_from"), _span(row)
+    for row, span in rows:
+        name, cores = row.get("name"), row.get("accessible_from")
         if not isinstance(name, str) or not name.endswith("_slot0"):
             continue
         core = cores[0] if isinstance(cores, list) and len(cores) == 1 else None
         if not isinstance(core, str) or core.rsplit("_", 1)[-1] != name[: -len("_slot0")]:
             raise AtocRegionError(f"the SoM memory_map row '{name}' does not name its one core")
-        if span is None or span[0] < region.mram_start or span[1] > region.end:
+        if span[0] < region.mram_start or span[1] > region.end:
             raise AtocRegionError(f"the SoM memory_map row '{name}' is not inside mram_main")
-        others = [_span(r) for r in rows if r is not row]
-        if core.upper() in slots or any(o and o[0] < span[1] and span[0] < o[1] for o in others):
+        others = [o for r, o in rows if r is not row]
+        if core.upper() in slots or any(o[0] < span[1] and span[0] < o[1] for o in others):
             raise AtocRegionError(f"the SoM memory_map row '{name}' overlaps another row")
         slots[core.upper()] = span
     return slots

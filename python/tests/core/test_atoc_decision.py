@@ -23,20 +23,22 @@ from core.atoc_bytes import (
     writes_for,
 )
 from tan.core import atoc_decision
-from tan.core.atoc_decision import ASK, NOTHING_LOST, PlannedWrite, ReadProof, decide
+from tan.core.atoc_decision import ASK, NOTHING_LOST, PlannedWrite, decide
 from tan.core.atoc_region import AtocRegion
 from tan.core.atoc_table import AtocTable, parse_atoc, parse_package
 from tan.core.setools_scratch import AtocReport
 
 BASE = REGION.mram_start
 SIZE = REGION.end - BASE
-PROOF = ReadProof(HE, b"known bytes", b"known bytes")
+BLANK_LIST = (
+    "The boot list area reads as blank, and tan cannot tell an empty board from a failed read."
+)
 TAN_HE = replace(updated(ALP_HE), name=b"m55_he")
 TAN_HP = replace(updated(ALP_HP), name=b"m55_hp")
 
 
 def _decide(resident, new, writes=None, report=None, before=None, image=None, read=None,
-            slots=SLOTS, region=REGION, proof=None, old_options=None, **options):
+            slots=SLOTS, region=REGION, old_options=None, **options):
     """`resident` and `new` are programs; `image` is the whole MRAM as bytes, `read` the
     parts of it that were read (all of it by default)."""
     data, own = package(*new, **options)
@@ -50,7 +52,6 @@ def _decide(resident, new, writes=None, report=None, before=None, image=None, re
         region,
         slots,
         [(BASE, image)] if read is None else read,
-        proof,
     )
 
 
@@ -122,29 +123,11 @@ def test_a_replacing_program_must_be_written_completely():
 # ── a blank boot list (review point 1) ──────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "fill, proof, verdict",
-    [
-        (b"\x00", None, ASK),
-        (b"\xff", None, ASK),
-        (b"\x00", PROOF, NOTHING_LOST),
-        (b"\xff", PROOF, ASK),
-        (b"\x00", ReadProof(HE, b"known bytes", b"other bytes"), ASK),
-        (b"\x00", ReadProof(HE, bytes(8), bytes(8)), ASK),
-        (b"\x00", ReadProof(HE, b"\xff" * 8, b"\xff" * 8), ASK),
-        (b"\x00", ReadProof(HE, b"", b""), ASK),
-        (b"\x00", ReadProof(0x58000000, b"known bytes", b"known bytes"), ASK),
-        (b"\x00", True, ASK),
-    ],
-)
-def test_a_blank_list_is_only_an_empty_board_with_proof_that_reading_works(fill, proof, verdict):
-    result = _decide((), (DEVICE, ALP_HE), image=fill * SIZE, proof=proof)
-    assert result.verdict == verdict
-    if verdict == ASK:
-        assert result.sentence == (
-            "The boot list area reads as blank, and tan cannot tell an empty board from a "
-            "failed read."
-        )
+@pytest.mark.parametrize("fill", [b"\x00", b"\xff"])
+def test_a_blank_list_is_always_asked_about(fill):
+    for new in ((DEVICE, ALP_HE), (ALP_HE,)):
+        result = _decide((), new, image=fill * SIZE)
+        assert (result.verdict, result.sentence) == (ASK, BLANK_LIST)
 
 
 # ── what stops starting ─────────────────────────────────────────────────────
@@ -320,6 +303,90 @@ def test_left_over_bytes_inside_the_programs_own_slot_are_fine():
     assert _decide((), (updated(ALP_HE),), image=image).verdict == NOTHING_LOST
 
 
+def test_a_program_may_grow_over_unlisted_bytes_in_its_own_slot_without_a_question():
+    """Accepted on purpose: tan does not look at the rest of the slot, so nothing needs to
+    be read there either, and no sentence may claim that it was checked."""
+    image = _with_bytes(memory(package(ALP_HE)[0], ALP_HE), HE + 0x5000, b"left over")
+    grown = replace(ALP_HE, image=b"n" * 0x6000)
+    result = _decide((), (grown,), image=image, read=[])
+    assert result.verdict == NOTHING_LOST and "slot" not in result.sentence
+
+
+def test_the_slot_of_a_core_the_board_does_not_start_must_be_read_and_blank():
+    """A program in it may be started by the other core, or be waiting for its list entry."""
+    new = (DEVICE, updated(ALP_HE), TAN_HP)
+    image = memory(package(DEVICE, ALP_HE)[0], ALP_HE)
+    assert _decide((), new, image=image).verdict == NOTHING_LOST
+    for changes in (
+        {"image": _with_bytes(image, HP + 0x40, b"unlisted program")},
+        {"image": _with_bytes(image, HP + 0x3FFF, b"\xff")},
+        {"image": image, "read": []},
+        {"image": image, "read": [(BASE, image[: HP - BASE])]},
+    ):
+        result = _decide((), new, **changes)
+        assert result.verdict == ASK and "already in use or was not read" in result.sentence
+
+
+@pytest.mark.parametrize("address, used", [(HP - 0x100, HP - 0x200), (HE - 0x100, HE + 0x3000)])
+def test_a_program_only_partly_in_the_slot_does_not_make_the_slot_its_own(address, used):
+    now = replace(ALP_HE, address=address)
+    image = memory(package(now)[0], now)
+    assert _decide((), (now,), image=image).verdict == ASK  # its own old bytes are used
+    data, _ = package(now)
+    clean = memory(data)
+    listed = parse_atoc(clean, BASE, REGION)
+    assert _decide((), (now,), before=listed, image=clean).verdict == NOTHING_LOST
+    result = _decide((), (now,), before=listed, image=_with_bytes(clean, used, b"unlisted"))
+    assert result.verdict == ASK and "already in use" in result.sentence
+
+
+def test_a_program_of_the_other_core_does_not_make_the_slot_its_cores_own():
+    guest = replace(ALP_HE, address=HP + 0x8000)  # an HE program stored in the HP slot
+    image = memory(package(guest)[0], guest)
+    new = (guest, TAN_HP)
+    data, _ = package(*new)
+    writes = writes_for(data, TAN_HP)  # the HE program stays as it is
+    assert _decide((), new, image=image, writes=writes).verdict == NOTHING_LOST
+    used = _with_bytes(image, HP + 0x40, b"unlisted")
+    result = _decide((), new, image=used, writes=writes)
+    assert result.verdict == ASK and "already in use" in result.sentence
+
+
+def test_only_the_program_itself_may_erase_used_bytes_in_its_slot():
+    image = _with_bytes(memory(package(ALP_HE)[0], ALP_HE), HE + 0x4000, b"unlisted")
+    writes = writes_for(package(ALP_HE)[0], ALP_HE)
+    assert _decide((), (ALP_HE,), image=image, writes=writes).verdict == NOTHING_LOST
+    result = _decide((), (ALP_HE,), image=image, writes=[*writes, write(HE + 0x4000, b"x")])
+    assert result.verdict == ASK and "already in use" in result.sentence
+
+
+def test_only_the_package_may_erase_used_bytes_in_the_boot_list_area():
+    image = memory(package(ALP_HE)[0], ALP_HE)
+    image = _with_bytes(image, REGION.atoc_start, b"something else")
+    writes = writes_for(package(ALP_HE)[0], ALP_HE)
+    assert _decide((), (ALP_HE,), image=image, writes=writes).verdict == NOTHING_LOST
+    result = _decide((), (ALP_HE,), image=image, writes=[*writes, write(REGION.atoc_start, b"x")])
+    assert result.verdict == ASK and "already in use" in result.sentence
+
+
+@pytest.mark.parametrize(
+    "slots",
+    [
+        {"M55_HE": (BASE - 0x4000, HP)},
+        {"M55_HE": (HE, REGION.atoc_start + 1)},
+        {"M55_HE": (HE, HP + 1), "M55_HP": (HP, 0x80030000)},
+        {"M55_HE": (HE, HP), "M55_HP": (HE, HP)},
+        {"M55_HE": (HE, HE)},
+        {"M55_HE": (HP, HE)},
+        {**SLOTS, "A32_0": (0x90000000, 0x90010000)},
+    ],
+)
+def test_slots_that_cannot_be_right_are_asked_about(slots):
+    new = (DEVICE, ALP_HE)
+    result = _decide(new, new, slots=slots)
+    assert result.verdict == ASK and "slots" in result.sentence
+
+
 def test_bytes_in_the_boot_list_area_below_the_package_are_fine():
     image = memory(package(ALP_HE)[0], ALP_HE)
     image = _with_bytes(image, REGION.end - 0x4000, b"the start of an older boot list")
@@ -327,15 +394,15 @@ def test_bytes_in_the_boot_list_area_below_the_package_are_fine():
 
 
 def test_a_write_over_used_or_unread_memory_outside_the_slot_is_asked_about():
-    small = {"M55_HE": (HE, HE + 0x100)}
+    small = {"M55_HE": (HE, HE + 0x200)}
     image = memory(package(ALP_HE)[0], ALP_HE)
-    image = image[:0x10100] + b"\xff" * 0x100 + image[0x10200:]
     ok = dict(resident=(), new=(replace(ALP_HE, image=b"n" * 0x100),), image=image)
     assert _decide(**ok, slots=small).verdict == NOTHING_LOST
     # One used byte in the last corner of the sector, past the slot.
-    used = _with_bytes(image, HE + 0x3FFF, b"\x01")
-    result = _decide(**{**ok, "image": used}, slots=small)
-    assert result.verdict == ASK and "already in use" in result.sentence
+    for value in (b"\x01", b"\xff"):
+        used = _with_bytes(image, HE + 0x3FFF, value)
+        result = _decide(**{**ok, "image": used}, slots=small)
+        assert result.verdict == ASK and "already in use" in result.sentence
     for read in ([], [(BASE, image[:0x13FFF])], [(HE + 0x1000, image[0x11000:])], None):
         result = _decide(**ok, slots=small, read=read)
         assert result.verdict == (NOTHING_LOST if read is None else ASK)
@@ -394,12 +461,10 @@ def test_both_lists_must_come_from_the_given_region():
     assert decide(parse_atoc(image, BASE, REGION), new, writes, *rest).verdict == ASK
 
 
-@pytest.mark.parametrize("proof", [None, PROOF])
-def test_each_written_program_must_have_the_hash_the_list_signs(proof):
+def test_each_written_program_must_have_the_hash_the_list_signs():
     new = (DEVICE, updated(ALP_HE))
     data, _ = package(*new)
     app, pack = writes_for(data, *new)
-    image = bytes(SIZE) if proof else None
     for writes in (
         [replace(app, sha256=None), pack],
         [replace(app, sha256="0" * 64), pack],
@@ -407,9 +472,8 @@ def test_each_written_program_must_have_the_hash_the_list_signs(proof):
         [app, replace(pack, sha256=None)],
         [app, replace(pack, sha256="0" * 64)],
     ):
-        assert _decide((DEVICE, ALP_HE), new, writes=writes, image=image, proof=proof).verdict == ASK
-    good = _decide((DEVICE, ALP_HE), new, writes=[app, pack], image=image, proof=proof)
-    assert good.verdict == NOTHING_LOST
+        assert _decide((DEVICE, ALP_HE), new, writes=writes).verdict == ASK
+    assert _decide((DEVICE, ALP_HE), new, writes=[app, pack]).verdict == NOTHING_LOST
 
 
 def test_a_new_program_that_is_not_written_is_asked_about():
@@ -439,19 +503,14 @@ def test_a_package_that_disagrees_with_its_own_map_is_not_judged():
         replace(own, package_size=None),
         replace(own, package_size=own.package_size + 16),
     ):
-        for blank in (False, True):
-            result = _decide(
-                new, new, report=report,
-                image=bytes(SIZE) if blank else None, proof=PROOF if blank else None,
-            )
-            assert result.verdict == ASK and "app-package-map.txt" in result.sentence
-            assert "Run `tan flash` again" in result.sentence
+        result = _decide(new, new, report=report)
+        assert result.verdict == ASK and "app-package-map.txt" in result.sentence
+        assert "Run `tan flash` again" in result.sentence
 
 
-@pytest.mark.parametrize("blank", [False, True])
-def test_the_new_package_must_be_readable_and_completely_written(blank):
+def test_the_new_package_must_be_readable_and_completely_written():
     resident = (DEVICE, ALP_HE)
-    image = bytes(SIZE) if blank else memory(package(*resident)[0], ALP_HE)
+    image = memory(package(*resident)[0], ALP_HE)
     before = parse_atoc(image, BASE, REGION)
     data, own = package(*resident)
     new = parse_package(data, REGION)
@@ -459,7 +518,7 @@ def test_the_new_package_must_be_readable_and_completely_written(blank):
     start = REGION.end - len(data)
 
     def verdict(table, writes):
-        rest = (own, REGION, SLOTS, [(BASE, image)], PROOF)
+        rest = (own, REGION, SLOTS, [(BASE, image)])
         return decide(before, table, writes, *rest).verdict
 
     assert verdict(new, good) == NOTHING_LOST
@@ -472,7 +531,7 @@ def test_the_new_package_must_be_readable_and_completely_written(blank):
     ):
         assert verdict(new, writes) == ASK, writes
     # The package alone is enough only when the board already holds that very program.
-    assert verdict(new, [good[1]]) == (ASK if blank else NOTHING_LOST)
+    assert verdict(new, [good[1]]) == NOTHING_LOST
 
 
 def test_a_new_package_with_a_wrong_stored_hash_is_not_judged():
@@ -527,4 +586,4 @@ def test_changed_board_bytes_are_never_nothing_lost_unless_the_list_is_the_same(
         if _decide((), (DEVICE, ALP_HE), image=bytes(broken)).verdict == NOTHING_LOST:
             assert facts(parse_atoc(bytes(broken), BASE, REGION)) == expected
         noise = rng.randbytes(len(whole))
-        assert _decide((), (DEVICE, ALP_HE), image=noise, proof=PROOF).verdict == ASK
+        assert _decide((), (DEVICE, ALP_HE), image=noise).verdict == ASK

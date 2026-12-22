@@ -98,9 +98,9 @@ class AtocEntry:
 @dataclass(frozen=True)
 class AtocTable:
     """The outcome. `entries` is empty unless `state` is `ok`. `needed_from` is set when the
-    package starts below the window: read again from that address. `blank_byte` is what an
-    `empty` region is filled with; a blocked read can look the same. `package_sha256` is set
-    by `parse_package` only. `header_text` is the header's 16 bytes at +0x10."""
+    package starts below the window: read again from that address. `empty` means
+    the region READS as blank; a failed read can look the same. `package_sha256` is set by
+    `parse_package` only. `header_text` is the header's 16 bytes at +0x10."""
 
     state: str
     reason: str = ""
@@ -111,7 +111,6 @@ class AtocTable:
     region: AtocRegion | None = None
     header_text: str = ""
     package_sha256: str | None = None
-    blank_byte: int | None = None
 
 
 class _Stop(Exception):
@@ -165,7 +164,7 @@ class _Parser:
         atoc = self.data[self.region.atoc_start - self.base :]
         signature = _SIGNATURE_STEM in self.data
         if not signature and atoc.count(atoc[0]) == len(atoc) and atoc[0] in (0x00, 0xFF):
-            return AtocTable(EMPTY, "the atoc region is blank", blank_byte=atoc[0])
+            return AtocTable(EMPTY, "the atoc region reads as blank")
 
         table_end = self.region.end - _TRAILER_LEN
         if table_end < self.base:

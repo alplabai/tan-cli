@@ -434,8 +434,8 @@ The decision is `nothing-lost` only when all of this holds, and `ask` otherwise:
   becoming `m55_hp` at the start of that core's slot, when nothing else changes.
 - `DEVICE` has the same content on both sides, and that content has its signed hash. It
   may move inside the package. Adding a `DEVICE` entry the board does not have is asked about.
-- A blank list counts as an empty board only when it reads `0x00` and the caller proves
-  that the same session can read this MRAM. A failed read can look the same.
+- A list that reads as blank always leads to `ask`: a failed read can look the same as
+  an empty board.
 - Every entry has a name tan or the alp-sdk bench scripts give to a single program
   (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), runs in place from MRAM and is
   signed. Names such as `MCUBOOT-`, `BOOTLOAD`, `A32_APP`, `HP_APP` and `HE_APP`, and
@@ -446,8 +446,15 @@ The decision is `nothing-lost` only when all of this holds, and `ask` otherwise:
 - The write contains the package and its programs, each with the SHA-256 that the list
   signs, and nothing outside the MRAM.
 - The write, rounded to 16 KiB sectors, erases no program that it does not also write.
-  Outside the core's own slot (`he_slot0`, `hp_slot0`), the `atoc` row and the package
-  the board has now, it touches only memory that was read and is blank.
+  Outside the program's own slot, the `atoc` row and the package the board has now, it
+  touches only memory that was read and is `0x00`. `0xFF` counts as used.
+
+The own slot is `he_slot0` or `hp_slot0`, and only when the program the board starts on
+that core now is stored in it. **tan does not look at the rest of that slot.** A program may
+grow over bytes there that no list entry names, without a question: the slot belongs to
+that core's application, and left-over bytes of an older build are normal. If you keep other
+data in the slot, tan does not see it. When the board starts nothing from the slot, all of
+the memory the write touches there must be read and blank.
 
 The region comes from the SoM metadata (`memory_map` rows `atoc` and `mram_main`,
 `tan/core/atoc_region.py`). Both rows and the new package must end at the same address.

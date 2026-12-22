@@ -46,7 +46,8 @@ _KNOWN_APPS = {
 #: The bench scripts' name for a core's slot, and tan's name for the same slot.
 _RENAMED = {"ALP-HE": "m55_he", "ALP-HP": "m55_hp"}
 
-_BLANK = b"\x00\xff"
+#: Only 0x00 is unused memory. 0xFF can be sector padding or data, so it counts as used.
+_BLANK = b"\x00"
 _BLANK_LIST = (
     "The boot list area reads as blank, and tan cannot tell an empty board from a failed read."
 )
@@ -62,16 +63,6 @@ class PlannedWrite:
     address: int
     size: int
     sha256: str | None = None
-
-
-@dataclass(frozen=True)
-class ReadProof:
-    """Proof that this session can read this MRAM: `read` came from `address` in the same
-    session as the boot list, and `expected` was known before. Blank bytes prove nothing."""
-
-    address: int
-    expected: bytes
-    read: bytes
 
 
 @dataclass(frozen=True)
@@ -105,29 +96,39 @@ def decide(
     region: AtocRegion,
     slots: Mapping[str, Span],
     memory: Sequence[tuple[int, bytes]],
-    read_proof: ReadProof | None = None,
 ) -> AtocDecision:
     """Never raises; an argument of a wrong type gives `ask`.
 
     `resident` comes from `parse_atoc`, `new` from `parse_package`, both with `region`.
-    `writes` is everything this run writes, package included; the loader's rounding to
-    16 KiB sectors is applied here. `new_report` is the new package's own
-    `app-package-map.txt`. `slots` is `app_slots(memory_map)`. `memory` is what was read
-    from the board as `(address, bytes)`; it must cover what the write touches outside the
-    programs' own slots and the boot list. `read_proof` is needed only for a blank list."""
+    `new_report` is the new package's own `app-package-map.txt`. `region` and `slots` come
+    from `atoc_region()` and `app_slots()`. `memory` is `(address, bytes)` read from the board.
+
+    The caller must make sure of these; tan cannot see them from the arguments:
+
+    * Everything from the board was read from the SAME board, in the same session, after the
+      check of the chip ID.
+    * The boot list was read twice, with an equal result.
+    * The window given to `parse_atoc` includes every program the list names.
+    * A failed read is left out of `memory`. It is never filled with zeros: zeros mean unused.
+    * `writes` names everything that is erased or written, package included, with the exact
+      ranges (not rounded) and the SHA-256 of exactly those bytes.
+    * `region` and `slots` are those of the SKU that is really connected.
+    * The loader erases in 16 KiB sectors. The rounding is applied here."""
     try:
         if not _well_typed(writes, slots, memory):
             raise TypeError
         case = _Case(resident, new, writes, region, slots, memory)
-        return _judge(case, new_report, read_proof)
+        return _judge(case, new_report)
     except Exception:  # noqa: BLE001 -- the contract: no input may turn into anything but `ask`
         return AtocDecision(
             ASK, "tan cannot prove that nothing is lost: it could not compare the boot lists."
         )
 
 
-def _judge(case: _Case, report: AtocReport, proof: ReadProof | None) -> AtocDecision:
+def _judge(case: _Case, report: AtocReport) -> AtocDecision:
     resident, new = case.resident, case.new
+    if resident.state == EMPTY:
+        return AtocDecision(ASK, _BLANK_LIST)
     doubt = _range_doubt(case)
     if doubt is not None:
         case = _Case(resident, new, (), case.region, case.slots, case.memory)
@@ -150,11 +151,14 @@ def _judge(case: _Case, report: AtocReport, proof: ReadProof | None) -> AtocDeci
         )
     lost = tuple(name for name, _ in losses)
 
-    doubt = doubt or _new_package_doubt(case, report)
-    if doubt is None and resident.state != EMPTY:
-        doubt = _resident_doubt(case, dict(replaced))
-    if doubt is None:
-        doubt = _unwritten_doubt(case) or _memory_doubt(case)
+    doubt = (
+        doubt
+        or _slot_doubt(case)
+        or _new_package_doubt(case, report)
+        or _resident_doubt(case, dict(replaced))
+        or _unwritten_doubt(case)
+        or _memory_doubt(case)
+    )
     if lost:
         gone = "; ".join(f"{name} ({why})" for name, why in losses)
         sentence = f"After this write the board no longer starts what it has now: {gone}."
@@ -162,15 +166,11 @@ def _judge(case: _Case, report: AtocReport, proof: ReadProof | None) -> AtocDeci
         sentence = f"This write erases the stored program of: {', '.join(overwritten)}."
     elif doubt:
         sentence = f"tan cannot prove that nothing is lost: {doubt}."
-    elif resident.state == EMPTY:
-        if resident.blank_byte != 0x00 or not _proves_reading(proof, case.region):
-            return AtocDecision(ASK, _BLANK_LIST)
-        return AtocDecision(NOTHING_LOST, "The board has no boot list, so nothing is lost.")
     else:
         sentence = "Every program the board starts now is also in the new boot list."
         if replaced:
             swaps = ", ".join(f"{then} replaces {now}" for now, then in replaced)
-            sentence = f"{swaps} in the same place, and nothing else changes."
+            sentence = f"{swaps} in the same place, and every other program stays in the list."
         return AtocDecision(NOTHING_LOST, sentence, replaced=replaced)
     return AtocDecision(ASK, sentence, lost, overwritten)
 
@@ -207,13 +207,13 @@ def _range_doubt(case: _Case) -> str | None:
     return None
 
 
-def _proves_reading(proof: ReadProof | None, region: AtocRegion) -> bool:
-    return (
-        isinstance(proof, ReadProof)
-        and proof.read == proof.expected
-        and bool(proof.read.strip(_BLANK))
-        and region.mram_start <= proof.address <= region.end - len(proof.read)
-    )
+def _slot_doubt(case: _Case) -> str | None:
+    at = case.region.mram_start
+    for low, high in sorted(case.slots.values()):
+        if not at <= low < high <= case.region.atoc_start:
+            return "the program slots in the metadata overlap or are outside this MRAM"
+        at = high
+    return None
 
 
 # ── comparing the lists ─────────────────────────────────────────────────────
@@ -381,8 +381,9 @@ def _unwritten_doubt(case: _Case) -> str | None:
 
 
 def _memory_doubt(case: _Case) -> str | None:
-    """A write may erase its own core's slot, the boot list's row and the package the board
-    has now. Every other byte it touches must have been read, and be blank."""
+    """The package may erase the boot list's row, a program its own slot (`_own_slot`), and
+    any write the package the board has now. Every other touched byte must have been read,
+    and be blank."""
     table = (case.region.atoc_start, case.region.end)
     old_package = (case.resident.package_start or case.region.end, case.region.end)
     for w in case.writes:
@@ -390,8 +391,9 @@ def _memory_doubt(case: _Case) -> str | None:
         if _is_package(w, case):
             own.append(table)
         for entry in case.new.entries:
-            if entry.type == TYPE_APP and _is_program(w, entry) and entry.core in case.slots:
-                own.append(case.slots[entry.core])
+            slot = _own_slot(entry, case)
+            if slot is not None and _is_program(w, entry):
+                own.append(slot)
         for low, high in _outside(_sectors(w), own):
             if not _read_blank(low, high, case.memory):
                 return (
@@ -399,6 +401,22 @@ def _memory_doubt(case: _Case) -> str | None:
                     "already in use or was not read"
                 )
     return None
+
+
+def _own_slot(entry: AtocEntry, case: _Case) -> Span | None:
+    """The slot of the entry's core, but only when the program the board starts on that core
+    now lies in it. Then other bytes there are taken for left-overs of older builds and are
+    NOT looked at. Without such a program they can be anything, so the slot is nobody's."""
+    slot = case.slots.get(entry.core or "") if entry.type == TYPE_APP else None
+    if slot is None or not any(
+        e.type == TYPE_APP
+        and e.core == entry.core
+        and slot[0] <= e.image_address
+        and e.image_end <= slot[1]
+        for e in case.resident.entries
+    ):
+        return None
+    return slot
 
 
 def _outside(span: Span, own: Sequence[Span]) -> list[Span]:

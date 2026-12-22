@@ -93,9 +93,9 @@ def package(
 
 
 def memory(data: bytes, *progs: Prog) -> bytes:
-    """The whole MRAM holding `data` and every program that is stored outside it."""
+    """The whole MRAM, 0x00 where unused, holding `data` and every program outside it."""
     size = REGION.end - REGION.mram_start
-    out = bytearray(b"\xff" * (size - len(data)) + data)
+    out = bytearray(bytes(size - len(data)) + data)
     for p in progs:
         if p.address is not None:
             offset = p.address - REGION.mram_start

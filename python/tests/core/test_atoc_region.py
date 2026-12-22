@@ -70,8 +70,12 @@ def test_each_core_has_its_own_slot_and_the_bootloader_row_is_never_one():
         [{**HE_SLOT, "base": 0x20030000}, ATOC, MRAM],
         [{**HE_SLOT, "base": 0x10000000}, ATOC, MRAM],
         [HE_SLOT, ATOC],
+        [{**HE_SLOT, "base": 0x20040000}, ATOC, MRAM],
+        [{**BOOT, "size_kib": "64"}, HE_SLOT, ATOC, MRAM],
+        [{"name": "storage"}, HE_SLOT, ATOC, MRAM],
+        ["storage", HE_SLOT, ATOC, MRAM],
     ],
 )
-def test_a_slot_that_is_shared_doubled_or_overlapping_is_refused(rows):
+def test_rows_that_do_not_prove_a_slot_of_its_own_are_refused(rows):
     with pytest.raises(AtocRegionError):
         app_slots(rows)
