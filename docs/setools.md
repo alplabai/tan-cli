@@ -895,7 +895,7 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
 
 | Session | Used by | Repeated after | Tries | Time limit |
 |---|---|---|---|---|
-| `identify` | the `ShowEmuList` check, the DP-level read | a crash | 3 | 180 s |
+| `identify` | the `ShowEmuList` check, the DP-level read | a crash | 3 | 75 s |
 | | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
 | `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
 | `read` | `read`, `dump`, the core check, both sessions of `regs` that attach | the same | 3 | 300 s (`dump`: 900 s or more) |
@@ -922,8 +922,11 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
   probe has been on USB for 3 s without a break. After 10 s it goes on, or reports the probe as lost.
   Where tan cannot see the probe on USB it waits 6 s. The message says that the board may have been
   reset.
-* No time limit should stop a session that works: `identify` took at most 3.6 s in 400 trials. A
-  `dump` is not started when less time is left than it needs.
+* No time limit should stop a session that works: `identify` took at most 3.6 s in 400 trials.
+  J-Link V9.74 once printed the `S/N:` line of such a session and then hung. Its 75 s cover the
+  slowest start on record (49 s, on a host with a USB fault), and one hang with its repeat takes less
+  than 120 s where J-Link starts at normal speed. A `dump` is not started when less time is left
+  than it needs.
 * A wrapper script must wait for J-Link to end. When a wrapper starts J-Link in the background and
   ends first, tan stops that J-Link after about 2 seconds, and also any other program that such a
   wrapper leaves behind.

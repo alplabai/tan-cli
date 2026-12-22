@@ -295,3 +295,23 @@ def test_a_second_look_at_usb_is_not_called_a_j_link_start():
                  (check, kind, 3, Outcome.OK, 0)) == (
         f"{usb}; JLinkExe crashed (exit 139) {where}, so tan ran the same script again (2 tries "
         "in all)")
+
+
+def test_a_hang_and_one_repeat_fit_into_two_minutes():
+    """tan-cli#1693: V9.74 printed up to the `S/N:` line of an ID session and then nothing. The
+    slowest healthy start on record took 49 s (tan-cli#1462), a whole healthy command 5.9 s."""
+    from tan.commands import jlink_process as jp
+
+    limit = js.time_limit_s(Kind.IDENTIFY)
+    stop = jp._TERM_GRACE_S + 3 * jp._KILL_GRACE_S  # the signals, the reaping, the output
+    wait = js.RETRY_DELAY_S + js.RECOVERY_POLLS * js.RECOVERY_POLL_S
+    assert limit >= 1.5 * 49 and limit + stop + wait + 2 * 5.9 <= 120
+    assert js.next_step(Kind.IDENTIFY, Outcome.TIMED_OUT, 1) is Step.RETRY
+    assert js.next_step(Kind.IDENTIFY, Outcome.TIMED_OUT, 2) is Step.STOP
+
+
+def test_the_other_time_limits_stay_long():
+    assert {k: js.time_limit_s(k) for k in Kind if k is not Kind.IDENTIFY} == {
+        Kind.ATTACH: 180.0, Kind.READ: 300.0, Kind.RAM_LOAD: 900.0, Kind.MRAM_WRITE: 900.0,
+        Kind.RESET: 180.0}
+    assert js.command_limit_s(900.0) == 1440.0

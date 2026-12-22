@@ -106,7 +106,7 @@ def test_every_try_of_a_session_without_connect_is_recorded(tmp_path, monkeypatc
     text = open(link["transcriptPath"], encoding="utf-8").read()
     assert text.startswith("# tan test\n") and text.count("## stdout") == 6
     assert text.count("## x (retry) script (exactly as sent)\nexec DisableAutoUpdateFW\n") == 2
-    assert all(s.argv[1:3] == ["-NoGui", "1"] and s.timeout == 180.0 for s in stub.sent)
+    assert all(s.argv[1:3] == ["-NoGui", "1"] and s.timeout == 75.0 for s in stub.sent)
 
 
 @pytest.mark.parametrize("first,starts", [(AFTER, 3), (BEFORE, 3), (TIMEOUT, 2)])

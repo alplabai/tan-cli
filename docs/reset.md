@@ -112,9 +112,10 @@ written, erased or flashed. A test holds the generated script to that verb list.
   behaves the same, and a 30 s confirm window falsely accepted the RV-3028
   alarm-wake banner that arrived 9.4 s after J-Link exit, which is why the window
   exists.
-* `data.timing` records `prepSeconds` and `jlinkSpawnSeconds`. Under the board-farm
-  wrapper the spawn includes a 39-50 s preamble before the pulse, longer than a
-  STOP window; that latency is the wrapper's, not tan's.
+* `data.timing` records `prepSeconds` and `jlinkSpawnSeconds`. J-Link reads
+  all USB devices of the host when it starts. On a host with a USB port that failed again
+  and again this took 40-49 s before the pulse, longer than a STOP window; with that port
+  hidden by the wrapper it took under 1 s (#1462). That time is not tan's.
 * Under a wrapper the script relies on the wrapper's USB mask (and the
   `TAN_PROBE_ISOLATED_USB_PATH` handshake) instead of a `SelectEmuBySN` line.
 

@@ -122,13 +122,17 @@ _REPEAT: dict[Kind, frozenset[Outcome]] = {
     Kind.MRAM_WRITE: frozenset(),
     Kind.RESET: frozenset(),
 }
-#: Seconds. A test bench's wrapper alone takes 39 to 50 s before J-Link starts
-#: (docs/reset.md), so the short sessions get 180. The write limits are long because
-#: stopping a write half way is worse than waiting.
+#: Seconds. On a host with a USB fault J-Link needed up to 49 s to start (docs/reset.md), so
+#: `IDENTIFY` gets 1.5 times that: J-Link can hang after its `S/N:` line, and the hang, the
+#: stopping, the recovery and one repeat then end within 120 s. The sessions that connect get
+#: more, and the writes most, because stopping a write half way is worse than waiting.
 _TIME_LIMIT_S = {
-    Kind.IDENTIFY: 180.0, Kind.ATTACH: 180.0, Kind.READ: 300.0, Kind.RAM_LOAD: 900.0,
+    Kind.IDENTIFY: 75.0, Kind.ATTACH: 180.0, Kind.READ: 300.0, Kind.RAM_LOAD: 900.0,
     Kind.MRAM_WRITE: 900.0, Kind.RESET: 180.0,
 }
+#: For the probe check, the SW-DP check and that one's probe check beside a long session, with
+#: their repeats.
+_CHECKS_S = 540.0
 #: All sessions, probe checks and waits of one command together.
 COMMAND_LIMIT_S = 900.0
 #: With less than this left nothing is started: a wrapper needs up to 50 s, and a reset pulse
@@ -152,7 +156,7 @@ def time_limit_s(kind: Kind) -> float:
 def command_limit_s(session_limit_s: float) -> float:
     """The limit of a command with such a session: a session with a longer limit of its own
     (a large dump) also needs room for its probe check, the SW-DP check and that one's."""
-    return max(COMMAND_LIMIT_S, session_limit_s + 3 * _TIME_LIMIT_S[Kind.IDENTIFY])
+    return max(COMMAND_LIMIT_S, session_limit_s + _CHECKS_S)
 
 
 def cause_of(outcome: Outcome, identity: Identity | None = None) -> Cause | None:
