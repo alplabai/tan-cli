@@ -13,13 +13,14 @@ decides whether a run was good is board_repeat_judge.py.
 Rules the code below keeps:
 
 * A value that is missing, or not of the expected type, is "not known" and never counts as good.
-* A flash that failed is not repeated, and a flash is never killed: it may be writing.
+* A flash that failed is not repeated, and a flash is never killed: it may be writing. After a
+  flash that is not good nothing else is started, because tan can end while its J-Link still writes.
+* A program is loaded into RAM only when all of it lies in the core's own memory (tan-cli#1699).
 * `summary.md` is made for a public issue. Only text that passes `public()` goes into it.
 """
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import os
 import platform
@@ -31,14 +32,24 @@ import subprocess
 import sys
 import time
 import traceback
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+REPOSITORY = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPOSITORY / "python")]
 from board_repeat_judge import (  # noqa: E402
-    FAILED, OK, Image, _count, _dict, _match, _rows, board_ids, file_sha256, hidden_retries, issue_codes,
-    jlink_facts, judge, parse_envelope, read_image, transcript_paths, without_serials)
+    FAILED, OK, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections, ended_properly,
+    file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_left_running, judge, parse_envelope,
+    read_image, read_ram_image, transcript_paths, without_serials)
+from tan.core.ram_run import apertures_for  # noqa: E402
+from tan.core.size import resolve_variant, sram_banks  # noqa: E402
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 STAGES = ("connections", "ram", "flash")
 #: The counts the release test asks for (point 3 of tan-cli#1693).
@@ -80,7 +91,9 @@ CHANGED, SETUP = "another board or probe", "could not run"
 #: Results that say nothing about the board.
 NOT_COUNTED = {STOPPED, SETUP}
 
-REPOSITORY = Path(__file__).resolve().parents[2]
+#: The only memory a RAM program may use: the HE core's ITCM, at both of its addresses, and its
+#: DTCM. Linux can run from SRAM0, and a RAM program there has damaged a board (tan-cli#1699).
+OWN_MEMORY = (0x0, 0x58000000, 0x20000000)
 
 
 class CannotRun(Exception):
@@ -102,83 +115,57 @@ def _stat(pid: int | str) -> list[str]:
         return []
 
 
-def process_start(pid: int) -> str | None:
-    """When a running process started, in a form that no later process with the same number has.
-    "" when no such process runs, `None` when that cannot be found out."""
-    if os.name == "nt":
-        return _windows_start(pid)
-    stat = _stat(pid)
-    if len(stat) < 20:
-        return None if Path(f"/proc/{pid}").exists() else ""
-    if stat[0] in ("Z", "X"):
-        return ""
-    try:  # the start time counts from the last boot
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    except OSError:
-        return None
-    return f"{boot} {stat[19]}"
+class TestLock:
+    """One board repeat test at a time for this user. The operating system holds the lock and
+    drops it when this script ends, however it ends. Programs this script starts do not get it."""
+
+    __test__ = False  # not a pytest class
+
+    def __init__(self) -> None:
+        self.path = Path.home() / ".cache" / "tan" / "board-repeat-test.lock"
+        self.handle: Any = None
+
+    def take(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = self.path.open("a")
+        try:
+            if os.name == "nt":
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            self.drop()
+            raise CannotRun("another board repeat test is running", f"{self.path}: {error}") from None
+
+    def drop(self) -> None:
+        if self.handle is not None:
+            self.handle.close()
+            self.handle = None
 
 
-def _windows_start(pid: int) -> str | None:
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    handle = kernel.OpenProcess(0x1000 | 0x100000, False, pid)  # limited query, synchronize
-    if not handle:
-        return "" if ctypes.get_last_error() == 87 else None  # 87: no such process
-    try:
-        if kernel.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0:
-            return ""  # ended; only a handle keeps its number in use
-        times = [ctypes.c_ulonglong() for _ in range(4)]
-        if not kernel.GetProcessTimes(ctypes.c_void_p(handle), *(ctypes.byref(t) for t in times)):
-            return None
-        return str(times[0].value)
-    finally:
-        kernel.CloseHandle(ctypes.c_void_p(handle))
-
-
-class FlashLock:
-    """The one file per user that names a running flash. It outlives this script, so that a later
-    one does not touch a board that is still being written."""
+class FlashRecord:
+    """The file that exists while a flash runs, with its process number. It is removed only when
+    tan has ended the flash itself. So it outlives this script, and stops the next one, whenever a
+    J-Link may still be writing. No process number can show that: tan can end before its J-Link."""
 
     def __init__(self) -> None:
         self.path = Path.home() / ".cache" / "tan" / "board-repeat-test-flash.json"
+        self.advice = ("Make sure that no tan and no J-Link program runs, or the board can be left "
+                       f"half written. Then delete {self.path}")
 
     def check(self) -> None:
-        """Refuse while the flash of an earlier test may still run; else remove its file."""
-        try:
-            text = self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError):
-            text = ""
-        try:
-            record = _dict(json.loads(text))
-        except ValueError:
-            record = {}
-        pid, started = _count(record.get("pid")), record.get("started")
-        if pid is not None:
-            now = process_start(pid)
-            if now == "" or (now and isinstance(started, str) and started and now != started):
-                self.path.unlink(missing_ok=True)
-                return
-        raise CannotRun(
-            "a flash from an earlier test may still be running",
-            f"process {pid or 'not known'}. Wait for it to end. If you are sure that no tan runs, "
-            f"delete {self.path}")
+        if os.path.lexists(self.path):
+            raise CannotRun("a flash from an earlier test may still be running", self.advice)
 
     def reserve(self) -> None:
-        """Before the flash starts: the file must be writable and nobody else's."""
+        """Before the flash starts, so that a file that cannot be written stops the test first."""
         self.check()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with self.path.open("x", encoding="utf-8") as handle:
-                handle.write("{}")
-        except FileExistsError:
-            raise CannotRun("another board repeat test is flashing", str(self.path)) from None
+        with self.path.open("x", encoding="utf-8") as handle:
+            handle.write("{}")
 
     def name(self, pid: int) -> None:
-        self.path.write_text(json.dumps({"pid": pid, "started": process_start(pid)}),
-                             encoding="utf-8")
+        self.path.write_text(json.dumps({"pid": pid}), encoding="utf-8")
 
     def release(self) -> None:
         self.path.unlink(missing_ok=True)
@@ -352,6 +339,45 @@ def tan_source(tan: str) -> str:
     return f"{text}; commit {commit}" + (" WITH LOCAL CHANGES" if changes else "")
 
 
+# ── what a RAM program may use ──────────────────────────────────────────────
+
+
+def own_memory(sdk_root: Any, sku: str | None, core: str) -> list[tuple[int, int]]:
+    """`(address, bytes)` of the core's own ITCM and DTCM. The sizes are those that `tan flash
+    --ram` uses: alp-sdk's data about the chip, read with tan's own functions."""
+    try:
+        preset = Path(sdk_root, "metadata", "e1m_modules", f"{sku}.yaml").read_text(encoding="utf-8")
+        chip = dict(re.findall(r"^(silicon|silicon_variant):[ \t]*([\w:.\-]+)", preset, re.M))
+        vendor, family, part = chip["silicon"].split(":")
+        path = Path(sdk_root, "metadata", "socs", vendor, family, f"{part}.json")
+        variants = _rows(_dict(json.loads(path.read_text(encoding="utf-8"))).get("variants")) or []
+        variant = resolve_variant(chip.get("silicon_variant"), sku, variants)
+        found = apertures_for(core, sram_banks(variant)) if variant else None
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        found = None
+    if found is None:
+        raise CannotRun("the size of the core's own memory is not known, so a RAM program cannot be "
+                        "checked", f"alp-sdk: {sdk_root}, module: {sku}, core: {core}")
+    return [(base, size) for base, size in (*found.code, *found.data) if base in OWN_MEMORY]
+
+
+def check_ram_image(image: RamImage, memory: list[tuple[int, int]]) -> None:
+    """Refuse a program with any part outside `memory`, also one that only gets cleared."""
+    try:
+        sections = elf_sections(Path(image.files["elf"]).read_bytes())
+    except (OSError, ValueError):
+        sections = None
+    if sections is None:
+        raise CannotRun("the ELF file of a RAM project cannot be read", image.files["elf"])
+    parts = [*sections, ("the loaded image", *image.load), ("the console text", *image.console)]
+    outside = [f"{name}: {size} bytes at 0x{address:08X}" for name, address, size in parts
+               if not any(base <= address and address + size <= base + room for base, room in memory)]
+    if outside:
+        raise CannotRun("a RAM project uses memory outside the core's own ITCM and DTCM. On a board "
+                        "that runs Linux, loading it can damage the board (tan-cli#1699)",
+                        f"{image.project}: " + "; ".join(outside))
+
+
 # ── the record and the verdict ──────────────────────────────────────────────
 
 
@@ -392,11 +418,11 @@ def full_release_test(report: Report) -> bool:
     return all(report.planned.get(s, 0) >= n for s, n in RELEASE_RUNS.items())
 
 
-def probe_known(report: Report) -> bool:
-    """Whether one value names the probe in every run, so that a change would be seen."""
+def probe_known(report: Report) -> list[str]:
+    """What names the probe in every run, so that a change would be seen."""
     runs = report.counted()
-    return bool(runs) and any(
-        all(r["board"][key] is not None for r in runs) for key in ("sameSerial", "usbPath"))
+    return [name for key, name in (("sameSerial", "serial number"), ("usbPath", "USB path"))
+            if runs and all(r["board"][key] is not None for r in runs)]
 
 
 def verdict(report: Report) -> tuple[int, list[str]]:
@@ -404,11 +430,11 @@ def verdict(report: Report) -> tuple[int, list[str]]:
     failures: list[str] = []
     missing = list(report.problems)
     counted = report.counted()
-    for stage in ("before", *STAGES, "warm-up", "after"):
+    for stage in ("before", "ram-warm-up", *STAGES, "warm-up", "after"):
         bad = [r for r in report.of(stage) if r["result"] != OK]
         if bad:
             name = {"before": "first connection", "after": "last connection",
-                    "warm-up": "first flash"}.get(stage, stage)
+                    "ram-warm-up": "first RAM run", "warm-up": "first flash"}.get(stage, stage)
             failures.append(f"{name}: {len(bad)} of {len(report.of(stage))} runs failed")
     if report.retries() > MAX_RETRIES:
         failures.append(f"too many hidden retries: {report.retries()} in {len(counted)} runs, "
@@ -485,7 +511,17 @@ def _probe_text(report: Report) -> str:
     if (any(b["sameSerial"] is False for b in boards)
             or len({b["usbPath"] for b in boards} - {None}) > 1):
         return "CHANGED"
-    return "the same probe in every run" if probe_known(report) else "probe identity not known"
+    known = probe_known(report)
+    return (f"the same {' and the same '.join(known)} in every run" if known
+            else "probe identity not known")
+
+
+def _warnings_text(report: Report) -> str:
+    """Every warning code with the number of runs that had it."""
+    known = known_codes()
+    counts = Counter(name for run in report.counted()
+                     for name in {f"`{c}`" if c in known else "unknown code" for c in run["warningCodes"]})
+    return ", ".join(f"{name} ({n} runs)" for name, n in sorted(counts.items())) or "none"
 
 
 def _retries_text(runs: list[dict[str, Any]]) -> str:
@@ -521,12 +557,13 @@ def summary(report: Report) -> str:
         f"| SoM type | {public('som', report.som)} |",
         f"| Extra options and settings | {', '.join(given) or 'none'} |",
         f"| Changed limits | {', '.join(report.changed_limits) or 'none'} |",
+        f"| Warnings from tan | {_warnings_text(report)} |",
         "", "| Stage | Runs | Failures | Hidden retries | Median | Slowest |",
         "|---|---|---|---|---|---|",
     ]
     rows = [(s, report.of(s), report.planned.get(s, 0)) for s in STAGES]
     rows.append(("not counted: first and last", [r for r in report.counted() if r["stage"] not in STAGES],
-                 3 if "flash" in report.planned else 2))
+                 2 + len({"ram", "flash"} & set(report.planned))))
     for name, runs, planned in rows:
         if not planned:
             lines.append(f"| {name} | not selected, the release test needs {RELEASE_RUNS[name]} "
@@ -567,12 +604,13 @@ class Test:
         self.report.environment = [key for key in NOTED_ENV if os.environ.get(key)]
         #: A wrapper around JLinkExe can repeat a session where tan cannot see it.
         self.wrapped = any(os.environ.get(key) for key in WRAPPER_ENV)
-        self.lock = FlashLock()
-        self.images: list[Image] = []
+        self.lock, self.flash = TestLock(), FlashRecord()
+        self.images: dict[str, list[Any]] = {"ram": [], "flash": []}  # two of each, used in turn
+        self.ram_files: dict[str, str | None] = {}  # path -> SHA-256 when it was checked
         self.held: dict[int, str] = {}  # address -> what the last flash left there
         self.board: dict[str, str | None] = {}  # the first known chip ID and USB path
         self.serial: str | None = None  # the first known probe; never printed or saved
-        self.board_left_alone = False  # a flash may still be writing: touch nothing
+        self.hands_off = False  # a J-Link may still be at work on the board: start nothing more
         self.started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     # -- command lines --
@@ -589,7 +627,7 @@ class Test:
     def command(self, kind: str, project: str) -> list[str]:
         base = {
             "connections": ["probe", "identify", "--project", project],
-            "ram": ["flash", project, "--ram"],
+            "ram": ["flash", project, "--ram", "--ram-console"],
             "flash": ["flash", project, "--readback"],
         }[kind]
         return [*base, *self._options(kind), "--format", "json"]
@@ -652,7 +690,7 @@ class Test:
     # -- one run --
 
     def tan_run(self, stage: str, number: int, project: str, *, kind: str,
-                image: Image | None = None) -> dict[str, Any]:
+                image: Image | RamImage | None = None) -> dict[str, Any]:
         """Run tan once and record it. `kind` is the stage whose rules apply."""
         writes = kind == "flash"
         self.report.current = {"stage": stage, "number": number, "mayWrite": writes}
@@ -665,36 +703,43 @@ class Test:
         def started(pid: int) -> None:
             try:  # a full disk must not end the watch over a running flash
                 if writes:
-                    self.lock.name(pid)
+                    self.flash.name(pid)
                 self.report.current = {**(self.report.current or {}), "pid": pid}
                 self.save()
             except Exception as error:  # noqa: BLE001 -- raised once tan has ended
                 unsaved.append(error)
 
         if writes:
-            self.lock.reserve()
+            self.flash.reserve()
         since = time.time()
         try:
             ended = run_program(argv, out, err, getattr(self.args, f"{kind}_limit"), self.stop,
                                 writes=writes, on_start=started)
         except OSError:  # tan did not start
             if writes:
-                self.lock.release()
+                self.flash.release()
             raise
-        if writes and ended.returncode is not None:
-            self.lock.release()
         envelope = parse_envelope(out.read_text(encoding="utf-8", errors="replace"))
+        if writes and ended_properly(ended.returncode, envelope):
+            self.flash.release()
+        elif writes or jlink_left_running(envelope):
+            self.hands_off = True
+            self.report.problems.append(
+                "a J-Link that tan started may still be running. Make sure that no J-Link runs "
+                "before you use the board")
+            say("STATE UNKNOWN. " + (self.flash.advice if writes else
+                                     "Make sure that no J-Link program runs before you use the board."))
         held: dict[int, str] = {}
         if ended.timed_out and writes:
             result, reason = UNKNOWN, "the flash passed its time limit and was not stopped"
-            self.board_left_alone = True
         elif ended.timed_out:
             result, reason = TIMEOUT, "tan passed its time limit and was stopped"
         elif ended.stopped:
             result, reason = STOPPED, ""
         else:
             code = -1 if ended.returncode is None else ended.returncode
-            result, reason, held = judge(kind, code, envelope, image, self.held)
+            other = next((i.name for i in self.images["ram"] if i is not image), "")
+            result, reason, held = judge(kind, code, envelope, image, self.held, other)
         copies, versions, firmware, serials = self._keep_transcripts(envelope, stem, since)
         board: dict[str, Any] = board_ids(kind, envelope)
         same_serial = self._same_serial(board.pop("serial"), serials)
@@ -705,24 +750,25 @@ class Test:
             changed |= any(value not in (None, self.board[key]) for key, value in board.items())
         if changed and result in (OK, FAILED):
             result, reason = CHANGED, "the chip ID or the probe is not the one the test began with"
-        elif result == FAILED and self._is_setup(stage, number, envelope):
+        elif result == FAILED and self._is_setup(stage, envelope):
             result = SETUP
         board["sameSerial"] = same_serial  # not the number itself
         if writes:
             self.held = held
+            self.hands_off |= result != OK
         run = {
             "stage": stage, "number": number, "kind": kind, "result": result, "reason": reason,
             "seconds": round(ended.seconds, 3), "exitCode": ended.returncode, "project": project,
             "issueCodes": issue_codes(envelope), "errorCodes": issue_codes(envelope, "error"),
+            "warningCodes": issue_codes(envelope, "warning"),
             "retries": None if self.wrapped else hidden_retries(kind, envelope), "board": board,
             "held": {f"0x{a:08X}": h for a, h in held.items()},
             "transcripts": copies, "jlink": sorted(versions), "firmware": sorted(firmware),
             "output": str(out),
         }
-        if ended.returncode is None and writes:
-            run["leftRunningPid"] = ended.pid
         self.report.runs.append(run)
-        self.report.current = None
+        if not (writes and ended.returncode is None):  # else the record keeps naming that process
+            self.report.current = None
         self.save()
         if unsaved:
             raise unsaved[0]
@@ -740,13 +786,15 @@ class Test:
         self.serial = self.serial or min(found)
         return found == {self.serial}
 
-    def _is_setup(self, stage: str, number: int, envelope: Any) -> bool:
-        """Whether tan refused because of the bench or the command line. Only the first run of a
-        kind can show that: what worked once is no setup problem later."""
-        if number != 1 or stage in ("connections", "flash", "after"):
+    def _is_setup(self, stage: str, envelope: Any) -> bool:
+        """Whether tan refused because of the bench or the command line. Only the uncounted runs
+        that come first can show that: what worked once is no setup problem later. A warning is
+        no refusal, except that tan says "add --confirm" with one."""
+        if stage not in ("before", "ram-warm-up", "warm-up"):
             return False
         cause = _dict(_dict(_dict(envelope).get("data")).get("connection")).get("cause")
-        codes = set(issue_codes(envelope))
+        codes = set(issue_codes(envelope, "error"))
+        codes |= {"flash.confirm-required"} & set(issue_codes(envelope))
         if stage != "before":
             codes -= {"flash.probe-ambiguous", "flash.probe-not-found"}
             cause = None
@@ -791,7 +839,8 @@ class Test:
 
     def prepare(self) -> None:
         """Everything that can be refused before the board is touched."""
-        self.lock.check()
+        self.lock.take()
+        self.flash.check()
         out = self.output / "runs" / "version.txt"
         ended = run_program(self._argv(["--version"]), out, out.with_suffix(".stderr.txt"), 120, self.stop)
         match = re.search(r"^tan (\S+)\s*$", out.read_text(encoding="utf-8", errors="replace"), re.M)
@@ -800,12 +849,13 @@ class Test:
         self.report.tan_version = match.group(1)
         self.report.tan_source = tan_source(self.tan)
         self.report.som = self._som()
+        if "ram" in self.report.planned:
+            self._check_ram()
         if "flash" in self.report.planned:
             self._preview()
 
     def _projects(self) -> list[str]:
-        ram = [self.args.ram_project] if self.args.ram_project else []
-        return ram + self.args.flash_project
+        return self.args.ram_project + self.args.flash_project
 
     def _som(self) -> str | None:
         """The SoM type the builds were made for."""
@@ -820,29 +870,63 @@ class Test:
             raise CannotRun("the projects are built for different SoM types", ", ".join(sorted(found)))
         return next(iter(found), None)
 
+    def _dry_run(self, kind: str, index: int, project: str) -> tuple[Any, Path]:
+        """Ask tan what it would do (`--dry-run` starts no J-Link)."""
+        out = self.output / "runs" / f"{kind}-preview-{'AB'[index]}.json"
+        ended = run_program(self._argv([*self.command(kind, project), "--dry-run"]), out,
+                            out.with_suffix(".stderr.txt"), 300, self.stop)
+        envelope = parse_envelope(out.read_text(encoding="utf-8", errors="replace"))
+        return (envelope if ended.returncode == 0 else {**(envelope or {}), "ok": False}), out
+
+    def _check_ram(self) -> None:
+        """Refuse RAM programs that could damage the board or could not prove that they ran."""
+        images, programs = self.images["ram"], []
+        for index, project in enumerate(self.args.ram_project):
+            envelope, out = self._dry_run("ram", index, project)
+            image = read_ram_image(project, envelope)
+            if image is None:
+                raise CannotRun("tan did not say completely what it would load into RAM, or the program "
+                                f"keeps no text there ({public_codes(issue_codes(envelope))})", f"see {out}")
+            files = {path: file_sha256(path) for path in image.files.values()}
+            check_ram_image(image, own_memory(_dict(envelope.get("sdk")).get("root"), self.report.som,
+                                              image.entry))
+            programs.append(Path(image.files["binary"]).read_bytes())
+            images.append(image)
+            self.ram_files |= files
+        names = [image.name.encode() for image in images]
+        if any((name in program) != (mine == its) for mine, name in enumerate(names)
+               for its, program in enumerate(programs)):
+            raise CannotRun("each RAM project must print the name of its own folder, and not that of the "
+                            "other one", ", ".join(i.name for i in images))
+        if images[0].console != images[1].console:
+            raise CannotRun("the two RAM projects do not keep their text at the same address, so old text "
+                            "could pass for new")
+
+    def _ram_unchanged(self) -> None:
+        if None in self.ram_files.values() or any(
+                file_sha256(path) != digest for path, digest in self.ram_files.items()):
+            raise CannotRun("a RAM project changed after it was checked. Start the test again")
+
     def _preview(self) -> None:
-        """Ask tan what each flash would write (`--dry-run` starts no J-Link), and print it."""
+        """Print what each flash will write."""
         for index, project in enumerate(self.args.flash_project):
-            out = self.output / "runs" / f"flash-preview-{'AB'[index]}.json"
-            ended = run_program(self._argv([*self.command("flash", project), "--dry-run"]), out,
-                                out.with_suffix(".stderr.txt"), 300, self.stop)
-            envelope = parse_envelope(out.read_text(encoding="utf-8", errors="replace"))
-            image = read_image(project, envelope) if ended.returncode == 0 else None
+            envelope, out = self._dry_run("flash", index, project)
+            image = read_image(project, envelope)
             if image is None:
                 raise CannotRun("tan did not say completely what the flash would write, or this kind "
                                 f"of flash cannot be read back ({public_codes(issue_codes(envelope))})",
                                 f"see {out}")
-            self.images.append(image)
-        first, second = self.images
+            self.images["flash"].append(image)
+        first, second = self.images["flash"]
         if first.sizes.keys() != second.sizes.keys() or first.statuses != second.statuses:
             raise CannotRun("the two flash projects do not write the same addresses")
         both = first.hashes.keys() & second.hashes.keys()
         if not both or any(first.hashes[a] == second.hashes[a] for a in both):
             raise CannotRun("the two flash projects write the same data, so a flash would prove nothing")
-        self.report.will_write = [r for image in self.images for r in image.rows]
+        self.report.will_write = [r for image in (first, second) for r in image.rows]
         say(f"THE FLASH STAGE WRITES THE BOARD'S FLASH MEMORY {self.report.planned['flash'] + 1} times, "
             "with two images in turn:")
-        for image in self.images:
+        for image in (first, second):
             for row in image.rows:
                 say(f"  {row.get('name')}: {row['size']} bytes at {row['address']}, from {row.get('path')}")
         say("  tan can replace the board's boot list too. The old content is not saved.")
@@ -860,7 +944,7 @@ class Test:
         if run["result"] != SETUP:
             return
         for code in run["issueCodes"]:
-            if code in NEEDS_OPTION:
+            if code in NEEDS_OPTION and (code in run["errorCodes"] or code == "flash.confirm-required"):
                 raise CannotRun(f"tan needs an option for this bench: {NEEDS_OPTION[code]} (`{code}`)")
         raise CannotRun("tan refused to start: check the probe, the J-Link software and the projects "
                         f"({public_codes(run['issueCodes'])})", f"see {run['output']}")
@@ -868,17 +952,19 @@ class Test:
     def stage(self, stage: str) -> None:
         planned, failures = self.report.planned[stage], 0
         steps = [(stage, number) for number in range(1, planned + 1)]
-        if stage == "flash":
-            # Not counted: it makes sure that the first counted flash changes the board.
-            steps.insert(0, ("warm-up", 1))
+        first = {"ram": "ram-warm-up", "flash": "warm-up"}.get(stage)
+        if first:
+            # Not counted: after it the board holds the other image, so that the first counted run
+            # has to change it.
+            steps.insert(0, (first, 1))
         for name, number in steps:
             if self.stop.count:
                 return
-            image = self.images[number % 2 == 0 or name == "warm-up"] if stage == "flash" else None
-            project = image.project if image else self.args.ram_project
-            if stage == "connections":
-                project = self._projects()[0]
-            run = self.tan_run(name, number, project, kind=stage, image=image)
+            image = self.images[stage][number % 2 == 0 or name == first] if first else None
+            if stage == "ram":
+                self._ram_unchanged()
+            run = self.tan_run(name, number, image.project if image else self._projects()[0],
+                               kind=stage, image=image)
             self._explain_setup(run)
             if run["result"] != OK:
                 failures += run["result"] != STOPPED
@@ -888,7 +974,7 @@ class Test:
                     self.report.problems.append(
                         "flash: stopped at the first failure; a flash is never repeated")
                     return
-                if run["result"] == CHANGED or failures >= MAX_FAILURES:
+                if run["result"] == CHANGED or self.hands_off or failures >= MAX_FAILURES:
                     self.report.problems.append(f"{stage}: stopped after {failures} failures")
                     return
             elif number % 10 == 0 or stage == "flash" or number == planned:
@@ -907,11 +993,11 @@ class Test:
                 self.report.problems.append("flash: not started, because an earlier run failed")
                 break
             self.stage(name)
-            if any(r["result"] == CHANGED for r in self.report.runs):
+            if self.hands_off or any(r["result"] == CHANGED for r in self.report.runs):
                 return
-        if not self.stop.count and not self.board_left_alone:
+        if not self.stop.count:
             self.check("after")
-        self.report.finished = not self.stop.count and not self.board_left_alone
+        self.report.finished = not self.stop.count and not self.hands_off
 
     def run(self) -> int:
         try:
@@ -925,9 +1011,10 @@ class Test:
             text = without_serials(traceback.format_exc())
             self.report.details.append(text)
             say(text)
+        finally:
+            self.lock.drop()
         if self.stop.count:
             self.report.problems.insert(0, "interrupted by the user")
-        self.report.current = None
         self.save()
         text = summary(self.report)
         self._replace("summary.md", text)
@@ -986,7 +1073,8 @@ def parser() -> argparse.ArgumentParser:
                        metavar="SECONDS", help=f"time limit per run (default: {LIMITS[name]:.0f})")
         p.add_argument(f"--{name}-arg", action="append", default=[], metavar="ARG",
                        help=f"another argument for `{what}`; write --{name}-arg=--option")
-    p.add_argument("--ram-project", metavar="DIR", help="a built project that runs from RAM")
+    p.add_argument("--ram-project", action="append", default=[], metavar="DIR",
+                   help="a built project that runs from RAM and prints the name of its folder; give two")
     p.add_argument("--flash-project", action="append", default=[], metavar="DIR",
                    help="a built project for the flash memory; give two that differ")
     p.add_argument("--core", help="passed to tan")
@@ -1011,8 +1099,8 @@ def main(argv: list[str] | None = None) -> int:
     args.stage = [s for s in STAGES if s in chosen]
     if "flash" in chosen and not args.write_flash:
         p.error("the flash stage writes the board's flash memory: add --write-flash to allow it")
-    if "ram" in chosen and not args.ram_project:
-        p.error("the ram stage needs --ram-project")
+    if "ram" in chosen and len(args.ram_project) != 2:
+        p.error("the ram stage needs --ram-project twice, with two projects that differ")
     if "flash" in chosen and len(args.flash_project) != 2:
         p.error("the flash stage needs --flash-project twice, with two projects that differ")
     if not args.ram_project and not args.flash_project:

@@ -9,13 +9,27 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
 #: The J-Link sessions a run needs, as `kind` in `data.connection.attempts`, in this order.
-NEEDED_SESSIONS = {"connections": ("identify",), "ram": ("ram-load",),
+NEEDED_SESSIONS = {"connections": ("identify",), "ram": ("ram-load", "read"),
                    "flash": ("mram-write", "read")}
+#: How the name of a session begins that only looks which probe is there.
+PROBE_CHECK = "probe check before "
+#: tan's own words for "a J-Link session was repeated".
+RETRY_CODES = {"probe.jlink-retried", "flash.ram-session-retried"}
+RETRY_LISTS = ("failedSessions", "retriedSessions", "preTargetCrashRetries")
+#: tan reports success beside these, but the board did not behave as it should.
+FAIL_CODES = {
+    "flash.jlink-reset-unconfirmed": "the reset after the flash was not confirmed",
+    "flash.ram-reset-fallback": "J-Link had to reset the board to connect",
+    "probe.connect-under-reset": "J-Link had to reset the board to connect",
+    "flash.ram-console-result-fail": "the program in RAM reported a failure",
+}
+SEVERITIES = {"error", "warning", "info"}
 
 OK, FAILED, MISMATCH = "ok", "failed", "read-back mismatch"
 
@@ -73,6 +87,33 @@ def issue_codes(envelope: Any, severity: str | None = None) -> list[str]:
             if isinstance(i.get("code"), str) and severity in (None, i.get("severity"))]
 
 
+def issue_problem(envelope: dict[str, Any]) -> str | None:
+    """Why the list of issues does not allow a pass, or `None`."""
+    issues = _rows(envelope.get("issues"))
+    if issues is None or any(not _match(r"(?s).+", i.get("code")) or not isinstance(i.get("severity"), str)
+                             or i["severity"] not in SEVERITIES for i in issues):
+        return "the list of issues in the JSON result cannot be read"
+    if any(i["severity"] == "error" for i in issues):
+        return "tan reported an error beside its success"
+    return next((FAIL_CODES[i["code"]] for i in issues if i["code"] in FAIL_CODES), None)
+
+
+def ended_properly(returncode: int | None, envelope: Any) -> bool:
+    """Whether tan itself ended this flash: it printed its whole result, which has the exit code
+    that tan ended with. Otherwise its J-Link may still be writing."""
+    code = _dict(envelope).get("exitCode")
+    return (isinstance(code, int) and not isinstance(code, bool) and code == returncode
+            and _dict(envelope).get("command") == "flash" and not jlink_left_running(envelope))
+
+
+def jlink_left_running(envelope: Any) -> bool:
+    """Whether tan says that it could not stop a J-Link. That can stand beside a success."""
+    connection = _dict(_dict(_dict(envelope).get("data")).get("connection"))
+    return (connection.get("cause") == "jlink-not-stopped"
+            or any(a.get("outcome") == "jlink-not-stopped" for a in _rows(connection.get("attempts")) or [])
+            or any(code.endswith(".jlink-not-stopped") for code in issue_codes(envelope)))
+
+
 def entries_of(envelope: Any) -> list[dict[str, Any]] | None:
     return _rows(_dict(_dict(envelope).get("data")).get("entries"))
 
@@ -101,19 +142,56 @@ def board_ids(kind: str, envelope: Any) -> dict[str, str | None]:
 def hidden_retries(kind: str, envelope: Any) -> int | None:
     """How often tan repeated a J-Link session in this run, or `None` when that is not known.
 
-    Only a complete `data.connection.attempts` counts: it must also hold every session this
-    kind of run needs, or tan ran J-Link somewhere without listing it."""
+    Only a complete `data.connection.attempts` counts: its rows must be numbered without a gap,
+    every session this kind of run needs must have ended well, and nothing else in the result
+    may name more repeats than the list shows."""
+    connection = _dict(_dict(_dict(envelope).get("data")).get("connection"))
+    attempts = _rows(connection.get("attempts"))
+    if not attempts or connection.get("cause", "missing") is not None:
+        return None
+    sessions: dict[str, list[dict[str, Any]]] = {}
+    for row in attempts:
+        if (not _match(r"(?s).+", row.get("session")) or not isinstance(row.get("kind"), str)
+                or not isinstance(row.get("outcome"), str)):
+            return None
+        rows = sessions.setdefault(row["session"], [])
+        number = _count(row.get("attempt"))
+        # A second session of the same name starts at 1 again, but only after a good one.
+        if number != (rows[-1]["attempt"] + 1 if rows else 1) and not (
+                number == 1 and rows[-1]["outcome"] == "ok"):
+            return None
+        rows.append(row)
+    needed = NEEDED_SESSIONS[kind]
+    last = [rows[-1] for name, rows in sessions.items()
+            if not name.startswith(PROBE_CHECK) and rows[-1]["kind"] in needed]
+    if not all(_good(row) for row in last):
+        return None
+    kinds = iter(row["kind"] for row in attempts if any(row is good for good in last))
+    if not all(wanted in kinds for wanted in needed):  # `in` moves `kinds` on
+        return None
+    count = sum(max(sum(1 for r in rows if not _good(r)), sum(1 for r in rows if r["attempt"] > 1))
+                for rows in sessions.values())
+    return None if _more_retries_than(count, envelope) else count
+
+
+def _good(row: dict[str, Any]) -> bool:
+    code = row.get("returncode")
+    return row["outcome"] == "ok" and code == 0 and isinstance(code, int) and not isinstance(code, bool)
+
+
+def _more_retries_than(count: int, envelope: Any) -> bool:
+    """Whether tan's other notes about repeats say more than the list of attempts, or are odd."""
+    if not count and RETRY_CODES & set(issue_codes(envelope)):
+        return True
     data = _dict(_dict(envelope).get("data"))
-    attempts = _rows(_dict(data.get("connection")).get("attempts"))
-    if not attempts:
-        return None
-    if any(not _match(r"(?s).+", a.get("session")) or not isinstance(a.get("kind"), str)
-           or _count(a.get("attempt")) is None for a in attempts):
-        return None
-    kinds = iter(a["kind"] for a in attempts)
-    if not all(needed in kinds for needed in NEEDED_SESSIONS[kind]):  # `in` moves `kinds` on
-        return None
-    return sum(1 for a in attempts if a["attempt"] > 1)
+    blocks = [_dict(b.get("jlink")) for b in (data, *(entries_of(envelope) or []))]
+    for key in RETRY_LISTS:
+        named = [b[key] for b in blocks if b.get(key) is not None]
+        if not all(isinstance(n, list) for n in named) or sum(map(len, named)) > count:
+            return True
+    starts = [b["preflightAttempts"] for b in blocks if b.get("preflightAttempts") is not None]
+    return (any(not isinstance(n, int) or isinstance(n, bool) or n < 0 for n in starts)
+            or sum(max(n - 1, 0) for n in starts) > count)
 
 
 def transcript_paths(value: Any) -> Iterator[str]:
@@ -207,8 +285,96 @@ def read_image(project: str, envelope: Any) -> Image | None:
                  list(writes.values()))
 
 
-def judge(kind: str, returncode: int, envelope: Any, image: Image | None = None,
-          previous: dict[int, str] | None = None) -> tuple[str, str, dict[int, str]]:
+@dataclass
+class RamImage:
+    """A program for the RAM stage, as tan's preview named it."""
+
+    project: str
+    entry: str
+    files: dict[str, str]  # "elf" and "binary" -> path
+    load: tuple[int, int]  # where tan puts it: address, bytes
+    console: tuple[int, int]  # where the program leaves its text: address, bytes
+
+    @property
+    def name(self) -> str:
+        """What the program must print: the name of its folder."""
+        return Path(self.project).resolve().name
+
+
+def _loaded_entry(envelope: Any) -> dict[str, Any] | None:
+    """The one entry that a RAM run is about."""
+    entries = [e for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
+    if len(entries) == 1 and entries[0].get("status") == "ok" and entries[0].get("method") == "ram_run":
+        return entries[0]
+    return None
+
+
+def _console(entry: dict[str, Any]) -> tuple[int, int] | None:
+    console = _dict(entry.get("ramConsole"))
+    address, size = _address(console.get("address")), _count(console.get("size"))
+    if console.get("selected") != "ram" or address is None or size is None:
+        return None
+    return address, size
+
+
+def read_ram_image(project: str, envelope: Any) -> RamImage | None:
+    """The preview (`--dry-run`) of one RAM project, or `None` when it leaves anything open."""
+    entry = _loaded_entry(envelope)
+    if entry is None or _dict(envelope).get("ok") is not True or _dict(envelope).get("command") != "flash":
+        return None
+    ram, console = _dict(entry.get("ram")), _console(entry)
+    files = {key: _match(r"(?s).+", ram.get(key)) for key in ("elf", "binary")}
+    address, size = _address(ram.get("loadAddress")), _count(ram.get("size"))
+    if (console is None or None in files.values() or address is None or size is None
+            or ram.get("writesMram") is not False or not isinstance(entry.get("id"), str)):
+        return None
+    return RamImage(project, entry["id"], files, (address, size), console)
+
+
+def elf_sections(data: bytes) -> list[tuple[str, int, int]] | None:
+    """`(name, address, size)` of every section that takes memory on the board, those that hold
+    only zeros included. `None` when this is not a complete 32-bit little-endian ELF file."""
+    try:
+        if data[:6] != b"\x7fELF\x01\x01":
+            return None
+        table, = struct.unpack_from("<I", data, 32)
+        row, count, names = struct.unpack_from("<HHH", data, 46)
+        if row != 40 or not 0 < names < count:
+            return None
+        rows = [struct.unpack_from("<10I", data, table + row * n) for n in range(count)]
+        found = []
+        for name, _type, flags, address, _offset, size, *_ in rows:
+            if flags & 0x2 and size:  # SHF_ALLOC
+                start = rows[names][4] + name
+                found.append((data[start:data.index(b"\0", start)].decode("ascii", "replace"), address, size))
+    except (struct.error, ValueError):
+        return None
+    return found or None
+
+
+def _judge_ram(envelope: Any, image: RamImage, other: str) -> str | None:
+    """Why this run does not prove that `image` ran, or `None`.
+
+    tan does not clear the text that a program left in RAM, so text alone proves nothing. The two
+    programs run in turn, keep their text at the same address and print different names. The run
+    before this one read `other` there. So the name of `image` can only have come from this run.
+    After a failed run that is not certain, but then the test cannot pass any more."""
+    entry = _loaded_entry(envelope)
+    if entry is None or _dict(entry.get("ram")).get("loaded") is not True:
+        return "tan reported success but no program loaded into RAM"
+    if (entry.get("id") != image.entry or _console(entry) != image.console
+            or any(entry["ram"].get(key) != path for key, path in image.files.items())):
+        return "tan did not load the program that its preview named"
+    if entry["ramConsole"].get("result") == "fail":
+        return "the program in RAM reported a failure"
+    text = entry["ramConsole"].get("text")
+    if not isinstance(text, str) or image.name not in text:
+        return "the program was loaded, but it did not print its name"
+    return "the text of the program before it is still in RAM" if other in text else None
+
+
+def judge(kind: str, returncode: int, envelope: Any, image: Image | RamImage | None = None,
+          previous: dict[int, str] | None = None, other: str = "") -> tuple[str, str, dict[int, str]]:
     """`(result, reason, what the flash now holds)` for a run that ended by itself."""
     if envelope is None:
         return FAILED, "tan printed no JSON result", {}
@@ -219,19 +385,21 @@ def judge(kind: str, returncode: int, envelope: Any, image: Image | None = None,
     code = envelope.get("exitCode")
     if returncode != 0 or envelope.get("ok") is not True or code != 0 or isinstance(code, bool):
         return FAILED, "tan reported an error", {}
+    if jlink_left_running(envelope):
+        return FAILED, "tan could not stop a J-Link that it had started", {}
+    problem = issue_problem(envelope)
+    if problem is not None:
+        return FAILED, problem, {}
     if board_ids(kind, envelope)["chip"] is None:
         return FAILED, "tan reported success but no chip ID", {}
     if kind == "connections":
         if _dict(envelope.get("data")).get("verb") == "identify":
             return OK, "", {}
         return FAILED, "the JSON result belongs to another command", {}
-    if kind == "ram":
-        done = [e for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
-        if done and all(e.get("status") == "ok" and e.get("method") == "ram_run"
-                        and _dict(e.get("ram")).get("loaded") is True for e in done):
-            return OK, "", {}
-        return FAILED, "tan reported success but no program loaded into RAM", {}
-    if image is None:
+    if kind == "ram" and isinstance(image, RamImage) and other:
+        problem = _judge_ram(envelope, image, other)
+        return (OK, "", {}) if problem is None else (FAILED, problem, {})
+    if kind != "flash" or not isinstance(image, Image):
         return FAILED, "the image is not known", {}
     return _judge_flash(entries_of(envelope) or [], image, previous or {})
 
@@ -267,6 +435,8 @@ def _judge_flash(entries: list[dict[str, Any]], image: Image,
         if (readback.get("ok") is not True or fresh.get("state") != "verified"
                 or jlink.get("verification") != "readback-verified"):
             return FAILED, "the flash was not confirmed by a read-back in a new session", held
+        if jlink.get("reset") not in ("pin-reset", "booted"):
+            return FAILED, FAIL_CODES["flash.jlink-reset-unconfirmed"], held
     if set(held) != set(image.sizes):
         return FAILED, "the flash was not read back completely", held
     for address, actual in held.items():

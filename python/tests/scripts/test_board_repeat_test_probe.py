@@ -27,22 +27,23 @@ UNNAMED = {stage: _unnamed(stage) for stage in PROBE_AT}
 @pytest.mark.parametrize("plan, where", [
     ({"connections3": {"set": {"data/identity/dpidr": "0x6BA02477"}}}, "connections 2"),
     ({"connections3": {"set": {"data/probe/serial": f"000{OTHER}"}}}, "connections 2"),
-    ({"ram2": {"set": {f"{BOARD}/jlink/dpidr": "0x6BA02477"}}}, "ram 2"),
-    ({"ram2": {"set": {f"{BOARD}/probe/usbPath": "3-4.3"}}}, "ram 2"),
+    ({"ram1": {"set": {f"{BOARD}/jlink/dpidr": "0x6BA02477"}}}, "ram-warm-up 1"),
+    ({"ram3": {"set": {f"{BOARD}/jlink/dpidr": "0x6BA02477"}}}, "ram 2"),
+    ({"ram3": {"set": {f"{BOARD}/probe/usbPath": "3-4.3"}}}, "ram 2"),
     ({"flash2": {"set": {f"{BOARD}/probe/usbPath": "3-4.3"}}}, "flash 1"),
     ({"connections5": {"set": {"data/identity/dpidr": "0x6BA02477"}}}, "after 1"),
     # only the transcripts name the probe
     ({**UNNAMED, "connections3": _unnamed("connections", sn=f"S/N: {OTHER}\n")}, "connections 2"),
-    ({**UNNAMED, "ram2": _unnamed("ram", sn=f"S/N: {OTHER}\n")}, "ram 2"),
+    ({**UNNAMED, "ram3": _unnamed("ram", sn=f"S/N: {OTHER}\n")}, "ram 2"),
     ({**UNNAMED, "flash1": _unnamed("flash", sn=f"S/N: {OTHER}\n")}, "warm-up 1"),
     ({**UNNAMED, "flash2": _unnamed("flash", sn=f"S/N: {OTHER}\n")}, "flash 1"),
     ({**UNNAMED, "connections5": _unnamed("connections", sn=f"S/N: {OTHER}\n")}, "after 1"),
     # tan names the first probe, the transcript of a later run another one
-    ({"ram2": _unnamed("ram", sn=f"S/N: {OTHER}\n")}, "ram 2"),
-    ({"ram2": {"sn": f"S/N: {OTHER}\n"}}, "ram 2"),
+    ({"ram3": _unnamed("ram", sn=f"S/N: {OTHER}\n")}, "ram 2"),
+    ({"ram3": {"sn": f"S/N: {OTHER}\n"}}, "ram 2"),
     # two probes in one run, and another probe in a run that failed
-    ({**UNNAMED, "ram2": _unnamed("ram", sn=f"S/N: {NUMBER}\nS/N: {OTHER}\n")}, "ram 2"),
-    ({**UNNAMED, "ram2": _unnamed("ram", sn=f"S/N: {OTHER}\n", errors=["probe.failed"])}, "ram 2"),
+    ({**UNNAMED, "ram3": _unnamed("ram", sn=f"S/N: {NUMBER}\nS/N: {OTHER}\n")}, "ram 2"),
+    ({**UNNAMED, "ram3": _unnamed("ram", sn=f"S/N: {OTHER}\n", errors=["probe.failed"])}, "ram 2"),
 ])
 def test_another_board_or_probe_ends_the_test_before_the_next_flash(tmp_path, capsys, plan, where):
     tan = _bench(tmp_path, **plan)
@@ -69,8 +70,8 @@ def test_the_transcripts_name_the_probe_when_tan_does_not(tmp_path):
     tan = _bench(tmp_path, **UNNAMED)
     code, record, text = _run(tan, "--write-flash")
     assert code == 3, record["reasons"]
-    assert "| Probe | the same probe in every run |" in text
-    assert all(c[2:4] == ["--project", str(tan.parent / "ram")] for c in _calls(tan, "probe"))
+    assert "| Probe | the same serial number in every run |" in text
+    assert all(c[2:4] == ["--project", str(tan.parent / "ram-a")] for c in _calls(tan, "probe"))
     assert record["runs"][0]["board"] == {"chip": "0X4C013477", "usbPath": None, "sameSerial": True}
 
 
@@ -92,7 +93,7 @@ def test_an_old_transcript_does_not_name_the_probe(tmp_path):
 def test_a_probe_value_that_one_command_leaves_out_is_no_change(tmp_path):
     left_out = {"set": {f"{BOARD}/probe": {"serial": SERIAL, "usbPath": None}}}
     code, _, text = _run(_bench(tmp_path, ram=left_out), "--stage", "ram")
-    assert code == 3 and "| Probe | the same probe in every run |" in text
+    assert code == 3 and "| Probe | the same serial number in every run |" in text
 
 
 def test_a_usb_path_in_every_run_is_enough(tmp_path):
@@ -100,7 +101,7 @@ def test_a_usb_path_in_every_run_is_enough(tmp_path):
     plan = {s: {"set": {path: None}, "sn": ""} for s, path in serial_at.items()}
     code, record, text = _run(_bench(tmp_path, **plan), "--write-flash")
     assert code == 3, record["reasons"]
-    assert "| Probe | the same probe in every run |" in text
+    assert "| Probe | the same USB path in every run |" in text
 
 
 def test_probes_that_share_a_serial_number_differ_in_their_usb_path(tmp_path):

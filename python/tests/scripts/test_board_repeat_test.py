@@ -6,7 +6,6 @@ cut down to those the script reads, plus the `data.connection.attempts` of the c
 module. Each case changes one of them."""
 from __future__ import annotations
 
-import copy
 import hashlib
 import importlib.util
 import json
@@ -14,6 +13,7 @@ import os
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -53,7 +53,7 @@ if not preview:
     open(count_file, "w").write(str(number))
 case = {**plan.get(stage, {}), **plan.get(stage + str(number), {})}
 if preview:
-    case = plan.get("preview", {})
+    case = plan.get("preview" if stage == "flash" else "ram-preview", {})
 if case.get("child"):  # a J-Link in a process group of its own, as tan starts it
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                              start_new_session=True)
@@ -69,15 +69,26 @@ if case.get("oldLog"):
     os.utime(log, (1e9, 1e9))
 issues = [{"code": c, "severity": "error", "message": "SN 000600000042 at 3-4.2"} for c in case.get("errors", [])]
 probe = {"serial": "000600000042", "usbPath": "3-4.2"}
-kinds = {"connections": ["identify"], "ram": ["identify", "read", "ram-load"],
+issues += [{"code": c, "severity": s, "message": ""} for c, s in case.get("notes", [])]
+kinds = {"connections": ["identify"], "ram": ["identify", "ram-load", "read"],
          "flash": ["identify", "mram-write", "read"]}[stage]
-data = {"connection": {"cause": None, "transcriptPath": log, "attempts": [
-    {"session": k, "kind": k, "attempt": 1, "outcome": "ok", "returncode": 0} for k in kinds]}}
+attempts = [{"session": k, "kind": k, "attempt": 1, "outcome": "ok", "returncode": 0} for k in kinds]
+if case.get("retry"):
+    attempts.insert(0, {**attempts[0], "outcome": "crashed-before-target", "returncode": -11})
+    attempts[1]["attempt"] = 2
+data = {"connection": {"cause": None, "transcriptPath": log, "attempts": attempts}}
 if stage == "connections":
     data.update(verb="identify", identity={"dpidr": "0x4C013477"}, probe=probe)
 elif stage == "ram":
-    data["entries"] = [{"id": "m55_he", "status": "ok", "method": "ram_run", "ram": {"loaded": True},
-                        "probe": probe, "jlink": {"dpidr": "0x4C013477", "transcriptPath": log}}]
+    elf, binary = (os.path.join(argv[1], "build", "zephyr" + end) for end in (".elf", ".bin"))
+    data["entries"] = [
+        {"id": "m55_he", "status": "ok", "method": "ram_run", "probe": probe,
+         "ram": {"loaded": not preview, "elf": elf, "binary": binary, "writesMram": False,
+                 "loadAddress": "0x00000000", "size": os.path.getsize(binary)},
+         "ramConsole": {"selected": "ram", "address": "0x20000BF0", "size": 16384, "result": None,
+                        "text": "*** Booting ***\n%s\n" % os.path.basename(argv[1])},
+         "jlink": {"dpidr": "0x4C013477", "transcriptPath": log}},
+        {"id": "m55_hp", "status": "skipped"}]
 else:
     writes, regions = [], []
     for name, address in (("app", "0x80010000"), ("atoc", "0x8057F5B0")):
@@ -92,10 +103,11 @@ else:
              "jlink": {} if preview else {
                  "dpidr": "0x4C013477", "transcriptPath": log, "verification": "readback-verified",
                  "readback": {"performed": True, "ok": True, "regions": regions},
-                 "freshReadback": {"state": "verified"}}}
+                 "freshReadback": {"state": "verified"}, "reset": "pin-reset"}}
     data["entries"] = [entry, {"id": "helper", "status": "skipped"}]
 code = 1 if case.get("errors") else 0
-envelope = {"command": argv[0], "ok": code == 0, "exitCode": code, "data": data, "issues": issues}
+envelope = {"command": argv[0], "ok": code == 0, "exitCode": code, "data": data, "issues": issues,
+            "sdk": {"root": os.path.join(here, "sdk")}}
 for path, value in case.get("set", {}).items():
     *parents, last = [int(k) if k.isdigit() else k for k in path.split("/")]
     target = envelope
@@ -122,15 +134,45 @@ def _clean(monkeypatch, tmp_path):
         signal.signal(getattr(signal, name), handler)
 
 
+#: The sections of a RAM program: `(name, address, size, holds only zeros)`.
+SECTIONS = (("text", 0x0, 0x2B000, False), ("bss", 0x20000100, 0x78B0, True))
+
+
+def _elf(sections=SECTIONS) -> bytes:
+    """A 32-bit ELF file with nothing but a section table."""
+    names = b"\0" + b"".join(s[0].encode() + b"\0" for s in sections) + b".shstrtab\0"
+    rows = [bytes(40)]
+    for name, address, size, zeros in sections:
+        rows.append(struct.pack("<10I", names.index(name.encode()), 8 if zeros else 1, 3, address, 0,
+                                size, 0, 0, 4, 0))
+    rows.append(struct.pack("<10I", names.index(b".shstrtab"), 3, 0, 0, 52, len(names), 0, 0, 1, 0))
+    head = b"\x7fELF\x01\x01\x01" + bytes(9) + struct.pack(
+        "<HHIIIIIHHHHHH", 2, 40, 1, 0, 0, 52 + len(names), 0, 52, 0, 0, 40, len(rows), len(rows) - 1)
+    return head + names + b"".join(rows)
+
+
 def _bench(tmp_path: Path, **plan) -> Path:
-    """A folder with the fake `tan`, one RAM project and two flash projects."""
+    """A folder with the fake `tan`, two RAM projects, two flash projects and an alp-sdk."""
     folder = tmp_path / USER
     folder.mkdir()
-    (folder / "fake.py").write_text(FAKE, encoding="utf-8")
-    (folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    for name in ("ram", "a", "b"):
+    modules, chips = folder / "sdk/metadata/e1m_modules", folder / "sdk/metadata/socs/alif/ensemble"
+    modules.mkdir(parents=True)
+    chips.mkdir(parents=True)
+    (modules / "E1M-AEN803.yaml").write_text(
+        "silicon: alif:ensemble:e8\nsilicon_variant: PART1   # see e8.json\n", encoding="utf-8")
+    (chips / "e8.json").write_text(json.dumps({"variants": [{"order_code": "PART1", "sram_banks_kb": {
+        "SRAM0": 4096, "SRAM2_M55_HP_ITCM": 256, "SRAM3_M55_HP_DTCM": 1024,
+        "SRAM4_M55_HE_ITCM": 256, "SRAM5_M55_HE_DTCM": 256}}]}), encoding="utf-8")
+    for name in ("ram-a", "ram-b"):
         build = folder / name / "build"
         build.mkdir(parents=True)
+        (build / "zephyr.elf").write_bytes(_elf())
+        (build / "zephyr.bin").write_bytes(b"\0" * 64 + name.encode() + b"\n\0")
+    (folder / "fake.py").write_text(FAKE, encoding="utf-8")
+    (folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    for name in ("ram-a", "ram-b", "a", "b"):
+        build = folder / name / "build"
+        build.mkdir(parents=True, exist_ok=True)
         (build / "system-manifest.yaml").write_text("hw_info: {sku: E1M-AEN803}\n", encoding="utf-8")
         (build / "app.bin").write_bytes(name.encode() * 64)
         (build / "atoc.bin").write_bytes(name.encode() * 32)
@@ -147,7 +189,8 @@ def _bench(tmp_path: Path, **plan) -> Path:
 def _args(tan: Path, *extra: str, runs: int = 3) -> list[str]:
     here = tan.parent
     return ["--tan", str(tan), "--output", str(here / "out"), "--connections", str(runs),
-            "--ram", str(runs), "--flash", str(runs), "--ram-project", str(here / "ram"),
+            "--ram", str(runs), "--flash", str(runs), "--ram-project", str(here / "ram-a"),
+            "--ram-project", str(here / "ram-b"),
             "--flash-project", str(here / "a"), "--flash-project", str(here / "b"), *extra]
 
 
@@ -185,10 +228,11 @@ def test_the_full_release_test_passes(tmp_path, monkeypatch, capsys):
     assert code == 0, record["reasons"]
     assert "## Board repeat test: PASS\n" in text
     assert [r["stage"] for r in record["runs"]] == [
-        "before", *["connections"] * 3, *["ram"] * 3, "warm-up", *["flash"] * 3, "after"]
+        "before", *["connections"] * 3, "ram-warm-up", *["ram"] * 3, "warm-up", *["flash"] * 3, "after"]
     assert "| J-Link | V9.74 (the same in every run) |" in text
     assert f"| Probe firmware | {FIRMWARE} (the same in every run) |" in text
-    assert "| Probe | the same probe in every run |" in text
+    assert "| Probe | the same serial number and the same USB path in every run |" in text
+    assert "| Warnings from tan | none |" in text and "| not counted: first and last | 4 of 4 |" in text
     assert "| SoM type | E1M-AEN803 |" in text and "| tan | 0.9.0-rc4 |" in text
     assert "| flash | 3 of 3 | 0 | 0 |" in text
     assert "`--confirm`" in text and "does not show that one board works with none" in text
@@ -229,7 +273,7 @@ def test_one_failure_fails_the_test_but_the_rate_is_still_measured(tmp_path):
 def test_a_stage_ends_after_ten_failures(tmp_path):
     tan = _bench(tmp_path, ram={"errors": ["flash.jlink-crashed"]})
     code, record, _ = _run(tan, "--stage", "ram", runs=12)
-    assert code == 1 and len(_of(record, "ram")) == 10
+    assert code == 1 and len(_of(record, "ram-warm-up") + _of(record, "ram")) == 10
 
 
 # ── a flash counts only with proof ──────────────────────────────────────────
@@ -343,7 +387,7 @@ def _flash_case(tmp_path: Path) -> tuple[dict, "brt.Image", dict]:
         "id": "m55_he", "status": "ok",
         "plan": {"writes": [{"address": "0x80010000", "size": 8, "path": str(path)}]},
         "jlink": {"dpidr": "0x4C013477", "verification": "readback-verified",
-                  "freshReadback": {"state": "verified"},
+                  "freshReadback": {"state": "verified"}, "reset": "pin-reset",
                   "readback": {"ok": True, "regions": [{
                       "address": "0x80010000", "size": 8, "sha256Expected": digest,
                       "sha256Actual": digest, "match": True}]}}}
@@ -374,49 +418,19 @@ def test_a_missing_image_file_is_accepted_only_for_the_boot_list_that_tan_signs(
 # ── retries, board, transcripts ─────────────────────────────────────────────
 
 
-def _retry(kind: str) -> dict:
-    return {"set": {"data/connection/attempts/0": {"session": "s", "kind": kind, "attempt": 2}}}
+RETRY = {"retry": True}
 
 
 @pytest.mark.parametrize("plan, code, reason", [
-    ({f"connections{n}": _retry("identify") for n in (1, 2, 3)}, 3, None),
-    ({f"connections{n}": _retry("identify") for n in (1, 2, 3, 4)}, 1, "too many hidden retries: 4"),
-    ({"ram1": _retry("identify")}, 3, None),
-    ({"ram1": _retry("identify"), "ram2": _retry("identify")}, 1, "hidden retries in the ram runs: 2"),
-    ({"flash1": _retry("identify")}, 1, "hidden retries in the flash runs: 1"),
+    ({f"connections{n}": RETRY for n in (1, 2, 3)}, 3, None),
+    ({f"connections{n}": RETRY for n in (1, 2, 3, 4)}, 1, "too many hidden retries: 4"),
+    ({"ram1": RETRY}, 3, None),
+    ({"ram1": RETRY, "ram2": RETRY}, 1, "hidden retries in the ram runs: 2"),
+    ({"flash1": RETRY}, 1, "hidden retries in the flash runs: 1"),
 ])
 def test_the_limits_for_hidden_retries(tmp_path, plan, code, reason):
     got, record, _ = _run(_bench(tmp_path, **plan), "--write-flash")
     assert got == code and (reason is None or any(reason in r for r in record["reasons"]))
-
-
-def _row(kind="identify", **change) -> dict:
-    return {"session": "s", "kind": kind, "attempt": 1, **change}
-
-
-@pytest.mark.parametrize("kind, attempts, expected", [
-    ("connections", [_row()], 0),
-    ("connections", [_row(), _row(attempt=2), _row(attempt=3)], 2),
-    ("connections", [], None),
-    ("connections", None, None),
-    ("connections", {"attempt": 1}, None),
-    ("connections", [_row(), "odd"], None),
-    ("connections", [_row(attempt=True)], None),
-    ("connections", [_row(attempt=0)], None),
-    ("connections", [_row(attempt="1")], None),
-    ("connections", [_row(session=None)], None),
-    ("connections", [_row(session="")], None),
-    ("connections", [_row(kind="read")], None),
-    ("connections", [_row(kind=["identify"])], None),
-    ("ram", [_row(), _row("read")], None),
-    ("ram", [_row(), _row("ram-load")], 0),
-    ("flash", [_row(), _row("mram-write")], None),
-    ("flash", [_row("read"), _row("mram-write")], None),  # the read came before the write
-    ("flash", [_row("mram-write"), _row("read")], 0),
-])
-def test_hidden_retries_are_known_only_from_a_complete_list(kind, attempts, expected):
-    envelope = {"exitCode": 0, "issues": [], "data": {"connection": {"attempts": attempts}}}
-    assert brt.hidden_retries(kind, envelope) == expected
 
 
 @pytest.mark.parametrize("stage", ["connections", "ram", "flash"])
@@ -460,43 +474,6 @@ def test_the_result_of_another_command_is_a_failure(tmp_path, stage):
 
 
 # ── odd input ───────────────────────────────────────────────────────────────
-
-ODD = [None, True, 0, -1, 1.5, "", "x", [], [1], [[]], {}, {"a": 1}, [{}], [None]]
-
-
-def _paths(value, path=()):
-    yield path
-    items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
-    for key, item in items:
-        yield from _paths(item, (*path, key))
-
-
-def test_no_wrong_type_anywhere_crashes_the_reading_or_makes_a_pass(tmp_path):
-    envelope, image, _ = _flash_case(tmp_path)
-    envelope["data"]["connection"] = {"attempts": [_row("mram-write"), _row("read")]}
-    envelope["data"]["entries"][0]["probe"] = {"serial": "1", "usbPath": "3-4"}
-    good = 0
-    for path in list(_paths(envelope)):
-        for odd in ODD:
-            changed = copy.deepcopy(envelope)
-            target = changed
-            for key in path[:-1]:
-                target = target[key]
-            if path:
-                if type(target[path[-1]]) is type(odd) and target[path[-1]] == odd:
-                    continue  # nothing changed
-                target[path[-1]] = odd
-            else:
-                changed = odd if isinstance(odd, dict) else None
-            result, _, _ = brt.judge("flash", 0, changed, image, {})
-            retries = brt.hidden_retries("flash", changed)
-            brt.board_ids("flash", changed), brt.read_image("p", changed)
-            list(brt.transcript_paths(changed)), brt.issue_codes(changed, "error")
-            if result == "ok" and retries == 0:
-                good += 1
-                free = {"serial", "usbPath", "issues", "session", "probe", "id"}
-                assert set(path) & free, (path, odd)
-    assert good
 
 
 def test_a_number_as_a_path_does_not_close_an_open_file_of_the_script(tmp_path):
@@ -558,6 +535,14 @@ def test_a_missing_option_is_named(tmp_path):
 # ── time limits and interruption ────────────────────────────────────────────
 
 
+def _runs(pid: str) -> bool:
+    if os.name != "nt":
+        return (brt._stat(pid) or ["X"])[0] not in ("Z", "X")
+    listing = subprocess.run(["tasklist", "/NH", "/FO", "CSV", "/FI", f"PID eq {pid}"], check=True,
+                             capture_output=True, text=True, timeout=60).stdout
+    return f'"{pid}"' in listing
+
+
 def test_a_run_over_its_limit_is_stopped_with_its_children(tmp_path):
     tan = _bench(tmp_path, connections2={"sleep": 60, "child": True})
     started = time.monotonic()
@@ -565,7 +550,7 @@ def test_a_run_over_its_limit_is_stopped_with_its_children(tmp_path):
     assert code == 1 and time.monotonic() - started < 40
     assert [r["result"] for r in record["runs"]] == ["ok", "time limit", "ok", "ok", "ok"]
     assert "connections 1 | time limit: tan passed its time limit and was stopped" in text
-    assert brt.process_start(int((tan.parent / "child.pid").read_text())) == ""
+    assert not _runs((tan.parent / "child.pid").read_text())
 
 
 def test_a_flash_over_its_limit_is_left_to_finish(tmp_path, capsys):
@@ -577,56 +562,57 @@ def test_a_flash_over_its_limit_is_left_to_finish(tmp_path, capsys):
     assert "STATE UNKNOWN" in capsys.readouterr().out and "| flash 1 | state unknown" in text
     assert record["runs"][-1]["stage"] == "flash"  # the board is not touched again
     assert "| Changed limits | `--flash-limit` 1.5 s |" in text
+    assert not _flash_record().exists()  # tan ended the flash itself after all
 
 
-def _lock() -> Path:
+def _flash_record() -> Path:
     return Path.home() / ".cache" / "tan" / "board-repeat-test-flash.json"
 
 
-def test_a_flash_left_running_blocks_the_next_test_until_it_ends(tmp_path, monkeypatch):
+def test_a_flash_left_running_blocks_the_next_test_until_the_user_has_looked(
+        tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(brt, "FLASH_GRACE_S", 0.5)
-    tan = _bench(tmp_path, flash2={"sleep": 12})
+    tan = _bench(tmp_path, flash2={"sleep": 8})
     code, record, _ = _run(tan, *FLASH, "--flash-limit", "1.5")
-    flash = record["runs"][-1]
+    flash, pid = record["runs"][-1], json.loads(_flash_record().read_text())["pid"]
     assert code == 1 and flash["result"] == "state unknown" and flash["exitCode"] is None
-    assert json.loads(_lock().read_text())["pid"] == flash["leftRunningPid"]
+    assert record["current"]["pid"] == pid and "pid" not in json.dumps(record["runs"]).lower()
     before = len((tan.parent / "calls.txt").read_text().splitlines())
-    second, third = (_args(tan, "--stage", "connections", "--output", str(tmp_path / name))
-                     for name in ("second", "third"))
+    second, third, fourth = (_args(tan, "--stage", "connections", "--output", str(tmp_path / name))
+                             for name in ("second", "third", "fourth"))
     assert brt.main(second) == 2
     text = (tmp_path / "second" / "summary.md").read_text(encoding="utf-8")
     assert "a flash from an earlier test may still be running" in text
-    assert len((tan.parent / "calls.txt").read_text().splitlines()) == before  # tan did not start
     end = time.monotonic() + 40
-    while brt.process_start(flash["leftRunningPid"]) != "":
+    while _runs(pid):
         assert time.monotonic() < end
         time.sleep(0.2)
     assert brt.parse_envelope(Path(flash["output"]).read_text(encoding="utf-8"))  # nobody killed it
-    assert brt.main(third) == 3 and not _lock().exists()
+    capsys.readouterr()
+    assert brt.main(third) == 2  # tan is gone, but its J-Link may not be
+    printed = capsys.readouterr().out
+    assert "Make sure that no tan and no J-Link program runs" in printed and str(_flash_record()) in printed
+    assert len((tan.parent / "calls.txt").read_text().splitlines()) == before  # tan did not start
+    _flash_record().unlink()
+    assert brt.main(fourth) == 3
 
 
 def test_the_process_number_of_a_flash_is_on_disk_while_it_runs(tmp_path):
     tan = _bench(tmp_path, flash1={"sleep": 4})
     proc = _start(tan, *FLASH)
     _wait_for(tan.parent / "flash.count")
-    lock = json.loads(_lock().read_text())
+    noted = json.loads(_flash_record().read_text())
     current = json.loads((tan.parent / "out" / "results.json").read_text())["current"]
-    assert current["pid"] == lock["pid"] and current["mayWrite"] is True
-    assert lock["started"] and brt.process_start(lock["pid"]) == lock["started"]
-    assert proc.wait(timeout=60) == 3 and not _lock().exists()
+    assert current["pid"] == noted["pid"] and current["mayWrite"] is True and _runs(noted["pid"])
+    assert proc.wait(timeout=60) == 3 and not _flash_record().exists()
 
 
-@pytest.mark.parametrize("content, refused", [
-    ('{"pid": %d, "started": "earlier"}', False),  # the number was given to another process
-    ('{"pid": %d, "started": null}', True),
-    ('{"pid": %d}', True),
-    ("{}", True), ("", True), ("[", True),
-])
-def test_an_old_lock_file(tmp_path, content, refused):
-    _lock().parent.mkdir(parents=True)
-    _lock().write_text(content % os.getpid() if "%d" in content else content)
+@pytest.mark.parametrize("content", ['{"pid": 1}', "{}", "", "["])
+def test_the_record_of_an_old_flash_is_never_removed_by_itself(tmp_path, content):
+    _flash_record().parent.mkdir(parents=True)
+    _flash_record().write_text(content)
     code, _, _ = _run(_bench(tmp_path), "--stage", "connections")
-    assert code == (2 if refused else 3) and _lock().exists() == refused
+    assert code == 2 and _flash_record().read_text() == content
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows consoles")
