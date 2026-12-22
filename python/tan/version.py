@@ -181,4 +181,8 @@
 # stays, and it carries the breaking envelope change of tan-cli#1664. A third
 # pre-release so a published tan reads the `${BUILD_ROOT}` plan token
 # (tan-cli#1665) before alp-sdk emits it (alp-sdk#3223).
-TAN_VERSION = "0.9.0-rc3"
+#
+# 0.9.0-rc4 RELEASE BUMP (2026-12-22). v0.9.0-rc3 was tagged but its release
+# job stopped at the toolchain-lock parity check, so nothing was published
+# (tan-cli#1688). rc4 is that content with the pins on alp-sdk `v0.19.0-rc2`.
+TAN_VERSION = "0.9.0-rc4"

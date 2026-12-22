@@ -5,7 +5,20 @@ All notable changes to `tan` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
-## [0.9.0-rc3] — 2026-12-22
+## [0.9.0-rc4] — 2026-12-22
+
+*A **pre-release**: `install.sh`/`install.ps1` and the VS Code extension keep
+installing `v0.8.0`; install this one by hand to test it. It carries everything
+listed under `0.9.0-rc3` below, which was tagged but never published, and pairs
+with alp-sdk `v0.19.0-rc2`. **BREAKING (envelope):** since `0.9.0-rc2`, a build
+that cannot write `system-manifest.yaml` fails instead of reporting `ok: true`
+with a warning (#1664).*
+
+### Changed
+
+- **tan's planner and parity pins move to alp-sdk `v0.19.0-rc2`.** The documentation links in the projects `tan init` creates now point to that release. The planner, the toolchain lock and the bootstrap manifest needed no change (#1688).
+
+## [0.9.0-rc3] — 2026-12-22 (tagged, never published)
 
 *A **pre-release**: `install.sh`/`install.ps1` and the VS Code extension keep
 installing `v0.8.0`; install this one by hand to test it. **BREAKING
