@@ -916,16 +916,20 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
   the first may still hold the probe (cause `jlink-not-stopped`; beside a session that succeeded,
   the warning `probe.jlink-not-stopped`). After an interrupt tan says on standard error whether it
   stopped J-Link; the transcript has it too.
+* A wrapper script must wait for J-Link to end. When a wrapper starts J-Link in the background and
+  ends first, tan stops that J-Link after about 2 seconds, and also any other program that such a
+  wrapper leaves behind.
 * On Linux tan puts a marker, `TAN_JLINK_RUN_ID`, into the environment of each J-Link start and so
   also finds a J-Link that a wrapper moved to another session (`setsid`). It does not find one that
-  runs as another user, or without that variable and outside the process group. On macOS tan sees only
-  the process group, so after a time limit or an interrupt it says that a J-Link may still run; with
-  Python older than 3.13 it does not stop there what a wrapper left behind when it ended, only
-  reports it.
+  runs as another user, or without that variable and outside the process group. On macOS, and on Linux
+  when `/proc` belongs to another PID namespace, tan sees only the process group, so after a time
+  limit or an interrupt it says that a J-Link may still run. On macOS with Python older than 3.13 it
+  does not stop what a wrapper left behind when it ended, only reports it.
 * On Windows J-Link also ends when tan itself is killed. On Linux and macOS it does not (SIGKILL).
 * Every repeat is reported as `probe.jlink-retried` (info), also when the command succeeds: those of
   a session, of the probe check before it (also in `tan reset`), and those a wrapper made by itself
-  (it exits with 7 when all of them crashed, or its output shows several J-Link starts).
+  (it exits with 7 when all of them crashed, or its output shows several J-Link starts). When only the
+  look at the USB list was repeated, the message says "tan checked USB again".
 
 **The same probe all the way.** Before each session tan reads the USB device list, lets J-Link list
 its probes, and reads the USB device list again. With no probe listed it refuses. It keeps the serial
@@ -941,7 +945,9 @@ A read without an `S/N:` line may go on. A reset pulse without one succeeds with
 
 **Firmware of the probe.** The first line of every script is `exec DisableAutoUpdateFW`. tan stops when
 J-Link refuses it: `(returned: N)` with a negative N, a line that starts with `FAILED`, or `Unknown
-command`. No such answer has been recorded yet.
+command`. No such answer has been recorded yet. Any other answer with `(returned: N)` and N other than 0
+gives the warning `probe.firmware-block-unconfirmed`: tan does not know what it means, so it cannot confirm
+that the probe's firmware is protected. The command goes on and its exit code stays the same.
 
 `data.connection` is there whenever tan selected a probe or looked for J-Link:
 
@@ -954,7 +960,8 @@ command`. No such answer has been recorded yet.
   not know the reason it is `null`, for example for a probe on USB that J-Link does not list.
   `probe-busy` rests on wording that is not confirmed by a recording yet.
 * `attempts`: every J-Link start and probe check, in order, as `{session, kind, attempt,
-  outcome, returncode}`.
+  outcome, returncode}`. `returncode` is `null` in a row for which no J-Link ran: tan stopped at the
+  USB list, J-Link could not be started, or an earlier J-Link may still run.
 * `transcriptPath`: the file with every script and its output, or `null`. It is also kept after
   Ctrl-C. tan removes the oldest files of a command beyond 10, but none that is less than a day old.
   When the file cannot be written, `data.transcriptError` says why.
