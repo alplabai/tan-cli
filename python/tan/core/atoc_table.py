@@ -8,6 +8,9 @@ dumps. `docs/setools.md` ("The boot list in memory") lists what is known and how
 
 So the parser is strict: whatever differs from the observed layout is `unknown-format` or
 `damaged`, never a guess. It never raises on arbitrary bytes.
+
+tan does NOT verify signatures. It checks the list's checksum and the SHA-256 of stored
+programs, which finds damage, not forgery. Only the secure enclave checks who signed.
 """
 from __future__ import annotations
 
@@ -32,6 +35,8 @@ _HEADER_LEN = 0x20
 _ENTRY_LEN = 0x20
 #: Header word +0xC, the same in every sample. Its meaning is not known.
 _HEADER_WORD_C = 0x00020020
+#: The largest list seen has 7 entries. The limit keeps a crafted list cheap to refuse.
+_MAX_ENTRIES = 32
 
 #: The certificate chain (ARM CryptoCell-312, same constants as boot_providers.c).
 _KEY_CERT = b"ckBS"
@@ -67,7 +72,9 @@ class AtocEntry:
     as stored in MRAM. `load_address_raw` is the certificate's load address in the secure
     enclave's own address view, `None` for a program that runs in place. `image_matches`
     says whether the stored bytes have the signed hash, `None` when that was not checked
-    (outside the window, compressed or encrypted)."""
+    (outside the window, compressed or encrypted). `key_chain_hash` is the SHA-256 of the
+    entry's key certificates, `""` when it has none. It says whether two lists carry the
+    same keys, not whether a signature is valid."""
 
     name: str
     object_address: int
@@ -81,6 +88,7 @@ class AtocEntry:
     load_address_raw: int | None
     key_certificates: int
     image_matches: bool | None
+    key_chain_hash: str
 
     @property
     def image_end(self) -> int:
@@ -90,7 +98,9 @@ class AtocEntry:
 @dataclass(frozen=True)
 class AtocTable:
     """The outcome. `entries` is empty unless `state` is `ok`. `needed_from` is set when the
-    package starts below the window: read again from that address."""
+    package starts below the window: read again from that address. `blank_byte` is what an
+    `empty` region is filled with; a blocked read can look the same. `package_sha256` is set
+    by `parse_package` only. `header_text` is the header's 16 bytes at +0x10."""
 
     state: str
     reason: str = ""
@@ -98,6 +108,10 @@ class AtocTable:
     package_start: int | None = None
     package_size: int | None = None
     needed_from: int | None = None
+    region: AtocRegion | None = None
+    header_text: str = ""
+    package_sha256: str | None = None
+    blank_byte: int | None = None
 
 
 class _Stop(Exception):
@@ -109,6 +123,10 @@ class _Stop(Exception):
 def parse_atoc(window: bytes | None, base: int, region: AtocRegion) -> AtocTable:
     """Decode the list from `window`, the memory bytes starting at `base`. The window must
     cover the whole atoc region; bytes above its end are ignored."""
+    return replace(_parse(window, base, region), region=region)
+
+
+def _parse(window: bytes | None, base: int, region: AtocRegion) -> AtocTable:
     if not window:
         return AtocTable(UNREADABLE, "no bytes were read")
     if base > region.atoc_start or base + len(window) < region.end:
@@ -128,10 +146,10 @@ def parse_package(data: bytes | None, region: AtocRegion) -> AtocTable:
     start = region.end - len(data)
     if start < region.mram_start:
         return AtocTable(DAMAGED, "the package file is larger than the MRAM")
-    table = parse_atoc(data, start, replace(region, atoc_start=max(start, region.atoc_start)))
+    table = _parse(data, start, replace(region, atoc_start=max(start, region.atoc_start)))
     if table.state == EMPTY or (table.state == OK and table.package_size != len(data)):
         return AtocTable(DAMAGED, "the package file does not hold exactly one package")
-    return table
+    return replace(table, region=region, package_sha256=hashlib.sha256(data).hexdigest())
 
 
 class _Parser:
@@ -147,7 +165,7 @@ class _Parser:
         atoc = self.data[self.region.atoc_start - self.base :]
         signature = _SIGNATURE_STEM in self.data
         if not signature and atoc.count(atoc[0]) == len(atoc) and atoc[0] in (0x00, 0xFF):
-            return AtocTable(EMPTY, "the atoc region is blank")
+            return AtocTable(EMPTY, "the atoc region is blank", blank_byte=atoc[0])
 
         table_end = self.region.end - _TRAILER_LEN
         if table_end < self.base:
@@ -178,24 +196,48 @@ class _Parser:
             raise _Stop(DAMAGED, "the list has a header but no entries")
         if header + _HEADER_LEN + count * _ENTRY_LEN != table_end:
             raise _Stop(DAMAGED, "the entry count does not fit the length of the list")
+        if count > _MAX_ENTRIES:
+            raise _Stop(UNKNOWN_FORMAT, f"the list has more than {_MAX_ENTRIES} entries")
 
         used: list[tuple[int, int]] = []
-        entries = tuple(
+        found = tuple(
             self.entry(header + _HEADER_LEN + i * _ENTRY_LEN, used) for i in range(count)
         )
         used.sort()
         if any(low_end > high for (_, low_end), (high, _) in zip(used, used[1:])):
             raise _Stop(DAMAGED, "two entries use the same memory")
-        return AtocTable(OK, "", entries, start, size)
+        # Only now, with no byte used twice, does hashing cost at most one pass.
+        entries = tuple(self.with_hashes(entry, cert) for entry, cert in found)
+        text = head[0x10:].rstrip(b"\0").decode("latin-1")
+        return AtocTable(OK, "", entries, start, size, header_text=text)
 
-    def entry(self, address: int, used: list[tuple[int, int]]) -> AtocEntry:
-        obj, size, kind, flags, version, raw_name = struct.unpack(
-            "<5I8s4x", self.at(address, _ENTRY_LEN)
+    def with_hashes(self, entry: AtocEntry, content_cert: int) -> AtocEntry:
+        """`entry` with its key certificates hashed and its stored bytes checked."""
+        chain = self.at(entry.object_address, content_cert - entry.object_address)
+        matches = None
+        if entry.image_address >= self.base and not entry.flags & (
+            FLAG_COMPRESSED | FLAG_ENCRYPTED
+        ):
+            image = self.at(entry.image_address, entry.size)
+            matches = hashlib.sha256(image).hexdigest() == entry.signed_hash
+        return replace(
+            entry,
+            image_matches=matches,
+            key_chain_hash=hashlib.sha256(chain).hexdigest() if chain else "",
+        )
+
+    def entry(self, address: int, used: list[tuple[int, int]]) -> tuple[AtocEntry, int]:
+        """One entry, nothing hashed yet, and the address of its content certificate."""
+        obj, size, kind, flags, version, raw_name, padding = struct.unpack(
+            "<5I8s4s", self.at(address, _ENTRY_LEN)
         )
         text = raw_name.rstrip(b"\0")
         if not text or not all(0x21 <= byte <= 0x7E for byte in text):
             raise _Stop(DAMAGED, "an entry has no readable name")
         name = text.decode("ascii")
+
+        if any(padding) or version & 0xFF:
+            raise _Stop(UNKNOWN_FORMAT, f"{name}: the entry has values tan has not seen before")
 
         cert, words, key_certs = self.content_certificate(name, obj)
         record = cert + words * 4 - _RECORD_LEN
@@ -217,11 +259,7 @@ class _Parser:
 
         image = self.image(name, flash, size)
         used.append((image, image + size))
-        matches = None
-        if image >= self.base and not flags & (FLAG_COMPRESSED | FLAG_ENCRYPTED):
-            matches = hashlib.sha256(self.at(image, size)).digest() == digest
-
-        return AtocEntry(
+        entry = AtocEntry(
             name=name,
             object_address=obj,
             size=size,
@@ -233,8 +271,10 @@ class _Parser:
             signed_hash=digest.hex(),
             load_address_raw=None if load == _NOT_LOADED else load,
             key_certificates=key_certs,
-            image_matches=matches,
+            image_matches=None,
+            key_chain_hash="",
         )
+        return entry, cert
 
     def image(self, name: str, flash: int, size: int) -> int:
         """The MRAM address of a stored program, checked against the MRAM and the package."""

@@ -11,33 +11,55 @@ from core.atoc_bytes import (
     ALP_HE,
     ALP_HP,
     DEVICE,
+    HE,
     HP,
     REGION,
+    SLOTS,
     Prog,
     memory,
     package,
     updated,
+    write,
     writes_for,
 )
-from tan.core.atoc_decision import ASK, NOTHING_LOST, decide
+from tan.core import atoc_decision
+from tan.core.atoc_decision import ASK, NOTHING_LOST, PlannedWrite, ReadProof, decide
+from tan.core.atoc_region import AtocRegion
 from tan.core.atoc_table import AtocTable, parse_atoc, parse_package
 from tan.core.setools_scratch import AtocReport
 
 BASE = REGION.mram_start
+SIZE = REGION.end - BASE
+PROOF = ReadProof(HE, b"known bytes", b"known bytes")
+TAN_HE = replace(updated(ALP_HE), name=b"m55_he")
+TAN_HP = replace(updated(ALP_HP), name=b"m55_hp")
 
 
-def _table(*progs: Prog) -> AtocTable:
-    return parse_atoc(memory(package(*progs)[0], *progs), BASE, REGION)
-
-
-def _decide(resident, new, writes=None, report=None, before: AtocTable | None = None):
-    data, own = package(*new)
+def _decide(resident, new, writes=None, report=None, before=None, image=None, read=None,
+            slots=SLOTS, region=REGION, proof=None, old_options=None, **options):
+    """`resident` and `new` are programs; `image` is the whole MRAM as bytes, `read` the
+    parts of it that were read (all of it by default)."""
+    data, own = package(*new, **options)
+    if image is None:
+        image = memory(package(*resident, **(old_options or {}))[0], *resident)
     return decide(
-        _table(*resident) if before is None else before,
+        parse_atoc(image, BASE, REGION) if before is None else before,
         parse_package(data, REGION),
         writes_for(data, *new) if writes is None else writes,
         own if report is None else report,
+        region,
+        slots,
+        [(BASE, image)] if read is None else read,
+        proof,
     )
+
+
+def _with_bytes(image: bytes, address: int, data: bytes) -> bytes:
+    offset = address - BASE
+    return image[:offset] + data + image[offset + len(data):]
+
+
+# ── normal re-flashes ───────────────────────────────────────────────────────
 
 
 def test_a_new_version_in_the_same_slots_loses_nothing():
@@ -46,10 +68,86 @@ def test_a_new_version_in_the_same_slots_loses_nothing():
     assert result.sentence == "Every program the board starts now is also in the new boot list."
 
 
-def test_a_blank_board_loses_nothing():
-    blank = parse_atoc(b"\xff" * (REGION.end - BASE), BASE, REGION)
-    result = _decide((), (DEVICE, ALP_HE), before=blank)
-    assert result.verdict == NOTHING_LOST and "no boot list" in result.sentence
+def test_the_device_data_may_move_inside_the_package():
+    result = _decide((DEVICE, ALP_HE), (DEVICE, updated(ALP_HE), ALP_HP))
+    assert (result.verdict, result.lost) == (NOTHING_LOST, ())
+
+
+def test_the_bench_name_and_the_tan_name_of_one_slot_are_a_normal_reflash():
+    result = _decide((DEVICE, ALP_HE), (DEVICE, TAN_HE))
+    assert (result.verdict, result.lost, result.replaced) == (
+        NOTHING_LOST, (), (("ALP-HE", "m55_he"),)
+    )
+    assert "m55_he replaces ALP-HE" in result.sentence
+    result = _decide((DEVICE, ALP_HE, ALP_HP), (DEVICE, updated(ALP_HE), TAN_HP))
+    assert (result.verdict, result.replaced) == (NOTHING_LOST, (("ALP-HP", "m55_hp"),))
+
+
+@pytest.mark.parametrize(
+    "resident, new, options",
+    [
+        ((replace(ALP_HP, name=b"HP-APP"),), (TAN_HP,), {}),
+        ((TAN_HE,), (ALP_HE,), {}),
+        ((ALP_HE,), (replace(TAN_HE, flags=0x42),), {}),
+        ((ALP_HE,), (replace(TAN_HE, address=HE + 0x4000),), {}),
+        ((replace(ALP_HE, flags=0x143),), (replace(TAN_HE, flags=0x143),), {}),
+        ((replace(ALP_HE, flags=0x03),), (replace(TAN_HE, flags=0x03),), {}),
+        ((ALP_HE,), (TAN_HE,), {"slots": {}}),
+        ((ALP_HE,), (TAN_HE,), {"slots": {"M55_HE": (HE - 0x4000, HP)}}),
+        ((ALP_HE, ALP_HP), (TAN_HE,), {}),
+        ((ALP_HE, replace(ALP_HP, name=b"m55_hp", flags=0x43)), (TAN_HE,), {}),
+        ((ALP_HE,), (TAN_HE, replace(ALP_HP, flags=0x43)), {}),
+    ],
+)
+def test_any_other_change_of_name_is_not_a_reflash(resident, new, options):
+    result = _decide(resident, new, **options)
+    assert result.verdict == ASK and result.lost and result.replaced == ()
+
+
+def test_a_new_name_counts_as_a_loss_when_another_program_goes_too():
+    assert _decide((ALP_HE, ALP_HP), (TAN_HE,)).lost == ("ALP-HE", "ALP-HP")
+
+
+def test_an_entry_only_the_board_cannot_prove_is_named_as_such():
+    result = _decide((replace(ALP_HE, key_certs=0),), (ALP_HE,))
+    assert result.verdict == ASK and "ALP-HE is not signed with keys" in result.sentence
+
+
+def test_a_replacing_program_must_be_written_completely():
+    data, _ = package(TAN_HE)
+    result = _decide((ALP_HE,), (TAN_HE,), writes=writes_for(data))
+    assert (result.verdict, result.lost) == (ASK, ("ALP-HE",))
+
+
+# ── a blank boot list (review point 1) ──────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "fill, proof, verdict",
+    [
+        (b"\x00", None, ASK),
+        (b"\xff", None, ASK),
+        (b"\x00", PROOF, NOTHING_LOST),
+        (b"\xff", PROOF, ASK),
+        (b"\x00", ReadProof(HE, b"known bytes", b"other bytes"), ASK),
+        (b"\x00", ReadProof(HE, bytes(8), bytes(8)), ASK),
+        (b"\x00", ReadProof(HE, b"\xff" * 8, b"\xff" * 8), ASK),
+        (b"\x00", ReadProof(HE, b"", b""), ASK),
+        (b"\x00", ReadProof(0x58000000, b"known bytes", b"known bytes"), ASK),
+        (b"\x00", True, ASK),
+    ],
+)
+def test_a_blank_list_is_only_an_empty_board_with_proof_that_reading_works(fill, proof, verdict):
+    result = _decide((), (DEVICE, ALP_HE), image=fill * SIZE, proof=proof)
+    assert result.verdict == verdict
+    if verdict == ASK:
+        assert result.sentence == (
+            "The boot list area reads as blank, and tan cannot tell an empty board from a "
+            "failed read."
+        )
+
+
+# ── what stops starting ─────────────────────────────────────────────────────
 
 
 def test_a_program_missing_from_the_new_list_is_lost_but_its_bytes_stay():
@@ -59,13 +157,21 @@ def test_a_program_missing_from_the_new_list_is_lost_but_its_bytes_stay():
 
 
 def test_a_lost_program_inside_a_written_sector_is_also_overwritten():
-    near = replace(ALP_HP, address=ALP_HE.address + 0x3000)  # the same 16 KiB sector
+    near = replace(ALP_HP, address=HE + 0x3000)  # the same 16 KiB sector
     result = _decide((DEVICE, ALP_HE, near), (DEVICE, ALP_HE))
     assert (result.lost, result.overwritten) == (("ALP-HP",), ("ALP-HP",))
 
 
+def test_a_program_below_the_start_of_a_write_in_the_same_sector_is_overwritten():
+    """The loader erases from the start of the sector, not from the start of the write."""
+    high = replace(ALP_HE, address=HE + 0x2000)
+    low = replace(ALP_HP, address=HE)
+    result = _decide((high, low), (high,))
+    assert (result.lost, result.overwritten) == (("ALP-HP",), ("ALP-HP",))
+
+
 def test_a_kept_program_whose_image_this_write_erases_is_overwritten():
-    near = replace(ALP_HP, address=ALP_HE.address + 0x3000)
+    near = replace(ALP_HP, address=HE + 0x3000)
     new = (DEVICE, ALP_HE, near)
     data, _ = package(*new)
     result = _decide(new, new, writes=writes_for(data, ALP_HE))
@@ -78,8 +184,13 @@ def test_a_kept_program_may_stay_unwritten_only_when_it_is_the_same_program():
     data, _ = package(*new)
     writes = writes_for(data, updated(ALP_HE))
     assert _decide((DEVICE, ALP_HE, ALP_HP), new, writes=writes).verdict == NOTHING_LOST
-    result = _decide((DEVICE, ALP_HE, updated(ALP_HP)), new, writes=writes)
-    assert result.verdict == ASK and "does not contain the program ALP-HP" in result.sentence
+    same_size = replace(ALP_HP, image=ALP_HP.image[::-1])
+    for other in (updated(ALP_HP), same_size):
+        result = _decide((DEVICE, ALP_HE, other), new, writes=writes)
+        assert result.verdict == ASK and "does not contain the program ALP-HP" in result.sentence
+    # The board's list names it, but the stored bytes are not that program.
+    broken = memory(package(DEVICE, ALP_HE, ALP_HP)[0], ALP_HE)
+    assert _decide((), new, writes=writes, image=broken).verdict == ASK
 
 
 @pytest.mark.parametrize(
@@ -88,6 +199,11 @@ def test_a_kept_program_may_stay_unwritten_only_when_it_is_the_same_program():
         (ALP_HE, replace(ALP_HE, flags=0x42), "another core"),
         (ALP_HE, replace(ALP_HE, address=HP), "another address"),
         (ALP_HE, replace(ALP_HE, flags=0x03), "another way"),
+        (
+            replace(ALP_HE, address=None, flags=0x63, load=0x98000000),
+            replace(ALP_HE, address=None, flags=0x63, load=0x98000100),
+            "another way",
+        ),
         (DEVICE, replace(DEVICE, image=DEVICE.image[::-1]), "configuration is different"),
     ],
 )
@@ -97,23 +213,54 @@ def test_the_same_name_with_other_properties_is_a_loss(now, then, why):
     assert why in result.sentence
 
 
-def test_adding_a_program_moves_the_device_data_which_is_asked_about_but_not_a_loss():
-    result = _decide((DEVICE, ALP_HE), (DEVICE, ALP_HE, ALP_HP))
-    assert (result.verdict, result.lost, result.overwritten) == (ASK, (), ())
-    assert "DEVICE configuration at another address" in result.sentence
+# ── DEVICE ──────────────────────────────────────────────────────────────────
 
 
 def test_a_device_entry_that_is_left_out_is_lost():
     assert _decide((DEVICE, ALP_HE), (ALP_HE,)).lost == ("DEVICE",)
 
 
+def test_a_device_entry_the_board_does_not_have_is_asked_about():
+    result = _decide((ALP_HE,), (DEVICE, ALP_HE))
+    assert result.verdict == ASK and "has no DEVICE configuration" in result.sentence
+
+
+def test_the_device_content_must_match_its_hash_on_the_board_too():
+    data, _ = package(DEVICE, ALP_HE)
+    image = memory(data, ALP_HE)
+    entry = parse_atoc(image, BASE, REGION).entries[0]
+    broken = _with_bytes(image, entry.image_address, b"D")
+    result = _decide((), (DEVICE, ALP_HE), image=broken)
+    assert result.verdict == ASK and "DEVICE" in result.sentence
+
+
+def test_device_data_outside_the_package_is_asked_about():
+    away = replace(DEVICE, address=0x80034000)
+    result = _decide((away, ALP_HE), (away, ALP_HE))
+    assert result.verdict == ASK and "not inside the package" in result.sentence
+
+
+# ── entries tan does not judge ──────────────────────────────────────────────
+
+
 @pytest.mark.parametrize(
     "name", [b"MCUBOOT-", b"BOOTLOAD", b"A32_APP", b"HP_APP", b"HE_APP", b"APP-SLOT", b"alp-he"]
 )
-def test_an_unknown_name_is_never_judged_even_when_nothing_changes(name):
-    prog = replace(ALP_HE, name=name)
+def test_an_unknown_name_is_never_judged(name):
+    prog = replace(ALP_HP, name=name)
     result = _decide((DEVICE, prog), (DEVICE, prog))
     assert result.verdict == ASK and name.decode() in result.sentence
+    only_new = _decide((DEVICE, ALP_HE), (DEVICE, ALP_HE, prog))
+    assert (only_new.verdict, only_new.lost) == (ASK, ()) and name.decode() in only_new.sentence
+    only_board = _decide((DEVICE, ALP_HE, prog), (DEVICE, ALP_HE))
+    assert (only_board.verdict, only_board.lost) == (ASK, (name.decode(),))
+
+
+def test_the_known_names_are_exactly_these():
+    assert atoc_decision._KNOWN_APPS == {
+        "m55_he": "M55_HE", "m55_hp": "M55_HP",
+        "ALP-HE": "M55_HE", "ALP-HP": "M55_HP", "HP-APP": "M55_HP",
+    }
 
 
 @pytest.mark.parametrize(
@@ -152,17 +299,138 @@ def test_two_new_programs_on_one_core_are_asked_about():
     assert "one core" in _decide((ALP_HE,), (ALP_HE, other)).sentence
 
 
+def test_other_keys_or_another_part_are_asked_about():
+    new = (DEVICE, updated(ALP_HE))
+    result = _decide((DEVICE, ALP_HE), (DEVICE, replace(updated(ALP_HE), key=b"other")))
+    assert result.verdict == ASK and "ALP-HE is signed with other keys" in result.sentence
+    result = _decide((replace(DEVICE, key=b"other"), ALP_HE), new)
+    assert result.verdict == ASK and "DEVICE is signed with other keys" in result.sentence
+    result = _decide((ALP_HE,), (replace(TAN_HE, key=b"other"),))
+    assert result.verdict == ASK
+    result = _decide((DEVICE, ALP_HE), new, old_options={"text": b"OTHER PART"})
+    assert result.verdict == ASK and "another part" in result.sentence
+
+
+# ── what the write touches (review points 3, 4 and 9) ───────────────────────
+
+
+def test_left_over_bytes_inside_the_programs_own_slot_are_fine():
+    image = memory(package(ALP_HE)[0], ALP_HE)
+    image = _with_bytes(image, HE + 0x1000, b"the end of an older and larger build")
+    assert _decide((), (updated(ALP_HE),), image=image).verdict == NOTHING_LOST
+
+
+def test_bytes_in_the_boot_list_area_below_the_package_are_fine():
+    image = memory(package(ALP_HE)[0], ALP_HE)
+    image = _with_bytes(image, REGION.end - 0x4000, b"the start of an older boot list")
+    assert _decide((), (updated(ALP_HE),), image=image).verdict == NOTHING_LOST
+
+
+def test_a_write_over_used_or_unread_memory_outside_the_slot_is_asked_about():
+    small = {"M55_HE": (HE, HE + 0x100)}
+    image = memory(package(ALP_HE)[0], ALP_HE)
+    image = image[:0x10100] + b"\xff" * 0x100 + image[0x10200:]
+    ok = dict(resident=(), new=(replace(ALP_HE, image=b"n" * 0x100),), image=image)
+    assert _decide(**ok, slots=small).verdict == NOTHING_LOST
+    # One used byte in the last corner of the sector, past the slot.
+    used = _with_bytes(image, HE + 0x3FFF, b"\x01")
+    result = _decide(**{**ok, "image": used}, slots=small)
+    assert result.verdict == ASK and "already in use" in result.sentence
+    for read in ([], [(BASE, image[:0x13FFF])], [(HE + 0x1000, image[0x11000:])], None):
+        result = _decide(**ok, slots=small, read=read)
+        assert result.verdict == (NOTHING_LOST if read is None else ASK)
+    parts = [(HE + 0x2000, image[0x12000:]), (BASE, image[:0x12000])]
+    assert _decide(**ok, slots=small, read=parts).verdict == NOTHING_LOST
+    # Two reads that disagree: the used byte counts.
+    parts = [(BASE, image), (HE + 0x3FFF, b"\x01")]
+    assert _decide(**ok, slots=small, read=parts).verdict == ASK
+
+
+def test_the_slot_of_the_other_core_is_not_the_programs_own():
+    moved = replace(ALP_HE, address=HP)
+    image = memory(package(moved)[0], moved)
+    assert _decide((), (updated(moved),), image=image).verdict == ASK
+
+
+def test_a_package_that_grows_over_used_memory_is_asked_about():
+    big = replace(DEVICE, image=b"d" * 0x9000)
+    image = memory(package(big, ALP_HE)[0], ALP_HE)
+    start = REGION.end - len(package(big, ALP_HE)[0])
+    same = (big, updated(ALP_HE))
+    assert _decide((), same, image=image).verdict == NOTHING_LOST
+    used = _with_bytes(image, start - 1, b"\x01")  # below the atoc row, in the same sector
+    result = _decide((), same, image=used)
+    assert result.verdict == ASK and "already in use" in result.sentence
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        (BASE - 0x4000, b"x"),
+        (REGION.end, b"x"),
+        (0x90020000, b"x"),
+        (0x20, b"x"),
+        (REGION.end - 1, b"xx"),
+    ],
+)
+def test_a_range_outside_this_mram_is_asked_about(extra):
+    data, _ = package(ALP_HE)
+    result = _decide((ALP_HE,), (ALP_HE,), writes=[*writes_for(data, ALP_HE), write(*extra)])
+    assert result.verdict == ASK and "outside this MRAM" in result.sentence
+
+
+def test_both_lists_must_come_from_the_given_region():
+    other = AtocRegion(BASE, REGION.atoc_start + 0x1000, REGION.end)
+    assert _decide((ALP_HE,), (ALP_HE,), region=other).verdict == ASK
+    image = memory(package(ALP_HE)[0], ALP_HE)
+    before = parse_atoc(image, BASE, other)
+    assert before.state == "ok"
+    result = _decide((ALP_HE,), (ALP_HE,), before=before)
+    assert result.verdict == ASK and "same memory region" in result.sentence
+    data, own = package(ALP_HE)
+    new = parse_package(data, other)
+    writes = writes_for(data, ALP_HE)
+    rest = (own, REGION, SLOTS, [(BASE, image)])
+    assert decide(parse_atoc(image, BASE, REGION), new, writes, *rest).verdict == ASK
+
+
+@pytest.mark.parametrize("proof", [None, PROOF])
+def test_each_written_program_must_have_the_hash_the_list_signs(proof):
+    new = (DEVICE, updated(ALP_HE))
+    data, _ = package(*new)
+    app, pack = writes_for(data, *new)
+    image = bytes(SIZE) if proof else None
+    for writes in (
+        [replace(app, sha256=None), pack],
+        [replace(app, sha256="0" * 64), pack],
+        [replace(app, size=app.size + 1), pack],
+        [app, replace(pack, sha256=None)],
+        [app, replace(pack, sha256="0" * 64)],
+    ):
+        assert _decide((DEVICE, ALP_HE), new, writes=writes, image=image, proof=proof).verdict == ASK
+    good = _decide((DEVICE, ALP_HE), new, writes=[app, pack], image=image, proof=proof)
+    assert good.verdict == NOTHING_LOST
+
+
+def test_a_new_program_that_is_not_written_is_asked_about():
+    new = (ALP_HE, ALP_HP)
+    data, _ = package(*new)
+    result = _decide((ALP_HE,), new, writes=writes_for(data, ALP_HE))
+    assert result.verdict == ASK and "does not contain the program ALP-HP" in result.sentence
+
+
+# ── the new package ─────────────────────────────────────────────────────────
+
+
 @pytest.mark.parametrize("state", ["damaged", "unknown-format", "unreadable", "ok", "surprise"])
 def test_any_board_state_but_a_good_or_blank_list_is_asked_about(state):
-    result = _decide((), (DEVICE, ALP_HE), before=AtocTable(state, "some reason"))
+    result = _decide((), (DEVICE, ALP_HE), before=AtocTable(state, "some reason"), image=bytes(SIZE))
     assert result.verdict == ASK and "some reason" in result.sentence
 
 
-@pytest.mark.parametrize("blank", [False, True])
-def test_a_package_that_disagrees_with_its_own_map_is_not_judged(blank):
+def test_a_package_that_disagrees_with_its_own_map_is_not_judged():
     new = (DEVICE, ALP_HE)
     _, own = package(*new)
-    before = AtocTable("empty") if blank else None
     for report in (
         AtocReport(),
         replace(own, entries=own.entries[::-1]),
@@ -171,25 +439,40 @@ def test_a_package_that_disagrees_with_its_own_map_is_not_judged(blank):
         replace(own, package_size=None),
         replace(own, package_size=own.package_size + 16),
     ):
-        result = _decide(new, new, report=report, before=before)
-        assert result.verdict == ASK and "app-package-map.txt" in result.sentence
+        for blank in (False, True):
+            result = _decide(
+                new, new, report=report,
+                image=bytes(SIZE) if blank else None, proof=PROOF if blank else None,
+            )
+            assert result.verdict == ASK and "app-package-map.txt" in result.sentence
+            assert "Run `tan flash` again" in result.sentence
 
 
 @pytest.mark.parametrize("blank", [False, True])
 def test_the_new_package_must_be_readable_and_completely_written(blank):
-    before = AtocTable("empty") if blank else _table(DEVICE, ALP_HE)
-    data, own = package(DEVICE, ALP_HE)
+    resident = (DEVICE, ALP_HE)
+    image = bytes(SIZE) if blank else memory(package(*resident)[0], ALP_HE)
+    before = parse_atoc(image, BASE, REGION)
+    data, own = package(*resident)
     new = parse_package(data, REGION)
     good = writes_for(data, ALP_HE)
-    assert decide(before, new, good, own).verdict == NOTHING_LOST
-    for table in (AtocTable("damaged"), AtocTable("empty"), AtocTable("ok")):
-        assert decide(before, table, good, own).verdict == ASK
     start = REGION.end - len(data)
+
+    def verdict(table, writes):
+        rest = (own, REGION, SLOTS, [(BASE, image)], PROOF)
+        return decide(before, table, writes, *rest).verdict
+
+    assert verdict(new, good) == NOTHING_LOST
+    for table in (AtocTable("damaged"), AtocTable("empty"), AtocTable("ok")):
+        assert verdict(table, good) == ASK
     for writes in (
-        [], [(start, 0)], [(-1, 5), *good], [good[0]], [good[0], (start + 1, len(data) - 1)],
-        [good[0], (start, len(data) - 1)], [*good, (start - 1, 1)],
+        [], [write(start, b"")], [PlannedWrite(-1, 5, "0" * 64), *good], [good[0]],
+        [good[0], write(start + 1, data[1:])], [good[0], write(start, data[:-1])],
+        [*good, write(start - 1, b"x")],
     ):
-        assert decide(before, new, writes, own).verdict == ASK, writes
+        assert verdict(new, writes) == ASK, writes
+    # The package alone is enough only when the board already holds that very program.
+    assert verdict(new, [good[1]]) == (ASK if blank else NOTHING_LOST)
 
 
 def test_a_new_package_with_a_wrong_stored_hash_is_not_judged():
@@ -197,29 +480,51 @@ def test_a_new_package_with_a_wrong_stored_hash_is_not_judged():
     assert "signed hash" in _decide((bad,), (bad,)).sentence
 
 
-def test_ranges_already_rounded_to_sectors_give_the_same_answer():
+# ── never raises (review point 8) ───────────────────────────────────────────
+
+
+def test_wrong_argument_types_give_ask_and_never_raise():
     new = (DEVICE, ALP_HE)
-    data, _ = package(*new)
-    start = REGION.end - len(data)
-    rounded = [(ALP_HE.address, 0x4000), (start - start % 0x4000, start % 0x4000 + len(data))]
-    assert _decide(new, new, writes=rounded).verdict == NOTHING_LOST
+    data, own = package(*new)
+    image = memory(data, ALP_HE)
+    good = [
+        parse_atoc(image, BASE, REGION), parse_package(data, REGION), writes_for(data, ALP_HE),
+        own, REGION, SLOTS, [(BASE, image)],
+    ]
+    assert decide(*good).verdict == NOTHING_LOST
+    app, pack = good[2]
+    junk = [None, 1, "x", b"x", object(), [None], [(1, 2)], {"M55_HE": None}, {1: 2}, float("nan")]
+    for position in range(len(good)):
+        for value in junk:
+            # Slots only ever allow more, so junk there is harmful only when a slot is needed.
+            args = [*good[:position], value, *good[position + 1:]]
+            if position == 5 and value is not None:
+                args[2] = [app, pack]
+            assert decide(*args).verdict == ASK, (position, value)
+    for bad in (
+        replace(app, address=float(app.address)), replace(app, size=str(app.size)),
+        replace(app, sha256=b"x"), replace(app, size=True), (app.address, app.size),
+    ):
+        assert decide(good[0], good[1], [bad, pack], *good[3:]).verdict == ASK
+    assert decide(*good[:3], AtocReport(entries=5), *good[4:]).verdict == ASK
 
 
-def test_damaged_boards_never_lose_nothing():
-    """Any changed byte in the board's package: never `nothing-lost` unless the parser still
-    reads the very same programs (the change was in a signature or in padding)."""
+def test_changed_board_bytes_are_never_nothing_lost_unless_the_list_is_the_same():
+    """A changed byte in a signature, in padding or in the version is invisible to the
+    comparison; anything else that changed must lead to `ask`."""
     rng = random.Random(3)
-    data, own = package(DEVICE, ALP_HE)
-    new = parse_package(data, REGION)
+    data, _ = package(DEVICE, ALP_HE)
     whole = memory(data, ALP_HE)
-    good = parse_atoc(whole, BASE, REGION)
-    facts = [replace(e, image_matches=None, signed_hash="") for e in good.entries]
-    for _ in range(400):
+
+    def facts(table):
+        return [replace(e, image_matches=None, signed_hash="") for e in table.entries]
+
+    expected = facts(parse_atoc(whole, BASE, REGION))
+    for _ in range(300):
         broken = bytearray(whole)
         for _ in range(rng.randrange(1, 5)):
             broken[rng.randrange(len(whole) - len(data), len(whole))] = rng.randrange(256)
-        table = parse_atoc(bytes(broken), BASE, REGION)
-        if decide(table, new, writes_for(data, ALP_HE), own).verdict == NOTHING_LOST:
-            assert [replace(e, image_matches=None, signed_hash="") for e in table.entries] == facts
-        noise = parse_atoc(rng.randbytes(len(whole)), BASE, REGION)
-        assert decide(noise, new, writes_for(data, ALP_HE), own).verdict == ASK
+        if _decide((), (DEVICE, ALP_HE), image=bytes(broken)).verdict == NOTHING_LOST:
+            assert facts(parse_atoc(bytes(broken), BASE, REGION)) == expected
+        noise = rng.randbytes(len(whole))
+        assert _decide((), (DEVICE, ALP_HE), image=noise, proof=PROOF).verdict == ASK

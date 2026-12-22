@@ -8,12 +8,14 @@ import struct
 import zlib
 from dataclasses import dataclass, replace
 
+from tan.core.atoc_decision import PlannedWrite
 from tan.core.atoc_region import AtocRegion
 from tan.core.setools_scratch import AtocReport
 
 #: A small invented MRAM: 256 KiB, the last 32 KiB set aside for the list.
 REGION = AtocRegion(0x80000000, 0x80038000, 0x80040000)
 HE, HP = 0x80010000, 0x80020000
+SLOTS = {"M55_HE": (HE, HP), "M55_HP": (HP, 0x80030000)}
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,9 @@ class Prog:
     record_count: int = 1
     content_magic: bytes = b"ccBS"
     digest: bytes | None = None
+    size_digits: int | None = None
+    pad: bytes = bytes(4)
+    key: bytes = b""
 
 
 DEVICE = Prog(b"DEVICE", 0x0F, b"device configuration " * 9, kind=3, version=0x00050000)
@@ -42,27 +47,30 @@ ALP_HP = Prog(b"ALP-HP", 0x42, b"program two " * 50, address=HP)
 
 
 def _certificates(p: Prog, flash: int) -> bytes:
-    key = struct.pack("<4s3I", b"ckBS", 0x10000, 0x20, 0).ljust(0x80, b"\0") + bytes(384)
+    key = struct.pack("<4s3I", b"ckBS", 0x10000, 0x20, 0) + p.key
+    key = key.ljust(0x80, b"\0") + bytes(384)
     length = len(p.image) if p.stated_length is None else p.stated_length
+    digits = int(str(length), 16) if p.size_digits is None else p.size_digits
     body = struct.pack("<4s3I", p.content_magic, 0x10000, 0x77, p.record_count << 16)
     body = body.ljust(0x1B0, b"\0") + (p.digest or hashlib.sha256(p.image).digest())
-    body += struct.pack("<3I", p.load, int(str(length), 16), p.encrypted)
+    body += struct.pack("<3I", p.load, digits, p.encrypted)
     return key * p.key_certs + body + bytes(384) + struct.pack("<2I", flash + 0x10000000, length)
 
 
 def package(
     *progs: Prog, count: int | None = None, signature: bytes = b"OEMTOC01",
     entry_length: int = 0x20, crc: int | None = None, same_object: bool = False,
+    word_c: int = 0x00020020, text: bytes = b"PART", gap: int = 0,
 ) -> tuple[bytes, AtocReport]:
     """The package bytes (they end at `REGION.end`) and what its map file would say."""
     header = REGION.end - 0x10 - 0x20 * (len(progs) + 1)
-    blobs, spots, at = [], [], 0
+    blobs, spots, at = [], [], gap
     for p in progs:
         size = len(_certificates(p, REGION.mram_start))
         blobs.append((at, p))
         at += size + (len(p.image) + -len(p.image) % 16 if p.address is None else 0) + 8
     start = header - at
-    body = b""
+    body = bytes(gap)
     for offset, p in blobs:
         obj = start + offset
         stored = p.address
@@ -72,10 +80,10 @@ def package(
         body += (p.image + bytes(-len(p.image) % 16) if p.address is None else b"") + bytes(8)
         spots.append(start if same_object else obj)
     n = len(progs) if count is None else count
-    table = struct.pack("<8s2I16s", signature, n << 16 | entry_length, 0x00020020, b"PART")
+    table = struct.pack("<8s2I16s", signature, n << 16 | entry_length, word_c, text)
     for p, obj in zip(progs, spots):
         size = len(p.image) if p.entry_size is None else p.entry_size
-        table += struct.pack("<5I8s4x", obj, size, p.kind, p.flags, p.version, p.name)
+        table += struct.pack("<5I8s4s", obj, size, p.kind, p.flags, p.version, p.name, p.pad)
     crc = zlib.crc32(table) if crc is None else crc
     data = body + table + struct.pack("<4I", crc, header, start, at + len(table) + 0x10)
     report = AtocReport(
@@ -95,10 +103,14 @@ def memory(data: bytes, *progs: Prog) -> bytes:
     return bytes(out)
 
 
-def writes_for(data: bytes, *progs: Prog) -> list[tuple[int, int]]:
-    """The ranges a run writes for this package and its programs."""
-    apps = [(p.address, len(p.image)) for p in progs if p.address is not None]
-    return [*apps, (REGION.end - len(data), len(data))]
+def write(address: int, data: bytes) -> PlannedWrite:
+    return PlannedWrite(address, len(data), hashlib.sha256(data).hexdigest())
+
+
+def writes_for(data: bytes, *progs: Prog) -> list[PlannedWrite]:
+    """What a run writes for this package and its programs."""
+    apps = [write(p.address, p.image) for p in progs if p.address is not None]
+    return [*apps, write(REGION.end - len(data), data)]
 
 
 def updated(p: Prog) -> Prog:

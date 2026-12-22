@@ -3,12 +3,15 @@
 
 `nothing-lost` is a proof, `ask` is everything else. A wrong `ask` costs a question; a wrong
 `nothing-lost` costs a program, so each rule here only ever moves towards `ask`.
+
+tan does not verify signatures. It compares what two lists say and the hashes of the bytes.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from tan.core.atoc_region import AtocRegion
 from tan.core.atoc_replacement import DEVICE_ENTRY
 from tan.core.atoc_table import (
     CORE_MASK,
@@ -24,7 +27,7 @@ from tan.core.atoc_table import (
     AtocEntry,
     AtocTable,
 )
-from tan.core.flow_d_report import SECTOR_BYTES
+from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
 from tan.core.setools_scratch import AtocReport
 
 NOTHING_LOST = "nothing-lost"
@@ -40,45 +43,118 @@ _KNOWN_APPS = {
     "ALP-HP": "M55_HP",
     "HP-APP": "M55_HP",
 }
+#: The bench scripts' name for a core's slot, and tan's name for the same slot.
+_RENAMED = {"ALP-HE": "m55_he", "ALP-HP": "m55_hp"}
+
+_BLANK = b"\x00\xff"
+_BLANK_LIST = (
+    "The boot list area reads as blank, and tan cannot tell an empty board from a failed read."
+)
+
+Span = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class PlannedWrite:
+    """One file this run writes: its exact address and size, NOT rounded to sectors, and the
+    SHA-256 (hex) of exactly those bytes."""
+
+    address: int
+    size: int
+    sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class ReadProof:
+    """Proof that this session can read this MRAM: `read` came from `address` in the same
+    session as the boot list, and `expected` was known before. Blank bytes prove nothing."""
+
+    address: int
+    expected: bytes
+    read: bytes
 
 
 @dataclass(frozen=True)
 class AtocDecision:
     """`lost`: programs that stop starting. `overwritten`: programs whose stored image the
-    write erases, so they must be flashed again. `sentence`: one plain sentence."""
+    write erases, so they must be flashed again. `replaced`: `(old name, new name)` of a
+    normal re-flash that changes the name. `sentence`: one plain sentence."""
 
     verdict: str
     sentence: str
     lost: tuple[str, ...] = ()
     overwritten: tuple[str, ...] = ()
+    replaced: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class _Case:
+    resident: AtocTable
+    new: AtocTable
+    writes: Sequence[PlannedWrite]
+    region: AtocRegion
+    slots: Mapping[str, Span]
+    memory: Sequence[tuple[int, bytes]]
 
 
 def decide(
     resident: AtocTable,
     new: AtocTable,
-    writes: Sequence[tuple[int, int]],
+    writes: Sequence[PlannedWrite],
     new_report: AtocReport,
+    region: AtocRegion,
+    slots: Mapping[str, Span],
+    memory: Sequence[tuple[int, bytes]],
+    read_proof: ReadProof | None = None,
 ) -> AtocDecision:
-    """`writes` are the `(address, size)` ranges of this run, package included; the loader's
-    rounding to 16 KiB sectors is applied here. `new_report` is the new package's own
-    `app-package-map.txt`: tan judges nothing unless it reads the same package from the bytes."""
-    if any(size <= 0 or address < 0 for address, size in writes):
-        writes = ()
+    """Never raises; an argument of a wrong type gives `ask`.
+
+    `resident` comes from `parse_atoc`, `new` from `parse_package`, both with `region`.
+    `writes` is everything this run writes, package included; the loader's rounding to
+    16 KiB sectors is applied here. `new_report` is the new package's own
+    `app-package-map.txt`. `slots` is `app_slots(memory_map)`. `memory` is what was read
+    from the board as `(address, bytes)`; it must cover what the write touches outside the
+    programs' own slots and the boot list. `read_proof` is needed only for a blank list."""
+    try:
+        if not _well_typed(writes, slots, memory):
+            raise TypeError
+        case = _Case(resident, new, writes, region, slots, memory)
+        return _judge(case, new_report, read_proof)
+    except Exception:  # noqa: BLE001 -- the contract: no input may turn into anything but `ask`
+        return AtocDecision(
+            ASK, "tan cannot prove that nothing is lost: it could not compare the boot lists."
+        )
+
+
+def _judge(case: _Case, report: AtocReport, proof: ReadProof | None) -> AtocDecision:
+    resident, new = case.resident, case.new
+    doubt = _range_doubt(case)
+    if doubt is not None:
+        case = _Case(resident, new, (), case.region, case.slots, case.memory)
+    replaced: tuple[tuple[str, str], ...] = ()
     losses: list[tuple[str, str]] = []
     overwritten: tuple[str, ...] = ()
     if resident.state == OK and new.state == OK:
-        losses = [(e.name, why) for e in resident.entries if (why := _loss(e, new.entries))]
+        replaced = _replaced(case)
+        names = dict(replaced)
+        losses = [
+            (e.name, why)
+            for e in resident.entries
+            if e.name not in names and (why := _loss(e, new.entries))
+        ]
         overwritten = tuple(
             e.name
             for e in resident.entries
-            if _touched(e, writes)
-            and (_loss(e, new.entries) or not _rewritten(e, new.entries, writes))
+            if _touched(e, case.writes)
+            and ((e.name not in names and _loss(e, new.entries)) or not _rewritten(e, case, names))
         )
-
     lost = tuple(name for name, _ in losses)
-    doubt = _new_package_doubt(new, writes, new_report)
+
+    doubt = doubt or _new_package_doubt(case, report)
     if doubt is None and resident.state != EMPTY:
-        doubt = _resident_doubt(resident, new, writes)
+        doubt = _resident_doubt(case, dict(replaced))
+    if doubt is None:
+        doubt = _unwritten_doubt(case) or _memory_doubt(case)
     if lost:
         gone = "; ".join(f"{name} ({why})" for name, why in losses)
         sentence = f"After this write the board no longer starts what it has now: {gone}."
@@ -87,12 +163,60 @@ def decide(
     elif doubt:
         sentence = f"tan cannot prove that nothing is lost: {doubt}."
     elif resident.state == EMPTY:
+        if resident.blank_byte != 0x00 or not _proves_reading(proof, case.region):
+            return AtocDecision(ASK, _BLANK_LIST)
         return AtocDecision(NOTHING_LOST, "The board has no boot list, so nothing is lost.")
     else:
-        return AtocDecision(
-            NOTHING_LOST, "Every program the board starts now is also in the new boot list."
-        )
+        sentence = "Every program the board starts now is also in the new boot list."
+        if replaced:
+            swaps = ", ".join(f"{then} replaces {now}" for now, then in replaced)
+            sentence = f"{swaps} in the same place, and nothing else changes."
+        return AtocDecision(NOTHING_LOST, sentence, replaced=replaced)
     return AtocDecision(ASK, sentence, lost, overwritten)
+
+
+# ── the arguments ───────────────────────────────────────────────────────────
+
+
+def _well_typed(writes: object, slots: object, memory: object) -> bool:
+    return (
+        isinstance(writes, (list, tuple))
+        and all(
+            isinstance(w, PlannedWrite)
+            and type(w.address) is int
+            and type(w.size) is int
+            and (w.sha256 is None or isinstance(w.sha256, str))
+            for w in writes
+        )
+        and isinstance(slots, Mapping)
+        and all(
+            isinstance(core, str) and type(start) is int and type(end) is int
+            for core, (start, end) in slots.items()
+        )
+        and isinstance(memory, (list, tuple))
+        and all(type(at) is int and isinstance(data, bytes) for at, data in memory)
+    )
+
+
+def _range_doubt(case: _Case) -> str | None:
+    for w in case.writes:
+        if w.size <= 0:
+            return "a part of this write is empty"
+        if w.address < case.region.mram_start or w.address + w.size > case.region.end:
+            return f"the part of this write at {hex_addr(w.address)} is outside this MRAM"
+    return None
+
+
+def _proves_reading(proof: ReadProof | None, region: AtocRegion) -> bool:
+    return (
+        isinstance(proof, ReadProof)
+        and proof.read == proof.expected
+        and bool(proof.read.strip(_BLANK))
+        and region.mram_start <= proof.address <= region.end - len(proof.read)
+    )
+
+
+# ── comparing the lists ─────────────────────────────────────────────────────
 
 
 def _loss(entry: AtocEntry, new: Sequence[AtocEntry]) -> str | None:
@@ -106,7 +230,6 @@ def _loss(entry: AtocEntry, new: Sequence[AtocEntry]) -> str | None:
     ):
         return "the new list starts it on another core"
     # The DEVICE data lives inside the package, so it moves when the package changes size.
-    # That is no loss; `_resident_doubt` still asks about it.
     if entry.name != DEVICE_ENTRY and entry.image_address != other.image_address:
         return "the new list has it at another address"
     if (entry.flags, entry.load_address_raw) != (other.flags, other.load_address_raw):
@@ -114,6 +237,32 @@ def _loss(entry: AtocEntry, new: Sequence[AtocEntry]) -> str | None:
     if entry.name == DEVICE_ENTRY and entry.signed_hash != other.signed_hash:
         return "the new device configuration is different"
     return None
+
+
+def _replaced(case: _Case) -> tuple[tuple[str, str], ...]:
+    """The `(old, new)` name when the only change of names is the bench scripts' name for a
+    core's slot becoming tan's, and everything else about that slot is the same."""
+    before, after = case.resident.entries, case.new.entries
+    for old in before:
+        fresh = [e for e in after if e.name == _RENAMED.get(old.name)]
+        slot = case.slots.get(_KNOWN_APPS.get(old.name, ""))
+        if len(fresh) != 1 or slot is None:
+            continue
+        ways = {(e.type, e.core, e.flags & ~CORE_MASK, e.image_address) for e in (old, fresh[0])}
+        if (
+            ways == {(TYPE_APP, _KNOWN_APPS[old.name], FLAG_BOOT, slot[0])}
+            and _written(fresh[0], case)
+            and _one_program_per_core(before)
+            and _one_program_per_core(after)
+            and all(e is old or _loss(e, after) is None for e in before)
+        ):
+            return ((old.name, fresh[0].name),)
+    return ()
+
+
+def _one_program_per_core(entries: Sequence[AtocEntry]) -> bool:
+    cores = [e.core for e in entries if e.name != DEVICE_ENTRY]
+    return len(set(cores)) == len(cores)
 
 
 def _entry_doubt(entry: AtocEntry) -> str | None:
@@ -141,9 +290,8 @@ def _entry_doubt(entry: AtocEntry) -> str | None:
     return None
 
 
-def _new_package_doubt(
-    new: AtocTable, writes: Sequence[tuple[int, int]], report: AtocReport
-) -> str | None:
+def _new_package_doubt(case: _Case, report: AtocReport) -> str | None:
+    new = case.new
     if new.state != OK or not new.entries or new.package_start is None or not new.package_size:
         return f"the new package could not be read ({new.reason or new.state})"
     try:
@@ -154,73 +302,167 @@ def _new_package_doubt(
         listed != [(e.name, e.object_address) for e in new.entries]
         or report.package_size != new.package_size
     ):
-        return "the new package does not match its own app-package-map.txt"
+        return (
+            "the new package does not match its own app-package-map.txt. Run `tan flash` again "
+            "to sign it once more. If the message stays, report it with your SETOOLS version: "
+            "tan may not know the format of that version"
+        )
+    if new.region != case.region:
+        return "the boot lists were not read for the same memory region"
     if len({e.name for e in new.entries}) != len(new.entries):
         return "the new list has the same name twice"
     if any(e.image_matches is False for e in new.entries):
         return "a program in the new package does not have its signed hash"
-    if not writes:
+    if not case.writes:
         return "the memory ranges of this write are not known"
-    if not _covered(new.package_start, new.package_start + new.package_size, writes):
-        return "this write does not contain the whole new package"
-    spans = sorted(map(_sectors, writes))
+    if not _package_written(case):
+        return "this write does not contain exactly the new package"
+    spans = sorted(map(_sectors, case.writes))
     if any(low_end > high for (_, low_end), (high, _) in zip(spans, spans[1:])):
         return "two parts of this write share a 16 KiB sector"
     return None
 
 
-def _resident_doubt(
-    resident: AtocTable, new: AtocTable, writes: Sequence[tuple[int, int]]
-) -> str | None:
+def _resident_doubt(case: _Case, renamed: Mapping[str, str]) -> str | None:
+    resident, new = case.resident, case.new
     if resident.state != OK or not resident.entries:
         return f"the board's boot list could not be read ({resident.reason or resident.state})"
+    if resident.region != case.region:
+        return "the boot lists were not read for the same memory region"
     if len({e.name for e in resident.entries}) != len(resident.entries):
         return "the board's boot list has the same name twice"
+    if resident.header_text != new.header_text:
+        return "the board's boot list and the new one are made for another part"
     for entry in (*resident.entries, *new.entries):
         if (doubt := _entry_doubt(entry)) is not None:
             return doubt
-    cores = [e.core for e in new.entries if e.name != DEVICE_ENTRY]
-    if len(set(cores)) != len(cores):
+    if not _one_program_per_core(new.entries):
         return "the new list starts two programs on one core"
-    before = {e.name: e for e in resident.entries}
-    for entry in new.entries:
-        old = before.get(entry.name)
-        if entry.name == DEVICE_ENTRY and old and old.image_address != entry.image_address:
-            return "the new package stores the DEVICE configuration at another address"
-        if _covered(entry.image_address, entry.image_end, writes):
-            continue
-        if old is None or _touched(entry, writes) or (old.signed_hash, old.size) != (
-            entry.signed_hash, entry.size
-        ):
-            return f"this write does not contain the program {entry.name}"
+    after = {e.name: e for e in new.entries}
+    for old in resident.entries:
+        other = after.get(renamed.get(old.name, old.name))
+        if other is not None and old.key_chain_hash != other.key_chain_hash:
+            return f"{old.name} is signed with other keys than before"
+    return _device_doubt(case, after.get(DEVICE_ENTRY))
+
+
+def _device_doubt(case: _Case, new: AtocEntry | None) -> str | None:
+    old = next((e for e in case.resident.entries if e.name == DEVICE_ENTRY), None)
+    if new is None:
+        return None
+    if old is None:
+        return "the board has no DEVICE configuration now, and this write adds one"
+    if new.image_address < (case.new.package_start or 0):
+        return "the new DEVICE configuration is not inside the package"
+    if old.image_matches is not True or new.image_matches is not True or old.size != new.size:
+        return "the stored DEVICE configuration does not have its signed hash"
     return None
 
 
-def _rewritten(
-    entry: AtocEntry, new: Sequence[AtocEntry], writes: Sequence[tuple[int, int]]
-) -> bool:
-    return any(
-        e.name == entry.name and _covered(e.image_address, e.image_end, writes) for e in new
+# ── what the write contains and touches ─────────────────────────────────────
+
+
+def _unwritten_doubt(case: _Case) -> str | None:
+    """A program of the new list that this write neither contains nor finds in place."""
+    before = {e.name: e for e in case.resident.entries}
+    for entry in case.new.entries:
+        if _written(entry, case):
+            continue
+        old = before.get(entry.name)
+        in_place = (
+            old is not None
+            and old.image_matches is True
+            and (old.image_address, old.size, old.signed_hash)
+            == (entry.image_address, entry.size, entry.signed_hash)
+        )
+        if not in_place or _touched(entry, case.writes):
+            return f"this write does not contain the program {entry.name} as it was signed"
+    return None
+
+
+def _memory_doubt(case: _Case) -> str | None:
+    """A write may erase its own core's slot, the boot list's row and the package the board
+    has now. Every other byte it touches must have been read, and be blank."""
+    table = (case.region.atoc_start, case.region.end)
+    old_package = (case.resident.package_start or case.region.end, case.region.end)
+    for w in case.writes:
+        own = [old_package]
+        if _is_package(w, case):
+            own.append(table)
+        for entry in case.new.entries:
+            if entry.type == TYPE_APP and _is_program(w, entry) and entry.core in case.slots:
+                own.append(case.slots[entry.core])
+        for low, high in _outside(_sectors(w), own):
+            if not _read_blank(low, high, case.memory):
+                return (
+                    f"this write erases memory at {hex_addr(low)}-{hex_addr(high)} that is "
+                    "already in use or was not read"
+                )
+    return None
+
+
+def _outside(span: Span, own: Sequence[Span]) -> list[Span]:
+    """The parts of `span` that no range in `own` contains."""
+    parts, at = [], span[0]
+    for low, high in sorted(own):
+        if low > at:
+            parts.append((at, min(low, span[1])))
+        at = max(at, high)
+        if at >= span[1]:
+            break
+    if at < span[1]:
+        parts.append((at, span[1]))
+    return [(low, high) for low, high in parts if low < high]
+
+
+def _read_blank(low: int, high: int, memory: Sequence[tuple[int, bytes]]) -> bool:
+    at = low
+    for start, data in sorted(memory):
+        part = data[max(low - start, 0) : max(high - start, 0)]
+        if part.strip(_BLANK):
+            return False
+        if start <= at:
+            at = max(at, start + len(data))
+    return at >= high
+
+
+def _is_package(w: PlannedWrite, case: _Case) -> bool:
+    new = case.new
+    return new.package_sha256 is not None and (w.address, w.size, w.sha256) == (
+        new.package_start, new.package_size, new.package_sha256
     )
 
 
-def _sectors(write: tuple[int, int]) -> tuple[int, int]:
-    address, size = write
+def _is_program(w: PlannedWrite, entry: AtocEntry) -> bool:
+    return (w.address, w.size, w.sha256) == (entry.image_address, entry.size, entry.signed_hash)
+
+
+def _package_written(case: _Case) -> bool:
+    return any(_is_package(w, case) for w in case.writes)
+
+
+def _written(entry: AtocEntry, case: _Case) -> bool:
+    """Whether this run writes the program: on its own with its signed hash, or as a part of
+    the package."""
+    start = case.new.package_start
+    if start is not None and entry.image_address >= start:
+        return _package_written(case)
+    return any(_is_program(w, entry) for w in case.writes)
+
+
+def _rewritten(entry: AtocEntry, case: _Case, renamed: Mapping[str, str]) -> bool:
+    name = renamed.get(entry.name, entry.name)
+    return any(e.name == name and _written(e, case) for e in case.new.entries)
+
+
+def _sectors(w: PlannedWrite) -> Span:
     return (
-        address - address % SECTOR_BYTES,
-        -(-(address + size) // SECTOR_BYTES) * SECTOR_BYTES,
+        w.address - w.address % SECTOR_BYTES,
+        -(-(w.address + w.size) // SECTOR_BYTES) * SECTOR_BYTES,
     )
 
 
-def _touched(entry: AtocEntry, writes: Sequence[tuple[int, int]]) -> bool:
+def _touched(entry: AtocEntry, writes: Sequence[PlannedWrite]) -> bool:
     return any(
         low < entry.image_end and entry.image_address < high for low, high in map(_sectors, writes)
     )
-
-
-def _covered(start: int, end: int, writes: Sequence[tuple[int, int]]) -> bool:
-    """Whether the bytes `[start, end)` are all written (sector padding does not count)."""
-    for address, size in sorted(writes):
-        if address <= start < address + size:
-            start = address + size
-    return start >= end

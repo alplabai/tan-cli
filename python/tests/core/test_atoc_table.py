@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 
 from core.atoc_bytes import ALP_HE, ALP_HP, DEVICE, HE, REGION, Prog, memory, package
+from tan.core import atoc_table
 from tan.core.atoc_table import (
     DAMAGED,
     EMPTY,
@@ -64,8 +65,43 @@ def test_a_program_that_is_loaded_encrypted_or_compressed_keeps_those_facts():
     assert packed.size == 100
 
 
+def test_the_header_text_and_the_key_certificates_are_exposed():
+    table = _parse(DEVICE, ALP_HE, replace(ALP_HP, key=b"other"), text=b"PART-1")
+    assert table.header_text == "PART-1" and table.region == REGION
+    device, he, hp = (e.key_chain_hash for e in table.entries)
+    assert len(he) == 64 and device == he != hp
+
+
+def test_a_program_that_runs_from_below_into_the_package_is_damaged():
+    """The first 0x100 bytes of the package hold no certificate, so only the package limit
+    itself finds this."""
+    data, _ = package(ALP_HE, gap=0x100)
+    crossing = replace(ALP_HE, address=REGION.end - len(data) - len(ALP_HE.image) + 0x10)
+    data, _ = package(crossing, gap=0x100)
+    table = parse_atoc(memory(data), BASE, REGION)
+    assert table.state == DAMAGED and "overlaps the boot list" in table.reason
+
+
+def test_overlaps_are_found_before_anything_is_hashed(monkeypatch):
+    big = replace(ALP_HE, image=b"x" * 0x8000)
+    whole = memory(package(big, replace(ALP_HP, address=HE))[0], big)
+
+    def hashed(*_args):
+        raise AssertionError("hashed a program of an overlapping list")
+
+    monkeypatch.setattr(atoc_table.hashlib, "sha256", hashed)
+    assert parse_atoc(whole, BASE, REGION).state == DAMAGED
+
+
+def test_the_number_of_entries_is_limited():
+    many = [Prog(b"P%d" % i, 0x43, image=b"%032d" % i) for i in range(33)]
+    assert _parse(*many[:32]).state == OK
+    assert _parse(*many).state == UNKNOWN_FORMAT
+
+
 def test_an_unsigned_entry_has_no_key_certificates():
-    assert _parse(replace(ALP_HE, key_certs=0)).entries[0].key_certificates == 0
+    entry = _parse(replace(ALP_HE, key_certs=0)).entries[0]
+    assert (entry.key_certificates, entry.key_chain_hash) == (0, "")
 
 
 def test_a_stored_program_that_changed_does_not_match_its_signed_hash():
@@ -143,6 +179,11 @@ def test_a_window_that_does_not_cover_the_region_is_unreadable(window, base):
         (DAMAGED, (ALP_HE,), {"count": 0xFFFF}),
         (DAMAGED, (ALP_HE, ALP_HP), {"same_object": True}),
         (DAMAGED, (ALP_HE,), {"signature": b"NOTATOC1"}),
+        (UNKNOWN_FORMAT, (ALP_HE,), {"word_c": 0x00030020}),
+        (UNKNOWN_FORMAT, (replace(ALP_HE, size_digits=0x481),), {}),
+        (UNKNOWN_FORMAT, (replace(ALP_HE, size_digits=480),), {}),
+        (UNKNOWN_FORMAT, (replace(ALP_HE, pad=b"\0\0\0\1"),), {}),
+        (UNKNOWN_FORMAT, (replace(ALP_HE, version=0x01000001),), {}),
         (UNKNOWN_FORMAT, (ALP_HE,), {"signature": b"OEMTOC02"}),
         (UNKNOWN_FORMAT, (ALP_HE,), {"entry_length": 0x30}),
         (DAMAGED, (ALP_HE, replace(ALP_HP, address=HE + 16)), {}),
@@ -201,6 +242,7 @@ def test_random_bytes_behind_a_valid_checksum_never_raise():
             flags=rng.getrandbits(32), kind=rng.getrandbits(32), version=rng.getrandbits(32),
             name=rng.randbytes(8), load=rng.getrandbits(32), encrypted=rng.getrandbits(32),
             address=rng.randrange(0, 0xE0000000), entry_size=rng.getrandbits(32),
+            pad=rng.choice([bytes(4), rng.randbytes(4)]),
         )
         assert _parse_only(prog).state in (DAMAGED, UNKNOWN_FORMAT)
 

@@ -406,7 +406,7 @@ changed at a time, and in memory dumps. All values are little-endian.
 |---|---|
 | last 16 bytes of the region | CRC-32 of the header and all entries, header address, package start, package size |
 | header, 0x20 bytes | `OEMTOC01`; +0x8 entry size (low half, 0x20) and entry count (high half); +0xC always `0x00020020`, meaning unknown; +0x10 text that looks like a part number |
-| entry, 0x20 bytes each | +0x0 address of its certificates, +0x4 size, +0x8 type (3 `DEVICE`, 4 program), +0xC flags, +0x10 version, +0x14 name, 8 characters |
+| entry, 0x20 bytes each | +0x0 address of its certificates, +0x4 size, +0x8 type (3 `DEVICE`, 4 program), +0xC flags, +0x10 version (major, minor, patch, 0), +0x14 name, 8 characters, +0x1C zero |
 | certificates, one chain per entry | signed SHA-256 of the stored program, load address, size as decimal digits, encrypted yes/no; then, unsigned, the image address + `0x10000000` and the size |
 
 A name longer than 8 characters is cut: `MCUBOOT-HE` is stored as `MCUBOOT-`.
@@ -421,20 +421,33 @@ The flags word:
 
 Reading gives one of five states: `ok`, `empty` (the whole `atoc` region is blank and
 there is no signature in the bytes read), `damaged`, `unknown-format` or `unreadable`.
+A value tan has not seen, or more than 32 entries, is `unknown-format`.
+
+tan does not verify signatures. It checks the checksum of the list and the SHA-256 of
+stored programs. That finds damage, not forgery: only the secure enclave checks who signed.
 
 The decision is `nothing-lost` only when all of this holds, and `ask` otherwise:
 
-- The board's list is `empty`, or it is `ok` and every entry is also in the new list
-  with the same name, core, image address and start flags. `DEVICE` must also have the
-  same signed hash. A new version of a program in the same place is a normal re-flash.
+- The board's list is `ok` and every entry is also in the new list with the same name,
+  core, image address, start flags and key certificates. A new version of a program in
+  the same place is a normal re-flash. So is `ALP-HE` becoming `m55_he` or `ALP-HP`
+  becoming `m55_hp` at the start of that core's slot, when nothing else changes.
+- `DEVICE` has the same content on both sides, and that content has its signed hash. It
+  may move inside the package. Adding a `DEVICE` entry the board does not have is asked about.
+- A blank list counts as an empty board only when it reads `0x00` and the caller proves
+  that the same session can read this MRAM. A failed read can look the same.
 - Every entry has a name tan or the alp-sdk bench scripts give to a single program
   (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), runs in place from MRAM and is
   signed. Names such as `MCUBOOT-`, `BOOTLOAD`, `A32_APP`, `HP_APP` and `HE_APP`, and
   programs that are copied to RAM, compressed, encrypted or deferred, always lead to `ask`.
 - No name occurs twice, and the new list does not start two programs on one core.
 - tan reads the same names, addresses and size from the new package as its own
-  `app-package-map.txt` states, and the write contains the package and its programs.
+  `app-package-map.txt` states, and both lists are made for the same part.
+- The write contains the package and its programs, each with the SHA-256 that the list
+  signs, and nothing outside the MRAM.
 - The write, rounded to 16 KiB sectors, erases no program that it does not also write.
+  Outside the core's own slot (`he_slot0`, `hp_slot0`), the `atoc` row and the package
+  the board has now, it touches only memory that was read and is blank.
 
 The region comes from the SoM metadata (`memory_map` rows `atoc` and `mram_main`,
 `tan/core/atoc_region.py`). Both rows and the new package must end at the same address.
