@@ -46,7 +46,7 @@ from .models import BoardProject, OrchestratorError, Slice
 from .ownership import project_m33_overlay
 from .paths import REPO
 from .project_emit.dts import DtsOverlayUnavailable  # noqa: F401  (tan adaptation: defined beside the emitter that raises it)
-from .secure import emit_sysbuild_conf, emit_tfm_sysbuild_conf
+from .secure import emit_sysbuild_conf
 
 # The skip-vs-fail policy a slice dispatcher MUST apply, published verbatim
 # in the plan envelope so a consumer (tan-cli) stops hand-porting it: an
@@ -447,14 +447,13 @@ def _emit_storage_mount_table(project: BoardProject) -> str:
 #: an `alp/` subdir so slice CMakeLists add `generated/` straight to the
 #: include path.  Apps that don't declare storage[] still get a stub
 #: `dts-partitions.dtsi` so downstream #include resolves.  Conditional
-#: artefacts (sysbuild / TF-M) follow absence-emits-nothing: they only appear
+#: artefacts (sysbuild / storage mounts) follow absence-emits-nothing: they only appear
 #: when their emit is non-empty.
 _SHARED_EMITTERS: tuple[tuple[str, Callable[[BoardProject], str], bool], ...] = (
     ("generated/alp/system_ipc.h", emit_ipc_contract_h, False),
     ("generated/dts-reservations.dtsi", emit_dts_reservations, False),
     ("generated/dts-partitions.dtsi", emit_dts_partitions, False),
     ("alp_sysbuild.conf", emit_sysbuild_conf, True),
-    ("sysbuild/tfm/tfm.conf", emit_tfm_sysbuild_conf, True),
     ("generated/storage_mount_table.c", _emit_storage_mount_table, True),
 )
 
@@ -485,7 +484,7 @@ def _shared_artefact(project: BoardProject, name: str) -> str:
     the plan's `sharedArtefacts[].contents` share one call site per artefact.
 
     The unconditional artefacts always exist; an unknown `name` raises.  A
-    conditional one (sysbuild / TF-M) yields "" when its emit is empty.
+    conditional one (sysbuild / storage mounts) yields "" when its emit is empty.
     """
     matches = [(emitter, conditional) for rel, emitter, conditional
                in _SHARED_EMITTERS if rel == name]
@@ -494,12 +493,6 @@ def _shared_artefact(project: BoardProject, name: str) -> str:
             f"no unique shared artefact '{name}' ({len(matches)} matches)")
     emitter, _conditional = matches[0]
     return emitter(project)
-
-
-def _shared_tfm_conf(project: BoardProject) -> str:
-    """The `sysbuild/tfm/tfm.conf` contents, or "" when the project has none
-    (absence-emits-nothing).  Runs only the TF-M emitter (tan-cli#1216)."""
-    return _shared_artefact(project, "sysbuild/tfm/tfm.conf")
 
 
 def _slice_toolchain(slice_: Slice) -> dict[str, Optional[str]]:

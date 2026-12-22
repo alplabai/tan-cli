@@ -32,7 +32,7 @@ from __future__ import annotations
 from typing import Any
 
 from .models import BoardProject, OrchestratorError, Slice
-from .secure import emit_sysbuild_conf, emit_tfm_sysbuild_conf
+from .secure import emit_sysbuild_conf
 
 UNSUPPORTED_CODE = "build.link-itcm-unsupported"
 CONSOLE_CONFLICT_CODE = "build.link-itcm-console-conflict"
@@ -133,11 +133,11 @@ def check_link_target(project: BoardProject) -> None:
             f"diagnostics.link: itcm links the M55-HE ITCM image, but "
             f"`cores.{_HE_CORE_ID}` has no `os: zephyr` app of its own."
             f"{hint}")
-    if emit_sysbuild_conf(project) or emit_tfm_sysbuild_conf(project):
+    if emit_sysbuild_conf(project):
         raise LinkTargetError(
             UNSUPPORTED_CODE,
             "diagnostics.link: itcm cannot be combined with a sysbuild "
-            "project (`boot:` / `ota:` / TF-M) -- a RAM-run image has no "
+            "project (`boot:` / `ota:`) -- a RAM-run image has no "
             "MCUboot slot.")
     console = _console(project.diagnostics)
     if console not in _CONSOLE_VALUES:

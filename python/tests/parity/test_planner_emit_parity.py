@@ -119,7 +119,7 @@ RENDER_MODES = (
     "dts-reservations",
     "dts-partitions",
     "storage-mounts-c",
-    "tfm-sysbuild-conf",
+    "tfm-conf",
     "linux-ownership-dts",
 )
 
@@ -344,9 +344,11 @@ def test_the_planners_fixture_restores_sys_path_and_sys_modules_on_teardown():
         f"sys.modules leaked after teardown: {result['leaked_modules']}")
 
 
-#: Modes served by `buildplan._shared_artefact` (tan-cli#1216).
+#: Modes measured through tan's own `emit_artefact` dispatch (tan-cli#1216);
+#: `tfm-conf` calls its emitter directly, the rest go through
+#: `buildplan._shared_artefact`.
 _SHARED_ARTEFACT_MODES = (
-    "ipc-contract-h", "dts-reservations", "dts-partitions", "tfm-sysbuild-conf")
+    "ipc-contract-h", "dts-reservations", "dts-partitions", "tfm-conf")
 
 
 def _render(pkg, board: Path, mode: str) -> tuple[str, str]:
@@ -377,8 +379,8 @@ def _render(pkg, board: Path, mode: str) -> tuple[str, str]:
             return ("ok", pkg.emit_dts_partitions(project))
         if mode == "storage-mounts-c":
             return ("ok", pkg.emit_storage_mounts_c(project))
-        if mode == "tfm-sysbuild-conf":
-            return ("ok", pkg.emit_tfm_sysbuild_conf(project))
+        if mode == "tfm-conf":
+            return ("ok", pkg.emit_tfm_conf(project))
         if mode == "linux-ownership-dts":
             # Not re-exported from either package's `__init__` (upstream's
             # own `alp_project.py` imports the submodule directly).
@@ -2359,13 +2361,12 @@ def test_the_in_process_path_loads_none_of_the_sdks_python(tmp_path):
 
 
 @pytest.mark.parametrize("board", _boards(), ids=lambda p: p.parent.name)
-def test_tfm_sysbuild_conf_matches_the_build_plans_own_shared_artefact(
+def test_tfm_conf_rides_the_slice_alp_conf_and_no_shared_artefact(
     planners, board
 ):
-    """tan-cli#1216 (ADR-0026 §D): `--emit tfm-sysbuild-conf` renders through
-    `buildplan._shared_artefacts` -- the call that fills the plan's
-    `sharedArtefacts[].contents` -- so the two cannot drift apart. A board
-    with no TF-M conf has no plan entry and the standalone emit is empty."""
+    """alp-sdk#3217: `--emit tfm-conf` prints the lines the `/ns` cores'
+    alp.conf carry, and the plan has no TF-M shared artefact (the retired
+    `sysbuild/tfm/tfm.conf` was never read by sysbuild)."""
     _, relocated = planners
     try:
         project = relocated.load_board_yaml(board)
@@ -2374,14 +2375,16 @@ def test_tfm_sysbuild_conf_matches_the_build_plans_own_shared_artefact(
 
     plan = json.loads(relocated.emit_build_plan(
         project, board_yaml=board, build_root=Path("build")))
-    shared = [a["contents"] for a in plan["sharedArtefacts"]
-              if a["path"].endswith("/sysbuild/tfm/tfm.conf")]
+    assert not [a["path"] for a in plan["sharedArtefacts"] if "tfm" in a["path"]]
     from tan.planner.cli import emit_artefact
 
-    got = emit_artefact(project, "tfm-sysbuild-conf", board_yaml=board)
-    assert got == (shared[0] if shared else ""), (
-        f"{board}: --emit tfm-sysbuild-conf diverges from the build-plan's "
-        "sharedArtefacts tfm.conf")
+    got = emit_artefact(project, "tfm-conf", board_yaml=board)
+    confs = [a["contents"] for s in plan["slices"] for a in s["configArtefacts"]
+             if a["path"].endswith("/alp.conf")]
+    if got:
+        assert any(got in c for c in confs), board
+    else:
+        assert not any("CONFIG_BUILD_WITH_TFM" in c for c in confs), board
 
 
 @pytest.mark.parametrize("mode,suffix", [
@@ -2530,7 +2533,7 @@ def test_a_refused_boot_block_does_not_leak_into_the_other_shared_modes(
 ):
     """tan-cli#1216: `emit_sysbuild_conf` raising must not break
     `ipc-contract-h` / `dts-reservations` / `dts-partitions` /
-    `tfm-sysbuild-conf` -- each runs only its own emitter. Matches upstream
+    `tfm-conf` -- each runs only its own emitter. Matches upstream
     (`alp_orchestrate`) result and error kind for every mode."""
     import shutil
 

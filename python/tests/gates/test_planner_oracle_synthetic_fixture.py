@@ -21,7 +21,7 @@ _EXTENSION = {
     "dts-reservations": ".dtsi",
     "dts-partitions": ".dtsi",
     "storage-mounts-c": ".c",
-    "tfm-sysbuild-conf": ".conf",
+    "tfm-conf": ".conf",
 }
 
 

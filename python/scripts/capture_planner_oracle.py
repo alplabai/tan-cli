@@ -100,7 +100,7 @@ MODES = (
     "dts-reservations",
     "dts-partitions",
     "storage-mounts-c",
-    "tfm-sysbuild-conf",
+    "tfm-conf",
 )
 
 #: Natural extension per mode, so a regenerated fixture diffs as DTS and JSON
@@ -114,7 +114,7 @@ _EXTENSION = {
     "dts-reservations": ".dtsi",
     "dts-partitions": ".dtsi",
     "storage-mounts-c": ".c",
-    "tfm-sysbuild-conf": ".conf",
+    "tfm-conf": ".conf",
 }
 
 #: What an absolute SDK path is replaced by. The regression test applies the
@@ -212,7 +212,7 @@ def render(upstream, board: Path, mode: str) -> tuple[str, str]:
             "dts-reservations": upstream.emit_dts_reservations,
             "dts-partitions": upstream.emit_dts_partitions,
             "storage-mounts-c": upstream.emit_storage_mounts_c,
-            "tfm-sysbuild-conf": upstream.emit_tfm_sysbuild_conf,
+            "tfm-conf": upstream.emit_tfm_conf,
         }[mode]
         return ("ok", emitter(project))
     except Exception as err:  # noqa: BLE001

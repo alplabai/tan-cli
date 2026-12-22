@@ -114,26 +114,21 @@ def test_security_psa_ps_storage_refused_on_unassembled_ospi(
     assert "metadata/e1m_modules/E1M-AEN801.yaml" in msg
 
 
-def test_security_psa_its_storage_accepted_on_assembled_ospi(
-    tmp_path: Path,
+@pytest.mark.parametrize("sku", ["E1M-AEN803", "E1M-AEN301"])
+def test_security_psa_its_storage_fitted_ospi_passes_population_then_refused_unwired(
+    tmp_path: Path, sku: str,
 ) -> None:
-    """E1M-AEN803 fits `ospi0` (`assembled: true`) -- unaffected."""
-    from tan.planner import emit_tfm_sysbuild_conf, load_board_yaml
+    """E1M-AEN803 fits `ospi0` (`assembled: true`) and E1M-AEN301 declares it
+    `assembled: optional`, which is not the literal `False` the guard keys on:
+    the reference passes the population check on both. The field is then
+    refused only as not wired to the build (alp-sdk#3217 / #3218)."""
+    from tan.planner import load_board_yaml
+    from tan.planner.models import OrchestratorError
 
-    path = _write_board(tmp_path, _its_ospi0_board("E1M-AEN803"))
-    project = load_board_yaml(path)
-    out = emit_tfm_sysbuild_conf(project)
-    assert 'CONFIG_PSA_CRYPTO_ITS_BACKING_STORE="ospi0"' in out
-
-
-def test_security_psa_its_storage_accepted_on_optional_ospi(
-    tmp_path: Path,
-) -> None:
-    """E1M-AEN301 declares `ospi0` `assembled: optional` -- `optional`
-    is not the literal `False` the guard keys on, so it stays legal."""
-    from tan.planner import emit_tfm_sysbuild_conf, load_board_yaml
-
-    path = _write_board(tmp_path, _its_ospi0_board("E1M-AEN301"))
-    project = load_board_yaml(path)
-    out = emit_tfm_sysbuild_conf(project)
-    assert 'CONFIG_PSA_CRYPTO_ITS_BACKING_STORE="ospi0"' in out
+    body = _its_ospi0_board(sku).replace("tfm: true", "tfm: false")
+    with pytest.raises(OrchestratorError) as excinfo:
+        load_board_yaml(_write_board(tmp_path, body))
+    msg = str(excinfo.value)
+    assert "security.psa.its_storage: ospi0" in msg
+    assert "not wired" in msg and "#3218" in msg
+    assert "assembled: false" not in msg

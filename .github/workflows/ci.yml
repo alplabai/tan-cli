@@ -652,6 +652,10 @@ jobs:
       # in the SAME change as the other lockstep sites -- see `parity.yml`'s
       # `PINNED_SDK_TAG` comment.
       #
+      # `0d2018149` -> `023002f0b` (tan-cli#1650, alp-sdk#3217 + #3215 + #3205),
+      # moved in the SAME change as the other lockstep sites -- see
+      # `parity.yml`'s `PINNED_SDK_TAG` comment.
+      #
       # KEEP THE `ref:` LINE DIRECTLY UNDER `repository:` -- no comment
       # between them. `python/scripts/pin_move_verify.py`'s
       # `_CI_SDK_PARITY_REF` matches the two lines as an adjacent pair and
@@ -665,7 +669,7 @@ jobs:
         with:
           persist-credentials: false
           repository: alplabai/alp-sdk
-          ref: 0d2018149b03cc96016770b4120512ce5728ab0a
+          ref: 023002f0b598abf42b06930542cc3dd4ba719a5b
           fetch-tags: true
           path: alp-sdk
       # The binding is ASSERTED, not assumed (tan-cli#392). `tests/conftest.py`
