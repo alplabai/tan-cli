@@ -672,7 +672,7 @@ probe-selection refusal reuses `flash.probe-ambiguous` / `-not-found` /
 `-selector-conflict` / `-verify-failed` verbatim.
 
 **A `connect` can reset the target (tan-cli#1606).** When J-Link fails to attach a CPU it
-falls back on its own to `Trying connect under reset`, which can pulse nRESET. So the default
+falls back on its own to connect under reset, which pulses nRESET and resets the board. So the default
 `identify` attaches no CPU at all; `identify --attach`, `read` and `dump` do, and a transcript that
 shows the fallback is reported as the `probe.connect-under-reset` warning.
 
@@ -916,6 +916,14 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
   the first may still hold the probe (cause `jlink-not-stopped`; beside a session that succeeded,
   the warning `probe.jlink-not-stopped`). After an interrupt tan says on standard error whether it
   stopped J-Link; the transcript has it too.
+* Stopping J-Link while it reads memory can restart the probe and reboot the board: in 3 of 4 trials
+  the probe left USB for 1 to 2 s, and the slowest one could be used again after 5.5 s. SIGTERM was
+  no better than SIGKILL. So after tan has stopped a J-Link, it starts the next one only when the
+  probe has been on USB for 3 s without a break. After 10 s it goes on, or reports the probe as lost.
+  Where tan cannot see the probe on USB it waits 6 s. The message says that the board may have been
+  reset.
+* No time limit should stop a session that works: `identify` took at most 3.6 s in 400 trials. A
+  `dump` is not started when less time is left than it needs.
 * A wrapper script must wait for J-Link to end. When a wrapper starts J-Link in the background and
   ends first, tan stops that J-Link after about 2 seconds, and also any other program that such a
   wrapper leaves behind.
@@ -944,8 +952,9 @@ A read without an `S/N:` line may go on. A reset pulse without one succeeds with
 `reset.probe-not-confirmed`.
 
 **Firmware of the probe.** The first line of every script is `exec DisableAutoUpdateFW`. tan stops when
-J-Link refuses it: `(returned: N)` with a negative N, a line that starts with `FAILED`, or `Unknown
-command`. No such answer has been recorded yet. Any other answer with `(returned: N)` and N other than 0
+J-Link refuses it. V9.74 and V10.16 answer a rejected `exec` with a line that starts with `ERROR:` and
+still end with exit code 0. As a precaution, `(returned: N)` with a negative N, a line that starts with
+`FAILED`, and `Unknown command` count as a refusal too. Any other answer with `(returned: N)` and N other than 0
 gives the warning `probe.firmware-block-unconfirmed`: tan does not know what it means, so it cannot confirm
 that the probe's firmware is protected. The command goes on and its exit code stays the same.
 
@@ -958,7 +967,9 @@ that the probe's firmware is protected. The command goes on and its exit code st
   `wrong-chip`, `not-identified` (writes only), `jlink-crashed`, `timed-out`,
   `firmware-block-failed`, `jlink-not-started`, `jlink-not-stopped` or `jlink-missing`. When tan does
   not know the reason it is `null`, for example for a probe on USB that J-Link does not list.
-  `probe-busy` rests on wording that is not confirmed by a recording yet.
+  `probe-busy` means that another program, such as OpenOCD, holds the USB interface of the probe. Two
+  J-Link programs of the same user share a probe, and J-Link prints nothing about it, so tan cannot
+  notice that. A wrapper that fails before it starts J-Link gives no cause either.
 * `attempts`: every J-Link start and probe check, in order, as `{session, kind, attempt,
   outcome, returncode}`. `returncode` is `null` in a row for which no J-Link ran: tan stopped at the
   USB list, J-Link could not be started, or an earlier J-Link may still run.
@@ -967,7 +978,8 @@ that the probe's firmware is protected. The command goes on and its exit code st
   When the file cannot be written, `data.transcriptError` says why.
 
 The error message states the cause and the next step, for example: "The probe works, but the
-board has no power (target voltage 0.0 V). Switch the board on and run the command again."
+board has no power (target voltage 0.0 V). Switch the board on, check the debug cable and run the
+command again."
 
 **J-Link versions.** tan ignores lines of J-Link output it does not know, such as the result line that
 V9.88 and later print after `exec`. A line it needs and does not find counts as "not proven",
