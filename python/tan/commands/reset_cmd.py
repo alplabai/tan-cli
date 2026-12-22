@@ -219,7 +219,7 @@ def _run(
     if exe is None:
         data["connection"] = jr.connection_data(js.Cause.JLINK_MISSING)
         origin = "TAN_JLINK_WRAPPER" if from_wrapper_env else "--jlink"
-        message = fc._no_jlink_message(jlink_path, project_dir, origin=origin)
+        message = jr.no_jlink_words(jlink_path, project_dir, origin)
         return _fail(data, Issue("reset.failed", "error", message))
     trusted, reason = trusted_path.is_configured_wrapper(exe)
     data["wrapper"] = {"trusted": trusted, "reason": reason}

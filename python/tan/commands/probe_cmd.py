@@ -33,6 +33,7 @@ from tan.commands.jlink_runner import (
     Job,
     connection_data,
     find_jlink,
+    no_jlink_words,
     refusal,
     selection_cause,
     selection_words,
@@ -192,7 +193,7 @@ def _prepare(
         return _refuse(verb, Issue("probe.failed", "error", ambiguity), report)
     found = find_jlink(jlink_path, project_dir)
     if found is None:
-        return _no_jlink(verb, report, fc._no_jlink_message(jlink_path, project_dir))
+        return _no_jlink(verb, report, no_jlink_words(jlink_path, project_dir))
     report["jlink"] = {"binary": found.path, "binarySource": found.source}
     ctx = fc._Context(
         sku="", build_root=build_root, sdk_root="", dry_run=False, skip_missing_tools=False,

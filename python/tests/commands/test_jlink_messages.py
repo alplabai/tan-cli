@@ -60,17 +60,17 @@ class Bench:
             raise self.probes
         return self.probes
 
-    def run(self, command, serial=None, usb=None):
+    def run(self, command, serial=None, usb=None, jlink=None):
         """`(exit code, data, issues)` of `reset` or `probe <command>`."""
         if command == "reset":
-            result = reset_cmd._run(100, serial, usb, None, str(self.tmp_path),
+            result = reset_cmd._run(100, serial, usb, jlink, str(self.tmp_path),
                                     enumerate_probes=self._enumerate)
         else:
             verb, *args = command.split()
             address = args[0] if args and args[0] != "--attach" else None
             result = probe_cmd._run(
                 verb, address, "1" if address else None, None, str(self.tmp_path / "build"), serial,
-                usb, None, str(self.tmp_path), enumerate_probes=self._enumerate,
+                usb, jlink, str(self.tmp_path), enumerate_probes=self._enumerate,
                 attach="--attach" in args)
         return result[:3]
 
@@ -100,6 +100,22 @@ def test_a_program_that_cannot_start_is_not_called_missing(bench, command):
         f"The J-Link program {bench.program} could not be started (Permission denied). Correct "
         "that, or name another program with --jlink.")
     assert len(bench.sent) == 1
+
+
+@pytest.mark.parametrize("by_env", [False, True])
+@pytest.mark.parametrize("name,what", [
+    ("empty", "is a folder, not a program file"), ("gone/JLinkExe", "is no file")])
+@pytest.mark.parametrize("command", ["reset", "identify"])
+def test_a_named_program_that_is_none_is_named(bench, monkeypatch, command, name, what, by_env):
+    (bench.tmp_path / "empty").mkdir()
+    named, option = str(bench.tmp_path / name), "TAN_JLINK" if by_env else "--jlink"
+    if by_env:
+        monkeypatch.setenv("TAN_JLINK", named)
+    rc, data, issues = bench.run(command, jlink=None if by_env else named)
+    assert rc == 1 and data["connection"]["cause"] == "jlink-missing" and bench.sent == []
+    assert error(issues).message == (
+        f"{option} names {named}, which {what}. Point {option} at SEGGER's JLinkExe (JLink.exe on "
+        "Windows) or at a wrapper for it.")
 
 
 @pytest.mark.parametrize("version", ["V9.74", "V10.16"])

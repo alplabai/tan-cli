@@ -17,7 +17,7 @@ from typing import Any, Callable, Sequence
 
 from tan.commands.jlink_process import Spawned, spawn
 from tan.core import jlink_session as js
-from tan.core.jlink_binary import JlinkBinary, resolve_jlink
+from tan.core.jlink_binary import JlinkBinary, named_refusal, resolve_jlink
 from tan.core.jlink_output import JlinkFacts, read
 from tan.core.jlink_probe import (
     CODE_AMBIGUOUS,
@@ -43,6 +43,13 @@ _clock = time.monotonic
 def find_jlink(cli_path: str | None, project_dir: str | None) -> JlinkBinary | None:
     """The trusted J-Link program (`resolve_jlink`: never the project's `.venv`)."""
     return resolve_jlink(cli_path, project_dir=project_dir)
+
+
+def no_jlink_words(cli_path: str | None, project_dir: str | None, origin: str = "--jlink") -> str:
+    """Why `find_jlink` found nothing; `origin` is where `cli_path` came from."""
+    from tan.commands import flash_cmd as fc  # noqa: PLC0415 -- flash will import this module
+
+    return named_refusal(cli_path, origin=origin) or fc._no_jlink_message(cli_path, project_dir)
 
 
 # ── the transcript file ─────────────────────────────────────────────────────
