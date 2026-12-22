@@ -91,6 +91,35 @@ def test_other_notes_about_retries_must_fit_the_list(rows, codes, jlink, expecte
     assert brt.hidden_retries("ram", envelope) == expected
 
 
+BANNER = "SEGGER J-Link Commander V9.74 (Compiled x)\n"
+ONE = "TAN_JLINK_STARTS=1\n"
+
+
+@pytest.mark.parametrize("calls, sessions, expected", [
+    ([(BANNER, ONE)], 1, 0),
+    ([(ONE + BANNER, "")], 1, 0),  # on stdout
+    ([(BANNER, "TAN_JLINK_STARTS=1\r\n")], 1, 0),
+    ([(BANNER, "TAN_JLINK_STARTS=3\n"), (BANNER, "TAN_JLINK_STARTS=2\n")], 2, 3),
+    ([("", "TAN_JLINK_STARTS=0\n")], 0, 0),  # the wrapper refused
+    ([(BANNER, ONE), (BANNER, "")], 2, None),  # one call without the line
+    ([(BANNER, "TAN_JLINK_STARTS=\n")], 1, None),
+    ([(BANNER, "TAN_JLINK_STARTS=x\n")], 1, None),
+    ([(BANNER, "TAN_JLINK_STARTS=-1\n")], 1, None),
+    ([(BANNER, "TAN_JLINK_STARTS=1 \n")], 1, None),
+    ([(BANNER, " TAN_JLINK_STARTS=1\n")], 1, None),
+    ([(ONE + BANNER, ONE)], 1, None),  # twice in one call
+    ([(BANNER * 2, ONE)], 1, None),  # J-Link started more often than claimed
+    ([(BANNER, "TAN_JLINK_STARTS=0\n")], 1, None),
+    ([(BANNER, ONE)], 2, None),  # tan started a session that no transcript holds
+    ([], 0, None),
+])
+def test_the_line_of_a_wrapper(calls, sessions, expected):
+    text = "# tan probe identify\n" + "".join(
+        f"## x script (exactly as sent)\nexit\n\n## stdout\n{out}\n## stderr\n{err}\n" for out, err in calls)
+    envelope = {"data": {"connection": {"attempts": [_row()] * sessions + [_row(returncode=None)]}}}
+    assert brt.wrapper_repeats([text], envelope) == expected
+
+
 # ── odd input ───────────────────────────────────────────────────────────────
 
 ODD = [None, True, 0, -1, 1.5, "", "x", [], [1], [[]], {}, {"a": 1}, [{}], [None]]

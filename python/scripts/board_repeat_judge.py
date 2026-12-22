@@ -19,6 +19,8 @@ NEEDED_SESSIONS = {"connections": ("identify",), "ram": ("ram-load", "read"),
                    "flash": ("mram-write", "read")}
 #: How the name of a session begins that only looks which probe is there.
 PROBE_CHECK = "probe check before "
+#: What a wrapper around JLinkExe prints once per call: how often it started J-Link in it.
+WRAPPER_STARTS = "TAN_JLINK_STARTS="
 #: tan's own words for "a J-Link session was repeated".
 RETRY_CODES = {"probe.jlink-retried", "flash.ram-session-retried"}
 RETRY_LISTS = ("failedSessions", "retriedSessions", "preTargetCrashRetries")
@@ -139,8 +141,33 @@ def board_ids(kind: str, envelope: Any) -> dict[str, str | None]:
     return found[0]
 
 
-def hidden_retries(kind: str, envelope: Any) -> int | None:
-    """How often tan repeated a J-Link session in this run, or `None` when that is not known.
+def wrapper_repeats(texts: list[str], envelope: Any) -> int | None:
+    """How often a wrapper around JLinkExe repeated a session by itself in one run, from the run's
+    transcripts, or `None` when that is not known.
+
+    Each call must hold the line of docs/reset.md, "What a wrapper prints", exactly once, and not
+    more J-Link banners than it claims. A wrapper that drops the output of an earlier start can
+    only be believed. The transcripts must hold every session that tan lists as started."""
+    # Every call is saved as `## stdout`, its output, `## stderr`, its output.
+    calls = [call for text in texts for call in re.split(r"^## stdout$", text, flags=re.M)[1:]]
+    attempts = _rows(_dict(_dict(_dict(envelope).get("data")).get("connection")).get("attempts")) or []
+    if not calls or len(calls) < sum(1 for a in attempts if a.get("returncode") is not None):
+        return None
+    repeats = 0
+    for call in calls:
+        lines = re.findall(rf"^{WRAPPER_STARTS}(.*?)\r?$", call, re.M)
+        if len(lines) != 1 or not re.fullmatch(r"[0-9]{1,4}", lines[0]):
+            return None
+        starts = int(lines[0])
+        if len(re.findall(r"^SEGGER J-Link Commander\b", call, re.M)) > starts:
+            return None
+        repeats += max(starts - 1, 0)
+    return repeats
+
+
+def hidden_retries(kind: str, envelope: Any, by_wrapper: int = 0) -> int | None:
+    """How often a J-Link session was repeated in this run, by tan or by a wrapper, or `None` when
+    that is not known.
 
     Only a complete `data.connection.attempts` counts: its rows must be numbered without a gap,
     every session this kind of run needs must have ended well, and nothing else in the result
@@ -169,7 +196,7 @@ def hidden_retries(kind: str, envelope: Any) -> int | None:
     kinds = iter(row["kind"] for row in attempts if any(row is good for good in last))
     if not all(wanted in kinds for wanted in needed):  # `in` moves `kinds` on
         return None
-    count = sum(max(sum(1 for r in rows if not _good(r)), sum(1 for r in rows if r["attempt"] > 1))
+    count = by_wrapper + sum(max(sum(1 for r in rows if not _good(r)), sum(1 for r in rows if r["attempt"] > 1))
                 for rows in sessions.values())
     return None if _more_retries_than(count, envelope) else count
 

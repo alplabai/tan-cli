@@ -21,6 +21,7 @@ Rules the code below keeps:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import platform
@@ -42,7 +43,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPOSITORY / "python")
 from board_repeat_judge import (  # noqa: E402
     FAILED, OK, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections, ended_properly,
     file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_left_running, judge, parse_envelope,
-    read_image, read_ram_image, transcript_paths, without_serials)
+    read_image, read_ram_image, transcript_paths, without_serials, wrapper_repeats)
 from tan.core.ram_run import apertures_for  # noqa: E402
 from tan.core.size import resolve_variant, sram_banks  # noqa: E402
 
@@ -54,13 +55,34 @@ else:
 STAGES = ("connections", "ram", "flash")
 #: The counts the release test asks for (point 3 of tan-cli#1693).
 RELEASE_RUNS = {"connections": 300, "ram": 50, "flash": 20}
-#: Seconds before a run counts as hanging.
-LIMITS = {"connections": 120.0, "ram": 300.0, "flash": 300.0}
-#: tan's own limit for a J-Link session. At that limit tan stops only the program it started, and a
-#: J-Link behind a wrapper can go on writing. `--flash-limit` must not be longer.
-TAN_FLASH_LIMIT_S = 900.0
+
+
+def tan_limits(sessions: Any) -> dict[str, float]:
+    """How long tan itself lets one command run, for each stage, and one flash session, in seconds.
+
+    `sessions` is `tan.core.jlink_session` of this checkout. A tan without that module has no limit
+    for a whole command; then these are the values that the module started with."""
+    if sessions is None:
+        return {"connections": 900.0, "ram": 1440.0, "flash session": 900.0}
+    limit, kind = sessions.time_limit_s, sessions.Kind
+    return {"connections": sessions.command_limit_s(limit(kind.IDENTIFY)),
+            "ram": sessions.command_limit_s(limit(kind.RAM_LOAD)),
+            "flash session": limit(kind.MRAM_WRITE)}
+
+
+#: Everything below that depends on tan's own time limits is derived from this. A renamed limit in
+#: tan stops the script here instead of being missed.
+TAN_LIMITS = tan_limits(importlib.import_module("tan.core.jlink_session")
+                        if importlib.util.find_spec("tan.core.jlink_session") else None)
+#: Seconds before a run counts as hanging. For the two stages whose runs are stopped then, this is
+#: a minute more than tan's own limit: tan must be the first to handle a hanging J-Link. A flash is
+#: never stopped, so its limit only says when a flash is late.
+LIMITS = {"connections": TAN_LIMITS["connections"] + 60, "ram": TAN_LIMITS["ram"] + 60, "flash": 300.0}
+#: At its limit for a flash session tan stops only the program it started, and a J-Link behind a
+#: wrapper can go on writing. `--flash-limit` must not be longer.
+TAN_FLASH_LIMIT_S = TAN_LIMITS["flash session"]
 #: A flash that failed after this long can have failed at tan's limit.
-FLASH_LATE_S = 800.0
+FLASH_LATE_S = TAN_FLASH_LIMIT_S - 100
 #: What to do while a J-Link may still be at work.
 WAIT = ("Do not stop tan or J-Link, and do not unplug or reset the board. Look at the list of running "
         "programs and wait until no tan and no JLinkExe (JLink.exe on Windows) is left.")
@@ -652,7 +674,9 @@ class Test:
                 self.report.other_arguments += bool(value) if shown else 1
             limit = getattr(args, f"{kind}_limit")
             if limit != LIMITS[kind]:
-                self.report.changed_limits.append(f"`--{kind}-limit` {limit:g} s")
+                own = TAN_LIMITS.get(kind, 0)  # none for a flash, which is never stopped
+                self.report.changed_limits.append(f"`--{kind}-limit` {limit:g} s" + (
+                    f" (shorter than tan's own limit, {own:g} s)" if limit <= own else ""))
         self.report.options = list(dict.fromkeys(given))
 
     # -- files --
@@ -752,7 +776,10 @@ class Test:
             code = -1 if ended.returncode is None else ended.returncode
             other = next((i.name for i in self.images["ram"] if i is not image), "")
             result, reason, held = judge(kind, code, envelope, image, self.held, other)
-        copies, versions, firmware, serials = self._keep_transcripts(envelope, stem, since)
+        copies, texts = self._keep_transcripts(envelope, stem, since)
+        facts = [jlink_facts(text) for text in texts]
+        versions, firmware, serials = (set().union(*(f[n] for f in facts)) for n in range(3))
+        by_wrapper = wrapper_repeats(texts, envelope) if self.wrapped else 0
         board: dict[str, Any] = board_ids(kind, envelope)
         same_serial = self._same_serial(board.pop("serial"), serials)
         changed = same_serial is False
@@ -773,7 +800,8 @@ class Test:
             "seconds": round(ended.seconds, 3), "exitCode": ended.returncode, "project": project,
             "issueCodes": issue_codes(envelope), "errorCodes": issue_codes(envelope, "error"),
             "warningCodes": issue_codes(envelope, "warning"),
-            "retries": None if self.wrapped else hidden_retries(kind, envelope), "board": board,
+            "retries": None if by_wrapper is None else hidden_retries(kind, envelope, by_wrapper),
+            "wrapperRepeats": by_wrapper, "board": board,
             "held": {f"0x{a:08X}": h for a, h in held.items()},
             "transcripts": copies, "jlink": sorted(versions), "firmware": sorted(firmware),
             "output": str(out),
@@ -822,13 +850,11 @@ class Test:
 
     def _keep_transcripts(
         self, envelope: Any, stem: Path, since: float
-    ) -> tuple[list[str], set[str], set[str], set[str]]:
-        """Copy this run's transcripts, because tan keeps only the newest 10, and read them. One
-        that is missing or older than the run makes the facts of the whole run "not known"."""
+    ) -> tuple[list[str], list[str]]:
+        """Copy this run's transcripts, because tan keeps only the newest 10: `(copies, texts)`. One
+        that is missing or older than the run leaves no text, so the whole run is "not known"."""
         copies: list[str] = []
-        versions: set[str] = set()
-        firmware: set[str] = set()
-        serials: set[str] = set()
+        texts: list[str] = []
         usable = True
         for index, source in enumerate(dict.fromkeys(transcript_paths(_dict(envelope).get("data"))), 1):
             target = Path(f"{stem}.transcript-{index}.log")
@@ -836,16 +862,12 @@ class Test:
                 # The clock of a file system can be a few milliseconds behind.
                 usable &= os.stat(source).st_mtime >= since - 0.1
                 shutil.copyfile(source, target)
-                text = target.read_text(encoding="utf-8", errors="replace")
+                texts.append(target.read_text(encoding="utf-8", errors="replace"))
             except (OSError, ValueError):
                 usable = False
                 continue
             copies.append(str(target))
-            found = jlink_facts(text)
-            versions |= found[0]
-            firmware |= found[1]
-            serials |= found[2]
-        return (copies, versions, firmware, serials) if usable else (copies, set(), set(), set())
+        return copies, texts if usable else []
 
     # -- the parts --
 

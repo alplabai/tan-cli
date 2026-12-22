@@ -148,6 +148,26 @@ resolved program is that path; after the pulse it checks the wrapper's
 `TAN_PROBE_ISOLATED_USB_PATH` handshake, which a wrapper that does not mask could
 also print. Point the variable only at the board-farm shim.
 
+## What a wrapper prints
+
+These lines are for the author of a wrapper around JLinkExe. Each stands alone on its line, with no
+space before or after it, on stdout or stderr.
+
+| Line | When | Who reads it |
+|---|---|---|
+| `TAN_PROBE_ISOLATED_USB_PATH=<path>` | in every call that hides all probes but one | `tan reset`, `tan flash` |
+| `TAN_JLINK_STARTS=<n>` | exactly once in every call, also when the wrapper gives up or refuses | [the board repeat test](board-repeat-test.md) |
+
+`<n>` is a plain decimal number: how often the wrapper started J-Link in this call. It is `1` when
+the wrapper repeats nothing, and `0` when it refused before it started J-Link. Count every start,
+also one that crashed and one whose output the wrapper does not pass on. Print the line after the
+last start. Use stderr: a J-Link that crashed can leave an unfinished line on stdout, and then the
+number would not stand alone on its line.
+
+tan saves both streams of every call in its J-Link transcript, and the board repeat test reads the
+line there. A wrapper that is stopped from outside, for example at tan's time limit, cannot print it;
+that call then counts as not known.
+
 ## A named place requires the wrapper
 
 When `JLINK_RUN_PLACE` is set, the only J-Link program `tan reset` will spawn is

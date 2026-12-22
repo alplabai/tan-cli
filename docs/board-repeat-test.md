@@ -184,14 +184,19 @@ A pass needs all of these:
 * Every flash wrote exactly what tan's preview named, was read back in a new J-Link session after
   the reset, matched the image, and differed from the flash before it. The reset was confirmed.
 * At most 3 hidden retries in all runs, at most 1 in the RAM stage and none in the flash stage. A
-  hidden retry is a J-Link session that did not end well in a run that succeeded, or that tan
-  repeated by itself.
+  hidden retry is a J-Link session that did not end well in a run that succeeded, or that tan or a
+  wrapper script repeated by itself.
 * The chip ID, the probe's serial number or USB path, the J-Link version and the probe firmware
   stayed the same.
 
 A value that is not known is not a pass. **tan up to 0.9.0-rc4 does not list its J-Link sessions
-in `data.connection.attempts`, so with those versions the best result is "incomplete".** The same
-is true when a wrapper script for JLinkExe is set with `TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE`.
+in `data.connection.attempts`, so with those versions the best result is "incomplete".**
+
+**With a wrapper script for JLinkExe** (`TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE` is set) a pass also
+needs the line `TAN_JLINK_STARTS=<n>` from every call of the wrapper: how often it started J-Link.
+Starts after the first one of a call count as hidden retries. When the line is missing in one call,
+or J-Link shows its start text more often than the line says, the retries of that run are "not
+known". The rules for the line are in [What a wrapper prints](reset.md#what-a-wrapper-prints).
 
 **Which probe.** The script compares the probe's serial number over all runs. It takes the number
 from tan and from the `S/N:` line of the J-Link transcript. Where neither names a probe, the summary
@@ -222,7 +227,7 @@ with the transcripts of the failed run, listed in `results.json`.
 | `failed: the flash was not confirmed by a read-back in a new session` | The data matched only inside the write session, where J-Link can answer from its cache. The new program probably put the chip to sleep. Use another program. |
 | `read-back mismatch` | The board does not hold the image. The test stops. Do not release. |
 | `another board or probe` | The chip ID or the probe changed. The test stops. Check the cables, then start again. |
-| `time limit` | A connection or RAM run took too long. tan and everything it started were stopped. |
+| `time limit` | A connection or RAM run took too long. tan and everything it started were stopped. The limit is one minute longer than tan's own limit for the whole command, so tan itself did not end a hanging J-Link in time. |
 | `state unknown` | A flash took longer than `--flash-limit` (300 s). See below. |
 | `too many hidden retries` | The user saw no error, but the connection is not reliable. |
 | `the probe firmware changed` | Something updated the probe during the test. Find out what, then start again. |

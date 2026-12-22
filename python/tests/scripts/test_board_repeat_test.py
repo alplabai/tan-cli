@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,6 +66,7 @@ if case.get("log", True):
         fh.write("SEGGER J-Link Commander %s (Compiled Sep  2 2026 12:35:07)\n" % case.get("jlink", "V9.74"))
         fh.write("Firmware: %s\n" % case.get("firmware", "J-Link V13 compiled Aug 26 2026 13:07:02"))
         fh.write(case.get("sn", "S/N: 600000042\n"))
+        fh.write(case.get("calls", ""))
 if case.get("oldLog"):
     os.utime(log, (1e9, 1e9))
 issues = [{"code": c, "severity": "error", "message": "SN 000600000042 at 3-4.2"} for c in case.get("errors", [])]
@@ -441,10 +443,52 @@ def test_a_stage_without_the_list_of_attempts_is_no_pass(tmp_path, stage):
     assert f"| {stage} | 3 of 3" in text and "| not known |" in text
 
 
-def test_retries_behind_a_wrapper_are_not_known(tmp_path, monkeypatch):
-    monkeypatch.setenv("TAN_JLINK_WRAPPER", "x")
-    code, record, _ = _run(_bench(tmp_path), "--stage", "connections")
-    assert code == 2 and "hidden retries are not known in: connections" in record["reasons"]
+def _call(starts: str = "TAN_JLINK_STARTS=1\n", banners: int = 1) -> str:
+    """One J-Link call as tan saves it in a transcript."""
+    return ("## dpidr script (exactly as sent)\nexit\n\n## stdout\n"
+            + "SEGGER J-Link Commander V9.74 (Compiled x)\n" * banners + f"\n## stderr\n{starts}\n")
+
+
+@pytest.mark.parametrize("name", ["TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE"])
+@pytest.mark.parametrize("change, code, retries", [
+    ({"calls": _call()}, 3, 0),
+    ({"calls": _call("TAN_JLINK_STARTS=2\n", 2)}, 3, 1),
+    ({"calls": _call("TAN_JLINK_STARTS=2\n", 2), "retry": True}, 2, None),  # two sessions, one saved
+    ({"calls": _call() + _call("TAN_JLINK_STARTS=2\n"), "retry": True}, 3, 2),
+    ({"calls": _call("TAN_JLINK_STARTS=2\n"), "notes": [["probe.jlink-retried", "info"]]}, 3, 1),
+    ({"calls": _call("TAN_JLINK_STARTS=5\n")}, 1, 4),
+    ({"calls": _call("")}, 2, None),
+    ({}, 2, None),
+])
+def test_repeats_by_a_wrapper(tmp_path, monkeypatch, name, change, code, retries):
+    monkeypatch.setenv(name, "x")
+    good = {"calls": _call()}
+    tan = _bench(tmp_path, connections=good, connections2={**good, "calls": "", **change})
+    got, record, _ = _run(tan, "--stage", "connections")
+    assert got == code and _of(record, "connections")[0]["retries"] == retries
+    unknown = "hidden retries are not known in: connections" in record["reasons"]
+    assert unknown == (retries is None)
+
+
+def test_without_a_wrapper_its_line_means_nothing(tmp_path):
+    plan = {"connections": {"calls": _call("TAN_JLINK_STARTS=3\n")}}
+    code, record, _ = _run(_bench(tmp_path, **plan), "--stage", "connections")
+    assert code == 3 and {r["retries"] for r in record["runs"]} == {0}
+
+
+def test_the_limits_of_the_script_are_longer_than_those_of_tan(tmp_path):
+    kind = SimpleNamespace(IDENTIFY=7000.0, RAM_LOAD=8000.0, MRAM_WRITE=9000.0)
+    changed = SimpleNamespace(Kind=kind, time_limit_s=lambda k: k, command_limit_s=lambda s: s + 1)
+    assert brt.tan_limits(changed) == {"connections": 7001.0, "ram": 8001.0, "flash session": 9000.0}
+    for stage in ("connections", "ram"):
+        assert brt.LIMITS[stage] > brt.TAN_LIMITS[stage] >= 900
+    _, _, text = _run(_bench(tmp_path), "--stage", "connections", "--connections-limit", "30")
+    assert "`--connections-limit` 30 s (shorter than tan's own limit," in text
+
+
+def test_the_limits_come_from_tans_own_module():
+    sessions = pytest.importorskip("tan.core.jlink_session")
+    assert brt.TAN_LIMITS == brt.tan_limits(sessions)
 
 
 @pytest.mark.parametrize("change", [
