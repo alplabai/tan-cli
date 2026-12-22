@@ -245,8 +245,12 @@ def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attac
     if retried:
         run.issues.append(Issue("probe.jlink-retried", "info", retried))
     if res.ok and not res.stopped:
-        run.issues.append(Issue("probe.jlink-not-stopped", "warning",
-                                js.SENTENCES[Cause.JLINK_NOT_STOPPED]))
+        run.issues.append(Issue("probe.jlink-not-stopped", "warning", js.MAY_STILL_RUN))
+    if res.firmware_doubt is not None:
+        doubt = Issue("probe.firmware-block-unconfirmed", "warning",
+                      js.firmware_doubt_words(res.firmware_doubt))
+        if doubt not in run.issues:  # once for the command, not once for each session
+            run.issues.append(doubt)
     marker = next((f.reset_fallback for f in res.seen if f.reset_fallback), None)
     if marker:
         run.issues.append(Issue(

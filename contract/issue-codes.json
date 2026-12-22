@@ -4174,6 +4174,14 @@
       "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally (crashed, e.g. SIGSEGV with rc=139 inside the emulator open; timed out and was killed; or another abnormal exit) with no target command output seen -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- on its last allowed try (tan-cli#1693: see `probe.jlink-retried`; `data.connection` has the cause and every attempt). This is decided from MISSING output: nothing reached the target unless its output was lost. For the `regs` halt session meant to resume the core, a hedged `probe.resume-unconfirmed` follows with how to check DHCSR and resume. A spawn failure (JLinkExe never started) is not this code and is not retried; a probe that J-Link could not open is not this code either. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "probe.firmware-block-unconfirmed",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py, python/tan/commands/reset_cmd.py",
+      "note": "tan-cli#1693: in a session or probe check of `tan probe` or `tan reset`, J-Link answered `exec DisableAutoUpdateFW` with `(returned: N)`, N other than 0, and the answer is not a known refusal (that one is cause `firmware-block-failed`). tan does not know what it means, so it cannot confirm that the probe's firmware is protected from an update. Raised once for a command. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "probe.jlink-not-stopped",
       "status": "reserved",
       "severity": "warning",

@@ -324,7 +324,8 @@ class Attempt:
     attempt: int
     outcome: Outcome
     returncode: int | None
-    #: how often J-Link started in this attempt: a wrapper may repeat it by itself
+    #: how often J-Link started in this attempt: a wrapper may repeat it by itself, and a probe
+    #: check that ended at the USB list has 0
     starts: int = 1
 
     def as_dict(self) -> dict[str, Any]:
@@ -367,10 +368,14 @@ class SessionResult:
     program: str = ""
     #: the script as last sent; `None` when none was
     script: str | None = None
+    #: an answer to `exec DisableAutoUpdateFW` that tan does not know, from any start so far
+    firmware_doubt: str | None = None
 
     @property
     def ok(self) -> bool:
-        return self.outcome is Outcome.OK
+        """An MRAM write also needs its proof (`write_state`)."""
+        return self.outcome is Outcome.OK and (
+            self.kind is not Kind.MRAM_WRITE or self.write_state == "done")
 
     @property
     def facts(self) -> JlinkFacts:
@@ -381,6 +386,8 @@ class SessionResult:
         """What is wrong and what to do next, or `None` when the cause has no name."""
         if self.words is not None:
             return self.words
+        if self.outcome is Outcome.OK and not self.ok:
+            return _unproven_write(self)
         return None if self.cause is None else explain(self.cause, self)
 
 
@@ -411,6 +418,24 @@ def _after_change(result: SessionResult) -> str | None:
         return ("The write state is unknown and tan does not write twice, so read the memory "
                 "back before you run the command again.")
     return None
+
+
+def _unproven_write(result: SessionResult) -> str:
+    """J-Link reported no error for an MRAM write, but nothing proves it."""
+    why = (f"its output has {' and '.join(result.missing)}" if result.missing
+           else "tan did not read the memory back")
+    text = f"J-Link ran the write without an error, but {why}. {_after_change(result)}"
+    return text if result.stopped else f"{text} {MAY_STILL_RUN}"
+
+
+#: Beside a session that succeeded: the user must not repeat it.
+MAY_STILL_RUN = ("A J-Link program of this command could not be stopped, so it may still hold the "
+                 "probe. End the J-Link process before you use the probe again.")
+
+
+def firmware_doubt_words(line: str) -> str:
+    return (f"J-Link answered `{SCRIPT_PREAMBLE.strip()}` with `{line}`, which tan does not know, "
+            "so it cannot confirm that the probe's firmware is protected.")
 
 
 #: Commander may stop between `r0` and `r1`, and its output may be lost.
@@ -526,19 +551,34 @@ def _in(session: str) -> str:
     return f"in the {session} session"
 
 
+def _own_repeats(name: str, tries: Sequence[Attempt]) -> list[str]:
+    """What tan itself repeated in one session: J-Link, or only its look at the USB list."""
+    if len(tries) < 2:
+        return []
+    first, ran = tries[0], [t for t in tries if t.starts]
+    notes = []
+    if not first.starts:
+        notes.append(f"the probe was missing on USB {_in(name)}, so tan checked USB again")
+    if ran:
+        how = _HOW.get(ran[0].outcome, f"crashed ({exit_text(ran[0].returncode)})")
+        if len(ran) > 1:
+            notes.append(f"JLinkExe {how} {_in(name)}, so tan ran the same script again "
+                         f"({len(ran)} tries in all)")
+        elif first.starts:
+            notes.append(f"JLinkExe {how} {_in(name)}, so tan checked USB again")
+    return notes
+
+
 def retries(result: SessionResult) -> str | None:
     """Every repeat behind `result`, or `None`: tan's own, those of the probe checks and
-    those a wrapper made."""
+    those a wrapper made. A `JLINK_NOT_STOPPED` row is a refusal, not a try."""
     rows: dict[str, list[Attempt]] = {}
     for row in result.attempts:
-        rows.setdefault(row.session, []).append(row)
+        if row.outcome is not Outcome.JLINK_NOT_STOPPED:
+            rows.setdefault(row.session, []).append(row)
     notes = []
     for name, tries in rows.items():
-        first = tries[0]
-        if len(tries) > 1:
-            how = _HOW.get(first.outcome, f"crashed ({exit_text(first.returncode)})")
-            notes.append(f"JLinkExe {how} {_in(name)}, so tan ran the same script again "
-                         f"({len(tries)} tries in all)")
+        notes += _own_repeats(name, tries)
         starts = max(t.starts for t in tries)
         if starts > 1:
             notes.append(f"the J-Link wrapper started J-Link {starts} times {_in(name)}")

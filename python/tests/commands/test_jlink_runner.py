@@ -12,6 +12,7 @@ import pytest
 
 from tan.commands import jlink_runner as jr
 from tan.commands.jlink_process import Spawned
+from tan.core import jlink_session as js
 from tan.core.jlink_binary import JlinkBinary
 from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError, ProbeSelection, probe_set
 from tan.core.jlink_session import Cause, Kind, Outcome
@@ -290,7 +291,7 @@ def test_no_read_back_beside_a_j_link_that_may_still_run(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("answer,read_back,ok,state", [
     (OK, lambda: True, True, "done"), (OK, lambda: False, False, "unknown"),
-    (OK, None, True, "unknown"), (BEFORE, lambda: True, False, "not-started"),
+    (OK, None, False, "unknown"), (BEFORE, lambda: True, False, "not-started"),
     (Spawned(started=False, error="gone"), None, False, "not-started"),
     (AFTER, lambda: True, False, "unknown"), (TIMEOUT, None, False, "unknown"),
 ])
@@ -299,6 +300,46 @@ def test_a_write_is_done_only_after_a_matching_read_back(
     Stub(monkeypatch, [answer])
     res = _runner(tmp_path).run(_write(read_back=read_back))
     assert res.write_state == state and res.ok is ok
+
+
+UNKNOWN = (" The write state is unknown and tan does not write twice, so read the memory back before "
+           "you run the command again.")
+
+
+@pytest.mark.parametrize("text,stopped,read_back,message", [
+    (OK.stdout, True, None, (
+        "J-Link ran the write without an error, but tan did not read the memory back." + UNKNOWN)),
+    (NO_SN, True, lambda: True, (
+        "J-Link ran the write without an error, but its output has no `S/N:` line." + UNKNOWN)),
+    (OK.stdout, False, lambda: True, (
+        "J-Link ran the write without an error, but tan did not read the memory back." + UNKNOWN +
+        " A J-Link program of this command could not be stopped, so it may still hold the probe. "
+        "End the J-Link process before you use the probe again.")),
+])
+def test_a_write_without_proof_is_not_ok_and_not_repeated(
+        tmp_path, monkeypatch, text, stopped, read_back, message):
+    stub = Stub(monkeypatch, [Spawned(text, returncode=0, stopped=stopped)])
+    res = _runner(tmp_path).run(_write(read_back=read_back))
+    assert not res.ok and res.write_state == "unknown" and res.message() == message
+    assert stub.scripts() == ["w\n"]
+
+
+def test_a_j_link_left_by_the_probe_check_is_no_retry(tmp_path, monkeypatch):
+    """J-Link ran once, so neither the message nor the attempt numbers may show a second try."""
+    stub = Stub(monkeypatch, [OK], [Spawned(listed(SERIAL).stdout, returncode=0, stopped=False)])
+    res = _runner(tmp_path).run(jr.Job(Kind.READ, "x", "x\n"))
+    assert res.cause is Cause.JLINK_NOT_STOPPED and len(stub.sent) == 1
+    assert js.retries(res) is None and [a.attempt for a in res.attempts] == [1, 1]
+
+
+def test_a_second_look_at_usb_is_reported_as_that(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [OK])
+    seen = [[], [PROBE]]
+    guard = _guard(lambda: seen.pop(0) if len(seen) > 1 else seen[0])
+    res = _runner(tmp_path, guard).run(jr.Job(Kind.READ, "x", "x\n"))
+    assert res.ok and len(stub.sent) == 2 and js.retries(res) == (
+        "the probe was missing on USB in the probe check before the x session, so tan checked USB "
+        "again")
 
 
 # ── the probe check before a session ────────────────────────────────────────

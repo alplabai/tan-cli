@@ -343,7 +343,25 @@ def test_a_j_link_that_may_still_run_is_reported_beside_success(bench, command):
     bench.answers = [Spawned(done.stdout, returncode=0, stopped=False)]
     rc, _d, issues = bench.run(command)
     [note] = [i for i in issues if i.code == "probe.jlink-not-stopped"]
-    assert rc == 0 and note.severity == "warning" and "End the J-Link process" in note.message
+    assert rc == 0 and note.severity == "warning" and note.message == (
+        "A J-Link program of this command could not be stopped, so it may still hold the probe. "
+        "End the J-Link process before you use the probe again.")
+
+
+@pytest.mark.parametrize("where", ["listing", "session"])
+@pytest.mark.parametrize("answer", ["OK (returned: 1)", "OK (returned: 7)", "ERROR (returned: 1)"])
+@pytest.mark.parametrize("command", ["reset", "identify", "identify --attach"])
+def test_an_unknown_answer_to_the_firmware_block_is_reported_once(bench, command, answer, where):
+    """SYNTHETIC. The command still succeeds."""
+    echo = f"J-Link>exec DisableAutoUpdateFW\n{answer}\n"
+    done = {"reset": RESET_OK, "identify": DP_OK}.get(command) or recorded("V9.74", "connect")
+    bench.answers = [Spawned(echo * (where == "session") + done.stdout, returncode=0)]
+    bench.listings = [Spawned(echo * (where == "listing") + LISTING.stdout, returncode=0)]
+    rc, _d, issues = bench.run(command)
+    [note] = [i for i in issues if i.code == "probe.firmware-block-unconfirmed"]
+    assert rc == 0 and note.severity == "warning" and note.message == (
+        f"J-Link answered `exec DisableAutoUpdateFW` with `{answer}`, which tan does not know, so "
+        "it cannot confirm that the probe's firmware is protected.")
 
 
 def test_the_time_limit_of_a_pulse_includes_its_length(bench):

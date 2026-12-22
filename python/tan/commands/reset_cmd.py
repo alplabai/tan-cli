@@ -105,15 +105,18 @@ def _pulse_problem(facts: JlinkFacts) -> str | None:
 
 def _with_notes(result: _Result, res: js.SessionResult) -> _Result:
     """The result, with what the user cannot see otherwise: a hidden repeat of J-Link (first),
-    a pulse whose output does not name the probe, and a J-Link that may still run (last)."""
+    a pulse whose output does not name the probe, a J-Link that may still run, and an unknown
+    answer to `exec DisableAutoUpdateFW` (last)."""
     retried, notes = js.retries(res), []
     if res.ok and res.missing:
         notes.append(Issue("reset.probe-not-confirmed", "info", (
             f"The pulse was sent, but the output of J-Link has {' and '.join(res.missing)}, so tan "
             "could not confirm which probe sent it. Check that the right board was reset.")))
     if res.ok and not res.stopped:
-        notes.append(Issue("probe.jlink-not-stopped", "warning",
-                           js.SENTENCES[js.Cause.JLINK_NOT_STOPPED]))
+        notes.append(Issue("probe.jlink-not-stopped", "warning", js.MAY_STILL_RUN))
+    if res.firmware_doubt is not None:
+        notes.append(Issue("probe.firmware-block-unconfirmed", "warning",
+                           js.firmware_doubt_words(res.firmware_doubt)))
     rc, data, issues, lines = result
     lines, issues = [*lines, *(f"reset: {n.message}" for n in notes)], [*issues, *notes]
     if retried is not None:

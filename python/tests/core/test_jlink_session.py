@@ -253,3 +253,27 @@ def test_every_repeat_is_reported():
     assert "started J-Link 3 times in the read session" in _rows(
         ok, ("read", read, 1, Outcome.OK, 0, 3))
     assert "every try crashed (exit 7)" in _rows(ok, ("read", read, 1, AFTER, 7))
+
+
+def test_a_refusal_beside_a_running_j_link_is_no_repeat():
+    check, kind = "probe check before read", Kind.IDENTIFY
+    blocked = (check, kind, 1, Outcome.JLINK_NOT_STOPPED, None, 0)
+    assert _rows((check, kind, 1, Outcome.OK, 0), blocked) is None and _rows(blocked) is None
+    assert _rows((check, kind, 1, AFTER, 139), (check, kind, 2, Outcome.OK, 0), blocked) == (
+        "JLinkExe crashed (exit 139) in the probe check before the read session, so tan ran the "
+        "same script again (2 tries in all)")
+
+
+def test_a_second_look_at_usb_is_not_called_a_j_link_start():
+    check, kind = "probe check before read", Kind.IDENTIFY
+    where = "in the probe check before the read session"
+    lost = (Outcome.PROBE_LOST, None, 0)
+    usb = f"the probe was missing on USB {where}, so tan checked USB again"
+    assert _rows((check, kind, 1, *lost), (check, kind, 2, Outcome.OK, 0)) == usb
+    assert _rows((check, kind, 1, *lost), (check, kind, 2, *lost)) == usb
+    assert _rows((check, kind, 1, AFTER, 139), (check, kind, 2, *lost)) == (
+        f"JLinkExe crashed (exit 139) {where}, so tan checked USB again")
+    assert _rows((check, kind, 1, *lost), (check, kind, 2, AFTER, 139),
+                 (check, kind, 3, Outcome.OK, 0)) == (
+        f"{usb}; JLinkExe crashed (exit 139) {where}, so tan ran the same script again (2 tries "
+        "in all)")

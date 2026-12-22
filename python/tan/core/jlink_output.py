@@ -6,7 +6,8 @@ text themselves. SEGGER rewords and adds lines between versions, so three rules 
 
 * A line tan does not know is ignored. From V9.88 on, J-Link prints a result line after
   every `exec`; such lines are dropped (`_EXEC_RESULT`) and never read as an error, except
-  the one of `exec DisableAutoUpdateFW`, which protects the probe (`firmware_block_error`).
+  the one of `exec DisableAutoUpdateFW`, which protects the probe (`firmware_block_error`,
+  `firmware_block_doubt`).
 * A fact is set only by the line that proves it. A line that is missing, cut or reworded
   leaves the fact unset ("not proven"), which is never a success.
 * Values (IDs, addresses, memory words, volts) are preferred to wording.
@@ -35,9 +36,12 @@ _FW_BLOCK_ANSWER = re.compile(
     re.M | re.I | re.S)
 #: The only answers that count as a refusal. SEGGER's pages on Command Strings and on J-Link
 #: Commander describe the command but not its answer; recorded are no line (V9.74) and
-#: `OK (returned: 0)` (V10.16). A positive number is a warning, and any other line is ignored.
+#: `OK (returned: 0)` (V10.16). Another number is reported as a doubt (`_DOUBTFUL`), and any
+#: other line without a number is ignored.
 _REFUSED = re.compile(
     r"^[ \t]*(FAILED\b.*|Unknown command\b.*|.*\(returned:? *-0*[1-9]\d*\).*)$", re.M)
+#: tan does not know what such an answer means (`OK (returned: 1)`), so it warns and goes on.
+_DOUBTFUL = re.compile(r"^[ \t]*(.*\(returned:? *-?0*[1-9]\d*\).*)$", re.M | re.I)
 _COMPLETED = re.compile(r"Script processing completed", re.I)
 
 # -- the program and the probe --
@@ -203,6 +207,8 @@ class JlinkFacts:
     starts: int
     #: J-Link's answer when it refused `exec DisableAutoUpdateFW`
     firmware_block_error: str | None
+    #: J-Link's answer to it when that is neither a known success nor a known refusal
+    firmware_block_doubt: str | None
     #: the probe answered over USB
     probe_opened: bool
     #: the target's reference voltage
@@ -264,16 +270,18 @@ class JlinkFacts:
             c.lower().startswith("si ") for c in commands(self.text))
 
 
-def _firmware_block_error(text: str) -> str | None:
+def _firmware_block_line(text: str, pattern: re.Pattern[str]) -> str | None:
+    """The first line that J-Link answered to `exec DisableAutoUpdateFW` and `pattern` matches."""
     for answer in _FW_BLOCK_ANSWER.findall(text):
-        refused = _REFUSED.search(answer)
-        if refused:
-            return refused[1].strip()
+        found = pattern.search(answer)
+        if found:
+            return found[1].strip()
     return None
 
 
 def read(text: str) -> JlinkFacts:
-    block_error = _firmware_block_error(text)
+    block_error = _firmware_block_line(text, _REFUSED)
+    block_doubt = None if block_error else _firmware_block_line(text, _DOUBTFUL)
     text = _EXEC_RESULT.sub(r"\1", text)
     version, firmware = _VERSION.search(text), _FIRMWARE.search(text)
     serials, volts = tuple(_SERIAL.findall(text)), _VTREF.findall(text)
@@ -290,6 +298,7 @@ def read(text: str) -> JlinkFacts:
         serials=serials,
         starts=max(1, len(_VERSION.findall(text))),
         firmware_block_error=block_error,
+        firmware_block_doubt=block_doubt,
         probe_opened=opened,
         volts=float(volts[-1]) if volts else None,
         dpidr=parse_dp_read(text),

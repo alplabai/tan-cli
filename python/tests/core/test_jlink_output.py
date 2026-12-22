@@ -127,13 +127,27 @@ def test_the_new_wording_changes_neither_the_core_nor_the_registers():
     ("Unknown command.\n", "Unknown command."),
     ("\n\r\n  FAILED (returned: -1)\n", "FAILED (returned: -1)"),
     ("Some new line\nFAILED\n", "FAILED"),
-    ("OK (returned: 1)\n", None),  # a warning
+    ("OK (returned: 1)\n", None),  # a doubt, see below
     ("Note: updates are not checked, no error.\n", None), ("The update failed before.\n", None),
 ])
 def test_a_refused_firmware_block_is_seen(answer, error):
     """SYNTHETIC: only the empty answer (V9.74) and `OK (returned: 0)` (V10.16) are recorded."""
     text = f"J-Link>exec DisableAutoUpdateFW\n{answer}J-Link>si SWD\n"
     assert jo.read(text).firmware_block_error == error
+
+
+@pytest.mark.parametrize("answer,doubt", [
+    ("OK (returned: 1)\n", "OK (returned: 1)"), ("  OK (returned: 7)\r\n", "OK (returned: 7)"),
+    ("ERROR (returned: 1)\n", "ERROR (returned: 1)"), ("Ok (Returned: -1)\n", "Ok (Returned: -1)"),
+    ("Some new line\nOK (returned 10)\n", "OK (returned 10)"),
+    ("", None), ("OK (returned: 0)\n", None), ("Some new line\n", None),
+    ("OK (returned: -1)\n", None), ("FAILED (returned: 1)\n", None),  # refusals
+    ("Error: unknown exec string\n", None),
+])
+def test_an_unknown_answer_to_the_firmware_block_is_a_doubt(answer, doubt):
+    """SYNTHETIC. Only the answer to this `exec` counts, not that of a later one."""
+    text = f"J-Link>exec DisableAutoUpdateFW\n{answer}J-Link>exec Other\nOK (returned: 5)\n"
+    assert jo.read(text).firmware_block_doubt == doubt
 
 
 @pytest.mark.parametrize("line,error", [

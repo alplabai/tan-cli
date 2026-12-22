@@ -185,6 +185,8 @@ class JlinkRunner:
     wrapped: bool = False
     #: a J-Link of this run may still run, so nothing else is started
     survivor: bool = False
+    #: the first answer to `exec DisableAutoUpdateFW` in this run that tan does not know
+    firmware_doubt: str | None = None
     #: the total time limit of the command and when it ends (`js.command_limit_s`)
     limit_s: float = 0.0
     started: float | None = None
@@ -288,6 +290,7 @@ class JlinkRunner:
             _tell(f"{self.title}: {said}")
             raise
         out.limit_s, self.survivor = limit_s, self.survivor or not out.stopped
+        self.firmware_doubt = self.firmware_doubt or read(out.text).firmware_block_doubt
         self._log(label, script, out)
         return out
 
@@ -317,7 +320,7 @@ class JlinkRunner:
         ran = out is not None and out.started
         self.attempts.append(js.Attempt(
             label, kind, n, outcome, out.returncode if ran else None,
-            starts=read(out.text).starts if ran else 1))
+            starts=read(out.text).starts if ran else 0))
 
     def _refused(self, job: Job, check: _Check, tally: _Tally) -> js.SessionResult:
         """The result when the probe check stopped the run: it describes that check."""
@@ -335,7 +338,8 @@ class JlinkRunner:
         return js.SessionResult(
             job.kind, outcome, cause, tuple(self.attempts[tally.first_row:]), self.transcript_path,
             seen=tuple(tally.seen), write_state=state, ended_at=tally.ended_at,
-            program=self.binary.path, script=tally.script, **facts)
+            program=self.binary.path, script=tally.script, firmware_doubt=self.firmware_doubt,
+            **facts)
 
     # -- the same probe, before and after each attempt --
 
@@ -351,7 +355,7 @@ class JlinkRunner:
             check = self._blocked(label, tries) or self._check_probe(label, tries)
             step = js.next_step(Kind.IDENTIFY, check.outcome, tries, stopped=check.out.stopped)
             if step is Step.DONE and self.survivor:  # the listing itself left one behind
-                check, step = self._blocked(label, tries + 1), Step.STOP
+                check, step = self._blocked(label, tries), Step.STOP  # no try of its own
             if step is Step.DONE:
                 return None
             if step is Step.STOP or self._too_late():
