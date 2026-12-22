@@ -340,15 +340,18 @@ def ap_pin_lines(ap_addr: int) -> list[str]:
     ]
 
 
-def preamble(
-    serial: str | None, speed: int, device: str, ap_addr: int | None = None,
-    inhibit_retries: bool = False,
-) -> list[str]:
-    """Everything up to and including `connect`, shared by both sessions. `serial` and
-    `device` must be plain tokens and `speed` an int, or this refuses -- they are
-    the only free-form values in either script. `ap_addr` (optional) pins the attach to
-    that AHB-AP before `connect` (`ap_pin_lines`). `inhibit_retries` (the `--ram` sessions
-    only, tan-cli#1610) sends `exec InhibitConnectRetries = 1` ahead of the pin."""
+#: Sent before every `connect` of `tan flash --ram` and `tan probe` (tan-cli#1661). After a
+#: failed connect J-Link then connects under reset once instead of twice; it still RESETS the
+#: target (bench: one E1M-AEN803, J-Link V9.74). No effect ahead of `SelectEmuBySN`.
+INHIBIT_CONNECT_RETRIES = "exec InhibitConnectRetries = 1"
+
+
+def preamble(serial: str | None, speed: int, device: str, ap_addr: int | None = None) -> list[str]:
+    """Everything up to and including `connect`, shared by every `--ram` and `tan probe`
+    session. `serial` and `device` must be plain tokens and `speed` an int, or this refuses
+    -- they are the only free-form values in any script. `INHIBIT_CONNECT_RETRIES` follows
+    the probe selection; `ap_addr` (optional) then pins the attach to that AHB-AP
+    (`ap_pin_lines`)."""
     if not isinstance(speed, int) or isinstance(speed, bool) or speed <= 0:
         raise RamRunError(f"J-Link speed {speed!r} is not a positive integer")
     for label, value in (("serial", serial), ("device", device)):
@@ -356,8 +359,8 @@ def preamble(
             raise RamRunError(f"the J-Link {label} {value!r} is not a plain token")
     lines = [f"SelectEmuBySN {serial}"] if serial else []
     pin = ap_pin_lines(ap_addr) if ap_addr is not None else []
-    inhibit = ["exec InhibitConnectRetries = 1"] if inhibit_retries else []
-    return [*lines, "si SWD", f"speed {speed}", f"device {device}", *inhibit, *pin, "connect"]
+    return [*lines, "si SWD", f"speed {speed}", f"device {device}", INHIBIT_CONNECT_RETRIES,
+            *pin, "connect"]
 
 
 #: Arm v8-M NVIC_ICER0 and NVIC_ICPR0: 16 words each disable and unpend every interrupt.

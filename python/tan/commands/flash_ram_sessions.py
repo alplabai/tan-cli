@@ -41,12 +41,21 @@ from tan.core.ram_preflight import (
     retry_read_only,
     wrapper_in_use,
 )
-from tan.core.ram_run import ap_verdict, attached_core, check_session, core_check, core_check_script
+from tan.core.ram_run import (
+    INHIBIT_CONNECT_RETRIES,
+    ap_verdict,
+    attached_core,
+    check_session,
+    core_check,
+    core_check_script,
+)
 
 T = TypeVar("T")
 
 #: The `method` prefix of every `--ram` log file (`flash_ram.METHOD`).
 _METHOD = "ram_run"
+#: What the DPIDR preflight sends right before `connect` (tan-cli#1661).
+_BEFORE_CONNECT = (INHIBIT_CONNECT_RETRIES,)
 #: The sessions that write nothing on the target.
 _READ_ONLY = ("preflight", "coreCheck", "consoleRead")
 #: tan-cli#1639: the last attempt of a session JLinkExe crashed in.
@@ -203,7 +212,7 @@ def preflight(
         spawned: list[Any] = []
         refusal = fc._flow_d_preflight(
             inputs, ctx.venv_bin, ctx.workspace, probe_guard=guard, facts=facts,
-            jlink_exe=exe, wording=wording, outcome_out=spawned,
+            jlink_exe=exe, wording=wording, outcome_out=spawned, before_connect=_BEFORE_CONNECT,
         )
         spawns.extend(spawned)
         return refusal, (spawned[0] if spawned and refusal is not None else None)
@@ -216,7 +225,7 @@ def preflight(
 
     def script() -> str:
         try:
-            prepared = flow_d_preflight_script(inputs, FLOW_D_METHOD)
+            prepared = flow_d_preflight_script(inputs, FLOW_D_METHOD, before_connect=_BEFORE_CONNECT)
         except FlashPlanError as err:
             return f"(not rebuilt: {err})\n"
         return prepared[0] if prepared else "(no preflight script)\n"

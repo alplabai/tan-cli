@@ -362,7 +362,7 @@ def _run_ram_entry(
     try:
         staged = _stage_image(stack, bin_bytes)
         ap_addr = he_ap_for(silicon_out[0] if silicon_out else None)
-        pre = preamble(serial, speed, device, ap_addr=ap_addr, inhibit_retries=True)
+        pre = preamble(serial, speed, device, ap_addr=ap_addr)
     except (OSError, FlashPlanError, RamRunError) as err:
         return fail(f"cannot prepare the RAM-run ({err})")
     # `image.base`/`entry` and the console address/size are ints rendered with

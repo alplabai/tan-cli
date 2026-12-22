@@ -4349,6 +4349,7 @@ def _flow_d_preflight(
     jlink_exe: str | None = None,
     wording: PreflightWording | None = None,
     outcome_out: list[_Outcome] | None = None,
+    before_connect: tuple[str, ...] = (),
 ) -> str | None:
     """Connect read-only with the manifest's ATTACH device profile and confirm
     the SW-DP IDR before any write. Returns a refusal message, or `None`
@@ -4365,9 +4366,8 @@ def _flow_d_preflight(
     `flash_args.expect_dpidr` ALONE, for a backend with no separate
     preflight-only device field the way Flow D's `jlink_device` is (see
     `validate_flow_d_preflight_args`'s `require_device_key`). `swd_probe`'s
-    J-Link arm was the one caller that passed
-    `read_device` until tan-cli#732 removed the backend; both parameters stay
-    for the next one.
+    J-Link arm was the one caller that passed `read_device` until tan-cli#732
+    removed the backend; both parameters stay for the next one.
 
     ABSENT-BY-DEFAULT, on purpose: a manifest that declares BOTH no `expect_dpidr`
     AND no attach-profile `jlink_device` gets no preflight, because tan has no
@@ -4391,11 +4391,11 @@ def _flow_d_preflight(
 
     `wording` (tan-cli#1640): a caller that is not writing MRAM (`tan flash --ram`)
     passes its own refusal wording; the default is Flow D's, unchanged.
-    `outcome_out` (tan-cli#1639): when given, the spawned session's `_Outcome` is
-    appended to it, so the caller can keep the transcript of a refused connect.
-    """
+    `outcome_out` (tan-cli#1639): the spawned session's `_Outcome` is appended to it, for its
+    transcript. `before_connect` (tan-cli#1661): the `--ram` run's extra script lines."""
     try:
-        prepared = flow_d_preflight_script(inputs, method, read_device=read_device)
+        prepared = flow_d_preflight_script(
+            inputs, method, read_device=read_device, before_connect=before_connect)
     except FlashPlanError as err:
         return str(err)
     if prepared is None:

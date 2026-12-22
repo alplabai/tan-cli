@@ -309,9 +309,10 @@ def parse_dp_read(transcript: str) -> str | None:
 
 
 def identity_script(pre: Sequence[str]) -> str:
-    """The `--attach` session: exactly the Flow D / --ram DPIDR preflight --
-    `[SelectEmuBySN], si SWD, speed, device, connect, exit`. `connect` attaches a CPU,
-    and J-Link may fall back to connect-under-reset when that fails."""
+    """The `--attach` session: the --ram DPIDR preflight plus the AP pin, if any --
+    `[SelectEmuBySN], si SWD, speed, device, exec InhibitConnectRetries = 1, [AP pin],
+    connect, exit`. `connect` attaches a CPU, and J-Link may fall back to
+    connect-under-reset when that fails."""
     return "\n".join([*pre, "exit"]) + "\n"
 
 

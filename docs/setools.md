@@ -599,8 +599,7 @@ V9.74, 2026-12-18). `loadbin`'s implicit reset therefore fell back to the reset 
 access port `0x00300000` went away and the write failed. The load session now sends
 `loadbin <image> <base>, noreset` and prepares the core itself: it halts it, clears
 `MSPLIM_S` and `PSPLIM_S`, disables and unpends every NVIC interrupt, sends the writes below,
-loads, reads the two vector-table words back and starts at the reset handler. The `--ram`
-sessions also send `exec InhibitConnectRetries = 1` before `connect`; `tan probe` does not.
+loads, reads the two vector-table words back and starts at the reset handler.
 
 | Command | Purpose |
 |---|---|
@@ -631,6 +630,26 @@ Two limits follow:
   `tan reset`, then retry; tan does not retry by itself.
 
 `--confirm` is still required, because the run replaces the running image.
+
+### A failed connect still resets the board (tan-cli#1661)
+
+Every `tan flash --ram` session, the DPIDR preflight included, and every `tan probe` session
+that uses `connect` sends `exec InhibitConnectRetries = 1` after the probe is selected and
+before the access-port pin and `connect`. It does **not** prevent a reset: when the connect
+fails, J-Link still connects under reset and the board resets. It only removes the second
+attempt.
+
+Measured on one E1M-AEN803 with J-Link V9.74, with the failure forced by selecting an access
+port that has no CPU: one connect-under-reset with the setting (7 of 7 trials reset the
+board), two without it (5 of 5). When the connect succeeded, there was no reset in 29 of 29
+sessions with the setting. Sent before `SelectEmuBySN` it is accepted but has no effect. Other
+causes of a failed connect, other boards and other J-Link versions are not tested.
+
+Without a probe serial there is no `SelectEmuBySN`: J-Link picks the probe itself, and the
+setting follows `si SWD`, `speed` and `device`. That order was not tested on hardware.
+
+A reset during the `--ram` DPIDR preflight is not reported: `jlink.resetFallbacks` does not
+count that session, and no `flash.ram-reset-fallback` warning is raised for it.
 
 A stale alp-sdk checkout whose SoM presets are `schema_version: 1` now says so
 (`unsupported SoM preset schema_version 1 (tan needs 2) -- update alp-sdk`) wherever
@@ -673,7 +692,8 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path <bus-po
   `false`, `core` / `apVerdict` / `itcmVerdict` are `not-checked`, `apAddr` / `cpuid` /
   `attached` are `null`, and the info issue `probe.core-not-checked` names `--attach`.
 * `--attach` (`identity.mode: "attach"`, `identity.mayReset: true`) then runs the DPIDR
-  preflight script (`device`, `connect`, `exit`) and reads the core from its banner. Only
+  preflight script of `tan flash --ram` (`device`, `exec InhibitConnectRetries = 1`, `connect`,
+  `exit`), plus the access-port pin when there is one, and reads the core from its banner. Only
   when the target is the M55-HE (`--core m55_he`, or the manifest's selected slice is the HE)
   does it then run the `--ram` attach check (`mem32 0x0` and `mem32 0x58000000`,
   bench-proven only from an HE attach). For an HP or unknown target the verdict comes from
@@ -841,6 +861,8 @@ The scripts are held to `halt` and `go` beyond `read`'s verbs: no write, reset, 
 load; every `mem32` address is in the System Control Space except the HE ITCM
 corroboration pair. The register-dump parser is pinned by a JLinkExe V9.74 capture of an
 E1M-AEN803 M55-HE halt session (`python/tests/fixtures/jlink_halt_m55_he_v974.txt`). The
-`regs` sessions do not send `exec InhibitConnectRetries = 1` (`tan flash --ram`'s
-connect-retry inhibit, tan-cli#1610): whether it changes a probe attach is not
-bench-checked yet.
+two attaching `regs` sessions send `exec InhibitConnectRetries = 1`, like every `tan probe`
+session that uses `connect` (tan-cli#1661). After a failed connect J-Link then connects
+under reset once instead of twice, and that still resets the board: `probe.connect-under-reset`
+and `probe.regs-reset-detected` apply unchanged. See "A failed connect still resets the
+board" above for what was measured (one E1M-AEN803, J-Link V9.74).

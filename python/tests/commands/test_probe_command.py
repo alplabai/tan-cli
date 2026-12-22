@@ -213,7 +213,9 @@ def test_identify_attach_with_a_wrong_board_never_attaches(env, monkeypatch):
     assert [s for s in jl.probe_scripts() if "connect" in s.split()] == []
 
 
-def test_a_connect_under_reset_fallback_is_reported_not_passed_over(env, monkeypatch):
+@pytest.mark.parametrize("attempts", [1, 2])
+def test_a_connect_under_reset_fallback_is_reported_not_passed_over(env, monkeypatch, attempts):
+    """One attempt with `InhibitConnectRetries`, two without it (tan-cli#1661): one warning."""
     jl = FakeJlink(monkeypatch)
     real = jl._spawn
 
@@ -221,13 +223,13 @@ def test_a_connect_under_reset_fallback_is_reported_not_passed_over(env, monkeyp
         out = real(argv, script, *a, **kw)
         if "connect" in script.split():
             out = flash_cmd._Outcome(success=True, returncode=0, stdout=(
-                "Failed to attach to CPU. Trying connect under reset.\n" + out.stdout))
+                "Attach to CPU failed. Executing connect under reset.\n" * attempts + out.stdout))
         return out
 
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
     rc, data, issues, _ = _run(env, "identify", core="m55_hp", attach=True)
     reset = [i for i in issues if i.code == "probe.connect-under-reset"]
-    assert reset and reset[0].severity == "warning" and "nRESET" in reset[0].message
+    assert len(reset) == 1 and reset[0].severity == "warning" and "nRESET" in reset[0].message
     assert data["identity"]["mayReset"] is True
 
 
@@ -275,9 +277,10 @@ def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
     flash_args = {"jlink_device": "Cortex-M55", "expect_dpidr": "0x4C013477", "jlink_serial": SERIAL}
     shared, _expected = flow_d_preflight_script(
         FlashInputs(artefact="x.elf", flash_args=flash_args, core_id="m55_he", sku="S",
-                    dry_run=False, force_confirm=False)
+                    dry_run=False, force_confirm=False),
+        before_connect=(ram_run.INHIBIT_CONNECT_RETRIES,),
     )
-    # tan-cli#1606: the --attach session (after the DP-level read) is the preflight, verbatim
+    # tan-cli#1606: the --attach session (after the DP-level read) is the --ram preflight, verbatim
     # (tan-cli#1641: a manifest whose SKU tan cannot resolve gets no access-port pin)
     assert jl.probe_scripts()[1] == shared
 
@@ -494,15 +497,30 @@ ALLOWED = {"selectemubysn", "si", "speed", "device", "connect", "mem32", "exit",
            "swdselect", "swdreaddp"}
 
 
-def test_probe_does_not_send_the_ram_only_inhibit(env, monkeypatch):
-    """`exec InhibitConnectRetries` belongs to `tan flash --ram` alone (tan-cli#1610)."""
+def assert_inhibit_order(script):
+    """tan-cli#1661: once, after the probe is selected (it has no effect ahead of
+    `SelectEmuBySN`), before the access-port pin and `connect`."""
+    lines = script.splitlines()
+    assert lines.count("exec InhibitConnectRetries = 1") == 1, script
+    at = lines.index("exec InhibitConnectRetries = 1")
+    [select] = [i for i, ln in enumerate(lines) if ln.startswith("SelectEmuBySN ")]
+    pins = [i for i, ln in enumerate(lines) if "CORESIGHT" in ln]
+    assert select < at < min([*pins, lines.index("connect")]), script
+
+
+def test_every_attaching_probe_session_inhibits_connect_retries(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
     _run(env, "identify", core="m55_he", build_root=_manifest(env), attach=True)
-    _run(env, "read", "0x80010000", "4")
+    _run(env, "read", "0x80010000", "4", core="m55_he", build_root=str(env / "none"))  # AP pin
     attaching = [s for s in jl.scripts if "connect" in s.split()]
-    assert attaching and not any("InhibitConnectRetries" in s for s in jl.scripts)
+    assert len(attaching) == 3 and "CORESIGHT" in attaching[2]
+    for script in attaching:
+        assert_inhibit_order(script)
+    # The DP-level read attaches nothing, so there is no connect to limit.
+    assert not any("Inhibit" in s for s in jl.scripts if s not in attaching)
     assert pp.make_preamble("123", 4000, "Cortex-M55", 0x00300000) == [
         "SelectEmuBySN 123", "si SWD", "speed 4000", "device Cortex-M55",
+        "exec InhibitConnectRetries = 1",
         "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000",
         "exec CORESIGHT_SetIndexAHBAPToUse = 0", "connect",
     ]

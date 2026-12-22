@@ -2284,7 +2284,8 @@ def _validate_expect_dpidr_width(expected: str, method: str) -> None:
 
 
 def flow_d_preflight_script(
-    inp: FlashInputs, method: str = FLOW_D_METHOD, *, read_device: str | None = None
+    inp: FlashInputs, method: str = FLOW_D_METHOD, *, read_device: str | None = None,
+    before_connect: Sequence[str] = (),
 ) -> tuple[str, str] | None:
     """The read-only DPIDR preflight script for a Flow D J-Link plan (tan-cli
     #520 generalised this out of a Flow D-only shape so a second backend
@@ -2305,13 +2306,12 @@ def flow_d_preflight_script(
     J-Link arm was the one caller that passed a `read_device` until tan-cli
     #732 removed the backend; the parameter stays for the next one.
 
-    Run BEFORE any write, with a live-core attach profile (which the
-    part-number one is not), so the caller can abort on the wrong board while
-    the session is still read-only. The expected ID always comes from
-    `flash_args.expect_dpidr`; the device name comes from either
-    `flash_args.jlink_device` (Flow D shape) or the caller-supplied
-    `read_device`, depending on which was armed.
-    """
+    `before_connect` (tan-cli#1661): fixed Commander lines sent right before `connect`.
+
+    Run BEFORE any write, with a live-core attach profile (which the part-number one is
+    not), so the caller can abort on the wrong board while the session is still read-only.
+    The expected ID always comes from `flash_args.expect_dpidr`; the device name from
+    `flash_args.jlink_device` (Flow D shape) or `read_device`, whichever was armed."""
     expected, paired_device = validate_flow_d_preflight_args(
         inp.flash_args, method, require_device_key=read_device is None
     )
@@ -2355,7 +2355,7 @@ def flow_d_preflight_script(
     if serial is not None:
         validate_identifier(serial, "jlink_serial", destination=_JLINK_SERIAL_DESTINATION)
         lines.append(f"SelectEmuBySN {serial}")
-    lines += ["si SWD", f"speed {speed}", f"device {read_device}", "connect", "exit"]
+    lines += ["si SWD", f"speed {speed}", f"device {read_device}", *before_connect, "connect", "exit"]
     return "\n".join(lines) + "\n", expected
 
 
