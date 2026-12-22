@@ -211,10 +211,9 @@ HAND_PORT_NO_TAN_FILE_PAIRING: dict[str, str] = {
 # the whole entry (both here and from HAND_PORT_HASHES) on the premise that
 # ADR-0028 had already deleted the alp-sdk original -- re-checked against the
 # actual pinned commits (PINNED_SDK_COMMIT `eb96112b`/v0.16.0 and
-# HAND_PORT_PINNED_SDK_COMMIT `88318e75`/v0.15.0+88) and that premise does not
-# hold: the deletion (alp-sdk `ab6968e22`) lives only on alp-sdk PR #1470,
-# OPEN and unmerged, so `scripts/alp_cli/model.py` is still live upstream,
-# byte-identical to what `origin/dev` still pins there. Restored to
+# HAND_PORT_PINNED_SDK_COMMIT `88318e75`/v0.15.0+88) and that premise did not
+# hold then: the file was still in alp-sdk at both commits (alp-sdk `210e9fed`
+# deleted it later, see above). Restored to
 # HAND_PORT_HASHES; the underlying #777 drift IS fixed though (verified:
 # `tan/commands/model_cmd.py` already carries `_PATH_OPT_KEYS = {"config",
 # "calibration", "images", "spec"}`), so the entry moves to
