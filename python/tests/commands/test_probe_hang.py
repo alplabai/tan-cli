@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from tan.commands import jlink_runner
+from tan.commands import jlink_process, jlink_runner
 from tan.core import jlink_session as js
 from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
     SERIAL, _manifest, _run, codes, env,
@@ -25,17 +25,26 @@ if "ShowEmuList" in script:
 print("Processing script file...\\nJ-Link>exec DisableAutoUpdateFW\\nOK (returned: 0)")
 print("Connecting to J-Link ...O.K.\\nS/N: {int(SERIAL)}", flush=True)
 if not os.path.exists(marker):
-    with open(marker, "w") as fh:
-        fh.write(str(os.getpid()))
+    open(marker, "w").close()
     time.sleep(120)
 print("VTref=1.780V\\nRead DP register 0 = 0x4C013477\\nScript processing completed.")
 """
 
 
 def test_a_hang_after_the_serial_number_is_stopped_and_repeated_once(env, monkeypatch):  # noqa: F811
-    marker, waits = env / "hung", []
+    marker, waits, hung, real = env / "hung", [], [], jlink_process._Run._exited
+
+    def exited(run, limit_s):
+        """The time limit is over as soon as the program hangs, however slow this computer is."""
+        assert limit_s == 75.0
+        while not real(run, 0.05):
+            if marker.exists() and not hung:
+                hung.append(run.proc.pid)
+                return False
+        return True
+
     (env / "tools" / "JLinkExe").write_text(PROGRAM.format(marker=str(marker)), encoding="utf-8")
-    monkeypatch.setitem(js._TIME_LIMIT_S, js.Kind.IDENTIFY, 5.0)
+    monkeypatch.setattr(jlink_process._Run, "_exited", exited)
     monkeypatch.setattr(jlink_runner, "_sleep", waits.append)
     rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env))
     assert rc == 0 and data["identity"]["dpidr"] == "0x4C013477", issues
@@ -47,4 +56,4 @@ def test_a_hang_after_the_serial_number_is_stopped_and_repeated_once(env, monkey
     # the pause, then the probe was watched until it had been on USB for 3 s
     assert waits == [js.RETRY_DELAY_S] + [js.RECOVERY_POLL_S] * (js.STABLE_POLLS - 1)
     with pytest.raises(ProcessLookupError):  # tan started it, so tan has collected it
-        os.kill(int(marker.read_text()), 0)
+        os.kill(hung[0], 0)

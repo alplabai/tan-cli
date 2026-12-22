@@ -92,9 +92,19 @@ sys.exit(int(ending))
 
 
 @pytest.fixture
-def wrapper(tmp_path):
-    script, pids = tmp_path / "wrapper.py", tmp_path / "pids"
+def wrapper(tmp_path, monkeypatch):
+    script, pids, real = tmp_path / "wrapper.py", tmp_path / "pids", jp._Run._exited
     script.write_text(WRAPPER, encoding="utf-8")
+
+    def exited(run, limit_s):
+        """The time limit begins when the "J-Link" runs, however slow this computer starts it."""
+        end = time.monotonic() + 20
+        while not pids.exists() and time.monotonic() < end:
+            if real(run, 0.02):
+                return True
+        return real(run, limit_s)
+
+    monkeypatch.setattr(jp._Run, "_exited", exited)
 
     def argv(*how):
         return [sys.executable, str(script), str(pids), *how]
