@@ -324,6 +324,25 @@ def test_raw_and_ram_cannot_be_combined(tmp_path, monkeypatch):
     assert rc == 1 and _codes(issues) == ["flash.raw-invalid"] and jl.scripts == []
 
 
+@pytest.mark.parametrize("value", ["--help", "--confirm", "-h", "-odd.bin@0x80010000"])
+def test_raw_refuses_an_option_as_its_value(tmp_path, monkeypatch, value):
+    """tan-cli#1685: `--raw --help` read `--help` as the FILE@ADDR value and went on."""
+    from typer.testing import CliRunner
+
+    from tan.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    jl = FakeJlink(monkeypatch)
+    result = CliRunner().invoke(app, ["flash", "--raw", value], env={"COLUMNS": "400"})
+    assert result.exit_code == 2 and jl.scripts == []
+    assert "FILE@ADDR" in result.output and value in result.output
+    assert "system-manifest" not in result.output
+
+
+def test_a_file_name_with_a_leading_dash_works_behind_a_dot_slash():
+    assert raw_write.option_as_value(["a.bin@0x80010000", "./-odd.bin@0x80010000"]) is None
+
+
 def test_the_manifest_confirm_never_arms_a_raw_write(tmp_path, monkeypatch):
     _blobs, paths = _setup(tmp_path, monkeypatch)
     manifest = tmp_path / "build" / "system-manifest.yaml"

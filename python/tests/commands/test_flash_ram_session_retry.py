@@ -236,6 +236,37 @@ def test_an_unarmed_preflight_reports_no_attempts(tmp_path, monkeypatch):
     assert data["entries"][0]["jlink"]["preflightAttempts"] == 0
 
 
+# ── tan-cli#1678: a reset during the preflight is reported ──────────────────
+
+UNDER_RESET = "Attach to CPU failed. Executing connect under reset.\n"
+DP_ID = "Found SW-DP with ID 0x4C013477\n"
+
+
+@pytest.mark.parametrize("answers,resets", [
+    ([(UNDER_RESET + DP_ID, 0)], 1),
+    ([(UNDER_RESET + UNRECOGNISED, 0), (DP_ID, 0)], 1),  # the retried attempt counts
+    ([(UNDER_RESET + UNRECOGNISED, 0), (UNDER_RESET + DP_ID, 0)], 2),
+])
+def test_a_reset_in_a_preflight_that_passes_is_reported(tmp_path, monkeypatch, answers, resets):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    ScriptedJlink(monkeypatch, preflight=answers)
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    assert data["entries"][0]["jlink"]["resetFallbacks"] == {
+        "resetPin": 0, "connectUnderReset": resets, "sessions": ["preflight"] * resets,
+    }
+    [warn] = [i for i in issues if i.code == "flash.ram-reset-fallback"]
+    assert warn.severity == "warning" and "session: preflight" in warn.message
+
+
+def test_a_reset_in_a_preflight_that_fails_is_reported_after_the_error(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, manifest=ARMED)
+    ScriptedJlink(monkeypatch, preflight=[(UNDER_RESET + "Cannot connect to target.\n", 0)])
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[:2] == ["flash.entry-failed", "flash.ram-reset-fallback"]
+    assert data["entries"][0]["jlink"]["resetFallbacks"]["sessions"] == ["preflight"]
+
+
 def test_under_the_wrapper_tan_still_retries_the_core_check(tmp_path, monkeypatch):
     """The wrapper never retries the core check (it counts its `exec` lines as writes)."""
     monkeypatch.setenv("JLINK_RUN_PLACE", "e1m-aen-evk-01")
@@ -499,6 +530,32 @@ def test_a_console_without_a_verdict_is_ok_and_null(tmp_path, monkeypatch):
     assert rc == 0, (data, issues)
     console = data["entries"][0]["ramConsole"]
     assert console["result"] is None and console["resultLine"] is None
+
+
+@pytest.mark.parametrize("config,named,absent", [
+    ("CONFIG_UART_CONSOLE=y\n", "diagnostics.console: ram", "--wait"),
+    ("# CONFIG_UART_CONSOLE is not set\n", "--wait", "diagnostics.console"),
+    (None, "--wait", "diagnostics.console"),
+])
+@pytest.mark.parametrize("console", [b"", b"\r\n"])
+def test_an_empty_console_warns(tmp_path, monkeypatch, config, named, absent, console):
+    """tan-cli#1683: an image that prints to the UART must not look like a pass."""
+    _setup(tmp_path, monkeypatch)
+    if config is not None:
+        (tmp_path / "build" / ".config").write_text(config, encoding="utf-8")
+    FakeJlink(monkeypatch, console=console)
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 0, (data, issues)
+    [warn] = [i for i in issues if i.code == "flash.ram-console-empty"]
+    assert warn.severity == "warning" and named in warn.message and absent not in warn.message
+
+
+def test_no_empty_console_warning_when_text_was_read_or_none_was_asked_for(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, console=b"hello\r\n")
+    assert "flash.ram-console-empty" not in _codes(_run(tmp_path, ram_console=True)[2])
+    FakeJlink(monkeypatch, console=b"")
+    assert "flash.ram-console-empty" not in _codes(_run(tmp_path)[2])
 
 
 def test_the_model_tier_can_turn_the_gate_off(tmp_path, monkeypatch):

@@ -38,6 +38,18 @@ class RawSpec:
     size: int = 0
 
 
+def option_as_value(specs: Sequence[str]) -> str | None:
+    """The usage error for a `--raw` that took the next option as its value, or `None`
+    (tan-cli#1685: `--raw --help` read `--help` as FILE@ADDR)."""
+    for spec in specs:
+        if spec.startswith("-"):
+            return (
+                f"--raw needs FILE@ADDR (e.g. he_slot0.bin@0x80010000), but its value is {spec!r}. "
+                "For a file whose name starts with '-', write ./ before it"
+            )
+    return None
+
+
 def parse_raw(spec: str) -> RawSpec:
     """`<file>@<addr>` -> `RawSpec`. The LAST `@` splits, so a path may contain one; the
     address must be an explicit hex literal (`0x80010000`)."""

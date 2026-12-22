@@ -1,0 +1,243 @@
+# SPDX-License-Identifier: Apache-2.0
+"""tan-cli#1670: `tan probe dump ADDR LENGTH --out FILE`.
+
+No hardware: the stub J-Link of `test_probe_command.py`, which here also writes the file a
+`savebin` names."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+
+import pytest
+from typer.testing import CliRunner
+
+from tan.cli import app
+from tan.commands import flash_cmd, probe_dump
+from tan.core import probe_dump as pd
+from tan.core import probe_plan as pp
+from tan.core.raw_write import RawSpec, parse_raw, validate_ranges
+from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
+    ALLOWED, FakeJlink, _manifest, _run, assert_inhibit_order, codes, env,
+)
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
+
+SECTOR = 0x4000
+
+
+class DumpJlink(FakeJlink):
+    """`short`: bytes missing from the file; `None` writes no file. `rc` / `extra`: how the
+    `savebin` session ends and what else it prints."""
+
+    def __init__(self, monkeypatch, *, short=0, rc=0, extra="", **kw):
+        super().__init__(monkeypatch, **kw)
+        self.short, self.rc, self.extra = short, rc, extra
+        self.timeouts: list[float] = []
+        self.staged: list[str] = []
+
+    def _spawn(self, argv, script, capture, timeout, *a, **kw):
+        out = super()._spawn(argv, script, capture, timeout, *a, **kw)
+        lines = [ln.split() for ln in script.splitlines() if ln.startswith("savebin ")]
+        if not lines:
+            return out
+        [(_verb, path, address, size)] = lines
+        self.timeouts.append(timeout)
+        self.staged.append(path)
+        if self.short is not None:
+            with open(path, "wb") as fh:
+                fh.write(content(int(address, 16), int(size, 16))[: int(size, 16) - self.short])
+        return flash_cmd._Outcome(success=self.rc == 0, stdout=self.extra + out.stdout,
+                                  returncode=self.rc)
+
+
+def content(address, size):
+    return bytes((address // 0x100 + i * 7) & 0xFF for i in range(size))
+
+
+def _dump(env, address="0x80010000", length=hex(SECTOR), out=None, **kw):
+    return _run(env, "dump", address, length, out=str(out or env / "slot0.bin"), **kw)
+
+
+def _files(env):
+    return sorted(p.name for p in env.iterdir() if p.is_file())
+
+
+def test_a_dump_writes_the_region_and_reports_its_hash(env, monkeypatch):
+    jl = DumpJlink(monkeypatch)
+    rc, data, issues, lines = _dump(env, core="m55_he", build_root=_manifest(env))
+    assert rc == 0 and issues == [], issues
+    want = content(0x80010000, SECTOR)
+    assert (env / "slot0.bin").read_bytes() == want
+    assert data["dump"] == {
+        "address": "0x80010000", "length": SECTOR, "path": str(env / "slot0.bin"),
+        "sha256": hashlib.sha256(want).hexdigest(),
+    }
+    assert data["writes"] is False and data["dump"]["sha256"] in lines[0]
+    assert _files(env) == ["slot0.bin"] and not os.path.exists(os.path.dirname(jl.staged[0]))
+
+
+def test_the_dump_script_only_reads(env, monkeypatch):
+    jl = DumpJlink(monkeypatch)
+    _dump(env, core="m55_he")  # no manifest: the core-name pin
+    dp, script = jl.probe_scripts()
+    assert "SWDReadDP" in dp and "connect" not in dp.split()  # the DP gate of `probe read`
+    assert_inhibit_order(script)
+    assert script.splitlines()[-2:] == [
+        f"savebin {jl.staged[0]} 0x80010000 0x4000", "exit"]
+    assert set(pp.script_verbs(script)) <= ALLOWED | {"savebin"}
+    [argv] = [a for a, s in zip(jl.argvs, jl.scripts) if "savebin" in s]
+    assert argv[-3:] == ["-ExitOnError", "1", "-CommanderScript"]
+
+
+def test_the_file_is_one_flash_raw_accepts(env, monkeypatch):
+    DumpJlink(monkeypatch)
+    _rc, data, _i, _l = _dump(env, out=env / "with space.bin")
+    spec = parse_raw(f"{data['dump']['path']}@{data['dump']['address']}")
+    size = os.path.getsize(spec.path)
+    validate_ranges([RawSpec(spec.path, spec.address, size)], 0x580000, 0x80000000)
+
+
+# ── nothing is left behind by a failed dump ─────────────────────────────────
+
+
+@pytest.mark.parametrize("jlink,text", [
+    ({"short": 100}, "only 16284 bytes instead of 16384"),
+    ({"short": None}, "no file instead of 16384"),
+    ({"rc": 1}, ""),
+    ({"rc": 1, "short": 100}, ""),
+    ({"extra": "Could not read memory.\n"}, "could not read the memory"),  # exit 0, full file
+])
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_failed_read_leaves_no_partial_file(env, monkeypatch, jlink, text, existing):
+    jl = DumpJlink(monkeypatch, **jlink)
+    if existing:
+        (env / "slot0.bin").write_bytes(b"backup")
+    rc, data, issues, _ = _dump(env, force=existing)
+    assert rc == 1 and codes(issues) == ["probe.read-failed"] and "dump" not in data
+    assert text in issues[0].message and "was not written" in issues[0].message
+    assert _files(env) == (["slot0.bin"] if existing else [])
+    if existing:
+        assert (env / "slot0.bin").read_bytes() == b"backup"
+    assert not os.path.exists(os.path.dirname(jl.staged[0]))
+
+
+@pytest.mark.parametrize("jlink,core,code", [
+    ({"dpidr": "0x0BE12477"}, "m55_he", "probe.dpidr-mismatch"),
+    ({"ap": "hp"}, "m55_he", "probe.core-mismatch"),
+])
+def test_another_board_or_core_writes_no_file(env, monkeypatch, jlink, core, code):
+    DumpJlink(monkeypatch, **jlink)
+    rc, _d, issues, _ = _dump(env, core=core, build_root=_manifest(env))
+    assert rc == 1 and codes(issues) == [code] and _files(env) == []
+
+
+def test_a_wrong_board_is_never_attached_by_a_core_name_pin(env, monkeypatch):
+    jl = DumpJlink(monkeypatch, dpidr="0x0BE12477")
+    rc, _d, issues, _ = _dump(env, core="m55_he")
+    assert rc == 1 and codes(issues) == ["probe.dpidr-mismatch"] and jl.staged == []
+
+
+# ── refused before any spawn ────────────────────────────────────────────────
+
+
+def test_an_existing_file_needs_force(env, monkeypatch):
+    jl = DumpJlink(monkeypatch)
+    (env / "slot0.bin").write_bytes(b"backup")
+    rc, _d, issues, _ = _dump(env)
+    assert rc == 2 and codes(issues) == ["probe.out-exists"] and jl.scripts == []
+    assert (env / "slot0.bin").read_bytes() == b"backup" and "--force" in issues[0].message
+    rc, _d, issues, _ = _dump(env, force=True)
+    assert rc == 0 and (env / "slot0.bin").read_bytes() == content(0x80010000, SECTOR), issues
+
+
+def test_a_file_that_appears_during_the_dump_is_not_overwritten(env, monkeypatch):
+    jl = DumpJlink(monkeypatch)
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        if "savebin" in script:
+            (env / "slot0.bin").write_bytes(b"other")
+        return real(argv, script, *a, **kw)
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    rc, _d, issues, _ = _dump(env)
+    assert rc == 1 and codes(issues) == ["probe.out-exists"]
+    assert (env / "slot0.bin").read_bytes() == b"other" and _files(env) == ["slot0.bin"]
+
+
+@pytest.mark.parametrize("address,length", [
+    ("0x4FFFFFFC", "0x8"), ("0x4E000000", "0x4000000"), ("0x50000000", "4"),
+    ("0x5FFFFFFC", "0x4000"), ("0x58000000", "0x1000"),
+])
+@pytest.mark.parametrize("core", [None, "m55_he", "m55_hp"])
+def test_the_unsafe_window_is_checked_for_the_whole_range(env, monkeypatch, address, length, core):
+    jl = DumpJlink(monkeypatch)
+    rc, _d, issues, _ = _dump(env, address, length, core=core)
+    assert rc == 2 and codes(issues) == ["probe.read-unsafe-region"] and jl.scripts == []
+    assert "tan probe dump" in issues[0].message
+
+
+@pytest.mark.parametrize("address", ["0x4FFFFF00", "0x60000000"])
+def test_a_range_that_only_touches_the_window_is_read(env, monkeypatch, address):
+    DumpJlink(monkeypatch)
+    rc, _d, issues, _ = _dump(env, address, "0x100")
+    assert rc == 0, issues
+
+
+@pytest.mark.parametrize("address,length,code", [
+    (None, None, "probe.bad-argument"), ("0x80010000", None, "probe.bad-argument"),
+    ("0x80010002", "4", "probe.bad-argument"), ("0x80010000", "6", "probe.bad-argument"),
+    ("0x80010000", "0", "probe.bad-argument"), ("0x80010000", "-4", "probe.bad-argument"),
+    ("0xFFFFFFFC", "8", "probe.bad-argument"), ("0x80000000", "0x4000004", "probe.read-too-large"),
+])
+def test_bad_ranges_are_refused(env, monkeypatch, address, length, code):
+    jl = DumpJlink(monkeypatch)
+    rc, _d, issues, _ = _run(env, "dump", address, length, out=str(env / "x.bin"))
+    assert rc == 2 and codes(issues) == [code] and jl.scripts == []
+
+
+def test_bad_output_paths_are_refused(env, monkeypatch):
+    jl = DumpJlink(monkeypatch)
+    for out in (None, "", "--force", str(env), str(env / "none" / "x.bin"), str(env / 'a"b.bin')):
+        rc, _d, issues, _ = _run(env, "dump", "0x80010000", "4", out=out)
+        assert rc == 2 and codes(issues) == ["probe.bad-argument"], out
+    for kw in ({"out": str(env / "x.bin")}, {"force": True}):
+        rc, _d, issues, _ = _run(env, "read", "0x80010000", "1", **kw)
+        assert rc == 2 and codes(issues) == ["probe.bad-argument"]
+    assert jl.scripts == []
+
+
+def test_a_failed_write_of_the_file_is_reported_and_leaves_nothing(env, monkeypatch):
+    DumpJlink(monkeypatch)
+
+    def no_space(*_a):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(probe_dump.os, "replace", no_space)
+    rc, _d, issues, _ = _dump(env)
+    assert rc == 1 and codes(issues) == ["probe.read-failed"] and _files(env) == []
+    assert "No space left" in issues[0].message
+
+
+# ── time limit, CLI ─────────────────────────────────────────────────────────
+
+
+def test_a_large_dump_gets_a_longer_time_limit(env, monkeypatch):
+    jl = DumpJlink(monkeypatch)
+    _dump(env)
+    assert jl.timeouts == [flash_cmd._FLASH_TIMEOUT_S]
+    assert pd.dump_timeout_s(pd.MAX_BYTES, 4000, 900.0) == 900.0
+    assert pd.dump_timeout_s(pd.MAX_BYTES, 1000, 900.0) == pytest.approx(2147.48, abs=0.01)
+
+
+def test_the_cli_takes_out_and_force(env, monkeypatch):
+    DumpJlink(monkeypatch)
+    (env / "slot0.bin").write_bytes(b"old")
+    args = ["probe", "dump", "0x80010000", "0x4000", "--out", str(env / "slot0.bin"),
+            "--project", str(env), "--format", "json"]
+    doc = json.loads(CliRunner().invoke(app, args).stdout)
+    assert doc["exitCode"] == 2 and doc["issues"][0]["code"] == "probe.out-exists"
+    doc = json.loads(CliRunner().invoke(app, [*args, "--force"]).stdout)
+    assert doc["ok"] is True and doc["data"]["verb"] == "dump"
+    assert doc["data"]["dump"]["length"] == SECTOR
