@@ -27,7 +27,7 @@ def emit_build_plan(project, board_yaml, build_root):
 def _emit(project):
     return f"new {project}"
 emit_system_manifest = emit_ipc_contract_h = emit_dts_reservations = _emit
-emit_dts_partitions = emit_storage_mounts_c = emit_tfm_sysbuild_conf = _emit
+emit_dts_partitions = emit_storage_mounts_c = emit_tfm_conf = _emit
 '''
 
 

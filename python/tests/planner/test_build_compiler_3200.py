@@ -198,7 +198,8 @@ def test_the_emit_matches_alp_sdk_snapshot(bound_sdk_root, name) -> None:  # noq
 
 
 def test_a_default_project_requests_gnu(bound_sdk_root) -> None:  # noqa: F811
-    """No camera shield in this example, so the request is the last arg."""
+    """No camera shield in this example, so the request and the PSA key-slot
+    count (alp-sdk#3217) are the last args."""
     board = SDK / "examples" / "multicore" / "mproc-mailbox" / "board.yaml" if SDK else None
     if board is None or not board.is_file():
         pytest.skip("ALP_SDK_ROOT has no examples/multicore/mproc-mailbox")
@@ -210,7 +211,8 @@ def test_a_default_project_requests_gnu(bound_sdk_root) -> None:  # noqa: F811
     zephyr = [s for s in plan["slices"] if s["backend"] == "zephyr"]
     assert zephyr
     for s in zephyr:
-        assert s["command"]["args"][-1] == "-DALP_REQUESTED_COMPILER=gnu"
+        assert s["command"]["args"][-2:] == [
+            "-DALP_REQUESTED_COMPILER=gnu", "-DALP_PSA_KEY_SLOTS="]
         assert set(s["toolchain"]) == {"targetTriple", "compiler", "sysroot", "id"}
         assert not any("ZEPHYR_TOOLCHAIN_VARIANT" in a for a in s["command"]["args"])
     assert "missingToolchainComponent" not in plan["executionPolicy"]

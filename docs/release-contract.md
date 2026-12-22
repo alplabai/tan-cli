@@ -556,7 +556,7 @@ Its verdict is narrower than "any difference reds it":
 - Only `GENERATE_MODES` and the board-tree comparison feed that counter. A
   difference confined to a mode that appears only in `RENDER_MODES`
   (`system-manifest`, `dts-reservations`, `dts-partitions`,
-  `storage-mounts-c`, `tfm-sysbuild-conf`) fails
+  `storage-mounts-c`, `tfm-conf`) fails
   `test_every_mode_is_byte_identical` and still leaves the job green. The
   `memory[]` pane (tan-cli#1251) is exactly that case: on its own it does
   **not** red the job. Kinds 1 and 2 red the job only when they drop enough
