@@ -583,14 +583,15 @@ Two fields in `data.entries[].ram` say whether the image reached the board:
 `jlink.resetFailures` is also set when the run fails (tan-cli#1610). When J-Link falls back on
 its own to the reset pin (`Using fallback: Reset pin`) or to connect-under-reset, either of
 which can pulse nRESET, `jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
-and the `sessions` they happened in: `coreCheck`, `load`, `consoleRead`) and the
+and the `sessions` they happened in: `preflight`, `coreCheck`, `load`, `consoleRead`) and the
 `flash.ram-reset-fallback` warning reports them, on success and on failure. In the load
 session any reset fails the run, because nothing in it may reset the target: either fallback,
 a `Reset: ` line, an implicit reset, `AIRCR.SYSRESETREQ`, `VECTRESET` or the halt/reset
 trouble above. The run also fails if `loadbin` does not say `Skipping reset & halt of MCU
 before download.` A failed load session's `flash.ram-failed` message lists J-Link's own error
 lines with counts before the output tail, says when a fallback reset the target, and says
-whether the image was started. The DPIDR preflight session is not counted.
+whether the image was started. Every DPIDR preflight attempt is counted, retries included
+(tan-cli#1678).
 
 ### The load does not reset the target (tan-cli#1610)
 
@@ -648,8 +649,9 @@ causes of a failed connect, other boards and other J-Link versions are not teste
 Without a probe serial there is no `SelectEmuBySN`: J-Link picks the probe itself, and the
 setting follows `si SWD`, `speed` and `device`. That order was not tested on hardware.
 
-A reset during the `--ram` DPIDR preflight is not reported: `jlink.resetFallbacks` does not
-count that session, and no `flash.ram-reset-fallback` warning is raised for it.
+A reset during the `--ram` DPIDR preflight is reported like one in any other `--ram` session:
+`jlink.resetFallbacks` counts it under `preflight`, and `flash.ram-reset-fallback` warns about
+it even when the preflight then passes (tan-cli#1678).
 
 A stale alp-sdk checkout whose SoM presets are `schema_version: 1` now says so
 (`unsupported SoM preset schema_version 1 (tan needs 2) -- update alp-sdk`) wherever

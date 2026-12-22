@@ -33,6 +33,7 @@ from tan.core.jlink_crash import (
     crashed_before_target,
     last_attempt_crashed,
 )
+from tan.core.ram_load_check import reset_fallbacks
 from tan.core.ram_preflight import (
     READ_ONLY_ATTEMPTS,
     core_check_retryable,
@@ -60,6 +61,19 @@ _BEFORE_CONNECT = (INHIBIT_CONNECT_RETRIES,)
 _READ_ONLY = ("preflight", "coreCheck", "consoleRead")
 #: tan-cli#1639: the last attempt of a session JLinkExe crashed in.
 CODE_JLINK_CRASHED = "flash.jlink-crashed"
+
+
+def record_reset_fallbacks(report: dict[str, Any], label: str, text: str) -> None:
+    """Add the reset fallbacks one session's transcript shows to `jlink.resetFallbacks`
+    (tan-cli#1610); `ram_warnings` turns them into `flash.ram-reset-fallback`."""
+    total = report["jlink"].setdefault(
+        "resetFallbacks", {"resetPin": 0, "connectUnderReset": 0, "sessions": []}
+    )
+    found = reset_fallbacks(text)
+    for key, count in found.items():
+        total[key] += count
+    if any(found.values()):
+        total["sessions"].append(label)
 
 
 def save_session(ctx: Any, entry_id: str, label: str, script: str, outcome: Any) -> dict[str, Any]:
@@ -215,6 +229,8 @@ def preflight(
             jlink_exe=exe, wording=wording, outcome_out=spawned, before_connect=_BEFORE_CONNECT,
         )
         spawns.extend(spawned)
+        for outcome in spawned:  # tan-cli#1678: a failed connect here can reset the board too
+            record_reset_fallbacks(report, "preflight", _text(outcome))
         return refusal, (spawned[0] if spawned and refusal is not None else None)
 
     def retryable(result: tuple[str | None, Any]) -> bool:

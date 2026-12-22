@@ -64,6 +64,7 @@ from tan.commands.flash_ram_sessions import (
     core_check_attempts,
     crash_code,
     preflight,
+    record_reset_fallbacks,
     retried_warning,
     retry_console_read,
     retry_note,
@@ -198,14 +199,7 @@ def _session(report: dict[str, Any], label: str, *args: Any, **kw: Any) -> Any:
         jlink["resetFailures"] = list(
             dict.fromkeys([*jlink.get("resetFailures", ()), *trouble_markers(text)])
         )
-    total = jlink.setdefault(
-        "resetFallbacks", {"resetPin": 0, "connectUnderReset": 0, "sessions": []}
-    )
-    found = reset_fallbacks(text)
-    for key, count in found.items():
-        total[key] += count
-    if any(found.values()):
-        total["sessions"].append(label)
+    record_reset_fallbacks(report, label, text)
     return outcome
 
 
