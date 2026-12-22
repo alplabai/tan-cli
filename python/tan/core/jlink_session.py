@@ -3,8 +3,9 @@
 
 It names the kinds of session tan runs, sorts how a session ended, decides what follows
 (done, stop, run it again) and words the result. `tan.commands.jlink_runner` starts the
-J-Link program and applies this. `tan probe` and `tan reset` use it today; `ram-load` and
-`mram-write` are here for the `tan flash` paths, which still have their own code.
+J-Link program and applies this. `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram`
+use it today; `mram-write` is here for the other `tan flash` paths, which still have their own
+code.
 
 The rule behind the table: a session that sends `connect` can reset the board, so it is
 repeated only when it is proven that it never reached the board (`jlink_crash.crash_stage`).
@@ -366,6 +367,8 @@ class SessionResult:
     transcript_path: str | None
     #: what each started attempt proved; empty when the probe check refused the first
     seen: tuple[JlinkFacts, ...] = ()
+    #: the same attempts as they ended: exit status, stdout and stderr apart
+    outputs: tuple[Any, ...] = ()
     returncode: int | None = None
     #: why the session failed, in J-Link's or the caller's words
     problem: str | None = None

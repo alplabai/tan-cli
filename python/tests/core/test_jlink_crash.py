@@ -7,7 +7,6 @@ import pytest
 
 from tan.core import jlink_crash as jc
 from tan.core import jlink_session as js
-from tan.core import ram_preflight as rp
 from tests.core.jlink_crash_transcripts import (
     CONNECTED_BANNER,
     POST_TARGET_CRASH,
@@ -184,13 +183,19 @@ def test_a_script_that_was_never_written_is_no_crash_and_not_repeated():
 
 @pytest.mark.parametrize("stdout", [PRE_TARGET_CRASH, POST_TARGET_CRASH])
 def test_every_preflight_crash_is_retried(stdout):
-    """Before or after target access, under the wrapper or not: the preflight writes
-    nothing and the wrapper refuses to retry it."""
-    assert rp.preflight_retryable(f"{stdout}\n{ERR}", 139)
+    """Before or after target access, under the wrapper or not: the preflight has no
+    `connect` and writes nothing. A session with a `connect` is repeated only before it."""
+    outcome = js.classify(stdout, ERR, 139)
+    assert js.next_step(js.Kind.IDENTIFY, outcome, 1) is js.Step.RETRY
+    again = js.Step.RETRY if stdout is PRE_TARGET_CRASH else js.Step.STOP
+    assert js.next_step(js.Kind.READ, outcome, 1, connects=True) is again
+    assert js.next_step(js.Kind.RAM_LOAD, outcome, 1, connects=True) is again
 
 
-def test_the_wrapper_stop_codes_and_another_boards_id_still_stop():
-    assert not rp.preflight_retryable(PRE_TARGET_CRASH, 96)
-    assert not rp.preflight_retryable(PRE_TARGET_CRASH, 7)
+def test_a_wrapper_refusal_and_another_boards_id_still_stop():
+    refused = js.classify(PRE_TARGET_CRASH, ERR, 96)
+    assert js.next_step(js.Kind.IDENTIFY, refused, 1) is js.Step.STOP
     other = CONNECTED_BANNER.replace("0x4C013477", "0x0BE12477")
-    assert not rp.preflight_retryable(other, 139)
+    outcome, identity = js.classify(other, ERR, 139), js.identity_in(js.read(other), "0x4C013477")
+    assert identity is js.Identity.WRONG_CHIP
+    assert js.next_step(js.Kind.IDENTIFY, outcome, 1, identity=identity) is js.Step.STOP

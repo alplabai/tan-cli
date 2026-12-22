@@ -119,7 +119,7 @@ from tan.core.dp_id import (
     _dp_id_reported,
     _dp_id_value,
 )
-from tan.core.ram_preflight import PreflightWording, flow_d_wording
+from tan.core.ram_preflight import flow_d_wording
 from tan.core.raw_write import option_as_value
 from tan.core.flash_plan import (
     ATOC_REPLACEMENT_PREVIEW_NOTE,
@@ -427,6 +427,8 @@ class _Entry:
     #: tan-cli#1436: the warning text when the `--watch` transcript lacked some samples.
     #: `_run` appends `flash.ram-watch-incomplete`. Never emitted by `as_dict()`.
     ram_watch_incomplete: str | None = None
+    #: tan-cli#1693: the `probe.*` notes about J-Link of a `--ram` run, for `ram_warnings`.
+    jlink_notes: tuple[Issue, ...] = ()
     #: tan-cli#1372: a `--ram` run that loaded (or, under --dry-run, would load) the image.
     #: `_run` appends an `info` `flash.ram-debugger-detach-clears-trcena`. Never emitted
     #: by `as_dict()`.
@@ -4372,9 +4374,6 @@ def _flow_d_preflight(
     probe_guard: "_ProbeGuard | None" = None,
     facts: dict[str, Any] | None = None,
     jlink_exe: str | None = None,
-    wording: PreflightWording | None = None,
-    outcome_out: list[_Outcome] | None = None,
-    before_connect: tuple[str, ...] = (),
 ) -> str | None:
     """Connect read-only with the manifest's ATTACH device profile and confirm
     the SW-DP IDR before any write. Returns a refusal message, or `None`
@@ -4412,15 +4411,9 @@ def _flow_d_preflight(
     its call site is PATH-or-venv, so a venv-only J-Link host passed the gate
     and then refused HERE with a confusing "no J-Link binary on PATH" -- the
     "Unreachable via `_flash_entry`" comment below is the invariant this
-    restores, not just documents.
-
-    `wording` (tan-cli#1640): a caller that is not writing MRAM (`tan flash --ram`)
-    passes its own refusal wording; the default is Flow D's, unchanged.
-    `outcome_out` (tan-cli#1639): the spawned session's `_Outcome` is appended to it, for its
-    transcript. `before_connect` (tan-cli#1661): the `--ram` run's extra script lines."""
+    restores, not just documents."""
     try:
-        prepared = flow_d_preflight_script(
-            inputs, method, read_device=read_device, before_connect=before_connect)
+        prepared = flow_d_preflight_script(inputs, method, read_device=read_device)
     except FlashPlanError as err:
         return str(err)
     if prepared is None:
@@ -4440,7 +4433,7 @@ def _flow_d_preflight(
     # the string to catch it. Branched on `method` instead, so Flow D's exact
     # original wording is byte-for-byte unchanged and a future second backend
     # can get its own correct noun.
-    words = wording or flow_d_wording(method, writes_mram=method == FLOW_D_METHOD)
+    words = flow_d_wording(method, writes_mram=method == FLOW_D_METHOD)
     verb, onto, prefix = words.verb, words.onto, words.prefix
     # tan-cli#1336: never from the project venv -- the run's trusted J-Link.
     binary = jlink_exe  # resolved ONCE by the caller; never re-resolved here
@@ -4481,8 +4474,6 @@ def _flow_d_preflight(
     extra = {"extra_env": extra_env} if extra_env else {}
     outcome = _spawn_jlink([spawned[0], "-NoGui", "1", "-CommanderScript"], script, True,
                            _PREFLIGHT_TIMEOUT_S, on_path_bin, workspace, resolved[0], **extra)
-    if outcome_out is not None:
-        outcome_out.append(outcome)
     banner = f"{outcome.stdout}\n{outcome.stderr}"
     if _dp_id_matches(expected, banner):
         if facts is not None:
@@ -5001,7 +4992,7 @@ def _run(
     # ATOC section -> the entry of this run that wrote it (tan-cli#1267).
     written_by: dict[str, str] = {}
     co_rows: dict[int, list[dict[str, Any]]] = {}
-    watch_samples: list[dict[str, Any]] = []
+    run_data: dict[str, Any] = {}
     for target in targets:
         if raw:
             from tan.commands.flash_raw import run_raw_entry
@@ -5288,9 +5279,9 @@ def _run(
                 }
                 for co in target.co_slices
             ]
-        if "watch" in entry.extra:
-            # tan-cli#1436: the samples ride in `data.watch[]`, not in the entry.
-            watch_samples.extend(entries[-1].pop("watch"))
+        if ram:  # one slice: these are `data.watch[]` (#1436) and `data.connection` (#1693)
+            row = entries[-1]
+            run_data.update({k: row.pop(k) for k in ("watch", "connection") if k in row})
         if rc < 0:
             continue  # silently skipped -- not counted, does not set flashed_anything
         flashed_anything = True
@@ -5393,8 +5384,7 @@ def _run(
     if co_rows:
         entries = [row for i, e in enumerate(entries) for row in [e, *co_rows.get(i, ())]]
     data = _data(build_root, entries)
-    if ram and watch_samples:
-        data["watch"] = watch_samples
+    data.update(run_data)
     return exit_code, data, issues, text_lines, sdk
 
 

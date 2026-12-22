@@ -287,7 +287,10 @@ was measured, not theoretical: a real AEN MRAM write through `tan flash` on
 there was none — on a bench where one J-Link serial is cloned across two
 probes.
 
-What each path emits:
+`tan flash --ram` raises it only when tan cannot tell that the board is of the E1M-AEN family;
+for that family it expects the known SW-DP ID `0x4C013477` by itself (tan-cli#1693).
+
+What each other path emits:
 
 - **Flow D (`alif_mram_jlink`)** — raises the warning. The remedy names BOTH
   keys, because Flow D pairs `expect_dpidr` with `flash_args.jlink_device`
@@ -662,8 +665,7 @@ These reads were not part of the hardware test above.
 
 ### A failed connect still resets the board (tan-cli#1661)
 
-Every `tan flash --ram` session, the DPIDR preflight included, and every `tan probe` session
-that uses `connect` sends `exec InhibitConnectRetries = 1` after the probe is selected and
+Every session of `tan flash --ram` and `tan probe` that uses `connect` sends `exec InhibitConnectRetries = 1` after the probe is selected and
 before the access-port pin and `connect`. It does **not** prevent a reset: when the connect
 fails, J-Link still connects under reset and the board resets. It only removes the second
 attempt.
@@ -674,10 +676,8 @@ board), two without it (5 of 5). When the connect succeeded, there was no reset 
 sessions with the setting. Sent before `SelectEmuBySN` it is accepted but has no effect. Other
 causes of a failed connect, other boards and other J-Link versions are not tested.
 
-Without a probe serial there is no `SelectEmuBySN`: J-Link picks the probe itself, and the
-setting follows `si SWD`, `speed` and `device`. That order was not tested on hardware.
-
-A reset during the `--ram` DPIDR preflight is reported like one in any other `--ram` session:
+The `--ram` DPIDR preflight reads the SW-DP ID without `connect` (tan-cli#1693), so J-Link has no
+connect to fall back from. If J-Link reports a reset there all the same,
 `jlink.resetFallbacks` counts it under `preflight`, and `flash.ram-reset-fallback` warns about
 it even when the preflight then passes (tan-cli#1678).
 
@@ -722,8 +722,8 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
 * Without `--attach`, that is all: `identity.mode` is `dp-only`, `identity.mayReset` is
   `false`, `core` / `apVerdict` / `itcmVerdict` are `not-checked`, `apAddr` / `cpuid` /
   `attached` are `null`, and the info issue `probe.core-not-checked` names `--attach`.
-* `--attach` (`identity.mode: "attach"`, `identity.mayReset: true`) then runs the DPIDR
-  preflight script of `tan flash --ram` (`device`, `exec InhibitConnectRetries = 1`, `connect`,
+* `--attach` (`identity.mode: "attach"`, `identity.mayReset: true`) then runs an attach
+  script (`device`, `exec InhibitConnectRetries = 1`, `connect`,
   `exit`), plus the access-port pin when there is one, and reads the core from its banner. Only
   when the target is the M55-HE (`--core m55_he`, or the manifest's selected slice is the HE)
   does it then run the `--ram` attach check (`mem32 0x0` and `mem32 0x58000000`,
@@ -916,25 +916,26 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
 
 ## Retries, time limits and `data.connection` (tan-cli#1693)
 
-`tan probe`, `tan reset` and `tan doctor` run J-Link through one module, so they have one set of
-rules. `tan doctor` has no `data.connection`; its `jlinkConnection` check reports the result.
-`tan flash` still has its own and moves over later.
+`tan probe`, `tan reset`, `tan doctor` and `tan flash --ram` run J-Link through one module, so they
+have one set of rules. `tan doctor` has no `data.connection`; its `jlinkConnection` check reports
+the result. The other ways of `tan flash` still have their own and move over later.
 
 | Session | Used by | Repeated after | Tries | Time limit |
 |---|---|---|---|---|
-| `identify` | the `ShowEmuList` check, the DP-level read | a crash | 3 | 75 s |
+| `identify` | the `ShowEmuList` check, the DP-level read, the preflight of `flash --ram` | a crash | 3 | 75 s |
 | | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
 | `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
-| `read` | `read`, `dump`, the core check, both sessions of `regs` that attach | the same | 3 | 300 s (`dump`: 900 s or more) |
+| `read` | `read`, `dump`, the core check, both sessions of `regs` that attach, the console read of `flash --ram` | the same | 3 | 300 s (`dump`: 900 s or more) |
+| `ram-load` | the load of `flash --ram` | the same | 3 | 900 s, or more for a longer `--wait` with `--watch` or a hold |
 | `reset` | the pulse of `tan reset` | never | 1 | 180 s and the length of the pulse |
 
 * A session that sends `connect` can reset the board, so it is repeated only after a crash that
   is proven to have ended before the target. The proof needs a selected probe
   (`SelectEmuBySN` in the script) and the echo of `exec DisableAutoUpdateFW`.
 * All sessions, probe checks and waits of one command together take at most 900 s (a `dump` with
-  a longer limit of its own: that limit and 540 s). With less than 60 s left tan starts nothing.
-  A reset pulse, a RAM load and an MRAM write are never cut short, so tan starts one only when
-  its whole time limit still fits. No command runs a load or a write by these rules yet.
+  a longer limit of its own and a RAM load: that limit and 540 s). With less than 60 s left tan starts
+  nothing. A reset pulse, a RAM load and an MRAM write are never cut short, so tan starts one only
+  when its whole time limit still fits. No command writes MRAM by these rules yet.
 * tan waits 2 s before it repeats, and checks the selected probe again each time.
 * Nothing is repeated once the wrong SW-DP ID, the M55-HP's access port, another probe or a
   connect under reset was seen, after a J-Link error that is not a crash, or when J-Link could

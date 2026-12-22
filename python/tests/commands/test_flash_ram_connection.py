@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0
+"""`tan flash --ram` on the J-Link module (tan-cli#1693): `data.connection`, which board the
+load must prove, and what is never repeated. No hardware: `FakeJlink` answers."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from tan.commands import flash_ram, jlink_runner
+from tan.commands.jlink_process import Spawned
+from tan.core import ram_run
+from tests.commands.test_flash_ram import (
+    CLEAN_LOAD,
+    E8_BANKS,
+    SERIAL,
+    FakeJlink,
+    _codes,
+    _run,
+    _setup,
+)
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
+
+BRIDGE_ID = "0x0BE12477"
+
+
+def _aen(monkeypatch):
+    """The project's SoM resolves to the E1M-AEN family."""
+    def apertures(_ctx, core, silicon_out=None):
+        if silicon_out is not None:
+            silicon_out.append("alif:ensemble:e8")
+        return ram_run.apertures_for(core, E8_BANKS)
+
+    monkeypatch.setattr(flash_ram, "_load_apertures", apertures)
+
+
+def _loads_answer(monkeypatch, jl, out):
+    """`out` for every load session, the stock answers for the others."""
+    def spawn(argv, script, *a, **kw):
+        stock = jl._spawn(argv, script, *a, **kw)
+        return out if jl.kind(script) == "load" else stock
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+
+
+def test_the_attempts_are_named_in_the_connection_report(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch)
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 0, (data, issues)
+    connection = data["connection"]
+    assert connection["cause"] is None
+    rows = [(a["session"], a["kind"], a["attempt"], a["outcome"]) for a in connection["attempts"]]
+    own = [r for r in rows if not r[0].startswith("probe check before ")]
+    assert own == [("preflight", "identify", 1, "ok"), ("coreCheck", "read", 1, "ok"),
+                   ("ram-load", "ram-load", 1, "ok"), ("read", "read", 1, "ok")]
+    assert [r[0] for r in rows[::2]] == [f"probe check before {r[0]}" for r in own]
+    # One transcript for the whole run.
+    log = connection["transcriptPath"]
+    assert log == data["entries"][0]["jlink"]["transcriptPath"]
+    with open(log, encoding="utf-8") as fh:
+        text = fh.read()
+    assert all(f"## {name} script" in text for name in ("preflight", "coreCheck", "ram-load", "read"))
+
+
+def test_the_known_id_of_the_family_is_expected_without_a_manifest_value(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _aen(monkeypatch)
+    FakeJlink(monkeypatch)
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 0, (data, issues)
+    jlink = data["entries"][0]["jlink"]
+    assert (jlink["expectedDpidr"], jlink["expectedDpidrSource"]) == ("0x4C013477", "family")
+    assert "flash.dpidr-preflight-unarmed" not in _codes(issues)
+
+
+def test_another_chip_than_the_family_is_refused_before_the_load(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _aen(monkeypatch)
+    jl = FakeJlink(monkeypatch, dpidr=BRIDGE_ID)
+    rc, data, _issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and [jl.kind(s) for s in jl.scripts] == ["preflight"]
+    assert data["connection"]["cause"] == "wrong-chip"
+    assert BRIDGE_ID in data["entries"][0]["message"]
+
+
+def test_the_family_id_satisfies_the_require_switch(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    _aen(monkeypatch)
+    monkeypatch.setenv("ALP_FLASH_REQUIRE_DPIDR", "1")
+    FakeJlink(monkeypatch)
+    assert _run(tmp_path)[0] == 0
+
+
+def test_the_load_must_show_the_id_that_was_read_first(tmp_path, monkeypatch):
+    """No known ID: the one the preflight read counts, and another one fails the load."""
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace("0x4C013477", BRIDGE_ID))
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    assert jl.order.count("load") == 1 and data["connection"]["cause"] == "wrong-chip"
+
+
+@pytest.mark.parametrize("gone,named", [
+    ("Found SW-DP with ID 0x4C013477\n", "no SW-DP ID"), (None, "no `S/N:` line"),
+])
+def test_a_load_that_does_not_prove_its_board_fails(tmp_path, monkeypatch, gone, named):
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    text = f"S/N: {SERIAL.lstrip('0')}\n{CLEAN_LOAD.replace(gone, '')}" if gone else CLEAN_LOAD
+    _loads_answer(monkeypatch, jl, Spawned(stdout=text, returncode=0))
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    assert named in data["entries"][0]["message"] and jl.order.count("load") == 1
+
+
+def test_a_load_that_hangs_is_reported_and_not_repeated(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    _loads_answer(monkeypatch, jl, Spawned(
+        stdout=f"S/N: {SERIAL.lstrip('0')}\n", returncode=-9, timed_out=True, killed=True))
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    assert jl.order.count("load") == 1 and data["connection"]["cause"] == "timed-out"
+    assert "did not finish within 900 s" in data["entries"][0]["message"]
+
+
+def test_a_wrong_jlink_path_is_named_and_nothing_starts(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    wrong = str(tmp_path / "nowhere" / "JLinkExe")
+    rc, data, _issues, _l, _s = _run(tmp_path, jlink_path=wrong)
+    assert rc == 1 and jl.order == []
+    assert wrong in data["entries"][0]["message"]
+    assert data["connection"]["cause"] == "jlink-missing"

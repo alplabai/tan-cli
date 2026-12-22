@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The one place that runs J-Link sessions, for the commands that moved here
-(tan-cli#1693): `tan probe`, `tan reset` and `tan doctor` today.
+(tan-cli#1693): `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram` today.
 
 `JlinkRunner` runs one `Job` after the other for one command: it checks the selected probe
 before each attempt, starts J-Link (`tan.commands.jlink_process`), checks that the session
@@ -128,6 +128,8 @@ class Job:
     options: Sequence[str] = ()
     #: may object to a session that exited 0
     check: Callable[[JlinkFacts], str | None] | None = None
+    #: the same for a caller that must tell J-Link's own output from a wrapper's on stderr
+    check_output: Callable[[Spawned], str | None] | None = None
     #: the SW-DP ID the board must show, for the "never repeat on a wrong chip" rule
     expected_dpidr: str | None = None
     timeout_s: float | None = None
@@ -155,6 +157,7 @@ class _Tally:
 
     first_row: int
     seen: list[JlinkFacts] = field(default_factory=list)
+    outputs: list[Spawned] = field(default_factory=list)
     outcomes: list[Outcome] = field(default_factory=list)
     ended_at: float | None = None
     script: str | None = None
@@ -230,7 +233,8 @@ class JlinkRunner:
         """The session, with the repeats its kind allows."""
         missing = js.missing_checks(
             job.kind, probe_check=self.guard is not None, identify=job.identify is not None,
-            expected_dpidr=job.expected_dpidr is not None, check=job.check is not None)
+            expected_dpidr=job.expected_dpidr is not None,
+            check=job.check is not None or job.check_output is not None)
         if missing:
             raise ValueError(f"a {job.kind} session needs {', '.join(missing)}")
         self.started = _clock() if self.started is None else self.started
@@ -274,6 +278,7 @@ class JlinkRunner:
         tally.outcomes.append(outcome)
         if out.started:
             tally.seen.append(facts)
+            tally.outputs.append(out)
         self.probe_seen = self.probe_seen or facts.probe_opened
         step = js.next_step(
             job.kind, outcome, n, identity=identity, connects=js.connects(job.script),
@@ -362,7 +367,8 @@ class JlinkRunner:
         state = js.write_state(job.kind, tally.outcomes, read_back=read_back)
         return js.SessionResult(
             job.kind, outcome, cause, tuple(self.attempts[tally.first_row:]), self.transcript_path,
-            seen=tuple(tally.seen), write_state=state, ended_at=tally.ended_at,
+            seen=tuple(tally.seen), outputs=tuple(tally.outputs), write_state=state,
+            ended_at=tally.ended_at,
             program=self.binary.path, script=tally.script, firmware_doubt=self.firmware_doubt,
             **facts)
 
@@ -545,7 +551,11 @@ def _problem(out: Spawned, job: Job | None, facts: JlinkFacts) -> str | None:
         from tan.commands import flash_cmd as fc  # noqa: PLC0415 -- flash will import this module
 
         return fc._capture_tail(out) or f"J-Link failed ({js.exit_text(out.returncode)})"
-    return job.check(facts) if job is not None and job.check is not None else None
+    if job is None:
+        return None
+    if job.check_output is not None:
+        return job.check_output(out)
+    return job.check(facts) if job.check is not None else None
 
 
 def refusal(guard: Any) -> str:
