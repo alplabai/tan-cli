@@ -59,10 +59,38 @@ BEFORE_TARGET = "before-target"
 AFTER_TARGET = "after-target"
 
 
+#: Windows statuses in the error range that are no crash of the program: it was stopped
+#: with Ctrl-C (a retry would override the operator), or Windows could not load it at all
+#: (wrong image format, a missing DLL or entry point, a DLL that failed to start), which
+#: the next attempt cannot change.
+_WINDOWS_NOT_A_CRASH = frozenset({0xC000013A, 0xC000007B, 0xC0000135, 0xC0000139, 0xC0000142})
+#: An uncaught Microsoft C++ exception; its code is outside the NTSTATUS error range.
+_WINDOWS_CPP_EXCEPTION = 0xE06D7363
+
+
+def windows_crash_status(returncode: int) -> int | None:
+    """The NTSTATUS code of a Windows crash (tan-cli#1694), or `None`. A process that dies
+    of an unhandled exception exits with that exception's code: 0xC0000005 access
+    violation, 0xC0000374 heap corruption, 0xC0000409 stack buffer overrun and the other
+    error-severity codes 0xC0000000..0xCFFFFFFF. Some callers see it as a negative signed
+    32-bit number. No POSIX exit status is in either range."""
+    if not -(1 << 31) <= returncode < (1 << 32):
+        return None
+    status = returncode & 0xFFFFFFFF
+    if status == _WINDOWS_CPP_EXCEPTION:
+        return status
+    return status if status >> 28 == 0xC and status not in _WINDOWS_NOT_A_CRASH else None
+
+
 def crashed(returncode: int) -> bool:
-    """Whether the exit status is a signal death: `128 + N` from a shell or a wrapper
-    (rc=139 is SIGSEGV), or `-N` from `subprocess`. -1 is tan's own "never ran"."""
-    return 129 <= returncode <= 159 or -31 <= returncode <= -2
+    """Whether the exit status is a crash: a signal death, `128 + N` from a shell or a
+    wrapper (rc=139 is SIGSEGV) or `-N` from `subprocess`, or a Windows crash status
+    (`windows_crash_status`). -1 is tan's own "never ran"."""
+    return (
+        129 <= returncode <= 159
+        or -31 <= returncode <= -2
+        or windows_crash_status(returncode) is not None
+    )
 
 
 def touched_no_target(stdout: str, stderr: str = "") -> bool:
@@ -95,7 +123,7 @@ WRAPPER_ALL_CRASHED = 7
 
 
 def last_attempt_crashed(returncode: int) -> bool:
-    """JLinkExe died on a signal, or the wrapper reports all its retries did (exit 7)."""
+    """JLinkExe crashed (`crashed`), or the wrapper reports all its retries did (exit 7)."""
     return crashed(returncode) or returncode == WRAPPER_ALL_CRASHED
 
 
@@ -112,10 +140,12 @@ def crash_refusal(session: str, returncode: int, stage: str | None, attempts: in
         where = "after the session reached the target, or at a point tan cannot place"
     else:
         where = "on every one of the board-farm wrapper's own crash retries (wrapper exit 7)"
+    windows = windows_crash_status(returncode)
+    rc = returncode if windows is None else f"0x{windows:08X}"
     kept = transcript or "not saved"
     loaded = " Nothing was loaded: the load runs after this session." if before_load else ""
     return (
-        f"JLinkExe crashed{f' (rc={returncode})' if stage else ''} in the {session} "
+        f"JLinkExe crashed{f' (rc={rc})' if stage else ''} in the {session} "
         f"session {where}; "
         f"{attempts} attempt(s) made, the last one crashed. A crash says nothing about the "
         f"wiring or the probe selection.{loaded} Run again, and if it keeps crashing, try "

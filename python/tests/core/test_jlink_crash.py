@@ -91,6 +91,49 @@ def test_the_crash_refusal_names_rc_stage_and_transcript_and_gives_no_wiring_adv
     assert "wrapper exit 7" in wrapper and "rc=7" not in wrapper
 
 
+# -- Windows (tan-cli#1694) -------------------------------------------------
+
+_WINDOWS_CRASHES = [0xC0000005, 0xC0000374, 0xC0000409, 0xC000001D, 0xC00000FD, 0xC0000602,
+                    0xE06D7363]
+
+
+@pytest.mark.parametrize("status", _WINDOWS_CRASHES)
+def test_a_windows_crash_status_is_a_crash_unsigned_and_signed(status):
+    assert jc.crashed(status) and jc.crashed(status - (1 << 32))
+    assert jc.windows_crash_status(status - (1 << 32)) == status
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        0xC000013A,  # stopped with Ctrl-C
+        0xC0000135, 0xC0000139, 0xC0000142, 0xC000007B,  # Windows could not load it
+        0x40010004, 0x80000005,  # not of error severity
+        0xFFFFFFFF, 0xFFFFFFFE,  # exit(-1), exit(-2)
+        0x1C0000005,  # not a 32-bit status
+    ],
+)
+def test_other_windows_statuses_are_no_crash(status):
+    assert not jc.crashed(status)
+
+
+@pytest.mark.parametrize("rc", [0xC0000005, 0xC0000005 - (1 << 32)])
+def test_a_windows_crash_is_placed_by_the_same_strict_rule(rc):
+    """Only a transcript that proves no target command ran lets a load run again."""
+    crlf = PRE_TARGET_CRASH.replace("\n", "\r\n")
+    assert jc.crashed_before_target(PRE_TARGET_CRASH, rc) and jc.crashed_before_target(crlf, rc)
+    for stdout in (POST_TARGET_CRASH, "", PRE_TARGET_CRASH + "License(s): RDI,Fl",
+                   PRE_TARGET_CRASH + "J-Link>loadbin a.bin 0x0 noreset\n"):
+        assert not jc.crashed_before_target(stdout, rc)
+        assert jc.crash_stage(stdout, rc) == jc.AFTER_TARGET
+
+
+@pytest.mark.parametrize("rc", [0xC0000005, 0xC0000005 - (1 << 32)])
+def test_the_refusal_names_a_windows_status_in_hex(rc):
+    msg = jc.crash_refusal("preflight", rc, jc.AFTER_TARGET, 3, None, before_load=True)
+    assert "(rc=0xC0000005)" in msg
+
+
 # -- the preflight decision ------------------------------------------------
 
 

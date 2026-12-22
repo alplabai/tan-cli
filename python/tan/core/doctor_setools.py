@@ -188,7 +188,7 @@ def verdict(
     )
     d_problems = list(signing)
     if flow_d and jlink_found is False:
-        d_problems.append("no J-Link tool (JLinkExe/JLink) on PATH or in the workspace venv")
+        d_problems.append("no J-Link tool (JLinkExe/JLink) that `tan flash` would use")
     a_problems = list(signing)
     if flow_a and not se_uart:
         a_problems.append(

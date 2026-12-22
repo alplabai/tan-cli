@@ -223,7 +223,7 @@ from tan.core.atoc_replacement import (
     resident_entries,
     written_entries,
 )
-from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV, resolve_jlink
+from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV, explicit_jdk_refusal, resolve_jlink
 from tan.core.flow_d_uptime import (
     UptimeProbe,
     load_uptime_probe,
@@ -2482,6 +2482,12 @@ _NO_TRUSTED_JLINK = (
 )
 
 
+def _no_jlink_message(jlink_path: str | None) -> str:
+    """Why `resolve_jlink(jlink_path)` found nothing: the named binary is a JDK's `jlink`
+    (tan-cli#1694), or there is no trusted J-Link at all."""
+    return explicit_jdk_refusal(jlink_path) or _NO_TRUSTED_JLINK
+
+
 def _jlink_program(venv_bin: Path | None, jlink_exe: str | None = None) -> str:
     """The binary `plan_alif_mram_jlink` will pick: its own first-available
     pick over the same `_JLINK_BINARIES` and the same PATH-or-venv test."""
@@ -3186,6 +3192,12 @@ def _flash_entry_body(
         report.setdefault("jlink", {}).update(
             {"binary": jlink_exe, "binarySource": found.source if found else None}
         )
+        refusal = None if found or ctx.dry_run else explicit_jdk_refusal(ctx.jlink_path)
+        if refusal is not None:
+            # Also under --skip-missing-tools: the operator named the wrong program.
+            message = f"flash: {kind} '{entry_id}' backend '{method}': {refusal}"
+            lines.append(message)
+            return 1, entry(method, "failed", 1, message), lines
 
         def available(tool: str) -> bool:
             if tool in _JLINK_BINARIES:

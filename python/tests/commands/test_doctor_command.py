@@ -2125,7 +2125,8 @@ _ARMED = (
 def _setools_check_from_collect(tmp_path, monkeypatch, board_yaml, manifest, toolkit=None):
     monkeypatch.delenv("SETOOLS_DIR", raising=False)
     monkeypatch.delenv("SE_UART", raising=False)
-    monkeypatch.setattr(doctor_cmd, "jlink_available", lambda *a: True)
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: ("/usr/bin/JLinkExe", None))
+    monkeypatch.setattr(doctor_cmd, "jlink_banner", lambda _exe: None)
     if manifest is not None:
         (tmp_path / "build").mkdir()
         (tmp_path / "build" / "system-manifest.yaml").write_text(
@@ -2242,15 +2243,16 @@ def test_jlink_unreadable_version_fix_names_a_command_that_actually_exists():
 def test_jlink_banner_reads_the_version_from_a_real_invocation(monkeypatch):
     """The banner is what a real JLinkExe prints, unprompted, before anything
     else -- this is what `_collect` must actually parse. `-?` (the old probe
-    argv) is never passed; `-NoGui 1` IS, matching every other J-Link spawn
-    in this repo (flash_plan.py, flash_cmd.py) -- without it a GUI-capable
-    install can raise a modal dialog that `exit\\n` on stdin does not
-    dismiss."""
-    seen_argv = []
+    argv) is never passed. tan-cli#1694: started like every other session, with
+    `-NoGui 1` and a script file that switches the probe firmware update off
+    first, opens no probe and exits; stdin is closed."""
+    seen_argv, scripts = [], []
 
     def _fake_run(argv, **kwargs):
         seen_argv.append(argv)
-        assert kwargs.get("input") == "exit\n"
+        scripts.append(Path(argv[-1]).read_bytes())
+        assert kwargs["executable"] == "/usr/bin/JLinkExe"
+        assert kwargs["stdin"] is subprocess.DEVNULL and kwargs["timeout"] > 0
         return subprocess.CompletedProcess(
             argv,
             returncode=0,
@@ -2263,9 +2265,12 @@ def test_jlink_banner_reads_the_version_from_a_real_invocation(monkeypatch):
 
     monkeypatch.setattr(doctor_cmd.subprocess, "run", _fake_run)
     banner = doctor_cmd.jlink_banner("/usr/bin/JLinkExe")
-    assert seen_argv == [["/usr/bin/JLinkExe", "-NoGui", "1"]]
-    assert "-?" not in seen_argv[0]
-    assert doctor_cmd._parse_two(banner) == (9, 50)
+    assert [a[:-1] for a in seen_argv] == [
+        ["/usr/bin/JLinkExe", "-NoGui", "1", "-CommanderScript"]
+    ]
+    assert scripts == [b"exec DisableAutoUpdateFW\nexit\n"]
+    assert not Path(seen_argv[0][-1]).exists()  # the script file is removed again
+    assert doctor_cmd.banner_version(banner) == (9, 50)
 
 
 def test_jlink_banner_is_read_even_on_a_non_zero_exit(monkeypatch):
@@ -2283,7 +2288,7 @@ def test_jlink_banner_is_read_even_on_a_non_zero_exit(monkeypatch):
 
     monkeypatch.setattr(doctor_cmd.subprocess, "run", _fake_run)
     banner = doctor_cmd.jlink_banner("/usr/bin/JLinkExe")
-    assert doctor_cmd._parse_two(banner) == (9, 50)
+    assert doctor_cmd.banner_version(banner) == (9, 50)
 
 
 def test_jlink_banner_survives_a_spawn_failure(monkeypatch):
@@ -2308,9 +2313,7 @@ def test_collect_reads_the_jlink_version_from_the_banner_not_a_dash_question_fla
     """Reverting `_collect` to `_parse_two(probe([jlink_exe, "-?"]) or "")`
     must fail THIS test: it is the only coverage of the production call site,
     not just `jlink_banner`/`jlink_check` in isolation."""
-    monkeypatch.setattr(
-        doctor_cmd, "on_path", lambda name: "/usr/bin/JLinkExe" if name == "JLinkExe" else None
-    )
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: ("/usr/bin/JLinkExe", None))
     monkeypatch.setattr(
         doctor_cmd,
         "jlink_banner",
@@ -2326,12 +2329,12 @@ def test_collect_reads_the_jlink_version_from_the_banner_not_a_dash_question_fla
 
 
 def test_collect_never_spawns_jlink_banner_against_the_gdb_server_fallback(monkeypatch):
-    """`JLinkGDBServerCL` is the third fallback name in `_collect`'s lookup
-    tuple, but it never reads stdin and never quits on `jlink_banner`'s
-    `exit\\n` -- it waits for a GDB connection and holds the port for the
-    full `PROBE_TIMEOUT_S`. `_collect` must not spawn `jlink_banner` against
-    it; a call proves the timeout-holding regression, not just a wrong
+    """`JLinkGDBServerCL` is `_collect`'s fallback when there is no Commander,
+    but it runs no script -- it waits for a GDB connection and holds the port
+    for the full `PROBE_TIMEOUT_S`. `_collect` must not spawn `jlink_banner`
+    against it; a call proves the timeout-holding regression, not just a wrong
     version string."""
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: (None, None))
     monkeypatch.setattr(
         doctor_cmd,
         "on_path",
