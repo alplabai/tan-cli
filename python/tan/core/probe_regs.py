@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from tan.core import faultdecode
+from tan.core.jlink_crash import crashed, status_text
 from tan.core.probe_plan import window_refusal
 from tan.core.ram_run import _AP_CORE_FOUND, _CPUID, _MEM32_LINE, core_check_script
 
@@ -198,8 +199,9 @@ def halt_output(transcript: str) -> str:
     return "\n".join(lines[start:] if end is None else lines[start:start + 1 + end])
 
 
-#: `flash_cmd._execute`'s wording when JLinkExe never started, and when it was killed.
-SPAWN_FAILED, TIMED_OUT = "could not spawn:", "and was killed"
+#: `flash_cmd`'s wording when JLinkExe never started, and when it was killed.
+SPAWN_FAILED = ("could not spawn:", "could not write the J-Link Commander script:")
+TIMED_OUT = "and was killed"
 
 
 def crashed_before_target(transcript: str) -> bool:
@@ -208,7 +210,7 @@ def crashed_before_target(transcript: str) -> bool:
     emulator open) and no attach evidence. Decided from MISSING output, so it cannot rule
     out a target command whose output was lost; a retry is still safe, since it re-sends
     the same script. A spawn failure (JLinkExe never started) is not this, and not retried."""
-    if SPAWN_FAILED in transcript or "Script processing completed." in transcript:
+    if any(text in transcript for text in (*SPAWN_FAILED, "Script processing completed.")):
         return False
     if attach_evidence(transcript):
         return False
@@ -216,13 +218,13 @@ def crashed_before_target(transcript: str) -> bool:
 
 
 def abnormal_exit(transcript: str, returncode: int) -> str:
-    """How JLinkExe ended, in words: killed on a timeout, a crash (SIGSEGV: exit 139 or
-    -11, or the shell's `Segmentation fault`), else an abnormal exit with its code."""
+    """How JLinkExe ended, in words: killed on a timeout, a crash (`jlink_crash.crashed`,
+    or the shell's `Segmentation fault`), else an abnormal exit with its code."""
     if TIMED_OUT in transcript:
         return "timed out and was killed"
-    if returncode in (139, -11) or "Segmentation fault" in transcript:
-        return f"crashed (exit {returncode})"
-    return f"exited abnormally (exit {returncode})"
+    if crashed(returncode) or "Segmentation fault" in transcript:
+        return f"crashed (exit {status_text(returncode)})"
+    return f"exited abnormally (exit {status_text(returncode)})"
 
 
 #: What a session that ended before any target output can and cannot say.

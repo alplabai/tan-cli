@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from tan.core import jlink_crash as jc
+from tan.core import probe_regs as pr
 from tan.core import ram_preflight as rp
 from tests.core.jlink_crash_transcripts import (
     CONNECTED_BANNER,
@@ -108,6 +109,7 @@ def test_a_windows_crash_status_is_a_crash_unsigned_and_signed(status):
     [
         0xC000013A,  # stopped with Ctrl-C
         0xC0000135, 0xC0000139, 0xC0000142, 0xC000007B,  # Windows could not load it
+        0xC0000022, 0xC0000017, 0xC000012D,  # access denied, no memory
         0x40010004, 0x80000005,  # not of error severity
         0xFFFFFFFF, 0xFFFFFFFE,  # exit(-1), exit(-2)
         0x1C0000005,  # not a 32-bit status
@@ -132,6 +134,25 @@ def test_a_windows_crash_is_placed_by_the_same_strict_rule(rc):
 def test_the_refusal_names_a_windows_status_in_hex(rc):
     msg = jc.crash_refusal("preflight", rc, jc.AFTER_TARGET, 3, None, before_load=True)
     assert "(rc=0xC0000005)" in msg
+
+
+@pytest.mark.parametrize(
+    ("rc", "text"),
+    [
+        (0xC0000005, "crashed (exit 0xC0000005)"),
+        (0xC0000005 - (1 << 32), "crashed (exit 0xC0000005)"),
+        (0xC0000135, "exited abnormally (exit 0xC0000135)"),
+        (134, "crashed (exit 134)"), (-11, "crashed (exit -11)"),
+        (1, "exited abnormally (exit 1)"), (-1, "exited abnormally (exit -1)"),
+    ],
+)
+def test_probe_regs_words_an_exit_by_the_same_rule(rc, text):
+    assert pr.abnormal_exit(PRE_TARGET_CRASH, rc) == text
+
+
+def test_probe_regs_does_not_retry_a_script_that_was_never_written():
+    """JLinkExe did not start, so nothing crashed."""
+    assert not pr.crashed_before_target("\ncould not write the J-Link Commander script: no space\n")
 
 
 # -- the preflight decision ------------------------------------------------

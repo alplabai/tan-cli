@@ -197,7 +197,7 @@ def _prepare(
     exe = found.path if found is not None else None
     report["jlink"] = {"binary": exe, "binarySource": found.source if found else None}
     if exe is None:
-        return _refuse(verb, Issue("probe.failed", "error", fc._no_jlink_message(jlink_path)), report)
+        return _refuse(verb, Issue("probe.failed", "error", fc._no_jlink_message(jlink_path, project_dir)), report)
     ctx = fc._Context(
         sku="", build_root=build_root, sdk_root="", dry_run=False, skip_missing_tools=False,
         force_confirm=False, capture=True, probe_serial=probe_serial,

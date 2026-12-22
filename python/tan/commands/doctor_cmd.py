@@ -1804,6 +1804,7 @@ def jlink_check(
     device: str = JLINK_AEN_DEVICE,
     device_source: str | None = None,
     problem: str | None = None,
+    note: str = "",
 ) -> Check:
     """`jlink` -- Flow D, the day-to-day burn path (J-Link direct MRAM flash over
     SWD, ~0.16 s, no SE-UART).
@@ -1842,8 +1843,7 @@ def jlink_check(
     otherwise a user on a host where the SDK did not resolve has no way to
     tell which one they are looking at.
 
-    `problem` (`doctor_jlink.find_commander`) is why the binary `TAN_JLINK` names is
-    unusable; `tan flash` refuses it too.
+    `problem` and `note` come from `doctor_jlink.find_commander`; see `Commander` there.
     """
     requirements = (
         f"Flow D needs the `{device}` part-number device profile (NOT the "
@@ -1852,6 +1852,8 @@ def jlink_check(
     )
     if device_source is not None:
         requirements += f" Device profile resolved from: {device_source}."
+    if note:
+        requirements += f" {note}"
     if found is None or problem is not None:
         missing = (
             "SEGGER J-Link tools are neither on PATH nor in a SEGGER install folder "
@@ -1871,9 +1873,11 @@ def jlink_check(
             "warn",
             f"J-Link tools found at {found} but their version could not be read, so "
             f"the Flow D MRAM loader could not be confirmed. " + requirements,
-            "Run `JLinkExe` by hand (it prints the banner unprompted, then type "
-            "`exit`) and confirm it reports "
-            f"V{_fmt(JLINK_MIN_DLL)} or newer.",
+            "Read the version without opening a probe: write the two lines `exec "
+            "DisableAutoUpdateFW` and `exit` to a file, run `JLinkExe -NoGui 1 "
+            "-CommanderScript <file>` (`JLink.exe` on Windows) and confirm that it reports "
+            f"V{_fmt(JLINK_MIN_DLL)} or newer. Do not start it without that script: Commander "
+            "may then rewrite the probe's own software, which can destroy a clone probe.",
             scope="host",
         )
     if version < JLINK_MIN_DLL:
@@ -4358,7 +4362,7 @@ def _collect(
         "$SETOOLS_DIR" if os.environ.get("SETOOLS_DIR") else "the manifest's flash_args.setools_dir"
     )
     # The Commander `tan flash` would run for this project (tan-cli#1694).
-    commander, jlink_problem = find_commander(
+    jlink = find_commander(
         str(Path(board_yaml).parent) if board_yaml is not None else workspace_root
     )
     _add(
@@ -4367,18 +4371,18 @@ def _collect(
             os.environ.get("SE_UART"),
             sys.platform.startswith("linux"),
             flash_info.methods if flash_info is not None else None,
-            commander is not None,
+            jlink.path is not None,
             setools_source,
         )
     )
 
     # A host with only the GDB server is reported as "found, version not readable":
     # `jlink_banner` must never start it, it would hold its port until the timeout.
-    jlink_version = banner_version(jlink_banner(commander)) if commander else None
+    jlink_version = banner_version(jlink_banner(jlink.path)) if jlink.path else None
     resolved_device, device_source = jlink_flash_device(sdk_root)
     _add(jlink_check(
-        commander or on_path("JLinkGDBServerCL"), jlink_version, resolved_device, device_source,
-        jlink_problem,
+        jlink.path or on_path("JLinkGDBServerCL"), jlink_version, resolved_device, device_source,
+        jlink.problem, jlink.note,
     ))
 
     # tan-cli#294 finding 5: LAST, mirroring `assemble_doctor_report`'s own

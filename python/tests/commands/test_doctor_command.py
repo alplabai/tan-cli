@@ -40,6 +40,7 @@ from typer.testing import CliRunner
 
 from tan.cli import app
 from tan.commands import doctor_cmd
+from tan.commands.doctor_jlink import Commander
 from tan.core import artifact_provenance
 from tan.core import toolchain_provision as tp
 from tan.core.bootstrap import venv_layout, workspace_sdk_record_json
@@ -2125,7 +2126,7 @@ _ARMED = (
 def _setools_check_from_collect(tmp_path, monkeypatch, board_yaml, manifest, toolkit=None):
     monkeypatch.delenv("SETOOLS_DIR", raising=False)
     monkeypatch.delenv("SE_UART", raising=False)
-    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: ("/usr/bin/JLinkExe", None))
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander("/usr/bin/JLinkExe"))
     monkeypatch.setattr(doctor_cmd, "jlink_banner", lambda _exe: None)
     if manifest is not None:
         (tmp_path / "build").mkdir()
@@ -2313,7 +2314,7 @@ def test_collect_reads_the_jlink_version_from_the_banner_not_a_dash_question_fla
     """Reverting `_collect` to `_parse_two(probe([jlink_exe, "-?"]) or "")`
     must fail THIS test: it is the only coverage of the production call site,
     not just `jlink_banner`/`jlink_check` in isolation."""
-    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: ("/usr/bin/JLinkExe", None))
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander("/usr/bin/JLinkExe"))
     monkeypatch.setattr(
         doctor_cmd,
         "jlink_banner",
@@ -2334,7 +2335,7 @@ def test_collect_never_spawns_jlink_banner_against_the_gdb_server_fallback(monke
     for the full `PROBE_TIMEOUT_S`. `_collect` must not spawn `jlink_banner`
     against it; a call proves the timeout-holding regression, not just a wrong
     version string."""
-    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: (None, None))
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander())
     monkeypatch.setattr(
         doctor_cmd,
         "on_path",

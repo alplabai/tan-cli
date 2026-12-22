@@ -60,10 +60,13 @@ AFTER_TARGET = "after-target"
 
 
 #: Windows statuses in the error range that are no crash of the program: it was stopped
-#: with Ctrl-C (a retry would override the operator), or Windows could not load it at all
-#: (wrong image format, a missing DLL or entry point, a DLL that failed to start), which
-#: the next attempt cannot change.
-_WINDOWS_NOT_A_CRASH = frozenset({0xC000013A, 0xC000007B, 0xC0000135, 0xC0000139, 0xC0000142})
+#: with Ctrl-C (a retry would override the operator), or Windows could not start it at all:
+#: wrong image format, a missing DLL or entry point, a DLL that failed to start, access
+#: denied (0xC0000022), or no memory left (0xC0000017, 0xC000012D).
+_WINDOWS_NOT_A_CRASH = frozenset({
+    0xC000013A, 0xC000007B, 0xC0000135, 0xC0000139, 0xC0000142,
+    0xC0000022, 0xC0000017, 0xC000012D,
+})
 #: An uncaught Microsoft C++ exception; its code is outside the NTSTATUS error range.
 _WINDOWS_CPP_EXCEPTION = 0xE06D7363
 
@@ -80,6 +83,14 @@ def windows_crash_status(returncode: int) -> int | None:
     if status == _WINDOWS_CPP_EXCEPTION:
         return status
     return status if status >> 28 == 0xC and status not in _WINDOWS_NOT_A_CRASH else None
+
+
+def status_text(returncode: int) -> str:
+    """An exit status for a message: a Windows status in hex (`0xC0000005`, whether it came
+    signed or unsigned), any other as the plain number (`139`, `-11`)."""
+    if returncode > 0x7FFFFFFF or returncode < -0xFFFF:
+        return f"0x{returncode & 0xFFFFFFFF:08X}"
+    return str(returncode)
 
 
 def crashed(returncode: int) -> bool:
@@ -140,12 +151,10 @@ def crash_refusal(session: str, returncode: int, stage: str | None, attempts: in
         where = "after the session reached the target, or at a point tan cannot place"
     else:
         where = "on every one of the board-farm wrapper's own crash retries (wrapper exit 7)"
-    windows = windows_crash_status(returncode)
-    rc = returncode if windows is None else f"0x{windows:08X}"
     kept = transcript or "not saved"
     loaded = " Nothing was loaded: the load runs after this session." if before_load else ""
     return (
-        f"JLinkExe crashed{f' (rc={rc})' if stage else ''} in the {session} "
+        f"JLinkExe crashed{f' (rc={status_text(returncode)})' if stage else ''} in the {session} "
         f"session {where}; "
         f"{attempts} attempt(s) made, the last one crashed. A crash says nothing about the "
         f"wiring or the probe selection.{loaded} Run again, and if it keeps crashing, try "

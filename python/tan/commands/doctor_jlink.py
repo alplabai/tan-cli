@@ -8,9 +8,16 @@ from __future__ import annotations
 
 import os
 import re
+from typing import NamedTuple
 
 from tan.commands.flash_cmd import _spawn_jlink
-from tan.core.jlink_binary import ENV_OVERRIDE, explicit_jdk_refusal, resolve_jlink
+from tan.core.jlink_binary import (
+    ENV_OVERRIDE,
+    explicit_jdk_refusal,
+    passed_over_note,
+    resolve_jlink,
+    skipped_note,
+)
 from tan.core.probe import PROBE_TIMEOUT_S
 
 #: The two lines Commander prints first: `SEGGER J-Link Commander V9.50 (Compiled ...)`
@@ -19,17 +26,27 @@ from tan.core.probe import PROBE_TIMEOUT_S
 _VERSION_RE = re.compile(r"(?:J-Link Commander|DLL version)\s+V(\d+)\.(\d+)")
 
 
-def find_commander(project_dir: str) -> tuple[str | None, str | None]:
-    """`(path, problem)`: the Commander `tan flash` would run for the project, and, when
-    `TAN_JLINK` is set but unusable, why. tan never replaces a named binary by another one,
-    so doctor does not either."""
+class Commander(NamedTuple):
+    """`path`: the Commander `tan flash` would run for the project. `problem`: why the
+    binary `TAN_JLINK` names is unusable; tan never replaces a named binary by another one,
+    so doctor does not either. `note`: a `JLink.exe` or an install folder tan did not use
+    although it may be SEGGER's, and how to choose it."""
+
+    path: str | None = None
+    problem: str | None = None
+    note: str = ""
+
+
+def find_commander(project_dir: str) -> Commander:
     found = resolve_jlink(None, project_dir=project_dir)
+    note = skipped_note(project_dir=project_dir)
     if found is not None:
-        return found.path, None
+        return Commander(found.path, note=f"{note} {passed_over_note(found)}".strip())
     named = os.environ.get(ENV_OVERRIDE)
     if not named:
-        return None, None
-    return None, explicit_jdk_refusal(None) or f"{ENV_OVERRIDE} names {named}, which is no file."
+        return Commander(note=note)
+    missing = f"{ENV_OVERRIDE} names {named}, which is no file."
+    return Commander(problem=explicit_jdk_refusal(None) or missing)
 
 
 def jlink_banner(jlink_exe: str, timeout: int = PROBE_TIMEOUT_S) -> str | None:

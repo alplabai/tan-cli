@@ -30,11 +30,11 @@ from __future__ import annotations
 
 import glob
 import os
-import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
+from tan.core.jlink_version import folder_version, installed_version
 from tan.core.tool_lookup import resolve_tool
 
 #: The binary identities, in preference order (same as `flash_plan._JLINK_BINARIES`).
@@ -42,6 +42,9 @@ JLINK_NAMES = ("JLinkExe", "JLink")
 
 #: The environment override.
 ENV_OVERRIDE = "TAN_JLINK"
+
+#: How `JlinkBinary.source` starts for a binary from an install folder.
+_INSTALL_SOURCE = "SEGGER install"
 
 
 @dataclass(frozen=True)
@@ -55,28 +58,12 @@ class JlinkBinary:
 #: Where SEGGER's own installers put the package on macOS and on every other POSIX host.
 _POSIX_INSTALL_DIRS = {"darwin": "/Applications/SEGGER", "linux": "/opt/SEGGER"}
 
-#: `JLink_V974`, `JLink_V968a`, `JLink_V1016`, `JLink_Linux_V974_x86_64`, `JLink_V10.16`.
-_FOLDER_VERSION_RE = re.compile(r"_V(\d+)(?:\.(\d{2}))?([a-z]?)(?![a-z0-9])", re.I)
-
-
-def folder_version(name: str) -> tuple[int, str] | None:
-    """The version an install folder's name states: `JLink_V968a` -> `(968, "a")`,
-    `JLink_V1016` -> `(1016, "")`. `None` for a folder without one (`JLink`)."""
-    match = _FOLDER_VERSION_RE.search(name)
-    if match is None:
-        return None
-    number, minor, letter = match.groups()
-    return int(number) * 100 + int(minor) if minor else int(number), letter.lower()
-
-
-def _folder_key(path: str) -> tuple[int, str, bool]:
-    """Sort key of one install folder. A plain `JLink` that is a link (SEGGER's Linux and
-    macOS packages keep one) counts as the version it points to, right after the folder
-    that names that version. A plain `JLink` that is a real folder states no version, so
-    it comes last."""
-    own = folder_version(os.path.basename(path))
-    version = own or folder_version(os.path.basename(os.path.realpath(path))) or (-1, "")
-    return (*version, own is not None)
+def _folder_key(path: str, platform: str) -> tuple[int, str, bool]:
+    """Sort key of one install folder: its version (`installed_version`), and for the same
+    version the folder that names it before a plain `JLink`. A folder whose version cannot
+    be read comes last; `passed_over_note` tells the operator."""
+    number, letter = installed_version(path, platform) or (-1, "")
+    return number, letter, folder_version(os.path.basename(path)) is not None
 
 
 def _install_roots(env: Mapping[str, str], platform: str) -> list[str]:
@@ -91,7 +78,7 @@ def _install_roots(env: Mapping[str, str], platform: str) -> list[str]:
         root for parent in parents
         for root in sorted(glob.glob(os.path.join(glob.escape(parent), "JLink*")))
     ]
-    return sorted(roots, key=_folder_key, reverse=True)
+    return sorted(roots, key=lambda root: _folder_key(root, platform), reverse=True)
 
 
 def jdk_home(path: str) -> str | None:
@@ -145,20 +132,22 @@ def is_segger_commander(path: str, name: str) -> bool:
         return False
     if name == "JLinkExe" or _has_segger_library(os.path.dirname(os.path.realpath(path))):
         return True
+    return not path.lower().endswith(".exe") and _spelled_jlink(path)
+
+
+def _spelled_jlink(path: str) -> bool:
+    """Whether the file is spelled `JLink...`, as SEGGER does. PATH matching can ignore
+    case, so the spelling is read from the directory itself."""
     directory, base = os.path.split(path)
-    if base.lower().endswith(".exe"):
-        return False
-    # PATH matching can ignore case, so read the spelling from the directory itself.
     return any(
         on_disk.startswith("JLink") for on_disk in _names_in(directory)
         if on_disk.lower() == base.lower()
     )
 
 
-def _on_path(name: str, env: Mapping[str, str]) -> str | None:
-    """The first PATH entry whose `name` is SEGGER's Commander; one that is not (a JDK's
-    `jlink`) does not end the search. Each entry is looked up by `resolve_tool`, so its
-    rules (no current directory, `%PATHEXT%`) stay the only ones."""
+def _path_matches(name: str, env: Mapping[str, str]) -> Iterator[str]:
+    """What each PATH entry has under `name`, in order. Each entry is looked up by
+    `resolve_tool`, so its rules (no current directory, `%PATHEXT%`) stay the only ones."""
     path = env.get("PATH")
     if path is None:
         entries = [] if os.name == "nt" else os.get_exec_path(dict(env))
@@ -166,9 +155,14 @@ def _on_path(name: str, env: Mapping[str, str]) -> str | None:
         entries = path.split(os.pathsep)
     for entry in entries:
         found = resolve_tool(name, {**env, "PATH": entry}).resolved if entry else None
-        if found and is_segger_commander(found, name):
-            return found
-    return None
+        if found:
+            yield found
+
+
+def _on_path(name: str, env: Mapping[str, str]) -> str | None:
+    """The first PATH entry whose `name` is SEGGER's Commander; one that is not (a JDK's
+    `jlink`) does not end the search."""
+    return next((p for p in _path_matches(name, env) if is_segger_commander(p, name)), None)
 
 
 def _in_dir(directory: str, platform: str) -> str | None:
@@ -208,11 +202,60 @@ def _path_without_project(env: Mapping[str, str], project_dir: str | None) -> di
     return {**env, "PATH": os.pathsep.join(kept)}
 
 
-def explicit_jdk_refusal(cli_path: str | None, env: Mapping[str, str] | None = None) -> str | None:
-    """Why `resolve_jlink` refused the binary the operator named, when that binary is a
-    JDK's `jlink`; `None` in every other case."""
+def skipped_note(
+    cli_path: str | None = None,
+    env: Mapping[str, str] | None = None,
+    *,
+    project_dir: str | None = None,
+) -> str:
+    """Names the `JLink.exe` files on PATH that `resolve_jlink` skipped because SEGGER's
+    library is not beside them (a package manager's shim, say); "" when there is none, or
+    when the operator named a binary, so that PATH was not searched. A JDK's `jlink` and
+    other programs spelled `jlink` are not mentioned."""
     env = os.environ if env is None else env
-    value, origin = (cli_path, "--jlink") if cli_path else (env.get(ENV_OVERRIDE), ENV_OVERRIDE)
+    if cli_path or env.get(ENV_OVERRIDE):
+        return ""
+    skipped = [
+        p for p in _path_matches("JLink", _path_without_project(env, project_dir))
+        if not is_segger_commander(p, "JLink") and jdk_home(p) is None and _spelled_jlink(p)
+    ]
+    if not skipped:
+        return ""
+    return (
+        f"tan skipped {', '.join(skipped)} on PATH, because SEGGER's J-Link library is not "
+        f"beside it. If it is SEGGER's J-Link Commander, name it with --jlink or {ENV_OVERRIDE}."
+    )
+
+
+def passed_over_note(
+    found: JlinkBinary, env: Mapping[str, str] | None = None, *, platform: str | None = None
+) -> str:
+    """Names the install folders with a Commander whose version tan cannot read, when
+    another folder was used instead; else ""."""
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    if not found.source.startswith(_INSTALL_SOURCE):
+        return ""
+    passed = [
+        root for root in _install_roots(env, platform)
+        if root != os.path.dirname(found.path) and _in_dir(root, platform)
+        and installed_version(root, platform) is None
+    ]
+    if not passed:
+        return ""
+    return (
+        f"tan passed over {', '.join(passed)}, because it cannot read which J-Link version is "
+        f"in there. To use it, set {ENV_OVERRIDE} to the J-Link Commander in that folder."
+    )
+
+
+def explicit_jdk_refusal(
+    cli_path: str | None, env: Mapping[str, str] | None = None, *, origin: str = "--jlink"
+) -> str | None:
+    """Why `resolve_jlink` refused the binary the operator named, when that binary is a
+    JDK's `jlink`; `None` in every other case. `origin` is where `cli_path` came from."""
+    env = os.environ if env is None else env
+    value, origin = (cli_path, origin) if cli_path else (env.get(ENV_OVERRIDE), ENV_OVERRIDE)
     if not value or not os.path.isfile(value):
         return None
     home = jdk_home(value)
@@ -221,7 +264,7 @@ def explicit_jdk_refusal(cli_path: str | None, env: Mapping[str, str] | None = N
     return (
         f"{origin} names {value}, which is the `jlink` linker of the Java JDK in {home}, not "
         f"SEGGER's J-Link Commander. tan did not start it. Point {origin} at SEGGER's JLinkExe "
-        "(JLink.exe on Windows), or leave it out and tan looks for it."
+        "(JLink.exe on Windows) or at a wrapper for it."
     )
 
 
@@ -252,5 +295,5 @@ def resolve_jlink(
     for root in _install_roots(env, platform):
         found = _in_dir(root, platform)
         if found:
-            return JlinkBinary(found, f"SEGGER install {root}")
+            return JlinkBinary(found, f"{_INSTALL_SOURCE} {root}")
     return None

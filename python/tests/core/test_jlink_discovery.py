@@ -195,6 +195,57 @@ def test_an_unversioned_symlink_counts_as_the_version_it_points_to(tmp_path, mon
     ]
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize(
+    ("numbers", "order"),
+    [("10.16.0", ["JLink", "JLink_V974"]), ("9.74.1", ["JLink", "JLink_V974"]),
+     ("9.50.0", ["JLink_V974", "JLink"])],
+)
+def test_a_real_jlink_folder_counts_as_the_version_of_its_library(
+    tmp_path, monkeypatch, platform, numbers, order
+):
+    """The names SEGGER ships on Linux: `libjlinkarm.so.9.74.0` and two shorter links."""
+    monkeypatch.setitem(jb._POSIX_INSTALL_DIRS, platform, str(tmp_path))
+    (tmp_path / "JLink_V974").mkdir()
+    _file(tmp_path / "JLink" / "libjlinkarm.so")
+    _file(tmp_path / "JLink" / "libjlinkarm.so.9")
+    _file(tmp_path / "JLink" / f"libjlinkarm.so.{numbers}")
+    assert _names(_INSTALL_ROOTS({}, platform)) == order
+
+
+@pytest.mark.parametrize("states", ["JLink.exe", "JLink_x64.dll", "JLinkARM.dll"])
+def test_a_real_jlink_folder_counts_as_the_version_of_its_windows_files(
+    tmp_path, monkeypatch, states
+):
+    from tan.core import jlink_version
+
+    segger = tmp_path / "PF" / "SEGGER"
+    (segger / "JLink_V974").mkdir(parents=True)
+    _file(segger / "JLink" / states)
+    monkeypatch.setattr(
+        jlink_version, "windows_file_version",
+        lambda path: (10, 16, 0) if os.path.basename(path) == states and os.path.isfile(path)
+        else None,
+    )
+    env = {"ProgramFiles": str(tmp_path / "PF")}
+    assert _names(_INSTALL_ROOTS(env, "win32")) == ["JLink", "JLink_V974"]
+    # A file that states no version (0.0.0) leaves the folder last.
+    monkeypatch.setattr(jlink_version, "windows_file_version", lambda path: (0, 0, 0))
+    assert _names(_INSTALL_ROOTS(env, "win32")) == ["JLink_V974", "JLink"]
+
+
+@windows_only
+def test_the_version_resource_of_a_real_windows_file_is_read(tmp_path):
+    import sys
+
+    from tan.core.jlink_version import windows_file_version
+
+    python = os.path.join(sys.base_prefix, "python.exe")
+    assert windows_file_version(python)[:2] == sys.version_info[:2]
+    assert windows_file_version(_file(tmp_path / "JLink.exe")) is None
+    assert windows_file_version(str(tmp_path / "missing.exe")) is None
+
+
 @pytest.mark.parametrize(
     ("name", "version"),
     [("JLink_V974", (974, "")), ("JLink_V968a", (968, "a")), ("JLink_V1016", (1016, "")),

@@ -281,14 +281,22 @@ in the same way. The first match wins:
 3. `PATH`: `JLinkExe` first, then `JLink`.
 4. The SEGGER install folders, newest version first (`JLink_V1016` before
    `JLink_V974`, `JLink_V968a` before `JLink_V968`): `Program Files\SEGGER`,
-   `/Applications/SEGGER` or `/opt/SEGGER`. A folder without a version in its name
-   (`JLink`) comes last, unless it is a link to a versioned one.
+   `/Applications/SEGGER` or `/opt/SEGGER`. For a folder without a version in its name
+   (`JLink`), tan reads the version from the files in it: the version information of
+   `JLink.exe` or SEGGER's DLL on Windows, the name of SEGGER's library
+   (`libjlinkarm.so.9.74.0`) elsewhere. When that fails, the folder comes last, and
+   `tan doctor` says that it was passed over. Set `TAN_JLINK` to use it.
 
 A Java JDK ships a program with the same name on Windows, `jlink.exe`. tan never uses
 it: on `PATH` it is skipped and the search goes on, and with `--jlink` or `TAN_JLINK`
-the command stops with a message that names the JDK. A `JLink` on `PATH` counts as
-SEGGER's when SEGGER's library is in the same folder. A wrapper script on `PATH` is
-accepted when it is named `JLinkExe`, or `JLink` in exactly this spelling.
+the command stops with a message that names the JDK. `tan flash` then fails even with
+`--skip-missing-tools`: the tool is not missing, the wrong one was named.
+
+A `JLink` on `PATH` counts as SEGGER's when SEGGER's library is in the same folder. A
+`JLink.exe` without it, such as a package manager's shim, is skipped. `tan doctor` and
+the "no J-Link binary found" message name it; use `--jlink` or `TAN_JLINK` to run it
+anyway. A wrapper script on `PATH` is accepted when it is named `JLinkExe`, or `JLink`
+in exactly this spelling.
 
 `tan doctor` starts Commander only to read its version. It switches the automatic probe
 firmware update off first and opens no probe.
