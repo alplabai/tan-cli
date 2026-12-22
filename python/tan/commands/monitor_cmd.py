@@ -537,11 +537,12 @@ def _run_on_found_port(
     if capture_opts is None:
         from tan.commands import monitor_session  # noqa: PLC0415 (it imports this module)
 
-        if not monitor_session._stdin_is_tty():
+        if not monitor_session._stdin_is_console():
             raise MonitorError(
                 "monitor.no-tty",
-                "the interactive console needs a terminal on stdin.\nRun it in a terminal, or "
-                "record without one, for example `tan monitor --capture --duration 30`.",
+                f"tan found {found.label()}, but the interactive console needs a terminal on "
+                "stdin.\nRun the same command in a terminal, or record without one, for example "
+                "`tan monitor --capture --duration 30`.",
                 ExitCode.RUNTIME_FAILURE,
                 {"schemaVersion": DATA_SCHEMA_VERSION, "port": found.device, "baud": baud},
             )

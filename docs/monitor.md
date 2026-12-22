@@ -30,13 +30,15 @@ description. It never asks a question.
 | Only ports without USB data (`COM1`, `/dev/ttyS0`, Bluetooth) | Lists them and stops |
 | None | Says so and stops |
 
-Every stop is `monitor.no-port` (exit 1) and says what to do next. If your
+Every stop is `monitor.no-port` (exit 1), with one exception below, and says what
+to do next. If your
 Linux user may not open the only USB port, tan says so before opening it and
 names the group to join.
 
-The interactive console needs a terminal. In a script or a CI job, plain
-`tan monitor` without `--port` therefore stops with `monitor.no-tty` (exit 1) and
-opens nothing; use `--capture` there.
+The exception: the interactive console needs a terminal. If tan found exactly one
+usable port but there is no terminal, as in a script or a CI job, plain
+`tan monitor` stops with `monitor.no-tty` (exit 1), names the port and opens
+nothing. Use `--capture` there.
 
 One USB chip can carry several UARTs of the same board. Neither tan nor the
 alp-sdk metadata records which one is the application console, so tan lists them
@@ -47,8 +49,9 @@ prints.
 
 For that reason `--send` (with `--send-after`, `--send-on`, `--send-gap`) and
 `--break-uboot` always need `--port`, even with exactly one port. Without it tan
-opens nothing and names the `--port` to add. It never repeats your `--send`
-values, because they can be passwords and logs keep the output. Plain
+opens nothing and names the `--port` to add. tan's own messages never repeat your
+`--send` values, because they can be passwords and logs keep the output. If the
+board echoes its input, though, the echo is part of the capture and its log. Plain
 `tan monitor`, `--capture`, `--until` and `--reopen-at` use the only port: they
 send no data of their own. In the plain console, only the keys you press are sent.
 

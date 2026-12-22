@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 import typer
@@ -23,6 +25,7 @@ app.command("monitor")(monitor)
 runner = CliRunner()
 
 CAPTURE = ["--format", "json", "--capture", "--duration", "0.1"]
+PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])
 REAL_CAN_OPEN = monitor_cmd._can_open  # the `host` fixture replaces it
 
 
@@ -71,7 +74,7 @@ def host(monkeypatch):
             lambda port, baud, capture=False: opened.append(port) or FakePort(),
         )
         monkeypatch.setattr(monitor_cmd, "_can_open", lambda device: True)
-        monkeypatch.setattr(monitor_session, "_stdin_is_tty", lambda: True)
+        monkeypatch.setattr(monitor_session, "_stdin_is_console", lambda: True)
         return opened
 
     monkeypatch.delenv(monitor_cmd._TEST_PORTS_ENV, raising=False)
@@ -181,20 +184,70 @@ def test_no_refusal_repeats_what_the_user_wanted_to_send(host, monkeypatch, port
 
 def test_the_console_without_a_terminal_opens_no_port_tan_chose(host, monkeypatch):
     opened = host(BOARD)
-    monkeypatch.setattr(monitor_session, "_stdin_is_tty", lambda: False)
+    monkeypatch.setattr(monitor_session, "_stdin_is_console", lambda: False)
     with pytest.raises(MonitorError) as refused:
         monitor_cmd._run_monitor(None, 115200, False)
     assert refused.value.code == "monitor.no-tty"
     result = runner.invoke(app, [])
     assert result.exit_code == 1 and opened == []
     assert "monitor: using" not in result.stderr
+    assert "/dev/ttyUSB0 (USB UART, USB 0403:6015, location 3-4)" in result.stderr
     assert "needs a terminal" in result.stderr
     assert "`tan monitor --capture --duration 30`" in result.stderr
 
 
+def test_a_null_stdin_is_no_terminal_in_a_real_process(tmp_path):
+    """Windows calls `NUL` a terminal (`isatty()` is true), so a CI job with no
+    stdin would hang in the console. The child sees one fake USB port."""
+    tools = tmp_path / "serial" / "tools"
+    tools.mkdir(parents=True)
+    (tmp_path / "serial" / "__init__.py").touch()
+    (tools / "__init__.py").touch()
+    (tools / "list_ports.py").write_text(
+        "from types import SimpleNamespace as P\n"
+        "def comports():\n"
+        "    return [P(device='tan-test-port', description='USB UART', vid=1027, pid=24597,"
+        " location=None)]\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), PACKAGE_ROOT])}
+    env.pop(monitor_cmd._TEST_PORTS_ENV, None)
+    child = subprocess.run(
+        [sys.executable, "-m", "tan", "monitor"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=60,
+    )
+    assert child.returncode == 1, child.stderr
+    assert "tan-test-port" in child.stderr and "needs a terminal" in child.stderr
+    assert "monitor: using" not in child.stderr
+
+
+def test_a_real_terminal_is_recognised_in_a_real_process():
+    code = (
+        "import sys; from tan.commands.monitor_session import _stdin_is_console as c; "
+        "sys.exit(7 if c() else 8)"
+    )
+    argv = [sys.executable, "-c", code]
+    env = {**os.environ, "PYTHONPATH": PACKAGE_ROOT}
+    if sys.platform == "win32":
+        hidden = subprocess.STARTUPINFO()
+        hidden.dwFlags |= subprocess.STARTF_USESHOWWINDOW  # its default is SW_HIDE
+        child = subprocess.run(
+            argv, env=env, timeout=60, startupinfo=hidden,
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+    else:
+        master, slave = os.openpty()
+        try:
+            child = subprocess.run(argv, env=env, timeout=60, stdin=slave)
+        finally:
+            os.close(master)
+            os.close(slave)
+    assert child.returncode == 7
+
+
 def test_without_a_terminal_capture_and_an_explicit_port_still_work(host, monkeypatch):
     opened = host(BOARD)
-    monkeypatch.setattr(monitor_session, "_stdin_is_tty", lambda: False)
+    monkeypatch.setattr(monitor_session, "_stdin_is_console", lambda: False)
     assert runner.invoke(app, CAPTURE).exit_code == 0
     assert runner.invoke(app, ["--port", "/dev/ttyUSB0"]).exit_code == 0
     assert opened == ["/dev/ttyUSB0", "/dev/ttyUSB0"]

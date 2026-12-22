@@ -32,7 +32,8 @@ def _regex(text: str, flag: str) -> re.Pattern[str]:
     try:
         return re.compile(text)
     except re.error as err:
-        raise ValueError(f"{flag} is not a valid regex: {err}") from err
+        # `err` itself can quote part of the pattern, which may be private.
+        raise ValueError(f"{flag} is not a valid regex: error at position {err.pos}") from err
 
 
 def _check(capture, sends, send_after, send_on, send_gap, reopen_at, on) -> None:
