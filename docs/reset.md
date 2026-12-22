@@ -50,8 +50,13 @@ written, erased or flashed. A test holds the generated script to that verb list.
   `Script processing completed.` and none of `FAILED`, `Cannot connect`,
   `Could not open` in the output; otherwise `reset.failed` (exit 1).
 * The pulse is sent at most once: tan never repeats the pulse session, whatever happened to
-  it. The `ShowEmuList` check before it only reads and is tried up to 3 times. After 180 s tan
-  stops J-Link with every program it started (tan-cli#1693).
+  it. When it fails, the message says whether a reset command was seen in the output. The
+  `ShowEmuList` check before it only reads and is tried up to 3 times (`probe.jlink-retried`). When it
+  lists no probe, no pulse is sent. After 180 s tan stops J-Link with every program it started
+  (tan-cli#1693).
+* A board without power (target voltage below 1.0 V) is `reset.failed`, although J-Link succeeds.
+* When the session names another probe than the checked one (its `S/N:` line), the result is
+  `flash.probe-verify-failed`, and the pulse may have reached the wrong board.
 * `data.connection` has the `cause` of a failure, every attempt and the path of the J-Link
   transcript (`$XDG_CACHE_HOME/tan/probe-logs/reset-<ts>.log`, else below `~/.cache`). See
   "Retries, time limits and `data.connection`" in [setools.md](setools.md).
