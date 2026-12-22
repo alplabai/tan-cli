@@ -394,9 +394,11 @@ failures.
 
 ### The boot list in memory (tan-cli#1696)
 
-**No command uses this yet.** `tan flash` still asks for the acknowledgement above.
-tan has the code to decode the list from memory bytes (`tan/core/atoc_table.py`) and
-to decide whether a write would lose a program (`tan/core/atoc_decision.py`).
+[`tan probe boot-list`](#tan-probe-boot-list-which-programs-a-board-starts-tan-cli1696)
+reads the list from a board and shows it. **`tan flash` does not use it yet** and still
+asks for the acknowledgement above. The code decodes the list from memory bytes
+(`tan/core/atoc_table.py`) and can decide whether a write would lose a program
+(`tan/core/atoc_decision.py`).
 
 There is no vendor specification of the layout in our repositories. All of this was
 **observed**, in packages signed by `app-gen-toc` SE_FW_1.110.00 with one setting
@@ -788,7 +790,7 @@ probe-selection refusal reuses `flash.probe-ambiguous` / `-not-found` /
 
 **A `connect` can reset the target (tan-cli#1606).** When J-Link fails to attach a CPU it
 falls back on its own to connect under reset, which pulses nRESET and resets the board. So the default
-`identify` attaches no CPU at all; `identify --attach`, `read` and `dump` do, and a transcript that
+`identify` attaches no CPU at all; `identify --attach`, `read`, `dump` and `boot-list` do, and a transcript that
 shows the fallback is reported as the `probe.connect-under-reset` warning.
 
 ```sh
@@ -898,6 +900,80 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
   included ahead of the session it guarded (tan-cli#1606), is written to
   `<build_root>/flash-logs/probe-<verb>-<ts>.log` (`$XDG_CACHE_HOME/tan/probe-logs`, else
   `~/.cache/tan/probe-logs`, when there is no build root; the oldest are pruned) and reported as `transcriptPath`. Temp scripts are `tan-probe-*.jlink`.
+
+## `tan probe boot-list`: which programs a board starts (tan-cli#1696)
+
+```sh
+tan probe boot-list [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH] [--build-root DIR] [--sdk-root DIR]
+```
+
+It reads the boot list (ATOC) of an E1M-AEN board from its MRAM and prints one line for each
+entry. With one board connected no option is needed. It writes, halts and starts nothing.
+
+```
+DEVICE: device configuration, not a program, stored at 0x8057FE50 (312 bytes)
+ALP-HE: core M55_HE, stored at 0x80010000 (171292 bytes), runs from there, starts at boot
+The boot list names 1 program to start at boot: ALP-HE.
+All signed entries have the same key certificates. Not checked: the signatures, the rest of the certificates, the stored bytes of ALP-HE. So the board can still refuse to start a program.
+```
+
+**It can reset the board.** The memory can only be read with `connect`, which attaches a CPU. A
+running program keeps running then. But when J-Link finds no core, for example because both M55
+cores are off on a board that runs only Linux, it connects under reset: the board starts again and
+a running Linux is cut off. tan reports that as `probe.connect-under-reset`. The first session has
+no `connect`, so a board with another chip ID is never touched.
+
+* **Sessions.** Three J-Link sessions, each after the usual check of the probe: the chip ID (no
+  `connect`); the last 16 bytes of the region, which say where the package starts; then the package
+  and the 16 bytes again. The chip ID is checked in each session. When the 16 bytes are not the same
+  every time, the result is "could not be read reliably". Retries, time limits and `data.connection`
+  are [those of `read`](#retries-time-limits-and-dataconnection-tan-cli1693).
+* **Memory.** The package can start far below the `atoc` row: 475312 bytes were seen. Its start and
+  size must end exactly at the end of the MRAM; other values are not read, and then tan reads only the
+  `atoc` row (32 KiB) to say what is wrong. tan reads the whole package, not only the entries,
+  because the certificates, which hold the addresses, are spread over it.
+* **Which region.** From the alp-sdk metadata of the module that the build names. Without a build tan
+  takes all E1M-AEN modules of the metadata, which must have the same region. No usable metadata is
+  `probe.part-unresolved`, a build for another board is `probe.board-unsupported` (both exit 2, no
+  J-Link is started), and another chip ID is `probe.dpidr-mismatch`.
+
+| `bootList.state` | Exit code | Issue |
+|---|---|---|
+| `ok`: tan found no damage in what it checked | 0 | none |
+| `empty`: the whole `atoc` row is `0x00` or `0xFF` | 0 | none |
+| `damaged` | 1 | `probe.boot-list-damaged` |
+| `unknown-format`: a value tan has not seen | 1 | `probe.boot-list-unknown-format` |
+| `unreadable` | 1 | `probe.read-failed`, or the code of the failed session or chip ID check |
+
+`data.bootList` has `state`, `reason` (`null` for `ok`), `region`, `packageAddress`, `packageSize`,
+`signaturesChecked` (always `false`) and `entries`. A damaged list has entries only when the damage is
+in a certificate or a stored program. `bootList` is absent when tan refused before the first session.
+Each entry has:
+
+* `name`, at most 8 characters: a longer name is cut in the list. `kind`: `program`,
+  `device-configuration` or `unknown`. `core`: `null` when the list does not name one. `version`, `flags`.
+* `start`: `boot`; `deferred` (another program starts it later); `load-only`; `none` (the list only
+  says where it is stored; a boot loader can start it, as with a Linux image). A program that was
+  disabled when the package was signed is not in the list at all.
+* `address` and `size` of the stored program, `compressed`, `encrypted`, `runsInPlace`.
+* `loadAddressSecureEnclave`: where the program is copied to, **as the secure enclave sees the
+  memory**. The M55 cores and J-Link use other addresses for the same memory. `null` when it runs in place.
+* `imageCheck`: `match` or `mismatch` with the signed SHA-256, or `not-checked` for a program outside
+  the bytes tan read, a compressed or an encrypted one.
+* `keyCertificates`: `same` or `different` compared with most signed entries, `none` for an unsigned
+  entry, `not-compared` when it is the only signed one.
+
+**A list without a finding can still be damaged.** Its checksum covers only the header and the
+entries. A board with 150 wrong bytes in the certificates of one entry had a right checksum, and both
+M55 cores stayed off. So tan makes two more checks, and each finding is `damaged` with the name of the
+entry: the key certificates must be the same in all signed entries, and the stored bytes that tan read
+must have the signed SHA-256. The first rule was observed, in 53 packages and dumps with two or more
+signed entries. All of those were signed with one pair of keys, so tan would also call a package
+damaged that was signed with different keys for each entry. Damage in the rest of a certificate
+is not seen, and tan does not check signatures. The output says what the list names, not what the
+board did start.
+
+The tests use a fake J-Link. The command has not been run on a board yet.
 
 ## `tan probe regs`: halt, read the core and fault registers, resume (tan-cli#1642)
 
@@ -1015,7 +1091,7 @@ the result. The other ways of `tan flash` still have their own and move over lat
 | | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
 | `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
 | | | a hang proven to be before the target | 2 | |
-| `read` | `read`, `dump`, the core check, both sessions of `regs` that attach, the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
+| `read` | `read`, `dump`, both reads of `boot-list`, the core check, both sessions of `regs` that attach, the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
 | `ram-load` | the load of `flash --ram` | the same as `attach` | 3 or 2 | 900 s, or more for a longer `--wait` with `--watch` or a hold |
 | `reset` | the pulse of `tan reset` | never | 1 | 180 s and the length of the pulse |
 
