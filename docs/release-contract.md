@@ -500,6 +500,21 @@ time "$d2/tan/tan" --version
 first-launch time of the signed+notarized asset against the ad-hoc one; the
 issue closes only once that measurement exists.
 
+## The board repeat test must pass BEFORE every tan tag
+
+**Required for every tag, pre-releases included (tan-cli#1693).** Tests without a board cannot
+show that connecting to one is reliable. Before you push the tag:
+
+1. Install `tan` from the commit you will tag. `tan --version` must print the version to release.
+2. Run the full [board repeat test](board-repeat-test.md) (300 connections, 50 RAM runs,
+   20 flashes) **on Linux and on Windows**, each with one real board. macOS is untested.
+3. Both runs must end with exit code 0, and both summaries must say "Counts: the full release
+   test". Exit code 2 is not a pass.
+4. Post both `summary.md` files in the release issue or pull request. Do not post `results.json`.
+
+If a change to `python/tan/` lands after the test, run it again. No workflow checks this step: the
+test needs a board, and the release workflow starts only after the tag is pushed.
+
 ## alp-sdk must be released BEFORE (or with) the tan tag that requires it
 
 **Check this before every tag.** `tan/planner/` is a hash-audited mirror of

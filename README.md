@@ -93,6 +93,7 @@ firmware. See [docs/commands.md](docs/commands.md#alp-platform-releases).
 - [How tan fits with alp-sdk](docs/architecture.md)
 - [Development and contributing](docs/development.md)
 - [Release assets and verification](docs/release-contract.md)
+- [The board repeat test before a release](docs/board-repeat-test.md)
 - [SETOOLS setup](docs/setools.md), [roadmap](docs/ROADMAP.md), [changelog](CHANGELOG.md)
 
 Licensed under [Apache-2.0](LICENSE).
