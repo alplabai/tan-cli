@@ -199,10 +199,10 @@ def test_changed_user_defines_wipe_the_slice_and_name_the_keys(world):
     assert not marker.exists() and "build.configure-cache-reset" in _codes(env)
     assert any("SHIELD" in i["message"] for i in env["issues"] if i["code"] == "build.configure-cache-reset")
     marker.write_text("x")
-    # removed -> wipe, and no -U anywhere
+    # removed -> wipe, and no -U but the module-list one every build carries (tan-cli#1656)
     env = envelope_of(_run(world))
     assert not marker.exists() and "build.configure-cache-reset" in _codes(env)
-    assert not any(a.startswith("-U") for a in _west_argv(world))
+    assert [a for a in _west_argv(world) if a.startswith("-U")] == ["-UZEPHYR_EXTRA_MODULES"]
     assert _stamp(world).read_text() == ""
     marker.write_text("x")
     # added -> wipe
@@ -264,7 +264,8 @@ def test_user_conf_file_survives_a_configure_cache_reset(world):
     argv = _west_argv(world)
     assert "build.configure-cache-reset" in [i["code"] for i in env["issues"]]
     assert argv.index("-UCONF_FILE") < argv.index("-DCONF_FILE=prod.conf")
-    assert argv.index("-UDTC_OVERLAY_FILE") < argv.index("--") + 3
+    # Only the module-list pair (tan-cli#1656) comes before the resets.
+    assert argv.index("-UDTC_OVERLAY_FILE") < argv.index("--") + 5
 
 
 def test_insert_after_dashdash_and_sysbuild_appends():
