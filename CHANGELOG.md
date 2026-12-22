@@ -18,6 +18,10 @@ with a warning (#1664).*
 
 - **tan's planner and parity pins move to alp-sdk `v0.19.0-rc2`.** The documentation links in the projects `tan init` creates now point to that release. The planner, the toolchain lock and the bootstrap manifest needed no change (#1688).
 
+### Fixed
+
+- **`tan flash --ram` works with J-Link V10.16.** It reported `flash.ram-failed` with `go was rejected` although the image was running, because newer J-Link versions print a plain `OK` line after `go`. tan now accepts J-Link's success line after `setpc` and `go`; any other line is still a rejection (#1695).
+
 ## [0.9.0-rc3] — 2026-12-22 (tagged, never published)
 
 *A **pre-release**: `install.sh`/`install.ps1` and the VS Code extension keep

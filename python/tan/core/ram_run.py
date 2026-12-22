@@ -516,6 +516,9 @@ def _window(transcript: str, echo: str) -> str | None:
 
 #: J-Link's line for a `loadbin` whose write failed.
 WRITE_FAILED = "Writing target memory failed"
+#: The success line newer J-Link versions print after a command (V10.16: `OK` after `halt`
+#: and `go`, `OK (returned: 0)` after `exec`). V9.74 prints nothing there.
+_COMMAND_OK = re.compile(r"OK(?: \(returned: 0\))?")
 
 
 def check_session(transcript: str, *, loadbin: bool) -> str | None:
@@ -527,7 +530,8 @@ def check_session(transcript: str, *, loadbin: bool) -> str | None:
 
     For the LOAD session (`loadbin=True`) the transcript must PROVE the load: the
     `loadbin` echo with an `O.K.` after it, a `setpc` echo with nothing but blank
-    lines after it, and a `go` echo with at most the memory-map banner after it. A
+    lines or J-Link's `OK` after it, and a `go` echo with at most the memory-map
+    banner and that `OK` after it. A
     transcript without those echoes cannot confirm the load (a STALE image already in
     ITCM could boot and pass for this run's). `None` when the transcript is clean."""
     for marker in _CONNECT_FAILURES:
@@ -564,20 +568,21 @@ def start_problem(transcript: str) -> str | None:
         return f"loadbin reported `{WRITE_FAILED}`"  # even next to an `O.K.`
     if load is None or "O.K." not in load.split():
         return "loadbin did not report 'O.K.' -- refusing to treat this as a fresh load"
-    bad = _window(transcript, echoes["setpc"])
-    if bad and bad.strip():
+    bad = _window(transcript, echoes["setpc"]) or ""
+    if any(ln.strip() and not _COMMAND_OK.fullmatch(ln.strip()) for ln in bad.splitlines()):
         return f"setpc was rejected: {bad.strip()}"
     go = _window(transcript, echoes["go"]) or ""
     if any(
         ln.strip()
         and ln.strip() != "Script processing completed."
+        and not _COMMAND_OK.fullmatch(ln.strip())
         and not re.fullmatch(r"Memory map '.*' is active", ln.strip())
         for ln in go.splitlines()
     ):
         return f"go was rejected: {go.strip()}"
     # The echo alone does not prove a start: J-Link can be killed right after printing it.
     after = re.split(r"^J-Link>go\s*$", transcript, maxsplit=1, flags=re.MULTILINE)[-1]
-    if not re.search(r"^(?:J-Link>|Memory map '.*' is active)", after, re.MULTILINE):
+    if not re.search(r"^(?:J-Link>|Memory map '.*' is active|OK\s*$)", after, re.MULTILINE):
         return "J-Link printed nothing after `go`, so the start is not proven"
     return None
 
