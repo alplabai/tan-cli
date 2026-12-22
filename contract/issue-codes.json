@@ -4178,7 +4178,7 @@
       "status": "reserved",
       "severity": "warning",
       "consumer": "none",
-      "emittedBy": "python/tan/commands/probe_cmd.py, python/tan/commands/reset_cmd.py",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
       "note": "tan-cli#1693: in a session or probe check of `tan probe` or `tan reset`, J-Link answered `exec DisableAutoUpdateFW` with `(returned: N)`, N other than 0, and the answer is not a known refusal (that one is cause `firmware-block-failed`). tan does not know what it means, so it cannot confirm that the probe's firmware is protected from an update. Raised once for a command. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
@@ -4186,7 +4186,7 @@
       "status": "reserved",
       "severity": "warning",
       "consumer": "none",
-      "emittedBy": "python/tan/commands/probe_cmd.py, python/tan/commands/reset_cmd.py",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
       "note": "tan-cli#1693: a J-Link session of `tan probe` or `tan reset` succeeded, but a program it started may still run and hold the probe, and tan could not stop it. tan starts no further J-Link in that command: a later session is `flash.probe-verify-failed` with `data.connection.cause` `jlink-not-stopped`. Never changes the exit code by itself. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
@@ -4194,7 +4194,7 @@
       "status": "reserved",
       "severity": "info",
       "consumer": "none",
-      "emittedBy": "python/tan/commands/probe_cmd.py, python/tan/commands/reset_cmd.py",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
       "note": "tan-cli#1642 bench re-check, tan-cli#1693: a JLinkExe session of `tan probe`, or the probe check before a session of `tan probe` or `tan reset`, was repeated: up to 3 tries after a crash, 2 after a time limit, a lost probe or one that J-Link could not open. A session that sends `connect` is repeated only after a crash proven to have ended before the target. Also raised for repeats a J-Link wrapper made by itself (exit 7, or several J-Link starts in one output). Every attempt of tan is in the transcript and in `data.connection.attempts`. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
