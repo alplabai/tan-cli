@@ -9,10 +9,6 @@
       "_boot_target_is_single_slot"
     ],
     [
-      75,
-      "emit_tfm_sysbuild_conf"
-    ],
-    [
       115,
       "emit_sysbuild_conf"
     ]

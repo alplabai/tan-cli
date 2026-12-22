@@ -117,6 +117,17 @@ def envelope_of(proc):
         ) from err
 
 
+def assert_built_but_no_manifest(proc, env):
+    """tan-cli#1664: a scratch plan resolves no alp-sdk checkout, so every
+    slice can build and the build still fails, on the `system-manifest.yaml`
+    write alone. Pins that the manifest error is the ONLY error, so a test
+    about something else keeps proving that the rest of the build was fine."""
+    assert proc.returncode == 1, env
+    assert env["ok"] is False and env["exitCode"] == 1, env
+    errors = [i["code"] for i in env["issues"] if i["severity"] == "error"]
+    assert errors == ["build.manifest-write-failed"], env["issues"]
+
+
 def write_plan(directory: Path, plan: dict) -> Path:
     path = directory / "plan.json"
     path.write_text(json.dumps(plan), encoding="utf-8", newline="")
@@ -235,10 +246,8 @@ def test_a_two_slice_plan_reports_one_executed_and_one_skipped(project):
     )
 
     env = envelope_of(proc)
-    assert proc.returncode == 0, env
     assert env["command"] == "build"
-    assert env["ok"] is True
-    assert env["exitCode"] == 0
+    assert_built_but_no_manifest(proc, env)
 
     slices = env["data"]["slices"]
     assert [s["coreId"] for s in slices] == ["aaa_probe", "zzz_nocmd"]
@@ -316,7 +325,7 @@ def test_resolved_tool_is_reported_in_json_but_not_in_text_on_success(
     plan = write_plan(project, _one_slice_plan(tool_name))
     proc = run_tan("build", "--plan-from", str(plan), "--execute", "--format", "json", cwd=project)
     env = envelope_of(proc)
-    assert proc.returncode == 0, env
+    assert_built_but_no_manifest(proc, env)
     slice_ = env["data"]["slices"][0]
     assert slice_["status"] == "ok"
     assert "reason" not in slice_
@@ -359,7 +368,7 @@ def test_every_artefact_is_on_disk_before_the_first_slice_is_spawned(project):
     )
 
     env = envelope_of(proc)
-    assert proc.returncode == 0, env
+    assert_built_but_no_manifest(proc, env)
     assert env["data"]["slices"][0]["status"] == "ok", env
 
     # The probe's own report, proving it actually looked rather than passing
@@ -589,9 +598,10 @@ def test_a_wholly_skipped_build_refuses_not_reports_success(project):
 def test_a_partial_build_where_only_some_slices_are_skipped_still_reports_ok(project):
     """A build where one slice's tool is present and runs while another
     names a tool missing from the host must NOT need a flag: at least one
-    slice built, so this stays `ok: true` -- but the skipped slice(s) still
+    slice built, so the slices raise no error -- but the skipped slice(s) still
     land in `issues[]`, naming their missing tool, so a consumer reading
-    only `issues[]` can still tell "2 of 3" from "3 of 3"."""
+    only `issues[]` can still tell "2 of 3" from "3 of 3". The only error is
+    the scratch plan's missing system-manifest (tan-cli#1664)."""
     plan_doc = two_slice_plan(ALL_ARTEFACTS)
     # Swap the null-command second slice for a real one naming a tool that
     # cannot exist on any host, so it takes the missing-tool branch (not the
@@ -607,9 +617,7 @@ def test_a_partial_build_where_only_some_slices_are_skipped_still_reports_ok(pro
     )
 
     env = envelope_of(proc)
-    assert proc.returncode == 0, env
-    assert env["ok"] is True
-    assert env["exitCode"] == 0
+    assert_built_but_no_manifest(proc, env)
 
     statuses = {s["coreId"]: s["status"] for s in env["data"]["slices"]}
     assert statuses == {"aaa_probe": "ok", "zzz_nocmd": "skipped"}, env["data"]
@@ -744,7 +752,7 @@ def test_execute_materialises_and_dispatches_a_file_supplied_plan(project):
     )
 
     env = envelope_of(proc)
-    assert proc.returncode == 0, env
+    assert_built_but_no_manifest(proc, env)
     # Materialised: `--execute` IMPLIES writing -- nothing can run that was
     # never written, so the caller does not also have to pass `--materialise`
     # (and passing both is refused, below).
@@ -773,11 +781,10 @@ def test_execute_reports_the_ordinary_build_shape_not_a_fourth_one(project):
     )
 
     env = envelope_of(proc)
-    assert proc.returncode == 0, env
     assert list(env["data"]) == ["schemaVersion", "baseDir", "slices", "warnings"], env["data"]
-    # `ok`/`exitCode` agree with each other and with the process.
-    assert env["ok"] is True
-    assert env["exitCode"] == 0
+    # `ok`/`exitCode` agree with each other and with the process; a failed
+    # build keeps the same `data` shape.
+    assert_built_but_no_manifest(proc, env)
 
 
 def test_execute_without_plan_from_changes_nothing(project):
@@ -1311,6 +1318,8 @@ def test_build_resolves_the_sdk_tan_init_pinned_with_no_sdk_root_flag_and_no_env
     (alp_dir / "sdk-path").write_text(
         json.dumps({"sdkPath": str(sdk)}), encoding="utf-8", newline=""
     )
+    # The plan's boardYaml must name a file once an SDK resolves (tan-cli#1647).
+    (project / "board.yaml").write_text("som:\n  sku: E1M-TEST\n", encoding="utf-8")
 
     plan = write_plan(project, two_slice_plan(ALL_ARTEFACTS))
     proc = run_tan(
@@ -1326,7 +1335,8 @@ def test_build_resolves_the_sdk_tan_init_pinned_with_no_sdk_root_flag_and_no_env
     )
 
     env = envelope_of(proc)
-    assert proc.returncode == 0, env
+    # The marker-only SDK cannot emit a system-manifest (tan-cli#1664).
+    assert_built_but_no_manifest(proc, env)
     assert env["sdk"]["root"].replace("\\", "/") == str(sdk).replace("\\", "/")
     assert env["sdk"]["sourceTier"] == "projectPin"
 
@@ -1362,11 +1372,11 @@ def test_alp_sdk_root_env_is_not_a_discovery_tier(project, monkeypatch):
     )
 
     env = envelope_of(proc)
-    # The build itself still succeeds -- `--plan-from` needs no SDK -- but
+    # The slices still build -- `--plan-from` needs no SDK to run them -- but
     # `sdk` is OMITTED (never a phantom `envAlpSdkRoot` value), and the
     # post-build system-manifest emit, which DOES need a resolved root,
-    # reports exactly the "nothing resolved" reason.
-    assert proc.returncode == 0, env
+    # fails the build with exactly the "nothing resolved" reason (tan-cli#1664).
+    assert_built_but_no_manifest(proc, env)
     assert "sdk" not in env
     assert "no alp-sdk checkout resolved" in proc.stderr
 
@@ -1432,6 +1442,7 @@ def test_a_slice_still_naming_toolchain_root_is_routed_not_spawned(
     sdk = project / "sdk"
     (sdk / "scripts").mkdir(parents=True)
     (sdk / "scripts" / "alp_project.py").write_text("", encoding="utf-8", newline="")
+    (project / "board.yaml").write_text("som:\n  sku: E1M-TEST\n", encoding="utf-8")
 
     doc = two_slice_plan(ALL_ARTEFACTS)
     doc["planPathMode"] = "tokened"
@@ -1499,6 +1510,7 @@ def test_a_slice_naming_toolchain_root_builds_on_a_host_that_has_one(project, tm
     sdk = project / "sdk"
     (sdk / "scripts").mkdir(parents=True)
     (sdk / "scripts" / "alp_project.py").write_text("", encoding="utf-8", newline="")
+    (project / "board.yaml").write_text("som:\n  sku: E1M-TEST\n", encoding="utf-8")
     toolchain = tmp_path / "zephyr-sdk-1.0.1"
     toolchain.mkdir()
 
@@ -1735,7 +1747,8 @@ def test_a_slice_with_no_command_is_not_reported_for_its_unread_app_dir(project)
     ever going to dispatch for that slice, so its `app:` is never consumed.
     Reporting the app-dir reason anyway would mask the planner's own
     (already-warned) reason and flip an otherwise-`ok` build's exit code
-    over a path nothing was going to read."""
+    over a path nothing was going to read. The only error left is the
+    scratch plan's missing system-manifest (tan-cli#1664)."""
     good_app = project / "src"
     good_app.mkdir()
     plan = write_plan(
@@ -1751,8 +1764,7 @@ def test_a_slice_with_no_command_is_not_reported_for_its_unread_app_dir(project)
     proc = run_tan("build", "--plan-from", str(plan), "--execute", "--format", "json", cwd=project)
 
     env = envelope_of(proc)
-    assert env["ok"] is True, env
-    assert env["exitCode"] == 0
+    assert_built_but_no_manifest(proc, env)
     statuses = {s["coreId"]: s["status"] for s in env["data"]["slices"]}
     assert statuses == {"mcu": "ok", "m33": "skipped"}
     assert not any(i["code"] == "build.app-dir-missing" for i in env["issues"])
@@ -1783,7 +1795,7 @@ def test_a_relative_app_dir_is_anchored_on_the_build_root_not_the_process_cwd(pr
     )
 
     env = envelope_of(proc)
-    assert env["ok"] is True, env
+    assert_built_but_no_manifest(proc, env)
     assert env["data"]["slices"][0]["status"] == "ok"
     assert not any(i["code"] == "build.app-dir-missing" for i in env["issues"])
 
@@ -2060,7 +2072,9 @@ def test_text_mode_puts_nothing_on_stdout(project, mode):
     # the slice results.
     plan = write_plan(project, two_slice_plan(ALL_ARTEFACTS))
     proc = run_tan("build", "--plan-from", str(plan), *mode, cwd=project)
-    assert proc.returncode == 0, proc.stderr
+    # `--execute` dispatches, and this scratch plan resolves no SDK to write
+    # the system-manifest from, so it fails on that alone (tan-cli#1664).
+    assert proc.returncode == (1 if mode == ("--execute",) else 0), proc.stderr
     assert proc.stdout == "", f"text mode leaked to stdout:\n{proc.stdout}"
     assert "aaa_probe" in proc.stderr
 
@@ -2228,7 +2242,7 @@ def test_pristine_reaches_the_envelope_through_the_full_cli(project):
         "--format", "json", cwd=project,
     )
     env = envelope_of(proc)
-    assert env["ok"] is True, env
+    assert_built_but_no_manifest(proc, env)
     assert "build.pristine-skipped" in [i["code"] for i in env["issues"]], env["issues"]
 
 

@@ -1749,7 +1749,8 @@ def test_west_build_pins_the_resolved_workspace_over_an_ancestor_west(tmp_path, 
     # `build_root/build/c1` before this fix redirected `cwd` itself.
     original_build_dir = str(build_root / "build" / "c1" / "build")
     assert argv_probe.read_text(encoding="utf-8") == repr(
-        ["-d", original_build_dir, "-b", "board", "/app"]
+        ["-d", original_build_dir, "-b", "board", "/app",
+         "--", "-UZEPHYR_EXTRA_MODULES", f"-DEXTRA_ZEPHYR_MODULES={sdk_root.as_posix()}"]  # tan-cli#1656
     )
 
 
@@ -1785,9 +1786,9 @@ def _fake_west_build_script() -> str:
     `.west` falls back to `ZEPHYR_BASE` (self-healing to `<cwd>/zephyr`,
     exactly as west's own `set_zephyr_base` does, when unset; trusted
     verbatim, unchecked, when set) and fails with west's OWN literal message
-    when that doesn't lead to a workspace either. `sys.argv[-1]` is the
-    slice's source dir: with no trailing cmake `--` options in the test
-    plans below, `_pin_west_workspace`'s rewritten args always end with it.
+    when that doesn't lead to a workspace either. The argument before `--` is the
+    slice's source dir (tan-cli#1656 adds cmake options after `--`); in the test
+    plans below, `_pin_west_workspace`'s rewritten args always put it last there.
 
     On each success path it also writes the `build/CMakeCache.txt`
     `ZEPHYR_BASE:` entry a REAL successful `west build` leaves behind, which
@@ -1819,7 +1820,8 @@ def _fake_west_build_script() -> str:
         "        if parent == p:\n"
         "            return False\n"
         "        p = parent\n"
-        "source_dir = sys.argv[-1]\n"
+        "end = sys.argv.index('--') if '--' in sys.argv else len(sys.argv)\n"
+        "source_dir = sys.argv[end - 1]\n"
         "if has_dot_west(source_dir):\n"
         "    ok()\n"
         "zb = os.environ.get('ZEPHYR_BASE') or os.path.join(os.getcwd(), 'zephyr')\n"

@@ -98,6 +98,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tan.commands.build.user_defines_wipe import reconcile_user_defines, stamp_user_defines
+from tan.core.define_check import KconfigDropWatcher
 from tan.core.user_defines import insert_after_dashdash
 from tan.commands.build.configure_inputs import (
     discover_configure_inputs,
@@ -115,6 +116,7 @@ from tan.commands.build.manifest import (
     zephyr_boilerplate_loaded,
 )
 from tan.commands.build.materialise import MaterialiseError, confine_to_build_root
+from tan.commands.build.llvm_check import llvm_store_overrides
 from tan.commands.build.toolchain import host_scan_has_toolchain, verified_store_dir
 from tan.core.plan_exec import (
     CROSS_DRIVE_MSG,
@@ -136,6 +138,7 @@ from tan.core.tool_lookup import ToolResolution, resolve_tool
 from tan.core.venv import west_program, west_workspace_dir, with_venv_on_path
 from tan.core.west_workspace_refusal import workspace_unresolved_refusal
 from tan.core.zephyr_env import zephyr_env_overrides
+from tan.core.zephyr_modules_pin import pin_extra_modules
 from tan.envelope import Issue
 from tan.commands.build.link_stale import insert_after_separator, stale_itcm_overlay_reset
 
@@ -265,6 +268,9 @@ class SliceOutcome:
     #: transient (this run's stdout/envelope only) -- see
     #: [`_write_manifest_after_dispatch`]'s use of this field.
     manifest_message: str | None = None
+    #: Kconfig warnings about assignments it dropped, from this run's output
+    #: (tan-cli#1649).
+    kconfig_warnings: tuple[str, ...] = ()
 
 
 def _skip_or_fail(
@@ -285,8 +291,8 @@ class _ManifestWriteSignal:
     #: widening it would need that caller's own unpacking to change too.
     #: [`last_manifest_write_failure`] exposes this one separately for
     #: `tan.commands.build_cmd._build`, which folds it into the JSON
-    #: envelope's `issues` as the `build.manifest-write-failed` warning --
-    #: see that module's own call site.
+    #: envelope's `issues` as the `build.manifest-write-failed` error and
+    #: fails the build (tan-cli#1664, `tan.core.manifest_outcome`).
     write_failed_reason: str | None = None
 
 
@@ -1230,6 +1236,9 @@ def execute_slices(
     verified_store = (
         verified_store_dir(sdk_root) if not host_scan_has_toolchain(sdk_root) else None
     )
+    # alp-sdk#3200: a Clang slice needs an SDK holding LLVM. When the host
+    # SDK lacks it and tan's verified store has it, that slice gets the store.
+    llvm_stores = llvm_store_overrides(plan, sdk_root, env_lookup)
 
     for sl in plan.slices:
         if sl.backend not in KNOWN_BACKENDS:
@@ -1351,7 +1360,7 @@ def execute_slices(
                 sl.env,
                 sl.env_append_path,
                 env_lookup,
-                toolchain_store=verified_store,
+                toolchain_store=llvm_stores.get(sl.core_id, verified_store),
             ),
         ]
         # Bound to a name rather than inlined into the `update` call: the
@@ -1565,6 +1574,8 @@ def execute_slices(
         # `-D`, so a later `-DEXTRA_DTC_OVERLAY_FILE` (the plan's own, or a
         # user's) is applied after the unset and can never be erased by it.
         spawn_args = insert_after_separator(spawn_args, stale_overlay_args)
+        if is_west and sl.backend == "zephyr":  # tan-cli#1656: keep the SDK on a re-configure
+            spawn_args, env = pin_extra_modules(spawn_args, env, sdk_root_path)
 
         # tan-cli#336: watch the slice's own stdout for west's literal
         # "could not find a workspace" message so a failure carrying it can
@@ -1576,6 +1587,7 @@ def execute_slices(
         # never reads a previous one's leftover.
         saw_no_workspace = False
         saw_no_zephyr_sdk = False
+        kconfig_watcher = KconfigDropWatcher()  # tan-cli#1649
         # `None` means "persist `message` verbatim" -- only a post-build
         # refusal that carries host detail sets it (tan-cli#615 review,
         # MAJOR 1). Re-bound per iteration so one slice's redaction can never
@@ -1588,6 +1600,7 @@ def execute_slices(
                 saw_no_workspace = True
             if _ZEPHYR_SDK_MISSING_MSG in line:
                 saw_no_zephyr_sdk = True
+            kconfig_watcher.feed(line)
             on_output(line)
 
         # tan-cli#550: the spawn itself lives in [`_spawn_step`] so the
@@ -1775,6 +1788,7 @@ def execute_slices(
                 slice_build_dir,
                 resolved_tool=outcome_resolved_tool,
                 manifest_message=manifest_message,
+                kconfig_warnings=kconfig_watcher.warnings(),
             )
         )
 
@@ -1836,11 +1850,11 @@ def _write_manifest_after_dispatch(
     if outcome.write_failed_reason is not None:
         # Not silent -- mirrors the Rust oracle's identical `eprintln!` (via
         # `on_output`, this port's stderr-streaming callback: this function
-        # has no envelope/issues list of its own to fold a warning `Issue`
+        # has no envelope/issues list of its own to fold an `Issue`
         # into). `tan.commands.build_cmd._build` folds the SAME reason into
-        # the JSON envelope's `issues` as `build.manifest-write-failed`
-        # (`last_manifest_write_failure()`, see that module's own call
-        # site) -- so the envelope-side half this docstring used to call
+        # the JSON envelope's `issues` as the `build.manifest-write-failed`
+        # error that fails the build (`last_manifest_write_failure()`,
+        # tan-cli#1664) -- so the envelope-side half this docstring used to call
         # "out of this unit's scope" is covered too; this line is the
         # text-mode/stderr half only. Unlike the oracle (`execute/mod.rs`
         # gates its `eprintln!` on `text_mode`), this call fires in BOTH

@@ -65,7 +65,7 @@ class PostBuildManifest:
     execute/manifest.rs::PostBuildManifest`."""
 
     #: `None` when the on-disk file write succeeded; otherwise why it didn't.
-    #: Never flips the build's own exit code -- only gates `tan run --flash`.
+    #: A failure fails the build (tan-cli#1664, `tan.core.manifest_outcome`).
     write_failed_reason: str | None
     #: Whether THIS run's freshly emitted SDK system-manifest projection
     #: declares a `native_sim` slice -- independent of `write_failed_reason`
@@ -101,10 +101,13 @@ def write_post_build_manifest(
 ) -> PostBuildManifest:
     """Write `<base>/<plan_build_root>/system-manifest.yaml` after a build:
     fetch the plan-time projection from the SDK (`--emit system-manifest`),
-    overlay this run's per-slice status, serialize, and write. Best-effort --
-    a failure here never flips the build's own exit code (the slices already
-    ran; this is a post-build convenience write) -- but every failure branch
-    reports `write_failed_reason` rather than failing silently.
+    overlay this run's per-slice status, serialize, and write. Never raises;
+    every failure branch reports `write_failed_reason`, which fails the build
+    (tan-cli#1664, `tan.core.manifest_outcome`).
+
+    On a failure the previous run's `system-manifest.yaml` at that path is
+    removed, so `tan flash` cannot program from a stale one; nothing else is
+    touched. When even that removal fails, the reason says so.
 
     `native_sim_target` is derived from the SDK emit BEFORE the file write is
     even attempted, so it survives a write failure intact -- this is what lets
@@ -114,6 +117,7 @@ def write_post_build_manifest(
     try:
         dest_dir = confine_to_build_root(Path(base), plan_build_root)
     except MaterialiseError as err:
+        # No confined location, so there is no manifest of ours to remove.
         # KNOWN STRING DIVERGENCE (deliberate, not fixed): the oracle
         # (`manifest.rs::write_post_build_manifest`) guards `plan.build_root`
         # with the narrower `tan_core::is_plain_relative` shape check and
@@ -131,6 +135,44 @@ def write_post_build_manifest(
         # logic for a Minor, message-only difference.
         return PostBuildManifest(write_failed_reason=err.message, native_sim_target=None)
 
+    outcome = _emit_and_write(
+        dest_dir,
+        sdk_root=sdk_root,
+        board_yaml=board_yaml,
+        results=results,
+        plain_route=plain_route,
+    )
+    if outcome.write_failed_reason is None:
+        return outcome
+    stale = _remove_stale_manifest(dest_dir / "system-manifest.yaml")
+    if stale is None:
+        return outcome
+    return PostBuildManifest(
+        write_failed_reason=f"{outcome.write_failed_reason}; {stale}",
+        native_sim_target=outcome.native_sim_target,
+    )
+
+
+def _remove_stale_manifest(dest: Path) -> str | None:
+    """Remove the previous run's manifest at `dest` (tan-cli#1664). `None` once
+    no file is left there, else why it is still there."""
+    try:
+        dest.unlink(missing_ok=True)
+    except OSError as err:
+        return f"the previous system-manifest.yaml could not be removed and is stale: {err}"
+    return None
+
+
+def _emit_and_write(
+    dest_dir: Path,
+    *,
+    sdk_root: str | None,
+    board_yaml: str | None,
+    results: Sequence[SliceRunResult],
+    plain_route: tuple[str, str] | None,
+) -> PostBuildManifest:
+    """[`write_post_build_manifest`]'s emit, overlay and write into the
+    already-confined `dest_dir`."""
     effective_sdk_root = sdk_root
     effective_board_yaml = board_yaml
     if effective_sdk_root is None and effective_board_yaml:

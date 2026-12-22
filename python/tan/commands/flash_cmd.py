@@ -119,6 +119,7 @@ from tan.core.dp_id import (
     _dp_id_reported,
     _dp_id_value,
 )
+from tan.core.ram_preflight import PreflightWording, flow_d_wording
 from tan.core.flash_plan import (
     ATOC_REPLACEMENT_PREVIEW_NOTE,
     DPIDR_GUARD_COVERAGE,
@@ -2258,6 +2259,9 @@ class _Context:
     ram: bool = False
     ram_console: bool = False
     ram_wait: float = 1.5
+    #: tan-cli#1643: a `--ram-console` that ends `RESULT FAIL` fails the entry. Off only for
+    #: `tan model run --device`, which reads the console verdict itself.
+    ram_result_gate: bool = True
     #: `--watch` specs (tan-cli#1436), raw; parsed and refused in `flash_ram`.
     ram_watch: tuple[str, ...] = ()
     #: `--raw <file>@<addr>` specs (tan-cli#1446), raw; parsed and refused in `flash_raw`.
@@ -4343,6 +4347,9 @@ def _flow_d_preflight(
     probe_guard: "_ProbeGuard | None" = None,
     facts: dict[str, Any] | None = None,
     jlink_exe: str | None = None,
+    wording: PreflightWording | None = None,
+    outcome_out: list[_Outcome] | None = None,
+    before_connect: tuple[str, ...] = (),
 ) -> str | None:
     """Connect read-only with the manifest's ATTACH device profile and confirm
     the SW-DP IDR before any write. Returns a refusal message, or `None`
@@ -4359,9 +4366,8 @@ def _flow_d_preflight(
     `flash_args.expect_dpidr` ALONE, for a backend with no separate
     preflight-only device field the way Flow D's `jlink_device` is (see
     `validate_flow_d_preflight_args`'s `require_device_key`). `swd_probe`'s
-    J-Link arm was the one caller that passed
-    `read_device` until tan-cli#732 removed the backend; both parameters stay
-    for the next one.
+    J-Link arm was the one caller that passed `read_device` until tan-cli#732
+    removed the backend; both parameters stay for the next one.
 
     ABSENT-BY-DEFAULT, on purpose: a manifest that declares BOTH no `expect_dpidr`
     AND no attach-profile `jlink_device` gets no preflight, because tan has no
@@ -4382,9 +4388,14 @@ def _flow_d_preflight(
     and then refused HERE with a confusing "no J-Link binary on PATH" -- the
     "Unreachable via `_flash_entry`" comment below is the invariant this
     restores, not just documents.
-    """
+
+    `wording` (tan-cli#1640): a caller that is not writing MRAM (`tan flash --ram`)
+    passes its own refusal wording; the default is Flow D's, unchanged.
+    `outcome_out` (tan-cli#1639): the spawned session's `_Outcome` is appended to it, for its
+    transcript. `before_connect` (tan-cli#1661): the `--ram` run's extra script lines."""
     try:
-        prepared = flow_d_preflight_script(inputs, method, read_device=read_device)
+        prepared = flow_d_preflight_script(
+            inputs, method, read_device=read_device, before_connect=before_connect)
     except FlashPlanError as err:
         return str(err)
     if prepared is None:
@@ -4404,7 +4415,8 @@ def _flow_d_preflight(
     # the string to catch it. Branched on `method` instead, so Flow D's exact
     # original wording is byte-for-byte unchanged and a future second backend
     # can get its own correct noun.
-    verb = "write MRAM" if method == FLOW_D_METHOD else "write"
+    words = wording or flow_d_wording(method, writes_mram=method == FLOW_D_METHOD)
+    verb, onto, prefix = words.verb, words.onto, words.prefix
     # tan-cli#1336: never from the project venv -- the run's trusted J-Link.
     binary = jlink_exe  # resolved ONCE by the caller; never re-resolved here
     if binary is None:
@@ -4444,6 +4456,8 @@ def _flow_d_preflight(
     extra = {"extra_env": extra_env} if extra_env else {}
     outcome = _spawn_jlink([spawned[0], "-NoGui", "1", "-CommanderScript"], script, True,
                            _PREFLIGHT_TIMEOUT_S, on_path_bin, workspace, resolved[0], **extra)
+    if outcome_out is not None:
+        outcome_out.append(outcome)
     banner = f"{outcome.stdout}\n{outcome.stderr}"
     if _dp_id_matches(expected, banner):
         if facts is not None:
@@ -4453,7 +4467,7 @@ def _flow_d_preflight(
         return None
     if not banner.strip():
         return (
-            f"{method}: the read-only DPIDR preflight produced no output "
+            f"{prefix}the read-only DPIDR preflight produced no output "
             f"({outcome.stderr.strip() or 'probe silent'}); refusing to {verb} "
             "without confirming which board is attached."
         )
@@ -4475,8 +4489,8 @@ def _flow_d_preflight(
     # guessing the wiring is innocent.
     if not _dp_id_reported(banner) and _connect_failed_outright(banner):
         return (
-            f"{method}: the read-only DPIDR preflight's connect reported no "
-            f"SW-DP ID at all (expected {expected}) -- refusing to {verb} to an "
+            f"{prefix}the read-only DPIDR preflight's connect reported no "
+            f"SW-DP ID at all (expected {expected}) -- refusing to {onto} an "
             "unidentified board. This looks like the J-Link probe still "
             "re-enumerating after a previous JLinkExe session closed, not a wiring "
             "or probe-selection problem -- wait a couple of seconds and retry."
@@ -4509,16 +4523,9 @@ def _flow_d_preflight(
         # matched on this same banner, so it cannot fail to find a value here.
         actual = _dp_id_value(banner) or "an ID this preflight could not parse back out"
         return (
-            f"{method}: expected SW-DP IDR {expected} was not reported on connect "
-            f"-- the probe reported {actual} instead. Refusing to {verb} to an "
-            "unidentified board. Check the wiring and "
-            "which board is physically attached -- do NOT treat pinning "
-            "flash_args.jlink_serial alone as the fix: some OEM J-Link probes share a "
-            "CLONED serial across more than one physical unit, so jlink_serial cannot "
-            "disambiguate them even when set. The SW-DP ID is the real per-silicon "
-            "discriminator -- this preflight already checks it via "
-            "flash_args.expect_dpidr; if more than one board is reachable, confirm "
-            "which one answered by its own reported ID, not by serial alone."
+            f"{prefix}expected SW-DP IDR {expected} was not reported on connect "
+            f"-- the probe reported {actual} instead. Refusing to {onto} an "
+            f"unidentified board. {words.wrong_board}"
         )
     # An unrecognised banner, or a genuine TARGET-level connect refusal (no DP
     # ID was even read to compare against the cloned-serial case above) --
@@ -4540,19 +4547,13 @@ def _flow_d_preflight(
     # know what it read."
     if _CONNECT_FAILED_TARGET_RE.search(banner) is None:
         return (
-            f"{method}: expected SW-DP IDR {expected} was not reported on connect, "
+            f"{prefix}expected SW-DP IDR {expected} was not reported on connect, "
             "and this preflight could not recognise the connect banner at all "
-            f"-- refusing to {verb} to an unidentified board. Check the probe "
-            "selection (flash_args.jlink_serial) and the wiring. If jlink_serial is "
-            "unset the script selects NO probe, which on a host carrying more than "
-            "one J-Link cannot connect at all (tan-cli#353)."
+            f"-- refusing to {onto} an unidentified board. {words.selection}"
         )
     return (
-        f"{method}: expected SW-DP IDR {expected} was not reported on connect "
-        f"-- refusing to {verb} to an unidentified board. Check the probe "
-        "selection (flash_args.jlink_serial) and the wiring. If jlink_serial is "
-        "unset the script selects NO probe, which on a host carrying more than "
-        "one J-Link cannot connect at all (tan-cli#353)."
+        f"{prefix}expected SW-DP IDR {expected} was not reported on connect "
+        f"-- refusing to {onto} an unidentified board. {words.selection}"
     )
 
 
@@ -4658,6 +4659,7 @@ def _run(
     assume_he: bool = False,
     ram_watch: tuple[str, ...] = (),
     raw: tuple[str, ...] = (),
+    ram_result_gate: bool = True,
 ) -> tuple[ExitCode, dict[str, Any], list[Issue], list[str], SdkInfo | None]:
     """Everything between argument parsing and the envelope. Returns
     `(exit_code, data, issues, text_lines, sdk)`."""
@@ -4891,6 +4893,7 @@ def _run(
         ram=ram,
         ram_console=ram_console,
         ram_wait=ram_wait,
+        ram_result_gate=ram_result_gate,
         ram_watch=ram_watch,
         raw=raw,
         assume_he=assume_he,
@@ -5077,6 +5080,10 @@ def _run(
                 issues.append(Issue("flash.ram-watch-unsafe-address", "error", entry.message))
             elif entry.issue_code == "flash.ram-failed":
                 issues.append(Issue("flash.ram-failed", "error", entry.message))
+            elif entry.issue_code == "flash.ram-console-result-fail":
+                issues.append(Issue("flash.ram-console-result-fail", "error", entry.message))
+            elif entry.issue_code == "flash.jlink-crashed":
+                issues.append(Issue("flash.jlink-crashed", "error", entry.message))
             elif entry.issue_code == "flash.raw-invalid":
                 issues.append(Issue("flash.raw-invalid", "error", entry.message))
             elif entry.issue_code == "flash.raw-reservation-required":
@@ -5536,7 +5543,10 @@ def flash(
         help="With --ram: after --wait seconds, read ram_console_buf (address and size "
         "from the ELF symbol) over SWD and report it as ramConsole.text. A UART-console "
         "build has no such symbol: nothing is read, the envelope says which console the "
-        "build selected, and flash.ram-console-symbol-missing is a warning, not an error.",
+        "build selected, and flash.ram-console-symbol-missing is a warning, not an error. "
+        "The console's RESULT PASS / RESULT FAIL line is reported as ramConsole.result "
+        "(pass, fail or null); a RESULT FAIL fails the run (flash.ram-console-result-fail, "
+        "exit non-zero) although the image was loaded and ran.",
     ),
     watch: list[str] = typer.Option(
         None,

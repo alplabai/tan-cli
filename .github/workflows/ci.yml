@@ -648,6 +648,14 @@ jobs:
       # #2678/#2653/#2670). `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put
       # (`scripts/strict_loaders.py` unchanged in range).
       #
+      # `94725ffb1` -> `0d2018149` (tan-cli#1634, alp-sdk#3208 + #3216), moved
+      # in the SAME change as the other lockstep sites -- see `parity.yml`'s
+      # `PINNED_SDK_TAG` comment.
+      #
+      # `0d2018149` -> `023002f0b` (tan-cli#1650, alp-sdk#3217 + #3215 + #3205),
+      # moved in the SAME change as the other lockstep sites -- see
+      # `parity.yml`'s `PINNED_SDK_TAG` comment.
+      #
       # KEEP THE `ref:` LINE DIRECTLY UNDER `repository:` -- no comment
       # between them. `python/scripts/pin_move_verify.py`'s
       # `_CI_SDK_PARITY_REF` matches the two lines as an adjacent pair and
@@ -661,7 +669,7 @@ jobs:
         with:
           persist-credentials: false
           repository: alplabai/alp-sdk
-          ref: 94725ffb19db99d643918b2d1d6d8126783bc577
+          ref: 023002f0b598abf42b06930542cc3dd4ba719a5b
           fetch-tags: true
           path: alp-sdk
       # The binding is ASSERTED, not assumed (tan-cli#392). `tests/conftest.py`

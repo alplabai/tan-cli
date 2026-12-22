@@ -1480,7 +1480,47 @@ from tests.conftest import sdk_root
 #: tan-cli#1593 then moved both pins on to alp-sdk `v0.19.0-rc1` (`94725ffb1`): no
 #: `scripts/alp_orchestrate/` file and no tracked hand-port source changed since `3dd74f6e0`
 #: (`planner_resync.py --to 94725ffb1` reports up to date), so no hash moved.
-PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 re-sync
+#:
+#: tan-cli#1634 re-sync `94725ffb1` -> `0d2018149` (alp-sdk#3216's merge). Two
+#: commits touch `scripts/alp_orchestrate/`, both ported by hand (the 3-way
+#: merge in `planner_resync.py` conflicts on every touched file):
+#: alp-sdk#3208 (per-core `build:` / `cache:` / `runtime:` and
+#: `memory.workqueue_stack_kib` / `diagnostics.log_mode`: new `build_choices.py`
+#: relocated verbatim, plus its `kconfig.py` / `loader.py` / `models.py` /
+#: `validate.py` hunks) and alp-sdk#3216 (project-wide `build.compiler`: new
+#: `compiler.py`, plus `buildplan.py` / `loader.py` / `models.py` /
+#: `orchestrator.py` / `validate.py`). Pinned by
+#: `tests/planner/test_build_compiler_3200.py` and
+#: `tests/planner/test_build_choices_3208.py`. Planner oracle re-captured at
+#: this commit.
+#:
+#: tan-cli#1650 re-sync `0d2018149` -> `023002f0b` (alp-sdk dev). Three commits
+#: touch `scripts/alp_orchestrate/`, eleven files; nine merged cleanly and were
+#: read hunk by hunk, `buildplan.py` and `cli.py` were ported by hand:
+#: - alp-sdk#3217 (`f59fe60ef`): `security.psa.tfm: true` is refused without a
+#:   Zephyr core on a `/ns` board target; `emit_tfm_conf` writes
+#:   `CONFIG_BUILD_WITH_TFM=y` into that core's alp.conf; the
+#:   `sysbuild/tfm/tfm.conf` shared artefact and the TF-M `--sysbuild` trigger
+#:   are gone; `persistent_slots` becomes `CONFIG_MBEDTLS_PSA_KEY_SLOT_COUNT`
+#:   plus `-DALP_PSA_KEY_SLOTS=<n>` on every Zephyr slice (empty when unset);
+#:   `its_storage` / `ps_storage` / a non-`none` `attestation_root` are refused;
+#:   `--emit tfm-sysbuild-conf` is renamed `tfm-conf`.
+#: - alp-sdk#3215 (`b56568e29`): `models.py` records `enum_size: packed` on
+#:   every `arm-zephyr-eabi` Zephyr slice of the system manifest.
+#: - alp-sdk#3205 (`7727446f9`): comment-only in `build_choices.py`; the `-O2`
+#:   default itself lives in alp-sdk's `zephyr/Kconfig`.
+#:
+#: KEPT TAN DIFFERENCES in the two conflicting files: `buildplan.py` renders
+#: shared artefacts from the `_SHARED_EMITTERS` table (tan-cli#1216), so the
+#: TF-M row was dropped there instead of upstream's inline block; `cli.py`
+#: dispatches through `emit_artefact()`, and `tfm-conf` calls `emit_tfm_conf`
+#: directly because no shared artefact backs it any more (`_shared_tfm_conf`
+#: is gone). Tan-only `link_target.py` lost its TF-M half of the sysbuild
+#: refusal for the same reason: TF-M no longer makes a sysbuild project.
+#: Pinned by `tests/planner/test_security_psa_wiring_3217.py` and
+#: `tests/planner/test_system_manifest_enum_size_3215.py`. Planner oracle
+#: re-captured at this commit.
+PINNED_SDK_COMMIT = "023002f0b598abf42b06930542cc3dd4ba719a5b"  # alp-sdk dev -- tan-cli#1650 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1520,32 +1560,34 @@ PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev --
 #: upstream is the one carrying the bug here.
 PINNED_HASHES: dict[str, str] = {
     "__main__.py": "77b98caf27ba425b888a19f8727683bba23e7c24ebb4b6aa1874e5316a291d27",
-    "__init__.py": "c75159718e19d13c64618e6fbe2f475265fa0a9bf727b85cadb4102e80c42d83",
+    "__init__.py": "2358060aab2c5588fd6b651c7829a0e15fb200dcd1a03f337a7639165f9948eb",
     "aperture.py": "2484931ad03a8f2e72d4f70d860a5b543bde66f1e0bcf10b6db98ecfd999a7fb",
-    "buildplan.py": "d5edf948513e5748777b420a5531c0750f968e1c6e3894588bcdb8eb22087e13",
+    "build_choices.py": "ef4181ff456df401f64fa8a1468b0b7fc43d9591a3088c9723b1176df92e0c1b",
+    "buildplan.py": "3e09616ed6d48894c5ebc7d7b6fcf79ac56785a1cdd7349dc712922df0f9f74a",
     "camera_owner.py": "61995f755650ccb1855ef2ea764c1df86925b5337be6eb747da9e248d591801d",
-    "cameras.py": "210c35782017b381e5754abb98373c0db1d052f602212f685d17a61c75a4108e",
+    "cameras.py": "91e040f2e34da2bcfa9ff6a8db2147e5a44e83130d083a1bd84f3858fc42517f",
     "carveout.py": "92f48ed55a469120c4a434efd62d25b6307e02438e5d35d6b7950a45234d6371",
-    "cli.py": "b2d9e82d62c5dd1668d4d893e148fb66efc50825b465c8f8385f9bf668572419",
+    "cli.py": "f4a480fcc7c74052e76e94a873982283683bbf378756158e4c251b6fba656f04",
+    "compiler.py": "2866396e9a30a60c6fdd163800dbda1f3611194ae05451fc9fba2f15292d6508",
     "headers.py": "243de94b61177571831aadb1fbdeed8888568a89d18ec6d96ae94d12b2a1cb97",
-    "kconfig.py": "50c150462f31a8c2a4f224c45bb35cd822663554efee511391c3511e4bf826d2",
+    "kconfig.py": "acdbdde64f050cad1382d5a1a9a4d4f583dc2e88130fb04a077f4d69f9dfa81f",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
     "linux_ownership.py": "7a393898eeb589713786ea8cd70cfc651b8f354c037da0d862016655a8f9ad3c",
-    "loader.py": "02e57905a74c70d9b0cecb7349e64b4b50f6440355564a9bebe48e82928e329b",
+    "loader.py": "afca382547763e39c0adda61a79ddc9a7bbe9ac2498a8c739565312ae260d806",
     "manifest.py": "6038b392d96a15a889a28d6b1b6760f93473f2935605ce86baf4eadce43bd413",
     "memory.py": "6f47dfbe3dd3873afbba3b6736c1c43c3273fc2ff7fb0700a93fa2ff713c26f8",
     "memregion.py": "45d10e7ac94b0febbcf66df70324eb7b9a6fcc0dd09617d3de5aefc65b7c4879",
-    "models.py": "76026caf0b0d2da8efbdeba0f5e3564580841a829f9b152c023b8b4bae4f2a86",
-    "orchestrator.py": "c8ef29e62395ba55fbfb78828413369bae5906e0fcfb41d5d5d16789d3e876d8",
+    "models.py": "955b55b3e692407e49db0f3f779b62684c39acc83a5ab0b3504d978c38f6ad25",
+    "orchestrator.py": "0bc9a2f0efd4b84b78a745e78fbaec0a005f76aedc9f700de58e604c32a9bbdf",
     "ownership.py": "8e451fe9e0dc20eceda10da11f9c405b1b1e15bbab58fad5180b9183670f63e9",
     "partition.py": "aa2dcadafd299be74493ec835877e1925faf51f8b0614557118999849517ed53",
     "paths.py": "a2d8b74570f88ad223d797d6428a58fc3851dad6bb9a1ae2c2aa109db789bc93",
     "sdk_compat.py": "d83dd6125bb6b6e4703b6a7142e8bb2a1492a3cb6575cb96a8a9c611e7ea0f96",
-    "secure.py": "d3725750cf20d4bcb9a3f7e5916a08307c3c28a4d6b3c9e4d104be187a68826d",
+    "secure.py": "a0ebee87bc2c22353932b049991a06c14f72ff4d506d3c7a163b957e2e564fdd",
     "slugs.py": "58517401953cbf615ae9a27e80b162bf46df124d55237fea56192596ae5c7846",
     "topology.py": "3cf04e3d3be3c924b25defc1be16a2a5074cd94352dc1b7c0bf7c3709a401e5a",
-    "validate.py": "20e93f8ad1788dae2739d3dbc654af832d8b1cb31478ffccad4f6c355cc3e687",
+    "validate.py": "0e28131a44aff6d81124644253449344a2a38bc496c18993d296d718bd84647e",
     "camera_enable.py": "6d8b60e98dc7c58dbf326f2114bf5c1ec54d87bf84d86bd4fdecf08dfa2ef2a1",
 }
 
@@ -2590,7 +2632,16 @@ PINNED_HASHES: dict[str, str] = {
 #: `rts_pad`/`cts_pad`. alp-sdk v0.18.0 does not ship the file, and the stock
 #: `e1m-evk` preset routes UART1, so reading it always broke that released SDK.
 #: With the file present the output is byte-identical. Keep this on a re-sync.
-HAND_PORT_PINNED_SDK_COMMIT = "94725ffb19db99d643918b2d1d6d8126783bc577"  # alp-sdk dev -- tan-cli#1593 hand-ports
+#: AUDIT `94725ffb1` -> `0d2018149` (tan-cli#1634): one hand-port source moved.
+#: `scripts/alp_cli/validator.py` -> `tan/core/board_validator.py`:
+#: alp-sdk#3193 made CSI-2 lane polarity a camera-module property, so
+#: `camera_connector_problems` no longer checks a connector's `lane_polarity`
+#: length (the field left `camera_connectors:` in both schemas).
+#: AUDIT `0d2018149` -> `023002f0b` (tan-cli#1650): no hand-port source moved
+#: (every `HAND_PORT_HASHES` value is unchanged); the pin moves with
+#: `PINNED_SDK_COMMIT`. `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put
+#: (`scripts/strict_loaders.py` unchanged in range).
+HAND_PORT_PINNED_SDK_COMMIT = "023002f0b598abf42b06930542cc3dd4ba719a5b"  # alp-sdk dev -- tan-cli#1650 hand-ports
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
@@ -2670,7 +2721,7 @@ HAND_PORT_HASHES: dict[str, str] = {
     "scripts/alp_project_emit/native_sim.py": "e722349beee38bdf90156edf537e2a3bd93a7865bb1a42a18a03e32d84ae42ca",
     "scripts/alp_project_emit/west_libs.py": "3f23a5f3149c823f246a63117eb4912f05060fad958b231b578b8b73dcb1cbff",
     "scripts/alp_cli/diagnostic_format.py": "4008a7e362c0e3260653c78de377e686387ccdd91618d7cecbc859e21990c45c",
-    "scripts/alp_cli/validator.py": "f1fbe696f7d7f07d96daf2192c26aa440b0f3d43a9d8a3229ad459877642e439",
+    "scripts/alp_cli/validator.py": "2a25ce198e515dca4d2cc6509026b63a7407f9ae5ff45662d483ac11eb15c800",
     "scripts/alp_cli/diagnostic.py": "6a96eb120d73640196cefbd30d13e40a515d00d11368e440123594189cd16d96",
     "scripts/alp_cli/yaml_pos.py": "c83580d86a8f2bc575e20b44f4893847a6a08f765774861f2d29a8bd61ae5b74",
     "scripts/validate_board_yaml.py": "91e06880f068447f98a2c68f1ffb4b6da29c18d2fcadfa0232d982e6612557d4",

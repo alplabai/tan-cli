@@ -95,7 +95,21 @@ from an un-revendored SDK change.
   --sdk <7d58ef32>` is rc 0, **9/9** (template, sku) pairs PASS against this
   tree unchanged.
 
-- **Current vendor point (all templates):** **`94725ffb1`**
+- **Current vendor point (all templates):** **`023002f0b`**
+  (`023002f0b598abf42b06930542cc3dd4ba719a5b`, alp-sdk `dev`, alp-sdk#3226's merge) — the tan-cli#1650
+  planner re-sync. No vendored byte changed: what moved in this range (`metadata/templates/board.yaml`'s
+  build and PSA comments, `examples/connectivity/production-deployment`, `-Os` pins in a few AEN example
+  `prj.conf` files) is not a scaffold template or catalog entry.
+  Verified, not assumed: `scaffold_byte_parity.py --sdk <023002f0b>` is rc 0, **10/10** against this tree
+  unchanged. The pin moved in the same change as every other pin site.
+- **Prior vendor point (all templates):** **`0d2018149`**
+  (`0d2018149b03cc96016770b4120512ce5728ab0a`, alp-sdk `dev`, alp-sdk#3216's merge) — the tan-cli#1634
+  planner re-sync. No vendored byte changed: what moved in this range (`metadata/templates/board.yaml`'s
+  new commented build-choice keys, the new `examples/aen/aen-core-microbench`, a few AEN/V2N example
+  sources and READMEs) is not a scaffold template or catalog entry.
+  Verified, not assumed: `scaffold_byte_parity.py --sdk <0d2018149>` is rc 0, **10/10** against this tree
+  unchanged. The pin moved in the same change as every other pin site.
+- **Prior vendor point (all templates):** **`94725ffb1`**
   (`94725ffb19db99d643918b2d1d6d8126783bc577`, alp-sdk `v0.19.0-rc1`) — the tan-cli#1593 planner re-sync.
   Scaffold inputs moved (alp-sdk#3157's `hw_rev: r2` pin in every example, #3146's V2M101..V2M106 DEEPX text,
   #3142/#3139-era `testcase.yaml` and `iot/E1M-AEN801/src/cc3501e_bridge.c` edits), so the tree was re-vendored
@@ -742,14 +756,14 @@ from an un-revendored SDK change.
   itself tagged `v0.16.0`, so the guard finds it and renders the version link
   instead of degrading to `main`. See the `eb96112b` bullet above for the
   full re-vendor.
-- Commit: **`94725ffb1`** (alp-sdk `v0.19.0-rc1`, full sha
-  `94725ffb19db99d643918b2d1d6d8126783bc577`) — the checkout the emit was RUN
+- Commit: **`023002f0b`** (alp-sdk `dev`, full sha
+  `023002f0b598abf42b06930542cc3dd4ba719a5b`) — the checkout the emit was RUN
   against, matching the "Current vendor point" bullet above, asserted equal
   to it by
   `python/tests/core/test_template_integrity.py::
   test_the_manifest_states_one_vendor_point_not_two`.
 
-  This line used to say `84132b98a` (tan-cli#1258), and before that `1d20103ba` (tan-cli#1487), and before that
+  This line used to say `0d2018149` (tan-cli#1634), and before that `94725ffb1` (tan-cli#1593), and before that `84132b98a` (tan-cli#1258), and before that `1d20103ba` (tan-cli#1487), and before that
   `5a612e24a` (tan-cli#1216), and before that
   `a5a137c7b` (tan-cli#1393), and before that
   `0dee99fb5` (tan-cli#1440), and before that

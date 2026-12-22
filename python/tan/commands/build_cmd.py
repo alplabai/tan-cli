@@ -98,12 +98,14 @@ from tan.commands.build.execute import (
     last_sdk_switch_issues,
     reset_last_manifest_write,
 )
+from tan.commands.build.define_check import dropped_define_issues
 from tan.commands.build.materialise import MaterialiseError, materialise_plan
 from tan.commands.build.token_substitution import (
     TokenSubstitutionError,
     apply_plan_token_substitution,
     deferred_placeholder_issues,
 )
+from tan.commands.build.llvm_check import llvm_toolchain_refusal
 from tan.commands.build.workspace_patches import workspace_patch_issues
 from tan.commands.build.zephyr_version import zephyr_version_issues
 from tan.commands.build.toolchain import ToolchainResolution, resolve_toolchain_root
@@ -120,15 +122,21 @@ from tan.core.plain_zephyr_plan import board_target_problem, normalise_defines, 
 from tan.core.build_plan import BuildPlan, PlanParseError, parse_build_plan
 from tan.core.global_flags import accept_global_flags
 from tan.core.link_refusal import refusal_code
+from tan.core.manifest_outcome import fold_manifest_outcome
 from tan.core.plan_exec import (
     CROSS_DRIVE_MSG,
     MISSING_TOOL_RE,
     PolicyAction,
-    normalize_path,
     resolve_action,
 )
+from tan.core.cli_paths import anchor_sdk_root
 from tan.core.west_workspace_refusal import WORKSPACE_UNRESOLVED_MSG
 from tan.commands.build.host_python import refusal_message, resolve_build_python
+from tan.core.plan_relocation import (
+    PlanBoardYamlError,
+    PlanBoardYamlMismatch,
+    resolve_plan_board_yaml,
+)
 from tan.core.plan_tokens import TOKEN_TOOLCHAIN_ROOT, DeferredPlaceholder
 from tan.core.sdk_discovery import (
     _abs_posix,
@@ -743,12 +751,11 @@ def _dispatch(
     (issue #52) keys its stamp comparison on. Without it every stamp
     comparison degrades to "unresolved", which never wipes anything -- see
     `tan.core.plan_exec.sdk_stamp_key`. `sdk_root_for_stamp` is the SAME
-    checkout, NORMALIZED and anchored on the workspace root (`build()`'s own
-    `tan.core.plan_exec.normalize_path(workspace_root / sdk_root)`) -- passed
-    separately so a relative `--sdk-root ../alp-sdk` keys the stamp
-    IDENTICALLY to the absolute form `tan sdk switch` would pin for the same
-    checkout (tan-cli#163), without changing what `sdk_root` itself
-    substitutes for `${SDK_ROOT}` or reports as `sdk.root`.
+    checkout, NORMALIZED (`tan.core.cli_paths.anchor_sdk_root`) so a
+    relative `--sdk-root ../alp-sdk` keys the stamp IDENTICALLY to the
+    absolute form `tan sdk switch` would pin for the same checkout
+    (tan-cli#163). A `--sdk-root` flag reaches here already anchored on the
+    cwd (tan-cli#1660); `sdk.root` still reports the flag as typed.
 
     Held slices are also threaded into `execute_slices` as `held_outcomes`
     (tan-cli #89 MINOR 4, oracle `execute/mod.rs:379-400`): `execute_slices`
@@ -1402,6 +1409,7 @@ def _build(
             toolchain_advice=toolchain.advice,
             deferred_out=deferred,
             project_root=build_root if plain_plan_text is not None else None,
+            base_dir=build_root,
         )
     except TokenSubstitutionError as err:
         # RuntimeFailure for every code this pass raises, `build.plan-invalid`
@@ -1444,6 +1452,22 @@ def _build(
             "would leave them reading a stale or missing manifest",
             ExitCode.RUNTIME_FAILURE,
         )
+    # tan-cli#1647: the manifest is projected from the plan's boardYaml; resolve it now, to
+    # the board.yaml this build uses. No SDK root: no projection, the manifest step says so.
+    if mode == _MODE_NATIVE and plain_plan_text is None and sdk_root is not None:
+        try:
+            plan = resolve_plan_board_yaml(
+                plan, sdk_root=sdk_root, base_dir=build_root, cwd=os.getcwd(),
+                cli_board_yaml=board_yaml,
+            )
+        except PlanBoardYamlMismatch as err:
+            raise BuildError(
+                "build.plan-board-yaml-mismatch", err.message, ExitCode.RUNTIME_FAILURE
+            ) from err
+        except PlanBoardYamlError as err:
+            raise BuildError(
+                "build.plan-board-yaml-unresolved", err.message, ExitCode.RUNTIME_FAILURE
+            ) from err
     # tan-cli#1606: SDK west.yml Zephyr pin vs the workspace's zephyr/VERSION, before
     # anything is written; any MAJOR.MINOR.PATCH skew refuses, an unchecked note rides along.
     zephyr_issues = zephyr_version_issues(
@@ -1453,6 +1477,10 @@ def _build(
         raise BuildError(
             "build.zephyr-version-mismatch", zephyr_issues[0].message, ExitCode.RUNTIME_FAILURE
         )
+    # alp-sdk#3200: a Clang build with no LLVM toolchain refuses before west runs.
+    llvm_refusal = llvm_toolchain_refusal(plan, sdk_root) if mode == _MODE_NATIVE else None
+    if llvm_refusal is not None:
+        raise BuildError("build.llvm-toolchain-missing", llvm_refusal, ExitCode.RUNTIME_FAILURE)
 
     # MATERIALISE only for the demotions (tan-cli#565): `_MODE_NATIVE` already
     # routes them, per slice, through `_dispatch`'s own `missing_tool` seam, and
@@ -1562,6 +1590,7 @@ def _build(
     # are the only place the planner explains a `command: null` slice, and
     # they reached `data.warnings` alone until now.
     issues.extend(_plan_warning_issues(plan.warnings))
+    issues.extend(dropped_define_issues(plan, outcomes, slice_defines, Path(build_root)))
     issues.extend(deferred_issues)
     issues.extend(python_issues)
     issues.extend(board_notices)
@@ -1579,25 +1608,11 @@ def _build(
     # immediately above.
     issues.extend(last_configure_cache_issues())
 
-    manifest_reason = last_manifest_write_failure()
-    # The plain route (`--board`) has its own writer (tan-cli#1381), so a failed
-    # write there is as real as on the planned route (tan-cli#1517).
-    if manifest_reason is not None:
-        # A failed manifest write used to report only through `on_output`
-        # (stderr) -- so the envelope said `ok: true, issues: []` while
-        # `system-manifest.yaml` still named the PREVIOUS run's status and
-        # artefact, which `tan size` re-derives and `tan flash` would go on
-        # to program. Verbatim oracle code/message
-        # (`crates/tan-cli/src/commands/build/execute/mod.rs:809-814`):
-        # dropping this half is exactly how a stale manifest used to look
-        # identical to `ok: true`.
-        issues.append(
-            Issue(
-                "build.manifest-write-failed",
-                "warning",
-                f"system-manifest.yaml was not updated — {manifest_reason}",
-            )
-        )
+    # tan-cli#1664: a dispatching build promises the `system-manifest.yaml`
+    # `tan flash` reads, on the planned and the plain (`--board`, tan-cli#1381)
+    # route alike, so a failed write fails the build. The writer has already
+    # removed any previous run's manifest.
+    exit_code = fold_manifest_outcome(exit_code, issues, last_manifest_write_failure())
 
     data = {
         "schemaVersion": "1",
@@ -2071,7 +2086,12 @@ def build(
         if sdk_tier == "sdkRootFlag" and not is_sdk_root(resolved_sdk_root):
             resolved_sdk_root = None
         sdk_root = str(resolved_sdk_root) if resolved_sdk_root is not None else None
+        # `sdk.root` echoes the flag verbatim; the engine and the sdk-switch
+        # stamp (tan-cli#163) get it anchored on the cwd, never on `--project`
+        # (tan-cli#1651, #1660 -- see `tan.core.cli_paths`).
         sdk = SdkInfo(sdk_root, sdk_tier) if sdk_root is not None else None
+        anchored = anchor_sdk_root(sdk_root, sdk_tier, cwd=cwd, workspace_root=workspace_root)
+        sdk_root, sdk_root_for_stamp = anchored.engine, anchored.stamp
         if board is not None:
             plain_plan_text = plain_zephyr_plan(
                 _abs_posix(str(workspace_root)),
@@ -2079,17 +2099,6 @@ def build(
                 normalise_defines(define or [])[0],
                 core_id=_plain_core_id(board, sdk_root),
             )
-        # Absolute, `.`/`..`-collapsed, anchored on `workspace_root` -- what the
-        # sdk-switch-pristine guard actually compares (tan-cli#163), kept
-        # SEPARATE from `sdk_root` itself: an explicit `--sdk-root` is a
-        # documented, supported relative form, and `sdk_root` unchanged still
-        # feeds `${SDK_ROOT}` token substitution and the `sdk.root` envelope
-        # field verbatim, matching the Rust oracle's own split between
-        # `normalized_sdk_root_str` (stamp-only) and the raw `resolve_sdk_root`
-        # result used everywhere else.
-        sdk_root_for_stamp = (
-            str(normalize_path(workspace_root / sdk_root)) if sdk_root is not None else None
-        )
         # tan-cli#236: `boardYaml` reported only when the file really exists --
         # `board_yaml` itself stays unfiltered for `_build` below, which needs the
         # unconditional path.

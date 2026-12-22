@@ -1,0 +1,17 @@
+Captured 2026-12-20 on alplab-gw (linux-x86_64), never hand-edited.
+
+rc2-gnu-stamp.json
+  The GNU `.alp-toolchain-stamp.json` that tan 0.9.0-rc2 (tag v0.9.0-rc2,
+  commit fbe08175) wrote after a real install: `pip install -e` of that tag
+  into a throwaway venv, HOME and ALP_TOOLCHAIN_ROOT pointed at a throwaway
+  directory, then `tan.commands.bootstrap_cmd.toolchain_phase` against the
+  manifest below. It downloaded and hashed the pinned minimal SDK and
+  arm-zephyr-eabi archives from the sdk-ng v1.0.1 release.
+  sha256 efdb83544b97d2371a7dee124a0fcec807dd5c1cf3f2c19545dee4b82e26d599
+
+toolchains-8da6928f.json
+  alp-sdk `metadata/toolchains.json` at alplabai/alp-sdk dev
+  8da6928f88d5fdf95f980919b26fa54a1580108e (alp-sdk#3214), the file that run
+  read. It carries the llvm-toolchain rows and
+  measuredFootprint.extractedBytes.llvmToolchain.
+  sha256 b44e1c914e96d14070f632dca418f72c341fe0905108f1edd9b950963ad20e5a

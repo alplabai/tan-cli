@@ -73,6 +73,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 
 import typer
@@ -84,7 +85,7 @@ from tan.core.sdk_discovery import (
     project_pin_issue,
     resolve_sdk_root_ladder,
 )
-from tan.core.shapes import SDK_MARKER, is_dir as _is_dir, is_file as _is_file
+from tan.core.shapes import SDK_MARKER, is_dir as _is_dir, is_file as _is_file, is_sdk_root
 from tan.commands.doctor_cmd import (
     FALLBACK_PYTHON_FLOOR,
     _read_text,
@@ -156,9 +157,15 @@ from tan.core.bootstrap import (
     zephyr_requirements_hint,
 )
 from tan.commands.bootstrap_export import export_phase
+from tan.commands.bootstrap_global_default import (
+    plan_global_default,
+    read_pointer,
+    relocated_default_clause,
+)
 from tan.commands.bootstrap_patches import patches_phase
 from tan.commands.bootstrap_west_update import run_west_update
 from tan.core.fs_confine import resolve_confined
+from tan.core.planned_command import planned_command
 from tan.core.global_flags import accept_global_flags
 from tan.core.scaffold import sdk_pointer_json, top_level_key_name
 from tan.core.sdk_default_registry import (
@@ -251,7 +258,17 @@ def _global_default_fix_hint() -> str:
 WORKSPACE_BLOCKING: tuple[str, ...] = (
     "zephyr-requirements", "sdk-extras", "editable-install", "toolchain-install",
     "west-patches-failed", "toolchain-pin-mismatch", "toolchain-pin-unverified",
+    "llvm-install",
 )
+
+#: Recorded codes that are facts, not problems: `severity: "info"` in `issues[]`.
+INFO_CODES: tuple[str, ...] = ("llvm-removed",)
+
+
+class ExtraToolchain(str, Enum):
+    """`--toolchain` values: opt-in toolchains installed beside the GNU one."""
+
+    LLVM = "llvm"
 
 
 class Log:
@@ -310,7 +327,8 @@ class Log:
         issues = [
             Issue(
                 f"bootstrap.{code}",
-                "error" if escalate_blocking and code in WORKSPACE_BLOCKING else "warning",
+                "error" if escalate_blocking and code in WORKSPACE_BLOCKING
+                else "info" if code in INFO_CODES else "warning",
                 msg,
             )
             for code, msg in self.warnings
@@ -1262,8 +1280,8 @@ def pip_phase(ws: Workspace, venv: VenvBin, log: Log, runner: Runner, host: str)
                 f"{zephyr_requirements_hint(host)}{tail}",
             )
 
-    # SDK-side extras: alp_project.py needs jsonschema; the MCUboot dev-key
-    # script needs imgtool. bootstrap.sh space-joins the list in its info line;
+    # SDK-side extras: alp_project.py needs jsonschema, the MCUboot dev-key
+    # script imgtool, `twister` start-up the rest. bootstrap.sh space-joins the info line;
     # bootstrap.ps1 comma-joins it.
     extras = list(ws.facts.pip_sdk_extras)
     rendered = ", ".join(extras) if ws.is_windows else " ".join(extras)
@@ -1547,14 +1565,31 @@ def _finish_toolchain_install(
                 f"or unset ALP_TOOLCHAIN_ROOT, then re-run `tan bootstrap`.",
             )
             return
+        from tan.commands.bootstrap_llvm import remove_store_unless_llvm_busy  # noqa: PLC0415
+
+        had_llvm = _is_dir(store_dir / "llvm")
         try:
-            shutil.rmtree(store_dir)
+            if not remove_store_unless_llvm_busy(store_dir):
+                log.warn(
+                    "toolchain-install",
+                    f"cannot replace the stale Zephyr SDK at {_native(store_dir)}: another "
+                    f"tan bootstrap is installing the LLVM toolchain into it right now. Let "
+                    f"it finish, then re-run `tan bootstrap` (it reclaims {_native(tmp_dir)}).",
+                )
+                return
         except OSError as err:
             log.warn(
                 "toolchain-install",
                 f"cannot replace the stale directory at {_native(store_dir)}: {err}",
             )
             return
+        if had_llvm:
+            log.warn(
+                "llvm-removed",
+                f"replacing the stale Zephyr SDK at {_native(store_dir)} also removed the "
+                f"LLVM toolchain installed in it; run `tan bootstrap --toolchain llvm` to "
+                f"install it again.",
+            )
     try:
         os.replace(tmp_dir, store_dir)
     except OSError as err:
@@ -1651,34 +1686,37 @@ def _report_fetch_failure(
     manifest: toolchain_provision.ToolchainManifest,
     art: toolchain_provision.ToolchainArtifact,
     outcome,
+    *,
+    what: str = "the cross toolchain",
+    retry: str = "tan bootstrap",
 ) -> None:
     filename = art.filename
     if outcome.kind == "mismatch":
         diagnosis = f" {_mismatch_diagnosis(manifest, art, outcome.got_sha256 or None)}"
         log.warn(
             "toolchain-pin-mismatch",
-            f"cannot acquire the cross toolchain: {outcome.message}.{diagnosis} Nothing was "
+            f"cannot acquire {what}: {outcome.message}.{diagnosis} Nothing was "
             f"stamped. Do not bypass this; update the pin in alp-sdk only after the new "
             f"archive is reviewed.",
         )
     elif outcome.kind == "unverified":
         log.warn(
             "toolchain-pin-unverified",
-            f"cannot acquire the cross toolchain: could not download {filename} to "
+            f"cannot acquire {what}: could not download {filename} to "
             f"check it against alp-sdk's pin ({outcome.message}). Check "
-            f"ALL_PROXY/HTTPS_PROXY/NO_PROXY or re-run `tan bootstrap`.",
+            f"ALL_PROXY/HTTPS_PROXY/NO_PROXY or re-run `{retry}`.",
         )
     elif outcome.kind == "missing":
         log.warn(
             "toolchain-install",
-            f"cannot acquire the cross toolchain: {filename} is not published where "
+            f"cannot acquire {what}: {filename} is not published where "
             f"alp-sdk's metadata/toolchains.json pins it ({outcome.message}) -- the pin "
             f"names an upstream release asset that does not exist. Re-running will not help.",
         )
     else:
         log.warn(
             "toolchain-install",
-            _augment_with_low_disk_note(root, f"cannot acquire the cross toolchain: {outcome.message}"),
+            _augment_with_low_disk_note(root, f"cannot acquire {what}: {outcome.message}"),
         )
 
 
@@ -2576,7 +2614,7 @@ def _data(
         # `--dry-run` only: the argv every step WOULD have spawned, in order. A
         # key that appears only under the flag that produces it, so a normal run
         # keeps the oracle's exact key set.
-        data["plannedCommands"] = [" ".join(argv) for argv in planned]
+        data["plannedCommands"] = [planned_command(argv) for argv in planned]
     return data
 
 
@@ -2958,6 +2996,9 @@ class RelocationUndo:
     #: `~/.alp/sdk-default`'s bytes before this run overwrote it; `None` when
     #: it did not exist yet (the common first-bootstrap-ever case).
     previous_pointer: bytes | None
+    #: tan-cli#1645: whether this run wrote the pointer at all. A kept pointer
+    #: (possibly one tan could not read) is never touched by the rollback.
+    pointer_written: bool
     #: The envelope `project` this run would have reported had it never
     #: relocated anything.
     project: Project
@@ -2996,6 +3037,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     workspace: str | None,
     dry_run: bool,
     json_mode: bool,
+    extra_toolchains: tuple[ExtraToolchain, ...] = (),
 ) -> tuple[Outcome, Project, SdkInfo | None]:
     """The whole command, as a sequence of early refusals then the four phases.
 
@@ -3459,7 +3501,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
             # (tan-cli#991).
             old_paths = paths
             old_project = reported_project
-            previous_pointer = _read_global_sdk_pointer()
+            previous_pointer = read_pointer(_home_alp_dir())
             previous_registry = _read_global_sdk_registry_bytes()
             paths = replace(
                 paths,
@@ -3470,41 +3512,48 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
             sdk_root = str(new_root)
             sdk = SdkInfo(sdk_root, active_tier)
             move_verb = "would move" if dry_run else "moved"
-            set_verb = "would set" if dry_run else "set"
-            log.warn(
-                "workspace-relocated",
-                f"{move_verb} the alp-sdk checkout from {_native(old_root)} to "
-                f"{_native(sdk_root)} so the west workspace "
-                f"(zephyr/modules/.west/venv) stays out of "
-                f"{_native(Path(old_root).parent)}, and {set_verb} it as your default SDK "
-                # `tan sdk switch --global` refuses in this build (tan-cli#305) --
-                # naming the pointer mechanism itself instead of a subcommand
-                # keeps this true even once that changes.
-                f"(to change later: {_global_default_fix_hint()}) "
-                f"(tan-cli#185)",
-            )
             # The project may live INSIDE the checkout, so rebase any
             # reported path under the OLD root onto the new one -- nothing
             # downstream may keep naming a location the checkout vacated.
             root = _rebase(root, old_root, sdk_root)
             board_path = _rebase(board_path, old_root, sdk_root)
             reported_project = Project.resolved(root, board_path)
+            # `written_for=root` closes tan-cli#464: this pointer is
+            # machine-global and last-writer-wins across every project
+            # that ever relocates a checkout here, so recording which one
+            # wrote it lets a LATER caller under a different project be
+            # warned it is reading someone else's answer
+            # (`sdk_cmd.global_default_foreign_project_issue`), rather
+            # than silently resolving it at `ok: true`, `issues: []`. A
+            # directory-scoped project pin UNCONDITIONALLY here (tried and
+            # reverted, tan-cli#464 review) is still not the fix: bootstrap's
+            # cwd is the workspace PARENT in the documented quickstart --
+            # not necessarily a project -- and writing one at `$HOME` would
+            # pin `~/.alp/sdk-path` inside tan's OWN machine-global config
+            # dir, silencing the warning for essentially every project the
+            # user owns. tan-cli#1645: never silently replace a DIFFERENT
+            # default -- back it up first, or keep it (`plan_global_default`).
+            written_for = root
+            global_default = plan_global_default(
+                previous_pointer, old_root, sdk_root, installing=not no_west,
+                dry_run=dry_run, home_alp=_home_alp_dir(), native=_native,
+                is_sdk=is_sdk_root,
+                write_pointer=lambda: _write_global_sdk_pointer(sdk_root, written_for=written_for),
+            )
+            log.warn(
+                "workspace-relocated",
+                f"{move_verb} the alp-sdk checkout from {_native(old_root)} to "
+                f"{_native(sdk_root)} so the west workspace "
+                f"(zephyr/modules/.west/venv) stays out of "
+                f"{_native(Path(old_root).parent)}"
+                + relocated_default_clause(
+                    global_default, dry_run=dry_run, no_west=no_west,
+                    fix_hint=_global_default_fix_hint(),
+                ),
+            )
+            if global_default.warning is not None:
+                log.warn(*global_default.warning)
             if not dry_run:
-                # `written_for=root` closes tan-cli#464: this pointer is
-                # machine-global and last-writer-wins across every project
-                # that ever relocates a checkout here, so recording which one
-                # wrote it lets a LATER caller under a different project be
-                # warned it is reading someone else's answer
-                # (`sdk_cmd.global_default_foreign_project_issue`), rather
-                # than silently resolving it at `ok: true`, `issues: []`. A
-                # directory-scoped project pin UNCONDITIONALLY here (tried and
-                # reverted, tan-cli#464 review) is still not the fix: bootstrap's
-                # cwd is the workspace PARENT in the documented quickstart --
-                # not necessarily a project -- and writing one at `$HOME` would
-                # pin `~/.alp/sdk-path` inside tan's OWN machine-global config
-                # dir, silencing the warning for essentially every project the
-                # user owns.
-                _write_global_sdk_pointer(sdk_root, written_for=root)
                 # tan-cli#466: the origin-keyed sibling, ALONGSIDE (never
                 # instead of) the legacy pointer just above -- old tans read
                 # only the legacy file (skew-safe), new tans consult this
@@ -3542,7 +3591,8 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
             )
             relocation_undo = RelocationUndo(
                 old_root=old_root,
-                previous_pointer=previous_pointer,
+                previous_pointer=previous_pointer.raw,
+                pointer_written=global_default.written,
                 project=old_project,
                 paths=old_paths,
                 project_pin_root=project_pin_root,
@@ -3605,6 +3655,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
             relocation_undo.project_pin_root,
             relocation_undo.previous_project_pin,
             relocation_undo.previous_registry,
+            restore_pointer=relocation_undo.pointer_written,
         )
         if undo.moved_back:
             # The checkout itself is back; anything the failed step already
@@ -3622,8 +3673,10 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
                 log.warn(
                     "workspace-relocation-rolled-back",
                     f"{step} failed after the checkout was moved to {_native(moved_to)} -- "
-                    f"moved it back to {_native(relocation_undo.old_root)} and restored "
-                    f"the previous default SDK. Anything {step} already created under "
+                    f"moved it back to {_native(relocation_undo.old_root)} and "
+                    + ("restored the previous default SDK" if relocation_undo.pointer_written
+                       else "left the default SDK pointer as it was (this run never changed it)")
+                    + f". Anything {step} already created under "
                     f"{_native(moved_to)} (a partial venv/west checkout) was left on "
                     f"disk -- delete {_native(moved_to)} by hand if you do not want it.",
                 )
@@ -3782,6 +3835,19 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
         )
     else:
         toolchain_phase(ws, log, runner, sdk_root, venv, is_windows=is_windows)
+    # alp-sdk#3200 step 2: explicit opt-in only, after (and into) the GNU store.
+    if ExtraToolchain.LLVM in extra_toolchains:
+        from tan.commands.bootstrap_llvm import llvm_phase  # noqa: PLC0415
+
+        if no_toolchain or no_west:
+            log.line(
+                "--toolchain llvm is explicit, so it still downloads LLVM under "
+                "--no-toolchain/--no-west -- into an already verified GNU store only"
+            )
+        llvm_phase(
+            log, runner, sdk_root, is_windows=is_windows,
+            gnu_planned=not (no_toolchain or no_west),
+        )
 
     venv_bin_dir = venv.bin_dir if venv else facts.venv_bin_dir(is_windows)
     text = optional_libs_block(facts, host)
@@ -3882,44 +3948,26 @@ def _write_global_sdk_pointer(sdk_root: str, *, written_for: str) -> None:
     which one wrote it lets `sdk_cmd.resolve_sdk_tiered` warn a LATER caller
     from a different project that it is reading someone else's answer, rather
     than reporting `ok: true`, `issues: []` the way it silently did before.
-    Best-effort: every resolver already tolerates a stale or missing pointer
-    by falling through to the next tier.
+    Atomic, and raises `OSError` (tan-cli#1645): `plan_global_default` turns a
+    failure into `bootstrap.global-default-kept` instead of claiming a change.
+    The pre-write snapshot is `bootstrap_global_default.read_pointer`, which
+    tells an absent pointer from an unreadable one.
     """
-    try:
-        pointer = _home_alp_dir() / "sdk-default"
-        pointer.parent.mkdir(parents=True, exist_ok=True)
-        pointer.write_text(_global_sdk_pointer_json(sdk_root, written_for), encoding="utf-8")
-    except Exception:  # noqa: BLE001 -- best-effort by contract
-        pass
-
-
-def _read_global_sdk_pointer() -> bytes | None:
-    """`~/.alp/sdk-default`'s current bytes, or `None` when absent.
-
-    Snapshotted immediately BEFORE a relocation overwrites it (tan-cli#284),
-    so a later rollback can put back exactly what was there -- `None` restores
-    "absent", not an empty file, which matters for the common case of a first
-    bootstrap ever run on the machine, before any pointer existed at all.
-    Best-effort, like the write it guards: a snapshot that could not be taken
-    degrades the rollback, not this read.
-    """
-    try:
-        pointer = _home_alp_dir() / "sdk-default"
-        return pointer.read_bytes() if pointer.is_file() else None
-    except Exception:  # noqa: BLE001 -- best-effort, like _write_global_sdk_pointer
-        return None
+    pointer = _home_alp_dir() / "sdk-default"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(str(pointer), _global_sdk_pointer_json(sdk_root, written_for))
 
 
 def _read_global_sdk_registry_bytes() -> bytes | None:
     """`~/.alp/sdk-defaults.json`'s current bytes, or `None` when absent --
-    the tan-cli#466 sibling of `_read_global_sdk_pointer`, snapshotted the
+    the tan-cli#466 sibling of `bootstrap_global_default.read_pointer`, snapshotted the
     same moment and for the same reason: a later rollback restores exactly
     what was there, and `None` restores "absent", not an empty file, for the
     common case of a first relocation ever run on the machine."""
     try:
         path = registry_path(_home_alp_dir())
         return path.read_bytes() if path.is_file() else None
-    except Exception:  # noqa: BLE001 -- best-effort, like _read_global_sdk_pointer
+    except Exception:  # noqa: BLE001 -- best-effort snapshot for the rollback
         return None
 
 
@@ -4093,12 +4141,12 @@ def _project_pin_file(project_root: str) -> Path:
 def _read_project_pin(project_root: str) -> bytes | None:
     """The project's own pin bytes before this run rewrites them, or `None`
     when absent. Snapshotted immediately before the rewrite, mirroring
-    `_read_global_sdk_pointer` -- best-effort: a snapshot that could not be
+    `bootstrap_global_default.read_pointer` -- best-effort: a snapshot that could not be
     taken degrades the rollback, not this read."""
     try:
         pointer = _project_pin_file(project_root)
         return pointer.read_bytes() if pointer.is_file() else None
-    except Exception:  # noqa: BLE001 -- best-effort, like _read_global_sdk_pointer
+    except Exception:  # noqa: BLE001 -- best-effort snapshot for the rollback
         return None
 
 
@@ -4237,6 +4285,8 @@ def _undo_relocation(
     project_pin_root: str | None = None,
     previous_project_pin: bytes | None = None,
     previous_registry: bytes | None = None,
+    *,
+    restore_pointer: bool = True,
 ) -> RelocationUndoResult:
     """Rollback of a relocation THIS run performed, for when a step after it
     -- `ensure_venv` or `west_phase` -- turns out to be the fallible one
@@ -4269,10 +4319,12 @@ def _undo_relocation(
     failures: list[str] = []
     try:
         pointer = _home_alp_dir() / "sdk-default"
-        if previous_pointer is None:
+        if not restore_pointer:
+            pass  # tan-cli#1645: this run kept the pointer; nothing to undo
+        elif previous_pointer is None:
             pointer.unlink(missing_ok=True)
         else:
-            pointer.write_bytes(previous_pointer)
+            atomic_write_bytes(str(pointer), previous_pointer)
     except OSError as err:
         failures.append(f"the default SDK pointer could not be restored: {err}")
     try:
@@ -4320,6 +4372,19 @@ def bootstrap(
             "Skip acquiring the arm-zephyr-eabi cross toolchain (ADR 0021 Lane 1 P1). "
             "The workspace venv/west/pip steps are unaffected; native_sim builds do "
             "not need the cross toolchain at all."
+        ),
+    ),
+    toolchain: list[ExtraToolchain] = typer.Option(
+        [],
+        "--toolchain",
+        metavar="NAME",
+        help=(
+            "Also install an opt-in toolchain into the Zephyr SDK store. `llvm` "
+            "downloads the pinned Zephyr SDK LLVM/Clang toolchain (llvm-toolchain in "
+            "metadata/toolchains.json; source, sizes and sha256 are printed before the "
+            "download) into <store>/llvm, hashed against alp-sdk's pin. Passing it is the "
+            "consent; `tan build` never downloads it. Needs the GNU store installed "
+            "first. GNU stays installed and stays the default compiler."
         ),
     ),
     no_patches: bool = typer.Option(
@@ -4396,6 +4461,7 @@ def bootstrap(
             workspace=workspace,
             dry_run=dry_run,
             json_mode=json_mode,
+            extra_toolchains=tuple(toolchain),
         )
     except Exception as err:  # noqa: BLE001
         # The port's most-repeated defect class: an uncaught exception escapes as

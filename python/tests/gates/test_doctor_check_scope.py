@@ -82,6 +82,8 @@ _PINNED_SCOPES = {
     "boardYaml": "project",
     "bootstrapManifest": "project",
     "libraries": "project",
+    # alp-sdk#3200: reads the LLVM pin out of the resolved checkout's toolchains.json.
+    "llvmToolchain": "project",
     "pythonFloor": "project",
     "sdk": "project",
     "sdkProvenance": "project",

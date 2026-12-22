@@ -22,6 +22,7 @@ from tan.core.jlink_probe import JLinkProbe
 from tan.core.raw_write import RawError, RawSpec
 
 _real_window = flash_raw._mram_window
+_real_preflight = flash_cmd._flow_d_preflight
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -211,6 +212,25 @@ def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatc
     assert not any(w in script for w in ("RSetType", "\nr\n", "\ng\n"))
     assert "power-cycle" in entry["message"] and "readback" not in entry["message"]
     assert "no reset command was sent" in entry["message"] and "still runs" not in entry["message"]
+
+
+def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
+    """tan-cli#1661: `--raw` shares the DPIDR preflight builder with `--ram`, not the setting."""
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", _real_preflight)
+    manifest = tmp_path / "build" / "system-manifest.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "{jlink_flash_device: PART}",
+        "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}",
+    ), encoding="utf-8")
+    jl = FakeJlink(monkeypatch, write_out="Found SW-DP with ID 0x4C013477\nO.K.\n")
+    rc, data, issues, _lines, _sdk = _run(tmp_path, _specs(paths))
+    assert rc == 0, (data, issues)
+    preflight, write = [s for s in jl.scripts if "ShowEmuList" not in s]
+    assert preflight.splitlines() == [
+        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
+    assert "loadbin" in write
+    assert not any("InhibitConnectRetries" in s for s in jl.scripts)
 
 
 def test_readback_is_a_fresh_session_without_a_reset(tmp_path, monkeypatch):

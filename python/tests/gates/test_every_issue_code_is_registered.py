@@ -816,7 +816,13 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         # `_report_fetch_failure`'s existing `toolchain-pin-mismatch` warn).
         # 37 since tan-cli#1547: a relocation also warns
         # `bootstrap.relocated-pins-stale` (registered).
-        expected_calls=37,
+        # 38 (alp-sdk#3200 step 2): replacing a stale store that held an LLVM
+        # install warns `bootstrap.llvm-removed` (registered, severity info).
+        # 39: the GNU store replacement refuses with `toolchain-install` while
+        # another run holds the store's LLVM lock.
+        # 40 since tan-cli#1645: `log.warn(*global_default.warning)` after a
+        # relocation (`bootstrap.global-default-replaced` / `-kept`, registered).
+        expected_calls=40,
         # tan-cli#1296: `bootstrap_patches.py` also calls `log.warn` -- twice,
         # with the `FAILED`/`UNCHECKED` constants (declared below in
         # `_FORWARDER_SUFFIXES`). Without this the new file's emits were
@@ -825,6 +831,8 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         also_scan={
             "tan/commands/bootstrap_patches.py": 2,
             "tan/commands/bootstrap_export.py": 1,
+            # alp-sdk#3200 step 2: the opt-in LLVM install's refusals and failures.
+            "tan/commands/bootstrap_llvm.py": 15,
         },
         sites=1,
     ),
@@ -1051,7 +1059,11 @@ _RESOLVABLE_HELPERS: dict[tuple[str, str], dict] = {
         skip_if_keyword="code",
         kebab=True,
         # 85 (tan-cli#1571): the `platform` check.
-        expected_calls=85,
+        # 89 (alp-sdk#3200 step 2): `llvm_toolchain_check`'s four arms, one
+        # new code, `doctor.llvm-toolchain` (registered; only the warn arm emits).
+        # 87 (tan-cli#1634 review): those arms fold into one `Check(...)` after
+        # the `unknown` one; same name and code, no new code.
+        expected_calls=87,
         sites=1,
     ),
     ("tan/commands/west_forward_cmd.py", "_run_forward"): dict(
@@ -1312,6 +1324,11 @@ _FORWARDER_SUFFIXES: dict[tuple[str, str], dict] = {
     ("tan/commands/bootstrap_cmd.py", "warn(*ceiling)"): dict(
         suffixes=frozenset({"python-newer-than-verified"}), sites=1
     ),
+    # tan-cli#1645: `log.warn(*global_default.warning)` unpacks the
+    # `(suffix, message)` pair `bootstrap_global_default.plan_global_default` returns.
+    ("tan/commands/bootstrap_cmd.py", "warn(*global_default.warning)"): dict(
+        suffixes=frozenset({"global-default-replaced", "global-default-kept"}), sites=1
+    ),
     # tan-cli#1296: `log.warn(FAILED, ...)` / `log.warn(UNCHECKED, ...)` in
     # bootstrap_patches.py, whose module constants hold these two suffixes.
     ("tan/commands/bootstrap_patches.py", "FAILED"): dict(
@@ -1323,6 +1340,15 @@ _FORWARDER_SUFFIXES: dict[tuple[str, str], dict] = {
     # tan-cli#1616: `log.warn(FAILED, ...)` in bootstrap_export.py.
     ("tan/commands/bootstrap_export.py", "FAILED"): dict(
         suffixes=frozenset({"zephyr-export"}), sites=1
+    ),
+    # alp-sdk#3200 step 2: `log.warn(FAILED, ...)` in bootstrap_llvm.py -- 14
+    # sites, one code (`bootstrap.llvm-install`); `LONG_PATH` once
+    # (`bootstrap.llvm-long-path`). Both registered.
+    ("tan/commands/bootstrap_llvm.py", "FAILED"): dict(
+        suffixes=frozenset({"llvm-install"}), sites=14
+    ),
+    ("tan/commands/bootstrap_llvm.py", "LONG_PATH"): dict(
+        suffixes=frozenset({"llvm-long-path"}), sites=1
     ),
 }
 

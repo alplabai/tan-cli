@@ -2257,10 +2257,13 @@ def test_a_dry_run_writes_nothing_and_reports_every_step_it_would_have_run(tmp_p
     # (tan-cli#1616; alp-sdk#3188 makes the same move in both scripts).
     assert "-m venv" in planned[0]
     assert planned[1].endswith("-m pip install --upgrade -q pip wheel")
-    assert "pip install --upgrade -q west>=0.14.0" in planned[2]
+    assert planned[2].endswith('pip install --upgrade -q "west>=0.14.0"')
     assert planned[3].endswith(f"init -l {sdk}")
     assert planned[4].endswith("update --narrow -o=--depth=1")
-    assert planned[-3].endswith("-m pip install -q jsonschema imgtool")
+    # Quoted for display (`planned_command`): `ply>=3.10` is a redirect to a shell.
+    assert planned[-3].endswith(
+        '-m pip install -q jsonschema imgtool "ply>=3.10" natsort "junitparser>=3.0.0" "pytest>=9.0.3"'
+    )
     assert planned[-2].endswith(f"-m pip install -q -e {sdk}")
     assert planned[-1].endswith("zephyr-export")
     assert len(planned) == 8  # the export moved; it is not planned twice

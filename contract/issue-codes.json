@@ -218,6 +218,24 @@
       "note": "tan-cli#1547. Fires on every relocation, beside `bootstrap.workspace-relocated` (`would` wording under --dry-run). Only the pin the run itself resolved through (tier `projectPin`) is rewritten (tan-cli#644); any other pin naming the old path falls through to `globalDefault` with `sdk.project-pin-unresolved`."
     },
     {
+      "code": "bootstrap.global-default-replaced",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none -- no consumer matches this code yet; registered so a future one has a stable spelling to bind to rather than inventing its own",
+      "consumerEffect": "None today. Says that a relocating `tan bootstrap` changed `~/.alp/sdk-default` from a different value to the relocated checkout, naming the old value, the new one, and the backup file `~/.alp/sdk-default.<UTC>.bak` that holds the old bytes.",
+      "emittedBy": "python/tan/commands/bootstrap_global_default.py",
+      "note": "tan-cli#1645. On a relocation when the pointer already existed and named neither the old nor the new checkout location: without --no-west always; under --no-west only when the old value is unparseable or names a path with no alp-sdk checkout. A backup is never overwritten -- each replace writes a new timestamped file, or reuses one already holding the same bytes. The backup is written before the pointer; a failed backup or pointer write turns this into `bootstrap.global-default-kept`. `would` wording under --dry-run, which writes neither file."
+    },
+    {
+      "code": "bootstrap.global-default-kept",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none -- no consumer matches this code yet; registered so a future one has a stable spelling to bind to rather than inventing its own",
+      "consumerEffect": "None today. Says that a relocating `tan bootstrap` left `~/.alp/sdk-default` naming a different SDK, and names both. The project's own `~/.alp/sdk-defaults.json` entry still resolves the relocated checkout from the project directory.",
+      "emittedBy": "python/tan/commands/bootstrap_global_default.py",
+      "note": "tan-cli#1645. Fires under --no-west when the old value still names a live alp-sdk (no workspace is installed for the moved one to be the default of); when the pointer exists but cannot be read (permissions, a dangling symlink, not a regular file -- unreadable bytes cannot be backed up); or when the backup or the pointer write failed. `bootstrap.workspace-relocated` then says the default was left as it was, and a rollback leaves the pointer untouched."
+    },
+    {
       "code": "bootstrap.workspace-invalid",
       "status": "reserved",
       "severity": "error",
@@ -340,7 +358,7 @@
       "status": "reserved",
       "severity": "warning",
       "consumer": "none -- no consumer matches this code yet; registered so a future one has a stable spelling to bind to rather than inventing its own",
-      "consumerEffect": "None today. Reserved for alp-sdk-vscode to notice that installing Zephyr's own `requirements.txt` into the venv reported a problem -- the customer's venv may be missing packages a Zephyr build later needs.",
+      "consumerEffect": "None today. Reserved for alp-sdk-vscode to notice that installing Zephyr's own Python requirements file (`zephyr.requirementsPath`) into the venv reported a problem -- the customer's venv may be missing packages a Zephyr build later needs.",
       "emittedBy": "python/tan/commands/bootstrap_cmd.py",
       "note": "tan-cli#111 registry audit: recorded via `Log::warn` in `pip_phase`, the same non-fatal pattern as `pip-upgrade`/`sdk-extras`/`editable-install`. Only fires when the SDK's Zephyr requirements file exists on disk."
     },
@@ -371,12 +389,36 @@
       "note": "tan-cli#1616: recorded via `Log.warn` in `export_phase`. `west zephyr-export`, which runs after the pip installs because it imports `jsonschema` since Zephyr v4.5.0, failed, so the workspace's Zephyr could not be registered as a CMake package; an earlier registration, if any, is unchanged. Plain CMake, or `west build` without `ZEPHYR_BASE`, may not find this Zephyr. The message carries the command to retry and, in JSON mode, the first exception of the output. `tan build` sets `ZEPHYR_BASE` itself and does not use the registration (it can still fail if the cause is a missing Python package), hence deliberately NOT a `WORKSPACE_BLOCKING` member: the run still reports `complete.` and exits 0. Never fired for a reused `$ZEPHYR_BASE` workspace or under `--no-west`, where the step is skipped. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
     },
     {
+      "code": "bootstrap.llvm-install",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/bootstrap_llvm.py",
+      "note": "alp-sdk#3200 step 2: recorded via `Log.warn` in `llvm_phase`, which runs only under the explicit `tan bootstrap --toolchain llvm` opt-in and installs the pinned `llvm-toolchain` row of `metadata/toolchains.json` into the GNU store as `<store>/llvm`, stamped separately in `.alp-toolchain-stamp.llvm-toolchain.json`. A `WORKSPACE_BLOCKING` member: the caller asked for LLVM, so not getting it fails the run. Covers an unreadable manifest, an unsupported host, no single `llvm-toolchain` row for this host, a GNU store that is not installed and verified, an adopted `$ALP_TOOLCHAIN_ROOT` tree tan will not replace, missing 7-Zip for a `.7z` archive, insufficient disk, a clang/ld.lld/clang-runtimes probe failure, an extracted tree whose file bytes differ from alp-sdk's `measuredFootprint.extractedBytes.llvmToolchain.<host>`, another run holding the store's `.alp-llvm-install.lock` (or the lock file not opening), a failed move into place, and a failed stamp write. Download, hash and extraction failures reuse `bootstrap.toolchain-pin-mismatch`, `bootstrap.toolchain-pin-unverified` and `bootstrap.toolchain-install`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
+    },
+    {
+      "code": "bootstrap.llvm-long-path",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/bootstrap_llvm.py",
+      "note": "alp-sdk#3200 step 2: recorded via `Log.warn` in `_preflight` on Windows only, before the LLVM download, when the extract dir plus the archive's longest member (168 characters from `llvm/`, alp-sdk#3214's measurement) passes MAX_PATH (259). Names the remedy: `LongPathsEnabled`, or a shorter `ALP_TOOLCHAIN_ROOT`. Not a `WORKSPACE_BLOCKING` member and not a refusal: with long paths enabled the install works. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
+    },
+    {
+      "code": "bootstrap.llvm-removed",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/bootstrap_cmd.py",
+      "note": "alp-sdk#3200 step 2: recorded via `Log.warn` in `_finish_toolchain_install` (severity `info` through `INFO_CODES`) when tan replaces a stale Zephyr SDK store -- a moved pin or a repair -- that had an LLVM toolchain installed in it as `<store>/llvm`. The LLVM install goes with the store; `tan bootstrap --toolchain llvm` reinstalls it. Not a `WORKSPACE_BLOCKING` member. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
+    },
+    {
       "code": "bootstrap.toolchain-install",
       "status": "reserved",
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/bootstrap_cmd.py",
-      "note": "issue #474 (ADR 0021 Lane 1 P1): recorded via `Log.warn` in `toolchain_phase`/`_acquire_toolchain`/`_finish_toolchain_install`, the acquisition of the Zephyr SDK minimal bundle and the `arm-zephyr-eabi` cross toolchain, both downloaded by tan itself and hashed against alp-sdk's pin (tan-cli#1556; `west sdk install` before that). A DELIBERATE 4th `WORKSPACE_BLOCKING` member alongside `zephyr-requirements`/`sdk-extras`/`editable-install` -- the frozen v0.4.1 Rust oracle never acquired a cross toolchain at all, so this is a Python-only addition with no oracle sibling, not a parity gap. Covers every non-fatal failure mode the phase can hit: an unreadable/malformed `metadata/toolchains.json`, missing 7-Zip on native Windows, insufficient disk (a preflight against the manifest's own measured footprint), a pinned archive that is not published (HTTP 404/410) or will not extract or place, a missing `minimal-sdk`/toolchain row for this host, a post-install version mismatch, a compiler that will not run, a failed stamp write, and an adopted `$ALP_TOOLCHAIN_ROOT` directory tan will not delete on the caller's behalf. Never fired for an unsupported host (Intel Mac, windows-arm64) or a manifest publishing no artifact for this host -- ADR 0021's own words, \"a coded, honest skip, never a failure\" -- those are `log.line`, not `log.warn`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+      "note": "issue #474 (ADR 0021 Lane 1 P1): recorded via `Log.warn` in `toolchain_phase`/`_acquire_toolchain`/`_finish_toolchain_install`, the acquisition of the Zephyr SDK minimal bundle and the `arm-zephyr-eabi` cross toolchain, both downloaded by tan itself and hashed against alp-sdk's pin (tan-cli#1556; `west sdk install` before that). A DELIBERATE 4th `WORKSPACE_BLOCKING` member alongside `zephyr-requirements`/`sdk-extras`/`editable-install` -- the frozen v0.4.1 Rust oracle never acquired a cross toolchain at all, so this is a Python-only addition with no oracle sibling, not a parity gap. Covers every non-fatal failure mode the phase can hit: an unreadable/malformed `metadata/toolchains.json`, missing 7-Zip on native Windows, insufficient disk (a preflight against the manifest's own measured footprint), a pinned archive that is not published (HTTP 404/410) or will not extract or place, a missing `minimal-sdk`/toolchain row for this host, a post-install version mismatch, a compiler that will not run, a failed stamp write, and an adopted `$ALP_TOOLCHAIN_ROOT` directory tan will not delete on the caller's behalf. Since alp-sdk#3200 step 2 it also fires from the opt-in `tan bootstrap --toolchain llvm` install (`bootstrap_llvm.py`, through `_report_fetch_failure`) when the pinned `llvm-toolchain` archive is not published or will not extract; that install's other failures are `bootstrap.llvm-install`. It also refuses a stale-store replacement while another run holds the store's `.alp-llvm-install.lock`. Never fired for an unsupported host (Intel Mac, windows-arm64) or a manifest publishing no artifact for this host -- ADR 0021's own words, \"a coded, honest skip, never a failure\" -- those are `log.line`, not `log.warn`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "bootstrap.toolchain-pin-mismatch",
@@ -384,7 +426,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/bootstrap_cmd.py",
-      "note": "tan-cli#1496/#1559: recorded via `Log.warn` in `_report_fetch_failure`. An archive tan downloaded -- the SDK minimal bundle or the toolchain -- hashes differently from the sha256 alp-sdk pins in `metadata/toolchains.json` (or is larger than the pinned size). The archive is discarded, never extracted or stamped, and the mismatch is never retried. Only then is the release `sha256.sum` fetched, to say which kind of mismatch it was (upstream republished / altered in transit / neither -- `toolchain_pin.mismatch_diagnosis`); the sum never decides the refusal. A `WORKSPACE_BLOCKING` member. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
+      "note": "tan-cli#1496/#1559: recorded via `Log.warn` in `_report_fetch_failure`. An archive tan downloaded -- the SDK minimal bundle or the toolchain -- hashes differently from the sha256 alp-sdk pins in `metadata/toolchains.json` (or is larger than the pinned size). The archive is discarded, never extracted or stamped, and the mismatch is never retried. Only then is the release `sha256.sum` fetched, to say which kind of mismatch it was (upstream republished / altered in transit / neither -- `toolchain_pin.mismatch_diagnosis`); the sum never decides the refusal. Since alp-sdk#3200 step 2 it also fires for the `llvm-toolchain` archive of the opt-in `tan bootstrap --toolchain llvm` install, with the message naming the LLVM toolchain. A `WORKSPACE_BLOCKING` member. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
     },
     {
       "code": "bootstrap.toolchain-pin-unverified",
@@ -392,7 +434,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/bootstrap_cmd.py",
-      "note": "tan-cli#1496/#1559: recorded via `Log.warn` in `_report_fetch_failure`. A pinned archive (the SDK minimal bundle or the toolchain) could not be downloaded after three attempts (offline, DNS, TLS, proxy, a non-404/410 HTTP error, a download past its deadline), so its hash could not be compared with the pin. A refusal rather than a warn-and-continue: stamping an archive whose bytes were never hashed against the pin is the silent pass #1496 closes. Since tan-cli#1559 an unreachable release `sha256.sum` no longer raises this: the sum is only fetched to explain a mismatch. A `WORKSPACE_BLOCKING` member; `--no-toolchain` skips the phase. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
+      "note": "tan-cli#1496/#1559: recorded via `Log.warn` in `_report_fetch_failure`. A pinned archive (the SDK minimal bundle or the toolchain) could not be downloaded after three attempts (offline, DNS, TLS, proxy, a non-404/410 HTTP error, a download past its deadline), so its hash could not be compared with the pin. A refusal rather than a warn-and-continue: stamping an archive whose bytes were never hashed against the pin is the silent pass #1496 closes. Since tan-cli#1559 an unreachable release `sha256.sum` no longer raises this: the sum is only fetched to explain a mismatch. Since alp-sdk#3200 step 2 it also fires for the `llvm-toolchain` archive of the opt-in `tan bootstrap --toolchain llvm` install, whose message then says to re-run `tan bootstrap --toolchain llvm`. A `WORKSPACE_BLOCKING` member; `--no-toolchain` skips the GNU phase (not an explicit `--toolchain llvm`). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
     },
     {
       "code": "bootstrap.west-patches-failed",
@@ -513,11 +555,10 @@
     {
       "code": "build.manifest-write-failed",
       "status": "reserved",
-      "severity": "warning",
+      "severity": "error",
       "consumer": "none",
-      "emittedBy": "crates/tan-cli/src/commands/build/execute/mod.rs",
-      "literal": "code: \"build.manifest-write-failed\"",
-      "note": "Registered by tan-cli#219, which added the emit-site direction of the gate: every literal issue code under crates/ must appear in this registry at some status. Pre-consumer -- nothing in alp-sdk-vscode matches this code, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+      "emittedBy": "python/tan/core/manifest_outcome.py",
+      "note": "tan-cli#1664: a dispatching build (`tan build`, `tan build --plan-from FILE --execute`, `tan build --board`, `tan run`) ran its slices but could not write `build/system-manifest.yaml`, which `tan flash`/`size`/`image` read: no alp-sdk root resolved, the plan has no `boardYaml`, the planner's system-manifest emit failed, or the file write itself failed. Was a `warning` under `ok: true`; now an `error`, `ok: false`, exit 1 (`RuntimeFailure`, as `build.slice-failed`), first in `issues` when it is the only reason the build failed. The previous run's `system-manifest.yaml` at that path is removed; when that removal also fails the message says the file is stale. `data` still carries the slice results. `--plan-from` alone and `--materialise` dispatch nothing, write no manifest and never emit this. Registered by tan-cli#219. Pre-consumer -- nothing in alp-sdk-vscode matches this code, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "build.sdk-switch-pristine",
@@ -553,6 +594,14 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/build/execute.py",
       "note": "Added by tan-cli#655: `tan build` was reporting success while silently ignoring a newly-added `app.overlay` (or a removed one, or a new `boards/<board>.conf` fragment) on an already-configured project -- CMake's own `DTC_OVERLAY_FILE`/`CONF_FILE` cache (set the first time Zephyr's `configuration_files.cmake` auto-discovery ran, `if(NOT DEFINED ...)`) never re-discovers a file that did not exist at that first configure, no matter how many times tan reconfigures afterward. `execute._maybe_reset_stale_configure_cache` detects the discoverable set changing (a same-process fingerprint, not a plan field) and appends `-UDTC_OVERLAY_FILE -UCONF_FILE` to the next configure; this code carries that reset into the JSON envelope (mirroring `build.sdk-switch-pristine`'s own reasoning) so a `--format json` caller sees it too, not only the `on_output` stream. Python-only: no `crates/` equivalent exists or ever will (crates/ is frozen). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+    },
+    {
+      "code": "build.define-not-applied",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build/define_check.py",
+      "note": "Added by tan-cli#1649. A `CONFIG_*` symbol the user passed with `-D` or `--core-define` has another value in the slice's final `zephyr/.config`: Zephyr's Kconfig drops an assignment whose dependencies are not met and only warns on the configure output. One issue per symbol, naming the core, the requested value and the value it got, with Kconfig's unsatisfied dependencies when this run's configure printed them (a rebuild that reuses the `.config` prints none; left out when sysbuild builds several images, since the output does not name the image). Advisory: never changes `ok` or the exit code. With sysbuild a plain `CONFIG_X` is checked in the main application's `.config` and `<image>_CONFIG_X` in that image's. NOT emitted for a slice that did not build, for a build dir redirected with `-d`/`--build-dir`, for `SB_CONFIG_*`, or when `.config` cannot be read. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "build.slice-failed",
@@ -1974,6 +2023,14 @@
       "note": "Constructed as the whole literal at a `TokenSubstitutionError` call site in `token_substitution.py` (`_FULL_CODE_CALLABLES` in python/tests/gates/test_every_issue_code_is_registered.py), several call frames from the eventual `Issue(err.code, ...)` re-emit -- invisible to a scan scoped to `Issue(\"family.code\", ...)`/`code=\"family.code\"` alone. Found and registered while remediating tan-cli#224's own review (the gate's first version missed this whole emit shape). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
+      "code": "build.plan-mixed-build-root",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build/token_substitution.py",
+      "note": "tan-cli#1665: a plan that uses the `${BUILD_ROOT}` token (alp-sdk#3223) also names a build-root path as `${PROJECT_ROOT}/<buildRoot>/...` in a slice field, and `--build-root` puts the build root somewhere other than the project. A `${BUILD_ROOT}` plan is never relocated, so that path would name a file materialise did not write there; tan refuses before writing anything. Not raised when the build root is the project directory. Remedy: re-emit the plan with an alp-sdk that writes `${BUILD_ROOT}` for every build-root path, or build without `--build-root`. Constructed as the whole literal at a `TokenSubstitutionError` call site. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
+    },
+    {
       "code": "build.host-python-unsuitable",
       "status": "reserved",
       "severity": "error or warning",
@@ -2116,6 +2173,14 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
       "note": "Added closing tan-cli#1322. EMISSION CONDITION: a Flow D (alif_mram_jlink) slot0 sign that tan performs itself found no device configuration for the DEVICE ATOC entry -- flash_args.setools_device_config is unset and the SETOOLS install ships no build/config/app-device-config.json, or flash_args.setools_device_config names a file that does not exist (it is never silently swapped for the stock one). The DEVICE entry carries the firewall regions, HFXO trims and SE_BOOT_INFO configuration; a Flow D write REPLACES the whole ATOC, so signing without one deletes the resident DEVICE entry. Fires under --dry-run too, before app-gen-toc is spawned. Answered by pointing flash_args.setools_device_config at an Alif device-config JSON, or by --no-device-config, which signs an app-only ATOC knowingly. Deliberately DISTINCT from flash.entry-failed: every flash refusal shares rc 1 and status failed, so the code is the only channel that tells a consumer this one is answered by supplying a device config. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.jlink-crashed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_cmd.py",
+      "note": "Added closing tan-cli#1639. EMISSION CONDITION: `tan flash --ram` refused because the last attempt of its DPIDR preflight crashed -- JLinkExe died on a signal (exit status 129..159, e.g. rc 139 SIGSEGV / 134 SIGABRT, or a negative signal status) or the board-farm wrapper exited 7 (every one of its own crash retries crashed) -- and the banner named no SW-DP ID. The message names the rc, where the crash happened (`before-target`: while opening the emulator, before any target command ran; `after-target`: after the session reached the target, or at a point tan cannot place; or inside the wrapper for exit 7) and the kept transcript, and gives no wiring advice. data.entries[].jlink.crash carries {session, rc, stage, attempts, transcriptPath}. tan retries every preflight crash itself, with or without the wrapper (which treats any script holding `device`/`connect` as a write and never retries it), up to 3 attempts, 2 s apart; a crash that touched no target is retried in every --ram session kind and listed in data.entries[].jlink.preTargetCrashRetries[]. This code is raised only when the last attempt still crashed. A banner naming any SW-DP ID keeps its wrong-board refusal (flash.entry-failed). Nothing was loaded. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.jlink-reset-unconfirmed",
@@ -2292,6 +2357,22 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
       "note": "Added closing tan-cli#1313. EMISSION CONDITION: `tan flash --ram` (AEN Flow C RAM-run) could not complete: no or ambiguous slice selected (it RAM-runs exactly one slice, picked with --core), the ELF or its sibling zephyr.bin is unreadable, mismatched or not a little-endian ELF32, the vector table disagrees with the ELF entry point or carries a non-RAM SP, no trusted J-Link binary was found, the DPIDR preflight or probe guard refused, the load session did not reach 'Script processing completed.' or its loadbin did not report 'O.K.' (or also reported 'Writing target memory failed') or its setpc was rejected, a register or memory write tan sent was not confirmed, the vector table read back differs, J-Link reported any reset or halt trouble during the load session or did not confirm that loadbin skipped its reset, the core was halted inside an exception or its IPSR could not be read (tan-cli#1610: run `tan reset`, then retry), or the --ram-console read came back incomplete. The image may or may not be running on the board after a load-session or read failure -- the message says which. A probe-selection refusal reports its own flash.probe-* code instead. Deliberately an error and distinct from flash.entry-failed (which is the Flow D / generic write failure). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-console-result-fail",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_cmd.py",
+      "note": "Added closing tan-cli#1643. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image, read ram_console_buf, and the console carries a RESULT FAIL verdict line (a line starting `RESULT FAIL`, optionally after one `[tag]` and one `word:` tag as alp-sdk's examples print them, followed by the end of the line, white space, `:` or `(`; tan.core.console_verdict, the same RESULT PASS / RESULT FAIL prefixes the on-device model parser reads). Any RESULT FAIL line decides it, even with a later RESULT PASS. It reads what ram_console_buf holds: a wrapped or truncated buffer can have lost the verdict, and a verdict found is not proof this image wrote it. The entry fails (status failed, exit non-zero) although the load worked: data.entries[].ram.loaded is true, and data.entries[].ramConsole carries the text, `result` (pass, fail or null) and `resultLine`. A console with no verdict line, or one ending RESULT PASS, is not affected. `tan model run --device` / `ab --device` turn this check off and report the verdict their own way (tan-cli#1387). Before this change the run returned ok: true and the failure was visible only in the console text. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-session-retried",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram.py",
+      "note": "Added closing tan-cli#1639. EMISSION CONDITION: a J-Link session of `tan flash --ram` failed and its last attempt, on a retry, did not -- the DPIDR preflight (retried when JLinkExe crashed, i.e. exit status 129..159 or a negative signal status, before or after target access; when the probe was still re-enumerating, `Cannot connect to the probe/programmer.`, whatever the exit status; or when it exited 0 with a connect banner naming no SW-DP ID and no `Cannot connect to target.` / `Cannot connect to J-Link.` refusal; never when the banner names any SW-DP ID, never on the board-farm wrapper's rc 96 or 7, and never on any other non-zero exit), the core check (retried only when JLinkExe crashed before naming the HP access port 0x00200000), or the load or the console read (retried only when JLinkExe crashed before any target command: stdout shows the script being processed, every echoed command only opens the emulator, no line shows target access, and the last line is a complete emulator-open line; listed in data.entries[].jlink.preTargetCrashRetries[]). At most 3 attempts, 2 s apart. tan makes these retries with or without the board-farm wrapper (TAN_JLINK_WRAPPER / JLINK_RUN_PLACE; data.entries[].jlink.wrapperInUse): the wrapper treats any script holding `device` or `connect` as a write and retries none of them. The preflight, the core check and the console read write nothing, so a retry cannot change the board; a retried load's failed attempt touched nothing, and a load that reached the target is never retried. A load or console read whose retry then failed in another way is not listed here. The message lists the failed attempts' transcripts, which are kept under <build>/flash-logs/ram_run-<core>-<session>-<UTC>.log and listed in data.entries[].jlink.failedSessions[] (session, attempt, attempts, crashStage, rc, transcriptPath or transcriptError, transcriptTail); data.entries[].jlink.retriedSessions names the sessions. A warning: the run went on and its own outcome stands. When every attempt fails the run is refused as before (flash.entry-failed for the preflight, flash.ram-core-unconfirmed for the core check) and the refusal names the last transcript. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-core-unsupported",
@@ -3184,6 +3265,14 @@
       "note": "tan-cli#1192: `devicetree_lint_check` -- will Zephyr's diagnostics-only `dtc` pass (`zephyr/cmake/modules/dts.cmake`'s `if(DTC)` block, `-E unit_address_vs_reg` / `-Wunique_unit_address_if_enabled`) run for a build on this host? `severity` is `warning` and only ever `warning`: of the check's three arms two are `pass` (`checks_to_issues()` raises no issue for those) and the third is `warn`, never `fail` -- a host with no usable `dtc` still builds a real `zephyr.elf`, so exit 4 would be wrong. The `warn` arm is NOT the no-`dtc` case, which is the ordinary supported state since tan-cli#1178 made `tan bootstrap` acquire the Zephyr SDK with `--no-hosttools`; it is the case where a `dtc` IS installed but Zephyr's own `find_package(Dtc 1.4.6)` rejects it and `FindDtc.cmake` resets DTC to `DTC-NOTFOUND` with no message. Partially reverses the `doctor_cmd` module docstring's recorded decision that `dtc`/`gperf` were deliberately not ported from the frozen Rust oracle's `--build` vocabulary -- that decision's premise (the SDK always shipped a `dtc`) was removed by tan-cli#1178; `gperf` stays unported. Not reported by `tan support-bundle`: `support_bundle_cmd._HOST_CHECK_ORDER` names five host checks and this is not one of them. The `doctor.` prefix is applied by `checks_to_issues()`'s `check.code or f\"doctor.{kebab_check_name(check.name)}\"`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
+      "code": "doctor.llvm-toolchain",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/doctor_cmd.py",
+      "note": "alp-sdk#3200 step 2: `llvm_toolchain_check` -- the opt-in Zephyr SDK LLVM toolchain in `<store>/llvm`. Only the `warn` arm emits an issue: a tree with no LLVM stamp, a stamp for another host or another `llvm-toolchain` row than the current pin, a stamp without a passing install probe, or a stamped tree whose clang is gone. Not installed is a `pass` (installed on demand by `tan bootstrap --toolchain llvm`); no SDK or no LLVM row for this host is `unknown`. The `doctor.` prefix is applied by `checks_to_issues()`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet."
+    },
+    {
       "code": "doctor.toolchain",
       "status": "reserved",
       "severity": "error",
@@ -3781,6 +3870,30 @@
       "note": "tan-cli#1606: before a dispatching build (`tan build`, `tan build --execute`, `tan run`) of a plan with a Zephyr slice, the SDK's `west.yml` Zephyr pin and the resolved west workspace's `zephyr/VERSION` differ at any of `MAJOR.MINOR.PATCH` (a patch-level skew included, never a `MAJOR.MINOR` truncation -- tan-cli#159). Refused before anything is materialised: exit 1, `data` null. The message names both versions, the workspace and the fix (`tan bootstrap` / `west update`). Same comparison and parsers as `doctor.zephyr-version` (`parse_west_zephyr_pin` / `parse_zephyr_version_file`, compared as full version strings; a test pins the two verdicts together). Like doctor, pre-release suffixes are ignored: the pin's `-rcN` is dropped and the workspace's `EXTRAVERSION` is not read, so an rc workspace against the matching release pin compares equal and emits nothing. Bench: alp-sdk on v4.5.0 built in a v4.4.1 workspace failed in devicetree (`undefined node label 'lptimer0'`) with only `build.slice-failed`. `--plan` and `--materialise` compile nothing and are not checked. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "build.llvm-toolchain-missing",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build_cmd.py",
+      "note": "alp-sdk#3200 step 4 (tan-cli#1634): before a dispatching build (`tan build`, `tan build --execute`, `tan run`) of a plan with `executionPolicy.missingToolchainComponent: fail` and a slice whose `toolchain.components` lists `llvm-toolchain` (board.yaml `build.compiler: llvm`), the Zephyr SDK that slice would build with has no usable LLVM toolchain. Resolved per slice in the order the child gets its Zephyr SDK (`tan.commands.build.llvm_sdk`): the slice's plan `env` pin of `ZEPHYR_SDK_INSTALL_DIR`, else an inherited one that exists (each used as is), else the host `zephyr-sdk*` installs CMake's scan finds when every one holds LLVM, else tan's own verified store when it holds a verified LLVM install (tan then passes the store as that slice's `ZEPHYR_SDK_INSTALL_DIR`, even over a host SDK without LLVM). A host SDK needs `llvm/bin/clang`, `llvm/bin/ld.lld` and `llvm/lib/clang-runtimes`; tan's store also needs a `.alp-toolchain-stamp.llvm-toolchain.json` matching the pin. Limits: only `missingToolchainComponent: fail` is enforced (`skip` or no key asks for no check and skips no slice), and only the `llvm-toolchain` component is checked; `minimal-sdk` and `arm-zephyr-eabi-toolchain` are the GNU SDK the existing toolchain checks cover. Refused before anything is materialised: exit 1, `data` null. The message names the llvm cores, where tan looked, why it is not usable and the fix (`tan bootstrap --toolchain llvm`, or adding LLVM to a host SDK); `tan build` never downloads a toolchain. `--plan` and `--materialise` compile nothing and are not checked. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "build.plan-board-yaml-unresolved",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build_cmd.py",
+      "note": "tan-cli#1647: before a dispatching build (`tan build`, `tan build --execute`, `tan run`) of a planned project with a resolved SDK root, the plan's `boardYaml` does not resolve to exactly one file. An absolute path must be a file; a relative one (alp-sdk emits `boardYaml` as given to `--input`, e.g. repo-relative) is tried under the resolved SDK root, the build root and the current directory (`tan.core.plan_relocation.resolve_plan_board_yaml`). Refused when candidates are different files and none of them is the board.yaml this build resolved (that one is taken when it is among them), or when none is a file and the build resolved no board.yaml of its own to fall back to. Previously the build ran, reported `ok: true`, and `system-manifest.yaml` (which `tan flash` reads) was left stale under a `build.manifest-write-failed` warning. Refused before anything is materialised: exit 1, `data` null. `--plan-from` alone and `--materialise` write no manifest and are not checked. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "build.plan-board-yaml-mismatch",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build_cmd.py",
+      "note": "tan-cli#1647: before a dispatching build (`tan build`, `tan build --execute`, `tan run`) of a planned project with a resolved SDK root, the plan's `boardYaml` resolves to a different file from the board.yaml this build resolved from `--board-yaml`, `--project` or the current directory (the one `${PROJECT_ROOT}` is substituted from). Building would compile one project while `system-manifest.yaml`, which `tan flash` reads, describes the other. Refused before anything is materialised: exit 1, `data` null. The message names both files. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "build.zephyr-version-unchecked",
       "status": "reserved",
       "severity": "info",
@@ -3914,7 +4027,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify` or `read`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify`, `read` or `regs` (tan-cli#1642). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.read-failed",
@@ -3922,7 +4035,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Also `tan probe regs` (tan-cli#1642): its no-halt DHCSR session or its halt session failed, or DHCSR was not read twice before the halt (then nothing is halted). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.failed",
@@ -3938,7 +4051,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Since tan-cli#1641/#1642 review, a gated run -- every `regs`, and any `identify --attach` / `read` whose access port is pinned from the core name or is the HP's -- requires that ID, else the E1M-AEN SW-DP 0x4C013477, from a DP-level read (`data.dpGate`) BEFORE any `connect`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.dpidr-unread",
@@ -3946,7 +4059,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: J-Link reported no SW-DP ID at all. Since tan-cli#1606 identify reads it with `SWDSelect` + `SWDReadDP 0`, and `0x00000000` / `0xFFFFFFFF` (no SW-DP answered) also count as unread. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: J-Link reported no SW-DP ID at all. Since tan-cli#1606 identify reads it with `SWDSelect` + `SWDReadDP 0`, and `0x00000000` / `0xFFFFFFFF` (no SW-DP answered) also count as unread. Also the gated DP-level read of `read` / `regs` (tan-cli#1641/#1642 review): nothing attaches after it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.internal-failure",
@@ -3962,7 +4075,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. The attach contradicts `--core` (`--core m55_he` on an HP attach, or `--core m55_hp` on an HE attach), judged from the Core-found access port (and the ITCM corroboration on an HE target). identify exits 1; read returns no words. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. The attach contradicts `--core` (`--core m55_he` on an HP attach, or `--core m55_hp` on an HE attach), judged from the Core-found access port (and the ITCM corroboration on an HE target). identify exits 1; read returns no words. `regs` (tan-cli#1642) is stricter: before any halt it also refuses an attach NOT CONFIRMED on the claimed core (the Core-found access port and, for the HE, local ITCM 0x0 matching the HE global window 0x58000000), and a CPUID other than 0x411FD220 (Cortex-M55). When the access port was pinned from the core name alone because no manifest exists (tan-cli#1641, `data.apPin.source` `core-name`), the message says so and names `--build-root`; when a manifest's SKU could not be resolved and no AP was pinned (`part-unresolved`), it names `--sdk-root`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.manifest-unusable",
@@ -4002,7 +4115,71 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which can pulse nRESET. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`, `regs`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which can pulse nRESET. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.halt-failed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642: `tan probe regs` sent `halt` but it did not land: J-Link printed `CPU could not be halted`, `Failed to halt CPU` or `CPU is not halted`, or the DHCSR read after the halt does not show S_HALT (bit 17) or was not read. No registers are returned (`data.regs` has no `core`/`scb`). Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.regs-incomplete",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642: `tan probe regs` halted the core but J-Link's register dump or the SCB `mem32` reads did not carry every register it needs (PC, LR, SP, XPSR, CONTROL; ICSR, VTOR, CCR, SHCSR, CFSR, HFSR, DFSR, MMFAR, BFAR, CPACR). What was read is still returned, and `data.regs.missing` names the rest. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.resume-unconfirmed",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642: `tan probe regs` found the core running and sent a halt session meant to end with `go`, but no DHCSR read after `go` shows S_HALT clear -- the session crashed or failed after attaching, its banner was refused after the halt, the halt did not land, or DHCSR still shows S_HALT. The core may be left halted; the message names the recovery (a J-Link Commander `go`, or `tan reset`). Not emitted when the session shows no attach evidence at all (no `Core found` / CPUID banner line, no output after the `halt` echo, no DHCSR sample) or never spawned (a probe-guard refusal); a connect-failure line alone does not suppress it, since J-Link retries a failed connect. Never changes the exit code on its own. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.regs-reset-detected",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642 review: `tan probe regs` saw a reset. In the no-halt session (J-Link's connect-under-reset fallback, or S_RESET_ST, DHCSR bit 25, in either sample) nothing is halted and no registers are returned: the core's state is no longer the one asked about. In the halt session (the fallback line, or S_RESET_ST in the first DHCSR after the halt: a reset between the sessions) the registers are returned with `data.regs.trusted` false: they are post-reset, not the running core's. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.jlink-crashed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally (crashed, e.g. SIGSEGV with rc=139 inside the emulator open; timed out and was killed; or another abnormal exit -- the message says which) with no target command output seen -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- and ended the same way on its one retry. This is decided from MISSING output: nothing reached the target unless its output was lost. For the `regs` halt session meant to resume the core, a hedged `probe.resume-unconfirmed` follows with how to check DHCSR and resume. A spawn failure (JLinkExe never started) is not this code and is not retried. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.jlink-retried",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally with no target command output seen (see `probe.jlink-crashed`; nothing reached the target unless its output was lost), so tan retried it once -- safe, since the retry re-sends the same script. Both attempts are in the transcript. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.part-unresolved",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose SKU tan could not resolve to a part (no alp-sdk metadata found, or no SKU). tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.left-halted",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1642: `tan probe regs` read DHCSR before halting and found the core already halted (S_HALT in either sample), so it sent no `go` and left the core halted, as it found it (`data.regs.resumed` false). Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "doctor.platform",

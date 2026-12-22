@@ -144,6 +144,7 @@ from pathlib import Path
 
 import typer
 
+from tan.commands.build.llvm_sdk import resolve_llvm_sdk
 from tan.commands.build.toolchain import _is_toolchain_wreckage, _toolchain_store_scan_root
 from tan.commands.flash_cmd import _tool_available
 from tan.commands.sdk_cmd import (
@@ -219,7 +220,7 @@ from tan.core.sdk_discovery import (
 )
 from tan.core.shapes import is_sdk_root, rejected_sdk_root_message
 from tan.core.timestamp import generated_at_iso
-from tan.core import toolchain_provision
+from tan.core import toolchain_llvm, toolchain_provision
 from tan.core.tool_lookup import resolve_tool
 from tan.commands.workspace_patch_check import (
     APPLIED as WORKSPACE_PATCHES_APPLIED,
@@ -1438,6 +1439,70 @@ def toolchain_check(sdk_root: str | None) -> Check:
         "tan bootstrap",
         scope="project",
     )
+
+
+def llvm_toolchain_check(sdk_root: str | None) -> Check:
+    """`llvmToolchain` -- the opt-in Zephyr SDK LLVM toolchain (alp-sdk#3200).
+    Not installed is a `pass` ("on demand"): GNU is the default compiler and
+    nothing needs LLVM until a project asks for it. A stamp that no longer
+    matches the pin, a failed install probe, or an unstamped/missing tree is a
+    `warn`. Reads the stamp only; doctor does not re-run clang.
+
+    Reports on the SDK a Clang build would use (`llvm_sdk.resolve_llvm_sdk`,
+    the same resolver `tan build` refuses with): a pinned or host SDK that
+    holds LLVM passes; a verified store install a build could not use (an
+    inherited `ZEPHYR_SDK_INSTALL_DIR` without LLVM, say) warns."""
+    manifest = _read_toolchain_manifest(sdk_root)
+    host = toolchain_provision.running_host_key(sys.platform, platform.machine())
+    if manifest is None or toolchain_llvm.llvm_artifact(manifest, host) is None:
+        return Check(
+            "llvmToolchain", "unknown",
+            f"no alp-sdk checkout pinning a single {toolchain_llvm.LLVM_COMPONENT} row "
+            f"for {host} -- nothing to check.",
+            scope="project",
+        )
+    sdk = resolve_llvm_sdk(sdk_root, {}, os.environ.get)
+    store_dir = _toolchain_store_dir(manifest)
+    state = toolchain_llvm.store_llvm_state(store_dir, manifest, host, is_windows=os.name == "nt")
+    tree = store_dir / toolchain_llvm.LLVM_DIR
+    status, fix = "pass", None
+    if sdk.ok and sdk.store_override is None:
+        detail = (
+            f"a Clang build uses {sdk.where}, which has llvm/bin/clang, llvm/bin/ld.lld and "
+            f"llvm/lib/clang-runtimes."
+        )
+        if state.present and not state.installed:
+            detail += f" tan's own LLVM install at {tree} is not usable: {state.reason}."
+    elif not state.present:
+        detail = (
+            f"LLVM {manifest.version}: not installed (on demand) -- `tan bootstrap "
+            f"--toolchain llvm` installs it into {tree}."
+        )
+    elif state.installed:
+        detail = (
+            f"LLVM {manifest.version} installed at {tree}; pin-checked and probed at "
+            f"install: {state.stamp.clang_version}; {state.stamp.lld_version}."
+        )
+        if not sdk.ok:
+            status = "warn"
+            fix = sdk.fix
+            detail += f" But a Clang build would use {sdk.where}: {sdk.reason} -- {sdk.fix}."
+    else:
+        status = "warn"
+        fix = None if _toolchain_root_adopted() else "tan bootstrap --toolchain llvm"
+        detail = (
+            f"{tree} is not a verified LLVM install: {state.reason} -- "
+            f"{'remove it yourself (ALP_TOOLCHAIN_ROOT is adopted)' if fix is None else f'run `{fix}`'}."
+        )
+    return Check("llvmToolchain", status, detail, fix, scope="project")
+
+
+def _read_toolchain_manifest(sdk_root: str | None) -> toolchain_provision.ToolchainManifest | None:
+    text = _read_text(Path(sdk_root) / "metadata" / "toolchains.json") if sdk_root else None
+    try:
+        return toolchain_provision.parse_toolchain_manifest(text) if text is not None else None
+    except toolchain_provision.ToolchainManifestError:
+        return None
 
 
 def devicetree_lint_check(resolution: devicetree_lint.DtcResolution) -> Check:
@@ -4310,6 +4375,7 @@ def _collect(
     # issue #474 (ADR 0021 Lane 1 P1): stamp-vs-pin, narrower than `zephyrSdk`
     # above -- see `toolchain_check`'s own docstring for the distinction.
     _add(toolchain_check(sdk_root))
+    _add(llvm_toolchain_check(sdk_root))  # alp-sdk#3200: opt-in, into the same store
     # tan-cli#1192: beside the two toolchain checks because it reads the SAME
     # resolved SDK install (`_zephyr_sdk_detected_root`) they do -- but it
     # answers a question neither does: whether Zephyr's diagnostics-only `dtc`

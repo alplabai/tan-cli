@@ -5,7 +5,11 @@
   "lines": null,
   "long_functions": [
     [
-      211,
+      53,
+      "_enforce_psa_fields_wired"
+    ],
+    [
+      228,
       "_validate_consistency"
     ]
   ]

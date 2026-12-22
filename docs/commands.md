@@ -13,6 +13,7 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Flash an existing build | `tan flash --confirm` (an Alif Flow D slice also needs `--atoc-unqueryable`, which acknowledges the whole-ATOC replacement rather than arming the write; a Flow A slice refused by the `alif_flash` runner's ATOC guard takes `--replace-atoc` instead — see [SETOOLS setup](setools.md)) |
 | RAM-run an AEN image over J-Link (no MRAM write) | `tan flash --ram --core m55_he --confirm` (see the note below on `DEMCR.TRCENA`) |
 | Read the attached SW-DP / core, or a few words of memory (read-only J-Link) | `tan probe identify`, `tan probe read 0x80010000 4` (see [`tan probe`](setools.md#tan-probe-read-only-j-link-identity-and-memory-read-tan-cli1406)) |
+| Halt a core, read PC/LR/SP/xPSR/CONTROL and the SCB fault registers, resume it | `tan probe regs --core m55_he` (see [`tan probe regs`](setools.md#tan-probe-regs-halt-read-the-core-and-fault-registers-resume-tan-cli1642)) |
 | Pulse nRESET once through J-Link (no flash, no halt) | `tan reset --probe-usb-path 3-4.2` (see [`tan reset`](reset.md)) |
 | Inspect firmware size | `tan size` |
 | Create an image | `tan image` |
@@ -67,8 +68,10 @@ includes `bootstrap`, `doctor`, `validate`, `generate`, `examples`, `sdk`,
 `monitor`, `probe`, `reset`, `scaffold`, `completion`, `diff`, `pinmux`,
 `inspect`, `trace`, `support-bundle`, `kconfig`, `faultdecode`, `model`, and
 `new-som`. `tan probe identify` / `tan probe read ADDR [WORDS]` is a read-only
-J-Link inspector (tan sends no write, erase, halt, reset or run). `identify` reads the
-SW-DP ID at DP level with no CPU attach; `identify --attach` and `read` attach a CPU,
+J-Link inspector (tan sends no write, erase, halt, reset or run). `tan probe regs
+--core m55_he|m55_hp` halts the core, reads its core and SCB fault registers and
+resumes it only if it was running; it writes and resets nothing. `identify` reads the
+SW-DP ID at DP level with no CPU attach; `identify --attach`, `read` and `regs` attach a CPU,
 and if that attach fails J-Link may fall back to connect under reset, which pulses
 nRESET (`probe.connect-under-reset`). `migrate`, `lock`, and `quality` forward to their
 corresponding `west alp-*` commands: `migrate` requires `--check`,
@@ -94,6 +97,61 @@ refuses a target that holds a `board.yaml`.
 `system-manifest.yaml` from a build root other than `<project>/build`, the same
 root `tan build --build-root` wrote to.
 
+With `tan build --build-root PATH` outside the project, the generated files
+(`alp_sysbuild.conf`, each core's `alp.conf`) are written under `PATH/build`
+and the `west build` arguments that name them point there too; the app
+sources still come from the project. A plan that names these paths with the
+`${BUILD_ROOT}` token gets `PATH/build` (the plan's `buildRoot` under the
+`--build-root` PATH, or under the project when none is given) substituted for
+it, like `${PROJECT_ROOT}`; tan then moves nothing else. If such a plan also
+names a build-root path as `${PROJECT_ROOT}/build/...` and PATH is not the
+project, the build stops with `build.plan-mixed-build-root` before anything is
+written: re-emit the plan with an alp-sdk that writes `${BUILD_ROOT}` for every
+build-root path, or build without `--build-root`. A `buildRoot` that is rooted,
+drive-qualified or climbs out with `..` stops it with `build.plan-invalid`. An
+older plan without the token still has its `${PROJECT_ROOT}/build/...`
+arguments moved to `PATH/build`.
+
+`tan build --plan-from FILE --execute` (and a plain `tan build` or `tan run`)
+writes `build/system-manifest.yaml` from the plan's `boardYaml`. A relative
+`boardYaml` is looked up under the SDK root, the build root and the current
+directory. It must be the same file as the board.yaml the build uses (from
+`--board-yaml`, `--project` or the current directory), else the build stops
+with `build.plan-board-yaml-mismatch`. If the lookups find several different
+files, the one that is the build's own board.yaml is used. If it names no
+file, the build's own board.yaml is used. With neither, or with several files
+none of which is the build's own, it stops with
+`build.plan-board-yaml-unresolved`. Both stop before anything is written.
+
+Every build that runs its slices (`tan build`, `tan build --board`,
+`tan build --plan-from FILE --execute` and `tan run`) must write
+`build/system-manifest.yaml`. If it cannot, the build fails with
+`ok: false`, exit 1 and the error `build.manifest-write-failed`, even when
+every slice built. This happens when no alp-sdk root resolves, when the plan
+has no `boardYaml`, when the planner cannot emit the manifest, or when the
+file cannot be written. The previous run's `system-manifest.yaml` is removed,
+so `tan flash`, `tan size` and `tan image` cannot use a stale one. If that file
+cannot be removed either, the error says it is stale. `data.slices` still
+reports each slice. `tan build --plan-from FILE` alone and `--materialise` run
+nothing and write no manifest. For `tan run`, this error replaces the
+`run.manifest-stale` that `tan run --flash` on a hardware target used to
+report for the same failure (also exit 1). A `native_sim` `tan run` whose
+manifest write fails now stops at the build and does not run the executable.
+
+After a Zephyr slice builds, `tan build` compares every `CONFIG_*` symbol passed
+with `-D` or `--core-define` with the slice's final `zephyr/.config`. Zephyr's
+Kconfig drops a symbol whose dependencies are not met; the build still succeeds
+(`ok: true`, exit 0), and the warning `build.define-not-applied` names the core,
+the requested value and the value it got. It adds Kconfig's unsatisfied
+dependencies when this run's configure printed them; a rebuild that reuses the
+existing `.config` does not print them again, and a sysbuild project with several
+images leaves them out, because the output does not say which image they belong
+to. In a sysbuild project a plain
+`CONFIG_X` is checked in the main application's `.config`, and
+`<image>_CONFIG_X` (for example `mcuboot_CONFIG_X`) in that image's. Not checked:
+`SB_CONFIG_*`, a prefix that names no image, a slice that failed to build, and a
+slice whose build directory is redirected with `-d`/`--build-dir`.
+
 `diagnostics.console:` in `board.yaml` accepts `auto`, `ram`, `uart` and `alp`;
 `alp` is an alias of `uart` and produces identical output.
 
@@ -114,6 +172,71 @@ running image about 10 ms after start, while the envelope still reports
 after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
+
+With `--ram-console`, the console's verdict is reported as `ramConsole.result` (`pass`,
+`fail` or `null`, with the deciding line in `ramConsole.resultLine`). A verdict line
+starts with `RESULT PASS` or `RESULT FAIL`, optionally after one `[tag]` and one
+`word:` tag, and is followed by the end of the line, white space, `:` or `(`. So
+`RESULT FAIL: ...`, `[se] RESULT FAIL: ...`, `f2: RESULT FAIL (no buffer)` and
+`[evkdemo] ENCODER: RESULT PASS -- ...` match; `RESULT PASSED` and a mention inside a
+sentence do not. A Zephyr log-subsystem line (`[00:00:01.000,000] <inf> app: RESULT
+FAIL ...`) is not a verdict either: print the verdict with `printk`. A `RESULT FAIL` line anywhere in the console fails the run with
+`flash.ram-console-result-fail` and a non-zero exit, although the image was loaded and
+ran (`ram.loaded: true`); otherwise the last `RESULT PASS` line makes it `pass`.
+`result` reports what `ram_console_buf` holds when it is read: a ring buffer that
+wrapped or was cut short can have lost the verdict (`null`), and a verdict found is not
+proof that this image wrote it. `tan model run --device` reads the verdict itself and
+is not failed by it.
+
+The two read-only J-Link sessions before the load, the DPIDR preflight and the core
+check, are retried up to 3 times, 2 s apart. The preflight is retried when JLinkExe
+crashes (exit status 129..159, or a negative signal status), when the probe is still
+re-enumerating (`Cannot connect to the probe/programmer.`, whatever the exit status),
+or when it exits 0 with a banner that names no SW-DP ID. A banner naming any SW-DP ID
+(another board), `Cannot connect to target.` / `Cannot connect to J-Link.`, the
+board-farm wrapper's own refusals (96: USB-path mismatch, wrong board; 7: every one of
+its crash retries crashed) and any other non-zero exit refuse at once. The core check is
+retried only when JLinkExe crashes, and not when what it printed already names the
+M55-HP access port 0x00200000: an HP access port named by any attempt refuses with
+`flash.ram-core-mismatch`. `ram.coreCheck.attempts[]` reports every attempt (rc,
+verdict, access port, session error, crash stage). When `TAN_JLINK_WRAPPER` or
+`JLINK_RUN_PLACE` is set, tan runs through the board-farm J-Link wrapper
+(`jlink.wrapperInUse`). The wrapper retries only JLinkExe crashes (SIGSEGV rc 139,
+SIGABRT rc 134) of an invocation it classes read-only, up to 3 times, and exits 7 when
+every attempt crashed. It classes any script holding `device` or `connect` as a write,
+so it retries none of the `--ram` sessions, the preflight included. tan therefore makes
+the same retries with or without the wrapper (`jlink.crashRetriesBy: tan`).
+`jlink.preflightAttempts` is the number of preflight sessions tan ran (0 when no
+preflight is armed). The load writes ITCM and is never retried once it reached the
+target.
+
+A JLinkExe crash that never reached the target is retried in every session kind (the
+preflight, the core check, the load and the console read). tan places a crash there
+only when JLinkExe's stdout shows it processing the script, every echoed command just
+opens the emulator (`exec DisableAutoUpdateFW`, `SelectEmuBySN`, `USB`), no line shows
+target access (`Connecting to target`, a SW-DP ID, an access port, a `Device "..."
+selected` line), and the last line is a complete, newline-terminated line J-Link prints
+while opening the emulator (`S/N:`, `Firmware:`, `Hardware version:`, `J-Link uptime`,
+`Connecting to J-Link ...O.K.`, `License(s):`, `USB speed mode:`, `VTref=`). The bench's
+JLinkExe V9.74 segfault right after the `S/N:` line is that case. A crash tan cannot
+place counts as after the target. `SelectEmuBySN` is sent only when a J-Link serial is
+selected (`flash_args.jlink_serial`, `--probe-serial`, or the serial `--probe-usb-path`
+resolved to); without one, J-Link opens the emulator on `si SWD`, so the same crash
+follows a target command, counts as after the target, and is retried only in the
+preflight and the core check, which retry their crashes either way. A load or console
+read whose retry then fails in another way is not reported as passed on a retry. Each
+retry of a crash before the target is listed in `jlink.preTargetCrashRetries[]`, and every failed attempt in
+`jlink.failedSessions[]` and `ram.coreCheck.attempts[]` carries `crashStage`
+(`before-target`, `after-target` or `null`). When the preflight's last attempt crashed
+(a signal exit such as rc 139 or 134, or the wrapper's 7) and named no SW-DP ID, the run
+fails with `flash.jlink-crashed`: the message names the rc, before or after target
+access, and the kept transcript, with no wiring advice, and `jlink.crash` carries the
+same facts.
+
+Every failed attempt's transcript is
+kept as `<build>/flash-logs/ram_run-<core>-<session>-<UTC>.log` and listed
+in `jlink.failedSessions[]`. A refusal names the last transcript, and a run that passed
+only on a retry warns with `flash.ram-session-retried`.
 
 Experimental (tan-cli#1372, off by default, pending a bench A/B): with `--ram-console`,
 setting `TAN_FLASH_RAM_HOLD=1` keeps the load session open for the `--wait` window
@@ -160,6 +283,36 @@ one-off override:
 ```sh
 tan build --sdk-root /path/to/alp-sdk
 ```
+
+For `tan build` and `tan run`, a relative `--sdk-root` or `--project` is
+resolved against the directory you run `tan` in, not against each other:
+`tan build --sdk-root alp-sdk --project alp-sdk/examples/peripheral-io/hello-world`
+uses `./alp-sdk`. Paths written inside `board.yaml` (such as
+`cores.<id>.app`) resolve against the project directory.
+
+`tan build` records the selected alp-sdk in the build directory's CMake cache, as
+the last entry of `EXTRA_ZEPHYR_MODULES`. Running `cmake <build-dir>` by hand
+afterwards keeps that SDK, for every sysbuild image, even when the west workspace
+holds another alp-sdk checkout. Building again with another `--sdk-root` replaces it.
+
+To add your own Zephyr modules, set `EXTRA_ZEPHYR_MODULES` in the environment or pass
+`tan build -D "EXTRA_ZEPHYR_MODULES=/path/one;/path/two"`. The older spelling
+`ZEPHYR_EXTRA_MODULES` works in both places too. tan combines them into the one
+recorded list. The SDK selected for the build is always last, so it wins over any
+other alp-sdk in your lists; use `--sdk-root` to build with a different one. The
+one exception is a `--plan-from` plan that sets its own list without that SDK: the
+plan's list is kept as written.
+
+If your application's `CMakeLists.txt` adds a module, use
+`list(APPEND ZEPHYR_EXTRA_MODULES ...)` before `find_package(Zephyr)`. Do not set
+the cache variable `EXTRA_ZEPHYR_MODULES` there: tan has already set it, so a plain
+`set(... CACHE ...)` has no effect, and one with `FORCE` replaces the recorded list,
+including the SDK.
+
+Every `tan build` writes this list again. A value set by hand with
+`cmake -DEXTRA_ZEPHYR_MODULES=...` or `cmake -DZEPHYR_EXTRA_MODULES=...` lasts only
+until the next `tan build`. If a shell that runs `cmake` by hand exports either
+variable naming a different alp-sdk, Zephyr uses that one.
 
 `tan sdk list`, `tan sdk current` and `tan sdk remove <version|path>` work
 today (`remove` refuses the active or pinned install, or a path outside the

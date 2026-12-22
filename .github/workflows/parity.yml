@@ -1007,7 +1007,21 @@ env:
   # lockstep sites move together; no planner source changed. The planner oracle was
   # re-captured: the plan's `sdkVersion` `"0.18.0"` -> `"0.19.0-rc1"` in all 105
   # `build-plan.json` goldens, no other emit line. Scaffold parity is 10/10.
-  PINNED_SDK_TAG: 94725ffb19db99d643918b2d1d6d8126783bc577
+  # `94725ffb1` -> `0d2018149` (alp-sdk#3216's merge, tan-cli#1634): the same
+  # lockstep sites move together. Ports alp-sdk#3208 (`build_choices.py`) and
+  # #3216 (`compiler.py`, `build.compiler`) into the mirror and #3193 into the
+  # validator hand-port; the planner oracle was re-captured and scaffold parity
+  # is 10/10 with no re-vendor. `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put
+  # (`scripts/strict_loaders.py` unchanged in range).
+  # `0d2018149` -> `023002f0b` (alp-sdk `dev`, tan-cli#1650): the same lockstep
+  # sites move together. Ports alp-sdk#3217 (`security.psa` wired or refused,
+  # `tfm-sysbuild-conf` renamed `tfm-conf`) and #3215 (`enum_size` in the system
+  # manifest) into the mirror; #3205 (`-O2` default) is comment-only there. No
+  # hand-port source moved. The planner oracle was re-captured, the seam-1
+  # comparator strips the empty `-DALP_PSA_KEY_SLOTS=`, and scaffold parity is
+  # 10/10 with no re-vendor. `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put
+  # (`scripts/strict_loaders.py` unchanged in range).
+  PINNED_SDK_TAG: 023002f0b598abf42b06930542cc3dd4ba719a5b
 
   # THE FROZEN PLANNER ORACLE (tan-cli#509). Deliberately its OWN pin, and
   # deliberately one that does NOT track `PINNED_SDK_TAG` MECHANICALLY (the
@@ -1338,7 +1352,30 @@ env:
   # `0dee99fb5` -> `183b05509` -> `a5a137c7b` (tan-cli#1393). Re-captured with the same
   # command; every emit byte-identical, only `PROVENANCE.txt`'s `alp-sdk ref`
   # moved.
-  PINNED_PLANNER_ORACLE_SDK_REF: 94725ffb19db99d643918b2d1d6d8126783bc577
+  #
+  # `94725ffb1` -> `0d2018149` (tan-cli#1634). Re-captured with the same
+  # command: 105 boards, 735 emits (0 error-contract), 3,114,739 B (was
+  # 3,107,515). Every changed byte attributed: `-DALP_REQUESTED_COMPILER=gnu`
+  # appended to 172 Zephyr slice commands across 100 `build-plan.json` goldens
+  # (alp-sdk#3216); no other emit line moved (#3208's fields are unset in every
+  # example).
+  #
+  # `0d2018149` -> `023002f0b` (tan-cli#1650). Re-captured with the same
+  # command: 105 boards, 735 emits (0 error-contract), 3,123,119 B (was
+  # 3,114,739). Every changed byte attributed, none left over:
+  #   - `-DALP_PSA_KEY_SLOTS=` appended to all 172 Zephyr slice commands across
+  #     100 `build-plan.json` goldens, empty on 171 and `=32` on
+  #     `connectivity/production-deployment` (alp-sdk#3217);
+  #   - `enum_size: packed` on 174 `arm-zephyr-eabi` Zephyr slices across 101
+  #     `system-manifest.yaml` goldens (alp-sdk#3215; two of those slices have
+  #     no command, hence 174 against 172);
+  #   - `connectivity/production-deployment/build-plan.json` gains
+  #     `CONFIG_MBEDTLS_PSA_KEY_SLOT_COUNT=32` in the m55_hp alp.conf and loses
+  #     the `sysbuild/tfm/tfm.conf` shared artefact (its board.yaml now sets
+  #     `tfm: false`);
+  #   - 105 `tfm-sysbuild-conf.conf` goldens became `tfm-conf.conf`, all empty;
+  #     only production-deployment's had content (483 B).
+  PINNED_PLANNER_ORACLE_SDK_REF: 023002f0b598abf42b06930542cc3dd4ba719a5b
 
 permissions:
   # Least privilege by default (tan-cli#435). Every job here READS: this

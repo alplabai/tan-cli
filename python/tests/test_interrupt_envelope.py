@@ -62,6 +62,24 @@ _CHILD_SECONDS = "10"
 #: fixed sleep (tan-cli#1333); the wait returns the moment the marker exists.
 _READY_TIMEOUT = 60.0
 
+#: How `tan` is launched: `python -m tan`, but with SIGINT first put back on
+#: Python's own `default_int_handler` (tan-cli#1662). A child inherits an
+#: IGNORED signal across exec, and CPython only installs its KeyboardInterrupt
+#: handler at start-up when SIGINT arrives as `SIG_DFL`. pytest launched from a
+#: `&` job in a non-interactive shell (an agent's background run, `nohup`)
+#: starts with SIGINT ignored, so tan inherited `SIG_IGN`, the Ctrl-C below was
+#: a no-op, the slice ran to completion, and both cases failed with
+#: `build.slice-failed` / exit 1 -- "flaky" only because whether the suite ran
+#: backgrounded varied. Measured on this file: 2 failed of 3 backgrounded,
+#: 3 passed in the foreground. Resetting to `default_int_handler` (NOT
+#: `SIG_DFL`, which would kill the process with no KeyboardInterrupt at all)
+#: gives tan exactly the start-up state a terminal's Ctrl-C meets.
+_TAN_WITH_DEFAULT_SIGINT = (
+    "import runpy, signal; "
+    "signal.signal(signal.SIGINT, signal.default_int_handler); "
+    "runpy.run_module('tan', run_name='__main__', alter_sys=True)"
+)
+
 
 def _plan(marker):
     """A plan whose single slice spawns that child. The child's first action is
@@ -114,7 +132,8 @@ def _interrupt(tmp_path, *argv):
         ),
     }
     proc = subprocess.Popen(
-        [sys.executable, "-m", "tan", "build", "--plan-from", str(plan), "--execute", *argv],
+        [sys.executable, "-c", _TAN_WITH_DEFAULT_SIGINT,
+         "build", "--plan-from", str(plan), "--execute", *argv],
         cwd=tmp_path, env=env, start_new_session=True,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )

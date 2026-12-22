@@ -575,3 +575,42 @@ def test_e2e_new_overlay_appearing_forces_the_cache_reset_on_the_next_spawn(
     third_argv = json.loads(argv_probe.read_text(encoding="utf-8").splitlines()[2])
     assert "-UDTC_OVERLAY_FILE" not in third_argv
     assert execute_module.last_configure_cache_issues() == []
+
+
+def test_e2e_the_selected_sdk_reaches_the_cmake_cache_and_follows_a_switch(tmp_path, monkeypatch):
+    """tan-cli#1656: each configure carries the selected SDK as a cache define
+    (not only in the environment), a user `-D` module stays in the list, and a
+    second build in the same directory with another SDK names only that one."""
+    for var in ("ZEPHYR_BASE", "EXTRA_ZEPHYR_MODULES", "ZEPHYR_EXTRA_MODULES"):
+        monkeypatch.delenv(var, raising=False)
+    ws = tmp_path / "ws"
+    (ws / ".west").mkdir(parents=True)
+    (ws / ".west" / "config").write_text("[manifest]\npath = alp-sdk\n", encoding="utf-8")
+    sdks = [ws / "sdk a", ws / "sdk b"]
+    for sdk in sdks:
+        sdk.mkdir()
+    build_root = tmp_path / "proj"
+    app_dir = build_root / "app"
+    app_dir.mkdir(parents=True)
+    layout = venv_layout(os.name == "nt")
+    _plant_spawnable_west(build_root / ".venv" / layout.bin_dir / layout.west)
+    (tmp_path / "empty-path").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    argv_probe = ws / "argv.txt"
+    (ws / "build").write_text(_argv_capturing_build_script(argv_probe), encoding="utf-8")
+    args = ["build", "-b", "board", str(app_dir), "--", "-DEXTRA_ZEPHYR_MODULES=/user/mod"]
+    plan = parse_build_plan(
+        _plan(json.dumps({"tool": "west", "args": args, "cwd": "build/c1"}), str(app_dir))
+    )
+
+    for sdk in sdks:
+        out = execute_slices(
+            plan, build_root=build_root, env_lookup=lambda k: None, gap_fillers=[],
+            on_output=lambda s: None, sdk_root=str(sdk),
+        )
+        assert out[0].status == "succeeded", out[0].message
+
+    seen = [json.loads(line) for line in argv_probe.read_text(encoding="utf-8").splitlines()]
+    assert [[a for a in argv if "ZEPHYR_MODULES" in a] for argv in seen] == [
+        [f"-DEXTRA_ZEPHYR_MODULES=/user/mod;{sdk.as_posix()}"] for sdk in sdks
+    ]

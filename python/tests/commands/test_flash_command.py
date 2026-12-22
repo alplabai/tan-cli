@@ -1678,8 +1678,10 @@ def _flow_d_run(
     atoc_unqueryable: bool = False,
     probe_kwargs: dict | None = None,
     output_artefact: str = "a.bin",
+    real_preflight: bool = False,
 ):
-    """A confirmed, real Flow D write with every spawn stubbed.
+    """A confirmed, real Flow D write with every spawn stubbed. `real_preflight` keeps the
+    DPIDR preflight itself unstubbed.
 
     `flash_args` is spliced verbatim so a test can add or withhold
     `expect_dpidr`/`jlink_device`. `require` sets `ALP_FLASH_REQUIRE_DPIDR`
@@ -1725,7 +1727,8 @@ boot_order: []
     monkeypatch.setattr(flash_cmd, "venv_bin_dir", lambda *_a, **_k: None)
     # The preflight's own behaviour is tan-cli#512's; what is under test here
     # is whether an entry that ran WITHOUT one says so.
-    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", lambda *_a, **_k: None)
+    if not real_preflight:
+        monkeypatch.setattr(flash_cmd, "_flow_d_preflight", lambda *_a, **_k: None)
 
     calls = spawned if spawned is not None else []
 
@@ -1810,6 +1813,33 @@ def test_flow_d_write_with_expect_dpidr_armed_does_not_warn(tmp_path, monkeypatc
     assert exit_code == 0
     assert data["entries"][0]["status"] == "ok", data["entries"][0]
     assert not any(i.code == "flash.dpidr-preflight-unarmed" for i in issues), issues
+
+
+def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
+    """tan-cli#1661: `exec InhibitConnectRetries` belongs to `--ram` and `tan probe`; the
+    preflight builder is shared, so this holds the scripts a Flow D run really spawns."""
+    scripts = []
+
+    def spawn_jlink(_argv, script, *_a, **_k):
+        scripts.append(script)
+        return flash_cmd._Outcome(
+            success=True, stdout="Found SW-DP with ID 0x4C013477\nO.K.\n", returncode=0)
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn_jlink)
+    armed = (
+        '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
+        'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, '
+        "atoc_unqueryable: true, "
+        'expect_dpidr: "0x4C013477", jlink_device: Cortex-M55}'
+    )
+    exit_code, data, _issues, _lines, _sdk = _flow_d_run(
+        tmp_path, monkeypatch, flash_args=armed, real_preflight=True
+    )
+    assert exit_code == 0, data
+    assert scripts[0].splitlines() == [
+        "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
+    assert any("loadbin" in s for s in scripts[1:])
+    assert not any("InhibitConnectRetries" in s for s in scripts)
 
 
 def test_flow_d_dry_run_does_not_warn_unarmed(tmp_path, monkeypatch):

@@ -1,12 +1,12 @@
 THE FROZEN alp-sdk PLANNER ORACLE (tan-cli#509)
 ===============================================
 
-alp-sdk ref   94725ffb19db99d643918b2d1d6d8126783bc577
+alp-sdk ref   023002f0b598abf42b06930542cc3dd4ba719a5b
 boards        105
 emits         735  (0 of them error-contract, captured as .error)
-bytes         3,107,515
+bytes         3,123,119
 synthetic     1 board(s), 7 emits  (7 of them refusals), under synthetic/ -- carried in the fixture, not from examples/
-modes         build-plan system-manifest ipc-contract-h dts-reservations dts-partitions storage-mounts-c tfm-sysbuild-conf
+modes         build-plan system-manifest ipc-contract-h dts-reservations dts-partitions storage-mounts-c tfm-conf
 
 WHAT THESE BYTES ARE. The output of alp-sdk's `scripts/alp_orchestrate/` at the
 ref above, rendered over every `board.yaml` under that checkout's `examples/`,

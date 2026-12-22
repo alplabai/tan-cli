@@ -89,7 +89,9 @@ Either way the pin must list exactly one `minimal-sdk` and one
 A stamp stays valid across:
 
 - edits to `_comment`, `measuredFootprint` or any other field outside the rows above;
-- rows for a component tan does not install, such as `llvm-toolchain`;
+- rows for a component the stamp does not cover, such as `llvm-toolchain`
+  (`tan bootstrap --toolchain llvm` stamps that one separately, in
+  `.alp-toolchain-stamp.llvm-toolchain.json`, over its own row only);
 - changes to another host's rows.
 
 A stamp is invalidated by:

@@ -77,13 +77,15 @@ def test_optiga_attestation_root_refused_where_the_part_is_dnp(
     assert "does not list it" not in msg
 
 
-def test_optiga_attestation_root_accepted_where_the_part_is_fitted(
+def test_optiga_attestation_root_passes_population_where_fitted_then_refused_unwired(
     tmp_path: Path,
 ) -> None:
-    """E1M-V2N101 fits OPTIGA (no `assembled: false`) -- the attestation root
-    still loads. No E1M-AEN SKU does: every AEN shares one PCB on which IC1
-    is DNP (alp-sdk#2958), so the accept path lives on the V2N."""
+    """E1M-V2N101 fits OPTIGA (no `assembled: false`), so the population check
+    passes; no attestation root is wired to the build, so the field is still
+    refused, for that reason (alp-sdk#3217 / #3218). No E1M-AEN SKU gets this
+    far: every AEN shares one PCB on which IC1 is DNP (alp-sdk#2958)."""
     from tan.planner import load_board_yaml
+    from tan.planner.models import OrchestratorError
 
     path = tmp_path / "board.yaml"
     path.write_text(textwrap.dedent("""
@@ -97,9 +99,14 @@ def test_optiga_attestation_root_accepted_where_the_part_is_fitted(
         security:
           psa:
             attestation_root: optiga_trust_m
-            tfm: true
+            tfm: false
     """).lstrip("\n"), encoding="utf-8")
-    assert load_board_yaml(path).sku == "E1M-V2N101"
+    with pytest.raises(OrchestratorError) as excinfo:
+        load_board_yaml(path)
+    msg = str(excinfo.value)
+    assert "attestation_root: optiga_trust_m" in msg
+    assert "`security.psa.tfm` is false" in msg
+    assert "not assembled" not in msg
 
 
 @pytest.mark.parametrize("sku", ["E1M-AEN301", "E1M-AEN401"])

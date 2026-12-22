@@ -16,8 +16,8 @@ alplabai/alp-sdk with `git log --all -- metadata/toolchains.json` on
 2026-12-20, LF line endings, as `read_text` hands them to
 `parse_toolchain_manifest`. Every one pins the same Zephyr SDK 1.0.1
 archives. Two of them (`8e39f5a2`, `9eb719b7`) are pre-merge revisions on
-alp-sdk's `feat/llvm-toolchain-pin` branch; the blob that branch merges as
-(alp-sdk#3200 step 2) differs from both and must be added here when it lands.
+alp-sdk's `feat/llvm-toolchain-pin` branch; the blob that branch merged as
+(alp-sdk#3200 step 2), `c6ec4de4`, was added with tan-cli#1634's re-sync.
 
 The table can keep growing: tan releases from before tan-cli#1634 still write
 schema-1 stamps, so any alp-sdk `toolchains.json` someone bootstraps with
@@ -60,4 +60,7 @@ LEGACY_WHOLE_FILE_PINS: dict[str, LegacyPin] = {
     "d333c5166ad571013055522758d660ade026c2f03ecea0291c5edc4a23868419": _ZEPHYR_SDK_1_0_1,  # 8e39f5a2
     "02a5a03c265fdf5649803d8fc77c48b1f65059ac0478993a7ce5f34d57cf4e6e": _ZEPHYR_SDK_1_0_1,  # 9eb719b7
     "7d8f315a9d9046a26d6551096babc986d366b7015134cd2cb222445eef02bec2": _ZEPHYR_SDK_1_0_1,  # ed2d8057
+    # c6ec4de4: the blob alp-sdk#3200 step 2 merged as (alp-sdk dev at 0d2018149,
+    # vendored as contract/fixtures/toolchains/toolchains.json by tan-cli#1634).
+    "b44e1c914e96d14070f632dca418f72c341fe0905108f1edd9b950963ad20e5a": _ZEPHYR_SDK_1_0_1,  # c6ec4de4
 }

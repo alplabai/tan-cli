@@ -213,7 +213,9 @@ def test_identify_attach_with_a_wrong_board_never_attaches(env, monkeypatch):
     assert [s for s in jl.probe_scripts() if "connect" in s.split()] == []
 
 
-def test_a_connect_under_reset_fallback_is_reported_not_passed_over(env, monkeypatch):
+@pytest.mark.parametrize("attempts", [1, 2])
+def test_a_connect_under_reset_fallback_is_reported_not_passed_over(env, monkeypatch, attempts):
+    """One attempt with `InhibitConnectRetries`, two without it (tan-cli#1661): one warning."""
     jl = FakeJlink(monkeypatch)
     real = jl._spawn
 
@@ -221,13 +223,13 @@ def test_a_connect_under_reset_fallback_is_reported_not_passed_over(env, monkeyp
         out = real(argv, script, *a, **kw)
         if "connect" in script.split():
             out = flash_cmd._Outcome(success=True, returncode=0, stdout=(
-                "Failed to attach to CPU. Trying connect under reset.\n" + out.stdout))
+                "Attach to CPU failed. Executing connect under reset.\n" * attempts + out.stdout))
         return out
 
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
     rc, data, issues, _ = _run(env, "identify", core="m55_hp", attach=True)
     reset = [i for i in issues if i.code == "probe.connect-under-reset"]
-    assert reset and reset[0].severity == "warning" and "nRESET" in reset[0].message
+    assert len(reset) == 1 and reset[0].severity == "warning" and "nRESET" in reset[0].message
     assert data["identity"]["mayReset"] is True
 
 
@@ -275,9 +277,11 @@ def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
     flash_args = {"jlink_device": "Cortex-M55", "expect_dpidr": "0x4C013477", "jlink_serial": SERIAL}
     shared, _expected = flow_d_preflight_script(
         FlashInputs(artefact="x.elf", flash_args=flash_args, core_id="m55_he", sku="S",
-                    dry_run=False, force_confirm=False)
+                    dry_run=False, force_confirm=False),
+        before_connect=(ram_run.INHIBIT_CONNECT_RETRIES,),
     )
-    # tan-cli#1606: the --attach session (after the DP-level read) is the preflight, verbatim
+    # tan-cli#1606: the --attach session (after the DP-level read) is the --ram preflight, verbatim
+    # (tan-cli#1641: a manifest whose SKU tan cannot resolve gets no access-port pin)
     assert jl.probe_scripts()[1] == shared
 
 
@@ -493,15 +497,30 @@ ALLOWED = {"selectemubysn", "si", "speed", "device", "connect", "mem32", "exit",
            "swdselect", "swdreaddp"}
 
 
-def test_probe_does_not_send_the_ram_only_inhibit(env, monkeypatch):
-    """`exec InhibitConnectRetries` belongs to `tan flash --ram` alone (tan-cli#1610)."""
+def assert_inhibit_order(script):
+    """tan-cli#1661: once, after the probe is selected (it has no effect ahead of
+    `SelectEmuBySN`), before the access-port pin and `connect`."""
+    lines = script.splitlines()
+    assert lines.count("exec InhibitConnectRetries = 1") == 1, script
+    at = lines.index("exec InhibitConnectRetries = 1")
+    [select] = [i for i, ln in enumerate(lines) if ln.startswith("SelectEmuBySN ")]
+    pins = [i for i, ln in enumerate(lines) if "CORESIGHT" in ln]
+    assert select < at < min([*pins, lines.index("connect")]), script
+
+
+def test_every_attaching_probe_session_inhibits_connect_retries(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
     _run(env, "identify", core="m55_he", build_root=_manifest(env), attach=True)
-    _run(env, "read", "0x80010000", "4")
+    _run(env, "read", "0x80010000", "4", core="m55_he", build_root=str(env / "none"))  # AP pin
     attaching = [s for s in jl.scripts if "connect" in s.split()]
-    assert attaching and not any("InhibitConnectRetries" in s for s in jl.scripts)
+    assert len(attaching) == 3 and "CORESIGHT" in attaching[2]
+    for script in attaching:
+        assert_inhibit_order(script)
+    # The DP-level read attaches nothing, so there is no connect to limit.
+    assert not any("Inhibit" in s for s in jl.scripts if s not in attaching)
     assert pp.make_preamble("123", 4000, "Cortex-M55", 0x00300000) == [
         "SelectEmuBySN 123", "si SWD", "speed 4000", "device Cortex-M55",
+        "exec InhibitConnectRetries = 1",
         "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000",
         "exec CORESIGHT_SetIndexAHBAPToUse = 0", "connect",
     ]
@@ -641,16 +660,17 @@ def test_a_core_with_no_slice_is_reported_in_the_envelope(env, monkeypatch):
     assert rc == 0 and codes(issues) == ["probe.no-manifest"] and "no slice" in issues[0].message
 
 
-# tan-cli#1566: the same E8 HE pin as `tan flash --ram`.
+# tan-cli#1566: the same E8 HE pin as `tan flash --ram`; tan-cli#1641: the HP's too.
 @pytest.mark.parametrize(
-    "silicon, core, pinned",
+    "silicon, core, ap",
     [
-        ("alif:ensemble:e8", "m55_he", True),
-        ("alif:ensemble:e4", "m55_he", False),
-        ("alif:ensemble:e8", "m55_hp", False),
+        ("alif:ensemble:e8", "m55_he", ram_run.HE_AP_ADDR),
+        ("alif:ensemble:e4", "m55_he", None),
+        ("alif:ensemble:e8", "m55_hp", ram_run.HP_AP_ADDR),
+        ("alif:ensemble:e4", "m55_hp", None),
     ],
 )
-def test_the_he_pin_reaches_probe_only_for_an_e8_he_attach(env, monkeypatch, silicon, core, pinned):
+def test_the_ap_pin_reaches_probe_only_for_an_e8_attach(env, monkeypatch, silicon, core, ap):
     from tan.commands import build_output
 
     (env / "metadata").mkdir()
@@ -658,21 +678,24 @@ def test_the_he_pin_reaches_probe_only_for_an_e8_he_attach(env, monkeypatch, sil
     monkeypatch.setattr(
         build_output, "read_sdk_som_and_soc", lambda *a, **k: (silicon, "V", [], 0, [])
     )
-    jl = FakeJlink(monkeypatch)
+    jl = FakeJlink(monkeypatch, ap=core.removeprefix("m55_"))
     slices = [(core, "{jlink_device: Cortex-M55}")]
-    _run(env, "identify", build_root=_manifest(env, slices=slices), core=core, attach=True)
-    pin = "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000"
+    _rc, data, _i, _l = _run(env, "identify", build_root=_manifest(env, slices=slices), core=core,
+                             attach=True)
     # tan-cli#1606: the pin belongs to the attaching sessions; the DP-level read has no AP
     dp = [s for s in jl.probe_scripts() if "SWDReadDP" in s]
-    assert len(dp) == 1 and pin not in dp[0]
+    assert len(dp) == 1 and "CORESIGHT" not in dp[0]
     scripts = [s for s in jl.probe_scripts() if "SWDReadDP" not in s]
-    assert scripts and all((pin in s) is pinned for s in scripts)
-    if pinned:  # the pin sits right before `connect`, as in the --ram attach
+    assert scripts and all(("CORESIGHT" in s) is (ap is not None) for s in scripts)
+    if ap is not None:  # the pin sits right before `connect`, as in the --ram attach
         assert all(
             s.splitlines()[s.splitlines().index("connect") - 2 : s.splitlines().index("connect")]
-            == ram_run.ap_pin_lines(ram_run.HE_AP_ADDR)
+            == ram_run.ap_pin_lines(ap)
             for s in scripts
         )
+        assert data["apPin"] == {"address": f"0x{ap:08X}", "source": "silicon", "silicon": silicon}
+    else:
+        assert data["apPin"] == {"address": None, "source": "scan", "silicon": silicon}
 
 
 def test_build_root_is_the_dir_above_build_as_for_flash(env, monkeypatch):
