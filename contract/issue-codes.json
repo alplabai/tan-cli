@@ -1220,7 +1220,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "EMISSION CONDITION: the spawn-time probe guard could not confirm the selection and this is not an ambiguity -- the read-only ShowEmuList run timed out, crashed or exited non-zero (a partial listing proves nothing), listed no emulator with the selected serial (or, for an unpinned run on a host that cannot enumerate, none at all), the J-Link binary could not be resolved, the USB device tree became unreadable, or the visible probe set changed between selection and the spawn. Added by tan-cli#1312 (`tan flash --probe-serial` / `--probe-usb-path`). Applies to Flow D (alif_mram_jlink), the only J-Link-using backend left after tan-cli#732. Enumeration is read-only sysfs; the refusal fires before the SETOOLS sign, the preflight and the write, and under --dry-run too. Deliberately distinct from flash.entry-failed: every flash refusal shares rc 1 / status failed, so the code is the only channel that tells a consumer THIS one is answered by naming a probe. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "EMISSION CONDITION: the spawn-time probe guard could not confirm the selection and this is not an ambiguity -- the read-only ShowEmuList run timed out, crashed or exited non-zero (a partial listing proves nothing), listed no emulator with the selected serial (or, for an unpinned run on a host that cannot enumerate, none at all), the J-Link binary could not be resolved, the USB device tree became unreadable, or the visible probe set changed between selection and the spawn. `tan probe` and `tan reset` (`probe_cmd.py`, `reset_cmd.py`, tan-cli#1693) raise it too, with the reason in `data.connection.cause`: there only a change of the SELECTED probe counts, not one of other probes; it also means that the session itself named another probe (`S/N:` line, or `TAN_PROBE_ISOLATED_USB_PATH=` of a wrapper), that J-Link refused `exec DisableAutoUpdateFW` or could not be started for the probe check, that a J-Link of an earlier step may still run, or that the command's time limit was reached. After a `tan reset` pulse it means that the pulse may have reached another board. Added by tan-cli#1312 (`tan flash --probe-serial` / `--probe-usb-path`). Applies to Flow D (alif_mram_jlink), the only J-Link-using backend left after tan-cli#732. Enumeration is read-only sysfs; the refusal fires before the SETOOLS sign, the preflight and the write, and under --dry-run too. Deliberately distinct from flash.entry-failed: every flash refusal shares rc 1 / status failed, so the code is the only channel that tells a consumer THIS one is answered by naming a probe. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.probe-isolation-required",
@@ -3995,7 +3995,15 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/reset_cmd.py",
-      "note": "tan-cli#1452: `tan reset` could not pulse nRESET: no trusted J-Link binary, a bad probe serial token, or the J-Link Commander run failed or did not report `Script processing completed`. Probe-selection refusals reuse `flash.probe-*`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1452: `tan reset` could not pulse nRESET: no trusted J-Link binary, a bad probe serial token, or the J-Link Commander run failed or did not report `Script processing completed`, or the board has no power (target voltage below 1.0 V, tan-cli#1693), which J-Link itself does not call an error. The pulse is never repeated; after a time limit the message says that the board may still be held in reset. `data.connection.cause` has the reason. Probe-selection refusals reuse `flash.probe-*`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "reset.probe-not-confirmed",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/reset_cmd.py",
+      "note": "tan-cli#1693: `tan reset` sent the pulse, but the output of J-Link has no `S/N:` line, or no `TAN_PROBE_ISOLATED_USB_PATH=` line of the wrapper that printed one in the probe check, so tan could not confirm which probe sent it. Never changes the exit code. Another serial number is `flash.probe-verify-failed`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "reset.internal-failure",
@@ -4163,15 +4171,23 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally (crashed, e.g. SIGSEGV with rc=139 inside the emulator open; timed out and was killed; or another abnormal exit) with no target command output seen -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- on its last allowed try (tan-cli#1693: see `probe.jlink-retried`; `data.connection` has the cause and every attempt). This is decided from MISSING output: nothing reached the target unless its output was lost. For the `regs` halt session meant to resume the core, a hedged `probe.resume-unconfirmed` follows with how to check DHCSR and resume. A spawn failure (JLinkExe never started) is not this code and is not retried. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally (crashed, e.g. SIGSEGV with rc=139 inside the emulator open; timed out and was killed; or another abnormal exit) with no target command output seen -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- on its last allowed try (tan-cli#1693: see `probe.jlink-retried`; `data.connection` has the cause and every attempt). This is decided from MISSING output: nothing reached the target unless its output was lost. For the `regs` halt session meant to resume the core, a hedged `probe.resume-unconfirmed` follows with how to check DHCSR and resume. A spawn failure (JLinkExe never started) is not this code and is not retried; a probe that J-Link could not open is not this code either. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.jlink-not-stopped",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py, python/tan/commands/reset_cmd.py",
+      "note": "tan-cli#1693: a J-Link session of `tan probe` or `tan reset` succeeded, but a program it started may still run and hold the probe, and tan could not stop it. tan starts no further J-Link in that command: a later session is `flash.probe-verify-failed` with `data.connection.cause` `jlink-not-stopped`. Never changes the exit code by itself. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.jlink-retried",
       "status": "reserved",
       "severity": "info",
       "consumer": "none",
-      "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1642 bench re-check, tan-cli#1693: a JLinkExe session of `tan probe`, or the probe check before a session of `tan probe` or `tan reset`, was repeated: up to 3 tries after a crash, 2 after a time limit or a lost probe. A session that sends `connect` is repeated only after a crash proven to have ended before the target. Also raised for repeats a J-Link wrapper made by itself (exit 7, or several J-Link starts in one output). Every attempt of tan is in the transcript and in `data.connection.attempts`. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "emittedBy": "python/tan/commands/probe_cmd.py, python/tan/commands/reset_cmd.py",
+      "note": "tan-cli#1642 bench re-check, tan-cli#1693: a JLinkExe session of `tan probe`, or the probe check before a session of `tan probe` or `tan reset`, was repeated: up to 3 tries after a crash, 2 after a time limit, a lost probe or one that J-Link could not open. A session that sends `connect` is repeated only after a crash proven to have ended before the target. Also raised for repeats a J-Link wrapper made by itself (exit 7, or several J-Link starts in one output). Every attempt of tan is in the transcript and in `data.connection.attempts`. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.part-unresolved",

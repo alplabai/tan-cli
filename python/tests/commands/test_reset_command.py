@@ -24,7 +24,7 @@ PROBE = JLinkProbe("3-4.2", SERIAL)
 
 
 class FakeJlink:
-    def __init__(self, monkeypatch, *, fail=False, banner="TAN_PROBE_ISOLATED_USB_PATH=3-4.2\nScript processing completed.\n"):
+    def __init__(self, monkeypatch, *, fail=False, banner="TAN_PROBE_ISOLATED_USB_PATH=3-4.2\nS/N: 999000001\nScript processing completed.\n"):
         self.scripts: list[str] = []
         self.argvs: list[tuple[str, ...]] = []
         self.envs: list[dict | None] = []

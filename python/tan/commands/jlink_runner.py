@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
@@ -20,6 +21,7 @@ from tan.core.jlink_binary import JlinkBinary, resolve_jlink
 from tan.core.jlink_output import JlinkFacts, read
 from tan.core.jlink_probe import (
     CODE_AMBIGUOUS,
+    CODE_CONFLICT,
     CODE_NOT_FOUND,
     CODE_VERIFY_FAILED,
     HANDSHAKE_PREFIX,
@@ -179,6 +181,10 @@ class JlinkRunner:
     #: the probe of the first check; every later check and session must have the same
     serial: str | None = None
     usb_path: str | None = None
+    #: a wrapper names the USB port it binds, so every session must show that line
+    wrapped: bool = False
+    #: a J-Link of this run may still run, so nothing else is started
+    survivor: bool = False
     #: the total time limit of the command and when it ends (`js.command_limit_s`)
     limit_s: float = 0.0
     started: float | None = None
@@ -186,6 +192,12 @@ class JlinkRunner:
     def connection(self) -> dict[str, Any]:
         """The envelope's `data.connection`."""
         return connection_data(self.cause, self.attempts, self.transcript_path)
+
+    def report_serial(self, data: dict[str, Any]) -> None:
+        """Put the serial number that tan used into `data.probe.serial`: without a selector and
+        without a USB list only the probe check tells it."""
+        if self.serial is not None:
+            data["probe"] = {**(data.get("probe") or {}), "serial": self.serial}
 
     def _left(self) -> float:
         return self.started + self.limit_s - _clock() if self.started is not None else 0.0
@@ -205,8 +217,8 @@ class JlinkRunner:
         self.limit_s = max(self.limit_s, js.command_limit_s(job.limit_s))
         tally = _Tally(len(self.attempts))
         if job.identify is not None and not job.identify():
-            return self._result(job, Outcome.FAILED, self.cause, tally, refused=True,
-                                problem="the board was not identified, so nothing was written")
+            return self._result(job, Outcome.NOT_IDENTIFIED, Cause.NOT_IDENTIFIED, tally,
+                                refused=True)
         tries = 0
         while True:
             tries += 1
@@ -229,23 +241,32 @@ class JlinkRunner:
         out = self._spawn(label, script, job.kind, job.limit_s, job.options)
         tally.ended_at, tally.script = time.monotonic(), js.full_script(script)
         facts = read(out.text)
-        words, problem = self._other_probe(job.kind, facts), _problem(out, job, facts)
-        outcome = Outcome.PROBE_CHANGED if words else self._judge(out, problem)
+        identity = js.identity_in(facts, job.expected_dpidr)
+        missing = js.unproven(job.kind, facts, expected_dpidr=job.expected_dpidr,
+                              wrapped=self.wrapped or not self.list_probes)
+        words = self._other_probe(job.kind, facts)
+        problem = _problem(out, job, facts) or js.board_problem(job.kind, identity, missing)
+        no_core = js.lacks_core(job.kind, facts)
+        outcome = Outcome.PROBE_CHANGED if words else self._judge(out, problem, no_core)
+        if words is None:
+            outcome, words = self._where_is_it(outcome)
         self._row(job.label, job.kind, n, outcome, out)
         tally.outcomes.append(outcome)
         if out.started:
             tally.seen.append(facts)
         self.probe_seen = self.probe_seen or facts.probe_opened
-        identity = js.identity_in(facts, job.expected_dpidr)
         step = js.next_step(
             job.kind, outcome, n, identity=identity, connects=js.connects(job.script),
             reset_seen=facts.reset_fallback is not None, stopped=out.stopped)
-        matched = outcome is Outcome.OK and job.read_back is not None and job.read_back()
-        if outcome is Outcome.OK and job.read_back is not None and not matched:
+        # The read-back is a J-Link start too, so not beside one that may still run.
+        reads = outcome is Outcome.OK and job.read_back is not None and out.stopped
+        matched = reads and job.read_back()
+        if reads and not matched:
             outcome, problem = Outcome.FAILED, "the memory does not have the written content"
         return step, self._result(
             job, outcome, js.cause_of(outcome, identity), tally, problem=problem, words=words,
-            returncode=out.returncode, stopped=out.stopped, limit_s=out.limit_s, read_back=matched)
+            returncode=out.returncode, stopped=out.stopped, certain=out.certain,
+            limit_s=out.limit_s, missing=tuple(missing), read_back=matched and not missing)
 
     def _spawn(
         self, label: str, script: str, kind: Kind, limit_s: float, options: Sequence[str] = ()
@@ -259,17 +280,36 @@ class JlinkRunner:
                         extra_env=self.guard.env() if self.guard is not None else None,
                         script_prefix=self.script_prefix)
         except BaseException as err:
-            cut = getattr(err, "jlink_output", None) or Spawned(stderr="tan was interrupted")
-            self._log(f"{label} (interrupted)", script, cut)
+            cut = getattr(err, "jlink_output", None) or Spawned(
+                stderr="tan was interrupted", stopped=False)
+            self.survivor = not cut.stopped
+            said = js.interrupted(kind, cut.stopped, cut.certain)
+            self._log(f"{label} (interrupted)", script, cut, f"## result\n{said}\n")
+            _tell(f"{self.title}: {said}")
             raise
-        out.limit_s = limit_s
+        out.limit_s, self.survivor = limit_s, self.survivor or not out.stopped
         self._log(label, script, out)
         return out
 
-    def _judge(self, out: Spawned, problem: str | None) -> Outcome:
+    def _judge(self, out: Spawned, problem: str | None, no_core: bool = False) -> Outcome:
+        if no_core and problem is None:
+            problem = "J-Link attached to no core"
+        on_usb = self.guard is not None and bool(self.guard.snapshot)
         return js.classify(
             out.stdout, out.stderr, out.returncode, started=out.started, timed_out=out.timed_out,
-            problem=problem, probe_seen=self.probe_seen)
+            problem=problem, probe_seen=self.probe_seen or on_usb, no_core=no_core)
+
+    def _where_is_it(self, outcome: Outcome) -> tuple[Outcome, str | None]:
+        """The outcome when J-Link did not open the probe, after a look at the USB list. Only a
+        probe that is not listed any more is `probe-lost`."""
+        if self.guard is None or outcome not in (Outcome.PROBE_LOST, Outcome.PROBE_NOT_OPENED):
+            return outcome, None
+        change = _usb_change(self.guard)
+        if change is not None and change.outcome is Outcome.PROBE_LOST:
+            return change.outcome, None
+        if outcome is Outcome.PROBE_LOST and self.guard.snapshot:
+            return Outcome.FAILED, _not_in_the_list(self.serial or self.guard.selection.serial)
+        return outcome, None
 
     def _row(
         self, label: str, kind: Kind, n: int, outcome: Outcome, out: Spawned | None = None
@@ -284,7 +324,7 @@ class JlinkRunner:
         return self._result(
             job, check.outcome, js.cause_of(check.outcome), tally, refused=True,
             problem=check.problem, words=check.words, returncode=self.attempts[-1].returncode,
-            stopped=check.out.stopped, limit_s=check.out.limit_s)
+            stopped=check.out.stopped, certain=check.out.certain, limit_s=check.out.limit_s)
 
     def _result(
         self, job: Job, outcome: Outcome, cause: Cause | None, tally: _Tally, *,
@@ -302,15 +342,16 @@ class JlinkRunner:
     def _verify(self, label: str) -> _Check | None:
         """`None` when the selected probe, and only it, would be opened. The check reads
         only, so it follows the `identify` policy whatever the session does."""
-        guard = self.guard
+        guard, tries = self.guard, 0
         if guard is None:
-            return None
+            return self._blocked(label, 1)
         guard.tripped = guard.tripped_code = None
-        tries = 0
         while True:
             tries += 1
-            check = self._check_probe(label, tries)
+            check = self._blocked(label, tries) or self._check_probe(label, tries)
             step = js.next_step(Kind.IDENTIFY, check.outcome, tries, stopped=check.out.stopped)
+            if step is Step.DONE and self.survivor:  # the listing itself left one behind
+                check, step = self._blocked(label, tries + 1), Step.STOP
             if step is Step.DONE:
                 return None
             if step is Step.STOP or self._too_late():
@@ -318,10 +359,18 @@ class JlinkRunner:
                 return check
             _sleep(js.RETRY_DELAY_S)
 
+    def _blocked(self, label: str, n: int) -> _Check | None:
+        """The refusal while a J-Link of this run may still hold the probe."""
+        if not self.survivor:
+            return None
+        self._row(f"{js.CHECK_BEFORE}{label}", Kind.IDENTIFY, n, Outcome.JLINK_NOT_STOPPED)
+        return _Check(Outcome.JLINK_NOT_STOPPED, CODE_VERIFY_FAILED,
+                      js.SENTENCES[Cause.JLINK_NOT_STOPPED])
+
     def _check_probe(self, label: str, n: int) -> _Check:
         """One probe check: the USB list, `ShowEmuList`, and the USB list again, because the
         listing can take most of a minute."""
-        name = f"probe check before {label}"
+        name = f"{js.CHECK_BEFORE}{label}"
         late = _Check(Outcome.TIMED_OUT, CODE_VERIFY_FAILED, js.out_of_time(self.limit_s))
         check = late if self._too_late() else _usb_change(self.guard)
         if check is not None:
@@ -338,7 +387,8 @@ class JlinkRunner:
             if check.outcome is Outcome.OK:
                 check = late if self._too_late() else _usb_change(self.guard) or check
         else:
-            check = _Check(outcome, CODE_VERIFY_FAILED, problem=problem)
+            outcome, words = self._where_is_it(outcome)
+            check = _Check(outcome, CODE_VERIFY_FAILED, words, problem)
         check.out = out
         self._row(name, Kind.IDENTIFY, n, check.outcome, out)
         return check
@@ -351,7 +401,8 @@ class JlinkRunner:
         places = parse_handshakes(listing)
         if code is None:
             self.serial, self.probe_seen = want or serials[0], True
-            self.usb_path = places[0] if places else self.usb_path
+            self.usb_path, self.wrapped = (places[0], True) if places else (
+                self.usb_path, self.wrapped)
             if guard.echo is not None and isolation is not None:
                 guard.echo["isolation"] = isolation
             return _Check(Outcome.OK)
@@ -361,19 +412,16 @@ class JlinkRunner:
                     f"The J-Link wrapper shows the probe at USB path {places[0]}, but {path} was "
                     "selected. Set the wrapper to that path, or select the other one."))
             return _Check(Outcome.SEVERAL_PROBES, code, self._several(serials, places))
+        if chosen.serial is not None and chosen.visible:  # `_usb_change` has just seen it
+            return _Check(Outcome.FAILED, code, _not_in_the_list(want))
         if serials and not self.probe_seen:
             return _Check(Outcome.NO_PROBE, code, (
-                f"J-Link does not find the probe with serial {want}. Check --probe-serial and the "
-                f"cable, then run the command again. Found: {', '.join(serials)}."))
+                f"J-Link does not find the probe with serial {want}. Check {_option(chosen)} and "
+                f"the cable, then run the command again. Found: {', '.join(serials)}."))
         if serials and chosen.serial is None:
             return _Check(Outcome.PROBE_CHANGED, code, (
                 f"J-Link now finds another probe (serial {serials[0]}) than the one tan checked "
                 f"first (serial {want}). Check which board is connected and run the command again."))
-        if chosen.serial is not None and chosen.visible:  # `_usb_change` has just seen it
-            return _Check(Outcome.PROBE_LOST, code, (
-                f"The probe with serial {want} is on USB, but J-Link does not find it. Check that "
-                "your user may open USB devices (the SEGGER udev rules), then run the command "
-                "again."))
         return _Check(Outcome.PROBE_LOST if self.probe_seen else Outcome.NO_PROBE, code)
 
     def _several(self, serials: list[str], places: list[str]) -> str:
@@ -412,12 +460,12 @@ class JlinkRunner:
 
     # -- transcript --
 
-    def _log(self, label: str, script: str, out: Spawned) -> None:
+    def _log(self, label: str, script: str, out: Spawned, more: str = "") -> None:
         """Add one attempt to the transcript file now, so it survives whatever comes next."""
         if self.transcript_error is not None:
             return
         chunk = (f"## {label} script (exactly as sent)\n{js.full_script(script)}\n"
-                 f"## stdout\n{out.stdout}\n## stderr\n{out.stderr}\n")
+                 f"## stdout\n{out.stdout}\n## stderr\n{out.stderr}\n{more}")
         try:
             if self.transcript_path is None:
                 self.transcript_path = _create(self.log_path, f"# {self.title}\n{chunk}")
@@ -438,14 +486,40 @@ def _problem(out: Spawned, job: Job | None, facts: JlinkFacts) -> str | None:
     return job.check(facts) if job is not None and job.check is not None else None
 
 
+def refusal(guard: Any) -> str:
+    """The end of the `flash.probe-*` code when tan refused to start a session. Only the probe
+    check sets `tripped_code`; other refusals count as "not verified"."""
+    return (guard.tripped_code if guard is not None else None) or CODE_VERIFY_FAILED
+
+
+def _tell(text: str) -> None:
+    """A line on stderr for a command that ends without an envelope."""
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass  # the terminal is gone (SIGHUP)
+
+
+def _not_in_the_list(serial: str | None) -> str:
+    return (f"The probe with serial {serial} is on USB, but J-Link does not find it. Check that "
+            "your user may open USB devices (the SEGGER udev rules), then run the command again.")
+
+
+def _option(selection: Any) -> str:
+    """Where the serial number of `selection` came from."""
+    return ("`jlink_serial` in the build's system manifest"
+            if selection.source == "flash_args.jlink_serial" else "--probe-serial")
+
+
 def _probes(found: Any) -> str:
     """`3-4.1 (serial 1), 3-4.2 (serial 2)` from a `probe_set`."""
     return ", ".join(f"{path} (serial {sn})" for path, sn in sorted(found or ())) or "none"
 
 
 def _usb_change(guard: Any) -> _Check | None:
-    """A change of the visible probes since the selection, or `None`. A probe that is only
-    missing may be re-enumerating; a new or another one is a different bench."""
+    """What happened on USB to the selected probe since the selection, or `None`. Other probes
+    may come and go as long as the serial number still names only this one. A probe that is only
+    missing may be re-enumerating; another one in its place is a different bench."""
     from tan.commands import flash_cmd as fc  # noqa: PLC0415 -- flash will import this module
 
     try:
@@ -457,8 +531,15 @@ def _usb_change(guard: Any) -> _Check | None:
             "connected. Correct that and run the command again."))
     if guard.snapshot is None or now == guard.snapshot:
         return None
-    if now is not None and now < guard.snapshot:
-        return _Check(Outcome.PROBE_LOST, CODE_VERIFY_FAILED)
+    serial, path = guard.selection.serial, guard.selection.usb_path
+    if now is not None and serial is not None and path is not None:
+        mine = (path, canon_serial(serial))
+        same = {(p, s) for p, s in now if s == mine[1]}
+        if same == {mine} or (mine in same and same == {
+                (p, s) for p, s in guard.snapshot if s == mine[1]}):
+            return None
+        if not same and all(p != path for p, _s in now):
+            return _Check(Outcome.PROBE_LOST, CODE_VERIFY_FAILED)
     return _Check(Outcome.PROBE_CHANGED, CODE_VERIFY_FAILED, (
         "The J-Link probes on USB changed after tan selected one. Check which board is connected "
         f"and run the command again. Before: {_probes(guard.snapshot)}. Now: {_probes(now)}."))
@@ -495,7 +576,16 @@ def selection_words(selection: Any, snapshot: Any) -> str:
                         else (f"with serial {selection.serial}", "the serial"))
         return (f"There is no J-Link probe {what}. Check {option} and the cable, then run the "
                 f"command again. {found}")
-    if selection.source == "cli-usb-path" and selection.visible is None:
+    if selection.refusal_code == CODE_CONFLICT:
+        return (f"The probe at USB path {selection.usb_path} has the serial {selection.serial}, but "
+                "--probe-serial names another one. Give only one of the two options, or matching "
+                f"ones. {found}")
+    if selection.source == "cli-usb-path":
         return (f"tan cannot find a probe by USB path on this computer, so --probe-usb-path "
                 f"{selection.usb_path} does not work here. Use --probe-serial.")
-    return selection.refusal or ""
+    if selection.source == "cli-serial":
+        return ("The value of --probe-serial is not a J-Link serial number. Give the number that "
+                "is printed on the probe.")
+    why = (selection.refusal or "").partition("; refusing")[0]
+    return (f"tan {why}, so it does not know which probe is connected. Correct that and run the "
+            "command again.")

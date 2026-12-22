@@ -33,6 +33,7 @@ from tan.commands.jlink_runner import (
     Job,
     connection_data,
     find_jlink,
+    refusal,
     selection_cause,
     selection_words,
     transcript_file,
@@ -239,9 +240,13 @@ def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attac
                             expected_dpidr=_gate_dpidr(run), **job))
     if res.script is not None:  # the runner may have put the probe's serial in front
         run.report["scripts"][label] = res.script.splitlines()
+    run.jlink.report_serial(run.report)
     retried = js.retries(res)
     if retried:
         run.issues.append(Issue("probe.jlink-retried", "info", retried))
+    if res.ok and not res.stopped:
+        run.issues.append(Issue("probe.jlink-not-stopped", "warning",
+                                js.SENTENCES[Cause.JLINK_NOT_STOPPED]))
     marker = next((f.reset_fallback for f in res.seen if f.reset_fallback), None)
     if marker:
         run.issues.append(Issue(
@@ -282,7 +287,7 @@ def session_issue(run: _Run, res: js.SessionResult, what: str, read: bool) -> Is
     name, else J-Link's own last words."""
     if res.refused:
         text = res.message() or res.problem or ""
-        return Issue(f"flash.probe-{run.jlink.guard.tripped_code}", "error", text)
+        return Issue(f"flash.probe-{refusal(run.jlink.guard)}", "error", text)
     if res.outcome is Outcome.PROBE_CHANGED:
         return Issue("flash.probe-verify-failed", "error", res.message() or "")
     text = res.message() or f"{what}: {res.problem}"
@@ -297,7 +302,7 @@ def no_target_output(res: js.SessionResult) -> bool:
     MISSING output, so it says nothing certain; it picks `probe.jlink-crashed` and never a
     retry."""
     named = (Outcome.JLINK_NOT_STARTED, Outcome.PROBE_BUSY, Outcome.FIRMWARE_BLOCK_FAILED)
-    return (res.returncode != 0 and res.outcome not in named
+    return (res.returncode != 0 and res.outcome not in named and not res.facts.probe_error
             and not res.facts.completed and not res.facts.reached_target)
 
 

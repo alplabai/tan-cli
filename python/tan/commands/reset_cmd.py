@@ -84,9 +84,11 @@ def _pulse(data, found, guard, script: str, fast: bool) -> js.SessionResult:
     -device: Commander opens the probe lazily on `r0`."""
     runner = jr.JlinkRunner(found, "tan reset", jr.transcript_file("reset"), guard,
                             script_prefix=_SCRIPT_PREFIX, list_probes=not fast)
-    res = runner.run(jr.Job(
-        js.Kind.RESET, "pulse", script, ("-ExitOnError", "1"), check=_pulse_problem))
+    limit_s = js.time_limit_s(js.Kind.RESET) + data["pulseMs"] / 1000
+    res = runner.run(jr.Job(js.Kind.RESET, "pulse", script, ("-ExitOnError", "1"),
+                            check=_pulse_problem, timeout_s=limit_s))
     data["connection"] = runner.connection()
+    runner.report_serial(data)
     if runner.transcript_error is not None:
         data["transcriptError"] = runner.transcript_error
     if res.script is not None:  # the runner may have put the probe's serial in front
@@ -101,20 +103,29 @@ def _pulse_problem(facts: JlinkFacts) -> str | None:
     return session_problem(facts) or ("J-Link reported a failed command" if facts.failed else None)
 
 
-def _with_retries(result: _Result, res: js.SessionResult) -> _Result:
-    """The result, with every hidden repeat of J-Link reported first."""
-    retried = js.retries(res)
-    if retried is None:
-        return result
+def _with_notes(result: _Result, res: js.SessionResult) -> _Result:
+    """The result, with what the user cannot see otherwise: a hidden repeat of J-Link (first),
+    a pulse whose output does not name the probe, and a J-Link that may still run (last)."""
+    retried, notes = js.retries(res), []
+    if res.ok and res.missing:
+        notes.append(Issue("reset.probe-not-confirmed", "info", (
+            f"The pulse was sent, but the output of J-Link has {' and '.join(res.missing)}, so tan "
+            "could not confirm which probe sent it. Check that the right board was reset.")))
+    if res.ok and not res.stopped:
+        notes.append(Issue("probe.jlink-not-stopped", "warning",
+                           js.SENTENCES[js.Cause.JLINK_NOT_STOPPED]))
     rc, data, issues, lines = result
-    return rc, data, [Issue("probe.jlink-retried", "info", retried), *issues], lines
+    lines, issues = [*lines, *(f"reset: {n.message}" for n in notes)], [*issues, *notes]
+    if retried is not None:
+        issues.insert(0, Issue("probe.jlink-retried", "info", retried))
+    return rc, data, issues, lines
 
 
 def _verdict(data, res: js.SessionResult, guard, fast, usb_path) -> Issue | None:
     """The refusal / failure for the finished session, else `None`."""
     if res.refused:
         text = res.message() or res.problem or ""
-        return Issue(f"flash.probe-{guard.tripped_code}", "error", text)
+        return Issue(f"flash.probe-{jr.refusal(guard)}", "error", text)
     if res.outcome is js.Outcome.PROBE_CHANGED:
         return Issue("flash.probe-verify-failed", "error", res.message() or "")
     if not res.ok:
@@ -266,7 +277,7 @@ def _run(
         problem = _verdict(data, res, guard, fast, probe_usb_path)
         done = _fail(data, problem) if problem is not None else _finish_pulse(
             data, ser, confirm, pulse_ms, b"".join(initial), exit_ts, stuck)
-        return _with_retries(done, res)
+        return _with_notes(done, res)
     finally:
         if drain is not None:
             try:

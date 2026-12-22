@@ -17,7 +17,8 @@ BEFORE, AFTER = Outcome.CRASHED_BEFORE_TARGET, Outcome.CRASHED_AFTER_TARGET
 UNTOUCHED = {BEFORE: 3}
 #: kind -> {outcome: tries in all}; every outcome that is not listed is never repeated.
 TRIES = {
-    Kind.IDENTIFY: {BEFORE: 3, AFTER: 3, Outcome.TIMED_OUT: 2, Outcome.PROBE_LOST: 2},
+    Kind.IDENTIFY: {BEFORE: 3, AFTER: 3, Outcome.TIMED_OUT: 2, Outcome.PROBE_LOST: 2,
+                    Outcome.PROBE_NOT_OPENED: 2},
     Kind.ATTACH: UNTOUCHED,
     Kind.READ: UNTOUCHED,
     Kind.RAM_LOAD: UNTOUCHED,
@@ -85,7 +86,8 @@ def test_the_command_limit_leaves_room_for_a_longer_session():
     ((CONNECTED_BANNER, "", -1), {"timed_out": True}, Outcome.TIMED_OUT),
     (("Script processing completed.\n", "", 0), {}, Outcome.OK),
     (("", "", 0), {"problem": "no completion line"}, Outcome.FAILED),
-    (("Cannot connect to J-Link.\n", "", 1), {}, Outcome.PROBE_LOST),
+    (("Cannot connect to J-Link.\n", "", 1), {}, Outcome.PROBE_NOT_OPENED),
+    (("No emulators connected.\n", "", 1), {}, Outcome.PROBE_LOST),
     (("Cannot connect to J-Link.\n", "", 1), {"probe_seen": False}, Outcome.NO_PROBE),
     (("S/N: 1\nCannot connect to J-Link.\n", "", 1), {}, Outcome.FAILED),  # it was opened
     (("The J-Link is in use.\n", "", 1), {}, Outcome.PROBE_BUSY),  # synthetic wording
@@ -135,6 +137,9 @@ def test_identity_in():
     facts = jo.read(CONNECTED_BANNER)
     assert js.identity_in(facts, "0x0BE12477") is Identity.WRONG_CHIP
     assert js.identity_in(facts, "0x4C013477") is None and js.identity_in(facts, None) is None
+    # A wrapper started J-Link twice, and the second time another board answered.
+    twice = jo.read(CONNECTED_BANNER + "Found SW-DP with ID 0x0BE12477\n")
+    assert js.identity_in(twice, "0x4C013477") is Identity.WRONG_CHIP
     hp = "AP[2] (APAddr 0x00200000): AHB-AP\nAP[2]: Core found\n"
     assert js.identity_in(jo.read(hp), None) is Identity.HP_CORE
 
@@ -180,10 +185,32 @@ def test_the_messages_of_a_session_that_may_have_changed_the_board():
 @pytest.mark.parametrize("outcome", [BEFORE, AFTER, Outcome.TIMED_OUT])
 def test_a_reset_says_whether_its_command_was_seen(outcome):
     none = _result(Kind.RESET, outcome, "J-Link>exec DisableAutoUpdateFW\n").message()
-    assert none.endswith("No reset command was seen in the output of J-Link, so run the command "
-                         "again.")
-    sent = _result(Kind.RESET, outcome, "J-Link>r0\nJ-Link>sleep 100\n").message()
-    assert "may already have been sent" in sent and "No reset command" not in sent
+    if outcome is Outcome.TIMED_OUT:  # J-Link was stopped, so its last output may be lost
+        assert none.endswith(js.MAYBE_IN_RESET)
+    else:
+        assert none.endswith("No reset command was seen in the output of J-Link, so run the "
+                             "command again.")
+    held = _result(Kind.RESET, outcome, "J-Link>r0\nJ-Link>sleep 100\n").message()
+    assert held.endswith(js.MAYBE_IN_RESET) and "No reset command" not in held
+    sent = _result(Kind.RESET, outcome, "J-Link>r0\nJ-Link>sleep 100\nJ-Link>r1\n").message()
+    assert "may already have been sent" in sent and "held in reset" not in sent
+
+
+def test_a_pulse_that_may_not_have_ended_says_what_to_do():
+    assert "held in reset" in js.MAYBE_IN_RESET and "run `tan reset` again" in js.MAYBE_IN_RESET
+    cut = _result(Kind.RESET, Outcome.TIMED_OUT, stopped=False).message()
+    assert "End the J-Link process" in cut and cut.endswith(js.MAYBE_IN_RESET)
+    assert js.interrupted(Kind.RESET, True, True) == (
+        f"tan was interrupted and stopped J-Link. {js.MAYBE_IN_RESET}")
+
+
+def test_only_a_proven_stop_is_called_one():
+    assert "and tan stopped it." in _result(Kind.READ, Outcome.TIMED_OUT).message()
+    unsure = _result(Kind.READ, Outcome.TIMED_OUT, certain=False).message()
+    assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure
+    assert js.interrupted(Kind.READ, True, True) == "tan was interrupted and stopped J-Link."
+    assert "whether a J-Link still runs" in js.interrupted(Kind.READ, True, False)
+    assert "could not stop all of it" in js.interrupted(Kind.READ, False, True)
 
 
 def test_a_windows_crash_is_named_in_hex():
@@ -221,8 +248,8 @@ def test_every_repeat_is_reported():
     assert _rows(ok, ("read", read, 1, Outcome.OK, 0)) is None
     text = _rows((check, Kind.IDENTIFY, 1, Outcome.TIMED_OUT, -1),
                  (check, Kind.IDENTIFY, 2, Outcome.OK, 0), ("read", read, 1, Outcome.OK, 0))
-    assert text == ("JLinkExe timed out and was stopped in the probe check before read session, so "
-                    "tan ran the same script again (2 tries in all)")
+    assert text == ("JLinkExe timed out in the probe check before the read session, so tan ran the "
+                    "same script again (2 tries in all)")
     assert "started J-Link 3 times in the read session" in _rows(
         ok, ("read", read, 1, Outcome.OK, 0, 3))
     assert "every try crashed (exit 7)" in _rows(ok, ("read", read, 1, AFTER, 7))

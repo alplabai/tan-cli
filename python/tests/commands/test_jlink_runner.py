@@ -221,6 +221,71 @@ def test_a_board_that_is_not_identified_is_not_written(tmp_path, monkeypatch):
     stub = Stub(monkeypatch, [OK])
     res = _runner(tmp_path).run(_write(identify=lambda: False))
     assert not res.ok and stub.sent == [] and res.write_state == "not-started"
+    assert res.refused and res.cause is Cause.NOT_IDENTIFIED and "expected board" in res.message()
+
+
+def test_a_refusal_never_makes_a_code_without_a_name():
+    assert jr.refusal(None) == jr.refusal(_guard()) == "verify-failed"
+    assert jr.refusal(SimpleNamespace(tripped_code="ambiguous")) == "ambiguous"
+
+
+NO_ID = "".join(ln for ln in OK.stdout.splitlines(True) if "0x4C013477" not in ln)
+NO_SN = "".join(ln for ln in OK.stdout.splitlines(True) if not ln.startswith("S/N:"))
+ATTESTED = "TAN_PROBE_ISOLATED_USB_PATH=3-4.2\n"
+
+
+@pytest.mark.parametrize("text", [
+    OK.stdout.replace("0x4C013477", "0x0BE12477"), OK.stdout + "DPIDR: 0x0BE12477\n"])
+@pytest.mark.parametrize("kind", [Kind.MRAM_WRITE, Kind.RAM_LOAD])
+def test_a_write_to_another_chip_fails_although_j_link_succeeded(tmp_path, monkeypatch, kind, text):
+    stub = Stub(monkeypatch, [Spawned(text, returncode=0)])
+    res = _runner(tmp_path).run(_write(kind, read_back=lambda: True))
+    assert not res.ok and res.cause is Cause.WRONG_CHIP and len(stub.scripts()) == 1
+    assert "may have been changed" in res.message() and res.write_state in (None, "unknown")
+
+
+@pytest.mark.parametrize("text,wrapper,missing", [
+    (NO_ID, "", "SW-DP ID"), (NO_SN, "", "S/N:"),
+    (OK.stdout, ATTESTED, "TAN_PROBE_ISOLATED_USB_PATH="),
+])
+def test_a_write_that_does_not_show_its_board_is_not_proven(
+        tmp_path, monkeypatch, text, wrapper, missing):
+    def run(kind):
+        Stub(monkeypatch, [Spawned(text, returncode=0)], [listed(SERIAL, extra=wrapper)])
+        return _runner(tmp_path).run(_write(kind, read_back=lambda: True))
+
+    write, load, read = run(Kind.MRAM_WRITE), run(Kind.RAM_LOAD), run(Kind.READ)
+    assert write.write_state == "unknown" and missing in write.missing[0]
+    assert not load.ok and missing in load.problem and load.cause is None
+    assert read.ok and read.missing == ()
+
+
+def test_a_write_behind_a_wrapper_is_proven_with_its_line(tmp_path, monkeypatch):
+    Stub(monkeypatch, [Spawned(ATTESTED + OK.stdout, returncode=0)],
+         [listed(SERIAL, extra=ATTESTED)])
+    res = _runner(tmp_path).run(_write(read_back=lambda: True))
+    assert res.ok and res.write_state == "done" and res.missing == ()
+
+
+@pytest.mark.parametrize("where", ["session", "check"])
+def test_nothing_is_started_after_a_j_link_that_may_still_run(tmp_path, monkeypatch, where):
+    left = [Spawned(a.stdout, returncode=0, stopped=False) for a in (OK, listed(SERIAL))]
+    stub = Stub(monkeypatch, left[:1] if where == "session" else [OK],
+                left[1:] if where == "check" else [listed(SERIAL)])
+    runner = _runner(tmp_path)
+    if where == "session":
+        first = runner.run(jr.Job(Kind.READ, "x", "x\n"))
+        assert first.ok and first.stopped is False
+    starts = len(stub.sent)
+    res = runner.run(jr.Job(Kind.READ, "y", "y\n"))
+    assert res.refused and res.cause is Cause.JLINK_NOT_STOPPED and "y\n" not in stub.scripts()
+    assert len(stub.sent) == starts + (where == "check") and "End the J-Link" in res.message()
+
+
+def test_no_read_back_beside_a_j_link_that_may_still_run(tmp_path, monkeypatch):
+    Stub(monkeypatch, [Spawned(OK.stdout, returncode=0, stopped=False)])
+    res = _runner(tmp_path).run(_write(read_back=lambda: pytest.fail("started")))
+    assert res.write_state == "unknown"
 
 
 @pytest.mark.parametrize("answer,read_back,ok,state", [
@@ -260,8 +325,10 @@ def test_a_probe_that_is_re_enumerating_is_waited_for(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("now,outcome,tries", [
     ([], Outcome.PROBE_LOST, 2),
-    ([PROBE, JLinkProbe("3-9", "1")], Outcome.PROBE_CHANGED, 1),
+    ([JLinkProbe("3-9", "1")], Outcome.PROBE_LOST, 2),  # another probe came, the selected went
     ([JLinkProbe("3-4.2", "1")], Outcome.PROBE_CHANGED, 1),
+    ([JLinkProbe("3-9", SERIAL)], Outcome.PROBE_CHANGED, 1),
+    ([PROBE, JLinkProbe("3-9", SERIAL)], Outcome.PROBE_CHANGED, 1),  # its serial names two now
 ])
 @pytest.mark.parametrize("before_listing", [0, 1])
 def test_another_set_of_probes_stops_the_session(
@@ -274,6 +341,40 @@ def test_another_set_of_probes_stops_the_session(
     assert res.refused and res.outcome is outcome and len(res.attempts) == tries
     assert stub.scripts() == [] and guard.tripped_code == "verify-failed"
     assert res.cause.value == outcome.value and res.message()
+
+
+@pytest.mark.parametrize("before,after", [
+    ([PROBE], [PROBE, JLinkProbe("3-9", "1")]), ([PROBE, JLinkProbe("3-9", "1")], [PROBE])])
+def test_other_probes_may_come_and_go(tmp_path, monkeypatch, before, after):
+    stub = Stub(monkeypatch, [OK])
+    guard = _guard(lambda: after)
+    guard.snapshot = probe_set(before)
+    assert _runner(tmp_path, guard).run(jr.Job(Kind.RESET, "pulse", "r0\n")).ok
+    assert stub.scripts() == ["r0\n"]
+
+
+@pytest.mark.parametrize("line,now,cause,words", [
+    ("Cannot connect to J-Link.", [PROBE], Cause.PROBE_NOT_OPENED, "could not open it"),
+    ("Cannot connect to J-Link.", [], Cause.PROBE_LOST, "no longer on USB"),
+    ("No emulators connected.", [PROBE], None, "is on USB, but J-Link does not find it"),
+    ("Cannot connect to J-Link.", None, Cause.PROBE_NOT_OPENED, "could not open it"),
+    ("No emulators connected.", None, Cause.PROBE_LOST, "no longer on USB"),
+])
+def test_only_a_probe_that_is_not_listed_is_lost(tmp_path, monkeypatch, line, now, cause, words):
+    """`now`: the USB list after the session; `None`: this computer has none."""
+    Stub(monkeypatch, [Spawned(line + "\n", returncode=1)])
+    lists = [[PROBE], [PROBE], now]
+    guard = _unpinned() if now is None else _guard(
+        lambda: lists.pop(0) if len(lists) > 1 else lists[0])
+    res = _runner(tmp_path, guard).run(jr.Job(Kind.READ, "x", "x\n"))
+    assert not res.ok and res.cause is cause and words in res.message()
+
+
+def test_a_probe_on_usb_that_j_link_does_not_list_has_no_cause(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [OK], [listed()])
+    res = _runner(tmp_path).run(jr.Job(Kind.READ, "x", "x\n"))
+    assert res.refused and res.cause is None and stub.scripts() == []
+    assert "is on USB, but J-Link does not find it" in res.message()
 
 
 def test_an_unreadable_usb_tree_stops_the_session(tmp_path, monkeypatch):
@@ -332,7 +433,7 @@ def test_without_the_listing_the_usb_devices_are_still_checked(tmp_path, monkeyp
     stub = Stub(monkeypatch, [OK])
     guard = _guard(lambda: [JLinkProbe("3-9", "1")])
     res = _runner(tmp_path, guard, list_probes=False).run(jr.Job(Kind.RESET, "x", "r0\n"))
-    assert res.cause is Cause.PROBE_CHANGED and stub.sent == []
+    assert res.cause is Cause.PROBE_LOST and stub.sent == []
 
 
 def test_a_wrapper_for_another_place_is_a_changed_probe(tmp_path, monkeypatch):
@@ -404,3 +505,19 @@ def test_ctrl_c_keeps_the_transcript(tmp_path, monkeypatch, during_check):
         runner.run(jr.Job(Kind.READ, "x", "x\n"))
     text = open(runner.transcript_path, encoding="utf-8").read()
     assert "(interrupted)" in text and "Connecting to J-Link\n" in text
+
+
+@pytest.mark.parametrize("ending,said", [
+    ({}, "tan was interrupted and stopped J-Link."),
+    ({"certain": False}, "whether a J-Link still runs"), ({"stopped": False}, "End the J-Link")])
+@pytest.mark.parametrize("kind", [Kind.READ, Kind.RESET])
+def test_an_interrupt_says_what_became_of_j_link(tmp_path, monkeypatch, capsys, kind, ending, said):
+    err = KeyboardInterrupt()
+    err.jlink_output = Spawned("", "tan was interrupted", **ending)
+    Stub(monkeypatch, [err])
+    runner = _runner(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        runner.run(jr.Job(kind, "x", "x\n"))
+    out, told = capsys.readouterr()
+    assert out == "" and said in told and said in open(runner.transcript_path).read()
+    assert ("held in reset" in told) is (kind is Kind.RESET)
