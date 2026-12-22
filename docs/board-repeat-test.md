@@ -202,7 +202,7 @@ retries of that run are "not known". The rules for the line are in
 
 tan reports which program it started as JLinkExe. When that file is a script and not a compiled
 program, the board repeat test takes it for a wrapper. When tan does not name the file, or it cannot
-be read, the retries are "not known". **A compiled wrapper that never prints the line cannot be
+be read, the retries are "not known". **A compiled wrapper that never prints the line is not
 noticed**, and its repeats are not counted.
 
 **Which probe.** The script compares the probe's serial number over all runs. It takes the number
