@@ -1,0 +1,28 @@
+SEGGER J-Link Commander V10.16 (Compiled Dec 22 2026 14:34:55)
+DLL version V10.16, compiled Dec 22 2026 14:27:13
+
+
+J-Link Command File read successfully.
+Processing script file...
+J-Link>exec DisableAutoUpdateFW
+OK (returned: 0)
+J-Link>si SWD
+J-Link connection not established yet but required for command.
+Connecting to J-Link ...O.K.
+Firmware: J-Link V13 compiled Aug 26 2026 13:07:02
+Hardware version: V13.00
+J-Link uptime (since boot): 11d 09h 10m 14s
+S/N: 000000000
+License(s): RDI,FlashBP,FlashDL,JFlash,GDB
+USB speed mode: High speed (480 MBit/s)
+VTref=1.780V
+Selecting SWD as current target interface.
+J-Link>speed 4000
+Selecting 4000 kHz as target interface speed
+J-Link>device NO_SUCH_DEVICE_XYZ
+J-Link>exec InhibitConnectRetries = 1
+OK (returned: 0)
+J-Link>exit
+
+Script processing completed.
+

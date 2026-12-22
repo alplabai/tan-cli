@@ -5,7 +5,8 @@
 text themselves. SEGGER rewords and adds lines between versions, so three rules hold:
 
 * A line tan does not know is ignored. From V9.88 on, J-Link prints a result line after
-  every `exec`; such lines are dropped (`_EXEC_RESULT`) and never read as an error.
+  every `exec`; such lines are dropped (`_EXEC_RESULT`) and never read as an error, except
+  the one of `exec DisableAutoUpdateFW`, which protects the probe (`firmware_block_error`).
 * A fact is set only by the line that proves it. A line that is missing, cut or reworded
   leaves the fact unset ("not proven"), which is never a success.
 * Values (IDs, addresses, memory words, volts) are preferred to wording.
@@ -28,6 +29,12 @@ PROMPT = "J-Link>"
 #: `OK (returned: 0)` or its failing form, directly below the `exec` it belongs to.
 _EXEC_RESULT = re.compile(
     r"^(J-Link>exec [^\n]*\n)[ \t]*[A-Za-z ]+\(returned:? *-?\d+\)[ \t]*(?:\r?\n|\Z)", re.M | re.I)
+#: The answer to `exec DisableAutoUpdateFW`: V9.74 prints none, V10.16 `OK (returned: 0)`.
+_FW_BLOCK_ANSWER = re.compile(
+    r"^J-Link>exec DisableAutoUpdateFW[ \t]*\r?\n(?!J-Link>|Connecting )[ \t]*(\S[^\r\n]*)",
+    re.M | re.I)
+_REFUSED = re.compile(r"\b(?:error|fail\w*|unknown|invalid|unsupported|not|cannot)\b", re.I)
+_RESULT_CODE = re.compile(r"\(returned:? *(-?\d+)\)", re.I)
 _COMPLETED = re.compile(r"Script processing completed", re.I)
 
 # -- the program and the probe --
@@ -36,13 +43,20 @@ _FIRMWARE = re.compile(r"^Firmware:\s*(\S.*?)\s*$", re.M)
 _SERIAL = re.compile(r"^S/N:\s*(\d+)\s*$", re.M)
 _OPENED = re.compile(r"^Connecting to J-Link\b.*O\.K\.", re.M)
 _VTREF = re.compile(r"\bVTref\s*=\s*(\d+(?:\.\d+)?)\s*V\b")
+#: Without `SelectEmuBySN` every healthy session prints `J-Link connection not established yet
+#: but required for command.`, so that line is no failure.
 _PROBE_GONE = re.compile(
     r"Cannot connect to (?:the probe/programmer|J-Link\b)|Could not open J-Link|"
-    r"No emulators? connected|J-Link connection not established|"
+    r"No emulators? connected|J-Link connection not established(?! yet)|"
     r"(?:emulator|J-Link)(?: connection)? (?:was )?lost", re.I)
+#: NOT PROVEN: a guess, tan has no recording of a probe that another program holds.
+_PROBE_BUSY = re.compile(r"^(?!J-Link>).*\b(?:J-Link|emulator|probe)\b.*\bin use\b", re.I | re.M)
 
 # -- the target --
-_NO_CONNECT = re.compile(r"Cannot connect|Could not connect|Failed to power up DAP")
+#: A message at the start of its line: the words inside a path or a command do not count.
+_NO_CONNECT = re.compile(
+    r"^\W*(?:Error(?: occurred)?\W+)?((?:Cannot|Could not) connect to (?:the )?(?:target|core|CPU)\b|"
+    r"Failed to power up DAP)", re.M | re.I)
 _NO_CORE = re.compile(r"Could not find core|Connecting to target failed")
 _NO_MEMORY = re.compile(r"(?:Could not|Cannot) read memory")
 _FAILED = re.compile(r"FAILED|Could not open")
@@ -172,7 +186,12 @@ class JlinkFacts:
     #: `(major, minor, letter)` of the J-Link software
     version: tuple[int, int, str] | None
     firmware: str | None
-    serial: str | None
+    #: of every probe that was opened, in order
+    serials: tuple[str, ...]
+    #: how often J-Link started: a wrapper may repeat it, and all output is in one text
+    starts: int
+    #: J-Link's answer when it refused `exec DisableAutoUpdateFW`
+    firmware_block_error: str | None
     #: the probe answered over USB
     probe_opened: bool
     #: the target's reference voltage
@@ -185,13 +204,30 @@ class JlinkFacts:
     completed: bool
     #: J-Link's line for a connect-under-reset fallback, which can pulse nRESET
     reset_fallback: str | None
-    probe_error: bool
+    #: J-Link's words for a probe it could not open or that it lost
+    probe_refusal: str | None
+    probe_busy: bool
     #: J-Link's words for a refused connect
     connect_error: str | None
     core_error: bool
     memory_error: bool
     #: another failure word, outside the `exec` result lines
     failed: bool
+
+    @property
+    def serial(self) -> str | None:
+        return self.serials[0] if self.serials else None
+
+    @property
+    def probe_error(self) -> bool:
+        """The probe could not be opened; never when the session shows that it was."""
+        return self.probe_refusal is not None and not self.probe_opened
+
+    @property
+    def no_sw_dp(self) -> bool:
+        """J-Link asked the target and it did not answer, unlike "no answer was found"."""
+        return self.dpidr is None and (self.core_error or self.connect_error is not None
+                                       or _DP_READ.search(self.text) is not None)
 
     @cached_property
     def memory(self) -> dict[int, int]:
@@ -207,24 +243,37 @@ class JlinkFacts:
             c.lower().startswith("si ") for c in commands(self.text))
 
 
+def _firmware_block_error(text: str) -> str | None:
+    for answer in _FW_BLOCK_ANSWER.findall(text):
+        code = _RESULT_CODE.search(answer)
+        if (code and int(code[1]) != 0) or _REFUSED.search(answer):
+            return answer.strip()
+    return None
+
+
 def read(text: str) -> JlinkFacts:
+    block_error = _firmware_block_error(text)
     text = _EXEC_RESULT.sub(r"\1", text)
     version, firmware = _VERSION.search(text), _FIRMWARE.search(text)
-    serial, volts = _SERIAL.search(text), _VTREF.findall(text)
-    refused = _NO_CONNECT.search(text)
+    serials, volts = tuple(_SERIAL.findall(text)), _VTREF.findall(text)
+    refused, gone = _NO_CONNECT.search(text), _PROBE_GONE.search(text)
+    opened = bool(serials or volts or _OPENED.search(text))
     return JlinkFacts(
         text=text,
         version=(int(version[1]), int(version[2]), version[3].lower()) if version else None,
         firmware=firmware[1] if firmware else None,
-        serial=serial[1] if serial else None,
-        probe_opened=bool(serial or volts or _OPENED.search(text)),
+        serials=serials,
+        starts=max(1, len(_VERSION.findall(text))),
+        firmware_block_error=block_error,
+        probe_opened=opened,
         volts=float(volts[-1]) if volts else None,
         dpidr=parse_dp_read(text),
         attached=attached_core(text),
         completed=_COMPLETED.search(text) is not None,
         reset_fallback=attach_reset_marker(text),
-        probe_error=_PROBE_GONE.search(text) is not None,
-        connect_error=refused[0] if refused else None,
+        probe_refusal=gone[0] if gone else None,
+        probe_busy=not opened and _PROBE_BUSY.search(text) is not None,
+        connect_error=refused[1] if refused else None,
         core_error=_NO_CORE.search(text) is not None,
         memory_error=_NO_MEMORY.search(text) is not None,
         failed=_FAILED.search(text) is not None,
@@ -233,8 +282,9 @@ def read(text: str) -> JlinkFacts:
 
 def session_problem(facts: JlinkFacts) -> str | None:
     """Why a session that exited 0 still did not do its work, or `None`."""
-    if facts.connect_error:
-        return f"J-Link reported `{facts.connect_error}`"
+    refusal = facts.probe_refusal or facts.connect_error
+    if refusal:
+        return f"J-Link reported `{refusal}`"
     if not facts.completed:
         return ("the J-Link transcript has no 'Script processing completed.' line -- the "
                 "process crashed, was killed or was truncated before finishing")
@@ -302,18 +352,19 @@ def parse_dump(transcript: str) -> Dump:
 
 # ── known versions ──────────────────────────────────────────────────────────
 
-#: `(first bad, first good, why)`: versions from `first bad` up to, not including, `first
-#: good`. Only advice in an error message: tan refuses no version, and least of all an
-#: unknown newer one.
-KNOWN_BAD_VERSIONS: tuple[tuple[tuple[int, int], tuple[int, int], str], ...] = (
-    ((0, 0), (9, 46), "it has no Alif MRAM flash loader"),
+#: `(first bad, first not bad, what it does, what to install)`: versions from `first bad` up
+#: to, not including, `first not bad`. Only advice in an error message: tan refuses no
+#: version, and least of all an unknown newer one.
+KNOWN_BAD_VERSIONS: tuple[tuple[tuple[int, int], tuple[int, int], str, str], ...] = (
+    ((0, 0), (9, 46), "has no Alif MRAM flash loader", "V9.46 or newer"),
+    ((9, 74), (9, 75), "crashes now and then when it opens the probe", "a newer one"),
 )
 
 
 def version_advice(version: tuple[int, int, str] | None) -> str | None:
-    """`V9.40 is known to cause trouble (why); install V9.46 or newer`, or `None`."""
-    for first, good, why in KNOWN_BAD_VERSIONS:
-        if version is not None and first <= version[:2] < good:
-            return (f"J-Link V{version[0]}.{version[1]:02d}{version[2]} is a known problem "
-                    f"({why}), so install V{good[0]}.{good[1]:02d} or newer")
+    """`J-Link V9.40 has no ... loader, so install V9.46 or newer`, or `None`."""
+    for first, end, why, install in KNOWN_BAD_VERSIONS:
+        if version is not None and first <= version[:2] < end:
+            return (f"J-Link V{version[0]}.{version[1]:02d}{version[2]} {why}, so install "
+                    f"{install}")
     return None

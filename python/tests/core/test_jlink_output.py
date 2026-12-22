@@ -42,7 +42,22 @@ RECORDED = [
 ]
 IDS = [name for name, _t, _f in RECORDED]
 #: What a file in `fixtures/jlink_transcripts/<version>/<scenario>.txt` must prove.
+_OPENED = {**NOTHING_FAILED, "serials": ("000000000",), "probe_opened": True, "starts": 1,
+           "firmware": PROBE["firmware"], "probe_busy": False, "firmware_block_error": None}
+_POWERED = {**_OPENED, "volts": 1.78, "completed": True}
 SCENARIOS = {
+    # None of the next four selects the probe, so J-Link prints `J-Link connection not
+    # established yet but required for command.` in each of them.
+    "open": {**_POWERED, "dpidr": None, "attached": None, "reached_target": False},
+    "connect": {**_POWERED, "dpidr": "0x4C013477", "reached_target": True},
+    "unknown-device": {**_POWERED, "dpidr": None, "attached": None, "reached_target": True},
+    "connect-wrong-ap": {
+        **_POWERED, "dpidr": "0x4C013477", "attached": None, "core_error": True,
+        "connect_error": "Could not connect to the target",
+        "reset_fallback": "Attach to CPU failed. Executing connect under reset."},
+    "flash-ram": {**_POWERED, "dpidr": "0x4C013477", "reached_target": True},
+    "crash-open": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
+    "crash-flash-ram": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
     "identify": {**NOTHING_FAILED, "probe_opened": True, "dpidr": "0x4C013477", "completed": True},
     "attach": {**NOTHING_FAILED, "probe_opened": True, "dpidr": "0x4C013477", "completed": True},
     "halt": {**NOTHING_FAILED, "dpidr": "0x4C013477", "completed": True, "reached_target": True},
@@ -105,6 +120,44 @@ def test_the_new_wording_changes_neither_the_core_nor_the_registers():
     assert jo.parse_dump(new.text) == jo.parse_dump(old.text)
 
 
+@pytest.mark.parametrize("answer,error", [
+    ("", None), ("OK (returned: 0)\n", None), ("Some new line\n", None),
+    ("Connecting to J-Link ...FAILED\n", None),  # not the answer to the exec
+    ("OK (returned: -1)\n", "OK (returned: -1)"), ("FAILED (returned: 1)\n", "FAILED (returned: 1)"),
+    ("Unknown command.\n", "Unknown command."),
+])
+def test_a_refused_firmware_block_is_seen(answer, error):
+    """SYNTHETIC: only the empty answer (V9.74) and `OK (returned: 0)` (V10.16) are recorded."""
+    text = f"J-Link>exec DisableAutoUpdateFW\n{answer}J-Link>si SWD\n"
+    assert jo.read(text).firmware_block_error == error
+
+
+@pytest.mark.parametrize("line,error", [
+    ("Cannot connect to target.", "Cannot connect to target"),
+    ("Error occurred: Could not connect to the target device.", "Could not connect to the target"),
+    ("Failed to power up DAP", "Failed to power up DAP"),
+    ("J-Link>loadbin /x/Cannot connect to target.bin 0x0", None),
+    ("Downloading file [/x/Could not connect to target.bin]...", None),
+    ("Could not connect to the update server.", None),
+])
+def test_only_a_message_about_the_target_is_a_connect_error(line, error):
+    assert jo.read(line + "\n").connect_error == error
+
+
+def test_a_probe_that_opened_is_never_a_probe_error():
+    """`J-Link connection not established yet` is in every healthy session without
+    `SelectEmuBySN` (the recordings above); other words count only without an open probe."""
+    refusal = "Cannot connect to J-Link.\n"
+    assert jo.read(refusal).probe_error and not jo.read("S/N: 1\n" + refusal).probe_error
+    assert jo.session_problem(jo.read(f"S/N: 1\n{refusal}Script processing completed.\n"))
+    assert not jo.read("J-Link connection not established yet but required.\n").probe_error
+
+
+def test_a_busy_probe():  # SYNTHETIC: tan has no recording of a busy probe yet
+    assert jo.read("The J-Link is already in use.\n").probe_busy
+    assert not jo.read("S/N: 1\nThe J-Link is already in use.\n").probe_busy
+
+
 def test_only_the_result_line_of_an_exec_is_ignored():
     """`exec` of a setting this J-Link does not know may fail without harm; the same words
     below another command count."""
@@ -156,12 +209,13 @@ def test_the_failure_lines(line, fact):  # synthetic, one line each
 
 
 @pytest.mark.parametrize("version,known", [
-    ("V9.40a", True), ("V9.46", False), ("V9.74", False), ("V10.16", False), ("V11.02", False),
+    ("V9.40a", "J-Link V9.40a has no Alif MRAM flash loader, so install V9.46 or newer"),
+    ("V9.74", "J-Link V9.74 crashes now and then when it opens the probe, so install a newer one"),
+    ("V9.46", None), ("V9.75", None), ("V10.16", None), ("V11.02", None),
 ])
 def test_only_a_listed_version_gets_advice_and_a_newer_one_none(version, known):
-    advice = jo.version_advice(jo.read(f"SEGGER J-Link Commander {version} (Compiled x)\n").version)
-    assert (advice is not None) is known
-    assert not known or ("V9.40a" in advice and "install V9.46 or newer" in advice)
+    facts = jo.read(f"SEGGER J-Link Commander {version} (Compiled x)\n")
+    assert jo.version_advice(facts.version) == known
 
 
 def test_the_minimum_is_the_one_doctor_uses():
