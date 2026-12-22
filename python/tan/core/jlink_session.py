@@ -135,11 +135,11 @@ _TIME_LIMIT_S = {
 _CHECKS_S = 540.0
 #: All sessions, probe checks and waits of one command together.
 COMMAND_LIMIT_S = 900.0
-#: With less than this left nothing is started: a wrapper needs up to 50 s, and a reset pulse
-#: must not be stopped half way.
+#: With less than this left nothing is started: a wrapper needs up to 50 s.
 MIN_START_S = 60.0
-#: Sessions whose time limit is never shortened to the time the command has left.
-NEVER_CUT = frozenset({Kind.RAM_LOAD, Kind.MRAM_WRITE})
+#: Sessions that change the board. Stopping one half way can leave it in a bad state, so their
+#: time limit is never shortened to the time the command has left.
+NEVER_CUT = frozenset({Kind.RAM_LOAD, Kind.MRAM_WRITE, Kind.RESET})
 #: After tan stopped a J-Link, nothing is started until the probe has been on USB for
 #: `STABLE_POLLS` looks in a row, and at most `RECOVERY_POLLS` looks are taken. Recorded: a J-Link
 #: stopped while it read memory made the probe restart in 3 of 4 cases. It left USB up to about
@@ -162,8 +162,7 @@ def command_limit_s(session_limit_s: float) -> float:
 
 
 def needed_s(kind: Kind, limit_s: float, work_s: float = 0.0) -> float:
-    """The time a session must still have when it starts. A write keeps its whole time limit
-    (`NEVER_CUT`), so all of that limit must fit."""
+    """The time a session must still have when it starts: for `NEVER_CUT` its whole limit."""
     return limit_s if kind in NEVER_CUT else MIN_START_S + work_s
 
 

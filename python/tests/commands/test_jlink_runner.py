@@ -190,19 +190,22 @@ def test_a_long_dump_is_not_started_with_too_little_time(tmp_path, monkeypatch):
     assert runner.run(jr.Job(Kind.READ, "b", "b\n")).ok and stub.scripts() == ["a\n", "b\n"]
 
 
-@pytest.mark.parametrize("kind", [Kind.RAM_LOAD, Kind.MRAM_WRITE])
+@pytest.mark.parametrize("kind", [Kind.RAM_LOAD, Kind.MRAM_WRITE, Kind.RESET])
 @pytest.mark.parametrize("timeout_s", [None, 5000.0])  # 5000: with --wait or a hold
 @pytest.mark.parametrize("spare,starts", [(-1.0, 0), (0.0, 1)])
-def test_a_write_starts_only_when_its_whole_time_limit_fits(
+def test_a_job_that_changes_the_board_starts_only_when_its_whole_time_limit_fits(
         tmp_path, monkeypatch, kind, timeout_s, spare, starts):
-    """It is never cut short, so with 60 s left it ran 840 s past the end of the command."""
+    """With 60 s left a load ran 840 s past the end of the command, and a reset pulse was
+    stopped half way."""
     stub = Stub(monkeypatch, [OK])
     runner, job = _runner(tmp_path), _write(kind, timeout_s=timeout_s, read_back=lambda: True)
     assert runner.run(jr.Job(Kind.READ, "a", "a\n")).ok
     stub.clock += js.command_limit_s(job.limit_s) - job.limit_s - spare
     res = runner.run(job)
     assert stub.scripts() == ["a\n"] + ["w\n"] * starts and res.ok == bool(starts)
-    if not starts:
+    if starts:
+        assert stub.sent[-1].timeout == job.limit_s
+    else:
         assert res.refused and "total time limit" in res.message()
 
 
