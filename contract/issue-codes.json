@@ -3254,7 +3254,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/doctor_cmd.py",
-      "note": "Added by tan-cli#1694 (`doctor_jlink.connection_verdict`). EMISSION CONDITION: tan found J-Link Commander, but the read-only connection test did not reach the chip or reached another one than the project's `expect_dpidr`: no probe, several probes, a busy probe, no board power, no SW-DP ID, a J-Link crash. `severity` is `warning` and only ever `warning`: a host without a board can still build. Without a Commander the check is `unknown` and raises no issue. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1694 (`doctor_jlink.connection_verdict`). EMISSION CONDITION: tan found J-Link Commander, but the read-only connection test did not reach the chip or reached another one than the project's `expect_dpidr`: no probe, several probes, a busy probe, no board power, no SW-DP ID, a J-Link crash. `severity` is `warning` and only ever `warning`: a host without a board can still build. The check is `unknown` and raises no issue without a Commander, when the test was not asked for (`--format json` without `--connection`, or `--no-connection`) and when tan itself failed. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "doctor.jlink",

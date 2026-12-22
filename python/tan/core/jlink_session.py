@@ -515,8 +515,9 @@ def no_power(facts: JlinkFacts) -> str:
 
 
 def out_of_time(limit_s: float) -> str:
-    return (f"The command reached its total time limit of {limit_s:.0f} s before it could go on. "
-            "Check the probe and its cable, then run the command again.")
+    return (f"Not enough of the command's total time limit of {limit_s:.0f} s is left, so tan did "
+            "not start the next J-Link step. Check the probe and its cable, then run the command "
+            "again.")
 
 
 SENTENCES = {

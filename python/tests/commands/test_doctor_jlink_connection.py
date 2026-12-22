@@ -4,12 +4,15 @@ board's power and the chip's SW-DP ID. No hardware: `jlink_runner.spawn` answers
 "recorded" text is from `fixtures/jlink_transcripts`, everything else is synthetic."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+import typer
+from typer.testing import CliRunner
 
 from tan.commands import doctor_cmd, flash_cmd, jlink_runner
-from tan.commands.doctor_jlink import Commander, connection_verdict
+from tan.commands.doctor_jlink import Commander, banner_version, connection_verdict, jlink_banner
 from tan.commands.jlink_process import Spawned
 from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError
 
@@ -65,6 +68,12 @@ class Bench:
         (self.project / "build" / "system-manifest.yaml").write_text(
             "schema_version: 1\nsku: X\nslices:\n  - core_id: a\n    os: zephyr\n"
             f"    flash_method: zephyr_west_flash\n    flash_args:\n{lines}", encoding="utf-8")
+
+    def manifest_text(self, line):
+        """`flash_args` with one line exactly as written."""
+        self.manifest()
+        manifest = self.project / "build" / "system-manifest.yaml"
+        manifest.write_text(f"{manifest.read_text(encoding='utf-8')}      {line}\n", encoding="utf-8")
 
     def verdict(self, commander=Commander("/x/JLinkExe")):
         return connection_verdict(commander, str(self.project))
@@ -201,6 +210,85 @@ def test_a_malformed_value_in_the_manifest_is_no_traceback(bench, bad):
     assert status == "warn" and next(iter(bad)) in detail and bench.sent == []
 
 
+@pytest.mark.parametrize("flash_args", ["[1]", "text", "7", "[{jlink_serial: '1'}]"])
+def test_flash_args_that_are_no_mapping_are_ignored(bench, flash_args):
+    bench.manifest()
+    manifest = bench.project / "build" / "system-manifest.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "flash_args:\n", f"flash_args: {flash_args}\n"), encoding="utf-8")
+    assert bench.verdict()[0] == "pass"
+
+
+@pytest.mark.parametrize("value", ["TBD", "tbd", "''", "[1]", "0x", "true"])
+def test_an_expected_id_that_is_no_number_compares_nothing(bench, value):
+    bench.manifest_text(f"expect_dpidr: {value}")
+    status, detail, _fix = bench.verdict()
+    assert status == "pass" and "expects" not in detail
+
+
+@pytest.mark.parametrize("value,status", [("0x4C013477", "pass"), ("0x6BA02477", "warn")])
+def test_an_expected_id_without_quotes_is_compared(bench, value, status):
+    """YAML reads it as a number."""
+    bench.manifest_text(f"expect_dpidr: {value}")
+    got, detail, _fix = bench.verdict()
+    assert got == status and "expects" in detail
+
+
+def test_an_unexpected_error_is_unknown_and_no_traceback(bench, monkeypatch):
+    def broken(*_a, **_k):
+        raise KeyError("surprise")
+
+    monkeypatch.setattr(flash_cmd, "_flow_d_probe_selection", broken)
+    status, detail, fix = bench.verdict()
+    assert status == "unknown" and fix is None
+    assert detail == ("Not tested: an unexpected error in tan stopped the test "
+                      "(KeyError: 'surprise').")
+
+
+# ── when it runs ────────────────────────────────────────────────────────────
+
+NOT_TESTED = ("Not tested. Run `tan doctor --connection` when no other program uses the probe.")
+
+
+def _doctor(bench, monkeypatch, *argv):
+    """`tan doctor` with a Commander that answers; what it sent and its exit code."""
+    app = typer.Typer()
+    app.command()(doctor_cmd.doctor)
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander("/x/JLinkExe"))
+    bench.answers = [Spawned("SEGGER J-Link Commander V9.74 (Compiled x)\n", returncode=0), DP_OK]
+    result = CliRunner().invoke(app, ["--project", str(bench.project), *argv])
+    assert result.exit_code != 5, result.output
+    return result
+
+
+@pytest.mark.parametrize("argv,tested", [
+    ((), True), (("--connection",), True), (("--no-connection",), False),
+    (("--format", "json"), False), (("--format", "json", "--no-connection"), False),
+    (("--format", "json", "--connection"), True)])
+def test_only_text_output_or_the_option_opens_the_probe(bench, monkeypatch, argv, tested):
+    """An editor runs `tan doctor --format json` by itself, also during a debug session."""
+    _doctor(bench, monkeypatch, *argv)
+    assert bench.sent[0] == "exit\n"  # the version: opens no probe
+    assert len(bench.sent) == (3 if tested else 1)
+
+
+def test_the_json_report_says_that_the_connection_was_not_tested(bench, monkeypatch):
+    envelope = json.loads(_doctor(bench, monkeypatch, "--format", "json").stdout)
+    [check] = [c for c in envelope["data"]["checks"] if c["name"] == "jlinkConnection"]
+    assert (check["status"], check["detail"]) == ("unknown", NOT_TESTED)
+    assert "doctor.jlink-connection" not in [i["code"] for i in envelope["issues"]]
+
+
+@pytest.mark.parametrize("answer", [Spawned(timed_out=True, returncode=-1), CRASH])
+def test_the_version_is_read_once(bench, monkeypatch, answer):
+    """An editor stops `tan doctor` after 60 s, so a J-Link that hangs may cost 15 s once."""
+    limits = []
+    monkeypatch.setattr(jlink_runner, "spawn",
+                        lambda _argv, _script, limit_s, *_a, **_k: limits.append(limit_s) or answer)
+    assert banner_version(jlink_banner("/x/JLinkExe")) is None
+    assert limits == [15]
+
+
 # ── in the report ───────────────────────────────────────────────────────────
 
 
@@ -214,7 +302,7 @@ def test_doctor_reports_the_connection_after_the_program(bench, monkeypatch):
     monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander("/x/JLinkExe"))
     bench.answers = [Spawned("SEGGER J-Link Commander V9.50 (Compiled x)\n", returncode=0),
                      recorded("V10.16", "no-power")]
-    checks = doctor_cmd._collect(None, workspace_root=str(bench.project))
+    checks = doctor_cmd._collect(None, workspace_root=str(bench.project), test_connection=True)
     names = [c.name for c in checks]
     assert names.index("jlinkConnection") == names.index("jlink") + 1
     check = checks[names.index("jlinkConnection")]

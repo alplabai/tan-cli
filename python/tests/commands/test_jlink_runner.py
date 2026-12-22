@@ -174,8 +174,8 @@ def test_the_whole_command_has_one_time_limit(tmp_path, monkeypatch):
         res = runner.run(jr.Job(Kind.IDENTIFY, label, "x\n"))
     assert stub.clock - 1000.0 <= 900.0
     assert res.refused and res.message() == (
-        "The command reached its total time limit of 900 s before it could go on. Check the "
-        "probe and its cable, then run the command again.")
+        "Not enough of the command's total time limit of 900 s is left, so tan did not start the "
+        "next J-Link step. Check the probe and its cable, then run the command again.")
     assert res.cause is Cause.TIMED_OUT
 
 
@@ -207,6 +207,16 @@ def test_a_job_that_changes_the_board_starts_only_when_its_whole_time_limit_fits
         assert stub.sent[-1].timeout == job.limit_s
     else:
         assert res.refused and "total time limit" in res.message()
+
+
+def test_two_slow_loads_in_one_command_both_start(tmp_path, monkeypatch):
+    """For two cores: 540 s of the command's time are free beside one load, so the second one
+    starts when the first took 480 s. A load over the debug cable takes seconds."""
+    stub = Stub(monkeypatch, [OK])
+    runner = _runner(tmp_path)
+    assert runner.run(_write(Kind.RAM_LOAD)).ok
+    stub.clock += 480.0
+    assert runner.run(_write(Kind.RAM_LOAD)).ok
 
 
 def test_a_slow_probe_check_does_not_leave_a_write_too_little_time(tmp_path, monkeypatch):

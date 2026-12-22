@@ -147,7 +147,8 @@ import typer
 from tan.commands.build.llvm_sdk import resolve_llvm_sdk
 from tan.commands.build.toolchain import _is_toolchain_wreckage, _toolchain_store_scan_root
 from tan.commands.doctor_jlink import (
-    banner_version, connection_verdict, find_commander, jlink_banner)
+    NOT_ASKED_FOR, banner_version, connection_verdict, find_commander, jlink_banner,
+    tests_connection)
 from tan.commands.sdk_cmd import (
     NO_SDK_NEXT_STEPS,
     global_default_pointer_fix_hint,
@@ -3980,6 +3981,7 @@ def _collect(
     broken_global_default: str | None = None,
     platform_result: tuple[dict | None, str, str] | None = None,
     on_check: Callable[[Check], None] | None = None,
+    test_connection: bool = False,
 ) -> list[Check]:
     """Every probe, in report order. `probe`/`on_path`/`_read_text` are the
     three ways THIS function's own body touches the outside world, and none
@@ -4383,7 +4385,8 @@ def _collect(
         jlink.path or on_path("JLinkGDBServerCL"), jlink_version, resolved_device, device_source,
         jlink.problem, jlink.note,
     ))
-    _add(Check("jlinkConnection", *connection_verdict(jlink, project_dir), scope="host"))
+    verdict = connection_verdict(jlink, project_dir) if test_connection else NOT_ASKED_FOR
+    _add(Check("jlinkConnection", *verdict, scope="host"))
 
     # tan-cli#294 finding 5: LAST, mirroring `assemble_doctor_report`'s own
     # placement -- traces a report back to the SDK checkout that produced it.
@@ -4506,6 +4509,13 @@ def doctor(
         False, "--ci", help="CI mode: implies --non-interactive and disables --fix."
     ),
     no_color: bool = typer.Option(False, "--no-color", help="Disable ANSI colour."),
+    connection: bool = typer.Option(
+        None,
+        "--connection/--no-connection",
+        help="Test the connection to the board over J-Link, read-only. The test uses the "
+        "probe and can disturb another program on it, such as a debug session. Without this "
+        "option, text output tests it and --format json does not.",
+    ),
 ) -> None:
     """Diagnose whether this host can build and flash."""
     json_mode = output_format == "json"
@@ -4630,6 +4640,7 @@ def doctor(
             broken_global_default=broken_global_default,
             platform_result=platform_result,
             on_check=_print_check if stream else None,
+            test_connection=tests_connection(connection, json_mode),
         )
         # tan-cli#91 / ADR 0021: `--fix` only ever RUNS anything when a human
         # is demonstrably present. `doctor` otherwise only REPORTS; this flag

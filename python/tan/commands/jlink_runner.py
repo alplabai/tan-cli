@@ -141,6 +141,8 @@ class Job:
     #: MRAM write only: does a separate read of the memory match? Without it the write state
     #: is never `done`.
     read_back: Callable[[], bool] | None = None
+    #: `False`: one try, also where the kind allows more
+    repeat: bool = True
 
     @property
     def limit_s(self) -> float:
@@ -247,7 +249,7 @@ class JlinkRunner:
             if stop is not None:
                 return self._refused(job, stop, tally)
             step, result = self._attempt(job, label, tries, tally)
-            if step is not Step.RETRY or self._too_late():
+            if step is not Step.RETRY or not job.repeat or self._too_late():
                 return result
             _sleep(js.RETRY_DELAY_S)
 

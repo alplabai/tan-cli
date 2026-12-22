@@ -60,9 +60,9 @@ def jlink_banner(jlink_exe: str, timeout: int = PROBE_TIMEOUT_S) -> str | None:
     whatever the exit status is, because the version is printed before Commander decides that.
 
     Commander only: `JLinkGDBServerCL` runs no script and would hold its port until the
-    timeout."""
+    timeout. One try: an editor stops `tan doctor` after 60 s."""
     res = _runner(jlink_exe, "doctor-version").run(
-        jr.Job(js.Kind.IDENTIFY, "version", "exit\n", timeout_s=timeout))
+        jr.Job(js.Kind.IDENTIFY, "version", "exit\n", timeout_s=timeout, repeat=False))
     return res.facts.text.strip() or None
 
 
@@ -78,12 +78,32 @@ def banner_version(banner: str | None) -> tuple[int, int] | None:
 _Verdict = tuple[str, str, "str | None"]
 
 
+NOT_ASKED_FOR: _Verdict = (
+    "unknown",
+    "Not tested. Run `tan doctor --connection` when no other program uses the probe.", None)
+
+
+def tests_connection(option: bool | None, json_mode: bool) -> bool:
+    """Whether `tan doctor` opens the probe; `option` is `--connection/--no-connection`. The
+    only place with the default. Programs from SEGGER share the probe, so the test can disturb
+    a debug session, and an editor runs `tan doctor --format json` by itself at any time."""
+    return not json_mode if option is None else option
+
+
 def connection_verdict(commander: Commander, project_dir: str) -> _Verdict:
     """Does the board answer over J-Link? The probe check and one DP-level read of the SW-DP
     ID, as in `tan probe identify`: no `connect`, no halt, no reset, no write. A missing probe
     or board is a warning, because a host can build without them."""
     if commander.path is None:
         return "unknown", "Not tested: tan has no J-Link program to run.", None
+    try:
+        return _test(commander.path, project_dir)
+    except Exception as err:  # noqa: BLE001 -- one check must not lose the whole report
+        return ("unknown", "Not tested: an unexpected error in tan stopped the test "
+                f"({type(err).__name__}: {err}).", None)
+
+
+def _test(jlink_exe: str, project_dir: str) -> _Verdict:
     slices, *_rest = pc._load_slices(f"{project_dir}/build")
     flash_args = _agreed([args for _core, args in slices])
     ctx = fc._Context(
@@ -96,7 +116,7 @@ def connection_verdict(commander: Commander, project_dir: str) -> _Verdict:
         return _warning(f"tan cannot use the project's system manifest: {err}")
     if selection.refusal_code is not None:
         return _warning(jr.selection_words(selection, snapshot))
-    runner = _runner(commander.path, "doctor", fc._ProbeGuard(selection, snapshot, None, None))
+    runner = _runner(jlink_exe, "doctor", fc._ProbeGuard(selection, snapshot, None, None))
     res = runner.run(jr.Job(js.Kind.IDENTIFY, "connection", pp.dp_script(pre),
                             check=session_problem, expected_dpidr=expected))
     problem = _why_not(res, expected)
@@ -106,14 +126,29 @@ def connection_verdict(commander: Commander, project_dir: str) -> _Verdict:
     return _warning(said, runner.transcript_path) if problem else ("pass", said, None)
 
 
-def _agreed(slices: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """What the slices of the project's build say about the connection, where they agree."""
+def _agreed(slices: Sequence[Any]) -> dict[str, Any]:
+    """What the slices of the project's build say about the connection, where they agree.
+    `flash_args` that are no mapping say nothing."""
     agreed = {}
     for key in ("jlink_serial", "jlink_speed", "expect_dpidr"):
-        values = [args[key] for args in slices if args.get(key) is not None]
+        values = [args[key] for args in slices
+                  if isinstance(args, dict) and args.get(key) is not None]
+        if key == "expect_dpidr":
+            values = [v for v in map(_sw_dp_id, values) if v is not None]
         if values and all(v == values[0] for v in values):
             agreed[key] = values[0]
     return agreed
+
+
+def _sw_dp_id(value: Any) -> str | None:
+    """`expect_dpidr` in one spelling (YAML reads it as a number without quotes), or `None`
+    when it is no number: a placeholder such as `TBD` leaves nothing to compare."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"0x{value:08X}"
+    try:
+        return f"0x{int(value, 16):08X}" if isinstance(value, str) else None
+    except ValueError:
+        return None
 
 
 def _why_not(res: js.SessionResult, expected: str | None) -> str | None:
