@@ -282,6 +282,18 @@ def test_only_a_listed_version_gets_advice_and_a_newer_one_none(version, known):
     assert jo.version_advice(facts.version) == known
 
 
+@pytest.mark.parametrize("text,version", [
+    ("SEGGER J-Link Commander V9.68a (Compiled x)\nDLL version V9.68a, compiled y\n", (9, 68, "a")),
+    ("DLL version V10.16, compiled y\n", (10, 16, "")), ("OK (returned: 0)\n", None),
+])
+def test_doctor_and_the_sessions_read_the_version_in_one_place(text, version):
+    from tan.commands.doctor_jlink import banner_version
+
+    facts = jo.read(text)
+    assert facts.version == version and facts.starts == 1
+    assert banner_version(text) == (version and version[:2])
+
+
 def test_the_minimum_is_the_one_doctor_uses():
     from tan.commands.doctor_cmd import JLINK_MIN_DLL
 

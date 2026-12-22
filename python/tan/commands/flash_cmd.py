@@ -229,6 +229,7 @@ from tan.core.jlink_binary import (
     resolve_jlink,
     skipped_note,
 )
+from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
 from tan.core.flow_d_uptime import (
     UptimeProbe,
     load_uptime_probe,
@@ -2482,11 +2483,7 @@ def _usb_path_hint(code: str | None, msg: str | None, guard: _ProbeGuard, progra
     )
 
 
-_NO_TRUSTED_JLINK = (
-    "no J-Link binary found in a trusted location: --jlink, TAN_JLINK, PATH or a "
-    "SEGGER install root (/opt/SEGGER/*, /Applications/SEGGER/*, Program Files\\SEGGER). "
-    "The project's workspace .venv is deliberately never searched for it (tan-cli#1336)."
-)
+_NO_TRUSTED_JLINK = JLINK_SENTENCES[JlinkCause.JLINK_MISSING]
 
 
 def _no_jlink_message(

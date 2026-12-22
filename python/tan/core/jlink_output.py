@@ -47,7 +47,10 @@ _DOUBTFUL = re.compile(r"^[ \t]*(.*\(returned:? *-?0*[1-9]\d*\).*)$", re.M | re.
 _COMPLETED = re.compile(r"Script processing completed", re.I)
 
 # -- the program and the probe --
-_VERSION = re.compile(r"J-Link Commander\s+V(\d+)\.(\d+)([a-z]?)", re.I)
+#: Commander's first two lines: `SEGGER J-Link Commander V9.50 (Compiled ...)` and
+#: `DLL version V9.50, compiled ...`.
+_VERSION = re.compile(r"(?:J-Link Commander|DLL version)\s+V(\d+)\.(\d+)([a-z]?)", re.I)
+_STARTED = re.compile(r"J-Link Commander\s+V\d+\.\d", re.I)
 _FIRMWARE = re.compile(r"^Firmware:\s*(\S.*?)\s*$", re.M)
 _SERIAL = re.compile(r"^S/N:\s*(\d+)\s*$", re.M)
 _OPENED = re.compile(r"^Connecting to J-Link\b.*O\.K\.", re.M)
@@ -278,6 +281,13 @@ class JlinkFacts:
             c.lower().startswith("si ") for c in commands(self.text))
 
 
+def printed_version(text: str) -> tuple[int, int, str] | None:
+    """The J-Link version that Commander prints when it starts: `(9, 50, "")` for V9.50. Every
+    command and `tan doctor` read it here; `jlink_version` only sorts install folders."""
+    found = _VERSION.search(text)
+    return (int(found[1]), int(found[2]), found[3].lower()) if found else None
+
+
 def _firmware_block_line(text: str, pattern: re.Pattern[str]) -> str | None:
     """The first line that J-Link answered to `exec DisableAutoUpdateFW` and `pattern` matches."""
     for answer in _FW_BLOCK_ANSWER.findall(text):
@@ -291,7 +301,7 @@ def read(text: str) -> JlinkFacts:
     block_error = _firmware_block_line(text, _REFUSED)
     block_doubt = None if block_error else _firmware_block_line(text, _DOUBTFUL)
     text = _EXEC_RESULT.sub(r"\1", text)
-    version, firmware = _VERSION.search(text), _FIRMWARE.search(text)
+    firmware = _FIRMWARE.search(text)
     serials, volts = tuple(_SERIAL.findall(text)), _VTREF.findall(text)
     refused = _NO_CONNECT.search(text)
     opened = bool(serials or volts or _OPENED.search(text))
@@ -301,10 +311,10 @@ def read(text: str) -> JlinkFacts:
         gone = _NOT_OPENED.search(text)
     return JlinkFacts(
         text=text,
-        version=(int(version[1]), int(version[2]), version[3].lower()) if version else None,
+        version=printed_version(text),
         firmware=firmware[1] if firmware else None,
         serials=serials,
-        starts=max(1, len(_VERSION.findall(text))),
+        starts=max(1, len(_STARTED.findall(text))),
         firmware_block_error=block_error,
         firmware_block_doubt=block_doubt,
         probe_opened=opened,

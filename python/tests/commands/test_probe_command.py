@@ -626,6 +626,21 @@ def test_the_wrong_chip_and_a_missing_jlink_are_named(env, monkeypatch):
     assert data["connection"] == {"cause": "jlink-missing", "attempts": [], "transcriptPath": None}
 
 
+def test_a_jdk_jlink_is_refused_by_name_and_has_the_same_cause(env, tmp_path):
+    """tan-cli#1694 and #1693 together: the message of the one, `data.connection` of the other."""
+    jdk = tmp_path / "jdk"
+    (jdk / "bin").mkdir(parents=True)
+    (jdk / "release").write_text('JAVA_VERSION="21"\n', encoding="utf-8")
+    jlink = jdk / "bin" / "jlink"
+    jlink.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    _rc, data, issues, _ = probe_cmd._run(
+        "identify", None, None, None, _manifest(env), None, "3-4.2", str(jlink), str(env),
+        enumerate_probes=lambda: [PROBE])
+    assert codes(issues) == ["probe.failed"]
+    assert issues[0].message.startswith(f"--jlink names {jlink}, which is the `jlink` linker")
+    assert data["connection"] == {"cause": "jlink-missing", "attempts": [], "transcriptPath": None}
+
+
 def test_the_envelope_records_the_exact_text_sent_and_a_transcript(env, monkeypatch):
     FakeJlink(monkeypatch)
     root = _manifest(env)

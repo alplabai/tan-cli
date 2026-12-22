@@ -7,7 +7,6 @@ flash would use: `resolve_jlink` (`TAN_JLINK`, PATH, the SEGGER install folders)
 from __future__ import annotations
 
 import os
-import re
 from typing import NamedTuple
 
 from tan.commands.flash_cmd import _spawn_jlink
@@ -18,12 +17,8 @@ from tan.core.jlink_binary import (
     resolve_jlink,
     skipped_note,
 )
+from tan.core.jlink_output import printed_version
 from tan.core.probe import PROBE_TIMEOUT_S
-
-#: The two lines Commander prints first: `SEGGER J-Link Commander V9.50 (Compiled ...)`
-#: and `DLL version V9.50, compiled ...`. Anything else is skipped, such as the result of
-#: `exec`, which Commander prints since V9.88.
-_VERSION_RE = re.compile(r"(?:J-Link Commander|DLL version)\s+V(\d+)\.(\d+)")
 
 
 class Commander(NamedTuple):
@@ -69,5 +64,5 @@ def jlink_banner(jlink_exe: str, timeout: int = PROBE_TIMEOUT_S) -> str | None:
 
 def banner_version(banner: str | None) -> tuple[int, int] | None:
     """The J-Link version a banner states, `(9, 50)` for V9.50."""
-    match = _VERSION_RE.search(banner or "")
-    return (int(match.group(1)), int(match.group(2))) if match else None
+    version = printed_version(banner or "")
+    return version[:2] if version else None

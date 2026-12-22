@@ -19,7 +19,7 @@ from enum import StrEnum
 from typing import Any, Sequence
 
 from tan.core.jlink_crash import (
-    BEFORE_TARGET, WRAPPER_ALL_CRASHED, crash_stage, last_attempt_crashed, windows_crash_status,
+    BEFORE_TARGET, WRAPPER_ALL_CRASHED, crash_stage, last_attempt_crashed, status_text,
 )
 from tan.core.jlink_output import JlinkFacts, commands, read, version_advice
 from tan.core.jlink_probe import HANDSHAKE_PREFIX, parse_handshakes
@@ -403,9 +403,8 @@ class SessionResult:
 
 
 def exit_text(returncode: int | None) -> str:
-    """`exit 139`, and a Windows crash status in hex, the way Windows documents it."""
-    status = None if returncode is None else windows_crash_status(returncode)
-    return f"exit {returncode}" if status is None else f"exit 0x{status:08X}"
+    """`exit 139`, and a Windows status in hex, the way Windows documents it."""
+    return f"exit {returncode if returncode is None else status_text(returncode)}"
 
 
 def _tries(result: SessionResult) -> str:
@@ -531,9 +530,12 @@ SENTENCES = {
                             "cable, reset the board and run the command again.",
     Cause.WRONG_CHIP: "The chip that answered is not the expected one. Choose the right board with "
                       "--probe-usb-path or --probe-serial and run the command again.",
-    Cause.JLINK_MISSING: "The J-Link program was not found (tan looks at --jlink, TAN_JLINK, PATH "
-                         "and the SEGGER install folders, never in the project's .venv). Install "
-                         "the SEGGER J-Link software, or name the program with --jlink.",
+    # every command's words for it (`flash_cmd._no_jlink_message` adds what tan passed over)
+    Cause.JLINK_MISSING: "no J-Link binary found in a trusted location: --jlink, TAN_JLINK, PATH "
+                         "or a SEGGER install root (/opt/SEGGER/*, /Applications/SEGGER/*, "
+                         "Program Files\\SEGGER). The project's workspace .venv is deliberately "
+                         "never searched for it (tan-cli#1336). Install the SEGGER J-Link "
+                         "software, or name the program with --jlink.",
 }
 
 

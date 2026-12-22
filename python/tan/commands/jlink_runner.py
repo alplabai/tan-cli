@@ -523,7 +523,7 @@ def _problem(out: Spawned, job: Job | None, facts: JlinkFacts) -> str | None:
     if not out.success:
         from tan.commands import flash_cmd as fc  # noqa: PLC0415 -- flash will import this module
 
-        return fc._capture_tail(out) or "J-Link failed"
+        return fc._capture_tail(out) or f"J-Link failed ({js.exit_text(out.returncode)})"
     return job.check(facts) if job is not None and job.check is not None else None
 
 
