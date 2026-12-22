@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: Apache-2.0
+"""`tan monitor` without `--port`, end to end over fake pyserial data (tan-cli#1693).
+
+No test here opens a port: the console child and `open_port` are both fakes.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import types
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from tan.commands import monitor_cmd, monitor_session
+from tan.commands.monitor_cmd import MonitorError, monitor
+from tan.exit_codes import ExitCode
+
+app = typer.Typer(add_completion=False)
+app.command("monitor")(monitor)
+runner = CliRunner()
+
+CAPTURE = ["--format", "json", "--capture", "--duration", "0.1"]
+
+
+def info(device, description="n/a", vid=None, pid=None, location=None):
+    """What `comports()` yields, with a USB serial number that must not leak."""
+    return types.SimpleNamespace(
+        device=device, description=description, vid=vid, pid=pid, location=location,
+        serial_number="SECRET123",
+    )
+
+
+BOARD = info("/dev/ttyUSB0", "USB UART", 0x0403, 0x6015, "3-4")
+SECOND = info("/dev/ttyUSB1", "USB UART", 0x0403, 0x6015, "3-5")
+JLINK = info("/dev/ttyACM0", "J-Link", 0x1366, 0x0105, "3-1:1.0")
+BUILT_IN = info("/dev/ttyS0")
+ENTRY = {
+    "device": "/dev/ttyUSB0", "description": "USB UART",
+    "usbVidPid": "0403:6015", "usbLocation": "3-4",
+}
+
+
+class FakePort:
+    def read(self, size=1):
+        return b""
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def host(monkeypatch):
+    """`host(ports...)` plants pyserial; returns the list of opened devices."""
+    opened: list[str] = []
+
+    def plant(*ports):
+        for name in ("serial", "serial.tools", "serial.tools.list_ports"):
+            monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+        sys.modules["serial.tools"].list_ports = sys.modules["serial.tools.list_ports"]
+        sys.modules["serial.tools.list_ports"].comports = lambda: list(ports)
+        monkeypatch.setattr(
+            monitor_cmd.subprocess, "run",
+            lambda argv, **k: opened.append(argv[-2]) or types.SimpleNamespace(returncode=0),
+        )
+        monkeypatch.setattr(
+            monitor_session, "open_port",
+            lambda port, baud, capture=False: opened.append(port) or FakePort(),
+        )
+        monkeypatch.setattr(monitor_cmd, "_can_open", lambda device: True)
+        return opened
+
+    monkeypatch.delenv(monitor_cmd._TEST_PORTS_ENV, raising=False)
+    return plant
+
+
+def refusal(result):
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert [i["code"] for i in doc["issues"]] == ["monitor.no-port"]
+    return doc
+
+
+def test_text_mode_uses_the_only_usb_port_and_says_so(host):
+    opened = host(BUILT_IN, BOARD)
+    result = runner.invoke(app, [])
+    assert result.exit_code == 0, result.output
+    assert opened == ["/dev/ttyUSB0"]
+    assert result.stdout == ""
+    assert (
+        "monitor: using /dev/ttyUSB0 (USB UART, USB 0403:6015, location 3-4), "
+        "the only USB serial port found\n" in result.stderr
+    )
+
+
+def test_json_capture_uses_the_only_usb_port_and_reports_it(host):
+    opened = host(BOARD, JLINK)
+    result = runner.invoke(app, CAPTURE)
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert opened == ["/dev/ttyUSB0"]
+    assert data["port"] == "/dev/ttyUSB0"
+    assert data["autoSelectedPort"] == ENTRY
+
+
+def test_a_failure_on_the_chosen_port_still_names_it(host, monkeypatch):
+    host(BOARD)
+
+    def broken(port, baud, capture=False):
+        raise MonitorError("monitor.capture-open-failed", "busy", ExitCode.RUNTIME_FAILURE, {})
+
+    monkeypatch.setattr(monitor_session, "open_port", broken)
+    result = runner.invoke(app, CAPTURE)
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["data"]["autoSelectedPort"] == ENTRY
+
+
+@pytest.mark.parametrize("ports", [(), (BOARD, SECOND), (BUILT_IN,), (JLINK,)])
+def test_every_other_case_refuses_and_opens_nothing(host, ports):
+    opened = host(*ports)
+    doc = refusal(runner.invoke(app, CAPTURE))
+    assert opened == []
+    assert [p["device"] for p in doc["data"]["availablePorts"]] == [p.device for p in ports]
+    assert "autoSelectedPort" not in doc["data"]
+
+    text = runner.invoke(app, [])
+    assert text.exit_code == 1 and opened == []
+    assert "SECRET123" not in text.output + json.dumps(doc)
+    for port in ports:
+        assert f"\n  {port.device}" in text.stderr
+
+
+def test_json_alone_still_only_lists_the_ports(host):
+    """alp-sdk-vscode fills its port picker from this call, so one port must
+    not turn it into a console that never returns."""
+    opened = host(BOARD)
+    doc = refusal(runner.invoke(app, ["--format", "json"]))
+    assert opened == []
+    assert doc["data"]["availablePorts"] == [ENTRY]
+    assert "`tan monitor --port /dev/ttyUSB0`" in doc["issues"][0]["message"]
+
+
+def test_a_port_without_access_is_refused_before_opening(host, monkeypatch):
+    opened = host(BOARD)
+    monkeypatch.setattr(monitor_cmd, "_can_open", lambda device: False)
+    monkeypatch.setattr(monitor_cmd, "_access_group", lambda device: "dialout")
+    doc = refusal(runner.invoke(app, CAPTURE))
+    assert opened == []
+    assert "no permission to open /dev/ttyUSB0" in doc["issues"][0]["message"]
+    assert "usermod -aG dialout" in doc["issues"][0]["message"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(os, "geteuid", lambda: 0)() == 0,
+    reason="needs POSIX permissions and a normal user",
+)
+def test_can_open_reads_the_real_permission(tmp_path):
+    node = tmp_path / "tty"
+    node.touch()
+    assert monitor_cmd._can_open(str(node))
+    node.chmod(0)
+    assert not monitor_cmd._can_open(str(node))
+    assert monitor_cmd._access_group(str(node)) is None
+
+
+def test_an_explicit_port_is_used_as_given(host):
+    """Neither the choice nor its access check applies; no new field or line."""
+    opened = host(BOARD, SECOND, JLINK)
+    result = runner.invoke(app, ["--port", "/dev/ttyACM0"])
+    assert result.exit_code == 0 and opened == ["/dev/ttyACM0"]
+    assert result.stderr == "monitor: /dev/ttyACM0 @ 115200 (Ctrl+] to quit)\n"
+    result = runner.invoke(app, ["--port", "/dev/ttyACM0", "--format", "json"])
+    assert json.loads(result.stdout)["data"] == {
+        "schemaVersion": "1", "port": "/dev/ttyACM0", "baud": 115200,
+    }
+
+
+def test_an_explicit_missing_port_keeps_its_message(host):
+    host(BOARD)
+    doc = refusal(runner.invoke(app, ["--port", "/dev/nope", "--format", "json"]))
+    assert doc["issues"][0]["message"] == (
+        "port '/dev/nope' not found -- available serial ports: /dev/ttyUSB0  USB UART"
+    )

@@ -16,6 +16,36 @@ tan monitor --port rfc2217://gw:4001 --baud 115200 --capture --duration 60 --log
 
 A malformed `--port` URL (`rfc2217://host:` with an empty port, a missing host, a non-numeric or out-of-range port, an unknown scheme) is refused up front as `monitor.bad-port` (exit 2); local device paths are not judged. Only pyserial's built-in URL schemes are accepted (`rfc2217://`, `socket://`, `loop://`, `spy://`, `alt://`, `hwgrep://`, `cp2110://`); `rfc2217://` and `socket://` need `HOST:PORT`.
 
+## Which port is used without `--port` (tan-cli#1693)
+
+tan decides from the USB data pyserial reports, never from a port's name or
+description. It never asks a question.
+
+| Serial ports found | What tan does |
+| --- | --- |
+| One USB port, with or without built-in ports | Uses it and prints `monitor: using <port> (...)` on stderr |
+| One USB port and a SEGGER debug probe's own port | Uses the USB port and names the probe's port in the same line |
+| Several USB ports | Lists them and stops |
+| Only a SEGGER debug probe's own port (USB vendor ID `1366`) | Lists it and stops: it carries the console only if the board's UART is wired to the probe |
+| Only ports without USB data (`COM1`, `/dev/ttyS0`, Bluetooth) | Lists them and stops |
+| None | Says so and stops |
+
+Every stop is `monitor.no-port` (exit 1) and says what to do next. If your
+Linux user may not open the only USB port, tan says so before opening it and
+names the group to join. On macOS, `/dev/cu.X` and `/dev/tty.X` count as one port.
+
+One USB chip can carry several UARTs of the same board. Neither tan nor the
+alp-sdk metadata records which one is the application console, so tan lists them
+and does not pick one. **The only USB port need not be the console either:** on
+some E1M-AEN setups the one USB serial adapter is on the service UART
+(SE-UART), and lab instruments also appear as serial ports. Check the line tan
+prints, and pass `--port` when you use `--send` or `--break-uboot` on such a setup.
+
+In JSON, `data.autoSelectedPort` names the port tan chose. It has `device` and
+`description`, plus `usbVidPid` and `usbLocation` when known, like each entry of
+`data.availablePorts`. `tan monitor --format json` without `--capture` or
+`--break-uboot` only lists the ports and never opens one.
+
 ## Sending input
 
 * `--send TEXT` (repeatable) queues console input. Escapes `\xNN`, `\r`, `\n`,
