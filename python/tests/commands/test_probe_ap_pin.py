@@ -67,6 +67,18 @@ def test_an_unresolved_manifest_part_is_not_assumed_to_be_an_e8(env, monkeypatch
     assert "--sdk-root" in issues[0].message and "--build-root" not in issues[0].message
 
 
+def test_no_manifest_is_not_reported_when_the_dpidr_was_compared(env, monkeypatch):
+    """tan-cli#1684: `dpidrMatch: true` came with "the DPIDR match was skipped"."""
+    FakeJlink(monkeypatch)
+    rc, data, issues, _ = _run(env, "identify", core="m55_he", attach=True)
+    assert rc == 0 and data["identity"]["dpidrMatch"] is True
+    assert data["identity"]["expectedDpidr"] == "0x4C013477"
+    assert "probe.no-manifest" not in codes(issues), issues
+    # the DP-only read compares with nothing, so the note stays
+    _rc, data, issues, _ = _run(env, "identify", core="m55_he")
+    assert data["identity"]["dpidrMatch"] is None and "probe.no-manifest" in codes(issues)
+
+
 def _with_silicon(env, silicon, **kw):
     """`_manifest`, with `hw_info.silicon` as `tan build` writes it."""
     root = _manifest(env, **kw)

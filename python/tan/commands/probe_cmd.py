@@ -414,7 +414,10 @@ def _identify(run: _Run) -> _Result:
 
 
 def _manifest_note(run: _Run) -> list[Issue]:
-    if run.expected or any(i.code == "probe.no-manifest" for i in run.issues):
+    """The match was skipped only when the DPIDR was compared with nothing: a gated run
+    compares it with the Ensemble's ID even without a manifest (tan-cli#1684)."""
+    compared = run.report["identity"]["dpidrMatch"] is not None
+    if compared or any(i.code == "probe.no-manifest" for i in run.issues):
         return []
     why = "no system-manifest.yaml" if not run.report["manifestPresent"] else "no expect_dpidr armed"
     return [Issue("probe.no-manifest", "info",

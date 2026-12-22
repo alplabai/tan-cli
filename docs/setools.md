@@ -704,7 +704,7 @@ tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path <bus-po
   the attach banner's Core-found APAddr alone and `itcmVerdict` is `not-checked`. An attach
   that contradicts `--core` is `probe.core-mismatch` (exit 1).
   With no manifest, or no `expect_dpidr`, an info issue `probe.no-manifest` says the match was
-  skipped; an existing but unparsable manifest is the `probe.manifest-unusable` warning.
+  skipped, unless the ID was compared with the E1M-AEN's `0x4C013477` by the gate below; an existing but unparsable manifest is the `probe.manifest-unusable` warning.
 * `read` returns `read.data` as hex words. `addr` is plain hex (`0x...`) or decimal, 4-byte
   aligned; `words` defaults to 4 and is at most 256 (`probe.read-too-large`). Anything else
   (including a range past 0xFFFFFFFF) is `probe.bad-argument`. It is one `mem32` session, and

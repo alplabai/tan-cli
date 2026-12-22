@@ -4099,7 +4099,7 @@
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. No manifest, or no `expect_dpidr` armed for the selected core: identify reports the SW-DP ID but the DPIDR match was skipped. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. No manifest, or no `expect_dpidr` armed for the selected core: identify reports the SW-DP ID but the DPIDR match was skipped. Since tan-cli#1684 not reported for that reason when the ID was compared after all: `identify --attach` with a core-name or HP access-port pin compares it with the E1M-AEN SW-DP ID 0x4C013477 when the manifest names none (`identity.dpidrMatch` is not null). Also reported when `--core` names a core the manifest has no slice for: the manifest's settings were not used. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.itcm-not-checked",
