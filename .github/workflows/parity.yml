@@ -3596,13 +3596,16 @@ jobs:
   # it fires AFTER gets to publish.
   #
   # This job closes that gap for the release path ONLY, without touching
-  # what a `pull_request`/`push`/`merge_group`/`repository_dispatch` run
-  # measures (ground rule: do not silently change non-release coverage).
-  # `if: inputs.python_only` is exactly "this workflow was called by
-  # release.yml's `python-gates` job" -- that input is `true` in no other
-  # caller (grep this repo's workflows for `python_only:` -- release.yml is
-  # the only hit), so this job is a no-op on every trigger except a version
-  # tag push.
+  # what any other run measures (ground rule: do not silently change
+  # non-release coverage). It runs in exactly two cases:
+  #   - `inputs.python_only`: release.yml's `python-gates` job called this
+  #     workflow for a version tag push. No other caller sets that input.
+  #   - a `pull_request` from a `release/v*` branch (tan-cli#1688). A tag
+  #     cannot be moved once pushed, so a release that cannot pass has to fail
+  #     before the tag: `v0.9.0-rc3` was tagged, failed here and published
+  #     nothing. `github.head_ref` is empty on every other event.
+  # The check is not a required context, so read it before merging a release
+  # PR. Re-run it before the tag if alp-sdk published in between.
   #
   # It resolves the alp-sdk ref itself, at release time, from alp-sdk's own
   # GitHub Releases API (`releases/latest` -- GitHub's own notion of "latest
@@ -3640,7 +3643,7 @@ jobs:
   # three-way) tells those two apart instead of failing on both.
   release-sdk-parity:
     name: "release -- parity vs published alp-sdk"
-    if: ${{ inputs.python_only }}
+    if: ${{ inputs.python_only || startsWith(github.head_ref, 'release/v') }}
     runs-on: ubuntu-latest
     # 45, matching `python-tests-shard`'s `parity, whole` leg (that job's own
     # comment records why 30 was rejected for this exact suite) -- NOT the
@@ -3679,7 +3682,7 @@ jobs:
       # the PR under review", because it runs on a `schedule`/`workflow_
       # dispatch`, disconnected from any specific tan tag. This job is
       # different in the one way that matters for that reasoning: it runs
-      # ONLY on `python_only: true` (a version-tag push, i.e. the moment a
+      # ONLY for a version-tag push or a `release/v*` PR (i.e. when a
       # specific tan release is being cut), so its question is not "is main
       # compatible with whatever alp-sdk ships next" but "does the artifact
       # about to be published under THIS tag still match the alp-sdk a
@@ -3694,14 +3697,27 @@ jobs:
       # tan rc cut on an alp-sdk rc floor is measured against the previous
       # stable alp-sdk and reds by construction. A stable tan tag keeps
       # `releases/latest`, unchanged. `/releases` lists newest-created first.
+      #
+      # On a release PR there is no tag yet and `github.ref_name` is
+      # `<number>/merge`, so the tag is taken from `TAN_VERSION`, which
+      # release.yml requires the pushed tag to equal. Not from the branch name:
+      # `release/v0.9.0-prep` would read as a pre-release.
       - name: resolve latest published alp-sdk release
         id: alp_sdk_release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAN_TAG: ${{ github.ref_name }}
+          TAN_TAG: ${{ github.event_name != 'pull_request' && github.ref_name || '' }}
         run: |
           set -euo pipefail
+          if [ -z "${TAN_TAG}" ]; then
+            version=$(sed -nE 's/^TAN_VERSION = "([^"]+)".*/\1/p' python/tan/version.py)
+            if [ -z "${version}" ]; then
+              echo "::error::no TAN_VERSION found in python/tan/version.py"
+              exit 1
+            fi
+            TAN_TAG="v${version}"
+          fi
           case "${TAN_TAG}" in
             *-*)
               tag=$(gh api 'repos/alplabai/alp-sdk/releases?per_page=30' \

@@ -512,6 +512,28 @@ the v0.6.0 triage sweep, and the maintainer's 2026-08-09 decision on it was
 version floor in tan, no graceful degradation. This section is where that
 decision lives, because an issue is not a checklist.
 
+**The order.** A tan release that needs newer alp-sdk data takes these steps, in
+this order (tan-cli#1688):
+
+1. **alp-sdk publishes the release.** Its tag has to exist first: the scaffold's
+   doc links carry the alp-sdk version (`blob/v0.19.0-rc1/`, for example), and
+   the emitter only writes them for a tag it can find.
+2. **tan vendors the scaffold again and moves its alp-sdk pins to that
+   release.** Until then `scaffold_byte_parity.py` fails against the new
+   release, even when only its version number changed.
+3. **tan is tagged**, after the `release/v*` pull request has passed
+   `release -- parity vs published alp-sdk`.
+
+**The release PR runs the tag's comparison.** The `release-sdk-parity` job in
+`parity.yml` runs on every pull request from a `release/v*` branch, and again
+on the tag push. Both compare with the same alp-sdk release: the newest
+published one, pre-releases included only when `TAN_VERSION` is a pre-release.
+The branch has to be named `release/v*`, or the job does not run. It is not a
+required check, so read its result before merging. If alp-sdk publishes a
+release between that run and the tag, run it again. `v0.9.0-rc3` is why this
+exists: every PR check passed, the tag was pushed, and only then did the job
+fail at "toolchain lock byte-parity". Nothing was published.
+
 **The check.** Three kinds of change bind a tan tag to an alp-sdk release:
 
 1. **A requirement.** The planner has started requiring a `metadata/**` fact.
@@ -540,7 +562,7 @@ The planner mirror and the vendored fixtures are pinned no later than
 taken from upstream is covered. It does not cover a tan-side forward-port that
 landed ahead of the pin; that still needs the job.
 
-**What the tag-time `release-sdk-parity` job (`parity.yml`) actually decides.**
+**What the `release-sdk-parity` job (`parity.yml`) actually decides.**
 Its verdict is narrower than "any difference reds it":
 
 - `kconfig_fixture_parity.py`, `toolchain_lock_parity.py` and
