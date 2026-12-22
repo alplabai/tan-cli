@@ -17,10 +17,22 @@ import time
 import uuid
 
 MARKER = "TAN_JLINK_RUN_ID"
-#: `/proc` shows every process of the user: the look is complete. (Not covered: a program that
-#: clears its environment and leaves the group, or that runs as another user.)
-SEES_ALL = os.path.isfile("/proc/self/stat")
 _POLL_S = 0.05
+
+
+def _sees_all() -> bool:
+    """`/proc` shows every process of the user: the look is complete. (Not covered: a program
+    that clears its environment and leaves the group, or that runs as another user.) `/proc` must
+    be the one of tan's own PID namespace. In another one (`unshare -pf` without a new `/proc`)
+    its numbers belong to unrelated processes, which tan would signal."""
+    try:
+        return os.readlink("/proc/self") == str(os.getpid()) and os.path.isfile("/proc/self/stat")
+    except OSError:
+        return False
+
+
+#: `False`: only the group is stopped, and tan says that it cannot tell what else still runs.
+SEES_ALL = _sees_all()
 
 
 def new_marker() -> dict[str, str]:

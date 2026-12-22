@@ -3,6 +3,7 @@
 here are small Python scripts."""
 from __future__ import annotations
 
+import importlib
 import os
 import signal
 import subprocess
@@ -209,6 +210,34 @@ def test_without_proc_tan_does_not_claim_more_than_it_sees(wrapper, monkeypatch,
     out = jp.run_process(wrapper(ending, "detach"), sys.executable, 2)
     assert _gone(wrapper.started()) and out.stopped and out.certain is False
     assert "may still run" in out.stderr or ending != "wait"
+
+
+@linux
+def test_proc_of_another_pid_namespace_is_not_used(monkeypatch):
+    """As after `unshare -pf` without a new `/proc`: its numbers are those of other processes."""
+    from tan.commands import jlink_proc_tree as pt
+
+    def unreadable(_path):
+        raise OSError
+
+    try:
+        importlib.reload(pt)
+        assert pt.SEES_ALL is True
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "getpid", lambda: 1)
+            assert importlib.reload(pt).SEES_ALL is False
+            sent = []
+            patch.setattr(os, "killpg", lambda pid, sig: sent.append(("group", pid)))
+            patch.setattr(os, "kill", lambda pid, sig: sent.append(("process", pid)))
+            tree = pt.Tree(SimpleNamespace(pid=77, returncode=None), "x")
+            patch.setattr(tree, "_members", lambda: pytest.fail("looked at the wrong /proc"))
+            tree._signal(signal.SIGTERM)
+            assert sent == [("group", 77)] and tree.ended(0) is False
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "readlink", unreadable)
+            assert importlib.reload(pt).SEES_ALL is False
+    finally:
+        importlib.reload(pt)
 
 
 #: tan's side of an interrupted run: it says when J-Link is started and which exception came.
