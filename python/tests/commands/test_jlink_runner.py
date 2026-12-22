@@ -190,6 +190,33 @@ def test_a_long_dump_is_not_started_with_too_little_time(tmp_path, monkeypatch):
     assert runner.run(jr.Job(Kind.READ, "b", "b\n")).ok and stub.scripts() == ["a\n", "b\n"]
 
 
+@pytest.mark.parametrize("kind", [Kind.RAM_LOAD, Kind.MRAM_WRITE])
+@pytest.mark.parametrize("timeout_s", [None, 5000.0])  # 5000: with --wait or a hold
+@pytest.mark.parametrize("spare,starts", [(-1.0, 0), (0.0, 1)])
+def test_a_write_starts_only_when_its_whole_time_limit_fits(
+        tmp_path, monkeypatch, kind, timeout_s, spare, starts):
+    """It is never cut short, so with 60 s left it ran 840 s past the end of the command."""
+    stub = Stub(monkeypatch, [OK])
+    runner, job = _runner(tmp_path), _write(kind, timeout_s=timeout_s, read_back=lambda: True)
+    assert runner.run(jr.Job(Kind.READ, "a", "a\n")).ok
+    stub.clock += js.command_limit_s(job.limit_s) - job.limit_s - spare
+    res = runner.run(job)
+    assert stub.scripts() == ["a\n"] + ["w\n"] * starts and res.ok == bool(starts)
+    if not starts:
+        assert res.refused and "total time limit" in res.message()
+
+
+def test_a_slow_probe_check_does_not_leave_a_write_too_little_time(tmp_path, monkeypatch):
+    """The time fits before the check and does not fit after it."""
+    stub = Stub(monkeypatch, [OK], takes=50.0)
+    runner = _runner(tmp_path)
+    assert runner.run(jr.Job(Kind.READ, "a", "a\n")).ok
+    stub.clock = 1000.0 + js.command_limit_s(900.0) - 900.0 - 20.0
+    res = runner.run(_write(Kind.RAM_LOAD))
+    assert stub.scripts() == ["a\n"] and res.refused and res.cause is Cause.TIMED_OUT
+    assert "total time limit" in res.message()
+
+
 # ── after tan stopped a J-Link ──────────────────────────────────────────────
 
 

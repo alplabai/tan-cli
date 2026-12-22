@@ -906,6 +906,8 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
   (`SelectEmuBySN` in the script) and the echo of `exec DisableAutoUpdateFW`.
 * All sessions, probe checks and waits of one command together take at most 900 s (a `dump` with
   a longer limit of its own: that limit and 540 s). With less than 60 s left tan starts nothing.
+  A RAM load or an MRAM write is never cut short, so these rules start one only when its whole
+  time limit still fits. No command runs a load or a write by these rules yet.
 * tan waits 2 s before it repeats, and checks the selected probe again each time.
 * Nothing is repeated once the wrong SW-DP ID, the M55-HP's access port, another probe or a
   connect under reset was seen, after a J-Link error that is not a crash, or when J-Link could

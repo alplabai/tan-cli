@@ -221,7 +221,7 @@ class JlinkRunner:
         return self.started + self.limit_s - _clock() if self.started is not None else 0.0
 
     def _too_late(self) -> bool:
-        """Too little time is left for the job (`js.MIN_START_S`, `Job.work_s`)."""
+        """Too little time is left for the job (`js.needed_s`)."""
         return self._left() < self.need_s
 
     def run(self, job: Job) -> js.SessionResult:
@@ -237,7 +237,7 @@ class JlinkRunner:
         if job.identify is not None and not job.identify():
             return self._result(job, Outcome.NOT_IDENTIFIED, Cause.NOT_IDENTIFIED, tally,
                                 refused=True)
-        self.need_s, tries = js.MIN_START_S + job.work_s, 0
+        self.need_s, tries = js.needed_s(job.kind, job.limit_s, job.work_s), 0
         while True:
             tries += 1
             if job.prepare is not None:
@@ -294,7 +294,7 @@ class JlinkRunner:
     ) -> Spawned:
         """Start J-Link once and add it to the transcript, also when tan is interrupted."""
         argv = js.session_argv(options)
-        if kind not in (Kind.RAM_LOAD, Kind.MRAM_WRITE):  # never cut a write short
+        if kind not in js.NEVER_CUT:
             limit_s = min(limit_s, self._left())
         try:
             out = spawn(argv, script, limit_s, self.binary.path,
