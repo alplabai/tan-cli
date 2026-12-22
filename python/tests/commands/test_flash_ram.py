@@ -315,8 +315,8 @@ def test_the_scripts_are_the_proven_recipe_and_hold_no_mram_address():
     pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55")
     load = ram_run.load_script(pre, "/t/image.bin", image).splitlines()
     assert load == [
-        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55", "connect",
-        "halt", "Regs",
+        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
+        "exec InhibitConnectRetries = 1", "connect", "halt", "Regs",
         "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
         "WReg CONTROL_S 0x00000000", "WReg MSP_S 0x20003000",
         *(f"w4 0x{a:08X} 0xFFFFFFFF" for a in NVIC_WORDS),
@@ -903,8 +903,8 @@ def test_the_decision_table():
 def test_the_core_check_script_is_all_ints_and_read_only():
     script = ram_run.core_check_script(ram_run.preamble(SERIAL, 4000, "Cortex-M55")).splitlines()
     assert script == [
-        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55", "connect",
-        "mem32 0x0, 0x4", "mem32 0x58000000, 0x4", "exit",
+        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
+        "exec InhibitConnectRetries = 1", "connect", "mem32 0x0, 0x4", "mem32 0x58000000, 0x4", "exit",
     ]
 
 
@@ -1712,7 +1712,7 @@ def test_the_load_script_is_the_one_the_bench_ran():
     """The sha256 is that of the script d870ffc40 generates for the blink image. A change
     here means that the recipe needs a new bench run."""
     image = ram_run.RamImage(0, 0x47EC, 0x2000A2C8, 0x47ED, 64, None)
-    pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR, inhibit_retries=True)
+    pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR)
     script = ram_run.load_script(pre, "/t/image.bin", image)
     assert hashlib.sha256(script.encode()).hexdigest() == (
         "9053f6c5c76a2893656c77a5cd9763e48984ce067d0758704dcd93d30458c0ed")
@@ -1841,12 +1841,23 @@ def test_a_session_stopped_at_a_rejected_write_names_the_write(tmp_path, monkeyp
 
 
 def test_every_ram_session_inhibits_connect_retries_before_the_pin(tmp_path, monkeypatch):
-    _setup(tmp_path, monkeypatch)
-    jl = FakeJlink(monkeypatch)
-    rc, *_ = _run(tmp_path, ram_console=True)
-    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["check", "load", "read"]
-    assert all("exec InhibitConnectRetries = 1" in s.splitlines() for s in jl.scripts)
-    pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR, inhibit_retries=True)
+    """tan-cli#1661: the DPIDR preflight too, and always after `SelectEmuBySN` (ahead of it the
+    setting has no effect) and before the access-port pin and `connect`."""
+    _setup(tmp_path, monkeypatch, manifest=_manifest(
+        "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}"))
+    monkeypatch.setattr(flash_ram, "he_ap_for", lambda _silicon: ram_run.HE_AP_ADDR)
+    jl = FakeJlink(monkeypatch, emulators=[SERIAL])
+    rc, *_ = _run(tmp_path, ram_console=True, probe_usb_path="3-4.3",
+                  enumerate_probes=lambda: [JLinkProbe("3-4.3", SERIAL)])
+    sessions = {jl.kind(s): s.splitlines() for s in jl.scripts if jl.kind(s) != "list"}
+    assert rc == 0 and list(sessions) == ["preflight", "check", "load", "read"]
+    for kind, lines in sessions.items():
+        assert lines.count("exec InhibitConnectRetries = 1") == 1, kind
+        at = lines.index("exec InhibitConnectRetries = 1")
+        pins = [i for i, ln in enumerate(lines) if "CORESIGHT" in ln]
+        assert len(pins) == (0 if kind == "preflight" else 2), kind
+        assert lines.index(f"SelectEmuBySN {SERIAL}") < at < min([*pins, lines.index("connect")]), kind
+    pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR)
     assert pre == [
         f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
         "exec InhibitConnectRetries = 1",
@@ -1865,14 +1876,18 @@ def test_the_vector_table_read_is_not_a_watch_sample(tmp_path, monkeypatch):
     assert [s["values"] for s in data["watch"]] == [["0x11111111", "0x22222222"]]
 
 
-def test_a_fallback_in_the_core_check_is_reported_when_the_check_refuses(tmp_path, monkeypatch):
+@pytest.mark.parametrize("attempts", [1, 2])
+def test_a_fallback_in_the_core_check_is_reported_when_the_check_refuses(tmp_path, monkeypatch, attempts):
+    """One attempt with `InhibitConnectRetries`, two without it (tan-cli#1661)."""
     _jl, (rc, data, issues, _l, _s) = _check_run(
-        tmp_path, monkeypatch, _UNDER_RESET + "Cannot connect to target.\n")
+        tmp_path, monkeypatch, _UNDER_RESET * attempts + "Cannot connect to target.\n")
     assert rc == 1 and _codes(issues)[:2] == [
         "flash.ram-core-unconfirmed", "flash.ram-reset-fallback"]
     assert data["entries"][0]["jlink"]["resetFallbacks"] == {
-        "resetPin": 0, "connectUnderReset": 1, "sessions": ["coreCheck"],
+        "resetPin": 0, "connectUnderReset": attempts, "sessions": ["coreCheck"],
     }
+    [warn] = [i for i in issues if i.code == "flash.ram-reset-fallback"]
+    assert f"connect under reset x{attempts} (session: coreCheck)" in warn.message
 
 
 def test_the_attach_marker_reads_both_jlink_wordings():

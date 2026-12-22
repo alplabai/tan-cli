@@ -15,7 +15,8 @@ from tan.cli import app
 from tan.commands import flash_cmd, probe_cmd
 from tan.core import probe_regs as pr
 from tests.commands.test_probe_command import (
-    ITCM, PROBE, _banner, _manifest, codes, dp_transcript, env,  # noqa: F401 -- `env` fixture
+    ITCM, PROBE, _banner, _manifest, assert_inhibit_order, codes, dp_transcript,
+    env,  # noqa: F401 -- `env` fixture
 )
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -165,6 +166,15 @@ def test_every_regs_script_stays_inside_its_verb_allowlist_and_off_the_hp_window
                 assert line == "mem32 0x58000000, 0x4", line
     assert "mem32 0x58000000" not in pr.state_script(["connect"], False)  # HP: no ITCM read
     assert not {"w1", "w2", "w4", "reset", "r", "loadbin", "erase", "setpc"} & pr.ALLOWED_VERBS
+
+
+def test_both_attaching_regs_sessions_inhibit_connect_retries(env, monkeypatch):
+    jl = RegsJlink(monkeypatch)
+    _regs(env)
+    assert len(jl.attaching()) == 2 and all("CORESIGHT" in s for s in jl.attaching())
+    for script in jl.attaching():
+        assert_inhibit_order(script)
+    assert "Inhibit" not in jl.scripts[0]  # the DP-level gate attaches nothing
 
 
 def test_an_already_halted_core_is_left_halted(env, monkeypatch):
