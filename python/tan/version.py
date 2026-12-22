@@ -181,4 +181,12 @@
 # stays, and it carries the breaking envelope change of tan-cli#1664. A third
 # pre-release so a published tan reads the `${BUILD_ROOT}` plan token
 # (tan-cli#1665) before alp-sdk emits it (alp-sdk#3223).
-TAN_VERSION = "0.9.0-rc3"
+#
+# v0.9.0-rc3 published 2026-12-22 (tan-cli#770's automated post-release bump):
+# the development line still carried the published tag's exact version, the
+# state `version_check.py --not-released` exists to refuse. TAN_VERSION moves
+# to `0.9.0-rc4.dev0` -- a `.devN` tail on the next pre-release -- which
+# promises neither that release nor that pre-release number, only that both
+# sort above it in SemVer and PEP 440 alike. CHANGELOG home is `## [0.9.0] —
+# Unreleased`, per `release_target()`.
+TAN_VERSION = "0.9.0-rc4.dev0"
