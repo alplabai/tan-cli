@@ -39,5 +39,13 @@ def test_any_other_answer_is_still_a_rejection(answer):
     assert start_problem(TRANSCRIPT.replace(GO, GO + answer)).startswith("go was rejected")
 
 
+def test_a_session_cut_off_after_the_ok_is_started_but_not_complete():
+    before_go = TRANSCRIPT.split("J-Link>go\n")[0]
+    cut = before_go + "J-Link>go\nOK\n"
+    assert start_problem(cut) is None
+    assert load_problem(cut, IMAGE) is not None
+    assert "not proven" in start_problem(before_go + "J-Link>go\n")
+
+
 def test_ok_after_loadbin_does_not_replace_the_confirmed_download():
     assert "loadbin did not report" in start_problem(TRANSCRIPT.replace("\nO.K.\nJ-Link>mem32", "\nOK\nJ-Link>mem32"))
