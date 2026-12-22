@@ -1837,7 +1837,7 @@ def toolchain_phase(
     venv: VenvBin | None,
     *,
     is_windows: bool,
-) -> None:
+) -> bool:
     """ADR 0021 Lane 1 P1. Every exit here is either a plain `log.line` -- a
     clean, non-blocking skip that changes nothing about the run's verdict
     (already installed with a valid stamp and compiler, an unsupported host, no artifact for
@@ -1850,6 +1850,9 @@ def toolchain_phase(
 
     `ws` and `venv` are unused since tan-cli#1556 (no `west sdk install`); they
     stay so this phase keeps the signature every sibling phase has.
+
+    Returns whether the user has nothing left to install by hand, so the
+    closing notes can leave the manual toolchain install out (tan-cli#1690).
     """
     # tan-cli#990 review MINOR, considered and kept: a `sdk_root` with no
     # readable `metadata/toolchains.json` at all reports `WORKSPACE_BLOCKING`
@@ -1867,19 +1870,19 @@ def toolchain_phase(
     manifest, manifest_err = load_toolchain_manifest(sdk_root)
     if manifest is None:
         log.warn("toolchain-install", f"cannot acquire the cross toolchain: {manifest_err}")
-        return
+        return False
 
     host_key = toolchain_provision.toolchain_host_key(sys.platform, platform.machine())
     if isinstance(host_key, toolchain_provision.UnsupportedHost):
         log.line(f"Skipping cross-toolchain acquisition: {host_key.reason}")
-        return
+        return False
     if toolchain_provision.artifacts_missing_for_host(manifest, host_key):
         log.line(
             f"Skipping cross-toolchain acquisition: the pinned Zephyr SDK "
             f"{manifest.version} publishes no {host_key} artifact -- see "
             f"docs/cross-platform-setup.md for this host's manual install."
         )
-        return
+        return False
 
     root, leaf, root_adopted = _toolchain_root_and_leaf(manifest)
     store_dir = root / leaf
@@ -1906,7 +1909,7 @@ def toolchain_phase(
         log.line(
             f"Cross toolchain already installed and stamped: {_native(store_dir)} ({provenance})"
         )
-        return
+        return True
 
     # tan-cli#1498: an adopted root's canonical dir that is present but NOT
     # verified can never be installed over (`_finish_toolchain_install`
@@ -1922,7 +1925,7 @@ def toolchain_phase(
             f"delete or repair on your behalf, so nothing was downloaded. Remove "
             f"it yourself, or unset ALP_TOOLCHAIN_ROOT, then re-run `tan bootstrap`.",
         )
-        return
+        return False
 
     from tan.commands.bootstrap_toolchain_fetch import _find_seven_zip  # noqa: PLC0415
 
@@ -1938,7 +1941,7 @@ def toolchain_phase(
             "it (`tan doctor --fix`, or `winget install -e --id 7zip.7zip`), then "
             "re-run `tan bootstrap`.",
         )
-        return
+        return False
 
     needed = toolchain_provision.required_bytes(manifest)
     if needed is not None and not runner.dry_run:
@@ -1947,8 +1950,9 @@ def toolchain_phase(
             refusal = toolchain_provision.disk_preflight_refusal(free, needed)
             if refusal is not None:
                 log.warn("toolchain-install", f"cannot acquire the cross toolchain: {refusal}")
-                return
+                return False
 
+    failures_before = len(log.blocking())
     try:
         _acquire_toolchain(
             log, runner, manifest, root, leaf, store_dir,
@@ -1960,6 +1964,7 @@ def toolchain_phase(
             # does registers anything, so this only re-checks the residue the
             # pre-phase prune above already cleared.
             _prune_tan_registrations(log, root)
+    return len(log.blocking()) == failures_before
 
 
 # ---------------------------------------------------------------------------
@@ -3826,6 +3831,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     # it needs no west workspace, but `--no-west` still skips it: that flag is
     # how CI and the test suite ask for a fast run with no large download, and
     # turning the download on under it would change what they cost.
+    toolchain_installed = False
     if no_toolchain:
         log.line("Skipping cross-toolchain acquisition (--no-toolchain)")
     elif no_west:
@@ -3834,7 +3840,9 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
             "`tan bootstrap` without --no-west to install the cross toolchain)"
         )
     else:
-        toolchain_phase(ws, log, runner, sdk_root, venv, is_windows=is_windows)
+        toolchain_installed = toolchain_phase(
+            ws, log, runner, sdk_root, venv, is_windows=is_windows
+        )
     # alp-sdk#3200 step 2: explicit opt-in only, after (and into) the GNU store.
     if ExtraToolchain.LLVM in extra_toolchains:
         from tan.commands.bootstrap_llvm import llvm_phase  # noqa: PLC0415
@@ -3850,7 +3858,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
         )
 
     venv_bin_dir = venv.bin_dir if venv else facts.venv_bin_dir(is_windows)
-    text = optional_libs_block(facts, host)
+    text = optional_libs_block(facts, host, toolchain_installed=toolchain_installed)
     text.append("")
     # Deliberately NOT the oracles' "Bootstrap complete." -- `doctor`'s
     # bootstrap-fix check folds this exact line into its detail, and tan's own

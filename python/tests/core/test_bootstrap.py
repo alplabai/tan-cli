@@ -509,6 +509,43 @@ def test_a_posix_manual_install_note_is_parsed_and_rendered_on_linux_and_macos()
         )
 
 
+def test_the_manual_toolchain_notes_are_left_out_once_tan_installed_it():
+    """tan-cli#1690: right after installing the Zephyr SDK, `tan bootstrap` said
+    it was "NOT auto-installed" and asked for a `west sdk install`."""
+    from tan.core.bootstrap import (
+        LINUX,
+        MACOS,
+        WINDOWS,
+        fallback_facts,
+        optional_libs_block,
+        parse_bootstrap_manifest,
+    )
+
+    heading = "bootstrap: NOT auto-installed (manual, one-time):"
+    facts = parse_bootstrap_manifest(_MANIFEST_WITH_POSIX_NOTE)
+    for host in (LINUX, MACOS):
+        lines = optional_libs_block(facts, host, toolchain_installed=True)
+        assert lines[lines.index(heading) + 1 :] == ["  install arm-none-eabi-gcc"]
+
+    real = fallback_facts((3, 12))
+    for host in (LINUX, MACOS, WINDOWS):
+        text = "\n".join(optional_libs_block(real, host, toolchain_installed=True))
+        assert "west sdk install" not in text
+        assert "arm-none-eabi-gcc" in text, "the other manual installs must stay"
+
+
+def test_a_heading_with_no_manual_note_left_is_not_rendered():
+    from tan.core.bootstrap import LINUX, WINDOWS, optional_libs_block, parse_bootstrap_manifest
+
+    doc = json.loads(_MANIFEST_WITH_POSIX_NOTE)
+    doc["manualInstallHints"]["posix"]["note"] = ["run `west sdk install`"]
+    doc["manualInstallHints"]["windows"]["note"] = ["run `west sdk install`"]
+    facts = parse_bootstrap_manifest(json.dumps(doc))
+    for host in (LINUX, WINDOWS):
+        lines = optional_libs_block(facts, host, toolchain_installed=True)
+        assert "bootstrap: NOT auto-installed (manual, one-time):" not in lines
+
+
 def test_a_posix_manual_install_note_is_not_rendered_on_an_unrecognised_host():
     """`LINUX`/`MACOS` only, matching the oracle's `matches!(host, Linux |
     MacOs)` exactly. `OTHER` is the host tan could not identify -- rendering a

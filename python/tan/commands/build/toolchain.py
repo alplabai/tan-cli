@@ -122,12 +122,12 @@ ZEPHYR_SDK_INSTALL_DIR = "ZEPHYR_SDK_INSTALL_DIR"
 
 #: The reason a `${TOOLCHAIN_ROOT}` demotion (or the plan-fatal
 #: `boardYaml`/`sharedArtefacts` refusal) carries when this host has NO
-#: toolchain at all. Verbatim the oracle's wording, in this port's ASCII
-#: dash convention. Lives here rather than in `token_substitution.py` so the
+#: toolchain at all. Names `tan bootstrap`, which installs one; the oracle's
+#: `west sdk install` predates that (tan-cli#1690). Lives here rather than in `token_substitution.py` so the
 #: resolver owns both of its own reasons; that module imports it.
 NO_TOOLCHAIN_ADVICE = (
     "no toolchain install is detectable on this host -- install the Zephyr SDK "
-    "(`west sdk install`) or set `ZEPHYR_SDK_INSTALL_DIR` to an existing install"
+    "(`tan bootstrap`) or set `ZEPHYR_SDK_INSTALL_DIR` to an existing install"
 )
 
 
