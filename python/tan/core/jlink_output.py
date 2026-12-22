@@ -26,15 +26,18 @@ from typing import Any
 from tan.core.dp_id import _dp_id_value
 
 PROMPT = "J-Link>"
-#: `OK (returned: 0)` or its failing form, directly below the `exec` it belongs to.
+#: `OK (returned: 0)` or its failing form, below the `exec` it belongs to.
 _EXEC_RESULT = re.compile(
-    r"^(J-Link>exec [^\n]*\n)[ \t]*[A-Za-z ]+\(returned:? *-?\d+\)[ \t]*(?:\r?\n|\Z)", re.M | re.I)
-#: The answer to `exec DisableAutoUpdateFW`: V9.74 prints none, V10.16 `OK (returned: 0)`.
+    r"^(J-Link>exec [^\n]*\n)\s*[A-Za-z ]+\(returned:? *-?\d+\)[ \t]*(?:\r?\n|\Z)", re.M | re.I)
+#: Everything between `exec DisableAutoUpdateFW` and the next command or the probe's opening.
 _FW_BLOCK_ANSWER = re.compile(
-    r"^J-Link>exec DisableAutoUpdateFW[ \t]*\r?\n(?!J-Link>|Connecting )[ \t]*(\S[^\r\n]*)",
-    re.M | re.I)
-_REFUSED = re.compile(r"\b(?:error|fail\w*|unknown|invalid|unsupported|not|cannot)\b", re.I)
-_RESULT_CODE = re.compile(r"\(returned:? *(-?\d+)\)", re.I)
+    r"^J-Link>exec DisableAutoUpdateFW[ \t]*\r?\n(.*?)(?=^J-Link>|^Connecting |\Z)",
+    re.M | re.I | re.S)
+#: The only answers that count as a refusal. SEGGER's pages on Command Strings and on J-Link
+#: Commander describe the command but not its answer; recorded are no line (V9.74) and
+#: `OK (returned: 0)` (V10.16). A positive number is a warning, and any other line is ignored.
+_REFUSED = re.compile(
+    r"^[ \t]*(FAILED\b.*|Unknown command\b.*|.*\(returned:? *-0*[1-9]\d*\).*)$", re.M)
 _COMPLETED = re.compile(r"Script processing completed", re.I)
 
 # -- the program and the probe --
@@ -46,9 +49,14 @@ _VTREF = re.compile(r"\bVTref\s*=\s*(\d+(?:\.\d+)?)\s*V\b")
 #: Without `SelectEmuBySN` every healthy session prints `J-Link connection not established yet
 #: but required for command.`, so that line is no failure.
 _PROBE_GONE = re.compile(
-    r"Cannot connect to (?:the probe/programmer|J-Link\b)|Could not open J-Link|"
+    r"Cannot connect to the probe/programmer|"
     r"No emulators? connected|J-Link connection not established(?! yet)|"
     r"(?:emulator|J-Link)(?: connection)? (?:was )?lost", re.I)
+#: One failed try to open the probe. J-Link may try again, so it means nothing once the probe
+#: was opened and the script ran to its end.
+_NOT_OPENED = re.compile(r"Cannot connect to J-Link\b|Could not open J-Link", re.I)
+#: J-Link's own list has no probe at all.
+_NO_EMULATOR = re.compile(r"No emulators? connected", re.I)
 #: NOT PROVEN: a guess, tan has no recording of a probe that another program holds.
 _PROBE_BUSY = re.compile(r"^(?!J-Link>).*\b(?:J-Link|emulator|probe)\b.*\bin use\b", re.I | re.M)
 
@@ -59,9 +67,12 @@ _NO_CONNECT = re.compile(
     r"Failed to power up DAP)", re.M | re.I)
 _NO_CORE = re.compile(r"Could not find core|Connecting to target failed")
 _NO_MEMORY = re.compile(r"(?:Could not|Cannot) read memory")
-_FAILED = re.compile(r"FAILED|Could not open")
+_FAILED = re.compile(r"FAILED|Could not open(?! J-Link)")
 CONNECT_UNDER_RESET = "connect under reset"
 _DP_READ = re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
+#: Every line that names an SW-DP ID: the answer to `SWDReadDP 0` and the `connect` banner.
+_DP_IDS = re.compile(
+    r"(?:Read DP register 0 =|SW-DP with ID|DPIDR:) *(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
 #: What a floating or unpowered SWDIO line reads back as: no SW-DP answered.
 _NO_DP = (0x00000000, 0xFFFFFFFF)
 
@@ -224,6 +235,16 @@ class JlinkFacts:
         return self.probe_refusal is not None and not self.probe_opened
 
     @property
+    def no_emulator(self) -> bool:
+        return _NO_EMULATOR.search(self.text) is not None
+
+    @property
+    def dp_ids(self) -> list[str]:
+        """Every SW-DP ID in the output. A wrapper can start J-Link more than once, and each
+        start can meet another board."""
+        return [i for i in _DP_IDS.findall(self.text) if int(i, 16) not in _NO_DP]
+
+    @property
     def no_sw_dp(self) -> bool:
         """J-Link asked the target and it did not answer, unlike "no answer was found"."""
         return self.dpidr is None and (self.core_error or self.connect_error is not None
@@ -245,9 +266,9 @@ class JlinkFacts:
 
 def _firmware_block_error(text: str) -> str | None:
     for answer in _FW_BLOCK_ANSWER.findall(text):
-        code = _RESULT_CODE.search(answer)
-        if (code and int(code[1]) != 0) or _REFUSED.search(answer):
-            return answer.strip()
+        refused = _REFUSED.search(answer)
+        if refused:
+            return refused[1].strip()
     return None
 
 
@@ -256,8 +277,12 @@ def read(text: str) -> JlinkFacts:
     text = _EXEC_RESULT.sub(r"\1", text)
     version, firmware = _VERSION.search(text), _FIRMWARE.search(text)
     serials, volts = tuple(_SERIAL.findall(text)), _VTREF.findall(text)
-    refused, gone = _NO_CONNECT.search(text), _PROBE_GONE.search(text)
+    refused = _NO_CONNECT.search(text)
     opened = bool(serials or volts or _OPENED.search(text))
+    completed = _COMPLETED.search(text) is not None
+    gone = _PROBE_GONE.search(text)
+    if gone is None and not (opened and completed):
+        gone = _NOT_OPENED.search(text)
     return JlinkFacts(
         text=text,
         version=(int(version[1]), int(version[2]), version[3].lower()) if version else None,
@@ -269,7 +294,7 @@ def read(text: str) -> JlinkFacts:
         volts=float(volts[-1]) if volts else None,
         dpidr=parse_dp_read(text),
         attached=attached_core(text),
-        completed=_COMPLETED.search(text) is not None,
+        completed=completed,
         reset_fallback=attach_reset_marker(text),
         probe_refusal=gone[0] if gone else None,
         probe_busy=not opened and _PROBE_BUSY.search(text) is not None,
@@ -285,6 +310,8 @@ def session_problem(facts: JlinkFacts) -> str | None:
     refusal = facts.probe_refusal or facts.connect_error
     if refusal:
         return f"J-Link reported `{refusal}`"
+    if facts.core_error and facts.attached is None:  # connect under reset may have found it
+        return "J-Link found no core"
     if not facts.completed:
         return ("the J-Link transcript has no 'Script processing completed.' line -- the "
                 "process crashed, was killed or was truncated before finishing")

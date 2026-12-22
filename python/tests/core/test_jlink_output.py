@@ -125,6 +125,10 @@ def test_the_new_wording_changes_neither_the_core_nor_the_registers():
     ("Connecting to J-Link ...FAILED\n", None),  # not the answer to the exec
     ("OK (returned: -1)\n", "OK (returned: -1)"), ("FAILED (returned: 1)\n", "FAILED (returned: 1)"),
     ("Unknown command.\n", "Unknown command."),
+    ("\n\r\n  FAILED (returned: -1)\n", "FAILED (returned: -1)"),
+    ("Some new line\nFAILED\n", "FAILED"),
+    ("OK (returned: 1)\n", None),  # a warning
+    ("Note: updates are not checked, no error.\n", None), ("The update failed before.\n", None),
 ])
 def test_a_refused_firmware_block_is_seen(answer, error):
     """SYNTHETIC: only the empty answer (V9.74) and `OK (returned: 0)` (V10.16) are recorded."""
@@ -149,8 +153,23 @@ def test_a_probe_that_opened_is_never_a_probe_error():
     `SelectEmuBySN` (the recordings above); other words count only without an open probe."""
     refusal = "Cannot connect to J-Link.\n"
     assert jo.read(refusal).probe_error and not jo.read("S/N: 1\n" + refusal).probe_error
-    assert jo.session_problem(jo.read(f"S/N: 1\n{refusal}Script processing completed.\n"))
+    assert jo.session_problem(jo.read(f"S/N: 1\n{refusal}"))
     assert not jo.read("J-Link connection not established yet but required.\n").probe_error
+
+
+@pytest.mark.parametrize("line", ["Could not open J-Link.", "Cannot connect to J-Link."])
+def test_a_first_try_to_open_the_probe_may_fail(line):
+    """SYNTHETIC: J-Link opened the probe after all, and the script ran to its end."""
+    done = jo.read(f"{line}\nS/N: 1\nScript processing completed.\n")
+    assert jo.session_problem(done) is None and done.probe_refusal is None and not done.failed
+    lost = jo.read("S/N: 1\nJ-Link connection lost\nScript processing completed.\n")
+    assert jo.session_problem(lost)
+
+
+def test_no_core_is_a_problem():  # SYNTHETIC: the second one, connect under reset found it
+    missing = "Could not find core in Coresight setup\nScript processing completed.\n"
+    assert jo.session_problem(jo.read(missing)) == "J-Link found no core"
+    assert jo.session_problem(jo.read(missing + "AP[0]: Core found\n")) is None
 
 
 def test_a_busy_probe():  # SYNTHETIC: tan has no recording of a busy probe yet
