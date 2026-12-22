@@ -13,8 +13,9 @@ from pathlib import Path
 import pytest
 
 from tan.commands import flash_cmd, flash_ram
-from tan.core import jlink_output, ram_load_check, ram_run
+from tan.core import jlink_output, ram_load_check, ram_run, ram_start
 from tan.core.jlink_probe import JLinkProbe
+from tests.core.ram_start_transcripts import with_checks
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -103,8 +104,10 @@ def core_check_out(*, ap_addr="0x00300000", local=ITCM_WORDS, he=ITCM_WORDS):
     return out + "Script processing completed.\n"
 
 
-#: A clean load transcript carries the same `connect` banner (AP, CPUID) the check does.
-CLEAN_LOAD = _connect_banner() + CLEAN_LOAD.replace("Found Cortex-M55 r1p0, Little endian.\n", "", 1)
+#: A clean load transcript carries the same `connect` banner (AP, CPUID) the check does. The
+#: answers to the start checks are synthetic (`ram_start_transcripts`).
+CLEAN_LOAD = with_checks(
+    _connect_banner() + CLEAN_LOAD.replace("Found Cortex-M55 r1p0, Little endian.\n", "", 1), 0x100)
 
 #: E8 HE apertures as the SoC metadata gives them (SRAM4_M55_HE_ITCM / SRAM5_M55_HE_DTCM
 #: 256 KiB, SRAM0 4096 KiB).
@@ -322,7 +325,8 @@ def test_the_scripts_are_the_proven_recipe_and_hold_no_mram_address():
         *(f"w4 0x{a:08X} 0xFFFFFFFF" for a in NVIC_WORDS),
         "w4 0xE000E010 0x0", "w4 0xE000ED04 0x0A000000", "w4 0xE000ED94 0x0",
         "loadbin /t/image.bin 0x0, noreset", "mem32 0x0, 0x2", "setpc 0x100",
-        "WReg XPSR 0x01000000", "go", "exit",
+        "WReg XPSR 0x01000000", "Regs", "mem32 0xE000EDF0, 0x1", "go", "mem32 0xE000EDF0, 0x1",
+        "exit",
     ]
     read = ram_run.read_script(pre, 0x20001000, 0x10000 + 8).splitlines()
     assert read[-1] == "exit"
@@ -700,23 +704,23 @@ def test_a_part_number_jlink_device_is_refused(tmp_path, monkeypatch):
 
 def test_a_transcript_that_does_not_prove_the_load_is_refused():
     clean = CLEAN_LOAD
-    assert ram_run.check_session(clean, loadbin=True) is None
+    assert ram_start.check_session(clean, loadbin=True) is None
     # No echoes at all: the load cannot be confirmed (a stale ITCM image could boot).
-    msg = ram_run.check_session("Script processing completed.\n", loadbin=True)
+    msg = ram_start.check_session("Script processing completed.\n", loadbin=True)
     assert msg and "cannot confirm the load" in msg
     # Echoed but no O.K.
     no_ok = clean.replace("O.K.\n", "")
-    assert "did not report 'O.K.'" in ram_run.check_session(no_ok, loadbin=True)
+    assert "did not report 'O.K.'" in ram_start.check_session(no_ok, loadbin=True)
     # A failed write next to an O.K. (tan-cli#1610).
     both = clean.replace("O.K.\n", "Writing target memory failed.\nO.K.\n")
-    assert "Writing target memory failed" in ram_run.check_session(both, loadbin=True)
+    assert "Writing target memory failed" in ram_start.check_session(both, loadbin=True)
     # A rejected setpc / go.
     bad_setpc = clean.replace("J-Link>setpc 0x100\n", "J-Link>setpc 0x100\nERROR: no\n")
-    assert "setpc was rejected" in ram_run.check_session(bad_setpc, loadbin=True)
+    assert "setpc was rejected" in ram_start.check_session(bad_setpc, loadbin=True)
     bad_go = clean.replace("J-Link>go\n", "J-Link>go\nCPU could not be started\n")
-    assert "go was rejected" in ram_run.check_session(bad_go, loadbin=True)
+    assert "go was rejected" in ram_start.check_session(bad_go, loadbin=True)
     # The read session needs no echoes.
-    assert ram_run.check_session("Script processing completed.\n", loadbin=False) is None
+    assert ram_start.check_session("Script processing completed.\n", loadbin=False) is None
 
 
 def test_the_attached_core_is_reported_when_jlink_prints_it(tmp_path, monkeypatch):
@@ -1103,7 +1107,8 @@ def test_a_watched_ram_run_samples_in_the_load_session_and_reports_data_watch(tm
     )
     assert rc == 0, (data, issues)
     load = next(x for x in jl.scripts if jl.kind(x) == "load").splitlines()
-    assert load[load.index("go") + 1 :] == ["mem32 0x42002000, 0x1", "Sleep 100", "mem32 0x42002000, 0x1", "exit"]
+    assert load[load.index("go") + 1 :] == [
+        "mem32 0xE000EDF0, 0x1", "mem32 0x42002000, 0x1", "Sleep 100", "mem32 0x42002000, 0x1", "exit"]
     assert [jl.kind(s) for s in jl.scripts] == ["check", "load"]  # no extra session
     assert data["watch"] == [
         {"address": "0x42002000", "words": 1, "index": 0, "elapsedMs": 0, "values": ["0x00000001"]},
@@ -1243,7 +1248,8 @@ def test_the_default_load_script_has_no_sleep_and_waits_before_the_read(tmp_path
     rc, data, _i, _l, _s = _run(tmp_path, ram_console=True, ram_wait=2.5)
     assert rc == 0
     load = _load_lines(jl)
-    assert load[-4:] == ["setpc 0x100", "WReg XPSR 0x01000000", "go", "exit"] and not any(l.startswith("Sleep") for l in load)
+    assert load[-3:] == ["go", "mem32 0xE000EDF0, 0x1", "exit"]
+    assert not any(l.startswith("Sleep") for l in load)
     assert sleeps == [2.5]
     assert data["entries"][0]["ram"]["holdSession"] is False
 
@@ -1257,9 +1263,10 @@ def test_the_hold_load_script_sleeps_after_go_and_the_read_does_not_wait(tmp_pat
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True, ram_wait=2.5)
     assert rc == 0, (data, issues)
     load = _load_lines(jl)
-    assert load[-5:] == ["setpc 0x100", "WReg XPSR 0x01000000", "go", "Sleep 2500", "exit"]
+    assert load[-4:] == ["go", "mem32 0xE000EDF0, 0x1", "Sleep 2500", "exit"]
     assert not any("DEMCR" in l.upper() for l in load)
-    assert not any("0XE000" in l.upper() for l in load[load.index("go"):])  # NVIC clears precede it
+    # Behind `go` nothing writes or halts (alp-sdk#2076).
+    assert {l.split()[0] for l in load[load.index("go"):]} == {"go", "mem32", "Sleep", "exit"}
     assert sleeps == []  # no second wait before the reread
     assert [jl.kind(s) for s in jl.scripts] == ["check", "load", "read"]
     entry = data["entries"][0]
@@ -1300,7 +1307,8 @@ def test_hold_dry_run_shows_the_sleep_script(tmp_path, monkeypatch):
     assert rc == 0 and jl.scripts == []
     entry = data["entries"][0]
     assert entry["ram"]["holdSession"] is True
-    assert entry["plan"]["jlinkScript"][-3:] == ["go", "Sleep 1500", "exit"]
+    assert entry["plan"]["jlinkScript"][-4:] == [
+        "go", "mem32 0xE000EDF0, 0x1", "Sleep 1500", "exit"]
     assert "session close" in _trcena(issues)[0].message
 
 
@@ -1628,6 +1636,7 @@ def test_a_command_tan_sent_without_an_echo_is_a_problem():
     stack = _STACK.format("2000A2C8")
     full = BENCH_GOOD_LOAD.replace("J-Link>w4 0xE000E180", stack + "J-Link>w4 0xE000E180")
     full = full.replace("J-Link>loadbin", _CORE + "J-Link>loadbin").replace("J-Link>go", _XPSR + "J-Link>go")
+    full = with_checks(full, 0x47EC)
     assert ram_load_check.load_problem(full, image) is None
     for line in (*ram_run.takeover_lines(image), ram_run.XPSR_LINE):
         before, _, after = full.partition(f"J-Link>{line}\n")
@@ -1709,13 +1718,47 @@ def test_an_active_exception_is_named_before_another_failed_check(tmp_path, monk
 
 
 def test_the_load_script_is_the_one_the_bench_ran():
-    """The sha256 is that of the script d870ffc40 generates for the blink image. A change
-    here means that the recipe needs a new bench run."""
+    """The sha256 is that of the script d870ffc40 generates for the blink image, before the
+    three reads that prove the start (tan-cli#1703). A change here means that the recipe needs
+    a new bench run."""
     image = ram_run.RamImage(0, 0x47EC, 0x2000A2C8, 0x47ED, 64, None)
     pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR)
     script = ram_run.load_script(pre, "/t/image.bin", image)
-    assert hashlib.sha256(script.encode()).hexdigest() == (
+    dhcsr = "mem32 0xE000EDF0, 0x1\n"
+    script = script.replace(f"Regs\n{dhcsr}go\n{dhcsr}", "go\n", 1)
+    assert "EDF0" not in script and hashlib.sha256(script.encode()).hexdigest() == (
         "9053f6c5c76a2893656c77a5cd9763e48984ce067d0758704dcd93d30458c0ed")
+
+
+@pytest.mark.parametrize("dhcsr,core,words", [
+    ("05110001", "running", None),
+    ("01130003", "halted", "started, then halted"),
+    ("07110001", "reset", "started, then the core was reset"),
+    ("05190001", "locked-up", "started, then the core locked up"),
+])
+def test_an_image_that_does_not_keep_running_warns(tmp_path, monkeypatch, dhcsr, core, words):
+    """tan-cli#1703: a program may halt or reset itself, so the console is still read."""
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace("E000EDF0 = 05110001", f"E000EDF0 = {dhcsr}"))
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    entry = data["entries"][0]
+    assert rc == 0 and entry["ramConsole"]["result"] == "pass"
+    assert entry["ram"]["loaded"] and entry["ram"]["coreAfterStart"] == core
+    warned = [i for i in issues if i.code == "flash.ram-stopped-after-start"]
+    assert f"; {words or 'running'}" in entry["message"] and len(warned) == (words is not None)
+    if words:
+        assert warned[0].severity == "warning" and f"the image was {words}." in warned[0].message
+
+
+def test_a_core_that_stays_halted_fails_the_run(tmp_path, monkeypatch):
+    """J-Link reports no error, and a refusal in new words must not pass for a start."""
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace("E000EDF0 = 05110001", "E000EDF0 = 00130003"))
+    rc, data, issues, _l, _s = _run(tmp_path)
+    ram, message = data["entries"][0]["ram"], data["entries"][0]["message"]
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    assert "the core is still halted after `go` (DHCSR = 0x00130003)" in message
+    assert not {"started", "loaded", "coreAfterStart"} & set(ram)
 
 
 def test_a_failed_write_next_to_an_ok_fails_the_run(tmp_path, monkeypatch):

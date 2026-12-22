@@ -86,7 +86,6 @@ from tan.core.ram_run import (
     CODE_FAILED,
     CONSOLE_SYMBOL,
     RamRunError,
-    check_session,
     decode_console,
     load_script,
     parse_elf,
@@ -94,8 +93,8 @@ from tan.core.ram_run import (
     preamble,
     read_back,
     read_script,
-    start_problem,
 )
+from tan.core.ram_start import CORE_WORDS, check_session, read_start
 from tan.core.ram_load_check import (
     describe_fallbacks,
     exception_problem,
@@ -207,10 +206,14 @@ def _load_problem(report: dict[str, Any], outcome: Any, image: Any) -> str | Non
     """Why the load session failed, or `None`: J-Link's explaining lines with counts, then
     the usual output tail (stderr first), then what is known about the target. The wrapper's
     stderr alone hid the J-Link error, which goes to stdout (tan-cli#1610). Sets `ram.started`
-    when the transcript proves the load and the start, even if the run is then refused."""
+    when the transcript proves the load and the start, even if the run is then refused, and
+    `ram.coreAfterStart` when the core was read (tan-cli#1703)."""
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
-    if start_problem(outcome.stdout) is None:
+    start = read_start(outcome.stdout)
+    if start.problem is None:
         report["ram"]["started"] = True
+        if start.core is not None:
+            report["ram"]["coreAfterStart"] = start.core
     if outcome.success:
         problem = load_problem(outcome.stdout, image, outcome.stderr)
         if not problem:
@@ -260,9 +263,28 @@ def empty_console_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     return message + " The image may not have printed yet (raise --wait) or may have stopped early."
 
 
+def after_start(report: dict[str, Any]) -> str:
+    return CORE_WORDS.get(report["ram"].get("coreAfterStart"), "running")
+
+
+def stopped_warning(entry_id: str, report: dict[str, Any]) -> str | None:
+    """The `flash.ram-stopped-after-start` text when the image did not keep running, else
+    `None` (tan-cli#1703). A program may halt or reset itself, so this is no failure."""
+    ram = report.get("ram") or {}
+    words = CORE_WORDS.get(ram.get("coreAfterStart"))
+    if words is None or not ram.get("loaded"):
+        return None
+    return (f"{entry_id}: the image was {words}. If the program does not do that itself, check "
+            "that the image is built for this board.")
+
+
 def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     """Append the `--ram` warnings of `entry`, failed or not, to `issues`; returns their text."""
     lines: list[str] = []
+    stopped = stopped_warning(entry.id, entry.extra)
+    if stopped:
+        lines.append(stopped)
+        issues.append(Issue("flash.ram-stopped-after-start", "warning", stopped))
     fallbacks = entry.extra.get("jlink", {}).get("resetFallbacks") or {}
     resets = describe_fallbacks(fallbacks)
     if resets:
@@ -619,7 +641,7 @@ def _run_ram_entry(
             )
 
     # ── the console ──
-    message = f"{METHOD}[{entry_id}]: {summary}; running"
+    message = f"{METHOD}[{entry_id}]: {summary}; {after_start(report)}"
     if check_trouble:
         message += (
             "; the core check reported halt/reset trouble (" + ", ".join(check_trouble) + ")"

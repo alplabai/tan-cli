@@ -634,6 +634,32 @@ Two limits follow:
 
 `--confirm` is still required, because the run replaces the running image.
 
+### The values of the core prove the start (tan-cli#1703)
+
+J-Link versions word their answers differently, so tan does not decide from the words whether
+`setpc` and `go` worked. The load session reads three values, and none of the reads halts or
+changes the core:
+
+| Command | When | Must show |
+|---|---|---|
+| `Regs` | after `setpc` | the PC is the entry address |
+| `mem32 0xE000EDF0, 0x1` (DHCSR) | directly before `go` | `S_HALT` (bit 17) is set |
+| `mem32 0xE000EDF0, 0x1` (DHCSR) | directly after `go` | `S_HALT` is clear, or the core ran and stopped |
+
+`S_RETIRE_ST` (bit 24), `S_RESET_ST` (bit 25) and `S_RESTART_ST` (bit 26) are sticky and cleared
+by a read, so after the read before `go` they describe this start only.
+
+* A line that tan does not know is ignored when the values prove the start. Without a value for
+  the PC, or without the DHCSR reads, it means that the start is not proven.
+* A refusal in known words (`error`, `unknown`, `invalid`, `failed`, `could not` and similar) fails
+  the run whatever the values say.
+* `ram.coreAfterStart` has what the core did right after the start: `running`, `halted`, `reset`
+  or `locked-up`. A program may halt or reset itself, so the last three are not a failed load; tan
+  warns with `flash.ram-stopped-after-start` and still reads the console.
+* A core that is still halted and shows no sign that it ran fails the run with `flash.ram-failed`.
+
+These reads were not part of the hardware test above.
+
 ### A failed connect still resets the board (tan-cli#1661)
 
 Every `tan flash --ram` session, the DPIDR preflight included, and every `tan probe` session

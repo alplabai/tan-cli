@@ -46,10 +46,10 @@ from tan.core.ram_run import (
     INHIBIT_CONNECT_RETRIES,
     ap_verdict,
     attached_core,
-    check_session,
     core_check,
     core_check_script,
 )
+from tan.core.ram_start import check_session
 
 T = TypeVar("T")
 
