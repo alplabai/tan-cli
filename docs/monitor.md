@@ -39,12 +39,22 @@ alp-sdk metadata records which one is the application console, so tan lists them
 and does not pick one. **The only USB port need not be the console either:** on
 some E1M-AEN setups the one USB serial adapter is on the service UART
 (SE-UART), and lab instruments also appear as serial ports. Check the line tan
-prints, and pass `--port` when you use `--send` or `--break-uboot` on such a setup.
+prints.
+
+For that reason `--send` (with `--send-after`, `--send-on`, `--send-gap`) and
+`--break-uboot` always need `--port`, even with exactly one port. Without it tan
+opens nothing and prints your command with the `--port` it found. Plain
+`tan monitor`, `--capture`, `--until` and `--reopen-at` use the only port: they
+send no data of their own. In the plain console, only the keys you press are sent.
+
+tan sends no byte when it opens a port, but opening still changes the control
+lines: pyserial switches DTR and RTS on. Some boards and adapters use these lines
+for reset or boot mode. This is the same with and without `--port`.
 
 In JSON, `data.autoSelectedPort` names the port tan chose. It has `device` and
 `description`, plus `usbVidPid` and `usbLocation` when known, like each entry of
-`data.availablePorts`. `tan monitor --format json` without `--capture` or
-`--break-uboot` only lists the ports and never opens one.
+`data.availablePorts`. Without `--port`, `tan monitor --format json` opens a port
+only with `--capture`; otherwise it just lists them.
 
 ## Sending input
 

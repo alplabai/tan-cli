@@ -137,7 +137,17 @@ def list_only_message(port: SerialPort) -> str:
     """`--format json` alone is the port query alp-sdk-vscode runs, so it must
     answer with the list and never open a console."""
     return (
-        "no --port given, and `--format json` without `--capture` or `--break-uboot` only "
+        "no --port given, and `--format json` without `--capture` only "
         f"lists the serial ports:\n  {port.label()}\n"
         f"To open the console, run `tan monitor --port {port.device}`."
+    )
+
+
+def no_write_message(port: SerialPort, command: str) -> str:
+    """The only USB port can be a power supply or a service UART, so `--send`
+    and `--break-uboot` need a port the user named."""
+    return (
+        "no --port given, and tan sends no data to a port it chose itself, because it may "
+        f"not be the board's console:\n  {port.label()}\n"
+        f"If it is the console, run `{command}`."
     )

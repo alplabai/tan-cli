@@ -7,7 +7,8 @@ pyserial's `miniterm`. Port comes from `--port`; baud from `--baud` (default
 
 Without `--port` the command uses the only USB serial port, and names it. With
 none or several it lists what it found and refuses; it never guesses
-(tan-cli#1693, rules in `tan/core/serial_ports.py`). A requested port that does
+(tan-cli#1693, rules in `tan/core/serial_ports.py`). `--send` and
+`--break-uboot` always need `--port`. A requested port that does
 not exist is refused with the same list. `--format json` alone always answers
 with that list, because alp-sdk-vscode uses it to fill its port picker.
 
@@ -67,6 +68,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -79,7 +81,13 @@ import typer
 from tan.core.sdk_discovery import _planner_python
 from tan.core import console_filter as console_filter_mod
 from tan.core import serial_url
-from tan.core.serial_ports import SerialPort, choose_port, list_only_message, no_access_message
+from tan.core.serial_ports import (
+    SerialPort,
+    choose_port,
+    list_only_message,
+    no_access_message,
+    no_write_message,
+)
 from tan.core.subprocess_env import spawn_env
 from tan.envelope import Envelope, Issue, Project, emit
 from tan.exit_codes import ExitCode
@@ -326,12 +334,21 @@ def _access_group(device: str) -> str | None:
         return None
 
 
-def _find_port(list_only: bool) -> tuple[SerialPort, str]:
-    """The port to use without `--port` and the line naming it, or the refusal."""
+def _command_with_port(device: str) -> str:
+    """The user's own command line plus `--port`, ready to paste."""
+    argv = ["tan", *sys.argv[1:], "--port", device]
+    return subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
+
+
+def _find_port(list_only: bool, writes: bool) -> tuple[SerialPort, str]:
+    """The port to use without `--port` and the line naming it, or the refusal.
+    `writes`: the options make tan send data without a key press."""
     ports = [SerialPort(*port) for port in _available_ports()]
     port, message = choose_port(ports)
     if port is None:
         raise _no_port(message, ports)
+    if writes:
+        raise _no_port(no_write_message(port, _command_with_port(port.device)), ports)
     if list_only:
         raise _no_port(list_only_message(port), ports)
     if not _can_open(port.device):
@@ -515,7 +532,10 @@ def _run_on_found_port(
     action_spec: object | None,
 ) -> tuple[dict, list[Issue], ExitCode]:
     """`_run_monitor` on the port tan found itself, which the result then names."""
-    found, line = _find_port(json_mode and capture_opts is None and break_opts is None)
+    found, line = _find_port(
+        list_only=json_mode and capture_opts is None,
+        writes=break_opts is not None or (action_spec is not None and bool(action_spec.sends)),
+    )
     if not json_mode:
         print(f"monitor: {line}", file=sys.stderr)
     chosen = {"autoSelectedPort": found.as_dict()}

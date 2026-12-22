@@ -132,6 +132,63 @@ def test_every_other_case_refuses_and_opens_nothing(host, ports):
         assert f"\n  {port.device}" in text.stderr
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        [*CAPTURE, "--send", "v"],
+        [*CAPTURE, "--send", "v", "--send-after", "1", "--send-gap", "1"],
+        [*CAPTURE, "--send", "v", "--send-on", "Press"],
+        [*CAPTURE, "--break-uboot"],
+        ["--break-uboot", "--non-interactive", "--format", "json"],
+    ],
+)
+def test_scripted_data_needs_a_port_the_user_named(host, monkeypatch, args):
+    opened = host(BOARD)
+    monkeypatch.setattr(sys, "argv", ["tan", "monitor", *args])
+    doc = refusal(runner.invoke(app, args))
+    assert opened == []
+    assert doc["data"]["availablePorts"] == [ENTRY]
+    cause, port, step = doc["issues"][0]["message"].split("\n")
+    assert "tan sends no data to a port it chose itself" in cause
+    assert "/dev/ttyUSB0" in port
+    assert f"`tan monitor {' '.join(args)} --port /dev/ttyUSB0`" in step
+
+
+def test_scripted_data_is_refused_in_text_mode_too(host, monkeypatch):
+    opened = host(BOARD)
+    monkeypatch.setattr(sys, "argv", ["tan", "monitor", "--break-uboot", "--prompt", "=> "])
+    result = runner.invoke(app, ["--break-uboot", "--prompt", "=> "])
+    assert result.exit_code == 1 and opened == []
+    assert "monitor: using" not in result.stderr
+    quoted = '"=> "' if sys.platform == "win32" else "'=> '"
+    assert f"`tan monitor --break-uboot --prompt {quoted} --port /dev/ttyUSB0`" in result.stderr
+
+
+def test_scripted_data_with_several_ports_lists_them(host):
+    opened = host(BOARD, SECOND)
+    doc = refusal(runner.invoke(app, [*CAPTURE, "--send", "v"]))
+    assert opened == [] and "found 2 USB serial ports" in doc["issues"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    "args", [["--until", "never"], ["--reopen-at", "9600", "--on", "STOP"]]
+)
+def test_capture_options_that_only_read_use_the_only_port(host, args):
+    opened = host(BOARD)
+    doc = json.loads(runner.invoke(app, [*CAPTURE, *args]).stdout)
+    assert opened == ["/dev/ttyUSB0"]
+    assert doc["data"]["autoSelectedPort"] == ENTRY
+
+
+def test_scripted_data_goes_to_a_port_the_user_named(host, monkeypatch):
+    opened = host(BOARD)
+    sent = []
+    monkeypatch.setattr(FakePort, "write", lambda self, data: sent.append(data), raising=False)
+    result = runner.invoke(app, ["--port", "/dev/ttyUSB0", *CAPTURE, "--send", "v"])
+    assert result.exit_code == 0, result.output
+    assert opened == ["/dev/ttyUSB0"] and sent == [b"v"]
+
+
 def test_json_alone_still_only_lists_the_ports(host):
     """alp-sdk-vscode fills its port picker from this call, so one port must
     not turn it into a console that never returns."""

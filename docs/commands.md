@@ -21,7 +21,7 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Remove build output | `tan clean` |
 | Generate configuration files | `tan generate` |
 | Check the host setup | `tan doctor` |
-| Start a serial monitor. Without `--port`, tan uses the only USB serial port and names it; with none or several it lists them and stops | `tan monitor`, `tan monitor --port COM7` (see [which port is used](monitor.md#which-port-is-used-without---port-tan-cli1693)) |
+| Start a serial monitor. Without `--port`, tan uses the only USB serial port and names it; with none or several it lists them and stops. `--send` and `--break-uboot` always need `--port` | `tan monitor`, `tan monitor --port COM7` (see [which port is used](monitor.md#which-port-is-used-without---port-tan-cli1693)) |
 | Record the serial console headlessly, with input and baud change | `tan monitor --capture --port rfc2217://gw:4001 --send v --reopen-at 23040 --on STOP` (see [monitor capture](monitor.md)) |
 | Generate debugger settings | `tan debug-config` |
 | List examples and presets | `tan examples`, `tan presets` |
