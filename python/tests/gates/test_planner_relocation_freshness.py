@@ -1520,7 +1520,11 @@ from tests.conftest import sdk_root
 #: Pinned by `tests/planner/test_security_psa_wiring_3217.py` and
 #: `tests/planner/test_system_manifest_enum_size_3215.py`. Planner oracle
 #: re-captured at this commit.
-PINNED_SDK_COMMIT = "023002f0b598abf42b06930542cc3dd4ba719a5b"  # alp-sdk dev -- tan-cli#1650 re-sync
+#:
+#: tan-cli#1688 moved both pins `023002f0b` -> `f35b289ba` (alp-sdk
+#: `v0.19.0-rc2`): no `scripts/alp_orchestrate/` file and no tracked hand-port
+#: source changed in range, so no hash moved.
+PINNED_SDK_COMMIT = "f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0"  # alp-sdk v0.19.0-rc2 -- tan-cli#1688 pin move
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -2641,7 +2645,9 @@ PINNED_HASHES: dict[str, str] = {
 #: (every `HAND_PORT_HASHES` value is unchanged); the pin moves with
 #: `PINNED_SDK_COMMIT`. `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put
 #: (`scripts/strict_loaders.py` unchanged in range).
-HAND_PORT_PINNED_SDK_COMMIT = "023002f0b598abf42b06930542cc3dd4ba719a5b"  # alp-sdk dev -- tan-cli#1650 hand-ports
+#: AUDIT `023002f0b` -> `f35b289ba` (alp-sdk `v0.19.0-rc2`, tan-cli#1688): no
+#: hand-port source moved; `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+HAND_PORT_PINNED_SDK_COMMIT = "f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0"  # alp-sdk v0.19.0-rc2 -- tan-cli#1688 pin move
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
