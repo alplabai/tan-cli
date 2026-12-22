@@ -312,6 +312,14 @@ def test_a_program_may_grow_over_unlisted_bytes_in_its_own_slot_without_a_questi
     assert result.verdict == NOTHING_LOST and "slot" not in result.sentence
 
 
+def test_a_slot_that_holds_another_program_than_the_list_names_is_asked_about():
+    """Written later without a new boot list, or a flash that stopped half way: tan does not
+    know what it would erase."""
+    image = _with_bytes(memory(package(ALP_HE)[0], ALP_HE), HE + 0x20, b"another program")
+    result = _decide((), (updated(ALP_HE),), image=image)
+    assert result.verdict == ASK and "already in use" in result.sentence
+
+
 def test_the_slot_of_a_core_the_board_does_not_start_must_be_read_and_blank():
     """A program in it may be started by the other core, or be waiting for its list entry."""
     new = (DEVICE, updated(ALP_HE), TAN_HP)

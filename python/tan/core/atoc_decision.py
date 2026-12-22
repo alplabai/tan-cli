@@ -109,6 +109,8 @@ def decide(
       check of the chip ID.
     * The boot list was read twice, with an equal result.
     * The window given to `parse_atoc` includes every program the list names.
+    * Nothing resets or writes the board between the read and the write.
+    * The new package and `new_report` come from the same signing run.
     * A failed read is left out of `memory`. It is never filled with zeros: zeros mean unused.
     * `writes` names everything that is erased or written, package included, with the exact
       ranges (not rounded) and the SHA-256 of exactly those bytes.
@@ -405,12 +407,14 @@ def _memory_doubt(case: _Case) -> str | None:
 
 def _own_slot(entry: AtocEntry, case: _Case) -> Span | None:
     """The slot of the entry's core, but only when the program the board starts on that core
-    now lies in it. Then other bytes there are taken for left-overs of older builds and are
-    NOT looked at. Without such a program they can be anything, so the slot is nobody's."""
+    now lies in it, with the signed hash. Then other bytes there are taken for left-overs of
+    older builds and are NOT looked at. Without such a program they can be anything, so the
+    slot is nobody's."""
     slot = case.slots.get(entry.core or "") if entry.type == TYPE_APP else None
     if slot is None or not any(
         e.type == TYPE_APP
         and e.core == entry.core
+        and e.image_matches is True
         and slot[0] <= e.image_address
         and e.image_end <= slot[1]
         for e in case.resident.entries

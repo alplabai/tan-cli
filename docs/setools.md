@@ -444,7 +444,8 @@ The decision is `nothing-lost` only when all of this holds, and `ask` otherwise:
 - tan reads the same names, addresses and size from the new package as its own
   `app-package-map.txt` states, and both lists are made for the same part.
 - The write contains the package and its programs, each with the SHA-256 that the list
-  signs, and nothing outside the MRAM.
+  signs, and nothing outside the MRAM. A program may be left out when the board already
+  holds exactly that program, read from it and with its signed SHA-256.
 - The write, rounded to 16 KiB sectors, erases no program that it does not also write.
   Outside the program's own slot, the `atoc` row and the package the board has now, it
   touches only memory that was read and is `0x00`. `0xFF` counts as used.
@@ -453,8 +454,9 @@ The own slot is `he_slot0` or `hp_slot0`, and only when the program the board st
 that core now is stored in it. **tan does not look at the rest of that slot.** A program may
 grow over bytes there that no list entry names, without a question: the slot belongs to
 that core's application, and left-over bytes of an older build are normal. If you keep other
-data in the slot, tan does not see it. When the board starts nothing from the slot, all of
-the memory the write touches there must be read and blank.
+data in the slot, tan does not see it. When the board starts nothing from the slot, or the
+bytes there are not the program that the list signs (after an interrupted flash, for
+example), all of the memory the write touches there must be read and blank.
 
 The region comes from the SoM metadata (`memory_map` rows `atoc` and `mram_main`,
 `tan/core/atoc_region.py`). Both rows and the new package must end at the same address.
