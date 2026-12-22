@@ -645,9 +645,15 @@ changes the core:
 
 | Command | When | Must show |
 |---|---|---|
-| `Regs` | after `setpc` | the PC is the entry address |
+| `Regs` | after `setpc` | the PC is the entry address: J-Link accepted the new PC |
 | `mem32 0xE000EDF0, 0x1` (DHCSR) | directly before `go` | `S_HALT` (bit 17) is set |
 | `mem32 0xE000EDF0, 0x1` (DHCSR) | directly after `go` | `S_HALT` is clear, or the core ran and stopped |
+
+`Regs` shows what J-Link will write, not what the core has. J-Link holds the new PC back until `go`, so
+a read of the core's own PC before `go` still gives the old one. tan does not look at that.
+
+A core with `S_HALT` clear is `running` only when `S_LOCKUP` (bit 19) is clear too; `S_SLEEP` (bit 18) may
+be set. The read is directly after `go`: a core that locks up later is still reported as `running`.
 
 `S_RETIRE_ST` (bit 24), `S_RESET_ST` (bit 25) and `S_RESTART_ST` (bit 26) are sticky and cleared
 by a read, so after the read before `go` they describe this start only.
@@ -661,7 +667,8 @@ by a read, so after the read before `go` they describe this start only.
   warns with `flash.ram-stopped-after-start` and still reads the console.
 * A core that is still halted and shows no sign that it ran fails the run with `flash.ram-failed`.
 
-These reads were not part of the hardware test above.
+These reads were not part of the hardware test above. They were recorded with J-Link V10.16 on an
+E1M-AEN803, for a good start and for a breakpoint at the entry.
 
 ### A failed connect still resets the board (tan-cli#1661)
 

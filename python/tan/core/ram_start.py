@@ -4,14 +4,14 @@
 The core decides, not the words of J-Link: a new J-Link version may word a refusal
 differently or print a harmless extra line. `ram_run.load_script` therefore reads values:
 
-* `Regs` after `setpc`: the PC must be the image's entry. J-Link may answer this from its own
-  copy of the registers. The copy still shows whether J-Link took the command, and DHCSR shows
-  what the core did. Reading the PC out of the core (DCRSR/DCRDR) would need a write to a debug
-  register behind J-Link's back, which SEGGER's Commander manual does not describe.
+* `Regs` after `setpc`: the PC must be the image's entry. It means that J-Link accepted the new
+  PC, no more. J-Link holds it back until `go`: before that the core's own register (DCRSR/DCRDR)
+  still has the old PC (recorded with V10.16), so tan does not read or demand it.
 * DHCSR directly before `go`: S_HALT must be set. S_RETIRE_ST (an instruction completed),
   S_RESET_ST and S_RESTART_ST (the core left the halt) are sticky and cleared by a read, so
   this read also clears what they still say about the time before the halt.
-* DHCSR directly after `go`: S_HALT clear means that the core runs. S_HALT set with
+* DHCSR directly after `go`: S_HALT and S_LOCKUP clear means that the core runs; it may sleep
+  (S_SLEEP). A core that locks up later is not seen here. S_HALT set with
   S_RETIRE_ST or S_RESTART_ST means that it ran and halted again, which a program may do. J-Link
   can read DHCSR itself in between; then these two are gone and the start counts as not proven.
 
@@ -30,9 +30,10 @@ _COMPLETED = "Script processing completed."
 #: What J-Link prints after a command that worked. V10.16: `OK` after `halt` and `go`, `OK
 #: (returned: 0)` after `exec`; V9.74 prints nothing there. Both name the memory map after `go`.
 _WORKED = re.compile(r"OK(?: \(returned: 0\))?|Memory map '.*' is active")
+#: `Syntax: SetPC <addr>` is recorded (V10.16) for an argument that is no address.
 _REFUSED = re.compile(
-    r"\b(?:error|unknown|invalid|illegal|refused|failed|could not|cannot|not ok)\b|^OK \(returned: ",
-    re.IGNORECASE)
+    r"\b(?:error|unknown|invalid|illegal|refused|failed|could not|cannot|not ok)\b"
+    r"|^(?:OK \(returned|Syntax): ", re.IGNORECASE)
 _PC = re.compile(r"^PC = ([0-9A-Fa-f]{8})\b")
 _DHCSR = 0xE000EDF0
 _C_DEBUGEN, _S_HALT, _S_LOCKUP = 1 << 0, 1 << 17, 1 << 19
@@ -99,7 +100,8 @@ def read_start(transcript: str) -> Start:
     at = {word: _index(answers, word) for word in ("loadbin", "setpc", "go")}
     missing = [word for word, i in at.items() if i is None]
     if missing:
-        return Start(
+        refused = missing == ["go"] and _rejected("setpc", _odd(answers[at["setpc"]][1]))
+        return Start(refused or
             "cannot confirm the load: the J-Link transcript has no echo of "
             + ", ".join(missing) + " (expected `J-Link>loadbin ...`, `J-Link>setpc ...`, `J-Link>go`)"
         )
@@ -159,7 +161,7 @@ def _setpc_problem(answers: list[_Answer]) -> str | None:
     entry = int(sent[1], 16)
     if pc & ~1 == entry & ~1:
         return None
-    return (f"`setpc` did not work: the PC is 0x{pc:08X} and not the entry 0x{entry:08X}"
+    return (f"`setpc` did not work: J-Link shows the PC 0x{pc:08X} and not the entry 0x{entry:08X}"
             f"{_said(odd)}")
 
 

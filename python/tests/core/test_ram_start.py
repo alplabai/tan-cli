@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1703: the values of the core decide whether `setpc` and `go` worked, not the words
-J-Link prints. Recorded: the load sessions of J-Link V9.74 and V10.16. The answers to the start
-checks are SYNTHETIC (`ram_start_transcripts`) until sessions with them are recorded."""
+J-Link prints. Recorded: the load sessions of J-Link V9.74 and V10.16, and with the start checks
+those of V10.16 (`ram-*.txt`). The other answers to the start checks are SYNTHETIC
+(`ram_start_transcripts`)."""
 from __future__ import annotations
 
 import re
@@ -14,15 +15,16 @@ from tan.core.ram_load_check import load_problem, target_state
 from tan.core.ram_start import read_start, start_problem
 from tests.core.ram_start_transcripts import HALTED, RUNNING, with_checks
 
-RECORDED = {
-    v: (Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts" / v
-        / "flash-ram.txt").read_text(encoding="utf-8") for v in ("V9.74", "V10.16")}
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts"
+RECORDED = {v: (FIXTURES / v / "flash-ram.txt").read_text(encoding="utf-8")
+            for v in ("V9.74", "V10.16")}
 VERSIONS = pytest.mark.parametrize("version", RECORDED)
 ENTRY = 0x6ED8
 IMAGE = SimpleNamespace(base=0x0, entry=ENTRY, initial_sp=0x20009320, reset_vector=0x6ED9)
 SETPC, GO = f"J-Link>setpc 0x{ENTRY:X}\n", "J-Link>go\n"
 NEW_WORDS = "The core state changed.\n"
 S_RETIRE_ST, S_RESTART_ST, S_RESET_ST, S_LOCKUP = 1 << 24, 1 << 26, 1 << 25, 1 << 19
+S_SLEEP = 1 << 18
 
 
 def good(version, **kw):
@@ -55,8 +57,8 @@ def test_a_refusal_of_setpc_with_new_words_is_no_success(version):
     """The PC still has another value, or it could not be read."""
     out = good(version, pc=0x0ED2).replace(SETPC, SETPC + NEW_WORDS)
     assert start_problem(out) == (
-        "`setpc` did not work: the PC is 0x00000ED2 and not the entry 0x00006ED8. J-Link said: "
-        "The core state changed.")
+        "`setpc` did not work: J-Link shows the PC 0x00000ED2 and not the entry 0x00006ED8. "
+        "J-Link said: The core state changed.")
     out = good(version, pc=None).replace(SETPC, SETPC + NEW_WORDS)
     assert start_problem(out) == (
         "the start is not proven: after `setpc` J-Link printed `The core state changed.`, which "
@@ -127,6 +129,53 @@ def test_every_start_check_must_be_in_the_session(version):
     for cut, name in ((cuts[0], "`Regs` after `setpc`"),
                       (tail.partition(GO)[2].partition("J-Link>exit")[0], "after `go`")):
         assert name in load_problem(head + setpc + tail.replace(cut, "", 1), IMAGE)
+
+
+# ── recorded with the start checks (V10.16, `ramcon` image on the M55-HE) ───
+
+RAMCON = SimpleNamespace(base=0x0, entry=0x6FC8, initial_sp=0x2000A0F0, reset_vector=0x6FC9)
+
+
+def recorded(name, version="V10.16"):
+    return (FIXTURES / version / f"{name}.txt").read_text(encoding="utf-8")
+
+
+def test_a_recorded_start_is_proven():
+    out = recorded("ram-start")
+    assert (read_start(out).problem, read_start(out).core) == (None, "running")
+    assert load_problem(out, RAMCON) is None
+
+
+def test_the_old_pc_in_the_core_before_go_is_no_refusal():
+    """J-Link holds the new PC back until `go`: the core's own register (DCRDR) still has the
+    old one, `Regs` has the entry. The start worked."""
+    out = recorded("ram-start-core-pc")
+    before = out.partition(GO)[0]
+    assert "E000EDF8 = 000071DE" in before and "PC = 00006FC8" in before.partition("J-Link>setpc")[2]
+    assert (read_start(out).problem, read_start(out).core) == (None, "running")
+    assert load_problem(out, RAMCON) is None
+
+
+def test_a_recorded_breakpoint_at_the_entry_is_started_then_halted():
+    """The recording waits 200 ms between `go` and the read, tan's script does not."""
+    out = recorded("ram-start-halted").replace("J-Link>Sleep 200\nSleep(200 ms)\n", "")
+    assert "E000EDF0 = 04130003" in out
+    assert (read_start(out).problem, read_start(out).core) == (None, "halted")
+
+
+def test_a_recorded_refusal_of_setpc_is_named():
+    """`-ExitOnError 1` ends the script there, so there is no `go`."""
+    assert start_problem(recorded("ram-setpc-refused")) == (
+        "setpc was rejected: Syntax: SetPC <addr>")
+
+
+@VERSIONS
+@pytest.mark.parametrize("sleeps", [0, S_SLEEP])
+def test_only_a_core_that_is_not_locked_up_counts_as_running(version, sleeps):
+    """S_HALT is clear in all of them. A sleeping core runs."""
+    running = good(version, after=0x01110001 | sleeps)
+    locked = good(version, after=0x01110001 | S_LOCKUP | sleeps)
+    assert (read_start(running).core, read_start(locked).core) == ("running", "locked-up")
 
 
 def test_a_dump_of_another_command_is_not_taken_for_the_check():

@@ -55,7 +55,8 @@ SCENARIOS = {
         **_POWERED, "dpidr": "0x4C013477", "attached": None, "core_error": True,
         "connect_error": "Could not connect to the target",
         "reset_fallback": "Attach to CPU failed. Executing connect under reset."},
-    "flash-ram": {**_POWERED, "dpidr": "0x4C013477", "reached_target": True},
+    **{name: {**_POWERED, "dpidr": "0x4C013477", "reached_target": True} for name in (
+        "flash-ram", "ram-start", "ram-start-core-pc", "ram-start-halted", "ram-setpc-refused")},
     "crash-open": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
     "crash-flash-ram": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
     "identify": {**NOTHING_FAILED, "probe_opened": True, "dpidr": "0x4C013477", "completed": True},
