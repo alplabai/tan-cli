@@ -36,11 +36,30 @@ def _alive(pid: int) -> bool:
         kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
         kernel32.CloseHandle(handle)
         return code.value == 259  # STILL_ACTIVE
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
+    # A process that has ended stays in the list ("Z") until its parent collects it. For a J-Link
+    # whose wrapper is gone that is PID 1, at a time that neither tan nor the test controls.
+    if LINUX:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        state = stat.rpartition(")")[2].split()[0]
+    else:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                               text=True, timeout=30).stdout.strip()
+    return bool(state) and state[0] not in "ZX"
+
+
+@posix
+@can_wait
+def test_an_ended_process_that_nobody_collected_is_not_alive():
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    assert _alive(child.pid)
+    child.kill()
+    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # it has ended and is still listed
+    os.kill(child.pid, 0)
+    assert not _alive(child.pid)
+    child.communicate()
 
 
 def _gone(pids, wait_s=8.0) -> bool:
