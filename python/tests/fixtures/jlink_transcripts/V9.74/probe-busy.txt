@@ -1,0 +1,25 @@
+SEGGER J-Link Commander V9.74 (Compiled Sep  2 2026 12:35:07)
+DLL version V9.74, compiled Sep  2 2026 12:34:24
+
+
+J-Link Command File read successfully.
+Processing script file...
+J-Link>exec DisableAutoUpdateFW
+J-Link>sleep 10000
+Sleep(10000)
+J-Link>si SWD
+J-Link connection not established yet but required for command.
+Connecting to J-Link ...FAILED: Cannot connect to the probe/programmer.
+J-Link>speed 4000
+J-Link connection not established yet but required for command.
+Connecting to J-Link ...FAILED: Cannot connect to the probe/programmer.
+J-Link>SWDSelect
+J-Link connection not established yet but required for command.
+Connecting to J-Link ...FAILED: Cannot connect to the probe/programmer.
+J-Link>SWDReadDP 0
+J-Link connection not established yet but required for command.
+Connecting to J-Link ...FAILED: Cannot connect to the probe/programmer.
+J-Link>exit
+
+Script processing completed.
+

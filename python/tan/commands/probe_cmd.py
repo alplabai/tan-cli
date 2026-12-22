@@ -256,7 +256,7 @@ def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attac
         run.issues.append(Issue(
             "probe.connect-under-reset", "warning",
             f"the {label} session's CPU attach failed and J-Link fell back to connect under "
-            f"reset, which can pulse nRESET: {marker!r}"))
+            f"reset, which pulses nRESET and so resets the board: {marker!r}"))
     return res
 
 

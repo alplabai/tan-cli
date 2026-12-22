@@ -4131,7 +4131,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`, `dump`, `regs`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which can pulse nRESET. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`, `dump`, `regs`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which pulses nRESET and so resets the board. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.halt-failed",

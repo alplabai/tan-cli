@@ -30,16 +30,18 @@ PROMPT = "J-Link>"
 #: `OK (returned: 0)` or its failing form, below the `exec` it belongs to.
 _EXEC_RESULT = re.compile(
     r"^(J-Link>exec [^\n]*\n)\s*[A-Za-z ]+\(returned:? *-?\d+\)[ \t]*(?:\r?\n|\Z)", re.M | re.I)
-#: Everything between `exec DisableAutoUpdateFW` and the next command or the probe's opening.
+#: Everything between `exec DisableAutoUpdateFW` and the next command, the probe's opening or
+#: the end of the script. J-Link prints the answer to a command before it echoes the next one.
 _FW_BLOCK_ANSWER = re.compile(
-    r"^J-Link>exec DisableAutoUpdateFW[ \t]*\r?\n(.*?)(?=^J-Link>|^Connecting |\Z)",
+    r"^J-Link>exec DisableAutoUpdateFW[ \t]*\r?\n"
+    r"(.*?)(?=^J-Link>|^Connecting |^Script processing completed|\Z)",
     re.M | re.I | re.S)
-#: The only answers that count as a refusal. SEGGER's pages on Command Strings and on J-Link
-#: Commander describe the command but not its answer; recorded are no line (V9.74) and
-#: `OK (returned: 0)` (V10.16). Another number is reported as a doubt (`_DOUBTFUL`), and any
-#: other line without a number is ignored.
+#: The only answers that count as a refusal. Recorded for a rejected `exec` (V9.74, V10.16, exit
+#: code 0): `ERROR: Command not found.` right below its echo; for an accepted one no line (V9.74)
+#: or `OK (returned: 0)` (V10.16). The other forms are precautions, not recorded. Another number
+#: is reported as a doubt (`_DOUBTFUL`), and any other line without a number is ignored.
 _REFUSED = re.compile(
-    r"^[ \t]*(FAILED\b.*|Unknown command\b.*|.*\(returned:? *-0*[1-9]\d*\).*)$", re.M)
+    r"^[ \t]*(ERROR:.*|FAILED\b.*|Unknown command\b.*|.*\(returned:? *-0*[1-9]\d*\).*)$", re.M)
 #: tan does not know what such an answer means (`OK (returned: 1)`), so it warns and goes on.
 _DOUBTFUL = re.compile(r"^[ \t]*(.*\(returned:? *-?0*[1-9]\d*\).*)$", re.M | re.I)
 _COMPLETED = re.compile(r"Script processing completed", re.I)
@@ -58,11 +60,15 @@ _PROBE_GONE = re.compile(
     r"(?:emulator|J-Link)(?: connection)? (?:was )?lost", re.I)
 #: One failed try to open the probe. J-Link may try again, so it means nothing once the probe
 #: was opened and the script ran to its end.
-_NOT_OPENED = re.compile(r"Cannot connect to J-Link\b|Could not open J-Link", re.I)
+_NOT_OPENED = re.compile(
+    r"Cannot connect to J-Link\b|Could not open J-Link|"
+    r"^Connecting to J-Link\b.*FAILED[ \t]*$", re.I | re.M)  # recorded for a wrong serial
 #: J-Link's own list has no probe at all.
 _NO_EMULATOR = re.compile(r"No emulators? connected", re.I)
-#: NOT PROVEN: a guess, tan has no recording of a probe that another program holds.
-_PROBE_BUSY = re.compile(r"^(?!J-Link>).*\b(?:J-Link|emulator|probe)\b.*\bin use\b", re.I | re.M)
+#: Recorded while another program (OpenOCD) held the probe's USB interface; exit code 0. Two
+#: J-Link programs of one user share the probe, and nothing in the output shows it.
+_PROBE_BUSY = re.compile(
+    r"^Connecting to J-Link\b.*FAILED: Cannot connect to the probe/programmer", re.M)
 
 # -- the target --
 #: A message at the start of its line: the words inside a path or a command do not count.
@@ -94,7 +100,8 @@ _MEM32_LINE = re.compile(r"^([0-9A-Fa-f]{8}) = ((?:[0-9A-Fa-f]{8}(?:\s+|$))+)$")
 
 #: What J-Link prints when the halt did not land (looked for only in the `halt` command's
 #: own output, `halt_output`).
-HALT_FAILURES = ("CPU could not be halted", "Failed to halt CPU", "CPU is not halted")
+HALT_FAILURES = ("CPU could not be halted", "Failed to halt CPU", "Failed to halt core",
+                 "CPU is not halted")
 #: `NAME = value` pairs of the register dump; `value` ends at a space, comma or colon.
 _PAIR = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*(?:\([A-Za-z0-9]+\))?)\s*=\s*([^\s,:]+)")
 _HEX = re.compile(r"[0-9A-Fa-f]{1,8}")
@@ -219,7 +226,8 @@ class JlinkFacts:
     attached: dict[str, Any] | None
     #: J-Link ran the script to its end
     completed: bool
-    #: J-Link's line for a connect-under-reset fallback, which can pulse nRESET
+    #: J-Link's line for a connect-under-reset fallback, which resets the board (recorded, also
+    #: with `InhibitConnectRetries = 1`)
     reset_fallback: str | None
     #: J-Link's words for a probe it could not open or that it lost
     probe_refusal: str | None

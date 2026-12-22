@@ -305,7 +305,8 @@ class JlinkRunner:
     def _where_is_it(self, outcome: Outcome) -> tuple[Outcome, str | None]:
         """The outcome when J-Link did not open the probe, after a look at the USB list. Only a
         probe that is not listed any more is `probe-lost`."""
-        if self.guard is None or outcome not in (Outcome.PROBE_LOST, Outcome.PROBE_NOT_OPENED):
+        if self.guard is None or outcome not in (
+                Outcome.PROBE_LOST, Outcome.PROBE_NOT_OPENED, Outcome.PROBE_BUSY):
             return outcome, None
         change = _usb_change(self.guard)
         if change is not None and change.outcome is Outcome.PROBE_LOST:

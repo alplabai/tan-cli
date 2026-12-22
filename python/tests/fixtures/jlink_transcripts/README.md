@@ -20,9 +20,12 @@ Recorded on an E1M-AEN803 (M55-HE) with a J-Link V13. Older V9.74 recordings are
 | `identify` | `tan probe identify`: the `dpidr` session | to do | to do |
 | `attach` | `tan probe identify --attach --core m55_he`: the `attach` session | to do | to do |
 | `halt` | `tan probe regs --core m55_he`: the `regs` session | to do | to do |
-| `no-power` | `tan probe identify` with the board switched off | to do | to do |
+| `no-power` | `tan probe identify` with the board switched off | yes | yes |
+| `unknown-exec` | `exec` with an unknown command and with bad values | yes | yes |
+| `probe-busy` | DP-level read while OpenOCD holds the probe's USB interface | yes | yes |
+| `wrong-serial` | DP-level read, `SelectEmuBySN` with a serial number that is not there | yes | yes |
 
-Also to do: a probe that another program holds. tan's wording for it (`probe-busy`) is a guess.
+J-Link ended with exit code 0 in the last four, too.
 
 Copy the standard output of J-Link, or the text below `## stdout` of the session from the file in
 `data.transcriptPath`. Replace every digit of the probe serial number by `0`, and remove host names,

@@ -90,7 +90,9 @@ def test_the_command_limit_leaves_room_for_a_longer_session():
     (("No emulators connected.\n", "", 1), {}, Outcome.PROBE_LOST),
     (("Cannot connect to J-Link.\n", "", 1), {"probe_seen": False}, Outcome.NO_PROBE),
     (("S/N: 1\nCannot connect to J-Link.\n", "", 1), {}, Outcome.FAILED),  # it was opened
-    (("The J-Link is in use.\n", "", 1), {}, Outcome.PROBE_BUSY),  # synthetic wording
+    (("Connecting to J-Link ...FAILED: Cannot connect to the probe/programmer.\n", "", 0),
+     {"problem": "x"}, Outcome.PROBE_BUSY),
+    (("Connecting to J-Link ...FAILED\n", "", 0), {"problem": "x"}, Outcome.PROBE_NOT_OPENED),
     (("VTref=0.000V\nCannot connect to target.\n", "", 1), {}, Outcome.NO_TARGET_POWER),
     (("VTref=1.780V\nCannot connect to target.\n", "", 1), {}, Outcome.CORE_UNREACHABLE),
     (("", "", 1), {}, Outcome.FAILED),
@@ -102,8 +104,8 @@ def test_classify(args, kw, outcome):
 @pytest.mark.parametrize("ending", [
     {"returncode": 0}, {"returncode": 139}, {"returncode": -1, "timed_out": True}])
 def test_a_refused_firmware_block_stops_everything(ending):
-    """SYNTHETIC: no J-Link that refuses the command was recorded."""
-    text = PRE_TARGET_CRASH.replace("AutoUpdateFW\n", "AutoUpdateFW\nFAILED (returned: -1)\n")
+    """SYNTHETIC: the recorded answer to an unknown `exec`, below this one."""
+    text = PRE_TARGET_CRASH.replace("AutoUpdateFW\n", "AutoUpdateFW\nERROR: Command not found.\n")
     outcome = js.classify(text, "", **ending)
     assert outcome is Outcome.FIRMWARE_BLOCK_FAILED
     assert js.next_step(Kind.IDENTIFY, outcome, 1) is Step.STOP

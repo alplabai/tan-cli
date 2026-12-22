@@ -481,7 +481,7 @@ def _timed_out(result: SessionResult) -> str:
 
 def no_power(facts: JlinkFacts) -> str:
     return (f"The probe works, but the board has no power (target voltage {facts.volts:.1f} V). "
-            "Switch the board on and run the command again.")
+            "Switch the board on, check the debug cable and run the command again.")
 
 
 def out_of_time(limit_s: float) -> str:
@@ -505,9 +505,8 @@ SENTENCES = {
                           "written. Check which board is connected and run the command again.",
     Cause.PROBE_CHANGED: "J-Link does not use the probe that tan checked. Check which board is "
                          "connected and run the command again.",
-    # NOT PROVEN: there is no recording of a busy probe yet (see `jlink_output._PROBE_BUSY`).
-    Cause.PROBE_BUSY: "Another program seems to use the J-Link probe. Close it, for example a "
-                      "debugger or a second tan, and run the command again.",
+    Cause.PROBE_BUSY: "Another program seems to use the J-Link probe. Close it, for example "
+                      "OpenOCD or another debugger, and run the command again.",
     Cause.CORE_UNREACHABLE: "The probe works, but it cannot connect to the core. Check the debug "
                             "cable, reset the board and run the command again.",
     Cause.WRONG_CHIP: "The chip that answered is not the expected one. Choose the right board with "
@@ -529,6 +528,10 @@ def explain(cause: Cause, result: SessionResult) -> str:
                 "Check which board is connected before you run the command again.")
     if cause is Cause.NO_TARGET_POWER:
         return no_power(result.facts)
+    if cause is Cause.CORE_UNREACHABLE and any(f.reset_fallback for f in result.seen):
+        return ("The probe works, but it cannot connect to the core, and J-Link reset the board "
+                "while it tried. Check the debug cable and the selected core, then run the command "
+                "again.")
     if cause is Cause.FIRMWARE_BLOCK_FAILED:
         return (f"J-Link refused `{SCRIPT_PREAMBLE.strip()}` ({result.problem}), so it could "
                 "change the firmware of the probe. Install another J-Link version, or name one "

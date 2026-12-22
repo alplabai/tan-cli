@@ -61,7 +61,12 @@ SCENARIOS = {
     "identify": {**NOTHING_FAILED, "probe_opened": True, "dpidr": "0x4C013477", "completed": True},
     "attach": {**NOTHING_FAILED, "probe_opened": True, "dpidr": "0x4C013477", "completed": True},
     "halt": {**NOTHING_FAILED, "dpidr": "0x4C013477", "completed": True, "reached_target": True},
-    "no-power": {"probe_opened": True, "dpidr": None},
+    "no-power": {**_OPENED, "volts": 0.0, "dpidr": None, "completed": True},
+    "unknown-exec": {**_POWERED, "dpidr": None},
+    "probe-busy": {"probe_busy": True, "probe_error": True, "probe_opened": False, "volts": None,
+                   "completed": True, "firmware_block_error": None},
+    "wrong-serial": {"probe_busy": False, "probe_error": True, "probe_opened": False,
+                     "volts": None, "completed": True, "firmware_block_error": None},
 }
 
 
@@ -131,7 +136,8 @@ def test_the_new_wording_changes_neither_the_core_nor_the_registers():
     ("Note: updates are not checked, no error.\n", None), ("The update failed before.\n", None),
 ])
 def test_a_refused_firmware_block_is_seen(answer, error):
-    """SYNTHETIC: only the empty answer (V9.74) and `OK (returned: 0)` (V10.16) are recorded."""
+    """SYNTHETIC. Recorded are the empty answer (V9.74), `OK (returned: 0)` (V10.16) and, for
+    another command, `ERROR: ...`."""
     text = f"J-Link>exec DisableAutoUpdateFW\n{answer}J-Link>si SWD\n"
     assert jo.read(text).firmware_block_error == error
 
@@ -186,9 +192,34 @@ def test_no_core_is_a_problem():  # SYNTHETIC: the second one, connect under res
     assert jo.session_problem(jo.read(missing + "AP[0]: Core found\n")) is None
 
 
-def test_a_busy_probe():  # SYNTHETIC: tan has no recording of a busy probe yet
-    assert jo.read("The J-Link is already in use.\n").probe_busy
-    assert not jo.read("S/N: 1\nThe J-Link is already in use.\n").probe_busy
+def test_a_busy_probe():
+    line = "Connecting to J-Link ...FAILED: Cannot connect to the probe/programmer.\n"
+    assert jo.read(line).probe_busy and not jo.read("S/N: 1\n" + line).probe_busy
+    assert not jo.read("Connecting to J-Link ...FAILED\n").probe_busy
+
+
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
+@pytest.mark.parametrize("command", [
+    "TanNoSuchCommand", "TanNoSuchCommand = 1", "CORESIGHT_SetIndexAHBAPToUse = notanumber",
+    "CORESIGHT_AddAP = Index=0 Type=NO-SUCH-AP Addr=xyz"])
+def test_a_recorded_refusal_counts_only_below_the_firmware_block(version, command):
+    """The recordings accept `DisableAutoUpdateFW` and reject four later commands. With the name
+    of a rejected one replaced by it, the line below is its answer."""
+    text = (FIXTURES / "jlink_transcripts" / version / "unknown-exec.txt").read_text(
+        encoding="utf-8")
+    assert jo.read(text).firmware_block_error is None
+    error = jo.read(text.replace(f"exec {command}\n", "exec DisableAutoUpdateFW\n"))
+    assert error.firmware_block_error.startswith("ERROR: ") and error.firmware_block_doubt is None
+
+
+@pytest.mark.parametrize("more", [
+    "", "ERROR: Failed to halt core(s): 'Connect' was not previously called on specified core(s)\n"])
+def test_a_recorded_core_that_cannot_be_halted(more):
+    """V9.74 and, with one more line, V10.16. The recorded script sent `h`, tan sends `halt`."""
+    stars = "**************************\n"
+    text = f"J-Link>halt\n\n{stars}WARNING: CPU could not be halted\n{stars}\n{more}"
+    assert jo.halt_failure(text + "J-Link>mem32 0xE000EDF0 1\nE000EDF0 = 00110003 \n")
+    assert not more or jo.halt_failure(f"J-Link>halt\n{more}")
 
 
 def test_only_the_result_line_of_an_exec_is_ignored():

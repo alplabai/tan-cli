@@ -102,26 +102,37 @@ def test_a_program_that_cannot_start_is_not_called_missing(bench, command):
     assert len(bench.sent) == 1
 
 
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
 @pytest.mark.parametrize("command", ["reset", "identify"])
-def test_a_busy_probe(bench, command):
-    """NOT PROVEN: the J-Link line is made up, a busy probe is still to be recorded."""
-    bench.answers = [Spawned("The J-Link is already in use.\n", returncode=1)]
+def test_a_recorded_busy_probe(bench, command, version):
+    """OpenOCD held the USB interface; J-Link ended with exit code 0."""
+    bench.answers = [recorded(version, "probe-busy")]
     rc, data, issues = bench.run(command)
     assert rc == 1 and data["connection"]["cause"] == "probe-busy" and len(bench.sessions()) == 1
     assert error(issues).message == (
-        "Another program seems to use the J-Link probe. Close it, for example a debugger or a "
-        "second tan, and run the command again.")
+        "Another program seems to use the J-Link probe. Close it, for example OpenOCD or another "
+        "debugger, and run the command again.")
     assert error(issues).code != "probe.jlink-crashed"
 
 
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
 @pytest.mark.parametrize("command", ["reset", "identify"])
-def test_a_refused_firmware_block_stops_before_the_session(bench, command):
-    bench.listings = [Spawned("J-Link>exec DisableAutoUpdateFW\nFAILED (returned: -1)\n"
+def test_a_recorded_probe_that_does_not_open_is_not_a_missing_chip(bench, command, version):
+    """`Connecting to J-Link ...FAILED` without a reason: the script named a wrong serial."""
+    bench.answers = [recorded(version, "wrong-serial")]
+    rc, data, _i = bench.run(command)
+    assert rc == 1 and data["connection"]["cause"] == "probe-not-opened"
+
+
+@pytest.mark.parametrize("answer", ["ERROR: Command not found.", "FAILED (returned: -1)"])
+@pytest.mark.parametrize("command", ["reset", "identify"])
+def test_a_refused_firmware_block_stops_before_the_session(bench, command, answer):
+    bench.listings = [Spawned(f"J-Link>exec DisableAutoUpdateFW\n{answer}\n"
                               + LISTING.stdout, returncode=0)]
     rc, data, issues = bench.run(command)
     assert rc == 1 and data["connection"]["cause"] == "firmware-block-failed"
     assert bench.sessions() == [] and error(issues).message == (
-        "J-Link refused `exec DisableAutoUpdateFW` (FAILED (returned: -1)), so it could change the "
+        f"J-Link refused `exec DisableAutoUpdateFW` ({answer}), so it could change the "
         "firmware of the probe. Install another J-Link version, or name one with --jlink.")
 
 
@@ -221,24 +232,36 @@ def test_a_reset_of_a_board_without_power_fails(bench):
     rc, data, issues = bench.run("reset")
     assert rc == 1 and data["connection"]["cause"] == "no-target-power"
     assert error(issues).message == (
-        "The probe works, but the board has no power (target voltage 0.0 V). Switch the board on "
-        "and run the command again.")
+        "The probe works, but the board has no power (target voltage 0.0 V). Switch the board on, "
+        "check the debug cable and run the command again.")
+
+
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
+@pytest.mark.parametrize("command", ["identify", "identify --attach", "reset"])
+def test_a_recorded_board_without_power(bench, command, version):
+    """J-Link ends well (exit 0). The measured voltage decides, not the words beside it."""
+    bench.answers = [recorded(version, "no-power")]
+    rc, data, issues = bench.run(command)
+    assert rc == 1 and data["connection"]["cause"] == "no-target-power"
+    assert len(bench.sessions()) == 1 and error(issues).message == (
+        "The probe works, but the board has no power (target voltage 0.0 V). Switch the board on, "
+        "check the debug cable and run the command again.")
 
 
 @pytest.mark.parametrize("version", ["V9.74", "V10.16"])
 @pytest.mark.parametrize("command", ["identify --attach", "read 0x80010000"])
 def test_a_recorded_failed_connect_runs_once(bench, command, version):
-    """The recordings select no probe. The connect under reset in them can reset the board."""
+    """The recordings select no probe. The connect under reset in them reset the board."""
     bench.answers = [recorded(version, "connect-wrong-ap")]
     if "--attach" in command:
         bench.answers.insert(0, DP_OK)
     rc, data, issues = bench.run(command)
     assert rc == 1 and sum("connect" in s.split() for s in bench.sessions()) == 1
     assert data["connection"]["cause"] == "core-unreachable"
-    assert "probe.connect-under-reset" in [i.code for i in issues]
-    assert error(issues).message == (
-        "The probe works, but it cannot connect to the core. Check the debug cable, reset the "
-        "board and run the command again.")
+    [note] = [i for i in issues if i.code == "probe.connect-under-reset"]
+    assert "resets the board" in note.message and error(issues).message == (
+        "The probe works, but it cannot connect to the core, and J-Link reset the board while it "
+        "tried. Check the debug cable and the selected core, then run the command again.")
 
 
 @pytest.mark.parametrize("ending", [{"returncode": 139}, {"timed_out": True}])

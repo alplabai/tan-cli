@@ -611,7 +611,8 @@ def test_a_board_without_power_is_named(env, monkeypatch):
     rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env))
     assert rc == 1 and codes(issues) == ["probe.dpidr-unread"]
     assert issues[0].message == ("The probe works, but the board has no power (target voltage "
-                                 "0.0 V). Switch the board on and run the command again.")
+                                 "0.0 V). Switch the board on, check the debug cable and run the "
+                                 "command again.")
     assert data["connection"]["cause"] == "no-target-power"
 
 
