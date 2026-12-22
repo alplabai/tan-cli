@@ -1,0 +1,16 @@
+SPDX-License-Identifier: Apache-2.0
+
+PROVENANCE — python/tests/fixtures/jlink_ram_load_m55_he_v1016.txt
+==================================================================
+
+Captured on : 2026-12-22
+Target      : E1M-AEN803, M55-HE (Alif Ensemble E8)
+Tool        : SEGGER J-Link Commander V10.16 (DLL V10.16), J-Link firmware V13
+Command     : the load session of `tan flash --ram --core m55_he` (AP pinned to
+              APAddr 0x00300000)
+Issue       : tan-cli#1695
+
+The file is JLinkExe's stdout with these edits: the probe serial number is
+zeroed, the uptime is a placeholder, the image path is `/work/smoke-image.bin`,
+and the test bench wrapper's own first line is dropped. The register and memory
+values are the real ones.
