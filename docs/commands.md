@@ -290,6 +290,30 @@ resolved against the directory you run `tan` in, not against each other:
 uses `./alp-sdk`. Paths written inside `board.yaml` (such as
 `cores.<id>.app`) resolve against the project directory.
 
+`tan build` records the selected alp-sdk in the build directory's CMake cache, as
+the last entry of `EXTRA_ZEPHYR_MODULES`. Running `cmake <build-dir>` by hand
+afterwards keeps that SDK, for every sysbuild image, even when the west workspace
+holds another alp-sdk checkout. Building again with another `--sdk-root` replaces it.
+
+To add your own Zephyr modules, set `EXTRA_ZEPHYR_MODULES` in the environment or pass
+`tan build -D "EXTRA_ZEPHYR_MODULES=/path/one;/path/two"`. The older spelling
+`ZEPHYR_EXTRA_MODULES` works in both places too. tan combines them into the one
+recorded list. The SDK selected for the build is always last, so it wins over any
+other alp-sdk in your lists; use `--sdk-root` to build with a different one. The
+one exception is a `--plan-from` plan that sets its own list without that SDK: the
+plan's list is kept as written.
+
+If your application's `CMakeLists.txt` adds a module, use
+`list(APPEND ZEPHYR_EXTRA_MODULES ...)` before `find_package(Zephyr)`. Do not set
+the cache variable `EXTRA_ZEPHYR_MODULES` there: tan has already set it, so a plain
+`set(... CACHE ...)` has no effect, and one with `FORCE` replaces the recorded list,
+including the SDK.
+
+Every `tan build` writes this list again. A value set by hand with
+`cmake -DEXTRA_ZEPHYR_MODULES=...` or `cmake -DZEPHYR_EXTRA_MODULES=...` lasts only
+until the next `tan build`. If a shell that runs `cmake` by hand exports either
+variable naming a different alp-sdk, Zephyr uses that one.
+
 `tan sdk list`, `tan sdk current` and `tan sdk remove <version|path>` work
 today (`remove` refuses the active or pinned install, or a path outside the
 cache root, unless `--force`). `tan sdk install` and

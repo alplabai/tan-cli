@@ -138,6 +138,7 @@ from tan.core.tool_lookup import ToolResolution, resolve_tool
 from tan.core.venv import west_program, west_workspace_dir, with_venv_on_path
 from tan.core.west_workspace_refusal import workspace_unresolved_refusal
 from tan.core.zephyr_env import zephyr_env_overrides
+from tan.core.zephyr_modules_pin import pin_extra_modules
 from tan.envelope import Issue
 from tan.commands.build.link_stale import insert_after_separator, stale_itcm_overlay_reset
 
@@ -1573,6 +1574,8 @@ def execute_slices(
         # `-D`, so a later `-DEXTRA_DTC_OVERLAY_FILE` (the plan's own, or a
         # user's) is applied after the unset and can never be erased by it.
         spawn_args = insert_after_separator(spawn_args, stale_overlay_args)
+        if is_west and sl.backend == "zephyr":  # tan-cli#1656: keep the SDK on a re-configure
+            spawn_args, env = pin_extra_modules(spawn_args, env, sdk_root_path)
 
         # tan-cli#336: watch the slice's own stdout for west's literal
         # "could not find a workspace" message so a failure carrying it can
