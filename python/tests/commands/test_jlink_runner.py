@@ -179,6 +179,97 @@ def test_the_whole_command_has_one_time_limit(tmp_path, monkeypatch):
     assert res.cause is Cause.TIMED_OUT
 
 
+def test_a_long_dump_is_not_started_with_too_little_time(tmp_path, monkeypatch):
+    """90 s are left. A read fits; a dump that works for 120 s would be stopped half way."""
+    stub = Stub(monkeypatch, [OK])
+    runner = _runner(tmp_path)
+    assert runner.run(jr.Job(Kind.READ, "a", "a\n")).ok
+    stub.clock += 810.0
+    late = runner.run(jr.Job(Kind.READ, "dump", "dump\n", work_s=120.0))
+    assert late.refused and late.cause is Cause.TIMED_OUT and "total time limit" in late.message()
+    assert runner.run(jr.Job(Kind.READ, "b", "b\n")).ok and stub.scripts() == ["a\n", "b\n"]
+
+
+# ── after tan stopped a J-Link ──────────────────────────────────────────────
+
+
+class Usb:
+    """A USB list on the time that `_sleep` spends: the probe is there except in `gone`."""
+
+    def __init__(self, monkeypatch, stub, gone=(0.0, 0.0)):
+        self.stub, self.gone, self.killed_at = stub, gone, None
+        self.starts: list[float] = []
+        spawn = jr.spawn
+        monkeypatch.setattr(jr, "_sleep", self._sleep)
+
+        def timed(*args, **kw):
+            self.starts.append(stub.clock)
+            out = spawn(*args, **kw)
+            if self.killed_at is None and (out.timed_out or out.killed):
+                self.killed_at = stub.clock
+            return out
+
+        monkeypatch.setattr(jr, "spawn", timed)
+
+    def _sleep(self, seconds):
+        self.stub.waits.append(seconds)
+        self.stub.clock += seconds
+
+    def __call__(self):
+        after = None if self.killed_at is None else self.stub.clock - self.killed_at
+        away = after is not None and self.gone[0] <= after < self.gone[1]
+        return [] if away else [PROBE]
+
+    def next_start(self):
+        """Seconds from the stop to the next J-Link start."""
+        return next(t for t in self.starts if t > self.killed_at) - self.killed_at
+
+
+LEFT_BEHIND = Spawned("", returncode=3, killed=True)
+
+
+@pytest.mark.parametrize("cut", [TIMEOUT, LEFT_BEHIND])
+@pytest.mark.parametrize("gone,earliest,latest", [
+    ((0.0, 0.0), 3.0, 6.0), ((2.7, 4.2), 7.2, 8.0), ((0.5, 2.5), 5.5, 6.5)])
+def test_the_next_session_waits_for_the_probe(
+        tmp_path, monkeypatch, cut, gone, earliest, latest):
+    """Recorded: the probe left USB up to about 3 s after the stop, for 1 to 2 s."""
+    stub = Stub(monkeypatch, [cut, OK])
+    usb = Usb(monkeypatch, stub, gone)
+    runner = _runner(tmp_path, _guard(usb))
+    runner.run(jr.Job(Kind.READ, "a", "a\n"))
+    assert runner.run(jr.Job(Kind.READ, "b", "b\n")).ok
+    assert earliest <= usb.next_start() <= latest
+
+
+def test_a_probe_that_does_not_come_back_is_lost(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [TIMEOUT, OK])
+    usb = Usb(monkeypatch, stub, (1.0, 1e9))
+    runner = _runner(tmp_path, _guard(usb))
+    runner.run(jr.Job(Kind.READ, "a", "a\n"))
+    began, sent = stub.clock, len(stub.sent)
+    res = runner.run(jr.Job(Kind.READ, "b", "b\n"))
+    assert res.cause is Cause.PROBE_LOST and len(stub.sent) == sent
+    assert stub.clock - began <= 25.0
+
+
+def test_where_usb_cannot_be_read_the_wait_is_fixed(tmp_path, monkeypatch):
+    stub = Stub(monkeypatch, [TIMEOUT, OK])
+    runner = _runner(tmp_path, _unpinned())
+    runner.run(jr.Job(Kind.READ, "a", "a\n"))
+    assert stub.waits == []
+    assert runner.run(jr.Job(Kind.READ, "b", "b\n")).ok and stub.waits == [6.0]
+    assert runner.run(jr.Job(Kind.READ, "c", "c\n")).ok and stub.waits == [6.0]
+
+
+def test_a_failure_after_a_clean_up_says_what_it_can_do(tmp_path, monkeypatch):
+    """A wrapper that started J-Link in the background and ended."""
+    Stub(monkeypatch, [Spawned("", returncode=0, killed=True)])
+    res = _runner(tmp_path).run(jr.Job(Kind.READ, "x", "x\n", check=lambda _f: "not finished"))
+    assert not res.ok and res.problem == (
+        "not finished; tan stopped what was left of J-Link. The board may have been reset.")
+
+
 def test_prepare_runs_before_every_attempt(tmp_path, monkeypatch):
     Stub(monkeypatch, [BEFORE, OK])
     calls = []

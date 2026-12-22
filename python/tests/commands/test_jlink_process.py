@@ -97,6 +97,7 @@ def test_a_timeout_stops_the_whole_process_tree(wrapper):
     start = time.monotonic()
     out = jp.run_process(wrapper("wait"), sys.executable, 5)
     assert out.timed_out and out.stopped and not out.success and time.monotonic() - start < 60
+    assert out.killed
     assert "timed out after 5s and was killed" in out.stderr
     assert "Connecting to J-Link" in out.stdout  # what it had printed is kept
     assert _gone(wrapper.started())
@@ -109,8 +110,15 @@ def test_a_j_link_left_behind_by_its_wrapper_is_stopped(wrapper, ending, returnc
     """The wrapper dies or gives up while J-Link still runs: a repeat would meet it."""
     out = jp.run_process(wrapper(ending, "detach"), sys.executable, 30)
     pids = wrapper.started()
-    assert out.returncode == returncode and not out.timed_out and out.stopped
+    assert out.returncode == returncode and not out.timed_out and out.stopped and out.killed
     assert not _alive(pids[1])  # already when `run_process` returns
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_j_link_that_ended_by_itself_was_not_stopped(code):
+    out = jp.run_process([sys.executable, "-c", f"raise SystemExit({code})"], sys.executable, 30)
+    assert out.returncode == code and out.stopped
+    assert out.killed is False or not out.certain  # without a full look tan stops the group
 
 
 @posix

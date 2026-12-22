@@ -124,6 +124,9 @@ class Job:
     #: the SW-DP ID the board must show, for the "never repeat on a wrong chip" rule
     expected_dpidr: str | None = None
     timeout_s: float | None = None
+    #: how long J-Link itself may work when nothing is wrong (a large dump). It is not started
+    #: with less time than that left, because `COMMAND_LIMIT_S` would stop it half way.
+    work_s: float = 0.0
     #: runs before every attempt (clear what an earlier attempt left on the host)
     prepare: Callable[[], None] | None = None
     #: runs once before the first attempt: is it the expected board? Needed for a write.
@@ -185,11 +188,17 @@ class JlinkRunner:
     wrapped: bool = False
     #: a J-Link of this run may still run, so nothing else is started
     survivor: bool = False
+    #: tan stopped a J-Link of this run, and since then it did not wait for the probe
+    unsettled: bool = False
+    #: tan stopped a J-Link of this run at some time
+    killed: bool = False
     #: the first answer to `exec DisableAutoUpdateFW` in this run that tan does not know
     firmware_doubt: str | None = None
     #: the total time limit of the command and when it ends (`js.command_limit_s`)
     limit_s: float = 0.0
     started: float | None = None
+    #: the time the job in hand needs at least
+    need_s: float = js.MIN_START_S
 
     def connection(self) -> dict[str, Any]:
         """The envelope's `data.connection`."""
@@ -205,8 +214,8 @@ class JlinkRunner:
         return self.started + self.limit_s - _clock() if self.started is not None else 0.0
 
     def _too_late(self) -> bool:
-        """Too little time is left for another start (`js.MIN_START_S`)."""
-        return self._left() < js.MIN_START_S
+        """Too little time is left for the job (`js.MIN_START_S`, `Job.work_s`)."""
+        return self._left() < self.need_s
 
     def run(self, job: Job) -> js.SessionResult:
         """The session, with the repeats its kind allows."""
@@ -221,7 +230,7 @@ class JlinkRunner:
         if job.identify is not None and not job.identify():
             return self._result(job, Outcome.NOT_IDENTIFIED, Cause.NOT_IDENTIFIED, tally,
                                 refused=True)
-        tries = 0
+        self.need_s, tries = js.MIN_START_S + job.work_s, 0
         while True:
             tries += 1
             if job.prepare is not None:
@@ -265,10 +274,13 @@ class JlinkRunner:
         matched = reads and job.read_back()
         if reads and not matched:
             outcome, problem = Outcome.FAILED, "the memory does not have the written content"
+        elif outcome is Outcome.FAILED and out.killed:
+            problem = f"{problem}; tan stopped what was left of J-Link. {js.MAY_BE_RESET}"
         return step, self._result(
             job, outcome, js.cause_of(outcome, identity), tally, problem=problem, words=words,
             returncode=out.returncode, stopped=out.stopped, certain=out.certain,
-            limit_s=out.limit_s, missing=tuple(missing), read_back=matched and not missing)
+            killed=out.killed, limit_s=out.limit_s, missing=tuple(missing),
+            read_back=matched and not missing)
 
     def _spawn(
         self, label: str, script: str, kind: Kind, limit_s: float, options: Sequence[str] = ()
@@ -291,6 +303,8 @@ class JlinkRunner:
             raise
         out.limit_s, self.survivor = limit_s, self.survivor or not out.stopped
         self.firmware_doubt = self.firmware_doubt or read(out.text).firmware_block_doubt
+        self.unsettled = out.timed_out or out.killed
+        self.killed = self.killed or self.unsettled
         self._log(label, script, out)
         return out
 
@@ -328,7 +342,8 @@ class JlinkRunner:
         return self._result(
             job, check.outcome, js.cause_of(check.outcome), tally, refused=True,
             problem=check.problem, words=check.words, returncode=self.attempts[-1].returncode,
-            stopped=check.out.stopped, certain=check.out.certain, limit_s=check.out.limit_s)
+            stopped=check.out.stopped, certain=check.out.certain, killed=check.out.killed,
+            limit_s=check.out.limit_s)
 
     def _result(
         self, job: Job, outcome: Outcome, cause: Cause | None, tally: _Tally, *,
@@ -349,10 +364,12 @@ class JlinkRunner:
         only, so it follows the `identify` policy whatever the session does."""
         guard, tries = self.guard, 0
         if guard is None:
+            self._recover()
             return self._blocked(label, 1)
         guard.tripped = guard.tripped_code = None
         while True:
             tries += 1
+            self._recover()
             check = self._blocked(label, tries) or self._check_probe(label, tries)
             step = js.next_step(Kind.IDENTIFY, check.outcome, tries, stopped=check.out.stopped)
             if step is Step.DONE and self.survivor:  # the listing itself left one behind
@@ -362,7 +379,26 @@ class JlinkRunner:
             if step is Step.STOP or self._too_late():
                 guard.tripped, guard.tripped_code = check.words or check.problem, check.code
                 return check
+            if self.killed and check.outcome in (Outcome.PROBE_LOST, Outcome.PROBE_NOT_OPENED):
+                self.unsettled = True  # it restarts only now
             _sleep(js.RETRY_DELAY_S)
+
+    def _recover(self) -> None:
+        """After tan stopped a J-Link: wait until the probe is on USB and stays there. The probe
+        can restart some seconds later (`js.STABLE_POLLS`), and a session that starts before
+        that fails. The probe check that follows reports a probe that did not come back."""
+        if not self.unsettled or self.survivor or self._too_late():
+            return
+        self.unsettled = False
+        if self.guard is None or not self.guard.snapshot:  # tan does not see it on USB
+            _sleep(js.BLIND_WAIT_S)
+            return
+        there = 0
+        for _ in range(js.RECOVERY_POLLS):
+            there = there + 1 if _usb_change(self.guard) is None else 0
+            if there >= js.STABLE_POLLS:
+                return
+            _sleep(js.RECOVERY_POLL_S)
 
     def _blocked(self, label: str, n: int) -> _Check | None:
         """The refusal while a J-Link of this run may still hold the probe."""

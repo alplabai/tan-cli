@@ -88,11 +88,15 @@ class WindowsJob:
             self._handle, _BASIC_ACCOUNTING, ctypes.byref(info), ctypes.sizeof(info), None)
         return info.active if ok else None
 
+    def busy(self) -> bool:
+        """Whether a process of the job may still run."""
+        return self._active() != 0
+
     def stop(self, grace_s: float) -> bool:
         """End every process in the job; whether Windows says that none is left."""
         self._dll.TerminateJobObject(self._handle, 1)
         end = time.monotonic() + grace_s
-        while self._active() != 0:
+        while self.busy():
             if time.monotonic() >= end:
                 return False
             time.sleep(0.02)

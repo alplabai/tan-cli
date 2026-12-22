@@ -173,6 +173,9 @@ def _result(kind, outcome, text="", tries=1, **kw):
 @pytest.mark.parametrize("outcome", [o for o in Outcome if js.cause_of(o)])
 def test_every_cause_has_a_cause_and_a_next_step(outcome):
     text = _result(Kind.READ, outcome, "VTref=0.100V\n").message()
+    if outcome is Outcome.TIMED_OUT:  # tan stopped J-Link, and says what that can do
+        assert f" {js.MAY_BE_RESET} " in text
+        text = text.replace(f" {js.MAY_BE_RESET}", "")
     assert len(text.split(". ")) == 2 and text.endswith(".") and "\n" not in text
 
 
@@ -210,9 +213,21 @@ def test_only_a_proven_stop_is_called_one():
     assert "and tan stopped it." in _result(Kind.READ, Outcome.TIMED_OUT).message()
     unsure = _result(Kind.READ, Outcome.TIMED_OUT, certain=False).message()
     assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure
-    assert js.interrupted(Kind.READ, True, True) == "tan was interrupted and stopped J-Link."
+    assert js.interrupted(Kind.READ, True, True) == (
+        "tan was interrupted and stopped J-Link. The board may have been reset.")
     assert "whether a J-Link still runs" in js.interrupted(Kind.READ, True, False)
     assert "could not stop all of it" in js.interrupted(Kind.READ, False, True)
+
+
+def test_a_stopped_j_link_may_have_reset_the_board():
+    """Recorded: the probe can restart then, and the board reboots."""
+    for kw in ({}, {"certain": False}, {"stopped": False}):
+        assert js.MAY_BE_RESET in _result(Kind.READ, Outcome.TIMED_OUT, **kw).message()
+    assert js.MAY_BE_RESET in _result(Kind.READ, AFTER, killed=True).message()
+    assert js.MAY_BE_RESET not in _result(Kind.READ, AFTER).message()  # it ended by itself
+    assert js.MAY_BE_RESET in _result(Kind.MRAM_WRITE, Outcome.TIMED_OUT).message()
+    assert js.MAY_BE_RESET not in _result(Kind.RESET, Outcome.TIMED_OUT).message()  # a pulse
+    assert js.MAY_BE_RESET in _result(Kind.RESET, Outcome.TIMED_OUT, refused=True).message()
 
 
 def test_a_windows_crash_is_named_in_hex():
@@ -251,7 +266,8 @@ def test_every_repeat_is_reported():
     text = _rows((check, Kind.IDENTIFY, 1, Outcome.TIMED_OUT, -1),
                  (check, Kind.IDENTIFY, 2, Outcome.OK, 0), ("read", read, 1, Outcome.OK, 0))
     assert text == ("JLinkExe timed out in the probe check before the read session, so tan ran the "
-                    "same script again (2 tries in all)")
+                    "same script again (2 tries in all); tan stopped J-Link after its time limit, "
+                    "so the board may have been reset")
     assert "started J-Link 3 times in the read session" in _rows(
         ok, ("read", read, 1, Outcome.OK, 0, 3))
     assert "every try crashed (exit 7)" in _rows(ok, ("read", read, 1, AFTER, 7))

@@ -42,6 +42,8 @@ class Spawned:
     #: tan can see every process that belongs to this start, so `stopped` is proven (Linux,
     #: and Windows with a job object)
     certain: bool = True
+    #: tan stopped J-Link, or a part of it that was left behind
+    killed: bool = False
     #: the system's reason when J-Link was not started
     error: str | None = None
     limit_s: float = 0.0
@@ -210,6 +212,7 @@ class _Run:
         self.proc, self.job, self.tree = proc, job, tree
         self.output = _Output(proc)
         self.certain = pt.SEES_ALL if os.name != "nt" else job is not None
+        self.killed = False
 
     def wait(self, timeout: float) -> Spawned:
         if not self._exited(timeout):
@@ -243,14 +246,18 @@ class _Run:
         """After the first process has ended: is everything gone? A wrapper can leave J-Link
         behind when it crashes or gives up, and also when it exits 0."""
         if os.name == "nt":
-            quiet = self.proc.returncode == 0 and self.output.closed(_SETTLE_S)
-            return quiet or self.stop()
+            if self.proc.returncode == 0 and self.output.closed(_SETTLE_S):
+                return True
+            left = self.job is None or self.job.busy()
+            stopped, self.killed = self.stop(), left
+            return stopped
         if self.tree.ended(_SETTLE_S) and self.output.closed(_SETTLE_S):
             return self.tree.reap(_KILL_GRACE_S)
         return self.stop()
 
     def stop(self) -> bool:
         """Stop all of it. An output that stays open is held by a program that still runs."""
+        self.killed = True
         gone = kill_tree(self)
         return self.output.closed(_KILL_GRACE_S) and gone
 
@@ -258,7 +265,8 @@ class _Run:
         out, err = self.output.texts()
         code = self.proc.poll()
         return Spawned(out, f"{err.rstrip()}\n{note}".lstrip() if note else err,
-                       -1 if code is None else code, stopped=stopped, certain=self.certain)
+                       -1 if code is None else code, stopped=stopped, certain=self.certain,
+                       killed=self.killed)
 
 
 def kill_tree(run: _Run) -> bool:

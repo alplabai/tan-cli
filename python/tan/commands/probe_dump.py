@@ -64,6 +64,7 @@ def _dump_into(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
     res = pc.session(
         run, "dump", script, options=pd.dump_options(run.options),
         timeout_s=pd.dump_timeout_s(req.length, speed, fc._FLASH_TIMEOUT_S),
+        work_s=pd.dump_timeout_s(req.length, speed, 0.0),
         prepare=lambda: fc._unlink(staged),  # never publish what a crashed try left behind
     )
     if not res.ok:

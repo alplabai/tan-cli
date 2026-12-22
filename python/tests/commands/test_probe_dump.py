@@ -231,6 +231,16 @@ def test_a_large_dump_gets_a_longer_time_limit(env, monkeypatch):
     assert pd.dump_timeout_s(pd.MAX_BYTES, 1000, 900.0) == pytest.approx(2147.48, abs=0.01)
 
 
+def test_a_dump_says_how_long_it_works(env, monkeypatch):
+    """tan-cli#1693: J-Link is not started when the command has less time left than that."""
+    DumpJlink(monkeypatch)
+    jobs, run = [], jlink_runner.JlinkRunner.run
+    monkeypatch.setattr(jlink_runner.JlinkRunner, "run",
+                        lambda self, job: jobs.append(job) or run(self, job))
+    _dump(env)
+    assert jobs[-1].label == "dump" and jobs[-1].work_s == pd.dump_timeout_s(SECTOR, 4000, 0.0) > 0
+
+
 def test_the_cli_takes_out_and_force(env, monkeypatch):
     DumpJlink(monkeypatch)
     (env / "slot0.bin").write_bytes(b"old")

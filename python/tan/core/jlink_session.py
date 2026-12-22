@@ -134,6 +134,15 @@ COMMAND_LIMIT_S = 900.0
 #: With less than this left nothing is started: a wrapper needs up to 50 s, and a reset pulse
 #: must not be stopped half way.
 MIN_START_S = 60.0
+#: After tan stopped a J-Link, nothing is started until the probe has been on USB for
+#: `STABLE_POLLS` looks in a row, and at most `RECOVERY_POLLS` looks are taken. Recorded: a J-Link
+#: stopped while it read memory made the probe restart in 3 of 4 cases. It left USB up to about
+#: 3 s later, for 1 to 2 s, and the slowest recovery took 5.5 s.
+RECOVERY_POLL_S = 0.25
+STABLE_POLLS = 13
+RECOVERY_POLLS = 40
+#: The wait where tan cannot see the probe on USB.
+BLIND_WAIT_S = 6.0
 
 
 def time_limit_s(kind: Kind) -> float:
@@ -358,6 +367,8 @@ class SessionResult:
     #: `stopped` rests on a complete look; without one a program that left J-Link's process
     #: group could still run
     certain: bool = True
+    #: tan stopped J-Link, or a part of it that was left behind
+    killed: bool = False
     #: what the output of a session that changes the board does not show (`unproven`)
     missing: tuple[str, ...] = ()
     write_state: str | None = None
@@ -444,6 +455,14 @@ MAYBE_IN_RESET = ("The board may still be held in reset, so run `tan reset` agai
 _SURVIVOR = ("tan could not stop all of it, so it may still hold the probe. End the J-Link "
              "process, then run the command again.")
 _MAY_RUN = "tan cannot tell on this system whether a J-Link still runs"
+#: Recorded: the probe can restart when J-Link is stopped, and then the board reboots.
+MAY_BE_RESET = "The board may have been reset."
+
+
+def _with_reset(text: str, result: SessionResult) -> str:
+    """For the pulse of `tan reset` the words of `_after_change` say more."""
+    pulse = result.kind is Kind.RESET and not result.refused
+    return text if pulse else f"{text} {MAY_BE_RESET}"
 
 
 def _survivor(result: SessionResult) -> str:
@@ -456,27 +475,28 @@ def interrupted(kind: Kind, stopped: bool, certain: bool) -> str:
     """What is said when Ctrl-C or a signal ended tan while J-Link ran."""
     how = ("and stopped J-Link." if stopped and certain else f"and {_MAY_RUN}." if stopped
            else f"and {_SURVIVOR}")
-    return f"tan was interrupted {how}" + (f" {MAYBE_IN_RESET}" if kind is Kind.RESET else "")
+    return f"tan was interrupted {how} {MAYBE_IN_RESET if kind is Kind.RESET else MAY_BE_RESET}"
 
 
 def _crashed(result: SessionResult) -> str:
     code = f" ({exit_text(result.returncode)})" if result.returncode is not None else ""
     if not result.stopped:
-        return f"The J-Link program crashed{code} and {_survivor(result)}"
+        return _with_reset(f"The J-Link program crashed{code} and {_survivor(result)}", result)
     advice = version_advice(result.facts.version)
     after = _after_change(result) or (
         f"{advice}." if advice else
         "Run the command again, and update the J-Link software if it keeps crashing.")
-    return f"The J-Link program crashed{code}{_tries(result)}. {after}"
+    text = f"The J-Link program crashed{code}{_tries(result)}."
+    return f"{_with_reset(text, result) if result.killed else text} {after}"
 
 
 def _timed_out(result: SessionResult) -> str:
     late = f"The J-Link program did not finish within {result.limit_s:.0f} s"
     if not result.stopped:
-        return f"{late} and {_survivor(result)}"
+        return _with_reset(f"{late} and {_survivor(result)}", result)
     after = _after_change(result) or "Unplug the probe, plug it in and run the command again."
     ended = "tan stopped it" if result.certain else _MAY_RUN
-    return f"{late}{_tries(result)} and {ended}. {after}"
+    return f"{_with_reset(f'{late}{_tries(result)} and {ended}.', result)} {after}"
 
 
 def no_power(facts: JlinkFacts) -> str:
@@ -569,6 +589,8 @@ def _own_repeats(name: str, tries: Sequence[Attempt]) -> list[str]:
                          f"({len(ran)} tries in all)")
         elif first.starts:
             notes.append(f"JLinkExe {how} {_in(name)}, so tan checked USB again")
+    if any(t.outcome is Outcome.TIMED_OUT for t in ran if t is not tries[-1]):
+        notes.append("tan stopped J-Link after its time limit, so the board may have been reset")
     return notes
 
 
