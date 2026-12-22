@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """`tan probe boot-list` (tan-cli#1696): which programs an E1M-AEN board starts, read from the
-boot list (ATOC) in its MRAM. Nothing is written, halted or reset.
+boot list (ATOC) in its MRAM. It can restart a board whose M55 cores are off: tan sends no
+write, halt or reset, but J-Link can reset the board when it finds no core.
 
 Three J-Link sessions: the chip ID without a CPU attach, so that another board is refused
 before any `connect`; the 16-byte trailer; the package and the trailer again. The last two
@@ -171,7 +172,7 @@ def _package(run: pc._Run, region: AtocRegion, first: bytes, staged: str) -> Ato
         return _read_failed(problem or f"J-Link could not read the memory from {hex_addr(address)} on")
     if not br.same_list(first, data, br.trailer_bytes(last)):
         return Issue("probe.read-failed", "error", report.CHANGED)
-    return report.judge(parse_atoc(data, address, region))
+    return report.judge(parse_atoc(data, address, region), data, address)
 
 
 def _show(run: pc._Run, region: AtocRegion, table: AtocTable) -> pc._Result:
@@ -182,10 +183,9 @@ def _show(run: pc._Run, region: AtocRegion, table: AtocTable) -> pc._Result:
     if table.state == OK:
         return pc._finish(run, ExitCode.SUCCESS, entries + report.ok_lines(table))
     message = report.bad_list_message(table, region)
-    if table.state == DAMAGED:
-        issue = Issue("probe.boot-list-damaged", "error", message)
-        head = [f"probe boot-list: {message}", *(["The list has these entries:"] if entries else [])]
-        return pc._finish(run, ExitCode.RUNTIME_FAILURE, head + entries, issue)
-    if table.state == UNKNOWN_FORMAT:
-        return pc._stop(run, Issue("probe.boot-list-unknown-format", "error", message))
-    return pc._stop(run, Issue("probe.read-failed", "error", message))
+    if table.state not in (DAMAGED, UNKNOWN_FORMAT):
+        return pc._stop(run, Issue("probe.read-failed", "error", message))
+    issue = (Issue("probe.boot-list-damaged", "error", message) if table.state == DAMAGED
+             else Issue("probe.boot-list-unknown-format", "error", message))
+    head = [f"probe boot-list: {message}", *(["The list has these entries:"] if entries else [])]
+    return pc._finish(run, ExitCode.RUNTIME_FAILURE, head + entries, issue)

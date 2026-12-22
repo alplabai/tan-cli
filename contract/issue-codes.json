@@ -4243,7 +4243,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_boot_list.py",
-      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` read the boot list (ATOC) without an error, and its bytes contradict each other: no valid trailer, a wrong checksum, overlapping entries, an entry whose key certificates differ from the other entries (`entries[].keyCertificates` `different`) or whose stored bytes do not have the signed SHA-256 (`entries[].imageCheck` `mismatch`). `data.bootList.state` is `damaged`, the detail is in `reason`. Not a failed read, which is `probe.read-failed`. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` read the boot list (ATOC) without an error, and its bytes contradict each other: no valid trailer (also a blank one with other bytes before it), a wrong checksum, overlapping entries, an entry with a certificate whose signature is not valid or with certificates that do not belong together (`entries[].signature` `invalid`), or an entry whose stored bytes do not have the signed SHA-256 (`entries[].imageCheck` `mismatch`). Entries signed with different valid keys are not damage. `data.bootList.state` is `damaged`, the detail is in `reason`. Not a failed read, which is `probe.read-failed`. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.boot-list-unknown-format",
@@ -4251,7 +4251,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_boot_list.py",
-      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` read a boot list with a value or a layout tan has not seen (`data.bootList.state` `unknown-format`). The board can be fine; a newer tan may be needed, and reading again does not help. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` read a boot list with a value or a layout tan has not seen (`data.bootList.state` `unknown-format`), also a certificate with an unknown header (`entries[].signature` `not-checked`). The board can be fine; a newer tan may be needed, and reading again does not help. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.out-exists",

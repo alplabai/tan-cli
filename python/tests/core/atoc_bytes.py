@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Synthetic boot-list (ATOC) packages for the tests: made-up programs and zeroed keys and
-signatures in the layout `tan.core.atoc_table` decodes. No vendor output is in here."""
+"""Synthetic boot-list (ATOC) packages for the tests: made-up programs in the layout
+`tan.core.atoc_table` decodes, signed with the invented keys of `atoc_signing`. No vendor
+output is in here."""
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +12,7 @@ from dataclasses import dataclass, replace
 from tan.core.atoc_decision import PlannedWrite
 from tan.core.atoc_region import AtocRegion
 from tan.core.setools_scratch import AtocReport
+from tests.core.atoc_signing import public, sign
 
 #: A small invented MRAM: 256 KiB, the last 32 KiB set aside for the list.
 REGION = AtocRegion(0x80000000, 0x80038000, 0x80040000)
@@ -38,7 +40,8 @@ class Prog:
     digest: bytes | None = None
     size_digits: int | None = None
     pad: bytes = bytes(4)
-    key: bytes = b""
+    key: bytes = b""  # another value: signed with other keys
+    broken_link: bool = False  # the key certificates name another next key, rightly signed
 
 
 DEVICE = Prog(b"DEVICE", 0x0F, b"device configuration " * 9, kind=3, version=0x00050000)
@@ -47,14 +50,19 @@ ALP_HP = Prog(b"ALP-HP", 0x42, b"program two " * 50, address=HP)
 
 
 def _certificates(p: Prog, flash: int) -> bytes:
-    key = struct.pack("<4s3I", b"ckBS", 0x10000, 0x20, 0) + p.key
-    key = key.ljust(0x80, b"\0") + bytes(384)
+    chain = b""
+    for number in range(p.key_certs):
+        key = struct.pack("<4s3I", b"ckBS", 0x10000, 0x72, 1) + public(p.key, number) + bytes(4)
+        key += hashlib.sha256(public(p.key, number + 1) + bytes(p.broken_link)).digest()
+        chain += key + sign(key, p.key, number)
     length = len(p.image) if p.stated_length is None else p.stated_length
     digits = int(str(length), 16) if p.size_digits is None else p.size_digits
-    body = struct.pack("<4s3I", p.content_magic, 0x10000, 0x77, p.record_count << 16)
+    flags = p.record_count << 16 | (0x10F if p.load == 0xFFFFFFFF else 0x22F)
+    body = struct.pack("<4s3I", p.content_magic, 0x10000, 0x77, flags) + public(p.key, p.key_certs)
     body = body.ljust(0x1B0, b"\0") + (p.digest or hashlib.sha256(p.image).digest())
     body += struct.pack("<3I", p.load, digits, p.encrypted)
-    return key * p.key_certs + body + bytes(384) + struct.pack("<2I", flash + 0x10000000, length)
+    chain += body + sign(body, p.key, p.key_certs)
+    return chain + struct.pack("<2I", flash + 0x10000000, length)
 
 
 def package(

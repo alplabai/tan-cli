@@ -718,10 +718,10 @@ def probe(
     """J-Link probe: `identify` (the SW-DP ID, read at DP level with no CPU attach
     and no reset; `--attach` adds the access port, CPUID and core verdict),
     `read ADDR [WORDS]` (a bounded `mem32`), `dump ADDR LENGTH --out FILE` (save a region to
-    a file that `tan flash --raw FILE@ADDR` can restore), `boot-list` (which programs an
-    E1M-AEN board starts, from the list in its MRAM) and `regs` (halt the core, read PC, LR, SP,
-    xPSR, CONTROL and the SCB fault registers, resume it if it was running). tan sends no
-    write, erase, reset or load; only `regs` halts and resumes.
+    a file that `tan flash --raw FILE@ADDR` can restore) and `regs` (halt the core, read PC, LR,
+    SP, xPSR, CONTROL and the SCB fault registers, resume it if it was running). `boot-list`: It
+    can restart a board whose M55 cores are off. It shows which programs an E1M-AEN board starts.
+    tan sends no write, erase, reset or load; only `regs` halts and resumes.
     `identify --attach`, `read`, `dump`, `boot-list` and `regs` attach a CPU: if that attach fails, J-Link itself
     may fall back to connect under reset, which pulses nRESET (reported as
     probe.connect-under-reset).

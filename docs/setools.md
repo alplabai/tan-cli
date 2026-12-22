@@ -402,7 +402,8 @@ asks for the acknowledgement above. The code decodes the list from memory bytes
 
 There is no vendor specification of the layout in our repositories. All of this was
 **observed**, in packages signed by `app-gen-toc` SE_FW_1.110.00 with one setting
-changed at a time, and in memory dumps. All values are little-endian.
+changed at a time, and in memory dumps. All values are little-endian, except the modulus of
+a certificate.
 
 | Where | Content |
 |---|---|
@@ -425,8 +426,18 @@ Reading gives one of five states: `ok`, `empty` (the whole `atoc` region is blan
 there is no signature in the bytes read), `damaged`, `unknown-format` or `unreadable`.
 A value tan has not seen, or more than 32 entries, is `unknown-format`.
 
-tan does not verify signatures. It checks the checksum of the list and the SHA-256 of
-stored programs. That finds damage, not forgery: only the secure enclave checks who signed.
+An entry has key certificates (`ckBS`; two or none were seen) and then one content
+certificate (`ccBS`). Each one has a 16-byte header, an RSA-3072 modulus (384 bytes,
+big-endian), 20 bytes that belong to the key, its own fields, and a signature over all of that
+(384 bytes, little-endian; RSASSA-PSS, SHA-256, 32 bytes of salt, exponent 65537). A key
+certificate ends with the SHA-256 of the next certificate's modulus and 20 bytes. The
+structure and the scheme are those of Arm's CryptoCell-312 code in Trusted Firmware-M
+(`lib/ext/cryptocell-312-runtime/codesafe/src/secure_boot_debug`). The header values, the sizes
+and the byte orders are derived from packages made with SETOOLS SE_FW_1.110.00.
+
+For the decision below tan checks the checksum of the list and the SHA-256 of stored programs,
+not the signatures. `tan probe boot-list` checks the signatures too (`tan/core/atoc_signature.py`).
+Both find damage, not forgery: only the secure enclave knows which key it accepts.
 
 The decision is `nothing-lost` only when all of this holds, and `ask` otherwise:
 
@@ -907,17 +918,18 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
 tan probe boot-list [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH] [--build-root DIR] [--sdk-root DIR]
 ```
 
-It reads the boot list (ATOC) of an E1M-AEN board from its MRAM and prints one line for each
-entry. With one board connected no option is needed. It writes, halts and starts nothing.
+**It can restart a board whose M55 cores are off** (see below). It reads the boot list (ATOC) of an
+E1M-AEN board from its MRAM and prints one line for each entry. With one board connected no option
+is needed. tan sends no write, halt or reset.
 
 ```
 DEVICE: device configuration, not a program, stored at 0x8057FE50 (312 bytes)
 ALP-HE: core M55_HE, stored at 0x80010000 (171292 bytes), runs from there, starts at boot
 The boot list names 1 program to start at boot: ALP-HE.
-All signed entries have the same key certificates. Not checked: the signatures, the rest of the certificates, the stored bytes of ALP-HE. So the board can still refuse to start a program.
+The signatures of all entries are valid. Not checked: which key the chip accepts, the stored bytes of ALP-HE. So the board can still refuse to start a program.
 ```
 
-**It can reset the board.** The memory can only be read with `connect`, which attaches a CPU. A
+**Why it can restart the board.** The memory can only be read with `connect`, which attaches a CPU. A
 running program keeps running then. But when J-Link finds no core, for example because both M55
 cores are off on a board that runs only Linux, it connects under reset: the board starts again and
 a running Linux is cut off. tan reports that as `probe.connect-under-reset`. The first session has
@@ -940,14 +952,19 @@ no `connect`, so a board with another chip ID is never touched.
 | `bootList.state` | Exit code | Issue |
 |---|---|---|
 | `ok`: tan found no damage in what it checked | 0 | none |
-| `empty`: the whole `atoc` row is `0x00` or `0xFF` | 0 | none |
-| `damaged` | 1 | `probe.boot-list-damaged` |
+| `empty`: the whole `atoc` row is `0x00` or `0xFF`. A failed read can look the same | 0 | none |
+| `damaged`, also when there is no valid list: the last 16 bytes are blank, with other bytes before them | 1 | `probe.boot-list-damaged` |
 | `unknown-format`: a value tan has not seen | 1 | `probe.boot-list-unknown-format` |
 | `unreadable` | 1 | `probe.read-failed`, or the code of the failed session or chip ID check |
 
-`data.bootList` has `state`, `reason` (`null` for `ok`), `region`, `packageAddress`, `packageSize`,
-`signaturesChecked` (always `false`) and `entries`. A damaged list has entries only when the damage is
-in a certificate or a stored program. `bootList` is absent when tan refused before the first session.
+After `damaged`, run the command again to rule out a read error. If the result is the same, save the
+memory with the `tan probe dump` command in the message. Then write a complete package with all
+programs of this board. `tan flash` writes only the programs of your project, and others, for example
+Linux, would no longer start.
+
+`data.bootList` has `state`, `reason` (`null` for `ok`), `region`, `packageAddress`, `packageSize` and
+`entries`. A list that is `damaged` or `unknown-format` has entries only when the problem is in a
+certificate or a stored program. `bootList` is absent when tan refused before the first session.
 Each entry has:
 
 * `name`, at most 8 characters: a longer name is cut in the list. `kind`: `program`,
@@ -960,18 +977,20 @@ Each entry has:
   memory**. The M55 cores and J-Link use other addresses for the same memory. `null` when it runs in place.
 * `imageCheck`: `match` or `mismatch` with the signed SHA-256, or `not-checked` for a program outside
   the bytes tan read, a compressed or an encrypted one.
-* `keyCertificates`: `same` or `different` compared with most signed entries, `none` for an unsigned
-  entry, `not-compared` when it is the only signed one.
+* `signature`: `valid` when the signature of each certificate of the entry is valid and each key
+  certificate names the key of the next one; `invalid`; or `not-checked` when a certificate has a
+  header tan does not know (the list is then `unknown-format`). An entry without key certificates has
+  only one signature.
 
-**A list without a finding can still be damaged.** Its checksum covers only the header and the
-entries. A board with 150 wrong bytes in the certificates of one entry had a right checksum, and both
-M55 cores stayed off. So tan makes two more checks, and each finding is `damaged` with the name of the
-entry: the key certificates must be the same in all signed entries, and the stored bytes that tan read
-must have the signed SHA-256. The first rule was observed, in 53 packages and dumps with two or more
-signed entries. All of those were signed with one pair of keys, so tan would also call a package
-damaged that was signed with different keys for each entry. Damage in the rest of a certificate
-is not seen, and tan does not check signatures. The output says what the list names, not what the
-board did start.
+**The checksum is not enough.** It covers only the header and the entries. A board with 150 wrong bytes
+in a certificate of one entry had a right checksum, and both M55 cores stayed off. So tan also checks
+the signatures, and that the stored bytes it read have the signed SHA-256. Each finding is `damaged`
+with the name of the entry. Entries may be signed with different keys.
+
+**The board can still refuse a list that is `ok`.** The first certificate of an entry must be signed
+with a key that the chip accepts, and tan does not know which key that is. The image address after the
+content certificate is not signed; tan finds a wrong one only when it read the stored program. The
+output says what the list names, not what the board did start.
 
 The tests use a fake J-Link. The command has not been run on a board yet.
 

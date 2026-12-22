@@ -3,16 +3,18 @@
 
 `data.bootList.state` is the decoder's state (`tan.core.atoc_table`), except that `judge`
 turns `ok` into `damaged` for damage that the checksum of the list does not cover: it covers
-the header and the entries, not the certificates and the programs."""
+the header and the entries, not the certificates and the programs. A certificate that tan
+does not know turns `ok` into `unknown-format`."""
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import replace
 from typing import Any
 
 from tan.core.atoc_region import AtocRegion
+from tan.core.atoc_signature import INVALID, NOT_CHECKED, check_certificates
 from tan.core.atoc_table import (
     DAMAGED,
+    EMPTY,
     FLAG_BOOT,
     FLAG_COMPRESSED,
     FLAG_DEFERRED,
@@ -21,6 +23,7 @@ from tan.core.atoc_table import (
     OK,
     TYPE_APP,
     TYPE_DEVICE,
+    UNKNOWN_FORMAT,
     UNREADABLE,
     AtocEntry,
     AtocTable,
@@ -56,40 +59,38 @@ def start_of(entry: AtocEntry) -> str | None:
     return START_LOAD_ONLY if entry.flags & FLAG_LOAD else START_NONE
 
 
-def key_checks(entries: tuple[AtocEntry, ...]) -> list[str]:
-    """For each entry: `same` or `different` key certificates than most signed entries, `none`
-    for an unsigned one, `not-compared` when only one is signed. All are `different` when no
-    version has a majority: then tan cannot tell which one is right.
-
-    One signing run writes the same key certificates into each entry. That was so in all 53
-    packages and dumps with two or more signed entries, all signed with one pair of keys. It
-    was not so on a board with 150 wrong bytes there, whose list had a right checksum."""
-    ranked = Counter(e.key_chain_hash for e in entries if e.key_certificates).most_common(2)
-    if sum(1 for e in entries if e.key_certificates) < 2:
-        return ["not-compared" if e.key_certificates else "none" for e in entries]
-    clear = len(ranked) == 1 or ranked[0][1] > ranked[1][1]
-    return ["none" if not e.key_certificates
-            else "same" if clear and e.key_chain_hash == ranked[0][0] else "different"
-            for e in entries]
+#: The reason when the end of the region is blank and the rest of it is not. The state stays
+#: `damaged`, but "the list is damaged" would say too much: there may be no list any more.
+_BLANK_END = ("the last 16 bytes of its memory, which say where the list is, are blank, but there "
+              "are other bytes before them")
 
 
-def judge(table: AtocTable) -> AtocTable:
-    """`table`, or `damaged` with its entries when a certificate or a program is damaged."""
+def judge(table: AtocTable, data: bytes, base: int) -> AtocTable:
+    """`table` with the certificates and the stored programs taken into account. `data` are
+    the bytes it was decoded from; they start at `base` and end with the region."""
+    if table.state == EMPTY:
+        return replace(table, reason=f"{table.reason}, and a failed read can look the same")
+    if table.state == DAMAGED and data[-16:] in (bytes(16), b"\xff" * 16):
+        return replace(table, reason=_BLANK_END)
     if table.state != OK:
         return table
-    images = [e for e in table.entries if e.image_matches is False]
-    checks = key_checks(table.entries)
-    keys = [e for e, check in zip(table.entries, checks) if check == "different"]
-    what = []
-    if keys:
-        what.append(f"the key certificates of {_names(keys)} differ from "
-                    + ("those of the other entries" if "same" in checks else "each other"))
-    if images:
-        what.append(f"the stored bytes of {_names(images)} are not the signed ones")
-    return replace(table, state=DAMAGED, reason=", and ".join(what)) if what else table
+    entries, damaged, unknown = [], [], []
+    for entry in table.entries:
+        status, why = check_certificates(
+            data[entry.object_address - base :], entry.key_certificates)
+        entries.append(replace(entry, signature=status))
+        if status == INVALID:
+            damaged.append(f"{entry.name}: {why}")
+        elif status == NOT_CHECKED:
+            unknown.append(f"{entry.name}: {why}")
+        if entry.image_matches is False:
+            damaged.append(f"{entry.name}: the stored bytes are not the signed ones")
+    state = DAMAGED if damaged else UNKNOWN_FORMAT if unknown else OK
+    return replace(
+        table, state=state, reason="; ".join(damaged or unknown), entries=tuple(entries))
 
 
-def _entry_data(entry: AtocEntry, keys: str) -> dict[str, Any]:
+def _entry_data(entry: AtocEntry) -> dict[str, Any]:
     load = entry.load_address_raw
     return {
         "name": entry.name,
@@ -105,21 +106,19 @@ def _entry_data(entry: AtocEntry, keys: str) -> dict[str, Any]:
         "encrypted": bool(entry.flags & FLAG_ENCRYPTED),
         "flags": f"0x{entry.flags:X}",
         "imageCheck": _IMAGE_CHECK[entry.image_matches],
-        "keyCertificates": keys,
+        "signature": entry.signature,
     }
 
 
 def list_data(table: AtocTable, region: AtocRegion) -> dict[str, Any]:
     """`data.bootList`. Every key is always there."""
-    keys = key_checks(table.entries)
     return {
         "state": table.state,
         "reason": table.reason or None,
         "region": {"address": hex_addr(region.atoc_start), "end": hex_addr(region.end)},
         "packageAddress": None if table.package_start is None else hex_addr(table.package_start),
         "packageSize": table.package_size,
-        "signaturesChecked": False,
-        "entries": [_entry_data(e, k) for e, k in zip(table.entries, keys)],
+        "entries": [_entry_data(e) for e in table.entries],
     }
 
 
@@ -156,15 +155,13 @@ def ok_lines(table: AtocTable) -> list[str]:
     count = "1 program" if len(boots) == 1 else f"{len(boots)} programs"
     said = (f"The boot list names {count} to start at boot: {_names(boots)}." if boots
             else "The boot list was read, but it names no program to start at boot.")
-    compared = "same" in key_checks(table.entries)
-    checked = "All signed entries have the same key certificates. " if compared else ""
-    rest = "the rest of the certificates" if compared else "the certificates"
     images = f", the stored bytes of {_names(unchecked)}" if unchecked else ""
-    return [said, f"{checked}Not checked: the signatures, {rest}{images}. So the board can still "
-                  "refuse to start a program."]
+    return [said, "The signatures of all entries are valid. Not checked: which key the chip accepts"
+                  f"{images}. So the board can still refuse to start a program."]
 
 
-EMPTY_LINE = "The boot list is empty (its memory reads as blank), so the board starts no program from it."
+EMPTY_LINE = ("The boot list is empty: its memory reads as blank. A failed read can look the same. If "
+              "the list is really empty, the board starts no program from it.")
 #: What to do after a read that failed for a reason without a name.
 CHECK_AND_REPEAT = "Check the debug cable and the board's power, then run the command again."
 CHANGED = ("The boot list could not be read reliably: it changed while tan read it. Make sure that "
@@ -178,9 +175,12 @@ def _dump_command(start: int, end: int) -> str:
 def bad_list_message(table: AtocTable, region: AtocRegion) -> str:
     """For `damaged`, `unknown-format` and `unreadable`: what is wrong, and what to do."""
     if table.state == DAMAGED:
-        return (f"The boot list is damaged: {table.reason}. Save the memory with "
-                f"{_dump_command(region.mram_start, region.end)}, then write the board's programs "
-                "again, for example with `tan flash`.")
+        head = "There is no valid boot list" if table.reason == _BLANK_END else "The boot list is damaged"
+        return (f"{head}: {table.reason}. Run the command again to rule out a read error. If the "
+                "result is the same, save the memory with "
+                f"{_dump_command(region.mram_start, region.end)}. Then write a complete package with "
+                "all programs of this board. `tan flash` writes only the programs of your project, "
+                "and others, for example Linux, would no longer start.")
     if table.state == UNREADABLE:
         return f"The boot list could not be read: {table.reason}. {CHECK_AND_REPEAT}"
     return (f"The board has a boot list, but tan does not know its format: {table.reason}. Update "

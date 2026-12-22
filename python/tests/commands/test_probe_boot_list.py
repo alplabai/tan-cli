@@ -18,6 +18,7 @@ from tan.cli import app
 from tan.commands import flash_cmd, jlink_runner, probe_cmd
 from tan.commands.jlink_process import Spawned
 from tan.core import probe_plan as pp
+from tan.core.atoc_table import parse_atoc
 from tan.core.jlink_binary import JlinkBinary
 from tan.core.jlink_probe import JLinkProbe
 from tests.core.atoc_bytes import ALP_HE, ALP_HP, DEVICE, HE, REGION, Prog, memory, package
@@ -42,6 +43,11 @@ def mram(*progs, **kw):
 
 
 GOOD = mram(DEVICE, ALP_HE, ALP_HP)
+ADVICE = (
+    "Run the command again to rule out a read error. If the result is the same, save the memory "
+    "with `tan probe dump 0x80000000 0x40000 --out FILE`. Then write a complete package with all "
+    "programs of this board. `tan flash` writes only the programs of your project, and others, for "
+    "example Linux, would no longer start.")
 
 
 class Board:
@@ -178,9 +184,8 @@ def test_a_list_with_programs(board):
     assert text["DEVICE"].startswith("DEVICE: device configuration, not a program, stored at ")
     assert lines[-2:] == [
         "The boot list names 2 programs to start at boot: ALP-HE, RAMAPP.",
-        "All signed entries have the same key certificates. Not checked: the signatures, the rest "
-        "of the certificates, the stored bytes of ALP-HE. So the board can still refuse to start a "
-        "program."]
+        "The signatures of all entries are valid. Not checked: which key the chip accepts, the "
+        "stored bytes of ALP-HE. So the board can still refuse to start a program."]
     assert len(lines) == 8
     assert [by_name[n]["start"] for n in ("DEVICE", "ALP-HE", "PEER", "DATA", "OFF")] == [
         None, "boot", "deferred", "load-only", "none"]
@@ -195,12 +200,12 @@ def test_the_json_contract(board):
         "state": "ok", "reason": None,
         "region": {"address": "0x80038000", "end": "0x80040000"},
         "packageAddress": f"0x{start:08X}", "packageSize": got["packageSize"],
-        "signaturesChecked": False, "entries": got["entries"]}
+        "entries": got["entries"]}
     assert got["entries"][1] == {
         "name": "ALP-HE", "kind": "program", "core": "M55_HE", "version": "1.0.0",
         "start": "boot", "address": "0x80010000", "size": 480, "runsInPlace": True,
         "loadAddressSecureEnclave": None, "compressed": False, "encrypted": False,
-        "flags": "0x43", "imageCheck": "not-checked", "keyCertificates": "same"}
+        "flags": "0x43", "imageCheck": "not-checked", "signature": "valid"}
     device = got["entries"][0]
     assert device["kind"] == "device-configuration" and device["runsInPlace"] is None
     assert device["imageCheck"] == "match"  # it is stored inside the package
@@ -211,9 +216,11 @@ def test_an_empty_list_is_a_success(board, fill):
     board.memory = fill * SIZE
     rc, data, issues, lines = board.run()
     assert rc == 0 and issues == [] and lines == [
-        "The boot list is empty (its memory reads as blank), so the board starts no program from "
-        "it."]
+        "The boot list is empty: its memory reads as blank. A failed read can look the same. If the "
+        "list is really empty, the board starts no program from it."]
     assert data["bootList"]["state"] == "empty" and data["bootList"]["entries"] == []
+    assert data["bootList"]["reason"] == (
+        "the atoc region reads as blank, and a failed read can look the same")
     assert board.saved() == [(REGION.atoc_start, ROW)]
 
 
@@ -229,10 +236,16 @@ def test_a_damaged_list(board):
     data[-0x20] ^= 1  # in the last entry
     board.memory = bytes(data)
     message = refused(board.run(), "probe.boot-list-damaged", "damaged")
+    assert message == f"The boot list is damaged: the checksum of the list is wrong. {ADVICE}"
+
+
+@pytest.mark.parametrize("blank", [b"\x00", b"\xff"])
+def test_old_bytes_above_a_blank_end_are_no_valid_list(board, blank):
+    board.memory = GOOD[:-16] + blank * 16
+    message = refused(board.run(), "probe.boot-list-damaged", "damaged")
     assert message == (
-        "The boot list is damaged: the checksum of the list is wrong. Save the memory with "
-        "`tan probe dump 0x80000000 0x40000 --out FILE`, then write the board's programs again, "
-        "for example with `tan flash`.")
+        "There is no valid boot list: the last 16 bytes of its memory, which say where the list "
+        f"is, are blank, but there are other bytes before them. {ADVICE}")
 
 
 def test_a_format_tan_does_not_know(board):
@@ -251,47 +264,91 @@ def test_a_list_that_cannot_be_read(board):
     assert board.saved() == []
 
 
-def damaged_entry(board, *progs):
-    """A damaged list whose own checksum is right: `(message, entries)`."""
-    board.memory = mram(*progs)
+def bad_entry(board, state="damaged"):
+    """A bad list whose own checksum is right: `(message, entries)`."""
     rc, data, issues, lines = board.run()
     got = data["bootList"]
-    assert rc == 1 and codes(issues) == ["probe.boot-list-damaged"] and got["state"] == "damaged"
+    assert rc == 1 and codes(issues) == [f"probe.boot-list-{state}"] and got["state"] == state
     assert got["reason"] in issues[0].message
     assert lines[:2] == [f"probe boot-list: {issues[0].message}", "The list has these entries:"]
-    assert len(got["entries"]) == len(progs) and lines[2].startswith("DEVICE: ")
+    names = [e["name"] for e in got["entries"]]
+    assert names and [line.split(": ")[0] for line in lines[2 : 2 + len(names)]] == names
     return issues[0].message, got["entries"]
+
+
+def damaged_entry(board, *progs):
+    board.memory = mram(*progs)
+    return bad_entry(board)
+
+
+def in_certificates(name, offset, progs=(DEVICE, ALP_HE, ALP_HP)):
+    """The MRAM with one wrong bit at `offset` in the certificates of the entry `name`."""
+    data = bytearray(mram(*progs))
+    entries = parse_atoc(bytes(data), REGION.mram_start, REGION).entries
+    [start] = [e.object_address - REGION.mram_start for e in entries if e.name == name]
+    data[start + offset] ^= 1
+    return bytes(data)
 
 
 def test_a_program_whose_stored_bytes_are_damaged(board):
     message, entries = damaged_entry(board, DEVICE, Prog(b"m55_he", 0x43, digest=b"\1" * 32))
-    assert "damaged: the stored bytes of m55_he are not the signed ones." in message
+    assert "damaged: m55_he: the stored bytes are not the signed ones. Run" in message
     assert [e["imageCheck"] for e in entries] == ["match", "mismatch"]
 
 
-def test_one_entry_with_other_key_certificates(board):
-    """As on a real board with 150 wrong bytes in the certificates of one entry: the checksum
-    of the list was right and both M55 cores stayed off."""
-    message, entries = damaged_entry(board, DEVICE, ALP_HE, replace(ALP_HP, key=b"damaged"))
+@pytest.mark.parametrize("offset", [
+    16, 420, 456,  # first key certificate: modulus, another field, signature
+    856, 1260, 1296,  # second key certificate
+    1696, 2100, 2156,  # content certificate
+])
+def test_one_wrong_bit_in_the_certificates_of_one_entry(board, offset):
+    """As on a real board with 150 wrong bytes in one certificate: the checksum of the list was
+    right and both M55 cores stayed off."""
+    board.memory = in_certificates("ALP-HP", offset)
+    message, entries = bad_entry(board)
     assert message == (
-        "The boot list is damaged: the key certificates of ALP-HP differ from those of the other "
-        "entries. Save the memory with `tan probe dump 0x80000000 0x40000 --out FILE`, then write "
-        "the board's programs again, for example with `tan flash`.")
-    assert [e["keyCertificates"] for e in entries] == ["same", "same", "different"]
+        f"The boot list is damaged: ALP-HP: the signature of a certificate is not valid. {ADVICE}")
+    assert [e["signature"] for e in entries] == ["valid", "valid", "invalid"]
 
 
-def test_two_entries_that_differ_name_both(board):
-    message, entries = damaged_entry(board, DEVICE, replace(ALP_HE, key=b"damaged"))
-    assert "the key certificates of DEVICE, ALP-HE differ from each other." in message
-    assert [e["keyCertificates"] for e in entries] == ["different", "different"]
+def test_certificates_that_do_not_belong_together(board):
+    message, entries = damaged_entry(board, DEVICE, replace(ALP_HE, broken_link=True))
+    assert "damaged: ALP-HE: the certificates do not belong together. Run" in message
+    assert [e["signature"] for e in entries] == ["valid", "invalid"]
 
 
-def test_one_signed_entry_is_compared_with_nothing(board):
-    board.memory = mram(replace(DEVICE, key_certs=0), ALP_HE)
+def test_every_finding_is_named(board):
+    message, _entries = damaged_entry(
+        board, DEVICE, replace(ALP_HE, broken_link=True), Prog(b"m55_hp", 0x42, digest=b"\1" * 32))
+    assert ("damaged: ALP-HE: the certificates do not belong together; m55_hp: the stored bytes are "
+            "not the signed ones. Run") in message
+
+
+def test_entries_signed_with_different_keys_are_not_damaged(board):
+    board.memory = mram(DEVICE, replace(ALP_HE, key=b"other"), replace(ALP_HP, key_certs=0))
     rc, data, issues, lines = board.run()
     assert rc == 0 and issues == []
-    assert [e["keyCertificates"] for e in data["bootList"]["entries"]] == ["none", "not-compared"]
-    assert lines[-1].startswith("Not checked: the signatures, the certificates, the stored bytes of")
+    assert [e["signature"] for e in data["bootList"]["entries"]] == ["valid"] * 3
+    assert "Not checked: which key the chip accepts" in lines[-1]
+
+
+@pytest.mark.parametrize("offset", [4, 840 + 12, 1680 + 12])
+def test_an_unknown_certificate_header(board, offset):
+    """The version of the first, the flags of the second and of the content certificate."""
+    board.memory = in_certificates("ALP-HE", offset)
+    message, entries = bad_entry(board, "unknown-format")
+    assert "ALP-HE: a certificate has a header tan has not seen before. Update tan" in message
+    assert [e["signature"] for e in entries] == ["valid", "not-checked", "valid"]
+
+
+def test_damage_counts_more_than_an_unknown_header(board):
+    unknown = in_certificates("ALP-HE", 4)
+    broken = bytearray(unknown)
+    entries = parse_atoc(unknown, REGION.mram_start, REGION).entries
+    broken[entries[2].object_address - REGION.mram_start + 16] ^= 1
+    board.memory = bytes(broken)
+    _message, entries = bad_entry(board)
+    assert [e["signature"] for e in entries] == ["valid", "not-checked", "invalid"]
 
 
 # ── what is read ────────────────────────────────────────────────────────────
@@ -445,6 +502,11 @@ def test_modules_that_differ_need_a_build(board):
     assert "keep the boot list at different places" in issues[0].message
     board.manifest("E1M-AEN803")
     assert board.run()[0] == 0
+
+
+def test_the_help_warns_first():
+    text = " ".join((probe_cmd.probe.__doc__ or "").split())
+    assert "`boot-list`: It can restart a board whose M55 cores are off." in text
 
 
 def test_the_cli(board):

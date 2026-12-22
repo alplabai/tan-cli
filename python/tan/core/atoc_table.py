@@ -9,8 +9,9 @@ dumps. `docs/setools.md` ("The boot list in memory") lists what is known and how
 So the parser is strict: whatever differs from the observed layout is `unknown-format` or
 `damaged`, never a guess. It never raises on arbitrary bytes.
 
-tan does NOT verify signatures. It checks the list's checksum and the SHA-256 of stored
-programs, which finds damage, not forgery. Only the secure enclave checks who signed.
+This parser does NOT verify signatures. It checks the list's checksum and the SHA-256 of
+stored programs, which finds damage, not forgery. `tan.core.atoc_signature` checks the
+signatures, for `tan probe boot-list` only. Only the secure enclave checks who signed.
 """
 from __future__ import annotations
 
@@ -74,7 +75,8 @@ class AtocEntry:
     says whether the stored bytes have the signed hash, `None` when that was not checked
     (outside the window, compressed or encrypted). `key_chain_hash` is the SHA-256 of the
     entry's key certificates, `""` when it has none. It says whether two lists carry the
-    same keys, not whether a signature is valid."""
+    same keys, not whether a signature is valid. `signature` stays `not-checked` here; only
+    `boot_list_report.judge` sets it."""
 
     name: str
     object_address: int
@@ -89,6 +91,7 @@ class AtocEntry:
     key_certificates: int
     image_matches: bool | None
     key_chain_hash: str
+    signature: str = "not-checked"
 
     @property
     def image_end(self) -> int:
