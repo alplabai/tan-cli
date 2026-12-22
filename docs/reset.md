@@ -52,8 +52,12 @@ written, erased or flashed. A test holds the generated script to that verb list.
 * The pulse is sent at most once: tan never repeats the pulse session, whatever happened to
   it. When it fails, the message says whether a reset command was seen in the output. The
   `ShowEmuList` check before it only reads and is tried up to 3 times (`probe.jlink-retried`). When it
-  lists no probe, no pulse is sent. After 180 s tan stops J-Link with every program it started
-  (tan-cli#1693).
+  lists no probe, no pulse is sent. After 180 s and the length of the pulse tan stops J-Link with
+  every program it started (tan-cli#1693).
+* When the pulse session is interrupted or reaches its time limit, **the board may still be held in
+  reset**. tan says so: run `tan reset` again, which ends with the release, or switch the board off
+  and on.
+* A pulse whose output has no `S/N:` line succeeds with the info `reset.probe-not-confirmed`.
 * A board without power (target voltage below 1.0 V) is `reset.failed`, although J-Link succeeds.
 * When the session names another probe than the checked one (its `S/N:` line), the result is
   `flash.probe-verify-failed`, and the pulse may have reached the wrong board.

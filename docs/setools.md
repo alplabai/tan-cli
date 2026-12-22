@@ -896,10 +896,10 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
 | Session | Used by | Repeated after | Tries | Time limit |
 |---|---|---|---|---|
 | `identify` | the `ShowEmuList` check, the DP-level read | a crash | 3 | 180 s |
-| | | a time limit, a probe that is missing on USB | 2 | |
+| | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
 | `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
 | `read` | `read`, `dump`, the core check, both sessions of `regs` that attach | the same | 3 | 300 s (`dump`: 900 s or more) |
-| `reset` | the pulse of `tan reset` | never | 1 | 180 s |
+| `reset` | the pulse of `tan reset` | never | 1 | 180 s and the length of the pulse |
 
 * A session that sends `connect` can reset the board, so it is repeated only after a crash that
   is proven to have ended before the target. The proof needs a selected probe
@@ -910,14 +910,19 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
 * Nothing is repeated once the wrong SW-DP ID, the M55-HP's access port, another probe or a
   connect under reset was seen, after a J-Link error that is not a crash, or when J-Link could
   not be started.
-* At the time limit, after a crash or another exit code than 0, and when tan itself gets Ctrl-C,
-  SIGTERM or SIGHUP, tan stops J-Link and every program it started, also below a wrapper script. If
-  tan cannot prove that all of them are gone, it does not start a second J-Link, because the first
-  may still hold the probe.
-* On Windows J-Link also ends when tan itself is killed. On Linux and macOS it does not (SIGKILL),
-  and a wrapper that moves J-Link to another session (`setsid`) hides it from tan. Such a J-Link is
-  noticed at a time limit while it still holds the output open. After a crash of a wrapper that
-  sent the output elsewhere it is not noticed.
+* At the time limit, when J-Link has ended (on Linux and macOS also with exit code 0), and when tan
+  itself gets Ctrl-C, SIGTERM, SIGHUP or SIGQUIT, tan stops every program that J-Link or a wrapper
+  script left behind. When one of them stays, tan starts no other J-Link in that command, because
+  the first may still hold the probe (cause `jlink-not-stopped`; beside a session that succeeded,
+  the warning `probe.jlink-not-stopped`). After an interrupt tan says on standard error whether it
+  stopped J-Link; the transcript has it too.
+* On Linux tan puts a marker, `TAN_JLINK_RUN_ID`, into the environment of each J-Link start and so
+  also finds a J-Link that a wrapper moved to another session (`setsid`). It does not find one that
+  runs as another user, or without that variable and outside the process group. On macOS tan sees only
+  the process group, so after a time limit or an interrupt it says that a J-Link may still run; with
+  Python older than 3.13 it does not stop there what a wrapper left behind when it ended, only
+  reports it.
+* On Windows J-Link also ends when tan itself is killed. On Linux and macOS it does not (SIGKILL).
 * Every repeat is reported as `probe.jlink-retried` (info), also when the command succeeds: those of
   a session, of the probe check before it (also in `tan reset`), and those a wrapper made by itself
   (it exits with 7 when all of them crashed, or its output shows several J-Link starts).
@@ -927,17 +932,26 @@ its probes, and reads the USB device list again. With no probe listed it refuses
 number of the first listing, selects that probe in every session, and compares it with the `S/N:` line
 of the session and with `TAN_PROBE_ISOLATED_USB_PATH=` of a wrapper. Another probe is a failure
 (`probe-changed`), also when J-Link itself succeeded. `tan reset` with a reserved place leaves out the
-listing (see [reset.md](reset.md)), and nothing else.
+listing (see [reset.md](reset.md)), and nothing else. Other probes may come and go on USB, as long as the
+selected one stays and no second one has its serial number. `data.probe.serial` is the serial number
+that tan used.
 
-**Firmware of the probe.** The first line of every script is `exec DisableAutoUpdateFW`. When J-Link
-refuses it, tan stops.
+A read without an `S/N:` line may go on. A reset pulse without one succeeds with the info
+`reset.probe-not-confirmed`.
+
+**Firmware of the probe.** The first line of every script is `exec DisableAutoUpdateFW`. tan stops when
+J-Link refuses it: `(returned: N)` with a negative N, a line that starts with `FAILED`, or `Unknown
+command`. No such answer has been recorded yet.
 
 `data.connection` is there whenever tan selected a probe or looked for J-Link:
 
-* `cause`: `null`, or why the last session failed: `no-probe`, `several-probes`, `probe-lost` (this
-  run had seen it), `probe-changed`, `probe-busy`, `no-target-power` (the target voltage is below
-  1.0 V), `core-unreachable`, `wrong-chip`, `jlink-crashed`, `timed-out`, `firmware-block-failed`,
-  `jlink-not-started` or `jlink-missing`. When tan does not know the reason it is `null`.
+* `cause`: `null`, or why the last session failed: `no-probe`, `several-probes`, `probe-lost` (it
+  was there, and USB or J-Link does not list it any more), `probe-not-opened` (it is there, but J-Link
+  could not open it), `probe-changed`, `probe-busy`, `no-target-power` (the target voltage is below
+  1.0 V), `core-unreachable` (also when `identify --attach` ended well but shows no core),
+  `wrong-chip`, `not-identified` (writes only), `jlink-crashed`, `timed-out`,
+  `firmware-block-failed`, `jlink-not-started`, `jlink-not-stopped` or `jlink-missing`. When tan does
+  not know the reason it is `null`, for example for a probe on USB that J-Link does not list.
   `probe-busy` rests on wording that is not confirmed by a recording yet.
 * `attempts`: every J-Link start and probe check, in order, as `{session, kind, attempt,
   outcome, returncode}`.
