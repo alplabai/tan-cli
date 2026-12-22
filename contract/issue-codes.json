@@ -2367,6 +2367,14 @@
       "note": "Added closing tan-cli#1643. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image, read ram_console_buf, and the console carries a RESULT FAIL verdict line (a line starting `RESULT FAIL`, optionally after one `[tag]` and one `word:` tag as alp-sdk's examples print them, followed by the end of the line, white space, `:` or `(`; tan.core.console_verdict, the same RESULT PASS / RESULT FAIL prefixes the on-device model parser reads). Any RESULT FAIL line decides it, even with a later RESULT PASS. It reads what ram_console_buf holds: a wrapped or truncated buffer can have lost the verdict, and a verdict found is not proof this image wrote it. The entry fails (status failed, exit non-zero) although the load worked: data.entries[].ram.loaded is true, and data.entries[].ramConsole carries the text, `result` (pass, fail or null) and `resultLine`. A console with no verdict line, or one ending RESULT PASS, is not affected. `tan model run --device` / `ab --device` turn this check off and report the verdict their own way (tan-cli#1387). Before this change the run returned ok: true and the failure was visible only in the console text. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.ram-console-empty",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram.py",
+      "note": "Added closing tan-cli#1683. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image and read ram_console_buf, but the buffer holds no text (data.entries[].ramConsole.text is empty or only white space). A WARNING: the load worked and the run keeps `ok: true`, but the console proves nothing about the image (`ramConsole.result` is null). When the build's `.config` beside the ELF has CONFIG_UART_CONSOLE=y the message names `diagnostics.console: ram` as the fix; otherwise it names --wait. DISTINCT from flash.ram-console-symbol-missing, where the ELF has no ram_console_buf and nothing was read. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.ram-session-retried",
       "status": "reserved",
       "severity": "warning",

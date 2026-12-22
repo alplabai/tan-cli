@@ -231,6 +231,35 @@ def _load_problem(report: dict[str, Any], outcome: Any, image: Any) -> str | Non
     return f"{message}; {state}" if state else message
 
 
+def _uart_console_build(elf_path: str) -> bool:
+    """The build's `.config`, beside the ELF, says `CONFIG_UART_CONSOLE=y`."""
+    try:
+        with open(os.path.join(os.path.dirname(elf_path), ".config"), encoding="utf-8",
+                  errors="replace") as fh:
+            return any(line.strip() == "CONFIG_UART_CONSOLE=y" for line in fh)
+    except OSError:
+        return False
+
+
+def empty_console_warning(entry_id: str, report: dict[str, Any]) -> str | None:
+    """The `flash.ram-console-empty` text when the RAM console was read and holds no text
+    (tan-cli#1683), else `None`."""
+    text = (report.get("ramConsole") or {}).get("text")
+    if text is None or text.strip():
+        return None
+    message = (
+        f"{entry_id}: --ram-console read {CONSOLE_SYMBOL} but it holds no text, so this run "
+        "says nothing about what the image printed."
+    )
+    if _uart_console_build(report["ram"]["elf"]):
+        return message + (
+            " The build has CONFIG_UART_CONSOLE=y, so the image prints to the UART: set "
+            "`diagnostics.console: ram` in board.yaml and rebuild, or read the UART "
+            "(`tan monitor`)."
+        )
+    return message + " The image may not have printed yet (raise --wait) or may have stopped early."
+
+
 def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     """Append the `--ram` warnings of `entry`, failed or not, to `issues`; returns their text."""
     lines: list[str] = []
@@ -251,6 +280,10 @@ def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     if retried:
         lines.append(retried)
         issues.append(Issue("flash.ram-session-retried", "warning", retried))
+    empty = empty_console_warning(entry.id, entry.extra)
+    if empty:
+        lines.append(empty)
+        issues.append(Issue("flash.ram-console-empty", "warning", empty))
     return lines
 
 

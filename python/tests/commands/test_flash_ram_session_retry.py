@@ -532,6 +532,32 @@ def test_a_console_without_a_verdict_is_ok_and_null(tmp_path, monkeypatch):
     assert console["result"] is None and console["resultLine"] is None
 
 
+@pytest.mark.parametrize("config,named,absent", [
+    ("CONFIG_UART_CONSOLE=y\n", "diagnostics.console: ram", "--wait"),
+    ("# CONFIG_UART_CONSOLE is not set\n", "--wait", "diagnostics.console"),
+    (None, "--wait", "diagnostics.console"),
+])
+@pytest.mark.parametrize("console", [b"", b"\r\n"])
+def test_an_empty_console_warns(tmp_path, monkeypatch, config, named, absent, console):
+    """tan-cli#1683: an image that prints to the UART must not look like a pass."""
+    _setup(tmp_path, monkeypatch)
+    if config is not None:
+        (tmp_path / "build" / ".config").write_text(config, encoding="utf-8")
+    FakeJlink(monkeypatch, console=console)
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 0, (data, issues)
+    [warn] = [i for i in issues if i.code == "flash.ram-console-empty"]
+    assert warn.severity == "warning" and named in warn.message and absent not in warn.message
+
+
+def test_no_empty_console_warning_when_text_was_read_or_none_was_asked_for(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, console=b"hello\r\n")
+    assert "flash.ram-console-empty" not in _codes(_run(tmp_path, ram_console=True)[2])
+    FakeJlink(monkeypatch, console=b"")
+    assert "flash.ram-console-empty" not in _codes(_run(tmp_path)[2])
+
+
 def test_the_model_tier_can_turn_the_gate_off(tmp_path, monkeypatch):
     """`tan model run --device` reads the verdict itself (tan-cli#1387)."""
     _setup(tmp_path, monkeypatch)

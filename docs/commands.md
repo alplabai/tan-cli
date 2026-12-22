@@ -188,6 +188,12 @@ wrapped or was cut short can have lost the verdict (`null`), and a verdict found
 proof that this image wrote it. `tan model run --device` reads the verdict itself and
 is not failed by it.
 
+If the RAM console is read but holds no text, the run keeps `ok: true` and carries the
+warning `flash.ram-console-empty`: the image was started, but its output was not seen. The
+usual cause is an image that prints to the UART. A `board.yaml` project uses the UART
+console unless `diagnostics.console: ram` is set; when the build's `.config` has
+`CONFIG_UART_CONSOLE=y`, the warning names that setting.
+
 The two read-only J-Link sessions before the load, the DPIDR preflight and the core
 check, are retried up to 3 times, 2 s apart. The preflight is retried when JLinkExe
 crashes (exit status 129..159, or a negative signal status), when the probe is still
