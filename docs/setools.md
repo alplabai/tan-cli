@@ -222,7 +222,9 @@ does not wake an Alif E8 that is in a correctly configured STOP, and a board lef
 part profile and the Flow D probe guard, `loadbin` + `verifybin` per blob, **no
 reset**, no signing. Every address is an explicit `0x` literal, 16 KiB
 sector-aligned; every blob a whole number of sectors; all inside the SKU's MRAM
-and non-overlapping, or `flash.raw-invalid` (previews included). tan derives no
+and non-overlapping, or `flash.raw-invalid` (previews included). A value that starts with
+`-` (`--raw --help`) is a usage error, exit 2; write `./-name.bin@0x...` for such a file
+name. tan derives no
 address, so an ATOC/STOC is only written where you name it. A real write needs the
 CLI `--confirm` (never a manifest's `flash_args.confirm`) and a provably held bench
 reservation (`flash.raw-reservation-required` otherwise, failing closed):

@@ -63,17 +63,19 @@ _READ_ONLY = ("preflight", "coreCheck", "consoleRead")
 CODE_JLINK_CRASHED = "flash.jlink-crashed"
 
 
-def record_reset_fallbacks(report: dict[str, Any], label: str, text: str) -> None:
-    """Add the reset fallbacks one session's transcript shows to `jlink.resetFallbacks`
-    (tan-cli#1610); `ram_warnings` turns them into `flash.ram-reset-fallback`."""
-    total = report["jlink"].setdefault(
-        "resetFallbacks", {"resetPin": 0, "connectUnderReset": 0, "sessions": []}
-    )
-    found = reset_fallbacks(text)
-    for key, count in found.items():
-        total[key] += count
-    if any(found.values()):
-        total["sessions"].append(label)
+def record_reset_fallbacks(report: dict[str, Any], label: str, *texts: str) -> None:
+    """Add the reset fallbacks each transcript of a `label` session shows to
+    `jlink.resetFallbacks` (tan-cli#1610); `ram_warnings` turns them into
+    `flash.ram-reset-fallback`."""
+    for text in texts:
+        total = report["jlink"].setdefault(
+            "resetFallbacks", {"resetPin": 0, "connectUnderReset": 0, "sessions": []}
+        )
+        found = reset_fallbacks(text)
+        for key, count in found.items():
+            total[key] += count
+        if any(found.values()):
+            total["sessions"].append(label)
 
 
 def save_session(ctx: Any, entry_id: str, label: str, script: str, outcome: Any) -> dict[str, Any]:
@@ -229,8 +231,7 @@ def preflight(
             jlink_exe=exe, wording=wording, outcome_out=spawned, before_connect=_BEFORE_CONNECT,
         )
         spawns.extend(spawned)
-        for outcome in spawned:  # tan-cli#1678: a failed connect here can reset the board too
-            record_reset_fallbacks(report, "preflight", _text(outcome))
+        record_reset_fallbacks(report, "preflight", *map(_text, spawned))  # tan-cli#1678
         return refusal, (spawned[0] if spawned and refusal is not None else None)
 
     def retryable(result: tuple[str | None, Any]) -> bool:
@@ -249,10 +250,9 @@ def preflight(
     refusal, outcome = read_only(
         report, ctx, entry_id, "preflight", script, run, retryable, lambda r: r[1]
     )[-1]
-    # JLinkExe spawns the preflight made: 0 when no preflight is armed.
-    report["jlink"]["preflightAttempts"] = len(spawns)
-    # The wrapper counts `connect` as a write and retries none of it: tan does.
-    report["jlink"].update(crashRetriesBy="tan", wrapperInUse=wrapper_in_use(os.environ))
+    # 0 attempts: not armed. The wrapper counts `connect` as a write, so tan does the retries.
+    report["jlink"].update(preflightAttempts=len(spawns), crashRetriesBy="tan",
+                           wrapperInUse=wrapper_in_use(os.environ))
     if refusal is not None and outcome is not None:
         crash = crash_message(report, "preflight", outcome, len(spawns))
         refusal = crash or refusal + transcript_note(report, "preflight")
