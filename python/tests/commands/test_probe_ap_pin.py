@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1641: `tan probe` picks the Ensemble E8 access port from the core name when
 there is no manifest, and gates every core-name or HP pin on a DP-level SW-DP read.
-No hardware: `_spawn_jlink` is the stub J-Link of `test_probe_command.py`."""
+No hardware: `jlink_runner.spawn` is the stub J-Link of `test_probe_command.py`."""
 from __future__ import annotations
 
 import os

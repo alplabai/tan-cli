@@ -49,6 +49,12 @@ written, erased or flashed. A test holds the generated script to that verb list.
   (the exact lines sent). Success needs the Commander's
   `Script processing completed.` and none of `FAILED`, `Cannot connect`,
   `Could not open` in the output; otherwise `reset.failed` (exit 1).
+* The pulse is sent at most once: tan never repeats the pulse session, whatever happened to
+  it. The `ShowEmuList` check before it only reads and is tried up to 3 times. After 180 s tan
+  stops J-Link with every program it started (tan-cli#1693).
+* `data.connection` has the `cause` of a failure, every attempt and the path of the J-Link
+  transcript (`$XDG_CACHE_HOME/tan/probe-logs/reset-<ts>.log`, else below `~/.cache`). See
+  "Retries, time limits and `data.connection`" in [setools.md](setools.md).
 * `reset.internal-failure` (exit 5) is a tan bug.
 
 ## One spawn, and what it proves

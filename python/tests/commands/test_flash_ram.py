@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tan.commands import flash_cmd, flash_ram
-from tan.core import ram_load_check, ram_run
+from tan.core import jlink_output, ram_load_check, ram_run
 from tan.core.jlink_probe import JLinkProbe
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -1912,5 +1912,5 @@ def test_a_fallback_in_the_core_check_is_reported_when_the_check_refuses(tmp_pat
 
 def test_the_attach_marker_reads_both_jlink_wordings():
     for line in ("Failed to attach to CPU. Trying connect under reset.", _UNDER_RESET.strip()):
-        assert ram_load_check.attach_reset_marker(f"x\n  {line}\ny") == line
-    assert ram_load_check.attach_reset_marker(CLEAN_LOAD) is None
+        assert jlink_output.attach_reset_marker(f"x\n  {line}\ny") == line
+    assert jlink_output.attach_reset_marker(CLEAN_LOAD) is None

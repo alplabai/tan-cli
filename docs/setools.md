@@ -864,21 +864,19 @@ only for an HE `state`). The report:
   `halt` echo, no DHCSR sample). A connect-failure line alone does not skip it: J-Link
   retries a failed connect and may attach on the next try. A session that died after
   echoing `halt` also counts as attached: its output may be lost.
+* **The halt session is repeated only after a crash that is proven to have ended before the
+  target** (see "Retries, time limits and `data.connection`" below). After any other crash, and
+  after a time limit, the halt may have run, so it is sent once.
 * **A JLinkExe session that ends with no target output** (the bench saw a SIGSEGV, rc=139,
-  inside the emulator open, right after `S/N:`): when the session shows no `Script
-  processing completed.`, no `J-Link>si` echo and no attach evidence, no target command
-  output was seen, so nothing reached the target unless its output was lost. tan retries
-  that session once (`probe.jlink-retried`, info; both attempts are in the transcript),
-  which is safe because the retry re-sends the same script. If the retry ends the same way
-  it is `probe.jlink-crashed`; the message says whether JLinkExe crashed, timed out and was
-  killed, or exited abnormally. Because that verdict rests on MISSING output, a `regs` halt
-  session meant to resume the core also gets a hedged `probe.resume-unconfirmed` naming
-  how to check DHCSR (`mem32 0xE000EDF0, 0x1`, bit 17 S_HALT) and resume. This applies to
-  every `tan probe` session. A spawn failure (`could not spawn: ...`, JLinkExe never
-  started) is not retried. A crash after target output was seen is `probe.read-failed`,
-  plus `probe.resume-unconfirmed` when a halt may have run.
+  inside the emulator open, right after `S/N:`) is `probe.jlink-crashed` when its last try ends
+  that way too: no `Script processing completed.`, no `J-Link>si` echo and no attach evidence,
+  so nothing reached the target unless its output was lost. Because that verdict rests on
+  MISSING output, a `regs` halt session meant to resume the core also gets a hedged
+  `probe.resume-unconfirmed` naming how to check DHCSR (`mem32 0xE000EDF0, 0x1`, bit 17
+  S_HALT) and resume. A crash after target output was seen is `probe.read-failed`, plus
+  `probe.resume-unconfirmed` when a halt may have run.
 * A refusal before any J-Link spawn (`probe.bad-argument`, `probe.part-unresolved`)
-  carries no `guard` and no `transcriptPath`: nothing ran.
+  carries no `guard`, no `connection` and no `transcriptPath`: nothing ran.
 
 The scripts are held to `halt` and `go` beyond `read`'s verbs: no write, reset, erase or
 load; every `mem32` address is in the System Control Space except the HE ITCM
@@ -889,3 +887,40 @@ session that uses `connect` (tan-cli#1661). After a failed connect J-Link then c
 under reset once instead of twice, and that still resets the board: `probe.connect-under-reset`
 and `probe.regs-reset-detected` apply unchanged. See "A failed connect still resets the
 board" above for what was measured (one E1M-AEN803, J-Link V9.74).
+
+## Retries, time limits and `data.connection` (tan-cli#1693)
+
+`tan probe` and `tan reset` run J-Link through one module, so they have one set of rules.
+`tan flash` still has its own and moves over later.
+
+| Session | Used by | Repeated after | Tries | Time limit |
+|---|---|---|---|---|
+| `identify` | the `ShowEmuList` check, the DP-level read, `identify --attach` | a crash, a time limit, a probe that is missing on USB | 3 | 180 s |
+| `read` | `read`, the core check, the `state` session of `regs`, `dump` | the same | 3 | 300 s (`dump`: 900 s or more) |
+| `read` that halts | the halt session of `regs` | a crash proven to have ended before the target | 3 | 300 s |
+| `reset` | the pulse of `tan reset` | never | 1 | 180 s |
+
+* tan waits 2 s before it repeats, and checks the selected probe again each time.
+* Nothing is repeated once the wrong SW-DP ID or the M55-HP's access port was seen, after a
+  J-Link error that is not a crash, or when J-Link could not be started.
+* At the time limit tan stops J-Link and every program it started, also below a wrapper
+  script. If one of them survives, tan does not start a second J-Link, because the first may
+  still hold the probe.
+* A retry is reported as `probe.jlink-retried` (info), also when the command succeeds.
+
+`data.connection` is there whenever tan selected a probe or looked for J-Link:
+
+* `cause`: `null`, or why the last session failed: `no-probe`, `several-probes`, `probe-lost`,
+  `no-target-power` (the target voltage is below 1.0 V), `core-unreachable`, `wrong-chip`,
+  `jlink-crashed`, `timed-out` or `jlink-missing`. A failure with another reason has `null`.
+* `attempts`: every J-Link start and probe check, in order, as `{session, kind, attempt,
+  outcome, returncode}`.
+* `transcriptPath`: the file with every script and its output, or `null`.
+
+The error message states the cause and the next step, for example: "The probe works, but the
+board has no power (target voltage 0.0 V). Switch the board on and run the command again."
+
+**J-Link versions.** tan ignores lines of J-Link output it does not know, such as the result line that
+V9.88 and later print after `exec`. A line it needs and does not find counts as "not proven",
+never as a success. tan refuses no J-Link version; when J-Link crashes and its version is known
+to be bad, the message names the version to install.

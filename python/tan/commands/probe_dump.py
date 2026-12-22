@@ -16,7 +16,6 @@ import tempfile
 from tan.commands import flash_cmd as fc
 from tan.commands import probe_cmd as pc
 from tan.core import probe_dump as pd
-from tan.core.flow_d_report import target_unreachable
 from tan.envelope import Issue
 from tan.exit_codes import ExitCode
 
@@ -60,16 +59,20 @@ def dump(run: pc._Run, req: pd.DumpRequest) -> pc._Result:
 
 
 def _dump_into(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
-    speed = int(run.argv[run.argv.index("-speed") + 1])
-    run.timeout_s = pd.dump_timeout_s(req.length, speed, fc._FLASH_TIMEOUT_S)
+    speed = int(run.options[run.options.index("-speed") + 1])
     script = pd.dump_script(run.pre, staged, req.address, req.length)
-    text, problem = pc._session(run, "dump", script, pd.dump_argv(run.argv))
-    if problem is None and target_unreachable(text):
-        problem = "J-Link could not read the memory"
-    problem = problem or pd.size_problem(req.length, _size(staged))
+    res = pc.session(
+        run, "dump", script, options=pd.dump_options(run.options),
+        timeout_s=pd.dump_timeout_s(req.length, speed, fc._FLASH_TIMEOUT_S),
+        prepare=lambda: fc._unlink(staged),  # never publish what a crashed try left behind
+    )
+    if not res.ok:
+        return pc.session_failed(run, res, f"{req.out} was not written, the dump failed", read=True)
+    problem = ("J-Link could not read the memory" if res.facts.memory_error or res.facts.core_error
+               else pd.size_problem(req.length, _size(staged)))
     if problem:
-        return pc._fail(run, f"the dump failed: {problem}; {req.out} was not written", read=True)
-    bad = pc.attach_issue(run, text)
+        return pc.fail(run, f"the dump failed: {problem}; {req.out} was not written")
+    bad = pc.attach_issue(run, res.facts)
     if bad:  # the bytes may belong to another board or core
         return pc._stop(run, bad)
     try:
@@ -77,7 +80,7 @@ def _dump_into(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
     except FileExistsError as err:
         return pc._stop(run, Issue("probe.out-exists", "error", str(err)))
     except OSError as err:
-        return pc._fail(run, f"cannot write {req.out} ({err})", read=True)
+        return pc.fail(run, f"cannot write {req.out} ({err})")
     run.report["dump"] = {
         "address": f"0x{req.address:08X}", "length": req.length, "path": req.out,
         "sha256": digest,

@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: Apache-2.0
+"""tan-cli#1693: the one reader of J-Link Commander's text. The same facts must come out of
+the transcripts of every J-Link version."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from tan.core import jlink_output as jo
+from tests.core.jlink_crash_transcripts import (
+    CONNECTED_BANNER, POST_TARGET_CRASH, PRE_TARGET_CRASH,
+)
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+HALT = (FIXTURES / "jlink_halt_m55_he_v974.txt").read_text(encoding="utf-8")
+#: The answer to the DP-level read, as recorded with V9.74 (tan-cli#1606).
+DP_READ = ("J-Link>SWDSelect\nSelect SWD by sending SWD switching sequence.\n"
+           "J-Link>SWDReadDP 0\nRead DP register 0 = 0x4C013477\n")
+
+# ── recorded transcripts ────────────────────────────────────────────────────
+
+PROBE = {"version": (9, 74, ""), "serial": "600000000", "probe_opened": True,
+         "firmware": "J-Link V13 compiled Aug 26 2026 13:07:02"}
+NOTHING_FAILED = {"probe_error": False, "connect_error": None, "core_error": False,
+                  "memory_error": False, "failed": False, "reset_fallback": None}
+RECORDED = [
+    ("V9.74 crash before the target", PRE_TARGET_CRASH, {
+        **PROBE, **NOTHING_FAILED, "volts": None, "dpidr": None, "attached": None,
+        "completed": False, "reached_target": False}),
+    ("V9.74 crash after si SWD", POST_TARGET_CRASH, {
+        **PROBE, **NOTHING_FAILED, "volts": 1.78, "dpidr": None, "completed": False,
+        "reached_target": True}),
+    ("V9.74 connect, cut", CONNECTED_BANNER, {
+        **PROBE, **NOTHING_FAILED, "volts": 1.78, "dpidr": "0x4C013477", "attached": None,
+        "completed": False, "reached_target": True}),
+    ("V9.74 DP read", DP_READ, {**NOTHING_FAILED, "dpidr": "0x4C013477", "completed": False}),
+    ("V9.74 halt", HALT, {
+        **NOTHING_FAILED, "version": None, "dpidr": "0x4C013477", "completed": True,
+        "reached_target": True}),
+]
+IDS = [name for name, _t, _f in RECORDED]
+#: What a file in `fixtures/jlink_transcripts/<version>/<scenario>.txt` must prove.
+SCENARIOS = {
+    "identify": {**NOTHING_FAILED, "probe_opened": True, "dpidr": "0x4C013477", "completed": True},
+    "attach": {**NOTHING_FAILED, "probe_opened": True, "dpidr": "0x4C013477", "completed": True},
+    "halt": {**NOTHING_FAILED, "dpidr": "0x4C013477", "completed": True, "reached_target": True},
+    "no-power": {"probe_opened": True, "dpidr": None},
+}
+
+
+def facts_of(text, expected):
+    found = jo.read(text)
+    return {name: getattr(found, name) for name in expected}
+
+
+@pytest.mark.parametrize("text,expected", [r[1:] for r in RECORDED], ids=IDS)
+def test_the_facts_in_a_recorded_transcript(text, expected):
+    assert facts_of(text, expected) == expected
+
+
+def test_every_recorded_version_proves_the_same_facts():
+    """Files dropped into `jlink_transcripts/`, see its README."""
+    for path in sorted((FIXTURES / "jlink_transcripts").glob("*/*.txt")):
+        expected = SCENARIOS[path.stem]
+        text = path.read_text(encoding="utf-8")
+        assert facts_of(text, expected) == expected, path.name
+        major, minor = re.fullmatch(r"V(\d+)\.(\d+)[a-z]?", path.parent.name).groups()
+        assert jo.read(text).version[:2] == (int(major), int(minor)), path.parent.name
+
+
+def test_the_recorded_halt_names_the_core_and_its_memory():
+    facts = jo.read(HALT)
+    assert facts.attached["apAddr"] == "0x00300000" and facts.attached["apAddrSource"] == "pinned"
+    assert facts.attached["cpuid"] == "0x411FD220"
+    assert facts.words(0xE000ED04, 2) == (0x00400000, 0) and facts.words(0xE000ED04, 9) is None
+    assert jo.parse_dump(facts.text).core["PC"] == 0x00005EC8
+
+
+# ── wording that changes between versions ───────────────────────────────────
+
+
+def newer_wording(text):
+    """SYNTHETIC, not a recording: a V9.74 transcript with the changes known from newer
+    versions put in. V9.88 and later print a result line after `exec`, V10.16 prints
+    `Sleep(1500 ms)`; and one line no version prints yet."""
+    text = re.sub(r"^(J-Link>exec .*\n)", r"\1OK (returned: 0)\n", text, flags=re.M)
+    text = re.sub(r"^(J-Link>si SWD\n)", r"\1Sleep(1500 ms)\nSome new line: 0x12345678\n", text,
+                  flags=re.M)
+    return text
+
+
+@pytest.mark.parametrize("text,expected", [r[1:] for r in RECORDED], ids=IDS)
+def test_unknown_extra_lines_change_no_fact(text, expected):
+    changed = newer_wording(text)
+    assert facts_of(changed, expected) == expected
+    assert jo.session_problem(jo.read(changed)) == jo.session_problem(jo.read(text))
+
+
+def test_the_new_wording_changes_neither_the_core_nor_the_registers():
+    old, new = jo.read(HALT), jo.read(newer_wording(HALT))
+    assert newer_wording(HALT) != HALT
+    assert new.attached == old.attached and new.memory == old.memory
+    assert jo.parse_dump(new.text) == jo.parse_dump(old.text)
+
+
+def test_only_the_result_line_of_an_exec_is_ignored():
+    """`exec` of a setting this J-Link does not know may fail without harm; the same words
+    below another command count."""
+    line = "FAILED (returned: -1)\n"
+    assert jo.read("J-Link>exec Something\n" + line).failed is False
+    assert jo.read("J-Link>r0\n" + line).failed is True
+
+
+# ── a missing line proves nothing ───────────────────────────────────────────
+
+
+def test_an_empty_transcript_proves_nothing():
+    facts = jo.read("")
+    assert not facts.completed and not facts.probe_opened and not facts.reached_target
+    assert facts.dpidr is None and facts.attached is None and facts.volts is None
+    assert jo.session_problem(facts)
+
+
+@pytest.mark.parametrize("cut,fact,missing", [
+    ("Script processing completed", "completed", False),
+    ("AP map detection skipped", "attached", None),
+    ("Found SW-DP with ID|DPIDR:", "dpidr", None),
+])
+def test_a_missing_line_is_not_proven(cut, fact, missing):
+    text = "".join(ln for ln in HALT.splitlines(True) if not re.search(cut, ln))
+    found = getattr(jo.read(text), fact)
+    # without the "map accepted" line the address tan sent is no evidence of the core
+    assert (found["apAddr"] if fact == "attached" else found) == missing
+
+
+@pytest.mark.parametrize("value", ["0x00000000", "0xFFFFFFFF"])
+def test_no_sw_dp_answered(value):
+    assert jo.read(DP_READ.replace("0x4C013477", value)).dpidr is None
+
+
+@pytest.mark.parametrize("line,fact", [
+    ("Cannot connect to J-Link.", "probe_error"),
+    ("Cannot connect to target.", "connect_error"),
+    ("Could not find core in Coresight setup", "core_error"),
+    ("Could not read memory.", "memory_error"),
+    ("FAILED: something", "failed"),
+    ("Attach to CPU failed. Executing connect under reset.", "reset_fallback"),
+])
+def test_the_failure_lines(line, fact):  # synthetic, one line each
+    assert getattr(jo.read(f"J-Link>connect\n{line}\n"), fact)
+
+
+# ── versions ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("version,known", [
+    ("V9.40a", True), ("V9.46", False), ("V9.74", False), ("V10.16", False), ("V11.02", False),
+])
+def test_only_a_listed_version_gets_advice_and_a_newer_one_none(version, known):
+    advice = jo.version_advice(jo.read(f"SEGGER J-Link Commander {version} (Compiled x)\n").version)
+    assert (advice is not None) is known
+    assert not known or ("V9.40a" in advice and "install V9.46 or newer" in advice)
+
+
+def test_the_minimum_is_the_one_doctor_uses():
+    from tan.commands.doctor_cmd import JLINK_MIN_DLL
+
+    assert jo.KNOWN_BAD_VERSIONS[0][1] == JLINK_MIN_DLL
+    assert jo.version_advice(None) is None

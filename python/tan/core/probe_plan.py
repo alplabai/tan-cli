@@ -20,7 +20,6 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from tan.core.dp_id import _dp_id_value
 from tan.core.ram_run import E8_SILICON, HE_AP_ADDR, HP_AP_ADDR, core_check_script, preamble
 
 CODE_BAD_ARGUMENT = "probe.bad-argument"
@@ -296,12 +295,6 @@ def dpidr_state(expected: str | None, actual: str | None) -> str | None:
 #: default `identify` script carries none of them (the tests hold it to that).
 ATTACH_VERBS = ("connect", "device")
 
-#: J-Link Commander's answer to `SWDReadDP 0` ("Read DP register 0 = 0x...").
-_DP_READ = re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
-#: What a floating or unpowered SWDIO line reads back as: no SW-DP answered.
-_NO_DP = (0x00000000, 0xFFFFFFFF)
-
-
 #: The attach preamble lines the DP-level read keeps: probe selection, interface, speed.
 _DP_PREAMBLE_VERBS = ("selectemubysn", "si", "speed")
 
@@ -313,18 +306,6 @@ def dp_script(pre: Sequence[str]) -> str:
     connect-under-reset to fall back to."""
     keep = [ln for ln in pre if ln.split() and ln.split()[0].lower() in _DP_PREAMBLE_VERBS]
     return "\n".join([*keep, "SWDSelect", "SWDReadDP 0", "exit"]) + "\n"
-
-
-def parse_dp_read(transcript: str) -> str | None:
-    """The DPIDR a [`dp_script`] session read, as J-Link printed it, or `None` when it
-    read nothing or only `0x00000000` / `0xFFFFFFFF` (no SW-DP answered). The
-    `SWDReadDP 0` answer leads; a `... with ID 0x...` / `DPIDR: 0x...` line (the
-    connect-banner wording `_dp_id_value` reads) is the fallback."""
-    match = _DP_READ.search(transcript)
-    value = match.group(1) if match else _dp_id_value(transcript)
-    if value is None or int(value, 16) in _NO_DP:
-        return None
-    return value
 
 
 def identity_script(pre: Sequence[str]) -> str:

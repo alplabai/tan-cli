@@ -126,10 +126,9 @@ def dump_script(pre: Sequence[str], dest: str, address: int, length: int) -> str
         [*pre, f"savebin {commander_path(dest)} 0x{address:X} 0x{length:X}", "exit"]) + "\n"
 
 
-def dump_argv(argv: Sequence[str]) -> tuple[str, ...]:
-    """The probe argv plus `-ExitOnError 1`, so that a failed `savebin` fails the session.
-    `-CommanderScript` stays last: the script path is appended to it."""
-    return (*argv[:-1], "-ExitOnError", "1", argv[-1])
+def dump_options(options: Sequence[str]) -> tuple[str, ...]:
+    """`options` plus `-ExitOnError 1`, so that a failed `savebin` fails the session."""
+    return (*options, "-ExitOnError", "1")
 
 
 def dump_timeout_s(length: int, speed_khz: int, floor_s: float) -> float:

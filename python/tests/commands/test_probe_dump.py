@@ -13,7 +13,8 @@ import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import flash_cmd, probe_dump
+from tan.commands import flash_cmd, jlink_runner, probe_dump
+from tan.commands.jlink_runner import Spawned
 from tan.core import probe_dump as pd
 from tan.core import probe_plan as pp
 from tan.core.raw_write import RawSpec, parse_raw, validate_ranges
@@ -36,8 +37,8 @@ class DumpJlink(FakeJlink):
         self.timeouts: list[float] = []
         self.staged: list[str] = []
 
-    def _spawn(self, argv, script, capture, timeout, *a, **kw):
-        out = super()._spawn(argv, script, capture, timeout, *a, **kw)
+    def _spawn(self, argv, script, timeout, exe, **kw):
+        out = super()._spawn(argv, script, timeout, exe, **kw)
         lines = [ln.split() for ln in script.splitlines() if ln.startswith("savebin ")]
         if not lines:
             return out
@@ -47,8 +48,7 @@ class DumpJlink(FakeJlink):
         if self.short is not None:
             with open(path, "wb") as fh:
                 fh.write(content(int(address, 16), int(size, 16))[: int(size, 16) - self.short])
-        return flash_cmd._Outcome(success=self.rc == 0, stdout=self.extra + out.stdout,
-                                  returncode=self.rc)
+        return Spawned(stdout=self.extra + out.stdout, returncode=self.rc)
 
 
 def content(address, size):
@@ -160,7 +160,7 @@ def test_a_file_that_appears_during_the_dump_is_not_overwritten(env, monkeypatch
             (env / "slot0.bin").write_bytes(b"other")
         return real(argv, script, *a, **kw)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
     rc, _d, issues, _ = _dump(env)
     assert rc == 1 and codes(issues) == ["probe.out-exists"]
     assert (env / "slot0.bin").read_bytes() == b"other" and _files(env) == ["slot0.bin"]
