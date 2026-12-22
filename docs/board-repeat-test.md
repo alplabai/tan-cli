@@ -139,7 +139,9 @@ is replaced.
 * On a bench with several probes, add `--probe-serial`, or on Linux `--probe-usb-path`. tan cannot
   find probes by USB path on Windows.
 * Other tan options go through `--connections-arg`, `--ram-arg` or `--flash-arg`.
-* `--help` lists the rest, such as the time limits.
+* `--help` lists the rest, such as the time limits. They are derived from tan's own limits in the
+  checkout that holds the script, not from the program given with `--tan`. Use the checkout of the
+  version that you test.
 
 The summary names every option and changed limit, because such a run does not show that one board
 works without options.
@@ -192,11 +194,17 @@ A pass needs all of these:
 A value that is not known is not a pass. **tan up to 0.9.0-rc4 does not list its J-Link sessions
 in `data.connection.attempts`, so with those versions the best result is "incomplete".**
 
-**With a wrapper script for JLinkExe** (`TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE` is set) a pass also
-needs the line `TAN_JLINK_STARTS=<n>` from every call of the wrapper: how often it started J-Link.
-Starts after the first one of a call count as hidden retries. When the line is missing in one call,
-or J-Link shows its start text more often than the line says, the retries of that run are "not
-known". The rules for the line are in [What a wrapper prints](reset.md#what-a-wrapper-prints).
+**With a wrapper script for JLinkExe** a pass also needs the line `TAN_JLINK_STARTS=<n>` from every
+call of the wrapper: how often it started J-Link. Starts after the first one of a call count as
+hidden retries. When the line is missing in one call or does not fit what J-Link and tan report, the
+retries of that run are "not known". The rules for the line are in
+[What a wrapper prints](reset.md#what-a-wrapper-prints).
+
+The script expects the line in every run when `TAN_JLINK_WRAPPER`, `JLINK_RUN_PLACE` or `TAN_JLINK`
+is set, and in a run where at least one call printed it. `TAN_JLINK` can also name JLinkExe itself,
+which prints no such line. Then unset it and put the folder of JLinkExe on `PATH`, or the result is
+"incomplete". **The script cannot notice a wrapper that comes from `--jlink` or `PATH` and never
+prints the line.** Its repeats are then not counted.
 
 **Which probe.** The script compares the probe's serial number over all runs. It takes the number
 from tan and from the `S/N:` line of the J-Link transcript. Where neither names a probe, the summary
@@ -227,7 +235,7 @@ with the transcripts of the failed run, listed in `results.json`.
 | `failed: the flash was not confirmed by a read-back in a new session` | The data matched only inside the write session, where J-Link can answer from its cache. The new program probably put the chip to sleep. Use another program. |
 | `read-back mismatch` | The board does not hold the image. The test stops. Do not release. |
 | `another board or probe` | The chip ID or the probe changed. The test stops. Check the cables, then start again. |
-| `time limit` | A connection or RAM run took too long. tan and everything it started were stopped. The limit is one minute longer than tan's own limit for the whole command, so tan itself did not end a hanging J-Link in time. |
+| `time limit` | A connection or RAM run took too long. tan and everything it started were stopped. The limit is one minute more than the longest time that tan itself allows, so tan did not end a hanging J-Link in time. |
 | `state unknown` | A flash took longer than `--flash-limit` (300 s). See below. |
 | `too many hidden retries` | The user saw no error, but the connection is not reliable. |
 | `the probe firmware changed` | Something updated the probe during the test. Find out what, then start again. |
@@ -235,15 +243,15 @@ with the transcripts of the failed run, listed in `results.json`.
 **A flash over its time limit.** Stopping a flash half-way can leave a board that does not start,
 so the script does not stop it. It reports "state unknown", starts no other run and waits up to one
 more hour for tan to end. Ctrl-C during that wait ends the script and leaves tan running. tan's own
-time limit for a J-Link session (900 s) still applies, so `--flash-limit` can be at most 900. Do not
+time limit for a flash session still applies, so `--flash-limit` cannot be longer than that. Do not
 unplug the board while tan or J-Link runs, see the next paragraph. Afterwards read the flash back or
 flash again by hand before you trust the board.
 
 **A J-Link that may still run.** tan can end during a flash while the J-Link it started goes on
 writing. While a flash runs, the file `.cache/tan/board-repeat-test-flash.json` in your home folder
 holds tan's process number. The script removes it only when tan printed its complete result within
-`--flash-limit`, and the flash either was ok or failed in less than 800 s. While the file exists, no
-test starts.
+`--flash-limit`, and the flash either was ok or failed at least 100 s before tan's own time limit for
+a flash session. While the file exists, no test starts.
 
 **Do not stop tan or J-Link, and do not unplug or reset the board.** Look at the list of running
 programs and wait until no `tan` and no `JLinkExe` (`JLink.exe` on Windows) is left. Only then delete

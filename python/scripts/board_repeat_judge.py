@@ -146,20 +146,22 @@ def wrapper_repeats(texts: list[str], envelope: Any) -> int | None:
     transcripts, or `None` when that is not known.
 
     Each call must hold the line of docs/reset.md, "What a wrapper prints", exactly once, and not
-    more J-Link banners than it claims. A wrapper that drops the output of an earlier start can
-    only be believed. The transcripts must hold every session that tan lists as started."""
+    more J-Link banners than it claims. Both are also looked for after an unfinished line. A
+    wrapper that drops the output of an earlier start can only be believed. The transcripts must
+    hold every session that tan lists as started, and a call without a start fits no good session."""
     # Every call is saved as `## stdout`, its output, `## stderr`, its output.
     calls = [call for text in texts for call in re.split(r"^## stdout$", text, flags=re.M)[1:]]
     attempts = _rows(_dict(_dict(_dict(envelope).get("data")).get("connection")).get("attempts")) or []
     if not calls or len(calls) < sum(1 for a in attempts if a.get("returncode") is not None):
         return None
+    ended_well = any(a.get("outcome") == "ok" for a in attempts)
     repeats = 0
     for call in calls:
-        lines = re.findall(rf"^{WRAPPER_STARTS}(.*?)\r?$", call, re.M)
-        if len(lines) != 1 or not re.fullmatch(r"[0-9]{1,4}", lines[0]):
+        line = re.search(rf"^{WRAPPER_STARTS}([0-9]{{1,4}})\r?$", call, re.M)
+        if not line or call.count(WRAPPER_STARTS) != 1:
             return None
-        starts = int(lines[0])
-        if len(re.findall(r"^SEGGER J-Link Commander\b", call, re.M)) > starts:
+        starts = int(line[1])
+        if call.count("SEGGER J-Link Commander") > starts or (not starts and ended_well):
             return None
         repeats += max(starts - 1, 0)
     return repeats
@@ -196,9 +198,9 @@ def hidden_retries(kind: str, envelope: Any, by_wrapper: int = 0) -> int | None:
     kinds = iter(row["kind"] for row in attempts if any(row is good for good in last))
     if not all(wanted in kinds for wanted in needed):  # `in` moves `kinds` on
         return None
-    count = by_wrapper + sum(max(sum(1 for r in rows if not _good(r)), sum(1 for r in rows if r["attempt"] > 1))
-                for rows in sessions.values())
-    return None if _more_retries_than(count, envelope) else count
+    by_tan = sum(max(sum(1 for r in rows if not _good(r)), sum(1 for r in rows if r["attempt"] > 1))
+                 for rows in sessions.values())
+    return None if _more_retries_than(by_tan, by_wrapper, envelope) else by_tan + by_wrapper
 
 
 def _good(row: dict[str, Any]) -> bool:
@@ -206,9 +208,12 @@ def _good(row: dict[str, Any]) -> bool:
     return row["outcome"] == "ok" and code == 0 and isinstance(code, int) and not isinstance(code, bool)
 
 
-def _more_retries_than(count: int, envelope: Any) -> bool:
-    """Whether tan's other notes about repeats say more than the list of attempts, or are odd."""
-    if not count and RETRY_CODES & set(issue_codes(envelope)):
+def _more_retries_than(count: int, by_wrapper: int, envelope: Any) -> bool:
+    """Whether tan's other notes about repeats say more than the list of attempts, or are odd.
+
+    `count` is how many repeats that list shows. A wrapper's repeats explain only an issue code:
+    tan's own lists and counts name only what tan repeated."""
+    if not count + by_wrapper and RETRY_CODES & set(issue_codes(envelope)):
         return True
     data = _dict(_dict(envelope).get("data"))
     blocks = [_dict(b.get("jlink")) for b in (data, *(entries_of(envelope) or []))]

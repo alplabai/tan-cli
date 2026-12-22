@@ -18,9 +18,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+
+from tan.core import jlink_session
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "board_repeat_test.py"
 _spec = importlib.util.spec_from_file_location("board_repeat_test", _SCRIPT)
@@ -449,7 +450,7 @@ def _call(starts: str = "TAN_JLINK_STARTS=1\n", banners: int = 1) -> str:
             + "SEGGER J-Link Commander V9.74 (Compiled x)\n" * banners + f"\n## stderr\n{starts}\n")
 
 
-@pytest.mark.parametrize("name", ["TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE"])
+@pytest.mark.parametrize("name", ["TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE", "TAN_JLINK"])
 @pytest.mark.parametrize("change, code, retries", [
     ({"calls": _call()}, 3, 0),
     ({"calls": _call("TAN_JLINK_STARTS=2\n", 2)}, 3, 1),
@@ -470,25 +471,21 @@ def test_repeats_by_a_wrapper(tmp_path, monkeypatch, name, change, code, retries
     assert unknown == (retries is None)
 
 
-def test_without_a_wrapper_its_line_means_nothing(tmp_path):
+def test_the_line_of_a_wrapper_counts_without_any_setting(tmp_path):
+    """A wrapper can also come from `--jlink` or `PATH`, which the script does not see."""
     plan = {"connections": {"calls": _call("TAN_JLINK_STARTS=3\n")}}
     code, record, _ = _run(_bench(tmp_path, **plan), "--stage", "connections")
-    assert code == 3 and {r["retries"] for r in record["runs"]} == {0}
+    assert code == 1 and {r["retries"] for r in record["runs"]} == {2}
 
 
 def test_the_limits_of_the_script_are_longer_than_those_of_tan(tmp_path):
-    kind = SimpleNamespace(IDENTIFY=7000.0, RAM_LOAD=8000.0, MRAM_WRITE=9000.0)
-    changed = SimpleNamespace(Kind=kind, time_limit_s=lambda k: k, command_limit_s=lambda s: s + 1)
-    assert brt.tan_limits(changed) == {"connections": 7001.0, "ram": 8001.0, "flash session": 9000.0}
-    for stage in ("connections", "ram"):
-        assert brt.LIMITS[stage] > brt.TAN_LIMITS[stage] >= 900
+    whole, one, kind = jlink_session.command_limit_s, jlink_session.time_limit_s, jlink_session.Kind
+    assert brt.LIMITS["connections"] >= whole(one(kind.IDENTIFY)) + 60
+    # tan starts a RAM load also shortly before the end of the command, and then lets it finish
+    assert brt.LIMITS["ram"] >= whole(one(kind.RAM_LOAD)) + one(kind.RAM_LOAD) + 60
+    assert brt.TAN_FLASH_LIMIT_S == one(kind.MRAM_WRITE)
     _, _, text = _run(_bench(tmp_path), "--stage", "connections", "--connections-limit", "30")
     assert "`--connections-limit` 30 s (shorter than tan's own limit," in text
-
-
-def test_the_limits_come_from_tans_own_module():
-    sessions = pytest.importorskip("tan.core.jlink_session")
-    assert brt.TAN_LIMITS == brt.tan_limits(sessions)
 
 
 @pytest.mark.parametrize("change", [

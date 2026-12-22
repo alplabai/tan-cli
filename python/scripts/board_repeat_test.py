@@ -21,7 +21,6 @@ Rules the code below keeps:
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import platform
@@ -41,9 +40,10 @@ from typing import Any, Callable
 REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPOSITORY / "python")]
 from board_repeat_judge import (  # noqa: E402
-    FAILED, OK, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections, ended_properly,
-    file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_left_running, judge, parse_envelope,
-    read_image, read_ram_image, transcript_paths, without_serials, wrapper_repeats)
+    FAILED, OK, WRAPPER_STARTS, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections,
+    ended_properly, file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_left_running, judge,
+    parse_envelope, read_image, read_ram_image, transcript_paths, without_serials, wrapper_repeats)
+from tan.core.jlink_session import Kind, command_limit_s, time_limit_s  # noqa: E402
 from tan.core.ram_run import apertures_for  # noqa: E402
 from tan.core.size import resolve_variant, sram_banks  # noqa: E402
 
@@ -57,30 +57,19 @@ STAGES = ("connections", "ram", "flash")
 RELEASE_RUNS = {"connections": 300, "ram": 50, "flash": 20}
 
 
-def tan_limits(sessions: Any) -> dict[str, float]:
-    """How long tan itself lets one command run, for each stage, and one flash session, in seconds.
-
-    `sessions` is `tan.core.jlink_session` of this checkout. A tan without that module has no limit
-    for a whole command; then these are the values that the module started with."""
-    if sessions is None:
-        return {"connections": 900.0, "ram": 1440.0, "flash session": 900.0}
-    limit, kind = sessions.time_limit_s, sessions.Kind
-    return {"connections": sessions.command_limit_s(limit(kind.IDENTIFY)),
-            "ram": sessions.command_limit_s(limit(kind.RAM_LOAD)),
-            "flash session": limit(kind.MRAM_WRITE)}
-
-
-#: Everything below that depends on tan's own time limits is derived from this. A renamed limit in
-#: tan stops the script here instead of being missed.
-TAN_LIMITS = tan_limits(importlib.import_module("tan.core.jlink_session")
-                        if importlib.util.find_spec("tan.core.jlink_session") else None)
+#: The longest that tan itself lets one command run, in seconds, by the limits of this checkout (not
+#: of the program given with `--tan`). tan starts a RAM load also shortly before the end of the
+#: command's time, and then lets it finish.
+TAN_LIMITS = {
+    "connections": command_limit_s(time_limit_s(Kind.IDENTIFY)),
+    "ram": command_limit_s(time_limit_s(Kind.RAM_LOAD)) + time_limit_s(Kind.RAM_LOAD)}
 #: Seconds before a run counts as hanging. For the two stages whose runs are stopped then, this is
 #: a minute more than tan's own limit: tan must be the first to handle a hanging J-Link. A flash is
 #: never stopped, so its limit only says when a flash is late.
-LIMITS = {"connections": TAN_LIMITS["connections"] + 60, "ram": TAN_LIMITS["ram"] + 60, "flash": 300.0}
+LIMITS = {**{stage: limit + 60 for stage, limit in TAN_LIMITS.items()}, "flash": 300.0}
 #: At its limit for a flash session tan stops only the program it started, and a J-Link behind a
 #: wrapper can go on writing. `--flash-limit` must not be longer.
-TAN_FLASH_LIMIT_S = TAN_LIMITS["flash session"]
+TAN_FLASH_LIMIT_S = time_limit_s(Kind.MRAM_WRITE)
 #: A flash that failed after this long can have failed at tan's limit.
 FLASH_LATE_S = TAN_FLASH_LIMIT_S - 100
 #: What to do while a J-Link may still be at work.
@@ -96,9 +85,10 @@ MAX_STAGE_RETRIES = {"ram": 1, "flash": 0}
 
 EXIT_PASS, EXIT_FAIL, EXIT_INCOMPLETE, EXIT_PARTIAL = 0, 1, 2, 3
 
-WRAPPER_ENV = ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE")
+#: With one of these set, tan may start a wrapper instead of JLinkExe itself.
+WRAPPER_ENV = ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE", "TAN_JLINK")
 #: Environment settings that change how tan connects or whether it writes.
-NOTED_ENV = (*WRAPPER_ENV, "TAN_JLINK", "ALP_FLASH_FORCE")
+NOTED_ENV = (*WRAPPER_ENV, "ALP_FLASH_FORCE")
 
 #: tan refused because an option is missing: what to add.
 NEEDS_OPTION = {
@@ -779,7 +769,9 @@ class Test:
         copies, texts = self._keep_transcripts(envelope, stem, since)
         facts = [jlink_facts(text) for text in texts]
         versions, firmware, serials = (set().union(*(f[n] for f in facts)) for n in range(3))
-        by_wrapper = wrapper_repeats(texts, envelope) if self.wrapped else 0
+        # A wrapper given with `--jlink` or found on `PATH` shows only by its line.
+        wrapped = self.wrapped or any(WRAPPER_STARTS in text for text in texts)
+        by_wrapper = wrapper_repeats(texts, envelope) if wrapped else 0
         board: dict[str, Any] = board_ids(kind, envelope)
         same_serial = self._same_serial(board.pop("serial"), serials)
         changed = same_serial is False

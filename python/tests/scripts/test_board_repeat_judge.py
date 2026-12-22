@@ -91,6 +91,21 @@ def test_other_notes_about_retries_must_fit_the_list(rows, codes, jlink, expecte
     assert brt.hidden_retries("ram", envelope) == expected
 
 
+@pytest.mark.parametrize("codes, jlink, expected", [
+    ([], {}, 2),
+    (["flash.ram-session-retried"], {}, 2),  # the code does not say who repeated
+    # tan's own lists name only tan's repeats, which its list of attempts does not show
+    ([], {"failedSessions": [{}]}, None),
+    ([], {"retriedSessions": ["preflight"]}, None),
+    ([], {"preflightAttempts": 2}, None),
+])
+def test_repeats_by_a_wrapper_do_not_explain_those_of_tan(codes, jlink, expected):
+    envelope = {"exitCode": 0, "issues": [{"code": c, "severity": "info"} for c in codes],
+                "data": {"connection": {"cause": None, "attempts": [_row("ram-load"), _row("read")]},
+                         "entries": [{"jlink": jlink}]}}
+    assert brt.hidden_retries("ram", envelope, 2) == expected
+
+
 BANNER = "SEGGER J-Link Commander V9.74 (Compiled x)\n"
 ONE = "TAN_JLINK_STARTS=1\n"
 
@@ -101,6 +116,11 @@ ONE = "TAN_JLINK_STARTS=1\n"
     ([(BANNER, "TAN_JLINK_STARTS=1\r\n")], 1, 0),
     ([(BANNER, "TAN_JLINK_STARTS=3\n"), (BANNER, "TAN_JLINK_STARTS=2\n")], 2, 3),
     ([("", "TAN_JLINK_STARTS=0\n")], 0, 0),  # the wrapper refused
+    ([("", "TAN_JLINK_STARTS=0\n")], 1, None),  # but tan got a good session from it
+    ([(BANNER, ONE), ("", "TAN_JLINK_STARTS=0\n")], 1, None),
+    ([("J-Link>con" + BANNER + BANNER, ONE)], 1, None),  # a start text after an unfinished line
+    ([(BANNER, "Segmentation fault" + ONE + ONE)], 1, None),  # two, one after an unfinished line
+    ([(BANNER, "TAN_JLINK_STARTS=1 TAN_JLINK_STARTS=1\n")], 1, None),
     ([(BANNER, ONE), (BANNER, "")], 2, None),  # one call without the line
     ([(BANNER, "TAN_JLINK_STARTS=\n")], 1, None),
     ([(BANNER, "TAN_JLINK_STARTS=x\n")], 1, None),
@@ -116,7 +136,8 @@ ONE = "TAN_JLINK_STARTS=1\n"
 def test_the_line_of_a_wrapper(calls, sessions, expected):
     text = "# tan probe identify\n" + "".join(
         f"## x script (exactly as sent)\nexit\n\n## stdout\n{out}\n## stderr\n{err}\n" for out, err in calls)
-    envelope = {"data": {"connection": {"attempts": [_row()] * sessions + [_row(returncode=None)]}}}
+    not_started = _row(outcome="failed", returncode=None)
+    envelope = {"data": {"connection": {"attempts": [_row()] * sessions + [not_started]}}}
     assert brt.wrapper_repeats([text], envelope) == expected
 
 

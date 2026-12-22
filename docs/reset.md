@@ -150,12 +150,13 @@ also print. Point the variable only at the board-farm shim.
 
 ## What a wrapper prints
 
-These lines are for the author of a wrapper around JLinkExe. Each stands alone on its line, with no
-space before or after it, on stdout or stderr.
+These lines are for the author of a wrapper around JLinkExe. Each stands alone on its line, on
+stdout or stderr. Put no space before or after the text; tan accepts spaces after `<path>`, but the
+board repeat test accepts none after `<n>`.
 
 | Line | When | Who reads it |
 |---|---|---|
-| `TAN_PROBE_ISOLATED_USB_PATH=<path>` | in every call that hides all probes but one | `tan reset`, `tan flash` |
+| `TAN_PROBE_ISOLATED_USB_PATH=<path>` | in every call that hides all probes but one | `tan reset`, `tan flash`, `tan probe` |
 | `TAN_JLINK_STARTS=<n>` | exactly once in every call, also when the wrapper gives up or refuses | [the board repeat test](board-repeat-test.md) |
 
 `<n>` is a plain decimal number: how often the wrapper started J-Link in this call. It is `1` when
@@ -164,9 +165,10 @@ also one that crashed and one whose output the wrapper does not pass on. Print t
 last start. Use stderr: a J-Link that crashed can leave an unfinished line on stdout, and then the
 number would not stand alone on its line.
 
-tan saves both streams of every call in its J-Link transcript, and the board repeat test reads the
-line there. A wrapper that is stopped from outside, for example at tan's time limit, cannot print it;
-that call then counts as not known.
+The board repeat test reads the line in tan's J-Link transcripts. `tan probe` saves both streams of
+every call there. `tan flash` does not do so for every call yet; where a call is missing, the
+repeats of that run count as not known. The same holds for a wrapper that is stopped from outside,
+for example at tan's time limit, because it cannot print the line.
 
 ## A named place requires the wrapper
 
