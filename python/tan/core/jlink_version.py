@@ -38,7 +38,9 @@ def folder_version(name: str) -> Version | None:
 
 
 def _from_numbers(major: int, minor: int, revision: int) -> Version | None:
-    if major == 0 or minor > 99:
+    # A generic 1.0.0 or a year is no J-Link version: count it as not readable, so that the
+    # folder comes last and `tan doctor` names it, instead of sorting it by a wrong number.
+    if not 4 <= major <= 99 or minor > 99:
         return None
     return major * 100 + minor, chr(ord("a") + revision - 1) if 1 <= revision <= 26 else ""
 

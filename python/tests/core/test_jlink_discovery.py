@@ -229,9 +229,12 @@ def test_a_real_jlink_folder_counts_as_the_version_of_its_windows_files(
     )
     env = {"ProgramFiles": str(tmp_path / "PF")}
     assert _names(_INSTALL_ROOTS(env, "win32")) == ["JLink", "JLink_V974"]
-    # A file that states no version (0.0.0) leaves the folder last.
-    monkeypatch.setattr(jlink_version, "windows_file_version", lambda path: (0, 0, 0))
-    assert _names(_INSTALL_ROOTS(env, "win32")) == ["JLink_V974", "JLink"]
+    # Numbers that are no J-Link version (none, a generic 1.0.0, a year) leave the folder
+    # last and unread, so that doctor names it.
+    for numbers in ((0, 0, 0), (1, 0, 0), (2026, 12, 0)):
+        monkeypatch.setattr(jlink_version, "windows_file_version", lambda path, n=numbers: n)
+        assert _names(_INSTALL_ROOTS(env, "win32")) == ["JLink_V974", "JLink"]
+        assert jlink_version.installed_version(str(segger / "JLink"), "win32") is None
 
 
 @windows_only
