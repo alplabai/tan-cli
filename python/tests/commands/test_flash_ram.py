@@ -1866,6 +1866,26 @@ def test_every_ram_session_inhibits_connect_retries_before_the_pin(tmp_path, mon
     ]
 
 
+def test_without_a_serial_the_inhibit_follows_si_swd(tmp_path, monkeypatch):
+    """tan-cli#1661: no `SelectEmuBySN`, so J-Link picks the probe itself. This pins the order
+    tan sends; it was not tested on hardware."""
+    pre = ram_run.preamble(None, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR)
+    assert pre == [
+        "si SWD", "speed 4000", "device Cortex-M55", "exec InhibitConnectRetries = 1",
+        "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000",
+        "exec CORESIGHT_SetIndexAHBAPToUse = 0", "connect",
+    ]
+    _setup(tmp_path, monkeypatch, manifest=_manifest(
+        "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}"))
+    jl = FakeJlink(monkeypatch)
+    rc, *_ = _run(tmp_path)
+    assert rc == 0 and jl.kind(jl.scripts[0]) == "preflight"
+    assert jl.scripts[0].splitlines() == [
+        "si SWD", "speed 4000", "device Cortex-M55", "exec InhibitConnectRetries = 1",
+        "connect", "exit",
+    ]
+
+
 def test_the_vector_table_read_is_not_a_watch_sample(tmp_path, monkeypatch):
     """The load session reads 0x0 before `go`; a watch on 0x0 must not report that read."""
     _setup(tmp_path, monkeypatch)

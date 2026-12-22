@@ -641,9 +641,15 @@ attempt.
 
 Measured on one E1M-AEN803 with J-Link V9.74, with the failure forced by selecting an access
 port that has no CPU: one connect-under-reset with the setting (7 of 7 trials reset the
-board), two without it (5 of 5). When the connect succeeds the setting does no harm (29 of 29
-sessions, no reset). Sent before `SelectEmuBySN` it is accepted but has no effect. Other
+board), two without it (5 of 5). When the connect succeeded, there was no reset in 29 of 29
+sessions with the setting. Sent before `SelectEmuBySN` it is accepted but has no effect. Other
 causes of a failed connect, other boards and other J-Link versions are not tested.
+
+Without a probe serial there is no `SelectEmuBySN`: J-Link picks the probe itself, and the
+setting follows `si SWD`, `speed` and `device`. That order was not tested on hardware.
+
+A reset during the `--ram` DPIDR preflight is not reported: `jlink.resetFallbacks` does not
+count that session, and no `flash.ram-reset-fallback` warning is raised for it.
 
 A stale alp-sdk checkout whose SoM presets are `schema_version: 1` now says so
 (`unsupported SoM preset schema_version 1 (tan needs 2) -- update alp-sdk`) wherever

@@ -154,7 +154,8 @@ def test_a_preflight_that_stays_unrecognised_refuses_with_its_transcript(tmp_pat
     last = entry["jlink"]["failedSessions"][-1]
     with open(last["transcriptPath"], encoding="utf-8") as fh:
         log = fh.read()
-    assert UNRECOGNISED.strip() in log and "connect" in log
+    assert UNRECOGNISED.strip() in log
+    assert "\nexec InhibitConnectRetries = 1\nconnect\n" in log  # the saved script (tan-cli#1661)
     assert f"J-Link transcript: {last['transcriptPath']}" in entry["message"]
 
 
