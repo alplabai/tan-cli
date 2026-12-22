@@ -2,10 +2,8 @@
 # The board repeat test
 
 `python/scripts/board_repeat_test.py` runs `tan` many times against one real board and says
-whether connecting and flashing are reliable. It is a required step before every tan release
-(see [the release contract](release-contract.md#the-board-repeat-test-must-pass-before-every-tan-tag)).
-Run it on **Linux and on Windows**. **macOS is untested:** the script has code for macOS, but
-nobody has run it there with a board.
+whether connecting and flashing are reliable. Run it on **Linux and on Windows**. It does not run
+on macOS, where it is untested.
 
 | Stage | Command | Runs | Writes |
 |---|---|---|---|
@@ -13,54 +11,123 @@ nobody has run it there with a board.
 | `ram` | `tan flash --ram` | 50 | the board's RAM |
 | `flash` | `tan flash --readback` | 20 | **the board's flash memory** |
 
-One more `tan probe identify` runs before and after the test, to compare the J-Link version and
-the probe firmware.
+Three more runs are not counted: one `tan probe identify` before and one after the test, and one
+flash before the first counted one.
+
+The flash stage writes two different images in turn. J-Link can skip a write when the flash memory
+already holds the same data, so 20 flashes of one image would prove only one write.
 
 ## What you need
 
 * Python 3.12. The script needs no packages.
-* The `tan` you want to release and SEGGER's J-Link software.
-* One board, with power and connected through its J-Link. Disconnect other J-Link probes.
-* Two built projects: one that runs from RAM and one for the flash memory. The flash image must
-  not put the chip to sleep, or it cannot be read back after the reset.
+* The `tan` you want to test and SEGGER's J-Link software.
+* One E1M-AEN801 or E1M-AEN803 module on its carrier board, with power and connected through its
+  J-Link. Disconnect other J-Link probes. The RAM stage does not work with other modules: alp-sdk
+  refuses to build a RAM program for them.
+* For the flash stage, Alif's SETOOLS, with `SETOOLS_DIR` set (see [SETOOLS setup](setools.md)).
+* Three built projects: one that runs from RAM and two for the flash memory.
 
 **The flash stage replaces the program on the board and can replace its boot list.** The old
 content is not saved. Use a board whose content you do not need.
+
+First check that tan finds the board. This must print one probe and one chip:
+
+```sh
+tan probe identify
+```
+
+## Create the projects
+
+Run this for each of `ram-app`, `flash-a` and `flash-b`. `SDK` is your alp-sdk folder; use
+E1M-AEN801 if that is your module.
+
+```sh
+tan init --template minimal-app --name ram-app --som E1M-AEN803 --sdk-root SDK
+```
+
+Replace `board.yaml` in each project with this. Keep the last two lines **only in `ram-app`**: they
+make a program that runs from RAM.
+
+```yaml
+som:
+  sku: E1M-AEN803
+cores:
+  m55_he:
+    os: zephyr
+    app: .
+diagnostics:
+  link: itcm
+```
+
+Replace `src/main.c` in each project with this, and write the project's own name in the text, so
+that the two flash images differ. The program must not sleep: a sleeping chip cannot be read back.
+
+```c
+#include <zephyr/kernel.h>
+
+int main(void) {
+  printk("flash-a\n");
+  while (1) {
+    k_busy_wait(1000000);
+  }
+}
+```
+
+Then build each one:
+
+```sh
+tan build --project ram-app --sdk-root SDK
+tan build --project flash-a --sdk-root SDK
+tan build --project flash-b --sdk-root SDK
+```
+
+The build also makes a small helper program for the other core. `--core m55_he` below leaves it out.
 
 ## Run it
 
 Linux:
 
 ```sh
-python3 python/scripts/board_repeat_test.py --write-flash --ram-project ~/ram-app --flash-project ~/flash-app
+python3 python/scripts/board_repeat_test.py --core m55_he --confirm --write-flash \
+  --flash-arg=--atoc-unqueryable \
+  --ram-project ram-app --flash-project flash-a --flash-project flash-b
 ```
 
 Windows (PowerShell):
 
 ```powershell
-py -3.12 python\scripts\board_repeat_test.py --write-flash --ram-project C:\work\ram-app --flash-project C:\work\flash-app
+py -3.12 python\scripts\board_repeat_test.py --core m55_he --confirm --write-flash `
+  --flash-arg=--atoc-unqueryable `
+  --ram-project ram-app --flash-project flash-a --flash-project flash-b
 ```
+
+tan 0.9.0-rc4 needs `--confirm` and `--atoc-unqueryable`. The second one accepts that the boot list
+is replaced.
+
+`tan flash` must also find alp-sdk. After `tan bootstrap` it does. If it reports
+`flash.sdk-root-not-found`, add `--ram-arg=--sdk-root=SDK --flash-arg=--sdk-root=SDK`.
 
 * `--tan PATH` tests another `tan` than the one on `PATH`.
 * Without `--write-flash` nothing is written to flash memory. With it, the script first prints
-  what it will write and where, and then starts without asking.
+  what it will write and where, and then starts without asking. It refuses to start when the two
+  flash projects write different addresses or the same data.
 * `--stage connections` runs one stage alone. `--connections N`, `--ram N` and `--flash N` change
-  the counts. The summary then says that this was only part of the release test.
-* `--help` lists the other options, such as the time limits.
+  the counts. The summary then says "PARTIAL, not a release test".
+* On a bench with several probes, add `--probe-serial`, or on Linux `--probe-usb-path`. tan cannot
+  find probes by USB path on Windows.
+* Other tan options go through `--connections-arg`, `--ram-arg` or `--flash-arg`.
+* `--help` lists the rest, such as the time limits.
 
-**tan up to 0.9.0-rc4 also needs `--confirm` and, to flash an Alif board over J-Link,
-`--flash-arg=--atoc-unqueryable`.** The second one accepts that the boot list is replaced.
-
-One board should need no more options than these. When tan refuses because it needs one, the
-script stops and names it. On a bench with several probes, `--probe-usb-path`, `--probe-serial`,
-`--core` and `--confirm` are passed on to tan. Anything else goes through `--connections-arg`,
-`--ram-arg` or `--flash-arg`. The summary names every option used, because such a run does not show that
-one board works without options.
+The summary names every option and changed limit, because such a run does not show that one board
+works without options.
 
 **How long it takes.** There is no measurement on a board for the whole test yet. The time is the
 number of runs times the median time in the summary; at 3 seconds per connection, 300 connections
 take 15 minutes. Try `--stage connections --connections 10` first to see the time on your bench.
 The board and the probe must not be used for anything else meanwhile.
+
+**Do not log off, shut down or let the computer sleep during the flash stage.** Closing the
+terminal window does not stop a running flash, but logging off does.
 
 **Ctrl-C** lets the current run finish, writes the summary and marks it incomplete. A second
 Ctrl-C stops a connection or RAM run at once. A flash is never stopped.
@@ -69,9 +136,10 @@ Ctrl-C stops a connection or RAM run at once. A flash is never stopped.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Pass. If you chose fewer runs or stages, only those passed; the summary says so. |
+| 0 | Pass: the full release test |
 | 1 | Fail |
 | 2 | Could not run, or incomplete: something needed for a pass is missing or not known |
+| 3 | Partial: what you chose passed, but it was not the full release test |
 
 The results are in a new folder, `board-repeat-test-<time>`, or the one named with `--output`:
 
@@ -85,15 +153,22 @@ The results are in a new folder, `board-repeat-test-<time>`, or the one named wi
 A pass needs all of these:
 
 * No run failed, and all planned runs were done.
-* Every flash was read back in a new J-Link session after the reset, and matched.
-* At most 1 hidden retry in 100 runs, counted over the whole test. A hidden retry is a J-Link
-  session that tan repeated by itself.
-* The J-Link version and the probe firmware were the same before and after.
+* Every flash wrote exactly what tan's preview named, was read back in a new J-Link session after
+  the reset, matched the image, and differed from the flash before it.
+* At most 3 hidden retries in all runs, at most 1 in the RAM stage and none in the flash stage. A
+  hidden retry is a J-Link session that tan repeated by itself.
+* The chip ID, the probe, the J-Link version and the probe firmware stayed the same.
 
-A value that is not known is not a pass. **Hidden retries of `tan flash` are "not visible" up to
-tan 0.9.0-rc4**, because tan does not report them, so the flash stage cannot pass with those
-versions. The same is true for `connections` before 0.9.0-rc3, and for every stage when a wrapper
-script for JLinkExe is set with `TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE`.
+A value that is not known is not a pass. **tan up to 0.9.0-rc4 does not list its J-Link sessions
+in `data.connection.attempts`, so with those versions the best result is "incomplete".** The same
+is true when a wrapper script for JLinkExe is set with `TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE`.
+
+Where tan cannot tell which probe it used, the summary says "probe identity not known". Then the
+script notices a changed board only when the chip type differs: the chip ID is the same for every
+chip of one type.
+
+The summary names the tan commit when tan is installed from source. That tests the source, not the
+released file.
 
 ## What a failure means
 
@@ -102,9 +177,10 @@ with the transcripts of the failed run, listed in `results.json`.
 
 | Result | What it means and what to do |
 |---|---|
-| `failed` | tan reported an error, or success without the proof for it. The issue code names the error. After a failed connection or RAM run the stage goes on, up to `--max-failures` (10), to measure the rate. The flash stage does not start after an earlier failure. |
+| `failed` | tan reported an error, or success without the proof for it. The issue code names the error. After a failed connection or RAM run the stage goes on, up to 10 failures, to measure the rate. The flash stage does not start after an earlier failure. |
 | `failed: the flash was not confirmed by a read-back in a new session` | The data matched only inside the write session, where J-Link can answer from its cache. The new program probably put the chip to sleep. Use another program. |
 | `read-back mismatch` | The board does not hold the image. The test stops. Do not release. |
+| `another board or probe` | The chip ID or the probe changed. The stage stops. Check the cables, then start again. |
 | `time limit` | A connection or RAM run took too long. tan and everything it started were stopped. |
 | `state unknown` | A flash took longer than `--flash-limit` (300 s). See below. |
 | `too many hidden retries` | The user saw no error, but the connection is not reliable. |
@@ -112,7 +188,11 @@ with the transcripts of the failed run, listed in `results.json`.
 
 **A flash over its time limit.** Stopping a flash half-way can leave a board that does not start,
 so the script does not stop it. It reports "state unknown", starts no other run and waits up to one
-more hour for tan to end. Ctrl-C during that wait ends the script and leaves tan running; its
-process number is in `results.json`. tan's own time limit for a J-Link session (900 s) still
-applies. Do not unplug the board while tan runs. Afterwards read the flash back or flash again by
-hand before you trust the board.
+more hour for tan to end. Ctrl-C during that wait ends the script and leaves tan running. tan's own
+time limit for a J-Link session (900 s) still applies. Do not unplug the board while tan runs.
+Afterwards read the flash back or flash again by hand before you trust the board.
+
+The process number of a running flash is in `.cache/tan/board-repeat-test-flash.json` in your home
+folder. While that process runs, the script refuses to start again. If the script itself was
+stopped at the wrong moment, the file can stay without a process number; the script then names the
+file, and you can delete it once you are sure that no tan runs.
