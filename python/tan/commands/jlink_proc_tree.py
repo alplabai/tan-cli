@@ -67,20 +67,25 @@ class Tree:
 
     def __init__(self, proc: subprocess.Popen, marker: str) -> None:
         self._proc, self._marker = proc, marker
+        self._seen: dict[int, str] = {}
 
     def _held(self) -> bool:
         """tan has not reaped the first process, so the group's number is still its own."""
         return self._proc.returncode is None
 
     def _members(self) -> dict[int, str]:
-        """PID -> start time of every process that still runs (Linux)."""
+        """PID -> start time of every process that still runs (Linux). A killed process loses its
+        environment, and with it the marker, before it closes its files and its USB device. So one
+        that was seen before counts until it has ended (tan-cli#1741)."""
         found = {}
         for pid in (int(n) for n in os.listdir("/proc") if n.isdigit()):
             stat = _stat(pid)
             if stat is None or stat[0] in "ZX":
                 continue
-            if (self._held() and stat[1] == self._proc.pid) or _marked(pid, self._marker):
+            if ((self._held() and stat[1] == self._proc.pid) or self._seen.get(pid) == stat[2]
+                    or _marked(pid, self._marker)):
                 found[pid] = stat[2]
+        self._seen.update(found)
         return found
 
     def _group_answers(self) -> bool:

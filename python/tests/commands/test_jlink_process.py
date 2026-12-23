@@ -522,3 +522,27 @@ def test_spawn_sends_the_preamble_and_removes_the_script_file():
     path, *lines = out.stdout.split()
     assert out.success and lines[:2] == ["exec", "DisableAutoUpdateFW"] and lines[-1] == "exit"
     assert os.path.basename(path).startswith("tan-jlink-") and not os.path.exists(path)
+
+
+@linux
+def test_a_dying_program_without_its_marker_still_runs(monkeypatch):
+    """tan-cli#1741: the environment of a killed program is gone before the program is."""
+    from tan.commands import jlink_proc_tree as pt
+
+    marker = pt.new_marker()
+    first = subprocess.Popen([sys.executable, "-c", "pass"])
+    left = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+                            env={**os.environ, **marker}, start_new_session=True)
+    try:
+        tree = pt.Tree(first, marker[pt.MARKER])
+        end = time.monotonic() + 20
+        while left.pid not in tree._members() and time.monotonic() < end:
+            time.sleep(0.02)  # its environment shows only after the program was loaded
+        monkeypatch.setattr(pt, "_marked", lambda *_a: False)
+        assert not tree.ended(0)
+        # Another program with the same PID is not the one that tan has seen.
+        assert pt.Tree(first, marker[pt.MARKER]).ended(1)
+    finally:
+        left.kill()
+        left.wait()
+    assert tree.ended(1) and tree.reap(20)
