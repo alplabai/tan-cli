@@ -110,7 +110,11 @@ def package_location(package: str) -> str:
     """Where this host's CMake registry keeps `package`'s entries, for a message."""
     if HOST_IS_WINDOWS:
         return "HKEY_CURRENT_USER\\" + WINDOWS_SUBKEY.rsplit("\\", 1)[0] + "\\" + package
-    return str(Path.home().joinpath(*POSIX_RELPATH[:-1], package))
+    relpath = Path(*POSIX_RELPATH[:-1], package)
+    try:
+        return str(Path.home() / relpath)
+    except RuntimeError:  # no HOME and no passwd entry, e.g. `docker run --user 1234`
+        return f"~/{relpath.as_posix()}"
 
 
 def prune_tan_tmp_registrations(

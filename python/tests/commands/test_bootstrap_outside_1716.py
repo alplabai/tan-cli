@@ -268,6 +268,7 @@ def test_the_command_lists_the_toolchain_and_the_places(tmp_path, monkeypatch):
     for expected in (sdk, alp / "sdk-default", alp / "sdk-defaults.json", store):
         assert bootstrap_cmd._native(expected) in paths
     # The SDK pins Zephyr v4.5.0, which exports one package.
+    monkeypatch.setattr(reg.Path, "home", lambda: tmp_path / "fake-home")  # as in the child
     assert [p for p in paths if p and "ackages" in p] == [reg.package_location("Zephyr")]
     # The verifier is found at the old place and planned at the new one.
     [verify] = [c for c in env["data"]["plannedCommands"] if "verify_west_patches.py" in str(c)]
@@ -329,3 +330,12 @@ def test_a_replaced_default_sdk_lists_its_backup(tmp_path):
     paths = [item["path"] for item in env["data"]["outsideWorkspace"]]
     assert bootstrap_cmd._native(alp / "sdk-default.*.bak") in paths
     assert sorted(p.name for p in alp.iterdir()) == ["sdk-default"]
+
+
+def test_a_missing_home_folder_does_not_stop_the_run(monkeypatch):
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(reg, "HOST_IS_WINDOWS", False)
+    monkeypatch.setattr(reg.Path, "home", no_home)
+    assert reg.package_location("Zephyr") == "~/.cmake/packages/Zephyr"
