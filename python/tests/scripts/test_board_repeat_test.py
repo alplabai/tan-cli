@@ -493,7 +493,7 @@ def test_a_wrapper_that_never_prints_its_line_is_no_pass(tmp_path, stage, option
 
 def test_a_setting_that_names_jlink_itself_asks_for_no_line(tmp_path, monkeypatch):
     tan = _bench(tmp_path)
-    for name in ("TAN_JLINK", "TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE"):
+    for name in ("TAN_JLINK", "TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE", "JLINK_RUN_MAX_ATTEMPTS"):
         monkeypatch.setenv(name, str(tan.parent / "JLinkExe"))
     code, record, _ = _run(tan, "--stage", "connections")
     assert code == 3 and {r["retries"] for r in record["runs"]} == {0}

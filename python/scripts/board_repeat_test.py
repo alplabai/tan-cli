@@ -87,7 +87,8 @@ MAX_STAGE_RETRIES = {"ram": 1, "flash": 0}
 EXIT_PASS, EXIT_FAIL, EXIT_INCOMPLETE, EXIT_PARTIAL = 0, 1, 2, 3
 
 #: Environment settings that change how tan connects or whether it writes.
-NOTED_ENV = ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE", "TAN_JLINK", "ALP_FLASH_FORCE")
+NOTED_ENV = ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE", "JLINK_RUN_MAX_ATTEMPTS", "TAN_JLINK",
+             "ALP_FLASH_FORCE")
 
 #: tan refused because an option is missing: what to add.
 NEEDS_OPTION = {

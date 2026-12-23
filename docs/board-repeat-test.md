@@ -31,6 +31,7 @@ just started.
   refuses to build a RAM program for them.
 * For the flash stage, Alif's SETOOLS, with `SETOOLS_DIR` set (see [SETOOLS setup](setools.md)).
 * A checkout of tan-cli, which holds the script. It uses files beside it.
+* A checkout of alp-sdk that is set up with `tan bootstrap`, to build the projects.
 * Four built projects: two that run from RAM and two for the flash memory.
 
 **The flash stage replaces the program on the board and can replace its boot list.** The old
@@ -44,11 +45,17 @@ RAM project with any part outside the core's own memory (ITCM and DTCM). It sees
 the ELF file lists. **It cannot see a buffer that a program puts at a fixed SRAM0 address**, such as
 an address written in the code. That is why your own application is not suitable here.
 
-First check that tan finds the board. This must print one probe and one chip:
+First check that tan finds the board. This must end without an error and print the chip ID, for
+example `dpidr=0x4C013477`:
 
 ```sh
 tan probe identify
 ```
+
+With several probes connected, tan lists them and stops. Disconnect the others, or add
+`--probe-serial`, or on Linux `--probe-usb-path`, here and in every command below. If your bench
+starts J-Link through a wrapper script, set `TAN_JLINK_WRAPPER` first (see
+[One spawn, and what it proves](reset.md#one-spawn-and-what-it-proves)).
 
 ## Create the projects
 
@@ -88,7 +95,7 @@ the two flash images differ. The program must not sleep: a sleeping chip cannot 
 #include <zephyr/kernel.h>
 
 int main(void) {
-  printk("flash-a\n");
+  printk("ram-a\n"); /* the name of this project's folder */
   while (1) {
     k_busy_wait(1000000);
   }
@@ -104,7 +111,8 @@ tan build --project flash-a --sdk-root SDK
 tan build --project flash-b --sdk-root SDK
 ```
 
-The build also makes a small helper program for the other core. `--core m55_he` below leaves it out.
+The build also makes a program for the other core, which this test does not use. `--core m55_he`
+below leaves it out.
 
 ## Run it
 
@@ -146,12 +154,15 @@ is replaced.
 The summary names every option and changed limit, because such a run does not show that one board
 works without options.
 
-**How long it takes.** There is no measurement on a board for the whole test yet. The time is the
-number of runs times the median time in the summary; at 3 seconds per connection, 300 connections
-take 15 minutes. Try `--stage connections --connections 10` first to see the time on your bench.
-The board and the probe must not be used for anything else meanwhile. The script does not start
+**How long it takes.** On an E1M-AEN803 and a busy Linux computer, 300 connections took about 12.5
+minutes and 50 RAM runs about 9.5 minutes. The flash stage has not been measured yet. Try
+`--stage connections --connections 10` first to see the time on your bench. The board and the probe
+must not be used for anything else meanwhile. The script does not start
 while another board repeat test of the same user runs on this computer, also when that one uses
 another board. It does not notice other users, other computers or other programs.
+
+**After the RAM stage the test program still runs on the board.** Reset or power-cycle the board to
+start its own program again.
 
 **Do not log off, shut down or let the computer sleep during the flash stage.** Closing the
 terminal window does not stop a running flash, but logging off does.
@@ -216,8 +227,8 @@ pass `--probe-usb-path`, so that the script compares the USB path as well. That 
 Another board on the same probe is noticed only when its chip type differs, because the chip ID is
 the same for every chip of one type.
 
-The summary names the tan commit when tan is installed from source. That tests the source, not the
-released file.
+When tan is installed from a git checkout, the summary names the commit. An install from source tests
+the source, not the released file.
 
 ## What a failure means
 
