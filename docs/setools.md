@@ -407,8 +407,8 @@ written ranges in a new J-Link session that writes nothing.
   after the `S/N:` line of a read-back, and the write was good. `jlink.sessionRetries` has the
   `session`, `exitStatus` and `transcript` of each crash, and the warning `flash.session-retried`
   names them. (A repeat with a `reason` is no crash; see "A second read with the core halted" below.)
-  If J-Link crashes again, tan says so; after a good write this is no reason to flash
-  again. tan never repeats a write session.
+  If J-Link crashes again, tan says so. After a good write tan could not compare the board then, so
+  keep it switched on and run the same command again. tan never repeats a write session.
 - **Has J-Link ended?** tan's own child process can end while J-Link still runs on another PC, for
   example when an ssh connection is lost. Only `Script processing completed.` as the last line, or
   the exit status of a crash, shows that it has ended. A wrapper can print
@@ -567,8 +567,10 @@ the sectors: without an answer to both, the data does not count. A match gives
 `jlink.freshReadback.state` says why:
 
 - `unreachable`: the new session could not read the board, or it did not finish (`reason`). J-Link
-  reported a good write, but tan could not check the chip. A sleeping program can cause it, so it is
-  no reason to flash again. Info issue `flash.readback-fresh-unconfirmed`.
+  reported a good write, but tan could not check the chip. A sleeping program can cause it, so this
+  alone is no reason to flash again. Info issue `flash.readback-fresh-unconfirmed`. When J-Link read
+  only a part, tan compares that part. Other data there is never `unreachable`: tan halts the core and
+  reads again, and without a good read then, it is `unconfirmed` (below).
 - `differs`: the new session read other data in an image, or data beside the images is 0xFF now
   (`beside.erased`): J-Link may have erased it, or the new program has formatted its own storage.
   The entry fails with `flash.readback-mismatch`. With `--no-reset`, the

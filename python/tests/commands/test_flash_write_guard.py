@@ -592,8 +592,8 @@ def test_a_new_session_that_cannot_read_keeps_the_write_good(tmp_path, monkeypat
     assert out[0] == 0 and fresh["state"] == "unreachable" and fresh["reason"]
     assert _fresh(out) == [(
         "info", "m55_hp: J-Link reported a good write; tan could not check the chip, because a new "
-        f"J-Link session could not read it.{known} A program that sleeps can cause this; it is no "
-        "reason to flash again.")]
+        f"J-Link session could not read it.{known} A program that sleeps can cause this. This "
+        "alone is no reason to flash again.")]
 
 
 def test_a_new_session_without_an_end_says_only_that(tmp_path, monkeypatch):

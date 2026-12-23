@@ -54,13 +54,13 @@ def session_facts(transcript: str, asked: bool, done: bool) -> dict[str, Any]:
 def _why_again(failure: Failure | None, out: dict[str, Any]) -> str | None:
     if any(v != dhcsr.NO_ANSWER and v & dhcsr.S_LOCKUP for v in out.get("dhcsr", ())):
         return "lockup"
-    if failure is not None:
-        return "difference" if failure[0] == MISMATCH else None
+    if failure is not None and failure[0] == MISMATCH:
+        return "difference"
     return "difference" if out.get("readback", {}).get("beside") else None
 
 
 def _where(readback: dict[str, Any]) -> list[str]:
-    """Where a read found other data. A short read is none."""
+    """Where a read found other data. Of a short read, only the bytes that arrived can be that."""
     return [
         *fc._other_data_at(readback.get("regions", [])),
         *(d["first"] for d in readback.get("beside", {}).values())]

@@ -89,6 +89,14 @@ def _file(folder: str, kind: str, address: int) -> str:
     return os.path.join(folder, f"{kind}-{address:08X}.bin")
 
 
+def _arrived(path: str) -> bytes:
+    """What J-Link read into the file `path`."""
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return b""
+
+
 def preview(script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
     """The write script and the whole sectors for `plan`, without any file or J-Link. The file
     names are placeholders. Unchanged when an image cannot be read yet."""
@@ -414,30 +422,29 @@ class SectorGuard:
         self, reads: list[tuple[int, int, str]], scratch: dict[str, Any],
         unread: Callable[[str], tuple[str, str]], after_good_write: bool,
     ) -> tuple[str, str] | None:
-        rows, wrong, short = [], [], []
+        rows, wrong, short, boards = [], [], [], []
         erased = other = Difference()
         for (image, w), (address, size, path) in zip(self.planned, reads):
-            region = image.region
+            region, arrived = image.region, _arrived(path)
+            # The rest of a short read counts as good here: only bytes that arrived can differ.
+            boards.append(board := arrived[:size] + image.data[len(arrived):])
+            compare = compare_sectors(image, board)
+            differs = compare.image.count > 0
+            erased, other = erased + compare.erased, other + compare.other
             row = {"address": w["address"], "size": region.size, "match": False}
             rows.append(row)
-            try:
-                board = Path(path).read_bytes()
-            except OSError:
-                board = b""
-            if len(board) != size:
+            if differs:
+                wrong.append(w["address"])
+            if len(arrived) != size:
                 short.append(hex_addr(address))
-                row["sha256Actual"] = f"short-read:{len(board)}" if board else "missing"
+                row["sha256Actual"] = f"short-read:{len(arrived)}" if arrived else "missing"
+                row["differs"] = differs
                 continue
             at = region.address - address
             for key, data in (("sha256Expected", image.data), ("sha256Actual", board)):
                 row[key] = hashlib.sha256(data[at : at + region.size]).hexdigest()
-            compare = compare_sectors(image, board)
-            row["match"] = not compare.image.count
-            if compare.image.count:
-                wrong.append(w["address"])
-            erased, other = erased + compare.erased, other + compare.other
-        if not short:
-            self._remember([Path(path).read_bytes() for _a, _s, path in reads], scratch["halted"])
+            row["match"] = not differs
+        self._remember(boards, scratch["halted"] and not short)
         beside = {
             name: {"count": d.count, "first": hex_addr(d.first)}
             for name, d in (("erased", erased), ("changed", other)) if d.first is not None}
@@ -453,23 +460,23 @@ class SectorGuard:
             return "flash.readback-mismatch", ", ".join(wrong)
         if short:
             result = unread(f"J-Link did not read {', '.join(short)} completely")
-            scratch["readback"]["regions"] = rows
+            scratch["readback"].update(regions=rows, beside=beside)
             return result
         scratch["readback"] = {**found, "ok": True}
         # After a failed write, J-Link can have changed the other data. Then the record stays open.
         self.good = after_good_write or other.first is None
         return None
 
-    def _remember(self, boards: list[bytes], halted: bool) -> None:
-        """For the records. After a read with a halted core, only that read counts; without the
-        proof, the differences of both reads do."""
+    def _remember(self, boards: list[bytes], proven: bool) -> None:
+        """For the records. After a complete read with a halted core, only that read counts; else
+        the differences of all reads do."""
         self.now, changed = {}, []
         for (image, _w), board in zip(self.planned, boards):
             changed += changed_ranges(image.data, board, image.address, image.region)
             self.now.update({
                 image.address + n: board[n : n + SECTOR_BYTES]
                 for n in range(0, len(board), SECTOR_BYTES)})
-        self.changed = changed if halted else self.changed + changed
+        self.changed = changed if proven else self.changed + changed
 
     def confirm(
         self, plan: FlashPlan, inline: tuple[str, str] | None,

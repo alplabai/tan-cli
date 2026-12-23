@@ -387,13 +387,16 @@ def program_crashed() -> str:
 def new_session_unreadable(read_before: bool, crashed: bool) -> str:
     """`read_before`: `--readback` read the data in the write session. `crashed`: two times."""
     if crashed:
-        return f"{NOT_CHECKED}, because J-Link crashed two times. This is no reason to flash again."
+        return (
+            "J-Link reported a good write, but tan could not compare the board with the new data, "
+            "because J-Link crashed two times. Keep the board switched on and run the same command "
+            "again. If J-Link crashes again, use another J-Link version.")
     known = (
         " The read-back in the write session was good, but J-Link may have read its own copy "
         "there." if read_before else "")
     return (
         f"{NOT_CHECKED}, because a new J-Link session could not read it.{known} A program that "
-        "sleeps can cause this; it is no reason to flash again.")
+        "sleeps can cause this. This alone is no reason to flash again.")
 
 
 # ── the data beside the new program ─────────────────────────────────────────

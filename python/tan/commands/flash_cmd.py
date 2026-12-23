@@ -4213,7 +4213,7 @@ def _flow_d_readback_unreachable(
     return (
         "flash.readback-failed",
         f"target unreachable (low-power?): {why}, so nothing was compared. This is NOT "
-        "evidence the write failed: it is no reason to flash again.",
+        "evidence the write failed: this alone is no reason to flash again.",
     )
 
 
@@ -4256,8 +4256,8 @@ def _short(region: dict[str, Any]) -> bool:
 
 
 def _other_data_at(regions: list[dict[str, Any]]) -> list[str]:
-    """The regions whose full-length dump differs, which is a real mismatch."""
-    return [r["address"] for r in regions if not r["match"] and not _short(r)]
+    """The regions with other data: a full-length dump that differs, or the start of a short one."""
+    return [r["address"] for r in regions if r.get("differs", not r["match"] and not _short(r))]
 
 
 def _readback_verdict(
