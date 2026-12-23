@@ -174,6 +174,75 @@ def test_the_default_store(monkeypatch, tmp_path):
         assert fb.default_store(value, windows=False) == tmp_path / ".local" / "state" / end
 
 
+def _folder_link(link, target):
+    target.mkdir(parents=True, exist_ok=True)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":  # a junction needs no special right
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("part", ["tan", "tan/flash-backups"])
+def test_a_store_behind_a_link_is_named_by_its_real_folder(tmp_path, part):
+    base, real = tmp_path / "state", tmp_path / "real"
+    _folder_link(base / part, real)
+    end = Path("tan/flash-backups").relative_to(part)
+    found = fb.default_store({"LOCALAPPDATA": str(base), "XDG_STATE_HOME": str(base)})
+    assert found == Path(os.path.realpath(real)) / end
+
+
+def test_a_link_in_the_folder_of_the_user_is_resolved_unless_the_variable_names_it(
+        tmp_path, monkeypatch):
+    windows = os.name == "nt"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    state = tmp_path / "home" / ("AppData/Local" if windows else ".local/state")
+    real = tmp_path / "real"
+    _folder_link(state, real)
+    end = Path("tan") / "flash-backups"
+    assert fb.default_store({}) == Path(os.path.realpath(real)) / end
+    given = {"LOCALAPPDATA": str(state), "XDG_STATE_HOME": str(state)}
+    assert fb.default_store(given) == state / end
+
+
+# ── a good write that was not compared, and an interrupted save ─────────────
+
+
+def test_a_good_write_that_was_not_compared_is_in_the_record(store):
+    record = _save(store)
+    assert not record.write_good
+    record = fb.set_write_good(record, True)
+    assert record.write_good and fb.load_record(record.path) == record
+
+
+def test_a_record_of_an_earlier_build_can_be_read(store):
+    record = _save(store)
+    path = record.path / "manifest.json"
+    raw = json.loads(path.read_text(encoding="ascii"))
+    del raw["writeGood"], raw[fb._CHECKSUM]
+    raw[fb._CHECKSUM] = fb._manifest_sha256(raw)
+    path.write_text(json.dumps(raw), encoding="ascii")
+    assert fb.load_record(record.path) == record
+
+
+def test_a_complete_record_with_a_temporary_name_gets_its_name(store):
+    record = _save(store)
+    tmp = store / ".tmp-0123"
+    record.path.rename(tmp)
+    (store / ".tmp-4567").mkdir()  # not complete: no write followed it
+    (found,) = fb.unfinished(store)
+    assert found.path == tmp and fb.read_store(store) == ([], [])
+    adopted = fb.adopt(found)
+    assert fb.read_store(store) == ([adopted], []) and adopted.sectors == record.sectors
+    assert adopted.jlink_may_run and _names(store) == sorted([".tmp-4567", adopted.path.name])
+
+
+def test_a_store_that_is_not_there_has_no_unfinished_records(store):
+    assert fb.unfinished(store) == []
+
+
 def test_no_home_folder_is_a_clear_error(monkeypatch):
     def no_home():
         raise RuntimeError("Could not determine home directory.")

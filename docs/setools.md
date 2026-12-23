@@ -221,7 +221,12 @@ keeps the other data in these sectors, without a question. (`tan flash --raw` ta
 sectors.) The sector size was measured only on the Alif Ensemble E8. For another chip, or one that
 neither the manifest nor the SDK names, tan does the same but gives the warning
 `flash.sector-size-unmeasured`: if J-Link erases more there, data beside the program is lost. Make a
-copy of data you need from these sectors before you flash. One write has these steps:
+copy of data you need from these sectors before you flash.
+
+Before all that, and in a dry run too, tan checks that every image and its whole sectors lie in the
+MRAM of the module, as `--raw` does: the SDK metadata of the SKU in `board.yaml` gives the range.
+Otherwise it refuses with `flash.write-outside-mram`. If the SDK does not know the range, tan writes
+without this check and warns with `flash.mram-window-unknown`. One write has these steps:
 
 1. **Read:** the session of the halt check also reads every partly covered sector. A sector that
    cannot be read completely stops the run: `flash.sector-read-failed`.
@@ -245,12 +250,24 @@ copy of data you need from these sectors before you flash. One write has these s
 
 The folder belongs to the user who runs tan. `<ADDRESS>.bin` is the old data of one sector, and
 `manifest.json` has the time, the images, the probe and the state: `open` until the compare was
-good, then `done`. tan keeps the last 10 `done` folders and never deletes an `open` one.
+good, then `done`. tan keeps the last 10 `done` folders and never deletes an `open` one. If a part of
+the path is a link or a junction, tan uses and names the real folder; a link that the environment
+variable itself names stays as it is.
 
 - **An `open` folder from an earlier run** does not stop the next flash. The warning
-  `flash.backup-open` says that data on the board may already be erased, and names the oldest folder
-  that has more than 0xFF in it. `jlink.openBackups` lists all of them. A program that sleeps also
-  leaves one, because tan cannot compare the board then.
+  `flash.backup-open` says that data on the board may already be erased, and names every such folder
+  that has more than 0xFF in it, the newest first. `jlink.openBackups` lists all of them. A folder
+  of a chip with another ID is not of this board, so it is left out; without a chip ID
+  (`flash_args.expect_dpidr`) tan cannot know the board. **To end the warning:** look at the board.
+  If data is missing, contact Alp Lab support with the folder. If nothing is missing, move the
+  folder to another place and keep it there as long as you like.
+- **A program that sleeps** also leaves an `open` folder, because tan cannot compare the board then.
+  J-Link reported a good write, so this is no warning (`writeGood` in `manifest.json`). The next
+  flash with the same probe reads the same sectors: when nothing beside the program was erased, it
+  closes the folder. If something was, `flash.backup-open` appears.
+- **A folder with a name like `.tmp-...`** is a save that was interrupted at its end. A complete one
+  counts as `open` at the next flash. An incomplete one is ignored: tan writes nothing to the board
+  before the save is complete, so you can delete it.
 - **Which probe:** only another serial number shows another probe. The same serial number on
   another USB port can be the same probe: tan names the folder and looks for a J-Link that still
   runs. If another tan is just writing with that other probe, the run stops with
@@ -335,6 +352,15 @@ If an earlier flash was interrupted, a reset or a power cycle can leave the boar
   sectors: what they write there between tan's check of the old data and the write is lost.
 - **A watchdog may keep counting** while the core is halted, and may reset the chip during the
   write.
+- **Ctrl-C ends J-Link in the middle of a write**, and so does tan's limit of 900 s for a session.
+  The sector that J-Link is just writing can then be 0xFF. The old data is still on the PC: its
+  folder stays `open`. So let a write finish. If you stopped one, keep the board switched on, do not
+  reset it, and do what the next flash says.
+- **J-Link V9.74 goes on after a failed halt.** When `h` fails, V10.16 ends the script there, but
+  V9.74 goes on to `loadbin`. tan's halt check right before the write catches a core that does not
+  halt. If the halt works in that check and fails only in the write session, V9.74 writes while the
+  old program runs; tan then reports the write as failed. With V9.74 tan gives the warning
+  `flash.jlink-ignores-failed-halt`. Other versions were not measured.
 
 ### Interrupted runs and Windows
 
@@ -407,7 +433,8 @@ why:
   reset it, and do what the message says.
 - `beside.changed` is no state of its own: bytes beside the images have other values than before,
   but are not erased. A running program can change its own data, so it is the warning
-  `flash.neighbour-changed`, with the count and the first address.
+  `flash.neighbour-changed`, with the count, the first address and the folder with the old data. That
+  folder is one of the last 10 `done` ones, so copy it if you need it.
 - `not-read`: tan did not start the new session, because the boot check before it did not finish
   and J-Link may still be running. `flash.jlink-reset-unconfirmed` says so.
 

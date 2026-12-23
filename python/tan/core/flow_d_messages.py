@@ -312,20 +312,37 @@ def cannot_prepare(why: str) -> str:
         " Correct that and run the same command again.")
 
 
-def neighbours_erased(count: int, first: str, folder: str | None) -> str:
+def neighbours_erased(
+    count: int, first: str, folder: str | None, differ: Sequence[str], good_write: bool,
+) -> str:
+    """`differ`: where the new program itself is not on the board; that comes first. `good_write`:
+    J-Link reported a good write."""
+    old = f"The old data is in {folder or 'no backup'}"
+    beside = f"{count} bytes beside the new program are 0xFF, the first at {first}"
+    support = (
+        "keep the board switched on, do not reset it, do not flash it again, and contact Alp Lab "
+        "support with that folder.")
+    if good_write and not differ:
+        return (
+            f"After the write, {beside}. J-Link may have erased them, or a program on the chip "
+            f"formats its own storage there. {old}. If your program does not do that, {support}")
+    next_step = f"{old}. {support[0].upper()}{support[1:]}"
+    if not differ:
+        return (
+            f"The write failed. tan read the new program completely, but {beside}; J-Link may have "
+            f"erased them. {next_step}")
+    head = "J-Link reported a good write, but" if good_write else "The write failed and"
     return (
-        f"After the write, {count} bytes beside the new program are 0xFF, the first at {first}. "
-        "J-Link may have erased them, or a program on the chip formats its own storage there. The "
-        f"old data is in {folder or 'no backup'}. If your program does not do that, keep the board "
-        "switched on, do not reset it, do not flash it again, and contact Alp Lab support with "
-        "that folder.")
+        f"{head} tan read other data at {', '.join(differ)}, so the program on the board is "
+        f"incomplete. Also, {beside}. {next_step}")
 
 
-def neighbours_changed(count: int, first: str) -> str:
+def neighbours_changed(count: int, first: str, folder: str | None) -> str:
     return (
         f"After the write, {count} bytes beside the new program have other values than before, "
         f"the first at {first}. The new program is complete. A program that runs on the chip can "
-        "change its own data; if nothing should have written there, check that data.")
+        "change its own data; if nothing should have written there, check that data. The data from "
+        f"before is in {folder or 'no backup'}; tan deletes that folder after some more flashes.")
 
 
 def neighbours_changed_failed(count: int, first: str, folder: str | None) -> str:
@@ -336,14 +353,48 @@ def neighbours_changed_failed(count: int, first: str, folder: str | None) -> str
         "there, contact Alp Lab support with that folder before you flash the board again.")
 
 
-def backup_open(count: int, folder: str) -> str:
-    """`folder`: the oldest record that has data."""
-    many, which = ("An earlier flash", "that flash") if count == 1 else (
-        f"{count} earlier flashes", "the oldest of them")
+def backup_open(folders: Sequence[tuple[str, str]]) -> str:
+    """`folders`: `(folder, time)` of the records that have data, the newest first."""
+    many, which, them = ("An earlier flash", "it", "that folder") if len(folders) == 1 else (
+        f"{len(folders)} earlier flashes", "each of them, the newest first,", "these folders")
     return (
-        f"{many} ended without a good check of the board, so data beside the programs on the "
-        f"board may already be erased. The data from before {which} is in {folder}. If you miss "
-        "data on the board, contact Alp Lab support with that folder.")
+        f"{many} did not end properly, so data beside the programs on that board may already be "
+        "erased. tan cannot know whether it is the board that is connected now. The data from "
+        f"before {which} is in {_folders(folders)}. If you miss data on the board, contact Alp Lab "
+        f"support with {them}. If you miss nothing, move {them} to another place: then this "
+        "warning ends.")
+
+
+def _folders(folders: Sequence[tuple[str, str]]) -> str:
+    return ", ".join(f"{folder} ({_time(created)})" for folder, created in folders)
+
+
+def _time(created: str) -> str:
+    """`20261223T101112.000001Z` as `2026-12-23 10:11:12 UTC`."""
+    d, _, t = created.partition("T")
+    return f"{d[:4]}-{d[4:6]}-{d[6:8]} {t[:2]}:{t[2:4]}:{t[4:6]} UTC"
+
+
+def outside_mram(images: Sequence[str], first: str, end: str) -> str:
+    """`images`: `name at first-end`."""
+    return (
+        f"the MRAM of this module is {first}-{end}, but the write would go outside it: "
+        f"{'; '.join(images)}. Nothing was written. Check flash_args.slot0_load_address and "
+        "atoc_address, and that the SKU in board.yaml is the one of your module.")
+
+
+def mram_window_unknown() -> str:
+    return (
+        "tan does not know where the MRAM of this module starts and ends, because the SDK "
+        "metadata does not say it. So tan did not check that the write stays inside the MRAM. "
+        "Check the addresses in flash_args yourself, or use an SDK that knows this module.")
+
+
+def ignores_failed_halt(version: str) -> str:
+    return (
+        f"J-Link {version} goes on with the write when the core does not halt. tan checks the halt "
+        "right before the write, but if the halt fails only in the write itself, this version "
+        "writes while the old program runs. Use J-Link V10.16, which stops there.")
 
 
 def sector_size_unmeasured() -> str:

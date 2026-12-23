@@ -16,7 +16,7 @@ from tan.commands import flash_cmd as fc
 from tan.core import flow_d_messages as messages
 from tan.core.dhcsr import HALT_LINES
 from tan.core.flash_plan import FlashInputs, FlashPlan
-from tan.core.flow_d_halt import Verdict, halt_proof, judge
+from tan.core.flow_d_halt import Verdict, halt_proof, ignores_failed_halt, judge
 from tan.core.flow_d_report import SECTOR_BYTES, hex_addr, transcript_tail
 from tan.core.flow_d_sectors import READ_DHCSR, savebin_line
 from tan.core.jlink_crash import status_text
@@ -112,7 +112,7 @@ def check_halt(
     log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
     path = log.get("transcriptPath")
     done = ended(outcome, ctx, entry_id)
-    block["haltCheck"] = {**halt, "ended": done, **log}
+    block["haltCheck"] = {**halt, "ended": done, **ignores_failed_halt(text), **log}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
     if done and why is None and outcome.success and not unread:
         return None
@@ -189,10 +189,7 @@ def explain_failure(
     }
     block["failedWrite"] = failed
     if failure is None:
-        if verdict.unchecked_write:
-            ctx.stopped_by.append((entry_id, messages.STOP_UNCHECKED))
-            return messages.data_is_there(words) + messages.unchecked_write(verdict.overwrote)
-        return messages.data_is_there(words)
+        return _explain_match(words, verdict, ctx, entry_id, bool(readback.get("beside")))
     may_run = bool(ctx.stopped_by)
     ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))
     if failure[0] == "flash.readback-mismatch":
@@ -202,6 +199,18 @@ def explain_failure(
         return messages.data_differs(fc._other_data_at(regions))
     failed.update(state="unreadable", reason=readback.get("reason") or failure[1])
     return messages.data_unknown(may_run, entry_id, log)
+
+
+def _explain_match(
+    words: messages.Wording, verdict: Verdict, ctx: Any, entry_id: str, beside_changed: bool,
+) -> str:
+    """The new program is there. The older copy of the data beside it is only there when the
+    compare found no other data beside the program."""
+    said = messages.data_is_there(words)
+    if verdict.unchecked_write:
+        ctx.stopped_by.append((entry_id, messages.STOP_UNCHECKED))
+        said += messages.unchecked_write(verdict.overwrote and not beside_changed)
+    return said
 
 
 def _explain_nothing(

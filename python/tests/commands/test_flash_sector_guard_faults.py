@@ -18,8 +18,8 @@ from tan.core.sector_pad import Region
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import is_board_read, is_halt_check
 from tests.commands.test_flash_sector_guard import (
-    ARGS, ATOC, ATOC_AT, ATOC_SECTOR, C_SERIAL, ON_C, JLink, _codes, _flash, _issue, _jlink,
-    _killed_run, _message, _records, _store,
+    APP_AT, ARGS, ATOC, ATOC_AT, ATOC_SECTOR, C_SERIAL, ON_C, JLink, _codes, _flash, _issue,
+    _jlink, _killed_run, _message, _records, _store,
 )
 from tests.commands.test_flash_write_guard import _two_slices
 
@@ -334,23 +334,25 @@ def test_a_run_with_the_same_serial_number_that_is_alive_is_called_so(tmp_path, 
     assert "did not end properly" not in _message(out)
 
 
-def _save(fill, stamp, *, probe=None):
+def _save(fill, stamp, *, probe=None, chip=None):
     """An older `open` record whose J-Link has ended, with the old data `fill`."""
     record = backup.save_record(
         _store(), "m55_hp", [(Region("atoc", ATOC_AT, len(ATOC)), ATOC)],
-        {ATOC_SECTOR: fill * SECTOR}, probe_serial=probe,
+        {ATOC_SECTOR: fill * SECTOR}, probe_serial=probe, chip_id=chip,
         now=datetime(2026, 1, stamp, tzinfo=UTC))
     return backup.set_jlink_may_run(record, False)
 
 
-def test_the_message_names_the_oldest_record_that_has_data(tmp_path, monkeypatch):
+def test_the_message_names_every_record_that_has_data(tmp_path, monkeypatch):
     erased, first, second = _save(b"\xff", 1), _save(b"\x11", 2), _save(b"\x22", 3)
     JLink(monkeypatch)
     out = _flash(tmp_path, monkeypatch)
     said = _issue(out, "flash.backup-open")
     assert out[0] == 0 and said.severity == "warning"
-    assert str(first.path) in said.message and "already be erased" in said.message
-    assert not any(str(r.path) in said.message for r in (erased, second))
+    assert (f"the newest first, is in {second.path} (2026-01-03 00:00:00 UTC), "
+            f"{first.path} (2026-01-02 00:00:00 UTC)") in said.message
+    assert "already be erased" in said.message and str(erased.path) not in said.message
+    assert "move these folders to another place: then this warning ends" in said.message
     left = _jlink(out)["openBackups"]
     assert [(r["path"], r["onlyErased"]) for r in left["records"]] == [
         (str(erased.path), True), (str(first.path), False), (str(second.path), False)]
@@ -362,6 +364,74 @@ def test_records_without_any_data_are_no_warning(tmp_path, monkeypatch):
     JLink(monkeypatch)
     out = _flash(tmp_path, monkeypatch)
     assert _codes(out) == [] and _jlink(out)["openBackups"]["oldestWithData"] is None
+
+
+def test_the_warning_ends_when_the_folder_is_moved_away(tmp_path, monkeypatch):
+    record = _save(b"\x11", 1)
+    JLink(monkeypatch)
+    out = _flash(tmp_path, monkeypatch)
+    assert _codes(out) == ["flash.backup-open"]
+    assert "If you miss nothing, move that folder to another place" in _issue(
+        out, "flash.backup-open").message
+    record.path.rename(tmp_path / "moved")
+    assert _codes(_flash(tmp_path, monkeypatch)) == []
+
+
+def test_a_record_of_another_chip_is_not_of_this_board(tmp_path, monkeypatch):
+    _save(b"\x11", 1, chip="0x4C013477")
+    same = _save(b"\x22", 2, chip="0x0BE12477".lower())
+    JLink(monkeypatch)
+    execute = flash_cmd._flow_d_preflight
+
+    def preflight(*a, **k):
+        k["facts"]["dpidr"] = "0x0BE12477"
+        return execute(*a, **k)
+
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", preflight)
+    out = _flash(tmp_path, monkeypatch, real_preflight=True)
+    assert _jlink(out)["dpidr"] == "0x0BE12477"
+    assert [r["path"] for r in _jlink(out)["openBackups"]["records"]] == [str(same.path)]
+
+
+@pytest.mark.parametrize("erased", [False, True])
+@pytest.mark.parametrize("named", [False, True])
+def test_the_next_read_judges_a_good_write_that_was_never_compared(
+        tmp_path, monkeypatch, erased, named):
+    """The program slept after the write. Later it changed its own data, or data became 0xFF."""
+    on = {"probe_kwargs": ON_C} if named else {}
+    fake = JLink(monkeypatch, after=_asleep)
+    assert _codes(_flash(tmp_path, monkeypatch, **on)) == ["flash.readback-fresh-unconfirmed"]
+    (record,) = _records()
+    fake.board.poke(ATOC_SECTOR + 0x20, b"\xff" * 64 if erased else b"\x80\x81")
+    fake.after = None
+    out = _flash(tmp_path, monkeypatch, **on)
+    first = _records()[0]
+    assert out[0] == 0 and first.path == record.path
+    if not named:  # it may be another board: nothing is decided, and nothing is claimed
+        assert (first.state, first.write_good, _codes(out)) == ("open", True, [])
+    elif erased:
+        assert (first.state, first.write_good, _codes(out)) == (
+            "open", False, ["flash.backup-open"])
+        assert str(record.path) in _issue(out, "flash.backup-open").message
+    else:
+        assert (first.state, _codes(out)) == ("done", [])
+
+
+def test_a_failed_write_is_never_marked_as_good(tmp_path, monkeypatch):
+    JLink(monkeypatch, stop_at=lambda line: line.startswith("RSetType"), after=_asleep)
+    assert _flash(tmp_path, monkeypatch)[0] == 1
+    JLink(monkeypatch, before=lambda _n, s, b: is_board_read(s) and b.poke(APP_AT, b"\0"))
+    assert _flash(tmp_path, monkeypatch)[0] == 1
+    assert [r.write_good for r in _records()] == [False, False]
+
+
+def test_a_record_that_kept_its_temporary_name_counts(tmp_path, monkeypatch):
+    record = _save(b"\x11", 1)
+    record.path.rename(record.path.with_name(".tmp-0123456789abcdef"))
+    JLink(monkeypatch)
+    out = _flash(tmp_path, monkeypatch)
+    assert _codes(out) == ["flash.backup-open"]
+    assert not list(_store().glob(".tmp-*")) and _records()[0].sectors == record.sectors
 
 
 def test_the_way_out_when_the_programs_can_never_be_listed(tmp_path, monkeypatch):
@@ -419,6 +489,36 @@ def test_a_program_that_formats_its_storage_is_named_as_a_cause(tmp_path, monkey
     said = _message(out)
     assert "4096 bytes beside the new program are 0xFF" in said and "The write erased" not in said
     assert "J-Link may have erased them" in said and "formats its own storage" in said
+
+
+def _after_the_write(monkeypatch, *pokes, stop="RSetType", **kw):
+    def after(_n, script, board, _text):
+        if "loadbin" in script:
+            for address, data in pokes:
+                board.poke(address, data)
+
+    return JLink(
+        monkeypatch, after=after, stop_at=stop and (lambda l: l.startswith(stop)), **kw)
+
+
+@pytest.mark.parametrize("stop, start", [
+    ("RSetType", "The write failed and tan read other data at 0x80010000"),
+    (None, "J-Link reported a good write, but tan read other data at 0x80010000")])
+def test_a_wrong_program_comes_before_the_erased_neighbours(tmp_path, monkeypatch, stop, start):
+    _after_the_write(monkeypatch, (ATOC_SECTOR, b"\xff" * 64), (APP_AT, b"\0"), stop=stop)
+    said = _message(out := _flash(tmp_path, monkeypatch))
+    (record,) = _records()
+    assert out[0] == 1 and start in said and "formats its own storage" not in said
+    wanted = [start, "the program on the board is incomplete", "64 bytes beside the new program",
+              str(record.path), "Keep the board switched on, do not reset it", "Alp Lab support"]
+    assert [said.index(w) for w in wanted] == sorted(said.index(w) for w in wanted)
+
+
+def test_erased_neighbours_after_a_failed_write_are_no_storage_of_a_program(tmp_path, monkeypatch):
+    _after_the_write(monkeypatch, (ATOC_SECTOR, b"\xff" * 64))
+    said = _message(_flash(tmp_path, monkeypatch))
+    assert "The write failed. tan read the new program completely, but 64 bytes beside" in said
+    assert "formats its own storage" not in said and "Keep the board switched on" in said
 
 
 def test_the_second_entry_speaks_only_of_itself(tmp_path, monkeypatch):

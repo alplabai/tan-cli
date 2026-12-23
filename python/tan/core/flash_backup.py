@@ -80,7 +80,9 @@ class SavedSector:
 
 @dataclass(frozen=True)
 class Record:
-    """One complete record. The chip and the probe are information only, never an identity."""
+    """One complete record. The chip and the probe are information only, never an identity.
+    `write_good`: J-Link reported a good write, but tan could not read the board after it. The data
+    is on the PC and, as far as J-Link knows, also on the board."""
 
     path: Path
     entry: str
@@ -92,6 +94,7 @@ class Record:
     usb_path: str | None
     images: tuple[Region, ...]
     sectors: tuple[SavedSector, ...]
+    write_good: bool = False
 
 
 @dataclass(frozen=True)
@@ -107,16 +110,24 @@ class Damaged:
 
 def default_store(env: Mapping[str, str], windows: bool = _WINDOWS) -> Path:
     """`%LOCALAPPDATA%\\tan\\flash-backups`, or `${XDG_STATE_HOME:-~/.local/state}/tan/...`. A
-    relative value is ignored, as the XDG rules say."""
+    relative value is ignored, as the XDG rules say. When a part of the path is a link or a
+    junction, the real folder is returned, so every message names it. A link in the folder that the
+    variable names is left alone: the user or the system chose it."""
     given = env.get("LOCALAPPDATA" if windows else "XDG_STATE_HOME", "")
     if (ntpath if windows else posixpath).isabs(given):
-        return Path(given) / "tan" / "flash-backups"
-    try:
-        home = Path.home()
-    except RuntimeError as err:
-        raise StoreError(f"there is no folder for the flash backups: {err}") from None
-    state = home / "AppData" / "Local" if windows else home / ".local" / "state"
-    return state / "tan" / "flash-backups"
+        store = Path(given) / "tan" / "flash-backups"
+        parts = [store, store.parent]
+    else:
+        try:
+            home = Path.home()
+        except RuntimeError as err:
+            raise StoreError(f"there is no folder for the flash backups: {err}") from None
+        state = home / "AppData" / "Local" if windows else home / ".local" / "state"
+        store = state / "tan" / "flash-backups"
+        parts = [store, *store.parents]
+    if any(is_link(str(part)) for part in parts):
+        return Path(os.path.realpath(store))
+    return store
 
 
 def prepare_store(store: Path, needed_bytes: int) -> None:
@@ -177,15 +188,42 @@ def save_record(
             _write_file(tmp / _sector_file(sector.address), sector.old)
         _write_file(tmp / MANIFEST, _manifest_bytes(record))
         _sync_dir(tmp)
-        # The random end keeps two records of the same moment apart.
-        path = store / f"{record.created}-{_safe_name(entry)}-{uuid.uuid4().hex[:8]}"
-        _retry(lambda: os.rename(tmp, path))
-        _sync_dir(store)
+        return _name_record(store, replace(record, path=tmp))
     except OSError as err:
         with contextlib.suppress(OSError):
             remove_dir(str(tmp))
         raise StoreError(f"cannot save the flash backup in {store}: {err}") from err
+
+
+def _name_record(store: Path, record: Record) -> Record:
+    # The random end keeps two records of the same moment apart.
+    path = store / f"{record.created}-{_safe_name(record.entry)}-{uuid.uuid4().hex[:8]}"
+    _retry(lambda: os.rename(record.path, path))
+    _sync_dir(store)
     return replace(record, path=path)
+
+
+def unfinished(store: Path) -> list[Record]:
+    """The complete records that still have their temporary name: tan or the PC stopped at the end
+    of a save. On Windows the new name can be lost with the power, so a write can have followed.
+    A folder that is not complete is left out: no write followed that one."""
+    try:
+        names = sorted(n for n in os.listdir(store) if n.startswith(_TMP))
+    except OSError:
+        return []
+    found = [load_record(store / n) for n in names if os.path.isdir(store / n)]
+    return sorted((r for r in found if isinstance(r, Record)), key=lambda r: r.created)
+
+
+def adopt(record: Record) -> Record:
+    """Give a record of `unfinished` its real name. The caller holds the lock of its probe, so no
+    other tan is saving it."""
+    if not re.fullmatch(r"\d{8}T\d{6}\.\d{6}Z", record.created):
+        raise StoreError(f"the flash backup {record.path} has no valid time")
+    try:
+        return _name_record(record.path.parent, record)
+    except OSError as err:
+        raise StoreError(f"cannot rename the flash backup {record.path}: {err}") from err
 
 
 def _planned_sectors(
@@ -211,6 +249,10 @@ def set_jlink_may_run(record: Record, may_run: bool) -> Record:
     """Set or clear the mark "J-Link may still run". Clear it only when the end of the J-Link
     process is proven."""
     return _change(record, jlink_may_run=may_run)
+
+
+def set_write_good(record: Record, good: bool) -> Record:
+    return _change(record, write_good=good)
 
 
 def mark_done(record: Record) -> Record:
@@ -325,6 +367,8 @@ def _parse(path: Path, raw: Any) -> Record:
         usb_path=_text_or_none(raw, "usbPath"),
         images=images,
         sectors=sectors,
+        # A record of an earlier build of tan does not have this.
+        write_good=_typed(raw, "writeGood", bool) if "writeGood" in raw else False,
     )
 
 
@@ -387,6 +431,7 @@ def _manifest_bytes(record: Record) -> bytes:
             }
             for s in record.sectors
         ],
+        "writeGood": record.write_good,
     }
     manifest[_CHECKSUM] = _manifest_sha256(manifest)
     return (json.dumps(manifest, indent=2) + "\n").encode("ascii")

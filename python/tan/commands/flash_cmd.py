@@ -217,7 +217,6 @@ from tan.core.setools import (
 )
 from tan.core.atoc_replacement import (
     replacement_detail,
-    resident_regions,
     resident_entries,
     written_entries,
 )
@@ -241,8 +240,6 @@ from tan.core.flow_d_uptime import (
     uptime_script_lines,
 )
 from tan.core.flow_d_report import (
-    SectorOverlapError,
-    find_overlaps,
     VERIFICATION_CACHE,
     VERIFICATION_NOTE,
     VERIFICATION_READBACK,
@@ -3527,31 +3524,11 @@ def _flash_entry_body(
                 flow_d_ranges += _flow_d_image_ranges(
                     extra, load_elf(os.path.splitext(extra.artefact)[0] + ".elf")
                 )
-            # tan-cli#1343 review: the loader rewrites whole 16 KiB sectors, so a write
-            # that reaches into another write's first sector (or a resident entry the
-            # new ATOC does not rewrite) would erase it. Refused before anything is
-            # written -- under --dry-run too.
-            rewritten = {e["name"] for e in report.get("atoc", {}).get("entries", ())} or set(
-                written_entries(entry_id, *co_ids, device_config=not ctx.no_device_config)
-            )
-            # A resident region that starts exactly where a write does IS that write's
-            # predecessor and is REPLACED by it, whatever its name (the bench's
-            # `ALP-HE@0x80010000` vs tan's `m55_he`): a legitimate re-flash.
-            write_starts = {int(w["address"], 16) for w in flow_d_writes if w.get("address")}
-            overlaps = find_overlaps(
-                flow_d_writes,
-                [
-                    r for r in (resident_regions(flash_args) or ())
-                    if r[0] not in rewritten and r[1] not in write_starts
-                ],
-            )
-            if overlaps:
-                raise SectorOverlapError(
-                    f"{FLOW_D_METHOD}[{entry_id}]: refusing -- " + "; ".join(overlaps)
-                    + ". The loader rewrites whole 16 KiB sectors and fills the rest with "
-                    "0xFF, so these writes would erase each other. Move the app or the ATOC, "
-                    "or fix flash_args.slot0_load_address / atoc_address."
-                )
+            from tan.commands import flash_placement
+
+            flash_placement.check(ctx, entry_id, flash_args, flow_d_writes, {
+                e["name"] for e in report.get("atoc", {}).get("entries", ())
+            } or written_entries(entry_id, *co_ids, device_config=not ctx.no_device_config))
         except FlashPlanError as err:
             msg = str(err)
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
@@ -3775,7 +3752,7 @@ def _flash_entry_body(
         if ctx.no_reset and (ctx.stopped_by or readback_failure is not None):
             report["jlink"]["resetNote"] = no_reset_note(False)
     if method == FLOW_D_METHOD and outcome.success:
-        sector_guard.settle()
+        sector_guard.settle(wrote=readback_failure is None)
     if readback_failure is not None:
         code, text = readback_failure
         if code == "flash.readback-mismatch":

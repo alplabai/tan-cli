@@ -27,6 +27,7 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_write_guard as write_guard
 from tan.commands import jlink_running
+from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
@@ -39,8 +40,8 @@ from tan.core.flow_d_sectors import (
 from tan.core.jlink_probe import canon_serial
 from tan.core.ram_run import E8_SILICON
 from tan.core.sector_pad import (
-    Difference, Region, SectorImage, build_sector_image, compare_sectors, edge_sectors,
-    whole_sectors,
+    LOOKS_ERASED, Difference, Region, SectorImage, build_sector_image, compare_sectors,
+    edge_sectors, judge_saved_sector, whole_sectors,
 )
 from tan.envelope import Issue
 
@@ -51,6 +52,8 @@ STILL_RUNNING = "flash.jlink-still-running"
 UNREAD = "flash.sector-read-failed"
 CHANGED = "flash.old-data-changed"
 UNMEASURED = "flash.sector-size-unmeasured"
+NO_WINDOW = "flash.mram-window-unknown"
+IGNORES_HALT = "flash.jlink-ignores-failed-halt"
 
 
 class Refused(FlashPlanError):
@@ -131,6 +134,8 @@ def open_guard(
     """Take the lock until `stack` closes, and look at what older runs left. Raises `Refused`."""
     if not size_measured(ctx):
         report.setdefault("jlink", {})["sectorSizeMeasured"] = False
+    if mram_window(ctx) is None:
+        report.setdefault("jlink", {})["mramWindowKnown"] = False
     serial = usb_path = None
     if probe is not None:
         serial = probe.serial_seen or probe.selection.serial
@@ -144,10 +149,6 @@ def open_guard(
     except backup.StoreError as err:
         raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
     return guard
-
-
-def _unnamed(serial: str | None, usb_path: str | None) -> bool:
-    return not serial and not usb_path
 
 
 def _has_data(record: backup.Record) -> bool:
@@ -172,6 +173,8 @@ class SectorGuard:
         except backup.StoreError as err:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
         self.record: backup.Record | None = None
+        #: `open` records of earlier runs that can be of this board.
+        self.left_open: list[backup.Record] = []
         self.planned: list[tuple[SectorImage, dict[str, Any]]] = []
         self.good = False
 
@@ -190,7 +193,21 @@ class SectorGuard:
     def _probe_of(record: backup.Record) -> tuple[str, str]:
         return canon_serial(record.probe_serial or ""), record.usb_path or ""
 
+    def _adopt(self) -> None:
+        """Give interrupted records their real name. The lock of their probe shows that no other
+        tan is just saving them; without it they stay as they are."""
+        ours = self._our_probe()
+        for record in backup.unfinished(self.store):
+            probe = self._probe_of(record)
+            if probe == ours:
+                backup.adopt(record)
+            elif probe == ("", "") or (ours[0] and probe[0] == ours[0]):
+                with backup.probe_lock(self.store, probe[0] or None, probe[1] or None) as held:
+                    if held and record.path.is_dir():
+                        backup.adopt(record)
+
     def check_old_records(self) -> None:
+        self._adopt()
         records, damaged = backup.read_store(self.store)
         if damaged:
             raise Refused(DAMAGED, messages.backup_damaged(str(damaged[0].path), damaged[0].reason))
@@ -198,15 +215,57 @@ class SectorGuard:
         marked = [r for r in ours if r.jlink_may_run]
         if marked:
             with contextlib.ExitStack() as locks:
-                self._check_marked(marked, self._lock_others(marked, locks))
-        left_open = [r for r in ours if r.state == backup.OPEN]
-        if left_open:
-            first = _oldest_with_data(left_open)
+                cleared = self._check_marked(marked, self._lock_others(marked, locks))
+            ours = [cleared.get(r.path, r) for r in ours]
+        self.left_open = [r for r in ours if r.state == backup.OPEN]
+        self._show_open()
+
+    def _show_open(self) -> None:
+        """`jlink.openBackups`. A record of another chip is of another board."""
+        chip = (self._block().get("dpidr") or "").lower()
+        left = [
+            r for r in self.left_open if not (chip and r.chip_id and r.chip_id.lower() != chip)]
+        first = _oldest_with_data([r for r in left if not r.write_good])
+        self._block().pop("openBackups", None)
+        if left:
             self._block()["openBackups"] = {
-                "count": len(left_open), "oldestWithData": str(first.path) if first else None,
+                "count": len(left), "oldestWithData": str(first.path) if first else None,
                 "records": [
-                    {"path": str(r.path), "created": r.created, "onlyErased": not _has_data(r)}
-                    for r in left_open]}
+                    {"path": str(r.path), "created": r.created, "onlyErased": not _has_data(r),
+                     "writeGood": r.write_good}
+                    for r in left]}
+
+    def _judge_unread(self, old: dict[int, bytes]) -> None:
+        """`old`: what a new J-Link session has just read, before the write. It is the compare
+        that an earlier good write is still waiting for, because its program slept: close that
+        record, or treat it like one of an interrupted write when data beside its image is 0xFF."""
+        left = []
+        for record in self.left_open:
+            if record.write_good and not record.jlink_may_run and all(
+                    s.address in old for s in record.sectors):
+                state = self._unread_state(record, old)
+                if state == backup.DONE:
+                    backup.mark_done(record)
+                    continue
+                if state is None:
+                    record = backup.set_write_good(record, False)
+            left.append(record)
+        self.left_open = left
+        self._show_open()
+
+    def _unread_state(self, record: backup.Record, old: dict[int, bytes]) -> str | None:
+        """`DONE`, `None` when data is lost, or `OPEN` when this may be another board."""
+        if all(hashlib.sha256(old[s.address]).hexdigest() == s.planned_sha256
+               for s in record.sectors):  # this board has all of the data, whatever the probe
+            return backup.DONE
+        ours = self._our_probe()
+        if not ours[0] or self._probe_of(record) != ours:
+            return backup.OPEN
+        erased = any(
+            judge_saved_sector(s.address, s.old, old[s.address], image) == LOOKS_ERASED
+            for s in record.sectors for image in record.images
+            if s.address in range(*whole_sectors(image)))
+        return None if erased else backup.DONE
 
     def _lock_others(
         self, marked: list[backup.Record], locks: contextlib.ExitStack,
@@ -230,15 +289,16 @@ class SectorGuard:
 
     def _check_marked(
         self, marked: list[backup.Record], ended: set[tuple[str, str]],
-    ) -> None:
+    ) -> dict[Path, backup.Record]:
+        """The records without the mark, by folder."""
         seen = jlink_running.running(self.jlink_exe)
         if seen is not False:
             named = _oldest_with_data(marked) or marked[0]
             raise Refused(
                 STILL_RUNNING, messages.jlink_still_running(str(named.path), seen is True))
-        for record in marked:
-            if self._probe_of(record) in ended:
-                backup.set_jlink_may_run(record, False)
+        return {
+            r.path: backup.set_jlink_may_run(r, False)
+            for r in marked if self._probe_of(r) in ended}
 
     # ── read, save, write ───────────────────────────────────────────────────
 
@@ -270,6 +330,7 @@ class SectorGuard:
             unread = self._block().get("haltCheck", {}).get("unreadSectors")
             raise Refused(UNREAD if unread else None, refusal)
         old = {base: Path(path).read_bytes() for base, path in old_files}
+        self._judge_unread(old)
         before = self.planned
         self.planned = [
             (build_sector_image(region, data, old), w) for (region, data), w in zip(images, writes)]
@@ -419,7 +480,8 @@ class SectorGuard:
         found: dict[str, Any] = {"performed": True, "ok": False, "regions": rows, "beside": beside}
         if erased.first is not None:
             message = messages.neighbours_erased(
-                erased.count, hex_addr(erased.first), self._block().get("backup", {}).get("path"))
+                erased.count, hex_addr(erased.first), self._block().get("backup", {}).get("path"),
+                wrong, after_good_write)
             scratch["readback"] = {**found, "message": message}
             return "flash.readback-mismatch", message
         if wrong:
@@ -468,18 +530,21 @@ class SectorGuard:
 
     # ── the end ─────────────────────────────────────────────────────────────
 
-    def settle(self) -> None:
+    def settle(self, wrote: bool = False) -> None:
         """Clear the mark when every session has ended, and close the record when the board is
-        known to be good. A record that cannot be changed is left as it is: the next run sees it."""
+        known to be good. `wrote`: J-Link reported a good write and nothing speaks against it. A
+        record that cannot be changed is left as it is: the next run sees it."""
         if self.record is None:
             return
-        if not jlink_may_run(self.ctx):
-            try:
+        try:
+            if wrote and not self.good:
+                self.record = backup.set_write_good(self.record, True)
+            if not jlink_may_run(self.ctx):
                 self.record = backup.set_jlink_may_run(self.record, False)
                 if self.good:
                     self.record = backup.mark_done(self.record)
-            except backup.StoreError as err:
-                self._block().setdefault("backup", {})["error"] = str(err)
+        except backup.StoreError as err:
+            self._block().setdefault("backup", {})["error"] = str(err)
         self._show_record()
 
     def _show_record(self) -> None:
@@ -487,6 +552,7 @@ class SectorGuard:
         if record is not None:
             self._block().setdefault("backup", {}).update(
                 path=str(record.path), state=record.state, jlinkMayRun=record.jlink_may_run,
+                writeGood=record.write_good,
                 sectors=[hex_addr(s.address) for s in record.sectors])
 
     def _block(self) -> dict[str, Any]:
@@ -510,6 +576,8 @@ def refusal_issue(code: str | None, message: str) -> Issue | None:
         return Issue("flash.sector-read-failed", "error", message)
     if code == CHANGED:
         return Issue("flash.old-data-changed", "error", message)
+    if code == OUTSIDE_MRAM:
+        return Issue("flash.write-outside-mram", "error", message)
     return None
 
 
@@ -530,17 +598,26 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     if jlink.get("sectorSizeMeasured") is False and all(i.code != UNMEASURED for i in before):
         out.append(Issue(
             "flash.sector-size-unmeasured", "warning", messages.sector_size_unmeasured()))
-    left = jlink.get("openBackups") or {}
-    if left.get("oldestWithData"):
+    if jlink.get("mramWindowKnown") is False and all(i.code != NO_WINDOW for i in before):
+        out.append(Issue("flash.mram-window-unknown", "warning", messages.mram_window_unknown()))
+    version = (jlink.get("haltCheck") or {}).get("ignoresFailedHalt")
+    if version and all(i.code != IGNORES_HALT for i in before):
         out.append(Issue(
-            "flash.backup-open", "warning",
-            f"{entry.id}: {messages.backup_open(left['count'], left['oldestWithData'])}"))
+            "flash.jlink-ignores-failed-halt", "warning", messages.ignores_failed_halt(version)))
+    lost = [
+        r for r in (jlink.get("openBackups") or {}).get("records", ())
+        if not r["onlyErased"] and not r["writeGood"]]
+    if lost:
+        out.append(Issue(
+            "flash.backup-open", "warning", f"{entry.id}: " + messages.backup_open(
+                [(r["path"], r["created"]) for r in reversed(lost)])))
+    folder = (jlink.get("backup") or {}).get("path")
     changed = (jlink.get("freshReadback") or {}).get("beside", {}).get("changed")
     after_failure = (jlink.get("failedWrite") or {}).get("beside", {}).get("changed")
     if changed or after_failure:
-        said = messages.neighbours_changed(changed["count"], changed["first"]) if changed else (
+        said = messages.neighbours_changed(
+            changed["count"], changed["first"], folder) if changed else (
             messages.neighbours_changed_failed(
-                after_failure["count"], after_failure["first"],
-                (jlink.get("backup") or {}).get("path")))
+                after_failure["count"], after_failure["first"], folder))
         out.append(Issue("flash.neighbour-changed", "warning", f"{entry.id}: {said}"))
     return out

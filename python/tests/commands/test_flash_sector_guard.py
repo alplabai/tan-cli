@@ -133,7 +133,7 @@ def test_a_flash_changes_no_byte_beside_the_images(tmp_path, monkeypatch):
     (record,) = _records()
     assert record.state == backup.DONE and record.jlink_may_run is False
     assert jlink["backup"] == {
-        "path": str(record.path), "state": "done", "jlinkMayRun": False,
+        "path": str(record.path), "state": "done", "jlinkMayRun": False, "writeGood": False,
         "sectors": ["0x80014000", "0x8057C000"]}
 
 
@@ -320,7 +320,8 @@ def test_a_changed_neighbour_is_a_warning(tmp_path, monkeypatch):
     said = _issue(out, "flash.neighbour-changed")
     assert said.severity == "warning"
     assert "2 bytes beside the new program" in said.message and "0x8057C020" in said.message
-    assert [r.state for r in _records()] == ["done"]
+    (record,) = _records()
+    assert record.state == "done" and f"The data from before is in {record.path}" in said.message
 
 
 @pytest.mark.parametrize("address, data", [
@@ -349,13 +350,12 @@ def test_a_sleeping_program_leaves_the_record_open_and_is_no_failure(tmp_path, m
     assert out[0] == 0 and _codes(out) == ["flash.readback-fresh-unconfirmed"]
     (record,) = _records()
     assert record.state == "open" and record.jlink_may_run is False
-    # The next flash of the same board is not stopped by it.
+    assert record.write_good and _jlink(out)["backup"]["writeGood"] is True
+    # The next flash reads the same sectors in a new session: that is the missing compare.
     fake.after = None
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 0 and _codes(out) == ["flash.backup-open"]
-    said = _issue(out, "flash.backup-open")
-    assert said.severity == "warning" and str(record.path) in said.message
-    assert [r.state for r in _records()] == ["open", "done"]
+    assert out[0] == 0 and _codes(out) == [] and "openBackups" not in _jlink(out)
+    assert [r.state for r in _records()] == ["done", "done"]
 
 
 # ── J-Link crashes, or tan is killed ────────────────────────────────────────

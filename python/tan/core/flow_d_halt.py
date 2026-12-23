@@ -18,6 +18,7 @@ from tan.core import dhcsr
 from tan.core.flow_d_report import SKIPPED_RESET, write_failures
 from tan.core.flow_d_sectors import PreChecks, judge_prechecks, last_step, new_data_checks
 from tan.core.jlink_ending import session_end
+from tan.core.jlink_output import printed_version
 
 #: The events that decide a proof, in transcript order: an echoed command, a sign of a
 #: `loadbin` whose echo was lost, a DHCSR word. Not anchored to the start of a line: a wrapper
@@ -37,6 +38,8 @@ _HALT_TROUBLE = re.compile(r"could not be halted|failed to halt|not halted|could
 #: V10.16's words when the script stops at a failed `h`. The other words of `_HALT_TROUBLE` do not
 #: count: V9.74 prints them and goes on, and both versions print them after a normal reset.
 _STOPPED_AT_HALT = re.compile(r"ERROR: Failed to halt core", re.I)
+#: V9.74, see the module text. Other versions were not measured.
+_IGNORES_FAILED_HALT = (9, 74)
 #: No connection to the probe or to the target.
 _NO_CONNECTION = re.compile(
     r"(?:cannot|could not) connect to (?:the )?(?:target|core|CPU|probe|J-Link)\b|"
@@ -66,7 +69,8 @@ class Verdict:
     #: J-Link wrote without the proof that the old data was still the same. Also true when it is not
     #: known whether it wrote, and a check of the old data failed.
     unchecked_write: bool = False
-    #: `unchecked_write`, and J-Link found other data there: the write put the older copy back.
+    #: `unchecked_write`, and J-Link found other data there: the write can have put the older copy
+    #: back. Only a compare that finds no changed data beside the program shows it.
     overwrote: bool = False
 
     @property
@@ -74,6 +78,15 @@ class Verdict:
         """`jlink.reset` of a failed session, in agreement with `failedWrite.reset`."""
         return {RESET_NOT_SENT: "not-reached", RESET_NOT_PLANNED: "not-sent"}.get(
             self.reset, "unconfirmed")
+
+
+def ignores_failed_halt(transcript: str) -> dict[str, str]:
+    """`{"ignoresFailedHalt": version}` for a J-Link that is known (measured) to go on to `loadbin`
+    after a failed `h`, else `{}`."""
+    version = printed_version(transcript)
+    if version is None or version[:2] != _IGNORES_FAILED_HALT:
+        return {}
+    return {"ignoresFailedHalt": "V{}.{}{}".format(*version)}
 
 
 def halt_proof(transcript: str, reads: int = 1) -> tuple[dict[str, Any], str | None]:
