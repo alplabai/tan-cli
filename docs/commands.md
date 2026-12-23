@@ -200,6 +200,11 @@ after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
 
+The caches are the exception: tan switches them off and empties them before the load, as after a reset, so an
+image built with `CONFIG_DCACHE=n` runs without the data cache. `ram.caches` has the CCR register before and
+after that. When J-Link does not report the cache size that tan knows, tan leaves this out and warns with
+`flash.ram-caches-not-reset`.
+
 An image that needs memory outside the core's own ITCM and DTCM, for example a `.bss` in SRAM0, can
 overwrite the memory of a Linux that runs on the A32 cores. For such an image tan reads the boot list
 of the board before the load. When the list has a program for an A32 core, nothing is loaded and the

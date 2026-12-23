@@ -18,6 +18,7 @@ from tan.commands import flash_cmd as fc
 from tan.commands import jlink_runner as jr
 from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
+from tan.core import ram_cache
 from tan.core.jlink_crash import (
     BEFORE_TARGET,
     crash_refusal,
@@ -95,6 +96,8 @@ class RamSessions:
     notes: list[Issue] = field(default_factory=list)
     #: warnings about the image; left out when the load session provably never reached the target
     load_notes: list[Issue] = field(default_factory=list)
+    #: the core check showed the data cache that the load session can reset (`ram_cache`)
+    resets_caches: bool = False
     _board_ok: bool = False
 
     def _run(self, label: str, job: jr.Job) -> js.SessionResult:
@@ -240,8 +243,14 @@ class RamSessions:
     # -- the sessions that connect --
 
     def check_core(self) -> js.SessionResult:
-        """The read-only core check (`ram_run.core_check_script`)."""
-        return self._run("coreCheck", self._read_job("coreCheck", core_check_script(self.pre)))
+        """The read-only core check (`ram_run.core_check_script`). J-Link also prints the size of
+        the caches when it connects, which decides about the cache reset (tan-cli#1698)."""
+        res = self._run("coreCheck", self._read_job("coreCheck", core_check_script(self.pre)))
+        self.resets_caches = ram_cache.known(res.facts.text)
+        if not self.resets_caches:
+            self.load_notes.append(
+                Issue("flash.ram-caches-not-reset", "warning", ram_cache.NOT_RESET))
+        return res
 
     def read_memory(self, label: str, script: str, **job: Any) -> js.SessionResult:
         """One read of `boot_list_reader`; `job`: fields of `jlink_runner.Job`."""

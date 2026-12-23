@@ -917,6 +917,44 @@ Two limits follow:
 
 `--confirm` is still required, because the run replaces the running image.
 
+### The caches are reset before the load (tan-cli#1698)
+
+Without a reset the image would start with the caches as the previous program left them. An image built with
+`CONFIG_DCACHE=n` then runs with the data cache on, and it can read old data after a DMA transfer. So after
+the writes above and directly before `loadbin` the load session sends, with the core halted:
+
+| Command | Purpose |
+|---|---|
+| `w4 0xE000ED14 0x201` | CCR to its reset value: data cache (bit 16) and instruction cache (bit 17) off |
+| `w4 0xE000EF74 <way << 30 \| set << 5>`, 1024 times | DCCISW: clean and invalidate each data cache line (4 ways, 256 sets) |
+| `w4 0xE000EF50 0x0` | ICIALLU: invalidate the instruction cache |
+| `mem32 0xE000ED14, 0x1` | CCR must read `00000201` |
+
+`ram.caches` has the CCR after the halt (`ccrBefore`), directly before `loadbin` (`ccrBeforeLoad`) and
+directly before `go` (`ccrBeforeStart`); `null` is a value that was not read, also in a `--dry-run`.
+
+* When J-Link refuses one of the writes, it stops there and nothing is loaded. When a write has no answer, or
+  `ccrBeforeLoad` or `ccrBeforeStart` is not `0x00000201`, the run fails with `flash.ram-failed`. J-Link
+  Commander cannot compare a value, so tan sees a wrong value only after the session. The image is then
+  usually already running, in an untrusted state, and the message says so.
+* The list of lines is only right for one cache size, which J-Link prints when it connects:
+  `D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way`. When the core check shows another size or no such
+  line, tan leaves the step out, loads the image as before and warns with `flash.ram-caches-not-reset`.
+* An image that wants the caches must switch them on itself, as it must after a reset. Zephyr does that with
+  `CONFIG_DCACHE=y` and `CONFIG_ICACHE=y`. The reset value also clears the branch prediction bit (18) and
+  the low-overhead-branch bit (19).
+
+What is measured and what is not:
+
+| Statement | From |
+|---|---|
+| The program in MRAM leaves the data cache on, and an image loaded by `--ram` starts with it on | measured on an E1M-AEN803 (tan-cli#1698) |
+| J-Link V9.74 and V10.16 print the cache line above | recorded sessions |
+| Lookups can still hit old lines while the cache is off, so the lines must be empty before the load | documentation only: Arm Cortex-M55 TRM (101051) |
+| An invalidate without a clean can lose data that the previous program wrote | documentation only: Armv8-M Architecture Reference Manual (DDI 0553) |
+| The writes of a debugger empty all 1024 lines. The architecture asks for a `DSB` afterwards, which a debugger cannot send | not measured yet |
+| The time that the 1024 writes take | not measured yet |
+
 ### The values of the core prove the start (tan-cli#1703)
 
 J-Link versions word their answers differently, so tan does not decide from the words whether
