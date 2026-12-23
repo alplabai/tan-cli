@@ -144,6 +144,9 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         validate_ranges(sized, *reversed(_mram_window(ctx)))
         if target.flash_method == RAM_RUN_ONLY_METHOD and "jlink_flash_device" not in flash_args:
             flash_args["jlink_flash_device"] = _flash_device(ctx)
+            if flash_args["jlink_flash_device"] is None:
+                raise RawError(f"the SDK metadata names no jlink_flash_device for '{ctx.sku}', so "
+                               "tan cannot write its MRAM through J-Link")
         device = fa_str_checked(flash_args, "jlink_flash_device", False)
         if device is None:
             raise RawError(

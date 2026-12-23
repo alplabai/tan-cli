@@ -993,3 +993,18 @@ def test_a_raw_write_with_two_slices_still_asks_for_the_core(tmp_path, monkeypat
         cwd=str(tmp_path), raw=tuple(_specs(paths)),
     )
     assert rc == 1 and _codes(issues) == ["flash.raw-invalid"] and "--core" in issues[0].message
+
+
+@pytest.mark.parametrize("chip, written", [("0x4C013477", True), ("0x0BE12477", False)])
+def test_a_raw_write_with_a_ram_only_project_checks_the_chip_first(
+    tmp_path, monkeypatch, chip, written,
+):
+    paths = _ram_only(tmp_path, monkeypatch, {"jlink_flash_device": "PART"})
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", _real_preflight)
+    jl = FakeJlink(monkeypatch, halt_out=f"Found SW-DP with ID {chip}\n" + HALTED + DONE,
+                   write_out=f"Found SW-DP with ID {chip}\n" + HALTED + LOADED + DONE)
+    jl.blobs = [p.read_bytes() for p in paths]
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    assert data["entries"][0]["jlink"]["idCheck"]["dpidr"] == chip
+    assert any("loadbin" in s for s in jl.scripts) is written
+    assert (rc == 0) is written, issues
