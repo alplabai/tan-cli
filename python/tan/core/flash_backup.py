@@ -89,7 +89,9 @@ class Record:
     `write_good`: J-Link reported a good write, but tan could not read the board after it. The data
     is on the PC and, as far as J-Link knows, also on the board.
     `wrapper`: J-Link ran behind another program, so it can run on another PC (`None`: not known).
-    `changed`: `(address, data)` of the other data that a failed write left beside the images."""
+    `changed`: `(address, data)` of the other data that a failed write left beside the images.
+    `session`: the folder of the J-Link session that writes (`tan.commands.jlink_detached`), until
+    that J-Link has provably ended."""
 
     path: Path
     entry: str
@@ -104,6 +106,7 @@ class Record:
     write_good: bool = False
     wrapper: bool | None = None
     changed: tuple[tuple[int, bytes], ...] = ()
+    session: str | None = None
 
 
 @dataclass(frozen=True)
@@ -260,7 +263,13 @@ def _planned_sectors(
 def set_jlink_may_run(record: Record, may_run: bool) -> Record:
     """Set or clear the mark "J-Link may still run". Clear it only when the end of the J-Link
     process is proven."""
-    return _change(record, jlink_may_run=may_run)
+    return _change(
+        record, jlink_may_run=may_run, session=record.session if may_run else None)
+
+
+def set_session(record: Record, folder: str | None) -> Record:
+    """Name the session folder before J-Link starts, and forget it when that J-Link has ended."""
+    return _change(record, session=folder)
 
 
 def set_write_good(record: Record, good: bool) -> Record:
@@ -422,6 +431,7 @@ def _parse(path: Path, raw: Any) -> Record:
         changed=tuple(
             (_address(c), bytes.fromhex(_typed(c, "data", str)))
             for c in _typed(raw, "changed", list)),
+        session=_typed(raw, "session", str) if "session" in raw else None,
     )
 
 
@@ -495,6 +505,7 @@ def _manifest_bytes(record: Record) -> bytes:
         "wrapper": record.wrapper,
         "changed": [
             {"address": hex_addr(a), "data": data.hex()} for a, data in record.changed],
+        **({"session": record.session} if record.session is not None else {}),
     }
     manifest[_CHECKSUM] = _manifest_sha256(manifest)
     return (json.dumps(manifest, indent=2) + "\n").encode("ascii")

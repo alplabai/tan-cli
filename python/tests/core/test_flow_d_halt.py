@@ -299,3 +299,26 @@ def test_the_real_time_limit_moves_the_output_to_stderr(tmp_path):
 def test_a_program_that_cannot_start_wrote_nothing(tmp_path):
     outcome = flash_cmd._spawn([str(tmp_path / "missing")], True, 5.0)
     assert outcome.started is False and outcome.timed_out is False
+
+
+# ── what the session itself shows (tan-cli#1731) ────────────────────────────
+
+
+@pytest.mark.parametrize("ended, problem", [
+    (None, None), (True, None), (False, "tan could not see that J-Link has ended")])
+def test_a_good_output_with_what_the_session_shows(ended, problem):
+    verdict = _judge(HALTED + LOADED + RESET + DONE, success=True, returncode=0, ended=ended)
+    assert verdict.problem == problem and verdict.may_run is (ended is False)
+
+
+def test_an_output_without_an_end_is_a_problem_also_when_j_link_has_ended():
+    verdict = _judge(HALTED + LOADED, success=True, returncode=0, ended=True)
+    assert verdict.problem == "J-Link's output of the write has no end" and not verdict.may_run
+
+
+@pytest.mark.parametrize("text, success", [(HALTED + LOADED + RESET + DONE, True),
+                                           (STOPPED_AT_HALT, False)])
+def test_a_second_start_makes_the_result_unknown(text, success):
+    verdict = _judge(text + text, "TAN_JLINK_STARTS=2\n", success=success, ended=True)
+    assert "J-Link was started 2 times" in verdict.problem
+    assert verdict.facts["written"] == "unknown"

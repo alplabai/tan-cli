@@ -51,6 +51,9 @@ STOP_UNCHECKED = "unchecked"
 STOP_QUESTION = "question"
 #: The user pressed Ctrl-C during the write of an entry, and tan went on to check that entry.
 STOP_CTRL_C = "ctrl-c"
+#: The same for SIGTERM and SIGHUP, but tan starts no check either.
+STOP_SIGNAL = "signal"
+TOLD_TO_END = "tan was told to end"
 
 
 @dataclass(frozen=True)
@@ -232,22 +235,46 @@ def still_writing(what: str | None) -> str:
         f"{_again(what, wait=True)}")
 
 
-def ctrl_c_ignored(waits: bool) -> str:
-    """`waits`: tan sees a Ctrl-C while J-Link still writes. On Windows only after J-Link ended."""
-    if not waits:
-        return (
-            "You pressed Ctrl-C while J-Link wrote the flash. tan now checks what the board holds; "
-            "press Ctrl-C again to stop without this check.")
+def look_failed(error: str) -> str:
+    return f"tan could not check whether J-Link has ended ({error})"
+
+
+def write_failed_unread(what: str | None) -> str:
     return (
-        "tan does not stop yet, because J-Link is writing the flash and the board could be left "
-        "with an incomplete program. Press Ctrl-C again to stop all the same.")
+        "The write failed, and tan was told to end before it could read the board, so the board may "
+        f"hold an incomplete program. {_again(what)}")
 
 
-def write_interrupted(folder: str | None) -> str:
+def told_to_end(name: str) -> str:
+    return (
+        f"tan was told to end ({name}). It waited until J-Link had ended, and started no check and "
+        "no other entry after that.")
+
+
+def write_interrupted(folder: str | None, pid: int | None, log: str) -> str:
     old = f" The data from before this flash is in {folder}." if folder else ""
     return (
         "tan was stopped, but J-Link may still be writing, so the board may hold an incomplete "
-        f"program.{old} {_again(folder and 'that folder', wait=True)}")
+        f"program.{old} tan started J-Link as PID {pid}; its output is in {log}. "
+        f"{_again(folder and 'that folder', wait=True)}")
+
+
+def stopped(after_write: bool) -> str:
+    """A signal ended tan outside the write session."""
+    if after_write:
+        return (
+            "tan was stopped after the write, but before all checks were done, so it cannot say "
+            "whether the board is good. Run the same command again.")
+    return (
+        "tan was stopped before the write, so it wrote nothing to the board. The program on the "
+        "board may stand still now: wait a few seconds, then run the same command again.")
+
+
+def probe_closing(session: str) -> str:
+    return (
+        f"another program uses the J-Link probe, so the {session} could not open it. The J-Link of "
+        f"this flash may still be closing. Wait until {NO_JLINK_RUNS}. Then run the same command "
+        "again.")
 
 
 #: Instead of the advice of a power cycle, when another entry of the run failed.
@@ -443,13 +470,17 @@ def sector_unread(addresses: Sequence[str]) -> str:
         "of this run.")
 
 
-def old_data_changed(transcript: str | None, tried_again: bool) -> str:
-    """The check before the write failed two times, or one time and then the user pressed Ctrl-C."""
+def old_data_changed(
+    transcript: str | None, tried_again: bool, told_to_end: bool = False,
+) -> str:
+    """The check before the write failed two times, or one time and then the user pressed Ctrl-C, or
+    tan was `told_to_end`."""
     if not tried_again:
+        why = TOLD_TO_END if told_to_end else "you pressed Ctrl-C"
         return _nothing(
             "The data beside the new program did not stay the same between tan's read and the "
             "write") + (
-            " tan did not try again, because you pressed Ctrl-C. Run the same command again.")
+            f" tan did not try again, because {why}. Run the same command again.")
     return _nothing(
         "The data beside the new program did not stay the same between tan's read and the write, "
         "two times") + (
@@ -618,6 +649,10 @@ def not_started(entry_id: str, after: str, why: str) -> str:
         return (
             f"{head}you pressed Ctrl-C during the write of {after}. To write it, flash only the "
             "entries that were not started.")
+    if why == STOP_SIGNAL:
+        return (
+            f"{head}{TOLD_TO_END} during the write of {after}. First do what the message for "
+            f"{after} says.")
     what = {
         STOP_QUESTION: "tan needs an answer about the saved data for",
         STOP_INCOMPLETE: "the board may hold an incomplete program after",

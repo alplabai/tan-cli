@@ -28,7 +28,8 @@ from tan.core.jlink_output import parse_dp_read
 def _end(outcome: Any) -> SessionEnd:
     return session_end(
         outcome.stdout, outcome.stderr, outcome.returncode,
-        started=outcome.started, timed_out=outcome.timed_out)
+        started=outcome.started, timed_out=outcome.timed_out,
+        ended=getattr(outcome, "ended", None))
 
 
 def ended(outcome: Any, ctx: Any, entry_id: str, why: str = messages.STOP_JLINK) -> bool:
@@ -42,6 +43,8 @@ def ended(outcome: Any, ctx: Any, entry_id: str, why: str = messages.STOP_JLINK)
 
 def no_end(outcome: Any, session: str) -> str:
     """The reason in the JSON output for a session that is not known to have ended."""
+    if getattr(outcome, "look_error", None):
+        return messages.look_failed(outcome.look_error)
     if outcome.timed_out:
         return f"the {session} ran into tan's time limit"
     return f"J-Link's output of the {session} has no end"
@@ -213,7 +216,20 @@ def judge_write(plan: FlashPlan, outcome: Any) -> Verdict:
     return judge(
         plan.jlink_script or "", outcome.stdout, outcome.stderr, outcome.success,
         returncode=outcome.returncode, started=outcome.started, timed_out=outcome.timed_out,
-    )
+        ended=getattr(outcome, "ended", None))
+
+
+def _explain_unread(
+    outcome: Any, verdict: Verdict, ctx: Any, entry_id: str, block: dict[str, Any],
+) -> str:
+    """J-Link may still run, or tan was told to end: no session may start now."""
+    what = kept_in(block) or block.get("transcriptPath")
+    reason = no_end(outcome, "write") if verdict.may_run else messages.TOLD_TO_END
+    block["failedWrite"] = {"state": "not-read", "reset": verdict.reset, "reason": reason}
+    if not verdict.may_run:
+        return messages.write_failed_unread(what)
+    ctx.stopped_by.append((entry_id, messages.STOP_JLINK))
+    return messages.still_writing(what)
 
 
 def explain_failure(
@@ -233,11 +249,8 @@ def explain_failure(
         verdict.facts["reason"] = verdict.problem
     if verdict.facts["written"] == "nothing":
         return _explain_nothing(words, outcome, verdict, ctx, entry_id, block)
-    if verdict.may_run:
-        ctx.stopped_by.append((entry_id, messages.STOP_JLINK))
-        block["failedWrite"] = {
-            "state": "not-read", "reset": verdict.reset, "reason": no_end(outcome, "write")}
-        return messages.still_writing(what)
+    if verdict.may_run or (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by:
+        return _explain_unread(outcome, verdict, ctx, entry_id, block)
     scratch: dict[str, Any] = {}
     try:
         failure = read(scratch) if read is not None else fc._flow_d_readback(
@@ -301,7 +314,8 @@ def _explain_nothing(
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         return messages.halt_refused(words, log, earlier=_earlier_open(block))
     if verdict.old_data_changed:
-        return messages.old_data_changed(log, "oldDataRetry" in block)
+        return messages.old_data_changed(
+            log, "oldDataRetry" in block, (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by)
     if verdict.check_error is not None:
         return messages.old_data_unchecked(verdict.check_error, log)
     return messages.nothing_written(words, log)

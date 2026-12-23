@@ -255,16 +255,16 @@ with the transcripts of the failed run, listed in `results.json`.
 
 **A flash over its time limit.** Stopping a flash half-way can leave a board that does not start,
 so the script does not stop it. It reports "state unknown", starts no other run and waits up to one
-more hour for tan to end. Ctrl-C during that wait ends the script and leaves tan running. tan's own
-time limit for a flash session still applies, so `--flash-limit` cannot be longer than that. Do not
+more hour for tan to end. Ctrl-C during that wait ends the script and leaves tan running.
+`--flash-limit` can be at most 900 s. tan itself has no time limit for a write. Do not
 unplug the board while tan or J-Link runs, see the next paragraph. Afterwards read the flash back or
 flash again by hand before you trust the board.
 
 **A J-Link that may still run.** tan can end during a flash while the J-Link it started goes on
 writing. While a flash runs, the file `.cache/tan/board-repeat-test-flash.json` in your home folder
 holds tan's process number. The script removes it only when tan printed its complete result within
-`--flash-limit`, and the flash either was ok or failed at least 100 s before tan's own time limit for
-a flash session. While the file exists, no test starts.
+`--flash-limit`, and the flash either was ok or failed within the first
+800 s. While the file exists, no test starts.
 
 **Do not stop tan or J-Link, and do not unplug or reset the board.** Look at the list of running
 programs and wait until no `tan` and no `JLinkExe` (`JLink.exe` on Windows) is left. Only then delete

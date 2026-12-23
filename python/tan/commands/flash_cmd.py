@@ -101,8 +101,8 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 
 import typer
 
-from tan.commands import flash_interrupt
 from tan.commands import flash_options as options
+from tan.commands import flash_stopped
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
 from tan.core.block_busy import HostFs, unused_device_refusal
@@ -1504,7 +1504,6 @@ def _spawn_jlink(
         # doubles that stand in for `_spawn`) keeps the exact old call shape.
         extra: dict[str, Any] = {"extra_env": extra_env} if extra_env else {}
         extra.update({"no_stdin": True} if no_stdin else {})
-        extra.update({"keep_running": True} if flash_interrupt.is_write(script) else {})
         return _spawn([*argv, path], capture, timeout, venv_bin, workspace, executable, **extra)
     finally:
         _unlink(path)
@@ -3702,9 +3701,9 @@ def _flash_entry_body(
                 probe_refusal=probe_guard.tripped_code if tripped else None), lines
         exec_plan, outcome, inline = attempt.plan, attempt.outcome, attempt.inline
     else:
-        outcome = _execute(
-            plan, ctx.capture, ctx.venv_bin, ctx.workspace, probe_guard, jlink_exe=jlink_exe
-        )
+        flash_stopped.cannot_tell()
+        outcome = _execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, probe_guard,
+                           jlink_exe=jlink_exe)
     write_ended = _now()  # tan-cli#1539: the clock the uptime witness is bounded by
     reset_unconfirmed = False
     readback_failure: tuple[str, str] | None = None
@@ -3724,7 +3723,7 @@ def _flash_entry_body(
                 readback_failure = _flow_d_inline_verdict(
                     report.setdefault("jlink", {}), outcome, inline, ctx.no_reset
                 )
-            else:  # no inline session could be built: a read-back in a fresh session
+            elif not ctx.stopped_by:  # no inline session: a read-back in a fresh one
                 readback_failure = _flow_d_readback(
                     plan, outcome, ctx, flow_d_writes, report, probe_guard, jlink_exe,
                     entry_id=entry_id,
@@ -5231,12 +5230,12 @@ def _run(
     else:
         text_lines.append(f"flash: {real_failures} failure(s).")
 
+    failed += flash_stopped.end_of_run(entries, run_data, text_lines, issues)
     exit_code = ExitCode.RUNTIME_FAILURE if failed > 0 else ExitCode.SUCCESS
     if co_rows:
         entries = [row for i, e in enumerate(entries) for row in [e, *co_rows.get(i, ())]]
     power_advice.check(entries, text_lines, issues, ctx.stopped_by)
-    data = _data(build_root, entries)
-    data.update(run_data)
+    data = {**_data(build_root, entries), **run_data}
     return exit_code, data, issues, text_lines, sdk
 
 
@@ -5623,8 +5622,8 @@ def flash(
 
     sdk: SdkInfo | None = None
     try:
-        exit_code, data, issues, text_lines, sdk = _run(
-            app_path=app_path,
+        exit_code, data, issues, text_lines, sdk = flash_stopped.run(
+            _run, app_path=app_path,
             build_root_arg=build_root,
             sdk_root_arg=sdk_root,
             board_yaml=board_yaml,
@@ -5679,7 +5678,7 @@ def flash(
     else:
         for line in text_lines:
             print(line, file=sys.stderr)
-    raise typer.Exit(int(exit_code))
+    raise typer.Exit(flash_stopped.exit_status(data, json_mode, int(exit_code)))
 
 
 # tan-cli#261: adds the oracle `GlobalArgs` flags this command does not read

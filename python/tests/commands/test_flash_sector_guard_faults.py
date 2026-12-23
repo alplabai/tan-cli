@@ -317,7 +317,8 @@ def test_the_same_probe_on_another_usb_port_is_not_another_probe(tmp_path, monke
         assert _records() == [record]
         return
     assert out[0] == 0 and str(record.path) in _issue(out, "flash.backup-open").message
-    assert _records()[0] == dataclasses.replace(record, jlink_may_run=False)
+    assert _records()[0] == dataclasses.replace(
+        record, jlink_may_run=False, session=None)
     # The mark is gone: a J-Link that flashes another board later does not stop this one.
     monkeypatch.setattr(jlink_running, "running", lambda _exe: True)
     assert _flash(tmp_path, monkeypatch, probe_kwargs=_on("3-4.5"))[0] == 0

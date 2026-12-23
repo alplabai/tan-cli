@@ -37,14 +37,14 @@ def test_a_write_without_a_disturbance(write):
 
 
 @contextlib.contextmanager
-def _terminal(write, *how: str, stderr_too: bool = False):
+def _terminal(write, *how: str, stderr_too: bool = False, half=None):
     """tan as the foreground program of a real terminal; yields the other side of it."""
     ours, theirs = os.openpty()
     try:
         more = {"stderr": theirs} if stderr_too else {}
         write.start("tty", *how, stdin=theirs, start_new_session=True, **more)
         os.close(theirs)
-        write.half()
+        (half or write.half)()
         with open(ours, "wb", buffering=0) as terminal:
             yield terminal
     finally:
@@ -528,7 +528,8 @@ def test_a_batch_wrapper_gets_the_script_from_every_folder(tmp_path):
         result = run_write(ticket, str(wrapper))
         assert result.end is End.ENDED and result.returncode == 0, (name, result)
         assert result.stdout == "Script processing completed.\n"
-        assert json.loads((ticket.folder / "started").read_text()) == {"direct": False}
+        assert json.loads((ticket.folder / "started").read_text()) == {
+            "direct": False, "program": "jlink.cmd"}
     ticket = jd.open_session(tmp_path / "100%", "r\n")
     result = run_write(ticket, str(wrapper))
     assert result.end is End.NOT_STARTED and "cmd.exe would change '%'" in result.error

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_interrupt
+from tan.commands import flash_detached
 from tan.commands import flash_write_guard as write_guard
 from tan.core.flash_plan import (
     COMPARED,
@@ -298,17 +298,16 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
             return raw.fail(str(err), err.code or CODE_FAILED)
         except OSError as err:
             return raw.fail(f"cannot read a --raw file ({err})", CODE_INVALID)
-        result = _write(raw, facts)
+        result = _write(raw, facts, sectors)
         sectors.settle_mark(result[0] == 0)  # not after an exception: then the mark must stay
         return result
 
 
-def _write(raw: _Raw, facts: dict[str, Any]) -> tuple[int, Any, list[str]]:
+def _write(raw: _Raw, facts: dict[str, Any], sectors: Any) -> tuple[int, Any, list[str]]:
     """Write and verify (J-Link's flash cache), no reset."""
     ctx, guard, exe, entry_id, report = raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report
     plan, fail = raw.plan, raw.fail
-    with flash_interrupt.writing(None, entry_id, ctx.ctrl_c_in):
-        outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe)
+    outcome = flash_detached.execute(plan, sectors, None)
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
     report["jlink"]["dpidr"] = facts.get("dpidr") or dpidr_in(transcript)
     report["jlink"].update(NOT_VERIFIED)
@@ -332,7 +331,7 @@ def _write(raw: _Raw, facts: dict[str, Any]) -> tuple[int, Any, list[str]]:
     report["jlink"].update(fc.CACHE_VERIFIED)
     message = f"{METHOD}[{entry_id}]: wrote {raw.summary}"
     compared, checked, start = f"; {COMPARED}", CHECK_THE_CHIP, ""
-    if ctx.readback:
+    if ctx.readback and not ctx.stopped_by:
         checked = ""
         failure = fc._flow_d_readback(
             plan, outcome, ctx, writes, report, guard, exe, entry_id=entry_id

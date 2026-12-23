@@ -68,8 +68,8 @@ TAN_LIMITS = {
 #: a minute more than tan's own limit: tan must be the first to handle a hanging J-Link. A flash is
 #: never stopped, so its limit only says when a flash is late.
 LIMITS = {**{stage: limit + 60 for stage, limit in TAN_LIMITS.items()}, "flash": 300.0}
-#: At its limit for a flash session tan stops only the program it started, and a J-Link behind a
-#: wrapper can go on writing. `--flash-limit` must not be longer.
+#: A flash that takes longer than this is never a good one for the test, although tan itself waits as
+#: long as J-Link needs. `--flash-limit` must not be longer.
 TAN_FLASH_LIMIT_S = time_limit_s(Kind.MRAM_WRITE)
 #: A flash that failed after this long can have failed at tan's limit.
 FLASH_LATE_S = TAN_FLASH_LIMIT_S - 100
@@ -1127,7 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
     if "flash" in chosen and not args.write_flash:
         p.error("the flash stage writes the board's flash memory: add --write-flash to allow it")
     if args.flash_limit > TAN_FLASH_LIMIT_S:
-        p.error(f"--flash-limit can be at most {TAN_FLASH_LIMIT_S:.0f}, because tan itself ends a flash then")
+        p.error(f"--flash-limit can be at most {TAN_FLASH_LIMIT_S:.0f}")
     if "ram" in chosen and len(args.ram_project) != 2:
         p.error("the ram stage needs --ram-project twice, with two projects that differ")
     if "flash" in chosen and len(args.flash_project) != 2:

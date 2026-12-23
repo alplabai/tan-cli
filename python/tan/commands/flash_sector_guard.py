@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_interrupt
+from tan.commands import flash_detached
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
@@ -190,9 +190,9 @@ class SectorGuard:
         inline_for: Callable[[FlashPlan], Any],
     ) -> Attempt:
         """Raises `Refused` when no write session was started, with the text of the probe guard
-        when that one refused. After a Ctrl-C there is no second write session."""
+        when that one refused. After a signal there is no second write session."""
         attempt = self._attempt(plan, writes, inline_for)
-        if attempt.verdict.old_data_changed and not self.ctx.ctrl_c_in:
+        if attempt.verdict.old_data_changed and not (self.ctx.ctrl_c_in or self.ctx.stopped_by):
             self._first_failed(attempt)
             attempt = self._attempt(plan, writes, inline_for, attempt)
         return attempt
@@ -246,6 +246,18 @@ class SectorGuard:
             wrapper=is_wrapper(self.jlink_exe))
         self._show_record()
 
+    def note_session(self, folder: str | None) -> None:
+        """Before J-Link starts: the record names the session folder."""
+        if self.record is not None:
+            self.record = backup.set_session(self.record, folder)
+
+    def forget_session(self, folder: str) -> None:
+        """This J-Link has ended. The mark stays for the sessions that follow. The folder goes at
+        the end of the entry, but not while the record still names it."""
+        with self._record_errors():
+            self.note_session(None)
+            self.stack.callback(flash_detached._remove, folder)
+
     def save_mark(self, images: list[tuple[Region, bytes]]) -> None:
         """For `--raw`: a record of whole sectors, with only the mark. Right before the write."""
         self.old.show()  # the ID of the chip is known now
@@ -274,11 +286,7 @@ class SectorGuard:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
         except (OSError, FlashPlanError) as err:
             raise Refused(None, messages.cannot_prepare(str(err))) from err
-        with flash_interrupt.writing(
-                write_guard.kept_in(self._block()), self.entry_id, self.ctx.ctrl_c_in):
-            outcome = fc._execute(
-                padded, self.ctx.capture, self.ctx.venv_bin, self.ctx.workspace, self.probe,
-                jlink_exe=self.jlink_exe)
+        outcome = flash_detached.execute(padded, self, write_guard.kept_in(self._block()))
         if not outcome.success and self.probe is not None and self.probe.tripped:
             self.good = True  # the write session was never started
             self.settle()
@@ -473,12 +481,16 @@ class SectorGuard:
             if inline is None:
                 self._block()["freshReadback"] = {
                     "transcript": None, "state": "not-read",
-                    "reason": "the boot check did not finish"}
+                    "reason": messages.TOLD_TO_END if self._told_to_end()
+                    else "the boot check did not finish"}
             return inline
         self.inline_failed = inline is not None
         if inline is None or inline[0] == MISMATCH:
             return self._compare(plan) or inline
         return inline
+
+    def _told_to_end(self) -> bool:
+        return any(why == messages.STOP_SIGNAL for _entry, why in self.ctx.stopped_by)
 
     def _compare(self, plan: FlashPlan) -> tuple[str, str] | None:
         """`None`, or the failure. A board that cannot be read is no failure; then the record stays
@@ -595,6 +607,10 @@ def text_notes(entry: Any) -> list[str]:
     return [*old_records.note(jlink), *([messages.files_kept(kept)] if kept else [])]
 
 
+def _probe_closing(entry_id: str, session: str) -> Issue:
+    return Issue("flash.probe-busy", "warning", f"{entry_id}: {messages.probe_closing(session)}")
+
+
 def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     """What a user must know beside the result of the entry. `before`: the issues of the run so
     far."""
@@ -607,6 +623,8 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
         out.append(Issue("flash.session-retried", "warning", f"{entry.id}: " + " ".join([
             *([messages.session_retried(crashed)] if crashed else []),
             *([messages.halt_retried(again)] if again else [])])))
+    if busy := jlink.get("probeBusy"):
+        out.append(_probe_closing(entry.id, busy))
     if (jlink.get("coreState") == "locked-up" and running.compared(entry.extra)
             and jlink.get("runningProgram") != running.OTHER):  # that has its own warning
         out.append(Issue(

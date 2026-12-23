@@ -327,6 +327,9 @@ ask (`--non-interactive`, `--ci`, `--format json`, no terminal) writes nothing a
 for the next run, for example `--old-data restore:1a2b3c4d`. Use that option for one run and not in a
 fixed script: tan cannot see that another board is on the same probe
 ([Old data after an interrupted flash](setools.md#old-data-after-an-interrupted-flash)).
+The write goes on when tan is stopped, for example with Ctrl-C or a closed terminal, but not when a
+container or a service is stopped or the power goes away:
+[When tan is stopped during a write](setools.md#when-tan-is-stopped-during-a-write).
 
 ## Which J-Link tan uses
 

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """What earlier MRAM writes left in the backup store, seen from one new write (tan-cli#1712).
 
-1. `check`, under the lock of the probe and before any J-Link starts: a J-Link of an earlier flash
-   may still write. One that runs on this PC always stops the new flash. When tan cannot see it,
-   because it ran behind a wrapper or the programs cannot be listed, only the user can know.
+1. `check`, under the lock of the probe and before any J-Link touches the board: a J-Link of an
+   earlier flash may still write. The session folder in its record shows whether it runs. Without a clear answer
+   from there, any J-Link on this PC stops the new flash. When tan cannot see it, because it ran
+   behind a wrapper or the programs cannot be listed, only the user can know.
 2. `fill`, after the board was read: put back data that the board has lost, if the user says so.
 3. `close`, after a good write: in its sectors, the older records of this probe do not count any
    more. So only the newest record of a sector ever leads to a question, and none does after a write
@@ -19,7 +20,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from tan.commands import jlink_running
+from tan.commands import flash_cmd as fc
+from tan.commands import flash_detached, jlink_detached, jlink_running
 from tan.core import flash_backup as backup
 from tan.core import flash_rerun as rerun
 from tan.core import flow_d_messages as messages
@@ -90,6 +92,15 @@ def is_wrapper(jlink_exe: str | None) -> bool | None:
     return not head.startswith(_PROGRAM_STARTS)
 
 
+def _script(records: Sequence[backup.Record]) -> str | None:
+    """The script that started the J-Link of the first of them that had one; empty without a
+    name."""
+    for record in records:
+        if record.wrapper:
+            return (record.session and jlink_detached.program(record.session)) or ""
+    return None
+
+
 class OldRecords:
     """`block`: `report["jlink"]` of the entry. `serial`, `usb_path`: the probe of this run."""
 
@@ -116,6 +127,7 @@ class OldRecords:
         records, damaged = backup.read_store(self.store)
         if damaged:
             raise Refused(DAMAGED, messages.backup_damaged(str(damaged[0].path), damaged[0].reason))
+        flash_detached.delete_ended(self.store, [r.session for r in records])
         mine = [r for r in records if _can_be(r, self.ours)]
         marked = [r for r in mine if r.jlink_may_run]
         cleared = {}
@@ -164,17 +176,45 @@ class OldRecords:
         self, marked: list[backup.Record], ended: set[tuple[str, str]],
     ) -> dict[Path, backup.Record]:
         """Clear the marks of `ended` when no J-Link runs: the changed records by their path."""
+        sessions = {
+            r.path: jlink_detached.session_runs(r.session) for r in marked if r.session}
+        if runs := [r for r in marked if sessions.get(r.path) is jlink_detached.Runs.YES]:
+            raise Refused(STILL_RUNNING, messages.jlink_still_running(str(runs[0].path)))
+        self._ask_about(
+            [r for r in marked if sessions.get(r.path) is not jlink_detached.Runs.NO], ended)
+        cleared = {}
+        for record in (r for r in marked if _key(r) in ended):
+            cleared[record.path] = backup.set_jlink_may_run(record, False)
+            if sessions.get(record.path) is jlink_detached.Runs.NO:
+                self._keep_output(record)
+        return cleared
+
+    def _keep_output(self, record: backup.Record) -> None:
+        """The output of a write that no tan waited for, as a transcript of this run
+        (`jlink.earlierWrites`). Then its folder can go."""
+        out, err = flash_detached.output_of(record.session)
+        log = fc._save_session_log(
+            self.ctx, record.entry, "interrupted-write", "", fc._Outcome(False, out, err))
+        self.block.setdefault("earlierWrites", []).append({"folder": str(record.path), **log})
+        if log["transcriptPath"]:
+            flash_detached._remove(record.session)
+
+    def _ask_about(self, marked: list[backup.Record], ended: set[tuple[str, str]]) -> None:
+        """Their sessions do not show whether J-Link has ended. Returns when none runs, as far as
+        tan sees or the user says."""
+        if not marked:
+            return
         seen = self._look_for_jlink(marked)
-        unknown = marked if seen is None else [r for r in marked if r.wrapper is not False]
+        unknown = marked if seen is None else [
+            r for r in marked if r.wrapper is not False or r.session]
         if unknown:
             self.first_said = dict.fromkeys((r.path for r in unknown), self._ask(
                 questions.about_jlink(
                     _saved(unknown), any(_has_data(r) for r in unknown), self.probe, seen is False,
-                    any(_key(r) not in ended for r in unknown)), STILL_RUNNING))
+                    any(_key(r) not in ended for r in unknown), _script(unknown)),
+                STILL_RUNNING))
             self.said = dict(self.first_said)
             self._look_for_jlink(marked)  # the answer can have taken two minutes
-        return {
-            r.path: backup.set_jlink_may_run(r, False) for r in marked if _key(r) in ended}
 
     def _look_for_jlink(self, marked: list[backup.Record]) -> bool | None:
         seen = jlink_running.running(self.jlink_exe)

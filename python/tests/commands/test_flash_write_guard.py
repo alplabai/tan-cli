@@ -386,29 +386,6 @@ def test_a_failed_write_line_fails_an_exit_status_of_0(tmp_path, monkeypatch):
     assert _entry(out)["jlink"]["reset"] == "unconfirmed" and len(fake.scripts) == 2
 
 
-@pytest.mark.parametrize("printed", [NOT_HALTED + LOADED, HALTED + LOADED, STOPPED_AT_HALT, ""])
-def test_after_the_real_time_limit_no_new_session_starts(tmp_path, monkeypatch, printed):
-    """The write runs through the real `_spawn` with a child that never ends."""
-    child = tmp_path / "child.py"
-    child.write_text(
-        f"import sys, time\nsys.stdout.write({printed!r})\nsys.stdout.flush()\ntime.sleep(60)\n",
-        encoding="utf-8")
-    real, scripts = flash_cmd._spawn, []
-
-    def spawn_jlink(_argv, script, *_a, **_k):
-        scripts.append(script)
-        if is_halt_check(script):
-            return Board().answer(script, GOOD_CHECK)
-        return real([sys.executable, str(child)], True, 5.0)
-
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn_jlink)
-    out = _flow_d_run(tmp_path, monkeypatch)
-    entry = _entry(out)
-    assert out[0] == 1 and len(scripts) == 2 and "loadbin" in scripts[-1]
-    _still_writing(entry, "the write ran into tan's time limit")
-    assert "timed out after" in entry["jlink"]["transcriptTail"][-1]
-
-
 def _still_writing(entry, reason="J-Link's output of the write has no end"):
     jlink = entry["jlink"]
     _says(entry, f"J-Link may still be writing, {INCOMPLETE} {WAIT}", _folder(entry))

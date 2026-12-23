@@ -60,6 +60,8 @@ from tan.core.jlink_ending import session_end
 NOTE_AFTER_S = js.HANG_LIMIT_S
 #: Short steps: on Windows a longer wait would hide a Ctrl-C.
 _STEP_S = 0.1
+#: How often tan looks for the programs of J-Link while the first one runs.
+_REMEMBER_S = 1.0
 #: "Cannot tell" must stay the answer this long. A virus scanner can block a file for a moment.
 _DOUBT_S = 2.0
 
@@ -103,6 +105,9 @@ class Ticket:
         self.used = False
         #: the program that `use` named is J-Link itself
         self.direct = False
+        #: for the start: more environment variables, and the folder to run in
+        self.env: dict[str, str] = {}
+        self.cwd: str | None = None
 
     def use(self, exe: str) -> None:
         """For the start of `exe`, which must follow at once."""
@@ -115,7 +120,8 @@ class Ticket:
         self.used = True
         self.direct = is_jlink_itself(exe)
         try:
-            os.write(fd, json.dumps({"direct": self.direct}).encode())
+            os.write(fd, json.dumps({
+                "direct": self.direct, "program": os.path.basename(exe)}).encode())
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -244,7 +250,8 @@ def session_runs(folder: str | os.PathLike[str]) -> Runs:
         # Perhaps another tan is making this session. A look at the lock now would come too early
         # for a "no", and could keep that tan from taking it.
         return Runs.UNKNOWN
-    held = _held(folder)
+    looks = _Looks(folder, run_id if known else "")
+    held = looks.held()
     if held:
         return Runs.YES  # also seen from another system, where only "not held" means nothing
     if not known:
@@ -257,8 +264,14 @@ def session_runs(folder: str | os.PathLike[str]) -> Runs:
     if held is False and _never_started(folder):
         return Runs.NO
     code = _read(folder / "exited.json").get("returncode")
-    return _judge(folder, held, run_id, _read(folder / "started").get("direct") is True,
-                  code if isinstance(code, int) else None)
+    return looks.judge(held, _read(folder / "started").get("direct") is True,
+                       code if isinstance(code, int) else None)
+
+
+def program(folder: str | os.PathLike[str]) -> str | None:
+    """The name of the program that tan started for this session."""
+    name = _read(Path(folder) / "started").get("program")
+    return name if isinstance(name, str) and name.isprintable() else None
 
 
 def _never_started(folder: Path) -> bool:
@@ -271,40 +284,55 @@ def _never_started(folder: Path) -> bool:
     return False
 
 
-def _look(otherwise: Any, look: Callable[..., Any], *args: Any) -> Any:
-    """`look(*args)`, or `otherwise` after any error: J-Link may be writing, and an error of tan
-    must not end the waiting for it."""
-    try:
-        return look(*args)
-    except Exception:  # noqa: BLE001 -- see above
-        return otherwise
+class _Looks:
+    """tan's looks at the J-Link of one session. J-Link may be writing, and an error of tan must
+    not end the waiting for it: it means "cannot tell"."""
 
+    def __init__(self, folder: Path, run_id: str) -> None:
+        self.folder, self._run_id = folder, run_id
+        #: the first error, for the user
+        self.error: str | None = None
+        self._seen: dict[int, str] = {}
 
-def _held(folder: Path) -> bool | None:
-    return _look(None, jlink_token.held, str(folder / "stdout.log"))
+    def safely(self, otherwise: Any, look: Callable[..., Any], *args: Any) -> Any:
+        try:
+            return look(*args)
+        except Exception as err:  # noqa: BLE001 -- see above
+            self.error = self.error or f"{type(err).__name__}: {err}"
+            return otherwise
 
+    def held(self) -> bool | None:
+        return self.safely(None, jlink_token.held, str(self.folder / "stdout.log"))
 
-def _marked(run_id: str) -> list[int] | None:
-    return _look(None, pt.marked_pids, run_id)
+    def marked(self) -> list[int] | None:
+        """The programs with the marker, and those that had it. A program that dies loses the
+        marker before it closes the probe, so one that was seen counts until it has ended."""
+        return self.safely(None, self._marked)
 
+    def _marked(self) -> list[int] | None:
+        pids = pt.marked_pids(self._run_id)
+        for pid in pids or ():
+            if (start := pt.start_time(pid)) is not None:
+                self._seen[pid] = start
+        left = {pid for pid, start in self._seen.items() if pt.start_time(pid) == start}
+        return sorted({*(pids or ()), *left}) if pids is not None or left else None
 
-def _judge(folder: Path, held: bool | None, run_id: str, direct: bool,
-           returncode: int | None) -> Runs:
-    """`returncode` of the first process, `None` when nobody was there to see it."""
-    marked = _marked(run_id)
-    if held or marked:
-        return Runs.YES  # also for `direct`: J-Link can start helpers, which might use the probe
-    if held is None or marked is None or not (direct or _proves_the_end(folder, returncode)):
-        return Runs.UNKNOWN
-    return Runs.NO
+    def judge(self, held: bool | None, direct: bool, returncode: int | None) -> Runs:
+        """`returncode` of the first process, `None` when nobody was there to see it."""
+        marked = self.marked()
+        if held or marked:
+            return Runs.YES  # also for `direct`: J-Link can start helpers that might use the probe
+        if held is None or marked is None or not (direct or self.proves_the_end(returncode)):
+            return Runs.UNKNOWN
+        return Runs.NO
 
-
-def _proves_the_end(folder: Path, returncode: int | None) -> bool:
-    # A crash code can be the wrapper's own. Then, and without a code, only J-Link's last line is a
-    # proof, as with the code 0.
-    code = 0 if returncode is None or crashed(returncode) else returncode
-    end = _look(None, session_end, _text(folder, "stdout.log"), _text(folder, "stderr.log"), code)
-    return end is not None and end.ended
+    def proves_the_end(self, returncode: int | None) -> bool:
+        # A crash code can be the wrapper's own. Then, and without a code, only J-Link's last line
+        # is a proof, as with the code 0.
+        code = 0 if returncode is None or crashed(returncode) else returncode
+        end = self.safely(None, session_end, _text(self.folder, "stdout.log"),
+                          _text(self.folder, "stderr.log"), code)
+        return end is not None and end.ended
 
 
 def _text(folder: Path, name: str) -> str:
@@ -330,6 +358,12 @@ class WriteResult:
     interrupted: int | None = None
     #: why J-Link was not started
     error: str | None = None
+    #: all signals that tan got while it waited
+    signals: tuple[int, ...] = ()
+    #: `End.ENDED` is known only from J-Link's output. It may still be closing the probe.
+    by_output: bool = False
+    #: the first unexpected error of tan while it looked at J-Link
+    look_error: str | None = None
 
 
 class _Signals:
@@ -351,16 +385,17 @@ class _Signals:
             signal.signal(number, handler)
 
 
-def run_write(ticket: Ticket, exe: str) -> WriteResult:
+def run_write(ticket: Ticket, exe: str, show: Callable[[], None] | None = None) -> WriteResult:
     """Start `exe` once and wait until J-Link has ended, however long that takes. Only a second
-    Ctrl-C ends the waiting earlier."""
+    Ctrl-C ends the waiting earlier. `show` is called again and again meanwhile, and at the end."""
     with _Signals() as signals:
         try:
             running = start(ticket, exe)
         except NotStarted as err:
             return WriteResult(End.NOT_STARTED, ticket.folder, error=str(err),
-                               interrupted=next(iter(signals.got), None))
-        return running.wait(signals.got)
+                               interrupted=next(iter(signals.got), None),
+                               signals=tuple(signals.got))
+        return running.wait(signals.got, show)
 
 
 def start(ticket: Ticket, exe: str) -> Running:
@@ -391,23 +426,37 @@ class Running:
 
     def __init__(self, ticket: Ticket, proc: subprocess.Popen, survives: bool) -> None:
         self.folder, self.proc, self.survives = ticket.folder, proc, survives
-        self._run_id, self._direct, self._exit_seen = ticket.run_id, ticket.direct, False
+        self._direct, self._exit_seen = ticket.direct, False
+        self._looks, self._next_look = _Looks(ticket.folder, ticket.run_id), 0.0
 
     def runs(self) -> Runs:
         code = self.proc.poll()
         if code is None:
+            if time.monotonic() >= self._next_look:  # to know them when they lose the marker
+                self._looks.marked()
+                self._next_look = time.monotonic() + _REMEMBER_S
             return Runs.YES
         if not self._exit_seen:
             self._exit_seen = True
             self._note("exited.json", {"returncode": code})
-        return _judge(self.folder, _held(self.folder), self._run_id, self._direct, code)
+        return self._looks.judge(self._looks.held(), self._direct, code)
 
     def _note(self, name: str, data: dict[str, Any]) -> None:
         with contextlib.suppress(OSError):
             _record(self.folder / name, data)
 
-    def wait(self, got: list[int]) -> WriteResult:
-        """`got`: the signals so far; it grows while tan waits."""
+    def wait(self, got: list[int], show: Callable[[], None] | None = None) -> WriteResult:
+        """`got`: the signals so far; it grows while tan waits. `show`: see `run_write`."""
+        def show_more() -> None:
+            with contextlib.suppress(Exception):  # it must not end the waiting
+                if show is not None:
+                    show()
+
+        result = self._wait(got, show_more)
+        show_more()
+        return result
+
+    def _wait(self, got: list[int], show: Callable[[], None]) -> WriteResult:
         end = time.monotonic() + NOTE_AFTER_S
         told: set[str] = set()
 
@@ -418,6 +467,7 @@ class Running:
 
         doubt = held = None  # since when tan cannot tell, and since when only the file is held
         while (runs := self.runs()) is not Runs.NO:
+            show()
             now = time.monotonic()
             doubt = None if runs is Runs.YES else doubt or now
             if doubt is not None and now - doubt >= _DOUBT_S:
@@ -448,15 +498,15 @@ class Running:
 
     def _only_held(self) -> bool:
         code = self.proc.poll()
-        return code is not None and (self._direct or _proves_the_end(self.folder, code))
+        return code is not None and (self._direct or self._looks.proves_the_end(code))
 
     def _who(self) -> str:
-        pids = _marked(self._run_id)
+        pids = self._looks.marked()
         return f" (PID {', '.join(map(str, pids))})" if pids else ""
 
     def _long(self) -> str:
         where = f"Its output: {self.folder / 'stdout.log'}"
-        if _look(False, no_sign_of_the_target, *self._texts()):
+        if self._looks.safely(False, no_sign_of_the_target, *self._texts()):
             return (f"J-Link has not reached the board after {NOTE_AFTER_S:.0f}s. tan keeps "
                     "waiting, because stopping a write can harm the board. If this happens again, "
                     f"update J-Link. {where}")
@@ -468,7 +518,9 @@ class Running:
     def _result(self, end: End, got: list[int]) -> WriteResult:
         return WriteResult(
             end, self.folder, *self._texts(),
-            self.proc.poll(), self.proc.pid, self.survives, next(iter(got), None))
+            self.proc.poll(), self.proc.pid, self.survives, next(iter(got), None),
+            signals=tuple(got), by_output=end is End.ENDED and not self._direct,
+            look_error=self._looks.error)
 
 
 def _say(text: str) -> None:

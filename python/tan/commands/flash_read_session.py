@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.core import jlink_crash
+from tan.core import jlink_crash, jlink_output
 from tan.core.flash_plan import FlashPlan
 from tan.core.jlink_ending import session_end, without_starts
 
@@ -55,6 +55,9 @@ def once_more(
     if re.search(r"^\s*load(bin|file)\b", script, re.M | re.I):
         raise ValueError(f"the {session} must not write the flash")
     outcome = run()
+    if outcome is not None and jlink_output.read(
+            f"{outcome.stdout}\n{outcome.stderr}").probe_busy:
+        block["probeBusy"] = session  # the user gets a warning (`flash_sector_guard.notes`)
     if outcome is None or not crashed(outcome):
         return outcome
     log = fc._save_session_log(

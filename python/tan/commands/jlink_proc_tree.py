@@ -74,6 +74,12 @@ def marked_pids(run_id: str) -> list[int] | None:
             and _marked(pid, run_id)]
 
 
+def start_time(pid: int) -> str | None:
+    """Of a program that runs, else `None`. With the number it names one program (Linux)."""
+    stat = _stat(pid)
+    return stat[2] if stat is not None and stat[0] else None
+
+
 def exited(pid: int) -> bool:
     """Whether tan's own child has ended, without reaping it. Needs `os.waitid`."""
     return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None

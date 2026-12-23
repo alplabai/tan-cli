@@ -229,9 +229,10 @@ def test_the_question_names_the_probe_of_this_run_only_when_it_differs():
 
 @pytest.mark.parametrize("question", [
     _question(), _question(newer=True),
-    about_jlink([ONE], True, OURS, True, False), about_jlink([ONE], True, OURS, False, False)])
+    about_jlink([ONE], True, OURS, True, False), about_jlink([ONE], True, OURS, False, False),
+    about_jlink([ONE], True, OURS, True, False, "jlink-tunnel.sh")])
 def test_a_question_is_short(question):
-    assert max(len(question.refusal()), len(question.ask())) < 570
+    assert max(len(question.refusal()), len(question.ask())) < 640
 
 
 @pytest.mark.parametrize("probe, hint", [({}, True), (ON_C, False)])

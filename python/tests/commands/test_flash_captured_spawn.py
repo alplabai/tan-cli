@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from tan.commands import flash_captured_spawn, flash_cmd, flash_interrupt
+from tan.commands import flash_captured_spawn, flash_cmd
 
 #: Says something, then "writes" for a while.
 SLOW = ("import pathlib, sys, time; print('started', flush=True); time.sleep(1.5); "
@@ -92,22 +92,6 @@ def test_the_program_gets_exactly_the_environment_of_the_flash(
     assert seen == [expected]
     packaged_only = None if frozen else "/tan/_internal"
     assert seen[0].get("LD_LIBRARY_PATH") == {None: packaged_only, "": None}.get(orig, orig)
-
-
-def test_only_the_write_session_is_kept(tmp_path, monkeypatch):
-    seen = []
-    monkeypatch.setattr(flash_cmd, "_spawn", lambda *a, **k: seen.append(k.get("keep_running")))
-    write, check = "connect\nloadbin a.bin 0x80000000, noreset\nexit\n", "ShowEmuList\nexit\n"
-
-    def spawn(script):
-        flash_cmd._spawn_jlink(["JLinkExe"], script, True, 5)
-
-    spawn(write)  # such as `--ram`: it writes no flash
-    with flash_interrupt.writing(None, "m55_hp", []):
-        spawn(check)
-        spawn(write)
-    spawn(write)
-    assert seen == [None, None, True, None]
 
 
 def test_the_limit_of_a_kept_program_is_a_time_limit():
