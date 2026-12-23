@@ -29,6 +29,8 @@ class SessionEnd:
     whole: bool
     #: False when J-Link certainly never ran.
     started: bool = True
+    #: J-Link sent no command to the target: it never ran, or it crashed before that.
+    no_target: bool = False
 
 
 def session_end(
@@ -37,7 +39,7 @@ def session_end(
     """`started` is false when no program was ever started; `timed_out` when tan stopped
     waiting."""
     if not started:
-        return SessionEnd(True, True, started=False)
+        return SessionEnd(True, True, started=False, no_target=True)
     if timed_out:
         return SessionEnd(False, False)
     starts = [int(n) for n in _STARTS.findall(f"{stdout}\n{stderr}")]
@@ -46,11 +48,11 @@ def session_end(
     completed = text.count(COMPLETED)
     if crashed(returncode) and not _was_stopped(returncode):
         # The start that crashed is the only one without an end.
-        return SessionEnd(
-            True, touched_no_target(out, err) and starts in ([], [completed + 1]))
+        untouched = touched_no_target(out, err) and starts in ([], [completed + 1])
+        return SessionEnd(True, untouched, no_target=untouched)
     silent = not completed and _BANNER not in text and not ECHO.search(text)
     if starts == [0] or (silent and starts in ([], [1]) and _could_not_start(returncode)):
-        return SessionEnd(silent, silent, started=not silent)
+        return SessionEnd(silent, silent, started=not silent, no_target=silent)
     last, other = (out, err) if COMPLETED in out else (err, out)
     ended = (
         completed >= max(1, text.count(_BANNER))

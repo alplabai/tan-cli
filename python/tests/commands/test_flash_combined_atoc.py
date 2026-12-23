@@ -20,7 +20,8 @@ from tan.core.flash_plan import (
     FlashInputs, FlashTarget, merge_flow_d_targets, plan_alif_mram_jlink,
 )
 from tan.core.setools import combined_slot0_config, slot0_config
-from tests.commands.flow_d_transcripts import DONE, HALTED, is_halt_check
+from tests.commands.fake_board import Board
+from tests.commands.flow_d_transcripts import DONE, HALTED, is_board_read, is_halt_check
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the fake app-gen-toc is a python shebang")
 
@@ -319,13 +320,22 @@ def _confirmed(tmp_path, monkeypatch, manifest=CONFIRMED, **flags):
         flash_cmd, "sign_slot0", lambda *a, **k: (order.append("sign"), real_sign(*a, **k))[1]
     )
 
+    board = Board()
+
     def fake_execute(plan, *a, **k):
-        if is_halt_check(plan.jlink_script):  # tan-cli#1712
+        script = plan.jlink_script
+        text = HALTED + DONE
+        if is_halt_check(script):  # tan-cli#1712
             order.append("halt")
-            return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr="")
-        order.append("write")
-        scripts.append(plan.jlink_script)
-        return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr="")
+        elif is_board_read(script):
+            order.append("compare")
+            text = "O.K.\n" + DONE
+        elif "loadbin" not in script:
+            order.append("boot")
+        else:
+            order.append("write")
+            scripts.append(script)
+        return board.answer(script, flash_cmd._Outcome(success=True, stdout=text, stderr=""))
 
     monkeypatch.setattr(flash_cmd, "_execute", fake_execute)
     out = _run(tmp_path, monkeypatch, manifest, dry_run=False, extra_flags=flags)
@@ -345,7 +355,7 @@ def test_confirmed_run_preflights_before_signing_then_writes_once(tmp_path, monk
         tmp_path, monkeypatch, atoc_unqueryable=True
     )
     assert code == 0, data
-    assert order == ["preflight", "sign", "halt", "write"]
+    assert order == ["preflight", "sign", "halt", "write", "boot", "compare"]
     assert len(scripts) == 1 and scripts[0].count("loadbin") == 3
     assert [e["status"] for e in data["entries"]] == ["ok", "ok"]
 

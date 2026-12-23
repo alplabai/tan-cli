@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -696,6 +697,64 @@ def test_scratch_overlay_copies_every_dir_but_the_allowlist_and_never_the_build_
     finally:
         assert setools_scratch.cleanup_scratch(str(root))
     assert _tree_digest(shared) == before
+
+
+def _install_with_read_only_key(tmp_path, monkeypatch):
+    """Links are not possible, as on Windows without the right, so the overlay has a COPY."""
+    install = tmp_path / "setools"
+    (install / "utils" / "key").mkdir(parents=True)
+    key = install / "utils" / "key" / "OEMRoT.pem"
+    key.write_text("PRIVATE", encoding="utf-8")
+    key.chmod(0o444)
+    (install / "app-gen-toc").write_text("tool", encoding="utf-8")
+
+    def no_links(*_a, **_k):
+        raise OSError("no right to create links")
+
+    monkeypatch.setattr(os, "symlink", no_links)
+    (tmp_path / "parent").mkdir()
+    return install
+
+
+def test_a_read_only_copy_of_the_keys_is_deleted(tmp_path, monkeypatch):
+    install = _install_with_read_only_key(tmp_path, monkeypatch)
+    root = Path(setools_scratch.make_scratch(str(install), str(tmp_path / "parent")))
+    copy = root / "utils" / "key" / "OEMRoT.pem"
+    assert copy.is_file() and not os.stat(copy).st_mode & 0o200
+    assert setools_scratch.cleanup_scratch(str(root)) is True and not root.exists()
+    assert (install / "utils" / "key" / "OEMRoT.pem").is_file()
+
+
+def test_the_keys_go_first_and_a_rest_is_reported(tmp_path, monkeypatch):
+    install = _install_with_read_only_key(tmp_path, monkeypatch)
+    root = Path(setools_scratch.make_scratch(str(install), str(tmp_path / "parent")))
+    real, rmtree = setools_scratch.remove_dir, shutil.rmtree
+
+    def remove(path):
+        if path == str(root):
+            raise PermissionError("in use")
+        real(path)
+
+    monkeypatch.setattr(setools_scratch, "remove_dir", remove)
+    monkeypatch.setattr(shutil, "rmtree", lambda path, *a, **k: (
+        None if path == str(root) else rmtree(path, *a, **k)))
+    assert setools_scratch.cleanup_scratch(str(root)) is False
+    monkeypatch.undo()
+    assert root.is_dir() and not (root / "utils" / "key").exists()
+
+
+def test_a_half_made_overlay_that_stays_is_named(tmp_path, monkeypatch):
+    install = _install_with_read_only_key(tmp_path, monkeypatch)
+    monkeypatch.setattr(setools_scratch, "cleanup_scratch", lambda _path: False)
+
+    def full(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(setools_scratch.shutil, "copytree", full)
+    with pytest.raises(OSError, match="disk full.*signing keys") as err:
+        setools_scratch.make_scratch(str(install), str(tmp_path / "parent"))
+    (left,) = (tmp_path / "parent").iterdir()
+    assert str(left) in str(err.value)
 
 
 def test_sign_slot0_registers_the_scratch_before_the_tool_runs(tmp_path):
