@@ -81,6 +81,14 @@ What those commands do:
    and `openocd` as optional and a real-silicon build needs neither, but if
    you want them, run the manual command below (and then you do need `file`).
 
+   **See the changes first.** `tan bootstrap --dry-run` downloads and writes
+   nothing. It shows the toolchain's version, folder and download size, or that
+   it is already installed, and lists every place outside the workspace that the
+   real run changes: the toolchain folder, the CMake package registry, the
+   default SDK files in `~/.alp` when the checkout is moved, and pip's download
+   cache. With `--format json` these are `data.toolchain` and
+   `data.outsideWorkspace` (tan-cli#1716).
+
    **LLVM/Clang (opt-in).** `tan bootstrap --toolchain llvm` also installs
    the Zephyr SDK LLVM toolchain alp-sdk pins (`llvm-toolchain` in
    `metadata/toolchains.json`) into the same store as `llvm/`, where the

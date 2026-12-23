@@ -12,6 +12,9 @@ import re
 import shlex
 from typing import TYPE_CHECKING
 
+from tan.commands.bootstrap_sdk_registry import package_location
+from tan.core.bootstrap import parse_zephyr_version_file
+
 if TYPE_CHECKING:  # bootstrap_cmd imports THIS module, so no runtime import back
     from tan.commands.bootstrap_cmd import Log, Runner, VenvBin, Workspace
 
@@ -49,15 +52,37 @@ def _retry_command(program: str, args: list[str], *, is_windows: bool) -> str:
     return " ".join([f"& '{quoted}'", *args])
 
 
-def export_phase(ws: Workspace, venv: VenvBin, log: Log, runner: Runner) -> None:
+def _exported_packages(ws: Workspace, runner: Runner, pin: str) -> tuple[str, ...]:
+    """The CMake packages `west zephyr-export` registers. Before v4.5.0 it also
+    ran `zephyrunittest-package`'s script; v4.5.0 removed that package. The
+    workspace's Zephyr decides, except in a dry run whose `west update` would
+    first bring in another version (or the first one): then `pin` decides."""
+    zephyr = ws.workspace_dir / "zephyr"
+    if runner.dry_run:
+        try:
+            version = parse_zephyr_version_file((zephyr / "VERSION").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            version = None
+        if version is None or (pin and version != pin):
+            older = bool(pin) and tuple(int(n) for n in pin.split(".")[:2]) < (4, 5)
+            return ("Zephyr", "ZephyrUnittest") if older else ("Zephyr",)
+    script = zephyr / "share" / "zephyrunittest-package" / "cmake" / "zephyr_export.cmake"
+    return ("Zephyr", "ZephyrUnittest") if script.is_file() else ("Zephyr",)
+
+
+def export_phase(ws: Workspace, venv: VenvBin, log: Log, runner: Runner, *, pin: str) -> None:
     """Run the export; a failure is a recorded warning, never an abort. The
     caller skips this for `--no-west` and for a reused workspace, which tan
-    leaves untouched."""
+    leaves untouched. `pin` is the SDK's Zephyr pin, `MAJOR.MINOR.PATCH` or `""`."""
     # Late import: `bootstrap_cmd` imports this module, so a top-level import
     # would be circular.
     from tan.commands.bootstrap_cmd import _native, _west_argv
 
     args = list(ws.facts.west_export_args)
+    for package in _exported_packages(ws, runner, pin):
+        runner.outside.add(
+            package_location(package), "gets an entry for this workspace's Zephyr (CMake package registry)"
+        )
     log.line(f"Registering the Zephyr CMake package (west {' '.join(args)})")
     detail = runner.run(_west_argv(venv, args), cwd=ws.workspace_dir, tail_lines=_OUTPUT_LINES)
     if detail is None:

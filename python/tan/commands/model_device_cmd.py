@@ -36,6 +36,7 @@ from tan.commands.build_output import ProjectContext, resolve_project_context
 from tan.commands.model_device_live import LiveOptions, LiveRefusal, LiveRun, live_console, preflight
 from tan.commands.model_host_cmd import (
     ab_empty_data,
+    comparison_data,
     resolve_model_path,
     run_empty_data,
 )
@@ -338,14 +339,7 @@ def run_device_ab(
         issues.extend(run.issues)
         issues.extend(_degraded(built[0], f"device run {role}"))
     (a_row, a_res), (b_row, b_res) = rows
-    cmp = compare(a_res, b_res)
     data["a"], data["b"] = a_row, b_row
     issues.extend(_scope_mismatch(a_row, b_row))
-    data["comparison"] = {
-        "faster": cmp.faster,
-        "latencyRatio": cmp.latency_ratio,
-        "aLatencyMs": cmp.a_latency_ms,
-        "bLatencyMs": cmp.b_latency_ms,
-        "sizeDeltaBytes": None,
-    }
+    data["comparison"] = comparison_data(compare(a_res, b_res))
     return project, sdk, data, issues, ExitCode.SUCCESS

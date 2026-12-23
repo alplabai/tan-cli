@@ -1519,13 +1519,17 @@ from tests.conftest import sdk_root
 #: upstream) go through `_tokenize_generated` too, so no plan mixes both forms.
 #: Pinned by `tests/planner/test_resync_alp_sdk_a73f2cd1.py`.
 #:
+#: tan-cli#1631 moved both pins `a73f2cd12` -> `10bf23b10` (alp-sdk `dev`): no
+#: `scripts/alp_orchestrate/` file changed in range, so no hash here moved. The
+#: one hand-port source that did is audited at `HAND_PORT_PINNED_SDK_COMMIT`.
+#:
 #: KNOWN DELIBERATE DIVERGENCE (tan-cli#1675): tan's `secure.py`
 #: (`psa_key_slot_count`) refuses `security.psa.persistent_slots` outside
 #: 1..65535. Upstream leaves the range to `board.schema.json`, whose released
 #: versions up to `v0.19.0-rc1` accept 0. Keep the check on a re-sync until no
 #: supported alp-sdk accepts 0. Pinned by
 #: `tests/planner/test_psa_persistent_slots_range_1675.py`.
-PINNED_SDK_COMMIT = "a73f2cd1283d08a87d4311b05e3b528b3d480b1a"  # alp-sdk dev -- tan-cli#1665 re-sync
+PINNED_SDK_COMMIT = "10bf23b10445e7be70c0f78f7e638887ae5b05f6"  # alp-sdk dev -- tan-cli#1631 re-sync
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -2650,7 +2654,14 @@ PINNED_HASHES: dict[str, str] = {
 #: hand-port source moved; `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
 #: AUDIT `f35b289ba` -> `a73f2cd12` (alp-sdk `dev`, tan-cli#1665): no hand-port
 #: source moved; `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
-HAND_PORT_PINNED_SDK_COMMIT = "a73f2cd1283d08a87d4311b05e3b528b3d480b1a"  # alp-sdk dev -- tan-cli#1665 re-sync
+#: AUDIT `a73f2cd12` -> `10bf23b10` (alp-sdk `dev`, tan-cli#1631): one hand-port
+#: source moved. `scripts/gen_zephyr_board.py` -> `tan/planner/zephyr_board.py`
+#: (alp-sdk#3274): `_AEN_I2C_CLOCK_DEFAULT` puts `configdefault
+#: I2C_DW_CLOCK_SPEED` / `default 100` ahead of the LOG_MODE block in every AEN
+#: `Kconfig.defconfig`. Pinned by
+#: `tests/planner/test_resync_alp_sdk_10bf23b1.py`.
+#: `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+HAND_PORT_PINNED_SDK_COMMIT = "10bf23b10445e7be70c0f78f7e638887ae5b05f6"  # alp-sdk dev -- tan-cli#1631 re-sync
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
@@ -2718,7 +2729,7 @@ HAND_PORT_PINNED_SDK_COMMIT = "a73f2cd1283d08a87d4311b05e3b528b3d480b1a"  # alp-
 #: is in `HAND_PORT_SOURCES` below; `test_hand_port_tan_side.py`'s
 #: `HAND_PORT_TAN_SIDE` is where their tan files are named.
 HAND_PORT_HASHES: dict[str, str] = {
-    "scripts/gen_zephyr_board.py": "094823d38e02331644d0902ba6a8295f18e9e4c262e4b9df53c954decdc3377e",
+    "scripts/gen_zephyr_board.py": "0d46e9524f6a6b9a78f812e27d74049cba1ebbca73826bb71d2e98a64a6df23d",
     "scripts/sentinels.py": "54c0b5c4211a638f1a6141340e76b2bc7e32935b8c61ba5e8948e2da1ab81d9c",
     "scripts/whole_device_alias.py": "a38abb18da876dfcb95edf7332a2a057bcf16da524f2fa9b7b367a00222756f5",
     "scripts/alp_project_loader.py": "9e879cbc0b6333af2f1b7febae957dfb1db2b55d3751dd4498f2397651a4fa09",
