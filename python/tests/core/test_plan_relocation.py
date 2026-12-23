@@ -102,10 +102,12 @@ def test_an_untokened_plan_with_no_known_project_is_refused_when_the_root_moves(
     assert err.code == "build.plan-literal-build-root"
     assert err.message == (
         "This build plan comes from an older alp-sdk and no board.yaml was found, so tan "
-        "cannot tell whether its paths fit the build root `/tmp/out`, and nothing was built. "
+        "cannot tell whether the path in plan field `slices[0].env.ALP_GEN` fits the build root "
+        "`/tmp/out`, and nothing was built. "
         "Name the project with `--project` or `--board-yaml`, or build without `--build-root`."
     )
     _substitute("/work", default="/work", **legacy)
+    _substitute("/tmp/out", default="/work", generated=False, **legacy)
 
 
 def test_an_untokened_plan_of_a_linked_project_is_refused(tmp_path) -> None:

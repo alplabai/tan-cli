@@ -200,3 +200,16 @@ def test_a_user_define_under_the_project_build_dir_is_not_the_plans_path(tmp_pat
         "--format", "json",
     ])
     assert env["ok"] is True, env
+
+
+def test_an_untokened_plan_without_a_project_is_refused_only_with_a_moved_root(tmp_path):
+    sdk, _proj, elsewhere = _layout(tmp_path)
+    doc = plan_doc()
+    doc["slices"][0]["env"] = {"GEN": (tmp_path / "gone" / "build" / "gen").as_posix()}
+    argv = ["build", "--plan-from", str(write_plan(elsewhere, doc)), "--materialise",
+            "--sdk-root", str(sdk), "--project", str(elsewhere), "--format", "json"]
+    env = _invoke([*argv, "--build-root", str(tmp_path / "out")])
+    assert codes(env) == ["build.plan-literal-build-root"], env["issues"]
+    assert "no board.yaml was found" in env["issues"][0]["message"]
+    assert not (tmp_path / "out" / "build").exists()
+    assert _invoke(argv)["ok"] is True

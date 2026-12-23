@@ -111,11 +111,10 @@ absolute path in the project. It builds in the project as before. With a PATH
 that is not the project, the build stops with `build.plan-literal-build-root`
 before anything is written: create the plan again with a newer alp-sdk, or
 build without `--build-root`. A plan that mixes both forms stops with
-`build.plan-mixed-build-root` in the same case. An
-older plan whose `buildRoot` is `.`, or one without path tokens whose project
-cannot be found, is refused too. A `buildRoot` that is rooted,
-drive-qualified or climbs out with `..` gives `build.plan-invalid`, for an
-older plan only when PATH is not the project.
+`build.plan-mixed-build-root` in the same case. An older plan whose `buildRoot`
+is `.`, or one with absolute build paths whose project cannot be found, is
+refused too. A `buildRoot` that is rooted, drive-qualified or climbs out with `..` gives
+`build.plan-invalid`; for an older plan only when PATH is not the project.
 
 `tan build --plan-from FILE --execute` (and a plain `tan build` or `tan run`)
 writes `build/system-manifest.yaml` from the plan's `boardYaml`. A relative

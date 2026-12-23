@@ -291,6 +291,13 @@ def _legacy_project_dirs(plan: BuildPlan, project_root: str | None) -> list[str]
     return dirs
 
 
+def _literal_field(plan: BuildPlan, project_dirs: list[str]) -> str | None:
+    try:
+        return literal_build_root_field(plan, *project_dirs)
+    except InvalidBuildRoot as e:
+        raise TokenSubstitutionError("build.plan-invalid", f"{e} -- nothing was built.") from e
+
+
 def _refuse_literal_build_root(
     plan: BuildPlan, project_dirs: list[str], base_dir: str | None
 ) -> None:
@@ -299,10 +306,7 @@ def _refuse_literal_build_root(
     the plan is an older alp-sdk's, or mixes that form with `${BUILD_ROOT}`."""
     if base_dir is None or _same_dir(project_dirs[0], base_dir):
         return
-    try:
-        field = literal_build_root_field(plan, *project_dirs)
-    except InvalidBuildRoot as e:
-        raise TokenSubstitutionError("build.plan-invalid", f"{e} -- nothing was built.") from e
+    field = _literal_field(plan, project_dirs)
     if field is None:
         return
     if plan_uses_token(plan, TOKEN_BUILD_ROOT):
@@ -329,17 +333,21 @@ def _refuse_legacy_plan(
     plan: BuildPlan, project_root: str | None, base_dir: str | None, default_base_dir: str | None
 ) -> None:
     """The same check for a plan without `planPathMode`. With no project
-    directory to look for, its paths cannot be checked, so it is refused as soon
-    as the build root is not the default one."""
+    directory to look for, an absolute build path in it cannot be checked, so it
+    is refused as soon as the build root is not the default one."""
     dirs = _legacy_project_dirs(plan, project_root)
     if dirs:
         _refuse_literal_build_root(plan, dirs, base_dir)
-    elif None not in (base_dir, default_base_dir) and not _same_dir(base_dir, default_base_dir):
+        return
+    if None in (base_dir, default_base_dir) or _same_dir(base_dir, default_base_dir):
+        return
+    field = _literal_field(plan, [])
+    if field is not None:
         raise TokenSubstitutionError(
             "build.plan-literal-build-root",
             f"This build plan comes from an older alp-sdk and no board.yaml was found, so tan "
-            f"cannot tell whether its paths fit the build root `{base_dir}`, and nothing was "
-            f"built. Name the project with `--project` or `--board-yaml`, or build without "
+            f"cannot tell whether the path in plan field `{field}` fits the build root "
+            f"`{base_dir}`, and nothing was built. Name the project with `--project` or `--board-yaml`, or build without "
             f"`--build-root`.",
         )
 
