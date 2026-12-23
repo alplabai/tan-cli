@@ -28,10 +28,6 @@ from tan.core.flow_d_report import (
 #: The aligned block that decides whether padding looks erased.
 ERASE_BLOCK_BYTES = 16
 
-SAME = "same"
-LOOKS_ERASED = "looks-erased"
-DIFFERENT = "different"
-
 _ADDRESS_LIMIT = 1 << 32
 
 
@@ -150,18 +146,6 @@ def compare_sectors(planned: SectorImage, board: bytes) -> SectorCompare:
         erased=erased,
         other=other,
     )
-
-
-def judge_saved_sector(address: int, saved: bytes, board: bytes, region: Region) -> str:
-    """For a later run: the padding of one saved sector against the board, as `SAME`,
-    `LOOKS_ERASED` or `DIFFERENT`. `region` is the image of the SAVED record, because it decides
-    which bytes are padding. One erased block is enough for `LOOKS_ERASED`, whatever else
-    differs."""
-    _same_length(saved, board, address)
-    erased, other = _padding_changes(saved, board, address, region)
-    if erased.count:
-        return LOOKS_ERASED
-    return DIFFERENT if other.count else SAME
 
 
 def _same_length(expected: bytes, board: bytes, address: int) -> None:

@@ -251,11 +251,13 @@ def test_only_the_newest_record_counts(tmp_path, monkeypatch):
     assert str(new.path) in said and "2026-01-02 00:00:00 UTC" in said and str(old.path) not in said
     _fake, out = _rerun(tmp_path, monkeypatch, board, "restore")
     assert out[0] == 0 and board.read(ATOC_SECTOR, 16) == b"\x22" * 16
-    # The older one is closed without a word, and tan never deletes it.
-    assert [r.state for r in _records()[:2]] == ["kept", "done"] and _codes(out) == []
-    assert not any(str(old.path) in line for line in out[3])
+    # tan never deletes the older one, and names it one time: no question was about it.
+    assert [r.state for r in _records()[:2]] == ["kept", "done"]
+    assert _codes(out) == ["flash.backup-closed"]
+    said = _issue(out, "flash.backup-closed").message
+    assert str(old.path) in said and str(new.path) not in said
     assert [(r["path"], r["reason"]) for r in _jlink(out)["closedBackups"]] == [
-        (str(old.path), "superseded"), (str(new.path), "on-board")]
+        (str(old.path), "not-seen"), (str(new.path), "on-board")]
 
 
 # ── a failed write changed or erased the data ───────────────────────────────

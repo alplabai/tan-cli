@@ -271,7 +271,9 @@ class OldRecords:
         the board before or after the write."""
         touched = rerun.sectors_of(regions)
         for record in filter(self._superseded, self._usable()):
-            states, why = {}, questions.SUPERSEDED
+            states, said = {}, self.said.get(record.path)
+            why = questions.SUPERSEDED if said or record.write_good or not _has_data(record) else (
+                questions.NOT_SEEN)
             for base in (s.address for s in record.sectors if s.address in touched):
                 boards = [b[base] for b in (self.read, after) if base in b]
                 seen = any(rerun.is_there(record, base, b) for b in boards)
@@ -279,7 +281,7 @@ class OldRecords:
                 if record.write_good and boards and rerun.find_missing(
                         base, boards[0], regions, [record]):
                     why = questions.CHANGED_LATER
-            if self.said.get(record.path) == KEEP:
+            if said == KEEP:
                 why = questions.ANSWERED
             if states or not record.sectors:  # without sectors: that write only may be incomplete
                 self._close(record, states, why, regions)
@@ -339,5 +341,6 @@ def closed_warnings(jlink: Mapping[str, Any]) -> list[str]:
     """What the user must look at after tan has closed a folder."""
     return [text for r in jlink.get("closedBackups", ()) for text in (
         *([questions.changed_later(r["path"])] if r["reason"] == questions.CHANGED_LATER else []),
+        *([questions.not_seen(r["path"])] if r["reason"] == questions.NOT_SEEN else []),
         *([questions.program_not_written(r["created"], r["programNotWritten"])]
           if r["programNotWritten"] else []))]

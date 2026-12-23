@@ -396,11 +396,12 @@ probe, and the probe of this run when it is not the same:
   ID, is never used. The same serial number on another USB port can be the same probe, so tan asks.
 - **When a folder is closed:** a good write closes the older folders of the same probe (serial number
   and USB port) for its sectors, because the new folder has all the data. The state is `done` when tan saw
-  the old data on the board, else `kept`; tan never deletes a `kept` one. So if you
-  have flashed another board with the same probe since then, tan does not ask about the first board
-  any more: look in its folder if you miss data there. `jlink.closedBackups` names each closed folder
+  the old data on the board, else `kept`; tan never deletes a `kept` one. If you flash another board
+  with the same probe after an interrupted flash, tan does not ask about the first board any more.
+  `flash.backup-closed` then names the folder one time. The same warning comes when a program has
+  changed the data since the interrupted flash. `jlink.closedBackups` names each closed folder
   and the reason. An interrupted flash without a probe serial number is closed only by your answer.
-  `flash.backup-closed` warns when that earlier flash did not end properly and this one did not write
+  `flash.backup-closed` also warns when that earlier flash did not end properly and this one did not write
   its program again, because that program may be incomplete. When tan cannot change a folder, it says
   so in one line (`jlink.backup.error`), and the write is still good.
 - **`tan flash --raw`** takes whole sectors, so it saves no data and never asks about lost data. After

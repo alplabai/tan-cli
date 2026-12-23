@@ -144,9 +144,9 @@ def about_data(
 # ── what tan did with the folders ───────────────────────────────────────────
 
 
-#: Why a folder was closed. Only the third and the fourth are a text for the user.
-ON_BOARD, SUPERSEDED, ANSWERED, CHANGED_LATER = (
-    "on-board", "superseded", "answered-keep", "changed-later")
+#: Why a folder was closed. The first two are no text for the user.
+ON_BOARD, SUPERSEDED, ANSWERED, CHANGED_LATER, NOT_SEEN = (
+    "on-board", "superseded", "answered-keep", "changed-later", "not-seen")
 
 
 def put_back(count: int, folders: Sequence[str], checked: bool) -> str:
@@ -166,6 +166,14 @@ def changed_later(folder: str) -> str:
         "ended without an error, so the program probably erased its own storage, or this is another "
         "board. tan kept what is on the board and does not delete the copy. If you miss data, "
         "contact Alp Lab support with that folder.")
+
+
+def not_seen(folder: str) -> str:
+    """The folder of an interrupted flash, closed without a question about it."""
+    return (
+        "An earlier flash through this probe was interrupted, and tan did not see the data that it "
+        "saved on this board. If you miss data here or on another board, the copy is still in "
+        f"{folder}.")
 
 
 def program_not_written(created: str, addresses: Sequence[str]) -> str:

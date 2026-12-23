@@ -384,9 +384,8 @@ def test_a_folder_whose_data_a_new_image_covers_is_never_deleted(tmp_path, monke
     _fake, out = _rerun(
         tmp_path, monkeypatch, board, atoc=b"\1" * 0x100 + ATOC,
         flash_args=ARGS.replace("0x8057F5B0", f"0x{ATOC_AT - 0x100:X}"))
-    assert out[0] == 0 and _records()[0].state == "kept" and _codes(out) == []
-    assert [(r["path"], r["reason"]) for r in _jlink(out)["closedBackups"]] == [
-        (str(record.path), "superseded")]
+    assert out[0] == 0 and _records()[0].state == "kept"
+    assert str(record.path) in _issue(out, "flash.backup-closed").message
 
 
 @pytest.mark.parametrize("raw_at, size, warns", [

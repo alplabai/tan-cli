@@ -11,8 +11,9 @@ import pytest
 from tan.commands import flash_cmd, jlink_running
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
+from tan.core.old_data_question import not_seen
 from tan.core.sector_pad import Region
-from tests.commands.fake_board import SECTOR
+from tests.commands.fake_board import SECTOR, Board
 from tests.commands.flow_d_transcripts import STOPPED_AT_HALT, is_halt_check
 from tests.commands.test_flash_old_records import FF, _erased_board, _interrupted, _rerun, _save
 from tests.commands.test_flash_sector_guard import (
@@ -44,12 +45,52 @@ def test_an_interrupted_record_is_never_used_after_a_later_good_write(tmp_path, 
         monkeypatch, board=board, after=_asleep))
     assert out[0] == 0 and [(r.state, r.write_good) for r in _records()] == [
         ("kept", False), ("open", True)]
+    # tan cannot tell this from a swapped board, so it names the folder here, one time.
+    assert _issue(out, "flash.backup-closed").message == f"m55_hp: {not_seen(str(old.path))}"
     board.sectors[ATOC_SECTOR][:0x100] = FF[:0x100]  # and then it erases the storage
     _fake, out = _rerun(tmp_path, monkeypatch, board)
     assert out[0] == 0 and board.read(SETTING, 16) == FF[:16]
     assert "oldData" not in _jlink(out) and _codes(out) == ["flash.backup-closed"]
     said = _issue(out, "flash.backup-closed").message  # only about the newer record
     assert str(old.path) not in said and str(_records()[1].path) in said
+
+
+def test_a_swapped_board_leaves_one_hint_about_the_first_one(tmp_path, monkeypatch):
+    """A is interrupted, B is flashed on the same probe, then A comes back."""
+    board_a, _data = _interrupted(tmp_path, monkeypatch)
+    (record,) = _records()
+    board_b = Board()
+    board_b.poke(ATOC_SECTOR, b"\x42" * 0x1000)
+    _fake, out = _rerun(tmp_path, monkeypatch, board_b)
+    said = _issue(out, "flash.backup-closed")
+    assert out[0] == 0 and _codes(out) == ["flash.backup-closed"] and said.severity == "warning"
+    assert said.message == (
+        "m55_hp: An earlier flash through this probe was interrupted, and tan did not see the data "
+        "that it saved on this board. If you miss data here or on another board, the copy is still "
+        f"in {record.path}.")
+    assert _jlink(out)["closedBackups"][0]["reason"] == "not-seen"
+    for board in (board_a, board_b):
+        _fake, out = _rerun(tmp_path, monkeypatch, board)
+        assert out[0] == 0 and _codes(out) == []
+    assert _records()[0].path == record.path and _records()[0].state == "kept"
+
+
+@pytest.mark.parametrize("answer", ["keep", "restore"])
+def test_no_hint_about_a_folder_that_the_user_has_just_answered(tmp_path, monkeypatch, answer):
+    board, _data = _interrupted(tmp_path, monkeypatch)
+    fake = JLink(monkeypatch, board=board, after=_asleep)  # so nothing shows the data on the board
+    _fake, out = _rerun(tmp_path, monkeypatch, board, answer, fake=fake)
+    assert out[0] == 0 and _records()[0].state == "kept"
+    assert _codes(out) == ["flash.readback-fresh-unconfirmed"]
+
+
+def test_no_hint_about_a_good_write_whose_program_slept(tmp_path, monkeypatch):
+    fake = JLink(monkeypatch, after=_asleep)
+    for value in range(3):
+        _fake, out = _rerun(tmp_path, monkeypatch, fake.board, fake=fake)
+        assert out[0] == 0 and _codes(out) == ["flash.readback-fresh-unconfirmed"]
+        fake.board.poke(SETTING, bytes([value]) * 16)  # its data is not that of the record any more
+    assert [r.state for r in _records()] == ["kept", "kept", "open"]
 
 
 @pytest.mark.parametrize("good", [False, True])
