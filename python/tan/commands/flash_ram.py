@@ -16,7 +16,7 @@ lives behind `tan flash`. A `run --ram` would re-expose a third copy of it.
    re-enter the resident MRAM image;
 2. run the J-Link sessions of `tan.commands.flash_ram_sessions`, each behind a probe check:
    read the SW-DP ID without `connect` and compare it, check that the core is the M55-HE, then
-   ONE load session: `connect; halt; Regs; <stack limits, MSP, NVIC, SysTick, MPU>; loadbin
+   ONE load session: `connect; halt; Regs; <stack limits, MSP, NVIC, SysTick, MPU, caches>; loadbin
    zephyr.bin <base>, noreset; mem32 <base>; setpc <reset handler>; WReg XPSR; Regs; mem32
    <DHCSR>; go; mem32 <DHCSR>` (`tan.core.ram_run.load_script`; the last three reads prove the
    start, `tan.core.ram_start`). NOTHING is reset, so peripherals keep the state the
@@ -41,6 +41,7 @@ import os
 import shutil
 import tempfile
 import time
+from dataclasses import replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
@@ -93,6 +94,7 @@ from tan.core.ram_run import (
 from tan.core.ram_shared_memory import SharedMemory, with_cause
 from tan.core.ram_start import CORE_WORDS, read_start
 from tan.core.ram_load_check import (
+    cache_state,
     describe_fallbacks,
     exception_problem,
     load_problem,
@@ -191,7 +193,8 @@ def _output_problem(out: Any, image: Any) -> str | None:
 
 def _report_start(report: dict[str, Any], stdout: str) -> None:
     """`ram.started` when the output proves the load and the start, even if the run is then
-    refused, and `ram.coreAfterStart` when the core was read (tan-cli#1703)."""
+    refused, `ram.coreAfterStart` when the core was read (tan-cli#1703) and `ram.caches`."""
+    report["ram"]["caches"] = cache_state(stdout)
     start = read_start(stdout)
     if start.problem is None:
         report["ram"]["started"] = True
@@ -431,6 +434,7 @@ def _run_ram_entry(
         os.environ.get(HOLD_ENV) == "1" and bool(ctx.ram_console) and console is not None
     )
     hold_ms = watch_ms if hold and not watches else 0
+    image = replace(image, reset_caches=True)  # until the core check shows another cache
     load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)
     options = ("-device", device, "-if", "SWD", "-speed", str(speed), "-ExitOnError", "1")
     selected = "ram" if console is not None else "uart"
@@ -448,7 +452,7 @@ def _run_ram_entry(
         "initialSp": f"0x{image.initial_sp:08X}",
         "spNote": "from the vector table; written to MSP_S by tan before the start, no reset",
         "wait": ctx.ram_wait, "writesMram": False,
-        "holdSession": hold, "sharedMemory": shared.data(),
+        "holdSession": hold, "sharedMemory": shared.data(), "caches": cache_state(""),
     }
     if watches:
         report["ram"]["watch"] = {
@@ -517,6 +521,9 @@ def _run_ram_entry(
     refusal = (sessions.check_board() or _core_refusal(sessions, ctx.assume_he)
                or flash_ram_memory.check(sessions, ctx, shared))
     if refusal is None:
+        if not sessions.resets_caches:
+            image = replace(image, reset_caches=False)
+            load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)
         started = time.monotonic()
         refusal, transcript = _load(
             sessions, load, image, _load_limit_s(watches, watch_ms, hold_ms), shared)
