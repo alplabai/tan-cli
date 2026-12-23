@@ -61,14 +61,22 @@ RESET_FAILURE_MARKERS = (
 )
 
 
+def _found(markers: Sequence[str], transcript: str) -> tuple[str, ...]:
+    """The markers present in `transcript`, in marker order. Upper and lower case count as
+    equal: J-Link's versions differ (tan-cli#1712)."""
+    text = transcript.casefold()
+    return tuple(m for m in markers if m.casefold() in text)
+
+
 def reset_failures(transcript: str) -> tuple[str, ...]:
     """Every reset-failure marker present in `transcript`, in marker order."""
-    return tuple(m for m in RESET_FAILURE_MARKERS if m in transcript)
+    return _found(RESET_FAILURE_MARKERS, transcript)
 
 
 #: J-Link's lines for a flash loader that did not work (seen by alp-sdk's Flow D scripts,
 #: tan-cli#1712). The exit code does not always show them.
 WRITE_FAILURE_MARKERS = (
+    "Failed to prepare for programming",
     "Failed to perform RAMCode-sided Prepare()",
     "Timeout while preparing target",
     "Failed to preserve target RAM",
@@ -80,7 +88,7 @@ SKIPPED_RESET = "Skipping reset & halt of MCU before download."
 
 def write_failures(transcript: str) -> tuple[str, ...]:
     """Every write-failure marker present in `transcript`, in marker order."""
-    return tuple(m for m in WRITE_FAILURE_MARKERS if m in transcript)
+    return _found(WRITE_FAILURE_MARKERS, transcript)
 
 
 #: Core-debug DHCSR (0xE000EDF0) bits (tan-cli#1453). S_RESET_ST and S_RETIRE_ST are
@@ -174,7 +182,7 @@ def pcsr_in_ranges(samples: Sequence[int], ranges: Sequence[tuple[int, int]]) ->
 
 def probe_trouble(transcript: str) -> tuple[str, ...]:
     """Reset/halt markers in a boot-probe transcript (it must have done neither)."""
-    return tuple(m for m in (*PROBE_TROUBLE_MARKERS, *RESET_FAILURE_MARKERS) if m in transcript)
+    return _found((*PROBE_TROUBLE_MARKERS, *RESET_FAILURE_MARKERS), transcript)
 
 
 def dpidr_in(transcript: str) -> str | None:
@@ -273,7 +281,7 @@ UNREACHABLE_MARKERS = (
 
 def target_unreachable(transcript: str) -> bool:
     """Whether `transcript` says the target could not be reached for a memory read."""
-    return any(m in transcript for m in UNREACHABLE_MARKERS)
+    return bool(_found(UNREACHABLE_MARKERS, transcript))
 
 
 def drop_reset_tail(jlink_script: str) -> str:

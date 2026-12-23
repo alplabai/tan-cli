@@ -1,0 +1,26 @@
+SPDX-License-Identifier: Apache-2.0
+
+PROVENANCE — python/tests/fixtures/jlink_flowd_write_m55_he_v1016.txt
+             python/tests/fixtures/jlink_flowd_write_m55_he_v974.txt
+             python/tests/fixtures/jlink_halt_asleep_m55_he_v1016.txt
+=================================================================
+
+Captured on : 2026-12-23
+Target      : E1M-AEN803 (Alif Ensemble E8), M55-HE, device AE822FA0E5597LS0_M55_HE
+Tool        : SEGGER J-Link Commander V10.16 and V9.74, J-Link firmware V13
+Command     : JLinkExe -ExitOnError 1 -NoGui 1 -CommandFile <script>
+Exit status : 0 in all three
+Issue       : tan-cli#1712
+
+The two `flowd_write` files are write sessions with the lines that tan sends: `si SWD`,
+`speed 4000`, `device`, `connect`, `exec SetSkipProgOnCRCMatch = 0`, `h`,
+`mem32 0xE000EDF0, 0x1`, one `loadbin <file> <address>, noreset`, `verifybin`,
+`RSetType 2`, `r`, `g`, `exit`. Both writes were good, and both print
+`****** Error: Failed to halt CPU.` after the final `r`.
+
+The `halt_asleep` file has no write. The core slept (DHCSR 0x00150001) before the `h`, and
+was halted after it (0x00130003).
+
+Every file is JLinkExe's stdout. Left out: the lines with the probe serial number, the
+probe uptime and the USB port, and the folder in front of the image name. Nothing else was
+changed.

@@ -16,7 +16,7 @@ from typing import Any
 
 from tan.core import dhcsr
 from tan.core.flow_d_report import SKIPPED_RESET, write_failures
-from tan.core.jlink_crash import touched_no_target
+from tan.core.jlink_ending import session_end
 
 #: The events that decide a proof, in transcript order: an echoed command, a sign of a
 #: `loadbin` whose echo was lost, a DHCSR word. Not anchored to the start of a line: a wrapper
@@ -25,15 +25,12 @@ _EVENT = re.compile(
     r"J-Link>[ \t]*(?P<cmd>[A-Za-z]\w*)|(?P<load>'loadbin':|Downloading file)|" + dhcsr.WORD,
     re.I,
 )
-_ECHO = re.compile(r"J-Link>[ \t]*[A-Za-z]")
 _RESET_ECHO = re.compile(r"J-Link>[ \t]*r[ \t]*\r?$", re.M)
 #: What a write session prints only after its `loadbin` lines.
 _AFTER_A_LOAD = re.compile(r"J-Link>[ \t]*(?:verifybin|savebin|RSetType)\b|Verify successful", re.I)
 #: After one of these the core may run again, or J-Link may be attached to another core.
 _ENDS_A_HALT = frozenset({"connect", "h", "halt", "r", "reset", "g", "go", "exit", "q"})
 _HALTS = frozenset({"h", "halt"})
-_BANNER = "SEGGER J-Link Commander"
-_COMPLETED = "Script processing completed."
 _HALT_TROUBLE = re.compile(r"could not be halted|failed to halt|not halted|could not find core", re.I)
 
 #: `Verdict.reset`: was the reset at the end of the session sent?
@@ -44,12 +41,14 @@ RESET_SENT, RESET_NOT_SENT, RESET_UNKNOWN, RESET_NOT_PLANNED = (
 @dataclass(frozen=True)
 class Verdict:
     """`facts` is the envelope's `jlink.haltBeforeWrite`. `problem` is what tan holds against
-    the session; `None` when there is nothing, or only J-Link's own error."""
+    the session; `None` when there is nothing, or only J-Link's own error. `may_run`: J-Link may
+    still be writing (`tan.core.jlink_ending`)."""
 
     facts: dict[str, Any]
     problem: str | None
     halt_failed: bool
     reset: str
+    may_run: bool
 
 
 def halt_proof(transcript: str) -> tuple[dict[str, Any], str | None]:
@@ -67,12 +66,16 @@ def halt_proof(transcript: str) -> tuple[dict[str, Any], str | None]:
 
 def judge(
     script: str, stdout: str, stderr: str, success: bool, *,
-    started: bool = True, timed_out: bool = False,
+    returncode: int = 1, started: bool = True, timed_out: bool = False,
 ) -> Verdict:
-    """Judge a write session. `started` is false when no J-Link process was ever started;
-    `timed_out` when tan stopped waiting. Both streams count: a session that ran into the time
-    limit has its whole output in `stderr`."""
+    """Judge a write session; `started` and `timed_out` are those of `session_end`. Both streams
+    count: a session that ran into the time limit has its whole output in `stderr`."""
     text = f"{stdout}\n{stderr}"
+    end = session_end(
+        stdout, stderr, returncode if not success else 0, started=started, timed_out=timed_out)
+    #: False also when the output shows what follows a `loadbin`, but not the `loadbin`.
+    whole = end.whole and not (
+        _AFTER_A_LOAD.search(text) and not re.search(r"J-Link>[ \t]*loadbin\b", text, re.I))
     value = last = None
     halt_sent = False
     loads: list[int | None] = []  # the DHCSR value in force at each `loadbin`
@@ -104,11 +107,10 @@ def judge(
         facts["writeFailures"] = list(failures)
         problems.append("J-Link reported a failed write: " + ", ".join(f"`{f}`" for f in failures))
     if not success or problems:
-        nothing = not started or (not loads and not timed_out and _complete(stdout, stderr))
-        facts["written"] = "nothing" if nothing else "unknown"
+        facts["written"] = "nothing" if whole and not loads else "unknown"
     return Verdict(
-        facts, "; ".join(problems) or None, halt_failed,
-        _reset_state(script, text, started, timed_out, _complete(stdout, stderr)))
+        facts, "; ".join(problems) or None, halt_failed, _reset_state(script, text, whole),
+        not end.ended)
 
 
 def _hex(value: int | None) -> str | None:
@@ -121,20 +123,6 @@ def _why(value: int | None, text: str) -> str:
         f"; J-Link: {said}" if said else "") + ")"
 
 
-def _complete(stdout: str, stderr: str) -> bool:
-    """The output shows every J-Link start to its end, so a command without an echo was not
-    sent; or J-Link died while it opened the probe."""
-    text = f"{stdout}\n{stderr}"
-    echoes = [m.start() for m in _ECHO.finditer(text)]
-    if _AFTER_A_LOAD.search(text) and not re.search(r"J-Link>[ \t]*loadbin\b", text, re.I):
-        return False  # the lines of the `loadbin` were lost
-    return touched_no_target(stdout, stderr) or (
-        bool(echoes)
-        and text.count(_COMPLETED) >= max(1, text.count(_BANNER))
-        and text.rfind(_COMPLETED) > echoes[-1]
-    )
-
-
 def _skipped_resets(script: str, text: str) -> dict[str, Any]:
     """J-Link prints one line per `loadbin` whose implicit reset it skipped. A missing line is
     "not proven", never a failure: the text can change between J-Link versions."""
@@ -145,9 +133,9 @@ def _skipped_resets(script: str, text: str) -> dict[str, Any]:
         "state": "proven" if expected and seen >= expected else "not proven"}
 
 
-def _reset_state(script: str, text: str, started: bool, timed_out: bool, complete: bool) -> str:
+def _reset_state(script: str, text: str, whole: bool) -> str:
     if "r" not in (line.strip().lower() for line in script.splitlines()):
         return RESET_NOT_PLANNED
     if _RESET_ECHO.search(text):
         return RESET_SENT
-    return RESET_NOT_SENT if not started or (complete and not timed_out) else RESET_UNKNOWN
+    return RESET_NOT_SENT if whole else RESET_UNKNOWN

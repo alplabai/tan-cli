@@ -9,7 +9,7 @@ import pytest
 
 from tan.commands import flash_cmd
 from tan.core.flow_d_halt import halt_proof, judge
-from tan.core.flow_d_report import WRITE_FAILURE_MARKERS
+from tan.core.flow_d_report import WRITE_FAILURE_MARKERS, reset_failures, target_unreachable
 from tests.commands.flow_d_transcripts import (
     DONE, HALTED, LOADED, NOT_HALTED, RESET, STOPPED_AT_HALT,
 )
@@ -19,6 +19,7 @@ SCRIPT = (
     "connect\nexec SetSkipProgOnCRCMatch = 0\nh\nmem32 0xE000EDF0, 0x1\n"
     "loadbin atoc.bin 0x8057F5B0, noreset\nverifybin atoc.bin 0x8057F5B0\nRSetType 2\nr\ng\nexit\n"
 )
+OPENED = "Processing script file...\nJ-Link>exec DisableAutoUpdateFW\nS/N: 1\n"
 CONNECT = "J-Link>connect\nCannot connect to target.\n"
 END = "\nScript processing completed.\n"
 
@@ -103,6 +104,25 @@ def test_the_good_recording_proves_a_halt():
     assert halt_proof(HALTED + DONE)[1] is None  # `exit` comes after the read
 
 
+@pytest.mark.parametrize("version", ["v974", "v1016"])
+def test_the_board_s_good_write_sessions_are_good(version):
+    """In both, the last `r` prints `****** Error: Failed to halt CPU.`: that is the reset, not
+    the halt before the write."""
+    text = (FIXTURES / f"jlink_flowd_write_m55_he_{version}.txt").read_text(encoding="utf-8")
+    assert "****** Error: Failed to halt CPU." in text
+    verdict = _judge(text, "TAN_JLINK_STARTS=1\n", success=True, returncode=0)
+    assert verdict.problem is None and verdict.reset == "sent" and not verdict.may_run
+    assert verdict.facts == {
+        "halted": True, "dhcsr": "0x00130003",
+        "resetSkipped": {"loadbins": 1, "confirmed": 1, "state": "proven"}}
+
+
+def test_a_sleeping_core_that_accepts_the_halt_is_proven_halted():
+    text = (FIXTURES / "jlink_halt_asleep_m55_he_v1016.txt").read_text(encoding="utf-8")
+    assert "E000EDF0 = 00150001" in text  # asleep, before the `h`
+    assert halt_proof(text) == ({"halted": True, "dhcsr": "0x00130003"}, None)
+
+
 # ── what was written ────────────────────────────────────────────────────────
 
 
@@ -111,7 +131,7 @@ def test_the_good_recording_proves_a_halt():
     (NOT_HALTED + END, {}),
     (CONNECT + END, {}),
     ("", {"started": False}),
-    ("Processing script file...\nJ-Link>exec DisableAutoUpdateFW\nS/N: 1\n", {}),  # crashed
+    (OPENED, {"returncode": 139}),  # crashed before the target
 ])
 def test_nothing_is_said_only_with_a_proof(stdout, kw):
     assert _judge(stdout, **kw).facts["written"] == "nothing"
@@ -120,6 +140,9 @@ def test_nothing_is_said_only_with_a_proof(stdout, kw):
 @pytest.mark.parametrize("stdout, stderr, kw", [
     ("", "", {}),
     ("", "killed\n", {}),
+    (OPENED, "Connection to host closed.\n", {"returncode": 255}),
+    (STOPPED_AT_HALT + "wrapper: attempt 2\n", "wrapper: connection lost\n", {}),
+    (STOPPED_AT_HALT, "TAN_JLINK_STARTS=2\n", {}),
     (CONNECT, "", {}),                                    # the end is missing
     (STOPPED_AT_HALT, "", {"timed_out": True}),
     (HALTED, "", {}),
@@ -144,10 +167,17 @@ def test_a_failure_after_a_proven_halt_is_not_blamed_on_the_halt():
 
 @pytest.mark.parametrize("line", WRITE_FAILURE_MARKERS)
 def test_a_failed_write_line_fails_whatever_the_exit_status(line):
-    text = HALTED + LOADED + f"****** Error: {line}, more text\n" + RESET + DONE
-    verdict = _judge(text, success=True)
-    assert verdict.problem == f"J-Link reported a failed write: `{line}`"
-    assert verdict.facts["written"] == "unknown" and verdict.facts["writeFailures"] == [line]
+    for said in (line, line.upper()):
+        text = HALTED + LOADED + f"****** Error: {said}, more text\n" + RESET + DONE
+        verdict = _judge(text, success=True)
+        assert verdict.problem == f"J-Link reported a failed write: `{line}`"
+        assert verdict.facts["written"] == "unknown" and verdict.facts["writeFailures"] == [line]
+
+
+def test_the_failure_lines():
+    assert "Failed to prepare for programming" in WRITE_FAILURE_MARKERS
+    assert reset_failures("****** Error: failed to halt cpu.") == ("Failed to halt CPU",)
+    assert target_unreachable("COULD NOT READ MEMORY.")
 
 
 def test_a_missing_skipped_reset_line_is_recorded_and_is_no_failure():
