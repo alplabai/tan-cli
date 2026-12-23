@@ -16,7 +16,10 @@ from typing import Any
 
 from tan.core import dhcsr
 from tan.core.flow_d_report import SKIPPED_RESET, write_failures
+from tan.core.flow_d_reset import RESET_COMMAND, RESET_TAIL
+from tan.core.flow_d_sectors import PreChecks, judge_prechecks, last_step, new_data_checks
 from tan.core.jlink_ending import session_end
+from tan.core.jlink_output import printed_version
 
 #: The events that decide a proof, in transcript order: an echoed command, a sign of a
 #: `loadbin` whose echo was lost, a DHCSR word. Not anchored to the start of a line: a wrapper
@@ -25,13 +28,24 @@ _EVENT = re.compile(
     r"J-Link>[ \t]*(?P<cmd>[A-Za-z]\w*)|(?P<load>'loadbin':|Downloading file)|" + dhcsr.WORD,
     re.I,
 )
-_RESET_ECHO = re.compile(r"J-Link>[ \t]*r[ \t]*\r?$", re.M)
+_RESET_ECHO = re.compile(rf"J-Link>[ \t]*{RESET_COMMAND}[ \t]*\r?$", re.M)
 #: What a write session prints only after its `loadbin` lines.
-_AFTER_A_LOAD = re.compile(r"J-Link>[ \t]*(?:verifybin|savebin|RSetType)\b|Verify successful", re.I)
+_AFTER_A_LOAD = re.compile(
+    rf"J-Link>[ \t]*(?:verifybin|savebin|{RESET_TAIL[0].split()[0]})\b|Verify successful|"
+    "Flash download:", re.I)
 #: After one of these the core may run again, or J-Link may be attached to another core.
 _ENDS_A_HALT = frozenset({"connect", "h", "halt", "r", "reset", "g", "go", "exit", "q"})
 _HALTS = frozenset({"h", "halt"})
 _HALT_TROUBLE = re.compile(r"could not be halted|failed to halt|not halted|could not find core", re.I)
+#: V10.16's words when the script stops at a failed `h`. The other words of `_HALT_TROUBLE` do not
+#: count: V9.74 prints them and goes on, and both versions print them after a normal reset.
+_STOPPED_AT_HALT = re.compile(r"ERROR: Failed to halt core", re.I)
+#: V9.74, see the module text. Other versions were not measured.
+_IGNORES_FAILED_HALT = (9, 74)
+#: No connection to the probe or to the target.
+_NO_CONNECTION = re.compile(
+    r"(?:cannot|could not) connect to (?:the )?(?:target|core|CPU|probe|J-Link)\b|"
+    r"could not open J-Link|connecting to target failed|failed to power up DAP", re.I)
 
 #: `Verdict.reset`: was the reset at the end of the session sent?
 RESET_SENT, RESET_NOT_SENT, RESET_UNKNOWN, RESET_NOT_PLANNED = (
@@ -49,6 +63,17 @@ class Verdict:
     halt_failed: bool
     reset: str
     may_run: bool
+    #: J-Link found other data than tan had just read, before it wrote anything.
+    old_data_changed: bool = False
+    #: Nothing was written, because the check of the old data failed for another reason: J-Link's
+    #: own words, or `""`.
+    check_error: str | None = None
+    #: J-Link wrote without the proof that the old data was still the same. Also true when it is not
+    #: known whether it wrote, and a check of the old data failed.
+    unchecked_write: bool = False
+    #: `unchecked_write`, and J-Link found other data there: the write can have put the older copy
+    #: back. Only a compare that finds no changed data beside the program shows it.
+    overwrote: bool = False
 
     @property
     def jlink_reset(self) -> str:
@@ -57,17 +82,34 @@ class Verdict:
             self.reset, "unconfirmed")
 
 
-def halt_proof(transcript: str) -> tuple[dict[str, Any], str | None]:
-    """For a session that only halts: `(facts, why it is no proof)`."""
-    value = None
+def ignores_failed_halt(transcript: str) -> dict[str, str]:
+    """`{"ignoresFailedHalt": version}` for a J-Link that is known (measured) to go on to `loadbin`
+    after a failed `h`, else `{}`."""
+    version = printed_version(transcript)
+    if version is None or version[:2] != _IGNORES_FAILED_HALT:
+        return {}
+    return {"ignoresFailedHalt": "V{}.{}{}".format(*version)}
+
+
+def halt_proof(transcript: str, reads: int = 1) -> tuple[dict[str, Any], str | None]:
+    """For a session that only halts, and reads DHCSR `reads` times after it: `(facts, why it is
+    no proof)`. Every value must prove the halt."""
+    values: list[int] = []
     for event in _EVENT.finditer(transcript):
         command = (event["cmd"] or "").lower()
         if command in _ENDS_A_HALT and command not in ("exit", "q"):
-            value = None
+            values = []
         elif event["word"]:
-            value = int(event["word"], 16)
-    facts = {"halted": dhcsr.proves_halt(value), "dhcsr": _hex(value)}
-    return facts, None if facts["halted"] else _why(value, transcript)
+            values.append(int(event["word"], 16))
+    bad = [v for v in values if not dhcsr.proves_halt(v)]
+    value = bad[0] if bad else values[-1] if values else None
+    halted = len(values) >= reads and not bad
+    facts = {"halted": halted, "dhcsr": _hex(value)}
+    if halted:
+        return facts, None
+    if values and not bad:
+        return facts, "DHCSR was not read again after the old data"
+    return facts, _why(value, transcript)
 
 
 def judge(
@@ -79,23 +121,14 @@ def judge(
     text = f"{stdout}\n{stderr}"
     end = session_end(
         stdout, stderr, returncode if not success else 0, started=started, timed_out=timed_out)
-    #: False also when the output shows what follows a `loadbin`, but not the `loadbin`.
-    whole = end.whole and not (
-        _AFTER_A_LOAD.search(text) and not re.search(r"J-Link>[ \t]*loadbin\b", text, re.I))
-    value = last = None
-    halt_sent = False
-    loads: list[int | None] = []  # the DHCSR value in force at each `loadbin`
-    first_load = len(text)
-    for event in _EVENT.finditer(text):
-        command = (event["cmd"] or "").lower()
-        if event["word"]:
-            value = last = int(event["word"], 16)
-        elif event["load"] or command == "loadbin":
-            first_load = min(first_load, event.start())
-            loads.append(value)
-        elif command in _ENDS_A_HALT:
-            value = None
-            halt_sent = halt_sent or command in _HALTS
+    checks = judge_prechecks(script, text)
+    #: False also when the output shows what follows a `loadbin`, but not the `loadbin`. The
+    #: pre-checks of the old data are sent before it and do not count. With exit status 0, every
+    #: command was sent, whatever the output shows.
+    whole = end.whole and not success and not (
+        _AFTER_A_LOAD.search(checks.rest)
+        and not re.search(r"J-Link>[ \t]*loadbin\b", text, re.I))
+    loads, last, halt_sent, first_load = _walk(text)
     unproven = [v for v in loads if not dhcsr.proves_halt(v)]
     shown = unproven[0] if unproven else loads[-1] if loads else last
     halted = dhcsr.proves_halt(shown) and not unproven
@@ -114,11 +147,75 @@ def judge(
         problems.append("J-Link reported a failed write: " + ", ".join(f"`{f}`" for f in failures))
     if success and not end.ended:
         problems.append("J-Link's output of the write has no end")
+    problems += _missing_checks(script, checks, facts, success, bool(loads))
     if not success or problems:
-        facts["written"] = "nothing" if whole and not loads else "unknown"
+        stopped = end.no_target or checks.stopped or _stopped_before_the_write(script, text)
+        facts["written"] = "nothing" if whole and not loads and stopped else "unknown"
+    checked = facts.get("written") == "nothing" and not halt_failed
+    unchecked = checks.passed < checks.expected and bool(
+        loads or (checks.failed and facts.get("written") == "unknown"))
     return Verdict(
         facts, "; ".join(problems) or None, halt_failed, _reset_state(script, text, whole),
-        not end.ended)
+        not end.ended,
+        old_data_changed=checked and checks.differs,
+        check_error=checks.error if checked else None,
+        unchecked_write=unchecked, overwrote=unchecked and checks.differs)
+
+
+def _stopped_before_the_write(script: str, text: str) -> bool:
+    """The last command that J-Link echoed is a step before the write, and J-Link shows that this
+    step failed: the halt, or the connection. When J-Link went on after a failure, or when a part
+    of the output is lost, a later command can have written. `PreChecks.stopped` is the same rule
+    for the checks of the old data."""
+    command, answer = last_step(text)
+    word = command.partition(" ")[0].lower()
+    if word in _HALTS:
+        return bool(_STOPPED_AT_HALT.search(answer))
+    steps = [line.partition(" ")[0].lower() for line in script.splitlines()]
+    before = steps[: steps.index("connect") + 1] if "connect" in steps else []
+    return word in before and bool(_NO_CONNECTION.search(answer))
+
+
+def _missing_checks(
+    script: str, checks: PreChecks, facts: dict[str, Any], success: bool, loaded: bool,
+) -> list[str]:
+    """The problems with J-Link's own checks of the old and the new data; counts them in
+    `facts`."""
+    problems = []
+    if checks.expected:
+        facts["oldDataChecks"] = {"passed": checks.passed, "expected": checks.expected}
+    if checks.passed < checks.expected and (success or loaded):
+        problems.append(
+            f"J-Link confirmed only {checks.passed} of {checks.expected} old sectors before the "
+            "write")
+    new = new_data_checks(script, checks)
+    facts["newDataChecks"] = {"passed": new.passed, "expected": new.expected}
+    if success and new.passed < new.expected:
+        problems.append(
+            f"J-Link confirmed only {new.passed} of {new.expected} new files after the write")
+    if new.failed:
+        problems.append("J-Link reported `Verify failed` after the write had started")
+    return problems
+
+
+def _walk(text: str) -> tuple[list[int | None], int | None, bool, int]:
+    """The DHCSR value in force at each `loadbin`, the last value, whether a halt was sent, and
+    where the first `loadbin` is."""
+    value = last = None
+    halt_sent = False
+    loads: list[int | None] = []
+    first_load = len(text)
+    for event in _EVENT.finditer(text):
+        command = (event["cmd"] or "").lower()
+        if event["word"]:
+            value = last = int(event["word"], 16)
+        elif event["load"] or command == "loadbin":
+            first_load = min(first_load, event.start())
+            loads.append(value)
+        elif command in _ENDS_A_HALT:
+            value = None
+            halt_sent = halt_sent or command in _HALTS
+    return loads, last, halt_sent, first_load
 
 
 def _hex(value: int | None) -> str | None:
@@ -142,7 +239,7 @@ def _skipped_resets(script: str, text: str) -> dict[str, Any]:
 
 
 def _reset_state(script: str, text: str, whole: bool) -> str:
-    if "r" not in (line.strip().lower() for line in script.splitlines()):
+    if RESET_COMMAND not in (line.strip().lower() for line in script.splitlines()):
         return RESET_NOT_PLANNED
     if _RESET_ECHO.search(text):
         return RESET_SENT

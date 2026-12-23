@@ -76,6 +76,8 @@ def test_hidden_retries_are_known_only_from_a_complete_list(kind, attempts, expe
     (1, [], {"failedSessions": "odd"}, None),
     (1, [], {"retriedSessions": ["preflight"]}, None),
     (1, [], {"preTargetCrashRetries": [{}]}, None),
+    (1, ["flash.session-retried"], {}, None),
+    (1, [], {"sessionRetries": [{}]}, None),
     (1, [], {"preflightAttempts": 1, "failedSessions": []}, 0),
     (1, [], {"preflightAttempts": 0}, 0),
     (1, [], {"preflightAttempts": 2}, None),

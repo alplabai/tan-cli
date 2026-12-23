@@ -23,6 +23,7 @@ import sys
 import typer
 from typer.core import TyperCommand, TyperOption
 
+from tan.core import interrupt_note
 from tan.core.global_flags import RELOCATABLE_FLAG_ARITY
 from tan.envelope import (
     Envelope,
@@ -738,9 +739,7 @@ def _usage_error_envelope(exit_code: int, captured_stderr: str = "") -> str:
 #: outside the contract's fixed 0-5 set (tan-cli#491 defect 4).
 _SIGINT_EXIT_CODE = 130
 
-#: What the interrupt envelope says on both channels. Not command-specific:
-#: `KeyboardInterrupt` reaches the handler identically from all 32 subcommands,
-#: and the command that was running has already lost its own `data` by then.
+#: The start of what the interrupt envelope says; `interrupt_note` adds to it.
 _INTERRUPTED_MESSAGE = "interrupted (Ctrl-C)"
 
 
@@ -758,11 +757,12 @@ def _interrupted_envelope() -> str:
     and still exits 130 through Click's own machinery, so an operator's shell
     still sees the signal.
     """
+    message = interrupt_note.added_to(_INTERRUPTED_MESSAGE)
     env = Envelope(
         "cli",
         Project(root=None, board_yaml=None),
-        {"message": _INTERRUPTED_MESSAGE},
-        [Issue("cli.interrupted", "error", _INTERRUPTED_MESSAGE)],
+        {"message": message},
+        [Issue("cli.interrupted", "error", message)],
         int(ExitCode.RUNTIME_FAILURE),
     )
     return env.to_json()

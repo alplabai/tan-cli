@@ -27,8 +27,8 @@ NATIVE = (b"\x7fELF", b"MZ", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xe
           b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf",
           b"\xbf\xba\xfe\xca")
 #: tan's own words for "a J-Link session was repeated".
-RETRY_CODES = {"probe.jlink-retried", "flash.ram-session-retried"}
-RETRY_LISTS = ("failedSessions", "retriedSessions", "preTargetCrashRetries")
+RETRY_CODES = {"probe.jlink-retried", "flash.ram-session-retried", "flash.session-retried"}
+RETRY_LISTS = ("failedSessions", "retriedSessions", "preTargetCrashRetries", "sessionRetries")
 #: tan reports success beside these, but the board did not behave as it should.
 FAIL_CODES = {
     "flash.jlink-reset-unconfirmed": "the reset after the flash was not confirmed",

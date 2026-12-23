@@ -21,6 +21,7 @@ LOADED = (
     "J-Link>loadbin atoc.bin 0x8057F5B0, noreset\n"
     "'loadbin': Skipping reset & halt of MCU before download.\n"
     "Downloading file [atoc.bin]...\nO.K.\n"
+    "J-Link>verifybin atoc.bin 0x8057F5B0\nVerify successful.\n"
 )
 RESET = "J-Link>RSetType 2\nReset type PIN\nJ-Link>r\nReset delay: 0 ms\nReset type: PIN\nJ-Link>g\n"
 DONE = "J-Link>exit\n\nScript processing completed.\n"
@@ -32,5 +33,17 @@ def whole(text: str) -> str:
 
 
 def is_halt_check(script: str) -> bool:
-    """The short session tan runs before a write: it halts the core and transfers nothing."""
-    return "\nh\nmem32 0xE000EDF0, 0x1\nexit" in script
+    """The short session tan runs before a write: it halts the core and writes nothing."""
+    return (
+        "\nh\nmem32 0xE000EDF0, 0x1\n" in script and "loadbin" not in script
+        and not is_halted_read(script))
+
+
+def is_halted_read(script: str) -> bool:
+    """The second read of the board, with the core halted; the core runs on after it."""
+    return "savebin" in script and "loadbin" not in script and "\nh\n" in script and "\ng\n" in script
+
+
+def is_board_read(script: str) -> bool:
+    """A session that only reads the board: after a write, or after a failed one."""
+    return "savebin" in script and "loadbin" not in script and not is_halt_check(script)

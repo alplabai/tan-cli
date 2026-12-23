@@ -20,7 +20,10 @@ from tan.commands import build_output
 from tan.core import raw_write
 from tan.core.jlink_probe import JLinkProbe
 from tan.core.raw_write import RawError, RawSpec
-from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, NOT_HALTED, is_halt_check
+from tests.commands.fake_board import with_new_checks
+from tests.commands.flow_d_transcripts import (
+    DONE, HALTED, LOADED, NOT_HALTED, is_halt_check, is_halted_read,
+)
 
 _real_window = flash_raw._mram_window
 _real_preflight = flash_cmd._flow_d_preflight
@@ -130,10 +133,12 @@ class FakeJlink:
         if "savebin" in script:
             for n, m in enumerate(re.finditer(r'savebin\s+("[^"]+"|\S+)\s+', script)):
                 Path(m.group(1).strip('"')).write_bytes(self.read_back.get(n, self.blobs[n]))
-            return flash_cmd._Outcome(success=True, stdout="O.K.\n" + DONE, returncode=0)
+            state = "E000EDF0 = " + ("00130003 \n" if is_halted_read(script) else "01010001 \n")
+            return flash_cmd._Outcome(success=True, stdout=state * 2 + "O.K.\n" + DONE, returncode=0)
+        good = self.write_rc == 0
         return flash_cmd._Outcome(
-            success=self.write_rc == 0, stdout=self.write_out, returncode=self.write_rc
-        )
+            success=good, returncode=self.write_rc,
+            stdout=with_new_checks(script, self.write_out) if good else self.write_out)
 
     def kinds(self):
         return ["read" if "savebin" in s else "write" for s in self.scripts if "ShowEmuList" not in s]
@@ -199,9 +204,8 @@ def _specs(paths):
     return [f"{paths[0]}@0x80010000", f"{paths[1]}@0x8057C000"]
 
 
-START_IT = (
-    " -- the core was halted for the write; power-cycle the board to start it with the new "
-    "contents")
+HALTED_IT = " -- the core was halted for the write"
+START_IT = f"{HALTED_IT}; power-cycle the board to start it with the new contents"
 
 
 def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatch):
@@ -227,7 +231,7 @@ def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatc
     assert entry["message"].endswith(
         "; J-Link compared the data with its own copy, not with the chip; no reset command was "
         "sent; to compare with the chip itself, add `--readback` to the next flash (it writes "
-        "again)" + START_IT)
+        "again)" + HALTED_IT)  # nothing was compared with the chip: no advice to start it
     assert entry["jlink"]["verification"] == "cache-verified"
     assert entry["jlink"]["reset"] == "not-sent"
 
@@ -303,6 +307,47 @@ def test_a_readback_that_differs_fails_with_its_code(tmp_path, monkeypatch):
     jl.blobs = blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
     assert rc == 1 and _codes(issues) == ["flash.readback-mismatch"]
+    assert data["entries"][0]["jlink"]["verification"] == "not-verified"
+
+
+def test_a_raw_write_that_reads_other_data_and_cannot_halt_is_not_good(tmp_path, monkeypatch):
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, read_back={1: b"\xff" * SECTOR})
+    jl.blobs, spawn = blobs, jl._spawn
+
+    def no_halt(argv, script, *a, **k):
+        out = spawn(argv, script, *a, **k)
+        if not is_halted_read(script):
+            return out
+        return flash_cmd._Outcome(
+            success=True, returncode=0, stdout=out.stdout.replace("00130003", "01010001"))
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", no_halt)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.readback-failed", "flash.session-retried"]
+    assert entry["jlink"]["verification"] == "not-verified"
+    assert "a read found other data at 0x8057C000, but such a read can" in entry["message"]
+    assert "power-cycle" not in entry["message"]
+
+
+def test_a_crashed_raw_read_back_runs_once_more_and_the_write_never(tmp_path, monkeypatch):
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    jl.blobs, spawn, crashes = blobs, jl._spawn, []
+
+    def crash(argv, script, *a, **k):
+        if "savebin" in script and not crashes:
+            crashes.append(jl.scripts.append(script))
+            return flash_cmd._Outcome(success=False, returncode=139, stdout="S/N: 1\n")
+        return spawn(argv, script, *a, **k)
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", crash)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
+    assert rc == 0 and jl.kinds() == ["write", "read", "read"]
+    assert "flash.session-retried" in _codes(issues)
+    retry, = data["entries"][0]["jlink"]["sessionRetries"]
+    assert (retry["session"], retry["exitStatus"]) == ("read-back", "139")
 
 
 @pytest.mark.parametrize(
@@ -377,6 +422,7 @@ def test_a_failed_write_session_is_flash_raw_failed(tmp_path, monkeypatch):
     assert entry["message"].endswith(
         "The write failed, but tan read the board and it holds all the new data. Next step: "
         "power-cycle the board to start it with the new contents; no second write is needed.")
+    assert entry["jlink"]["verification"] == "not-verified"
 
 
 def test_a_raw_write_fails_on_a_reset_failure_after_exit_status_0(tmp_path, monkeypatch):
@@ -416,17 +462,35 @@ def test_a_raw_write_that_may_still_run_starts_no_new_session(tmp_path, monkeypa
     assert entry["message"].endswith(entry["jlink"]["transcriptPath"] + ".")
 
 
+@pytest.mark.parametrize("shown, write_rc", [(HALTED, 0), (HALTED, 1), (NOT_HALTED, 1), ("", 1)])
+def test_a_raw_write_that_the_output_does_not_show_is_read(tmp_path, monkeypatch, shown, write_rc):
+    """tan-cli#1712: the last command in the output is no failed step before the write."""
+    monkeypatch.setitem(globals(), "with_new_checks", lambda _script, text: text)
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, write_out=shown + DONE, write_rc=write_rc)
+    jl.blobs = blobs
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write", "read"]
+    assert entry["jlink"]["haltBeforeWrite"]["written"] == "unknown"
+    assert entry["jlink"]["failedWrite"]["state"] == "matches"
+    assert "No --raw region was written" not in entry["message"]
+
+
 def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path, monkeypatch):
     blobs, paths = _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch, write_out=NOT_HALTED + LOADED + DONE, read_back={1: b"\xff" * SECTOR})
     jl.blobs = blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     entry = data["entries"][0]
-    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write", "read"]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"]
+    assert jl.kinds() == ["write", "read", "read"]  # the second read halts the core
     assert "J-Link sent the write anyway" in entry["jlink"]["haltBeforeWrite"]["reason"]
     assert entry["message"].endswith(
         "The write failed and tan read other data at 0x8057C000, so the board may hold an "
-        "incomplete program. Keep it switched on, do not reset it, and run the same command again.")
+        "incomplete program. Any new access can make the probe restart and reset the board. Keep the "
+        "board switched on and run the same command again. If that fails too, tan cannot repair the "
+        f"board: do not switch it off, and contact Alp Lab support with {entry['jlink']['transcriptPath']}.")
     assert entry["jlink"]["failedWrite"]["reset"] == "not-planned"
 
 
