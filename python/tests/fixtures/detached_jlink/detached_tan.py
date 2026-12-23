@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A tan that only does one detached write with `fake_jlink.py` (tan-cli#1731), so that a test can
-interrupt it from outside. Usage: detached_tan.py <folder> <fake mode> <note after s> [tty [shell]|wait]"""
+interrupt it from outside.
+Usage: detached_tan.py <folder> <fake mode> <note after s> [tty [shell]|wait]"""
 import json
 import os
 import signal

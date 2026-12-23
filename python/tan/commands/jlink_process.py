@@ -187,7 +187,7 @@ def run_process(
     J-Link was stopped, as `jlink_output`."""
     with _Signals() as signals:
         try:
-            run = _start(_command(argv, exe), exe, extra_env)
+            run = _start(*_command(argv, exe), extra_env)
         except (OSError, ValueError) as err:
             return _not_started(getattr(err, "strerror", None) or str(err))
         try:
@@ -203,26 +203,27 @@ def run_process(
                 run.job.close()
 
 
-#: What cmd.exe acts on instead of passing it on, also between quotes for some of them.
-_CMD_SPECIAL = "&|<>^%!\"\r\n"
-
-
-def _command(argv: list[str], exe: str) -> list[str]:
-    """`argv` as `exe` needs it. `ValueError`: `exe` is a batch file, and cmd.exe would run a part
-    of an argument as a command."""
-    if not exe.lower().endswith((".cmd", ".bat")):
-        return argv
-    argv = [exe, *argv[1:]]  # cmd.exe runs argv[0], whatever `executable` says
-    for text in argv:
-        if found := sorted(set(text) & set(_CMD_SPECIAL)):
+def _command(argv: list[str], exe: str) -> tuple[list[str] | str, str]:
+    """`(command line, program)` for `Popen`. A batch file on Windows is run by cmd.exe, which acts
+    on characters like `&` and `!` outside quotes, so its whole line is written here: every argument
+    in quotes, no AutoRun (`/d`), no `!name!` (`/v:off`). `ValueError` for what cmd.exe changes
+    between quotes too."""
+    if os.name != "nt" or not exe.lower().endswith((".cmd", ".bat")):
+        return argv, exe
+    parts = [exe, *argv[1:]]
+    for text in parts:
+        if found := sorted(set(text) & set('%"\r\n')):
             raise ValueError(
-                f"J-Link is started through the batch file {exe!r}, and cmd.exe does not pass on "
-                f"{' '.join(map(repr, found))} in {text!r}. Use a path without that, or name "
-                "JLink.exe itself")
-    return argv
+                f"{exe} is a batch file, and cmd.exe would change {' '.join(map(repr, found))} in "
+                f"{text!r}. Name JLink.exe itself, with TAN_JLINK or --jlink, or use a path "
+                "without that. The path of a J-Link script comes from %TEMP% or from the session "
+                "folder")
+    cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+    line = " ".join(f'"{text}"' for text in parts)
+    return f'cmd.exe /d /v:off /s /c "{line}"', cmd
 
 
-def _start(argv: list[str], exe: str, extra_env: Mapping[str, str] | None) -> _Run:
+def _start(argv: list[str] | str, exe: str, extra_env: Mapping[str, str] | None) -> _Run:
     marker, job = pt.new_marker(), None
     where: dict[str, Any] = {"start_new_session": True}  # its own process group, for `Tree`
     if os.name == "nt":
@@ -241,10 +242,11 @@ def _start(argv: list[str], exe: str, extra_env: Mapping[str, str] | None) -> _R
 
 def start_detached(exe: str, ticket: Ticket) -> subprocess.Popen:
     """Start `exe` for a write, once per `ticket`, so that it goes on whatever happens to tan
-    (tan-cli#1731). `jlink_detached` waits for it. Nothing may stop it: no time limit, no job and no kill belongs here.
+    (tan-cli#1731). `jlink_detached` waits for it. Nothing may stop it: no time limit, no job and
+    no kill belongs here.
     `OSError` and `ValueError`: nothing was started. Once it runs, nothing here may raise."""
-    ticket.use()
-    argv = _command(ticket.argv, exe)
+    ticket.use(exe)
+    argv, exe = _command(ticket.argv, exe)
     # No buffer, so that closing it has nothing to write.
     stderr = open(ticket.folder / "stderr.log", "xb", buffering=0)  # noqa: SIM115
     try:

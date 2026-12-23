@@ -2,7 +2,7 @@
 """A stand-in for J-Link (tan-cli#1731): prints like it and "writes" `flash.bin` in 1 KiB steps.
 Half way it waits for the file `go`, so that a test decides what happens in the middle of a write.
 It logs its starts and signals. Usage: fake_jlink.py <folder> [mode]
-Modes: write, quiet, leave, leave-other-stdout, dies, background"""
+Modes: write, quiet, leave, leave-other-stdout, dies, crashes, background"""
 import os
 import signal
 import subprocess
@@ -22,12 +22,19 @@ if how.startswith("leave"):  # a wrapper that ends before J-Link does
     other = {"stdout": subprocess.DEVNULL} if how == "leave-other-stdout" else {}
     subprocess.Popen([sys.executable, __file__, folder], **other)
     sys.exit(0)
-if how == "dies":  # like ssh that lost its connection: J-Link goes on where tan cannot see it
+if how in ("dies", "crashes"):  # like a lost ssh: J-Link goes on where tan cannot see it
     env = {k: v for k, v in os.environ.items() if k != "TAN_JLINK_RUN_ID"}
     subprocess.Popen([sys.executable, __file__, folder], env=env, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
     while not os.path.exists(os.path.join(folder, "half")):
         time.sleep(0.01)
+    if how == "crashes" and os.name == "nt":
+        os._exit(0xC0000005 - (1 << 32))
+    if how == "crashes":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        os.kill(os.getpid(), signal.SIGSEGV)
     sys.exit(255)
 
 

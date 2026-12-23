@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import os
+import socket
 import sys
 
 
@@ -20,7 +21,7 @@ def current() -> dict[str, str | None]:
         host, boot, pids = _parts()
     except (OSError, AttributeError, ValueError):
         host = boot = pids = None
-    return {"os": sys.platform, "host": _hash(host), "boot": _hash(boot), "pids": pids}
+    return {"os": sys.platform, "host": _hash(host), "boot": _hash(boot), "pids": _hash(pids)}
 
 
 def same(one: dict[str, str | None], other: dict[str, str | None]) -> bool:
@@ -29,7 +30,8 @@ def same(one: dict[str, str | None], other: dict[str, str | None]) -> bool:
 
 
 def restarted(old: dict[str, str | None], new: dict[str, str | None]) -> bool:
-    """`new` is the installation of `old` after another start: no process of then runs any more.
+    """`new` is the installation of `old` after another start: no process of then runs here any
+    more.
     In doubt `False`."""
     return (old.get("os") == new["os"] and None not in (
         old.get("host"), new["host"], old.get("boot"), new["boot"])
@@ -64,7 +66,8 @@ def _windows() -> tuple[str | None, str | None, None]:
 
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
                         winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
-        host = str(winreg.QueryValueEx(key, "MachineGuid")[0])
+        # With the name, as on Linux: copied installations can have the same ID.
+        host = f"{winreg.QueryValueEx(key, 'MachineGuid')[0]} {socket.gethostname()}"
     # `KUSER_SHARED_DATA.BootId`: Windows counts its starts there. 0 before Windows 10 1803.
     count = ctypes.c_uint32.from_address(0x7FFE0000 + 0x2C4).value
     return host, f"{host} {count}" if count else None, None

@@ -4,6 +4,7 @@ here are small Python scripts."""
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import signal
 import subprocess
@@ -137,16 +138,45 @@ def test_a_timeout_stops_the_whole_process_tree(wrapper):
     assert _gone(wrapper.started())
 
 
-@pytest.mark.parametrize("sign", list("&|<>^%!\"") + ["\n"])
-def test_a_batch_wrapper_never_gets_what_cmd_would_run(tmp_path, monkeypatch, sign):
+windows = pytest.mark.skipif(os.name != "nt", reason="cmd.exe")
+
+
+def _batch(folder: Path, name: str = "jlink.cmd") -> str:
+    """A batch wrapper that prints the arguments which reach the program behind it."""
+    folder.mkdir(parents=True)
+    (folder / "echo.py").write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n",
+                                    encoding="utf-8")
+    (folder / name).write_text(f'@"{sys.executable}" "%~dp0echo.py" %*\n', encoding="utf-8")
+    return str(folder / name)
+
+
+@windows
+@pytest.mark.parametrize("wrapper", ["plain", "with space", "Hey!", "a&b", "a&b ^c!", "(a),b;c=d"])
+@pytest.mark.parametrize("script", ["plain", "with space", "Hey!", "a&b", "a&b ^c!", "(a),b;c=d"])
+def test_a_batch_wrapper_gets_every_argument_unchanged(tmp_path, wrapper, script):
+    exe = _batch(tmp_path / "wrapper" / wrapper, "jlink.CMD")
+    args = ["-NoGui", "1", "x|y<z>&echo planted", str(tmp_path / script / "s.jlink")]
+    out = jp.run_process(["JLinkExe", *args], exe, 60)
+    assert out.success and json.loads(out.stdout) == args, out
+
+
+@windows
+@pytest.mark.parametrize("text", ["100%", "%TEMP%", 'a"b', "a\nb", "a\rb"])
+def test_a_batch_wrapper_is_not_started_with_what_cmd_would_change(tmp_path, monkeypatch, text):
     started = []
     monkeypatch.setattr(jp.subprocess, "Popen", lambda *a, **k: started.append(a))
-    for argv, exe in ((["x", f"a{sign}b"], "C:/tools/JLink.CMD"), (["x"], f"C:/a{sign}b/j.bat")):
+    for argv, exe in ((["x", text], "C:/tools/JLink.CMD"), (["x"], f"C:/{text}/j.bat")):
         out = jp.run_process(argv, exe, 5)
-        assert not out.started and "cmd.exe does not pass on" in out.stderr
+        assert not out.started and "cmd.exe would change" in out.stderr
+        for help_ in ("TAN_JLINK", "--jlink", "%TEMP%", "session folder"):
+            assert help_ in out.stderr
     assert started == []
-    assert jp._command(["x", f"a{sign}b"], "/usr/bin/JLinkExe") == ["x", f"a{sign}b"]
-    assert jp._command(["x", "a b"], "j.cmd") == ["j.cmd", "a b"]
+
+
+def test_j_link_itself_gets_its_arguments_as_they_are():
+    argv = ["JLinkExe", "a&b", "100%", 'x"y']
+    for exe in ("/usr/bin/JLinkExe", "C:/a b/JLink.exe"):
+        assert jp._command(argv, exe) == (argv, exe)
 
 
 def _speaks(tmp_path, monkeypatch, text, *, seconds):

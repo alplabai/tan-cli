@@ -9,22 +9,26 @@ Each write has its own session folder. Nothing here deletes it: J-Link may still
 
     session.json   the ID of this session, and the system it runs on (`system_identity`)
     session.jlink  the script
-    started        created right before the start; the reason why a ticket works only once
+    started        created right before the start; the reason why a ticket works only once. It says
+                   whether the program is J-Link itself (`direct`, see `is_jlink_itself`)
     stdout.log     J-Link's output; held as long as J-Link runs (`jlink_token`)
     stderr.log
     process.json   the process, written right after the start, or that there was none
     exited.json    the return code of that process
     ended.json     tan saw the proof that J-Link has ended
 
-What counts as the end: nobody holds stdout.log, no process has the marker of this session (only
-Linux shows it), AND the output proves it (`jlink_ending.session_end`). The first two say nothing
-about a J-Link behind ssh, in a container, or behind a wrapper that has died.
+What counts as the end: nobody holds stdout.log, and no process has the marker of this session (only
+Linux shows it). Behind anything but J-Link itself, its output must prove the end too
+(`jlink_ending.session_end`): J-Link can run on another computer or in a container, or go on after
+its wrapper has died. Neither a crash of the wrapper nor a restart of this computer ends it then.
 
-Not covered:
-- The write itself does not survive logging off, a shutdown, or a service manager or CI runner that
-  stops everything below it.
-- After a restart of this computer the answer is "no". A J-Link on another computer, behind ssh,
-  may still run then."""
+The marker goes first when a process dies, before its files are closed. The held file covers that
+moment for a J-Link that has it as its own stdout: on Linux it is freed after the files that were
+opened later, like the probe (measured on 6.18; no promise of the system). A J-Link that writes to a
+pipe of its wrapper is not covered when the wrapper is killed; there the output must prove the end.
+
+Not covered: the write itself does not survive logging off, a shutdown, or a service manager or CI
+runner that stops everything below it."""
 from __future__ import annotations
 
 import contextlib
@@ -48,7 +52,7 @@ from tan.commands import jlink_proc_tree as pt
 from tan.commands import jlink_process as jp
 from tan.commands import jlink_token, system_identity
 from tan.core import jlink_session as js
-from tan.core.jlink_crash import no_sign_of_the_target
+from tan.core.jlink_crash import crashed, no_sign_of_the_target
 from tan.core.jlink_ending import session_end
 
 #: After this many seconds tan says once that it still waits.
@@ -68,7 +72,7 @@ class Runs(StrEnum):
 class End(StrEnum):
     #: nothing was started, so nothing was written
     NOT_STARTED = "not-started"
-    #: J-Link has ended, and its output proves it. Whether the write is good is another question.
+    #: J-Link has ended, also when it crashed. Whether the write is good is another question.
     ENDED = "ended"
     #: a second Ctrl-C ended the waiting; J-Link goes on
     STILL_RUNNING = "still-running"
@@ -96,8 +100,11 @@ class Ticket:
         self.stdout: int | None = stdout
         #: this very ticket created `started`
         self.used = False
+        #: the program that `use` named is J-Link itself
+        self.direct = False
 
-    def use(self) -> None:
+    def use(self, exe: str) -> None:
+        """For the start of `exe`, which must follow at once."""
         if self.stdout is None:
             raise TicketUsed(f"the ticket for {self.folder} is closed")
         try:
@@ -105,7 +112,9 @@ class Ticket:
         except FileExistsError:
             raise TicketUsed(f"J-Link was already started once for {self.folder}") from None
         self.used = True
+        self.direct = is_jlink_itself(exe)
         try:
+            os.write(fd, json.dumps({"direct": self.direct}).encode())
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -145,6 +154,26 @@ def open_session(root: str | os.PathLike[str], script: str, options: Sequence[st
         shutil.rmtree(folder, ignore_errors=True)
         raise
     return ticket
+
+
+def is_jlink_itself(exe: str) -> bool:
+    """`exe` is SEGGER's program and no wrapper, so J-Link ends with the process that tan starts.
+    In doubt `False`."""
+    name, magic = {
+        "win32": ("jlink.exe", (b"MZ",)), "linux": ("JLinkExe", (b"\x7fELF",)),
+        "darwin": ("JLinkExe", (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")),
+    }.get(sys.platform, ("", ()))
+    try:
+        path, wrapper = os.path.realpath(exe, strict=True), os.environ.get("TAN_JLINK_WRAPPER")
+        found = os.path.basename(path)
+        if (found.lower() if os.name == "nt" else found) != name:
+            return False
+        if wrapper and os.path.exists(wrapper) and os.path.samefile(path, wrapper):
+            return False
+        with open(path, "rb") as fh:
+            return fh.read(4).startswith(magic)
+    except (OSError, ValueError):
+        return False
 
 
 def foreign_owner(folder: str | os.PathLike[str]) -> str | None:
@@ -207,6 +236,9 @@ def session_runs(folder: str | os.PathLike[str]) -> Runs:
     """Whether a J-Link of this session still runs, for any tan at any time. For `UNKNOWN`,
     `foreign_owner` may know the reason."""
     folder = Path(folder)
+    held = jlink_token.held(str(folder / "stdout.log"))
+    if held:
+        return Runs.YES  # also seen from another system, where only "not held" means nothing
     session = _read(folder / "session.json")
     run_id, system = session.get("runId"), session.get("system")
     if not isinstance(run_id, str) or not run_id or not isinstance(system, dict):
@@ -215,14 +247,13 @@ def session_runs(folder: str | os.PathLike[str]) -> Runs:
     if (folder / "ended.json").is_file() or _read(folder / "process.json").get("started") is False:
         return Runs.NO  # true on every system
     here = system_identity.current()
-    same = system_identity.same(system, here)
-    if not same and not system_identity.restarted(system, here):
+    if not (system_identity.same(system, here) or system_identity.restarted(system, here)):
         return Runs.UNKNOWN  # neither the lock nor the marker can be seen from here
-    held = jlink_token.held(str(folder / "stdout.log"))
-    if held is False and (not same or _never_started(folder)):
+    if held is False and _never_started(folder):
         return Runs.NO
     code = _read(folder / "exited.json").get("returncode")
-    return _judge(folder, held, run_id, code if isinstance(code, int) else None)
+    return _judge(folder, held, run_id, _read(folder / "started").get("direct") is True,
+                  code if isinstance(code, int) else None)
 
 
 def _never_started(folder: Path) -> bool:
@@ -235,20 +266,22 @@ def _never_started(folder: Path) -> bool:
     return False
 
 
-def _judge(folder: Path, held: bool | None, run_id: str, returncode: int | None) -> Runs:
+def _judge(folder: Path, held: bool | None, run_id: str, direct: bool,
+           returncode: int | None) -> Runs:
     """`returncode` of the first process, `None` when nobody was there to see it."""
     marked = pt.marked_pids(run_id)
     if held or marked:
-        return Runs.YES
-    if held is None or marked is None or not _proves_the_end(folder, returncode):
+        return Runs.YES  # also for `direct`: J-Link can start helpers, which might use the probe
+    if held is None or marked is None or not (direct or _proves_the_end(folder, returncode)):
         return Runs.UNKNOWN
     return Runs.NO
 
 
 def _proves_the_end(folder: Path, returncode: int | None) -> bool:
-    # Without a code only J-Link's own last line is a proof, as with the code 0.
-    return session_end(_text(folder, "stdout.log"), _text(folder, "stderr.log"),
-                       returncode or 0).ended
+    # A crash code can be the wrapper's own. Then, and without a code, only J-Link's last line is a
+    # proof, as with the code 0.
+    code = 0 if returncode is None or crashed(returncode) else returncode
+    return session_end(_text(folder, "stdout.log"), _text(folder, "stderr.log"), code).ended
 
 
 def _text(folder: Path, name: str) -> str:
@@ -335,7 +368,7 @@ class Running:
 
     def __init__(self, ticket: Ticket, proc: subprocess.Popen, survives: bool) -> None:
         self.folder, self.proc, self.survives = ticket.folder, proc, survives
-        self._run_id, self._exit_seen = ticket.run_id, False
+        self._run_id, self._direct, self._exit_seen = ticket.run_id, ticket.direct, False
 
     def runs(self) -> Runs:
         code = self.proc.poll()
@@ -345,7 +378,7 @@ class Running:
             self._exit_seen = True
             self._note("exited.json", {"returncode": code})
         return _judge(self.folder, jlink_token.held(str(self.folder / "stdout.log")),
-                      self._run_id, code)
+                      self._run_id, self._direct, code)
 
     def _note(self, name: str, data: dict[str, Any]) -> None:
         with contextlib.suppress(OSError):
@@ -384,7 +417,7 @@ class Running:
             if "held" not in told:
                 held = held or now if runs is Runs.YES and self._only_held() else None
                 if held is not None and now - held >= _DOUBT_S:
-                    tell("held", "J-Link has written its last line, but a program that was started "
+                    tell("held", "J-Link itself has ended, but a program that was started "
                          f"with it still runs{self._who()} or has {self.folder / 'stdout.log'} "
                          "open. tan waits until that is over.")
             time.sleep(_STEP_S)
@@ -393,7 +426,7 @@ class Running:
 
     def _only_held(self) -> bool:
         code = self.proc.poll()
-        return code is not None and _proves_the_end(self.folder, code)
+        return code is not None and (self._direct or _proves_the_end(self.folder, code))
 
     def _who(self) -> str:
         pids = pt.marked_pids(self._run_id)
