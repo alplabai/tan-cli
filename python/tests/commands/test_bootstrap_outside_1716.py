@@ -33,7 +33,11 @@ from tests.commands.test_bootstrap_toolchain_phase import (
 
 
 def _files(root: Path) -> set[Path]:
-    return {p for p in root.rglob("*") if p.is_file()} if root.is_dir() else set()
+    """The files under `root`, without Python's own bytecode: on macOS, Apple's `python3` keeps
+    it in `~/Library/Caches/com.apple.python`, so any program that tan starts writes it."""
+    if not root.is_dir():
+        return set()
+    return {p for p in root.rglob("*") if p.is_file() and p.suffix != ".pyc"}
 
 
 def _covered(path: Path, listed: list[str]) -> bool:
