@@ -692,7 +692,9 @@ reset**, no signing. The halt is proven as for Flow D, and a failed write is rea
 sector-aligned; every blob a whole number of sectors; all inside the SKU's MRAM
 and non-overlapping, or `flash.raw-invalid` (previews included). A value that starts with
 `-` (`--raw --help`) is a usage error, exit 2; write `./-name.bin@0x...` for such a file
-name. tan derives no
+name. From the project tan takes only the board: SKU, J-Link device and expected chip ID. The
+project's image is not used, so a project with `diagnostics.link: itcm` works too (tan-cli#1719).
+tan derives no
 address, so an ATOC/STOC is only written where you name it. A real write needs the
 CLI `--confirm` (never a manifest's `flash_args.confirm`) and a provably held bench
 reservation (`flash.raw-reservation-required` otherwise, failing closed):

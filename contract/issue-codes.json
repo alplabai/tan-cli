@@ -1244,7 +1244,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "EMISSION CONDITION: --probe-serial or --probe-usb-path was given and at least one entry that would flash uses a method other than alif_mram_jlink (e.g. zephyr_west_flash, whose runner picks its own probe). The WHOLE run is refused before any write -- a selector the operator relied on is never silently ignored. Added by tan-cli#1312 (`tan flash --probe-serial` / `--probe-usb-path`). Applies to Flow D (alif_mram_jlink), the only J-Link-using backend left after tan-cli#732. Enumeration is read-only sysfs; the refusal fires before the SETOOLS sign, the preflight and the write, and under --dry-run too. Deliberately distinct from flash.entry-failed: every flash refusal shares rc 1 / status failed, so the code is the only channel that tells a consumer THIS one is answered by naming a probe. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "EMISSION CONDITION: --probe-serial or --probe-usb-path was given and at least one entry that would flash uses a method other than alif_mram_jlink (e.g. zephyr_west_flash, whose runner picks its own probe). Not with --ram or --raw, which use the J-Link themselves. The WHOLE run is refused before any write -- a selector the operator relied on is never silently ignored. Added by tan-cli#1312 (`tan flash --probe-serial` / `--probe-usb-path`). Applies to Flow D (alif_mram_jlink), the only J-Link-using backend left after tan-cli#732. Enumeration is read-only sysfs; the refusal fires before the SETOOLS sign, the preflight and the write, and under --dry-run too. Deliberately distinct from flash.entry-failed: every flash refusal shares rc 1 / status failed, so the code is the only channel that tells a consumer THIS one is answered by naming a probe. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.probe-unverified",
@@ -1988,7 +1988,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Plain `tan flash` (no `--ram`) on a manifest holding a `ram_run_only` slice (board.yaml `diagnostics.link: itcm`, tan-cli#1350) is refused as a whole run, exit 2, before any write -- so the project's other slices (e.g. the default m55_hp stock shim) are never partly written to MRAM. `--core <non-ram core>` or `--helper` still proceeds. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
+      "note": "Plain `tan flash` (no `--ram` and no `--raw`) on a manifest holding a `ram_run_only` slice (board.yaml `diagnostics.link: itcm`, tan-cli#1350) is refused as a whole run, exit 2, before any write -- so the project's other slices (e.g. the default m55_hp stock shim) are never partly written to MRAM. `--core <non-ram core>` or `--helper` still proceeds. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
     },
     {
       "code": "build.link-itcm-unsupported",

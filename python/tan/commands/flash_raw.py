@@ -58,6 +58,7 @@ from tan.core.flow_d_report import (
     sha256_of,
 )
 from tan.core.jlink_binary import resolve_jlink
+from tan.core.link_refusal import RAM_RUN_ONLY_METHOD
 from tan.core.sector_pad import Region
 from tan.core.subprocess_env import spawn_env
 from tan.core.raw_write import (
@@ -146,6 +147,11 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         specs = [parse_raw(raw) for raw in ctx.raw]
         sized, digests = _read_blobs(specs)
         validate_ranges(sized, *reversed(_mram_window(ctx)))
+        if target.flash_method == RAM_RUN_ONLY_METHOD and "jlink_flash_device" not in flash_args:
+            flash_args["jlink_flash_device"] = _flash_device(ctx)
+            if flash_args["jlink_flash_device"] is None:
+                raise RawError(f"the SDK metadata names no jlink_flash_device for '{ctx.sku}', so "
+                               "tan cannot write its MRAM through J-Link")
         device = fa_str_checked(flash_args, "jlink_flash_device", False)
         if device is None:
             raise RawError(
@@ -611,11 +617,9 @@ def _labgrid_show(place: str) -> tuple[str | None, str]:
     return done.stdout, ""
 
 
-def _mram_window(ctx: Any) -> tuple[int, int]:
-    """`(base, length)` of the SKU's MRAM from the SoC metadata of the SDK in use: the SoC
-    document's `soc_flash_base` and the SKU's OWN variant `mram_mb` (E3 ships 1.5 MB and
-    5.5 MB parts, so there is no family fallback). Refuses -- never guesses -- when the SDK
-    metadata, the variant or either number cannot be read."""
+def _sku_variant(ctx: Any) -> tuple[str, str, dict[str, Any]] | None:
+    """`(metadata root, silicon, the SKU's own SoC variant)` from the SDK in use; the variant is
+    empty when the SKU resolves to none. `None`: the metadata cannot be read."""
     from tan.commands.build_output import read_sdk_som_and_soc
     from tan.core.size import resolve_variant
 
@@ -625,14 +629,33 @@ def _mram_window(ctx: Any) -> tuple[int, int]:
         if metadata_root and ctx.sku and os.path.isdir(metadata_root)
         else None
     )
-    if walked is None:
+    if metadata_root is None or walked is None:
+        return None
+    silicon, silicon_variant, variants, _soc_flash_mb, _cores = walked
+    return metadata_root, silicon, resolve_variant(silicon_variant, ctx.sku, variants) or {}
+
+
+def _flash_device(ctx: Any) -> str | None:
+    """The J-Link MRAM device of the SKU. The manifest of a RAM-only slice leaves it out, so that
+    the slice's own image is never written; `--raw` does not use that image (tan-cli#1719)."""
+    found = _sku_variant(ctx)
+    debug = found[2].get("debug") if found else None
+    return debug.get("jlink_flash_device") if isinstance(debug, dict) else None
+
+
+def _mram_window(ctx: Any) -> tuple[int, int]:
+    """`(base, length)` of the SKU's MRAM from the SoC metadata of the SDK in use: the SoC
+    document's `soc_flash_base` and the SKU's OWN variant `mram_mb` (E3 ships 1.5 MB and
+    5.5 MB parts, so there is no family fallback). Refuses -- never guesses -- when the SDK
+    metadata, the variant or either number cannot be read."""
+    found = _sku_variant(ctx)
+    if found is None:
         raise RawError(
             f"cannot bound the write: no readable SoM preset / SoC metadata for '{ctx.sku}' "
-            f"under {metadata_root} -- refusing to guess the MRAM window"
+            f"under {ctx.sdk_root} -- refusing to guess the MRAM window"
         )
-    silicon, silicon_variant, variants, _soc_flash_mb, _cores = walked
-    variant = resolve_variant(silicon_variant, ctx.sku, variants)
-    mb = variant.get("mram_mb") if variant else None
+    metadata_root, silicon, variant = found
+    mb = variant.get("mram_mb")
     if not isinstance(mb, (int, float)) or isinstance(mb, bool) or mb <= 0:
         raise RawError(
             f"cannot bound the write: '{ctx.sku}' does not resolve to a SoC variant that states "
