@@ -2305,6 +2305,10 @@ def test_a_dry_run_with_a_toolchain_manifest_plans_the_pinned_bundle_download(tm
                             "host": host_key, "component": "minimal-sdk",
                             "filename": "x.tar.xz", "sizeBytes": 1, "sha256": "a" * 64,
                         },
+                        {
+                            "host": host_key, "component": "arm-zephyr-eabi-toolchain",
+                            "filename": "y.tar.xz", "sizeBytes": 1, "sha256": "b" * 64,
+                        },
                     ],
                 },
                 "measuredFootprint": {"extractedBytes": {"wholeSdk": 4096}},

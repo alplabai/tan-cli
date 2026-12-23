@@ -163,9 +163,13 @@ from tan.commands.bootstrap_global_default import (
     record_relocation,
     relocated_default_clause,
 )
+from tan.commands.bootstrap_leftovers import (
+    reclaim_sdk_credential_wreckage,
+    reclaim_toolchain_wreckage,
+)
 from tan.commands.bootstrap_patches import patches_phase
 from tan.commands.bootstrap_west_update import run_west_update
-from tan.core.bootstrap_outside import OutsideChanges, ToolchainStep
+from tan.core.bootstrap_outside import OutsideChanges, ToolchainStep, toolchain_step
 from tan.core.fs_confine import resolve_confined
 from tan.core.planned_command import planned_command
 from tan.core.global_flags import accept_global_flags
@@ -1446,43 +1450,6 @@ def _zephyr_base_path(facts: BootstrapFacts, tokens: Tokens) -> str | None:
     return None
 
 
-def _delete_leftovers(runner: Runner, root: Path, pattern: str) -> None:
-    """Delete tan's own leftover directories that match `pattern`; a dry run
-    only records them. Never raises."""
-    try:
-        for candidate in root.glob(pattern):
-            try:
-                if candidate.is_dir():
-                    runner.outside.add(_native(candidate), "deleted, a leftover of an earlier tan run")
-                    if not runner.dry_run:
-                        shutil.rmtree(candidate)
-            except OSError:
-                pass
-    except OSError:
-        pass
-
-
-def _reclaim_sdk_credential_wreckage(runner: Runner, root: Path) -> None:
-    """Delete any private netrc a tan before tan-cli#1556 staged for `west sdk
-    install` and could not clean up (SIGKILL, power loss). tan stages none any
-    more, so nothing found here can be live; this only stops old secrets
-    lingering under the toolchain root. Never raises."""
-    _delete_leftovers(runner, root, toolchain_provision.netrc_scratch_glob_pattern())
-
-
-def _reclaim_toolchain_wreckage(runner: Runner, root: Path, leaf: str) -> None:
-    """Best-effort cleanup of a PRIOR interrupted attempt's `.tmp-*` sibling,
-    before a new one starts. Never raises, and only ever touches a name
-    matching `wreckage_glob_pattern` -- nothing else under this root ever
-    produces that suffix, so this can never delete a directory tan did not
-    create for exactly this purpose. Applied even under `$ALP_TOOLCHAIN_ROOT`
-    (`adopted`): the naming pattern itself is proof of provenance, unlike a
-    bare unstamped `store_dir`, which is NOT reclaimed under an adopted root
-    -- see `_finish_toolchain_install`.
-    """
-    _delete_leftovers(runner, root, toolchain_provision.wreckage_glob_pattern(leaf))
-
-
 def _read_installed_sdk_version(store_dir: Path) -> str | None:
     text = _read_text(store_dir / toolchain_provision.SDK_VERSION_FILE_RELPATH)
     return text.strip() if text else None
@@ -1537,7 +1504,7 @@ def _finish_toolchain_install(
     the guard right above (`root_adopted`) then refuses to touch that path
     on every later run, forever -- a dead end only a manual `rm -rf` clears.
     A `tmp_dir` name always carries `toolchain_provision.TMP_SUFFIX_PREFIX`
-    (`_reclaim_toolchain_wreckage`'s own naming contract), so a failed probe
+    (`reclaim_toolchain_wreckage`'s own naming contract), so a failed probe
     left there is automatically reclaimed by the NEXT `tan bootstrap`
     attempt regardless of adoption -- the ordinary, self-healing path.
     """
@@ -1643,18 +1610,6 @@ def _host_artifacts(
     return manifest.artifacts_for_host(host_key)
 
 
-def _toolchain_step(
-    manifest: toolchain_provision.ToolchainManifest, store_dir: Path, *, installed: bool
-) -> ToolchainStep:
-    pinned = (
-        a.size_bytes for a in _host_artifacts(manifest)
-        if a.component in toolchain_provision.INSTALLED_COMPONENTS
-    )
-    return ToolchainStep(
-        manifest.version, _native(store_dir), installed, 0 if installed else sum(pinned)
-    )
-
-
 def _fetch_with_retries(fetch_one: Callable[[], object]):
     """`fetch_one()`, retried on transport failures ONLY ("unverified"): a hash
     mismatch, a missing release asset or an extraction failure is never retried."""
@@ -1731,16 +1686,9 @@ def _install_pinned_archive(
 ) -> bool:
     """Select `component`'s single row for this host, download + hash + place it
     via `install`, and report any failure. `True` only on success. A dry run
-    lists the download in `plannedCommands` as a `# tan downloads ...` line,
-    because it is not a subprocess argv, and stops there."""
+    refuses the same rows, lists the download in `plannedCommands` as a `# tan
+    downloads ...` line (it is not a subprocess argv), and stops there."""
     rows = [a for a in _host_artifacts(manifest) if a.component == component]
-    if runner.dry_run:
-        runner.planned.extend(
-            ["#", "tan", "downloads", manifest.base_url.rstrip("/") + "/" + art.filename,
-             f"(sha256 checked against alp-sdk's pin {art.sha256})"]
-            for art in rows if len(rows) == 1
-        )
-        return True
     if len(rows) != 1:
         log.warn(
             "toolchain-install",
@@ -1749,6 +1697,12 @@ def _install_pinned_archive(
         )
         return False
     art = rows[0]
+    if runner.dry_run:
+        runner.planned.append(
+            ["#", "tan", "downloads", manifest.base_url.rstrip("/") + "/" + art.filename,
+             f"(sha256 checked against alp-sdk's pin {art.sha256})"]
+        )
+        return True
     log.line(f"Downloading {art.filename} and checking its sha256 against alp-sdk's pin")
     outcome = _fetch_with_retries(lambda: install(art))
     if outcome.kind == "ok":
@@ -1792,6 +1746,7 @@ def _acquire_toolchain(
     root: Path,
     leaf: str,
     store_dir: Path,
+    step: ToolchainStep,
     *,
     host_key: str,
     root_adopted: bool,
@@ -1815,7 +1770,6 @@ def _acquire_toolchain(
     """
     from tan.commands import bootstrap_toolchain_fetch as fetch  # noqa: PLC0415
 
-    step = _toolchain_step(manifest, store_dir, installed=False)
     runner.outside.add(
         step.path,
         f"{'replaced by' if _is_dir(store_dir) else 'gets'} the Zephyr SDK {step.version} + "
@@ -1827,7 +1781,7 @@ def _acquire_toolchain(
         except OSError as err:
             log.warn("toolchain-install", f"cannot create {_native(root)}: {err}")
             return
-    _reclaim_toolchain_wreckage(runner, root, leaf)
+    reclaim_toolchain_wreckage(runner, root, leaf)
     tmp_dir = root / f"{leaf}{toolchain_provision.TMP_SUFFIX_PREFIX}{os.getpid()}"
     log.line(
         f"Would install {step.describe()}" if runner.dry_run
@@ -1916,7 +1870,7 @@ def toolchain_phase(
     # crash-residue sweep that only ran on the runs that install
     # something would leave a stale credential on disk for as long as the
     # pin held (tan-cli#1148 review).
-    _reclaim_sdk_credential_wreckage(runner, root)
+    reclaim_sdk_credential_wreckage(runner, root)
     # tan-cli#1553: here for the same reason -- a dead registration left
     # by an earlier run must be cleared on the already-installed path too.
     _prune_tan_registrations(log, runner, root)
@@ -1926,7 +1880,8 @@ def toolchain_phase(
     installed = toolchain_provision.stamp_matches_pin(
         stamp, manifest, host_key
     ) and toolchain_provision.store_compiler_present(store_dir, is_windows=is_windows)
-    runner.toolchain = _toolchain_step(manifest, store_dir, installed=installed)
+    step = toolchain_step(manifest, _native(store_dir), host_key, installed=installed)
+    runner.toolchain = step
     if installed:
         if stamp is not None and stamp.pin_digest is None:
             runner.outside.add(
@@ -1985,7 +1940,7 @@ def toolchain_phase(
     failures_before = len(log.blocking())
     try:
         _acquire_toolchain(
-            log, runner, manifest, root, leaf, store_dir,
+            log, runner, manifest, root, leaf, store_dir, step,
             host_key=host_key, root_adopted=root_adopted, is_windows=is_windows,
         )
     finally:
@@ -3852,7 +3807,10 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     # tan-cli#1616: AFTER pip, which installs what the export imports. Still
     # attempted under `--no-pip` or a failed install: the venv may already have it.
     if venv is not None and not no_west and not plan.reuse:
-        export_phase(ws, venv, log, runner)
+        export_phase(ws, venv, log, runner, pin=pin)
+
+    # A dry run moved nothing, so the checkout to read is still at its old place.
+    pin_root = relocation_undo.old_root if dry_run and relocation_undo else sdk_root
 
     # tan-cli#1296: AFTER pip (`west patch` imports pykwalify, which the pip
     # phase installs) and independent of the toolchain phase below -- neither
@@ -3860,7 +3818,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     if no_patches:
         log.line("Skipping zephyr/patches.yml (--no-patches) -- it is NOT applied")
     elif venv is not None and not no_west:
-        patches_phase(ws, venv, log, runner, sdk_root)
+        patches_phase(ws, venv, log, runner, sdk_root, read_root=pin_root)
 
     # ADR 0021 Lane 1 P1 (issue #474): the FINAL phase, deliberately -- it
     # reads `<sdkRoot>/metadata/toolchains.json` at runtime. Since tan-cli#1556
@@ -3868,8 +3826,6 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     # how CI and the test suite ask for a fast run with no large download, and
     # turning the download on under it would change what they cost.
     toolchain_installed = False
-    # A dry run moved nothing, so the checkout to read is still at its old place.
-    pin_root = relocation_undo.old_root if dry_run and relocation_undo else sdk_root
     if no_toolchain:
         log.line("Skipping cross-toolchain acquisition (--no-toolchain)")
     elif no_west:
@@ -3912,7 +3868,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     # real and usable either way, so `next_steps_block` below is printed
     # regardless.
     blocking = log.blocking()
-    closing_lines, ok = completion_verdict(blocking, allow_partial)
+    closing_lines, ok = completion_verdict(blocking, allow_partial, dry_run=dry_run)
     text.extend(closing_lines)
     text.extend(
         next_steps_block(

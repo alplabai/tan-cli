@@ -124,9 +124,72 @@ def test_the_cmake_registry_entries_are_listed(tmp_path, monkeypatch):
         (False, str(Path.home() / ".cmake" / "packages" / "x")[:-1]),
     ):
         monkeypatch.setattr(reg, "HOST_IS_WINDOWS", windows)
-        runner = bootstrap_cmd.Runner(json=True, dry_run=True)
-        bootstrap_export.export_phase(ws, ws.venv_bin(), bootstrap_cmd.Log(json_mode=True), runner)
-        assert [p for p, _ in runner.outside.items] == [prefix + "Zephyr", prefix + "ZephyrUnittest"]
+        assert _exported(ws, pin="4.4.1") == [prefix + "Zephyr", prefix + "ZephyrUnittest"]
+
+
+def _exported(ws, *, pin: str, dry_run: bool = True) -> list[str | None]:
+    runner = bootstrap_cmd.Runner(json=True, dry_run=dry_run)
+    log = bootstrap_cmd.Log(json_mode=True)
+    bootstrap_export.export_phase(ws, ws.venv_bin(), log, runner, pin=pin)
+    return [p for p, _ in runner.outside.items]
+
+
+def test_the_unittest_package_is_listed_only_for_a_zephyr_that_has_it(tmp_path, monkeypatch):
+    """Zephyr v4.5.0 removed `zephyrunittest-package`."""
+    monkeypatch.setattr(bootstrap_cmd.Runner, "run", lambda *a, **k: None)
+    ws = _workspace(tmp_path)
+    one = [reg.package_location("Zephyr")]
+    both = [*one, reg.package_location("ZephyrUnittest")]
+
+    # No Zephyr yet: the pin decides.
+    assert _exported(ws, pin="4.4.1") == both
+    assert _exported(ws, pin="4.5.0") == one
+    assert _exported(ws, pin="4.10.0") == one
+    assert _exported(ws, pin="") == one
+
+    # A Zephyr at the pin: its own files decide.
+    zephyr = ws.workspace_dir / "zephyr"
+    zephyr.mkdir(parents=True)
+    (zephyr / "VERSION").write_text(
+        "VERSION_MAJOR = 4\nVERSION_MINOR = 4\nPATCHLEVEL = 1\n", encoding="utf-8"
+    )
+    assert _exported(ws, pin="4.4.1") == one
+    script = zephyr / "share" / "zephyrunittest-package" / "cmake" / "zephyr_export.cmake"
+    script.parent.mkdir(parents=True)
+    script.write_text("", encoding="utf-8")
+    assert _exported(ws, pin="4.4.1") == both
+    # The real run exports after `west update`, so what is on disk is final there.
+    assert _exported(ws, pin="4.4.1", dry_run=False) == both
+    # A dry run whose `west update` would replace this Zephyr: the pin again.
+    assert _exported(ws, pin="4.5.0") == one
+
+
+@pytest.mark.parametrize("component", tp.INSTALLED_COMPONENTS)
+@pytest.mark.parametrize("copies", [0, 2])
+def test_both_runs_refuse_a_missing_or_duplicate_archive_row(
+    tmp_path, monkeypatch, gcc_runs, component, copies
+):
+    _point_home_at(monkeypatch, tmp_path)
+    _linux(monkeypatch)
+    doc = json.loads(_small_manifest())
+    rows = doc["zephyrSdk"]["artifacts"]
+    [row] = [r for r in rows if r["component"] == component]
+    doc["zephyrSdk"]["artifacts"] = [r for r in rows if r is not row] + [row] * copies
+    sdk_root = _make_sdk_with_toolchains(tmp_path, json.dumps(doc))
+
+    runs = []
+    for dry_run in (True, False):
+        log = bootstrap_cmd.Log(json_mode=True)
+        runner = bootstrap_cmd.Runner(json=True, dry_run=dry_run)
+        done = bootstrap_cmd.toolchain_phase(
+            _workspace(tmp_path), log, runner, sdk_root, None, is_windows=False
+        )
+        assert done is False
+        assert runner.toolchain.download_bytes == 1  # only the other component's row
+        runs.append(log.warnings)
+    assert runs[0] == runs[1]
+    assert [code for code, _ in runs[0]] == ["toolchain-install"]
+    assert f"lists {copies} {component} artifacts" in runs[0][0][1]
 
 
 def test_an_installed_llvm_is_not_planned_again(tmp_path, sdk_root, monkeypatch):
@@ -162,7 +225,7 @@ def _host_manifest() -> str:
     assert isinstance(host, str), host
     rows = [
         {"host": host, "component": c, "filename": f"{c}.tar.xz", "sizeBytes": s, "sha256": "a" * 64}
-        for c, s in zip(tp.INSTALLED_COMPONENTS, (29_000_000, 800_000_000), strict=True)
+        for c, s in zip(tp.INSTALLED_COMPONENTS, (80_000_000, 100_000_000), strict=True)
     ]
     return json.dumps({
         "zephyrSdk": {"version": "1.0.1", "baseUrl": "https://example.invalid/", "artifacts": rows},
@@ -185,6 +248,9 @@ def test_the_command_lists_the_toolchain_and_the_places(tmp_path, monkeypatch):
     (tools / "7z.exe").write_bytes(b"")
     path = os.pathsep.join([str(Path(sys.executable).parent), str(tools), os.environ["PATH"]])
     sdk = _dirty_sdk(tmp_path)
+    (sdk / "scripts" / "verify_west_patches.py").write_text("", encoding="utf-8")
+    (sdk / "zephyr").mkdir()
+    (sdk / "zephyr" / "patches.yml").write_text("patches: []\n", encoding="utf-8")
     before = _files(tmp_path)
     argv = ("bootstrap", "--dry-run", "--sdk-root", str(sdk))
 
@@ -196,21 +262,38 @@ def test_the_command_lists_the_toolchain_and_the_places(tmp_path, monkeypatch):
     alp = tmp_path / "fake-home" / ".alp"
     store = bootstrap_cmd._native(alp / "toolchains" / tp.store_dir_name("1.0.1"))
     assert env["data"]["toolchain"] == {
-        "version": "1.0.1", "path": store, "installed": False, "downloadBytes": 829_000_000,
+        "version": "1.0.1", "path": store, "installed": False, "downloadBytes": 180_000_000,
     }
     paths = [item["path"] for item in env["data"]["outsideWorkspace"]]
     for expected in (sdk, alp / "sdk-default", alp / "sdk-defaults.json", store):
         assert bootstrap_cmd._native(expected) in paths
-    assert sum("Zephyr" in p for p in paths if p and "ackages" in p) == 2
+    # The SDK pins Zephyr v4.5.0, which exports one package.
+    assert [p for p in paths if p and "ackages" in p] == [reg.package_location("Zephyr")]
+    # The verifier is found at the old place and planned at the new one.
+    [verify] = [c for c in env["data"]["plannedCommands"] if "verify_west_patches.py" in str(c)]
+    moved = sdk.parent / "alp-workspace" / sdk.name / "scripts" / "verify_west_patches.py"
+    assert bootstrap_cmd._native(moved) in bootstrap_cmd._native(str(verify).replace("\\\\", "\\"))
 
     text = run_tan(*argv, cwd=sdk.parent, env_extra={"PATH": path}).stderr
     assert (
         f"Would install the Zephyr SDK 1.0.1 + arm-zephyr-eabi toolchain in {store} "
-        "(download: 829 MB)"
+        "(download: 180 MB)"
     ) in text
+    assert "Would verify zephyr/patches.yml" in text
+    assert "carries no patch verifier" not in text
     assert "Outside the workspace, the real run also changes:" in text
     assert "Installing the Zephyr SDK" not in text
     assert _files(tmp_path) == before  # both runs wrote nothing
+
+
+def test_an_incomplete_dry_run_does_not_claim_a_workspace_on_disk(tmp_path):
+    sdk = make_sdk(tmp_path, tools=[PRESENT_TOOL])
+    (sdk / "metadata" / "toolchains.json").write_text("{", encoding="utf-8")
+    proc = run_tan("bootstrap", "--dry-run", "--sdk-root", str(sdk), cwd=sdk.parent)
+    text = proc.stdout + proc.stderr
+    assert "INCOMPLETE" in text
+    assert "already on disk" not in text
+    assert "This dry run installed nothing." in text
 
 
 def test_a_real_relocation_writes_only_what_the_dry_run_listed(tmp_path):

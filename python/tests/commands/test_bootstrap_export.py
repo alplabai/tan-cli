@@ -283,7 +283,7 @@ def test_the_json_warning_names_the_cause_from_the_real_child_output(
     venv = bootstrap_cmd.VenvBin(tmp_path / "python", tmp_path / "west", "bin")
     log = bootstrap_cmd.Log(json_mode=True)
 
-    bootstrap_export.export_phase(ws, venv, log, bootstrap_cmd.Runner(json=True))
+    bootstrap_export.export_phase(ws, venv, log, bootstrap_cmd.Runner(json=True), pin="4.5.0")
 
     [(code, message)] = log.warnings
     assert code == "zephyr-export"

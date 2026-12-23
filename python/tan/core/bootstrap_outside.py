@@ -11,6 +11,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tan.core.toolchain_provision import INSTALLED_COMPONENTS, ToolchainManifest
+
 
 @dataclass(frozen=True)
 class ToolchainStep:
@@ -35,6 +37,18 @@ class ToolchainStep:
             f"the Zephyr SDK {self.version} + arm-zephyr-eabi toolchain in {self.path} "
             f"(download: {megabytes(self.download_bytes)})"
         )
+
+
+def toolchain_step(
+    manifest: ToolchainManifest, path: str, host_key: str, *, installed: bool
+) -> ToolchainStep:
+    """`host_key`'s step. A component without exactly one row counts 0 bytes,
+    because tan refuses to download it."""
+    size = 0
+    for component in () if installed else INSTALLED_COMPONENTS:
+        rows = [a for a in manifest.artifacts_for_host(host_key) if a.component == component]
+        size += rows[0].size_bytes if len(rows) == 1 else 0
+    return ToolchainStep(manifest.version, path, installed, size)
 
 
 def megabytes(size: int) -> str:
