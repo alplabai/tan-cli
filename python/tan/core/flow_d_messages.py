@@ -322,18 +322,29 @@ def new_session_differs(differ: Sequence[str], no_reset: bool, folder: str | Non
 def difference_unconfirmed(
     where: Sequence[str], folder: str | None, may_run: bool, left_halted: bool,
 ) -> str:
-    """The first read found other data (`where`), or only a core in lockup; there is no good read
-    with a halted core. `left_halted`: that second read ended before it let the core run on."""
+    """A read found other data (`where`); there is no good read with a halted core. `left_halted`:
+    that second read ended before it let the core run on."""
     halted = " The core may still be halted, so that no program runs." if left_halted else ""
     runs = " J-Link may still be running." if may_run else ""
-    if not where:
-        return (
-            f"The core is in lockup, so the program that runs has crashed. {NOT_CHECKED}. This is no "
-            f"reason to flash again.{halted}{runs}")
     return (
         f"J-Link reported a good write, but tan read other data at {', '.join(where)} and could not "
         "halt the core to read again, so the board may hold an incomplete program."
         f"{halted}{runs} {_again(folder, may_run)}")
+
+
+def crashed_unconfirmed(read_all: bool, may_run: bool, left_halted: bool) -> str:
+    """No read found other data, but the core was in lockup, and there is no good read with a halted
+    core. `read_all`: a read without a proven halt was complete, and equal to the new data."""
+    crashed = "The core is in lockup, so the program that runs has crashed."
+    halted = " The core may still be halted, so that no program runs." if left_halted else ""
+    runs = " J-Link may still be running." if may_run else ""
+    if read_all:
+        return f"{crashed} {NOT_CHECKED}. This is no reason to flash again.{halted}{runs}"
+    until = f" until {NO_JLINK_RUNS}. Then" if may_run else " and"
+    return (
+        f"{crashed} J-Link reported a good write, but tan could not read the board completely, so a "
+        f"bad write can be the cause.{halted}{runs} Keep the board switched on{until} run the same "
+        "command again. If the program still crashes then, check the program.")
 
 
 def halt_impossible(
@@ -352,10 +363,10 @@ def halt_impossible(
 
 
 def program_crashed() -> str:
-    """The compare found the right data, but the core was in lockup."""
+    """The compare found the new program, but the core was in lockup."""
     return (
-        "The board holds the right data, but the core is in lockup, so the program that runs has "
-        "crashed. This is no reason to flash the same program again.")
+        "The new program is complete in the flash, but the core is in lockup, so the program that "
+        "runs has crashed. This is no reason to flash the same program again.")
 
 
 def new_session_unreadable(read_before: bool, crashed: bool) -> str:

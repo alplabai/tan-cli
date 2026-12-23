@@ -65,9 +65,13 @@ class _Seen(Exception):
 
 
 @pytest.mark.parametrize("orig", [None, "", "/usr/lib/host"])
+@pytest.mark.parametrize("frozen", [True, False])
 @pytest.mark.parametrize("keep", [True, False])
-def test_the_program_gets_exactly_the_environment_of_the_flash(tmp_path, monkeypatch, keep, orig):
-    """`orig`: what a frozen tan has in `LD_LIBRARY_PATH_ORIG`."""
+def test_the_program_gets_exactly_the_environment_of_the_flash(
+        tmp_path, monkeypatch, keep, frozen, orig):
+    """`frozen`: a packaged tan. `orig`: its `LD_LIBRARY_PATH_ORIG`, which can be missing."""
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", "/tan/_internal", raising=False)
     monkeypatch.setenv("LD_LIBRARY_PATH", "/tan/_internal")
     if orig is None:
         monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
@@ -86,7 +90,8 @@ def test_the_program_gets_exactly_the_environment_of_the_flash(tmp_path, monkeyp
         flash_cmd._spawn(
             ["JLinkExe"], True, 5, venv_bin=tmp_path, extra_env=extra, keep_running=keep)
     assert seen == [expected]
-    assert seen[0].get("LD_LIBRARY_PATH") == {None: "/tan/_internal", "": None}.get(orig, orig)
+    packaged_only = None if frozen else "/tan/_internal"
+    assert seen[0].get("LD_LIBRARY_PATH") == {None: packaged_only, "": None}.get(orig, orig)
 
 
 def test_only_the_write_session_is_kept(tmp_path, monkeypatch):

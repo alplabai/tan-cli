@@ -7,10 +7,11 @@ from __future__ import annotations
 import dataclasses
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_sector_guard
 from tests.commands import test_flash_raw as raw
 from tests.commands.fake_board import parse
 from tests.commands.flow_d_transcripts import DONE, LOADED, STOPPED_AT_HALT, is_halted_read
@@ -265,8 +266,17 @@ def test_a_core_in_lockup_does_not_run_normally(tmp_path, monkeypatch, wrong_at)
     assert crashed in _message(out)
     issue = _issue(out, "flash.program-crashed")
     assert issue.severity == "warning" and issue.message == (
-        "m55_hp: The board holds the right data, but the core is in lockup, so the program that runs "
-        "has crashed. This is no reason to flash the same program again.")
+        "m55_hp: The new program is complete in the flash, but the core is in lockup, so the program "
+        "that runs has crashed. This is no reason to flash the same program again.")
+
+
+@pytest.mark.parametrize("runs, said", [
+    ("new", True), ("unknown", True), (None, True), ("other", False)])
+def test_a_crash_of_the_previous_program_is_not_one_of_the_new(runs, said):
+    entry = SimpleNamespace(id="m55_hp", extra={"jlink": {
+        "coreState": "locked-up", "runningProgram": runs, "freshReadback": {"state": "verified"}}})
+    codes = [i.code for i in flash_sector_guard.notes(entry, [])]
+    assert codes == ["flash.program-crashed"] * said
 
 
 @pytest.mark.parametrize("words, state", [
@@ -306,6 +316,37 @@ def test_a_core_in_lockup_without_a_halted_read_is_no_failure(tmp_path, monkeypa
     assert record.state == "open" and record.write_good
     assert _jlink(out)["freshReadback"]["state"] == "unreachable"
     assert _jlink(out)["verification"] == "cache-verified"
+
+
+@pytest.mark.parametrize("complete, runs", [(False, False), (False, True), (True, False)])
+def test_a_core_in_lockup_without_a_complete_read_can_come_from_a_bad_write(
+        tmp_path, monkeypatch, complete, runs):
+    """The first read is short. `complete`: a read without a proven halt is not."""
+    def after(_n, script, _board, text):
+        if _kind(script) == "compare":
+            _files_lost(script, text)
+            return text.replace(RUNS, LOCKUP)
+        if _kind(script) == "halted compare":
+            if not complete:
+                _files_lost(script, text)
+            text = _not_halted(script, text)
+            return text.replace(DONE.strip(), "") if runs else text
+        return None
+
+    JLink(monkeypatch, after=after)
+    out = _flash(tmp_path, monkeypatch)
+    issue = _issue(out, "flash.readback-fresh-unconfirmed")
+    assert issue.severity == "warning"
+    assert ("This is no reason to flash again." in issue.message) is complete
+    if not complete:
+        assert issue.message == (
+            "m55_hp: The core is in lockup, so the program that runs has crashed. J-Link reported a "
+            "good write, but tan could not read the board completely, so a bad write can be the "
+            "cause." + (" J-Link may still be running." if runs else "")
+            + " Keep the board switched on " + (
+                "until no JLinkExe or JLink.exe runs on the PC with the probe. Then" if runs
+                else "and")
+            + " run the same command again. If the program still crashes then, check the program.")
 
 
 def test_a_halted_read_that_did_not_end_stops_the_run(tmp_path, monkeypatch):

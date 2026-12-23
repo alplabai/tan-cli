@@ -471,8 +471,9 @@ proven"). Otherwise the message says "J-Link sent the pin reset but could not re
 
 **A program that crashes after the boot check.** The boot check reads DHCSR one time. So tan also
 looks at the DHCSR values of the read-back sessions after it. If one has `S_LOCKUP`, the program has
-crashed (`jlink.coreState: "locked-up"`, and `coreRunning` is `false`). When the board holds the right
-data, the warning `flash.program-crashed` says so too. If a later value of one session has
+crashed (`jlink.coreState: "locked-up"`, and `coreRunning` is `false`). When the new program is complete
+in the flash, the warning `flash.program-crashed` says so too, but not when the previous program runs
+(`flash.previous-program-running`, below). If a later value of one session has
 `S_RESET_ST`, the core was reset again, because a read clears that bit (`"reset-again"`): the program
 may keep restarting, or it wakes from a deep sleep. `coreRunning` stays as it was then. In both cases
 `resetNote` and the message say it. `reset` and the exit code do not change.
@@ -555,7 +556,9 @@ If the core cannot be halted, `haltedRead.unconfirmed` has the addresses with ot
 After a good write that is `unconfirmed` as above, and with `--raw --readback` it is
 `flash.readback-failed` too. When no read found other data and there was only a core in lockup, it is
 `unreachable` after a good write, and the entry stays `ok`. `flash.readback-fresh-unconfirmed` is then a
-warning: the program that runs has crashed, which is no reason to flash again. `haltedRead.leftHalted`
+warning: the program that runs has crashed. When one of the reads was complete and found the new data,
+this is no reason to flash again. When no read was complete, a bad write can be the cause: run the
+same command again, and if the program still crashes, check the program. `haltedRead.leftHalted`
 is `true` when the second read ended before it let the core run on; the message then says that the
 core may still be halted.
 
