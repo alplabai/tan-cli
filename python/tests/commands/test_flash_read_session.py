@@ -46,7 +46,8 @@ def test_a_crashed_session_that_writes_nothing_runs_once_more(tmp_path, monkeypa
     fake = _crash(monkeypatch, kind, 1, **kw)
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 0 and fake.kinds.count(kind) == 2 and fake.kinds.count("write") == 1
-    assert _codes(out) == ["flash.session-retried"]
+    assert _codes(out) == ["flash.session-retried"] + (
+        ["flash.program-crashed"] if kind == "halted compare" else [])  # the core was in lockup
     (retry,) = _jlink(out)["sessionRetries"]
     assert (retry["session"], retry["exitStatus"]) == (NAMES[kind], "139")
     assert "S/N: 1" in Path(retry["transcript"]).read_text(encoding="utf-8")

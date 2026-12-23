@@ -60,22 +60,23 @@ def _why_again(failure: Failure | None, out: dict[str, Any]) -> str | None:
 
 
 def _where(readback: dict[str, Any]) -> list[str]:
-    """Where the first read found other data."""
+    """Where a read found other data. A short read is none."""
     return [
-        *(r["address"] for r in readback.get("regions", ()) if not r["match"]),
+        *fc._other_data_at(readback.get("regions", [])),
         *(d["first"] for d in readback.get("beside", {}).values())]
 
 
 def _read_halted(
-    once: Once, ctx: Any, jlink: dict[str, Any], sessions: list[list[int]],
+    once: Once, ctx: Any, jlink: dict[str, Any], sessions: list[list[int]], where: list[str],
 ) -> tuple[Failure | None, dict[str, Any], int]:
     """The result of the halted read, what it filled, and the number of tries. A try whose halt
-    failed is in `jlink.sessionRetries` when another one follows. `sessions`: gets the DHCSR values
-    of each."""
+    failed is in `jlink.sessionRetries` when another one follows. `sessions` gets the DHCSR values
+    of each try, and `where` the addresses with other data."""
     for tries in range(1, HALT_TRIES + 1):
         out: dict[str, Any] = {}
         result = once(True, out)
         sessions.append(out.get("dhcsr", []))
+        where += [a for a in _where(out.get("readback", {})) if a not in where]
         if not out.get("haltFailed") or ctx.stopped_by or tries == HALT_TRIES:
             break
         jlink.setdefault("sessionRetries", []).append({
@@ -91,8 +92,8 @@ def read_board(
 ) -> Failure | None:
     """`None`, or `(issue code, message)`, like `once`. Fills `block`, and `block["haltedRead"]` when
     there was a second read. `kept`: where the data from before the write is. `jlink`: the block of
-    the entry, when `block` is another one. When the first read found other data and the second one
-    cannot say, the result is always a failure, and `haltedRead.unconfirmed` has the addresses."""
+    the entry, when `block` is another one. When no read with a halted core can say, and any read
+    found other data, the result is always a failure, and `haltedRead.unconfirmed` has the addresses."""
     first: dict[str, Any] = {}
     jlink = block if jlink is None else jlink
     failure = once(False, first)
@@ -101,7 +102,8 @@ def read_board(
     if why is None or ctx.stopped_by:  # also when the first J-Link may still run
         running.look_again(jlink, sessions)
         return _use(first, block, failure)
-    result, second, tries = _read_halted(once, ctx, jlink, sessions)
+    where = _where(first.get("readback", {}))
+    result, second, tries = _read_halted(once, ctx, jlink, sessions, where)
     running.look_again(jlink, sessions)
     block["haltedRead"] = {
         "because": why, "halted": second.get("halted", False), "tries": tries,
@@ -110,7 +112,6 @@ def read_board(
         "firstTranscript": first.get("readbackSession", {}).get("transcriptPath")}
     if second.get("halted") and (result is None or result[0] == MISMATCH):
         return _use(second, block, result)
-    where = _where(first.get("readback", {}))
     block["haltedRead"].update(unconfirmed=where, leftHalted=second.get("leftHalted", False))
     if not where and result is not None and result[0].startswith("flash.probe-"):
         return _use(second, block, result)  # the probe is another one
@@ -118,7 +119,7 @@ def read_board(
     if where and second.get("haltFailed"):
         reason = read_session.NO_HALT
         message = messages.halt_impossible(
-            where, tries, running.locked_up(sessions) is not None, second["leftHalted"])
+            where, kept, tries, running.locked_up(sessions) is not None, second["leftHalted"])
     else:
         message = messages.difference_unconfirmed(
             where, kept, bool(ctx.stopped_by), second.get("leftHalted", False))

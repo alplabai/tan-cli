@@ -45,7 +45,7 @@ def test_ctrl_c(tmp_path, keep):
     try:
         with pytest.raises(KeyboardInterrupt):
             flash_captured_spawn.run(
-                [sys.executable, "-c", SLOW, str(tmp_path / "f")], keep, 30)
+                [sys.executable, "-c", SLOW, str(tmp_path / "f")], keep, 30, env=os.environ)
     finally:
         timer.join()
         signal.signal(signal.SIGINT, old)
@@ -58,6 +58,35 @@ def test_the_output_is_that_of_subprocess_run():
     got = [flash_captured_spawn.run([sys.executable, "-c", code], keep, 30, env=env)
            for keep in (True, False)]
     assert [(g.returncode, g.stdout, g.stderr) for g in got] == [(3, "a\n\u00fc\n", "e\n")] * 2
+
+
+class _Seen(Exception):
+    pass
+
+
+@pytest.mark.parametrize("orig", [None, "", "/usr/lib/host"])
+@pytest.mark.parametrize("keep", [True, False])
+def test_the_program_gets_exactly_the_environment_of_the_flash(tmp_path, monkeypatch, keep, orig):
+    """`orig`: what a frozen tan has in `LD_LIBRARY_PATH_ORIG`."""
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tan/_internal")
+    if orig is None:
+        monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+    else:
+        monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", orig)
+    seen = []
+
+    def start(*_a, env, **_k):
+        seen.append(env)
+        raise _Seen
+
+    extra = {"TAN_TEST": "1"}
+    expected = {**flash_cmd._child_env(tmp_path), **extra}
+    monkeypatch.setattr(flash_captured_spawn.subprocess, "Popen" if keep else "run", start)
+    with pytest.raises(_Seen):
+        flash_cmd._spawn(
+            ["JLinkExe"], True, 5, venv_bin=tmp_path, extra_env=extra, keep_running=keep)
+    assert seen == [expected]
+    assert seen[0].get("LD_LIBRARY_PATH") == {None: "/tan/_internal", "": None}.get(orig, orig)
 
 
 def test_only_the_write_session_is_kept(tmp_path, monkeypatch):

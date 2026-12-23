@@ -34,6 +34,7 @@ from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
+from tan.core import flow_d_running as running
 from tan.core.flash_plan import FlashPlan, FlashPlanError
 from tan.core.flow_d_halt import Verdict
 from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
@@ -654,6 +655,9 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
         out.append(Issue("flash.session-retried", "warning", f"{entry.id}: " + " ".join([
             *([messages.session_retried(crashed)] if crashed else []),
             *([messages.halt_retried(n)] if (n := len(retries) - len(crashed)) else [])])))
+    if jlink.get("coreState") == "locked-up" and running.compared(entry.extra):
+        out.append(Issue(
+            "flash.program-crashed", "warning", f"{entry.id}: {messages.program_crashed()}"))
     if setools.get("scratch") and not setools.get("scratchRemoved"):
         out.append(Issue(
             "flash.setools-scratch-left", "warning", messages.scratch_left(setools["scratch"])))

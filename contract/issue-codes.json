@@ -2295,6 +2295,14 @@
       "note": "Added by tan-cli#1730. EMISSION CONDITION: a Flow D write was good, and the read-only boot check that follows every good write without --no-reset (tan-cli#1712: also when J-Link reported no problem with the reset) shows that another program runs: VTOR (0xE000ED08, read without a halt) or all PC samples do not belong to the program in the new ELF. The entry stays ok and the exit code stays 0, as for every boot that is not confirmed; data.entries[].jlink.reset is \"unconfirmed\", jlink.runningProgram is \"other\", and jlink.bootProbe.vtor and .vectorTable have the two addresses. It replaces flash.jlink-reset-unconfirmed for that entry. The message advises to switch the board's power off and on only when jlink.freshReadback.state is \"verified\" and no other entry of the run failed or was not started: a power cycle can do harm then. jlink.runningProgram is \"unknown\" when the evidence is missing or does not agree. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.program-crashed",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D write was good and the compare in the new J-Link session found the right data (data.entries[].jlink.freshReadback.state is \"verified\"), but a DHCSR value of that compare has S_LOCKUP, so the program that runs has crashed (jlink.coreState is \"locked-up\"). The entry stays ok and the exit code stays 0. Without a compare, flash.readback-fresh-unconfirmed says it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.session-retried",
       "status": "reserved",
       "severity": "warning",

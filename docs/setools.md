@@ -471,9 +471,11 @@ proven"). Otherwise the message says "J-Link sent the pin reset but could not re
 
 **A program that crashes after the boot check.** The boot check reads DHCSR one time. So tan also
 looks at the DHCSR values of the read-back sessions after it. If one has `S_LOCKUP`, the program has
-crashed (`jlink.coreState: "locked-up"`). If a later value of one session has `S_RESET_ST`, the core
-was reset again, because a read clears that bit (`"reset-again"`). In both cases `coreRunning` is
-`false`, and `resetNote` and the message say it. `reset` and the exit code do not change.
+crashed (`jlink.coreState: "locked-up"`, and `coreRunning` is `false`). When the board holds the right
+data, the warning `flash.program-crashed` says so too. If a later value of one session has
+`S_RESET_ST`, the core was reset again, because a read clears that bit (`"reset-again"`): the program
+may keep restarting, or it wakes from a deep sleep. `coreRunning` stays as it was then. In both cases
+`resetNote` and the message say it. `reset` and the exit code do not change.
 
 **Which program runs (tan-cli#1730).** A tick counter that has just started, or `S_RESET_ST`, does not say which program was
 started. So the same session also reads VTOR (`0xE000ED08`), the address of the vector table in use, without a halt. tan compares
@@ -524,11 +526,11 @@ the sectors: without an answer to both, the data does not count. A match gives
   The entry fails with `flash.readback-mismatch`. With `--no-reset`, the
   previous program may also have run and changed the memory. Keep the board switched on and do what
   the message says.
-- `unconfirmed`: the first read found other data, and tan could not halt the core to read again (see
+- `unconfirmed`: a read found other data, and tan could not halt the core to read again (see
   below). Unproven is not good: the entry fails with
   `flash.readback-failed`, no further entry starts, and the saved data stays `open`. When only the
   halt failed (`haltedRead.haltFailed`), the message says that tan could not check the chip: J-Link
-  reported a good write, and the first read can be wrong.
+  reported a good write, and a read without a halt can be wrong.
 - `beside.changed` is no state of its own: bytes beside the images have other values than before,
   but are not erased. A running program can change its own data, so it is the warning
   `flash.neighbour-changed`, with the count, the first address and the folder with the old data. That
@@ -551,7 +553,7 @@ repeat is in `jlink.sessionRetries` with its `reason`, and `flash.session-retrie
 read that found other data is not repeated.
 If the core cannot be halted, `haltedRead.unconfirmed` has the addresses with other data.
 After a good write that is `unconfirmed` as above, and with `--raw --readback` it is
-`flash.readback-failed` too. When the first read found no other data but only a core in lockup, it is
+`flash.readback-failed` too. When no read found other data and there was only a core in lockup, it is
 `unreachable` after a good write, and the entry stays `ok`. `flash.readback-fresh-unconfirmed` is then a
 warning: the program that runs has crashed, which is no reason to flash again. `haltedRead.leftHalted`
 is `true` when the second read ended before it let the core run on; the message then says that the

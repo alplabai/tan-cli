@@ -169,6 +169,9 @@ def locked_up(sessions: Sequence[Sequence[int]]) -> int | None:
         None)
 
 
+RESTARTS = "may keep restarting, or it wakes from a deep sleep"
+
+
 def look_again(block: dict[str, Any], sessions: Sequence[Sequence[int]]) -> None:
     """The boot check reads DHCSR one time, and a program that crashes after every reset can look
     good at that moment. `sessions`: the DHCSR values of each read-back session after it. A read
@@ -176,14 +179,14 @@ def look_again(block: dict[str, Any], sessions: Sequence[Sequence[int]]) -> None
     sends none there. Corrects the `jlink` block; without a boot check there is nothing to correct."""
     if "coreRunning" not in block:
         return
+    answers = [[v for v in values if v != dhcsr.NO_ANSWER] for values in sessions]
     if (value := locked_up(sessions)) is not None:
-        block["coreState"] = "locked-up"
+        block.update(coreState="locked-up", coreRunning=False)
         what = "S_LOCKUP set: the core was in lockup, so the program that runs has crashed"
     elif (value := next((
-            v for values in sessions for v in values[1:]
-            if v != dhcsr.NO_ANSWER and v & dhcsr.S_RESET_ST), None)) is not None:
+            v for values in answers for v in values[1:] if v & dhcsr.S_RESET_ST), None)) is not None:
         block["coreState"] = "reset-again"
-        what = "S_RESET_ST set again: the core was reset, so the program may keep restarting"
+        what = f"S_RESET_ST set again: the core was reset, so the program {RESTARTS}"
     else:
         return
     said = f"a later read shows DHCSR 0x{value:08X}, {what}"
@@ -191,7 +194,7 @@ def look_again(block: dict[str, Any], sessions: Sequence[Sequence[int]]) -> None
         block["witness"] += f"; {said}"
     before = "A reset happened, but" if block.get("resetConfirmedBy") == "dhcsr" else (
         f"{block['resetNote'].rstrip('.')}. But" if block.get("resetNote") else "After the reset,")
-    block.update(coreRunning=False, resetNote=f"{before} {said}.")
+    block["resetNote"] = f"{before} {said}."
 
 
 def compared(extra: Mapping[str, Any]) -> bool:
@@ -226,7 +229,7 @@ def unseen(jlink: Mapping[str, Any]) -> str:
     if jlink.get("coreState") == "locked-up":
         return "the core is in lockup, so the program that runs has crashed. "
     if jlink.get("coreState") == "reset-again":
-        return "the core was reset again after the check, so the program may keep restarting. "
+        return f"the core was reset again after the check, so the program {RESTARTS}. "
     if jlink.get("restarted"):
         return ("a program started after the write, but tan could not see whether it is the new "
                 "one. ")

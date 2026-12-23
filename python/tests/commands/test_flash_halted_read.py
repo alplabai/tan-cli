@@ -213,9 +213,31 @@ def test_a_core_that_never_halts_is_not_checked(tmp_path, monkeypatch):
         "found other data at 0x80010000, but such a read can be wrong while the core runs, and the "
         "core could not be halted for a second read (3 tries). The core was in lockup, so the "
         "program that runs has crashed. Keep the board switched on and run the same command again. "
-        f"The data from before this flash is in {record.path}.")
+        f"If that fails again, contact Alp Lab support with {record.path}.")
     assert (record.state, record.write_good, record.jlink_may_run) == ("open", False, False)
     assert len(_jlink(out)["sessionRetries"]) == 2
+
+
+@pytest.mark.parametrize("wrong_tries", [(1, 2, 3), (1,), (3,)])
+def test_other_data_in_a_later_read_without_a_halt_fails_the_entry(
+        tmp_path, monkeypatch, wrong_tries):
+    """The first read found the right data, and only the core in lockup."""
+    tries = []
+
+    def halted(script, text):
+        tries.append(script)
+        if len(tries) in wrong_tries:
+            _zeros(script, APP_AT)
+        return _not_halted(script, text)
+
+    fake = _reads(monkeypatch, dhcsr=LOCKUP, halted=halted)
+    out = _flash(tmp_path, monkeypatch)
+    (record,) = _records()
+    assert out[0] == 1 and _sessions(fake) == THREE_TIMES
+    assert _codes(out) == ["flash.readback-failed", "flash.session-retried"]
+    assert "a read found other data at 0x80010000, but such a read can be wrong" in _message(out)
+    assert _jlink(out)["freshReadback"]["haltedRead"]["unconfirmed"] == ["0x80010000"]
+    assert (record.state, record.write_good) == ("open", False)
 
 
 def test_a_halted_read_with_other_data_is_not_repeated(tmp_path, monkeypatch):
@@ -241,11 +263,16 @@ def test_a_core_in_lockup_does_not_run_normally(tmp_path, monkeypatch, wrong_at)
                "program that runs has crashed")
     assert jlink["resetNote"] == f"A reset happened, but {crashed}."
     assert crashed in _message(out)
+    issue = _issue(out, "flash.program-crashed")
+    assert issue.severity == "warning" and issue.message == (
+        "m55_hp: The board holds the right data, but the core is in lockup, so the program that runs "
+        "has crashed. This is no reason to flash the same program again.")
 
 
 @pytest.mark.parametrize("words, state", [
     (("03110001", "03110001"), "reset-again"),  # a read clears S_RESET_ST
-    (("03110001", "01110001"), None), (("01110001", "FFFFFFFF"), None)])
+    (("03110001", "01110001"), None), (("01110001", "FFFFFFFF"), None),
+    (("FFFFFFFF", "03110001"), None)])  # the first real value
 def test_a_new_reset_between_two_reads(tmp_path, monkeypatch, words, state):
     def after(_n, script, _board, text):
         if _kind(script) == "boot":
@@ -255,9 +282,12 @@ def test_a_new_reset_between_two_reads(tmp_path, monkeypatch, words, state):
         return None
 
     JLink(monkeypatch, after=after)
-    jlink = _jlink(_flash(tmp_path, monkeypatch))
-    assert jlink.get("coreState") == state and jlink["coreRunning"] is (state is None)
-    assert ("may keep restarting" in jlink["resetNote"]) is (state is not None)
+    out = _flash(tmp_path, monkeypatch)
+    jlink = _jlink(out)
+    assert jlink.get("coreState") == state and jlink["coreRunning"] is True
+    assert "flash.program-crashed" not in _codes(out)
+    assert ("so the program may keep restarting, or it wakes from a deep sleep." in
+            jlink["resetNote"]) is (state is not None)
     assert ("the core runs" in jlink["resetNote"]) is (state is None)
 
 
