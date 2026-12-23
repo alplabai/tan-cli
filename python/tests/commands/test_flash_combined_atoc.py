@@ -20,7 +20,7 @@ from tan.core.flash_plan import (
     FlashInputs, FlashTarget, merge_flow_d_targets, plan_alif_mram_jlink,
 )
 from tan.core.setools import combined_slot0_config, slot0_config
-from tests.commands.flow_d_transcripts import HALTED
+from tests.commands.flow_d_transcripts import DONE, HALTED, is_halt_check
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the fake app-gen-toc is a python shebang")
 
@@ -311,10 +311,8 @@ def _confirmed(tmp_path, monkeypatch, manifest=CONFIRMED, **flags):
     order, scripts = [], []
     real_sign = flash_cmd.sign_slot0
 
-    def fake_preflight(*_a, facts, prove_halt, **_k):
-        assert prove_halt  # tan-cli#1712
+    def fake_preflight(*_a, **_k):
         order.append("preflight")
-        facts["halt"] = {"halted": True, "dhcsr": "0x00130003"}
 
     monkeypatch.setattr(flash_cmd, "_flow_d_preflight", fake_preflight)
     monkeypatch.setattr(
@@ -322,6 +320,9 @@ def _confirmed(tmp_path, monkeypatch, manifest=CONFIRMED, **flags):
     )
 
     def fake_execute(plan, *a, **k):
+        if is_halt_check(plan.jlink_script):  # tan-cli#1712
+            order.append("halt")
+            return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr="")
         order.append("write")
         scripts.append(plan.jlink_script)
         return flash_cmd._Outcome(success=True, stdout=HALTED, stderr="")
@@ -344,7 +345,7 @@ def test_confirmed_run_preflights_before_signing_then_writes_once(tmp_path, monk
         tmp_path, monkeypatch, atoc_unqueryable=True
     )
     assert code == 0, data
-    assert order == ["preflight", "sign", "write"]
+    assert order == ["preflight", "sign", "halt", "write"]
     assert len(scripts) == 1 and scripts[0].count("loadbin") == 3
     assert [e["status"] for e in data["entries"]] == ["ok", "ok"]
 

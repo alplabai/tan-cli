@@ -205,7 +205,7 @@ def test_a_failed_reset_is_a_warning_not_a_claimed_pin_reset(tmp_path, monkeypat
     assert rc == 0, (data, issues)  # the write itself landed
     entry = data["entries"][0]
     assert entry["status"] == "ok"
-    assert "cache-verified; PIN-reset NOT confirmed" in entry["message"]
+    assert "cache-verified; J-Link sent the pin reset but could not reach" in entry["message"]
     assert "and PIN-reset" not in entry["message"]
     assert entry["jlink"]["reset"] == "unconfirmed"
     assert entry["jlink"]["resetFailures"] == ["Reset: Failed", "CPU may have not been reset"]
@@ -213,7 +213,7 @@ def test_a_failed_reset_is_a_warning_not_a_claimed_pin_reset(tmp_path, monkeypat
     # tan-cli#1453: a failed halt is not a failed boot, so Flow D reports it as info.
     assert note.severity == "info"
     assert "Reset: Failed" in note.message and "low power" in note.message
-    assert any("NOT confirmed" in line for line in lines)
+    assert any("could not reach the core" in line for line in lines)
     # The non-halting probe ran and could not confirm either.
     probe = entry["jlink"]["bootProbe"]
     assert probe["performed"] is True and probe["dhcsr"] is None and probe["trouble"] == []
@@ -235,7 +235,7 @@ def test_a_failed_halt_is_confirmed_by_dhcsr_without_a_halt(tmp_path, monkeypatc
     assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
     assert entry["jlink"]["reset"] == "pin-reset"
     assert entry["jlink"]["resetConfirmedBy"] == "dhcsr" and entry["jlink"]["dhcsr"] == "0x03050001"
-    assert "NOT confirmed" not in entry["message"]
+    assert "could not reach the core" not in entry["message"]
     assert "boot confirmed without a halt: DHCSR 0x03050001, S_RESET_ST set" in entry["message"]
     # The probe never halts or resets: connect, one mem32, exit.
     probe = next(s for s in fake.scripts if "loadbin" not in s and "mem32" in s)
@@ -272,7 +272,7 @@ def test_a_failed_reset_then_go_with_an_idling_old_image_is_not_confirmed(tmp_pa
     assert rc == 0
     assert "flash.jlink-reset-unconfirmed" in _codes(issues)
     assert "resetConfirmedBy" not in data["entries"][0]["jlink"]
-    assert "NOT confirmed" in data["entries"][0]["message"]
+    assert "could not reach the core" in data["entries"][0]["message"]
 
 
 def test_a_probe_session_that_reset_or_failed_to_halt_cannot_confirm(tmp_path, monkeypatch):
@@ -301,7 +301,7 @@ def test_pc_samples_inside_the_image_range_do_not_confirm_a_new_image(tmp_path, 
     assert jl["resetFailures"] == ["Failed to halt CPU"]
     assert "new-image-running" not in json.dumps(data)
     assert "new image confirmed" not in data["entries"][0]["message"]
-    assert "NOT confirmed" in data["entries"][0]["message"]
+    assert "could not reach the core" in data["entries"][0]["message"]
     assert "flash.jlink-reset-unconfirmed" in _codes(issues)
     assert jl["bootProbe"]["pcsr"] == ["0x80010000"] * 3
     assert jl["bootProbe"]["imageRanges"] == [["0x80010000", "0x80010001"]]
@@ -387,7 +387,8 @@ def test_dhcsr_helpers():
 
 def test_a_failed_write_still_leaves_its_transcript(tmp_path, monkeypatch):
     fake, (rc, data, issues, _l, _s) = _run(
-        tmp_path, monkeypatch, {"write_out": "Cannot connect to target.\n", "write_rc": 1}
+        tmp_path, monkeypatch,
+        {"write_out": "J-Link>connect\nCannot connect to target.\n" + DONE, "write_rc": 1}
     )
     assert rc == 1
     entry = data["entries"][0]
@@ -596,7 +597,7 @@ def test_a_failed_combined_session_says_what_landed_and_whether_the_reset_ran(tm
     assert "verifybin passed 2/2" in msg and "The data is on the board" in msg
     assert "The reset at the end was not sent" in msg
     fake, (rc, data, issues, _l, _s) = _readback(
-        tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="J-Link>r\nboom\n"
+        tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="J-Link>r\nboom\n" + DONE
     )
     assert "The reset at the end was already sent" in data["entries"][0]["message"]
 
@@ -696,7 +697,7 @@ class SpawnRecorder:
                executable=None, **kwargs):
         kind = "list" if "ShowEmuList" in script else "write"
         self.calls.append((kind, executable, venv_bin))
-        out = "J-Link[0]: Serial number: 000999000001\n" if kind == "list" else CLEAN
+        out = "J-Link[0]: Serial number: 000999000001\n" if kind == "list" else CLEAN + DONE
         return flash_cmd._Outcome(success=True, stdout=out, returncode=0)
 
 

@@ -1,29 +1,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """What tan tells the user when an MRAM write did not succeed (tan-cli#1712). Pure.
 
-Two rules: never advise a reset or a power cycle while the board may hold a partly written
-image, and never advise a second write before tan knows what the first one did."""
+Three rules: never advise a reset or a power cycle while the board may hold a partly written
+image, never advise a second write before tan knows what the first one did, and always end with
+a step that is still open to the user."""
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from tan.core.flow_d_halt import RESET_NOT_PLANNED, RESET_NOT_SENT, RESET_SENT, RESET_UNKNOWN
+from tan.core.probe_plan import CORES
 
 KEEP_POWER = "Do not reset the board or switch it off."
 NOTHING_WRITTEN = "Nothing was written in this run."
-#: The possible causes and the next step after a halt that was not proven and wrote nothing.
-HALT_HELP = (
-    "Possible causes: the program sleeps and closes debug access, or the core is held in reset "
-    "or was never started. If every earlier flash of this board ended without an error, run "
-    "`tan reset` or power-cycle the board, then run the same command again as soon as the "
-    "program starts. If an earlier flash may have been interrupted, do not reset the board or "
-    "switch it off: it may not start again. Run `tan probe identify` first."
+#: J-Link may still be connected: no reset, no power cycle and no second session.
+WAIT_FOR_JLINK = (
+    "Do not reset the board or switch it off, and do not start another flash until J-Link has "
+    "ended."
 )
-STILL_WRITING = (
-    "J-Link may still be writing. Do not reset the board or switch it off, and do not start "
-    "another flash until J-Link has ended."
+#: The final `r` of a good write: every recorded session on the E1M-AEN803 prints
+#: `****** Error: Failed to halt CPU.` there and exits with 0.
+RESET_NOT_SEEN = (
+    "J-Link sent the pin reset but could not reach the core afterwards; this is usual on this "
+    "module"
 )
 
 _RESET = {
@@ -52,14 +52,28 @@ RAW = Wording(
     "needs no second write")
 
 
-def record_preflight_halt(report: dict[str, Any], facts: dict[str, Any]) -> None:
-    """Put the DPIDR preflight's halt check, if it got that far, into the envelope."""
-    if "halt" not in facts:
-        return
-    block = report.setdefault("jlink", {})
-    block["haltCheck"] = {**facts["halt"], "session": "preflight"}
-    if not facts["halt"]["halted"]:
-        block["haltBeforeWrite"] = {**facts["halt"], "written": "nothing"}
+def ask_the_board(core: str, transcript: str | None) -> str:
+    """The step for a board that may not answer. `tan probe identify` without `--attach` reads
+    only the debug port, which also answers when the core does not."""
+    name = core if core in CORES else "|".join(CORES)
+    return (
+        f"`tan probe identify --attach --core {name}` to see whether the core answers; if it "
+        "does not, J-Link may pulse the reset while it tries. If the board still does not "
+        "answer, keep it switched on and contact Alp Lab support with "
+        + (f"the transcript {transcript}" if transcript else "the output of this run"))
+
+
+def halt_help(core: str, transcript: str | None) -> str:
+    """The possible causes and the next step after a halt that was not proven and wrote
+    nothing."""
+    return (
+        "Possible causes: the program sleeps and closes debug access, or the core is held in "
+        "reset or was never started. If every earlier flash of this board ended without an "
+        "error, run `tan reset` or power-cycle the board, then run the same command again as "
+        "soon as the program starts. If an earlier flash may have been interrupted, do not reset "
+        "the board or switch it off: it may not start again. In that case, and if the restart "
+        f"does not help, run {ask_the_board(core, transcript)}"
+    )
 
 
 def no_reset_note(good: bool) -> str:
@@ -73,17 +87,28 @@ def no_reset_note(good: bool) -> str:
     )
 
 
-def halt_refused(why: str) -> str:
-    """The halt was not proven before the write session, so tan did not start it."""
-    return f"{why}. {NOTHING_WRITTEN} {HALT_HELP}"
+def halt_refused(why: str, may_run: bool, core: str, transcript: str | None) -> str:
+    """The halt check gave no proof, so tan did not start the write session."""
+    head = f"{why}. {NOTHING_WRITTEN}"
+    if not may_run:
+        return f"{head} {halt_help(core, transcript)}"
+    return (
+        f"{head} J-Link may still be running and may hold the core. {WAIT_FOR_JLINK} After that, "
+        f"run {ask_the_board(core, transcript)}"
+    )
 
 
-def nothing_written(halt_failed: bool) -> str:
-    return f"{NOTHING_WRITTEN} {HALT_HELP}" if halt_failed else NOTHING_WRITTEN
+def nothing_written(halt_failed: bool, core: str, transcript: str | None) -> str:
+    return f"{NOTHING_WRITTEN} {halt_help(core, transcript)}" if halt_failed else NOTHING_WRITTEN
 
 
-def still_writing() -> str:
-    return f"It is unknown what was written. {STILL_WRITING}"
+def still_writing(timed_out: bool, core: str, transcript: str | None) -> str:
+    why = "" if timed_out else (
+        "J-Link's output has no end, so tan cannot see whether J-Link has ended. ")
+    return (
+        f"It is unknown what was written. {why}J-Link may still be writing. {WAIT_FOR_JLINK} "
+        f"After that, run {ask_the_board(core, transcript)}"
+    )
 
 
 def data_is_there(reset: str, words: Wording) -> str:
@@ -99,16 +124,27 @@ def data_differs(
 ) -> str:
     good = f" ({', '.join(equal)}: equal to the image)" if equal else ""
     return (
-        f"The board does not hold the new image: a new J-Link session read other data at "
-        f"{', '.join(differ)}{good}. The board may hold neither the old nor the new program "
+        f"In a new J-Link session, tan read other data at {', '.join(differ)}{good}; the board "
+        "may not hold the new image. It may hold neither the old nor the new program "
         f"completely. {KEEP_POWER} {_RESET[reset]} Next step: {words.again} writes it again."
     )
 
 
-def data_unknown(reason: str, reset: str) -> str:
+def data_unknown(
+    reason: str, reset: str, may_run: bool, core: str, transcript: str | None
+) -> str:
+    keep = f"J-Link may still be running. {WAIT_FOR_JLINK}" if may_run else KEEP_POWER
     return (
         f"It is unknown what was written: tan could not read the written ranges back ({reason}). "
         "The board may hold neither the old nor the new program completely. "
-        f"{KEEP_POWER} {_RESET[reset]} Next step: run `tan probe identify`; do not flash again "
-        "before the board answers."
+        f"{keep} {_RESET[reset]} Next step: do not flash again before the board answers. Run "
+        f"{ask_the_board(core, transcript)}"
+    )
+
+
+def not_started(entry_id: str, running_for: str) -> str:
+    """An entry after one that left a J-Link behind."""
+    return (
+        f"{entry_id}: not started, nothing was written for it: J-Link may still be running for "
+        f"{running_for}. Flash it after J-Link has ended."
     )

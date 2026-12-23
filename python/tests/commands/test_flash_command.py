@@ -33,7 +33,7 @@ from tan.core import flash_plan
 #: `tests/conftest.py`'s own note, and `_driver_env` below, which is this
 #: module's one consumer (tan-cli#541).
 from tests.conftest import REAL_ENVIRON
-from tests.commands.flow_d_transcripts import HALTED
+from tests.commands.flow_d_transcripts import DONE, HALTED, is_halt_check
 from tan.core.bootstrap import venv_layout
 from tan.core.flash_plan import (
     FlashInputs,
@@ -1735,7 +1735,7 @@ boot_order: []
 
     def _fake_spawn(*args, **kwargs):
         calls.append((args, kwargs))
-        return flash_cmd._Outcome(success=True, stdout=HALTED, stderr="")
+        return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr="")
 
     monkeypatch.setattr(flash_cmd, "_spawn", _fake_spawn)
     return flash_cmd._run(
@@ -1824,7 +1824,7 @@ def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatc
     def spawn_jlink(_argv, script, *_a, **_k):
         scripts.append(script)
         return flash_cmd._Outcome(
-            success=True, stdout=f"Found SW-DP with ID 0x4C013477\n{HALTED}O.K.\n", returncode=0)
+            success=True, stdout=f"Found SW-DP with ID 0x4C013477\n{HALTED}O.K.\n{DONE}", returncode=0)
 
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn_jlink)
     armed = (
@@ -1838,10 +1838,8 @@ def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatc
     )
     assert exit_code == 0, data
     assert scripts[0].splitlines() == [
-        "si SWD", "speed 4000", "device Cortex-M55", "connect", "h", "mem32 0xE000EDF0, 0x1",
-        "exit"]
-    # tan-cli#1712: the preflight proved the halt, so no session of its own runs for it.
-    assert len(scripts) == 2 and "loadbin" in scripts[1]
+        "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
+    assert len(scripts) == 3 and is_halt_check(scripts[1]) and "loadbin" in scripts[2]
     assert not any("InhibitConnectRetries" in s for s in scripts)
 
 
@@ -5716,7 +5714,7 @@ boot_order: []
 
     def _fake_run(argv, **kwargs):
         scripts.append(Path(argv[-1]).read_text(encoding="utf-8"))
-        return subprocess.CompletedProcess(list(argv), 0, stdout=HALTED, stderr="")
+        return subprocess.CompletedProcess(list(argv), 0, stdout=HALTED + DONE, stderr="")
 
     monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
 
@@ -5826,7 +5824,7 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
         "WARNING: CPU could not be halted\n"
         "****** Error: Failed to halt CPU\n"
         "g\n"
-        "CPU is not halted\n"
+        "CPU is not halted\n" + DONE
     )
 
     def _fake_run(argv, **kwargs):
@@ -5845,7 +5843,7 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
     message = data["entries"][0]["message"]
     assert "verified" in message, message
     assert "cache-verified and PIN-reset" not in message, message
-    assert "did not halt" in message, message
+    assert "could not reach the core afterwards" in message, message
 
 
 def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_the_sort(
@@ -5859,7 +5857,7 @@ def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_t
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
 
     def _fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(list(argv), 0, stdout=HALTED, stderr="")
+        return subprocess.CompletedProcess(list(argv), 0, stdout=HALTED + DONE, stderr="")
 
     monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
 
@@ -5906,7 +5904,8 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
         "echo 'WARNING: CPU could not be halted'\n"
         "echo '****** Error: Failed to halt CPU'\n"
         "echo 'g'\n"
-        "echo 'CPU is not halted' 1>&2\n",
+        "echo 'CPU is not halted' 1>&2\n"
+        "echo 'Script processing completed.'\n",
         encoding="utf-8",
     )
     os.chmod(jlink_path, 0o755)
@@ -5922,7 +5921,7 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
     message = data["entries"][0]["message"]
     assert "verified" in message, message
     assert "cache-verified and PIN-reset" not in message, message
-    assert "did not halt" in message, message
+    assert "could not reach the core afterwards" in message, message
 
 
 def test_flow_d_reset_qualified_message_is_a_pure_substring_swap():
@@ -5936,8 +5935,8 @@ def test_flow_d_reset_qualified_message_is_a_pure_substring_swap():
     qualified = flash_cmd._flow_d_reset_qualified_message(base, outcome)
     assert qualified == (
         "alif_mram_jlink[m55_he]: signed ATOC (app embedded) -> 0x8057F5B0 via "
-        "J-Link (PART_PROFILE); cache-verified; PIN-reset NOT confirmed (reset "
-        "requested, core was busy and did not halt)"
+        "J-Link (PART_PROFILE); cache-verified; J-Link sent the pin reset but could not reach "
+        "the core afterwards; this is usual on this module"
     )
 
 
@@ -5948,7 +5947,7 @@ def test_flow_d_reset_qualified_message_matches_cpu_is_not_halted_too():
     outcome = flash_cmd._Outcome(success=True, stdout="", stderr="CPU is not halted\n", captured=True)
     qualified = flash_cmd._flow_d_reset_qualified_message(base, outcome)
     assert "CPU is not halted" not in qualified
-    assert "reset requested, core was busy and did not halt" in qualified
+    assert "J-Link sent the pin reset but could not reach the core afterwards" in qualified
     assert "and PIN-reset" not in qualified
 
 
@@ -6248,7 +6247,7 @@ def test_the_pty_transcript_still_feeds_the_flow_d_qualification(tmp_path):
         "alif_mram_jlink[m55-he]: written; cache-verified and PIN-reset",
         _Outcome(success=True, stdout=transcript),
     )
-    assert qualified.endswith("core was busy and did not halt)"), qualified
+    assert qualified.endswith("; this is usual on this module"), qualified
 
 
 def test_a_non_terminal_sink_gets_no_pty(tmp_path):
@@ -6436,7 +6435,9 @@ def test_flow_d_still_reads_its_markers_positionlessly(tmp_path):
     qualified = _flow_d_reset_qualified_message(
         "alif_mram_jlink[m55-he]: AE822 MRAM written; cache-verified and PIN-reset", outcome
     )
-    assert qualified.endswith("; cache-verified; PIN-reset NOT confirmed (reset requested, core was busy and did not halt)")
+    assert qualified.endswith(
+        "; cache-verified; J-Link sent the pin reset but could not reach the core afterwards; "
+        "this is usual on this module")
 
 
 # ── tan-cli#541 review, MAJOR 2: the pty must not degrade the diagnostic ─────

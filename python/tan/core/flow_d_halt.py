@@ -50,6 +50,12 @@ class Verdict:
     reset: str
     may_run: bool
 
+    @property
+    def jlink_reset(self) -> str:
+        """`jlink.reset` of a failed session, in agreement with `failedWrite.reset`."""
+        return {RESET_NOT_SENT: "not-reached", RESET_NOT_PLANNED: "not-sent"}.get(
+            self.reset, "unconfirmed")
+
 
 def halt_proof(transcript: str) -> tuple[dict[str, Any], str | None]:
     """For a session that only halts: `(facts, why it is no proof)`."""

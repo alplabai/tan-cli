@@ -41,7 +41,7 @@ from tan.core.flash_plan import (
     fa_str_checked,
     validate_identifier,
 )
-from tan.core.flow_d_messages import RAW as RAW_WORDING, record_preflight_halt
+from tan.core.flow_d_messages import RAW as RAW_WORDING
 from tan.core.flow_d_report import (
     VERIFICATION_READBACK,
     dpidr_in,
@@ -165,7 +165,9 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             )
         guard = None
         if selection is not None and (selection.serial is not None or selection.visible is None):
-            guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, probe_echo)
+            guard = fc._ProbeGuard(
+                selection, snapshot, ctx.enumerate_probes, probe_echo,
+                on_time_limit=lambda: ctx.open_jlink.append(entry_id))
         serial = fa_str_checked(flash_args, "jlink_serial", False)
         speed = fa_int_checked(flash_args, "jlink_speed") or _DEFAULT_JLINK_SPEED
         if serial is not None:
@@ -233,22 +235,18 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             return fail(refusal, None, probe_refusal=guard.tripped_code)
         guard.fresh = True
     facts: dict[str, Any] = {}
-    refusal = fc._flow_d_preflight(
+    refusal = write_guard.check_id(
         FlashInputs(
             artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
             dry_run=False, force_confirm=ctx.force_confirm,
         ),
-        ctx.venv_bin, ctx.workspace, probe_guard=guard, facts=facts, jlink_exe=exe,
-        prove_halt=True,
+        ctx, guard, exe, facts,
     )
-    record_preflight_halt(report, facts)
     if refusal is not None:
         tripped = guard is not None and guard.tripped == refusal
-        no_halt = facts.get("halt", {}).get("halted") is False
-        return fail(refusal, CODE_FAILED if no_halt else None,
-                    probe_refusal=guard.tripped_code if tripped else None)
+        return fail(refusal, None, probe_refusal=guard.tripped_code if tripped else None)
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=script)
-    refusal = write_guard.check_halt(plan, ctx, guard, exe, entry_id, report, facts)
+    refusal = write_guard.check_halt(plan, ctx, guard, exe, entry_id, report)
     if refusal is not None:
         tripped = guard is not None and guard.tripped == refusal
         return fail(refusal, None if tripped else CODE_FAILED,
@@ -261,6 +259,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     report["jlink"]["verification"] = fc.VERIFICATION_CACHE
     report["jlink"]["verificationNote"] = fc.VERIFICATION_NOTE
     report["jlink"]["transcriptTail"] = fc.transcript_tail(transcript)
+    report["jlink"].update(fc._save_session_log(ctx, entry_id, "raw-write", script, outcome))
     if guard is not None and guard.tripped:
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
     writes = [

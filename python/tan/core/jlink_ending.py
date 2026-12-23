@@ -61,5 +61,11 @@ def session_end(
         ended, ended and bool(ECHO.search(last)) and (bool(starts) or not other.strip()))
 
 
+def reached_end(text: str) -> bool:
+    """J-Link's last line comes after the last command that the output shows."""
+    echoes = [m.start() for m in ECHO.finditer(text)]
+    return text.rfind(COMPLETED) > max(echoes, default=-1)
+
+
 def _was_stopped(returncode: int) -> bool:
     return -returncode in _STOPPED or returncode - 128 in _STOPPED

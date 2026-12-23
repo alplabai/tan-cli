@@ -232,16 +232,18 @@ def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
         "{jlink_flash_device: PART}",
         "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}",
     ), encoding="utf-8")
-    jl = FakeJlink(monkeypatch, halt_out="Found SW-DP with ID 0x4C013477\n" + HALTED + DONE)
+    jl = FakeJlink(
+        monkeypatch, write_out="Found SW-DP with ID 0x4C013477\n" + HALTED + LOADED + DONE)
     rc, data, issues, _lines, _sdk = _run(tmp_path, _specs(paths))
     assert rc == 0, (data, issues)
-    (preflight,), (write,) = jl.halt_checks, [s for s in jl.scripts if "ShowEmuList" not in s]
-    assert preflight.splitlines() == [
-        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55", "connect",
-        "h", "mem32 0xE000EDF0, 0x1", "exit"]
+    preflight, write = [s for s in jl.scripts if "ShowEmuList" not in s]
+    head = [f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000"]
+    assert preflight.splitlines() == [*head, "device Cortex-M55", "connect", "exit"]
+    # tan-cli#1712: the halt check runs on the device of the write.
+    assert [s.splitlines() for s in jl.halt_checks] == [
+        [*head, "device PART", "connect", "h", "mem32 0xE000EDF0, 0x1", "exit"]]
     assert "loadbin" in write
-    assert not any("InhibitConnectRetries" in s for s in [preflight, *jl.scripts])
-    assert data["entries"][0]["jlink"]["haltCheck"]["session"] == "preflight"
+    assert not any("InhibitConnectRetries" in s for s in [*jl.halt_checks, *jl.scripts])
 
 
 def test_readback_is_a_fresh_session_without_a_reset(tmp_path, monkeypatch):
@@ -323,7 +325,7 @@ def test_a_confirmed_write_without_a_reservation_is_refused(tmp_path, monkeypatc
 
 def test_a_failed_write_session_is_flash_raw_failed(tmp_path, monkeypatch):
     _blobs, paths = _setup(tmp_path, monkeypatch)
-    jl = FakeJlink(monkeypatch, write_rc=1, write_out="Verify failed\n")
+    jl = FakeJlink(monkeypatch, write_rc=1, write_out=HALTED + LOADED + "Verify failed\n" + DONE)
     jl.blobs = _blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"]
@@ -340,6 +342,18 @@ def test_a_raw_write_never_starts_without_a_proven_halt(tmp_path, monkeypatch):
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == []
     assert "Nothing was written in this run." in entry["message"]
     assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
+
+
+def test_a_raw_write_that_may_still_run_starts_no_new_session(tmp_path, monkeypatch):
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, write_out=HALTED + LOADED, write_rc=255)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write"]
+    assert "J-Link may still be writing." in entry["message"]
+    assert entry["jlink"]["failedWrite"] == {"state": "not-read", "reset": "not-planned"}
+    assert Path(entry["jlink"]["transcriptPath"]).read_text(encoding="utf-8")
+    assert entry["message"].endswith(entry["jlink"]["transcriptPath"])
 
 
 def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path, monkeypatch):
