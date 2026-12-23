@@ -14,12 +14,15 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from tan.commands import jlink_proc_tree as pt
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import no_sign_of_the_target, touched_no_target
 from tan.core.subprocess_env import spawn_env
+
+if TYPE_CHECKING:
+    from tan.commands.jlink_detached import Ticket
 
 #: Seconds the rest of the process tree gets to end after its first process has, then after
 #: SIGTERM, and then to be gone after SIGKILL.
@@ -216,6 +219,39 @@ def _start(argv: list[str], exe: str, extra_env: Mapping[str, str] | None) -> _R
     if os.name == "nt":
         job = start_in_job(proc)
     return _Run(proc, job, pt.Tree(proc, marker[pt.MARKER]))
+
+
+def start_detached(exe: str, ticket: Ticket) -> tuple[subprocess.Popen, bool]:
+    """Start `exe` for a write, once per `ticket`, so that it goes on whatever happens to tan
+    (tan-cli#1731); and whether it also survives a Windows job around tan. `jlink_detached` waits
+    for it. Nothing may stop it: no time limit, no job and no kill belongs here.
+    `OSError` and `ValueError`: nothing was started."""
+    ticket.use()
+    argv = ticket.argv
+    if exe.lower().endswith((".cmd", ".bat")):
+        argv = [exe, *argv[1:]]  # as in `run_process`
+    with open(ticket.folder / "stderr.log", "xb") as stderr:
+
+        def start(flags: int) -> subprocess.Popen:
+            # Files, no pipes: a pipe breaks when tan ends. `close_fds`: J-Link gets these three
+            # only. The wrapper must not repeat a write either.
+            return subprocess.Popen(  # noqa: S603 -- `exe` is the resolved trusted program
+                argv, executable=exe, stdin=subprocess.DEVNULL, stdout=ticket.stdout,
+                stderr=stderr, close_fds=True, start_new_session=True, creationflags=flags,
+                env=spawn_env({pt.MARKER: ticket.run_id, "JLINK_RUN_MAX_ATTEMPTS": "1"}))
+
+        if os.name != "nt":
+            return start(0), True
+        from tan.commands import jlink_win_job as wj  # noqa: PLC0415 -- Windows only
+
+        try:
+            proc = start(wj.OWN_CONSOLE | wj.CREATE_BREAKAWAY_FROM_JOB)
+        except OSError as err:
+            # Only when Windows refused to create the process: then nothing runs yet.
+            if err.winerror != wj.ERROR_ACCESS_DENIED:
+                raise
+            proc = start(wj.OWN_CONSOLE)
+        return proc, wj.outside_every_job(proc)
 
 
 class _Output:

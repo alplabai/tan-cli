@@ -57,6 +57,17 @@ def _marked(pid: int, marker: str) -> bool:
         return False
 
 
+def marked_runs(run_id: str) -> bool:
+    """Whether a process with this marker is seen to run. `False` where tan cannot look."""
+    if not SEES_ALL:
+        return False
+    for pid in (int(n) for n in os.listdir("/proc") if n.isdigit()):
+        stat = _stat(pid)
+        if stat is not None and stat[0] not in "ZX" and _marked(pid, run_id):
+            return True
+    return False
+
+
 def exited(pid: int) -> bool:
     """Whether tan's own child has ended, without reaping it. Needs `os.waitid`."""
     return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
