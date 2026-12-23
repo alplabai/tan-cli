@@ -429,10 +429,23 @@ KNOWN_BAD_VERSIONS: tuple[tuple[tuple[int, int], tuple[int, int], str, str], ...
 )
 
 
+#: The newest version with a hang on record. There is none of V10.16.
+LAST_HANG = (9, 74)
+
+
+def version_text(version: tuple[int, int, str]) -> str:
+    """`V9.74`"""
+    return f"V{version[0]}.{version[1]:02d}{version[2]}"
+
+
+def may_hang(version: tuple[int, int, str] | None) -> bool:
+    """Whether a newer J-Link may help against a hang."""
+    return version is not None and version[:2] <= LAST_HANG
+
+
 def version_advice(version: tuple[int, int, str] | None) -> str | None:
     """`J-Link V9.40 has no ... loader, so install V9.46 or newer`, or `None`."""
     for first, end, why, install in KNOWN_BAD_VERSIONS:
         if version is not None and first <= version[:2] < end:
-            return (f"J-Link V{version[0]}.{version[1]:02d}{version[2]} {why}, so install "
-                    f"{install}")
+            return f"J-Link {version_text(version)} {why}, so install {install}"
     return None

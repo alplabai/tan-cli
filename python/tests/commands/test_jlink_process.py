@@ -15,6 +15,9 @@ from types import SimpleNamespace
 import pytest
 
 from tan.commands import jlink_process as jp
+from tests.core.jlink_crash_transcripts import (
+    CONNECTED_BANNER, POST_TARGET_CRASH, PRE_TARGET_CRASH,
+)
 
 LINUX = os.path.isfile("/proc/self/stat")
 posix = pytest.mark.skipif(os.name == "nt", reason="POSIX signals and process groups")
@@ -132,6 +135,148 @@ def test_a_timeout_stops_the_whole_process_tree(wrapper):
     assert f"timed out after 5s and {ending}" in out.stderr
     assert "Connecting to J-Link" in out.stdout  # what it had printed is kept
     assert _gone(wrapper.started())
+
+
+def _speaks(tmp_path, monkeypatch, text, *, seconds):
+    """A "J-Link" that prints `text` and runs for `seconds`. Each time limit begins when tan has
+    the text, however slow this computer is."""
+    real, program = jp._Run._exited, tmp_path / "speaks.py"
+    program.write_text(f"import time\nprint({text!r}, end='', flush=True)\ntime.sleep({seconds})\n",
+                       encoding="utf-8")
+
+    def exited(run, limit_s):
+        end = time.monotonic() + 20
+        while run.output.texts()[0] != text and time.monotonic() < end:
+            time.sleep(0.02)
+        return real(run, limit_s)
+
+    monkeypatch.setattr(jp._Run, "_exited", exited)
+    return [sys.executable, str(program)]
+
+
+def test_a_hang_before_the_target_does_not_wait_for_the_time_limit(tmp_path, monkeypatch):
+    argv = _speaks(tmp_path, monkeypatch, PRE_TARGET_CRASH, seconds=120)
+    start = time.monotonic()
+    out = jp.run_process(argv, sys.executable, 100, watch=jp.HangWatch(
+        0.3, lambda: 7, idle_s=0.1))
+    assert out.hung and out.idle and out.limit_s == 0.3
+    assert out.timed_out and out.killed and out.stopped and not out.success
+    assert time.monotonic() - start < 60 and out.stdout == PRE_TARGET_CRASH
+    assert "no sign of the target" in out.stderr
+
+
+class _Played(jp._Run):
+    """A run without a process and with its own time: `said` is `(second, text)`, and at `ends`
+    it ends by itself."""
+
+    def __init__(self, monkeypatch, said, ends=float("inf")):
+        self.now, self.said, self.ends, self.output, self.certain = 0.0, said, ends, self, True
+        monkeypatch.setattr(jp, "_clock", lambda: self.now)
+
+    changed = property(lambda self: max((t for t, _ in self.said if t <= self.now), default=0.0))
+
+    def texts(self):
+        return ["".join(text for t, text in self.said if t <= self.now), ""]
+
+    def _exited(self, limit_s):
+        self.now = min(self.now + limit_s, self.ends)
+        return self.now >= self.ends
+
+    def _settle(self):
+        return True
+
+    stop = _settle
+
+    def result(self, stopped, note=""):
+        return jp.Spawned(self.texts()[0], note, 0, stopped=stopped)
+
+
+def _still(_now):
+    return 7
+
+
+def _unknown(_now):
+    return None
+
+
+def _busy_until(end):
+    return lambda now: int(min(now, end))
+
+
+STARTS = PRE_TARGET_CRASH
+WORKS = CONNECTED_BANNER
+
+
+@pytest.mark.parametrize("said,ends,urbs", [
+    ([(50, STARTS), (99, WORKS)], 110, _still),  # a slow wrapper and then a slow J-Link
+    ([(1, STARTS), (60, STARTS), (109, WORKS)], 120, _still),  # its first J-Link crashed
+    ([(1, STARTS), (70, "License(s): RDI\n"), (140, WORKS)], 150, _unknown),
+    ([(1, STARTS), (170, WORKS)], 175, _busy_until(170)),  # USB shows that J-Link is at work
+    ([(1, STARTS)], 77, _still),  # it ends just before the look
+])
+def test_a_slow_start_is_no_hang(monkeypatch, said, ends, urbs):
+    run = _Played(monkeypatch, said, ends)
+    out = run.wait(900, jp.HangWatch(75, lambda: urbs(run.now)))
+    assert out.success and not out.hung and run.now == ends
+
+
+@pytest.mark.parametrize("said,urbs,at,limit_s,idle", [
+    ([(1, STARTS)], _still, 80, 75, True),
+    ([(50, STARTS)], _still, 125, 75, True),  # it hangs after a slow wrapper
+    ([(1, STARTS), (60, STARTS)], _still, 135, 75, True),  # the second J-Link of a wrapper
+    ([(1, STARTS)], _unknown, 80, 75, False),
+    ([(1, STARTS)], lambda now: 7 if now < 50 else None, 80, 75, False),
+    ([(1, STARTS)], _busy_until(100), 105, 75, True),
+    ([(1, STARTS)], _busy_until(900), 185, 180, False),  # at most until the second limit
+])
+def test_a_hang_is_counted_from_the_last_output(monkeypatch, said, urbs, at, limit_s, idle):
+    run = _Played(monkeypatch, said)
+    out = run.wait(900, jp.HangWatch(75, lambda: urbs(run.now)))
+    assert out.hung and out.timed_out and (run.now, out.limit_s, out.idle) == (at, limit_s, idle)
+    assert f"no output for {limit_s}s and no sign of the target, so it was killed" in out.stderr
+
+
+@pytest.mark.parametrize("text", [
+    CONNECTED_BANNER, POST_TARGET_CRASH,
+    "",  # a wrapper may hold the output back until J-Link has ended
+    "jlink-run: waiting for the probe\n"])
+def test_a_session_that_may_be_at_work_keeps_its_time_limit(monkeypatch, text):
+    run = _Played(monkeypatch, [(1, text)])
+    out = run.wait(902, jp.HangWatch(75, lambda: 7))
+    assert out.timed_out and not out.hung and run.now == 902
+    assert "timed out after 902s" in out.stderr
+
+
+@pytest.mark.parametrize("said,urbs,hung", [
+    ([(1, STARTS)], _still, True),
+    ([(30, STARTS)], _still, False),  # J-Link may just be slow: the slowest start took 49 s
+    ([(1, STARTS)], _unknown, False), ([(1, STARTS)], _busy_until(75), False),
+    ([(1, STARTS + "License(s): RDI,Fl")], _still, False)])
+def test_an_id_session_hung_only_when_that_is_proven(monkeypatch, said, urbs, hung):
+    """Its whole time limit is as long, so without the proof it just timed out."""
+    run = _Played(monkeypatch, said)
+    out = run.wait(75, jp.HangWatch(75, lambda: urbs(run.now), only_proven=True))
+    assert out.timed_out and out.hung is hung and out.idle is hung and run.now == 75
+
+
+def test_a_shortened_id_session_tells_its_real_limit(monkeypatch):
+    run = _Played(monkeypatch, [(1, STARTS)])  # the command had only 62 s left
+    out = run.wait(62, jp.HangWatch(75, lambda: 7, only_proven=True))
+    assert out.hung and run.now == 62 and out.limit_s == 62
+    assert "no sign of the target after 62s, so it was killed" in out.stderr
+
+
+def test_new_output_is_noticed(tmp_path):
+    """The time of the last output comes from both pipes of a real process."""
+    code = "import sys, time; print('a', flush=True); time.sleep(0.6); print('b', file=sys.stderr)"
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    output = jp._Output(proc)
+    while not output.texts()[0]:
+        time.sleep(0.01)
+    first = output.changed
+    assert output.closed(20) and output.changed - first > 0.3
+    proc.wait()
 
 
 @can_wait

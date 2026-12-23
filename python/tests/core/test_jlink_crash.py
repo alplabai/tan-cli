@@ -69,6 +69,21 @@ def test_without_select_emu_the_same_crash_follows_si_swd_and_counts_as_after_ta
     assert jc.crash_stage(stdout, 139, ERR) == jc.AFTER_TARGET
 
 
+@pytest.mark.parametrize("stdout,stderr,hung", [
+    (PRE_TARGET_CRASH, "", True),
+    (PRE_TARGET_CRASH.split("Connecting to J-Link")[0], "", True),  # it never opened the probe
+    (PRE_TARGET_CRASH.split("J-Link Command File")[0], "", True),
+    (POST_TARGET_CRASH, "", False), (CONNECTED_BANNER, "", False),
+    (PRE_TARGET_CRASH + "J-Link>loadbin a.bin 0x0 noreset\n", "", False),
+    (PRE_TARGET_CRASH + "Licens J-Link>connect\n", "", False),
+    (PRE_TARGET_CRASH, "AP[0]: Core found\n", False),
+    ("", "", False),  # a wrapper may hold the output back
+    ("", "jlink-run: waiting for the probe\n", False),
+])
+def test_what_looks_like_a_hang_before_the_target(stdout, stderr, hung):
+    assert jc.no_sign_of_the_target(stdout, stderr) is hung
+
+
 def test_no_crash_has_no_stage():
     assert jc.crash_stage(PRE_TARGET_CRASH, 0) is None
     assert jc.crash_stage(PRE_TARGET_CRASH, 1) is None

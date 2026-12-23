@@ -4,10 +4,12 @@ load must prove, and what is never repeated. No hardware: `FakeJlink` answers.""
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 
 import pytest
 
 from tan.commands import flash_ram, jlink_runner
+from tan.commands.flash_ram_sessions import retried_warning
 from tan.commands.jlink_process import Spawned
 from tan.core import ram_run
 from tests.commands.test_flash_ram import (
@@ -19,6 +21,7 @@ from tests.commands.test_flash_ram import (
     _run,
     _setup,
 )
+from tests.core.jlink_crash_transcripts import PRE_TARGET_CRASH
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -150,6 +153,49 @@ def test_a_load_that_hangs_is_reported_and_not_repeated(tmp_path, monkeypatch):
     assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
     assert jl.order.count("load") == 1 and data["connection"]["cause"] == "timed-out"
     assert "did not finish within 900 s" in data["entries"][0]["message"]
+
+
+HUNG = Spawned(PRE_TARGET_CRASH.replace("600000000", SERIAL.lstrip("0")), timed_out=True,
+               hung=True, killed=True)
+
+
+@pytest.mark.parametrize("kind,session", [
+    ("check", "coreCheck"), ("load", "load"), ("read", "consoleRead")])
+def test_a_hang_before_the_target_is_repeated_and_told(tmp_path, monkeypatch, kind, session):
+    _setup(tmp_path, monkeypatch)
+    jl, answers = FakeJlink(monkeypatch), [replace(HUNG, idle=True)]
+
+    def spawn(argv, script, *a, **kw):
+        stock = jl._spawn(argv, script, *a, **kw)
+        return answers.pop() if answers and jl.kind(script) == kind else stock
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 0, (data, issues)
+    jlink = data["entries"][0]["jlink"]
+    assert [jl.kind(s) for s in jl.scripts].count(kind) == 2
+    assert jlink["retriedSessions"] == [session] and "preTargetCrashRetries" not in jlink
+    assert jlink["preTargetHangRetries"] == [
+        {"session": session, "attempt": 1, "jlinkVersion": "V9.74"}]
+    assert "hung-before-target" in [a["outcome"] for a in data["connection"]["attempts"]]
+    [note] = [i for i in issues if i.code == "flash.ram-session-retried"]
+    assert (f"J-Link V9.74 hung in {session} before it reached the board, so the failed attempt "
+            "loaded and read nothing; tan stopped it, so the board may have been reset; update the "
+            "J-Link software") in note.message
+    jlink["preTargetHangRetries"][0]["jlinkVersion"] = "V10.16"  # no hang of it is on record
+    text = retried_warning("ram_run", data["entries"][0])
+    assert "J-Link V10.16 hung in" in text and "update the J-Link" not in text
+
+
+def test_a_load_ended_early_says_to_reset_the_board(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    _loads_answer(monkeypatch, jl, HUNG)
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    assert jl.order.count("load") == 1 and data["connection"]["cause"] == "jlink-hung"
+    assert data["entries"][0]["message"].endswith(
+        "Run `tan reset`, then run the command again, and update the J-Link software.")
 
 
 def test_a_wrong_jlink_path_is_named_and_nothing_starts(tmp_path, monkeypatch):

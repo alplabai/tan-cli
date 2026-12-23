@@ -14,11 +14,12 @@ from tests.core.jlink_crash_transcripts import (
 )
 
 BEFORE, AFTER = Outcome.CRASHED_BEFORE_TARGET, Outcome.CRASHED_AFTER_TARGET
-UNTOUCHED = {BEFORE: 3}
+HUNG_BEFORE = Outcome.HUNG_BEFORE_TARGET
+UNTOUCHED = {BEFORE: 3, HUNG_BEFORE: 2}
 #: kind -> {outcome: tries in all}; every outcome that is not listed is never repeated.
 TRIES = {
     Kind.IDENTIFY: {BEFORE: 3, AFTER: 3, Outcome.TIMED_OUT: 2, Outcome.PROBE_LOST: 2,
-                    Outcome.PROBE_NOT_OPENED: 2},
+                    Outcome.PROBE_NOT_OPENED: 2, Outcome.HUNG: 2, HUNG_BEFORE: 2},
     Kind.ATTACH: UNTOUCHED,
     Kind.READ: UNTOUCHED,
     Kind.RAM_LOAD: UNTOUCHED,
@@ -36,7 +37,7 @@ def test_the_policy_table(kind, outcome, connects):
         assert js.next_step(kind, outcome, 1, connects=connects) is Step.DONE
         return
     tries = TRIES[kind].get(outcome, 1)
-    if connects and outcome is not BEFORE:  # whatever its kind, `connect` can reset the board
+    if connects and outcome not in UNTOUCHED:  # whatever its kind, `connect` can reset the board
         tries = 1
     for n in range(1, 5):
         want = Step.RETRY if n < tries else Step.STOP
@@ -84,6 +85,11 @@ def test_the_command_limit_leaves_room_for_a_longer_session():
     (("", "", 7), {}, AFTER),  # every try of the wrapper crashed
     (("", "could not spawn", -1), {"started": False}, Outcome.JLINK_NOT_STARTED),
     ((CONNECTED_BANNER, "", -1), {"timed_out": True}, Outcome.TIMED_OUT),
+    ((PRE_TARGET_CRASH, "", -1), {"timed_out": True}, Outcome.TIMED_OUT),
+    ((PRE_TARGET_CRASH, "", -1), {"timed_out": True, "hung": True}, Outcome.HUNG),
+    ((PRE_TARGET_CRASH, "", -1), {"timed_out": True, "hung": True, "idle": True}, HUNG_BEFORE),
+    # it went on while tan stopped it
+    ((POST_TARGET_CRASH, "", -1), {"timed_out": True, "hung": True, "idle": True}, Outcome.HUNG),
     (("Script processing completed.\n", "", 0), {}, Outcome.OK),
     (("", "", 0), {"problem": "no completion line"}, Outcome.FAILED),
     (("Cannot connect to J-Link.\n", "", 1), {}, Outcome.PROBE_NOT_OPENED),
@@ -166,16 +172,17 @@ def test_other_options_are_refused(options):
 def _result(kind, outcome, text="", tries=1, **kw):
     rows = tuple(js.Attempt("x", kind, n + 1, outcome, 139) for n in range(tries))
     return js.SessionResult(kind, outcome, js.cause_of(outcome), rows, None, (jo.read(text),),
-                            **{"limit_s": 60.0, "write_state": js.write_state(kind, [outcome]),
+                            **{"limit_s": 75.0, "write_state": js.write_state(kind, [outcome]),
                                "problem": "why", "program": "/x/JLinkExe", **kw})
 
 
 @pytest.mark.parametrize("outcome", [o for o in Outcome if js.cause_of(o)])
 def test_every_cause_has_a_cause_and_a_next_step(outcome):
     text = _result(Kind.READ, outcome, "VTref=0.100V\n").message()
-    if outcome is Outcome.TIMED_OUT:  # tan stopped J-Link, and says what that can do
+    if outcome in (Outcome.TIMED_OUT, Outcome.HUNG, HUNG_BEFORE):  # tan stopped J-Link: what that can do
         assert f" {js.MAY_BE_RESET} " in text
         text = text.replace(f" {js.MAY_BE_RESET}", "")
+    text = text.replace(" It is not proven that it never reached the board.", "")
     assert len(text.split(". ")) == 2 and text.endswith(".") and "\n" not in text
 
 
@@ -230,6 +237,48 @@ def test_a_stopped_j_link_may_have_reset_the_board():
     assert js.MAY_BE_RESET in _result(Kind.RESET, Outcome.TIMED_OUT, refused=True).message()
 
 
+def test_a_hang_names_the_version_and_the_next_step():
+    banner = "SEGGER J-Link Commander V9.74 (Compiled x)\n"
+    assert _result(Kind.RAM_LOAD, Outcome.HUNG, banner).message() == (
+        "J-Link V9.74 printed nothing for 75 s and showed no sign of the board, so tan stopped it. "
+        "It is not proven that it never reached the board. The board may have been reset. Run "
+        "`tan reset`, then run the command again, and update the J-Link software.")
+    assert _result(Kind.RAM_LOAD, HUNG_BEFORE, banner, tries=2).message() == (
+        "J-Link V9.74 hung before it reached the board on each of 2 tries and tan stopped it after "
+        "75 s without output. The board may have been reset. Run the command again, and update the "
+        "J-Link software.")
+    # An ID session has a limit for all of it, so there the number is no silence.
+    for refused, kind in ((False, Kind.IDENTIFY), (True, Kind.READ)):  # or the probe check
+        proven, seen = (_result(kind, outcome, banner, limit_s=62.0, refused=refused).message()
+                        for outcome in (HUNG_BEFORE, Outcome.HUNG))
+        assert "and tan stopped it after 62 s. The" in proven
+        assert "J-Link V9.74 showed no sign of the board within 62 s, so tan" in seen
+    unknown = _result(Kind.READ, Outcome.HUNG).message()
+    assert unknown.startswith("The J-Link program printed nothing for 75 s and showed no sign of ")
+    assert "update" not in unknown
+    unsure = _result(Kind.READ, Outcome.HUNG, banner, certain=False).message()
+    assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure
+    left = _result(Kind.READ, Outcome.HUNG, banner, stopped=False).message()
+    assert "End the J-Link process" in left and js.MAY_BE_RESET in left
+    for text in (unknown, unsure, left):  # only the proven case is called a hang
+        assert "hung" not in text and "showed no sign of the board" in text
+
+
+@pytest.mark.parametrize("version,update", [("9.40", True), ("9.74", True), ("9.75", False),
+                                            ("10.16", False)])
+def test_only_a_version_that_may_hang_gets_the_advice_to_update(version, update):
+    """The hangs on record are of V9.74."""
+    banner = f"SEGGER J-Link Commander V{version} (Compiled x)\n"
+    for outcome in (Outcome.HUNG, HUNG_BEFORE):
+        text = _result(Kind.READ, outcome, banner).message()
+        assert f"J-Link V{version} " in text and ("update the J-Link" in text) is update
+    rows = (js.Attempt("read", Kind.READ, 1, HUNG_BEFORE, -1),
+            js.Attempt("read", Kind.READ, 2, Outcome.OK, 0))
+    seen = (jo.read(banner), jo.read(CONNECTED_BANNER))
+    note = js.retries(js.SessionResult(Kind.READ, Outcome.OK, None, rows, None, seen))
+    assert f"J-Link V{version} hung" in note and ("update the J-Link" in note) is update
+
+
 def test_a_windows_crash_is_named_in_hex():
     assert "crashed (exit 0xC0000005)" in _result(Kind.READ, AFTER, returncode=0xC0000005).message()
 
@@ -271,6 +320,45 @@ def test_every_repeat_is_reported():
     assert "started J-Link 3 times in the read session" in _rows(
         ok, ("read", read, 1, Outcome.OK, 0, 3))
     assert "every try crashed (exit 7)" in _rows(ok, ("read", read, 1, AFTER, 7))
+
+
+def test_a_repeated_hang_names_the_version_and_the_advice():
+    rows = (js.Attempt("read", Kind.READ, 1, HUNG_BEFORE, -1),
+            js.Attempt("read", Kind.READ, 2, Outcome.OK, 0))
+    seen = (jo.read(PRE_TARGET_CRASH), jo.read(CONNECTED_BANNER))
+    text = js.retries(js.SessionResult(Kind.READ, Outcome.OK, None, rows, None, seen))
+    assert text.startswith(
+        "JLinkExe hung before it reached the board in the read session, so tan ran the same script "
+        "again (2 tries in all); tan stopped J-Link, so the board may have been reset; "
+        "J-Link V9.74 hung, so update the J-Link software")
+
+
+@pytest.mark.parametrize("first,last,said,note", [
+    ((HUNG_BEFORE, -1), (BEFORE, 139), "crashed (exit 139) in the last of 2 tries.",
+     "JLinkExe hung before it reached the board in the read session, so tan ran the same script "
+     "again (2 tries in all), and the last try crashed (exit 139); "),
+    ((BEFORE, 139), (HUNG_BEFORE, -1), "before it reached the board in the last of 2 tries and",
+     "JLinkExe crashed (exit 139) in the read session, so tan ran the same script again (2 tries "
+     "in all), and the last try hung before it reached the board"),
+    ((BEFORE, 139), (BEFORE, 134), "crashed (exit 134) in the last of 2 tries.",
+     "(2 tries in all), and the last try crashed (exit 134)"),
+    ((BEFORE, 139), (BEFORE, 139), "crashed (exit 139) on each of 2 tries.", "(2 tries in all)"),
+])
+def test_different_ends_are_not_called_the_same(first, last, said, note):
+    rows = tuple(js.Attempt("read", Kind.READ, n, *end) for n, end in enumerate((first, last), 1))
+    result = js.SessionResult(
+        Kind.READ, last[0], js.cause_of(last[0]), rows, None, (jo.read(PRE_TARGET_CRASH),) * 2,
+        returncode=last[1])
+    assert said in result.message() and note in js.retries(result)
+    assert ("the last try" in js.retries(result)) is (first != last)
+
+
+def test_a_note_names_every_end_that_led_to_a_repeat():
+    text = _rows(("read", Kind.READ, 1, HUNG_BEFORE, -1), ("read", Kind.READ, 2, BEFORE, 139),
+                 ("read", Kind.READ, 3, Outcome.OK, 0))
+    assert text.startswith(
+        "JLinkExe hung before it reached the board and then crashed (exit 139) in the read "
+        "session, so tan ran the same script again (3 tries in all)")
 
 
 def test_a_refusal_beside_a_running_j_link_is_no_repeat():
@@ -315,3 +403,9 @@ def test_the_other_time_limits_stay_long():
         Kind.ATTACH: 180.0, Kind.READ: 300.0, Kind.RAM_LOAD: 900.0, Kind.MRAM_WRITE: 900.0,
         Kind.RESET: 180.0}
     assert js.command_limit_s(900.0) == 1440.0
+
+
+def test_a_write_and_a_reset_are_never_ended_early():
+    """One number for "J-Link hung", and never for a session that must not be stopped."""
+    assert js.HANG_LIMIT_S == js.time_limit_s(Kind.IDENTIFY)
+    assert js.ENDED_WHEN_HUNG == {Kind.ATTACH, Kind.READ, Kind.RAM_LOAD}

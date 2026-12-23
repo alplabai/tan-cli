@@ -207,6 +207,10 @@ and, with `--ram-console`, the console read. They follow the rules of `tan probe
 * The core check, the load and the console read send `connect`, which can reset the board. They
   are repeated only after a crash that is proven to have ended before the target (below), up to
   3 tries, and never after a time limit. So the image is never loaded twice.
+* When J-Link shows no sign of the target and prints nothing for 75 s, tan ends one of these three
+  sessions (after 180 s while J-Link still uses the probe on USB). The message names the J-Link version. Run `tan reset`, then run the command again. On Linux tan can prove
+  that the hang was before the target; then it runs the session once more, also the load, and lists it in
+  `jlink.preTargetHangRetries[]` (`session`, `attempt`, `jlinkVersion`).
 * Nothing is repeated once another SW-DP ID or the M55-HP access port 0x00200000 was seen. An HP
   access port named by any attempt refuses with `flash.ram-core-mismatch`.
 * The expected SW-DP ID is the build's `expect_dpidr`, else for an Alif Ensemble E8 the ID

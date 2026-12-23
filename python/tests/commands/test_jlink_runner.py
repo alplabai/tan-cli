@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,6 +39,8 @@ TIMEOUT = Spawned(CONNECTED_BANNER, timed_out=True)
 _HUNG = Path(__file__).parents[1] / "fixtures" / "jlink_transcripts" / "V9.74" / "hang-flash-ram.txt"
 HANG = Spawned(_HUNG.read_text(encoding="utf-8").replace("S/N: 000000000", "S/N: 600000000"),
                timed_out=True)
+#: ended early, as `jlink_process` returns it
+HUNG = replace(HANG, hung=True, killed=True, limit_s=75.0)
 
 
 class Stub:
@@ -53,8 +56,9 @@ class Stub:
         monkeypatch.setattr(jr, "_sleep", self.waits.append)
         monkeypatch.setattr(jr, "_clock", lambda: self.clock)
 
-    def _spawn(self, argv, script, timeout, exe, *, extra_env=None, script_prefix=""):
-        self.sent.append(SimpleNamespace(argv=argv, script=script, timeout=timeout, env=extra_env))
+    def _spawn(self, argv, script, timeout, exe, *, extra_env=None, script_prefix="", watch=None):
+        self.sent.append(SimpleNamespace(argv=argv, script=script, timeout=timeout, env=extra_env,
+                                         watch=watch))
         self.clock += min(self.takes, timeout)
         queue = self.listings if script == jr.LISTING else self.sessions
         answer = queue.pop(0) if len(queue) > 1 else queue[0]
@@ -109,7 +113,11 @@ def test_every_try_of_a_session_without_connect_is_recorded(tmp_path, monkeypatc
     assert [a["attempt"] for a in link["attempts"] if a["session"] == "x"] == [1, 2, 3]
     text = open(link["transcriptPath"], encoding="utf-8").read()
     assert text.startswith("# tan test\n") and text.count("## stdout") == 6
-    assert text.count("## x (retry) script (exactly as sent)\nexec DisableAutoUpdateFW\n") == 2
+    for again in ("retry", "retry 2"):
+        assert text.count(f"## x ({again}) script (exactly as sent)\nexec DisableAutoUpdateFW\n") == 1
+    # The probe checks before the second and the third try were good: one check each, no repeat.
+    assert js.retries(res) == ("JLinkExe crashed (exit 139) in the x session, so tan ran the same "
+                               "script again (3 tries in all)")
     assert all(s.argv[1:3] == ["-NoGui", "1"] and s.timeout == 75.0 for s in stub.sent)
 
 
@@ -139,6 +147,29 @@ def test_a_session_with_connect_is_repeated_only_before_the_target(
     stub = Stub(monkeypatch, [first, OK])
     _runner(tmp_path).run(jr.Job(kind, "x", "connect\nexit\n"))
     assert len(stub.scripts()) == starts
+
+
+@pytest.mark.parametrize("job", [
+    jr.Job(Kind.ATTACH, "w", "connect\n"), jr.Job(Kind.READ, "w", "connect\n"),
+    _write(Kind.RAM_LOAD)], ids=lambda job: job.kind)
+def test_a_hang_without_a_sign_of_the_target_is_ended_early(tmp_path, monkeypatch, job):
+    """Not proven that it never reached the board, so it is not repeated."""
+    stub = Stub(monkeypatch, [HUNG, OK])
+    res = _runner(tmp_path).run(job)
+    assert _outcomes(res, "w") == [Outcome.HUNG] and res.cause is Cause.JLINK_HUNG
+    assert ("J-Link V9.74 printed nothing for 75 s and showed no sign of the board, so tan stopped "
+            "it." in res.message())
+    assert stub.sent[1].watch.limit_s == 75.0 and stub.sent[1].watch.idle_s >= 5.0
+    assert stub.sent[1].timeout == job.limit_s  # when it shows the target, its own limit stays
+    Stub(monkeypatch, [replace(HUNG, limit_s=180.0)])  # J-Link still used the probe on USB
+    assert " 180 s" in _runner(tmp_path).run(job).message()
+
+
+@pytest.mark.parametrize("kind", [Kind.MRAM_WRITE, Kind.RESET])
+def test_a_write_and_a_pulse_are_not_watched(tmp_path, monkeypatch, kind):
+    stub = Stub(monkeypatch, [OK])
+    _runner(tmp_path).run(_write(kind))
+    assert stub.sent[-1].watch is None
 
 
 def test_nothing_is_repeated_after_a_connect_under_reset(tmp_path, monkeypatch):

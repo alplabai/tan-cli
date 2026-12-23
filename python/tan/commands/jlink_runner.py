@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
-from tan.commands.jlink_process import Spawned, spawn
+from tan.commands.jlink_process import HangWatch, Spawned, spawn
 from tan.core import jlink_session as js
 from tan.core.jlink_binary import JlinkBinary, named_refusal, resolve_jlink
 from tan.core.jlink_output import JlinkFacts, read
@@ -30,6 +30,7 @@ from tan.core.jlink_probe import (
     parse_handshakes,
     parse_show_emu_list,
     probe_set,
+    urb_count,
     verify_listing,
 )
 from tan.core.jlink_session import Cause, Kind, Outcome, Step
@@ -172,6 +173,8 @@ class _Check:
     words: str | None = None
     problem: str | None = None
     out: Spawned = field(default_factory=Spawned)
+    #: nothing is wrong with the probe: only the time of the command is used up
+    late: bool = False
 
 
 @dataclass
@@ -244,12 +247,20 @@ class JlinkRunner:
             return self._result(job, Outcome.NOT_IDENTIFIED, Cause.NOT_IDENTIFIED, tally,
                                 refused=True)
         self.need_s, tries = js.needed_s(job.kind, job.limit_s, job.work_s), 0
+        result: js.SessionResult | None = None
         while True:
             tries += 1
             if job.prepare is not None:
                 job.prepare()
-            label = job.label if tries == 1 else f"{job.label} (retry)"
+            # Every try has its own label: two probe checks with one name look like a repeated one.
+            again = {1: "", 2: " (retry)"}.get(tries, f" (retry {tries - 1})")
+            label = f"{job.label}{again}"
             stop = self._verify(label)
+            if stop is not None and stop.late and result is not None:
+                # No time for the repeat: what went wrong is how the attempt before it ended.
+                if self.guard is not None:
+                    self.guard.tripped = self.guard.tripped_code = None
+                return result
             if stop is not None:
                 return self._refused(job, stop, tally)
             step, result = self._attempt(job, label, tries, tally)
@@ -305,10 +316,13 @@ class JlinkRunner:
         argv = js.session_argv(options)
         if kind not in js.NEVER_CUT:
             limit_s = min(limit_s, self._left())
+        watch = None
+        if kind is Kind.IDENTIFY or kind in js.ENDED_WHEN_HUNG:
+            watch = HangWatch(js.HANG_LIMIT_S, self._traffic, kind not in js.ENDED_WHEN_HUNG)
         try:
             out = spawn(argv, script, limit_s, self.binary.path,
                         extra_env=self.guard.env() if self.guard is not None else None,
-                        script_prefix=self.script_prefix)
+                        script_prefix=self.script_prefix, watch=watch)
         except BaseException as err:
             cut = getattr(err, "jlink_output", None) or Spawned(
                 stderr="tan was interrupted", stopped=False)
@@ -317,7 +331,8 @@ class JlinkRunner:
             self._log(f"{label} (interrupted)", script, cut, f"## result\n{said}\n")
             _tell(f"{self.title}: {said}")
             raise
-        out.limit_s, self.survivor = limit_s, self.survivor or not out.stopped
+        out.limit_s = out.limit_s if out.hung else limit_s
+        self.survivor = self.survivor or not out.stopped
         self.firmware_doubt = self.firmware_doubt or read(out.text).firmware_block_doubt
         self.unsettled = out.timed_out or out.killed
         self.killed = self.killed or self.unsettled
@@ -330,7 +345,13 @@ class JlinkRunner:
         on_usb = self.guard is not None and bool(self.guard.snapshot)
         return js.classify(
             out.stdout, out.stderr, out.returncode, started=out.started, timed_out=out.timed_out,
-            problem=problem, probe_seen=self.probe_seen or on_usb, no_core=no_core)
+            hung=out.hung, idle=out.idle, problem=problem, probe_seen=self.probe_seen or on_usb,
+            no_core=no_core)
+
+    def _traffic(self) -> int | None:
+        """The USB transfers of the selected probe so far, or `None` when tan cannot tell."""
+        path = (self.guard and self.guard.selection.usb_path) or self.usb_path
+        return urb_count(path) if path else None
 
     def _where_is_it(self, outcome: Outcome) -> tuple[Outcome, str | None]:
         """The outcome when J-Link did not open the probe, after a look at the USB list. Only a
@@ -437,7 +458,8 @@ class JlinkRunner:
                       js.SENTENCES[Cause.JLINK_NOT_STOPPED])
 
     def _late(self) -> _Check:
-        return _Check(Outcome.TIMED_OUT, CODE_VERIFY_FAILED, js.out_of_time(self.limit_s))
+        return _Check(
+            Outcome.TIMED_OUT, CODE_VERIFY_FAILED, js.out_of_time(self.limit_s), late=True)
 
     def _check_probe(self, label: str, n: int) -> _Check:
         """One probe check: the USB list, `ShowEmuList`, and the USB list again, because the

@@ -553,7 +553,7 @@ def test_real_spawn_path_prefix_name_and_a_failing_session(env, monkeypatch):
     session still only ever sent allowlisted verbs."""
     seen = []
 
-    def fake_spawn(argv, exe, timeout, extra_env=None):
+    def fake_spawn(argv, exe, timeout, extra_env=None, watch=None):
         path = argv[-1]
         seen.append((os.path.basename(path), open(path, encoding="utf-8").read()))
         return Spawned(stderr="Cannot connect to target.", returncode=1)

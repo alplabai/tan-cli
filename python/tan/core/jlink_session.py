@@ -8,10 +8,11 @@ use it today; `mram-write` is here for the other `tan flash` paths, which still 
 code.
 
 The rule behind the table: a session that sends `connect` can reset the board, so it is
-repeated only when it is proven that it never reached the board (`jlink_crash.crash_stage`).
-A session without `connect` only reads and may be repeated after any crash. A reset pulse
-and an MRAM write are never repeated, and nothing is repeated once the wrong chip, the
-M55-HP or another probe answered.
+repeated only when it is proven that it never reached the board: a crash
+(`jlink_crash.crash_stage`) or a hang (`Outcome.HUNG_BEFORE_TARGET`). A session without
+`connect` only reads and may be repeated after any crash. A reset pulse and an MRAM write are
+never repeated, and nothing is repeated once the wrong chip, the M55-HP or another probe
+answered.
 """
 from __future__ import annotations
 
@@ -21,8 +22,11 @@ from typing import Any, Sequence
 
 from tan.core.jlink_crash import (
     BEFORE_TARGET, WRAPPER_ALL_CRASHED, crash_stage, last_attempt_crashed, status_text,
+    touched_no_target,
 )
-from tan.core.jlink_output import JlinkFacts, commands, read, version_advice
+from tan.core.jlink_output import (
+    JlinkFacts, commands, may_hang, read, version_advice, version_text,
+)
 from tan.core.jlink_probe import HANDSHAKE_PREFIX, parse_handshakes
 from tan.core.probe_plan import dpidr_state
 from tan.core.probe_regs import NO_TARGET_OUTPUT
@@ -49,6 +53,11 @@ class Outcome(StrEnum):
     #: also a crash whose place is not known
     CRASHED_AFTER_TARGET = "crashed-after-target"
     TIMED_OUT = "timed-out"
+    #: tan ended it early: no sign of the target, and no proof that it was not reached
+    HUNG = "jlink-hung"
+    #: the same with that proof: the output ends while J-Link opens the probe (and, as an extra
+    #: condition, nothing used the probe on USB for `IDLE_S` before tan stopped J-Link)
+    HUNG_BEFORE_TARGET = "hung-before-target"
     #: neither the USB list nor J-Link's own shows the probe any more (it may be re-enumerating)
     PROBE_LOST = "probe-lost"
     #: the probe is there, but J-Link could not open it
@@ -87,6 +96,7 @@ class Cause(StrEnum):
     WRONG_CHIP = "wrong-chip"
     JLINK_CRASHED = "jlink-crashed"
     TIMED_OUT = "timed-out"
+    JLINK_HUNG = "jlink-hung"
     FIRMWARE_BLOCK_FAILED = "firmware-block-failed"
     #: there is a J-Link program, but the system could not start it
     JLINK_NOT_STARTED = "jlink-not-started"
@@ -109,12 +119,14 @@ class Identity(StrEnum):
     HP_CORE = "hp-core"
 
 
-_UNTOUCHED = frozenset({Outcome.CRASHED_BEFORE_TARGET})
-_CRASHES = _UNTOUCHED | {Outcome.CRASHED_AFTER_TARGET}
+_UNTOUCHED = frozenset({Outcome.CRASHED_BEFORE_TARGET, Outcome.HUNG_BEFORE_TARGET})
+_CRASHES = frozenset({Outcome.CRASHED_BEFORE_TARGET, Outcome.CRASHED_AFTER_TARGET})
+_HANGS = frozenset({Outcome.HUNG, Outcome.HUNG_BEFORE_TARGET})
 #: outcome -> tries in all, where the kind allows a repeat
 _TRIES = {
     Outcome.CRASHED_BEFORE_TARGET: 3, Outcome.CRASHED_AFTER_TARGET: 3,
-    Outcome.TIMED_OUT: 2, Outcome.PROBE_LOST: 2, Outcome.PROBE_NOT_OPENED: 2,
+    Outcome.TIMED_OUT: 2, Outcome.HUNG: 2, Outcome.HUNG_BEFORE_TARGET: 2,
+    Outcome.PROBE_LOST: 2, Outcome.PROBE_NOT_OPENED: 2,
 }
 #: kind -> the outcomes that may be repeated
 _REPEAT: dict[Kind, frozenset[Outcome]] = {
@@ -125,12 +137,33 @@ _REPEAT: dict[Kind, frozenset[Outcome]] = {
     Kind.MRAM_WRITE: frozenset(),
     Kind.RESET: frozenset(),
 }
-#: Seconds. On a host with a USB fault J-Link needed up to 49 s to start (docs/reset.md), so
-#: `IDENTIFY` gets 1.5 times that: J-Link can hang after its `S/N:` line, and the hang, the
-#: stopping, the recovery and one repeat then end within 120 s. The sessions that connect get
-#: more, and the writes most, because stopping a write half way is worse than waiting.
+#: The slowest start of J-Link on record, on a host with a USB fault (docs/reset.md). The slowest
+#: good session on a loaded computer took 19.662 s in all.
+SLOWEST_START_S = 49.0
+#: Seconds without any output after which a J-Link that shows no sign of the target counts as hung:
+#: 1.5 times the slowest start. V9.74 hung twice, right after its `S/N:` line.
+HANG_LIMIT_S = 75.0
+#: The same while J-Link still uses the probe on USB.
+BUSY_LIMIT_S = 180.0
+#: The time between two looks at the output and the USB traffic. In a recorded hang the number of
+#: transfers stayed the same for 400 s; in a good session that sleeps it does so too.
+IDLE_S = 5.0
+#: The sessions that are ended then. A RAM load that is cut off leaves nothing permanent behind. A
+#: reset pulse and an MRAM write are never ended early: the pulse could leave the board in reset.
+#: Required for the change that brings MRAM writes here:
+#: - A write is not repeated either, also when it is proven that it never reached the board.
+#: - When `HANG_LIMIT_S` pass without a sign of the target, tan says in one line that J-Link has not
+#:   reached the board yet, which version it is, and that tan keeps waiting because stopping a
+#:   write can harm the board.
+#: - A write must survive its 900 s limit, Ctrl-C, a closed terminal, a wrapper that ends before
+#:   J-Link does, and on Windows the end of tan (`jlink_win_job`, `_KILL_ON_JOB_CLOSE`). In each of
+#:   these cases `jlink_process` stops J-Link today.
+ENDED_WHEN_HUNG = frozenset({Kind.ATTACH, Kind.READ, Kind.RAM_LOAD})
+#: Seconds. An ID session never needs longer than a start does; a hang, the stopping, the recovery
+#: and one repeat then end within 120 s. The sessions that connect get more, and the writes most,
+#: because stopping a write half way is worse than waiting.
 _TIME_LIMIT_S = {
-    Kind.IDENTIFY: 75.0, Kind.ATTACH: 180.0, Kind.READ: 300.0, Kind.RAM_LOAD: 900.0,
+    Kind.IDENTIFY: HANG_LIMIT_S, Kind.ATTACH: 180.0, Kind.READ: 300.0, Kind.RAM_LOAD: 900.0,
     Kind.MRAM_WRITE: 900.0, Kind.RESET: 180.0,
 }
 #: For the probe check, the SW-DP check and that one's probe check beside a long session, with
@@ -141,7 +174,8 @@ COMMAND_LIMIT_S = 900.0
 #: With less than this left nothing is started: a wrapper needs up to 50 s.
 MIN_START_S = 60.0
 #: Sessions that change the board. Stopping one half way can leave it in a bad state, so their
-#: time limit is never shortened to the time the command has left.
+#: time limit is never shortened to the time the command has left. (`ENDED_WHEN_HUNG` ends a RAM
+#: load that shows no sign of the target.)
 NEVER_CUT = frozenset({Kind.RAM_LOAD, Kind.MRAM_WRITE, Kind.RESET})
 #: After tan stopped a J-Link, nothing is started until the probe has been on USB for
 #: `STABLE_POLLS` looks in a row, and at most `RECOVERY_POLLS` looks are taken. Recorded: a J-Link
@@ -174,6 +208,8 @@ def cause_of(outcome: Outcome, identity: Identity | None = None) -> Cause | None
         return Cause.WRONG_CHIP if identity is Identity.WRONG_CHIP and outcome is not Outcome.OK else None
     if identity is Identity.WRONG_CHIP and outcome is not Outcome.PROBE_CHANGED:
         return Cause.WRONG_CHIP
+    if outcome in _HANGS:
+        return Cause.JLINK_HUNG
     return Cause.JLINK_CRASHED if outcome in _CRASHES else Cause(outcome.value)
 
 
@@ -285,14 +321,21 @@ def lacks_core(kind: Kind, facts: JlinkFacts) -> bool:
 
 def classify(
     stdout: str, stderr: str, returncode: int, *, started: bool = True, timed_out: bool = False,
-    problem: str | None = None, probe_seen: bool = True, no_core: bool = False,
+    hung: bool = False, idle: bool = False, problem: str | None = None, probe_seen: bool = True,
+    no_core: bool = False,
 ) -> Outcome:
-    """How one attempt ended. `problem` is the caller's own objection to an exit-0 session."""
+    """How one attempt ended. `hung`: tan ended it without a sign of the target, and `idle`: nothing
+    used the probe on USB just before that. The output is judged once more here, because J-Link
+    can go on between tan's last look and the stop. `problem` is the caller's own objection to an
+    exit-0 session."""
     if not started:
         return Outcome.JLINK_NOT_STARTED
     facts = read(f"{stdout}\n{stderr}")
     if facts.firmware_block_error:
         return Outcome.FIRMWARE_BLOCK_FAILED
+    if hung:
+        proven = idle and touched_no_target(stdout, stderr)
+        return Outcome.HUNG_BEFORE_TARGET if proven else Outcome.HUNG
     if timed_out:
         return Outcome.TIMED_OUT
     if last_attempt_crashed(returncode):
@@ -405,6 +448,11 @@ class SessionResult:
             self.kind is not Kind.MRAM_WRITE or self.write_state == "done")
 
     @property
+    def tried(self) -> tuple[Outcome, ...]:
+        """How each attempt of the session itself ended, in the order of `outputs`."""
+        return tuple(a.outcome for a in self.attempts if not a.session.startswith(CHECK_BEFORE))
+
+    @property
     def facts(self) -> JlinkFacts:
         """The last started attempt's; all unset when none was started."""
         return self.seen[-1] if self.seen else _NOTHING
@@ -424,8 +472,12 @@ def exit_text(returncode: int | None) -> str:
 
 
 def _tries(result: SessionResult) -> str:
-    n = result.attempts[-1].attempt if result.attempts else 1
-    return f" on each of {n} tries" if n > 1 else ""
+    """` on each of 2 tries` only when they all ended the same way."""
+    last = result.attempts[-1] if result.attempts else None
+    if last is None or last.attempt < 2:
+        return ""
+    ends = {_how(a) for a in result.attempts if a.session == last.session}
+    return f" {'on each' if len(ends) == 1 else 'in the last'} of {last.attempt} tries"
 
 
 def _after_change(result: SessionResult) -> str | None:
@@ -514,6 +566,31 @@ def _timed_out(result: SessionResult) -> str:
     return f"{_with_reset(f'{late}{_tries(result)} and {ended}.', result)} {after}"
 
 
+def _hung(result: SessionResult) -> str:
+    """`J-Link V9.74 hung ...` only with the proof, else what tan has seen. The limit is the time
+    without output; for an ID session, also that of the probe check, it is the whole time."""
+    version, limit = result.facts.version, f"{result.limit_s:.0f} s"
+    name = "The J-Link program" if version is None else f"J-Link {version_text(version)}"
+    proven, how = result.outcome is Outcome.HUNG_BEFORE_TARGET, _HOW[result.outcome]
+    silent = result.kind is not Kind.IDENTIFY and not result.refused
+    if not proven:
+        how = f"printed nothing for {limit} and {how}" if silent else f"{how} within {limit}"
+    said = f"{name} {how}"
+    if not result.stopped:
+        return _with_reset(f"{said}, and {_survivor(result)}", result)
+    if proven:
+        ended = "tan stopped it" if result.certain else _MAY_RUN
+        after = f"{limit} without output" if silent else limit
+        text, first = f"{said}{_tries(result)} and {ended} after {after}.", "Run"
+    else:
+        ended = "so tan stopped it" if result.certain else f"and {_MAY_RUN}"
+        text = (f"{said}{_tries(result)}, {ended}. It is not proven that it never reached the "
+                "board.")
+        first = "Run `tan reset`, then run"
+    update = ", and update the J-Link software" if may_hang(version) else ""
+    return f"{_with_reset(text, result)} {first} the command again{update}."
+
+
 def no_power(facts: JlinkFacts) -> str:
     return (f"The probe works, but the board has no power (target voltage {facts.volts:.1f} V). "
             "Switch the board on, check the debug cable and run the command again.")
@@ -598,6 +675,8 @@ def explain(cause: Cause, result: SessionResult) -> str:
         return _crashed(result)
     if cause is Cause.TIMED_OUT:
         return _timed_out(result)
+    if cause is Cause.JLINK_HUNG:
+        return _hung(result)
     if cause is Cause.WRONG_CHIP and result.kind in _WRITES:
         return ("The chip that answered is not the expected one, and it may have been changed. "
                 "Check which board is connected before you run the command again.")
@@ -618,8 +697,17 @@ def explain(cause: Cause, result: SessionResult) -> str:
 
 
 _HOW = {Outcome.TIMED_OUT: "timed out", Outcome.PROBE_LOST: "lost the probe",
-        Outcome.PROBE_NOT_OPENED: "could not open the probe"}
+        Outcome.PROBE_NOT_OPENED: "could not open the probe",
+        Outcome.HUNG: "showed no sign of the board",
+        Outcome.HUNG_BEFORE_TARGET: "hung before it reached the board"}
 CHECK_BEFORE = "probe check before "
+
+
+def _how(row: Attempt) -> str:
+    """How a failed attempt ended: `hung before it reached the board`, `crashed (exit 139)`."""
+    if row.outcome in _HOW:
+        return _HOW[row.outcome]
+    return f"{'crashed' if row.outcome in _CRASHES else 'failed'} ({exit_text(row.returncode)})"
 
 
 def _in(session: str) -> str:
@@ -638,14 +726,20 @@ def _own_repeats(name: str, tries: Sequence[Attempt]) -> list[str]:
     if not first.starts:
         notes.append(f"the probe was missing on USB {_in(name)}, so tan checked USB again")
     if ran:
-        how = _HOW.get(ran[0].outcome, f"crashed ({exit_text(ran[0].returncode)})")
+        # Each end once, in order: a hang and a crash are not two hangs.
+        ends = list(dict.fromkeys(_how(t) for t in ran[:-1] or ran))
+        how, last = " and then ".join(ends), ran[-1]
         if len(ran) > 1:
+            other = last.outcome is not Outcome.OK and _how(last) not in ends
             notes.append(f"JLinkExe {how} {_in(name)}, so tan ran the same script again "
-                         f"({len(ran)} tries in all)")
+                         f"({len(ran)} tries in all)"
+                         f"{f', and the last try {_how(last)}' if other else ''}")
         elif first.starts:
             notes.append(f"JLinkExe {how} {_in(name)}, so tan checked USB again")
     if any(t.outcome is Outcome.TIMED_OUT for t in ran if t is not tries[-1]):
         notes.append("tan stopped J-Link after its time limit, so the board may have been reset")
+    if any(t.outcome in _HANGS for t in ran if t is not tries[-1]):
+        notes.append("tan stopped J-Link, so the board may have been reset")
     return notes
 
 
@@ -667,6 +761,12 @@ def retries(result: SessionResult) -> str | None:
                          f"crashed (exit {WRAPPER_ALL_CRASHED})")
     if not notes:
         return None
+    version = next((f.version for f in result.seen if f.version is not None), None)
+    hangs = {t.outcome for t in result.attempts} & _HANGS
+    if version is not None and hangs:
+        how = "hung" if Outcome.HUNG_BEFORE_TARGET in hangs else _HOW[Outcome.HUNG]
+        notes.append(f"J-Link {version_text(version)} {how}"
+                     f"{', so update the J-Link software' if may_hang(version) else ''}")
     if result.seen and result.seen[0] is not result.facts and not result.seen[0].reached_target:
         notes.append(f"in the first try {NO_TARGET_OUTPUT}")
     return "; ".join(notes)
