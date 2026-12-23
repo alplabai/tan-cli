@@ -186,7 +186,9 @@ An image that needs memory outside the core's own ITCM and DTCM, for example a `
 overwrite the memory of a Linux that runs on the A32 cores. For such an image tan reads the boot list
 of the board before the load. When the list has a program for an A32 core, nothing is loaded and the
 run fails with `flash.ram-memory-used-by-a32`. When the list does not tell, tan loads the image and
-warns with `flash.ram-a32-unknown`. `ram.sharedMemory` has the details; see "Memory that Linux can
+warns with `flash.ram-a32-unknown`. When the read itself fails or J-Link resets the board, nothing is
+loaded. tan does not see memory that a program uses only by its address, without a section in the ELF
+file, such as the RPMsg buffers of `aen-alp-rpc`. `ram.sharedMemory` has the details; see "Memory that Linux can
 use" in [`docs/setools.md`](setools.md).
 
 With `--ram-console`, the console's verdict is reported as `ramConsole.result` (`pass`,

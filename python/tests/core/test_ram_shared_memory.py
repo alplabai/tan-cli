@@ -8,6 +8,7 @@ from dataclasses import replace
 import pytest
 
 from tan.core import ram_shared_memory as sm
+from tan.core.atoc_scan import a32_entries
 from tan.core.atoc_table import DAMAGED, EMPTY, UNKNOWN_FORMAT, UNREADABLE, AtocTable, parse_atoc
 from tan.core.boot_list_report import judge
 from tan.core.ram_run import apertures_for, parse_elf, plan_ram_image
@@ -132,6 +133,50 @@ def test_a_core_the_list_does_not_name_is_unknown():
 def test_a_damaged_list_that_still_names_an_a32_program():
     table = _table(DEVICE, replace(BOOTLOAD, digest=bytes(32)))
     assert table.state == DAMAGED and _judged(table).a32 == "in-list"
+
+
+def _window(*progs, **kw):
+    return memory(package(*progs, **kw)[0], *progs)
+
+
+def _flip(data, back, bit=1):
+    """`data` with one bit changed, `back` bytes before its end."""
+    return data[:-back] + bytes([data[-back] ^ bit]) + data[len(data) - back + 1:]
+
+
+#: The list ends with the entry of the last program and the 16-byte trailer.
+ONE = _window(DEVICE, BOOTLOAD)
+
+
+@pytest.mark.parametrize("data", [
+    _flip(ONE, 16), _flip(ONE, 12), _flip(ONE, 4),  # the checksum, the header address, the size
+    _flip(ONE, 0x10 + 0x20 - 0x10),  # the version of the entry
+    _window(DEVICE, BOOTLOAD, count=1), _window(DEVICE, BOOTLOAD, count=40),
+    _window(DEVICE, BOOTLOAD, word_c=1), _window(DEVICE, BOOTLOAD, signature=b"OEMTOC02"),
+    _window(DEVICE, replace(BOOTLOAD, content_magic=b"xxBS")),
+])
+def test_one_wrong_value_does_not_hide_an_a32_program(data):
+    table = parse_atoc(data, REGION.mram_start, REGION)
+    assert table.state in (DAMAGED, UNKNOWN_FORMAT) and table.entries == ()
+    found = sm.judge_list(_shared(**IN_SRAM0), table, a32_entries(data))
+    assert (found.a32, found.state) == ("in-list", table.state)
+    assert found.programs == ({"name": "BOOTLOAD", "core": "A32_0", "start": "boot"},)
+
+
+def test_the_raw_entries():
+    assert a32_entries(_window(DEVICE, ALP_HE, NO_CORE)) == ()
+    assert [e.name for e in a32_entries(_window(BOOTLOAD, ALP_HE, KERNEL))] == ["BOOTLOAD", "A32_APP"]
+    assert a32_entries(_window(replace(BOOTLOAD, name=b"A\x01B")))[0].name == "A?B"
+    assert a32_entries(_window(BOOTLOAD, signature=b"XXXXXX01")) == ()
+    for data in (b"", bytes(15), bytes(4096), b"\xff" * 4096, ONE[-0x30:], ONE[-0x50:]):
+        assert a32_entries(data) == ()
+
+
+def test_a_file_without_a_section_table_is_not_a_file_without_sections():
+    data = bytearray(elf())
+    assert sm.allocated_sections(bytes(data)) == []
+    data[32:36] = bytes(4)
+    assert sm.allocated_sections(bytes(data)) is None
 
 
 @pytest.mark.parametrize("state,reason", [

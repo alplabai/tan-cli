@@ -5,7 +5,11 @@
 The M55-HE has its own ITCM and DTCM. Everything else is shared: Linux on the A32 cores keeps
 its memory in SRAM0 and SRAM1, and the M55 sees SRAM1 at an address that does not look like
 SRAM0's. So this module does not list the shared memory. Every byte that is not in the core's
-own TCM counts, and then the board's boot list says whether it starts an A32 program."""
+own TCM counts, and then the board's boot list says whether it starts an A32 program.
+
+The memory comes from the ELF's segments and sections. A program that uses an address without a
+section there, for example the RPMsg buffers of alp-sdk's `aen-alp-rpc` (a devicetree node in
+SRAM0), looks as if it needs only the TCM: this module cannot see that use."""
 from __future__ import annotations
 
 import struct
@@ -13,6 +17,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from tan.core.atoc_scan import RawEntry
 from tan.core.atoc_table import DAMAGED, EMPTY, OK, TYPE_DEVICE, UNKNOWN_FORMAT, AtocTable
 from tan.core.boot_list_report import start_of
 from tan.core.flow_d_report import hex_addr
@@ -35,13 +40,16 @@ _SHT_NOBITS = 8
 _NAMED = 3
 
 
-def allocated_sections(elf: bytes) -> list[Span]:
+def allocated_sections(elf: bytes) -> list[Span] | None:
     """The memory of every section that has some, `.bss`, `noinit`, stacks and NOLOAD buffers
-    included. `elf` has passed `ram_run.parse_elf`."""
+    included. `None`: the file has no section table, so tan cannot tell. `elf` has passed
+    `ram_run.parse_elf`."""
     offset, = struct.unpack_from("<I", elf, 32)
     size, count = struct.unpack_from("<HH", elf, 46)
+    if not offset or not count:
+        return None
     found = []
-    for i in range(count if offset else 0):
+    for i in range(count):
         _name, kind, flags, address, _at, length = struct.unpack_from("<6I", elf, offset + i * size)
         # `.tbss` only describes a template: it takes no memory at its address.
         template = kind == _SHT_NOBITS and flags & _SHF_TLS
@@ -56,7 +64,8 @@ def used_memory(elf: ElfImage, data: bytes, image: RamImage) -> list[Span]:
     load = [(s.paddr, s.paddr + s.filesz) for s in elf.segments if s.filesz]
     # The stack grows down, so the first word is below the initial SP.
     stack = (max(image.initial_sp - 4, 0), image.initial_sp)
-    return [*run, *load, *allocated_sections(data), (image.base, image.base + image.size), stack]
+    sections = allocated_sections(data) or []
+    return [*run, *load, *sections, (image.base, image.base + image.size), stack]
 
 
 def outside(used: Iterable[Span], own: Sequence[Span]) -> tuple[Span, ...]:
@@ -121,7 +130,10 @@ def shared_memory(
     if dtcm_global is not None:
         own.append((dtcm_global, dtcm_global + apertures.data[0][1]))
     sram0 = next(((b, b + n) for b, n in apertures.data if (b, n) not in apertures.tcm), None)
-    return SharedMemory(outside(used_memory(elf, data, image), own), sram0=sram0)
+    shared = SharedMemory(outside(used_memory(elf, data, image), own), sram0=sram0)
+    if not shared.ranges and allocated_sections(data) is None:
+        return unknown(shared, "its ELF file has no section table")
+    return shared
 
 
 _WHY = {
@@ -132,12 +144,17 @@ _WHY = {
 NOT_READABLE = "the boot list of the board could not be read"
 
 
-def judge_list(shared: SharedMemory, table: AtocTable) -> SharedMemory:
+def judge_list(
+    shared: SharedMemory, table: AtocTable, a32: Sequence[RawEntry] = ()
+) -> SharedMemory:
     """`shared` with the answer of the boot list. An A32 program counts whatever its start flag
-    says, because another program, such as a boot loader, can start it, and also in a list with
-    damage. A core that the list does not name (0xF, which `app-gen-toc` also writes for the
-    A32_2 and A32_3) is `unknown`, never "no A32"."""
-    others = [e for e in table.entries if e.type != TYPE_DEVICE and e.core not in _M55]
+    says, because another program, such as a boot loader, can start it, and whatever the state of
+    the list is: `a32` are the programs that a refused list still shows (`atoc_scan`). A core that
+    the list does not name (0xF, which `app-gen-toc` also writes for the A32_2 and A32_3) is
+    `unknown`, never "no A32"."""
+    others: list[Any] = [e for e in table.entries if e.type != TYPE_DEVICE and e.core not in _M55]
+    if not table.entries:
+        others = list(a32)
     programs = tuple({"name": e.name, "core": e.core, "start": start_of(e)} for e in others)
     found = replace(shared, state=table.state, programs=programs)
     if any(e.core is not None for e in others):
@@ -168,6 +185,10 @@ def stop_words(shared: SharedMemory) -> str:
 
 
 def unknown_words(shared: SharedMemory) -> str:
+    if not shared.ranges:
+        return (f"tan cannot tell which memory this image uses, because {shared.reason}. If this board "
+                "can run Linux, do not trust this run: restart the board and build the image again "
+                "with its section table.")
     return (f"This image uses {shared.words()}, and tan cannot tell whether a program on the A32 cores, "
             f"normally Linux, uses it too, because {shared.reason}. If this board can run Linux, do "
             "not trust this run: restart the board and build the image for ITCM and DTCM only.")

@@ -88,7 +88,7 @@ def boot_list(run: pc._Run) -> pc._Result:
     if bad:  # nothing attached
         return _unreadable(run, region, bad)
     try:
-        table = read_boot_list(partial(_ask, run), run.pre, run.options, region)
+        table, _a32 = read_boot_list(partial(_ask, run), run.pre, run.options, region)
     except _Refused as err:
         return _unreadable(run, region, err.issue)
     except NotRead as err:

@@ -96,6 +96,7 @@ from tan.core.ram_load_check import (
     describe_fallbacks,
     exception_problem,
     load_problem,
+    loadbin_sent,
     reset_fallbacks,
     split_load_failure,
     takeover_problem,
@@ -658,7 +659,8 @@ def _load(
     if not res.ok:
         why = _load_failure(res, image) + retry_note(report, "load")
         # A failure with a named cause (the cable, a J-Link crash) is not the image's.
-        return Refusal(why if res.cause else with_cause(shared, why), CODE_FAILED), text
+        written = res.cause is None and loadbin_sent(text)
+        return Refusal(with_cause(shared, why) if written else why, CODE_FAILED), text
     # tan-cli#1497: from here the image IS on the board and was started,
     # whatever fails next; `model run --device` reads this to keep its provenance.
     report["ram"]["loaded"] = True

@@ -30,7 +30,7 @@ from tan.core.jlink_output import (
 )
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.ram_fault import read_fault
-from tan.core.ram_load_check import reset_fallbacks
+from tan.core.ram_load_check import loadbin_sent, reset_fallbacks
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
 from tan.core.ram_run import (
     FAULT_LINES,
@@ -92,6 +92,8 @@ class RamSessions:
     source: str = "measured"
     #: warnings and notes about J-Link itself, for `ram_warnings`
     notes: list[Issue] = field(default_factory=list)
+    #: warnings about the image; they count only once J-Link has sent `loadbin`
+    load_notes: list[Issue] = field(default_factory=list)
     _board_ok: bool = False
 
     def _run(self, label: str, job: jr.Job) -> js.SessionResult:
@@ -100,7 +102,7 @@ class RamSessions:
         res = self.runner.run(job)
         jlink = self.report["jlink"]
         for out in res.outputs:
-            if label in ("coreCheck", "load"):
+            if label in ("coreCheck", "trailer", "bootList", "load"):
                 jlink["resetFailures"] = list(dict.fromkeys(
                     [*jlink.get("resetFailures", ()), *trouble_markers(out.text)]))
             record_reset_fallbacks(self.report, label, out.text)
@@ -295,6 +297,8 @@ class RamSessions:
             expected_dpidr=self.expected, timeout_s=timeout_s, identify=lambda: self._board_ok))
         if res.script is not None:  # the runner may have put the probe's serial in front
             self.report["plan"]["jlinkScript"] = res.script.splitlines()
+        if any(loadbin_sent(out.text) for out in res.outputs):
+            self.notes += self.load_notes
         return res
 
 

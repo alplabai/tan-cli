@@ -802,7 +802,7 @@ own Core-found AP is compared with the check's: a different AP, or HP, fails the
 
 Halt/reset trouble (`CPU could not be halted`, `Could not find core`, `SYSRESETREQ has
 confused core`, `Reset: Failed`, `CPU may have not been reset`) is reported as
-`jlink.resetFailures`. In the core check it is also the `flash.jlink-reset-unconfirmed`
+`jlink.resetFailures` (from the core check, the two boot list sessions and the load). In the core check it is also the `flash.jlink-reset-unconfirmed`
 warning; in the load session it fails the run (see below). The words read and the verdicts
 are in `ram.coreCheck`.
 
@@ -847,22 +847,33 @@ of [`tan probe boot-list`](#tan-probe-boot-list-which-programs-a-board-starts-ta
 
 | What the boot list says | `ram.sharedMemory.a32` | Result |
 |---|---|---|
-| there is a program for an A32 core, also one without a start flag (a boot loader can start it) and also in a damaged list | `in-list` | error `flash.ram-memory-used-by-a32`, nothing is loaded |
+| there is a program for an A32 core, also one without a start flag (a boot loader can start it) and also in a list with a wrong checksum, other damage or an unknown format | `in-list` | error `flash.ram-memory-used-by-a32`, nothing is loaded |
 | the list is good and has only M55 programs | `not-in-list` | the image is loaded |
-| the list is empty, damaged, in an unknown format or unreadable, a program has no known core, or the metadata does not say where the list is | `unknown` | warning `flash.ram-a32-unknown`, the image is loaded |
-| not read: an image in the ITCM and DTCM, `--dry-run`, or no `--confirm` | `not-read` | |
+| the sessions ended well, but the list is empty, damaged, in an unknown format or unreadable and shows no A32 program, or a program has no known core; or the metadata does not say where the list is; or the ELF file has no section table and the rest of it needs only the ITCM and DTCM (then the list is not read) | `unknown` | warning `flash.ram-a32-unknown`, the image is loaded |
+| a session failed, J-Link found no core, or J-Link reset the board on its own: then the core check before it is no proof any more, and Linux may be starting | `unknown` | error `flash.ram-core-unconfirmed` (another chip or probe: the usual error for it), nothing is loaded |
+| not read: an image in the ITCM and DTCM, `--dry-run`, no `--confirm`, or the board check or the core check refused the run before it | `not-read` | |
 
 * `ram.sharedMemory` also has `ranges` (`address` and `size` of the memory outside the ITCM and DTCM),
   `bootListState` (the states of `tan probe boot-list`, `null` when nothing was read), `programs` (`name`,
   `core` and `start` of the programs that are not for an M55) and `reason` (why `a32` is `unknown`).
 * `--dry-run` and a run without `--confirm` never touch the board. They only show the ranges.
-* No option passes the error: `--confirm`, `ALP_FLASH_FORCE=1` and `--assume-he` do not.
-* When the load or the program fails, the message of such an image also names a program on the A32 cores as
-  a possible cause.
+* No option passes these errors: `--confirm`, `ALP_FLASH_FORCE=1` and `--assume-he` do not.
+* The warning is given only when J-Link has sent `loadbin`, so not for a run that ended before it.
+* When the load fails after `loadbin`, or the program fails, the message of such an image also names a
+  program on the A32 cores as a possible cause.
 
-What tan does not see: a Linux that still runs but is no longer in the list, because the list was changed
-without a restart of the board. Restart the board after you change the list. Memory that the image shares
-with a program on the M55-HP is normal, and tan does not report it.
+What tan does not see:
+
+* Memory that the program uses only by its address. The check knows the ELF file, and a buffer that has no
+  section there does not appear in it. Example: alp-sdk `examples/aen/aen-alp-rpc` keeps its RPMsg buffers
+  in SRAM0 at `0x02010000` through a devicetree node (`sram_ipc0`). Its image counts as "ITCM and DTCM
+  only", so tan loads it without a look at the boot list. Do not RAM-run such an image beside Linux.
+* A Linux that still runs but is no longer in the list, because the list was changed without a restart of
+  the board. Restart the board after you change the list.
+
+Memory of the M55-HP, or memory that the image shares with a program there, is treated like all other memory
+outside the ITCM and DTCM: it is in `ranges`, and the run stops when the list has a program for an A32 core.
+A program for the M55-HP in the list never stops a run.
 
 ### The load does not reset the target (tan-cli#1610)
 

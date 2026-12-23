@@ -12,19 +12,21 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_ram, jlink_runner
+from tan.commands import flash_cmd, flash_ram, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import ram_run
 from tan.core.jlink_binary import JlinkBinary
 from tests.commands.test_flash_ram import (
     CLEAN_LOAD, DONE, SERIAL, FakeJlink, _codes, _connect_banner, _manifest, _run, _setup, make_elf,
 )
+from tests.commands.test_model_device_live import invoke
 from tests.core.atoc_bytes import ALP_HE, DEVICE, REGION, Prog, memory, package
 from tests.core.ram_elf import BANKS, elf
 from tests.core.ram_fault_answers import USAGE_FAULT
 
 STOP, UNKNOWN = "flash.ram-memory-used-by-a32", "flash.ram-a32-unknown"
 BOOTLOAD = Prog(b"BOOTLOAD", 0x40, image=b"linux " * 9)
+KERNEL = Prog(b"A32_APP", 0x01, image=b"kernel " * 9)
 OUTSIDE = "memory outside the core's own ITCM and DTCM (SRAM0 0x02010000-0x0208FFFF)"
 STOPPED = (
     f"ram_run[m55_he]: Nothing was loaded: this image uses {OUTSIDE}, where the A32 program in the "
@@ -177,17 +179,127 @@ def test_a_list_that_does_not_tell_is_a_warning(tmp_path, monkeypatch, content, 
 
 
 @pytest.mark.parametrize("session", ["trailer", "bootList"])
-def test_a_list_that_cannot_be_read_is_a_warning(tmp_path, monkeypatch, session):
+def test_a_list_that_cannot_be_read_in_a_good_session_is_a_warning(tmp_path, monkeypatch, session):
     setup(tmp_path, monkeypatch)
     board = Board(monkeypatch, GOOD)
     board.tricks[session] = Spawned(
-        stdout=f"S/N: {SERIAL.lstrip('0')}\n{_connect_banner()}Could not read memory.\n", returncode=1)
+        stdout=f"{ATTACHED}Could not read memory.\nCPU could not be halted\n{DONE}", returncode=0)
     rc, entry, issues, _l, _d = run(tmp_path)
     assert rc == 0 and board.sessions()[-1] == "load" and entry["ram"]["loaded"]
     assert warning(issues) == WARNED.format(OUTSIDE, "the boot list of the board could not be read")
     shared = entry["ram"]["sharedMemory"]
     assert (shared["a32"], shared["bootListState"]) == ("unknown", "unreadable")
-    assert [f["session"] for f in entry["jlink"]["failedSessions"]] == [session]
+    assert entry["jlink"]["resetFailures"] == ["CPU could not be halted"]  # of these sessions too
+
+
+ATTACHED = f"S/N: {SERIAL.lstrip('0')}\n{_connect_banner()}"
+FAILED = "ram_run[m55_he]: Nothing was loaded: the session that reads the boot list of the board failed"
+RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board on its own ({}) while tan read the "
+         "boot list, so tan no longer knows what the board runs. Switch the board off and on and run the "
+         "command again.")
+
+
+@pytest.mark.parametrize("session", ["trailer", "bootList"])
+@pytest.mark.parametrize("ending,said", [
+    (Spawned(f"S/N: {SERIAL.lstrip('0')}\nCould not find core in Coresight setup\n{DONE}", returncode=0),
+     f"{FAILED}: J-Link found no core. Check the debug cable"),
+    (Spawned(f"{ATTACHED}Using fallback: Reset pin\n{DONE}", returncode=0), RESET.format("reset pin x1")),
+    (Spawned(f"{ATTACHED}Attach to CPU failed. Executing connect under reset.\n{DONE}", returncode=0),
+     RESET.format("connect under reset x1")),
+    (Spawned(ATTACHED, returncode=139), f"{FAILED}. The J-Link program crashed (exit 139). Run the command "
+     "again"),
+    (Spawned(ATTACHED, returncode=-9, timed_out=True, killed=True),
+     f"{FAILED}. The J-Link program did not finish within "),
+    (Spawned(f"{ATTACHED}Could not read memory.\n", returncode=1), f"{FAILED}: "),
+], ids=["no-core", "reset-pin", "under-reset", "crash", "time-limit", "exit-1"])
+def test_a_failed_session_loads_nothing(tmp_path, monkeypatch, session, ending, said):
+    """After it the core check is no proof any more, and Linux may be starting."""
+    setup(tmp_path, monkeypatch)
+    board = Board(monkeypatch, GOOD)
+    board.tricks[session] = ending
+    rc, entry, issues, _l, _d = run(tmp_path)
+    assert rc == 1 and board.sessions()[-1] == session  # no load
+    assert entry["message"].startswith(said) and "tan-boot-list" not in entry["message"]
+    assert [i.code for i in issues if i.severity == "error"] == ["flash.ram-core-unconfirmed"]
+    assert UNKNOWN not in _codes(issues)
+    shared = entry["ram"]["sharedMemory"]
+    assert (shared["a32"], shared["bootListState"]) == ("unknown", "unreadable")
+
+
+@pytest.mark.parametrize("content,names", [
+    (_broken(mram(DEVICE, ALP_HE, BOOTLOAD)), ["BOOTLOAD"]),
+    (_broken(mram(BOOTLOAD, KERNEL, ALP_HE)), ["BOOTLOAD", "A32_APP"]),
+    (mram(replace(BOOTLOAD, version=0x01000001), ALP_HE), ["BOOTLOAD"]),
+])
+def test_a_refused_list_that_shows_an_a32_program_stops_the_run(tmp_path, monkeypatch, content, names):
+    setup(tmp_path, monkeypatch)
+    board = Board(monkeypatch, content)
+    rc, entry, issues, _l, _d = run(tmp_path)
+    assert rc == 1 and board.sessions() == SESSIONS[:-1]
+    assert [i.code for i in issues if i.severity == "error"] == [STOP]
+    assert f"({', '.join(names)}, normally Linux)" in entry["message"]
+    shared = entry["ram"]["sharedMemory"]
+    assert shared["a32"] == "in-list" and shared["bootListState"] in ("damaged", "unknown-format")
+    assert [p["name"] for p in shared["programs"]] == names
+
+
+def test_a_list_that_changed_during_the_read_and_shows_an_a32_program(tmp_path, monkeypatch):
+    setup(tmp_path, monkeypatch)
+    board = Board(monkeypatch, mram(BOOTLOAD))
+    trailer = f"{REGION.end - 16:08X} = 00000000 00000000 00000000 00000000\n"
+    board.tricks["trailer"] = Spawned(f"{ATTACHED}{trailer}{DONE}", returncode=0)
+    rc, _entry, issues, _l, _d = run(tmp_path)
+    assert rc == 1 and STOP in _codes(issues) and "load" not in board.sessions()
+
+
+def test_the_warning_is_given_only_when_the_load_starts(tmp_path, monkeypatch):
+    setup(tmp_path, monkeypatch, preset=False)
+    board = Board(monkeypatch, GOOD)
+    board.tricks["load"] = Spawned(
+        f"S/N: {SERIAL.lstrip('0')}\nCannot connect to target.\n", returncode=1)
+    rc, entry, issues, _l, _d = run(tmp_path)
+    assert rc == 1 and board.sessions()[-1] == "load" and UNKNOWN not in _codes(issues)
+    assert "A32" not in entry["message"]
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_the_a32_is_a_cause_only_after_loadbin(tmp_path, monkeypatch, sent):
+    setup(tmp_path, monkeypatch)
+    board = Board(monkeypatch, GOOD)
+    load = 'J-Link>loadbin "x" 0x0, noreset\n' if sent else ""
+    board.tricks["load"] = Spawned(f"{ATTACHED}{load}Something new.\n", returncode=1)
+    rc, entry, _i, _l, _d = run(tmp_path)
+    assert rc == 1 and entry["message"].endswith(CAUSE) == sent
+    assert ("A32" in entry["message"]) == sent
+
+
+def test_an_elf_without_a_section_table_is_a_warning(tmp_path, monkeypatch):
+    data = bytearray(elf())
+    struct.pack_into("<I", data, 32, 0)
+    struct.pack_into("<H", data, 48, 0)
+    setup(tmp_path, monkeypatch, bytes(data))
+    board = Board(monkeypatch, GOOD)
+    rc, entry, issues, _l, _d = run(tmp_path)
+    assert rc == 0 and board.sessions() == ["preflight", "check", "load"]
+    assert warning(issues) == (
+        "tan cannot tell which memory this image uses, because its ELF file has no section table. If "
+        "this board can run Linux, do not trust this run: restart the board and build the image again "
+        "with its section table.")
+    shared = entry["ram"]["sharedMemory"]
+    assert (shared["ranges"], shared["a32"]) == ([], "unknown")
+    assert shared["reason"] == "its ELF file has no section table"
+
+
+def test_a_model_run_on_the_device_stops_too(tmp_path, monkeypatch):
+    setup(tmp_path, monkeypatch, manifest=_manifest().replace("zephyr_west_flash", "ram_run_only"))
+    (tmp_path / "board.yaml").write_text("som: {sku: S}\n", encoding="utf-8")
+    monkeypatch.setattr(flash_cmd, "enumerate_jlinks", lambda: None)
+    board = Board(monkeypatch, mram(DEVICE, BOOTLOAD))
+    code, doc = invoke("run", "--device", "--confirm", "--project", str(tmp_path), "--core", "m55_he",
+                       "--sdk-root", str(tmp_path / "sdk"))
+    assert code == 1 and "load" not in board.sessions(), doc
+    [error] = [i for i in doc["issues"] if i["severity"] == "error"]
+    assert (error["code"], error["message"]) == (STOP, STOPPED)
 
 
 def test_without_the_metadata_nothing_is_read(tmp_path, monkeypatch):
@@ -210,7 +322,7 @@ def test_another_chip_in_the_boot_list_session_stops_the_run(tmp_path, monkeypat
         stdout=f"S/N: {SERIAL.lstrip('0')}\nFound SW-DP with ID 0x0BE12477\n{DONE}", returncode=0)
     rc, entry, _i, _l, data = run(tmp_path)
     assert rc == 1 and board.sessions()[-1] == session
-    assert entry["message"].endswith("Nothing was loaded.") and data["connection"]["cause"] == "wrong-chip"
+    assert "Nothing was loaded. [" in entry["message"] and data["connection"]["cause"] == "wrong-chip"
 
 
 # ── nothing changes for an image in the TCM ─────────────────────────────────

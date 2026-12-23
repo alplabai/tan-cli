@@ -18,6 +18,7 @@ from tan.core import jlink_session as js
 from tan.core import probe_dump as pd
 from tan.core import probe_plan as pp
 from tan.core.atoc_region import AtocRegion
+from tan.core.atoc_scan import RawEntry, a32_entries
 from tan.core.atoc_table import AtocTable, parse_atoc
 from tan.core.flow_d_report import hex_addr
 from tan.core.som_schema_version import is_supported_som_schema_version
@@ -30,11 +31,16 @@ Ask = Callable[..., js.SessionResult]
 
 
 class NotRead(Exception):
-    """The sessions ended well, but there is no reliable list. The text is a full message."""
+    """The sessions ended well, but there is no reliable list. The text is a full message. `a32`:
+    the A32 programs that the bytes show all the same (`atoc_scan`)."""
+
+    def __init__(self, message: str, a32: tuple[RawEntry, ...] = ()) -> None:
+        super().__init__(message)
+        self.a32 = a32
 
 
-def _not_read(why: str) -> NotRead:
-    return NotRead(f"The boot list could not be read: {why}. {report.CHECK_AND_REPEAT}")
+def _not_read(why: str, a32: tuple[RawEntry, ...] = ()) -> NotRead:
+    return NotRead(f"The boot list could not be read: {why}. {report.CHECK_AND_REPEAT}", a32)
 
 
 def som_preset(path: str) -> dict[str, Any] | None:
@@ -50,8 +56,9 @@ def som_preset(path: str) -> dict[str, Any] | None:
 
 def read_boot_list(
     ask: Ask, pre: Sequence[str], options: Sequence[str], region: AtocRegion
-) -> AtocTable:
-    """The decoded list, with the damage that its checksum does not cover (`report.judge`).
+) -> tuple[AtocTable, tuple[RawEntry, ...]]:
+    """The decoded list, with the damage that its checksum does not cover (`report.judge`), and
+    the A32 programs that its bytes show, also when the list is refused (`atoc_scan`).
     `options`: the J-Link options of a plain read. Raises `NotRead` and what `ask` raises."""
     first = _first_trailer(ask, pre, options, region)
     directory = tempfile.mkdtemp(prefix="tan-boot-list-")
@@ -75,7 +82,7 @@ def _first_trailer(
 def _package(
     ask: Ask, pre: Sequence[str], options: Sequence[str], region: AtocRegion, first: bytes,
     staged: str,
-) -> AtocTable:
+) -> tuple[AtocTable, tuple[RawEntry, ...]]:
     """The second read, decoded. The trailer must be the same before, in and after it."""
     address, length = br.read_range(first, region)
     speed = int(options[options.index("-speed") + 1])
@@ -93,8 +100,10 @@ def _package(
         data = None
     last = res.facts.words(br.trailer_address(region), br.TRAILER_BYTES // 4)
     problem = pd.size_problem(length, None if data is None else len(data))
+    a32 = a32_entries(data) if data and not problem else ()
     if problem or data is None or last is None or res.facts.memory_error or res.facts.core_error:
-        raise _not_read(problem or f"J-Link could not read the memory from {hex_addr(address)} on")
+        raise _not_read(
+            problem or f"J-Link could not read the memory from {hex_addr(address)} on", a32)
     if not br.same_list(first, data, br.trailer_bytes(last)):
-        raise NotRead(report.CHANGED)
-    return report.judge(parse_atoc(data, address, region), data, address)
+        raise NotRead(report.CHANGED, a32)
+    return report.judge(parse_atoc(data, address, region), data, address), a32
