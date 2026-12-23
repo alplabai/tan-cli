@@ -190,7 +190,64 @@ def test_a_write_that_the_output_does_not_show_is_never_called_nothing(
         assert record.state == "open"
 
 
+CONNECTED = "J-Link>connect\nCortex-M55 identified.\n"
+STOP = "\nScript processing completed.\n"
+
+
+@pytest.mark.parametrize("shown", [
+    "J-Link>r\nReset failed.\n" + STOP,
+    CONNECTED + STOP,
+    CONNECTED + "J-Link>h\n****** Error: Failed to halt CPU\nJ-Link>mem32 0xE000EDF0, 0x1\n"
+    "E000EDF0 = 01010001 \nJ-Link>exit\n" + STOP,
+])
+def test_a_write_with_a_failed_exit_status_is_never_called_nothing(tmp_path, monkeypatch, shown):
+    """J-Link wrote, a sector is erased, and only a part of the output is left."""
+    def after(_n, script, board, _text):
+        if "loadbin" in script:
+            board.sectors[ATOC_SECTOR] = bytearray(FF)
+            return shown
+
+    fake, real = JLink(monkeypatch, after=after), flash_cmd._execute
+    old = fake.board.read(ATOC_SECTOR, SECTOR)
+
+    def execute(plan, *args, **kw):
+        outcome = real(plan, *args, **kw)
+        if "loadbin" in (plan.jlink_script or ""):
+            return dataclasses.replace(outcome, success=False, returncode=1)
+        return outcome
+
+    monkeypatch.setattr(flash_cmd, "_execute", execute)
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 1 and fake.kinds == ["read", "write", "compare"]
+    assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
+    assert "wrote nothing" not in _message(out) and "are 0xFF" in _message(out)
+    (record,) = _records()
+    assert record.state == "open" and record.sectors[-1].old == old
+
+
 # ── the check of the old data fails ─────────────────────────────────────────
+
+
+def test_data_that_changed_and_was_overwritten_is_called_so(tmp_path, monkeypatch):
+    """J-Link went on after the failed check, and wrote the copy that tan had read before."""
+    def before(_n, script, board):
+        if "loadbin" in script:
+            board.poke(ATOC_SECTOR + 0x10, b"\x81")
+
+    def after(_n, script, board, text):
+        if "loadbin" not in script:
+            return None
+        for name, path, address, _size in parse(script):
+            if name == "loadbin":
+                board.poke(address, Path(path).read_bytes())
+        return text.removesuffix(STOP) + "\nJ-Link>exit\n" + STOP
+
+    fake = JLink(monkeypatch, before=before, after=after)
+    old = fake.board.read(ATOC_SECTOR, 0x40)
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 1 and fake.kinds == ["read", "write", "compare"]
+    assert fake.board.read(ATOC_SECTOR, 0x40) == old
+    assert "had changed after tan had read it, and the write put the older copy back" in _message(out)
 
 
 def test_a_hidden_first_write_stops_the_second_try(tmp_path, monkeypatch):

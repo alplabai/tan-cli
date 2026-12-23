@@ -2,6 +2,7 @@
 """tan-cli#1712: whether a J-Link still runs on this PC. An unknown answer is never "no"."""
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
@@ -46,6 +47,25 @@ def test_programs_that_cannot_be_listed_are_unknown(monkeypatch, error):
     assert jlink_running.running() is None
     _names(monkeypatch)
     assert jlink_running.running() is None
+
+
+@pytest.mark.parametrize("pids, error, found", [
+    (["1", "50"], None, False),
+    (["1", "50", "60"], FileNotFoundError(2, "gone"), False),
+    (["1", "50", "60"], ProcessLookupError(3, "gone"), False),
+    (["1", "50", "60"], PermissionError(13, "no"), None),  # hidepid=1
+    (["50"], None, None),  # hidepid=2 hides process 1 and the J-Link of another user
+])
+def test_a_program_that_linux_hides_is_not_called_ended(monkeypatch, pids, error, found):
+    def fake_open(path, **_kw):
+        if path == "/proc/60/stat":
+            raise error
+        return io.StringIO(f"{path.split('/')[2]} (python3) S 1")
+
+    monkeypatch.setattr(jlink_running, LISTER, jlink_running._linux)
+    monkeypatch.setattr(jlink_running.os, "listdir", lambda _path: [*pids, "self"])
+    monkeypatch.setattr(jlink_running, "open", fake_open, raising=False)
+    assert jlink_running.running() is found
 
 
 def test_the_real_list_has_this_python():

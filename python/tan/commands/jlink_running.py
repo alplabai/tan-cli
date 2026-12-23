@@ -32,14 +32,17 @@ def running(jlink_exe: str | None = None) -> bool | None:
 
 
 def _linux() -> list[str]:
-    if not os.path.isfile("/proc/self/stat"):
+    """Empty when `/proc` hides the programs of other users (`hidepid`): then process 1 is not
+    there. With `hidepid=1` it is there, but reading it raises `PermissionError`."""
+    pids = [n for n in os.listdir("/proc") if n.isdigit()]
+    if "1" not in pids:
         return []
     names = []
-    for pid in (n for n in os.listdir("/proc") if n.isdigit()):
+    for pid in pids:
         try:
             with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
                 head, _, tail = fh.read().rpartition(")")
-        except OSError:  # it has just ended
+        except (FileNotFoundError, ProcessLookupError):  # it has just ended
             continue
         if tail.split()[:1] not in (["Z"], ["X"]):  # ended, only not collected
             names.append(head.partition("(")[2])

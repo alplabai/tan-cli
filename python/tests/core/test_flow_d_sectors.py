@@ -154,6 +154,22 @@ def test_a_write_without_every_check_is_a_problem():
     assert good.problem is None and not good.unchecked_write
     bad = _judge(HEAD + _check(0) + LOAD + NEW + END, True)
     assert "only 1 of 2 old sectors" in bad.problem and bad.unchecked_write
+    assert not bad.overwrote
+
+
+@pytest.mark.parametrize("after, success, unchecked", [
+    (LOAD + NEW + END, False, True),
+    (_check(1) + END, True, True),   # J-Link went on, and the `loadbin` lines are lost
+    (_check(1) + END, False, True),
+    (STOP, False, False),            # nothing was written
+])
+def test_a_write_after_a_failed_check_put_the_older_data_back(after, success, unchecked):
+    verdict = _judge(HEAD + _check(0, FAILED) + after, success)
+    assert (verdict.unchecked_write, verdict.overwrote) == (unchecked, unchecked)
+
+
+def test_a_missing_check_alone_does_not_say_that_j_link_wrote():
+    assert not _judge(HEAD + _check(0) + STOP, False).unchecked_write
 
 
 # ── "nothing was written" ───────────────────────────────────────────────────
@@ -171,6 +187,10 @@ OTHER_WORDS = LOAD.replace("J-Link>loadbin", "J-Link>program").replace("Download
     HEAD + _check(0, FAILED) + END,
     HEAD + _check(0) + _check(1) + OTHER_WORDS + STOP,  # a newer J-Link
     HEAD + _check(0) + _check(1, "") + STOP,  # nothing shows that the check failed
+    HEAD + _check(0) + _check(1, "some info\n") + STOP,
+    # The lines between are lost: these words belong to a `loadbin` and to the reset.
+    HEAD + _check(0) + _check(1, "Error: Failed to download RAMCode.\n") + STOP,
+    HEAD + _check(0) + _check(1, "****** Error: Failed to halt CPU.\n") + STOP,
 ])
 def test_what_was_written_is_not_known_when_the_failed_command_is_not_shown(transcript, success):
     verdict = _judge(transcript, success)

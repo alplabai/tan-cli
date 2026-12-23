@@ -191,7 +191,7 @@ def explain_failure(
     if failure is None:
         if verdict.unchecked_write:
             ctx.stopped_by.append((entry_id, messages.STOP_UNCHECKED))
-            return messages.data_is_there(words) + messages.unchecked_write()
+            return messages.data_is_there(words) + messages.unchecked_write(verdict.overwrote)
         return messages.data_is_there(words)
     may_run = bool(ctx.stopped_by)
     ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))

@@ -20,6 +20,11 @@ from tan.core.sector_pad import Region, SectorPadError, whole_sectors
 READ_DHCSR = dhcsr.HALT_LINES[1]
 _PASSED = "Verify successful."
 _DIFFERS = re.compile(r"\bVerify failed\b", re.I)
+#: Any other line proves nothing: when a part of the output is lost, the answer can end with lines
+#: of a later command, such as the errors that J-Link prints after a normal reset.
+_CHECK_FAILED = re.compile(
+    r"\bVerify failed\b|(?:could not|cannot) read memory|(?:could not|cannot|failed to) open (?:the )?file",
+    re.I)
 _PROMPT = re.compile(r"J-Link>")
 _LOAD = re.compile(r"J-Link>[ \t]*loadbin\b|'loadbin':|Downloading file", re.I)
 #: What J-Link prints around the answer of a `verifybin`.
@@ -41,7 +46,8 @@ class PreChecks:
     """`expected` pre-checks were sent; `passed` and `failed` of them have an answer before the
     first `loadbin`. `differs`: J-Link read other data. `error`: what it said when a check failed
     for another reason (`""` for no answer). `stopped`: the last command in the whole transcript is
-    a check that J-Link shows as failed. `rest` is the transcript without the pre-checks."""
+    a check, and its answer has the words of a failed check (`_CHECK_FAILED`). `rest` is the
+    transcript without the pre-checks."""
 
     expected: int
     passed: int
@@ -161,6 +167,13 @@ def _parts(transcript: str, first: int, last: int) -> list[tuple[int, int, Any, 
     return out
 
 
+def last_step(transcript: str) -> tuple[str, str]:
+    """The last command that J-Link echoed, and everything after it. `("", "")` without one."""
+    starts = [m.end() for m in _PROMPT.finditer(transcript)]
+    command, _, answer = transcript[starts[-1]:].partition("\n") if starts else ("", "", "")
+    return command.strip(), answer
+
+
 def _good(answer: str) -> bool:
     return _PASSED in answer and not _DIFFERS.search(answer)
 
@@ -184,8 +197,7 @@ def judge_prechecks(script: str, transcript: str) -> PreChecks:
         answers[key] = answers.get(key, True) and good
         if not good:
             bad.append(answer)
-            shown = bool(_DIFFERS.search(answer) or _error_in(answer))
-            stopped = shown and end == len(transcript)
+            stopped = bool(_CHECK_FAILED.search(answer)) and end == len(transcript)
     rest.append(transcript[first_load:] if parts else transcript)
     passed = sum(answers.values())
     differs = any(_DIFFERS.search(a) for a in bad)

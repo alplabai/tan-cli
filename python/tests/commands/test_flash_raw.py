@@ -418,12 +418,12 @@ def test_a_raw_write_that_may_still_run_starts_no_new_session(tmp_path, monkeypa
     assert entry["message"].endswith(entry["jlink"]["transcriptPath"] + ".")
 
 
-@pytest.mark.parametrize("write_rc", [0, 1])
-def test_a_raw_write_that_the_output_does_not_show_is_read_back(tmp_path, monkeypatch, write_rc):
-    """tan-cli#1712: the halt was good, so only a `loadbin` or a later command can have failed."""
+@pytest.mark.parametrize("shown, write_rc", [(HALTED, 0), (HALTED, 1), (NOT_HALTED, 1), ("", 1)])
+def test_a_raw_write_that_the_output_does_not_show_is_read(tmp_path, monkeypatch, shown, write_rc):
+    """tan-cli#1712: the last command in the output is no failed step before the write."""
     monkeypatch.setitem(globals(), "with_new_checks", lambda _script, text: text)
     blobs, paths = _setup(tmp_path, monkeypatch)
-    jl = FakeJlink(monkeypatch, write_out=HALTED + DONE, write_rc=write_rc)
+    jl = FakeJlink(monkeypatch, write_out=shown + DONE, write_rc=write_rc)
     jl.blobs = blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     entry = data["entries"][0]

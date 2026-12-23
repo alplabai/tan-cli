@@ -2,6 +2,7 @@
 """tan-cli#1712: what a J-Link MRAM write session proves, from DHCSR and the transcript."""
 from __future__ import annotations
 
+import random
 import sys
 from pathlib import Path
 
@@ -141,8 +142,8 @@ def test_a_sleeping_core_that_accepts_the_halt_is_proven_halted():
 
 @pytest.mark.parametrize("stdout, kw", [
     (STOPPED_AT_HALT, {}),
-    (NOT_HALTED + END, {}),
     (CONNECT + END, {}),
+    ("J-Link>connect\nError occurred: Could not connect to the target device.\n" + END, {}),
     ("", {"started": False}),
     (OPENED, {"returncode": 139}),  # crashed before the target
 ])
@@ -174,11 +175,59 @@ def test_everything_else_is_unknown(stdout, stderr, kw):
     (STOPPED_AT_HALT, True), (NOT_HALTED + END, True), (CONNECT + END, True), (HALTED + DONE, True),
     (HALTED + DONE, False),  # after a proven halt, only the `loadbin` or a later line can fail
     ("J-Link>h\n" + END, False),  # nothing shows that the halt failed
+    (NOT_HALTED + END, False),  # J-Link went on after the failed halt
+    (STOPPED_AT_HALT.partition("ERROR:")[0] + END, False),  # V9.74's words: it goes on after them
+    ("J-Link>h\n****** Error: Failed to halt CPU.\n" + END, False),  # printed after a reset too
+    (STOPPED_AT_HALT.partition("\nScript")[0] + DONE, False),
+    ("J-Link>connect\nCortex-M55 identified.\n" + END, False),
+    (CONNECT + DONE, False),
+    ("J-Link>r\nCannot connect to target.\n" + END, False),  # not a step before the write
+    ("Reset failed.\n" + END, False),  # no command at all
 ])
 def test_nothing_needs_a_failure_that_j_link_shows(text, success):
     """`--raw` has no checks of old data."""
     verdict = _judge(text, success=success)
     assert verdict.facts["written"] == "unknown" and (verdict.problem or not success)
+
+
+def test_a_probe_that_cannot_be_opened_wrote_nothing():
+    text = "J-Link>si SWD\nConnecting to J-Link ...FAILED: Cannot connect to the probe/programmer.\n"
+    assert judge("si SWD\n" + SCRIPT, text + END, "", False).facts["written"] == "nothing"
+    assert _judge(text + END).facts["written"] == "unknown"  # not a command of this script
+
+
+OLD_CHECK = (
+    "J-Link>verifybin /t/old.bin 0x8057C000\nLoading binary file /t/old.bin\n"
+    "Reading 16384 bytes data from target memory @ 0x8057C000.\nVerify successful.\n")
+
+
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize("old_check", ["", OLD_CHECK])
+@pytest.mark.parametrize("halted", [True, False])
+@pytest.mark.parametrize("version", ["v974", "v1016"])
+def test_a_completed_write_with_lost_lines_is_never_nothing(version, halted, old_check, success):
+    """The recordings of good writes, with one to three blocks of lines removed. Without the old
+    check it is a `--raw` write; a failed halt is one after which V9.74 went on."""
+    text = (FIXTURES / f"jlink_flowd_write_m55_he_{version}.txt").read_text(encoding="utf-8")
+    name = {"v974": "v974.bin 0x80310000", "v1016": "v1016.bin 0x80300000"}[version]
+    script = SCRIPT.replace("atoc.bin 0x8057F5B0", name)
+    if old_check:
+        script = script.replace("loadbin", "verifybin /t/old.bin 0x8057C000\nloadbin", 1)
+    text = text.replace("J-Link>loadbin", old_check + "J-Link>loadbin", 1)
+    if not halted:
+        said = _recording("v974").partition("J-Link>h\n")[2].partition("J-Link>exit")[0]
+        head, _, tail = text.partition("J-Link>h\n")
+        text = f"{head}J-Link>h\n{said}J-Link>{tail.partition('00130003 ')[2].partition('J-Link>')[2]}"
+    assert judge(script, text, "", True, returncode=0).facts["halted"] is halted
+    lines, dice = text.splitlines(True), random.Random(1712)
+    for _ in range(400):
+        left = list(lines)
+        for _ in range(dice.randint(1, 3)):
+            start = dice.randrange(len(left) + 1)
+            del left[start : dice.randint(start, len(left))]
+        verdict = judge(script, "".join(left), "", success, returncode=0 if success else 1)
+        assert verdict.facts.get("written") != "nothing", "".join(left)
+        assert not verdict.old_data_changed and verdict.check_error is None
 
 
 def test_a_failure_after_a_proven_halt_is_not_blamed_on_the_halt():

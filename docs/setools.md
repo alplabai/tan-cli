@@ -260,9 +260,13 @@ good, then `done`. tan keeps the last 10 `done` folders and never deletes an `op
   `open` folder has it.
 - **J-Link may still run:** if tan was stopped during a write, its J-Link can go on. While any
   J-Link runs on the PC, the next flash with that probe stops with `flash.jlink-still-running`. tan
-  does not see a J-Link on another PC behind a wrapper. If tan cannot list the programs of the PC,
-  look yourself; when no J-Link runs, move the folder that the message names to another place, keep
-  it, and flash again.
+  does not see a J-Link on another PC behind a wrapper, nor a J-Link of the host or of another
+  container when they share the backup folder with the container that tan runs in. If tan cannot
+  list the programs of the PC, look yourself; when no J-Link runs, move the folder that the message
+  names to another place, keep it, and flash again.
+- **An interrupted flash without a probe serial number** can be of any probe. Its folder keeps the
+  mark that J-Link may still run until a later flash finds no J-Link on the PC, so every later
+  flash, also of another board, is refused while any J-Link runs on that PC.
 - **The files of that J-Link stay:** while J-Link may still run, tan does not delete the temporary
   folders with the sector files (`jlink.keptFolders`), and one line of its output names them. Delete
   them by hand when no J-Link runs. The folder with the signed package and the keys is always
@@ -277,9 +281,11 @@ good, then `done`. tan keeps the last 10 `done` folders and never deletes an `op
 
 #### After a failed write
 
-`jlink.haltBeforeWrite.written` is `nothing` only when J-Link did not exit with 0 and its output
-shows no `loadbin` and which step before it failed: the halt, or a check of the old data. Otherwise
-it is `unknown`, and tan reads the written ranges in a new J-Link session that writes nothing.
+`jlink.haltBeforeWrite.written` is `nothing` when J-Link did not start or crashed before it reached
+the chip. It is also `nothing` when J-Link did not exit with 0, its output shows no `loadbin`, and
+the last command in the output is a step before the write that J-Link shows as failed: the
+connection, the halt, or a check of the old data. Otherwise it is `unknown`, and tan reads the
+written ranges in a new J-Link session that writes nothing.
 `jlink.failedWrite.state` has the result:
 
 | `state` | Meaning | What to do |

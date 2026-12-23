@@ -16,7 +16,7 @@ from typing import Any
 
 from tan.core import dhcsr
 from tan.core.flow_d_report import SKIPPED_RESET, write_failures
-from tan.core.flow_d_sectors import PreChecks, judge_prechecks, new_data_checks
+from tan.core.flow_d_sectors import PreChecks, judge_prechecks, last_step, new_data_checks
 from tan.core.jlink_ending import session_end
 
 #: The events that decide a proof, in transcript order: an echoed command, a sign of a
@@ -28,11 +28,19 @@ _EVENT = re.compile(
 )
 _RESET_ECHO = re.compile(r"J-Link>[ \t]*r[ \t]*\r?$", re.M)
 #: What a write session prints only after its `loadbin` lines.
-_AFTER_A_LOAD = re.compile(r"J-Link>[ \t]*(?:verifybin|savebin|RSetType)\b|Verify successful", re.I)
+_AFTER_A_LOAD = re.compile(
+    r"J-Link>[ \t]*(?:verifybin|savebin|RSetType)\b|Verify successful|Flash download:", re.I)
 #: After one of these the core may run again, or J-Link may be attached to another core.
 _ENDS_A_HALT = frozenset({"connect", "h", "halt", "r", "reset", "g", "go", "exit", "q"})
 _HALTS = frozenset({"h", "halt"})
 _HALT_TROUBLE = re.compile(r"could not be halted|failed to halt|not halted|could not find core", re.I)
+#: V10.16's words when the script stops at a failed `h`. The other words of `_HALT_TROUBLE` do not
+#: count: V9.74 prints them and goes on, and both versions print them after a normal reset.
+_STOPPED_AT_HALT = re.compile(r"ERROR: Failed to halt core", re.I)
+#: No connection to the probe or to the target.
+_NO_CONNECTION = re.compile(
+    r"(?:cannot|could not) connect to (?:the )?(?:target|core|CPU|probe|J-Link)\b|"
+    r"could not open J-Link|connecting to target failed|failed to power up DAP", re.I)
 
 #: `Verdict.reset`: was the reset at the end of the session sent?
 RESET_SENT, RESET_NOT_SENT, RESET_UNKNOWN, RESET_NOT_PLANNED = (
@@ -55,8 +63,11 @@ class Verdict:
     #: Nothing was written, because the check of the old data failed for another reason: J-Link's
     #: own words, or `""`.
     check_error: str | None = None
-    #: J-Link wrote without the proof that the old data was still the same.
+    #: J-Link wrote without the proof that the old data was still the same. Also true when it is not
+    #: known whether it wrote, and a check of the old data failed.
     unchecked_write: bool = False
+    #: `unchecked_write`, and J-Link found other data there: the write put the older copy back.
+    overwrote: bool = False
 
     @property
     def jlink_reset(self) -> str:
@@ -123,23 +134,31 @@ def judge(
         problems.append("J-Link's output of the write has no end")
     problems += _missing_checks(script, checks, facts, success, bool(loads))
     if not success or problems:
-        shown = checks.stopped or not halt_sent or _halt_shown_failed(last, text[:first_load])
-        facts["written"] = "nothing" if whole and not loads and shown else "unknown"
+        stopped = end.no_target or checks.stopped or _stopped_before_the_write(script, text)
+        facts["written"] = "nothing" if whole and not loads and stopped else "unknown"
     checked = facts.get("written") == "nothing" and not halt_failed
+    unchecked = checks.passed < checks.expected and bool(
+        loads or (checks.failed and facts.get("written") == "unknown"))
     return Verdict(
         facts, "; ".join(problems) or None, halt_failed, _reset_state(script, text, whole),
         not end.ended,
         old_data_changed=checked and checks.differs,
         check_error=checks.error if checked else None,
-        unchecked_write=checks.passed < checks.expected and bool(loads))
+        unchecked_write=unchecked, overwrote=unchecked and checks.differs)
 
 
-def _halt_shown_failed(value: int | None, text: str) -> bool:
-    """After a good halt and good checks of the old data, only a `loadbin` or a later command can
-    have failed. So "nothing was written" needs a failure before it that J-Link shows."""
-    if value is None:
-        return bool(_HALT_TROUBLE.search(text))
-    return not dhcsr.proves_halt(value)
+def _stopped_before_the_write(script: str, text: str) -> bool:
+    """The last command that J-Link echoed is a step before the write, and J-Link shows that this
+    step failed: the halt, or the connection. When J-Link went on after a failure, or when a part
+    of the output is lost, a later command can have written. `PreChecks.stopped` is the same rule
+    for the checks of the old data."""
+    command, answer = last_step(text)
+    word = command.partition(" ")[0].lower()
+    if word in _HALTS:
+        return bool(_STOPPED_AT_HALT.search(answer))
+    steps = [line.partition(" ")[0].lower() for line in script.splitlines()]
+    before = steps[: steps.index("connect") + 1] if "connect" in steps else []
+    return word in before and bool(_NO_CONNECTION.search(answer))
 
 
 def _missing_checks(

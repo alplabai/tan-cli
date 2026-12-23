@@ -367,7 +367,12 @@ def scratch_left(folder: str) -> str:
         "in it: delete the folder by hand.")
 
 
-def unchecked_write() -> str:
+def unchecked_write(overwrote: bool) -> str:
+    if overwrote:
+        return (
+            " The data beside it had changed after tan had read it, and the write put the older "
+            "copy back, so changes from that moment are lost. Contact Alp Lab support with the "
+            "output of this run before you flash with this J-Link version again.")
     return (
         " J-Link did not confirm the data beside it before the write. Do not flash with this "
         "J-Link version again, and contact Alp Lab support with the output of this run.")
