@@ -160,7 +160,10 @@ def _test(
     notes = [js.retries(res), None if res.stopped else js.MAY_STILL_RUN,
              js.firmware_doubt_words(res.firmware_doubt) if res.firmware_doubt else None]
     said = " ".join(n for n in (problem or _works(runner, res, expected), *notes) if n)
-    return _warning(said, runner.transcript_path) if problem else ("pass", said, None)
+    if problem is None:
+        return "pass", said, None
+    no_id = res.ok and res.facts.dpidr is None and js.no_id(res.facts)[0] is None
+    return _warning(said, runner.transcript_path, known=not no_id)
 
 
 def _agreed(slices: Sequence[Any]) -> dict[str, Any]:
@@ -210,10 +213,12 @@ def _works(runner: jr.JlinkRunner, res: js.SessionResult, expected: str | None) 
             f"ID {facts.dpidr}{chip}{match}{volts}. The core and the console were not tested.")
 
 
-def _warning(words: str, transcript: str | None = None) -> _Verdict:
-    """`words` in terms of what `tan doctor` has: no `--jlink` option."""
+def _warning(words: str, transcript: str | None = None, known: bool = True) -> _Verdict:
+    """`words` in terms of what `tan doctor` has: no `--jlink` option. `known`: they name
+    something that the user can correct."""
     words = words.replace("--jlink", "TAN_JLINK")
-    fix = "Correct this, then test the connection alone with `tan probe identify`."
+    fix = (f"{'Correct this, then test' if known else 'Test'} the connection alone with "
+           "`tan probe identify`.")
     if transcript is not None:
         fix += f" The J-Link transcript is {transcript}."
     return "warn", words, fix

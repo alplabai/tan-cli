@@ -279,8 +279,9 @@ def test_an_id_tan_cannot_find_says_nothing_about_the_board(bench, answer):
     rc, data, issues = bench.run("identify")
     assert rc == 1 and error(issues).code == "probe.dpidr-unread"
     assert data["connection"]["cause"] is None and error(issues).message == (
-        "tan could not find the chip's ID in the output of J-Link. The J-Link transcript is "
-        f"{data['transcriptPath']}.")
+        "tan could not find the chip's ID in the output of J-Link. Run the command again. If the "
+        "result is the same, use another J-Link version and report the transcript to Alp Lab. The "
+        f"J-Link transcript is {data['transcriptPath']}.")
 
 
 @pytest.mark.parametrize("command", ["reset", "identify"])

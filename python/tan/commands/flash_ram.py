@@ -237,9 +237,9 @@ def _uart_console_build(elf_path: str) -> bool:
 
 def empty_console_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     """The `flash.ram-console-empty` text when the RAM console was read and holds no text
-    (tan-cli#1683), else `None`."""
+    (tan-cli#1683), else `None`. After a core that stopped the run fails for that (`_stopped`)."""
     text = (report.get("ramConsole") or {}).get("text")
-    if text is None or text.strip():
+    if text is None or text.strip() or report["ram"].get("coreAfterStart") in CORE_WORDS:
         return None
     message = (
         f"{entry_id}: --ram-console read {CONSOLE_SYMBOL} but it holds no text, so this run "
@@ -284,20 +284,24 @@ def _stopped(sessions: RamSessions, console: tuple[int, int] | None) -> str | No
     """Why the run fails when the core stopped right after the start, else `None`. The RAM
     console is read as a help only: a stopped image leaves the text of the previous one there,
     so it gives no result."""
-    core = sessions.report["ram"].get("coreAfterStart")
-    asked = sessions.report["ramConsole"]["requested"]
+    core, found = sessions.report["ram"].get("coreAfterStart"), sessions.report["ramConsole"]
+    asked = found["requested"]
     if core != "locked-up" and not (core == "halted" and asked):
         return None
-    read = None
+    read, text = None, ""
     if asked and console is not None:
         read = _read_console(sessions, console, 0.0)[0] is None
         for key in ("result", "resultLine"):
-            sessions.report["ramConsole"].pop(key, None)
+            found.pop(key, None)
+        text = (found.get("text") or "").strip()
     unread = " The RAM console could not be read." if read is False else ""
     if core == "locked-up":
-        old = " The text in the RAM console can be from the previous image." if read else ""
-        return f"{LOCKED_UP}{old}{unread}"
+        said = unread if not read else (
+            " The text in the RAM console can be from the previous image." if text else
+            " The RAM console is empty.")
+        return f"{LOCKED_UP}{said}"
     why = ("and the image has no RAM console to read" if console is None else
+           "and the RAM console is empty" if read and not text else
            "so tan cannot tell whether the console text is from this image")
     return ("The image was started, but the core stopped right after the start, "
             f"{why}. {_HALTED_ADVICE}{unread}")

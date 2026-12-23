@@ -1834,6 +1834,20 @@ def test_a_core_that_locks_up_is_the_error_whatever_the_console_does(
     assert data["entries"][0]["message"].endswith(LOCKED_UP + tail)
 
 
+@pytest.mark.parametrize("dhcsr,words", [
+    ("05190001", f"{LOCKED_UP} The RAM console is empty."),
+    ("01130003", "The image was started, but the core stopped right after the start, and the RAM "
+                 f"console is empty.{HALTED_ADVICE}")])
+def test_an_empty_console_of_a_stopped_image_is_no_old_text(tmp_path, monkeypatch, dhcsr, words):
+    """No text can be from the previous image then, and a longer --wait would not help."""
+    _setup(tmp_path, monkeypatch)
+    _after_go(monkeypatch, dhcsr, console=b"")
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 1 and data["entries"][0]["message"].endswith(words)
+    assert _codes(issues)[0] == "flash.ram-failed"
+    assert "flash.ram-console-empty" not in _codes(issues)
+
+
 def test_a_core_that_was_reset_after_go_is_no_proven_start(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     jl = _after_go(monkeypatch, "02110001")

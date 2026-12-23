@@ -20,12 +20,11 @@ The test is strict, so that a crash it cannot place is never called harmless:
   emulator (`S/N:`, `Firmware:`, `Hardware version:`, `J-Link uptime`, `Connecting to
   J-Link ...O.K.`, `License(s):`, `USB speed mode:`, `VTref=`).
 
-The emulator is opened by `SelectEmuBySN`, which tan sends only when a J-Link serial is
-selected (`flash_args.jlink_serial`, `--probe-serial`, or the serial `--probe-usb-path`
-resolved to). Without one, J-Link opens the emulator on the first command that needs it,
-`si SWD`; the same crash then follows an echoed `si SWD`, is placed after the target,
-and is not retried -- except in a session that only reads the SW-DP ID, which runs again
-after any crash.
+The emulator is opened by `SelectEmuBySN`. The runner normally sends it: with the serial that
+was selected, else with that of the one probe its check found. In a session without it,
+J-Link opens the emulator on the first command that needs it, `si SWD`; the same crash
+then follows an echoed `si SWD`, is placed after the target, and is not retried -- except
+in a session that only reads the SW-DP ID, which runs again after any crash.
 
 Known limit: stdout that was lost exactly at a line boundary, right after a complete
 emulator-open line, looks the same as the bench crash and is still placed before the

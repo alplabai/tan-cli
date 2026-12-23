@@ -107,7 +107,7 @@ def test_an_id_tan_cannot_find_says_nothing_about_the_board(tmp_path, monkeypatc
     message = data["entries"][0]["message"]
     assert rc == 1 and jl.order == ["list", "preflight"]
     assert data["connection"]["cause"] is None
-    assert "tan could not find the chip's ID in the output of J-Link." in message
+    assert "tan could not find the chip's ID in the output of J-Link. Run the command" in message
     assert data["connection"]["transcriptPath"] in message and "cable" not in message
 
 

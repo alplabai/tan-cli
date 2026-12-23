@@ -209,8 +209,11 @@ def test_an_id_tan_cannot_find_says_nothing_about_the_board(bench):
     """SYNTHETIC: a newer J-Link words the answer differently."""
     bench.answers = [Spawned(f"S/N: 000000000\nDP[0]: 4C013477\n{DONE}", returncode=0)]
     status, detail, fix = bench.verdict()
-    assert status == "warn" and "The J-Link transcript is " in fix
-    assert detail == "tan could not find the chip's ID in the output of J-Link."
+    assert status == "warn" and fix.startswith(
+        "Test the connection alone with `tan probe identify`. The J-Link transcript is ")
+    assert detail == (
+        "tan could not find the chip's ID in the output of J-Link. Run the command again. If the "
+        "result is the same, use another J-Link version and report the transcript to Alp Lab.")
 
 
 def test_a_wrapper_that_stops_without_a_probe_on_usb(bench):

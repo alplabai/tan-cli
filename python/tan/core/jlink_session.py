@@ -528,7 +528,9 @@ def no_id(facts: JlinkFacts, transcript: str | None = None) -> tuple[Cause | Non
         return Cause.NO_TARGET_POWER, no_power(facts)
     if not facts.dp_read_failed:
         where = f" The J-Link transcript is {transcript}." if transcript else ""
-        return None, f"tan could not find the chip's ID in the output of J-Link.{where}"
+        return None, ("tan could not find the chip's ID in the output of J-Link. Run the command "
+                      "again. If the result is the same, use another J-Link version and report "
+                      f"the transcript to Alp Lab.{where}")
     volts = "" if facts.volts is None else (
         f" J-Link measured a target voltage of {facts.volts:.1f} V, but that does not prove that "
         "a board is connected or switched on.")
