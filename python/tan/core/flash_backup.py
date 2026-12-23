@@ -1,0 +1,496 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The store for the old bytes of partly covered flash sectors, and the lock per probe
+(tan-cli#1712). Nothing calls this module yet.
+
+One folder per write, `<UTC time>-<entry>/`, holds `<ADDRESS>.bin` per edge sector and
+`manifest.json`. It is written under a hidden temporary name, flushed to disk and renamed, so a
+crash leaves no record or a complete `open` one. Hidden names (`.tmp-*`, `.del-*`, `.locks`) are
+never records.
+
+A write without edge sectors can have a record too (a manifest only), because the mark "J-Link
+may still run" needs a place.
+"""
+from __future__ import annotations
+
+import contextlib
+import errno
+import hashlib
+import json
+import ntpath
+import os
+import posixpath
+import re
+import shutil
+import stat
+import time
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from tan.core.atomic_write import atomic_write_bytes
+from tan.core.dir_removal import is_link, remove_dir
+from tan.core.file_lock import exclusive_lock
+from tan.core.flash_plan import FlashPlanError
+from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
+from tan.core.sector_pad import Region, build_sector_image, edge_sectors
+
+FORMAT_VERSION = 1
+MANIFEST = "manifest.json"
+OPEN = "open"
+DONE = "done"
+KEEP_DONE = 10
+
+_TMP = ".tmp-"
+_DELETED = ".del-"
+_LOCKS = ".locks"
+#: Room for the manifest, the folder and whole disk blocks, on top of the sectors.
+_SPARE_BYTES = 1 << 20
+#: A POSIX system that cannot `fsync` a folder (or a parent we may not read) says one of these.
+_NO_DIR_FSYNC = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EACCES, errno.EBADF}
+
+
+class StoreError(FlashPlanError):
+    """The store cannot be used, so the old bytes are not safe and nothing may be written."""
+
+
+@dataclass(frozen=True)
+class SavedImage:
+    """An image of the write. `written_sha256` is over its planned whole sectors."""
+
+    region: Region
+    written_sha256: str
+
+
+@dataclass(frozen=True)
+class SavedSector:
+    """One edge sector: its old bytes, and the SHA-256 of what was planned there."""
+
+    address: int
+    old: bytes
+    planned_sha256: str
+
+
+@dataclass(frozen=True)
+class Record:
+    """One complete record. The chip and the probe are information only, never an identity."""
+
+    path: Path
+    entry: str
+    created: str
+    state: str
+    jlink_may_run: bool
+    chip_id: str | None
+    probe_serial: str | None
+    usb_path: str | None
+    images: tuple[SavedImage, ...]
+    sectors: tuple[SavedSector, ...]
+
+
+@dataclass(frozen=True)
+class Damaged:
+    """A folder in the store that is not a valid record. It is reported, not used or deleted."""
+
+    path: Path
+    reason: str
+
+
+# ── where, and whether it can be used ───────────────────────────────────────
+
+
+def default_store(env: Mapping[str, str], windows: bool = os.name == "nt") -> Path:
+    """`%LOCALAPPDATA%\\tan\\flash-backups`, or `${XDG_STATE_HOME:-~/.local/state}/tan/...`. A
+    relative value is ignored, as the XDG rules say."""
+    given = env.get("LOCALAPPDATA" if windows else "XDG_STATE_HOME", "")
+    if (ntpath if windows else posixpath).isabs(given):
+        return Path(given) / "tan" / "flash-backups"
+    try:
+        home = Path.home()
+    except RuntimeError as err:
+        raise StoreError(f"there is no folder for the flash backups: {err}") from None
+    state = home / "AppData" / "Local" if windows else home / ".local" / "state"
+    return state / "tan" / "flash-backups"
+
+
+def prepare_store(store: Path, needed_bytes: int) -> None:
+    """Create the store and prove that `needed_bytes` can be written there. Call it before the
+    board is touched."""
+    try:
+        _make_private_dirs(store)
+        probe = store / f"{_TMP}{uuid.uuid4().hex}"
+        try:
+            _write_file(probe, b"tan")
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(probe)
+        free = shutil.disk_usage(store).free
+    except OSError as err:
+        raise StoreError(f"cannot write to the flash backup folder {store}: {err}") from err
+    if free < needed_bytes + _SPARE_BYTES:
+        raise StoreError(
+            f"not enough disk space for the flash backup in {store}: "
+            f"{needed_bytes + _SPARE_BYTES} bytes are needed, {free} are free"
+        )
+
+
+# ── save ────────────────────────────────────────────────────────────────────
+
+
+def save_record(
+    store: Path,
+    entry: str,
+    images: Sequence[tuple[Region, bytes]],
+    old: Mapping[int, bytes],
+    *,
+    chip_id: str | None = None,
+    probe_serial: str | None = None,
+    usb_path: str | None = None,
+    now: datetime | None = None,
+) -> Record:
+    """Save the `old` edge sectors (by base address) of a write as an `open` record. When this
+    returns, the record is on disk."""
+    saved_images, sectors = _planned(images, old)
+    prepare_store(store, len(sectors) * SECTOR_BYTES)
+    record = Record(
+        path=store,
+        entry=entry,
+        created=(now or datetime.now(UTC)).astimezone(UTC).strftime("%Y%m%dT%H%M%S.%fZ"),
+        state=OPEN,
+        jlink_may_run=False,
+        chip_id=chip_id,
+        probe_serial=probe_serial,
+        usb_path=usb_path,
+        images=saved_images,
+        sectors=sectors,
+    )
+    tmp = store / f"{_TMP}{uuid.uuid4().hex}"
+    try:
+        os.mkdir(tmp, 0o700)
+        for sector in record.sectors:
+            _write_file(tmp / _sector_file(sector.address), sector.old)
+        _write_file(tmp / MANIFEST, _manifest_bytes(record))
+        _sync_dir(tmp)
+        path = _rename_to_free_name(tmp, store, f"{record.created}-{_safe_name(entry)}")
+        _sync_dir(store)
+    except OSError as err:
+        with contextlib.suppress(OSError):
+            remove_dir(str(tmp))
+        raise StoreError(f"cannot save the flash backup in {store}: {err}") from err
+    return replace(record, path=path)
+
+
+def _planned(
+    images: Sequence[tuple[Region, bytes]], old: Mapping[int, bytes]
+) -> tuple[tuple[SavedImage, ...], tuple[SavedSector, ...]]:
+    """What the record says about the write, computed here from the same bytes that are saved."""
+    edge_sectors([region for region, _ in images])  # refuses images that share a sector
+    saved_images = []
+    sectors = []
+    for region, data in images:
+        image = build_sector_image(region, data, old)
+        saved_images.append(SavedImage(region, _sha256(image.data)))
+        for base in edge_sectors([region]):
+            at = base - image.address
+            sectors.append(
+                SavedSector(base, bytes(old[base]), _sha256(image.data[at : at + SECTOR_BYTES]))
+            )
+    return tuple(saved_images), tuple(sorted(sectors, key=lambda s: s.address))
+
+
+# ── change ──────────────────────────────────────────────────────────────────
+
+
+def set_jlink_may_run(record: Record, may_run: bool) -> Record:
+    """Set or clear the mark "J-Link may still run"."""
+    return _change(record, jlink_may_run=may_run)
+
+
+def mark_done(record: Record) -> Record:
+    """Close a record after a good compare, then remove old `done` records. A removal that fails
+    is left for the next run. Refused while the mark "J-Link may still run" is set."""
+    done = _change(record, state=DONE)
+    with contextlib.suppress(StoreError):
+        prune_done(done.path.parent, keep=done.path)
+    return done
+
+
+def _change(record: Record, **changes: Any) -> Record:
+    current = load_record(record.path)
+    if isinstance(current, Damaged):
+        raise StoreError(f"the flash backup {current.path} is damaged: {current.reason}")
+    if changes.get("state") == DONE and current.jlink_may_run:
+        raise StoreError(f"the flash backup {current.path} says that J-Link may still run")
+    changed = replace(current, **changes)
+    try:
+        _retry(lambda: atomic_write_bytes(str(record.path / MANIFEST), _manifest_bytes(changed)))
+    except OSError as err:
+        raise StoreError(f"cannot update the flash backup {record.path}: {err}") from err
+    return changed
+
+
+def prune_done(store: Path, keep: Path | None = None) -> None:
+    """Delete all but the newest `KEEP_DONE` `done` records. `keep` always stays, even when a
+    wrong clock makes it look old. `open` and damaged records are never deleted."""
+    records, _ = read_store(store)
+    done = [r.path for r in records if r.state == DONE and r.path != keep]
+    for path in done[: max(0, len(done) - KEEP_DONE + (keep is not None))]:
+        # Renamed first: a crash in the middle must not leave a damaged record.
+        with contextlib.suppress(OSError):
+            os.rename(path, store / f"{_DELETED}{uuid.uuid4().hex}")
+    with contextlib.suppress(OSError):
+        for name in os.listdir(store):
+            if name.startswith(_DELETED):
+                with contextlib.suppress(OSError):
+                    remove_dir(str(store / name))
+
+
+# ── read back ───────────────────────────────────────────────────────────────
+
+
+def read_store(store: Path) -> tuple[list[Record], list[Damaged]]:
+    """Every record, oldest first, and every damaged one. A store that does not exist is
+    empty."""
+    try:
+        names = sorted(os.listdir(store))
+    except FileNotFoundError:
+        return [], []
+    except OSError as err:
+        raise StoreError(f"cannot read the flash backup folder {store}: {err}") from err
+    records: list[Record] = []
+    damaged: list[Damaged] = []
+    for name in names:
+        path = store / name
+        if name.startswith(".") or not (os.path.isdir(path) or is_link(str(path))):
+            continue
+        found = load_record(path)
+        if isinstance(found, Record):
+            records.append(found)
+        elif os.path.lexists(path):  # another tan may have removed it in the meantime
+            damaged.append(found)
+    return records, damaged
+
+
+def load_record(path: Path) -> Record | Damaged:
+    """Read one record strictly: anything unexpected makes it `Damaged`."""
+    if is_link(str(path)):
+        return Damaged(path, "it is a link, not a folder")
+    try:
+        return _parse(path, json.loads((path / MANIFEST).read_bytes()))
+    except OSError as err:
+        return Damaged(path, f"cannot read it: {err}")
+    except KeyError as err:
+        return Damaged(path, f"the manifest has no {err}")
+    except (ValueError, TypeError, RecursionError, FlashPlanError) as err:
+        return Damaged(path, f"the manifest is not valid: {err}")
+
+
+def _parse(path: Path, raw: Any) -> Record:
+    if type(raw) is not dict:
+        raise ValueError("it is not an object")
+    version = raw["formatVersion"]
+    if type(version) is not int or version != FORMAT_VERSION:
+        raise ValueError(f"unknown format version {version!r}")
+    if raw["sectorBytes"] != SECTOR_BYTES:
+        raise ValueError(f"unknown sector size {raw['sectorBytes']!r}")
+    if raw["state"] not in (OPEN, DONE):
+        raise ValueError(f"unknown state {raw['state']!r}")
+    images = tuple(
+        SavedImage(
+            Region(_typed(i, "name", str), _address(i), _typed(i, "size", int)),
+            _digest(i, "writtenSha256"),
+        )
+        for i in _typed(raw, "images", list)
+    )
+    sectors = tuple(_parse_sector(path, s) for s in _typed(raw, "sectors", list))
+    if [s.address for s in sectors] != edge_sectors([i.region for i in images]):
+        raise ValueError("the saved sectors do not belong to the images")
+    return Record(
+        path=path,
+        entry=_typed(raw, "entry", str),
+        created=_typed(raw, "created", str),
+        state=raw["state"],
+        jlink_may_run=_typed(raw, "jlinkMayRun", bool),
+        chip_id=_text_or_none(raw, "chipId"),
+        probe_serial=_text_or_none(raw, "probeSerial"),
+        usb_path=_text_or_none(raw, "usbPath"),
+        images=images,
+        sectors=sectors,
+    )
+
+
+def _parse_sector(path: Path, raw: Any) -> SavedSector:
+    address = _address(raw)
+    if address % SECTOR_BYTES:
+        raise ValueError(f"{hex_addr(address)} is not on a sector boundary")
+    # The name is derived, so a manifest cannot point outside its folder.
+    if _typed(raw, "file", str) != _sector_file(address):
+        raise ValueError(f"the file name of the sector {hex_addr(address)} is wrong")
+    if raw["size"] != SECTOR_BYTES:
+        raise ValueError(f"the size of the sector {hex_addr(address)} is wrong")
+    old = (path / _sector_file(address)).read_bytes()
+    if len(old) != SECTOR_BYTES or _sha256(old) != _digest(raw, "oldSha256"):
+        raise ValueError(f"the checksum of the sector {hex_addr(address)} is wrong")
+    return SavedSector(address, old, _digest(raw, "plannedSha256"))
+
+
+def _typed(raw: Any, key: str, kind: type) -> Any:
+    value = raw[key]
+    if type(value) is not kind:
+        raise ValueError(f"{key} is {value!r}")
+    return value
+
+
+def _text_or_none(raw: dict[str, Any], key: str) -> str | None:
+    return None if raw[key] is None else _typed(raw, key, str)
+
+
+def _address(raw: Any) -> int:
+    text = _typed(raw, "address", str)
+    if not re.fullmatch(r"0x[0-9A-F]{8}", text):
+        raise ValueError(f"address is {text!r}")
+    return int(text, 16)
+
+
+def _digest(raw: Any, key: str) -> str:
+    text = _typed(raw, key, str)
+    if not re.fullmatch(r"[0-9a-f]{64}", text):
+        raise ValueError(f"{key} is {text!r}")
+    return text
+
+
+def _manifest_bytes(record: Record) -> bytes:
+    manifest = {
+        "formatVersion": FORMAT_VERSION,
+        "entry": record.entry,
+        "created": record.created,
+        "state": record.state,
+        "jlinkMayRun": record.jlink_may_run,
+        "chipId": record.chip_id,
+        "probeSerial": record.probe_serial,
+        "usbPath": record.usb_path,
+        "sectorBytes": SECTOR_BYTES,
+        "images": [
+            {
+                "name": i.region.name,
+                "address": hex_addr(i.region.address),
+                "size": i.region.size,
+                "writtenSha256": i.written_sha256,
+            }
+            for i in record.images
+        ],
+        "sectors": [
+            {
+                "address": hex_addr(s.address),
+                "size": SECTOR_BYTES,
+                "file": _sector_file(s.address),
+                "oldSha256": _sha256(s.old),
+                "plannedSha256": s.planned_sha256,
+            }
+            for s in record.sectors
+        ],
+    }
+    return (json.dumps(manifest, indent=2) + "\n").encode("ascii")
+
+
+# ── the lock ────────────────────────────────────────────────────────────────
+
+
+@contextlib.contextmanager
+def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterator[bool]:
+    """Hold the lock of one probe, from the read of the old sectors to the compare. Yields
+    `False` when another tan holds it. Give everything that is known about the probe: a run that
+    knows only the serial and one that knows both do not exclude each other."""
+    key = [(serial or "").strip(), (usb_path or "").strip()]
+    if not any(key):
+        raise StoreError("the probe has no serial number and no USB path, so it cannot be locked")
+    path = store / _LOCKS / f"{_sha256(json.dumps(key).encode('ascii'))[:32]}.lock"
+    try:
+        _make_private_dirs(path.parent)
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+        lock = exclusive_lock(path)
+        held = lock.__enter__()
+    except OSError as err:
+        raise StoreError(f"cannot open the probe lock {path}: {err}") from err
+    try:
+        yield held
+    finally:
+        lock.__exit__(None, None, None)
+
+
+# ── files ───────────────────────────────────────────────────────────────────
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sector_file(address: int) -> str:
+    return f"{address:08X}.bin"
+
+
+def _safe_name(entry: str) -> str:
+    """`entry` as a part of a folder name: no separator, dot, colon or control character."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", entry)[:40] or "entry"
+
+
+def _make_private_dirs(path: Path) -> None:
+    """Create `path` and its missing parents, each `0700` and flushed; narrow `path` itself."""
+    missing = []
+    current = path
+    while not current.exists() and current != current.parent:
+        missing.append(current)
+        current = current.parent
+    for folder in reversed(missing):
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(folder, 0o700)
+        _sync_dir(folder.parent)
+    if os.name != "nt" and stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+        os.chmod(path, 0o700)
+
+
+def _write_file(path: Path, data: bytes) -> None:
+    """Create `path` (`0600`) and flush it to disk."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _sync_dir(path: Path) -> None:
+    """Flush the names in a folder. Windows has no such call."""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as err:
+        if err.errno not in _NO_DIR_FSYNC:
+            raise
+
+
+def _rename_to_free_name(tmp: Path, store: Path, name: str) -> Path:
+    """Rename `tmp` to `name`, or to `name-2`, ... when that is taken. A record is never empty,
+    so no system replaces an existing one."""
+    for number in range(1, 100):
+        path = store / (name if number == 1 else f"{name}-{number}")
+        if not os.path.lexists(path):
+            _retry(lambda: os.rename(tmp, path))
+            return path
+    raise FileExistsError(errno.EEXIST, "too many flash backups with this name", str(store / name))
+
+
+def _retry(action: Callable[[], None]) -> None:
+    """On Windows, a virus scanner can hold a new file for a moment."""
+    for attempt in range(1, 6):
+        try:
+            return action()
+        except PermissionError:
+            if os.name != "nt" or attempt == 5:
+                raise
+            time.sleep(0.1 * attempt)
