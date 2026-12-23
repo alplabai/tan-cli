@@ -18,6 +18,7 @@ from tan.core.jlink_probe import (
     resolve_probe_selection,
     snapshot_drift,
     parse_handshakes,
+    urb_count,
     verify_listing,
 )
 
@@ -39,6 +40,15 @@ def test_canonical_serial_ignores_leading_zeros_and_whitespace():
     assert canon_serial(" 000603000869\n") == "603000869"
     assert canon_serial("0") == canon_serial("000") == "0"
     assert canon_serial("ab12") == "ab12"
+
+
+def test_the_usb_traffic_of_one_probe(tmp_path):
+    (tmp_path / "3-4.2").mkdir()
+    (tmp_path / "3-4.2" / "urbnum").write_text("186748\n", encoding="utf-8")
+    assert urb_count("3-4.2", root=str(tmp_path)) == 186748
+    assert urb_count("3-4.1", root=str(tmp_path)) is None  # gone, or no Linux
+    (tmp_path / "3-4.2" / "urbnum").write_text("", encoding="utf-8")
+    assert urb_count("3-4.2", root=str(tmp_path)) is None
 
 
 def test_usb_path_with_unique_serial_selects_that_serial():

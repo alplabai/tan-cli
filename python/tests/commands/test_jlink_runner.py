@@ -153,7 +153,7 @@ def test_a_hang_without_a_sign_of_the_target_is_ended_early(tmp_path, monkeypatc
     res = _runner(tmp_path).run(job)
     assert _outcomes(res, "w") == [Outcome.HUNG] and res.cause is Cause.JLINK_HUNG
     assert "J-Link V9.74 hung and tan stopped it after 75 s." in res.message()
-    assert [s.watch and s.watch.limit_s for s in stub.sent] == [None, 75.0]
+    assert stub.sent[1].watch.limit_s == 75.0 and stub.sent[1].watch.idle_s >= 5.0
     assert stub.sent[1].timeout == job.limit_s  # when it shows the target, its own limit stays
 
 
@@ -161,7 +161,7 @@ def test_a_hang_without_a_sign_of_the_target_is_ended_early(tmp_path, monkeypatc
 def test_a_write_and_a_pulse_are_not_watched(tmp_path, monkeypatch, kind):
     stub = Stub(monkeypatch, [OK])
     _runner(tmp_path).run(_write(kind))
-    assert [s.watch for s in stub.sent] == [None, None]
+    assert stub.sent[-1].watch is None
 
 
 def test_nothing_is_repeated_after_a_connect_under_reset(tmp_path, monkeypatch):

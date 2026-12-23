@@ -31,28 +31,38 @@ print("VTref=1.780V\\nRead DP register 0 = 0x4C013477\\nScript processing comple
 """
 
 
-def test_a_hang_after_the_serial_number_is_stopped_and_repeated_once(env, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("urbs,outcome,said", [
+    (None, "timed-out", ["timed out in the dpidr session",
+                         "(2 tries in all); tan stopped J-Link after its time limit"]),
+    (7, "hung-before-target", ["hung before it reached the board in the dpidr session",
+                               "(2 tries in all); tan stopped J-Link after 75 s"]),
+])
+def test_a_hang_after_the_serial_number_is_stopped_and_repeated_once(
+        env, monkeypatch, urbs, outcome, said):  # noqa: F811
     marker, waits, hung, real = env / "hung", [], [], jlink_process._Run._exited
+    limits = []
 
     def exited(run, limit_s):
         """The time limit is over as soon as the program hangs, however slow this computer is."""
-        assert limit_s == 75.0
+        limits.append(limit_s)
         while not real(run, 0.05):
-            if marker.exists() and not hung:
-                hung.append(run.proc.pid)
+            said_all = marker.exists() and "S/N: " in run.output.texts()[0]
+            if said_all and hung in ([], [run.proc.pid]):
+                hung[:] = [run.proc.pid]
                 return False
         return True
 
+    monkeypatch.setattr(jlink_runner, "urb_count", lambda _path: urbs)
     (env / "tools" / "JLinkExe").write_text(PROGRAM.format(marker=str(marker)), encoding="utf-8")
     monkeypatch.setattr(jlink_process._Run, "_exited", exited)
     monkeypatch.setattr(jlink_runner, "_sleep", waits.append)
     rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env))
     assert rc == 0 and data["identity"]["dpidr"] == "0x4C013477", issues
     assert codes(issues) == ["probe.jlink-retried", "probe.core-not-checked"]
-    assert "timed out in the dpidr session" in issues[0].message
-    assert "(2 tries in all); tan stopped J-Link after its time limit" in issues[0].message
+    assert all(words in issues[0].message for words in said), issues[0].message
     assert [(a["outcome"], a["returncode"]) for a in data["connection"]["attempts"]] == [
-        ("ok", 0), ("timed-out", -1), ("ok", 0), ("ok", 0)]
+        ("ok", 0), (outcome, -1), ("ok", 0), ("ok", 0)]
+    assert limits[:3] == [70.0, 70.0, 5.0]  # the listing, then the session and its second look
     # the pause, then the probe was watched until it had been on USB for 3 s
     assert waits == [js.RETRY_DELAY_S] + [js.RECOVERY_POLL_S] * (js.STABLE_POLLS - 1)
     with pytest.raises(ProcessLookupError):  # tan started it, so tan has collected it

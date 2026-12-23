@@ -154,10 +154,15 @@ def _speaks(tmp_path, monkeypatch, text, *, seconds):
     return [sys.executable, str(program)]
 
 
-def test_a_hang_before_the_target_does_not_wait_for_the_time_limit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("counts,idle", [
+    ([7, 7], True), ([7, 8], False), ([None, None], False), ([7, None], False)])
+def test_a_hang_before_the_target_does_not_wait_for_the_time_limit(
+        tmp_path, monkeypatch, counts, idle):
     argv = _speaks(tmp_path, monkeypatch, PRE_TARGET_CRASH, seconds=120)
     start = time.monotonic()
-    out = jp.run_process(argv, sys.executable, 100, watch=jp.HangWatch(0.3))
+    out = jp.run_process(argv, sys.executable, 100, watch=jp.HangWatch(
+        0.3, lambda: counts.pop(0), idle_s=0.1))
+    assert out.idle is idle and len(counts) < 2
     assert out.hung and out.timed_out and out.killed and out.stopped and not out.success
     assert time.monotonic() - start < 60 and out.stdout == PRE_TARGET_CRASH
     assert "no sign of the target" in out.stderr
@@ -169,13 +174,30 @@ def test_a_hang_before_the_target_does_not_wait_for_the_time_limit(tmp_path, mon
     "jlink-run: waiting for the probe\n"])
 def test_a_session_that_may_be_at_work_keeps_its_time_limit(tmp_path, monkeypatch, text):
     argv = _speaks(tmp_path, monkeypatch, text, seconds=120)
-    out = jp.run_process(argv, sys.executable, 1, watch=jp.HangWatch(0.3))
+    out = jp.run_process(argv, sys.executable, 1, watch=jp.HangWatch(0.3, lambda: 7, idle_s=0.1))
     assert out.timed_out and not out.hung and "timed out after 1s" in out.stderr
+
+
+@pytest.mark.parametrize("text,count,hung", [
+    (PRE_TARGET_CRASH, 7, True), (PRE_TARGET_CRASH, None, False),
+    (PRE_TARGET_CRASH + "License(s): RDI,Fl", 7, False)])
+def test_an_id_session_hung_only_when_that_is_proven(tmp_path, monkeypatch, text, count, hung):
+    """Its time limit is the same number, so without the proof it just timed out."""
+    argv = _speaks(tmp_path, monkeypatch, text, seconds=120)
+    out = jp.run_process(argv, sys.executable, 0.3, watch=jp.HangWatch(
+        0.3, lambda: count, only_proven=True, idle_s=0.1))
+    assert out.timed_out and out.hung is hung and out.idle is hung
+
+
+def test_a_session_that_ends_during_the_second_look_is_no_hang(tmp_path, monkeypatch):
+    argv = _speaks(tmp_path, monkeypatch, PRE_TARGET_CRASH, seconds=1)
+    out = jp.run_process(argv, sys.executable, 100, watch=jp.HangWatch(60, lambda: 7, idle_s=59.9))
+    assert out.success and not out.hung
 
 
 def test_a_slow_session_that_ends_is_no_hang(tmp_path, monkeypatch):
     argv = _speaks(tmp_path, monkeypatch, CONNECTED_BANNER, seconds=1)
-    out = jp.run_process(argv, sys.executable, 60, watch=jp.HangWatch(0.1))
+    out = jp.run_process(argv, sys.executable, 60, watch=jp.HangWatch(0.1, lambda: 7, idle_s=0.05))
     assert out.success and not out.hung
 
 

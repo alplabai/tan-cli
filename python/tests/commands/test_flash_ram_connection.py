@@ -4,6 +4,7 @@ load must prove, and what is never repeated. No hardware: `FakeJlink` answers.""
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 
 import pytest
 
@@ -153,12 +154,39 @@ def test_a_load_that_hangs_is_reported_and_not_repeated(tmp_path, monkeypatch):
     assert "did not finish within 900 s" in data["entries"][0]["message"]
 
 
+HUNG = Spawned(PRE_TARGET_CRASH.replace("600000000", SERIAL.lstrip("0")), timed_out=True,
+               hung=True, killed=True)
+
+
+@pytest.mark.parametrize("kind,session", [
+    ("check", "coreCheck"), ("load", "load"), ("read", "consoleRead")])
+def test_a_hang_before_the_target_is_repeated_and_told(tmp_path, monkeypatch, kind, session):
+    _setup(tmp_path, monkeypatch)
+    jl, answers = FakeJlink(monkeypatch), [replace(HUNG, idle=True)]
+
+    def spawn(argv, script, *a, **kw):
+        stock = jl._spawn(argv, script, *a, **kw)
+        return answers.pop() if answers and jl.kind(script) == kind else stock
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 0, (data, issues)
+    jlink = data["entries"][0]["jlink"]
+    assert [jl.kind(s) for s in jl.scripts].count(kind) == 2
+    assert jlink["retriedSessions"] == [session] and "preTargetCrashRetries" not in jlink
+    assert jlink["preTargetHangRetries"] == [
+        {"session": session, "attempt": 1, "jlinkVersion": "V9.74"}]
+    assert "hung-before-target" in [a["outcome"] for a in data["connection"]["attempts"]]
+    [note] = [i for i in issues if i.code == "flash.ram-session-retried"]
+    assert (f"J-Link V9.74 hung in {session} before it reached the board, so the failed attempt "
+            "loaded and read nothing; tan stopped it, so the board may have been reset; update the "
+            "J-Link software") in note.message
+
+
 def test_a_load_ended_early_says_to_reset_the_board(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch)
-    _loads_answer(monkeypatch, jl, Spawned(
-        stdout=PRE_TARGET_CRASH.replace("600000000", SERIAL.lstrip("0")), timed_out=True,
-        hung=True, killed=True))
+    _loads_answer(monkeypatch, jl, HUNG)
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
     assert jl.order.count("load") == 1 and data["connection"]["cause"] == "jlink-hung"

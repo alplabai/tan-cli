@@ -14,11 +14,11 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from tan.commands import jlink_proc_tree as pt
 from tan.core import jlink_session as js
-from tan.core.jlink_crash import no_sign_of_the_target
+from tan.core.jlink_crash import no_sign_of_the_target, touched_no_target
 from tan.core.subprocess_env import spawn_env
 
 #: Seconds the rest of the process tree gets to end after its first process has, then after
@@ -47,6 +47,8 @@ class Spawned:
     killed: bool = False
     #: tan ended it before its time limit, because it showed no sign of the target (`HangWatch`)
     hung: bool = False
+    #: and until then nothing used the probe on USB
+    idle: bool = False
     #: the system's reason when J-Link was not started
     error: str | None = None
     limit_s: float = 0.0
@@ -63,9 +65,17 @@ class Spawned:
 @dataclass(frozen=True)
 class HangWatch:
     """End a session after `limit_s` when its output shows no sign of the target by then
-    (`jlink_crash.no_sign_of_the_target`). Only for a session that may be ended."""
+    (`jlink_crash.no_sign_of_the_target`). Only for a session that may be ended.
+
+    `traffic` counts the USB transfers of the probe, `None` when the system does not tell. The
+    same number `idle_s` apart shows that J-Link did nothing with the probe, and with an output
+    that ends while the probe is opened (`touched_no_target`) that is the proof of a hang before
+    the target. `only_proven`: without the proof the session goes on to its time limit."""
 
     limit_s: float
+    traffic: Callable[[], int | None]
+    only_proven: bool = False
+    idle_s: float = js.IDLE_S
 
 
 def _not_started(reason: str) -> Spawned:
@@ -229,24 +239,29 @@ class _Run:
 
     def wait(self, timeout: float, watch: HangWatch | None = None) -> Spawned:
         left = timeout
-        if watch is not None and watch.limit_s < timeout:
-            if self._exited(watch.limit_s):
+        if watch is not None and watch.limit_s <= timeout:
+            if self._exited(watch.limit_s - watch.idle_s):
                 return self.result(self._settle())
-            if no_sign_of_the_target(*self.output.texts()):
-                return self._end(
-                    f"no sign of the target after {watch.limit_s:.0f}s, so it", hung=True)
+            before = watch.traffic()
+            if self._exited(watch.idle_s):
+                return self.result(self._settle())
+            idle, texts = before is not None and before == watch.traffic(), self.output.texts()
+            proven = idle and touched_no_target(*texts)
+            if proven or (not watch.only_proven and no_sign_of_the_target(*texts)):
+                return self._end(f"no sign of the target after {watch.limit_s:.0f}s, so it",
+                                 hung=True, idle=idle)
             left -= watch.limit_s
         if not self._exited(left):
             return self._end(f"timed out after {timeout:.0f}s and")
         return self.result(self._settle())
 
-    def _end(self, why: str, *, hung: bool = False) -> Spawned:
+    def _end(self, why: str, *, hung: bool = False, idle: bool = False) -> Spawned:
         """Stop it and say why."""
         stopped = self.stop()
         how = ("could not be stopped completely" if not stopped else "was killed"
                if self.certain else "a part of it may still run")
         result = self.result(stopped, f"{why} {how}")
-        result.timed_out, result.returncode, result.hung = True, -1, hung
+        result.timed_out, result.returncode, result.hung, result.idle = True, -1, hung, idle
         return result
 
     def _exited(self, timeout: float) -> bool:

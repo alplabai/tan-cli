@@ -14,11 +14,12 @@ from tests.core.jlink_crash_transcripts import (
 )
 
 BEFORE, AFTER = Outcome.CRASHED_BEFORE_TARGET, Outcome.CRASHED_AFTER_TARGET
-UNTOUCHED = {BEFORE: 3}
+HUNG_BEFORE = Outcome.HUNG_BEFORE_TARGET
+UNTOUCHED = {BEFORE: 3, HUNG_BEFORE: 2}
 #: kind -> {outcome: tries in all}; every outcome that is not listed is never repeated.
 TRIES = {
     Kind.IDENTIFY: {BEFORE: 3, AFTER: 3, Outcome.TIMED_OUT: 2, Outcome.PROBE_LOST: 2,
-                    Outcome.PROBE_NOT_OPENED: 2, Outcome.HUNG: 2},
+                    Outcome.PROBE_NOT_OPENED: 2, Outcome.HUNG: 2, HUNG_BEFORE: 2},
     Kind.ATTACH: UNTOUCHED,
     Kind.READ: UNTOUCHED,
     Kind.RAM_LOAD: UNTOUCHED,
@@ -36,7 +37,7 @@ def test_the_policy_table(kind, outcome, connects):
         assert js.next_step(kind, outcome, 1, connects=connects) is Step.DONE
         return
     tries = TRIES[kind].get(outcome, 1)
-    if connects and outcome is not BEFORE:  # whatever its kind, `connect` can reset the board
+    if connects and outcome not in UNTOUCHED:  # whatever its kind, `connect` can reset the board
         tries = 1
     for n in range(1, 5):
         want = Step.RETRY if n < tries else Step.STOP
@@ -86,6 +87,9 @@ def test_the_command_limit_leaves_room_for_a_longer_session():
     ((CONNECTED_BANNER, "", -1), {"timed_out": True}, Outcome.TIMED_OUT),
     ((PRE_TARGET_CRASH, "", -1), {"timed_out": True}, Outcome.TIMED_OUT),
     ((PRE_TARGET_CRASH, "", -1), {"timed_out": True, "hung": True}, Outcome.HUNG),
+    ((PRE_TARGET_CRASH, "", -1), {"timed_out": True, "hung": True, "idle": True}, HUNG_BEFORE),
+    # it went on while tan stopped it
+    ((POST_TARGET_CRASH, "", -1), {"timed_out": True, "hung": True, "idle": True}, Outcome.HUNG),
     (("Script processing completed.\n", "", 0), {}, Outcome.OK),
     (("", "", 0), {"problem": "no completion line"}, Outcome.FAILED),
     (("Cannot connect to J-Link.\n", "", 1), {}, Outcome.PROBE_NOT_OPENED),
@@ -175,7 +179,7 @@ def _result(kind, outcome, text="", tries=1, **kw):
 @pytest.mark.parametrize("outcome", [o for o in Outcome if js.cause_of(o)])
 def test_every_cause_has_a_cause_and_a_next_step(outcome):
     text = _result(Kind.READ, outcome, "VTref=0.100V\n").message()
-    if outcome in (Outcome.TIMED_OUT, Outcome.HUNG):  # tan stopped J-Link: what that can do
+    if outcome in (Outcome.TIMED_OUT, Outcome.HUNG, HUNG_BEFORE):  # tan stopped J-Link: what that can do
         assert f" {js.MAY_BE_RESET} " in text
         text = text.replace(f" {js.MAY_BE_RESET}", "")
     text = text.replace(" It is not proven that it never reached the board.", "")
@@ -239,6 +243,10 @@ def test_a_hang_names_the_version_and_the_next_step():
         "J-Link V9.74 hung and tan stopped it after 75 s. It is not proven that it never reached "
         "the board. The board may have been reset. Run `tan reset`, then run the command again, "
         "and update the J-Link software.")
+    assert _result(Kind.RAM_LOAD, HUNG_BEFORE, banner, tries=2).message() == (
+        "J-Link V9.74 hung before it reached the board on each of 2 tries and tan stopped it after "
+        "75 s. The board may have been reset. Run the command again, and update the J-Link "
+        "software.")
     assert _result(Kind.READ, Outcome.HUNG).message().startswith("The J-Link program hung and tan")
     unsure = _result(Kind.READ, Outcome.HUNG, banner, certain=False).message()
     assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure
@@ -287,6 +295,17 @@ def test_every_repeat_is_reported():
     assert "started J-Link 3 times in the read session" in _rows(
         ok, ("read", read, 1, Outcome.OK, 0, 3))
     assert "every try crashed (exit 7)" in _rows(ok, ("read", read, 1, AFTER, 7))
+
+
+def test_a_repeated_hang_names_the_version_and_the_advice():
+    rows = (js.Attempt("read", Kind.READ, 1, HUNG_BEFORE, -1),
+            js.Attempt("read", Kind.READ, 2, Outcome.OK, 0))
+    seen = (jo.read(PRE_TARGET_CRASH), jo.read(CONNECTED_BANNER))
+    text = js.retries(js.SessionResult(Kind.READ, Outcome.OK, None, rows, None, seen))
+    assert text.startswith(
+        "JLinkExe hung before it reached the board in the read session, so tan ran the same script "
+        "again (2 tries in all); tan stopped J-Link after 75 s, so the board may have been reset; "
+        "J-Link V9.74 hung, so update the J-Link software")
 
 
 def test_a_refusal_beside_a_running_j_link_is_no_repeat():

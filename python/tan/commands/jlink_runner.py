@@ -30,6 +30,7 @@ from tan.core.jlink_probe import (
     parse_handshakes,
     parse_show_emu_list,
     probe_set,
+    urb_count,
     verify_listing,
 )
 from tan.core.jlink_session import Cause, Kind, Outcome, Step
@@ -305,7 +306,9 @@ class JlinkRunner:
         argv = js.session_argv(options)
         if kind not in js.NEVER_CUT:
             limit_s = min(limit_s, self._left())
-        watch = HangWatch(js.HANG_LIMIT_S) if kind in js.ENDED_WHEN_HUNG else None
+        watch = None
+        if kind is Kind.IDENTIFY or kind in js.ENDED_WHEN_HUNG:
+            watch = HangWatch(js.HANG_LIMIT_S, self._traffic, kind not in js.ENDED_WHEN_HUNG)
         try:
             out = spawn(argv, script, limit_s, self.binary.path,
                         extra_env=self.guard.env() if self.guard is not None else None,
@@ -331,7 +334,13 @@ class JlinkRunner:
         on_usb = self.guard is not None and bool(self.guard.snapshot)
         return js.classify(
             out.stdout, out.stderr, out.returncode, started=out.started, timed_out=out.timed_out,
-            hung=out.hung, problem=problem, probe_seen=self.probe_seen or on_usb, no_core=no_core)
+            hung=out.hung, idle=out.idle, problem=problem, probe_seen=self.probe_seen or on_usb,
+            no_core=no_core)
+
+    def _traffic(self) -> int | None:
+        """The USB transfers of the selected probe so far, or `None` when tan cannot tell."""
+        path = (self.guard and self.guard.selection.usb_path) or self.usb_path
+        return urb_count(path) if path else None
 
     def _where_is_it(self, outcome: Outcome) -> tuple[Outcome, str | None]:
         """The outcome when J-Link did not open the probe, after a look at the USB list. Only a
