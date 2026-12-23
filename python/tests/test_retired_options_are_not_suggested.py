@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from tan.cli import app, is_retired_option
 from tan.command_table import COMMAND_TABLE
 from tan.commands.build_cmd import _RETIRED_FLAGS
+from tan.commands.completion_cmd import script_for
 
 _COMMANDS = [spec.name for spec in COMMAND_TABLE]
 
@@ -70,3 +71,22 @@ def test_the_retired_option_itself_still_names_its_replacement() -> None:
     result = CliRunner().invoke(app, ["build", "--plan"])
     assert result.exit_code == 2
     assert "`--plan` is retired: run `tan build --plan-from FILE`" in result.output
+
+
+def _completion_lines(shell: str, name: str) -> str:
+    """What the script offers after `tan <name>`."""
+    script = script_for(shell)
+    if shell == "fish":
+        return "\n".join(line for line in script.splitlines()
+                         if re.search(rf"seen_subcommand_from [^']*\b{name}\b", line))
+    return "\n".join(re.findall(rf"^ *{re.escape(name)}\)\n(.*?);;", script, re.M | re.S))
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
+@pytest.mark.parametrize("name", [n for n in _COMMANDS if _retired(_load(n))])
+def test_no_completion_script_offers_a_retired_option(name: str, shell: str) -> None:
+    offered = _completion_lines(shell, name)
+    flag = "-l " if shell == "fish" else "--"
+    assert f"{flag}plan-from" in offered
+    assert [o for o in sorted(_retired(_load(name)))
+            if re.search(rf"{flag}{re.escape(o[2:])}(?![\w-])", offered)] == []
