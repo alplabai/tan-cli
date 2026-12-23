@@ -270,7 +270,10 @@ def test_a_failed_halt_is_confirmed_by_dhcsr_without_a_halt(tmp_path, monkeypatc
     assert entry["jlink"]["reset"] == "pin-reset"
     assert entry["jlink"]["resetConfirmedBy"] == "dhcsr" and entry["jlink"]["dhcsr"] == "0x03050001"
     assert "could not reach the core" not in entry["message"]
-    assert "boot confirmed without a halt: DHCSR 0x03050001, S_RESET_ST set" in entry["message"]
+    # tan-cli#1730: no ELF here, so the reset is proven but not which program it started.
+    assert ("PIN-reset (seen without a halt: DHCSR 0x03050001, S_RESET_ST set; tan could not see "
+            "which program runs)") in entry["message"]
+    assert entry["jlink"]["runningProgram"] == "unknown"
     # The probe never halts or resets: connect, one mem32, exit.
     probe = next(s for s in fake.scripts if "loadbin" not in s and "mem32" in s)
     assert "mem32 0xE000EDF0 1" in probe
@@ -409,7 +412,7 @@ def test_dhcsr_helpers():
     script = flow_d_report.nohalt_probe_script("si SWD\ndevice P\nconnect\nloadbin x 0x1\nexit\n")
     assert script == (
         "si SWD\ndevice P\nconnect\nmem32 0xE000EDF0 1\n"
-        + "mem32 0xE000101C 1\nSleep 5\n" * 3 + "exit\n"
+        + "mem32 0xE000101C 1\nSleep 5\n" * 3 + "mem32 0xE000ED08 1\nexit\n"
     )
     assert flow_d_report.pcsr_samples("E000101C = 80010004\nE000101C = FFFFFFFF") == [0x80010004, 0xFFFFFFFF]
     rng = [(0x80010000, 0x80020000)]

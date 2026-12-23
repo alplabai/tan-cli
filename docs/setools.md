@@ -432,6 +432,28 @@ failure. A sleeping app whose timer fires less often than the 1.8 s read window 
 the old image idling, so they only set `jlink.coreRunning` ("core running, reset not
 proven"). Otherwise the message says "J-Link sent the pin reset but could not reach the core afterwards; this is usual on this module", and `flash.jlink-reset-unconfirmed` (info) appears.
 
+**Which program runs (tan-cli#1730).** A tick counter that has just started, or `S_RESET_ST`, does not say which program was
+started. So the same session also reads VTOR (`0xE000ED08`), the address of the vector table in use, without a halt. tan compares
+it with the vector table in the new ELF (`_vector_table` and the usual names of other startup files), and the PC samples with
+the program's memory. `jlink.runningProgram` has the result:
+
+- `new`: VTOR is the vector table of the new program, or the PC samples are all in its code. `booted` needs this.
+- `other`: VTOR or all PC samples belong to another program. The write is still good and the exit code stays 0, `jlink.reset` is
+  `unconfirmed`, and the warning `flash.previous-program-running` says: "The new program is in the flash, but the previous program is
+  still running. Switch the board's power off and on to start the new one."
+- `unknown`: no ELF, no answer, a sleeping program that moved its vector table to RAM, MCUboot itself as the new program (it
+  starts another one), or evidence that does not agree.
+
+VTOR cannot tell two programs at the same address apart. There, the compare with the chip shows that the new one is in the flash, and the
+tick counter shows the restart. A boot loader other than MCUboot that starts a program from another place looks like `other`. When
+J-Link reports no problem with the reset, tan starts no such session, and `jlink.runningProgram` is missing.
+
+Measured on the M55-HE core of an E1M-AEN803 with J-Link V10.16: a program that runs in MRAM at `0x80250000` was replaced by one that
+the boot list copies to the ITCM. After every pin reset the old program ran again, although the ITCM already had the new one. After the
+power was switched off and on, the new one ran in 10 of 10 cases. The other changes that were measured started the new program right after
+the pin reset: from the ITCM to `0x80250000`, from `0x80250000` to the same address, and from there to another MRAM address. The reason inside the chip is not
+known, and other cores and modules were not measured.
+
 `--readback` (Flow D) reads every written region back **inside the write session**: connect, `h`,
 `loadbin`, `verifybin`, `h`, `savebin` per region, then the reset/run tail and a single `exit`
 (tan-cli#1458: J-Link's `exit` resumes the core even after `h`, so a separate read-back session let

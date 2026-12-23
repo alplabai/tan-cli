@@ -18,7 +18,8 @@ from tests.commands.test_flash_probe_selection import _codes
 
 TICK = 0x200088C0
 HZ = 10000
-DHCSR = "E000EDF0 = 01040001\n"  # running, no S_RESET_ST: the DHCSR witness does not apply
+# Running, no S_RESET_ST: the DHCSR witness does not apply. VTOR is the new program's table.
+DHCSR = "E000EDF0 = 01040001\nE000ED08 = 80010000\n"
 
 
 def make_elf(symbols, load=(0x20000000, 0x10000)) -> bytes:
@@ -44,7 +45,8 @@ def make_elf(symbols, load=(0x20000000, 0x10000)) -> bytes:
     return out
 
 
-GOOD = {"curr_tick": (TICK, 8), "CONFIG_SYS_CLOCK_TICKS_PER_SEC": (HZ, 0)}
+GOOD = {"curr_tick": (TICK, 8), "CONFIG_SYS_CLOCK_TICKS_PER_SEC": (HZ, 0),
+        "_vector_table": (0x80010000, 0)}
 
 
 def reads(*values: int, address: int = TICK) -> str:
@@ -140,7 +142,8 @@ def test_a_missing_ambiguous_or_misplaced_symbol_stays_unconfirmed(tmp_path, mon
 def test_the_tick_rate_falls_back_to_the_build_config(tmp_path, monkeypatch):
     (tmp_path / "build").mkdir(exist_ok=True)
     (tmp_path / "build" / ".config").write_text("CONFIG_SYS_CLOCK_TICKS_PER_SEC=100\n")
-    _f, out = _flash(tmp_path, monkeypatch, DHCSR + reads(300, 400, 500), make_elf({"curr_tick": (TICK, 8)}))
+    _f, out = _flash(tmp_path, monkeypatch, DHCSR + reads(300, 400, 500),
+                     make_elf({"curr_tick": (TICK, 8), "_vector_table": (0x80010000, 0)}))
     jl, _i, _d = _jl(out)
     assert jl["resetConfirmedBy"] == "uptime" and jl["bootProbe"]["uptime"]["ticksPerSec"] == 100
 

@@ -160,6 +160,7 @@ def uptime_evidence(
         "resetNote": "J-Link could not halt the core after the reset (`resetFailures`), which is "
         "usual on this module and no problem. The kernel tick counter "
         f"({probe.symbol}, read without halting at the flashed ELF's own address) is rising and "
-        "shows no more uptime than the time elapsed since the write ended: the image booted "
-        "after the write. That proves a recent boot, not that the SE PIN reset took.",
+        "shows no more uptime than the time elapsed since the write ended: a program booted "
+        "after the write, and VTOR or the PC samples belong to the new one. That proves a recent "
+        "boot, not that the SE PIN reset took.",
     }

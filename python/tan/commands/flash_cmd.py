@@ -225,14 +225,13 @@ from tan.core.jlink_binary import (
 )
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
 from tan.core.flow_d_messages import (
-    FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET_UNUSED, RESET_NOT_SEEN, STOP_CHECK,
-    STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, no_reset_note, write_differs, wrong_chip,
+    FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET_UNUSED, OTHER_RUNS, RESET_NOT_SEEN, STOP_CHECK,
+    STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, no_reset_note, previous_program_runs,
+    write_differs, wrong_chip,
 )
+from tan.core import flow_d_running as running
 from tan.core.flow_d_uptime import (
-    UptimeProbe,
-    load_uptime_probe,
     load_elf,
-    uptime_evidence,
     uptime_script_lines,
 )
 from tan.core.flow_d_report import (
@@ -240,11 +239,7 @@ from tan.core.flow_d_report import (
     VERIFICATION_NOTE,
     VERIFICATION_READBACK,
     VERIFICATION_READBACK_NOTE,
-    DHCSR_S_HALT,
-    DHCSR_S_LOCKUP,
     dhcsr_in,
-    dhcsr_confirms_reset,
-    pcsr_in_ranges,
     pcsr_samples,
     dhcsr_core_running,
     probe_trouble,
@@ -1964,6 +1959,27 @@ _FLOW_D_VERIFIED_BOOTED = (
     f"; {COMPARED}; the program started after the write ({{witness}})"
 )
 _FLOW_D_VERIFIED_NOHALT = f"; {COMPARED}; PIN-reset (boot confirmed without a halt: {{witness}})"
+#: tan-cli#1730: S_RESET_ST shows a reset, not which program it started.
+_FLOW_D_VERIFIED_RESET_ONLY = (
+    f"; {COMPARED}; PIN-reset (seen without a halt: {{witness}}; tan could not see which program "
+    "runs)")
+
+
+def _flow_d_boot_message(ok_message: str, jlink: dict[str, Any], outcome: _Outcome) -> str:
+    """The message of a good write with what the boot check saw."""
+    runs = jlink.get("runningProgram")
+    if jlink.get("resetConfirmedBy") == "uptime":
+        said = _FLOW_D_VERIFIED_BOOTED
+    elif jlink.get("resetConfirmedBy"):
+        said = _FLOW_D_VERIFIED_NOHALT if runs == running.NEW else _FLOW_D_VERIFIED_RESET_ONLY
+    elif runs == running.OTHER:
+        said = f"; {COMPARED}; {OTHER_RUNS}"
+    elif jlink.get("reset") == "unconfirmed":
+        said = _FLOW_D_VERIFIED_ONLY
+    else:
+        return _flow_d_reset_qualified_message(ok_message, outcome)
+    return ok_message.replace(
+        _FLOW_D_VERIFIED_AND_RESET, said.format(witness=jlink.get("witness")), 1)
 
 
 def _flow_d_reset_qualified_message(ok_message: str, outcome: _Outcome) -> str:
@@ -2981,7 +2997,7 @@ def _flash_entry_body(
     preflight_facts: dict[str, Any] = {}
     flow_d_writes: list[dict[str, Any]] = []
     flow_d_ranges: list[tuple[int, int]] = []
-    flow_d_uptime: UptimeProbe | None = None
+    flow_d_witness = running.BootWitness()
     sector_guard: Any = None  # tan-cli#1712: set for every confirmed Flow D write
     # tan-cli#1509: the other slices signed into this entry's single ATOC.
     extras: list[tuple[str, FlowDShape]] = []
@@ -3509,7 +3525,7 @@ def _flash_entry_body(
             elf_path = os.path.splitext(shape.artefact)[0] + ".elf"
             main_elf = load_elf(elf_path)
             flow_d_ranges = _flow_d_image_ranges(shape, main_elf)
-            flow_d_uptime = load_uptime_probe(main_elf, elf_path)
+            flow_d_witness = running.load_witness(main_elf, elf_path)
             for _extra_id, extra in extras:
                 flow_d_ranges += _flow_d_image_ranges(
                     extra, load_elf(os.path.splitext(extra.artefact)[0] + ".elf")
@@ -3722,7 +3738,7 @@ def _flash_entry_body(
             report["jlink"].update(reset="not-sent", resetNote=no_reset_note(
                 outcome.success and readback_failure is None))
         if reset_unconfirmed and not ctx.stopped_by and _flow_d_confirm_boot(
-            plan, ctx, report, probe_guard, jlink_exe, flow_d_ranges, entry_id, flow_d_uptime,
+            plan, ctx, report, probe_guard, jlink_exe, flow_d_ranges, entry_id, flow_d_witness,
             write_ended,
         ):
             reset_unconfirmed = False
@@ -3760,18 +3776,7 @@ def _flash_entry_body(
         # `unresolved_message` on a failure.
         ok_message = f"{setools_note}; {plan.ok_message}" if setools_note else plan.ok_message
         if method == FLOW_D_METHOD:
-            if report.get("jlink", {}).get("resetConfirmedBy") == "uptime":
-                ok_message = ok_message.replace(
-                    _FLOW_D_VERIFIED_AND_RESET, _FLOW_D_VERIFIED_BOOTED.format(
-                        witness=report["jlink"]["witness"]), 1)
-            elif report.get("jlink", {}).get("resetConfirmedBy"):
-                ok_message = ok_message.replace(
-                    _FLOW_D_VERIFIED_AND_RESET, _FLOW_D_VERIFIED_NOHALT.format(
-                        witness=report["jlink"]["witness"]), 1)
-            elif report.get("jlink", {}).get("reset") == "unconfirmed":
-                ok_message = ok_message.replace(_FLOW_D_VERIFIED_AND_RESET, _FLOW_D_VERIFIED_ONLY, 1)
-            else:
-                ok_message = _flow_d_reset_qualified_message(ok_message, outcome)
+            ok_message = _flow_d_boot_message(ok_message, report.get("jlink", {}), outcome)
             ver = report.get("jlink", {}).get("verification")
             if ver == VERIFICATION_INSESSION:
                 ok_message += (
@@ -4073,7 +4078,7 @@ def _flow_d_confirm_boot(
     jlink_exe: str | None = None,
     image_ranges: Sequence[tuple[int, int]] = (),
     entry_id: str = "entry",
-    uptime: UptimeProbe | None = None,
+    witness: running.BootWitness = running.BootWitness(),
     write_ended: float | None = None,
 ) -> bool:
     """tan-cli#1453: J-Link could not HALT the core after the PIN reset (an app that
@@ -4083,7 +4088,8 @@ def _flow_d_confirm_boot(
     (DWT_PCSR) inside the new image's range prove nothing (the replaced image shares it,
     tan-cli#1537) and only set `coreRunning`. tan-cli#1539: with `uptime` (the ELF's tick
     counter), the same session also reads it a few times without halting; a small, increasing
-    value no larger than the time elapsed since the write proves a boot after it
+    value no larger than the time elapsed since the write proves a boot after it, and with
+    VTOR or the PC samples of the new program (tan-cli#1730) that this one booted
     (`reset: "booted"`, `resetConfirmedBy: "uptime"`; not that the PIN reset took). True, and
     the `jlink` block says so, only on that proof; S_SLEEP / S_RETIRE_ST alone only set
     `coreRunning` (they are also the old image idling); any failure to ask leaves the reset
@@ -4093,7 +4099,7 @@ def _flow_d_confirm_boot(
         return False
     try:
         script = nohalt_probe_script(
-            plan.jlink_script, uptime_script_lines(uptime) if uptime else ()
+            plan.jlink_script, uptime_script_lines(witness.uptime) if witness.uptime else ()
         )
     except ValueError:
         return False
@@ -4124,37 +4130,9 @@ def _flow_d_confirm_boot(
     samples = pcsr_samples(text)
     block["bootProbe"]["pcsr"] = [f"0x{x:08X}" for x in samples]
     block["bootProbe"]["imageRanges"] = [[f"0x{lo:08X}", f"0x{hi:08X}"] for lo, hi in image_ranges]
-    if dhcsr_confirms_reset(value):
-        block.update(
-            reset="pin-reset", resetConfirmedBy="dhcsr", dhcsr=f"0x{value:08X}",
-            witness=f"DHCSR 0x{value:08X}, S_RESET_ST set",
-            resetNote="the halt after the reset failed, but DHCSR (read without halting) shows "
-            "S_RESET_ST set with S_HALT and S_LOCKUP clear: a reset happened and the core runs.",
-        )
-        return True
-    if uptime is not None and write_ended is not None:
-        block["bootProbe"]["uptime"], confirmed = uptime_evidence(
-            text, uptime, probe_ended - write_ended
-        )
-        if confirmed:
-            block.update(confirmed)
-            return True
-    # tan-cli#1537: PC samples (DWT_PCSR) inside the new image's range are NOT proof of a boot.
-    # An image previously linked at the same slot0 address covers most of the same range, and
-    # tan holds no pre-write copy of it, so the old image idling produces the same samples. Telling
-    # them apart would need an extra pre-write J-Link read of slot0; instead the claim is dropped:
-    # in-range samples only show the core runs *some* code from that range (`coreRunning`), and the
-    # reset stays `unconfirmed`. Only S_RESET_ST (above) proves a reset happened.
-    halted = value is not None and bool(value & (DHCSR_S_HALT | DHCSR_S_LOCKUP))
-    if not halted and pcsr_in_ranges(samples, image_ranges):
-        block["coreRunning"] = True
-        block["bootProbe"]["pcsrInImageRange"] = True
-        block["resetNote"] = (
-            "every PC sample (DWT_PCSR, read without halting) lies inside the flashed image's "
-            "range, but an image previously linked there produces the same samples: the new "
-            "image is not proven to run, and the PIN reset is not proven."
-        )
-    return False
+    return running.conclude(
+        block, text, value, samples, witness, image_ranges,
+        None if write_ended is None else probe_ended - write_ended)
 
 
 @dataclass(frozen=True)
@@ -5081,7 +5059,12 @@ def _run(
                 issues.append(Issue("flash.device-config-mismatch", "info", mismatch))
             else:
                 issues.append(Issue("flash.device-config-mismatch", "warning", mismatch))
-        if entry.reset_unconfirmed:
+        if entry.extra.get("jlink", {}).get("runningProgram") == running.OTHER and (
+                entry.status == "ok"):
+            message = f"{entry.id}: {previous_program_runs(bool(ctx.stopped_by))}"
+            text_lines.append(message)
+            issues.append(Issue("flash.previous-program-running", "warning", message))
+        elif entry.reset_unconfirmed:
             # tan-cli#1321 / #522: J-Link's own transcript says the PIN reset did
             # not land, so the freshly written image was not necessarily started.
             # A warning, not an error: the write and its cache verify succeeded.
@@ -5089,21 +5072,11 @@ def _run(
             # reset fails on an app that already sleeps, so it is not evidence of a
             # failed boot. A RAM load keeps the warning.
             jlink = entry.extra.get("jlink", {})
-            running = jlink.get("coreRunning")
             check = jlink.get("bootProbe", {})
             message = (
                 f"{entry.id}: "
                 + (RESET_NOT_SEEN if entry.method == FLOW_D_METHOD else "J-Link reported a failed reset")
-                + f" ({', '.join(entry.extra.get('jlink', {}).get('resetFailures', ()))}); "
-                + (
-                    f"the boot check did not run: {check['reason']} "
-                    if check.get("performed") is False else
-                    "core running, reset not proven: a read-only DHCSR/PCSR check shows a running "
-                    "core but not a reset since the write -- it may be the old image. "
-                    if running else
-                    "no witness: the halt failed and the read-only DHCSR/PCSR check read nothing "
-                    "that confirms the reset (the target may be in low power). "
-                )
+                + f" ({', '.join(jlink.get('resetFailures', ()))}); " + running.unseen(jlink)
                 # tan-cli#1712: no power cycle while a J-Link session may still run.
                 + ("If the console shows the new app it booted." if ctx.stopped_by else
                    "If the console shows the new app it booted; otherwise power-cycle the board.")

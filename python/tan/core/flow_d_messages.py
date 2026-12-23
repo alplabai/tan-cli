@@ -19,6 +19,9 @@ RESET_NOT_SEEN = (
     "module"
 )
 
+#: tan-cli#1730.
+OTHER_RUNS = "the new program is in the flash, but the previous program is still running"
+
 #: Both start or leave the core without a reset command of tan's own.
 NO_RESET_UNUSED = (
     "--no-reset cannot be used with --raw or --ram: tan sends no reset command there anyway")
@@ -203,6 +206,14 @@ def readback_unfinished() -> str:
 
 def boot_check_unfinished() -> str:
     return _unfinished("boot check")
+
+
+def previous_program_runs(stopped: bool) -> str:
+    """`stopped`: something in this run went wrong, so a power cycle can do harm now."""
+    step = ("Switching the board's power off and on starts the new one, but first do what the other "
+            "messages of this run say." if stopped else
+            "Switch the board's power off and on to start the new one.")
+    return f"{OTHER_RUNS[0].upper()}{OTHER_RUNS[1:]}. {step}"
 
 
 def write_differs(differ: Sequence[str]) -> str:
