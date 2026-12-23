@@ -1020,7 +1020,13 @@ env:
   # token and anchor, six vendored `testcase.yaml` and the bootstrap manifest
   # fixture were re-vendored (scaffold parity 10/10), and the planner oracle was
   # re-captured. `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
-  PINNED_SDK_TAG: a73f2cd1283d08a87d4311b05e3b528b3d480b1a
+  # `a73f2cd12` -> `10bf23b10` (alp-sdk `dev`, tan-cli#1631): the same lockstep
+  # sites move together. No `scripts/alp_orchestrate/` file changed; the one
+  # hand-port source that did is `gen_zephyr_board.py` (alp-sdk#3274, 100 MHz I2C
+  # input clock on every AEN board), ported to `zephyr_board.py`. The planner
+  # oracle was re-captured with no emit byte changed, and scaffold parity is
+  # 10/10 with no re-vendor. `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+  PINNED_SDK_TAG: 10bf23b10445e7be70c0f78f7e638887ae5b05f6
 
   # THE FROZEN PLANNER ORACLE (tan-cli#509). Deliberately its OWN pin, and
   # deliberately one that does NOT track `PINNED_SDK_TAG` MECHANICALLY (the
@@ -1390,7 +1396,11 @@ env:
   #     `dts-reservations.dtsi` goldens and their copy in the plan (alp-sdk#3278);
   #   - three example `board.yaml` edits (alp-sdk#3272): a 16384-byte heap in two
   #     audio examples' alp.conf, no `usb` peripheral in `usb-host-storage`.
-  PINNED_PLANNER_ORACLE_SDK_REF: a73f2cd1283d08a87d4311b05e3b528b3d480b1a
+  #
+  # `a73f2cd12` -> `10bf23b10` (alp-sdk `dev`, tan-cli#1631). Re-captured with the
+  # same command: 105 boards, 735 emits (0 error-contract), 3,119,141 B
+  # (unchanged). No emit byte changed; the oracle does not render Zephyr boards.
+  PINNED_PLANNER_ORACLE_SDK_REF: 10bf23b10445e7be70c0f78f7e638887ae5b05f6
 
 permissions:
   # Least privilege by default (tan-cli#435). Every job here READS: this
