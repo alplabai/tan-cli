@@ -188,6 +188,31 @@ def parse_mem32(transcript: str, address: int, count: int = 4) -> tuple[int, ...
     return tuple(words[a] for a in wanted)
 
 
+#: Arm v8-M System Control Block (CMSIS-Core `SCB_BASE` 0xE000ED00): ICSR, then CFSR and HFSR.
+_ICSR, _CFSR = 0xE000ED04, 0xE000ED28
+_NO_ANSWER = 0xFFFFFFFF  # what a bus without an answer can read as; ICSR has reserved zero bits
+
+
+@dataclass(frozen=True)
+class CoreState:
+    """ICSR as read twice in the console session, and the fault status registers."""
+
+    icsr: tuple[int, int]
+    cfsr: int | None
+    hfsr: int | None
+
+
+def core_state(transcript: str) -> CoreState | None:
+    """The answers to `ram_run.FAULT_LINES`, or `None` when one of the two ICSR reads is missing."""
+    reads = mem32_reads(transcript)
+    icsr = [values[0] for base, values in reads if base == _ICSR][-2:]
+    if len(icsr) < 2 or _NO_ANSWER in icsr:
+        return None
+    status = [values for base, values in reads if base == _CFSR and len(values) == 2]
+    cfsr, hfsr = status[-1] if status else (None, None)
+    return CoreState((icsr[0], icsr[1]), cfsr, hfsr)
+
+
 def parse_dp_read(transcript: str) -> str | None:
     """The SW-DP ID as J-Link printed it, or `None` when it read nothing or only
     `0x00000000` / `0xFFFFFFFF` (no SW-DP answered). The `SWDReadDP 0` answer leads; a

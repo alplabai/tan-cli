@@ -2375,6 +2375,14 @@
       "note": "Added closing tan-cli#1643. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image, read ram_console_buf, and the console carries a RESULT FAIL verdict line (a line starting `RESULT FAIL`, optionally after one `[tag]` and one `word:` tag as alp-sdk's examples print them, followed by the end of the line, white space, `:` or `(`; tan.core.console_verdict, the same RESULT PASS / RESULT FAIL prefixes the on-device model parser reads). Any RESULT FAIL line decides it, even with a later RESULT PASS. It reads what ram_console_buf holds: a wrapped or truncated buffer can have lost the verdict, and a verdict found is not proof this image wrote it. The entry fails (status failed, exit non-zero) although the load worked: data.entries[].ram.loaded is true, and data.entries[].ramConsole carries the text, `result` (pass, fail or null) and `resultLine`. A console with no verdict line, or one ending RESULT PASS, is not affected. `tan model run --device` / `ab --device` turn this check off and report the verdict their own way (tan-cli#1387). Before this change the run returned ok: true and the failure was visible only in the console text. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.ram-program-crashed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/core/ram_fault.py",
+      "note": "Added closing tan-cli#1721. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image, and the console read session then found the core in a fault exception: ICSR (0xE000ED04) VECTACTIVE, bits [8:0], is 2 to 7 (NMI, HardFault, MemManage, BusFault, UsageFault, SecureFault) in two reads 100 ms apart, without a halt. The entry fails (status failed, exit 1) although the load was good: data.entries[].ram.loaded and .started are true, .coreAtConsoleRead has the exception, ICSR, CFSR and HFSR, and ramConsole keeps its text. CFSR and HFSR are sticky and the console text can be from an earlier program, so neither decides. Not raised without `--ram-console` (tan has no session after the start then), when the core could not be read, when J-Link reset the board to connect, or after a kernel panic, which leaves the core in SVCall. A crash is reported before a RESULT FAIL line. A core that locked up or halted right after the start stays flash.ram-failed. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.ram-console-empty",
       "status": "reserved",
       "severity": "warning",

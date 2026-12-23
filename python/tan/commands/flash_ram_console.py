@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The console read of `tan flash --ram --ram-console`: the text of `ram_console_buf`, and
+whether the core is in a fault by then (tan-cli#1721)."""
+from __future__ import annotations
+
+import os
+import time
+from typing import Any
+
+from tan.commands.flash_ram_sessions import RamSessions, Refusal, retry_note
+from tan.core.console_verdict import console_result
+from tan.core.ram_fault import CODE_PROGRAM_CRASHED, crash_words, has_crashed, hint, read_fault
+from tan.core.ram_run import (
+    CODE_FAILED, CONSOLE_SYMBOL, RamRunError, decode_console, read_back, read_script,
+)
+from tan.core.ram_start import CORE_WORDS
+
+
+def _uart_console_build(elf_path: str) -> bool:
+    """The build's `.config`, beside the ELF, says `CONFIG_UART_CONSOLE=y`."""
+    try:
+        with open(os.path.join(os.path.dirname(elf_path), ".config"), encoding="utf-8",
+                  errors="replace") as fh:
+            return any(line.strip() == "CONFIG_UART_CONSOLE=y" for line in fh)
+    except OSError:
+        return False
+
+
+def empty_console_warning(entry_id: str, report: dict[str, Any]) -> str | None:
+    """The `flash.ram-console-empty` text when the RAM console was read and holds no text
+    (tan-cli#1683), else `None`. A core that stopped or crashed already fails the run."""
+    text, ram = (report.get("ramConsole") or {}).get("text"), report.get("ram") or {}
+    if (text is None or text.strip() or ram.get("coreAfterStart") in CORE_WORDS
+            or has_crashed(ram)):
+        return None
+    message = (
+        f"{entry_id}: --ram-console read {CONSOLE_SYMBOL} but it holds no text, so this run "
+        "says nothing about what the image printed."
+    )
+    if _uart_console_build(ram["elf"]):
+        return message + (
+            " The build has CONFIG_UART_CONSOLE=y, so the image prints to the UART: set "
+            "`diagnostics.console: ram` in board.yaml and rebuild, or read the UART "
+            "(`tan monitor`)."
+        )
+    return message + " The image may not have printed yet (raise --wait) or may have stopped early."
+
+
+def crash_refusal(report: dict[str, Any]) -> Refusal | None:
+    """The refusal when the console read shows that the program crashed."""
+    ram = report["ram"]
+    if not has_crashed(ram):
+        return None
+    return Refusal(crash_words(ram["coreAtConsoleRead"], report["ramConsole"].get("text") or ""),
+                   CODE_PROGRAM_CRASHED)
+
+
+def _all_read(text: str, console: tuple[int, int]) -> bool:
+    try:
+        return bool(read_back(text, *console))
+    except RamRunError:
+        return False
+
+
+def read_console(
+    sessions: RamSessions, console: tuple[int, int], wait_s: float
+) -> tuple[Refusal | None, str]:
+    """Wait, then read and decode `ram_console_buf`: `(why it failed or None, a note)`. The
+    state of the core goes to `ram.coreAtConsoleRead`."""
+    report, image = sessions.report, "the image is running"
+    if wait_s > 0:
+        time.sleep(wait_s)
+        sessions.runner.limit_s += wait_s  # the wait is no J-Link time
+    res = sessions.read_console(
+        read_script(sessions.pre, *console), lambda text: _all_read(text, console))
+    refusal = sessions.probe_refusal(res)
+    if refusal is not None:
+        return Refusal(f"{image} but tan did not read its RAM console. {refusal.text}",
+                       probe=refusal.probe), ""
+    if not res.ok:
+        return Refusal(f"{image} but the RAM console read failed: {res.message() or res.problem}"
+                       f"{retry_note(report, 'consoleRead')}", CODE_FAILED), ""
+    core = read_fault(res.outputs[-1].stdout)
+    # After a reset by J-Link the core runs what is in the flash memory, not this program.
+    if core is not None and res.facts.reset_fallback is None:
+        report["ram"]["coreAtConsoleRead"] = core
+    try:
+        data = read_back(res.outputs[-1].text, console[0], console[1])
+    except RamRunError as err:
+        return Refusal(f"{image} but {err}", CODE_FAILED), ""
+    text = decode_console(data)
+    result, result_line = console_result(text)
+    report["ramConsole"].update(
+        {"bytesRead": len(data), "textBytes": len(text.encode()), "text": text,
+         "result": result, "resultLine": result_line}
+    )
+    return None, f"; read {len(data)} B of {CONSOLE_SYMBOL} ({len(text)} chars){hint(core, text)}"

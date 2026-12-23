@@ -377,6 +377,12 @@ _CORE_CLEAR_LINES = ("w4 0xE000E010 0x0", "w4 0xE000ED04 0x0A000000", "w4 0xE000
 XPSR_LINE = "WReg XPSR 0x01000000"
 #: The debug status of the core, read directly before and directly after `go`.
 DHCSR_LINE = "mem32 0xE000EDF0, 0x1"
+#: Reads of the running core at the end of the console session, without a halt or a write
+#: (tan-cli#1721): ICSR, CFSR with HFSR, and ICSR again. `tan.core.ram_fault` judges them. They
+#: come after the console text, so a read that fails cannot cost the text.
+FAULT_GAP_MS = 100
+FAULT_LINES = ("mem32 0xE000ED04, 0x1", "mem32 0xE000ED28, 0x2", f"Sleep {FAULT_GAP_MS}",
+               "mem32 0xE000ED04, 0x1")
 
 
 def takeover_lines(image: RamImage) -> list[str]:
@@ -434,10 +440,11 @@ def mem8_lines(address: int, size: int) -> list[str]:
 
 
 def read_script(pre: Sequence[str], address: int, size: int) -> str:
-    return "\n".join([*pre, *mem8_lines(address, size), "exit"]) + "\n"
+    return "\n".join([*pre, *mem8_lines(address, size), *FAULT_LINES, "exit"]) + "\n"
 
 
-_DUMP_LINE = re.compile(r"^([0-9A-Fa-f]+) = ((?:[0-9A-Fa-f]{2}\s*)+)$")
+#: Bytes only: a `mem32` line has groups of eight digits.
+_DUMP_LINE = re.compile(r"^([0-9A-Fa-f]+) = ((?:[0-9A-Fa-f]{2}(?:\s+|$))+)$")
 
 
 def parse_dump(transcript: str) -> dict[int, bytes]:

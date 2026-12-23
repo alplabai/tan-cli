@@ -10,7 +10,7 @@ transcript, `<build>/flash-logs/ram_run-<core>-<UTC>.log`."""
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from tan.commands import flash_cmd as fc
@@ -24,12 +24,13 @@ from tan.core.jlink_crash import (
     last_attempt_crashed,
 )
 from tan.core.jlink_output import (
-    JlinkFacts, may_hang, printed_version, session_problem, version_text,
+    JlinkFacts, commands, may_hang, printed_version, session_problem, version_text,
 )
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.ram_load_check import reset_fallbacks
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
 from tan.core.ram_run import (
+    FAULT_LINES,
     ap_verdict,
     attached_core,
     core_check,
@@ -232,8 +233,15 @@ class RamSessions:
         """The read-only core check (`ram_run.core_check_script`)."""
         return self._run("coreCheck", self._read_job("coreCheck", core_check_script(self.pre)))
 
-    def read_console(self, script: str) -> js.SessionResult:
-        return self._run("consoleRead", self._read_job("read", script))
+    def read_console(self, script: str, text_read: Callable[[str], bool]) -> js.SessionResult:
+        """`text_read`: the output holds the whole console. With `-ExitOnError 1` J-Link can end
+        with an error when the core cannot answer the reads behind it (`ram_run.FAULT_LINES`);
+        the console still counts then."""
+        def enough(out: Any) -> bool:
+            return FAULT_LINES[0] in commands(out.stdout) and text_read(out.stdout)
+
+        job = self._read_job("read", script)
+        return self._run("consoleRead", replace(job, enough=enough))
 
     def _read_job(self, label: str, script: str) -> jr.Job:
         return jr.Job(Kind.READ, label, script, self.options, check=self._read_problem,

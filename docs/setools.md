@@ -907,6 +907,39 @@ by a read, so after the read before `go` they describe this start only.
 These reads were not part of the hardware test above. They were recorded with J-Link V9.74 and V10.16
 on an E1M-AEN803, for a good start and for a breakpoint at the entry, and with V10.16 for a core that locks up.
 
+### A program that crashes after the start (tan-cli#1721)
+
+With `--ram-console` the console read is the one J-Link session after the start. After the text it also
+reads the state of the core, without a halt or a write:
+
+| Command | What it shows |
+|---|---|
+| `mem32 0xE000ED04, 0x1` (ICSR), and again after `Sleep 100` | bits [8:0], `VECTACTIVE`: the exception that the core is in |
+| `mem32 0xE000ED28, 0x2` (CFSR, HFSR) | details of the fault, for the message only: their bits stay set after older faults |
+
+* The program crashed when both ICSR reads show a fault: 2 NMI, 3 HardFault, 4 MemManage, 5 BusFault,
+  6 UsageFault or 7 SecureFault. The run fails with `flash.ram-program-crashed` and exit code 1. The load was good,
+  so `ram.loaded` and `ram.started` stay true, and the console text is still reported.
+* `ram.coreAtConsoleRead` has `exception`, `exceptionName`, `crashed`, both `icsr` values, `cfsr` and `hfsr`. It is
+  missing when the core could not be read, for example because it sleeps or has no power, and when J-Link
+  reset the board to connect. tan then says nothing about a crash, and the result is the same as without these reads.
+* Thread mode (0) and every handler from 11 on, such as an interrupt, are no crash.
+* tan does not clear the RAM console before the load. A program that crashes very early leaves the text of the
+  program before it there. So a `ZEPHYR FATAL ERROR` line in the text never fails a run. tan only quotes it
+  and says that it can be old.
+
+What tan does not see:
+
+* **A run without `--ram-console`.** tan has no session after the start then, so it cannot tell a crash.
+* **A crash after the last read.** Use a longer `--wait` for a program that crashes late. A crash
+  between the two ICSR reads is missed too.
+* **A kernel panic or a failed assert.** Zephyr then stays in the handler SVCall (11), which is no fault. Look for the
+  `ZEPHYR FATAL ERROR` line that tan quotes.
+
+After a crash the core is still inside the exception, so run `tan reset` before the next load.
+
+These reads have not been tried on a board yet.
+
 ### A failed connect still resets the board (tan-cli#1661)
 
 Every session of `tan flash --ram` and `tan probe` that uses `connect` sends `exec InhibitConnectRetries = 1` after the probe is selected and
