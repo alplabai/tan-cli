@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,6 +39,7 @@ TIMEOUT = Spawned(CONNECTED_BANNER, timed_out=True)
 _HUNG = Path(__file__).parents[1] / "fixtures" / "jlink_transcripts" / "V9.74" / "hang-flash-ram.txt"
 HANG = Spawned(_HUNG.read_text(encoding="utf-8").replace("S/N: 000000000", "S/N: 600000000"),
                timed_out=True)
+HUNG = replace(HANG, hung=True, killed=True)  # ended early, as `jlink_process` returns it
 
 
 class Stub:
@@ -53,8 +55,9 @@ class Stub:
         monkeypatch.setattr(jr, "_sleep", self.waits.append)
         monkeypatch.setattr(jr, "_clock", lambda: self.clock)
 
-    def _spawn(self, argv, script, timeout, exe, *, extra_env=None, script_prefix=""):
-        self.sent.append(SimpleNamespace(argv=argv, script=script, timeout=timeout, env=extra_env))
+    def _spawn(self, argv, script, timeout, exe, *, extra_env=None, script_prefix="", watch=None):
+        self.sent.append(SimpleNamespace(argv=argv, script=script, timeout=timeout, env=extra_env,
+                                         watch=watch))
         self.clock += min(self.takes, timeout)
         queue = self.listings if script == jr.LISTING else self.sessions
         answer = queue.pop(0) if len(queue) > 1 else queue[0]
@@ -139,6 +142,26 @@ def test_a_session_with_connect_is_repeated_only_before_the_target(
     stub = Stub(monkeypatch, [first, OK])
     _runner(tmp_path).run(jr.Job(kind, "x", "connect\nexit\n"))
     assert len(stub.scripts()) == starts
+
+
+@pytest.mark.parametrize("job", [
+    jr.Job(Kind.ATTACH, "w", "connect\n"), jr.Job(Kind.READ, "w", "connect\n"),
+    _write(Kind.RAM_LOAD)], ids=lambda job: job.kind)
+def test_a_hang_without_a_sign_of_the_target_is_ended_early(tmp_path, monkeypatch, job):
+    """Not proven that it never reached the board, so it is not repeated."""
+    stub = Stub(monkeypatch, [HUNG, OK])
+    res = _runner(tmp_path).run(job)
+    assert _outcomes(res, "w") == [Outcome.HUNG] and res.cause is Cause.JLINK_HUNG
+    assert "J-Link V9.74 hung and tan stopped it after 75 s." in res.message()
+    assert [s.watch and s.watch.limit_s for s in stub.sent] == [None, 75.0]
+    assert stub.sent[1].timeout == job.limit_s  # when it shows the target, its own limit stays
+
+
+@pytest.mark.parametrize("kind", [Kind.MRAM_WRITE, Kind.RESET])
+def test_a_write_and_a_pulse_are_not_watched(tmp_path, monkeypatch, kind):
+    stub = Stub(monkeypatch, [OK])
+    _runner(tmp_path).run(_write(kind))
+    assert [s.watch for s in stub.sent] == [None, None]
 
 
 def test_nothing_is_repeated_after_a_connect_under_reset(tmp_path, monkeypatch):

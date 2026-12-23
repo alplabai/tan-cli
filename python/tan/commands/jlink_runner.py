@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
-from tan.commands.jlink_process import Spawned, spawn
+from tan.commands.jlink_process import HangWatch, Spawned, spawn
 from tan.core import jlink_session as js
 from tan.core.jlink_binary import JlinkBinary, named_refusal, resolve_jlink
 from tan.core.jlink_output import JlinkFacts, read
@@ -305,10 +305,11 @@ class JlinkRunner:
         argv = js.session_argv(options)
         if kind not in js.NEVER_CUT:
             limit_s = min(limit_s, self._left())
+        watch = HangWatch(js.HANG_LIMIT_S) if kind in js.ENDED_WHEN_HUNG else None
         try:
             out = spawn(argv, script, limit_s, self.binary.path,
                         extra_env=self.guard.env() if self.guard is not None else None,
-                        script_prefix=self.script_prefix)
+                        script_prefix=self.script_prefix, watch=watch)
         except BaseException as err:
             cut = getattr(err, "jlink_output", None) or Spawned(
                 stderr="tan was interrupted", stopped=False)
@@ -330,7 +331,7 @@ class JlinkRunner:
         on_usb = self.guard is not None and bool(self.guard.snapshot)
         return js.classify(
             out.stdout, out.stderr, out.returncode, started=out.started, timed_out=out.timed_out,
-            problem=problem, probe_seen=self.probe_seen or on_usb, no_core=no_core)
+            hung=out.hung, problem=problem, probe_seen=self.probe_seen or on_usb, no_core=no_core)
 
     def _where_is_it(self, outcome: Outcome) -> tuple[Outcome, str | None]:
         """The outcome when J-Link did not open the probe, after a look at the USB list. Only a

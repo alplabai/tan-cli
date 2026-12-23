@@ -950,7 +950,7 @@ the result. The other ways of `tan flash` still have their own and move over lat
   (`SelectEmuBySN` in the script) and the echo of `exec DisableAutoUpdateFW`.
 * All sessions, probe checks and waits of one command together take at most 900 s (a `dump` with
   a longer limit of its own and a RAM load: that limit and 540 s). With less than 60 s left tan starts
-  nothing. A reset pulse, a RAM load and an MRAM write are never cut short, so tan starts one only
+  nothing. A reset pulse, a RAM load and an MRAM write are never cut short for that, so tan starts one only
   when its whole time limit still fits. No command writes MRAM by these rules yet.
 * tan waits 2 s before it repeats, and checks the selected probe again each time.
 * Nothing is repeated once the wrong SW-DP ID, the M55-HP's access port, another probe or a
@@ -969,10 +969,18 @@ the result. The other ways of `tan flash` still have their own and move over lat
   Where tan cannot see the probe on USB it waits 6 s. The message says that the board may have been
   reset.
 * No time limit should stop a session that works: `identify` took at most 3.6 s in 400 trials.
-  J-Link V9.74 once printed the `S/N:` line of such a session and then hung. Its 75 s cover the
+  J-Link V9.74 also printed the `S/N:` line of such a session and then hung. Its 75 s cover the
   slowest start on record (49 s, on a host with a USB fault), and one hang with its repeat takes less
   than 120 s where J-Link starts at normal speed. A `dump` is not started when less time is left
   than it needs.
+* `attach`, `read` and `ram-load` also end after 75 s when J-Link has started and shows no sign of the
+  target by then: no command that needs it, no `Connecting to target`, no SW-DP ID. The cause is
+  `jlink-hung`, and the message names the J-Link version and says to run `tan reset` first, because it is
+  not proven that J-Link never reached the board. A RAM load that is cut off leaves nothing permanent
+  behind. A session that shows the target keeps its whole time limit, and so does one without J-Link's own
+  first line, because a wrapper may print the output only at the end. V9.74 hung like this twice, right
+  after its `S/N:` line; no hang of V10.16 is on record. On a loaded computer the slowest good session
+  took 19.662 s in all. A reset pulse and an MRAM write are never ended early.
 * A wrapper script must wait for J-Link to end. When a wrapper starts J-Link in the background and
   ends first, tan stops that J-Link after about 2 seconds, and also any other program that such a
   wrapper leaves behind.
@@ -1016,8 +1024,8 @@ that the probe's firmware is protected. The command goes on and its exit code st
   is switched off, or the debug cable; when tan just finds no ID in the output it is `null`),
   `core-unreachable` (also when `identify --attach` ended well but shows no core),
   `wrong-chip`, `not-identified` (writes only), `jlink-crashed`, `timed-out`,
-  `firmware-block-failed`, `jlink-not-started`, `jlink-not-stopped` or `jlink-missing`. When tan does
-  not know the reason it is `null`, for example for a probe on USB that J-Link does not list.
+  `jlink-hung` (ended after 75 s without a sign of the target), `firmware-block-failed`,
+  `jlink-not-started`, `jlink-not-stopped` or `jlink-missing`. When tan does not know the reason it is `null`, for example for a probe on USB that J-Link does not list.
   `probe-busy` means that another program, such as OpenOCD, holds the USB interface of the probe. Two
   J-Link programs of the same user share a probe, and J-Link prints nothing about it, so tan cannot
   notice that. A wrapper that fails before it starts J-Link gives no cause either: the message says

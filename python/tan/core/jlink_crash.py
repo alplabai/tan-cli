@@ -46,6 +46,7 @@ _TARGET_RE = re.compile(
     r"Cannot connect to target|target interface|Core found|CPUID",
     re.I,
 )
+_BANNER = "SEGGER J-Link Commander V"
 _SCRIPT_STARTED = "Processing script file"
 #: A complete line J-Link prints while it opens the emulator. The last stdout line must
 #: be one, so a crash in the middle of printing something else is not placed before it.
@@ -118,6 +119,17 @@ def touched_no_target(stdout: str, stderr: str = "") -> bool:
     # A prompt inside a line is a cut or mixed output, and no echo at all proves nothing.
     return (stdout.count("J-Link>") == len(echoed)
             and any(_FW_BLOCK_RE.match(cmd) for cmd in echoed)
+            and all(_EMULATOR_OPEN_RE.match(cmd) for cmd in echoed))
+
+
+def no_sign_of_the_target(stdout: str, stderr: str = "") -> bool:
+    """Whether a J-Link that still runs has printed something, and nothing that belongs to the
+    target. Weaker than `touched_no_target`: good enough to end a session that may be ended
+    anyway, and no proof. Without J-Link's own first line it is `False`: a wrapper may hold the
+    output of a session back that is hard at work."""
+    echoed = [cmd.strip() for cmd in _ECHO_RE.findall(stdout)]
+    return (_BANNER in stdout and not _TARGET_RE.search(f"{stdout}\n{stderr}")
+            and stdout.count("J-Link>") == len(echoed)
             and all(_EMULATOR_OPEN_RE.match(cmd) for cmd in echoed))
 
 

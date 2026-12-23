@@ -18,7 +18,7 @@ UNTOUCHED = {BEFORE: 3}
 #: kind -> {outcome: tries in all}; every outcome that is not listed is never repeated.
 TRIES = {
     Kind.IDENTIFY: {BEFORE: 3, AFTER: 3, Outcome.TIMED_OUT: 2, Outcome.PROBE_LOST: 2,
-                    Outcome.PROBE_NOT_OPENED: 2},
+                    Outcome.PROBE_NOT_OPENED: 2, Outcome.HUNG: 2},
     Kind.ATTACH: UNTOUCHED,
     Kind.READ: UNTOUCHED,
     Kind.RAM_LOAD: UNTOUCHED,
@@ -84,6 +84,8 @@ def test_the_command_limit_leaves_room_for_a_longer_session():
     (("", "", 7), {}, AFTER),  # every try of the wrapper crashed
     (("", "could not spawn", -1), {"started": False}, Outcome.JLINK_NOT_STARTED),
     ((CONNECTED_BANNER, "", -1), {"timed_out": True}, Outcome.TIMED_OUT),
+    ((PRE_TARGET_CRASH, "", -1), {"timed_out": True}, Outcome.TIMED_OUT),
+    ((PRE_TARGET_CRASH, "", -1), {"timed_out": True, "hung": True}, Outcome.HUNG),
     (("Script processing completed.\n", "", 0), {}, Outcome.OK),
     (("", "", 0), {"problem": "no completion line"}, Outcome.FAILED),
     (("Cannot connect to J-Link.\n", "", 1), {}, Outcome.PROBE_NOT_OPENED),
@@ -173,9 +175,10 @@ def _result(kind, outcome, text="", tries=1, **kw):
 @pytest.mark.parametrize("outcome", [o for o in Outcome if js.cause_of(o)])
 def test_every_cause_has_a_cause_and_a_next_step(outcome):
     text = _result(Kind.READ, outcome, "VTref=0.100V\n").message()
-    if outcome is Outcome.TIMED_OUT:  # tan stopped J-Link, and says what that can do
+    if outcome in (Outcome.TIMED_OUT, Outcome.HUNG):  # tan stopped J-Link: what that can do
         assert f" {js.MAY_BE_RESET} " in text
         text = text.replace(f" {js.MAY_BE_RESET}", "")
+    text = text.replace(" It is not proven that it never reached the board.", "")
     assert len(text.split(". ")) == 2 and text.endswith(".") and "\n" not in text
 
 
@@ -228,6 +231,19 @@ def test_a_stopped_j_link_may_have_reset_the_board():
     assert js.MAY_BE_RESET in _result(Kind.MRAM_WRITE, Outcome.TIMED_OUT).message()
     assert js.MAY_BE_RESET not in _result(Kind.RESET, Outcome.TIMED_OUT).message()  # a pulse
     assert js.MAY_BE_RESET in _result(Kind.RESET, Outcome.TIMED_OUT, refused=True).message()
+
+
+def test_a_hang_names_the_version_and_the_next_step():
+    banner = "SEGGER J-Link Commander V9.74 (Compiled x)\n"
+    assert _result(Kind.RAM_LOAD, Outcome.HUNG, banner).message() == (
+        "J-Link V9.74 hung and tan stopped it after 75 s. It is not proven that it never reached "
+        "the board. The board may have been reset. Run `tan reset`, then run the command again, "
+        "and update the J-Link software.")
+    assert _result(Kind.READ, Outcome.HUNG).message().startswith("The J-Link program hung and tan")
+    unsure = _result(Kind.READ, Outcome.HUNG, banner, certain=False).message()
+    assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure
+    left = _result(Kind.READ, Outcome.HUNG, banner, stopped=False).message()
+    assert "End the J-Link process" in left and js.MAY_BE_RESET in left
 
 
 def test_a_windows_crash_is_named_in_hex():
@@ -315,3 +331,9 @@ def test_the_other_time_limits_stay_long():
         Kind.ATTACH: 180.0, Kind.READ: 300.0, Kind.RAM_LOAD: 900.0, Kind.MRAM_WRITE: 900.0,
         Kind.RESET: 180.0}
     assert js.command_limit_s(900.0) == 1440.0
+
+
+def test_a_write_and_a_reset_are_never_ended_early():
+    """One number for "J-Link hung", and never for a session that must not be stopped."""
+    assert js.HANG_LIMIT_S == js.time_limit_s(Kind.IDENTIFY)
+    assert js.ENDED_WHEN_HUNG == {Kind.ATTACH, Kind.READ, Kind.RAM_LOAD}

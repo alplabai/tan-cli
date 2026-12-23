@@ -15,6 +15,9 @@ from types import SimpleNamespace
 import pytest
 
 from tan.commands import jlink_process as jp
+from tests.core.jlink_crash_transcripts import (
+    CONNECTED_BANNER, POST_TARGET_CRASH, PRE_TARGET_CRASH,
+)
 
 LINUX = os.path.isfile("/proc/self/stat")
 posix = pytest.mark.skipif(os.name == "nt", reason="POSIX signals and process groups")
@@ -132,6 +135,48 @@ def test_a_timeout_stops_the_whole_process_tree(wrapper):
     assert f"timed out after 5s and {ending}" in out.stderr
     assert "Connecting to J-Link" in out.stdout  # what it had printed is kept
     assert _gone(wrapper.started())
+
+
+def _speaks(tmp_path, monkeypatch, text, *, seconds):
+    """A "J-Link" that prints `text` and runs for `seconds`. Each time limit begins when tan has
+    the text, however slow this computer is."""
+    real, program = jp._Run._exited, tmp_path / "speaks.py"
+    program.write_text(f"import time\nprint({text!r}, end='', flush=True)\ntime.sleep({seconds})\n",
+                       encoding="utf-8")
+
+    def exited(run, limit_s):
+        end = time.monotonic() + 20
+        while run.output.texts()[0] != text and time.monotonic() < end:
+            time.sleep(0.02)
+        return real(run, limit_s)
+
+    monkeypatch.setattr(jp._Run, "_exited", exited)
+    return [sys.executable, str(program)]
+
+
+def test_a_hang_before_the_target_does_not_wait_for_the_time_limit(tmp_path, monkeypatch):
+    argv = _speaks(tmp_path, monkeypatch, PRE_TARGET_CRASH, seconds=120)
+    start = time.monotonic()
+    out = jp.run_process(argv, sys.executable, 100, watch=jp.HangWatch(0.3))
+    assert out.hung and out.timed_out and out.killed and out.stopped and not out.success
+    assert time.monotonic() - start < 60 and out.stdout == PRE_TARGET_CRASH
+    assert "no sign of the target" in out.stderr
+
+
+@pytest.mark.parametrize("text", [
+    CONNECTED_BANNER, POST_TARGET_CRASH,
+    "",  # a wrapper may hold the output back until J-Link has ended
+    "jlink-run: waiting for the probe\n"])
+def test_a_session_that_may_be_at_work_keeps_its_time_limit(tmp_path, monkeypatch, text):
+    argv = _speaks(tmp_path, monkeypatch, text, seconds=120)
+    out = jp.run_process(argv, sys.executable, 1, watch=jp.HangWatch(0.3))
+    assert out.timed_out and not out.hung and "timed out after 1s" in out.stderr
+
+
+def test_a_slow_session_that_ends_is_no_hang(tmp_path, monkeypatch):
+    argv = _speaks(tmp_path, monkeypatch, CONNECTED_BANNER, seconds=1)
+    out = jp.run_process(argv, sys.executable, 60, watch=jp.HangWatch(0.1))
+    assert out.success and not out.hung
 
 
 @can_wait

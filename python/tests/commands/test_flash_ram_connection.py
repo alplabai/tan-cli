@@ -19,6 +19,7 @@ from tests.commands.test_flash_ram import (
     _run,
     _setup,
 )
+from tests.core.jlink_crash_transcripts import PRE_TARGET_CRASH
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -150,6 +151,19 @@ def test_a_load_that_hangs_is_reported_and_not_repeated(tmp_path, monkeypatch):
     assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
     assert jl.order.count("load") == 1 and data["connection"]["cause"] == "timed-out"
     assert "did not finish within 900 s" in data["entries"][0]["message"]
+
+
+def test_a_load_ended_early_says_to_reset_the_board(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    _loads_answer(monkeypatch, jl, Spawned(
+        stdout=PRE_TARGET_CRASH.replace("600000000", SERIAL.lstrip("0")), timed_out=True,
+        hung=True, killed=True))
+    rc, data, issues, _l, _s = _run(tmp_path)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    assert jl.order.count("load") == 1 and data["connection"]["cause"] == "jlink-hung"
+    assert data["entries"][0]["message"].endswith(
+        "Run `tan reset`, then run the command again, and update the J-Link software.")
 
 
 def test_a_wrong_jlink_path_is_named_and_nothing_starts(tmp_path, monkeypatch):

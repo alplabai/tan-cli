@@ -18,6 +18,7 @@ from typing import Any, Mapping, Sequence
 
 from tan.commands import jlink_proc_tree as pt
 from tan.core import jlink_session as js
+from tan.core.jlink_crash import no_sign_of_the_target
 from tan.core.subprocess_env import spawn_env
 
 #: Seconds the rest of the process tree gets to end after its first process has, then after
@@ -44,6 +45,8 @@ class Spawned:
     certain: bool = True
     #: tan stopped J-Link, or a part of it that was left behind
     killed: bool = False
+    #: tan ended it before its time limit, because it showed no sign of the target (`HangWatch`)
+    hung: bool = False
     #: the system's reason when J-Link was not started
     error: str | None = None
     limit_s: float = 0.0
@@ -57,6 +60,14 @@ class Spawned:
         return f"{self.stdout}\n{self.stderr}"
 
 
+@dataclass(frozen=True)
+class HangWatch:
+    """End a session after `limit_s` when its output shows no sign of the target by then
+    (`jlink_crash.no_sign_of_the_target`). Only for a session that may be ended."""
+
+    limit_s: float
+
+
 def _not_started(reason: str) -> Spawned:
     return Spawned(stderr=f"could not spawn: {reason}", started=False, error=reason)
 
@@ -64,6 +75,7 @@ def _not_started(reason: str) -> Spawned:
 def spawn(
     argv: Sequence[str], script: str, timeout: float, exe: str, *,
     extra_env: Mapping[str, str] | None = None, script_prefix: str = "tan-jlink-",
+    watch: HangWatch | None = None,
 ) -> Spawned:
     """Start `exe` once on `script` (behind the fixed preamble; `argv` is `session_argv`'s)
     and wait at most `timeout` seconds."""
@@ -76,7 +88,7 @@ def spawn(
                 fh.write(js.full_script(script))
         except OSError as err:
             return _not_started(f"cannot write its script file: {err}")
-        return run_process([*argv, path], exe, timeout, extra_env)
+        return run_process([*argv, path], exe, timeout, extra_env, watch)
     finally:
         if path is not None:
             _unlink(path)
@@ -132,7 +144,8 @@ class _Signals:
 
 
 def run_process(
-    argv: list[str], exe: str, timeout: float, extra_env: Mapping[str, str] | None = None
+    argv: list[str], exe: str, timeout: float, extra_env: Mapping[str, str] | None = None,
+    watch: HangWatch | None = None,
 ) -> Spawned:
     """Run `exe`. An exception that ends the wait carries the output so far, and whether
     J-Link was stopped, as `jlink_output`."""
@@ -145,7 +158,7 @@ def run_process(
             return _not_started(getattr(err, "strerror", None) or str(err))
         try:
             signals.ready()
-            return run.wait(timeout)
+            return run.wait(timeout, watch)
         except BaseException as err:
             # Ctrl-C reaches tan only: J-Link is in another process group and would keep the probe.
             stopped = run.stop()
@@ -214,15 +227,27 @@ class _Run:
         self.certain = pt.SEES_ALL if os.name != "nt" else job is not None
         self.killed = False
 
-    def wait(self, timeout: float) -> Spawned:
-        if not self._exited(timeout):
-            stopped = self.stop()
-            how = ("could not be stopped completely" if not stopped else "was killed"
-                   if self.certain else "a part of it may still run")
-            result = self.result(stopped, f"timed out after {timeout:.0f}s and {how}")
-            result.timed_out, result.returncode = True, -1
-            return result
+    def wait(self, timeout: float, watch: HangWatch | None = None) -> Spawned:
+        left = timeout
+        if watch is not None and watch.limit_s < timeout:
+            if self._exited(watch.limit_s):
+                return self.result(self._settle())
+            if no_sign_of_the_target(*self.output.texts()):
+                return self._end(
+                    f"no sign of the target after {watch.limit_s:.0f}s, so it", hung=True)
+            left -= watch.limit_s
+        if not self._exited(left):
+            return self._end(f"timed out after {timeout:.0f}s and")
         return self.result(self._settle())
+
+    def _end(self, why: str, *, hung: bool = False) -> Spawned:
+        """Stop it and say why."""
+        stopped = self.stop()
+        how = ("could not be stopped completely" if not stopped else "was killed"
+               if self.certain else "a part of it may still run")
+        result = self.result(stopped, f"{why} {how}")
+        result.timed_out, result.returncode, result.hung = True, -1, hung
+        return result
 
     def _exited(self, timeout: float) -> bool:
         """Wait for the first process, where possible without reaping it (see `Tree`)."""
