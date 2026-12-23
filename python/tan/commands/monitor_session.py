@@ -79,6 +79,22 @@ def _stdin_is_tty() -> bool:
         return False
 
 
+def _stdin_is_console() -> bool:
+    """`_stdin_is_tty`, but False for Windows' `NUL`, which `isatty()` accepts
+    as a terminal: only a real console has a console mode."""
+    if not _stdin_is_tty() or sys.platform != "win32":
+        return _stdin_is_tty()
+    import ctypes  # noqa: PLC0415 (Windows only)
+    import msvcrt  # noqa: PLC0415 (Windows only)
+
+    try:
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno()))
+    except (OSError, ValueError):
+        return False
+    mode = ctypes.c_ulong()
+    return bool(ctypes.WinDLL("kernel32").GetConsoleMode(handle, ctypes.byref(mode)))
+
+
 class _GuardedWrites:
     """A view of `ser` whose `write` gives up after `WRITE_TIMEOUT_S`, for
     ports whose pyserial backend rejects `write_timeout` (rfc2217://). The

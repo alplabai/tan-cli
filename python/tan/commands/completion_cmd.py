@@ -348,7 +348,7 @@ _tan_complete() {
       COMPREPLY=( $(compgen -W "$global_flags --sku --family" -- "$cur") )
       ;;
     doctor)
-      COMPREPLY=( $(compgen -W "$global_flags --build --fix" -- "$cur") )
+      COMPREPLY=( $(compgen -W "$global_flags --build --fix --connection --no-connection --probe-serial --probe-usb-path" -- "$cur") )
       ;;
     inspect)
       COMPREPLY=( $(compgen -W "$global_flags --path --show-origin" -- "$cur") )
@@ -539,7 +539,7 @@ _tan() {
           _arguments '--sku[SoM SKU]' '--family[Pinmux family]' "${global_args[@]}"
           ;;
         doctor)
-          _arguments '--build[Build readiness preflight]' '--fix[Auto-repair a fixable blocker]' "${global_args[@]}"
+          _arguments '--build[Build readiness preflight]' '--fix[Auto-repair a fixable blocker]' '--connection[Test the connection to the board]' '--no-connection[Do not open the probe]' '--probe-serial[J-Link probe serial]:serial:' '--probe-usb-path[USB path of the J-Link probe]:path:' "${global_args[@]}"
           ;;
         inspect)
           _arguments '--path[Field path]' '--show-origin[Include source metadata]' "${global_args[@]}"
@@ -626,6 +626,10 @@ complete -c tan -n '__fish_seen_subcommand_from pinmux' -l sku -d 'SoM SKU'
 complete -c tan -n '__fish_seen_subcommand_from pinmux' -l family -d 'Pinmux family'
 complete -c tan -n '__fish_seen_subcommand_from doctor' -l build -d 'Build readiness preflight'
 complete -c tan -n '__fish_seen_subcommand_from doctor' -l fix -d 'Auto-repair a fixable blocker'
+complete -c tan -n '__fish_seen_subcommand_from doctor' -l connection -d 'Test the connection to the board'
+complete -c tan -n '__fish_seen_subcommand_from doctor' -l no-connection -d 'Do not open the probe'
+complete -c tan -n '__fish_seen_subcommand_from doctor' -l probe-serial -x -d 'J-Link probe serial'
+complete -c tan -n '__fish_seen_subcommand_from doctor' -l probe-usb-path -x -d 'USB path of the J-Link probe'
 complete -c tan -n '__fish_seen_subcommand_from inspect trace support-bundle' -l path -d 'Field path'
 complete -c tan -n '__fish_seen_subcommand_from inspect' -l show-origin -d 'Include source metadata'
 complete -c tan -n '__fish_seen_subcommand_from debug-config' -l target-kind -d 'Debug target kind' -a 'zephyr-mcu baremetal-mcu yocto-userspace native-host'

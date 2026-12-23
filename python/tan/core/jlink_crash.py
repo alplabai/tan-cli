@@ -11,20 +11,20 @@ The test is strict, so that a crash it cannot place is never called harmless:
 
 * the transcript must show JLinkExe processing the script (`Processing script
   file...`), so the output was not lost wholesale;
-* every echoed command (`J-Link>...`) must be one that only opens the emulator
-  (`exec DisableAutoUpdateFW`, `SelectEmuBySN`, `USB`);
+* tan's own first line, `exec DisableAutoUpdateFW`, must be echoed, and every echoed
+  command (`J-Link>...`, only at the start of a line) must be one that only opens the
+  emulator (`exec DisableAutoUpdateFW`, `SelectEmuBySN`, `USB`);
 * no line may show target access (`Connecting to target`, a SW-DP ID, an access
   port, a `Device "..." selected` line, a target-level refusal);
 * the last stdout line must be a complete line J-Link prints while opening the
   emulator (`S/N:`, `Firmware:`, `Hardware version:`, `J-Link uptime`, `Connecting to
   J-Link ...O.K.`, `License(s):`, `USB speed mode:`, `VTref=`).
 
-The emulator is opened by `SelectEmuBySN`, which tan sends only when a J-Link serial is
-selected (`flash_args.jlink_serial`, `--probe-serial`, or the serial `--probe-usb-path`
-resolved to). Without one, J-Link opens the emulator on the first command that needs it,
-`si SWD`; the same crash then follows an echoed `si SWD`, is placed after the target,
-and is not retried -- except in the DPIDR preflight and the core check, which retry
-their crashes either way (the core check unless it named the HP access port).
+The emulator is opened by `SelectEmuBySN`. The runner normally sends it: with the serial that
+was selected, else with that of the one probe its check found. In a session without it,
+J-Link opens the emulator on the first command that needs it, `si SWD`; the same crash
+then follows an echoed `si SWD`, is placed after the target, and is not retried -- except
+in a session that only reads the SW-DP ID, which runs again after any crash.
 
 Known limit: stdout that was lost exactly at a line boundary, right after a complete
 emulator-open line, looks the same as the bench crash and is still placed before the
@@ -37,6 +37,7 @@ import re
 
 #: Echoed commands that only select and open the emulator; none reaches the target.
 _EMULATOR_OPEN_RE = re.compile(r"^(exec\s+DisableAutoUpdateFW|SelectEmuBySN\b.*|USB\b.*)?$", re.I)
+_FW_BLOCK_RE = re.compile(r"^exec\s+DisableAutoUpdateFW$", re.I)
 #: An echoed J-Link Commander command (`J-Link>si SWD`).
 _ECHO_RE = re.compile(r"^J-Link>(.*)$", re.M)
 #: Lines that only appear once the target interface is in use.
@@ -45,6 +46,7 @@ _TARGET_RE = re.compile(
     r"Cannot connect to target|target interface|Core found|CPUID",
     re.I,
 )
+_BANNER = "SEGGER J-Link Commander V"
 _SCRIPT_STARTED = "Processing script file"
 #: A complete line J-Link prints while it opens the emulator. The last stdout line must
 #: be one, so a crash in the middle of printing something else is not placed before it.
@@ -113,7 +115,22 @@ def touched_no_target(stdout: str, stderr: str = "") -> bool:
     # Complete: newline-terminated, so a line cut off mid-print is not taken as one.
     if not lines or not _OPENED_LINE_RE.match(lines[-1]) or not stdout.rstrip(" \t\r").endswith("\n"):
         return False
-    return all(_EMULATOR_OPEN_RE.match(cmd.strip()) for cmd in _ECHO_RE.findall(stdout))
+    echoed = [cmd.strip() for cmd in _ECHO_RE.findall(stdout)]
+    # A prompt inside a line is a cut or mixed output, and no echo at all proves nothing.
+    return (stdout.count("J-Link>") == len(echoed)
+            and any(_FW_BLOCK_RE.match(cmd) for cmd in echoed)
+            and all(_EMULATOR_OPEN_RE.match(cmd) for cmd in echoed))
+
+
+def no_sign_of_the_target(stdout: str, stderr: str = "") -> bool:
+    """Whether a J-Link that still runs has printed something, and nothing that belongs to the
+    target. Weaker than `touched_no_target`: good enough to end a session that may be ended
+    anyway, and no proof. Without J-Link's own first line it is `False`: a wrapper may hold the
+    output of a session back that is hard at work."""
+    echoed = [cmd.strip() for cmd in _ECHO_RE.findall(stdout)]
+    return (_BANNER in stdout and not _TARGET_RE.search(f"{stdout}\n{stderr}")
+            and stdout.count("J-Link>") == len(echoed)
+            and all(_EMULATOR_OPEN_RE.match(cmd) for cmd in echoed))
 
 
 def crash_stage(stdout: str, returncode: int, stderr: str = "") -> str | None:
@@ -122,11 +139,6 @@ def crash_stage(stdout: str, returncode: int, stderr: str = "") -> str | None:
     if not crashed(returncode):
         return None
     return BEFORE_TARGET if touched_no_target(stdout, stderr) else AFTER_TARGET
-
-
-def crashed_before_target(stdout: str, returncode: int, stderr: str = "") -> bool:
-    """A crash that touched nothing: any session kind may be run again."""
-    return crash_stage(stdout, returncode, stderr) == BEFORE_TARGET
 
 
 #: The board-farm wrapper's exit when every one of its own crash retries crashed.

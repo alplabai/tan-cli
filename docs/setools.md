@@ -287,7 +287,11 @@ was measured, not theoretical: a real AEN MRAM write through `tan flash` on
 there was none — on a bench where one J-Link serial is cloned across two
 probes.
 
-What each path emits:
+`tan flash --ram` does not raise it for a board with an Alif Ensemble E8: for this part tan expects
+the known SW-DP ID `0x4C013477` by itself (tan-cli#1693). The ID was measured on the E8 only, so for
+every other part tan reads the ID, compares it with nothing and gives this warning.
+
+What each other path emits:
 
 - **Flow D (`alif_mram_jlink`)** — raises the warning. The remedy names BOTH
   keys, because Flow D pairs `expect_dpidr` with `flash_args.jlink_device`
@@ -562,8 +566,9 @@ no halt, no write) and decides from two independent facts:
 Only an HE access port proceeds, and an HE access port whose local ITCM does not equal the
 HE window is a conflict that refuses. An HP access port refuses with
 `flash.ram-core-mismatch`; no placeable access port, or an unreadable check, refuses with
-`flash.ram-core-unconfirmed`. `--assume-he` overrides only that last, evidence-missing case
-(never HP evidence, never a conflict), at your own risk. After the load, the load session's
+`flash.ram-core-unconfirmed`. `--assume-he` overrides only the case that the check ended well and just
+the evidence is missing (never HP evidence, never a conflict), at your own risk. A check whose J-Link
+session failed loads nothing, with or without `--assume-he`. After the load, the load session's
 own Core-found AP is compared with the check's: a different AP, or HP, fails the entry with
 `flash.ram-core-mismatch` and reports both (`jlink.attachedCore`, `jlink.attachedCoreAtLoad`).
 
@@ -634,10 +639,49 @@ Two limits follow:
 
 `--confirm` is still required, because the run replaces the running image.
 
+### The values of the core prove the start (tan-cli#1703)
+
+J-Link versions word their answers differently, so tan does not decide from the words whether
+`setpc` and `go` worked. The load session reads three values, and none of the reads halts or
+changes the core:
+
+| Command | When | Must show |
+|---|---|---|
+| `Regs` | after `setpc` | the PC is the entry address: J-Link accepted the new PC |
+| `mem32 0xE000EDF0, 0x1` (DHCSR) | directly before `go` | `S_HALT` (bit 17) is set |
+| `mem32 0xE000EDF0, 0x1` (DHCSR) | directly after `go` | `S_HALT` is clear, or the core ran and stopped |
+
+`Regs` shows what J-Link will write, not what the core has. J-Link holds the new PC back until `go`, so
+a read of the core's own PC before `go` still gives the old one. tan does not look at that.
+
+A core with `S_HALT` clear is `running` only when `S_LOCKUP` (bit 19) is clear too; `S_SLEEP` (bit 18) may
+be set. The read is directly after `go`: a core that locks up later is still reported as `running`.
+
+`S_RETIRE_ST` (bit 24), `S_RESET_ST` (bit 25) and `S_RESTART_ST` (bit 26) are sticky and cleared
+by a read, so after the read before `go` they describe this start only.
+
+* When one of the three values cannot be read, the start is not proven and the run fails with
+  `flash.ram-failed`: a core that never halted looks the same as one that runs after `go`.
+* When all three values prove the start, a line that tan does not know changes nothing. One after `go` is
+  told in the message and in `ram.unknownAfterGo`.
+* A refusal of `setpc` in known words (`error`, `unknown`, `invalid`, `failed`, `could not` and similar)
+  fails the run whatever the values say.
+* `ram.coreAfterStart` has what the core did right after a proven start: `running`, `halted` or `locked-up`.
+  * `halted`: the image is not running. A program may halt itself, for example at a breakpoint, so tan
+    only warns with `flash.ram-stopped-after-start`. With `--ram-console` the run fails with
+    `flash.ram-failed`, because tan cannot tell whether the console text is from this image.
+  * `locked-up`: the run always fails with `flash.ram-failed`.
+  * In a run that fails this way `ram.loaded` and `ram.started` are true. With `--ram-console` the text is
+    still read, but without a `result`: it can be from the previous image.
+* A core that was reset after `go`, or that is still halted and shows no sign that it ran, fails the run with
+  `flash.ram-failed`: the start is not proven.
+
+These reads were not part of the hardware test above. They were recorded with J-Link V9.74 and V10.16
+on an E1M-AEN803, for a good start and for a breakpoint at the entry, and with V10.16 for a core that locks up.
+
 ### A failed connect still resets the board (tan-cli#1661)
 
-Every `tan flash --ram` session, the DPIDR preflight included, and every `tan probe` session
-that uses `connect` sends `exec InhibitConnectRetries = 1` after the probe is selected and
+Every session of `tan flash --ram` and `tan probe` that uses `connect` sends `exec InhibitConnectRetries = 1` after the probe is selected and
 before the access-port pin and `connect`. It does **not** prevent a reset: when the connect
 fails, J-Link still connects under reset and the board resets. It only removes the second
 attempt.
@@ -648,10 +692,8 @@ board), two without it (5 of 5). When the connect succeeded, there was no reset 
 sessions with the setting. Sent before `SelectEmuBySN` it is accepted but has no effect. Other
 causes of a failed connect, other boards and other J-Link versions are not tested.
 
-Without a probe serial there is no `SelectEmuBySN`: J-Link picks the probe itself, and the
-setting follows `si SWD`, `speed` and `device`. That order was not tested on hardware.
-
-A reset during the `--ram` DPIDR preflight is reported like one in any other `--ram` session:
+The `--ram` DPIDR preflight reads the SW-DP ID without `connect` (tan-cli#1693), so J-Link has no
+connect to fall back from. If J-Link reports a reset there all the same,
 `jlink.resetFallbacks` counts it under `preflight`, and `flash.ram-reset-fallback` warns about
 it even when the preflight then passes (tan-cli#1678).
 
@@ -672,7 +714,7 @@ probe-selection refusal reuses `flash.probe-ambiguous` / `-not-found` /
 `-selector-conflict` / `-verify-failed` verbatim.
 
 **A `connect` can reset the target (tan-cli#1606).** When J-Link fails to attach a CPU it
-falls back on its own to `Trying connect under reset`, which can pulse nRESET. So the default
+falls back on its own to connect under reset, which pulses nRESET and resets the board. So the default
 `identify` attaches no CPU at all; `identify --attach`, `read` and `dump` do, and a transcript that
 shows the fallback is reported as the `probe.connect-under-reset` warning.
 
@@ -696,8 +738,8 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
 * Without `--attach`, that is all: `identity.mode` is `dp-only`, `identity.mayReset` is
   `false`, `core` / `apVerdict` / `itcmVerdict` are `not-checked`, `apAddr` / `cpuid` /
   `attached` are `null`, and the info issue `probe.core-not-checked` names `--attach`.
-* `--attach` (`identity.mode: "attach"`, `identity.mayReset: true`) then runs the DPIDR
-  preflight script of `tan flash --ram` (`device`, `exec InhibitConnectRetries = 1`, `connect`,
+* `--attach` (`identity.mode: "attach"`, `identity.mayReset: true`) then runs an attach
+  script (`device`, `exec InhibitConnectRetries = 1`, `connect`,
   `exit`), plus the access-port pin when there is one, and reads the core from its banner. Only
   when the target is the M55-HE (`--core m55_he`, or the manifest's selected slice is the HE)
   does it then run the `--ram` attach check (`mem32 0x0` and `mem32 0x58000000`,
@@ -864,21 +906,19 @@ only for an HE `state`). The report:
   `halt` echo, no DHCSR sample). A connect-failure line alone does not skip it: J-Link
   retries a failed connect and may attach on the next try. A session that died after
   echoing `halt` also counts as attached: its output may be lost.
+* **The halt session is repeated only after a crash that is proven to have ended before the
+  target** (see "Retries, time limits and `data.connection`" below). After any other crash, and
+  after a time limit, the halt may have run, so it is sent once.
 * **A JLinkExe session that ends with no target output** (the bench saw a SIGSEGV, rc=139,
-  inside the emulator open, right after `S/N:`): when the session shows no `Script
-  processing completed.`, no `J-Link>si` echo and no attach evidence, no target command
-  output was seen, so nothing reached the target unless its output was lost. tan retries
-  that session once (`probe.jlink-retried`, info; both attempts are in the transcript),
-  which is safe because the retry re-sends the same script. If the retry ends the same way
-  it is `probe.jlink-crashed`; the message says whether JLinkExe crashed, timed out and was
-  killed, or exited abnormally. Because that verdict rests on MISSING output, a `regs` halt
-  session meant to resume the core also gets a hedged `probe.resume-unconfirmed` naming
-  how to check DHCSR (`mem32 0xE000EDF0, 0x1`, bit 17 S_HALT) and resume. This applies to
-  every `tan probe` session. A spawn failure (`could not spawn: ...`, JLinkExe never
-  started) is not retried. A crash after target output was seen is `probe.read-failed`,
-  plus `probe.resume-unconfirmed` when a halt may have run.
+  inside the emulator open, right after `S/N:`) is `probe.jlink-crashed` when its last try ends
+  that way too: no `Script processing completed.`, no `J-Link>si` echo and no attach evidence,
+  so nothing reached the target unless its output was lost. Because that verdict rests on
+  MISSING output, a `regs` halt session meant to resume the core also gets a hedged
+  `probe.resume-unconfirmed` naming how to check DHCSR (`mem32 0xE000EDF0, 0x1`, bit 17
+  S_HALT) and resume. A crash after target output was seen is `probe.read-failed`, plus
+  `probe.resume-unconfirmed` when a halt may have run.
 * A refusal before any J-Link spawn (`probe.bad-argument`, `probe.part-unresolved`)
-  carries no `guard` and no `transcriptPath`: nothing ran.
+  carries no `guard`, no `connection` and no `transcriptPath`: nothing ran.
 
 The scripts are held to `halt` and `go` beyond `read`'s verbs: no write, reset, erase or
 load; every `mem32` address is in the System Control Space except the HE ITCM
@@ -889,3 +929,133 @@ session that uses `connect` (tan-cli#1661). After a failed connect J-Link then c
 under reset once instead of twice, and that still resets the board: `probe.connect-under-reset`
 and `probe.regs-reset-detected` apply unchanged. See "A failed connect still resets the
 board" above for what was measured (one E1M-AEN803, J-Link V9.74).
+
+## Retries, time limits and `data.connection` (tan-cli#1693)
+
+`tan probe`, `tan reset`, `tan doctor` and `tan flash --ram` run J-Link through one module, so they
+have one set of rules. `tan doctor` has no `data.connection`; its `jlinkConnection` check reports
+the result. The other ways of `tan flash` still have their own and move over later.
+
+| Session | Used by | Repeated after | Tries | Time limit |
+|---|---|---|---|---|
+| `identify` | the `ShowEmuList` check, the DP-level read, the preflight of `flash --ram` | a crash | 3 | 75 s |
+| | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
+| `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
+| | | a hang proven to be before the target | 2 | |
+| `read` | `read`, `dump`, the core check, both sessions of `regs` that attach, the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
+| `ram-load` | the load of `flash --ram` | the same as `attach` | 3 or 2 | 900 s, or more for a longer `--wait` with `--watch` or a hold |
+| `reset` | the pulse of `tan reset` | never | 1 | 180 s and the length of the pulse |
+
+* A session that sends `connect` can reset the board, so it is repeated only after a crash or a
+  hang that is proven to have ended before the target. The proof needs a selected probe
+  (`SelectEmuBySN` in the script) and the echo of `exec DisableAutoUpdateFW`.
+* All sessions, probe checks and waits of one command together take at most 900 s (a `dump` with
+  a longer limit of its own and a RAM load: that limit and 540 s). With less than 60 s left tan starts
+  nothing. A reset pulse, a RAM load and an MRAM write are never cut short for that, so tan starts one only
+  when its whole time limit still fits. No command writes MRAM by these rules yet.
+* tan waits 2 s before it repeats, and checks the selected probe again each time.
+* Nothing is repeated once the wrong SW-DP ID, the M55-HP's access port, another probe or a
+  connect under reset was seen, after a J-Link error that is not a crash, or when J-Link could
+  not be started.
+* At the time limit, when J-Link has ended (on Linux and macOS also with exit code 0), and when tan
+  itself gets Ctrl-C, SIGTERM, SIGHUP or SIGQUIT, tan stops every program that J-Link or a wrapper
+  script left behind. When one of them stays, tan starts no other J-Link in that command, because
+  the first may still hold the probe (cause `jlink-not-stopped`; beside a session that succeeded,
+  the warning `probe.jlink-not-stopped`). After an interrupt tan says on standard error whether it
+  stopped J-Link; the transcript has it too.
+* Stopping J-Link while it reads memory can restart the probe and reboot the board: in 3 of 4 trials
+  the probe left USB for 1 to 2 s, and the slowest one could be used again after 5.5 s. SIGTERM was
+  no better than SIGKILL. So after tan has stopped a J-Link, it starts the next one only when the
+  probe has been on USB for 3 s without a break. After 10 s it goes on, or reports the probe as lost.
+  Where tan cannot see the probe on USB it waits 6 s. The message says that the board may have been
+  reset.
+* An `identify` session (the probe list or the chip's ID) has 75 s in all, also when it works. The start of
+  a wrapper and the start of J-Link together must stay below that. Such a session took at most 3.6 s in
+  400 trials, and the slowest start of J-Link on record took 49 s, on a host with a USB fault. With such a slow start a
+  wrapper that needs more than about 25 s itself gets a time limit, and tan repeats the session once.
+  J-Link V9.74 also printed the `S/N:` line of such a session and then hung. One hang with its repeat takes
+  less than 120 s where J-Link starts at normal speed. A `dump` is not started when less time is left
+  than it needs.
+* `attach`, `read` and `ram-load` also end when J-Link has started, shows no sign of the target (no command
+  that needs it, no `Connecting to target`, no SW-DP ID) and has printed nothing for 75 s. tan looks every
+  5 s, and the 75 s count from the last output, so a slow wrapper or one that starts J-Link again takes none
+  of them. While the number of USB transfers of the probe changes (`urbnum` in Linux's sysfs), J-Link is
+  still at work, and tan waits up to 180 s. The cause is `jlink-hung`. The message names the J-Link version
+  and says to run `tan reset` first, because it is not proven that J-Link never reached the board. A RAM
+  load that is cut off leaves nothing permanent behind. A session that shows the target keeps its whole time
+  limit, and so does one without J-Link's own first line, because a wrapper may print the output only at the
+  end. V9.74 hung like this twice, right after its `S/N:` line; no hang of V10.16 is on record, so only V9.74
+  and older ones get the advice to update. On a loaded computer the slowest good session took 19.662 s in
+  all. A reset pulse and an MRAM write are never ended early.
+* The output proves that such a hang was before the target: its last line is a complete one that J-Link
+  prints while it opens the probe, also after the stop. As an extra condition the number of USB transfers
+  must be the same for 5 s before tan stops J-Link. That number proves nothing alone, because a good session
+  that sleeps has no transfers either. With both the outcome is `hung-before-target`, and the session is
+  repeated once. Windows and macOS do not show the USB transfers, so tan repeats nothing there after a
+  hang except `identify` sessions, which have no `connect`. An `identify` session ends after 75 s in all;
+  it counts as such a hang only when it also printed nothing for 49 s, else as `timed-out`.
+* A wrapper script must wait for J-Link to end. When a wrapper starts J-Link in the background and
+  ends first, tan stops that J-Link after about 2 seconds, and also any other program that such a
+  wrapper leaves behind.
+* On Linux tan puts a marker, `TAN_JLINK_RUN_ID`, into the environment of each J-Link start and so
+  also finds a J-Link that a wrapper moved to another session (`setsid`). It does not find one that
+  runs as another user, or without that variable and outside the process group. On macOS, and on Linux
+  when `/proc` belongs to another PID namespace, tan sees only the process group, so after a time
+  limit or an interrupt it says that a J-Link may still run. On macOS with Python older than 3.13 it
+  does not stop what a wrapper left behind when it ended, only reports it.
+* On Windows J-Link also ends when tan itself is killed. On Linux and macOS it does not (SIGKILL).
+* Every repeat is reported as `probe.jlink-retried` (info), also when the command succeeds: those of
+  a session, of the probe check before it (also in `tan reset`), and those a wrapper made by itself
+  (it exits with 7 when all of them crashed, or its output shows several J-Link starts). When only the
+  look at the USB list was repeated, the message says "tan checked USB again".
+
+**The same probe all the way.** Before each session tan reads the USB device list, lets J-Link list
+its probes, and reads the USB device list again. With no probe listed it refuses. It keeps the serial
+number of the first listing, selects that probe in every session, and compares it with the `S/N:` line
+of the session and with `TAN_PROBE_ISOLATED_USB_PATH=` of a wrapper. Another probe is a failure
+(`probe-changed`), also when J-Link itself succeeded. `tan reset` with a reserved place leaves out the
+listing (see [reset.md](reset.md)), and nothing else. Other probes may come and go on USB, as long as the
+selected one stays and no second one has its serial number. `data.probe.serial` is the serial number
+that tan used.
+
+A read without an `S/N:` line may go on. A reset pulse without one succeeds with the info
+`reset.probe-not-confirmed`.
+
+**Firmware of the probe.** The first line of every script is `exec DisableAutoUpdateFW`. tan stops when
+J-Link refuses it. V9.74 and V10.16 answer a rejected `exec` with a line that starts with `ERROR:` and
+still end with exit code 0. As a precaution, `(returned: N)` with a negative N, a line that starts with
+`FAILED`, and `Unknown command` count as a refusal too. Any other answer with `(returned: N)` and N other than 0
+gives the warning `probe.firmware-block-unconfirmed`: tan does not know what it means, so it cannot confirm
+that the probe's firmware is protected. The command goes on and its exit code stays the same.
+
+`data.connection` is there whenever tan selected a probe or looked for J-Link:
+
+* `cause`: `null`, or why the last session failed: `no-probe`, `several-probes`, `probe-lost` (it
+  was there, and USB or J-Link does not list it any more), `probe-not-opened` (it is there, but J-Link
+  could not open it), `probe-changed`, `probe-busy`, `no-target-power` (the target voltage is below
+  1.0 V), `chip-not-answering` (J-Link shows that the read of the SW-DP ID failed: no board, a board that
+  is switched off, or the debug cable; when tan just finds no ID in the output it is `null`),
+  `core-unreachable` (also when `identify --attach` ended well but shows no core),
+  `wrong-chip`, `not-identified` (writes only), `jlink-crashed`, `timed-out`,
+  `jlink-hung` (ended early, without a sign of the target), `firmware-block-failed`,
+  `jlink-not-started`, `jlink-not-stopped` or `jlink-missing`. When tan does not know the reason it is `null`,
+  for example for a probe on USB that J-Link does not list.
+  `probe-busy` means that another program, such as OpenOCD, holds the USB interface of the probe. Two
+  J-Link programs of the same user share a probe, and J-Link prints nothing about it, so tan cannot
+  notice that. A wrapper that fails before it starts J-Link gives no cause either: the message says
+  that it stopped and quotes its first line, and the transcript has the rest.
+* `attempts`: every J-Link start and probe check, in order, as `{session, kind, attempt,
+  outcome, returncode}`. `returncode` is `null` in a row for which no J-Link ran: tan stopped at the
+  USB list, J-Link could not be started, or an earlier J-Link may still run.
+* `transcriptPath`: the file with every script and its output, or `null`. It is also kept after
+  Ctrl-C. tan removes the oldest files of a command beyond 10, but none that is less than a day old.
+  When the file cannot be written, `data.transcriptError` says why.
+
+The error message states the cause and the next step, for example: "The probe works, but the
+board has no power (target voltage 0.0 V). Switch the board on, check the debug cable and run the
+command again."
+
+**J-Link versions.** tan ignores lines of J-Link output it does not know, such as the result line that
+V9.88 and later print after `exec`. A line it needs and does not find counts as "not proven",
+never as a success. tan refuses no J-Link version; when J-Link crashes and its version is known
+to be bad, the message says what to install (V9.74 crashes now and then when it opens the probe).

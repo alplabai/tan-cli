@@ -3,8 +3,8 @@
 ``ListPortInfo`` in lockstep with the wire shape
 ``contract/envelopes/monitor-no-port`` publishes.
 
-``monitor_cmd.py``'s ``return [(p.device, p.description or "") for p in
-list_ports.comports()]`` is the only line in the shipping tree that names a
+``monitor_cmd.py``'s ``SerialPort(p.device, p.description or "", ...) for p in
+list_ports.comports()`` is the only line in the shipping tree that names a
 pyserial attribute, and every value that reaches
 ``data.availablePorts[].device`` on the wire came out of it. Until this module
 existed no test executed it: ``git grep comports -- python/tests`` matched
@@ -18,7 +18,7 @@ from the TOP of ``_available_ports`` -- before pyserial is imported, let alone
 called. That is the right design for the golden: ``comports()`` enumerates
 whatever serial hardware is physically attached, so a recording taken off it
 pins one machine rather than the contract. The consequence is that the golden
-replays ``_ports_data`` -> ``_refuse_listing_ports`` -> ``emit()`` and never
+replays ``_ports_data`` -> ``_no_port`` -> ``emit()`` and never
 reaches the pyserial read, so the object-to-wire mapping was the one part of
 this path nothing checked while looking covered.
 
@@ -69,10 +69,13 @@ class _FakeListPortInfo:
     change what this test observes rather than being invisible to it.
     """
 
-    def __init__(self, device: str, description: str | None, name: str) -> None:
+    def __init__(self, device: str, description: str | None, name: str, **usb) -> None:
         self.device = device
         self.description = description
         self.name = name
+        self.vid = usb.get("vid")
+        self.pid = usb.get("pid")
+        self.location = usb.get("location")
 
 
 @pytest.fixture
@@ -109,6 +112,17 @@ def test_the_wire_device_is_pyserial_device_and_not_pyserial_name(plant_pyserial
     assert monitor_cmd._ports_data(monitor_cmd._available_ports()) == [
         {"device": "/dev/ttyUSB0", "description": "USB Serial"},
         {"device": "COM7", "description": "USB Serial Device"},
+    ]
+
+
+def test_usb_facts_reach_the_wire_as_their_own_keys(plant_pyserial):
+    """tan-cli#1693: additive keys, present only when pyserial has the value."""
+    plant_pyserial(
+        [_FakeListPortInfo("COM7", "UART", name="COM7", vid=0x403, pid=0x6015, location="1-4")]
+    )
+
+    assert monitor_cmd._ports_data(monitor_cmd._available_ports()) == [
+        {"device": "COM7", "description": "UART", "usbVidPid": "0403:6015", "usbLocation": "1-4"}
     ]
 
 

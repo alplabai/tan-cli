@@ -28,14 +28,13 @@ parser is pinned by a JLinkExe V9.74 capture from an E1M-AEN803 M55-HE
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-from tan.core import faultdecode
-from tan.core.jlink_crash import crashed, status_text
+from tan.core import faultdecode, jlink_output
+from tan.core.jlink_output import parse_dump
 from tan.core.probe_plan import window_refusal
-from tan.core.ram_run import _AP_CORE_FOUND, _CPUID, _MEM32_LINE, core_check_script
+from tan.core.ram_run import core_check_script
 
 DHCSR = 0xE000EDF0
 S_HALT, S_RESET_ST = 17, 25
@@ -62,21 +61,6 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 OPTIONAL: dict[str, tuple[str, ...]] = {
     "MSP": ("MSP", "MSP_S", "MSP_NS"), "PSP": ("PSP", "PSP_S", "PSP_NS"),
 }
-#: J-Link's spellings of PC/LR/SP, mapped to one name each. Every other name in the dump
-#: is kept as printed (upper-cased): R0-R12, CFBP, the mask registers, the stack limits,
-#: the ARMv8-M `_S`/`_NS` banked copies, FPSCR, CycleCnt -- none is dropped.
-_ALIASES = {
-    "R15": "PC", "R15(PC)": "PC", "PC(R15)": "PC",
-    "R14": "LR", "R14(LR)": "LR", "LR(R14)": "LR",
-    "R13": "SP", "SP(R13)": "SP", "R13(SP)": "SP",
-}
-#: `NAME = value` pairs of the dump; `value` is taken up to a space, comma or colon.
-_PAIR = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*(?:\([A-Za-z0-9]+\))?)\s*=\s*([^\s,:]+)")
-_HEX = re.compile(r"[0-9A-Fa-f]{1,8}")
-_FP_REG = re.compile(r"FPS\d+")
-#: What J-Link prints when the halt did not land (matched only in the `halt` command's
-#: own output, `halt_output`).
-HALT_FAILURES = ("CPU could not be halted", "Failed to halt CPU", "CPU is not halted")
 #: The HE ITCM corroboration reads (`ram_run.core_check_script`): the only `mem32` lines a
 #: regs script may send inside 0x50000000-0x5FFFFFFF, and none of them below 0x58000000.
 ITCM_CHECK_LINES = frozenset(
@@ -130,12 +114,7 @@ def scripts_touch_window(scripts: Sequence[str]) -> list[str]:
 
 def dhcsr_samples(transcript: str) -> list[int]:
     """Every DHCSR word J-Link dumped, in transcript order (one per `mem32` of it)."""
-    out = []
-    for raw in transcript.splitlines():
-        match = _MEM32_LINE.match(raw.strip())
-        if match and int(match.group(1), 16) == DHCSR:
-            out.append(int(match.group(2).split()[0], 16))
-    return out
+    return [words[0] for base, words in jlink_output.mem32_reads(transcript) if base == DHCSR]
 
 
 def _bit(value: int, n: int) -> bool:
@@ -183,50 +162,6 @@ def halt_reset(transcript: str, under_reset: bool) -> str | None:
     return None
 
 
-def _echo_index(lines: list[str], verb: str) -> int | None:
-    return next((i for i, ln in enumerate(lines) if ln.strip() == f"J-Link>{verb}"), None)
-
-
-def halt_output(transcript: str) -> str:
-    """What J-Link printed for `halt` (the register dump, or its failure line): from its
-    `J-Link>halt` echo to the next `J-Link>` echo. Without the echo the whole transcript
-    (conservative: a failure marker anywhere then counts)."""
-    lines = transcript.splitlines()
-    start = _echo_index(lines, "halt")
-    if start is None:
-        return transcript
-    end = next((i for i, ln in enumerate(lines[start + 1:]) if ln.startswith("J-Link>")), None)
-    return "\n".join(lines[start:] if end is None else lines[start:start + 1 + end])
-
-
-#: `flash_cmd`'s wording when JLinkExe never started, and when it was killed.
-SPAWN_FAILED = ("could not spawn:", "could not write the J-Link Commander script:")
-TIMED_OUT = "and was killed"
-
-
-def crashed_before_target(transcript: str) -> bool:
-    """JLinkExe ran but ended before any target command's output: no `Script processing
-    completed.`, no `J-Link>si` echo (the first target-interface command, after the
-    emulator open) and no attach evidence. Decided from MISSING output, so it cannot rule
-    out a target command whose output was lost; a retry is still safe, since it re-sends
-    the same script. A spawn failure (JLinkExe never started) is not this, and not retried."""
-    if any(text in transcript for text in (*SPAWN_FAILED, "Script processing completed.")):
-        return False
-    if attach_evidence(transcript):
-        return False
-    return not any(ln.strip().lower().startswith("j-link>si ") for ln in transcript.splitlines())
-
-
-def abnormal_exit(transcript: str, returncode: int) -> str:
-    """How JLinkExe ended, in words: killed on a timeout, a crash (`jlink_crash.crashed`,
-    or the shell's `Segmentation fault`), else an abnormal exit with its code."""
-    if TIMED_OUT in transcript:
-        return "timed out and was killed"
-    if crashed(returncode) or "Segmentation fault" in transcript:
-        return f"crashed (exit {status_text(returncode)})"
-    return f"exited abnormally (exit {status_text(returncode)})"
-
-
 #: What a session that ended before any target output can and cannot say.
 NO_TARGET_OUTPUT = ("no target command output was seen (no `J-Link>si` echo), so nothing "
                     "reached the target unless its output was lost")
@@ -234,7 +169,7 @@ NO_TARGET_OUTPUT = ("no target command output was seen (no `J-Link>si` echo), so
 
 def crash_resume_note() -> str:
     """The hedged resume warning for a halt session that ended with no target output."""
-    return ("the halt session (meant to end with `go`) ended twice with " + NO_TARGET_OUTPUT
+    return ("the halt session (meant to end with `go`) ended every time with " + NO_TARGET_OUTPUT
             + "; if it did, the core may be left halted -- read DHCSR (`mem32 0xE000EDF0, "
             "0x1`, bit 17 S_HALT) to check, and " + RECOVERY)
 
@@ -243,12 +178,12 @@ def attach_evidence(transcript: str) -> bool:
     """Did the session reach a core? A `Core found` / CPUID banner line, any output after
     the `halt` echo, or any DHCSR sample. A connect-failure marker alone proves nothing:
     J-Link retries a failed connect and may attach on the next try."""
-    if _AP_CORE_FOUND.search(transcript) or _CPUID.search(transcript) or dhcsr_samples(transcript):
+    core = jlink_output.attached_core(transcript) or {}
+    if core.get("coreFoundAp") is not None or core.get("cpuid") or dhcsr_samples(transcript):
         return True
-    lines = transcript.splitlines()
-    start = _echo_index(lines, "halt")
-    return start is not None and any(
-        ln.strip() and not ln.startswith("J-Link>") for ln in lines[start + 1:])
+    _before, halt, after = transcript.partition(f"{jlink_output.PROMPT}halt")
+    return bool(halt) and any(
+        ln.strip() and not ln.startswith(jlink_output.PROMPT) for ln in after.splitlines())
 
 
 def resume_problem(transcript: str, resume: bool) -> str | None:
@@ -257,8 +192,8 @@ def resume_problem(transcript: str, resume: bool) -> str | None:
     was confirmed, or when the session shows no evidence it ever attached (nothing was
     halted) -- judged from `attach_evidence`, never from a connect-failure marker. A
     session that died after echoing `halt` counts as attached: its output may be lost."""
-    crashed_in_halt = ("Script processing completed." not in transcript
-                       and _echo_index(transcript.splitlines(), "halt") is not None)
+    crashed_in_halt = (not jlink_output.read(transcript).completed
+                       and jlink_output.answer(transcript, "halt") is not None)
     if not resume or not (attach_evidence(transcript) or crashed_in_halt):
         return None
     samples = dhcsr_samples(transcript)
@@ -270,43 +205,9 @@ def resume_problem(transcript: str, resume: bool) -> str | None:
             f"the core may be left halted -- {RECOVERY}")
 
 
-@dataclass
-class Dump:
-    """J-Link's register dump for `halt`: `core` (every hex `NAME = value` but the FP
-    registers), `fp` (FPS0-FPS31) and `unparsed` (`NAME = value` pairs whose value is not
-    a hex word, e.g. `APSR = nZcvQ`, kept verbatim) -- nothing it printed is dropped."""
-
-    core: dict[str, int]
-    fp: dict[str, int]
-    unparsed: list[str]
-
-
-def parse_dump(transcript: str) -> Dump:
-    """Parse the `halt` command's own output (`halt_output`); `mem32` lines are skipped."""
-    dump = Dump({}, {}, [])
-    for raw in halt_output(transcript).splitlines():
-        if raw.startswith("J-Link>") or _MEM32_LINE.match(raw.strip()):
-            continue
-        for name, value in _PAIR.findall(raw):
-            key = _ALIASES.get(name.upper(), name.upper())
-            if not _HEX.fullmatch(value):
-                dump.unparsed.append(f"{name} = {value}")
-            elif _FP_REG.fullmatch(key):
-                dump.fp[key] = int(value, 16)
-            else:
-                dump.core[key] = int(value, 16)
-    return dump
-
-
 def parse_scb(transcript: str) -> dict[str, int]:
     """The SCB words `halt_script` read, by name; a register J-Link did not dump is absent."""
-    words: dict[int, int] = {}
-    for raw in transcript.splitlines():
-        match = _MEM32_LINE.match(raw.strip())
-        if match:
-            base = int(match.group(1), 16)
-            for i, tok in enumerate(match.group(2).split()):
-                words.setdefault(base + 4 * i, int(tok, 16))
+    words = jlink_output.memory_words(transcript)
     return {name: words[addr + 4 * i] for addr, names in SCB_READS
             for i, name in enumerate(names) if addr + 4 * i in words}
 
@@ -411,7 +312,7 @@ def regs_result(transcript: str, resume: bool) -> RegsResult:
     """Read session 2's transcript into the `regs` report and its problems. The resume
     check runs whether or not the halt landed."""
     dhcsr = dhcsr_samples(transcript)
-    marker = next((m for m in HALT_FAILURES if m in halt_output(transcript)), None)
+    marker = jlink_output.halt_failure(transcript)
     landed = bool(dhcsr) and _bit(dhcsr[0], S_HALT) and marker is None
     res = RegsResult({"resumed": resume,
                       "dhcsrAfterHalt": decode_dhcsr(dhcsr[0]) if dhcsr else None})

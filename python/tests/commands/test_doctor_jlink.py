@@ -2,18 +2,19 @@
 """tan-cli#1694: `tan doctor` and `tan flash` agree on which J-Link Commander is used, and
 a JDK's `jlink` is refused by name. Fake files only; no J-Link program is started.
 
-The doctor tests run the whole check list (`_collect`) and replace only `subprocess.run`
-for J-Link programs, so they judge what doctor starts and says, not its helpers."""
+The doctor tests run the whole check list (`_collect`) and replace only the start of J-Link
+programs, so they judge what doctor starts and says, not its helpers. The connection test has
+its own file, `test_doctor_jlink_connection.py`."""
 from __future__ import annotations
 
 import os
-import subprocess
 import tempfile
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 import pytest
 
-from tan.commands import doctor_cmd, flash_cmd
+from tan.commands import doctor_cmd, flash_cmd, jlink_process
+from tan.commands.jlink_process import Spawned
 from tan.core import jlink_binary
 from tests.commands.test_flash_command import _flow_d_run
 
@@ -40,6 +41,7 @@ def _exe(path):
 def host(tmp_path, monkeypatch):
     """No J-Link on PATH or in TAN_JLINK; `tests/conftest.py` hides the install folders."""
     (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.delenv("TAN_JLINK", raising=False)
     return tmp_path
@@ -57,18 +59,15 @@ class FakeCommander:
 
     def __init__(self, monkeypatch, output=BANNER):
         self.output, self.started, self.scripts, self.argvs = output, [], [], []
-        self._real = subprocess.run
-        monkeypatch.setattr(subprocess, "run", self._run)
+        monkeypatch.setattr(jlink_process, "run_process", self._run)
+        monkeypatch.setattr(doctor_cmd, "connection_verdict", lambda *_a: ("unknown", "", None))
 
-    def _run(self, argv, *args, **kwargs):
-        program = str(kwargs.get("executable") or argv[0])
-        if not PureWindowsPath(program).name.lower().startswith("jlink"):
-            return self._real(argv, *args, **kwargs)
-        self.started.append(program)
+    def _run(self, argv, exe, timeout, extra_env=None, watch=None):
+        self.started.append(exe)
         self.argvs.append(list(argv))
-        script = argv[argv.index("-CommanderScript") + 1] if "-CommanderScript" in argv else None
-        self.scripts.append(Path(script).read_text(encoding="utf-8") if script else None)
-        return subprocess.CompletedProcess(argv, 0, stdout=self.output, stderr="")
+        assert argv[-2] == "-CommanderScript" and timeout > 0
+        self.scripts.append(Path(argv[-1]).read_text(encoding="utf-8"))
+        return Spawned(self.output, returncode=0)
 
 
 def _doctor(project):
@@ -89,7 +88,7 @@ def _install(tmp_path, monkeypatch, *names):
 # ── how doctor starts Commander ─────────────────────────────────────────────
 
 
-def test_doctor_switches_the_firmware_update_off_first_and_opens_no_probe(host, monkeypatch):
+def test_the_version_is_read_with_the_firmware_update_off_and_no_probe_open(host, monkeypatch):
     monkeypatch.setenv("PATH", str(Path(_exe(host / "bin" / f"JLinkExe{EXE}")).parent))
     fake = FakeCommander(monkeypatch)
     assert _doctor(host).status == "pass"

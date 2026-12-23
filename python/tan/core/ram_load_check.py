@@ -1,29 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 """What a `tan flash --ram` load transcript proves, and the resets J-Link did on its own
 (tan-cli#1610). Pure logic, no IO; the script it judges is `tan.core.ram_run.load_script`.
-`tan probe` shares [`attach_reset_marker`]."""
+The connect-under-reset wording is `tan.core.jlink_output`'s."""
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
 
+from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
 from tan.core.ram_run import (
     WRITE_FAILED,
     XPSR_LINE,
     RamImage,
     _window,
-    check_session,
     parse_mem32,
-    start_problem,
     takeover_lines,
     trouble_markers,
 )
+from tan.core.ram_start import CORE_WORDS, check_session, read_start, start_problem, unchecked
 
 #: J-Link's fallbacks that reset the target without tan asking (tan-cli#1606, #1610).
 #: Matched case-insensitively: V9.74 words the second one `Trying connect under reset`
 #: and `Executing connect under reset`.
 _RESET_PIN_FALLBACK = "using fallback: reset pin"
-_CONNECT_UNDER_RESET = "connect under reset"
 #: V9.74's lines for an actual reset-pin pulse. `(Debug logic also reset by reset pin?)` is
 #: only a remark about one and must not be counted.
 _RESET_PIN_PULSES = ("via reset pin", "toggling reset pin")
@@ -42,14 +41,6 @@ _RESET_SIGNS = (
 #: `loadbin ..., noreset` prints this; all three good bench loads of 2026-12-18 have it.
 _SKIPPED_RESET = "Skipping reset & halt of MCU before download."
 _GO_ECHO = re.compile(r"^J-Link>go\s*$", re.MULTILINE)
-
-
-def attach_reset_marker(transcript: str) -> str | None:
-    """J-Link's own line saying it fell back to connect-under-reset, or `None`."""
-    for line in transcript.splitlines():
-        if _CONNECT_UNDER_RESET in line.lower():
-            return line.strip()
-    return None
 
 
 def reset_fallbacks(transcript: str) -> dict[str, int]:
@@ -155,8 +146,10 @@ def target_state(transcript: str, image: RamImage) -> str:
     J-Link echoed no command at all."""
     if "J-Link>" not in transcript:
         return ""
-    if start_problem(transcript) is None and vector_problem(transcript, image) is None:
-        return "the image is running in an untrusted state"
+    start = read_start(transcript)
+    if start.problem is None and vector_problem(transcript, image) is None:
+        stopped = CORE_WORDS.get(start.core)
+        return f"the image was {stopped}" if stopped else "the image is running in an untrusted state"
     if _GO_ECHO.search(transcript):
         return "`go` was sent, so the core may be running in an untrusted state"
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
@@ -184,7 +177,7 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
     everything = f"{transcript}\n{stderr}"
     problem = (
         check_session(everything, loadbin=False) or start_problem(transcript)
-        or takeover_problem(transcript, image)
+        or takeover_problem(transcript, image) or unchecked(transcript)
     )
     if problem:
         return problem

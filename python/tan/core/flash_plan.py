@@ -2287,7 +2287,6 @@ def _validate_expect_dpidr_width(expected: str, method: str) -> None:
 
 def flow_d_preflight_script(
     inp: FlashInputs, method: str = FLOW_D_METHOD, *, read_device: str | None = None,
-    before_connect: Sequence[str] = (),
 ) -> tuple[str, str] | None:
     """The read-only DPIDR preflight script for a Flow D J-Link plan (tan-cli
     #520 generalised this out of a Flow D-only shape so a second backend
@@ -2307,8 +2306,6 @@ def flow_d_preflight_script(
     `expect_dpidr` in `flash_args`, as it always has been. `swd_probe`'s
     J-Link arm was the one caller that passed a `read_device` until tan-cli
     #732 removed the backend; the parameter stays for the next one.
-
-    `before_connect` (tan-cli#1661): fixed Commander lines sent right before `connect`.
 
     Run BEFORE any write, with a live-core attach profile (which the part-number one is
     not), so the caller can abort on the wrong board while the session is still read-only.
@@ -2357,7 +2354,7 @@ def flow_d_preflight_script(
     if serial is not None:
         validate_identifier(serial, "jlink_serial", destination=_JLINK_SERIAL_DESTINATION)
         lines.append(f"SelectEmuBySN {serial}")
-    lines += ["si SWD", f"speed {speed}", f"device {read_device}", *before_connect, "connect", "exit"]
+    lines += ["si SWD", f"speed {speed}", f"device {read_device}", "connect", "exit"]
     return "\n".join(lines) + "\n", expected
 
 

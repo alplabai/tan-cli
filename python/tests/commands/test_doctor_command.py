@@ -40,7 +40,9 @@ from typer.testing import CliRunner
 
 from tan.cli import app
 from tan.commands import doctor_cmd
+from tan.commands import jlink_process, jlink_runner
 from tan.commands.doctor_jlink import Commander
+from tan.commands.jlink_process import Spawned
 from tan.core import artifact_provenance
 from tan.core import toolchain_provision as tp
 from tan.core.bootstrap import venv_layout, workspace_sdk_record_json
@@ -2128,6 +2130,7 @@ def _setools_check_from_collect(tmp_path, monkeypatch, board_yaml, manifest, too
     monkeypatch.delenv("SE_UART", raising=False)
     monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander("/usr/bin/JLinkExe"))
     monkeypatch.setattr(doctor_cmd, "jlink_banner", lambda _exe: None)
+    monkeypatch.setattr(doctor_cmd, "connection_verdict", lambda *_a: ("unknown", "", None))
     if manifest is not None:
         (tmp_path / "build").mkdir()
         (tmp_path / "build" / "system-manifest.yaml").write_text(
@@ -2249,26 +2252,19 @@ def test_jlink_banner_reads_the_version_from_a_real_invocation(monkeypatch):
     first, opens no probe and exits; stdin is closed."""
     seen_argv, scripts = [], []
 
-    def _fake_run(argv, **kwargs):
+    def _fake_run(argv, exe, timeout, extra_env=None, watch=None):
         seen_argv.append(argv)
         scripts.append(Path(argv[-1]).read_bytes())
-        assert kwargs["executable"] == "/usr/bin/JLinkExe"
-        assert kwargs["stdin"] is subprocess.DEVNULL and kwargs["timeout"] > 0
-        return subprocess.CompletedProcess(
-            argv,
+        assert exe == "/usr/bin/JLinkExe" and timeout == doctor_cmd.PROBE_TIMEOUT_S
+        return Spawned(
+            "SEGGER J-Link Commander V9.50 (Compiled Jun 10 2026 12:27:02)\n"
+            "DLL version V9.50, compiled Jun 10 2026 12:20:00\n",
             returncode=0,
-            stdout=(
-                "SEGGER J-Link Commander V9.50 (Compiled Jun 10 2026 12:27:02)\n"
-                "DLL version V9.50, compiled Jun 10 2026 12:20:00\n"
-            ),
-            stderr="",
         )
 
-    monkeypatch.setattr(doctor_cmd.subprocess, "run", _fake_run)
+    monkeypatch.setattr(jlink_process, "run_process", _fake_run)
     banner = doctor_cmd.jlink_banner("/usr/bin/JLinkExe")
-    assert [a[:-1] for a in seen_argv] == [
-        ["/usr/bin/JLinkExe", "-NoGui", "1", "-CommanderScript"]
-    ]
+    assert [a[:-1] for a in seen_argv] == [["JLinkExe", "-NoGui", "1", "-CommanderScript"]]
     assert scripts == [b"exec DisableAutoUpdateFW\nexit\n"]
     assert not Path(seen_argv[0][-1]).exists()  # the script file is removed again
     assert doctor_cmd.banner_version(banner) == (9, 50)
@@ -2279,32 +2275,18 @@ def test_jlink_banner_is_read_even_on_a_non_zero_exit(monkeypatch):
     before it decides how to exit; that text must not be discarded just
     because the exit code is non-zero (unlike `probe()`)."""
 
-    def _fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(
-            argv,
-            returncode=1,
-            stdout="SEGGER J-Link Commander V9.50 (Compiled Jun 10 2026 12:27:02)\n",
-            stderr="No emulator found.\n",
-        )
-
-    monkeypatch.setattr(doctor_cmd.subprocess, "run", _fake_run)
+    monkeypatch.setattr(jlink_process, "run_process", lambda *_a: Spawned(
+        "SEGGER J-Link Commander V9.50 (Compiled Jun 10 2026 12:27:02)\n",
+        "No emulator found.\n", returncode=1))
     banner = doctor_cmd.jlink_banner("/usr/bin/JLinkExe")
     assert doctor_cmd.banner_version(banner) == (9, 50)
 
 
-def test_jlink_banner_survives_a_spawn_failure(monkeypatch):
-    def _raise(argv, **kwargs):
-        raise OSError("no such file")
-
-    monkeypatch.setattr(doctor_cmd.subprocess, "run", _raise)
-    assert doctor_cmd.jlink_banner("/usr/bin/JLinkExe") is None
-
-
-def test_jlink_banner_survives_a_timeout(monkeypatch):
-    def _raise(argv, **kwargs):
-        raise subprocess.TimeoutExpired(cmd=argv, timeout=kwargs.get("timeout", 15))
-
-    monkeypatch.setattr(doctor_cmd.subprocess, "run", _raise)
+@pytest.mark.parametrize("failure", [
+    Spawned(started=False, error="no such file"), Spawned(timed_out=True)])
+def test_jlink_banner_survives_a_start_that_fails_or_hangs(monkeypatch, failure):
+    monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
+    monkeypatch.setattr(jlink_process, "run_process", lambda *_a: failure)
     assert doctor_cmd.jlink_banner("/usr/bin/JLinkExe") is None
 
 
@@ -2323,6 +2305,7 @@ def test_collect_reads_the_jlink_version_from_the_banner_not_a_dash_question_fla
             "DLL version V9.50\n"
         ),
     )
+    monkeypatch.setattr(doctor_cmd, "connection_verdict", lambda *_a: ("unknown", "", None))
     checks = doctor_cmd._collect(None)
     jlink = next(c for c in checks if c.name == "jlink")
     assert jlink.status == "pass"

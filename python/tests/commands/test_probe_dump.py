@@ -13,7 +13,8 @@ import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import flash_cmd, probe_dump
+from tan.commands import flash_cmd, jlink_runner, probe_dump
+from tan.commands.jlink_runner import Spawned
 from tan.core import probe_dump as pd
 from tan.core import probe_plan as pp
 from tan.core.raw_write import RawSpec, parse_raw, validate_ranges
@@ -36,8 +37,8 @@ class DumpJlink(FakeJlink):
         self.timeouts: list[float] = []
         self.staged: list[str] = []
 
-    def _spawn(self, argv, script, capture, timeout, *a, **kw):
-        out = super()._spawn(argv, script, capture, timeout, *a, **kw)
+    def _spawn(self, argv, script, timeout, exe, **kw):
+        out = super()._spawn(argv, script, timeout, exe, **kw)
         lines = [ln.split() for ln in script.splitlines() if ln.startswith("savebin ")]
         if not lines:
             return out
@@ -47,8 +48,7 @@ class DumpJlink(FakeJlink):
         if self.short is not None:
             with open(path, "wb") as fh:
                 fh.write(content(int(address, 16), int(size, 16))[: int(size, 16) - self.short])
-        return flash_cmd._Outcome(success=self.rc == 0, stdout=self.extra + out.stdout,
-                                  returncode=self.rc)
+        return Spawned(stdout=self.extra + out.stdout, returncode=self.rc)
 
 
 def content(address, size):
@@ -160,7 +160,7 @@ def test_a_file_that_appears_during_the_dump_is_not_overwritten(env, monkeypatch
             (env / "slot0.bin").write_bytes(b"other")
         return real(argv, script, *a, **kw)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
     rc, _d, issues, _ = _dump(env)
     assert rc == 1 and codes(issues) == ["probe.out-exists"]
     assert (env / "slot0.bin").read_bytes() == b"other" and _files(env) == ["slot0.bin"]
@@ -229,6 +229,16 @@ def test_a_large_dump_gets_a_longer_time_limit(env, monkeypatch):
     assert jl.timeouts == [flash_cmd._FLASH_TIMEOUT_S]
     assert pd.dump_timeout_s(pd.MAX_BYTES, 4000, 900.0) == 900.0
     assert pd.dump_timeout_s(pd.MAX_BYTES, 1000, 900.0) == pytest.approx(2147.48, abs=0.01)
+
+
+def test_a_dump_says_how_long_it_works(env, monkeypatch):
+    """tan-cli#1693: J-Link is not started when the command has less time left than that."""
+    DumpJlink(monkeypatch)
+    jobs, run = [], jlink_runner.JlinkRunner.run
+    monkeypatch.setattr(jlink_runner.JlinkRunner, "run",
+                        lambda self, job: jobs.append(job) or run(self, job))
+    _dump(env)
+    assert jobs[-1].label == "dump" and jobs[-1].work_s == pd.dump_timeout_s(SECTOR, 4000, 0.0) > 0
 
 
 def test_the_cli_takes_out_and_force(env, monkeypatch):

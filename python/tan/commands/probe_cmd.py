@@ -2,11 +2,10 @@
 """`tan probe <identify|read|dump|regs>` -- J-Link probes (tan-cli#1406, #1642, #1670).
 
 The AEN bench dogfood needed raw `JLinkExe` for two read-only questions; this is
-that, going through the machinery `tan flash --ram` already uses: the trusted
-J-Link binary (`resolve_jlink`), the probe-selection guard
-(`--probe-usb-path` / `--probe-serial`, the `ShowEmuList` TOCTOU check that is
-what the board-farm `JLINK_RUN_PLACE` shim hooks), `flash_cmd._execute` ->
-`_spawn_jlink`, and the `--ram` attach check's own scripts. No verb writes or
+that. The sessions run through `tan.commands.jlink_runner` (tan-cli#1693): the trusted
+J-Link binary, the check of the selected probe before every session
+(`--probe-usb-path` / `--probe-serial`, which the board-farm `JLINK_RUN_PLACE` shim
+hooks), the time limits, the retries and the transcript. No verb writes or
 resets, and `identify` / `read` / `dump` (`probe_dump`) send no halt: see `tan.core.probe_plan` for the
 script rules. `identify` reads the DPIDR at DP level and attaches no CPU unless
 `--attach` is given, because a failed attach makes J-Link fall back to connect
@@ -19,10 +18,7 @@ not a parser-level usage error.
 """
 from __future__ import annotations
 
-import os
-import re
 import sys
-import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -31,14 +27,27 @@ import typer
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_ram as fr
 from tan.commands.build_output import resolve_metadata_sdk_root
+from tan.commands.jlink_runner import (
+    LISTING,
+    JlinkRunner,
+    Job,
+    connection_data,
+    find_jlink,
+    no_jlink_words,
+    refusal,
+    selection_cause,
+    selection_words,
+    transcript_file,
+)
+from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
 from tan.core import probe_regs as pr
-from tan.core.dp_id import _dp_id_value
+from tan.core.jlink_output import JlinkFacts, session_problem
+from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.probe_dump import CODE_OUT_EXISTS, DumpRequest, memory_target
 from tan.core.system_manifest import effective_build_root, find_manifest
 from tan.core.flash_plan import (
     _DEFAULT_JLINK_SPEED,
-    FlashPlan,
     FlashPlanError,
     parse_system_manifest,
     fa_int_checked,
@@ -47,16 +56,8 @@ from tan.core.flash_plan import (
     validate_identifier,
 )
 from tan.core.global_flags import accept_global_flags
-from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV, resolve_jlink
-from tan.core.ram_load_check import attach_reset_marker
-from tan.core.ram_run import (
-    RamRunError,
-    ap_verdict,
-    attached_core,
-    check_session,
-    core_check,
-    parse_mem32,
-)
+from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV
+from tan.core.ram_run import RamRunError, ap_verdict, core_check
 from tan.envelope import Envelope, Issue
 from tan.exit_codes import ExitCode
 from tan.output_format import FORMAT_HELP, OutputFormat, resolve_format
@@ -65,11 +66,7 @@ COMMAND = "probe"
 VERBS = ("identify", "read", "dump", "regs")
 _SCHEMA_VERSION = fc._DATA_SCHEMA_VERSION  # the string "1", like every other command
 _SCRIPT_PREFIX = "tan-probe-"
-_GUARD_SCRIPT = (fc._DISABLE_FW_UPDATE + "ShowEmuList\nexit\n").splitlines()
-#: The DP-only identify session's argv (tan-cli#1606): no `-device`, `-if` or `-speed`, so
-#: nothing on the command line can lead J-Link into a CPU attach; the script sets SWD and
-#: the speed. The same shape `tan reset` and the probe guard spawn.
-_DP_ARGV = ("JLinkExe", "-NoGui", "1", "-CommanderScript")
+_GUARD_SCRIPT = js.full_script(LISTING).splitlines()
 _Result = tuple[ExitCode, dict[str, Any], list[Issue], list[str]]
 
 
@@ -80,21 +77,16 @@ class _Run:
     verb: str
     core: str | None
     build_root: str
-    exe: str
+    jlink: JlinkRunner
     pre: list[str]
-    argv: tuple[str, ...]
-    guard: Any
+    #: the J-Link options of an attaching session
+    options: tuple[str, ...]
     echo: dict[str, Any] | None
     expected: str | None
     selected_id: str | None
     report: dict[str, Any]
     issues: list[Issue] = field(default_factory=list)
-    log: list[str] = field(default_factory=list)
     attach: bool = False
-    #: `(session, how it ended)` when JLinkExe ended with no target output, retry included
-    crashed: tuple[str, str] | None = None
-    #: a session's time limit when the default is too short (a large `dump`)
-    timeout_s: float | None = None
 
 
 def _body(verb: str, report: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -179,6 +171,12 @@ def _prepare_issue(err: Exception) -> Issue:
     return Issue("probe.failed", "error", str(err))
 
 
+def _no_jlink(verb: str, report: dict[str, Any], message: str) -> _Result:
+    data = {**report, "jlink": {"binary": None, "binarySource": None},
+            "connection": connection_data(Cause.JLINK_MISSING)}
+    return _refuse(verb, Issue("probe.failed", "error", message), data)
+
+
 def _prepare(
     verb, core, build_root, probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes,
     sdk_root=None,
@@ -193,11 +191,10 @@ def _prepare(
     warn += [Issue("probe.no-manifest", "info", note)] if note else []
     if ambiguity:
         return _refuse(verb, Issue("probe.failed", "error", ambiguity), report)
-    found = resolve_jlink(jlink_path, project_dir=project_dir)
-    exe = found.path if found is not None else None
-    report["jlink"] = {"binary": exe, "binarySource": found.source if found else None}
-    if exe is None:
-        return _refuse(verb, Issue("probe.failed", "error", fc._no_jlink_message(jlink_path, project_dir)), report)
+    found = find_jlink(jlink_path, project_dir)
+    if found is None:
+        return _no_jlink(verb, report, no_jlink_words(jlink_path, project_dir))
+    report["jlink"] = {"binary": found.path, "binarySource": found.source}
     ctx = fc._Context(
         sku="", build_root=build_root, sdk_root="", dry_run=False, skip_missing_tools=False,
         force_confirm=False, capture=True, probe_serial=probe_serial,
@@ -208,13 +205,15 @@ def _prepare(
         flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
         echo = fc._probe_echo(selection, ctx)
         if selection is not None and selection.refusal_code is not None:
-            data = {**report, **({"probe": echo} if echo else {})}
-            issue = Issue(f"flash.probe-{selection.refusal_code}", "error", selection.refusal or "")
+            data = {**report, **({"probe": echo} if echo else {}),
+                    "connection": connection_data(selection_cause(selection))}
+            issue = Issue(f"flash.probe-{selection.refusal_code}", "error",
+                          selection_words(selection, snapshot))
             return _refuse(verb, issue, data)
         guard = None
-        if selection is not None and (selection.serial is not None or selection.visible is None):
+        if selection is not None:  # `None`: a malformed serial, refused by `_attach_params`
             guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, echo,
-                                   script_prefix=_SCRIPT_PREFIX, jlink_source=found.source if found else None)
+                                   jlink_source=found.source)
         ap_addr, report["apPin"] = _ap_pin((core or selected_id), (project_dir, sdk_root), part,
                                            present)
         pre, speed, expected = _attach_params(flash_args, report["jlink"], ap_addr)
@@ -224,135 +223,105 @@ def _prepare(
         report["probe"] = echo
     report["guard"] = {"script": _GUARD_SCRIPT, "runsBeforeEachSession": guard is not None,
                        "note": "the probe-pin verification, spawned before each session below"}
-    argv = ("JLinkExe", "-device", report["jlink"]["device"], "-if", "SWD", "-speed", str(speed),
-            "-NoGui", "1", "-CommanderScript")
-    run = _Run(verb, core, build_root, exe, pre, argv, guard, echo, expected, selected_id, report)
-    run.issues.extend(warn)
-    return run
+    options = ("-device", report["jlink"]["device"], "-if", "SWD", "-speed", str(speed))
+    jlink = JlinkRunner(found, f"tan probe {verb}", transcript_file(f"probe-{verb}", build_root),
+                        guard, script_prefix=_SCRIPT_PREFIX)
+    return _Run(verb, core, build_root, jlink, pre, options, echo, expected, selected_id, report, warn)
 
 
-def _guard_mark(run: _Run) -> int:
-    """Arm the guard's `ShowEmuList` recording; the number of listings so far."""
-    if run.guard is None:
-        return 0
-    if run.guard.listings is None:
-        run.guard.listings = []
-    return len(run.guard.listings)
-
-
-def _log_guard(run: _Run, label: str, start: int) -> None:
-    """Each probe-pin verification spawned for this session goes into the transcript,
-    ahead of the session itself (tan-cli#1606: the saved log used to omit them)."""
-    for script, out in (run.guard.listings[start:] if run.guard is not None else []):
-        run.log.append(f"## guard before {label}: ShowEmuList script (exactly as sent)\n"
-                       f"{fc._DISABLE_FW_UPDATE + script}\n## stdout\n{out.stdout}\n"
-                       f"## stderr\n{out.stderr}\n")
-
-
-def _spawn(run: _Run, label: str, script: str, argv: tuple[str, ...] | None) -> tuple[Any, str]:
-    """One JLinkExe spawn (behind the probe guard); the script and its output are logged."""
-    start = _guard_mark(run)
-    out = fc._execute(
-        FlashPlan(argv=argv or run.argv, ok_message="", jlink_script=script),
-        True, None, None, run.guard, jlink_exe=run.exe, script_prefix=_SCRIPT_PREFIX,
-        timeout_s=run.timeout_s,
-    )
-    _log_guard(run, label, start)
-    run.log.append(f"## {label} script (exactly as sent)\n{fc._DISABLE_FW_UPDATE + script}\n"
-                   f"## stdout\n{out.stdout}\n## stderr\n{out.stderr}\n")
-    return out, f"{out.stdout}\n{out.stderr}"
-
-
-def _session(run: _Run, label: str, script: str, argv: tuple[str, ...] | None = None
-             ) -> tuple[str, str | None]:
-    """Spawn one read-only session. `(transcript, problem)`; the text sent and the
-    output go to the run's transcript. A J-Link fallback to connect-under-reset is
-    reported as `probe.connect-under-reset`, never passed over."""
-    sent = fc._DISABLE_FW_UPDATE + script
-    run.report.setdefault("scripts", {})[label] = sent.splitlines()
-    out, text = _spawn(run, label, script, argv)
-    tripped = run.guard is not None and run.guard.tripped
-    if not out.success and not tripped and pr.crashed_before_target(text):
-        run.issues.append(Issue(
-            "probe.jlink-retried", "info",
-            f"JLinkExe {pr.abnormal_exit(text, out.returncode)} in the {label} session; "
-            f"{pr.NO_TARGET_OUTPUT}. tan retried it once (the same script)"))
-        out, text = _spawn(run, f"{label} (retry)", script, argv)
-        if not out.success and pr.crashed_before_target(text):
-            run.crashed = (label, pr.abnormal_exit(text, out.returncode))
-    marker = attach_reset_marker(text)
+def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attach: bool = True,
+            **job: Any) -> js.SessionResult:
+    """Run one session that changes nothing on the board, except that `regs` halts and
+    resumes. A retry and a J-Link fallback to connect-under-reset are reported, never passed
+    over. `attach=False` sends no `-device`, `-if` or `-speed`, so that nothing on the command
+    line can lead J-Link into a CPU attach (tan-cli#1606)."""
+    run.report.setdefault("scripts", {})[label] = js.full_script(script).splitlines()
+    options = job.pop("options", run.options if attach else ())
+    res = run.jlink.run(Job(kind, label, script, options, check=session_problem,
+                            expected_dpidr=_gate_dpidr(run), **job))
+    if res.script is not None:  # the runner may have put the probe's serial in front
+        run.report["scripts"][label] = res.script.splitlines()
+    run.jlink.report_serial(run.report)
+    retried = js.retries(res)
+    if retried:
+        run.issues.append(Issue("probe.jlink-retried", "info", retried))
+    if res.ok and not res.stopped:
+        run.issues.append(Issue("probe.jlink-not-stopped", "warning", js.MAY_STILL_RUN))
+    if res.firmware_doubt is not None:
+        doubt = Issue("probe.firmware-block-unconfirmed", "warning",
+                      js.firmware_doubt_words(res.firmware_doubt))
+        if doubt not in run.issues:  # once for the command, not once for each session
+            run.issues.append(doubt)
+    marker = next((f.reset_fallback for f in res.seen if f.reset_fallback), None)
     if marker:
         run.issues.append(Issue(
             "probe.connect-under-reset", "warning",
             f"the {label} session's CPU attach failed and J-Link fell back to connect under "
-            f"reset, which can pulse nRESET: {marker!r}"))
-    if run.guard is not None and run.guard.tripped:
-        return text, run.guard.tripped
-    problem = None if out.success else (fc._capture_tail(out) or "J-Link failed")
-    return text, problem or check_session(text, loadbin=False)
-
-
-def _cache_log_dir() -> str:
-    """One stable directory for transcripts when there is no build root, so nothing
-    accumulates in fresh temp dirs: `$XDG_CACHE_HOME/tan/probe-logs`, else
-    `~/.cache/tan/probe-logs` (`_write_transcript` prunes the oldest)."""
-    root = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    return os.path.join(root, "tan", "probe-logs")
-
-
-def _save_log(run: _Run) -> None:
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", f"probe-{run.verb}-{stamp}.log")
-    base = os.path.join(run.build_root, "flash-logs") if os.path.isdir(run.build_root) else None
-    try:
-        directory = base or _cache_log_dir()
-        run.report["transcriptPath"] = fc._write_transcript(
-            os.path.join(directory, name), f"# tan probe {run.verb}\n" + "".join(run.log)
-        )
-    except OSError as err:
-        run.report["transcriptPath"] = None
-        run.report["transcriptError"] = str(err)
+            f"reset, which pulses nRESET and so resets the board: {marker!r}"))
+    return res
 
 
 def _finish(run: _Run, rc: ExitCode, lines: list[str], *more: Issue) -> _Result:
     if run.echo is not None and "identity" in run.report:
         run.report["identity"]["isolation"] = run.echo.get("isolation")
     run.issues.extend(more)
-    if run.log:
-        _save_log(run)
+    jlink = run.jlink
+    if jlink.attempts:
+        run.report["transcriptPath"] = jlink.transcript_path
+        if jlink.transcript_error is not None:
+            run.report["transcriptError"] = jlink.transcript_error
+        run.report["connection"] = jlink.connection()
+        if rc and jlink.transcript_path:
+            lines = [*lines, f"probe {run.verb}: J-Link transcript: {jlink.transcript_path}"]
     else:  # refused before any spawn: no guard ran and there is no transcript to point at
         run.report.pop("guard", None)
     return rc, _body(run.verb, run.report), run.issues, lines
 
 
-def _fail(run: _Run, message: str, *, read: bool = False) -> _Result:
-    issue = _problem_issue(run, message, read)
-    return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe {run.verb}: {issue.message}"], issue)
+def fail(run: _Run, message: str) -> _Result:
+    """J-Link ran to its end, but what was read is not usable."""
+    return _stop(run, Issue("probe.read-failed", "error", message))
 
 
-def _problem_issue(run: _Run, message: str, read: bool) -> Issue:
-    if run.guard is not None and run.guard.tripped:
-        return Issue(f"flash.probe-{run.guard.tripped_code}", "error", run.guard.tripped)
-    if run.crashed:
-        label, how = run.crashed
-        return Issue("probe.jlink-crashed", "error", (
-            f"JLinkExe {how} in the {label} session, as on the first try; "
-            f"{pr.NO_TARGET_OUTPUT} (see transcriptPath)"))
-    return (Issue("probe.read-failed", "error", message) if read
-            else Issue("probe.failed", "error", message))
+def session_failed(run: _Run, res: js.SessionResult, what: str, *, read: bool = False) -> _Result:
+    return _stop(run, session_issue(run, res, what, read))
 
 
-def _dpidr_issue(state: str, expected: str | None, dpidr: str | None,
+def session_issue(run: _Run, res: js.SessionResult, what: str, read: bool) -> Issue:
+    """The issue for a failed session: the cause and the next step when the cause has a
+    name, else J-Link's own last words."""
+    if res.refused:
+        text = res.message() or res.problem or ""
+        return Issue(f"flash.probe-{refusal(run.jlink.guard)}", "error", text)
+    if res.outcome is Outcome.PROBE_CHANGED:
+        return Issue("flash.probe-verify-failed", "error", res.message() or "")
+    text = res.message() or f"{what}: {res.problem}"
+    if no_target_output(res):
+        return Issue("probe.jlink-crashed", "error", text)
+    return (Issue("probe.read-failed", "error", text) if read
+            else Issue("probe.failed", "error", text))
+
+
+def no_target_output(res: js.SessionResult) -> bool:
+    """J-Link started but ended early, and no target command's output was seen. Decided from
+    MISSING output, so it says nothing certain; it picks `probe.jlink-crashed` and never a
+    retry."""
+    named = (Outcome.JLINK_NOT_STARTED, Outcome.PROBE_BUSY, Outcome.FIRMWARE_BLOCK_FAILED)
+    return (res.returncode != 0 and res.outcome not in named and not res.facts.probe_error
+            and not res.facts.completed and not res.facts.reached_target)
+
+
+def _dpidr_issue(run: _Run, state: str, expected: str | None, facts: JlinkFacts,
                  why: str = "manifest expect_dpidr") -> Issue:
-    if state == "unread":
-        return Issue("probe.dpidr-unread", "error",
-                     "J-Link reported no SW-DP ID (nothing read, or 0x00000000/0xFFFFFFFF: "
-                     "no SW-DP answered)")
-    return Issue(
-        "probe.dpidr-mismatch", "error",
-        f"expected SW-DP IDR {expected} ({why}) but the probe reported "
-        f"{dpidr}: a different board is attached",
-    )
+    if state != "unread":
+        run.jlink.cause = Cause.WRONG_CHIP
+        return Issue(
+            "probe.dpidr-mismatch", "error",
+            f"expected SW-DP IDR {expected} ({why}) but the probe reported "
+            f"{facts.dpidr}: a different board is attached. Choose the right board with "
+            "--probe-usb-path or --probe-serial and run the command again.")
+    run.jlink.cause, words = js.no_id(facts, run.jlink.transcript_path)
+    return Issue("probe.dpidr-unread", "error", words)
 
 
 def _pin_source(run: _Run) -> str | None:
@@ -384,22 +353,22 @@ def _gate_why(run: _Run) -> str:
 def _dp_gate(run: _Run) -> Issue | None:
     """A DP-level SW-DP read with no CPU attach (tan-cli#1642 review), run before any
     `connect` of a gated run: a different board, or no board, refuses with nothing attached."""
-    text, problem = _session(run, "dpGate", pp.dp_script(run.pre), _DP_ARGV)
-    if problem:
-        return _problem_issue(run, f"the DP-level DPIDR read failed: {problem}", False)
-    dpidr, want = pp.parse_dp_read(text), _gate_dpidr(run)
+    res = session(run, "dpGate", pp.dp_script(run.pre), kind=Kind.IDENTIFY, attach=False)
+    if not res.ok:
+        return session_issue(run, res, "the DP-level DPIDR read failed", False)
+    dpidr, want = res.facts.dpidr, _gate_dpidr(run)
     state = pp.dpidr_state(want, dpidr) or ("unread" if dpidr is None else None)
     run.report["dpGate"] = {"dpidr": dpidr, "required": want, "match": state is None}
-    return _dpidr_issue(state, want, dpidr, _gate_why(run)) if state else None
+    return _dpidr_issue(run, state, want, res.facts, _gate_why(run)) if state else None
 
 
 def _identify(run: _Run) -> _Result:
     """Session 1 reads the DPIDR at DP level, attaching no CPU. Only `--attach` goes on to
     `connect` (and, for an HE attach, the ITCM corroboration), which can reset the target."""
-    text, problem = _session(run, "dpidr", pp.dp_script(run.pre), _DP_ARGV)
-    if problem:
-        return _fail(run, f"the DPIDR read failed: {problem}")
-    dpidr = pp.parse_dp_read(text)
+    res = session(run, "dpidr", pp.dp_script(run.pre), kind=Kind.IDENTIFY, attach=False)
+    if not res.ok:
+        return session_failed(run, res, "the DPIDR read failed")
+    dpidr = res.facts.dpidr
     want = _gate_dpidr(run) if run.attach else run.expected  # an --attach pin is gated
     state = pp.dpidr_state(want, dpidr) or ("unread" if dpidr is None else None)
     ident = {
@@ -411,14 +380,13 @@ def _identify(run: _Run) -> _Result:
     }
     run.report["identity"] = ident
     if state:  # C: nothing else runs against a board that is not the expected one
-        issue = _dpidr_issue(state, want, dpidr, _gate_why(run))
-        return _finish(run, ExitCode.RUNTIME_FAILURE, [f"probe identify: {issue.message}"], issue)
+        return _stop(run, _dpidr_issue(run, state, want, res.facts, _gate_why(run)))
     if not run.attach:
         return _dp_only_result(run, ident)
-    text, problem = _session(run, "attach", pp.identity_script(run.pre))
-    if problem:
-        return _fail(run, f"the CPU attach failed: {problem}")
-    return _attached_result(run, ident, attached_core(text))
+    res = session(run, "attach", pp.identity_script(run.pre), kind=Kind.ATTACH)
+    if not res.ok:
+        return session_failed(run, res, "the CPU attach failed")
+    return _attached_result(run, ident, res.facts.attached)
 
 
 def _manifest_note(run: _Run) -> list[Issue]:
@@ -447,10 +415,10 @@ def _attached_result(run: _Run, ident: dict[str, Any], att: dict | None) -> _Res
     ident.update(apAddr=(att or {}).get("apAddr"), cpuid=(att or {}).get("cpuid"), core=verdict,
                  apVerdict=verdict, attached=att)
     if pp.itcm_check_allowed(pp.is_he_target(run.core, run.selected_id), verdict):
-        text2, problem = _session(run, "coreCheck", pp.core_script(run.pre))
-        if problem:
-            return _fail(run, f"the core check failed: {problem}")
-        verdict, evidence = core_check(text2)
+        res = session(run, "coreCheck", pp.core_script(run.pre))
+        if not res.ok:
+            return session_failed(run, res, "the core check failed")
+        verdict, evidence = core_check(res.facts.text)
         ident.update(core=verdict, itcmVerdict=evidence["itcmVerdict"],
                      apVerdict=evidence["apVerdict"], attached=evidence.get("ap") or att)
         ident["apAddr"] = (evidence.get("ap") or att or {}).get("apAddr")
@@ -476,14 +444,14 @@ def read_gate(run: _Run) -> Issue | None:
     return _dp_gate(run) if pp.needs_dp_gate(run.verb, claim, _pin_source(run)) else None
 
 
-def attach_issue(run: _Run, text: str) -> Issue | None:
+def attach_issue(run: _Run, facts: JlinkFacts) -> Issue | None:
     """Why a `read` or `dump` session's own banner is the wrong board or core, or `None`."""
-    dpidr, att = _dp_id_value(text), attached_core(text)
+    dpidr, att = facts.dpidr, facts.attached
     run.report["attached"] = {"dpidr": dpidr, "ap": att}
     want = _gate_dpidr(run)
     state = pp.dpidr_state(want, dpidr)
     if state:
-        return _dpidr_issue(state, want, dpidr, _gate_why(run))
+        return _dpidr_issue(run, state, want, facts, _gate_why(run))
     clash = pp.core_contradiction(pp.claimed_core(run.core, run.selected_id), ap_verdict(att))
     return _core_issue(run, clash) if clash else None
 
@@ -492,16 +460,15 @@ def _read(run: _Run, addr: int, words: int) -> _Result:
     bad = read_gate(run)
     if bad:  # nothing attached
         return _stop(run, bad)
-    text, problem = _session(run, "read", pp.read_script(run.pre, addr, words))
-    if problem:
-        return _fail(run, f"the read failed: {problem}", read=True)
-    bad = attach_issue(run, text)
+    res = session(run, "read", pp.read_script(run.pre, addr, words))
+    if not res.ok:
+        return session_failed(run, res, "the read failed", read=True)
+    bad = attach_issue(run, res.facts)
     if bad:  # the words may belong to another board or core: not returned
         return _stop(run, bad)
-    got = parse_mem32(text, addr, words)
+    got = res.facts.words(addr, words)
     if got is None:
-        return _fail(run, f"J-Link returned no complete dump for {words} words at 0x{addr:08X}",
-                     read=True)
+        return fail(run, f"J-Link returned no complete dump for {words} words at 0x{addr:08X}")
     run.report["read"] = {
         "address": f"0x{addr:08X}", "words": words, "bytes": 4 * words,
         "data": [f"0x{w:08X}" for w in got], "attached": run.report["attached"]["ap"],
@@ -510,23 +477,23 @@ def _read(run: _Run, addr: int, words: int) -> _Result:
     return _finish(run, ExitCode.SUCCESS, lines)
 
 
-def _halt_gate(run: _Run, text: str, label: str, itcm: bool) -> Issue | None:
+def _halt_gate(run: _Run, facts: JlinkFacts, label: str, itcm: bool) -> Issue | None:
     """The `regs` identity check on one session's banner (`data.attached.<label>`): the
     SW-DP ID, CPUID `pp.M55_CPUID` and an attach CONFIRMED on the claimed core -- for the
     HE with `itcm` (session 1) the AP AND matching ITCM words (`core_check`), since a pinned
     AP's address is tan's own and cannot confirm the core by itself."""
-    dpidr, att = _dp_id_value(text), attached_core(text)
+    dpidr, att = facts.dpidr, facts.attached
     entry = run.report.setdefault("attached", {})[label] = {"dpidr": dpidr, "ap": att}
     want = _gate_dpidr(run)
     state = pp.dpidr_state(want, dpidr) or ("unread" if dpidr is None else None)
     if state:
-        return _dpidr_issue(state, want, dpidr, _gate_why(run))
+        return _dpidr_issue(run, state, want, facts, _gate_why(run))
     why = pr.cpuid_refusal((att or {}).get("cpuid"), pp.M55_CPUID)
     if why:
         return _core_issue(run, why)
     verdict = ap_verdict(att)
     if itcm:
-        _combined, evidence = core_check(text)
+        _combined, evidence = core_check(facts.text)
         entry["itcmVerdict"] = evidence["itcmVerdict"]
         if evidence["itcmVerdict"] != "match":
             verdict = f"{verdict}, ITCM {evidence['itcmVerdict']}"
@@ -573,34 +540,35 @@ def _regs_state(run: _Run) -> bool | _Result:
     """Session 1 (no halt): the identity gate, DHCSR twice and the reset checks. Returns
     whether session 2 resumes the core, or the refusal (nothing halted)."""
     he = pp.claimed_core(run.core, run.selected_id) == "m55_he"
-    text, problem = _session(run, "state", pr.state_script(run.pre, he))
-    if problem:
-        return _fail(run, f"the state read failed: {problem}", read=True)
-    bad = _halt_gate(run, text, "state", itcm=he)
+    res = session(run, "state", pr.state_script(run.pre, he))
+    if not res.ok:
+        return session_failed(run, res, "the state read failed", read=True)
+    bad = _halt_gate(run, res.facts, "state", itcm=he)
     if bad:
         return _stop(run, bad)
-    before = pr.dhcsr_samples(text)
+    before = pr.dhcsr_samples(res.facts.text)
     resume = pr.resume_after(before)
     run.report["state"] = {"dhcsr": [pr.decode_dhcsr(v) for v in before], "resume": resume}
-    if attach_reset_marker(text) or pr.reset_seen(before):
+    # A reset by an attempt that then crashed counts too.
+    if any(f.reset_fallback for f in res.seen) or pr.reset_seen(before):
         return _stop(run, Issue(
             "probe.regs-reset-detected", "error",
             "the no-halt session shows a reset (J-Link's connect-under-reset fallback, or "
             "S_RESET_ST in DHCSR): the core's state is not the one asked about, so nothing "
             "was halted"))
     if resume is None:
-        return _fail(run, "DHCSR (0xE000EDF0) was not read twice; tan does not halt a core "
-                     "whose run state is unknown", read=True)
+        return fail(run, "DHCSR (0xE000EDF0) was not read twice; tan does not halt a core "
+                    "whose run state is unknown")
     return resume
 
 
-def _resume_issues(run: _Run, text: str, resume: bool) -> list[Issue]:
-    if run.guard is not None and run.guard.tripped:  # the halt session never spawned
+def _resume_issues(res: js.SessionResult, resume: bool) -> list[Issue]:
+    if not res.seen:  # the halt session never spawned
         return []
-    if run.crashed:  # no target output seen, but it may have been lost: hedge
+    if no_target_output(res):  # no target output seen, but it may have been lost: hedge
         hedge = Issue("probe.resume-unconfirmed", "warning", pr.crash_resume_note())
         return [hedge] if resume else []
-    why = pr.resume_problem(text, resume)
+    why = pr.resume_problem(res.facts.text, resume)
     return [Issue("probe.resume-unconfirmed", "warning", why)] if why else []
 
 
@@ -616,21 +584,21 @@ def _regs(run: _Run) -> _Result:
     resume = _regs_state(run)
     if not isinstance(resume, bool):
         return resume
-    text, problem = _session(run, "regs", pr.halt_script(run.pre, resume))
-    if problem:  # the halt may have run: say whether the core was resumed
-        issue = _problem_issue(run, f"the halt session failed: {problem}", True)
-        return _stop(run, issue, *_resume_issues(run, text, resume))
-    bad = _halt_gate(run, text, "regs", itcm=False)
+    res = session(run, "regs", pr.halt_script(run.pre, resume))
+    if not res.ok:  # the halt may have run: say whether the core was resumed
+        issue = session_issue(run, res, "the halt session failed", True)
+        return _stop(run, issue, *_resume_issues(res, resume))
+    bad = _halt_gate(run, res.facts, "regs", itcm=False)
     if bad:  # the dump may be another core's: not returned
-        return _stop(run, bad, *_resume_issues(run, text, resume))
-    return _regs_report(run, text, resume)
+        return _stop(run, bad, *_resume_issues(res, resume))
+    return _regs_report(run, res.facts, resume)
 
 
-def _regs_report(run: _Run, text: str, resume: bool) -> _Result:
-    res = pr.regs_result(text, resume)
+def _regs_report(run: _Run, facts: JlinkFacts, resume: bool) -> _Result:
+    res = pr.regs_result(facts.text, resume)
     run.report["regs"] = res.report
     issues = _regs_issues(res)
-    why = pr.halt_reset(text, attach_reset_marker(text))
+    why = pr.halt_reset(facts.text, bool(facts.reset_fallback))
     res.report["trusted"] = why is None
     if why:
         issues.insert(0, Issue("probe.regs-reset-detected", "error", why))

@@ -49,6 +49,21 @@ written, erased or flashed. A test holds the generated script to that verb list.
   (the exact lines sent). Success needs the Commander's
   `Script processing completed.` and none of `FAILED`, `Cannot connect`,
   `Could not open` in the output; otherwise `reset.failed` (exit 1).
+* The pulse is sent at most once: tan never repeats the pulse session, whatever happened to
+  it. When it fails, the message says whether a reset command was seen in the output. The
+  `ShowEmuList` check before it only reads and is tried up to 3 times (`probe.jlink-retried`). When it
+  lists no probe, no pulse is sent. After 180 s and the length of the pulse tan stops J-Link with
+  every program it started (tan-cli#1693).
+* When the pulse session is interrupted or reaches its time limit, **the board may still be held in
+  reset**. tan says so: run `tan reset` again, which ends with the release, or switch the board off
+  and on.
+* A pulse whose output has no `S/N:` line succeeds with the info `reset.probe-not-confirmed`.
+* A board without power (target voltage below 1.0 V) is `reset.failed`, although J-Link succeeds.
+* When the session names another probe than the checked one (its `S/N:` line), the result is
+  `flash.probe-verify-failed`, and the pulse may have reached the wrong board.
+* `data.connection` has the `cause` of a failure, every attempt and the path of the J-Link
+  transcript (`$XDG_CACHE_HOME/tan/probe-logs/reset-<ts>.log`, else below `~/.cache`). See
+  "Retries, time limits and `data.connection`" in [setools.md](setools.md).
 * `reset.internal-failure` (exit 5) is a tan bug.
 
 ## One spawn, and what it proves
@@ -56,8 +71,8 @@ written, erased or flashed. A test holds the generated script to that verb list.
 * With `JLINK_RUN_PLACE` set, `--probe-usb-path` given AND the J-Link program being
   the board-farm wrapper, `tan reset` makes ONE J-Link spawn
   (`data.singleSpawn: true`) and does not run the `ShowEmuList` verification pass
-  first: each pass through the wrapper costs tens of seconds, longer than a STOP
-  window. "Being the wrapper" means its realpath equals that of the absolute path
+  first: on a host with a USB fault each pass can cost tens of seconds, longer than
+  a STOP window. "Being the wrapper" means its realpath equals that of the absolute path
   in `TAN_JLINK_WRAPPER`, which must be outside the cwd and owned by root or you,
   with no world- or foreign-group-writable node on either path chain (the rule
   `tan flash --raw` uses; `data.wrapper` says whether it held, see below). A real
@@ -97,9 +112,10 @@ written, erased or flashed. A test holds the generated script to that verb list.
   behaves the same, and a 30 s confirm window falsely accepted the RV-3028
   alarm-wake banner that arrived 9.4 s after J-Link exit, which is why the window
   exists.
-* `data.timing` records `prepSeconds` and `jlinkSpawnSeconds`. Under the board-farm
-  wrapper the spawn includes a 39-50 s preamble before the pulse, longer than a
-  STOP window; that latency is the wrapper's, not tan's.
+* `data.timing` records `prepSeconds` and `jlinkSpawnSeconds`. J-Link reads
+  all USB devices of the host when it starts. On a host with a USB port that failed again
+  and again this took 40-49 s before the pulse, longer than a STOP window; with that port
+  hidden by the wrapper it took under 1 s (#1462). That time is not tan's.
 * Under a wrapper the script relies on the wrapper's USB mask (and the
   `TAN_PROBE_ISOLATED_USB_PATH` handshake) instead of a `SelectEmuBySN` line.
 
@@ -131,6 +147,29 @@ file really masks the other probes. tan checks that the path is safe and that th
 resolved program is that path; after the pulse it checks the wrapper's
 `TAN_PROBE_ISOLATED_USB_PATH` handshake, which a wrapper that does not mask could
 also print. Point the variable only at the board-farm shim.
+
+## What a wrapper prints
+
+These lines are for the author of a wrapper around JLinkExe. Each stands alone on its line, on
+stdout or stderr. Put no space before or after the text; tan accepts spaces after `<path>`, but the
+board repeat test accepts none after `<n>`.
+
+| Line | When | Who reads it |
+|---|---|---|
+| `TAN_PROBE_ISOLATED_USB_PATH=<path>` | in every call that hides all probes but one | `tan reset`, `tan flash`, `tan probe` |
+| `TAN_JLINK_STARTS=<n>` | exactly once in every call, also when the wrapper gives up or refuses | [the board repeat test](board-repeat-test.md) |
+
+`<n>` is a plain decimal number: how often the wrapper started J-Link in this call. It is `1` when
+the wrapper repeats nothing, and `0` when it refused before it started J-Link. Count every start,
+also one that crashed and one whose output the wrapper does not pass on. Print the line after the
+last start. Use stderr: a J-Link that crashed can leave an unfinished line on stdout, and then the
+number would not stand alone on its line.
+
+The board repeat test reads the line in tan's J-Link transcripts. `tan probe` and `tan flash --ram`
+save both streams of every call there. A `tan flash` that writes flash memory does not do so for
+every call yet; where a call is missing, the
+repeats of that run count as not known. The same holds for a wrapper that is stopped from outside,
+for example at tan's time limit, because it cannot print the line.
 
 ## A named place requires the wrapper
 

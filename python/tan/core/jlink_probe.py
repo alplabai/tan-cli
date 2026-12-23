@@ -204,6 +204,13 @@ def _read_attr(path: str) -> str | None:
         return None
 
 
+def urb_count(usb_path: str, root: str | None = None) -> int | None:
+    """How many USB transfers the device at `usb_path` has had (`urbnum` in sysfs). Two equal
+    numbers mean that nothing used it in between. `None` when the system does not tell."""
+    text = _read_attr(os.path.join(root or SYSFS_USB_DEVICES, usb_path, "urbnum"))
+    return int(text) if text and text.isascii() and text.isdigit() else None
+
+
 def probe_set(probes: list[JLinkProbe] | None) -> frozenset[tuple[str, str]] | None:
     """The identity of an enumeration for the TOCTOU comparison."""
     if probes is None:

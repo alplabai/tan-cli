@@ -29,7 +29,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from tan.core.ram_run import HE_ALIAS, _ITCM_GLOBAL
+from tan.core.ram_run import DHCSR_LINE, HE_ALIAS, _ITCM_GLOBAL
 
 CODE_INVALID = "flash.ram-watch-invalid"
 CODE_UNSAFE = "flash.ram-watch-unsafe-address"
@@ -184,11 +184,17 @@ def _collect(address: int, words: int, dumps: list[tuple[int, list[int]]]) -> li
 
 
 def after_go(transcript: str) -> str:
-    """The transcript from the `go` echo on: the load session also reads memory BEFORE `go`
-    (the vector-table check, tan-cli#1610), and that read is not a sample. Unchanged when
-    `go` was not echoed."""
+    """The transcript behind the start check: what the load session reads before `go` (the
+    vector table, tan-cli#1610) and DHCSR directly after it (tan-cli#1703) are no samples.
+    Unchanged when `go` was not echoed."""
     echo = re.search(r"^J-Link>go\s*$", transcript, re.MULTILINE)
-    return transcript[echo.end():] if echo else transcript
+    if echo is None:
+        return transcript
+    head, prompt, tail = transcript[echo.end():].partition("J-Link>")
+    if not tail.startswith(DHCSR_LINE):
+        return head + prompt + tail
+    _check, prompt, tail = tail.partition("J-Link>")
+    return prompt + tail
 
 
 def parse_samples(transcript: str, specs: Sequence[WatchSpec], duration_ms: int) -> list[dict]:
