@@ -40,7 +40,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
-from tan.core.flow_d_halt import PRE_WRITE_LINES
+from tan.core.dhcsr import PRE_WRITE_LINES
 from tan.core.pending import PENDING_PLACEHOLDER as PENDING_SENTINEL, is_pending_placeholder
 
 #: The system-manifest schema major this command consumes. A different value is

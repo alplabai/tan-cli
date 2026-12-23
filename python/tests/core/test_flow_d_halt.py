@@ -6,16 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from tan.core.flow_d_halt import PRE_WRITE_LINES, judge
+from tan.core.flow_d_halt import judge
 from tests.commands.flow_d_transcripts import (
     DONE, HALTED, LOADED, NOT_HALTED, STOPPED_AT_HALT,
 )
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
-
-
-def test_the_lines_before_the_first_loadbin():
-    assert PRE_WRITE_LINES == ("exec SetSkipProgOnCRCMatch = 0", "h", "mem32 0xE000EDF0, 0x1")
 
 
 def test_a_halted_core_is_accepted_whatever_follows():

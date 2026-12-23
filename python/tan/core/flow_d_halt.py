@@ -14,12 +14,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-#: Sent after `connect` and before the first `loadbin`. `SetSkipProgOnCRCMatch = 0`: J-Link
-#: must not skip a sector because a debug read says that it already matches.
-PRE_WRITE_LINES = ("exec SetSkipProgOnCRCMatch = 0", "h", "mem32 0xE000EDF0, 0x1")
+from tan.core import dhcsr
 
-_S_HALT = 1 << 17
-_DHCSR = re.compile(r"\bE000EDF0\s*=\s*([0-9A-Fa-f]{8})\b")
 #: Any sign that a `loadbin` was sent.
 _WRITE_STARTED = re.compile(r"J-Link>\s*loadbin\b|'loadbin':|Downloading file", re.I)
 _HALT_ECHO = re.compile(r"^J-Link>h\s*$", re.M)
@@ -45,9 +41,9 @@ def judge(stdout: str, stderr: str, success: bool) -> tuple[dict[str, Any], str 
     failed before it reached the halt (its own error explains it)."""
     started = _WRITE_STARTED.search(stdout)
     before = stdout[: started.start()] if started else stdout
-    samples = _DHCSR.findall(before)
-    value = int(samples[-1], 16) if samples else None
-    halted = value is not None and bool(value & _S_HALT)
+    samples = dhcsr.samples(before)
+    value = samples[-1] if samples else None
+    halted = dhcsr.proves_halt(value)
     facts: dict[str, Any] = {
         "halted": halted, "dhcsr": None if value is None else f"0x{value:08X}",
     }

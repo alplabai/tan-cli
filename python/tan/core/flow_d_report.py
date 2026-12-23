@@ -24,6 +24,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from tan.core import dhcsr
 from tan.core.dp_id import _dp_id_value
 from tan.core.flash_plan import FlashPlanError, commander_path, validate_commander_path
 
@@ -71,12 +72,12 @@ def reset_failures(transcript: str) -> tuple[str, ...]:
 #: read, with no lockup) counts as proof that THIS reset booted. S_SLEEP / S_RETIRE_ST
 #: alone are also what the OLD image idling looks like, so they prove only that a core is
 #: running, never that the reset took.
-DHCSR_ADDRESS = "0xE000EDF0"
-DHCSR_S_HALT = 1 << 17
-DHCSR_S_SLEEP = 1 << 18
-DHCSR_S_LOCKUP = 1 << 19
-DHCSR_S_RETIRE_ST = 1 << 24
-DHCSR_S_RESET_ST = 1 << 25
+DHCSR_ADDRESS = dhcsr.ADDRESS
+DHCSR_S_HALT = dhcsr.S_HALT
+DHCSR_S_SLEEP = dhcsr.S_SLEEP
+DHCSR_S_LOCKUP = dhcsr.S_LOCKUP
+DHCSR_S_RETIRE_ST = dhcsr.S_RETIRE_ST
+DHCSR_S_RESET_ST = dhcsr.S_RESET_ST
 _DHCSR_RAN = DHCSR_S_SLEEP | DHCSR_S_RETIRE_ST | DHCSR_S_RESET_ST
 
 #: Probe-transcript phrasing that means the probe session itself reset or tried to halt
@@ -116,8 +117,7 @@ def nohalt_probe_script(jlink_script: str, extra_reads: Sequence[str] = ()) -> s
 
 def dhcsr_in(transcript: str) -> int | None:
     """The DHCSR word a `mem32 0xE000EDF0 1` printed (`E000EDF0 = 03050001`), or `None`."""
-    match = re.search(r"E000EDF0\s*=\s*([0-9A-Fa-f]{8})", transcript)
-    return int(match.group(1), 16) if match else None
+    return next(iter(dhcsr.samples(transcript)), None)
 
 
 def dhcsr_confirms_reset(value: int | None) -> bool:

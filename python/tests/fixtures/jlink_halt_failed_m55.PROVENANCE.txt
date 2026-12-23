@@ -1,0 +1,25 @@
+SPDX-License-Identifier: Apache-2.0
+
+PROVENANCE — python/tests/fixtures/jlink_halt_failed_m55_v974.txt
+             python/tests/fixtures/jlink_halt_failed_m55_v1016.txt
+=================================================================
+
+Captured on : 2026-12-22
+Target      : E1M-AEN803 (Alif Ensemble E8), a Cortex-M55 core that does not accept a
+              halt (AP pinned to APAddr 0x00300000)
+Tool        : SEGGER J-Link Commander V9.74 and V10.16, J-Link firmware V13
+Command     : JLinkExe -NoGui 1 -ExitOnError 1 -CommandFile <script>
+Script      : exec DisableAutoUpdateFW, si SWD, speed 4000, device Cortex-M55,
+              exec InhibitConnectRetries = 1, the two CORESIGHT access-port lines, connect,
+              mem32 0xE000EDF0 1, h, mem32 0xE000EDF0 1, exit
+Exit status : V9.74: 0. V10.16: 1.
+Issue       : tan-cli#1712
+
+What the files are
+------------------
+JLinkExe's stdout, verbatim from the `J-Link>si SWD` echo to `Script processing
+completed.`. Left out: everything before that echo, and the emulator banner that J-Link
+prints below it (probe serial number, uptime, licences, VTref).
+
+V9.74 goes on after the failed `h` and prints DHCSR 0x00110003 (C_DEBUGEN and C_HALT set,
+S_HALT clear). V10.16 stops at the failed `h`, so there is no DHCSR value after it.

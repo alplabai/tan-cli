@@ -31,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-from tan.core import faultdecode, jlink_output
+from tan.core import dhcsr, faultdecode, jlink_output
 from tan.core.jlink_output import parse_dump
 from tan.core.probe_plan import window_refusal
 from tan.core.ram_run import core_check_script
@@ -114,7 +114,7 @@ def scripts_touch_window(scripts: Sequence[str]) -> list[str]:
 
 def dhcsr_samples(transcript: str) -> list[int]:
     """Every DHCSR word J-Link dumped, in transcript order (one per `mem32` of it)."""
-    return [words[0] for base, words in jlink_output.mem32_reads(transcript) if base == DHCSR]
+    return dhcsr.samples(transcript)
 
 
 def _bit(value: int, n: int) -> bool:
