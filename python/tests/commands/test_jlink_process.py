@@ -522,3 +522,72 @@ def test_spawn_sends_the_preamble_and_removes_the_script_file():
     path, *lines = out.stdout.split()
     assert out.success and lines[:2] == ["exec", "DisableAutoUpdateFW"] and lines[-1] == "exit"
     assert os.path.basename(path).startswith("tan-jlink-") and not os.path.exists(path)
+
+
+@linux
+def test_a_dying_program_without_its_marker_still_runs(monkeypatch):
+    """tan-cli#1741: the environment of a killed program is gone before the program is."""
+    from tan.commands import jlink_proc_tree as pt
+
+    marker = pt.new_marker()
+    first = subprocess.Popen([sys.executable, "-c", "pass"])
+    left = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+                            env={**os.environ, **marker}, start_new_session=True)
+    try:
+        tree = pt.Tree(first, marker[pt.MARKER])
+        end = time.monotonic() + 20
+        while left.pid not in tree._members() and time.monotonic() < end:
+            time.sleep(0.02)  # its environment shows only after the program was loaded
+        monkeypatch.setattr(pt, "_marked", lambda *_a: False)
+        assert not tree.ended(0)
+        # Another program with the same PID has another start time.
+        real, tree._seen[left.pid] = tree._seen[left.pid], "0"
+        assert tree.ended(0)
+        tree._seen[left.pid] = real
+    finally:
+        left.kill()
+        left.wait()
+    assert tree.ended(1) and tree.reap(20)
+
+
+@linux
+def test_tan_looks_before_it_sends_a_signal(monkeypatch):
+    """tan-cli#1741: a wrapper can pass the signal on, so afterwards the marker may be gone."""
+    from tan.commands import jlink_proc_tree as pt
+
+    first = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+                             start_new_session=True)
+    order, real = [], os.killpg
+    tree = pt.Tree(first, "none")
+    members = tree._members
+    monkeypatch.setattr(tree, "_members", lambda: order.append("look") or members())
+    monkeypatch.setattr(os, "killpg", lambda *a: order.append("signal") or real(*a))
+    assert tree.stop(20, 20) and order[:2] == ["look", "signal"]
+
+
+@linux
+@pytest.mark.skipif(os.name == "nt" or os.uname().machine not in ("x86_64", "aarch64"),
+                    reason="needs the number of the exit call")
+def test_a_program_whose_first_thread_has_ended_still_runs():
+    """tan-cli#1741: `/proc` shows "Z" for it although another thread can still use the probe."""
+    from tan.commands import jlink_proc_tree as pt
+
+    number = {"x86_64": 60, "aarch64": 93}[os.uname().machine]  # exit: ends only this thread
+    code = ("import ctypes, sys, threading\n"
+            "threading.Thread(target=sys.stdin.read).start()\n"
+            f"ctypes.CDLL(None).syscall({number}, 0)\n")
+    marker = pt.new_marker()
+    first = subprocess.Popen([sys.executable, "-c", "pass"])
+    left = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                            env={**os.environ, **marker}, start_new_session=True)
+    try:
+        tree = pt.Tree(first, marker[pt.MARKER])
+        tree._seen[left.pid] = pt._stat(left.pid)[2]
+        end = time.monotonic() + 20
+        while _alive(left.pid) and time.monotonic() < end:
+            time.sleep(0.02)
+        assert not _alive(left.pid) and not tree.ended(0)
+    finally:
+        left.kill()
+        left.wait()
+    assert tree.ended(1) and tree.reap(20)
