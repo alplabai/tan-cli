@@ -4638,9 +4638,10 @@ def _run(
     # `ram_run_only_project_refusal`. A `--ram` run passes through this point
     # too (its branch is further down), so `ram` must be forwarded: without it
     # the rule refused the very `tan flash --ram --core <id>` its own message
-    # recommends.
+    # recommends. `--raw` writes only the files it names, never the image (tan-cli#1719).
     ram_only_message = ram_run_only_project_refusal(
-        [(s.core_id, s.flash_method) for s in manifest.slices], core, helper, ram=ram
+        [(s.core_id, s.flash_method) for s in manifest.slices], core, helper,
+        ram=ram or bool(raw),
     )
     if ram_only_message is not None:
         return (
@@ -4799,7 +4800,7 @@ def _run(
                 f"use another method or are helper MCUs: {', '.join(others)}. Narrow the run with "
                 "--core <id>, or drop --no-reset.", sdk,
             )
-    unsupported = [] if ram else _probe_selector_unsupported(plan.targets, ctx)
+    unsupported = [] if (ram or raw) else _probe_selector_unsupported(plan.targets, ctx)
     if unsupported:
         return (
             ExitCode.RUNTIME_FAILURE,
@@ -5443,6 +5444,7 @@ def flash(
         "--raw",
         metavar="FILE@ADDR",
         help="Byte-exact MRAM sector write for bench backup/restore (tan-cli#1446; repeatable), "
+        "of the given files only: the project gives the board and its J-Link settings, never an image, "
         "e.g. --raw he_slot0.bin@0x80010000 --raw atoc.bin@0x8057C000. Goes through ONE slice's "
         "J-Link part profile (--core) and the same probe-selection guard, DPIDR preflight and "
         "trusted J-Link binary as a Flow D write: loadbin + verifybin per blob, NO reset, no "
