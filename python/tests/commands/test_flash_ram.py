@@ -16,6 +16,7 @@ from tan.commands import flash_cmd, flash_ram, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import jlink_output, ram_load_check, ram_run, ram_start
 from tan.core.jlink_probe import JLinkProbe
+from tests.core.ram_cache_transcripts import GEOMETRY, with_caches
 from tests.core.ram_fault_answers import THREAD, answers
 from tests.core.ram_start_transcripts import with_checks
 
@@ -91,6 +92,7 @@ def _connect_banner(ap_addr="0x00300000", ap=3):
         f"AP[{ap}]: Core found\n"
         "CPUID register: 0x411FD220\n"
         "Found Cortex-M55 r1p0, Little endian.\n"
+        + GEOMETRY
     )
 
 
@@ -108,9 +110,10 @@ def core_check_out(*, ap_addr="0x00300000", local=ITCM_WORDS, he=ITCM_WORDS):
 
 
 #: A clean load transcript carries the same `connect` banner (AP, CPUID) the check does. The
-#: answers to the start checks are synthetic (`ram_start_transcripts`).
-CLEAN_LOAD = with_checks(
-    _connect_banner() + CLEAN_LOAD.replace("Found Cortex-M55 r1p0, Little endian.\n", "", 1), 0x100)
+#: answers to the start checks (`ram_start_transcripts`) and those to the cache lines
+#: (`ram_cache_transcripts`, tan-cli#1698) are synthetic.
+CLEAN_LOAD = with_caches(with_checks(
+    _connect_banner() + CLEAN_LOAD.replace("Found Cortex-M55 r1p0, Little endian.\n", "", 1), 0x100))
 
 #: E8 HE apertures as the SoC metadata gives them (SRAM4_M55_HE_ITCM / SRAM5_M55_HE_DTCM
 #: 256 KiB, SRAM0 4096 KiB).
@@ -392,7 +395,9 @@ def test_a_ram_run_loads_runs_and_reports_the_console(tmp_path, monkeypatch):
     assert str(tmp_path / "build") not in loadbin
     assert not Path(entry["ram"]["stagedImage"]).exists()  # removed with the entry
     assert all(e == stub for e in jl.exes)
-    assert not any("0x8" in w[:3] for s in jl.scripts for w in s.split())  # no MRAM address
+    # No MRAM address. The set/way values of the cache writes (tan-cli#1698) are no addresses.
+    lines = [ln for s in jl.scripts for ln in s.splitlines() if not ln.startswith("w4 0xE000EF74 ")]
+    assert not any("0x8" in w[:3] for ln in lines for w in ln.split())
     assert Path(entry["jlink"]["transcriptPath"]).name.startswith("ram_run-m55_he-")
 
 

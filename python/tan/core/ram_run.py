@@ -26,6 +26,7 @@ import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from tan.core import ram_cache
 from tan.core.jlink_output import attached_core, parse_mem32
 
 #: Registered issue codes (`contract/issue-codes.json`).
@@ -167,6 +168,8 @@ class RamImage:
     reset_vector: int
     size: int
     console: tuple[int, int] | None  # (address, size) of ram_console_buf
+    #: the load session brings the caches to the reset state first (`ram_cache`)
+    reset_caches: bool = False
 
 
 #: The cores tan will RAM-run. The HP core's debug AP selection (AP 0x00200000 vs the
@@ -393,12 +396,14 @@ def takeover_lines(image: RamImage) -> list[str]:
     or the new image faults on its first push, its interrupts are disabled and unpended, and
     SysTick and the MPU are off. Secure registers only: tan loads Secure images. Peripherals
     are NOT touched. `ram_load_check.takeover_problem` requires an answer to every line.
-    PRIMASK is left as it was (often 1): Zephyr clears it when it switches to main."""
+    PRIMASK is left as it was (often 1): Zephyr clears it when it switches to main. The caches come
+    last, directly before `loadbin` (`ram_cache`, tan-cli#1698)."""
     return [
         "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
         "WReg CONTROL_S 0x00000000", f"WReg MSP_S 0x{image.initial_sp:08X}",
         *(f"w4 0x{base + 4 * i:08X} 0xFFFFFFFF" for base in _NVIC_CLEAR_BASES for i in range(16)),
         *_CORE_CLEAR_LINES,
+        *(ram_cache.RESET_LINES if image.reset_caches else ()),
     ]
 
 
@@ -416,8 +421,10 @@ def load_script(
     Nothing here resets the target: on the E8's M55-HE AIRCR.SYSRESETREQ does not reset the
     core, so `loadbin`'s implicit reset fell back to the reset pin and lost the HE access
     port (bench 2026-12-18, tan-cli#1610). `Regs` gives the IPSR and `mem32` the vector table
-    that `ram_load_check.load_problem` checks. No MRAM address appears anywhere. `after_go` are extra
-    read-only lines run in the same session once the image is going (`tan.core.ram_watch`).
+    that `ram_load_check.load_problem` checks. With `image.reset_caches` the CCR is read after the
+    halt, before `loadbin` and before `go` (`ram_cache`). No MRAM address appears anywhere.
+    `after_go` are extra read-only lines run in the same session once the image is going
+    (`tan.core.ram_watch`).
 
     `hold_ms > 0` (experimental hold mode, `TAN_FLASH_RAM_HOLD=1`, tan-cli#1372) keeps the
     session open for that long after `go` with a plain `Sleep <ms>`: no halt, no register
@@ -425,9 +432,11 @@ def load_script(
     alp-sdk#2076)."""
     if any(c in binary_path for c in "\r\n\0"):
         raise RamRunError("the image path carries a control character")
+    ccr = [ram_cache.CCR_LINE] if image.reset_caches else []
     return "\n".join(
-        [*pre, "halt", "Regs", *takeover_lines(image), f"loadbin {binary_path} 0x{image.base:X}, noreset",
-         f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs",
+        [*pre, "halt", "Regs", *ccr, *takeover_lines(image), *ccr,
+         f"loadbin {binary_path} 0x{image.base:X}, noreset",
+         f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs", *ccr,
          DHCSR_LINE, "go", DHCSR_LINE, *after_go,
          *([f"Sleep {int(hold_ms)}"] if hold_ms > 0 else []), "exit"]
     ) + "\n"
