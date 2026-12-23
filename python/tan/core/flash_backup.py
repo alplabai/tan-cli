@@ -52,6 +52,9 @@ FORMAT_VERSION = 1
 MANIFEST = "manifest.json"
 OPEN = "open"
 DONE = "done"
+#: The board does not have all the saved data, and the user or a new image wanted that. Such a
+#: record is never offered again and never deleted.
+KEPT = "kept"
 KEEP_DONE = 10
 
 _WINDOWS = os.name == "nt"
@@ -71,18 +74,23 @@ class StoreError(FlashPlanError):
 
 @dataclass(frozen=True)
 class SavedSector:
-    """One edge sector: its old bytes, and the SHA-256 of what was planned there."""
+    """One edge sector: its old bytes, the SHA-256 of what was planned there, and whether a later
+    run still has to look at it: `OPEN`, `DONE` (the board has the data) or `KEPT`."""
 
     address: int
     old: bytes
     planned_sha256: str
+    state: str = OPEN
 
 
 @dataclass(frozen=True)
 class Record:
     """One complete record. The chip and the probe are information only, never an identity.
     `write_good`: J-Link reported a good write, but tan could not read the board after it. The data
-    is on the PC and, as far as J-Link knows, also on the board."""
+    is on the PC and, as far as J-Link knows, also on the board.
+    `wrapper`: J-Link ran behind another program, so it can run on another PC (`None`: not known).
+    `changed`: `(address, size)` of data beside the images that a failed write left with other
+    values."""
 
     path: Path
     entry: str
@@ -95,6 +103,8 @@ class Record:
     images: tuple[Region, ...]
     sectors: tuple[SavedSector, ...]
     write_good: bool = False
+    wrapper: bool | None = None
+    changed: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -163,11 +173,14 @@ def save_record(
     chip_id: str | None = None,
     probe_serial: str | None = None,
     usb_path: str | None = None,
+    wrapper: bool | None = None,
+    filled: Mapping[int, bytes] | None = None,
     now: datetime | None = None,
 ) -> Record:
     """Save the `old` edge sectors (by base address) of a write as an `open` record with the mark
-    "J-Link may still run". When this returns, the record is on disk."""
-    sectors = _planned_sectors(images, old)
+    "J-Link may still run". `filled`: what is written around the images when it is not `old`,
+    because data of an earlier record is put back. When this returns, the record is on disk."""
+    sectors = _planned_sectors(images, old, old if filled is None else filled)
     prepare_store(store, len(sectors) * SECTOR_BYTES)
     record = Record(
         path=store,
@@ -180,6 +193,7 @@ def save_record(
         usb_path=usb_path,
         images=tuple(region for region, _ in images),
         sectors=sectors,
+        wrapper=wrapper,
     )
     tmp = store / f"{_TMP}{uuid.uuid4().hex}"
     try:
@@ -227,13 +241,14 @@ def adopt(record: Record) -> Record:
 
 
 def _planned_sectors(
-    images: Sequence[tuple[Region, bytes]], old: Mapping[int, bytes]
+    images: Sequence[tuple[Region, bytes]], old: Mapping[int, bytes], filled: Mapping[int, bytes]
 ) -> tuple[SavedSector, ...]:
-    """The edge sectors with the planned data, computed here from the same bytes that are saved."""
+    """The edge sectors with the planned data, computed here from the bytes that are written."""
     edge_sectors([region for region, _ in images])  # refuses images that share a sector
     sectors = []
     for region, data in images:
-        image = build_sector_image(region, data, old)
+        build_sector_image(region, data, old)  # refuses missing or short old bytes
+        image = build_sector_image(region, data, filled)
         for base in edge_sectors([region]):
             at = base - image.address
             sectors.append(
@@ -264,11 +279,37 @@ def mark_done(record: Record) -> Record:
     return done
 
 
-def _change(record: Record, **changes: Any) -> Record:
+def set_changed(record: Record, changed: Sequence[tuple[int, int]]) -> Record:
+    """A failed write left other data in these `(address, size)` ranges beside the images."""
+    return _change(record, changed=tuple(changed))
+
+
+def settle_sectors(record: Record, states: Mapping[int, str]) -> Record:
+    """Set the state of single sectors (by address), and close the record when no sector is `open`
+    any more. Not while the mark "J-Link may still run" is set."""
+    current = _load(record)
+    sectors = tuple(
+        replace(s, state=states[s.address]) if s.state == OPEN and s.address in states else s
+        for s in current.sectors)
+    left = {s.state for s in sectors}
+    state = current.state
+    if state == OPEN and OPEN not in left and not current.jlink_may_run:
+        state = KEPT if KEPT in left else DONE
+    if (sectors, state) == (current.sectors, current.state):
+        return current
+    return _change(record, sectors=sectors, state=state)
+
+
+def _load(record: Record) -> Record:
     current = load_record(record.path)
     if isinstance(current, Damaged):
         raise StoreError(f"the flash backup {current.path} is damaged: {current.reason}")
-    if changes.get("state") == DONE and current.jlink_may_run:
+    return current
+
+
+def _change(record: Record, **changes: Any) -> Record:
+    current = _load(record)
+    if changes.get("state", OPEN) != OPEN and current.jlink_may_run:
         raise StoreError(f"the flash backup {current.path} says that J-Link may still run")
     changed = replace(current, **changes)
     try:
@@ -291,8 +332,8 @@ def _oldest_of_each_board(records: Sequence[Record]) -> set[Path]:
 
 def prune_done(store: Path, keep: Path | None = None) -> None:
     """Delete all but the newest `KEEP_DONE` `done` records. `keep` always stays, even when a
-    wrong clock makes it look old. `open` and damaged records, those with the mark "J-Link may
-    still run", and the oldest data of each board are never deleted."""
+    wrong clock makes it look old. `open`, `kept` and damaged records, those with the mark "J-Link
+    may still run", and the oldest data of each board are never deleted."""
     records, _ = read_store(store)
     done = [
         r.path for r in records if r.state == DONE and not r.jlink_may_run and r.path != keep
@@ -361,8 +402,6 @@ def _parse(path: Path, raw: Any) -> Record:
         raise ValueError("the checksum of the manifest is wrong")
     if raw["sectorBytes"] != SECTOR_BYTES:
         raise ValueError(f"unknown sector size {raw['sectorBytes']!r}")
-    if raw["state"] not in (OPEN, DONE):
-        raise ValueError(f"unknown state {raw['state']!r}")
     images = tuple(
         Region(_typed(i, "name", str), _address(i), _typed(i, "size", int))
         for i in _typed(raw, "images", list)
@@ -374,16 +413,26 @@ def _parse(path: Path, raw: Any) -> Record:
         path=path,
         entry=_typed(raw, "entry", str),
         created=_typed(raw, "created", str),
-        state=raw["state"],
+        state=_state(raw),
         jlink_may_run=_typed(raw, "jlinkMayRun", bool),
         chip_id=_text_or_none(raw, "chipId"),
         probe_serial=_text_or_none(raw, "probeSerial"),
         usb_path=_text_or_none(raw, "usbPath"),
         images=images,
         sectors=sectors,
-        # A record of an earlier build of tan does not have this.
+        # A record of an earlier build of tan does not have these, nor the state of a sector.
         write_good=_typed(raw, "writeGood", bool) if "writeGood" in raw else False,
+        wrapper=None if raw.get("wrapper") is None else _typed(raw, "wrapper", bool),
+        changed=tuple(
+            (_address(c), _typed(c, "size", int))
+            for c in (_typed(raw, "changed", list) if "changed" in raw else ())),
     )
+
+
+def _state(raw: Any) -> str:
+    if raw["state"] not in (OPEN, DONE, KEPT):
+        raise ValueError(f"unknown state {raw['state']!r}")
+    return raw["state"]
 
 
 def _parse_sector(path: Path, raw: Any) -> SavedSector:
@@ -394,7 +443,8 @@ def _parse_sector(path: Path, raw: Any) -> SavedSector:
     old = _read(path / _sector_file(address))
     if len(old) != SECTOR_BYTES or _sha256(old) != _digest(raw, "oldSha256"):
         raise ValueError(f"the checksum of the sector {hex_addr(address)} is wrong")
-    return SavedSector(address, old, _digest(raw, "plannedSha256"))
+    return SavedSector(
+        address, old, _digest(raw, "plannedSha256"), _state({"state": OPEN, **raw}))
 
 
 def _typed(raw: Any, key: str, kind: type) -> Any:
@@ -442,10 +492,13 @@ def _manifest_bytes(record: Record) -> bytes:
                 "address": hex_addr(s.address),
                 "oldSha256": _sha256(s.old),
                 "plannedSha256": s.planned_sha256,
+                "state": s.state,
             }
             for s in record.sectors
         ],
         "writeGood": record.write_good,
+        "wrapper": record.wrapper,
+        "changed": [{"address": hex_addr(a), "size": size} for a, size in record.changed],
     }
     manifest[_CHECKSUM] = _manifest_sha256(manifest)
     return (json.dumps(manifest, indent=2) + "\n").encode("ascii")
