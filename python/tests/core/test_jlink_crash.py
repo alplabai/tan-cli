@@ -19,8 +19,8 @@ ERR = PRE_TARGET_CRASH_STDERR
 
 def test_the_bench_crash_touched_no_target():
     assert jc.crash_stage(PRE_TARGET_CRASH, 139, ERR) == jc.BEFORE_TARGET
-    assert jc.crashed_before_target(PRE_TARGET_CRASH, 134, ERR)
-    assert jc.crashed_before_target(PRE_TARGET_CRASH, -11)
+    assert jc.crash_stage(PRE_TARGET_CRASH, 134, ERR) == jc.BEFORE_TARGET
+    assert jc.crash_stage(PRE_TARGET_CRASH, -11) == jc.BEFORE_TARGET
 
 
 def test_a_crash_after_si_swd_reached_the_target():
@@ -141,10 +141,10 @@ def test_other_windows_statuses_are_no_crash(status):
 def test_a_windows_crash_is_placed_by_the_same_strict_rule(rc):
     """Only a transcript that proves no target command ran lets a load run again."""
     crlf = PRE_TARGET_CRASH.replace("\n", "\r\n")
-    assert jc.crashed_before_target(PRE_TARGET_CRASH, rc) and jc.crashed_before_target(crlf, rc)
+    for stdout in (PRE_TARGET_CRASH, crlf):
+        assert jc.crash_stage(stdout, rc) == jc.BEFORE_TARGET
     for stdout in (POST_TARGET_CRASH, "", PRE_TARGET_CRASH + "License(s): RDI,Fl",
                    PRE_TARGET_CRASH + "J-Link>loadbin a.bin 0x0 noreset\n"):
-        assert not jc.crashed_before_target(stdout, rc)
         assert jc.crash_stage(stdout, rc) == jc.AFTER_TARGET
 
 

@@ -94,8 +94,9 @@ def test_a_board_that_answers_passes(bench, version):
     status, detail, fix = bench.verdict()
     assert (status, fix) == ("pass", None)
     assert detail == (
-        f"The J-Link probe (serial {SERIAL}) and the chip answer: SW-DP ID 0x4C013477 (Alif "
-        "Ensemble), target voltage 1.8 V. The core and the console were not tested.")
+        f"The J-Link probe (serial {SERIAL}) and the chip answer: SW-DP ID 0x4C013477 (the ID "
+        "that an Alif Ensemble E8 has), target voltage 1.8 V. The core and the console were not "
+        "tested.")
 
 
 def test_it_changes_nothing_on_the_board(bench):
@@ -200,8 +201,16 @@ def test_a_wrapper_that_stops_is_quoted_with_its_first_line_only(bench, probes, 
     assert status == "warn" and "POWERED OFF" not in detail + fix
     assert detail == (
         "The J-Link program or its wrapper (/x/JLinkExe) stopped before J-Link started (exit 5): "
-        f"`wrap: could not read the firmware of the probe.`.{on_usb} Another program may be using "
-        "the probe. Close it and run the command again.")
+        f"`wrap: could not read the firmware of the probe.`.{on_usb} Correct what this line "
+        "names, for example close another program that uses the probe, then run the command again.")
+
+
+def test_an_id_tan_cannot_find_says_nothing_about_the_board(bench):
+    """SYNTHETIC: a newer J-Link words the answer differently."""
+    bench.answers = [Spawned(f"S/N: 000000000\nDP[0]: 4C013477\n{DONE}", returncode=0)]
+    status, detail, fix = bench.verdict()
+    assert status == "warn" and "The J-Link transcript is " in fix
+    assert detail == "tan could not find the chip's ID in the output of J-Link."
 
 
 def test_a_wrapper_that_stops_without_a_probe_on_usb(bench):
@@ -327,6 +336,9 @@ def _doctor(bench, monkeypatch, *argv):
     ((), True), (("--connection",), True), (("--no-connection",), False),
     (("--format", "json"), False), (("--format", "json", "--no-connection"), False),
     (("--format", "json", "--connection"), True),
+    # nobody watches such a run, so it does not take the probe unasked
+    (("--ci",), False), (("--non-interactive",), False), (("--ci", "--connection"), True),
+    (("--ci", "--probe-serial", SERIAL), True),
     # naming a probe asks for the test
     (("--format", "json", "--probe-usb-path", "3-4.2"), True),
     (("--format", "json", "--probe-serial", SERIAL), True),

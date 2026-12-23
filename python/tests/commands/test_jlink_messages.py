@@ -258,7 +258,7 @@ def test_an_unknown_reason_has_no_cause(bench):
 
 @pytest.mark.parametrize("answer", [
     "Read DP register 0 = ERROR\n",  # recorded with V10.16 on a probe without a board
-    "Read DP register 0 = 0x00000000\n", ""])
+    "Read DP register 0 = 0x00000000\n", "Read DP register 0 = 0xFFFFFFFF\n"])
 @pytest.mark.parametrize("command", ["identify", "identify --attach"])
 def test_a_chip_that_does_not_answer(bench, command, answer):
     bench.answers = [Spawned(f"S/N: 000000000\nVTref=1.780V\n{answer}{DONE}", returncode=0)]
@@ -271,6 +271,28 @@ def test_a_chip_that_does_not_answer(bench, command, answer):
         "target voltage of 1.8 V, but that does not prove that a board is connected or switched on.")
 
 
+@pytest.mark.parametrize("answer", ["", "Unknown command.\n", "DP[0]: 4C013477\n"])
+def test_an_id_tan_cannot_find_says_nothing_about_the_board(bench, answer):
+    """SYNTHETIC: no failed read is shown, so a newer J-Link may only word its answer
+    differently."""
+    bench.answers = [Spawned(f"S/N: 000000000\nVTref=1.780V\n{answer}{DONE}", returncode=0)]
+    rc, data, issues = bench.run("identify")
+    assert rc == 1 and error(issues).code == "probe.dpidr-unread"
+    assert data["connection"]["cause"] is None and error(issues).message == (
+        "tan could not find the chip's ID in the output of J-Link. The J-Link transcript is "
+        f"{data['transcriptPath']}.")
+
+
+@pytest.mark.parametrize("command", ["reset", "identify"])
+def test_a_j_link_program_that_cannot_run_is_quoted(bench, command):
+    line = "JLinkExe: error while loading shared libraries: libudev.so.1: cannot open"
+    bench.listings = [Spawned(stderr=f"{line}\n", returncode=127)]
+    rc, _data, issues = bench.run(command)
+    assert rc == 1 and error(issues).message == (
+        f"The J-Link program or its wrapper ({bench.program}) stopped before J-Link started (exit "
+        f"127): `{line}`. Correct what this line names, then run the command again.")
+
+
 @pytest.mark.parametrize("command", ["reset", "identify"])
 def test_a_wrapper_that_stops_before_j_link_starts(bench, command):
     """SYNTHETIC. Its guess at the cause is not repeated, because tan did not check it."""
@@ -279,8 +301,8 @@ def test_a_wrapper_that_stops_before_j_link_starts(bench, command):
     assert rc == 1 and data["connection"]["cause"] is None and bench.sessions() == []
     assert error(issues).code == "flash.probe-verify-failed" and error(issues).message == (
         f"The J-Link program or its wrapper ({bench.program}) stopped before J-Link started (exit "
-        "5): `wrap: no answer`. The probe is on USB. Another program may be using the probe. Close "
-        "it and run the command again.")
+        "5): `wrap: no answer`. The probe is on USB. Correct what this line names, for example "
+        "close another program that uses the probe, then run the command again.")
 
 
 @pytest.mark.parametrize("command,harm", [

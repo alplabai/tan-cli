@@ -199,8 +199,9 @@ class RamSessions:
         if res.words is not None or res.cause not in (None, Cause.CORE_UNREACHABLE):
             return Refusal(f"{res.message()}{note}")
         if res.facts.completed and res.facts.dpidr is None:
-            self.runner.cause = Cause.CHIP_NOT_ANSWERING
-            return Refusal(f"{js.no_answer(res.facts)} {refusing} {self.wording.selection}{note}")
+            self.runner.cause, words = js.no_id(res.facts)  # `note` names the transcript
+            advice = f" {self.wording.selection}" if self.runner.cause else ""
+            return Refusal(f"{words} {refusing}{advice}{note}")
         return Refusal(f"{res.problem}. {refusing} {self.wording.selection}{note}")
 
     def _crash(self, label: str, res: js.SessionResult) -> Refusal | None:

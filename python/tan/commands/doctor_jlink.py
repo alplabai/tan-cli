@@ -101,12 +101,13 @@ NOT_ASKED_FOR: _Verdict = (
     "Not tested. Run `tan doctor --connection` when no other program uses the probe.", None)
 
 
-def tests_connection(option: bool | None, json_mode: bool, chosen: bool = False) -> bool:
+def tests_connection(option: bool | None, unattended: bool, chosen: bool = False) -> bool:
     """Whether `tan doctor` opens the probe; `option` is `--connection/--no-connection`, and
     `chosen` says that `--probe-serial` or `--probe-usb-path` names a probe to test. The
     only place with the default. Programs from SEGGER share the probe, so the test can disturb
-    a debug session, and an editor runs `tan doctor --format json` by itself at any time."""
-    return chosen or not json_mode if option is None else option
+    a debug session. `unattended` is a run nobody may have asked for: `--format json`, which an
+    editor starts by itself at any time, `--ci` or `--non-interactive`."""
+    return chosen or not unattended if option is None else option
 
 
 def usb_path_option(value: str | None) -> str | None:
@@ -190,10 +191,8 @@ def _sw_dp_id(value: Any) -> str | None:
 def _why_not(res: js.SessionResult, expected: str | None) -> str | None:
     if not res.ok:
         return res.message() or f"The connection test failed: {res.problem}."
-    if js.unpowered(res.facts):
-        return js.no_power(res.facts)
-    if res.facts.dpidr is None:
-        return js.no_answer(res.facts)
+    if res.facts.dpidr is None or js.unpowered(res.facts):
+        return js.no_id(res.facts)[1]  # `_warning` names the transcript
     if pp.dpidr_state(expected, res.facts.dpidr) is not None:
         return (f"The chip that answered has the SW-DP ID {res.facts.dpidr}, but the project's "
                 f"build expects {expected}. Connect the board that the project is for, or build "
@@ -203,7 +202,8 @@ def _why_not(res: js.SessionResult, expected: str | None) -> str | None:
 
 def _works(runner: jr.JlinkRunner, res: js.SessionResult, expected: str | None) -> str:
     facts = res.facts
-    chip = " (Alif Ensemble)" if int(facts.dpidr, 16) == pp.AEN_DPIDR else ""
+    # Other chips can have the same ID, so it is not called one.
+    chip = " (the ID that an Alif Ensemble E8 has)" if int(facts.dpidr, 16) == pp.AEN_DPIDR else ""
     match = ", as the project's build expects" if expected else ""
     volts = "" if facts.volts is None else f", target voltage {facts.volts:.1f} V"
     return (f"The J-Link probe (serial {runner.serial or facts.serial}) and the chip answer: SW-DP "

@@ -4526,7 +4526,8 @@ def doctor(
         "--connection/--no-connection",
         help="Test the connection to the board over J-Link, read-only. The test uses the "
         "probe and can disturb another program on it, such as a debug session, so close that "
-        "first. Without this option, text output tests it and --format json does not.",
+        "first. Without this option, text output tests it; --format json, --ci and "
+        "--non-interactive do not.",
     ),
     probe_serial: str = typer.Option(
         None, "--probe-serial", metavar="SN",
@@ -4659,7 +4660,8 @@ def doctor(
             platform_result=platform_result,
             on_check=_print_check if stream else None,
             test_connection=tests_connection(
-                connection, json_mode, bool(probe_serial or probe_usb_path)),
+                connection, json_mode or ci or non_interactive,
+                bool(probe_serial or probe_usb_path)),
             chosen_probe=(probe_serial, probe_usb_path),
         )
         # tan-cli#91 / ADR 0021: `--fix` only ever RUNS anything when a human

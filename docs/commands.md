@@ -209,10 +209,11 @@ and, with `--ram-console`, the console read. They follow the rules of `tan probe
   3 tries, and never after a time limit. So the image is never loaded twice.
 * Nothing is repeated once another SW-DP ID or the M55-HP access port 0x00200000 was seen. An HP
   access port named by any attempt refuses with `flash.ram-core-mismatch`.
-* The expected SW-DP ID is the build's `expect_dpidr`, else the known ID of the E1M-AEN family,
-  `0x4C013477`. When tan can tell neither, it warns with `flash.dpidr-preflight-unarmed`, and
-  the load must show the ID that the preflight read. `jlink.expectedDpidr` has the ID and
-  `jlink.expectedDpidrSource` says `manifest`, `family` or `measured`.
+* The expected SW-DP ID is the build's `expect_dpidr`, else for an Alif Ensemble E8 the ID
+  measured on that part, `0x4C013477`. For every other part tan warns with
+  `flash.dpidr-preflight-unarmed`, and the load must show the ID that the preflight read.
+  `jlink.expectedDpidr` has the ID and `jlink.expectedDpidrSource` says `manifest`, `part` or
+  `measured`.
 * The output of the load must name the probe (`S/N:`) and the SW-DP ID, otherwise the run fails:
   without them tan cannot tell which board was loaded.
 
@@ -301,8 +302,8 @@ in exactly this spelling.
 `tan doctor` starts Commander to read its version, which opens no probe, and to test the
 connection to the board (the `jlinkConnection` check). It switches the automatic probe
 firmware update off first. The test uses the probe and can disturb another program on it,
-such as a debug session, so it does not always run: text output tests the connection,
-`--format json` does not and reports `unknown`. Choose with `--connection` or
+such as a debug session, so it does not always run: text output tests the connection;
+`--format json`, `--ci` and `--non-interactive` do not and report `unknown`. Choose with `--connection` or
 `--no-connection`. The test has not been tried beside another open debugger on the same
 probe, so it is better to close that program first.
 
@@ -312,7 +313,7 @@ project's build has a `jlink_serial` or an `expect_dpidr`, that probe is used an
 compared. No probe, no power, a busy probe or another chip is a warning. With several
 probes connected, tan lists them and tests none; choose one with `--probe-serial SN` or
 `--probe-usb-path BUS-PORT`, which work as in `tan probe`. Either option also asks for the
-test with `--format json`, unless `--no-connection` is given. The core and the console are
+test with `--format json`, `--ci` and `--non-interactive`, unless `--no-connection` is given. The core and the console are
 not tested.
 
 When the chip does not answer, tan also prints the target voltage that J-Link measured. It

@@ -457,7 +457,7 @@ def test_a_console_read_retry_that_fails_otherwise_is_not_reported_as_passed(tmp
 
 def test_the_ram_refusal_says_ram_and_names_the_usb_path(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch, manifest=ARMED)
-    unread = UNRECOGNISED.replace("600000000", SERIAL.lstrip("0"))
+    unread = f"S/N: {SERIAL.lstrip('0')}\nRead DP register 0 = ERROR\n{DONE}"
     ScriptedJlink(monkeypatch, preflight=[(unread, 0)], emulators=[SERIAL])
     rc, data, _issues, _l, _s = _run(
         tmp_path, probe_usb_path="3-4.3",

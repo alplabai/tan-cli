@@ -519,22 +519,38 @@ def no_power(facts: JlinkFacts) -> str:
             "Switch the board on, check the debug cable and run the command again.")
 
 
-def no_answer(facts: JlinkFacts) -> str:
-    """The SW-DP ID could not be read. The voltage is told, but as no proof: 1.780 V was
-    measured on a probe without any board."""
+def no_id(facts: JlinkFacts, transcript: str | None = None) -> tuple[Cause | None, str]:
+    """Cause and words for a session that ended well and gave no SW-DP ID. Only a failed read
+    that J-Link shows says something about the board. Without one a newer J-Link may just word
+    its answer differently. The voltage is told, but as no proof: 1.780 V was measured on a
+    probe without any board."""
+    if unpowered(facts):
+        return Cause.NO_TARGET_POWER, no_power(facts)
+    if not facts.dp_read_failed:
+        where = f" The J-Link transcript is {transcript}." if transcript else ""
+        return None, f"tan could not find the chip's ID in the output of J-Link.{where}"
     volts = "" if facts.volts is None else (
         f" J-Link measured a target voltage of {facts.volts:.1f} V, but that does not prove that "
         "a board is connected or switched on.")
-    return ("The probe works, but the chip does not answer. Check that a board is connected and "
-            f"switched on, and check the debug cable, then run the command again.{volts}")
+    return Cause.CHIP_NOT_ANSWERING, (
+        "The probe works, but the chip does not answer. Check that a board is connected and "
+        f"switched on, and check the debug cable, then run the command again.{volts}")
+
+
+#: A shell's exit codes for a program that is not there, or that it or its loader cannot run.
+_CANNOT_RUN = (126, 127)
 
 
 def stopped_early(program: str, returncode: int, line: str, on_usb: bool) -> str:
     """The program ended before J-Link started. Only its first line is quoted: a wrapper may go
     on with a guess at the cause, which tan has not checked."""
+    usb, example = "", ""
+    if returncode not in _CANNOT_RUN:
+        usb = " The probe is on USB." if on_usb else ""
+        example = " for example close another program that uses the probe,"
     return (f"The J-Link program or its wrapper ({program}) stopped before J-Link started "
-            f"({exit_text(returncode)}): `{line}`.{' The probe is on USB.' if on_usb else ''} "
-            "Another program may be using the probe. Close it and run the command again.")
+            f"({exit_text(returncode)}): `{line}`.{usb} Correct what this line names,{example} "
+            "then run the command again.")
 
 
 def out_of_time(limit_s: float) -> str:

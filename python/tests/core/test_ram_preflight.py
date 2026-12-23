@@ -13,8 +13,10 @@ from tan.core import ram_preflight as rp
     ("manifest", "silicon", "expected"),
     [
         ("0x0BE12477", "alif:ensemble:e8", ("0x0BE12477", "manifest")),  # the build decides
-        (None, "alif:ensemble:e8", ("0x4C013477", "family")),
-        ("", "Alif:Ensemble:E4", ("0x4C013477", "family")),
+        (None, "alif:ensemble:e8", ("0x4C013477", "part")),
+        ("", "Alif:Ensemble:E8", ("0x4C013477", "part")),
+        (None, "alif:ensemble:e7", (None, "measured")),  # the ID was measured on the E8 only
+        (None, "alif:ensemble:e4", (None, "measured")),
         (None, "renesas:rzv2n:n44", (None, "measured")),
         (None, None, (None, "measured")),
     ],

@@ -25,11 +25,11 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / fil
 BRIDGE_ID = "0x0BE12477"
 
 
-def _aen(monkeypatch):
-    """The project's SoM resolves to the E1M-AEN family."""
+def _aen(monkeypatch, silicon="alif:ensemble:e8"):
+    """The project's SoM resolves to this part."""
     def apertures(_ctx, core, silicon_out=None):
         if silicon_out is not None:
-            silicon_out.append("alif:ensemble:e8")
+            silicon_out.append(silicon)
         return ram_run.apertures_for(core, E8_BANKS)
 
     monkeypatch.setattr(flash_ram, "_load_apertures", apertures)
@@ -64,18 +64,20 @@ def test_the_attempts_are_named_in_the_connection_report(tmp_path, monkeypatch):
     assert all(f"## {name} script" in text for name in ("preflight", "coreCheck", "ram-load", "read"))
 
 
-def test_the_known_id_of_the_family_is_expected_without_a_manifest_value(tmp_path, monkeypatch):
+@pytest.mark.parametrize("part,source", [("e8", "part"), ("e7", "measured")])
+def test_the_known_id_is_expected_for_the_e8_only(tmp_path, monkeypatch, part, source):
+    """`0x4C013477` was measured on the E8. Another Ensemble part is measured, with a warning."""
     _setup(tmp_path, monkeypatch)
-    _aen(monkeypatch)
+    _aen(monkeypatch, f"alif:ensemble:{part}")
     FakeJlink(monkeypatch)
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 0, (data, issues)
     jlink = data["entries"][0]["jlink"]
-    assert (jlink["expectedDpidr"], jlink["expectedDpidrSource"]) == ("0x4C013477", "family")
-    assert "flash.dpidr-preflight-unarmed" not in _codes(issues)
+    assert (jlink["expectedDpidr"], jlink["expectedDpidrSource"]) == ("0x4C013477", source)
+    assert ("flash.dpidr-preflight-unarmed" in _codes(issues)) == (source == "measured")
 
 
-def test_another_chip_than_the_family_is_refused_before_the_load(tmp_path, monkeypatch):
+def test_another_chip_than_the_e8_is_refused_before_the_load(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     _aen(monkeypatch)
     jl = FakeJlink(monkeypatch, dpidr=BRIDGE_ID)
@@ -97,7 +99,19 @@ def test_a_chip_that_does_not_answer(tmp_path, monkeypatch):
             "the image into the RAM of an unidentified board.") in data["entries"][0]["message"]
 
 
-def test_the_family_id_satisfies_the_require_switch(tmp_path, monkeypatch):
+def test_an_id_tan_cannot_find_says_nothing_about_the_board(tmp_path, monkeypatch):
+    """SYNTHETIC: a newer J-Link words the answer differently."""
+    _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, dpidr="[4C013477]")
+    rc, data, _issues, _l, _s = _run(tmp_path)
+    message = data["entries"][0]["message"]
+    assert rc == 1 and jl.order == ["list", "preflight"]
+    assert data["connection"]["cause"] is None
+    assert "tan could not find the chip's ID in the output of J-Link." in message
+    assert data["connection"]["transcriptPath"] in message and "cable" not in message
+
+
+def test_the_id_of_the_e8_satisfies_the_require_switch(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     _aen(monkeypatch)
     monkeypatch.setenv("ALP_FLASH_REQUIRE_DPIDR", "1")

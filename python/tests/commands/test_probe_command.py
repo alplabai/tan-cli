@@ -281,11 +281,12 @@ def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
     shared, _expected = flow_d_preflight_script(
         FlashInputs(artefact="x.elf", flash_args=flash_args, core_id="m55_he", sku="S",
                     dry_run=False, force_confirm=False),
-        before_connect=(ram_run.INHIBIT_CONNECT_RETRIES,),
     )
-    # tan-cli#1606: the --attach session (after the DP-level read) is the --ram preflight, verbatim
-    # (tan-cli#1641: a manifest whose SKU tan cannot resolve gets no access-port pin)
-    assert jl.probe_scripts()[1] == shared
+    # The --attach session (after the DP-level read) is the Flow D preflight and the line that
+    # inhibits the connect retries (tan-cli#1661). No access-port pin: tan cannot resolve the
+    # manifest's SKU (tan-cli#1641).
+    inhibit = f"{ram_run.INHIBIT_CONNECT_RETRIES}\nconnect\n"
+    assert jl.probe_scripts()[1] == shared.replace("connect\n", inhibit)
 
 
 @pytest.mark.parametrize("attach", [False, True])

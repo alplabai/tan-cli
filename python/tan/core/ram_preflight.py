@@ -12,9 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from tan.core.probe_plan import AEN_DPIDR
-
-#: The silicon of the E1M-AEN family, the only one `--ram` loads.
-_AEN_SILICON = "alif:ensemble:"
+from tan.core.ram_run import E8_SILICON
 
 #: Set when tan runs through the board-farm J-Link wrapper. The wrapper retries only
 #: JLinkExe crashes (SIGSEGV rc 139, SIGABRT rc 134) of an invocation it classes
@@ -31,12 +29,12 @@ def wrapper_in_use(env: Mapping[str, str]) -> bool:
 
 def expected_dpidr(manifest: str | None, silicon: str | None) -> tuple[str | None, str]:
     """`(SW-DP ID, where it comes from)`: the manifest's `expect_dpidr`, else the known one
-    of the E1M-AEN family. `(None, "measured")` for a part tan does not know: then the ID is
-    read first and the load must show the same one."""
+    of the Alif Ensemble E8, the only part it was measured on. `(None, "measured")` for every
+    other part: then the ID is read first and the load must show the same one."""
     if manifest:
         return manifest, "manifest"
-    if silicon and silicon.lower().startswith(_AEN_SILICON):
-        return f"0x{AEN_DPIDR:08X}", "family"
+    if silicon and silicon.lower() == E8_SILICON:
+        return f"0x{AEN_DPIDR:08X}", "part"
     return None, "measured"
 
 
