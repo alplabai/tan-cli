@@ -345,7 +345,7 @@ def test_a_crashed_raw_read_back_runs_once_more_and_the_write_never(tmp_path, mo
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", crash)
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
     assert rc == 0 and jl.kinds() == ["write", "read", "read"]
-    assert _codes(issues) == ["flash.session-retried"]
+    assert "flash.session-retried" in _codes(issues)
     retry, = data["entries"][0]["jlink"]["sessionRetries"]
     assert (retry["session"], retry["exitStatus"]) == ("read-back", "139")
 

@@ -224,6 +224,7 @@ def test_raw_readback(tmp_path, monkeypatch, first, second, ok):
     entry = data["entries"][0]
     assert ("haltedRead" in entry["jlink"]) == (second is not None)
     if second in ("not halted", "not ended"):
-        assert "tan could not check the chip" in entry["message"]
+        assert "tan read other data at 0x80010000 and could not halt the core" in entry["message"]
+        assert entry["jlink"]["verification"] == "not-verified"
         assert ("J-Link may still be running" in entry["message"]) == (second == "not ended")
         assert [i.code for i in issues] == ["flash.readback-failed"]
