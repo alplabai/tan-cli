@@ -17,7 +17,13 @@ import re
 from pathlib import PurePosixPath, PureWindowsPath
 
 from tan.core.build_plan import BuildPlan
-from tan.core.plan_tokens import TOKEN_PROJECT_ROOT, PlanTokenError, substituted_sites
+from tan.core.plan_tokens import (
+    TOKEN_BUILD_ROOT,
+    TOKEN_PROJECT_ROOT,
+    PlanTokenError,
+    plan_uses_token,
+    substituted_sites,
+)
 
 __all__ = ["InvalidBuildRoot", "build_root_value", "literal_build_root_field"]
 
@@ -52,20 +58,35 @@ def build_root_value(base_dir: str, plan_build_root: str) -> str:
     return posixpath.join(base, rel) if rel else base
 
 
-def literal_build_root_field(plan: BuildPlan, project_root: str) -> str | None:
+def literal_build_root_field(plan: BuildPlan, *project_roots: str) -> str | None:
     """The first slice field (pre-substitution) that names a build-root path
-    under the project, as `${PROJECT_ROOT}/<buildRoot>` or, in a plan without
-    tokens, `<project_root>/<buildRoot>` -- a whole path component, never
-    `<buildRoot>-other` -- or `None`. Only meaningful with the build root away
-    from the project."""
+    under the project, or `None`: a whole path component, never
+    `<buildRoot>-other`. Only meaningful with the build root away from the
+    project.
+
+    In a tokened plan that is `${PROJECT_ROOT}/<buildRoot>`; a spelled-out
+    path there is the user's own (a `-D` value, a `.conf` line). A plan without
+    `planPathMode` has no tokens, so it is `<root>/<buildRoot>` for any of
+    `project_roots`, without case for a Windows root.
+
+    `buildRoot` itself is named when a plan without `${BUILD_ROOT}` builds into
+    the project directory: its build paths look like source paths."""
     rel = _relative_build_root(plan.build_root)
     if not rel:
-        return None
-    roots = "|".join(
-        re.escape(r) for r in (TOKEN_PROJECT_ROOT, project_root.replace("\\", "/").rstrip("/"))
-    )
-    pattern = re.compile(rf"(?:{roots})/{re.escape(rel)}" + r"(?=[/;:,\"'>\s]|$)")
+        return None if plan_uses_token(plan, TOKEN_BUILD_ROOT) else "buildRoot"
+    end = "/" + re.escape(rel) + r"(?=[/;:,\"'>\s]|$)"
+    if plan.plan_path_mode is not None:
+        patterns = [re.compile(re.escape(TOKEN_PROJECT_ROOT) + end)]
+    else:
+        # The root must start its path: after a separator, or `-I` / `-L`.
+        patterns = [
+            re.compile(r"(?:(?<![\w.~)}])|(?<=-[IL]))" + re.escape(root.rstrip("/\\")) + end,
+                       re.IGNORECASE if PureWindowsPath(root).drive else 0)
+            for root in (r.replace("\\", "/") for r in project_roots)
+            if root.startswith("/") or PureWindowsPath(root).drive
+        ]
     for field, value in substituted_sites(plan):
-        if field.startswith("slices[") and pattern.search(value.replace("\\", "/")):
+        text = value.replace("\\", "/")
+        if field.startswith("slices[") and any(p.search(text) for p in patterns):
             return field
     return None

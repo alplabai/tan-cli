@@ -187,3 +187,16 @@ def test_an_older_plan_with_another_build_root_writes_nothing(tmp_path, monkeypa
     assert named == set()
     assert not (tmp_path / "outside" / "build").exists()
     assert not (proj / "build").exists()
+
+
+def test_a_user_define_under_the_project_build_dir_is_not_the_plans_path(tmp_path, monkeypatch):
+    """`-D FOO=<project>/build/deps` with another `--build-root` is the user's
+    own file, not a mixed plan."""
+    sdk, proj, elsewhere = _layout(tmp_path)
+    env = _invoke([
+        "build", "--plan-from", str(write_plan(elsewhere, _generated_files_plan("${BUILD_ROOT}"))),
+        "--materialise", "--build-root", str(tmp_path / "out"), "--sdk-root", str(sdk),
+        "--project", str(proj), "-D", f"FOO={(proj / 'build' / 'deps').as_posix()}",
+        "--format", "json",
+    ])
+    assert env["ok"] is True, env

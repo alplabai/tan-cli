@@ -53,10 +53,10 @@ def _plan(
     return parse_build_plan(text.replace("${PROJECT_ROOT}", root) if root else text)
 
 
-def _substitute(base_dir: str | None, **plan_kwargs):
+def _substitute(base_dir: str | None, cli="/w/proj/board.yaml", default=None, **plan_kwargs):
     out, _ = apply_plan_token_substitution(
-        _plan(**plan_kwargs), board_yaml_path="/w/proj/board.yaml", sdk_root="/sdk",
-        python="python3", toolchain_root=None, base_dir=base_dir,
+        _plan(**plan_kwargs), board_yaml_path=cli, sdk_root="/sdk",
+        python="python3", toolchain_root=None, base_dir=base_dir, default_base_dir=default,
     )
     return out.slices[0]
 
@@ -75,9 +75,10 @@ def test_literal_build_paths_are_refused_for_another_build_root() -> None:
     assert err.code == "build.plan-literal-build-root"
     assert err.message == (
         "This build plan comes from an older alp-sdk that writes the generated files under "
-        "`/w/proj/build` (plan field `slices[0].env.ALP_GEN`), but `--build-root` puts "
+        "`/w/proj/build` (plan field `slices[0].env.ALP_GEN`), but this build puts "
         "them under `/tmp/out/build`, so nothing was built. Create the plan again with a "
-        "newer alp-sdk that writes `${BUILD_ROOT}`, or build without `--build-root`."
+        "newer alp-sdk that writes `${BUILD_ROOT}`, or build in that project "
+        "without `--build-root`."
     )
 
 
@@ -85,6 +86,42 @@ def test_an_untokened_plan_with_absolute_build_paths_is_refused_too() -> None:
     """Older still: no `planPathMode`, the project path spelled out."""
     err = _refusal("/tmp/out", tokened=False, root="/w/proj")
     assert err.code == "build.plan-literal-build-root"
+
+
+def test_an_untokened_plan_is_checked_against_its_own_board_yaml_when_none_resolved() -> None:
+    legacy = {"tokened": False, "root": "/w/proj", "cli": None}
+    err = _refusal("/tmp/out", **legacy)
+    assert err.code == "build.plan-literal-build-root"
+    assert "`/w/proj/build`" in err.message.replace("\\", "/")
+    _substitute("/w/proj", **legacy)
+
+
+def test_an_untokened_plan_with_no_known_project_is_refused_when_the_root_moves() -> None:
+    legacy = {"tokened": False, "root": "/w/proj", "board_yaml": "board.yaml", "cli": None}
+    err = _refusal("/tmp/out", default="/work", **legacy)
+    assert err.code == "build.plan-literal-build-root"
+    assert err.message == (
+        "This build plan comes from an older alp-sdk and no board.yaml was found, so tan "
+        "cannot tell whether its paths fit the build root `/tmp/out`, and nothing was built. "
+        "Name the project with `--project` or `--board-yaml`, or build without `--build-root`."
+    )
+    _substitute("/work", default="/work", **legacy)
+
+
+def test_an_untokened_plan_of_a_linked_project_is_refused(tmp_path) -> None:
+    """The plan names the real directory, the build a link to it."""
+    real, link = tmp_path / "real", tmp_path / "link"
+    real.mkdir()
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create symlinks")
+    for named, cli in ((real, link), (link, real)):
+        err = _refusal(
+            str(tmp_path / "out"), tokened=False, root=named.as_posix(),
+            cli=str(cli / "board.yaml"),
+        )
+        assert err.code == "build.plan-literal-build-root"
 
 
 @pytest.mark.parametrize("base_dir", [None, "/w/proj", "/w/proj/"])
