@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Has J-Link ended, and is its output complete (tan-cli#1712)? Pure.
+
+A program behind a wrapper or an ssh connection can go on after tan's child has ended. Only
+J-Link's own last line, or the exit status of a crash, shows that it has not. In doubt the
+answer is no."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from tan.core.jlink_crash import WINDOWS_COULD_NOT_START, crashed, touched_no_target
+
+#: The last line of every J-Link Commander session, also of one that stopped at an error.
+COMPLETED = "Script processing completed."
+_BANNER = "SEGGER J-Link Commander"
+ECHO = re.compile(r"J-Link>[ \t]*[A-Za-z]")
+#: A wrapper's own count of its J-Link starts, once per call.
+_STARTS = re.compile(r"^TAN_JLINK_STARTS=(\d+)[ \t]*\r?$\n?", re.M)
+#: SIGHUP, SIGINT, SIGKILL, SIGTERM: somebody stopped the program, perhaps only a wrapper.
+_STOPPED = frozenset({1, 2, 9, 15})
+
+
+@dataclass(frozen=True)
+class SessionEnd:
+    #: No J-Link of this call can still run.
+    ended: bool
+    #: The output shows every start of J-Link to its end: a command without an echo was not sent.
+    whole: bool
+    #: False when J-Link certainly never ran.
+    started: bool = True
+
+
+def session_end(
+    stdout: str, stderr: str, returncode: int, *, started: bool = True, timed_out: bool = False,
+) -> SessionEnd:
+    """`started` is false when no program was ever started; `timed_out` when tan stopped
+    waiting."""
+    if not started:
+        return SessionEnd(True, True, started=False)
+    if timed_out:
+        return SessionEnd(False, False)
+    starts = [int(n) for n in _STARTS.findall(f"{stdout}\n{stderr}")]
+    out, err = _STARTS.sub("", stdout), _STARTS.sub("", stderr)
+    text = f"{out}\n{err}"
+    completed = text.count(COMPLETED)
+    if crashed(returncode) and not _was_stopped(returncode):
+        # The start that crashed is the only one without an end.
+        return SessionEnd(
+            True, touched_no_target(out, err) and starts in ([], [completed + 1]))
+    silent = not completed and _BANNER not in text and not ECHO.search(text)
+    if starts == [0] or (silent and starts in ([], [1]) and _could_not_start(returncode)):
+        return SessionEnd(silent, silent, started=not silent)
+    last, other = (out, err) if COMPLETED in out else (err, out)
+    ended = (
+        completed >= max(1, text.count(_BANNER))
+        and not last.rpartition(COMPLETED)[2].strip()
+        and not ECHO.search(other)
+        and starts in ([], [completed])
+    )
+    # Without the count, text on the other stream may come from a later start.
+    return SessionEnd(
+        ended, ended and bool(ECHO.search(last)) and (bool(starts) or not other.strip()))
+
+
+def _could_not_start(returncode: int) -> bool:
+    """126 and 127 of a shell (not executable, not found, a missing library), or the Windows
+    codes for the same."""
+    return returncode in (126, 127) or returncode & 0xFFFFFFFF in WINDOWS_COULD_NOT_START
+
+
+def _was_stopped(returncode: int) -> bool:
+    return -returncode in _STOPPED or returncode - 128 in _STOPPED

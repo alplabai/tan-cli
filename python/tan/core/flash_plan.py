@@ -40,6 +40,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
+from tan.core.dhcsr import PRE_WRITE_LINES
 from tan.core.pending import PENDING_PLACEHOLDER as PENDING_SENTINEL, is_pending_placeholder
 
 #: The system-manifest schema major this command consumes. A different value is
@@ -1194,6 +1195,10 @@ def confirm_gate_note(why: str, action: str = "actually flash") -> str:
     return f"{why} -- {confirm_remedy(action)}"
 
 
+#: The remedy for `tan flash --raw`, which `flash_args.confirm` in the manifest does not arm.
+RAW_CONFIRM_REMEDY = "to actually flash, add `--confirm` to the command line"
+
+
 def backend_for(method: str) -> BackendMeta | None:
     """Resolve a `flash_method` string to its backend metadata, or `None`."""
     return _REGISTRY.get(method)
@@ -1546,6 +1551,8 @@ def plan_xspi_flashwriter(inp: FlashInputs, which: Callable[[str], bool]) -> Fla
 #: Flow D permanently unarmed for every real AEN entry, which is the bug this
 #: comment replaces.
 FLOW_D_KEYS = ("jlink_flash_device",)
+#: What `verifybin` did, in a message (tan-cli#1712). The envelope says `cache-verified`.
+COMPARED = "J-Link compared the data with its own copy, not with the chip"
 LINUX_MTD_METHOD = "linux_mtd"
 FLOW_D_METHOD = "alif_mram_jlink"
 
@@ -2116,8 +2123,11 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
         validate_address(extra_address, "slot0_load_address")
         apps.append((commander_path(extra_bin), extra_address))
     lines += ["si SWD", f"speed {speed}", f"device {device}", "connect"]
-    lines += [f"loadbin {path} {addr}" for path, addr in apps]
-    lines.append(f"loadbin {commander_atoc} {atoc_address}")
+    # tan-cli#1712: halt the core first and suppress `loadbin`'s implicit reset, which would
+    # start the old program from the MRAM being written. The comma form is the bench-proven one.
+    lines += PRE_WRITE_LINES
+    lines += [f"loadbin {path} {addr}, noreset" for path, addr in apps]
+    lines.append(f"loadbin {commander_atoc} {atoc_address}, noreset")
     lines += [f"verifybin {path} {addr}" for path, addr in apps]
     lines += [
         f"verifybin {commander_atoc} {atoc_address}",
@@ -2137,11 +2147,11 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
     ok_message = (
         f"{FLOW_D_METHOD}[{inp.core_id}]: app -> {app_address}"
         + "".join(f", {i} app -> {a}" for i, _b, a in inp.extra_apps)
-        + f", signed ATOC -> {atoc_address} via J-Link ({device}); cache-verified and PIN-reset"
+        + f", signed ATOC -> {atoc_address} via J-Link ({device}); {COMPARED}; PIN-reset"
         if app_address is not None
         else (
             f"{FLOW_D_METHOD}[{inp.core_id}]: signed ATOC (app embedded) -> "
-            f"{atoc_address} via J-Link ({device}); cache-verified and PIN-reset"
+            f"{atoc_address} via J-Link ({device}); {COMPARED}; PIN-reset"
         )
     )
     return FlashPlan(

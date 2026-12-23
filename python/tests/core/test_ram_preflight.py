@@ -38,14 +38,6 @@ def test_the_wrapper_is_detected(env, wrapped):
     assert rp.wrapper_in_use(env) is wrapped
 
 
-def test_flow_d_wording_is_unchanged():
-    words = rp.flow_d_wording("alif_mram_jlink", writes_mram=True)
-    assert (words.prefix, words.verb, words.onto) == ("alif_mram_jlink: ", "write MRAM", "write MRAM to")
-    assert words.selection.startswith("Check the probe selection (flash_args.jlink_serial)")
-    assert "CLONED serial" in words.wrong_board
-    assert rp.flow_d_wording("other", writes_mram=False).verb == "write"
-
-
 @pytest.mark.parametrize(
     ("kw", "must", "must_not"),
     [

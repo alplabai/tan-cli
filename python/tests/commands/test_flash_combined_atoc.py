@@ -20,6 +20,7 @@ from tan.core.flash_plan import (
     FlashInputs, FlashTarget, merge_flow_d_targets, plan_alif_mram_jlink,
 )
 from tan.core.setools import combined_slot0_config, slot0_config
+from tests.commands.flow_d_transcripts import DONE, HALTED, is_halt_check
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the fake app-gen-toc is a python shebang")
 
@@ -139,7 +140,9 @@ def test_plan_writes_both_apps_then_the_package_once():
         lambda _t: True,
     )
     loads = [l for l in plan.jlink_script.splitlines() if l.startswith("loadbin")]
-    assert loads == [f"loadbin he.bin {HE}", f"loadbin hp.bin {HP}", "loadbin atoc.bin 0x8057e030"]
+    assert loads == [f"loadbin he.bin {HE}, noreset", f"loadbin hp.bin {HP}, noreset",
+                     "loadbin atoc.bin 0x8057e030, noreset"]
+    assert "h\nmem32 0xE000EDF0, 0x1\nloadbin he.bin" in plan.jlink_script  # one halt, before all
     assert plan.jlink_script.count("verifybin") == 3
 
 
@@ -154,13 +157,14 @@ def test_single_slice_plan_is_unchanged():
     )
     assert plan.jlink_script == (
         "si SWD\nspeed 4000\ndevice P\nconnect\n"
-        f"loadbin he.bin {HE}\nloadbin atoc.bin 0x8057ea50\n"
+        "exec SetSkipProgOnCRCMatch = 0\nh\nmem32 0xE000EDF0, 0x1\n"
+        f"loadbin he.bin {HE}, noreset\nloadbin atoc.bin 0x8057ea50, noreset\n"
         f"verifybin he.bin {HE}\nverifybin atoc.bin 0x8057ea50\n"
         "RSetType 2\nr\ng\nexit\n"
     )
     assert plan.ok_message == (
         f"alif_mram_jlink[m55_he]: app -> {HE}, signed ATOC -> 0x8057ea50 via J-Link (P); "
-        "cache-verified and PIN-reset"
+        "J-Link compared the data with its own copy, not with the chip; PIN-reset"
     )
 
 
@@ -306,17 +310,22 @@ CONFIRMED = TWO.replace(
 def _confirmed(tmp_path, monkeypatch, manifest=CONFIRMED, **flags):
     order, scripts = [], []
     real_sign = flash_cmd.sign_slot0
-    monkeypatch.setattr(
-        flash_cmd, "_flow_d_preflight", lambda *a, **k: order.append("preflight")
-    )
+
+    def fake_preflight(*_a, **_k):
+        order.append("preflight")
+
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", fake_preflight)
     monkeypatch.setattr(
         flash_cmd, "sign_slot0", lambda *a, **k: (order.append("sign"), real_sign(*a, **k))[1]
     )
 
     def fake_execute(plan, *a, **k):
+        if is_halt_check(plan.jlink_script):  # tan-cli#1712
+            order.append("halt")
+            return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr="")
         order.append("write")
         scripts.append(plan.jlink_script)
-        return flash_cmd._Outcome(success=True, stdout="", stderr="")
+        return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr="")
 
     monkeypatch.setattr(flash_cmd, "_execute", fake_execute)
     out = _run(tmp_path, monkeypatch, manifest, dry_run=False, extra_flags=flags)
@@ -336,7 +345,7 @@ def test_confirmed_run_preflights_before_signing_then_writes_once(tmp_path, monk
         tmp_path, monkeypatch, atoc_unqueryable=True
     )
     assert code == 0, data
-    assert order == ["preflight", "sign", "write"]
+    assert order == ["preflight", "sign", "halt", "write"]
     assert len(scripts) == 1 and scripts[0].count("loadbin") == 3
     assert [e["status"] for e in data["entries"]] == ["ok", "ok"]
 

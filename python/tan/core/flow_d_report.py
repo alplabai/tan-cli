@@ -24,6 +24,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from tan.core import dhcsr
 from tan.core.dp_id import _dp_id_value
 from tan.core.flash_plan import FlashPlanError, commander_path, validate_commander_path
 
@@ -60,9 +61,34 @@ RESET_FAILURE_MARKERS = (
 )
 
 
+def _found(markers: Sequence[str], transcript: str) -> tuple[str, ...]:
+    """The markers present in `transcript`, in marker order. Upper and lower case count as
+    equal: J-Link's versions differ (tan-cli#1712)."""
+    text = transcript.casefold()
+    return tuple(m for m in markers if m.casefold() in text)
+
+
 def reset_failures(transcript: str) -> tuple[str, ...]:
     """Every reset-failure marker present in `transcript`, in marker order."""
-    return tuple(m for m in RESET_FAILURE_MARKERS if m in transcript)
+    return _found(RESET_FAILURE_MARKERS, transcript)
+
+
+#: J-Link's lines for a flash loader that did not work (seen by alp-sdk's Flow D scripts,
+#: tan-cli#1712). The exit code does not always show them.
+WRITE_FAILURE_MARKERS = (
+    "Failed to prepare for programming",
+    "Failed to perform RAMCode-sided Prepare()",
+    "Timeout while preparing target",
+    "Failed to preserve target RAM",
+    "Unspecified error -1",
+)
+#: `loadbin ..., noreset` prints this; all three good bench loads of 2026-12-18 have it.
+SKIPPED_RESET = "Skipping reset & halt of MCU before download."
+
+
+def write_failures(transcript: str) -> tuple[str, ...]:
+    """Every write-failure marker present in `transcript`, in marker order."""
+    return _found(WRITE_FAILURE_MARKERS, transcript)
 
 
 #: Core-debug DHCSR (0xE000EDF0) bits (tan-cli#1453). S_RESET_ST and S_RETIRE_ST are
@@ -71,12 +97,12 @@ def reset_failures(transcript: str) -> tuple[str, ...]:
 #: read, with no lockup) counts as proof that THIS reset booted. S_SLEEP / S_RETIRE_ST
 #: alone are also what the OLD image idling looks like, so they prove only that a core is
 #: running, never that the reset took.
-DHCSR_ADDRESS = "0xE000EDF0"
-DHCSR_S_HALT = 1 << 17
-DHCSR_S_SLEEP = 1 << 18
-DHCSR_S_LOCKUP = 1 << 19
-DHCSR_S_RETIRE_ST = 1 << 24
-DHCSR_S_RESET_ST = 1 << 25
+DHCSR_ADDRESS = dhcsr.ADDRESS
+DHCSR_S_HALT = dhcsr.S_HALT
+DHCSR_S_SLEEP = dhcsr.S_SLEEP
+DHCSR_S_LOCKUP = dhcsr.S_LOCKUP
+DHCSR_S_RETIRE_ST = dhcsr.S_RETIRE_ST
+DHCSR_S_RESET_ST = dhcsr.S_RESET_ST
 _DHCSR_RAN = DHCSR_S_SLEEP | DHCSR_S_RETIRE_ST | DHCSR_S_RESET_ST
 
 #: Probe-transcript phrasing that means the probe session itself reset or tried to halt
@@ -116,8 +142,7 @@ def nohalt_probe_script(jlink_script: str, extra_reads: Sequence[str] = ()) -> s
 
 def dhcsr_in(transcript: str) -> int | None:
     """The DHCSR word a `mem32 0xE000EDF0 1` printed (`E000EDF0 = 03050001`), or `None`."""
-    match = re.search(r"E000EDF0\s*=\s*([0-9A-Fa-f]{8})", transcript)
-    return int(match.group(1), 16) if match else None
+    return next(iter(dhcsr.samples(transcript)), None)
 
 
 def dhcsr_confirms_reset(value: int | None) -> bool:
@@ -157,7 +182,7 @@ def pcsr_in_ranges(samples: Sequence[int], ranges: Sequence[tuple[int, int]]) ->
 
 def probe_trouble(transcript: str) -> tuple[str, ...]:
     """Reset/halt markers in a boot-probe transcript (it must have done neither)."""
-    return tuple(m for m in (*PROBE_TROUBLE_MARKERS, *RESET_FAILURE_MARKERS) if m in transcript)
+    return _found((*PROBE_TROUBLE_MARKERS, *RESET_FAILURE_MARKERS), transcript)
 
 
 def dpidr_in(transcript: str) -> str | None:
@@ -256,7 +281,7 @@ UNREACHABLE_MARKERS = (
 
 def target_unreachable(transcript: str) -> bool:
     """Whether `transcript` says the target could not be reached for a memory read."""
-    return any(m in transcript for m in UNREACHABLE_MARKERS)
+    return bool(_found(UNREACHABLE_MARKERS, transcript))
 
 
 def drop_reset_tail(jlink_script: str) -> str:

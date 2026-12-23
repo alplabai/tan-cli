@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from tan.core.flow_d_report import SKIPPED_RESET
 from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
 from tan.core.ram_run import (
     WRITE_FAILED,
@@ -38,8 +39,6 @@ _LOAD_FAILURE_MARKERS = (
 _RESET_SIGNS = (
     "performing implicit reset", "aircr.sysresetreq", "vectreset", "s_reset_st never gets set",
 )
-#: `loadbin ..., noreset` prints this; all three good bench loads of 2026-12-18 have it.
-_SKIPPED_RESET = "Skipping reset & halt of MCU before download."
 _GO_ECHO = re.compile(r"^J-Link>go\s*$", re.MULTILINE)
 
 
@@ -187,6 +186,6 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
             "J-Link reported a reset or halt problem in the load session, which must not reset "
             f"the target: `{reset}`"
         )
-    if _SKIPPED_RESET not in transcript:
-        return f"J-Link did not say `{_SKIPPED_RESET}`, so `loadbin` may have reset the target"
+    if SKIPPED_RESET not in transcript:
+        return f"J-Link did not say `{SKIPPED_RESET}`, so `loadbin` may have reset the target"
     return vector_problem(transcript, image)

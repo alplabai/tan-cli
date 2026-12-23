@@ -64,6 +64,7 @@ from __future__ import annotations
 import codecs
 import contextlib
 import dataclasses
+import errno
 import functools
 import os
 import posixpath
@@ -112,14 +113,8 @@ from tan.core.sdk_discovery import (
     sdk_search_summary,
 )
 from tan.core.system_manifest import manifest_candidates
-from tan.core.dp_id import (
-    _CONNECT_FAILED_TARGET_RE,
-    _connect_failed_outright,
-    _dp_id_matches,
-    _dp_id_reported,
-    _dp_id_value,
-)
-from tan.core.ram_preflight import flow_d_wording
+from tan.core.dp_id import _dp_id_matches, _dp_id_value
+from tan.core.jlink_output import no_id_from, parse_dp_read
 from tan.core.raw_write import option_as_value
 from tan.core.flash_plan import (
     ATOC_REPLACEMENT_PREVIEW_NOTE,
@@ -139,7 +134,9 @@ from tan.core.flash_plan import (
     YOCTO_WIC_METHODS,
     _DEV_ROOT,
     _JLINK_BINARIES,
+    COMPARED,
     CONFIRM_REMEDY,
+    RAW_CONFIRM_REMEDY,
     atoc_replacement_acknowledged,
     atoc_replacement_refusal,
     backend_for,
@@ -230,6 +227,11 @@ from tan.core.jlink_binary import (
     skipped_note,
 )
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
+from tan.core.flow_d_messages import (
+    CHECK_THE_CHIP, FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET_UNUSED, RESET_NOT_SEEN,
+    STOP_CHECK, STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, new_session_differs,
+    new_session_unreadable, no_reset_note, readback_unfinished, write_differs, wrong_chip,
+)
 from tan.core.flow_d_uptime import (
     UptimeProbe,
     load_uptime_probe,
@@ -478,6 +480,10 @@ class _Outcome:
     stderr: str = ""
     returncode: int = -1
     captured: bool = False
+    #: tan-cli#1712: `started` is false when the program certainly never ran; `timed_out` when
+    #: tan stopped waiting (a program behind a wrapper may still run).
+    started: bool = True
+    timed_out: bool = False
 
 
 def _abs_join(*parts: str) -> str:
@@ -936,7 +942,8 @@ def _spawn(
             )
         except OSError as err:
             _close_console_pty(reader, slave_fd)
-            return _Outcome(success=False, stderr=f"could not spawn: {err}", captured=capture)
+            return _Outcome(
+                success=False, stderr=f"could not spawn: {err}", captured=capture, started=False)
         if slave_fd is not None:
             # The child has its own dup now. This copy MUST go, or the pty's
             # write end never closes, the reader never sees EOF, and the tee
@@ -968,12 +975,16 @@ def _spawn(
             success=False,
             stderr=_timeout_stderr(exc, timeout),
             captured=capture,
+            timed_out=True,
         )
     except OSError as err:
         # The tool vanished between the gate and the spawn, is a DIRECTORY, or
         # is not executable. All three are ordinary host states, not tan bugs,
         # so they become a failed entry rather than reaching the outer guard.
-        return _Outcome(success=False, stderr=f"could not spawn: {err}", captured=capture)
+        # Any other error may also come from a program that already runs.
+        return _Outcome(
+            success=False, stderr=f"could not spawn: {err}", captured=capture,
+            started=err.errno not in (errno.ENOENT, errno.EACCES, errno.ENOTDIR, errno.ENOEXEC))
 
 
 def _timeout_stderr(exc: subprocess.TimeoutExpired, timeout: float) -> str:
@@ -1506,6 +1517,7 @@ def _spawn_jlink(
             success=False,
             stderr=f"could not write the J-Link Commander script: {err}",
             captured=capture,
+            started=False,
         )
     try:
         # `extra_env` only when given: every pre-#1312 call (and the test
@@ -1713,7 +1725,8 @@ def _execute(
         if exe is None:
             # Never re-resolve here: the caller resolved ONCE and a missing binary is a
             # refusal (tan-cli#1348 review).
-            return _Outcome(success=False, stderr=_NO_TRUSTED_JLINK, captured=capture)
+            return _Outcome(
+                success=False, stderr=_NO_TRUSTED_JLINK, captured=capture, started=False)
         extra_env = None
         if probe_guard is not None:
             refusal = _probe_guard_refusal(probe_guard, exe, None, workspace)
@@ -1940,27 +1953,24 @@ def _execute_message(outcome: _Outcome, method: str, entry_id: str) -> str:
 
 
 #: The exact tail `plan_alif_mram_jlink` always appends to `ok_message` -- see its
-#: own `f"...; cache-verified and PIN-reset"` lines (tan-cli#1321: "verified" was
-#: `verifybin` against J-Link's flash CACHE, not a chip readback). Matched
+#: own `f"...; {COMPARED}; PIN-reset"` lines (tan-cli#1321, #1712: `verifybin` compares
+#: with J-Link's flash CACHE, it is no chip readback). Matched
 #: verbatim so the qualification below is a targeted substring swap, not a
 #: re-derivation of the message shape. The markers that trigger it are
 #: `flow_d_report.RESET_FAILURE_MARKERS` (tan-cli#522, #1321).
-_FLOW_D_VERIFIED_AND_RESET = "; cache-verified and PIN-reset"
-_FLOW_D_VERIFIED_ONLY = (
-    "; cache-verified; PIN-reset NOT confirmed (reset requested, core was busy and "
-    "did not halt)"
-)
+_FLOW_D_VERIFIED_AND_RESET = f"; {COMPARED}; PIN-reset"
+_FLOW_D_VERIFIED_ONLY = f"; {COMPARED}; {RESET_NOT_SEEN}"
 #: tan-cli#1445: `--no-reset`. Honest about what tan can and cannot promise: J-Link's `exit`
 #: has been seen to resume the core even without a reset command (bench, tan-cli#1458).
 _FLOW_D_NO_RESET = (
-    "; cache-verified; --no-reset: no reset command was sent, but J-Link's exit may resume the "
+    f"; {COMPARED}; --no-reset: no reset command was sent, but J-Link's exit may resume the "
     "core (the board is not held in reset)"
 )
 #: tan-cli#1453: the halt failed but a non-halting DHCSR read proved the core ran.
 _FLOW_D_VERIFIED_BOOTED = (
-    "; cache-verified; boot proven, PIN reset not (the image booted after the write: {witness})"
+    f"; {COMPARED}; boot proven, PIN reset not (the image booted after the write: {{witness}})"
 )
-_FLOW_D_VERIFIED_NOHALT = "; cache-verified and PIN-reset (boot confirmed without a halt: {witness})"
+_FLOW_D_VERIFIED_NOHALT = f"; {COMPARED}; PIN-reset (boot confirmed without a halt: {{witness}})"
 
 
 def _flow_d_reset_qualified_message(ok_message: str, outcome: _Outcome) -> str:
@@ -2296,6 +2306,8 @@ class _Context:
     enumerate_probes: Callable[[], Any] | None = None
     #: tan-cli#1509: manifest `alif_mram_jlink` slices a lone ATOC write leaves out.
     left_out_slices: tuple[str, ...] = ()
+    #: tan-cli#1712: `(entry, why)` for each entry that stops the run (`flash_write_guard`).
+    stopped_by: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _flow_d_probe_selection(
@@ -2389,6 +2401,8 @@ class _ProbeGuard:
     #: When a list, each `ShowEmuList` spawn's `(script, outcome)` is appended for the
     #: caller's transcript (`tan probe`, tan-cli#1606). `None`: not recorded.
     listings: list | None = None
+    #: Called when a listing runs into the time limit (tan-cli#1712).
+    on_time_limit: Callable[[], None] | None = None
 
     def env(self) -> dict[str, str] | None:
         """`TAN_PROBE_USB_PATH`, for a wrapper to cross-check its mask."""
@@ -2455,6 +2469,8 @@ def _guard_verdict(
     )
     if guard.listings is not None:
         guard.listings.append(("ShowEmuList\nexit\n", outcome))
+    if outcome.timed_out and guard.on_time_limit is not None:
+        guard.on_time_limit()
     if not outcome.success or outcome.returncode != 0:
         tail = (outcome.stderr.strip() or outcome.stdout.strip())[-300:]
         return (
@@ -3295,6 +3311,7 @@ def _flash_entry_body(
                 probe_guard = _ProbeGuard(
                     selection, snapshot, ctx.enumerate_probes, probe_echo,
                     jlink_source=found.source if found else None,
+                    on_time_limit=lambda: ctx.stopped_by.append((entry_id, STOP_JLINK)),
                 )
         if selection is not None and selection.refusal_code is not None:
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
@@ -3457,10 +3474,11 @@ def _flash_entry_body(
                     dry_run=ctx.dry_run,
                     force_confirm=ctx.force_confirm,
                 )
-                refusal = _flow_d_preflight(
-                    preflight_inputs, ctx.venv_bin, ctx.workspace, probe_guard=probe_guard,
-                    facts=preflight_facts, jlink_exe=jlink_exe,
-                )
+                from tan.commands import flash_write_guard as write_guard
+
+                refusal = write_guard.check_id(
+                    preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report,
+                    FLOW_D_WORDING, head=f"{method}[{entry_id}]: ")
                 if refusal is not None:
                     lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                     lines.append(f"  FAIL: {refusal}")
@@ -3681,6 +3699,19 @@ def _flash_entry_body(
             lines.append(f"  FAIL: {refusal}")
             return 1, entry(method, "failed", 1, refusal), lines
 
+    if method == FLOW_D_METHOD:
+        # tan-cli#1712: no write session without a proven halt. This session sends no `loadbin`.
+        from tan.commands import flash_write_guard as write_guard
+
+        refusal = write_guard.check_halt(
+            plan, ctx, probe_guard, jlink_exe, entry_id, report, FLOW_D_WORDING)
+        if refusal is not None:
+            tripped = probe_guard is not None and probe_guard.tripped == refusal
+            msg = refusal if tripped else f"{method}[{entry_id}]: {refusal}"
+            lines.append(f"  FAIL: {msg}")
+            return 1, entry(
+                method, "failed", 1, msg,
+                probe_refusal=probe_guard.tripped_code if tripped else None), lines
     stale = clear_stale_verdict(guard_build_dir) if guard.guarded else None
     # tan-cli#1450: under `--readback` the write session stops before the PIN reset; the
     # read-back session carries the reset/run tail instead, so the chip is read BEFORE
@@ -3706,16 +3737,16 @@ def _flash_entry_body(
     reset_unconfirmed = False
     readback_failure: tuple[str, str] | None = None
     if method == FLOW_D_METHOD:
+        # tan-cli#1712: a session J-Link calls successful still fails without a proven halt.
+        verdict = write_guard.judge_write(exec_plan, outcome)
+        if verdict.problem is not None:
+            outcome = replace(outcome, success=False)
         reset_unconfirmed = _flow_d_record(
             exec_plan, outcome, ctx, entry_id, report, preflight_facts
-        )
-        if ctx.no_reset:
-            reset_unconfirmed = False
-            report["jlink"].update(
-                reset="not-sent",
-                resetNote="--no-reset: no reset command was sent. J-Link's exit may still resume "
-                "the core; the board is not held in reset. Reset or power-cycle when ready.",
-            )
+        ) and not ctx.no_reset
+        report["jlink"]["haltBeforeWrite"] = verdict.facts
+        if not outcome.success:
+            report["jlink"]["reset"] = verdict.jlink_reset
         if outcome.success and ctx.readback:
             if inline is not None:
                 readback_failure = _flow_d_inline_verdict(
@@ -3727,17 +3758,26 @@ def _flash_entry_body(
                     plan, outcome, ctx, flow_d_writes, report, probe_guard, jlink_exe,
                     entry_id=entry_id,
                 )
-        if reset_unconfirmed and _flow_d_confirm_boot(
+        if ctx.no_reset:
+            report["jlink"].update(reset="not-sent", resetNote=no_reset_note(
+                outcome.success and readback_failure is None))
+        if reset_unconfirmed and not ctx.stopped_by and _flow_d_confirm_boot(
             plan, ctx, report, probe_guard, jlink_exe, flow_d_ranges, entry_id, flow_d_uptime,
             write_ended,
         ):
             reset_unconfirmed = False
     if inline is not None and readback_failure is None and outcome.success:
-        _flow_d_fresh_confirm(plan, ctx, report, inline, probe_guard, jlink_exe, entry_id)
+        if ctx.stopped_by:  # only the boot check can have stopped the run here
+            report["jlink"]["freshReadback"] = {
+                "transcript": None, "state": "not-read", "reason": "the boot check did not finish"}
+        else:
+            _flow_d_fresh_confirm(plan, ctx, report, inline, probe_guard, jlink_exe, entry_id)
     if inline is not None:
         shutil.rmtree(inline.tmp, ignore_errors=True)
     if readback_failure is not None:
         code, text = readback_failure
+        if code == "flash.readback-mismatch":
+            ctx.stopped_by.append((entry_id, STOP_INCOMPLETE))
         msg = f"{method}[{entry_id}]: {text}"
         lines.append(f"  FAIL: {msg}")
         return (
@@ -3780,10 +3820,13 @@ def _flash_entry_body(
                     "(sha256 match, in-session: may be J-Link cache)"
                 )
             elif ver == VERIFICATION_READBACK:
-                ok_message += (
+                # This read-back did compare with the chip.
+                ok_message = ok_message.replace(f"; {COMPARED}", "", 1) + (
                     "; read back in the write session and again in a fresh J-Link session (sha256 match)"
                     if inline is not None else "; read back in a fresh J-Link session (sha256 match)"
                 )
+            else:
+                ok_message += CHECK_THE_CHIP
         sections: tuple[str, ...] = ()
         if guard.guarded:
             ok_message, unguarded, sections = guarded_success(
@@ -3803,8 +3846,13 @@ def _flash_entry_body(
             lines,
         )
     msg = _execute_message(outcome, method, entry_id)
-    if inline is not None:
-        msg += _inline_failure_note(outcome, exec_plan, ctx.no_reset)
+    if method == FLOW_D_METHOD:
+        if inline is not None:
+            report["jlink"]["verifybin"] = _verifies_passed(outcome, exec_plan)
+        msg = f"{method}[{entry_id}]: " + write_guard.explain_failure(
+            plan, outcome, verdict, ctx, flow_d_writes, report, probe_guard, jlink_exe, entry_id,
+            FLOW_D_WORDING,
+        )
     refused = False
     noise: list[str] = []
     if guard.guarded:
@@ -4086,16 +4134,24 @@ def _flow_d_confirm_boot(
         True, ctx.venv_bin, ctx.workspace, probe_guard, jlink_exe=jlink_exe,
     )
     probe_ended = _now()
+    from tan.commands.flash_write_guard import ended
+
+    if probe_guard is not None and probe_guard.tripped:  # the session was not started
+        block["bootProbe"] = {  # `ended`: false when the listing ran into the time limit
+            "performed": False, "dhcsr": None, "ended": not ctx.stopped_by, "trouble": [],
+            "reason": probe_guard.tripped}
+        return False
+    done = ended(probe, ctx, entry_id, STOP_CHECK)
     text = f"{probe.stdout}\n{probe.stderr}"
     saved = _save_session_log(ctx, entry_id, "bootprobe", script, probe)
-    value = dhcsr_in(text) if probe.success else None
+    value = dhcsr_in(text) if probe.success and done else None
     trouble = probe_trouble(text)
     block["bootProbe"] = {
         "performed": True, "dhcsr": None if value is None else f"0x{value:08X}",
-        "trouble": list(trouble), **saved,
+        "ended": done, "trouble": list(trouble), **saved,
     }
-    if trouble:
-        return False  # the probe itself reset/halted: its DHCSR says nothing about the flash
+    if trouble or not done:
+        return False  # reset or halted by the probe itself, or no proven end: DHCSR says nothing
     block["coreRunning"] = dhcsr_core_running(value)
     samples = pcsr_samples(text)
     block["bootProbe"]["pcsr"] = [f"0x{x:08X}" for x in samples]
@@ -4181,29 +4237,14 @@ def _flow_d_inline_verdict(
     )
 
 
-def _inline_failure_note(outcome: _Outcome, plan: FlashPlan, no_reset: bool) -> str:
-    """tan-cli#1458 review: what a failed combined session did, from J-Link's echoed lines:
-    how many `verifybin`s printed "Verify successful." (did the write land?) and whether the
-    reset tail (`RSetType`) started (was the board reset?)."""
-    text = f"{outcome.stdout}\n{outcome.stderr}"
+def _verifies_passed(outcome: _Outcome, plan: FlashPlan) -> dict[str, int]:
+    """tan-cli#1458 review: how far a failed combined session came, from J-Link's own
+    "Verify successful." lines. What the board holds comes from the read-back after it
+    (tan-cli#1712)."""
     wanted = sum(1 for l in (plan.jlink_script or "").splitlines() if l.startswith("verifybin "))
-    passed = text.count("Verify successful.")
-    if wanted and passed >= wanted:
-        landed = f"the write landed (verifybin passed {passed}/{wanted})"
-    elif wanted:
-        landed = f"the write may NOT have landed (verifybin passed {passed}/{wanted})"
-    else:
-        landed = "verifybin was not part of this session"
-    if no_reset:
-        reset = "no reset command was part of this run (--no-reset)"
-    elif "J-Link>RSetType" in text:
-        reset = "the reset tail started"
-    else:
-        reset = "the reset tail did not run: the board was NOT reset: reset or power-cycle it"
-    return (
-        f" (--readback reads inside the write session: {landed}; {reset}; see "
-        "jlink.transcriptPath)"
-    )
+    return {
+        "passed": f"{outcome.stdout}\n{outcome.stderr}".count("Verify successful."),
+        "expected": wanted}
 
 
 def _flow_d_fresh_confirm(
@@ -4215,12 +4256,12 @@ def _flow_d_fresh_confirm(
     jlink_exe: str | None,
     entry_id: str,
 ) -> None:
-    """After the combined session (and its reset), a short FRESH `savebin` session. A match
-    upgrades `insession-readback` to `readback-verified`. It never fails the entry: after the
-    reset the app may already be in STOP (tan-cli#1450), so an unreachable target keeps
-    `insession-readback` with an info note, and a full-length difference is a warning (the
-    in-session read matched, so it may be low-power garbage or a real fault -- check the
-    transcript). Reported as `jlink.freshReadback` and `flash.readback-fresh-unconfirmed`."""
+    """After the combined session, a short FRESH `savebin` session. A match upgrades
+    `insession-readback` to `readback-verified`. It never fails the entry: the app may already be
+    in STOP (tan-cli#1450), so an unreachable target keeps `insession-readback` with an info note,
+    and a full-length difference is a warning (the in-session read matched, so it may be low-power
+    garbage or a real fault). Reported as `jlink.freshReadback` and
+    `flash.readback-fresh-unconfirmed`."""
     block = report.setdefault("jlink", {})
     scratch: dict[str, Any] = {}
     writes = [{"address": a, "size": n, "path": p, "sha256": h} for (a, n, p, h) in inline.regions]
@@ -4233,17 +4274,14 @@ def _flow_d_fresh_confirm(
         block["verificationNote"] = VERIFICATION_READBACK_NOTE
         info["state"] = "verified"
     elif failure[0] == "flash.readback-mismatch":
-        info.update(state="differs", message=(
-            "the fresh-session read-back after the reset returned full-length bytes that differ "
-            "from the in-session read-back. The target may have been in low power (the debug "
-            "domain returns garbage) or the chip may not hold the image: power-cycle and read "
-            "the regions back again before trusting this flash."
-        ))
+        info.update(state="differs", message=new_session_differs(
+            _other_data_at(scratch["readback"]["regions"]), ctx.no_reset))
     else:
-        info.update(state="unreachable", message=(
-            "no fresh-session confirmation: the target could not be read after the reset "
-            f"(low power?): {failure[1]} Verification stays `insession-readback`."
-        ))
+        info.update(
+            state="unreachable", reason=scratch.get("readback", {}).get("reason") or failure[1],
+            message=readback_unfinished() if ctx.stopped_by else new_session_unreadable())
+    if ctx.no_reset and (ctx.stopped_by or info["state"] == "differs"):
+        block["resetNote"] = no_reset_note(False)  # the note of a good write advises a reset
     block["freshReadback"] = info
 
 
@@ -4307,19 +4345,36 @@ def _flow_d_readback(
         if probe_guard is not None and probe_guard.tripped:
             block["readback"] = {"performed": False, "reason": probe_guard.tripped}
             return f"flash.probe-{probe_guard.tripped_code}", probe_guard.tripped
+        from tan.commands import flash_write_guard as write_guard
+
+        good = outcome is None or outcome.success  # tan-cli#1712: also called after a failed write
+        done = write_guard.ended(read, ctx, entry_id, STOP_CHECK if good else STOP_JLINK)
         block["readbackSession"] = _save_session_log(ctx, entry_id, "readback", script, read)
+        if not done:
+            block["readback"] = {"performed": False, "reason": write_guard.no_end(read, "read-back")}
+            return "flash.readback-failed", readback_unfinished()
         if not read.success:
             block["readback"] = {"performed": False, "reason": _capture_tail(read) or "session failed"}
             if target_unreachable(f"{read.stdout}\n{read.stderr}"):
                 return _flow_d_readback_unreachable(block, "the session could not read memory")
             return (
                 "flash.readback-failed",
-                "the write landed and cache-verified, but the fresh read-back session "
+                "J-Link reported a good write, but the fresh read-back session "
                 f"failed: {_capture_tail(read) or 'no output'}",
             )
         return _readback_verdict(block, regions, dests)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _short(region: dict[str, Any]) -> bool:
+    actual = str(region["sha256Actual"])
+    return actual.startswith("short-read:") or actual == "missing"
+
+
+def _other_data_at(regions: list[dict[str, Any]]) -> list[str]:
+    """The regions whose full-length dump differs, which is a real mismatch."""
+    return [r["address"] for r in regions if not r["match"] and not _short(r)]
 
 
 def _readback_verdict(
@@ -4346,18 +4401,10 @@ def _readback_verdict(
         )
     ok = all(r["match"] for r in results)
     block["readback"] = {"performed": True, "ok": ok, "regions": results}
-    short = [r for r in results if str(r["sha256Actual"]).startswith("short-read:")
-             or r["sha256Actual"] == "missing"]
-    # A full-length dump that differs is a real mismatch, whatever else happened.
-    mismatched = [r["address"] for r in results if not r["match"] and r not in short]
+    mismatched = _other_data_at(results)
     if mismatched:
-        return (
-            "flash.readback-mismatch",
-            "the write cache-verified but the J-Link read-back read DIFFERENT bytes "
-            f"back at {', '.join(mismatched)} -- the chip does not hold the image. Do not "
-            "trust this board's slot0; re-flash.",
-        )
-    if short:
+        return "flash.readback-mismatch", write_differs(mismatched)
+    if any(_short(r) for r in results):
         return _flow_d_readback_unreachable(block, "J-Link returned no data", results)
     block["verification"] = verification
     block["verificationNote"] = note
@@ -4374,6 +4421,7 @@ def _flow_d_preflight(
     probe_guard: "_ProbeGuard | None" = None,
     facts: dict[str, Any] | None = None,
     jlink_exe: str | None = None,
+    outcome_out: list[_Outcome] | None = None,
 ) -> str | None:
     """Connect read-only with the manifest's ATTACH device profile and confirm
     the SW-DP IDR before any write. Returns a refusal message, or `None`
@@ -4411,7 +4459,11 @@ def _flow_d_preflight(
     its call site is PATH-or-venv, so a venv-only J-Link host passed the gate
     and then refused HERE with a confusing "no J-Link binary on PATH" -- the
     "Unreachable via `_flash_entry`" comment below is the invariant this
-    restores, not just documents."""
+    restores, not just documents.
+
+    `outcome_out` (tan-cli#1712): the spawned session's `_Outcome` is appended to it, so the
+    caller can check that J-Link has ended. A refusal after that session is only the cause: the
+    caller puts the entry and "nothing was written" in front."""
     try:
         prepared = flow_d_preflight_script(inputs, method, read_device=read_device)
     except FlashPlanError as err:
@@ -4426,15 +4478,6 @@ def _flow_d_preflight(
     # already called just above to build `prepared` -- so a truncated
     # `expected` never reaches this point at all; it raised `FlashPlanError`,
     # caught above, before `prepared` was ever assigned.
-    # tan-cli#520 REVIEW, minor 3: Flow D's refusal text named its write
-    # target explicitly ("write MRAM") before this function served a second
-    # backend; a bare generalisation to backend-neutral "write" would have
-    # SILENTLY changed wording a bench operator reads, with nothing pinning
-    # the string to catch it. Branched on `method` instead, so Flow D's exact
-    # original wording is byte-for-byte unchanged and a future second backend
-    # can get its own correct noun.
-    words = flow_d_wording(method, writes_mram=method == FLOW_D_METHOD)
-    verb, onto, prefix = words.verb, words.onto, words.prefix
     # tan-cli#1336: never from the project venv -- the run's trusted J-Link.
     binary = jlink_exe  # resolved ONCE by the caller; never re-resolved here
     if binary is None:
@@ -4474,6 +4517,8 @@ def _flow_d_preflight(
     extra = {"extra_env": extra_env} if extra_env else {}
     outcome = _spawn_jlink([spawned[0], "-NoGui", "1", "-CommanderScript"], script, True,
                            _PREFLIGHT_TIMEOUT_S, on_path_bin, workspace, resolved[0], **extra)
+    if outcome_out is not None:
+        outcome_out.append(outcome)
     banner = f"{outcome.stdout}\n{outcome.stderr}"
     if _dp_id_matches(expected, banner):
         if facts is not None:
@@ -4481,96 +4526,12 @@ def _flow_d_preflight(
             facts["dpidr"] = _dp_id_value(banner)
             facts["expectedDpidr"] = expected
         return None
-    if not banner.strip():
-        return (
-            f"{prefix}the read-only DPIDR preflight produced no output "
-            f"({outcome.stderr.strip() or 'probe silent'}); refusing to {verb} "
-            "without confirming which board is attached."
-        )
-    # `expected` is confirmed absent (checked above) -- but "absent" covers two
-    # measurably different banners (tan-cli#312): a connect that DID reach a
-    # board and reported some OTHER SW-DP ID (a real wrong-board / wiring /
-    # probe-selection problem), and a connect that reported no ID at all
-    # (measured on the rc3 bench: the probe still re-enumerating a few seconds
-    # after a prior `JLinkExe` close -- same probe, same cable, same
-    # `jlink_serial`, and nothing wrong with either). Both used to get the
-    # SAME wiring-and-jlink_serial sentence, which sent a user re-checking
-    # cables that were never the problem.
-    #
-    # Conservative on purpose: the "no ID at all" message below asserts the
-    # wiring is FINE, so it is only used when BOTH signals agree -- no
-    # DP-ID-shaped token anywhere in the banner, AND the banner carries
-    # SEGGER's own "the probe itself refused" wording. Anything the detector
-    # cannot place that confidently keeps the original sentence rather than
-    # guessing the wiring is innocent.
-    if not _dp_id_reported(banner) and _connect_failed_outright(banner):
-        return (
-            f"{prefix}the read-only DPIDR preflight's connect reported no "
-            f"SW-DP ID at all (expected {expected}) -- refusing to {onto} an "
-            "unidentified board. This looks like the J-Link probe still "
-            "re-enumerating after a previous JLinkExe session closed, not a wiring "
-            "or probe-selection problem -- wait a couple of seconds and retry."
-        )
-    # tan-cli#373 (regression in #369): this point is reached by FOUR distinct
-    # banners, and only ONE of them is the cloned-serial mismatch #369 was
-    # filed over -- a board DID answer, with a DIFFERENT SW-DP ID than
-    # expected. #369's rewrite gave all four this one sentence, silently
-    # deleting the original wiring/`jlink_serial` advice for the other three
-    # (an unrecognised banner shape, and the two `_CONNECT_FAILED_TARGET_RE`
-    # shapes -- an unplugged ribbon's "Cannot connect to target." and a
-    # refused `jlink_serial`'s "Cannot connect to J-Link.") even though #369
-    # scoped itself explicitly to the wrong-DP-ID case alone.
-    if _dp_id_reported(banner):
-        # A real board answered but with a DIFFERENT SW-DP ID than expected --
-        # the bench mismatch #369 actually measured. A USB serial can be
-        # CLONED across two separate physical probes (a real OEM J-Link clone
-        # measured sharing one with a different probe on a different board
-        # entirely), so `jlink_serial` alone cannot disambiguate them even
-        # when set -- `JLinkExe` selects by serial only, with no USB-port
-        # selector. The SW-DP ID this preflight already reads IS the true
-        # per-silicon discriminator; this remediation says so instead of
-        # pointing at the one field that cannot fix this.
-        # tan-cli#512, secondary: name the ACTUAL SW-DP ID this connect just read,
-        # not only the expected one -- on a bench where a USB serial is CLONED
-        # across two physical probes (measured: `603000869` answers both a real
-        # AEN E8 at `0x4C013477` and another board at `0x0BE12477`), the actual ID
-        # is the single most useful datum for working out which board actually
-        # answered. `_dp_id_value` reuses the exact regex `_dp_id_reported` just
-        # matched on this same banner, so it cannot fail to find a value here.
-        actual = _dp_id_value(banner) or "an ID this preflight could not parse back out"
-        return (
-            f"{prefix}expected SW-DP IDR {expected} was not reported on connect "
-            f"-- the probe reported {actual} instead. Refusing to {onto} an "
-            f"unidentified board. {words.wrong_board}"
-        )
-    # An unrecognised banner, or a genuine TARGET-level connect refusal (no DP
-    # ID was even read to compare against the cloned-serial case above) --
-    # `jlink_serial` pinning a probe IS the actual fix here when it is unset
-    # on a multi-probe host (tan-cli#353), so the original sentence survives
-    # for BOTH -- conservative by design (tan-cli#312 review): a banner
-    # neither `_DP_ID_RE` nor `_CONNECT_FAILED_TARGET_RE`/`_CONNECT_FAILED_RE`
-    # recognises is not confidently "wiring is fine" either, so this must not
-    # guess a softer diagnosis than the genuine target-refusal case gets.
-    #
-    # tan-cli#795 review, minor: the two ARE distinguishable, though -- a real
-    # `Cannot connect to target.`/`Cannot connect to J-Link.` (this preflight
-    # DID read a SEGGER refusal, just not a DP-ID-shaped one) is a confirmed
-    # target-level problem, while a banner matching neither RE at all is one
-    # this preflight could not parse in the first place. Naming that
-    # difference (remediation UNCHANGED either way -- still refuse, still
-    # point at jlink_serial/wiring) avoids reading "Check the probe
-    # selection" as a diagnosis when it is really "this preflight doesn't
-    # know what it read."
-    if _CONNECT_FAILED_TARGET_RE.search(banner) is None:
-        return (
-            f"{prefix}expected SW-DP IDR {expected} was not reported on connect, "
-            "and this preflight could not recognise the connect banner at all "
-            f"-- refusing to {onto} an unidentified board. {words.selection}"
-        )
-    return (
-        f"{prefix}expected SW-DP IDR {expected} was not reported on connect "
-        f"-- refusing to {onto} an unidentified board. {words.selection}"
-    )
+    # Another ID is another board; no ID has another cause: the board or the probe did not
+    # answer (tan-cli#312, #373). `docs/setools.md` explains cloned serials (tan-cli#369).
+    actual = parse_dp_read(banner)
+    if actual is not None:
+        return wrong_chip(expected, actual)
+    return ID_UNREAD[no_id_from(banner)]
 
 
 def _yocto_wic_block_device_refusal(
@@ -4994,6 +4955,15 @@ def _run(
     co_rows: dict[int, list[dict[str, Any]]] = {}
     run_data: dict[str, Any] = {}
     for target in targets:
+        if ctx.stopped_by:
+            from tan.commands.flash_write_guard import not_started
+
+            for entry in not_started(target, ctx):
+                entries.append(entry.as_dict())
+                text_lines.append(entry.message)
+                issues.append(Issue("flash.entry-failed", "error", entry.message))
+                failed += 1
+            continue
         if raw:
             from tan.commands.flash_raw import run_raw_entry
 
@@ -5197,20 +5167,30 @@ def _run(
             # tan-cli#1453: on Flow D this is `info`: the halt that would confirm the
             # reset fails on an app that already sleeps, so it is not evidence of a
             # failed boot. A RAM load keeps the warning.
-            running = entry.extra.get("jlink", {}).get("coreRunning")
+            jlink = entry.extra.get("jlink", {})
+            running = jlink.get("coreRunning")
+            differs = jlink.get("freshReadback", {}).get("state") == "differs"
+            check = jlink.get("bootProbe", {})
             message = (
-                f"{entry.id}: J-Link reported a failed reset ("
-                + ", ".join(entry.extra.get("jlink", {}).get("resetFailures", ()))
-                + "); "
+                f"{entry.id}: "
+                + (RESET_NOT_SEEN if entry.method == FLOW_D_METHOD else "J-Link reported a failed reset")
+                + f" ({', '.join(entry.extra.get('jlink', {}).get('resetFailures', ()))}); "
                 + (
+                    f"the boot check did not run: {check['reason']} "
+                    if check.get("performed") is False else
                     "core running, reset not proven: a read-only DHCSR/PCSR check shows a running "
                     "core but not a reset since the write -- it may be the old image. "
                     if running else
                     "no witness: the halt failed and the read-only DHCSR/PCSR check read nothing "
                     "that confirms the reset (the target may be in low power). "
                 )
-                + "If the console shows the new app it booted; otherwise power-cycle the board."
+                # tan-cli#1712: no power cycle while the chip may not hold the data, or while a
+                # J-Link session may still run.
+                + ("If the console shows the new app it booted." if differs or ctx.stopped_by else
+                   "If the console shows the new app it booted; otherwise power-cycle the board.")
             )
+            if check.get("ended") is False:
+                message = f"{entry.id}: {boot_check_unfinished()}"
             text_lines.append(message)
             issues.append(Issue(
                 "flash.jlink-reset-unconfirmed",
@@ -5368,17 +5348,21 @@ def _run(
     # wrote nothing at all.
     unconfirmed = [e for e in entries if e.get("status") == "planned"]
     wrote_something = any(e.get("status") == "ok" for e in entries)
+    real_failures = failed
     if unconfirmed and not wrote_something and not dry_run:
         failed += len(unconfirmed)
         message = (
             f"flash: {len(unconfirmed)} target(s) were planned but not written -- "
             f"the confirm gate is not armed; nothing reached the device. "
-            f"{CONFIRM_REMEDY}."
+            f"{RAW_CONFIRM_REMEDY if raw else CONFIRM_REMEDY}."
         )
         text_lines.append(message)
         issues.append(Issue("flash.nothing-flashed", "error", message))
 
-    text_lines.append(f"flash: {failed} failure(s).")
+    if failed and not real_failures:  # tan-cli#1712: a run that only planned did not fail
+        text_lines.append("flash: nothing was written, because the run was not confirmed.")
+    else:
+        text_lines.append(f"flash: {real_failures} failure(s).")
 
     exit_code = ExitCode.RUNTIME_FAILURE if failed > 0 else ExitCode.SUCCESS
     if co_rows:
@@ -5662,14 +5646,14 @@ def flash(
     readback: bool = typer.Option(
         False,
         "--readback",
-        help="After a Flow D (alif_mram_jlink) write, re-read every written region "
-        "in a FRESH J-Link session and compare its sha256 (tan-cli#1321). The "
-        "write's own `verifybin` compares against J-Link's flash cache, not the "
-        "chip, so the envelope reports it as `cache-verified`; a matching read-back "
-        "upgrades that to `readback-verified`, a differing one fails the entry "
-        "(flash.readback-mismatch). Goes through the same probe-selection guard as "
-        "the write. A fresh session is stronger than the cache but still weaker than "
-        "reading after a cold power cycle.",
+        help="Also read every written region back and compare its sha256 (tan-cli#1321): a Flow D "
+        "(alif_mram_jlink) write reads inside the write session and again in a new J-Link "
+        "session. The write's own `verifybin` compares with J-Link's flash cache, not with the "
+        "chip (`cache-verified`); a match in the new session is `readback-verified`. Other data "
+        "in the write session fails the entry (flash.readback-mismatch); other data that only "
+        "the new session reads is a warning (flash.readback-fresh-unconfirmed). --raw reads only "
+        "in a new session, and other data there fails the entry. Goes through the same "
+        "probe-selection guard as the write. Weaker than reading after a cold power cycle.",
     ),
     no_device_config: bool = typer.Option(
         False,
@@ -5767,7 +5751,7 @@ def flash(
     if isinstance(raw, list) and raw and ram is True:
         raise typer.BadParameter("--raw writes MRAM; it cannot be combined with --ram")
     if no_reset is True and (ram is True or (isinstance(raw, list) and raw)):
-        raise typer.BadParameter("--no-reset only applies to a Flow D write, not --ram or --raw")
+        raise typer.BadParameter(NO_RESET_UNUSED)
     if ram is True and (readback is True):
         raise typer.BadParameter("--ram never writes, so there is nothing to --readback")
 
