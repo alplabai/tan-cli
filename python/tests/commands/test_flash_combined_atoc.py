@@ -310,9 +310,13 @@ CONFIRMED = TWO.replace(
 def _confirmed(tmp_path, monkeypatch, manifest=CONFIRMED, **flags):
     order, scripts = [], []
     real_sign = flash_cmd.sign_slot0
-    monkeypatch.setattr(
-        flash_cmd, "_flow_d_preflight", lambda *a, **k: order.append("preflight")
-    )
+
+    def fake_preflight(*_a, facts, prove_halt, **_k):
+        assert prove_halt  # tan-cli#1712
+        order.append("preflight")
+        facts["halt"] = {"halted": True, "dhcsr": "0x00130003"}
+
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", fake_preflight)
     monkeypatch.setattr(
         flash_cmd, "sign_slot0", lambda *a, **k: (order.append("sign"), real_sign(*a, **k))[1]
     )
