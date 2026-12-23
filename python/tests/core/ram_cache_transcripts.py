@@ -2,9 +2,9 @@
 """The cache lines of the `--ram` load script (tan-cli#1698), for transcripts that were recorded
 before the script had them.
 
-SYNTHETIC: tan's authors wrote the answers, no J-Link printed them. The shape of a `w4` and of a
-`mem32` answer is that of the recorded sessions. `GEOMETRY` is recorded, the same in V9.74 and
-V10.16. `CCR_ON` is what the program in MRAM left on a board."""
+SYNTHETIC: tan's authors wrote the answers. `test_ram_cache` checks that `WRITES` and the CCR reads
+are what the recorded `ram-start-caches` sessions of J-Link V9.74 and V10.16 have. `GEOMETRY` is
+recorded, the same in both. `CCR_ON` is what the program in MRAM left on a board."""
 from __future__ import annotations
 
 GEOMETRY = "D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way\n"

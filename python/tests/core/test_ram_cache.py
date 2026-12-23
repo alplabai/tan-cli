@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tan.core import ram_cache, ram_load_check, ram_run
+from tan.core import ram_cache, ram_load_check, ram_run, ram_start
 from tests.core.ram_cache_transcripts import GEOMETRY, WRITES, ccr, with_caches
 from tests.core.ram_start_transcripts import with_checks
 
@@ -136,6 +136,24 @@ def test_the_transcript_is_split_once(monkeypatch):
     monkeypatch.setattr(ram_load_check, "_answers", lambda text: calls.append(1) or split(text))
     monkeypatch.setattr(ram_load_check, "_window", None)
     assert ram_load_check.takeover_problem(SESSION, IMAGE) is None and len(calls) == 1
+
+
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
+def test_a_recorded_load_with_the_cache_reset(version):
+    out = recorded(version, "ram-start-caches")
+    image = ram_run.RamImage(0x0, 0x1A2C, 0x20006718, 0x1A2D, 58372, None, reset_caches=True)
+    assert ram_cache.known(out)
+    assert ram_load_check.load_problem(out, image) is None
+    assert ram_start.read_start(out) == ram_start.Start(None, "running")
+    assert ram_load_check.cache_state(out) == {
+        "ccrBefore": "0x00030611", "ccrBeforeLoad": "0x00000201", "ccrBeforeStart": "0x00000201"}
+    # What was tested on the board is what tan sends today, and what the made-up sessions show.
+    sent = re.findall(r"^J-Link>(.*?)\s*$", out, re.M)
+    wanted = ram_run.load_script(["connect"], "image.bin", image).splitlines()
+    assert sent[sent.index("connect"):] == wanted
+    assert out.count(WRITES + ccr(0x201) + "J-Link>loadbin ") == 1
+    lost = out.replace(LINE, "")
+    assert lost != out and "`w4 0xE000EF74 0x80000FE0`" in ram_load_check.load_problem(lost, image)
 
 
 def test_a_reading_belongs_to_its_place():

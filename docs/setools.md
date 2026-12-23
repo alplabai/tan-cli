@@ -953,8 +953,17 @@ What is measured and what is not:
 | J-Link V9.74 and V10.16 print the cache line above | recorded sessions |
 | Lookups can still hit old lines while the cache is off, so the lines must be empty before the load | documentation only: Arm Cortex-M55 TRM (101051) |
 | An invalidate without a clean can lose data that the previous program wrote | documentation only: Armv8-M Architecture Reference Manual (DDI 0553) |
-| The writes of a debugger empty all 1024 lines. The architecture asks for a `DSB` afterwards, which a debugger cannot send | not measured yet |
-| The time that the 1024 writes take | not measured yet |
+| The writes empty all 1024 lines, although a debugger cannot send the `DSB` that the architecture asks for afterwards | measured: 1024 valid lines before and none after, 10 of 10 runs with each J-Link version |
+| Data that was only in the cache reaches the memory, and nothing is written back later over the new image | measured with 1024 dirty lines: 3 of 3 runs with each version |
+| An image built with `CONFIG_DCACHE=n` runs with the data cache off, one with `CONFIG_DCACHE=y` with it on | measured: 5 of 5 runs of each image with each version |
+| The step takes about 9 s, so every RAM run takes about 9 s longer | measured: 8.8 s to 9.5 s at 4000 kHz |
+
+The measurements were made on the M55-HE of one E1M-AEN803 with J-Link V9.74 and V10.16 on Linux. Limits:
+
+* Other boards, J-Link versions, probes and SWD speeds are not tested. A slower SWD speed takes longer.
+* The DMA transfer of the original report was not repeated; the state of the cache was measured instead.
+* Only the caches of the M55-HE are reset. DMA and other bus masters that the previous program started
+  keep running. Run `tan reset` first if the image needs a clean start.
 
 ### The values of the core prove the start (tan-cli#1703)
 

@@ -15,7 +15,8 @@ after DMA. So the load session brings them to the reset state while the core is 
 The set and way format depends on the size of the cache, which J-Link prints when it connects. For
 another size, or without that line, nothing is sent. The addresses are those of the Arm v8-M System
 Control Block, the same in every such core. A debugger cannot send the DSB that the architecture
-asks for afterwards, so only a test on a board can show that the lines are really empty."""
+asks for afterwards. On an E1M-AEN803 all 1024 lines were empty anyway, and dirty lines had reached
+the memory (J-Link V9.74 and V10.16; `docs/setools.md`)."""
 from __future__ import annotations
 
 import re
