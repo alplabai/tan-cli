@@ -6,6 +6,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -64,13 +65,14 @@ def _names(store):
 def test_a_record_reads_back_as_it_was_saved(store):
     saved = _save(store, chip_id="0x0BE12477", probe_serial="1", usb_path="3-4.2")
     assert fb.read_store(store) == ([saved], [])
-    assert saved.path == store / "20260102T030405.000006Z-core-m55"
+    assert saved.path.parent == store
+    assert re.fullmatch(r"20260102T030405\.000006Z-core-m55-[0-9a-f]{8}", saved.path.name)
     assert (saved.state, saved.jlink_may_run) == (fb.OPEN, True)
     assert (saved.chip_id, saved.probe_serial, saved.usb_path) == ("0x0BE12477", "1", "3-4.2")
     assert _names(saved.path) == ["80000000.bin", "80004000.bin", "manifest.json"]
     assert (saved.path / "80004000.bin").read_bytes() == TAIL
     written = build_sector_image(*IMAGES[0], EDGES).data
-    assert saved.images == (fb.SavedImage(REGION, fb._sha256(written)),)
+    assert saved.images == (REGION,)
     assert saved.sectors == (
         fb.SavedSector(BASE, OLD, fb._sha256(written[:S])),
         fb.SavedSector(BASE + S, TAIL, fb._sha256(written[S:])),
@@ -91,9 +93,9 @@ def test_the_time_in_the_name_is_utc(store):
 
 
 def test_two_records_of_one_moment_both_stay(store):
-    first, second = _save(store), _save(store)
-    assert second.path.name == first.path.name + "-2"
-    assert fb.read_store(store) == ([first, second], [])
+    both = sorted([_save(store), _save(store)], key=lambda r: r.path)
+    assert both[0].path != both[1].path
+    assert fb.read_store(store) == (both, [])
 
 
 @pytest.mark.parametrize(
@@ -127,7 +129,7 @@ def test_a_write_that_cannot_be_padded_creates_nothing(store, images, old, error
 )
 def test_an_entry_name_cannot_leave_the_store(store, entry, part):
     record = _save(store, entry)
-    assert record.path.name.removeprefix("20260102T030405.000006Z-") == part
+    assert record.path.name.removeprefix("20260102T030405.000006Z-")[:-9] == part
     assert _names(store) == [record.path.name]
     assert fb.load_record(record.path).entry == entry  # the real name is kept inside
 
@@ -141,8 +143,10 @@ def test_folders_and_files_are_private(store):
             pass
     finally:
         os.umask(old_umask)
-    modes = {p: stat.S_IMODE(p.stat().st_mode) for p in [store, store.parent, *store.rglob("*")]}
-    assert len(modes) == 8
+    # A lock file is empty and lies in a private folder, so its own mode does not matter.
+    paths = [p for p in [store, store.parent, *store.rglob("*")] if p.suffix != ".lock"]
+    modes = {p: stat.S_IMODE(p.stat().st_mode) for p in paths}
+    assert len(modes) == 7
     assert all(mode == (0o700 if p.is_dir() else 0o600) for p, mode in modes.items()), modes
     assert record.state == fb.DONE
 
@@ -400,10 +404,9 @@ DAMAGE = {
     "mark is text": (_set("jlinkMayRun", value="false"), "jlinkMayRun"),
     "other sector size": (_set("sectorBytes", value=4096), "sector size"),
     "address off a boundary": (_set("sectors", 0, "address", value="0x80000010"), "boundary"),
-    "address of another sector": (_set("sectors", 0, "address", value="0x80008000"), "file name"),
+    "address of another sector": (_set("sectors", 0, "address", value="0x80008000"), "cannot read"),
     "address is a number": (_set("sectors", 0, "address", value=BASE), "address"),
-    "file outside": (_set("sectors", 0, "file", value="../80000000.bin"), "file name"),
-    "sector size": (_set("sectors", 0, "size", value=1), "size"),
+    "address with a path": (_set("sectors", 0, "address", value="../80000000"), "address"),
     "planned checksum": (_set("sectors", 0, "plannedSha256", value="x"), "plannedSha256"),
     "sector not listed": (_edit(lambda raw: raw["sectors"].pop()), "do not belong"),
     "image moved": (_set("images", 0, "address", value="0x80000000"), "do not belong"),

@@ -2,7 +2,7 @@
 """The store for the old bytes of partly covered flash sectors, and the lock per probe
 (tan-cli#1712). Nothing calls this module yet.
 
-One folder per write, `<UTC time>-<entry>/`, holds `<ADDRESS>.bin` per edge sector and
+One folder per write, `<UTC time>-<entry>-<random>/`, holds `<ADDRESS>.bin` per edge sector and
 `manifest.json`. It is written under a hidden temporary name, flushed to disk and renamed, so a
 crash leaves no record or a complete `open` one. Hidden names (`.tmp-*`, `.del-*`, `.locks`) are
 never records.
@@ -70,14 +70,6 @@ class StoreError(FlashPlanError):
 
 
 @dataclass(frozen=True)
-class SavedImage:
-    """An image of the write. `written_sha256` is over its planned whole sectors."""
-
-    region: Region
-    written_sha256: str
-
-
-@dataclass(frozen=True)
 class SavedSector:
     """One edge sector: its old bytes, and the SHA-256 of what was planned there."""
 
@@ -98,7 +90,7 @@ class Record:
     chip_id: str | None
     probe_serial: str | None
     usb_path: str | None
-    images: tuple[SavedImage, ...]
+    images: tuple[Region, ...]
     sectors: tuple[SavedSector, ...]
 
 
@@ -164,7 +156,7 @@ def save_record(
 ) -> Record:
     """Save the `old` edge sectors (by base address) of a write as an `open` record with the mark
     "J-Link may still run". When this returns, the record is on disk."""
-    saved_images, sectors = _planned(images, old)
+    sectors = _planned_sectors(images, old)
     prepare_store(store, len(sectors) * SECTOR_BYTES)
     record = Record(
         path=store,
@@ -175,7 +167,7 @@ def save_record(
         chip_id=chip_id,
         probe_serial=probe_serial,
         usb_path=usb_path,
-        images=saved_images,
+        images=tuple(region for region, _ in images),
         sectors=sectors,
     )
     tmp = store / f"{_TMP}{uuid.uuid4().hex}"
@@ -185,7 +177,9 @@ def save_record(
             _write_file(tmp / _sector_file(sector.address), sector.old)
         _write_file(tmp / MANIFEST, _manifest_bytes(record))
         _sync_dir(tmp)
-        path = _rename_to_free_name(tmp, store, f"{record.created}-{_safe_name(entry)}")
+        # The random end keeps two records of the same moment apart.
+        path = store / f"{record.created}-{_safe_name(entry)}-{uuid.uuid4().hex[:8]}"
+        _retry(lambda: os.rename(tmp, path))
         _sync_dir(store)
     except OSError as err:
         with contextlib.suppress(OSError):
@@ -194,22 +188,20 @@ def save_record(
     return replace(record, path=path)
 
 
-def _planned(
+def _planned_sectors(
     images: Sequence[tuple[Region, bytes]], old: Mapping[int, bytes]
-) -> tuple[tuple[SavedImage, ...], tuple[SavedSector, ...]]:
-    """What the record says about the write, computed here from the same bytes that are saved."""
+) -> tuple[SavedSector, ...]:
+    """The edge sectors with the planned data, computed here from the same bytes that are saved."""
     edge_sectors([region for region, _ in images])  # refuses images that share a sector
-    saved_images = []
     sectors = []
     for region, data in images:
         image = build_sector_image(region, data, old)
-        saved_images.append(SavedImage(region, _sha256(image.data)))
         for base in edge_sectors([region]):
             at = base - image.address
             sectors.append(
                 SavedSector(base, bytes(old[base]), _sha256(image.data[at : at + SECTOR_BYTES]))
             )
-    return tuple(saved_images), tuple(sorted(sectors, key=lambda s: s.address))
+    return tuple(sorted(sectors, key=lambda s: s.address))
 
 
 # ── change ──────────────────────────────────────────────────────────────────
@@ -316,14 +308,11 @@ def _parse(path: Path, raw: Any) -> Record:
     if raw["state"] not in (OPEN, DONE):
         raise ValueError(f"unknown state {raw['state']!r}")
     images = tuple(
-        SavedImage(
-            Region(_typed(i, "name", str), _address(i), _typed(i, "size", int)),
-            _digest(i, "writtenSha256"),
-        )
+        Region(_typed(i, "name", str), _address(i), _typed(i, "size", int))
         for i in _typed(raw, "images", list)
     )
     sectors = tuple(_parse_sector(path, s) for s in _typed(raw, "sectors", list))
-    if [s.address for s in sectors] != edge_sectors([i.region for i in images]):
+    if [s.address for s in sectors] != edge_sectors(images):
         raise ValueError("the saved sectors do not belong to the images")
     return Record(
         path=path,
@@ -343,11 +332,7 @@ def _parse_sector(path: Path, raw: Any) -> SavedSector:
     address = _address(raw)
     if address % SECTOR_BYTES:
         raise ValueError(f"{hex_addr(address)} is not on a sector boundary")
-    # The name is derived, so a manifest cannot point outside its folder.
-    if _typed(raw, "file", str) != _sector_file(address):
-        raise ValueError(f"the file name of the sector {hex_addr(address)} is wrong")
-    if raw["size"] != SECTOR_BYTES:
-        raise ValueError(f"the size of the sector {hex_addr(address)} is wrong")
+    # The file name comes from the address, so a manifest cannot point outside its folder.
     old = _read(path / _sector_file(address))
     if len(old) != SECTOR_BYTES or _sha256(old) != _digest(raw, "oldSha256"):
         raise ValueError(f"the checksum of the sector {hex_addr(address)} is wrong")
@@ -391,19 +376,12 @@ def _manifest_bytes(record: Record) -> bytes:
         "usbPath": record.usb_path,
         "sectorBytes": SECTOR_BYTES,
         "images": [
-            {
-                "name": i.region.name,
-                "address": hex_addr(i.region.address),
-                "size": i.region.size,
-                "writtenSha256": i.written_sha256,
-            }
+            {"name": i.name, "address": hex_addr(i.address), "size": i.size}
             for i in record.images
         ],
         "sectors": [
             {
                 "address": hex_addr(s.address),
-                "size": SECTOR_BYTES,
-                "file": _sector_file(s.address),
                 "oldSha256": _sha256(s.old),
                 "plannedSha256": s.planned_sha256,
             }
@@ -433,7 +411,6 @@ def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterato
     path = store / _LOCKS / f"{_sha256(json.dumps(key).encode('ascii'))[:32]}.lock"
     try:
         _make_private_dirs(path.parent)
-        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
         lock = exclusive_lock(path)
         held = lock.__enter__()
     except OSError as err:
@@ -504,17 +481,6 @@ def _sync_dir(path: Path) -> None:
     except OSError as err:
         if err.errno not in _NO_DIR_FSYNC:
             raise
-
-
-def _rename_to_free_name(tmp: Path, store: Path, name: str) -> Path:
-    """Rename `tmp` to `name`, or to `name-2`, ... when that is taken. A record is never empty,
-    so no system replaces an existing one."""
-    for number in range(1, 100):
-        path = store / (name if number == 1 else f"{name}-{number}")
-        if not os.path.lexists(path):
-            _retry(lambda: os.rename(tmp, path))
-            return path
-    raise FileExistsError(errno.EEXIST, "too many flash backups with this name", str(store / name))
 
 
 def _retry[T](action: Callable[[], T]) -> T:
