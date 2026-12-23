@@ -20,11 +20,11 @@ CODE = "flash.ram-program-crashed"
 CRASHED = ("ram_run[m55_he]: The program was loaded and started, but then it crashed: the core "
            "stays in the exception UsageFault{}. Correct the program, then run `tan reset` and load "
            "it again.")
-SAID = (", and the last error in the RAM console is "
-        "`>>> ZEPHYR FATAL ERROR 2: Stack overflow on CPU 0`")
+SAID = ("; the RAM console has "
+        "`>>> ZEPHYR FATAL ERROR 2: Stack overflow on CPU 0`, which can be from an earlier program")
 STOPPED = ("ram_run[m55_he]: The program was loaded and started, but then it stopped with a kernel "
-           "panic or a failed assert: the last error in the RAM console is `{}`. Correct the "
-           "program, then run `tan reset` and load it again.")
+           "panic or a failed assert; the RAM console has `{}`, which can be from an earlier "
+           "program. Correct the program, then run `tan reset` and load it again.")
 PANIC = b">>> ZEPHYR FATAL ERROR 4: Kernel panic on CPU 0\r\n"
 ASSERT = b"ASSERTION FAIL [p] @ a.c:12\r\n>>> ZEPHYR FATAL ERROR 4: x\r\n"
 
@@ -93,8 +93,8 @@ def test_a_panic_in_an_interrupt_is_a_hard_fault_with_a_decode_command(tmp_path,
     assert rc == 1 and _codes(issues)[0] == CODE
     assert entry["message"] == (
         "ram_run[m55_he]: The program was loaded and started, but then it crashed: the core stays in "
-        "the exception HardFault, and the last error in the RAM console is `>>> ZEPHYR FATAL ERROR "
-        "4: Kernel panic on CPU 0`. Correct the program (`tan faultdecode --cfsr 0x00000000 --hfsr "
+        "the exception HardFault; the RAM console has `>>> ZEPHYR FATAL ERROR 4: Kernel panic on "
+        "CPU 0`, which can be from an earlier program. Correct the program (`tan faultdecode --cfsr 0x00000000 --hfsr "
         "0x40000000` explains the fault registers, which can also hold an older fault), then run "
         "`tan reset` and load it again.")
 

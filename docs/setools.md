@@ -922,7 +922,7 @@ reads the state of the core, without a halt or a write:
   so `ram.loaded` and `ram.started` stay true, and the console text is still reported.
 * After a kernel panic or a failed `__ASSERT` in a thread, Zephyr stays in the handler SVCall (11). When both reads show
   it and the console text has a `ZEPHYR FATAL ERROR` or `ASSERTION FAIL` line, the run fails in the same way.
-  Without such a line tan says nothing about SVCall.
+  Without such a line tan says nothing about SVCall. A healthy program is called crashed only if it stays in its own SVC handler for both reads while an old error line is still in the buffer.
 * The message quotes the last `ASSERTION FAIL` line of the console text, or else the last `ZEPHYR FATAL ERROR` line.
   It names `tan faultdecode` only when CFSR or HFSR is not 0. Both were 0 after a stack overflow on the board.
 * `ram.coreAtConsoleRead` has `exception`, `exceptionName`, `crashed`, both `icsr` values, `cfsr` and `hfsr`. It is

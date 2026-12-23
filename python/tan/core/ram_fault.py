@@ -65,15 +65,15 @@ def has_crashed(ram: dict[str, Any]) -> bool:
 def crash_words(core: dict[str, Any], text: str) -> str:
     """The cause, then the next step."""
     line, decode = error_line(text), ""
-    said = f"the last error in the RAM console is `{line}`"
+    said = f"; the RAM console has `{line}`, which can be from an earlier program"
     if any(int(core[key] or "0", 16) for key in ("cfsr", "hfsr")):
         decode = (f" (`tan faultdecode --cfsr {core['cfsr']} --hfsr {core['hfsr']}` explains the "
                   "fault registers, which can also hold an older fault)")
     if core["exception"] == SVCALL:
-        what = f"it stopped with a kernel panic or a failed assert: {said}"
+        what = f"it stopped with a kernel panic or a failed assert{said}"
     else:
         what = (f"it crashed: the core stays in the exception {core['exceptionName']}"
-                f"{f', and {said}' if line else ''}")
+                f"{said if line else ''}")
     return (f"The program was loaded and started, but then {what}. Correct the program{decode}, "
             "then run `tan reset` and load it again.")
 
