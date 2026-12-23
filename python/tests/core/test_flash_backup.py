@@ -382,13 +382,15 @@ def test_a_crash_while_old_records_are_deleted_leaves_no_damaged_one(tmp_path, m
     for store in stores:
         with monkeypatch.context() as patch:
             patch.setattr(fb, "prune_done", lambda *a, **kw: None)
-            newest.append([fb.mark_done(_ended(store, n)) for n in range(2)][-1])
+            newest.append([fb.mark_done(_ended(store, n)) for n in range(3)])
 
     def check(step, finished):
         records, damaged = fb.read_store(stores[step])
-        assert damaged == [] and records[-1] == newest[step]
+        oldest, _middle, last = newest[step]
+        assert damaged == [] and records[0] == oldest and records[-1] == last
         fb.prune_done(stores[step])
-        assert _names(stores[step]) == [newest[step].path.name]  # the next run finishes the job
+        # The next run finishes the job.
+        assert _names(stores[step]) == [oldest.path.name, last.path.name]
 
     assert _every_crash(monkeypatch, lambda step: fb.prune_done(stores[step]), check) >= 3
 
@@ -644,12 +646,36 @@ def test_the_last_ten_done_records_and_every_open_one_stay(store):
     assert records == still_open + done[-10:]
 
 
+def _closed(store, number, serial="1", chip="0x4C013477", usb=None, **kw):
+    record = _save(store, number=number, probe_serial=serial, chip_id=chip, usb_path=usb, **kw)
+    return fb.mark_done(fb.set_jlink_may_run(record, False))
+
+
+def test_the_oldest_record_of_each_board_stays_for_good(store):
+    """It has the data from before the first flash, and no other copy exists."""
+    first = [_closed(store, 0), _closed(store, 1, serial="2"), _closed(store, 2, chip="0x6BA02477"),
+             _closed(store, 3, serial=None, usb="3-4.2"), _closed(store, 4, serial=None, usb="3-4.3")]
+    second = _closed(store, 5)
+    others = [_closed(store, n, serial="9") for n in range(10, 22)]
+    records, _ = fb.read_store(store)
+    assert second not in records
+    assert records == [*first, others[0], *others[-10:]]
+
+
+def test_a_record_without_data_is_not_the_oldest_of_a_board(store):
+    empty = fb.save_record(store, "app", [(Region("app", BASE, S), b"\1" * S)], {}, now=T0)
+    fb.mark_done(fb.set_jlink_may_run(empty, False))
+    done = [fb.mark_done(_ended(store, n)) for n in range(1, 14)]
+    assert fb.read_store(store)[0] == [done[0], *done[-10:]]
+
+
 def test_a_done_record_with_the_jlink_mark_is_never_deleted(store, monkeypatch):
+    oldest = fb.mark_done(_ended(store, -1))
     marked = fb.set_jlink_may_run(fb.mark_done(_ended(store)), True)
     assert (marked.state, marked.jlink_may_run) == (fb.DONE, True)
     monkeypatch.setattr(fb, "KEEP_DONE", 0)
     fb.prune_done(store)
-    assert fb.read_store(store) == ([marked], [])
+    assert fb.read_store(store) == ([oldest, marked], [])
 
 
 def test_a_record_that_was_just_closed_stays_even_with_a_wrong_clock(store):

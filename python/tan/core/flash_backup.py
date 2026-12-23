@@ -278,15 +278,29 @@ def _change(record: Record, **changes: Any) -> Record:
     return changed
 
 
+def _oldest_of_each_board(records: Sequence[Record]) -> set[Path]:
+    """The records with the data from before tan's first flash. A board is a probe and a chip ID,
+    so two boards of one type on one probe count as one. The USB port counts too, because probes
+    can share a serial number: a probe on another port only keeps one record more."""
+    first: dict[tuple[str | None, ...], Path] = {}
+    for record in records:
+        if record.sectors:
+            first.setdefault((record.probe_serial, record.usb_path, record.chip_id), record.path)
+    return set(first.values())
+
+
 def prune_done(store: Path, keep: Path | None = None) -> None:
     """Delete all but the newest `KEEP_DONE` `done` records. `keep` always stays, even when a
-    wrong clock makes it look old. `open` and damaged records, and those with the mark "J-Link may
-    still run", are never deleted."""
+    wrong clock makes it look old. `open` and damaged records, those with the mark "J-Link may
+    still run", and the oldest data of each board are never deleted."""
     records, _ = read_store(store)
     done = [
         r.path for r in records if r.state == DONE and not r.jlink_may_run and r.path != keep
     ]
+    oldest = _oldest_of_each_board(records)
     for path in done[: max(0, len(done) - KEEP_DONE + (keep is not None))]:
+        if path in oldest:
+            continue
         # Renamed first: a crash in the middle must not leave a damaged record.
         with contextlib.suppress(OSError):
             os.rename(path, store / f"{_DELETED}{uuid.uuid4().hex}")

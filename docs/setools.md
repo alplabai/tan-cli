@@ -266,7 +266,13 @@ not checked. One write has these steps:
 
 The folder belongs to the user who runs tan. `<ADDRESS>.bin` is the old data of one sector, and
 `manifest.json` has the time, the images, the probe and the state: `open` until the compare was
-good, then `done`. tan keeps the last 10 `done` folders and never deletes an `open` one. If a part of
+good, then `done`. tan keeps the last 10 `done` folders and never deletes an `open` one. It also
+never deletes the oldest folder of each board: that one has the data from before tan's first flash
+of the board, as far as that flash saved it. A board is a probe (serial number and USB port) and the chip
+ID that J-Link reports. All chips of one type have the same ID, so two boards of the same type on one
+probe share one oldest folder. If you change boards on one probe, copy the folder after the first
+flash of each board. The oldest folder is the one with the earliest time in its name, so a wrong clock on
+the PC can change which one it is. If a part of
 the path is a link or a junction, tan uses and names the real folder; a link that the environment
 variable itself names stays as it is.
 
