@@ -173,6 +173,24 @@ def test_a_batch_wrapper_is_not_started_with_what_cmd_would_change(tmp_path, mon
     assert started == []
 
 
+@windows
+def test_a_batch_wrapper_can_compare_plain_arguments(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    exe = tmp_path / "tools" / "jlink.cmd"
+    exe.parent.mkdir()
+    exe.write_text("@if %1==-NoGui if %2==1 if %3==C:\\a_b/c.jlink echo same\n", encoding="utf-8")
+    argv = ["JLinkExe", "-NoGui", "1", "C:\\a_b/c.jlink"]
+    for name in (str(exe), exe.as_posix(), "tools/jlink.cmd"):
+        assert jp.run_process(argv, name, 60).stdout.strip() == "same"
+
+
+@windows
+def test_a_backslash_at_the_end_stays_in_its_argument(tmp_path):
+    exe = _batch(tmp_path / "w")
+    args = ["C:\\a b\\", "C:\\a b\\\\", "C:\\ab\\", "", "x"]
+    assert json.loads(jp.run_process(["JLinkExe", *args], exe, 60).stdout) == args
+
+
 def test_j_link_itself_gets_its_arguments_as_they_are():
     argv = ["JLinkExe", "a&b", "100%", 'x"y']
     for exe in ("/usr/bin/JLinkExe", "C:/a b/JLink.exe"):

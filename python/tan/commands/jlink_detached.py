@@ -23,9 +23,10 @@ Linux shows it). Behind anything but J-Link itself, its output must prove the en
 its wrapper has died. Neither a crash of the wrapper nor a restart of this computer ends it then.
 
 The marker goes first when a process dies, before its files are closed. The held file covers that
-moment for a J-Link that has it as its own stdout: on Linux it is freed after the files that were
-opened later, like the probe (measured on 6.18; no promise of the system). A J-Link that writes to a
-pipe of its wrapper is not covered when the wrapper is killed; there the output must prove the end.
+moment for a J-Link that has it as its own stdout, if it is freed after the probe, which J-Link
+opened later. That order was measured on Linux only (6.18) and is no promise of the system. Not
+covered is a J-Link that writes to a pipe of its wrapper when the wrapper is killed: its last line
+shows that the write is over, but it may still be closing the probe.
 
 Not covered: the write itself does not survive logging off, a shutdown, or a service manager or CI
 runner that stops everything below it."""
@@ -46,7 +47,7 @@ import uuid
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from tan.commands import jlink_proc_tree as pt
 from tan.commands import jlink_process as jp
@@ -236,13 +237,17 @@ def session_runs(folder: str | os.PathLike[str]) -> Runs:
     """Whether a J-Link of this session still runs, for any tan at any time. For `UNKNOWN`,
     `foreign_owner` may know the reason."""
     folder = Path(folder)
-    held = jlink_token.held(str(folder / "stdout.log"))
-    if held:
-        return Runs.YES  # also seen from another system, where only "not held" means nothing
     session = _read(folder / "session.json")
     run_id, system = session.get("runId"), session.get("system")
-    if not isinstance(run_id, str) or not run_id or not isinstance(system, dict):
-        # Also without `started`: a network folder can show new files late.
+    known = isinstance(run_id, str) and bool(run_id) and isinstance(system, dict)
+    if not known and _never_started(folder):
+        # Perhaps another tan is making this session. A look at the lock now would come too early
+        # for a "no", and could keep that tan from taking it.
+        return Runs.UNKNOWN
+    held = _held(folder)
+    if held:
+        return Runs.YES  # also seen from another system, where only "not held" means nothing
+    if not known:
         return Runs.UNKNOWN
     if (folder / "ended.json").is_file() or _read(folder / "process.json").get("started") is False:
         return Runs.NO  # true on every system
@@ -266,10 +271,27 @@ def _never_started(folder: Path) -> bool:
     return False
 
 
+def _look(otherwise: Any, look: Callable[..., Any], *args: Any) -> Any:
+    """`look(*args)`, or `otherwise` after any error: J-Link may be writing, and an error of tan
+    must not end the waiting for it."""
+    try:
+        return look(*args)
+    except Exception:  # noqa: BLE001 -- see above
+        return otherwise
+
+
+def _held(folder: Path) -> bool | None:
+    return _look(None, jlink_token.held, str(folder / "stdout.log"))
+
+
+def _marked(run_id: str) -> list[int] | None:
+    return _look(None, pt.marked_pids, run_id)
+
+
 def _judge(folder: Path, held: bool | None, run_id: str, direct: bool,
            returncode: int | None) -> Runs:
     """`returncode` of the first process, `None` when nobody was there to see it."""
-    marked = pt.marked_pids(run_id)
+    marked = _marked(run_id)
     if held or marked:
         return Runs.YES  # also for `direct`: J-Link can start helpers, which might use the probe
     if held is None or marked is None or not (direct or _proves_the_end(folder, returncode)):
@@ -281,7 +303,8 @@ def _proves_the_end(folder: Path, returncode: int | None) -> bool:
     # A crash code can be the wrapper's own. Then, and without a code, only J-Link's last line is a
     # proof, as with the code 0.
     code = 0 if returncode is None or crashed(returncode) else returncode
-    return session_end(_text(folder, "stdout.log"), _text(folder, "stderr.log"), code).ended
+    end = _look(None, session_end, _text(folder, "stdout.log"), _text(folder, "stderr.log"), code)
+    return end is not None and end.ended
 
 
 def _text(folder: Path, name: str) -> str:
@@ -377,8 +400,7 @@ class Running:
         if not self._exit_seen:
             self._exit_seen = True
             self._note("exited.json", {"returncode": code})
-        return _judge(self.folder, jlink_token.held(str(self.folder / "stdout.log")),
-                      self._run_id, self._direct, code)
+        return _judge(self.folder, _held(self.folder), self._run_id, self._direct, code)
 
     def _note(self, name: str, data: dict[str, Any]) -> None:
         with contextlib.suppress(OSError):
@@ -429,12 +451,12 @@ class Running:
         return code is not None and (self._direct or _proves_the_end(self.folder, code))
 
     def _who(self) -> str:
-        pids = pt.marked_pids(self._run_id)
+        pids = _marked(self._run_id)
         return f" (PID {', '.join(map(str, pids))})" if pids else ""
 
     def _long(self) -> str:
         where = f"Its output: {self.folder / 'stdout.log'}"
-        if no_sign_of_the_target(*self._texts()):
+        if _look(False, no_sign_of_the_target, *self._texts()):
             return (f"J-Link has not reached the board after {NOTE_AFTER_S:.0f}s. tan keeps "
                     "waiting, because stopping a write can harm the board. If this happens again, "
                     f"update J-Link. {where}")

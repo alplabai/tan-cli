@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -207,9 +208,10 @@ def run_process(
 
 def _command(argv: list[str], exe: str) -> tuple[list[str] | str, str]:
     """`(command line, program)` for `Popen`. A batch file on Windows is run by cmd.exe, which acts
-    on characters like `&` and `!` outside quotes, so its whole line is written here: every argument
-    in quotes, no AutoRun (`/d`), no `!name!` (`/v:off`). `ValueError` for what cmd.exe changes
-    between quotes too."""
+    on characters like `&` and `!` outside quotes, so its whole line is written here: no AutoRun
+    (`/d`), no `!name!` (`/v:off`), and quotes around all but plain arguments. Those stay as they
+    are for a wrapper that compares `%1`. `ValueError` for what cmd.exe changes between quotes
+    too."""
     if os.name != "nt" or not exe.lower().endswith((".cmd", ".bat")):
         return argv, exe
     parts = [exe, *argv[1:]]
@@ -221,8 +223,16 @@ def _command(argv: list[str], exe: str) -> tuple[list[str] | str, str]:
                 "without that. The path of a J-Link script comes from %TEMP% or from the session "
                 "folder")
     cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
-    line = " ".join(f'"{text}"' for text in parts)
+    # The program always in quotes: cmd.exe reads `tools/x.cmd` as `tools` with an option.
+    line = " ".join([f'"{exe}"', *map(_quoted, argv[1:])])
     return f'cmd.exe /d /v:off /s /c "{line}"', cmd
+
+
+def _quoted(text: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_.:\\/-]+", text):
+        return text
+    # A single backslash before the last quote would make that quote a part of the text.
+    return f'"{text}{chr(92) * (len(text) - len(text.rstrip(chr(92))))}"'
 
 
 def _start(argv: list[str] | str, exe: str, extra_env: Mapping[str, str] | None) -> _Run:

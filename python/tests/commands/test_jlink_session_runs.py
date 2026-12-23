@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ from tan.commands import jlink_detached as jd
 from tan.commands import jlink_proc_tree as pt
 from tan.commands import jlink_token, system_identity
 from tests.commands.detached_jlink import (  # noqa: F401 -- `write` is a fixture
-    HERE, PYTHON, End, Runs, new_ticket, run_write, sees_all, waited, write,
+    HERE, PYTHON, WAIT_S, End, Runs, new_ticket, posix, run_write, sees_all, waited, write,
 )
 
 
@@ -217,8 +218,70 @@ def test_a_held_file_is_yes_on_every_system(tmp_path):
     _system(ticket.folder, host="another", boot="another")
     assert jd.session_runs(ticket.folder) is Runs.YES
     (ticket.folder / "session.json").unlink()
+    ticket.use("wrapper")
     assert jd.session_runs(ticket.folder) is Runs.YES
     ticket.close()
+    assert jd.session_runs(ticket.folder) is Runs.UNKNOWN
+
+
+def test_a_session_in_the_making_is_left_alone(tmp_path, monkeypatch):
+    """Another tan has made `stdout.log`, but may not have locked it yet."""
+    (tmp_path / "stdout.log").touch()
+    looks = []
+    monkeypatch.setattr(jlink_token, "held", lambda path: looks.append(path) or False)
+    assert jd.session_runs(tmp_path) is Runs.UNKNOWN
+    assert looks == []
+
+
+@posix
+def test_a_look_while_the_session_is_made(tmp_path, monkeypatch):
+    """The order that gave a wrong "no": the file is made, the other tan takes its first look, the
+    file is locked and the session is ready, the other tan looks on."""
+    import fcntl
+
+    looked, made, first, answers = threading.Event(), threading.Event(), [], []
+    looker = threading.Thread(daemon=True, target=lambda: answers.append(
+        jd.session_runs(next(tmp_path.glob("jlink-*")))))
+
+    def pausing(look):
+        def paused(*args):
+            got = look(*args)
+            if threading.current_thread() is looker and not looked.is_set():
+                first.append(look.__name__)
+                looked.set()
+                made.wait(WAIT_S)
+            return got
+        return paused
+
+    def flock(fd, how, real=fcntl.flock):
+        if how & fcntl.LOCK_EX and looker.ident is None:
+            looker.start()
+            assert looked.wait(WAIT_S)
+        real(fd, how)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(jlink_token, "held", pausing(jlink_token.held))
+    monkeypatch.setattr(jd, "_read", pausing(jd._read))
+    ticket = jd.open_session(tmp_path, "r\n")
+    made.set()
+    looker.join(WAIT_S)
+    assert (first, answers) == (["_read"], [Runs.UNKNOWN])
+    assert jd.session_runs(ticket.folder) is Runs.YES
+    ticket.close()
+
+
+@pytest.mark.parametrize("module, look", [
+    (pt, "marked_pids"), (jlink_token, "held"), (jd, "session_end")])
+def test_an_error_of_tan_means_that_it_cannot_tell(tmp_path, monkeypatch, module, look):
+    ticket = jd.open_session(tmp_path, "r\n")
+    ticket.argv[:] = [PYTHON, "-c", "print('Script processing completed.')"]
+    monkeypatch.setattr(jd, "_DOUBT_S", 0.3)
+
+    def broken(*_args):
+        raise TypeError("a defect of tan")
+
+    monkeypatch.setattr(module, look, broken)
+    assert run_write(ticket, PYTHON).end is End.UNPROVEN
     assert jd.session_runs(ticket.folder) is Runs.UNKNOWN
 
 
