@@ -2509,7 +2509,21 @@ def _blocking_clause(blocking: list[str]) -> str:
     return "; ".join(clauses)
 
 
-def completion_verdict(blocking: list[str], allow_partial: bool) -> tuple[list[str], bool]:
+_REMEDY = (
+    "  The messages above name the remedy for each. Fix them and re-run `tan bootstrap`, or "
+    "pass --allow-partial to accept this workspace as-is (the west workspace and venv are "
+    "already on disk, and a build that needs none of the missing packages will still work)."
+)
+#: A dry run made no workspace, so there is none on disk to accept (tan-cli#1716).
+_DRY_RUN_REMEDY = (
+    "  The messages above name the remedy for each. Fix them before you run `tan bootstrap`, or "
+    "pass --allow-partial to accept a workspace without them. This dry run installed nothing."
+)
+
+
+def completion_verdict(
+    blocking: list[str], allow_partial: bool, *, dry_run: bool = False
+) -> tuple[list[str], bool]:
     """The closing text line(s), and whether the run counts as a SUCCESS,
     given which install phases left the workspace unable to do what it was
     bootstrapped for (tan-cli#220 / tan-cli#285).
@@ -2548,17 +2562,8 @@ def completion_verdict(blocking: list[str], allow_partial: bool) -> tuple[list[s
             ],
             True,
         )
-    return (
-        [
-            f"bootstrap: INCOMPLETE -- {named}, so this workspace "
-            f"cannot build yet.",
-            "  The messages above name the remedy for each. Fix them and re-run `tan "
-            "bootstrap`, or pass --allow-partial to accept this workspace as-is (the "
-            "west workspace and venv are already on disk, and a build that needs none "
-            "of the missing packages will still work).",
-        ],
-        False,
-    )
+    headline = f"bootstrap: INCOMPLETE -- {named}, so this workspace cannot build yet."
+    return [headline, _DRY_RUN_REMEDY if dry_run else _REMEDY], False
 
 
 def capture_tail(stdout: bytes | str, stderr: bytes | str, lines: int = 4) -> str:

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from tan.core import toolchain_llvm as llvm
 from tan.core import toolchain_provision as tp
 from tan.core.atomic_write import atomic_write_text
+from tan.core.bootstrap_outside import megabytes
 from tan.core.file_lock import exclusive_lock
 from tan.core.probe import probe_status
 
@@ -302,6 +303,15 @@ def llvm_phase(
     root, leaf, adopted = _toolchain_root_and_leaf(manifest)
     store_dir = root / leaf
     gnu_ok = _gnu_store_verified(store_dir, manifest, host, is_windows=is_windows)
+    installed = gnu_ok and _llvm_installed(store_dir, manifest, host, is_windows=is_windows)
+    if not installed and (gnu_ok or (runner.dry_run and gnu_planned)):
+        runner.outside.add(
+            str(store_dir / llvm.LLVM_DIR),
+            f"gets the Zephyr SDK LLVM toolchain (download: {megabytes(art.size_bytes)})",
+        )
+    if runner.dry_run and installed:
+        log.line(f"LLVM toolchain already installed and stamped: {store_dir / llvm.LLVM_DIR}")
+        return
     if runner.dry_run:
         _plan(log, runner, manifest, art, store_dir, gnu_ok=gnu_ok, gnu_planned=gnu_planned)
         return

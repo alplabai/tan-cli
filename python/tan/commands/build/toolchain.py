@@ -308,8 +308,8 @@ def _is_toolchain_wreckage(name: str) -> bool:
     itself starts with `zephyr-sdk`), so without this it would fake a
     SECOND, ambiguous candidate next to the one real, verified store entry
     every time `tan bootstrap` was interrupted mid-acquisition and its own
-    startup reclaim (`bootstrap_cmd._reclaim_toolchain_wreckage`) has not
-    yet run again."""
+    startup reclaim (`bootstrap_leftovers.reclaim_toolchain_wreckage`)
+    has not yet run again."""
     return _tp.TMP_SUFFIX_PREFIX in name
 
 

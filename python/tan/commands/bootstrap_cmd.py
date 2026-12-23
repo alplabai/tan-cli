@@ -160,10 +160,16 @@ from tan.commands.bootstrap_export import export_phase
 from tan.commands.bootstrap_global_default import (
     plan_global_default,
     read_pointer,
+    record_relocation,
     relocated_default_clause,
+)
+from tan.commands.bootstrap_leftovers import (
+    reclaim_sdk_credential_wreckage,
+    reclaim_toolchain_wreckage,
 )
 from tan.commands.bootstrap_patches import patches_phase
 from tan.commands.bootstrap_west_update import run_west_update
+from tan.core.bootstrap_outside import OutsideChanges, ToolchainStep, toolchain_step
 from tan.core.fs_confine import resolve_confined
 from tan.core.planned_command import planned_command
 from tan.core.global_flags import accept_global_flags
@@ -613,6 +619,10 @@ class Runner:
     dry_run: bool = False
     #: Every argv a dry run would have spawned, in order. `data.plannedCommands`.
     planned: list[list[str]] = field(default_factory=list)
+    #: What the run changes outside the workspace (`data.outsideWorkspace`).
+    outside: OutsideChanges = field(default_factory=OutsideChanges)
+    #: The cross toolchain step, `None` when it is skipped (`data.toolchain`).
+    toolchain: ToolchainStep | None = None
 
     def _env(self, extra_env: dict[str, str] | None = None) -> dict[str, str] | None:
         # tan-cli#990 review follow-up, tan-cli#992: the REAL root cause of
@@ -1060,6 +1070,7 @@ def ensure_venv(
             return None, failure
 
     venv = ws.venv_bin()
+    runner.outside.add(None, "pip's download cache (`pip cache dir` shows the folder)")
     upgrade = [
         _abs(venv.python),
         "-m",
@@ -1439,43 +1450,6 @@ def _zephyr_base_path(facts: BootstrapFacts, tokens: Tokens) -> str | None:
     return None
 
 
-def _reclaim_sdk_credential_wreckage(root: Path) -> None:
-    """Delete any private netrc a tan before tan-cli#1556 staged for `west sdk
-    install` and could not clean up (SIGKILL, power loss). tan stages none any
-    more, so nothing found here can be live; this only stops old secrets
-    lingering under the toolchain root. Never raises."""
-    try:
-        for candidate in root.glob(toolchain_provision.netrc_scratch_glob_pattern()):
-            try:
-                if candidate.is_dir():
-                    shutil.rmtree(candidate)
-            except OSError:
-                pass
-    except OSError:
-        pass
-
-
-def _reclaim_toolchain_wreckage(root: Path, leaf: str) -> None:
-    """Best-effort cleanup of a PRIOR interrupted attempt's `.tmp-*` sibling,
-    before a new one starts. Never raises, and only ever touches a name
-    matching `wreckage_glob_pattern` -- nothing else under this root ever
-    produces that suffix, so this can never delete a directory tan did not
-    create for exactly this purpose. Applied even under `$ALP_TOOLCHAIN_ROOT`
-    (`adopted`): the naming pattern itself is proof of provenance, unlike a
-    bare unstamped `store_dir`, which is NOT reclaimed under an adopted root
-    -- see `_finish_toolchain_install`.
-    """
-    try:
-        for candidate in root.glob(toolchain_provision.wreckage_glob_pattern(leaf)):
-            try:
-                if candidate.is_dir():
-                    shutil.rmtree(candidate)
-            except OSError:
-                pass
-    except OSError:
-        pass
-
-
 def _read_installed_sdk_version(store_dir: Path) -> str | None:
     text = _read_text(store_dir / toolchain_provision.SDK_VERSION_FILE_RELPATH)
     return text.strip() if text else None
@@ -1530,7 +1504,7 @@ def _finish_toolchain_install(
     the guard right above (`root_adopted`) then refuses to touch that path
     on every later run, forever -- a dead end only a manual `rm -rf` clears.
     A `tmp_dir` name always carries `toolchain_provision.TMP_SUFFIX_PREFIX`
-    (`_reclaim_toolchain_wreckage`'s own naming contract), so a failed probe
+    (`reclaim_toolchain_wreckage`'s own naming contract), so a failed probe
     left there is automatically reclaimed by the NEXT `tan bootstrap`
     attempt regardless of adoption -- the ordinary, self-healing path.
     """
@@ -1636,24 +1610,6 @@ def _host_artifacts(
     return manifest.artifacts_for_host(host_key)
 
 
-def _plan_tan_downloads(
-    runner: Runner, manifest: toolchain_provision.ToolchainManifest
-) -> None:
-    """--dry-run: tan's OWN network fetches are not subprocess argvs, so list them in
-    `plannedCommands` as `# tan downloads ...` lines to keep the preview complete."""
-    from tan.commands import bootstrap_toolchain_fetch as fetch  # noqa: PLC0415
-
-    artifacts = _host_artifacts(manifest)
-    if not artifacts:
-        return
-    for art in (fetch.minimal_sdk_artifact(artifacts), fetch.toolchain_artifact(artifacts)):
-        if art is not None:
-            runner.planned.append(
-                ["#", "tan", "downloads", manifest.base_url.rstrip("/") + "/" + art.filename,
-                 f"(sha256 checked against alp-sdk's pin {art.sha256})"]
-            )
-
-
 def _fetch_with_retries(fetch_one: Callable[[], object]):
     """`fetch_one()`, retried on transport failures ONLY ("unverified"): a hash
     mismatch, a missing release asset or an extraction failure is never retried."""
@@ -1722,13 +1678,16 @@ def _report_fetch_failure(
 
 def _install_pinned_archive(
     log: Log,
+    runner: Runner,
     manifest: toolchain_provision.ToolchainManifest,
     root: Path,
     component: str,
     install: Callable[[toolchain_provision.ToolchainArtifact], object],
 ) -> bool:
     """Select `component`'s single row for this host, download + hash + place it
-    via `install`, and report any failure. `True` only on success."""
+    via `install`, and report any failure. `True` only on success. A dry run
+    refuses the same rows, lists the download in `plannedCommands` as a `# tan
+    downloads ...` line (it is not a subprocess argv), and stops there."""
     rows = [a for a in _host_artifacts(manifest) if a.component == component]
     if len(rows) != 1:
         log.warn(
@@ -1738,6 +1697,12 @@ def _install_pinned_archive(
         )
         return False
     art = rows[0]
+    if runner.dry_run:
+        runner.planned.append(
+            ["#", "tan", "downloads", manifest.base_url.rstrip("/") + "/" + art.filename,
+             f"(sha256 checked against alp-sdk's pin {art.sha256})"]
+        )
+        return True
     log.line(f"Downloading {art.filename} and checking its sha256 against alp-sdk's pin")
     outcome = _fetch_with_retries(lambda: install(art))
     if outcome.kind == "ok":
@@ -1746,7 +1711,7 @@ def _install_pinned_archive(
     return False
 
 
-def _prune_tan_registrations(log: Log, root: Path) -> None:
+def _prune_tan_registrations(log: Log, runner: Runner, root: Path) -> None:
     """tan-cli#1553: drop every CMake package-registry entry that points at
     one of tan's own `.tmp-*` install dirs (never a user's own entry -- see
     `tan.core.sdk_registry`). Best-effort and non-blocking: a stale entry only
@@ -1757,9 +1722,15 @@ def _prune_tan_registrations(log: Log, root: Path) -> None:
     from tan.commands import bootstrap_sdk_registry as registry  # noqa: PLC0415
 
     outcome = registry.prune_tan_tmp_registrations(
-        registry.host_registry(), root, case_insensitive=registry.HOST_IS_WINDOWS
+        registry.host_registry(), root, case_insensitive=registry.HOST_IS_WINDOWS,
+        dry_run=runner.dry_run,
     )
     if outcome.removed:
+        runner.outside.add(
+            registry.package_location("Zephyr-sdk"),
+            "entries for tan's temporary install folders are removed",
+        )
+    if outcome.removed and not runner.dry_run:
         log.line(
             "Removed CMake package-registry entries for tan's temporary install dirs: "
             + ", ".join(outcome.removed)
@@ -1775,6 +1746,7 @@ def _acquire_toolchain(
     root: Path,
     leaf: str,
     store_dir: Path,
+    step: ToolchainStep,
     *,
     host_key: str,
     root_adopted: bool,
@@ -1798,30 +1770,35 @@ def _acquire_toolchain(
     """
     from tan.commands import bootstrap_toolchain_fetch as fetch  # noqa: PLC0415
 
-    if runner.dry_run:
-        _plan_tan_downloads(runner, manifest)
-        return
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-    except OSError as err:
-        log.warn("toolchain-install", f"cannot create {_native(root)}: {err}")
-        return
-    _reclaim_toolchain_wreckage(root, leaf)
+    runner.outside.add(
+        step.path,
+        f"{'replaced by' if _is_dir(store_dir) else 'gets'} the Zephyr SDK {step.version} + "
+        f"arm-zephyr-eabi toolchain",
+    )
+    if not runner.dry_run:
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError as err:
+            log.warn("toolchain-install", f"cannot create {_native(root)}: {err}")
+            return
+    reclaim_toolchain_wreckage(runner, root, leaf)
     tmp_dir = root / f"{leaf}{toolchain_provision.TMP_SUFFIX_PREFIX}{os.getpid()}"
     log.line(
-        f"Installing the Zephyr SDK {manifest.version} + arm-zephyr-eabi toolchain "
-        f"(this can take several minutes on a slow link)"
+        f"Would install {step.describe()}" if runner.dry_run
+        else f"Installing {step.describe()}; this can take several minutes on a slow link"
     )
     base_url = manifest.base_url
     if not _install_pinned_archive(
-        log, manifest, root, fetch.MINIMAL_SDK_COMPONENT,
+        log, runner, manifest, root, fetch.MINIMAL_SDK_COMPONENT,
         lambda art: fetch.install_pinned_minimal_sdk(base_url, art, tmp_dir, root, leaf),
     ):
         return
     if not _install_pinned_archive(
-        log, manifest, root, fetch.TOOLCHAIN_ARTIFACT_COMPONENT,
+        log, runner, manifest, root, fetch.TOOLCHAIN_ARTIFACT_COMPONENT,
         lambda art: fetch.install_pinned_toolchain(base_url, art, tmp_dir, root, leaf),
     ):
+        return
+    if runner.dry_run:
         return
     _finish_toolchain_install(
         log, manifest, tmp_dir, store_dir,
@@ -1887,25 +1864,32 @@ def toolchain_phase(
 
     root, leaf, root_adopted = _toolchain_root_and_leaf(manifest)
     store_dir = root / leaf
-    if not runner.dry_run:
-        # Here, not in `_acquire_toolchain` beside the `.tmp-*` sweep it
-        # mirrors: this is ABOVE the already-installed early return below,
-        # which is the branch a bootstrapped machine takes every time. A
-        # crash-residue sweep that only ran on the runs that install
-        # something would leave a stale credential on disk for as long as the
-        # pin held (tan-cli#1148 review).
-        _reclaim_sdk_credential_wreckage(root)
-        # tan-cli#1553: here for the same reason -- a dead registration left
-        # by an earlier run must be cleared on the already-installed path too.
-        _prune_tan_registrations(log, root)
+    # Here, not in `_acquire_toolchain` beside the `.tmp-*` sweep it
+    # mirrors: this is ABOVE the already-installed early return below,
+    # which is the branch a bootstrapped machine takes every time. A
+    # crash-residue sweep that only ran on the runs that install
+    # something would leave a stale credential on disk for as long as the
+    # pin held (tan-cli#1148 review).
+    reclaim_sdk_credential_wreckage(runner, root)
+    # tan-cli#1553: here for the same reason -- a dead registration left
+    # by an earlier run must be cleared on the already-installed path too.
+    _prune_tan_registrations(log, runner, root)
     # A stamp alone is not enough: the compiler under it may have been deleted
     # since (tan-cli#1483), and then the install must be repaired, not skipped.
     stamp = _read_toolchain_stamp(store_dir)
-    if toolchain_provision.stamp_matches_pin(
+    installed = toolchain_provision.stamp_matches_pin(
         stamp, manifest, host_key
-    ) and toolchain_provision.store_compiler_present(store_dir, is_windows=is_windows):
-        if stamp is not None and stamp.pin_digest is None and not runner.dry_run:
-            _upgrade_legacy_stamp(log, store_dir, stamp, manifest, host_key)
+    ) and toolchain_provision.store_compiler_present(store_dir, is_windows=is_windows)
+    step = toolchain_step(manifest, _native(store_dir), host_key, installed=installed)
+    runner.toolchain = step
+    if installed:
+        if stamp is not None and stamp.pin_digest is None:
+            runner.outside.add(
+                _native(store_dir / toolchain_provision.STAMP_FILENAME),
+                "updated to the current stamp format",
+            )
+            if not runner.dry_run:
+                _upgrade_legacy_stamp(log, store_dir, stamp, manifest, host_key)
         provenance = toolchain_provision.stamp_provenance(stamp)
         log.line(
             f"Cross toolchain already installed and stamped: {_native(store_dir)} ({provenance})"
@@ -1956,7 +1940,7 @@ def toolchain_phase(
     failures_before = len(log.blocking())
     try:
         _acquire_toolchain(
-            log, runner, manifest, root, leaf, store_dir,
+            log, runner, manifest, root, leaf, store_dir, step,
             host_key=host_key, root_adopted=root_adopted, is_windows=is_windows,
         )
     finally:
@@ -1964,7 +1948,7 @@ def toolchain_phase(
             # tan-cli#1553: belt-and-braces. Since tan-cli#1556 nothing this run
             # does registers anything, so this only re-checks the residue the
             # pre-phase prune above already cleared.
-            _prune_tan_registrations(log, root)
+            _prune_tan_registrations(log, runner, root)
     return len(log.blocking()) == failures_before
 
 
@@ -2581,7 +2565,7 @@ def _data(
     facts: BootstrapFacts,
     pin: str,
     missing: list[dict[str, str | int | None]] | None = None,
-    planned: list[list[str]] | None = None,
+    runner: Runner | None = None,
 ) -> dict[str, object]:
     """The `data` payload.
 
@@ -2616,11 +2600,11 @@ def _data(
         "printEnv": args["print_env"],
         "missingPrerequisites": missing,
     }
-    if planned is not None:
-        # `--dry-run` only: the argv every step WOULD have spawned, in order. A
-        # key that appears only under the flag that produces it, so a normal run
-        # keeps the oracle's exact key set.
-        data["plannedCommands"] = [planned_command(argv) for argv in planned]
+    if runner is not None and paths is not None:
+        # `--dry-run` only, so a normal run keeps the oracle's exact key set.
+        data["plannedCommands"] = [planned_command(argv) for argv in runner.planned]
+        data["toolchain"] = runner.toolchain.payload() if runner.toolchain else None
+        data["outsideWorkspace"] = runner.outside.payload(paths.workspace_dir)
     return data
 
 
@@ -3483,6 +3467,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
             sdk,
         )
 
+    outside = OutsideChanges()
     if guard_applies and target is not None:
         # `dry_run=dry_run` (tan-cli#323): a preview run still computes and
         # validates the destination -- so `data.sdkRoot`/`data.workspaceDir`
@@ -3559,6 +3544,11 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
             )
             if global_default.warning is not None:
                 log.warn(*global_default.warning)
+            record_relocation(
+                outside, old_root, sdk_root, global_default, home_alp=_home_alp_dir(),
+                project_pin=_project_pin_file(root) if active_tier == "projectPin" else None,
+                native=_native,
+            )
             if not dry_run:
                 # tan-cli#466: the origin-keyed sibling, ALONGSIDE (never
                 # instead of) the legacy pointer just above -- old tans read
@@ -3633,10 +3623,10 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     if plan.adopted_paths is not None:
         paths = plan.adopted_paths
     ws = Workspace(is_windows, facts, paths.repo_root, paths.workspace_dir, paths.venv_dir)
-    runner = Runner(json_mode, plan.clear_zephyr_base, dry_run)
+    runner = Runner(json_mode, plan.clear_zephyr_base, dry_run, outside=outside)
 
-    def planned_payload(**extra: object) -> dict[str, object]:
-        return payload(planned=runner.planned if dry_run else None, **extra)
+    def planned_payload() -> dict[str, object]:
+        return payload(runner=runner if dry_run else None)
 
     def rollback_relocation_after(step: str) -> None:
         """When THIS run relocated the checkout and `step` (a later, genuinely
@@ -3817,7 +3807,10 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     # tan-cli#1616: AFTER pip, which installs what the export imports. Still
     # attempted under `--no-pip` or a failed install: the venv may already have it.
     if venv is not None and not no_west and not plan.reuse:
-        export_phase(ws, venv, log, runner)
+        export_phase(ws, venv, log, runner, pin=pin)
+
+    # A dry run moved nothing, so the checkout to read is still at its old place.
+    pin_root = relocation_undo.old_root if dry_run and relocation_undo else sdk_root
 
     # tan-cli#1296: AFTER pip (`west patch` imports pykwalify, which the pip
     # phase installs) and independent of the toolchain phase below -- neither
@@ -3825,7 +3818,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     if no_patches:
         log.line("Skipping zephyr/patches.yml (--no-patches) -- it is NOT applied")
     elif venv is not None and not no_west:
-        patches_phase(ws, venv, log, runner, sdk_root)
+        patches_phase(ws, venv, log, runner, sdk_root, read_root=pin_root)
 
     # ADR 0021 Lane 1 P1 (issue #474): the FINAL phase, deliberately -- it
     # reads `<sdkRoot>/metadata/toolchains.json` at runtime. Since tan-cli#1556
@@ -3842,7 +3835,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
         )
     else:
         toolchain_installed = toolchain_phase(
-            ws, log, runner, sdk_root, venv, is_windows=is_windows
+            ws, log, runner, pin_root, venv, is_windows=is_windows
         )
     # alp-sdk#3200 step 2: explicit opt-in only, after (and into) the GNU store.
     if ExtraToolchain.LLVM in extra_toolchains:
@@ -3854,9 +3847,12 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
                 "--no-toolchain/--no-west -- into an already verified GNU store only"
             )
         llvm_phase(
-            log, runner, sdk_root, is_windows=is_windows,
+            log, runner, pin_root, is_windows=is_windows,
             gnu_planned=not (no_toolchain or no_west),
         )
+    if dry_run:
+        for line in outside.lines(paths.workspace_dir):
+            log.line(line)
 
     venv_bin_dir = venv.bin_dir if venv else facts.venv_bin_dir(is_windows)
     text = optional_libs_block(facts, host, toolchain_installed=toolchain_installed)
@@ -3872,7 +3868,7 @@ def _run(  # noqa: PLR0911, PLR0912, PLR0915 -- one linear refusal ladder; see b
     # real and usable either way, so `next_steps_block` below is printed
     # regardless.
     blocking = log.blocking()
-    closing_lines, ok = completion_verdict(blocking, allow_partial)
+    closing_lines, ok = completion_verdict(blocking, allow_partial, dry_run=dry_run)
     text.extend(closing_lines)
     text.extend(
         next_steps_block(

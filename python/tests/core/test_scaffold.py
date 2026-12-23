@@ -163,6 +163,16 @@ def test_minimal_app_plans_the_eight_files_the_golden_pins():
     ]
 
 
+@pytest.mark.parametrize("template_id", TEMPLATE_IDS)
+def test_no_template_asks_for_a_c_library(template_id):
+    """tan-cli#1715: Zephyr chooses the C library (picolibc for these boards), so
+    a `CONFIG_NEWLIB_LIBC=y` in `prj.conf` only adds a Kconfig warning to every
+    build."""
+    planned = plan_template_files(template_id, DEFAULT_SOM_SKU)
+
+    assert [f.relative_path for f in planned if "NEWLIB" in f.content] == []
+
+
 def test_minimal_app_cmake_is_a_real_zephyr_app_and_reaches_every_source():
     """tan-cli#309: `minimal-app`'s `board.yaml` declares `os: zephyr`, but
     through v0.5.0-rc3 the file `west build` actually configured
