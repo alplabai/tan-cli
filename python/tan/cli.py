@@ -597,12 +597,15 @@ def _version_callback(ctx: typer.Context, value: bool) -> bool:
         # Under `--format json`, stdout is the envelope channel even for
         # `--version`: Rust routes clap's version output through
         # `emit_parse_error` (main.rs), giving exit 0, no `issues`, and the
-        # rendered line as `data.message`.
+        # rendered line as `data.message`. A development build adds `data.commit`.
+        from tan.core.doctor_stale import development_commit  # noqa: PLC0415
+
+        commit = development_commit(TAN_VERSION)
         emit(
             Envelope(
                 "cli",
                 Project(root=None, board_yaml=None),
-                {"message": f"tan {TAN_VERSION}"},
+                {"message": f"tan {TAN_VERSION}", **({"commit": commit} if commit else {})},
                 [],
                 ExitCode.SUCCESS,
             )

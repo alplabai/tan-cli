@@ -85,3 +85,60 @@ def test_check_is_warn_when_behind_and_pass_otherwise():
     # warn -> issue under the registered code; pass raises none
     codes = [i.code for i in doctor_cmd.checks_to_issues([c, ok])]
     assert codes == ["doctor.tan-install"]
+
+
+def _checkout(tmp_path, head):
+    git = tmp_path / ".git"
+    git.mkdir(parents=True)
+    (git / "HEAD").write_text(head + "\n", encoding="utf-8")
+    return git
+
+
+def test_two_commits_of_a_development_build_can_be_told_apart(tmp_path, monkeypatch):
+    """tan-cli#1735."""
+    monkeypatch.setattr(ds, "installed_direct_url_text", lambda: None)
+    git = _checkout(tmp_path, "ref: refs/heads/fix/x")
+    branch = git / "refs" / "heads" / "fix" / "x"
+    branch.parent.mkdir(parents=True)
+    for sha in (SHA_A, SHA_B):
+        branch.write_text(sha + "\n", encoding="utf-8")
+        assert ds.development_commit("0.9.0-rc5.dev0", tmp_path) == sha
+    assert ds.development_commit("0.9.0-rc5", tmp_path) is None  # a release shows no commit
+
+
+def test_the_commit_of_a_detached_a_packed_and_a_worktree_checkout(tmp_path):
+    assert not _checkout(tmp_path / "d", SHA_A).is_file()
+    assert ds.checkout_commit(tmp_path / "d") == SHA_A
+    git = _checkout(tmp_path / "p", "ref: refs/heads/dev")
+    (git / "packed-refs").write_text(
+        f"# pack-refs with: peeled\n{SHA_A} refs/heads/other\n{SHA_B} refs/heads/dev\n",
+        encoding="utf-8")
+    assert ds.checkout_commit(tmp_path / "p") == SHA_B
+    own = git / "worktrees" / "w"
+    own.mkdir(parents=True)
+    (own / "HEAD").write_text("ref: refs/heads/other\n", encoding="utf-8")
+    (own / "commondir").write_text("../..\n", encoding="utf-8")
+    (tmp_path / "w").mkdir()
+    (tmp_path / "w" / ".git").write_text(f"gitdir: {own}\n", encoding="utf-8")
+    assert ds.checkout_commit(tmp_path / "w") == SHA_A
+
+
+def test_no_commit_is_not_an_error(tmp_path):
+    assert ds.checkout_commit(tmp_path) is None
+    _checkout(tmp_path / "gone", "ref: refs/heads/gone")
+    assert ds.checkout_commit(tmp_path / "gone") is None
+
+
+def test_an_install_from_git_names_the_commit_it_was_built_from(monkeypatch):
+    monkeypatch.setattr(ds, "installed_direct_url_text", lambda: json.dumps(
+        {"url": "https://github.com/alplabai/tan-cli.git",
+         "vcs_info": {"vcs": "git", "commit_id": SHA_A}}))
+    assert ds.development_commit("0.9.0-rc5.dev0") == SHA_A
+
+
+def test_doctor_shows_the_commit_of_a_development_build(monkeypatch):
+    monkeypatch.setattr(doctor_cmd, "running_tan_verdict", lambda *_a: None)
+    monkeypatch.setattr(doctor_cmd, "development_commit", lambda _v: SHA_A)
+    assert doctor_cmd._tan_install_check().detail.endswith(f"(commit {SHA_A[:12]})")
+    monkeypatch.setattr(doctor_cmd, "development_commit", lambda _v: None)
+    assert "commit" not in doctor_cmd._tan_install_check().detail

@@ -476,13 +476,12 @@ def _run_ram_entry(
     }
     missing_symbol = bool(ctx.ram_console and console is None)
     warn_missing = {"ram_console_missing": True} if missing_symbol else {}
-    summary = (
-        f"loaded {image.size} B at 0x{image.base:X}, PC=0x{image.entry:X}, "
-        f"SP=0x{image.initial_sp:X} (vector table)"
-    )
+    size_at = f"{image.size} B at 0x{image.base:08X}"
+    start = f"PC=0x{image.entry:X}, SP=0x{image.initial_sp:X} (vector table)"
+    planned = f"would load {size_at} and run it, {start}"
 
     if ctx.dry_run:
-        msg = (f"{METHOD}[{entry_id}]: would run -- {summary}; no MRAM write; nothing spawned"
+        msg = (f"{METHOD}[{entry_id}]: {planned}; no MRAM write; nothing spawned"
                f"{flash_ram_memory.preview(shared)}")
         lines.append(f"  {msg}")
         return 0, entry("ok", 0, msg, trcena_note=True, trcena_hold=hold, **warn_missing), lines
@@ -497,7 +496,7 @@ def _run_ram_entry(
         return fail(str(err))
     if not confirmed:
         msg = (
-            f"{METHOD}[{entry_id}]: would run -- {summary}{flash_ram_memory.preview(shared)} -- NOT run: "
+            f"{METHOD}[{entry_id}]: {planned}{flash_ram_memory.preview(shared)} -- NOT run: "
             f"{confirm_gate_note('--confirm was not given')}. --ram halts the core and replaces the "
             "running image. It resets nothing: peripherals keep the previous firmware's state."
         )
@@ -543,7 +542,7 @@ def _run_ram_entry(
              "trcena_hold": hold, "ram_watch_incomplete": watch_note, **warn_missing}
     if (stopped := _stopped(sessions, console)) is not None:
         return fail(with_cause(shared, stopped), **notes)
-    message = f"{METHOD}[{entry_id}]: {summary}; {after_start(report)}"
+    message = f"{METHOD}[{entry_id}]: loaded {size_at}, {start}; {after_start(report)}"
     if trouble:
         message += "; the core check reported halt/reset trouble (" + ", ".join(trouble) + ")"
     if ctx.ram_console and console is None:

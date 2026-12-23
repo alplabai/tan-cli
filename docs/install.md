@@ -92,6 +92,9 @@ python3 -m pip install ./python
 tan --version
 ```
 
+A development build has the same version as the build before it. `tan doctor` and
+`tan --version --format json` also show its commit; name it in a bug report.
+
 For serial monitoring, install the optional dependency from the checkout:
 
 ```sh

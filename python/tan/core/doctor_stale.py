@@ -178,3 +178,39 @@ def running_tan_verdict(version: str, git_exe: str | None, offline: bool) -> Sta
         return stale_verdict(version, origin, remote_commit=remote)
     except Exception:  # noqa: BLE001 -- a doctor probe must never traceback
         return None
+
+
+def checkout_commit(root: Path) -> str | None:
+    """The commit a git checkout at `root` is on, read from its files, without starting git."""
+    try:
+        git = root / ".git"
+        if git.is_file():  # a worktree: "gitdir: <path>"
+            git = root / git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+        head = (git / "HEAD").read_text(encoding="utf-8").strip()
+        ref = head.partition("ref:")[2].strip()
+        if ref:
+            common = git / "commondir"
+            shared = git / common.read_text(encoding="utf-8").strip() if common.is_file() else git
+            if (shared / ref).is_file():
+                head = (shared / ref).read_text(encoding="utf-8").strip()
+            else:
+                packed = (shared / "packed-refs").read_text(encoding="utf-8").splitlines()
+                head = next((x.split()[0] for x in packed if x.split()[1:] == [ref]), "")
+        return head if _SHA_RE.match(head) else None
+    except (OSError, ValueError):
+        return None
+
+
+def development_commit(version: str, root: Path | None = None) -> str | None:
+    """The commit of a running development build (tan-cli#1735); `None` for a release, or when
+    it cannot be learned. Cannot raise and starts no program."""
+    if ".dev" not in version:
+        return None
+    try:
+        origin = read_install_origin(installed_direct_url_text())
+    except Exception:  # noqa: BLE001 -- the version output must never traceback
+        origin = None
+    if origin is not None and origin.kind == "vcs":
+        commit = origin.commit or ""
+        return commit if _SHA_RE.match(commit) else None
+    return checkout_commit(root or Path(__file__).resolve().parents[3])

@@ -448,6 +448,9 @@ def test_dry_run_shows_the_whole_plan_and_spawns_nothing(tmp_path, monkeypatch):
     assert "setpc 0x100" in plan["jlinkScript"] and "go" in plan["jlinkScript"]
     assert any(l.startswith("mem8 0x20001000, 0x40") for l in plan["consoleReadScript"])
     assert data["entries"][0]["ramConsole"]["address"] == "0x20001000"
+    message = data["entries"][0]["message"]  # tan-cli#1736: nothing was loaded
+    assert "would load " in message and " B at 0x00000000 and run it, PC=" in message
+    assert "loaded" not in message
 
 
 def test_the_dpidr_preflight_refuses_the_wrong_board_before_loading(tmp_path, monkeypatch):
