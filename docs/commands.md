@@ -197,7 +197,8 @@ console unless `diagnostics.console: ram` is set; when the build's `.config` has
 
 The two read-only J-Link sessions before the load, the DPIDR preflight and the core
 check, are retried up to 3 times, 2 s apart. The preflight is retried when JLinkExe
-crashes (exit status 129..159, or a negative signal status), when the probe is still
+crashes (exit status 129..159, a negative signal status, or a Windows crash status
+such as 0xC0000005 or 0xC0000374), when the probe is still
 re-enumerating (`Cannot connect to the probe/programmer.`, whatever the exit status),
 or when it exits 0 with a banner that names no SW-DP ID. A banner naming any SW-DP ID
 (another board), `Cannot connect to target.` / `Cannot connect to J-Link.`, the
@@ -269,6 +270,36 @@ with `values: null` and a `flash.ram-watch-incomplete` warning (a distinct messa
 
 For Alif Ensemble MRAM flashing with SETOOLS, see
 [`docs/setools.md`](setools.md).
+
+## Which J-Link tan uses
+
+`tan flash`, `tan probe`, `tan reset` and `tan doctor` find SEGGER's J-Link Commander
+in the same way. The first match wins:
+
+1. `--jlink PATH` (`tan doctor` has no such option).
+2. `TAN_JLINK`.
+3. `PATH`: `JLinkExe` first, then `JLink`.
+4. The SEGGER install folders, newest version first (`JLink_V1016` before
+   `JLink_V974`, `JLink_V968a` before `JLink_V968`): `Program Files\SEGGER`,
+   `/Applications/SEGGER` or `/opt/SEGGER`. For a folder without a version in its name
+   (`JLink`), tan reads the version from the files in it: the version information of
+   `JLink.exe` or SEGGER's DLL on Windows, the name of SEGGER's library
+   (`libjlinkarm.so.9.74.0`) elsewhere. When that fails, the folder comes last, and
+   `tan doctor` says that it was passed over. Set `TAN_JLINK` to use it.
+
+A Java JDK ships a program with the same name on Windows, `jlink.exe`. tan never uses
+it: on `PATH` it is skipped and the search goes on, and with `--jlink` or `TAN_JLINK`
+the command stops with a message that names the JDK. `tan flash` then fails even with
+`--skip-missing-tools`: the tool is not missing, the wrong one was named.
+
+A `JLink` on `PATH` counts as SEGGER's when SEGGER's library is in the same folder. A
+`JLink.exe` without it, such as a package manager's shim, is skipped. `tan doctor` and
+the "no J-Link binary found" message name it; use `--jlink` or `TAN_JLINK` to run it
+anyway. A wrapper script on `PATH` is accepted when it is named `JLinkExe`, or `JLink`
+in exactly this spelling.
+
+`tan doctor` starts Commander only to read its version. It switches the automatic probe
+firmware update off first and opens no probe.
 
 ## Choosing an SDK
 

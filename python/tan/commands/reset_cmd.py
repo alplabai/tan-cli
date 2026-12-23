@@ -185,7 +185,9 @@ def _run(
     source = "TAN_JLINK_WRAPPER" if (found and from_wrapper_env) else (found.source if found else None)
     data["jlink"] = {"binary": exe, "binarySource": source}
     if exe is None:
-        return _fail(data, Issue("reset.failed", "error", fc._NO_TRUSTED_JLINK))
+        origin = "TAN_JLINK_WRAPPER" if from_wrapper_env else "--jlink"
+        message = fc._no_jlink_message(jlink_path, project_dir, origin=origin)
+        return _fail(data, Issue("reset.failed", "error", message))
     trusted, reason = trusted_path.is_configured_wrapper(exe)
     data["wrapper"] = {"trusted": trusted, "reason": reason}
     if place and not trusted:

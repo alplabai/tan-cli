@@ -353,7 +353,7 @@ def _run_ram_entry(
     exe = found.path if found is not None else None
     report["jlink"] = {"binary": exe, "binarySource": found.source if found else None}
     if exe is None and not ctx.dry_run:
-        return fail(fc._NO_TRUSTED_JLINK)
+        return fail(fc._no_jlink_message(ctx.jlink_path, ctx.project_dir))
     try:
         flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
         probe_echo = fc._probe_echo(selection, ctx)

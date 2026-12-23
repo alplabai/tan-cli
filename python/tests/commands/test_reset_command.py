@@ -373,6 +373,25 @@ def test_a_trusted_wrapper_beats_path_when_no_jlink_flag_is_given(env, monkeypat
     assert data["jlink"]["binarySource"] == "TAN_JLINK_WRAPPER"
 
 
+@pytest.mark.parametrize("flag", [False, True])
+def test_a_jdk_jlink_is_refused_under_the_name_it_was_given(env, monkeypatch, tmp_path, flag):
+    """tan-cli#1694: the message names TAN_JLINK_WRAPPER when the path came from there."""
+    _no_exec(monkeypatch)
+    jdk = tmp_path / "jdk"
+    (jdk / "bin").mkdir(parents=True)
+    (jdk / "release").write_text('JAVA_VERSION="21"\n', encoding="utf-8")
+    jlink = jdk / "bin" / "jlink"
+    jlink.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    os.chmod(jlink, 0o755)
+    monkeypatch.setenv("TAN_JLINK_WRAPPER", str(env / "tools" / "JLinkExe" if flag else jlink))
+    monkeypatch.setenv("JLINK_RUN_PLACE", "aen-evk-02")
+    rc, _data, issues, _ = reset_cmd._run(100, None, "3-4.2", str(jlink) if flag else None, str(env),
+                                          enumerate_probes=lambda: [PROBE])
+    assert rc == 1 and issues[0].code == "reset.failed"
+    named = "--jlink" if flag else "TAN_JLINK_WRAPPER"
+    assert issues[0].message.startswith(f"{named} names {jlink}"), issues
+
+
 def test_an_explicit_jlink_that_is_not_the_wrapper_is_refused_with_a_place(env, monkeypatch, tmp_path):
     _no_exec(monkeypatch)
     other = tmp_path / "other"

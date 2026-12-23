@@ -223,7 +223,12 @@ from tan.core.atoc_replacement import (
     resident_entries,
     written_entries,
 )
-from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV, resolve_jlink
+from tan.core.jlink_binary import (
+    ENV_OVERRIDE as JLINK_ENV,
+    explicit_jdk_refusal,
+    resolve_jlink,
+    skipped_note,
+)
 from tan.core.flow_d_uptime import (
     UptimeProbe,
     load_uptime_probe,
@@ -1482,8 +1487,9 @@ def _spawn_jlink(
     it carries the flash addresses, and a leaked one in the system temp dir is
     both a mess and a small information leak.
     """
-    handle, path = tempfile.mkstemp(prefix=script_prefix, suffix=".jlink")
+    path = None  # stays None when a full disk or no temp folder stops `mkstemp`
     try:
+        handle, path = tempfile.mkstemp(prefix=script_prefix, suffix=".jlink")
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as fh:
             # tan-cli#1312: these probes are clones, and a SEGGER firmware
             # update written to a clone is unrecoverable. `exec
@@ -1491,7 +1497,8 @@ def _spawn_jlink(
             # of every script tan hands JLinkExe (listing, preflight, write).
             fh.write(_DISABLE_FW_UPDATE + script)
     except OSError as err:
-        _unlink(path)
+        if path is not None:
+            _unlink(path)
         return _Outcome(
             success=False,
             stderr=f"could not write the J-Link Commander script: {err}",
@@ -2482,6 +2489,17 @@ _NO_TRUSTED_JLINK = (
 )
 
 
+def _no_jlink_message(
+    jlink_path: str | None, project_dir: str | None = None, *, origin: str = "--jlink"
+) -> str:
+    """Why `resolve_jlink(jlink_path)` found nothing: the named binary is a JDK's `jlink`
+    (tan-cli#1694; `origin` is where the name came from), or there is no trusted J-Link at
+    all, with the `JLink.exe` tan skipped on PATH, if any."""
+    refusal = explicit_jdk_refusal(jlink_path, origin=origin)
+    note = skipped_note(jlink_path, project_dir=project_dir)
+    return refusal or f"{_NO_TRUSTED_JLINK} {note}".rstrip()
+
+
 def _jlink_program(venv_bin: Path | None, jlink_exe: str | None = None) -> str:
     """The binary `plan_alif_mram_jlink` will pick: its own first-available
     pick over the same `_JLINK_BINARIES` and the same PATH-or-venv test."""
@@ -3186,6 +3204,12 @@ def _flash_entry_body(
         report.setdefault("jlink", {}).update(
             {"binary": jlink_exe, "binarySource": found.source if found else None}
         )
+        refusal = None if found or ctx.dry_run else explicit_jdk_refusal(ctx.jlink_path)
+        if refusal is not None:
+            # Also under --skip-missing-tools: the operator named the wrong program.
+            message = f"flash: {kind} '{entry_id}' backend '{method}': {refusal}"
+            lines.append(message)
+            return 1, entry(method, "failed", 1, message), lines
 
         def available(tool: str) -> bool:
             if tool in _JLINK_BINARIES:
@@ -3197,6 +3221,9 @@ def _flash_entry_body(
         meta.requires, ctx.dry_run, ctx.skip_missing_tools, kind, entry_id, method,
         available,
     )
+    if method == FLOW_D_METHOD and gate.outcome in (SKIP, FAIL):
+        note = skipped_note(ctx.jlink_path, project_dir=ctx.project_dir)
+        gate = replace(gate, message=f"{gate.message} {note}".rstrip())
     if gate.outcome == SKIP:
         lines.append(gate.message)
         return -1, entry(method, "skipped", -1, gate.message), lines
