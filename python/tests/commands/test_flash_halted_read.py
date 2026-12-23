@@ -273,7 +273,7 @@ def test_a_core_in_lockup_does_not_run_normally(tmp_path, monkeypatch, wrong_at)
 @pytest.mark.parametrize("runs, said", [
     ("new", True), ("unknown", True), (None, True), ("other", False)])
 def test_a_crash_of_the_previous_program_is_not_one_of_the_new(runs, said):
-    entry = SimpleNamespace(id="m55_hp", extra={"jlink": {
+    entry = SimpleNamespace(id="m55_hp", method="mram_raw", extra={"jlink": {
         "coreState": "locked-up", "runningProgram": runs, "freshReadback": {"state": "verified"}}})
     codes = [i.code for i in flash_sector_guard.notes(entry, [])]
     assert codes == ["flash.program-crashed"] * said

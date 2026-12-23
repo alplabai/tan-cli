@@ -412,6 +412,14 @@ def answer(transcript: str, command: str) -> str | None:
     return "\n".join(lines[start + 1:] if end is None else lines[start + 1:start + 1 + end])
 
 
+def exec_error(transcript: str, command: str) -> str | None:
+    """The line in which J-Link reports an error for the `exec` line `command`. `transcript` is
+    J-Link's own output: `JlinkFacts.text` has no `(returned: <number>)` lines any more."""
+    said = answer(transcript, command) or ""
+    found = _REFUSED.search(said) or _DOUBTFUL.search(said)
+    return found[1].strip() if found else None
+
+
 def _echo(facts: JlinkFacts, command: str) -> re.Match[str] | None:
     return re.search(rf"^{PROMPT}{re.escape(command)}[ \t]*\r?$", facts.text, re.M)
 

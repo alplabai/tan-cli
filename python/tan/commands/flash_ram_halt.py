@@ -12,19 +12,24 @@ script has no condition, so tan cannot stop it there: it can only not start the 
 When the run ends without a load, `let_run` starts the core again."""
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
+
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_halted_read import HALT_TRIES
-from tan.commands.flash_ram_memory import unproven_core
-from tan.commands.flash_ram_sessions import RamSessions, Refusal
+from tan.commands.flash_ram_sessions import (
+    CHECKED, HP_CORE, OTHER_BOARD, RamSessions, Refusal, unproven_core,
+)
 from tan.commands.flash_read_session import HALT, NO_HALT
+from tan.commands.jlink_process import _Signals
 from tan.core import dhcsr
 from tan.core import jlink_session as js
 from tan.core.flow_d_sectors import halt_failed
-from tan.core.ram_load_check import reset_fallbacks
+from tan.core.ram_load_check import PREVIOUS_HALTED, reset_fallbacks
 from tan.core.ram_run import CODE_FAILED
 
 #: Added to a refusal when tan could not show that the core runs again.
-STILL_HALTED = " The program on the board may still be halted, and `tan reset` starts it again."
+STILL_HALTED = " The program on {} may still be halted, and `tan reset` starts it again."
 
 
 def _reset(res: js.SessionResult) -> bool:
@@ -65,8 +70,8 @@ def halt_core(sessions: RamSessions) -> Refusal | None:
                 "transcript": sessions.runner.transcript_path})
     return Refusal(
         f"nothing was loaded, because the core did not halt in {HALT_TRIES} tries, which happens "
-        "when its program crashes and restarts all the time. Run `tan reset`, and run the same "
-        "command again right after it.", CODE_FAILED)
+        "when its program crashes and restarts all the time. Write a working program to the board "
+        "with `tan flash`, then run this command again.", CODE_FAILED)
 
 
 def _unusable(res: js.SessionResult) -> Refusal:
@@ -79,19 +84,39 @@ def _unusable(res: js.SessionResult) -> Refusal:
         return Refusal("nothing was loaded, because the session that halts the core failed. "
                        f"{said}", CODE_FAILED)
     why = (unproven_core(res.facts) or res.problem or res.outcome.value).rstrip(".")
-    return Refusal("nothing was loaded, because tan could not check that the core is halted: "
+    return Refusal("nothing was loaded, because tan could not check that the core stays halted: "
                    f"{why}. Run `tan reset`, then run the command again.", CODE_FAILED)
+
+
+def _still_halted(sessions: RamSessions, said: str = "") -> str:
+    """What may still be halted. The state of the load session can be in `said` already, with the
+    advice to reset; it is about the last one in `halted`."""
+    places = sessions.halted[:-1] if PREVIOUS_HALTED in said else sessions.halted
+    return "".join({
+        CHECKED: STILL_HALTED.format(
+            "the core that tan checked" if sessions.astray else "the board"),
+        HP_CORE: STILL_HALTED.format("the M55-HP core"),
+        OTHER_BOARD: " The program on the other board may still be halted. Switch that board off "
+                     "and on to start it again.",
+    }[place] for place in places)
 
 
 def let_run(sessions: RamSessions, refusal: Refusal) -> str:
     """The text of `refusal`, after tan started a core that it may have left halted."""
-    if sessions.may_be_halted:
-        sessions.release()
-    known = not sessions.may_be_halted or "`tan reset`" in refusal.text
-    return refusal.text if known else refusal.text + STILL_HALTED
+    sessions.release()
+    more = _still_halted(sessions, refusal.text)
+    return refusal.text + ("." if more and not refusal.text.endswith(".") else "") + more
 
 
-def tell_interrupted(sessions: RamSessions) -> None:
-    """tan is ending without an envelope, and starts no session any more."""
-    if sessions.may_be_halted:
-        jr._tell(STILL_HALTED.strip())
+@contextlib.contextmanager
+def state_told(sessions: RamSessions) -> Iterator[None]:
+    """When a signal ends tan in here, also between two sessions, tan starts no session any more
+    and has no envelope: it says on standard error what may still be halted."""
+    with _Signals() as signals:
+        signals.ready()
+        try:
+            yield
+        except BaseException:
+            if sessions.halted:
+                jr._tell(_still_halted(sessions).strip())
+            raise

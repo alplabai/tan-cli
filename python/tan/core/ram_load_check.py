@@ -10,9 +10,10 @@ from collections.abc import Sequence
 from tan.core import dhcsr, ram_cache
 from tan.core.flow_d_report import SKIPPED_RESET
 from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
-from tan.core.jlink_output import commands
+from tan.core.jlink_output import commands, exec_error
 from tan.core.ram_run import (
     DHCSR_LINE,
+    KEEP_HALTED,
     WRITE_FAILED,
     XPSR_LINE,
     RamImage,
@@ -50,6 +51,8 @@ _RESET_SIGNS = (
     "performing implicit reset", "aircr.sysresetreq", "vectreset", "s_reset_st never gets set",
 )
 _GO_ECHO = re.compile(r"^J-Link>go\s*$", re.MULTILINE)
+#: `target_state` says it together with the advice to run `tan reset`.
+PREVIOUS_HALTED = "the previous firmware was halted"
 
 
 def reset_fallbacks(transcript: str) -> dict[str, int]:
@@ -135,6 +138,13 @@ def halt_problem(transcript: str) -> str | None:
         f"the core was not proven halted after `halt` ({dhcsr.describe(value)})")
 
 
+def keep_halted_problem(transcript: str) -> str | None:
+    """Why the core may run again when the halt session ends, or `None`. J-Link V10.16 answers
+    `OK (returned: 0)` and V9.74 nothing. `transcript` is J-Link's own output (tan-cli#1743)."""
+    error = exec_error(transcript, KEEP_HALTED)
+    return None if error is None else f"J-Link answered `{error}` to `{KEEP_HALTED}`"
+
+
 def exception_problem(transcript: str, *, unread_is_problem: bool = True) -> str | None:
     """Why the halted core cannot take a new image: an exception was active (IPSR not 0)
     before `loadbin`, or, with `unread_is_problem`, no IPSR was printed."""
@@ -189,7 +199,7 @@ def target_state(transcript: str, image: RamImage) -> str:
         return "`go` was sent, so the core may be running in an untrusted state"
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
     changed = (  # "may": the first write can itself be the one J-Link rejected
-        "; the previous firmware was halted and its registers may have been changed, `tan reset` "
+        f"; {PREVIOUS_HALTED} and its registers may have been changed, `tan reset` "
         "restores the board" if f"J-Link>{takeover_lines(image)[0]}" in transcript else ""
     )
     if "Script processing completed." not in transcript:

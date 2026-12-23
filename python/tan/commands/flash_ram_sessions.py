@@ -33,7 +33,7 @@ from tan.core.jlink_output import (
 )
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.ram_fault import read_fault
-from tan.core.ram_load_check import halt_problem, reset_fallbacks
+from tan.core.ram_load_check import halt_problem, keep_halted_problem, reset_fallbacks
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
 from tan.core.ram_run import (
     FAULT_LINES,
@@ -51,6 +51,8 @@ from tan.envelope import Issue
 
 #: The sessions that write nothing on the target.
 _READ_ONLY = ("preflight", "coreCheck", "trailer", "bootList", "consoleRead")
+#: `RamSessions.halted`
+CHECKED, HP_CORE, OTHER_BOARD = "checked", "hp-core", "other-board"
 #: tan-cli#1639: J-Link crashed in the last attempt of the board check.
 CODE_JLINK_CRASHED = "flash.jlink-crashed"
 
@@ -71,6 +73,17 @@ def record_reset_fallbacks(report: dict[str, Any], label: str, text: str) -> Non
 
 def _did_reset(out: Any) -> bool:
     return any(reset_fallbacks(out.text).values())
+
+
+def unproven_core(facts: JlinkFacts) -> str | None:
+    """Why the output does not prove that J-Link was attached to the right core to the end, or
+    `None`. An exit status of 0 proves nothing: J-Link also gives it without a probe or a core."""
+    problem = session_problem(facts)
+    if problem is not None:
+        return problem
+    if facts.core_error or facts.attached is None:
+        return "J-Link found no core"
+    return "J-Link attached to the M55-HP core" if ap_verdict(facts.attached) == "hp" else None
 
 
 def _may_stay_halted(out: Any) -> bool:
@@ -118,8 +131,13 @@ class RamSessions:
     load_notes: list[Issue] = field(default_factory=list)
     #: the core check showed the data cache that the load session can reset (`ram_cache`)
     resets_caches: bool = False
-    #: the halt check may have left the core halted, and nothing shows that it runs again
-    may_be_halted: bool = False
+    #: what tan may have left halted, and nothing shows that it runs again: `CHECKED`, `HP_CORE`
+    #: or `OTHER_BOARD`
+    halted: list[str] = field(default_factory=list)
+    #: a later session reached another core or board, or tan refused to start it
+    astray: bool = False
+    #: it is not proven that the load session changed nothing
+    changed: bool = False
     _board_ok: bool = False
 
     def _run(self, label: str, job: jr.Job) -> js.SessionResult:
@@ -321,27 +339,52 @@ class RamSessions:
 
     def check_halt(self) -> js.SessionResult:
         """One try to halt the core and leave it halted (`flash_ram_halt`)."""
-        before, self.may_be_halted = self.may_be_halted, True  # until the output is known
-        job = self._read_job("haltCheck", halt_script(self.pre))
-        res = self._run("haltCheck", replace(job, check=self._halt_problem))
-        self.may_be_halted = before or any(map(_may_stay_halted, res.outputs))
+        before, self.halted = self.halted, [CHECKED]  # until the output is known
+        tried = sum(a.session == "haltCheck" for a in self.runner.attempts)
+        res = self._run("haltCheck", replace(
+            self._read_job("haltCheck", halt_script(self.pre)), check_output=self._halt_problem,
+            first_try=tried + 1))
+        self.halted, place = before, self._place(res)
+        if any(map(_may_stay_halted, res.outputs)):
+            self._add_halted(place)
         return res
 
-    def _halt_problem(self, facts: JlinkFacts) -> str | None:
-        return self._read_problem(facts) or halt_problem(facts.text)
+    def _halt_problem(self, out: Any) -> str | None:
+        facts = read(out.text)
+        return (self._read_problem(facts) or halt_problem(facts.text)
+                or keep_halted_problem(out.stdout))
+
+    def _place(self, res: js.SessionResult) -> str:
+        """What a session after the checks reached (`halted`)."""
+        wrong = js.identity_in(res.facts, self.expected)
+        if res.outcome is Outcome.PROBE_CHANGED or wrong is js.Identity.WRONG_CHIP:
+            place = OTHER_BOARD
+        else:
+            place = CHECKED if wrong is None else HP_CORE
+        self.astray = self.astray or res.refused or place != CHECKED
+        return place
+
+    def _add_halted(self, place: str) -> None:
+        self.halted = [*(p for p in self.halted if p != place), place]
 
     def release(self) -> None:
-        """Let the core run again. Without `-ExitOnError`: `go` is an error when it runs already.
-        The reason of the failure before it stays the one in `data.connection`."""
+        """Let the core run again, when it is the only thing that may be halted and the load
+        provably changed nothing. After a session at another core or board tan sends no `go`: it
+        could reach that one again. Without `-ExitOnError`: `go` is an error when the core runs
+        already. The reason of the failure before it stays the one in `data.connection`."""
+        if self.halted != [CHECKED] or self.astray or self.changed:
+            return
         cause = self.runner.cause
         options = self.options[: self.options.index("-ExitOnError")]
         res = self._run("release", replace(
             self._read_job("release", release_script(self.pre)), options=options))
         self.runner.cause = cause
         values = dhcsr.samples(res.facts.text)
-        self.may_be_halted = not (res.ok and values and values[-1] != dhcsr.NO_ANSWER
-                                  and values[-1] & (dhcsr.C_DEBUGEN | dhcsr.S_HALT)
-                                  == dhcsr.C_DEBUGEN)
+        self._place(res)
+        # `dhcsr.NO_ANSWER` has `S_HALT` too.
+        if (res.ok and unproven_core(res.facts) is None and values
+                and values[-1] & (dhcsr.C_DEBUGEN | dhcsr.S_HALT) == dhcsr.C_DEBUGEN):
+            self.halted = []
 
     def load(
         self, script: str, timeout_s: float | None, problem: Callable[[Any], str | None]
@@ -356,8 +399,13 @@ class RamSessions:
         # A crash can lose the echo of `loadbin`, so only a proof that nothing ran counts.
         if any(o.started and not touched_no_target(o.stdout, o.stderr) for o in res.outputs):
             self.notes += self.load_notes
-        # Once it may have changed the core, `ram_load_check.target_state` tells the state.
-        self.may_be_halted = self.may_be_halted and all(map(_changed_nothing, res.outputs))
+        # A load that came to `go` started the core. One that was cut off before leaves it halted,
+        # also when nothing was written yet.
+        place, self.changed = self._place(res), not all(map(_changed_nothing, res.outputs))
+        if any("go" in commands(o.text) for o in res.outputs):
+            self.halted = [p for p in self.halted if p != place]
+        elif self.changed:
+            self._add_halted(place)
         return res
 
 

@@ -1133,10 +1133,18 @@ and `exec SetRestartOnClose = 0`. It writes no memory.
   when the session ends, and the load session starts with a halted core.
 * When the core did not halt, tan tries again, up to 3 tries in all. Each extra try is in
   `jlink.sessionRetries`, and `flash.ram-session-retried` says so when a later try worked.
+  In `data.connection.attempts` the tries of `haltCheck` have the numbers 1, 2 and 3.
 * After 3 failed halts nothing is loaded, and the run fails with `flash.ram-failed`. The same is
-  true at once when J-Link reset the board, or when tan cannot tell whether the core halted.
-* When the run ends before the load changed anything, the session `release` sends `go`, so that the
-  program on the board runs on. If tan cannot show that it runs, the message says so.
+  true at once when J-Link reset the board, when tan cannot tell whether the core halted, or when
+  J-Link reports an error for `exec SetRestartOnClose = 0`. `tan reset` does not help against a
+  program that crashes: write a working program with `tan flash`, then repeat the RAM run.
+* When the run ends and it is proven that the load changed nothing, the session `release` sends
+  `go`, so that the program on the board runs on. If tan cannot show that it runs, the message says
+  that it may still be halted. After a load that was cut off, or a session that reached another
+  board or the M55-HP core, tan sends no `go` and the message says what may still be halted.
+* When Ctrl-C, SIGTERM, SIGHUP or SIGQUIT ends tan after the halt, also between two sessions, tan
+  says this on standard error. After SIGKILL, or on Windows after a forced end, it can say
+  nothing: run `tan reset`.
 * `ram.haltCheck` has `halted`, the last `dhcsr` and `tries`.
 
 The load session halts the core and reads DHCSR once more before its first write. When that halt

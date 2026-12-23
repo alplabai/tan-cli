@@ -1559,7 +1559,8 @@ def test_a_failed_load_reports_the_jlink_lines_with_counts_then_the_stderr_tail(
         "jlink-run: masking foreign root hub usb4 (enumeration-stall guard) | "
         "jlink-run: target 3-4.1 -> /dev/bus/usb/003/004; "
         "the target was reset by J-Link's fallback (reset pin x5, connect under reset x6); "
-        "the image was not started and RAM may be partly written"
+        "the image was not started and RAM may be partly written."
+        " The program on the board may still be halted, and `tan reset` starts it again."
     )
     assert entry["jlink"]["resetFailures"] == [
         "CPU could not be halted", "Could not find core", "SYSRESETREQ has confused core",
@@ -1591,7 +1592,9 @@ def test_a_failed_load_without_a_fallback_claims_no_reset(tmp_path, monkeypatch)
     _failing_load(monkeypatch, stdout="Connecting...\n", stderr="probe is busy\n")
     rc, data, issues, _l, _s = _run(tmp_path)
     entry = data["entries"][0]
-    assert rc == 1 and entry["message"] == "ram_run[m55_he]: the load session failed: probe is busy"
+    assert rc == 1 and entry["message"] == (
+        "ram_run[m55_he]: the load session failed: probe is busy. The program on the board may "
+        "still be halted, and `tan reset` starts it again.")
     assert entry["jlink"]["resetFailures"] == []
     assert entry["jlink"]["resetFallbacks"] == {
         "resetPin": 0, "connectUnderReset": 0, "sessions": [],

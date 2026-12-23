@@ -295,7 +295,7 @@ def test_the_a32_is_a_cause_only_after_loadbin(tmp_path, monkeypatch, sent):
     load = 'J-Link>loadbin "x" 0x0, noreset\n' if sent else ""
     board.tricks["load"] = Spawned(f"{ATTACHED}{load}Something new.\n", returncode=1)
     rc, entry, _i, _l, _d = run(tmp_path)
-    assert rc == 1 and entry["message"].endswith(CAUSE) == sent
+    assert rc == 1 and (CAUSE in entry["message"]) == sent
     assert ("A32" in entry["message"]) == sent
 
 

@@ -526,7 +526,7 @@ def _run_ram_entry(
     if refusal is None and not sessions.resets_caches:
         image = replace(image, reset_caches=False)
         load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)
-    try:
+    with flash_ram_halt.state_told(sessions):
         refusal = refusal or flash_ram_halt.halt_core(sessions)  # last: the core stays halted
         if refusal is None:
             started = time.monotonic()
@@ -534,9 +534,6 @@ def _run_ram_entry(
                 sessions, load, image, _load_limit_s(watches, watch_ms, hold_ms), shared)
             spawn_ms = int(round((time.monotonic() - started) * 1000))
         words = flash_ram_halt.let_run(sessions, refusal) if refusal is not None else ""
-    except BaseException:
-        flash_ram_halt.tell_interrupted(sessions)
-        raise
     if refusal is not None:
         return fail(words, refusal.code, probe_refusal=refusal.probe)
 
