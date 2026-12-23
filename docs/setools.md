@@ -218,9 +218,10 @@ exit
 J-Link's loader rewrites whole 16 KiB sectors and fills the bytes that a file does not supply
 with 0xFF. An image rarely fills its last sector, and the ATOC never fills its own. `tan flash`
 keeps the other data in these sectors, without a question. (`tan flash --raw` takes only whole
-sectors.) The sector size was measured only on the Alif Ensemble E8. For another chip, tan does the
-same but gives the warning `flash.sector-size-unmeasured`: if J-Link erases more there, data beside
-the program is lost. One write has these steps:
+sectors.) The sector size was measured only on the Alif Ensemble E8. For another chip, or one that
+neither the manifest nor the SDK names, tan does the same but gives the warning
+`flash.sector-size-unmeasured`: if J-Link erases more there, data beside the program is lost. Make a
+copy of data you need from these sectors before you flash. One write has these steps:
 
 1. **Read:** the session of the halt check also reads every partly covered sector. A sector that
    cannot be read completely stops the run: `flash.sector-read-failed`.
@@ -232,7 +233,8 @@ the program is lost. One write has these steps:
    when the second read finds 0xFF where data was: J-Link may have started a write that its output
    does not show. If the check fails for another reason, the message has J-Link's own words.
 4. **Write:** whole sectors, which are the old data with the image on top. J-Link must confirm
-   every file with `Verify successful.`, also when it exits with 0 (`haltBeforeWrite.newDataChecks`).
+   every file with `Verify successful.` in the answer to that check, also when it exits with 0
+   (`haltBeforeWrite.newDataChecks`). A `Verify failed` after the write started is always a failure.
 5. **Compare:** after a good write and the boot check, a new session reads all written sectors
    without halting the core. The result is in `jlink.freshReadback`; see `--readback` below.
 
@@ -250,7 +252,9 @@ good, then `done`. tan keeps the last 10 `done` folders and never deletes an `op
   that has more than 0xFF in it. `jlink.openBackups` lists all of them. A program that sleeps also
   leaves one, because tan cannot compare the board then.
 - **Which probe:** only another serial number shows another probe. The same serial number on
-  another USB port is "not known": tan names the folder and looks for a J-Link that still runs.
+  another USB port can be the same probe: tan names the folder and looks for a J-Link that still
+  runs. If another tan is just writing with that other probe, the run stops with
+  `flash.probe-busy`.
 - **After an interrupted flash**, a sector can already hold 0xFF instead of its old data. The next
   flash keeps what is on the board at that time, so it does not bring the old data back. The
   `open` folder has it.
@@ -260,8 +264,9 @@ good, then `done`. tan keeps the last 10 `done` folders and never deletes an `op
   look yourself; when no J-Link runs, move the folder that the message names to another place, keep
   it, and flash again.
 - **The files of that J-Link stay:** while J-Link may still run, tan does not delete the temporary
-  folders with the sector files (`jlink.keptFolders`) and the signed package. The signing keys are
-  removed from the package folder. Delete the folders by hand when no J-Link runs.
+  folders with the sector files (`jlink.keptFolders`), and one line of its output names them. Delete
+  them by hand when no J-Link runs. The folder with the signed package and the keys is always
+  deleted, because J-Link does not read it.
 - **One write per probe:** a second `tan flash` that names the same probe in the same way stops with
   `flash.probe-busy`, and so does a second one when both do not know their probe. A run that knows
   its probe and one that does not are not kept apart; the first only stops with `flash.probe-busy`
@@ -272,9 +277,10 @@ good, then `done`. tan keeps the last 10 `done` folders and never deletes an `op
 
 #### After a failed write
 
-`jlink.haltBeforeWrite.written` is `nothing` only when J-Link's output proves that no `loadbin`
-was sent. Otherwise it is `unknown`, and tan reads the written ranges in a new J-Link session
-that writes nothing. `jlink.failedWrite.state` has the result:
+`jlink.haltBeforeWrite.written` is `nothing` only when J-Link did not exit with 0 and its output
+shows no `loadbin` and which step before it failed: the halt, or a check of the old data. Otherwise
+it is `unknown`, and tan reads the written ranges in a new J-Link session that writes nothing.
+`jlink.failedWrite.state` has the result:
 
 | `state` | Meaning | What to do |
 |---|---|---|
@@ -327,7 +333,8 @@ If an earlier flash was interrupted, a reset or a power cycle can leave the boar
 ### Interrupted runs and Windows
 
 The scratch tree is removed when the entry ends, including on an interrupt (it is
-registered before `app-gen-toc` starts). `SIGKILL` cannot run cleanup, so a killed
+registered before `app-gen-toc` starts). If it cannot be removed, the warning
+`flash.setools-scratch-left` names it: delete it by hand. `SIGKILL` cannot run cleanup, so a killed
 `tan flash` leaves a `tan-setools-*` directory in the system temp directory; delete
 it by hand. On POSIX the signing keys inside it are a symlink into your install; on
 Windows without symlink privilege tan falls back to COPYING them, so there the

@@ -97,8 +97,9 @@ def judge(
         stdout, stderr, returncode if not success else 0, started=started, timed_out=timed_out)
     checks = judge_prechecks(script, text)
     #: False also when the output shows what follows a `loadbin`, but not the `loadbin`. The
-    #: pre-checks of the old data are sent before it and do not count.
-    whole = end.whole and not (
+    #: pre-checks of the old data are sent before it and do not count. With exit status 0, every
+    #: command was sent, whatever the output shows.
+    whole = end.whole and not success and not (
         _AFTER_A_LOAD.search(checks.rest)
         and not re.search(r"J-Link>[ \t]*loadbin\b", text, re.I))
     loads, last, halt_sent, first_load = _walk(text)
@@ -122,7 +123,8 @@ def judge(
         problems.append("J-Link's output of the write has no end")
     problems += _missing_checks(script, checks, facts, success, bool(loads))
     if not success or problems:
-        facts["written"] = "nothing" if whole and not loads else "unknown"
+        shown = checks.stopped or not halt_sent or _halt_shown_failed(last, text[:first_load])
+        facts["written"] = "nothing" if whole and not loads and shown else "unknown"
     checked = facts.get("written") == "nothing" and not halt_failed
     return Verdict(
         facts, "; ".join(problems) or None, halt_failed, _reset_state(script, text, whole),
@@ -130,6 +132,14 @@ def judge(
         old_data_changed=checked and checks.differs,
         check_error=checks.error if checked else None,
         unchecked_write=checks.passed < checks.expected and bool(loads))
+
+
+def _halt_shown_failed(value: int | None, text: str) -> bool:
+    """After a good halt and good checks of the old data, only a `loadbin` or a later command can
+    have failed. So "nothing was written" needs a failure before it that J-Link shows."""
+    if value is None:
+        return bool(_HALT_TROUBLE.search(text))
+    return not dhcsr.proves_halt(value)
 
 
 def _missing_checks(
@@ -144,10 +154,13 @@ def _missing_checks(
         problems.append(
             f"J-Link confirmed only {checks.passed} of {checks.expected} old sectors before the "
             "write")
-    verified, sent = new_data_checks(script, checks)
-    facts["newDataChecks"] = {"passed": verified, "expected": sent}
-    if success and verified < sent:
-        problems.append(f"J-Link confirmed only {verified} of {sent} new files after the write")
+    new = new_data_checks(script, checks)
+    facts["newDataChecks"] = {"passed": new.passed, "expected": new.expected}
+    if success and new.passed < new.expected:
+        problems.append(
+            f"J-Link confirmed only {new.passed} of {new.expected} new files after the write")
+    if new.failed:
+        problems.append("J-Link reported `Verify failed` after the write had started")
     return problems
 
 

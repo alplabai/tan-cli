@@ -1704,7 +1704,7 @@ def _flow_d_run(
     (tmp_path / "sdk" / "scripts" / "alp_project.py").write_text("", encoding="utf-8")
 
     manifest = """schema_version: 1
-hw_info: {sku: S}
+hw_info: {sku: S, silicon: "alif:ensemble:e8"}
 slices:
 - {core_id: m55_hp, os: zephyr, output_artefact: OUTPUT_ARTEFACT, status: ok,
    flash_method: alif_mram_jlink,

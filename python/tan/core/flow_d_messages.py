@@ -236,12 +236,16 @@ def store_unusable(why: str) -> str:
         "locks can cause it.")
 
 
-def probe_busy(unnamed: bool = False) -> str:
-    """`unnamed`: the other run does not know its probe, so it can be the same one."""
-    which = (
-        "Another tan is flashing without a name for its J-Link probe, which can be this one"
-        if unnamed else "Another tan is flashing with the same J-Link probe")
-    return _nothing(which) + " Wait until it has ended and run the same command again."
+#: How another run can have the probe of this one.
+SAME_PROBE, SAME_SERIAL, UNNAMED_PROBE = (
+    "with the same J-Link probe",
+    "with a J-Link probe that has the same serial number",
+    "without a name for its J-Link probe, which can be this one")
+
+
+def probe_busy(how: str = SAME_PROBE) -> str:
+    return _nothing(f"Another tan is flashing {how}") + (
+        " Wait until it has ended and run the same command again.")
 
 
 def backup_damaged(folder: str, why: str) -> str:
@@ -345,8 +349,22 @@ def backup_open(count: int, folder: str) -> str:
 def sector_size_unmeasured() -> str:
     return (
         "tan keeps the data beside the new program by writing whole 16 KiB sectors. This sector "
-        "size was measured only on the Alif Ensemble E8. On this chip, J-Link may erase more, and "
-        "then data beside the new program is lost.")
+        "size was measured only on the Alif Ensemble E8. On any other chip, J-Link may erase more, "
+        "and then data beside the new program is lost. Make a copy of data you need from these "
+        "sectors before you flash.")
+
+
+def files_kept(folders: Sequence[str]) -> str:
+    return (
+        f"J-Link may still be running, so tan kept its temporary files in {', '.join(folders)}. "
+        f"You can delete that when {NO_JLINK_RUNS}.")
+
+
+def scratch_left(folder: str) -> str:
+    """The copy of the SETOOLS install could not be removed."""
+    return (
+        f"tan could not delete its temporary folder {folder}. A copy of your signing keys can be "
+        "in it: delete the folder by hand.")
 
 
 def unchecked_write() -> str:

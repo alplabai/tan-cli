@@ -2260,7 +2260,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_sector_guard.py",
-      "note": "Added by tan-cli#1712. EMISSION CONDITION: another `tan flash` of the same user on this PC holds the lock of the same J-Link probe (or, when tan knows neither its serial number nor its USB path, of any such probe) for a Flow D write, or a run that does not know its probe is just writing. A run that knows its probe and one that does not are not kept apart otherwise. Nothing was written for this entry. Wait until it has ended and run the same command again. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: another `tan flash` of the same user on this PC holds the lock of the same J-Link probe (or, when tan knows neither its serial number nor its USB path, of any such probe) for a Flow D write, or a run is just writing that does not know its probe, or whose probe has the same serial number and another or no USB path. Such runs are not kept apart otherwise. Nothing was written for this entry. Wait until it has ended and run the same command again. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.backup-damaged",
@@ -2308,7 +2308,15 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_sector_guard.py",
-      "note": "Added by tan-cli#1712. EMISSION CONDITION: a confirmed Flow D write for a chip that is not the Alif Ensemble E8 (hw_info.silicon, or the part number in flash_args.jlink_flash_device), once per run. tan keeps the data beside the images by writing whole 16 KiB sectors; this size was measured only on the E8. If J-Link erases more on this chip, data beside the images is lost. It does not stop the run. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a confirmed Flow D write for a chip that is not known to be the Alif Ensemble E8 (hw_info.silicon, or else the SDK metadata of the SKU), once per run. tan keeps the data beside the images by writing whole 16 KiB sectors; this size was measured only on the E8. If J-Link erases more on this chip, data beside the images is lost, so copy data you need from these sectors before you flash. It does not stop the run. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.setools-scratch-left",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: tan could not delete the temporary copy of the SETOOLS install (tan-setools-*) at the end of a Flow D entry that signed. The message names the folder. A copy of the signing keys can be in it, so delete it by hand. It does not change the result of the entry; setools.scratchRemoved is false. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.neighbour-changed",

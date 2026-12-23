@@ -2846,7 +2846,7 @@ def _resolve_flow_d_atoc_via_setools(
         # Registered BEFORE app-gen-toc runs (an interrupt mid-sign must not leak it).
         block["scratch"] = path
         if stack is not None:
-            _register_scratch(stack, report if report is not None else {}, path, ctx)
+            _register_scratch(stack, report if report is not None else {}, path)
 
     signed = sign_slot0(
         setools.path, app_gen_toc, shape.artefact, entry_id, shape.app_address,
@@ -2930,15 +2930,14 @@ def _flash_entry(
 
 
 def _register_scratch(
-    stack: contextlib.ExitStack, report: dict[str, Any], scratch_dir: str, ctx: _Context
+    stack: contextlib.ExitStack, report: dict[str, Any], scratch_dir: str
 ) -> None:
     """Tie `scratch_dir`'s removal to `stack` and record the outcome in the envelope's `setools`
-    block when it happens. While J-Link may still run, the signed package stays (tan-cli#1712)."""
+    block when it happens. J-Link reads only the whole-sector files, so the folder also goes while
+    J-Link may still run (tan-cli#1712)."""
 
     def _remove() -> None:
-        from tan.commands.flash_sector_guard import jlink_may_run
-
-        removed = cleanup_scratch(scratch_dir, keep_package=jlink_may_run(ctx))
+        removed = cleanup_scratch(scratch_dir)
         block = report.get("setools")
         if isinstance(block, dict):
             block["scratchRemoved"] = removed
@@ -3486,8 +3485,7 @@ def _flash_entry_body(
                 from tan.commands import flash_sector_guard, flash_write_guard as write_guard
 
                 sector_guard = flash_sector_guard.open_guard(
-                    ctx, entry_id, probe_guard, jlink_exe, report, scratch_stack, 2 + len(extras),
-                    fa_str(flash_args, "jlink_flash_device"))
+                    ctx, entry_id, probe_guard, jlink_exe, report, scratch_stack, 2 + len(extras))
                 refusal = write_guard.check_id(
                     preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report,
                     FLOW_D_WORDING, head=f"{method}[{entry_id}]: ")
@@ -4261,8 +4259,9 @@ def _sector_refusal(entry: _Entry) -> Issue | None:
 
 
 def _add_sector_notes(entry: _Entry, text_lines: list[str], issues: list[Issue]) -> None:
-    from tan.commands.flash_sector_guard import notes
+    from tan.commands.flash_sector_guard import files_note, notes
 
+    text_lines.extend(files_note(entry))
     for note in notes(entry, issues):
         text_lines.append(note.message)
         issues.append(note)
@@ -4275,8 +4274,8 @@ def _verifies_passed(outcome: _Outcome, plan: FlashPlan) -> dict[str, int]:
     from tan.core.flow_d_sectors import judge_prechecks, new_data_checks
 
     script = plan.jlink_script or ""
-    checks = judge_prechecks(script, f"{outcome.stdout}\n{outcome.stderr}")
-    return dict(zip(("passed", "expected"), new_data_checks(script, checks)))
+    new = new_data_checks(script, judge_prechecks(script, f"{outcome.stdout}\n{outcome.stderr}"))
+    return {"passed": new.passed, "expected": new.expected}
 
 
 def _flow_d_readback_unreachable(

@@ -263,8 +263,8 @@ def test_the_second_failed_check_stops_the_run(tmp_path, monkeypatch):
     board = Board()
     board.poke(ATOC_SECTOR + 0x10, b"\x83")
     assert fake.board.read(ATOC_SECTOR, SECTOR) == board.read(ATOC_SECTOR, SECTOR)
-    # The second record stays open: nobody has looked at the board after the last check.
-    assert [(r.state, r.jlink_may_run) for r in _records()] == [("done", False), ("open", False)]
+    # Nothing was written, so no record has data that the board does not have.
+    assert [(r.state, r.jlink_may_run) for r in _records()] == [("done", False)] * 2
 
 
 def test_a_sector_that_cannot_be_read_completely_is_never_guessed(tmp_path, monkeypatch):

@@ -34,6 +34,14 @@ def _check(n, answer="Verify successful.\n"):
     return f"J-Link>verifybin {path} 0x{base:08X}\n{answer}"
 
 
+def _new(name, answer="Verify successful.\n", at=None):
+    at = at or {"a": "0x80010000", "p": "0x8057C000"}[name]
+    return f"J-Link>verifybin /t/new-{name}.bin {at}\n{answer}"
+
+
+NEW = _new("a") + _new("p")
+
+
 def test_every_check_comes_before_the_first_write():
     assert whole_sector_script(SCRIPT, SWAPS, OLD).splitlines() == [
         "si SWD", "connect", "h", "mem32 0xE000EDF0, 0x1",
@@ -116,12 +124,10 @@ def test_the_recorded_failed_checks(version, address):
     assert verdict.facts["oldDataChecks"] == {"passed": 0, "expected": 1} and not verdict.may_run
 
 
-@pytest.mark.parametrize("answer, error", [
-    ("Loading binary file /t/old-p.bin\nCould not read memory.\n", "Could not read memory."),
-    ("Loading binary file /t/old-p.bin\nReading 16384 bytes data from target memory\n", "")])
-def test_a_check_that_fails_for_another_reason_is_no_changed_data(answer, error):
+def test_a_check_that_fails_for_another_reason_is_no_changed_data():
+    answer = "Loading binary file /t/old-p.bin\nCould not read memory.\n"
     verdict = _judge(HEAD + _check(0) + _check(1, answer) + STOP, False)
-    assert not verdict.old_data_changed and verdict.check_error == error
+    assert not verdict.old_data_changed and verdict.check_error == "Could not read memory."
     assert verdict.facts["written"] == "nothing"
 
 
@@ -144,8 +150,70 @@ def test_a_failed_check_without_the_end_of_jlink_proves_nothing():
 
 
 def test_a_write_without_every_check_is_a_problem():
-    new = "Verify successful.\n" * 2
-    good = _judge(HEAD + _check(0) + _check(1) + LOAD + new + END, True)
+    good = _judge(HEAD + _check(0) + _check(1) + LOAD + NEW + END, True)
     assert good.problem is None and not good.unchecked_write
-    bad = _judge(HEAD + _check(0) + LOAD + new + END, True)
+    bad = _judge(HEAD + _check(0) + LOAD + NEW + END, True)
     assert "only 1 of 2 old sectors" in bad.problem and bad.unchecked_write
+
+
+# ── "nothing was written" ───────────────────────────────────────────────────
+
+OTHER_WORDS = LOAD.replace("J-Link>loadbin", "J-Link>program").replace("Downloading", "Sending")
+
+
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize("transcript", [
+    HEAD + _check(0) + _check(1) + END,  # a wrapper lost the middle of the output
+    HEAD + _check(0) + _check(1) + STOP,
+    HEAD + _check(0) + STOP,
+    HEAD + STOP,
+    HEAD + _check(0, FAILED) + _check(1) + END,  # J-Link went on after the failed check
+    HEAD + _check(0, FAILED) + END,
+    HEAD + _check(0) + _check(1) + OTHER_WORDS + STOP,  # a newer J-Link
+    HEAD + _check(0) + _check(1, "") + STOP,  # nothing shows that the check failed
+])
+def test_what_was_written_is_not_known_when_the_failed_command_is_not_shown(transcript, success):
+    verdict = _judge(transcript, success)
+    assert verdict.facts["written"] == "unknown"
+    assert not verdict.old_data_changed and verdict.check_error is None
+
+
+@pytest.mark.parametrize("answer", [FAILED, "Could not read memory.\n"])
+def test_exit_status_0_never_means_that_nothing_was_written(answer):
+    text = HEAD + _check(0) + _check(1, answer) + STOP
+    assert _judge(text, False).facts["written"] == "nothing"
+    verdict = _judge(text, True)
+    assert verdict.facts["written"] == "unknown" and verdict.problem
+    assert not verdict.old_data_changed and verdict.check_error is None
+    assert verdict.reset == "unknown"
+
+
+# ── the checks of the new data ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("load, new, passed", [
+    (LOAD, NEW, 2),
+    (OTHER_WORDS, NEW, 2),
+    (LOAD + "Verify successful.\n" * 2, "", 0),  # `loadbin` says it itself
+    (LOAD + "Verify successful.\n", _new("a"), 1),
+    (LOAD, _new("a") + _new("a"), 1),
+    (LOAD, _new("a") + _new("p", at="0x80010000"), 1),
+    (LOAD, _new("a") + "J-Link>verifybin /t/other.bin 0x8057C000\nVerify successful.\n", 1),
+    (LOAD, _new("a") + _new("p", FAILED), 1),
+    (LOAD, _new("a") + _new("p") + _new("p", FAILED), 1),
+    (LOAD, NEW + LOAD, 0),  # before the last `loadbin` it proves nothing
+])
+def test_each_new_file_needs_its_own_good_answer(load, new, passed):
+    verdict = _judge(HEAD + _check(0) + _check(1) + load + new + END, True)
+    assert verdict.facts["newDataChecks"] == {"passed": passed, "expected": 2}
+    assert (verdict.problem is None) is (passed == 2)
+
+
+@pytest.mark.parametrize("said", [
+    LOAD + "ERROR: Verify failed.\n" + NEW,  # the loader itself
+    LOAD + "ERROR: Verify failed.\n" + LOAD + NEW,  # the first of two
+    LOAD + NEW + "Verify failed.\n",
+])
+def test_any_failed_check_after_the_first_write_is_a_problem(said):
+    verdict = _judge(HEAD + _check(0) + _check(1) + said + END, True)
+    assert "`Verify failed`" in verdict.problem and verdict.facts["written"] == "unknown"

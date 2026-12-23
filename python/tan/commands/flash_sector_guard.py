@@ -19,7 +19,7 @@ import hashlib
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,7 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_write_guard as write_guard
 from tan.commands import jlink_running
+from tan.commands.flash_ram import silicon_for
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
 from tan.core.flash_plan import FlashPlan, FlashPlanError
@@ -36,6 +37,7 @@ from tan.core.flow_d_sectors import (
     Swap, compare_script, debug_access_answered, whole_sector_script,
 )
 from tan.core.jlink_probe import canon_serial
+from tan.core.ram_run import E8_SILICON
 from tan.core.sector_pad import (
     Difference, Region, SectorImage, build_sector_image, compare_sectors, edge_sectors,
     whole_sectors,
@@ -49,9 +51,6 @@ STILL_RUNNING = "flash.jlink-still-running"
 UNREAD = "flash.sector-read-failed"
 CHANGED = "flash.old-data-changed"
 UNMEASURED = "flash.sector-size-unmeasured"
-#: The silicon of `hw_info` and the start of J-Link's device name of the one chip whose MRAM
-#: loader was measured to rewrite 16 KiB sectors.
-MEASURED_SILICON, MEASURED_DEVICE = "alif:ensemble:e8", "AE822"
 
 
 class Refused(FlashPlanError):
@@ -112,12 +111,12 @@ def preview_note(plan_block: dict[str, Any]) -> str:
     return messages.keeps_old_data(ranges) if ranges else ""
 
 
-def size_measured(silicon: str | None, device: str | None) -> bool:
-    """Is 16 KiB known to be what J-Link rewrites on this chip? A device name that is no Alif part
-    number says nothing."""
-    other_silicon = bool(silicon) and silicon != MEASURED_SILICON
-    name = (device or "").upper()
-    return not other_silicon and (not name.startswith("AE") or name.startswith(MEASURED_DEVICE))
+def size_measured(ctx: Any) -> bool:
+    """Is 16 KiB known to be what J-Link rewrites on this chip? It was measured only on the E8. The
+    chip comes from the manifest or the metadata of the SDK; one that is not known was not
+    measured."""
+    silicon = ctx.silicon or silicon_for(ctx.sdk_root, ctx.sku)
+    return (silicon or "").lower() == E8_SILICON
 
 
 def jlink_may_run(ctx: Any) -> bool:
@@ -127,10 +126,10 @@ def jlink_may_run(ctx: Any) -> bool:
 
 def open_guard(
     ctx: Any, entry_id: str, probe: Any, jlink_exe: str | None, report: dict[str, Any],
-    stack: contextlib.ExitStack, images: int, device: str | None = None,
+    stack: contextlib.ExitStack, images: int,
 ) -> SectorGuard:
     """Take the lock until `stack` closes, and look at what older runs left. Raises `Refused`."""
-    if not size_measured(ctx.silicon, device):
+    if not size_measured(ctx):
         report.setdefault("jlink", {})["sectorSizeMeasured"] = False
     serial = usb_path = None
     if probe is not None:
@@ -178,27 +177,28 @@ class SectorGuard:
 
     # ── older records ───────────────────────────────────────────────────────
 
-    def _is_mine(self, record: backup.Record) -> bool | None:
-        """`True`: this probe, or a record without a probe, which can be any. `False`: another
-        probe. `None`: not known. Only another serial number shows another probe: the same probe
-        can be on another USB port now."""
-        if _unnamed(record.probe_serial, record.usb_path):
-            return True
-        theirs, ours = canon_serial(record.probe_serial or ""), canon_serial(self.serial or "")
-        if theirs and ours and theirs != ours:
-            return False
-        same = theirs == ours and (record.usb_path or "") == (self.usb_path or "")
-        return True if same else None
+    def _can_be_mine(self, record: backup.Record) -> bool:
+        """Only another serial number shows another probe: the same probe can be on another USB
+        port now, and a record without a probe can be of any."""
+        theirs, ours = self._probe_of(record)[0], self._our_probe()[0]
+        return not theirs or not ours or theirs == ours
+
+    def _our_probe(self) -> tuple[str, str]:
+        return canon_serial(self.serial or ""), self.usb_path or ""
+
+    @staticmethod
+    def _probe_of(record: backup.Record) -> tuple[str, str]:
+        return canon_serial(record.probe_serial or ""), record.usb_path or ""
 
     def check_old_records(self) -> None:
         records, damaged = backup.read_store(self.store)
         if damaged:
             raise Refused(DAMAGED, messages.backup_damaged(str(damaged[0].path), damaged[0].reason))
-        ours = [r for r in records if self._is_mine(r) is not False]
+        ours = [r for r in records if self._can_be_mine(r)]
         marked = [r for r in ours if r.jlink_may_run]
         if marked:
-            with self._no_unnamed_run(marked):
-                self._check_marked(marked)
+            with contextlib.ExitStack() as locks:
+                self._check_marked(marked, self._lock_others(marked, locks))
         left_open = [r for r in ours if r.state == backup.OPEN]
         if left_open:
             first = _oldest_with_data(left_open)
@@ -208,27 +208,36 @@ class SectorGuard:
                     {"path": str(r.path), "created": r.created, "onlyErased": not _has_data(r)}
                     for r in left_open]}
 
-    @contextlib.contextmanager
-    def _no_unnamed_run(self, marked: list[backup.Record]) -> Iterator[None]:
-        """A run that does not know its probe saves its record before its J-Link starts. Hold the
-        lock of these runs, or this one could clear the mark of a run that is alive."""
-        if _unnamed(self.serial, self.usb_path) or not any(
-                _unnamed(r.probe_serial, r.usb_path) for r in marked):
-            yield
-            return
-        with backup.probe_lock(self.store, None, None) as held:
-            if not held:
-                raise Refused(PROBE_BUSY, messages.probe_busy(unnamed=True))
-            yield
+    def _lock_others(
+        self, marked: list[backup.Record], locks: contextlib.ExitStack,
+    ) -> set[tuple[str, str]]:
+        """The probes whose marks this run may clear: it holds their locks, so no other tan uses
+        them. Beside the own probe these are runs without a probe, and the same serial number with
+        another or no USB path. A run saves its record before its J-Link starts, so without the
+        lock this run could clear the mark of one that is alive."""
+        ours = self._our_probe()
+        held = {ours}
+        for probe in sorted({self._probe_of(r) for r in marked} - held):
+            named = probe != ("", "")
+            if named and (not ours[0] or probe[0] != ours[0]):
+                continue
+            if not locks.enter_context(
+                    backup.probe_lock(self.store, probe[0] or None, probe[1] or None)):
+                raise Refused(PROBE_BUSY, messages.probe_busy(
+                    messages.SAME_SERIAL if named else messages.UNNAMED_PROBE))
+            held.add(probe)
+        return held
 
-    def _check_marked(self, marked: list[backup.Record]) -> None:
+    def _check_marked(
+        self, marked: list[backup.Record], ended: set[tuple[str, str]],
+    ) -> None:
         seen = jlink_running.running(self.jlink_exe)
         if seen is not False:
             named = _oldest_with_data(marked) or marked[0]
             raise Refused(
                 STILL_RUNNING, messages.jlink_still_running(str(named.path), seen is True))
         for record in marked:
-            if self._is_mine(record):
+            if self._probe_of(record) in ended:
                 backup.set_jlink_may_run(record, False)
 
     # ── read, save, write ───────────────────────────────────────────────────
@@ -300,9 +309,10 @@ class SectorGuard:
             self.settle()
             raise Refused(None, self.probe.tripped)
         verdict = write_guard.judge_write(padded, outcome)
-        # Nothing was written, so there is nothing that the record must bring back. Changed data
-        # can also be a write that a wrapper started and did not show: then the record stays open.
-        self.good = verdict.facts.get("written") == "nothing" and not verdict.old_data_changed
+        # Nothing was written, so there is nothing that the record must bring back. After the first
+        # failed check of the old data, the second read decides.
+        self.good = verdict.facts.get("written") == "nothing" and not (
+            verdict.old_data_changed and first is None)
         return Attempt(padded, outcome, verdict, inline)
 
     def _check_second_read(
@@ -503,11 +513,20 @@ def refusal_issue(code: str | None, message: str) -> Issue | None:
     return None
 
 
+def files_note(entry: Any) -> list[str]:
+    """A line of text only: `jlink.keptFolders` says it in the JSON output."""
+    kept = entry.extra.get("jlink", {}).get("keptFolders")
+    return [messages.files_kept(kept)] if kept else []
+
+
 def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     """What a user must know beside the result of the entry. `before`: the issues of the run so
     far."""
-    jlink = entry.extra.get("jlink", {})
+    jlink, setools = entry.extra.get("jlink", {}), entry.extra.get("setools", {})
     out = []
+    if setools.get("scratch") and not setools.get("scratchRemoved"):
+        out.append(Issue(
+            "flash.setools-scratch-left", "warning", messages.scratch_left(setools["scratch"])))
     if jlink.get("sectorSizeMeasured") is False and all(i.code != UNMEASURED for i in before):
         out.append(Issue(
             "flash.sector-size-unmeasured", "warning", messages.sector_size_unmeasured()))

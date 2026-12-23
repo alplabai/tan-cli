@@ -418,6 +418,21 @@ def test_a_raw_write_that_may_still_run_starts_no_new_session(tmp_path, monkeypa
     assert entry["message"].endswith(entry["jlink"]["transcriptPath"] + ".")
 
 
+@pytest.mark.parametrize("write_rc", [0, 1])
+def test_a_raw_write_that_the_output_does_not_show_is_read_back(tmp_path, monkeypatch, write_rc):
+    """tan-cli#1712: the halt was good, so only a `loadbin` or a later command can have failed."""
+    monkeypatch.setitem(globals(), "with_new_checks", lambda _script, text: text)
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, write_out=HALTED + DONE, write_rc=write_rc)
+    jl.blobs = blobs
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write", "read"]
+    assert entry["jlink"]["haltBeforeWrite"]["written"] == "unknown"
+    assert entry["jlink"]["failedWrite"]["state"] == "matches"
+    assert "No --raw region was written" not in entry["message"]
+
+
 def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path, monkeypatch):
     blobs, paths = _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch, write_out=NOT_HALTED + LOADED + DONE, read_back={1: b"\xff" * SECTOR})

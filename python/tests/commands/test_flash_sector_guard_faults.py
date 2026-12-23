@@ -4,13 +4,14 @@ does not behave. The harness is that of `test_flash_sector_guard.py`."""
 from __future__ import annotations
 
 import dataclasses
+import shutil
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd, jlink_running
+from tan.commands import flash_cmd, flash_sector_guard, jlink_running
 from tan.core import flash_backup as backup
 from tan.core.jlink_probe import JLinkProbe
 from tan.core.sector_pad import Region
@@ -54,7 +55,31 @@ def test_a_jlink_that_may_still_write_keeps_its_files(tmp_path, monkeypatch, tem
     assert out[0] == 1 and _records()[0].jlink_may_run
     files = [c[1] for c in parse(fake.scripts[1])]
     assert files and all(Path(f).is_file() for f in files)
-    assert _jlink(out)["keptFolders"] == [str(Path(files[0]).parent)]
+    folder = str(Path(files[0]).parent)
+    assert _jlink(out)["keptFolders"] == [folder]
+    (said,) = [line for line in out[3] if "temporary files" in line]
+    assert folder in said and "delete" in said and "no JLinkExe or JLink.exe runs" in said
+
+
+@pytest.mark.parametrize("readback", [False, True])
+def test_j_link_reads_and_writes_only_files_of_the_sector_folders(tmp_path, monkeypatch, readback):
+    """So the folder with the signed package can go while J-Link still runs."""
+    fake = JLink(monkeypatch, after=lambda _n, script, board, _text: (
+        board.poke(ATOC_AT, b"\0") if "loadbin" in script else None))
+    _flash(tmp_path, monkeypatch, probe_kwargs={"readback": readback})
+    files = [Path(c[1]) for script in fake.scripts for c in parse(script)]
+    assert len(files) > 6
+    assert {f.parent.name.rpartition("-")[0] for f in files} <= {"tan-sectors", "tan-readback"}
+
+
+def test_a_setools_folder_that_stays_is_a_warning():
+    left = {"scratch": "/tmp/tan-setools-x", "scratchRemoved": False}
+    entry = type("E", (), {"id": "m55_hp", "extra": {"setools": left}})()
+    (note,) = flash_sector_guard.notes(entry, [])
+    assert (note.code, note.severity) == ("flash.setools-scratch-left", "warning")
+    assert "/tmp/tan-setools-x" in note.message and "signing keys" in note.message
+    left["scratchRemoved"] = True
+    assert flash_sector_guard.notes(entry, []) == []
 
 
 def test_the_files_stay_when_the_time_limit_ends_the_write(tmp_path, monkeypatch, temp):
@@ -122,6 +147,49 @@ def test_any_name_of_the_user_folder_works(tmp_path, monkeypatch, folder, page):
     assert out[0] == 0 and _codes(out) == [], out
 
 
+# ── exit 0, but the output does not show the write ──────────────────────────
+
+
+def _middle_lost(text):
+    return text.partition("J-Link>loadbin")[0] + "J-Link>exit\n\nScript processing completed.\n"
+
+
+def _first_check_failed_too(text):
+    return _middle_lost(text).replace(
+        "Verify successful.", "Verify failed @ address 0x80014000.\nERROR: Verify failed.", 1)
+
+
+def _other_words(text):
+    return text.replace("J-Link>loadbin", "J-Link>program").replace("'loadbin'", "'program'").replace(
+        "Verify successful.", "Verification passed.")
+
+
+@pytest.mark.parametrize("complete", [True, False])
+@pytest.mark.parametrize("shown", [_middle_lost, _first_check_failed_too, _other_words])
+def test_a_write_that_the_output_does_not_show_is_never_called_nothing(
+        tmp_path, monkeypatch, shown, complete):
+    def after(_n, script, board, text):
+        if "loadbin" not in script:
+            return None
+        if not complete:
+            board.sectors[ATOC_SECTOR] = bytearray(FF)
+        return shown(text)
+
+    fake = JLink(monkeypatch, after=after)
+    old = fake.board.read(ATOC_SECTOR, SECTOR)
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 1 and fake.kinds == ["read", "write", "compare"]  # no second write
+    assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
+    assert "wrote nothing" not in _message(out)
+    (record,) = _records()
+    assert record.sectors[-1].old == old
+    if complete:
+        assert "it holds all the new data" in _message(out) and record.state == "done"
+    else:
+        assert "are 0xFF" in _message(out) and str(record.path) in _message(out)
+        assert record.state == "open"
+
+
 # ── the check of the old data fails ─────────────────────────────────────────
 
 
@@ -180,9 +248,33 @@ def test_the_same_probe_on_another_usb_port_is_not_another_probe(tmp_path, monke
     out = _flash(tmp_path, monkeypatch, probe_kwargs=_on("3-4.5"))
     if runs:
         assert _codes(out) == ["flash.jlink-still-running"] and fake.scripts == []
-    else:
-        assert out[0] == 0 and str(record.path) in _issue(out, "flash.backup-open").message
-    assert _records()[0] == record  # not known, so the mark stays
+        assert _records() == [record]
+        return
+    assert out[0] == 0 and str(record.path) in _issue(out, "flash.backup-open").message
+    assert _records()[0] == dataclasses.replace(record, jlink_may_run=False)
+    # The mark is gone: a J-Link that flashes another board later does not stop this one.
+    monkeypatch.setattr(jlink_running, "running", lambda _exe: True)
+    assert _flash(tmp_path, monkeypatch, probe_kwargs=_on("3-4.5"))[0] == 0
+
+
+@pytest.mark.parametrize("port", ["3-4.3", ""])
+def test_a_run_with_the_same_serial_number_that_is_alive_is_called_so(tmp_path, monkeypatch, port):
+    """Two probes can have the same serial number, and both flashes can be healthy."""
+    record = _killed_run(tmp_path, monkeypatch, probe_kwargs=_on("3-4.3"))
+    if not port:  # that run did not know the USB path
+        shutil.rmtree(record.path)
+        record = backup.save_record(
+            _store(), "m55_hp", [(Region("atoc", ATOC_AT, len(ATOC)), ATOC)],
+            {ATOC_SECTOR: b"\x11" * SECTOR}, probe_serial=C_SERIAL)
+    monkeypatch.setattr(jlink_running, "running", lambda _exe: True)
+    fake = JLink(monkeypatch)
+    with backup.probe_lock(_store(), C_SERIAL, port or None) as held:
+        assert held
+        out = _flash(tmp_path, monkeypatch, probe_kwargs=_on("3-4.5"))
+    assert _codes(out) == ["flash.probe-busy"] and fake.scripts == [] and _records() == [record]
+    assert "Another tan is flashing with a J-Link probe that has the same serial number, so tan " \
+           "wrote nothing" in _message(out)
+    assert "did not end properly" not in _message(out)
 
 
 def _save(fill, stamp, *, probe=None):
@@ -235,6 +327,7 @@ def test_the_mark_of_an_unnamed_run_that_is_alive_stays(tmp_path, monkeypatch):
         assert held
         out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)
     assert _codes(out) == ["flash.probe-busy"] and fake.scripts == [] and _records() == [record]
+    assert "without a name for its J-Link probe" in _message(out)
     assert _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)[0] == 0
     assert _records()[0].jlink_may_run is False
 
@@ -287,18 +380,26 @@ def test_the_second_entry_speaks_only_of_itself(tmp_path, monkeypatch):
 # ── another chip ────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("device, warned", [
-    ("AE822FA0E5597LS0_M55_HP", False), ("AE722F80F55D5LS_M55_HP", True), ("PART_PROFILE", False)])
+@pytest.mark.parametrize("manifest, sdk, warned", [
+    ("alif:ensemble:e8", None, False), ("alif:ensemble:e7", "alif:ensemble:e8", True),
+    (None, "alif:ensemble:e8", False), (None, "alif:ensemble:e7", True),
+    (None, None, True)])  # a chip that is not known
 def test_one_warning_when_the_sector_size_was_never_measured(
-        tmp_path, monkeypatch, device, warned):
+        tmp_path, monkeypatch, manifest, sdk, warned):
     _two_slices(monkeypatch)
+    parse_manifest = flash_cmd.parse_system_manifest
+    monkeypatch.setattr(flash_cmd, "parse_system_manifest", lambda *a, **k: dataclasses.replace(
+        parse_manifest(*a, **k), silicon=manifest))
+    monkeypatch.setattr(flash_sector_guard, "silicon_for", lambda _root, sku: sdk if sku else None)
     JLink(monkeypatch)
-    out = _flash(tmp_path, monkeypatch, flash_args=ARGS.replace("PART_PROFILE", device))
+    out = _flash(tmp_path, monkeypatch)
     assert out[0] == 0, out
     assert _codes(out) == (["flash.sector-size-unmeasured"] if warned else [])
     if warned:
         said = _issue(out, "flash.sector-size-unmeasured")
         assert said.severity == "warning" and "Ensemble E8" in said.message
+        assert said.message.endswith(
+            "Make a copy of data you need from these sectors before you flash.")
 
 
 def test_the_folder_with_the_old_data_stays_named(tmp_path, monkeypatch):

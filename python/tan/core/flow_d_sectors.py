@@ -40,14 +40,26 @@ class Swap:
 class PreChecks:
     """`expected` pre-checks were sent; `passed` and `failed` of them have an answer before the
     first `loadbin`. `differs`: J-Link read other data. `error`: what it said when a check failed
-    for another reason (`""` for no answer). `rest` is the transcript without them."""
+    for another reason (`""` for no answer). `stopped`: the last command in the whole transcript is
+    a check that J-Link shows as failed. `rest` is the transcript without the pre-checks."""
 
     expected: int
     passed: int
     failed: int
     differs: bool
     error: str | None
+    stopped: bool
     rest: str
+
+
+@dataclass(frozen=True)
+class NewChecks:
+    """`passed` of the `expected` checks after the write are good. `failed`: J-Link printed
+    `Verify failed` after the write had started."""
+
+    passed: int
+    expected: int
+    failed: bool
 
 
 def _is(line: str, command: str) -> bool:
@@ -125,47 +137,73 @@ def _error_in(answer: str) -> str:
     return next((ln for ln in lines if ln and not _NO_ANSWER.match(ln)), "")
 
 
+def _wanted(script: str) -> tuple[list[Any], list[Any]]:
+    """The keys of the `verifybin` lines before the first `loadbin`, and of those after it. A
+    script without a write has none."""
+    before: list[Any] = []
+    after: list[Any] | None = None
+    for line in script.splitlines():
+        if _is(line, "loadbin"):
+            after = after or []
+        elif _is(line, "verifybin"):
+            (before if after is None else after).append(_verify_key(line))
+    return ([], []) if after is None else (before, after)
+
+
+def _parts(transcript: str, first: int, last: int) -> list[tuple[int, int, Any, str]]:
+    """Every command J-Link echoed in `[first, last)`: `(start, end, key of a verifybin, answer)`.
+    An answer ends at the next command."""
+    starts = [m.start() for m in _PROMPT.finditer(transcript, first, last)]
+    out = []
+    for start, end in zip(starts, [*starts[1:], last]):
+        command, _, answer = transcript[start:end].removeprefix("J-Link>").partition("\n")
+        out.append((start, end, _verify_key(command), answer))
+    return out
+
+
+def _good(answer: str) -> bool:
+    return _PASSED in answer and not _DIFFERS.search(answer)
+
+
 def judge_prechecks(script: str, transcript: str) -> PreChecks:
     """Match each pre-check of `script` with J-Link's own answer to it. An answer counts only
     between the echo of its command and the next command, and before any sign of a `loadbin`."""
-    wanted: list[tuple[str, str] | None] = []
-    for line in script.splitlines():
-        if _is(line, "loadbin"):
-            break
-        if _is(line, "verifybin"):
-            wanted.append(_verify_key(line))
-    else:
-        wanted = []  # a session without a write
+    wanted, _after = _wanted(script)
     load = _LOAD.search(transcript)
     first_load = load.start() if load else len(transcript)
-    starts = [m.start() for m in _PROMPT.finditer(transcript, 0, first_load)]
+    parts = _parts(transcript, 0, first_load)
     answers: dict[Any, bool] = {}
     bad = []
-    rest = [transcript[: starts[0]]] if starts else []
-    for start, end in zip(starts, [*starts[1:], first_load]):
-        part = transcript[start:end]
-        command, _, answer = part.removeprefix("J-Link>").partition("\n")
-        key = _verify_key(command)
+    rest = [transcript[: parts[0][0]]] if parts else []
+    stopped = False
+    for start, end, key, answer in parts:
         if key is None or key not in wanted:
-            rest.append(part)
+            rest.append(transcript[start:end])
             continue
-        good = _PASSED in answer and not _DIFFERS.search(answer)
+        good = _good(answer)
         answers[key] = answers.get(key, True) and good
         if not good:
             bad.append(answer)
-    rest.append(transcript[first_load:] if starts else transcript)
+            shown = bool(_DIFFERS.search(answer) or _error_in(answer))
+            stopped = shown and end == len(transcript)
+    rest.append(transcript[first_load:] if parts else transcript)
     passed = sum(answers.values())
     differs = any(_DIFFERS.search(a) for a in bad)
     return PreChecks(
         len(wanted), passed, len(answers) - passed, differs,
-        _error_in(bad[0]) if bad and not differs else None, "".join(rest))
+        _error_in(bad[0]) if bad and not differs else None, stopped, "".join(rest))
 
 
-def new_data_checks(script: str, checks: PreChecks) -> tuple[int, int]:
-    """`(passed, expected)` of the `verifybin` lines after the write. J-Link V9.74 can go on
-    after a failed one and exit with 0."""
-    sent = sum(_is(line, "verifybin") for line in script.splitlines()) - checks.expected
-    last = 0
-    for load in _LOAD.finditer(checks.rest):
-        last = load.end()
-    return checks.rest.count(_PASSED, last), sent
+def new_data_checks(script: str, checks: PreChecks) -> NewChecks:
+    """Match each `verifybin` after the write with its own answer after the last `loadbin`:
+    `loadbin` can print `Verify successful.` itself, and J-Link V9.74 can go on after a failed
+    check and exit with 0."""
+    _before, wanted = _wanted(script)
+    loads = list(_LOAD.finditer(checks.rest))
+    answers: dict[Any, bool] = {}
+    for _start, _end, key, answer in _parts(
+            checks.rest, loads[-1].end() if loads else 0, len(checks.rest)):
+        if key in wanted:
+            answers[key] = answers.get(key, True) and _good(answer)
+    failed = _DIFFERS.search(checks.rest, loads[0].start() if loads else 0)
+    return NewChecks(sum(answers.values()), len(wanted), bool(wanted and failed))

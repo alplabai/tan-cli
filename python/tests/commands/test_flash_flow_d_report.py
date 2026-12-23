@@ -16,7 +16,7 @@ import pytest
 
 from tan.commands import flash_cmd
 from tan.core import flow_d_report
-from tests.commands.fake_board import Board, parse
+from tests.commands.fake_board import Board, parse, with_new_checks
 from tests.commands.flow_d_transcripts import (
     DONE, HALTED, LOADED, is_board_read, is_halt_check, whole,
 )
@@ -109,8 +109,11 @@ class FakeJlink:
         if "savebin" in script and "loadbin" in script:  # the combined write + read-back session
             self._dump(script, self.read_back)
             ok = self.write_rc == 0 and self.read_rc == 0
+            wrote = self.write_out
+            if "J-Link>loadbin" in wrote:  # it shows the commands, so also the checks
+                wrote = with_new_checks(script, wrote)
             return flash_cmd._Outcome(
-                success=ok, stdout=whole(self.write_out + "Reading 1 byte...\n" + self.read_out),
+                success=ok, stdout=whole(wrote + "Reading 1 byte...\n" + self.read_out),
                 returncode=0 if ok else 1,
             )
         return flash_cmd._Outcome(
@@ -618,7 +621,7 @@ def test_a_combined_session_that_fails_is_an_entry_failure_with_a_hint(tmp_path,
 
 
 def test_a_failed_combined_session_says_what_landed_and_whether_the_reset_ran(tmp_path, monkeypatch):
-    done = HALTED + LOADED + "Verify successful.\n"  # the second one; the first is in LOADED
+    done = HALTED + LOADED
     fake, (rc, data, issues, _l, _s) = _readback(
         tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="Could not read memory.\n" + DONE
     )
@@ -1008,7 +1011,7 @@ def test_the_preflight_dpidr_survives_a_later_refusal(tmp_path, monkeypatch):
         "expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}"
     )
     (tmp_path / "build" / "system-manifest.yaml").write_text(
-        "schema_version: 1\nhw_info: {sku: S}\nslices:\n"
+        "schema_version: 1\nhw_info: {sku: S, silicon: 'alif:ensemble:e8'}\nslices:\n"
         "- {core_id: m55_hp, os: zephyr, output_artefact: a.bin, status: ok,\n"
         f"   flash_method: alif_mram_jlink, flash_args: {args}}}\n"
         "helper_mcus: []\nboot_order: []\n",

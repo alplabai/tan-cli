@@ -121,7 +121,9 @@ def test_the_board_s_good_write_sessions_are_good(version):
     the halt before the write."""
     text = (FIXTURES / f"jlink_flowd_write_m55_he_{version}.txt").read_text(encoding="utf-8")
     assert "****** Error: Failed to halt CPU." in text
-    verdict = _judge(text, "TAN_JLINK_STARTS=1\n", success=True, returncode=0)
+    script = SCRIPT.replace("atoc.bin 0x8057F5B0", {
+        "v974": "v974.bin 0x80310000", "v1016": "v1016.bin 0x80300000"}[version])
+    verdict = judge(script, text, "TAN_JLINK_STARTS=1\n", True, returncode=0)
     assert verdict.problem is None and verdict.reset == "sent" and not verdict.may_run
     assert verdict.facts == {
         "halted": True, "dhcsr": "0x00130003", "newDataChecks": {"passed": 1, "expected": 1},
@@ -168,6 +170,17 @@ def test_everything_else_is_unknown(stdout, stderr, kw):
     assert _judge(stdout, stderr, **kw).facts["written"] == "unknown"
 
 
+@pytest.mark.parametrize("text, success", [
+    (STOPPED_AT_HALT, True), (NOT_HALTED + END, True), (CONNECT + END, True), (HALTED + DONE, True),
+    (HALTED + DONE, False),  # after a proven halt, only the `loadbin` or a later line can fail
+    ("J-Link>h\n" + END, False),  # nothing shows that the halt failed
+])
+def test_nothing_needs_a_failure_that_j_link_shows(text, success):
+    """`--raw` has no checks of old data."""
+    verdict = _judge(text, success=success)
+    assert verdict.facts["written"] == "unknown" and (verdict.problem or not success)
+
+
 def test_a_failure_after_a_proven_halt_is_not_blamed_on_the_halt():
     verdict = _judge(HALTED + LOADED + END)
     assert verdict.problem is None and not verdict.halt_failed
@@ -192,7 +205,8 @@ def test_the_failure_lines():
 
 
 def test_a_missing_skipped_reset_line_is_recorded_and_is_no_failure():
-    text = HALTED + "J-Link>loadbin atoc.bin 0x8057F5B0, noreset\nO.K.\nVerify successful.\n" + DONE
+    text = HALTED + "".join(
+        line for line in LOADED.splitlines(True) if "Skipping reset" not in line) + DONE
     verdict = _judge(text, success=True)
     assert verdict.problem is None
     assert verdict.facts["resetSkipped"] == {"loadbins": 1, "confirmed": 0, "state": "not proven"}
@@ -204,7 +218,8 @@ def test_exit_0_without_a_good_check_of_the_new_data_is_a_problem(answer):
     verdict = _judge(
         HALTED + "Verify successful.\n" + LOADED.replace("Verify successful.\n", answer) + DONE,
         success=True, returncode=0)
-    assert verdict.problem == "J-Link confirmed only 0 of 1 new files after the write"
+    assert "J-Link confirmed only 0 of 1 new files after the write" in verdict.problem
+    assert ("`Verify failed`" in verdict.problem) is bool(answer)
     assert verdict.facts["written"] == "unknown" and not verdict.may_run
 
 
