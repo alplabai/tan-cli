@@ -5,7 +5,7 @@ import json
 import pytest
 
 from tan.core.build_plan import parse_build_plan
-from tan.core.plan_build_root import InvalidBuildRoot, build_root_value, mixed_build_root_field
+from tan.core.plan_build_root import InvalidBuildRoot, build_root_value, literal_build_root_field
 
 
 @pytest.mark.parametrize(
@@ -61,7 +61,7 @@ def _plan(args, env=None, build_root="build"):
 
 def test_mixed_plan_names_the_project_root_build_path_field():
     plan = _plan(["-DA=${BUILD_ROOT}/a.conf"], env={"K": "${PROJECT_ROOT}/build/k"})
-    assert mixed_build_root_field(plan) == "slices[0].env.K"
+    assert literal_build_root_field(plan, "/p") == "slices[0].env.K"
 
 
 @pytest.mark.parametrize(
@@ -74,10 +74,10 @@ def test_mixed_plan_names_the_project_root_build_path_field():
     ],
 )
 def test_a_non_build_root_project_path_is_not_mixed(arg):
-    assert mixed_build_root_field(_plan(["-DA=${BUILD_ROOT}/a.conf", arg])) is None
+    assert literal_build_root_field(_plan(["-DA=${BUILD_ROOT}/a.conf", arg]), "/p") is None
 
 
 def test_the_bare_build_root_component_is_mixed():
-    assert mixed_build_root_field(_plan(["-DOUT=${PROJECT_ROOT}/build"])) == (
+    assert literal_build_root_field(_plan(["-DOUT=${PROJECT_ROOT}/build"]), "/p") == (
         "slices[0].command.args[0]"
     )

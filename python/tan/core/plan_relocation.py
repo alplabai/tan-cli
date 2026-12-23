@@ -1,91 +1,31 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run a build plan somewhere other than where it was planned.
+"""Which board.yaml a build plan run away from where it was planned names.
 
-Two cases, both functions of the substituted plan:
-
-- `relocate_build_root` (tan-cli#1653): with `--build-root` away from the
-  board.yaml's directory, tan materialises the plan's generated files under
-  `<build root>/<plan buildRoot>/`, but the planner anchors the command args
-  that name them (`-DSB_CONF_FILE=...`, `-D<image>_EXTRA_CONF_FILE=...`) on
-  `${PROJECT_ROOT}/<plan buildRoot>/`. Those args are moved to the build root.
-  A bare `${PROJECT_ROOT}` (the app source dir) stays where it is.
-- `resolve_plan_board_yaml` (tan-cli#1647): a `--plan-from` file can carry a
-  relative `boardYaml` (alp-sdk emits it as given to `--input`). The post-build
-  system-manifest is projected from that path, so it must resolve to one file,
-  and to the same board.yaml `${PROJECT_ROOT}` was taken from, before anything
-  is built.
-
-Both are heuristics over a plan that does not say where its build root or its
-`boardYaml` is anchored. Follow-ups: alp-sdk#3223 (emit a `${BUILD_ROOT}` token
-and define `boardYaml`'s anchor), tan-cli#1665 (retire this heuristic once it
-lands). Since tan-cli#1664 a manifest that still cannot be written fails the
+A `--plan-from` file can carry a relative `boardYaml` (an alp-sdk before
+alp-sdk#3277 emits it as given to `--input`). The post-build system-manifest is
+projected from that path, so `resolve_plan_board_yaml` (tan-cli#1647) makes it
+one file, the same board.yaml `${PROJECT_ROOT}` was taken from, before anything
+is built. Since tan-cli#1664 a manifest that still cannot be written fails the
 build (`build.manifest-write-failed`).
+
+The plan's build-root paths are `tan.core.plan_build_root`'s.
 """
 
 from __future__ import annotations
 
 import os
 import posixpath
-import re
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import PurePosixPath, PureWindowsPath
 
-from tan.core.build_plan import BuildPlan, Slice, SliceCommand
+from tan.core.build_plan import BuildPlan
 
-__all__ = [
-    "PlanBoardYamlError",
-    "PlanBoardYamlMismatch",
-    "relocate_build_root",
-    "resolve_plan_board_yaml",
-]
+__all__ = ["PlanBoardYamlError", "PlanBoardYamlMismatch", "resolve_plan_board_yaml"]
 
 
 def _posix(path: str) -> str:
     return path.replace("\\", "/").rstrip("/")
-
-
-def _rewriter(old: str, new: str) -> Callable[[str], str]:
-    # Whole path components only: `<old>` followed by `/`, a list or arg
-    # separator (`;` `:` `,`), a quote, `>`, whitespace, or the end -- never
-    # `<old>-other` or `<old>x`.
-    pattern = re.compile(re.escape(old) + r"(?=[/;:,\"'>\s]|$)")
-    return lambda value: pattern.sub(lambda _m: new, value)
-
-
-def _move_command(cmd: SliceCommand, fix: Callable[[str], str]) -> SliceCommand:
-    cwd = fix(cmd.cwd) if cmd.cwd is not None else None
-    return replace(cmd, cwd=cwd, args=[fix(a) if isinstance(a, str) else a for a in cmd.args])
-
-
-def _move_slice(sl: Slice, fix: Callable[[str], str]) -> Slice:
-    return replace(
-        sl,
-        command=_move_command(sl.command, fix) if sl.command is not None else None,
-        post_commands=tuple(_move_command(c, fix) for c in sl.post_commands),
-        env={k: fix(v) for k, v in sl.env.items()},
-        env_append_path={k: [fix(v) for v in vs] for k, vs in sl.env_append_path.items()},
-    )
-
-
-def relocate_build_root(plan: BuildPlan, *, project_root: str, base_dir: str) -> BuildPlan:
-    """`plan` with every `<project_root>/<buildRoot>` path in a slice command,
-    post-command, `env` or `envAppendPath` value moved to
-    `<base_dir>/<buildRoot>`, where materialise writes the files. Unchanged
-    when the two roots are the same.
-
-    `configArtefacts` and `sharedArtefacts` are not touched: their `path` is
-    already relative to the build root (materialise writes it under
-    `base_dir`), and their `contents` are file bodies the planner owns. No
-    alp-sdk plan names `${PROJECT_ROOT}/<buildRoot>` inside one (every example
-    `board.yaml` scanned: only command args do)."""
-    project = _posix(project_root)
-    base = _posix(base_dir)
-    if project == base:
-        return plan
-    build_root = posixpath.normpath(_posix(plan.build_root))
-    fix = _rewriter(f"{project}/{build_root}", f"{base}/{build_root}")
-    return replace(plan, slices=[_move_slice(sl, fix) for sl in plan.slices])
 
 
 class PlanBoardYamlError(Exception):
