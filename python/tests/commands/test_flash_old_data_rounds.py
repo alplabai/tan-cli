@@ -19,7 +19,7 @@ from tests.commands.fake_board import SECTOR, Board
 from tests.commands.flow_d_transcripts import STOPPED_AT_HALT, is_halt_check
 from tests.commands.test_flash_old_records import FF, _erased_board, _interrupted, _rerun, _save
 from tests.commands.test_flash_sector_guard import (
-    APP_AT, ATOC_SECTOR, C_SERIAL, ON_C, JLink, _change_before, _codes, _flash, _issue, _jlink,
+    APP_AT, ATOC_SECTOR, C_SERIAL, ON_C, JLink, Says, _change_before, _codes, _flash, _issue, _jlink,
     _message, _records, _store,
 )
 from tests.commands.test_flash_sector_guard_faults import _asleep
@@ -84,6 +84,24 @@ def test_no_hint_about_a_folder_that_the_user_has_just_answered(tmp_path, monkey
     _fake, out = _rerun(tmp_path, monkeypatch, board, answer, fake=fake)
     assert out[0] == 0 and _records()[0].state == "kept"
     assert _codes(out) == ["flash.readback-fresh-unconfirmed"]
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_no_hint_about_an_older_folder_whose_data_was_just_put_back(tmp_path, monkeypatch, same):
+    """A flash and a `restore` are interrupted, and then the program sleeps after a good one."""
+    board, _data = _interrupted(tmp_path, monkeypatch)
+    if not same:  # a program has saved another setting since then
+        board.sectors[ATOC_SECTOR] = bytearray(b"\x42" * SECTOR)
+    _interrupted(
+        tmp_path, monkeypatch, board=board, probe={**ON_C, "old_data": Says("restore")})
+    first, second = _records()
+    fake = JLink(monkeypatch, board=board, after=_asleep)
+    _fake, out = _rerun(tmp_path, monkeypatch, board, "restore", fake=fake)
+    assert out[0] == 0 and [r.state for r in _records()] == ["kept", "kept", "open"]
+    assert [r["path"] for r in _jlink(out)["oldData"]["restoredFrom"]] == [str(second.path)]
+    reasons = {r["path"]: r["reason"] for r in _jlink(out)["closedBackups"]}
+    assert reasons[str(first.path)] == ("superseded" if same else "not-seen")
+    assert ("flash.backup-closed" in _codes(out)) is not same
 
 
 def test_no_hint_about_a_good_write_whose_program_slept(tmp_path, monkeypatch):

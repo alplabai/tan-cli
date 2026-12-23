@@ -106,6 +106,8 @@ class OldRecords:
         self.said: dict[Path, str] = {}
         #: The partly covered sectors, as the board had them before the write.
         self.read: Mapping[int, bytes] = {}
+        #: The same sectors with the lost data in them, when this run puts it back.
+        self.put_back: Mapping[int, bytes] = {}
 
     # ── before J-Link starts ────────────────────────────────────────────────
 
@@ -201,7 +203,7 @@ class OldRecords:
     def fill(self, old: Mapping[int, bytes], regions: Sequence[Region]) -> dict[int, bytes]:
         """`old` is what the board has in the partly covered sectors. Returns what to write around
         the images: `old`, with the lost data in it when the user wants that."""
-        self.read, self.said = old, dict(self.first_said)
+        self.read, self.put_back, self.said = old, {}, dict(self.first_said)
         for key in ("missing", "restored", "restoredFrom", "checked"):  # of a first try
             self.block.get("oldData", {}).pop(key, None)
         self.show()  # the ID of the chip is known now
@@ -227,7 +229,8 @@ class OldRecords:
             return dict(old)
         self.block["oldData"]["restoredFrom"] = [
             s.row() for s in _saved([m.record for m in lost])]
-        return {base: rerun.fill(base, data, found[base]) for base, data in old.items()}
+        self.put_back = {base: rerun.fill(base, data, found[base]) for base, data in old.items()}
+        return dict(self.put_back)
 
     def _answer_for(self, lost: Sequence[rerun.Missing], newer: bool) -> str:
         """The answer about J-Link counts when its question named all the records of `lost`, but it
@@ -280,6 +283,10 @@ class OldRecords:
                 if record.write_good and boards and rerun.find_missing(
                         base, boards[0], regions, [record]):
                     why = questions.CHANGED_LATER
+            if why == questions.NOT_SEEN and all(
+                    state == backup.DONE or base in self.put_back and rerun.is_there(
+                        record, base, self.put_back[base]) for base, state in states.items()):
+                why = questions.SUPERSEDED  # this run has just written the same data
             if said == KEEP:
                 why = questions.ANSWERED
             if states or not record.sectors:  # without sectors: that write only may be incomplete
