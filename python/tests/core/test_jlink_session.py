@@ -240,18 +240,37 @@ def test_a_stopped_j_link_may_have_reset_the_board():
 def test_a_hang_names_the_version_and_the_next_step():
     banner = "SEGGER J-Link Commander V9.74 (Compiled x)\n"
     assert _result(Kind.RAM_LOAD, Outcome.HUNG, banner).message() == (
-        "J-Link V9.74 hung and tan stopped it after 75 s. It is not proven that it never reached "
-        "the board. The board may have been reset. Run `tan reset`, then run the command again, "
-        "and update the J-Link software.")
+        "J-Link V9.74 showed no sign of the board within 75 s, so tan stopped it. It is not proven "
+        "that it never reached the board. The board may have been reset. Run `tan reset`, then run "
+        "the command again, and update the J-Link software.")
     assert _result(Kind.RAM_LOAD, HUNG_BEFORE, banner, tries=2).message() == (
         "J-Link V9.74 hung before it reached the board on each of 2 tries and tan stopped it after "
         "75 s. The board may have been reset. Run the command again, and update the J-Link "
         "software.")
-    assert _result(Kind.READ, Outcome.HUNG).message().startswith("The J-Link program hung and tan")
+    unknown = _result(Kind.READ, Outcome.HUNG).message()
+    assert unknown.startswith("The J-Link program showed no sign of the board within 75 s, so tan")
+    assert "update" not in unknown
     unsure = _result(Kind.READ, Outcome.HUNG, banner, certain=False).message()
     assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure
     left = _result(Kind.READ, Outcome.HUNG, banner, stopped=False).message()
     assert "End the J-Link process" in left and js.MAY_BE_RESET in left
+    for text in (unknown, unsure, left):  # only the proven case is called a hang
+        assert "hung" not in text and "showed no sign of the board" in text
+
+
+@pytest.mark.parametrize("version,update", [("9.40", True), ("9.74", True), ("9.75", False),
+                                            ("10.16", False)])
+def test_only_a_version_that_may_hang_gets_the_advice_to_update(version, update):
+    """The hangs on record are of V9.74."""
+    banner = f"SEGGER J-Link Commander V{version} (Compiled x)\n"
+    for outcome in (Outcome.HUNG, HUNG_BEFORE):
+        text = _result(Kind.READ, outcome, banner).message()
+        assert f"J-Link V{version} " in text and ("update the J-Link" in text) is update
+    rows = (js.Attempt("read", Kind.READ, 1, HUNG_BEFORE, -1),
+            js.Attempt("read", Kind.READ, 2, Outcome.OK, 0))
+    seen = (jo.read(banner), jo.read(CONNECTED_BANNER))
+    note = js.retries(js.SessionResult(Kind.READ, Outcome.OK, None, rows, None, seen))
+    assert f"J-Link V{version} hung" in note and ("update the J-Link" in note) is update
 
 
 def test_a_windows_crash_is_named_in_hex():

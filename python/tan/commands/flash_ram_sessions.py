@@ -23,7 +23,9 @@ from tan.core.jlink_crash import (
     crash_stage,
     last_attempt_crashed,
 )
-from tan.core.jlink_output import JlinkFacts, session_problem, version_text
+from tan.core.jlink_output import (
+    JlinkFacts, may_hang, printed_version, session_problem, version_text,
+)
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.ram_load_check import reset_fallbacks
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
@@ -317,7 +319,9 @@ def retried_warning(entry_id: str, report: dict[str, Any]) -> str | None:
             f"J-Link{f' {version}' if version else ''} hung in "
             f"{', '.join(sorted({r['session'] for r in hung}))} before it reached the board, so "
             "the failed attempt loaded and read nothing; tan stopped it, so the board may have "
-            "been reset; update the J-Link software"
+            "been reset"
+            + ("; update the J-Link software"
+               if may_hang(printed_version(f"DLL version {version}")) else "")
         )
     return (
         f"{entry_id}: the {', '.join(retried)} session failed and passed on a retry "

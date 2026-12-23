@@ -24,7 +24,9 @@ from tan.core.jlink_crash import (
     BEFORE_TARGET, WRAPPER_ALL_CRASHED, crash_stage, last_attempt_crashed, status_text,
     touched_no_target,
 )
-from tan.core.jlink_output import JlinkFacts, commands, read, version_advice, version_text
+from tan.core.jlink_output import (
+    JlinkFacts, commands, may_hang, read, version_advice, version_text,
+)
 from tan.core.jlink_probe import HANDSHAKE_PREFIX, parse_handshakes
 from tan.core.probe_plan import dpidr_state
 from tan.core.probe_regs import NO_TARGET_OUTPUT
@@ -565,18 +567,23 @@ def _timed_out(result: SessionResult) -> str:
 
 
 def _hung(result: SessionResult) -> str:
-    """`J-Link V9.74 hung ...`; both hangs on record are of that version."""
-    version = result.facts.version
+    """`J-Link V9.74 hung ...` only with the proof, else what tan has seen."""
+    version, limit = result.facts.version, f"{result.limit_s:.0f} s"
     name = "The J-Link program" if version is None else f"J-Link {version_text(version)}"
-    if not result.stopped:
-        return _with_reset(f"{name} hung and {_survivor(result)}", result)
-    ended = "tan stopped it" if result.certain else _MAY_RUN
     proven = result.outcome is Outcome.HUNG_BEFORE_TARGET
-    where, doubt, first = (" before it reached the board", "", "Run") if proven else (
-        "", " It is not proven that it never reached the board.", "Run `tan reset`, then run")
-    text = f"{name} hung{where}{_tries(result)} and {ended} after {result.limit_s:.0f} s.{doubt}"
-    return (f"{_with_reset(text, result)} {first} the command again, and update the J-Link "
-            "software.")
+    said = f"{name} {_HOW[result.outcome]}{'' if proven else f' within {limit}'}"
+    if not result.stopped:
+        return _with_reset(f"{said} and {_survivor(result)}", result)
+    if proven:
+        ended = "tan stopped it" if result.certain else _MAY_RUN
+        text, first = f"{said}{_tries(result)} and {ended} after {limit}.", "Run"
+    else:
+        ended = "so tan stopped it" if result.certain else f"and {_MAY_RUN}"
+        text = (f"{said}{_tries(result)}, {ended}. It is not proven that it never reached the "
+                "board.")
+        first = "Run `tan reset`, then run"
+    update = ", and update the J-Link software" if may_hang(version) else ""
+    return f"{_with_reset(text, result)} {first} the command again{update}."
 
 
 def no_power(facts: JlinkFacts) -> str:
@@ -685,7 +692,8 @@ def explain(cause: Cause, result: SessionResult) -> str:
 
 
 _HOW = {Outcome.TIMED_OUT: "timed out", Outcome.PROBE_LOST: "lost the probe",
-        Outcome.PROBE_NOT_OPENED: "could not open the probe", Outcome.HUNG: "hung",
+        Outcome.PROBE_NOT_OPENED: "could not open the probe",
+        Outcome.HUNG: "showed no sign of the board",
         Outcome.HUNG_BEFORE_TARGET: "hung before it reached the board"}
 CHECK_BEFORE = "probe check before "
 
@@ -749,8 +757,11 @@ def retries(result: SessionResult) -> str | None:
     if not notes:
         return None
     version = next((f.version for f in result.seen if f.version is not None), None)
-    if version is not None and any(t.outcome in _HANGS for t in result.attempts):
-        notes.append(f"J-Link {version_text(version)} hung, so update the J-Link software")
+    hangs = {t.outcome for t in result.attempts} & _HANGS
+    if version is not None and hangs:
+        how = "hung" if Outcome.HUNG_BEFORE_TARGET in hangs else _HOW[Outcome.HUNG]
+        notes.append(f"J-Link {version_text(version)} {how}"
+                     f"{', so update the J-Link software' if may_hang(version) else ''}")
     if result.seen and result.seen[0] is not result.facts and not result.seen[0].reached_target:
         notes.append(f"in the first try {NO_TARGET_OUTPUT}")
     return "; ".join(notes)

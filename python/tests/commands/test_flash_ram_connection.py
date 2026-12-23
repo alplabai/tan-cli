@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 
 from tan.commands import flash_ram, jlink_runner
+from tan.commands.flash_ram_sessions import retried_warning
 from tan.commands.jlink_process import Spawned
 from tan.core import ram_run
 from tests.commands.test_flash_ram import (
@@ -181,6 +182,9 @@ def test_a_hang_before_the_target_is_repeated_and_told(tmp_path, monkeypatch, ki
     assert (f"J-Link V9.74 hung in {session} before it reached the board, so the failed attempt "
             "loaded and read nothing; tan stopped it, so the board may have been reset; update the "
             "J-Link software") in note.message
+    jlink["preTargetHangRetries"][0]["jlinkVersion"] = "V10.16"  # no hang of it is on record
+    text = retried_warning("ram_run", data["entries"][0])
+    assert "J-Link V10.16 hung in" in text and "update the J-Link" not in text
 
 
 def test_a_load_ended_early_says_to_reset_the_board(tmp_path, monkeypatch):
