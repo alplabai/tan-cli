@@ -14,7 +14,7 @@ from tests.commands.flow_d_transcripts import (
     DONE, HALTED, LOADED, NOT_HALTED, RESET, STOPPED_AT_HALT, is_halt_check,
 )
 from tests.commands.test_flash_command import _flow_d_run
-from tests.commands.test_flash_flow_d_report import _codes, _run
+from tests.commands.test_flash_flow_d_report import A, C, FakeJlink, _codes, _probes, _run
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 ASK = (
@@ -551,6 +551,78 @@ def test_a_boot_check_without_an_end_is_said_on_the_last_entry_too(tmp_path, mon
         assert not any("savebin" in s and "loadbin" not in s for s in jlink.scripts)
     else:
         assert "freshReadback" not in entry["jlink"]
+
+
+NO_HALT_AFTER = {"write_out": HALTED + LOADED + RESET + "****** Error: Failed to halt CPU.\n"}
+NO_LISTING = _O(success=False, stderr="no USB access", returncode=1)
+
+
+def _listing_fails(monkeypatch, nth, outcome):
+    """The `nth` probe listing after the first write gives `outcome`."""
+    real, seen = FakeJlink._spawn, []
+
+    def spawn(self, argv, script, *a, **k):
+        listing = "ShowEmuList" in script
+        if "loadbin" in script or (listing and seen):
+            seen.append(script)
+        done = real(self, argv, script, *a, **k)
+        return outcome if listing and len(seen) == nth + 1 else done
+
+    monkeypatch.setattr(FakeJlink, "_spawn", spawn)
+    return {**_probes(A, C), "probe_usb_path": "3-4.3"}
+
+
+def _reset_note(out):
+    return [i.message for i in out[2] if i.code == "flash.jlink-reset-unconfirmed"]
+
+
+def test_a_time_limit_in_the_listing_before_the_new_session(tmp_path, monkeypatch):
+    probes = _listing_fails(monkeypatch, 1, _timed_out(""))
+    jlink, out = _run(
+        tmp_path, monkeypatch, {"emulators": ["000999000001"]}, readback=True, **probes)
+    fresh = _entry(out)["jlink"]["freshReadback"]
+    assert not any("savebin" in s and "loadbin" not in s for s in jlink.scripts)
+    assert _fresh(out) == [("info", "m55_hp: " + GOOD_BUT.format("read-back"))]
+    assert fresh["state"] == "unreachable" and "listing did not complete" in fresh["reason"]
+
+
+def test_no_power_cycle_while_the_new_session_may_still_run(tmp_path, monkeypatch):
+    _jlink, out = _run(
+        tmp_path, monkeypatch, {**NO_HALT_AFTER, "fresh_end": False}, readback=True)
+    assert _fresh(out) == [("info", "m55_hp: " + GOOD_BUT.format("read-back"))]
+    assert len(_reset_note(out)) == 1 and _reset_note(out)[0].endswith("the new app it booted.")
+    assert "power-cycle" not in " ".join(out[3])
+
+
+def test_no_reset_advice_while_the_new_session_may_still_run(tmp_path, monkeypatch):
+    _jlink, out = _run(tmp_path, monkeypatch, {"fresh_end": False}, readback=True, no_reset=True)
+    assert "power-cycle when ready" not in _entry(out)["jlink"]["resetNote"]
+
+
+def test_a_refused_boot_check_is_reported_and_does_not_stop_the_run(tmp_path, monkeypatch):
+    _two_slices(monkeypatch)
+    probes = _listing_fails(monkeypatch, 1, NO_LISTING)
+    jlink, out = _run(
+        tmp_path, monkeypatch, {**NO_HALT_AFTER, "emulators": ["000999000001"]}, **probes)
+    check = _entry(out)["jlink"]["bootProbe"]
+    assert out[0] == 0 and [e["status"] for e in out[1]["entries"]] == ["ok", "ok"]
+    assert check["performed"] is False and check["ended"] is True
+    assert "(rc 1: no USB access)" in check["reason"]
+    note = _reset_note(out)[0]
+    assert f"; the boot check did not run: {check['reason']} If the console shows" in note
+    assert "may still be running" not in note and "no witness" not in note
+    assert _entry(out)["jlink"]["reset"] == "unconfirmed"
+
+
+def test_a_time_limit_in_the_listing_before_the_boot_check_stops_the_run(tmp_path, monkeypatch):
+    _two_slices(monkeypatch)
+    probes = _listing_fails(monkeypatch, 1, _timed_out(""))
+    _jlink, out = _run(
+        tmp_path, monkeypatch, {**NO_HALT_AFTER, "emulators": ["000999000001"]}, **probes)
+    check = _entry(out)["jlink"]["bootProbe"]
+    assert check["performed"] is False and check["ended"] is False
+    assert _reset_note(out) == ["m55_he: " + GOOD_BUT.format("boot check")]
+    assert _entry(out, 1)["status"] == "skipped"
 
 
 @pytest.mark.parametrize("n, address", [(0, "0x80010000"), (1, "0x8057F5B0")])

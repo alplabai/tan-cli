@@ -4139,6 +4139,11 @@ def _flow_d_confirm_boot(
     probe_ended = _now()
     from tan.commands.flash_write_guard import ended
 
+    if probe_guard is not None and probe_guard.tripped:  # the session was not started
+        block["bootProbe"] = {  # `ended`: false when the listing ran into the time limit
+            "performed": False, "dhcsr": None, "ended": not ctx.stopped_by, "trouble": [],
+            "reason": probe_guard.tripped}
+        return False
     done = ended(probe, ctx, entry_id, STOP_CHECK)
     text = f"{probe.stdout}\n{probe.stderr}"
     saved = _save_session_log(ctx, entry_id, "bootprobe", script, probe)
@@ -4274,12 +4279,12 @@ def _flow_d_fresh_confirm(
     elif failure[0] == "flash.readback-mismatch":
         info.update(state="differs", message=new_session_differs(
             _other_data_at(scratch["readback"]["regions"]), ctx.no_reset))
-        if ctx.no_reset:  # the note of a good write advises a reset
-            block["resetNote"] = no_reset_note(False)
     else:
         info.update(
             state="unreachable", reason=scratch.get("readback", {}).get("reason") or failure[1],
-            message=failure[1] if ctx.stopped_by else new_session_unreadable())  # no end, or no read
+            message=readback_unfinished() if ctx.stopped_by else new_session_unreadable())
+    if ctx.no_reset and (ctx.stopped_by or info["state"] == "differs"):
+        block["resetNote"] = no_reset_note(False)  # the note of a good write advises a reset
     block["freshReadback"] = info
 
 
@@ -5260,22 +5265,26 @@ def _run(
             jlink = entry.extra.get("jlink", {})
             running = jlink.get("coreRunning")
             differs = jlink.get("freshReadback", {}).get("state") == "differs"
+            check = jlink.get("bootProbe", {})
             message = (
                 f"{entry.id}: "
                 + (RESET_NOT_SEEN if entry.method == FLOW_D_METHOD else "J-Link reported a failed reset")
                 + f" ({', '.join(entry.extra.get('jlink', {}).get('resetFailures', ()))}); "
                 + (
+                    f"the boot check did not run: {check['reason']} "
+                    if check.get("performed") is False else
                     "core running, reset not proven: a read-only DHCSR/PCSR check shows a running "
                     "core but not a reset since the write -- it may be the old image. "
                     if running else
                     "no witness: the halt failed and the read-only DHCSR/PCSR check read nothing "
                     "that confirms the reset (the target may be in low power). "
                 )
-                # tan-cli#1712: no power cycle while the chip may not hold the data.
-                + ("If the console shows the new app it booted." if differs else
+                # tan-cli#1712: no power cycle while the chip may not hold the data, or while a
+                # J-Link session may still run.
+                + ("If the console shows the new app it booted." if differs or ctx.stopped_by else
                    "If the console shows the new app it booted; otherwise power-cycle the board.")
             )
-            if jlink.get("bootProbe", {}).get("ended") is False:
+            if check.get("ended") is False:
                 message = f"{entry.id}: {boot_check_unfinished()}"
             text_lines.append(message)
             issues.append(Issue(
