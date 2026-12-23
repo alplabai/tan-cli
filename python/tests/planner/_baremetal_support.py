@@ -163,9 +163,9 @@ def base_dir(tmp_path) -> Path:
     the baremetal helpers anchor every relative path on (issue #596).
 
     Resolved, so the `${PROJECT_ROOT}` tokenisation `_tokenize` performs
-    against it matches the resolved paths `_resolve_app_path` /
-    `_baremetal_output_dir` hand it. Carries a `src/` because that is what a
-    baremetal slice's `app: ./src` points at.
+    against it matches the resolved paths `_resolve_app_path` hands it.
+    Carries a `src/` because that is what a baremetal slice's `app: ./src`
+    points at.
     """
     project_dir = (tmp_path / "project").resolve()
     (project_dir / "src").mkdir(parents=True)
@@ -215,9 +215,8 @@ def baremetal_project(
     `bind_planner_sdk_root` documents, arriving by the other door.
 
     `build_dir` is RELATIVE on purpose: it is the shape a real plan carries,
-    and it is what makes `_baremetal_output_dir` /
-    `_baremetal_project_include_arg`'s `base_dir` anchoring (issue #596)
-    observable at all -- an absolute one would pass whether they anchored on
+    and it is what makes `_tokenize_generated`'s anchoring (issue #596)
+    observable at all -- an absolute one would pass whether it anchored on
     `base_dir` or on `Path.cwd()`.
     """
     from tan.planner.models import BoardProject

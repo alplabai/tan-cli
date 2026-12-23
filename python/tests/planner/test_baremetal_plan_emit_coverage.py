@@ -337,7 +337,9 @@ def test_a_baremetal_slice_reaches_the_plan_with_configure_then_build(base_dir):
     `-DCMAKE_PROJECT_INCLUDE=` points at. Splitting them would let the four
     drift apart while each assertion stayed green.
     """
-    build_dir = (base_dir / "build" / "m55_he-baremetal").as_posix()
+    # Relative although `_emit_one_slice` gives an absolute build root
+    # (alp-sdk#3223).
+    build_dir = "build/m55_he-baremetal"
     project, _ = baremetal_project(base_dir, board_name="E1M-EVK",
                                    toolchain="arm-zephyr-eabi")
     emitted = _emit_one_slice(project, base_dir)
@@ -351,13 +353,13 @@ def test_a_baremetal_slice_reaches_the_plan_with_configure_then_build(base_dir):
             "--no-warn-unused-cli",
             "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
             "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$<1:"
-            "${PROJECT_ROOT}/build/m55_he-baremetal/output>",
+            "${BUILD_ROOT}/m55_he-baremetal/output>",
             "-DALP_SOM_SKU=E1M-AEN801",
             "-DALP_SOM_FAMILY=aen",
             "-DALP_CORE_ID=m55_he",
             "-DALP_TOOLCHAIN=arm-zephyr-eabi",
             "-DCMAKE_PROJECT_INCLUDE="
-            "${PROJECT_ROOT}/build/m55_he-baremetal/alp-baremetal.cmake",
+            "${BUILD_ROOT}/m55_he-baremetal/alp-baremetal.cmake",
         ],
         "cwd": build_dir,
     }

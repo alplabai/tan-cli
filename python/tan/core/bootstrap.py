@@ -994,17 +994,19 @@ def fallback_facts(min_python: tuple[int, int]) -> BootstrapFacts:
             command=None,
         ),
         manual_install_windows=(
-            "The Zephyr SDK (`west sdk install`) is a separate, manual, one-time "
-            "install on native Windows -- not auto-installed by bootstrap.ps1. It is "
-            "the one every Zephyr-on-M customer needs: it provides the "
-            "`arm-zephyr-eabi` cross toolchain the real-silicon build (`west build` / "
-            "`west flash`) actually uses. Run it from your west workspace's top-level "
-            "directory -- the alp-sdk checkout's parent directory -- after this script "
-            "completes.",
-            "7-Zip must already be on PATH before running `west sdk install` on native "
-            "Windows: west delegates .7z extraction to patoolib, which shells out to "
-            "an external 7z/7za/7zr/7zz/7zzs/unar binary and has no pure-Python "
-            "fallback.",
+            "The Zephyr SDK provides the `arm-zephyr-eabi` cross toolchain every "
+            "real-silicon build uses. `tan bootstrap` installs it; skip this step if "
+            "you ran that and it did not report skipping the toolchain. bootstrap.ps1 "
+            "does not install it. After bootstrap.ps1, go to your west workspace's "
+            "top-level directory (the alp-sdk checkout's parent directory), activate "
+            "the workspace venv with `.venv\\Scripts\\Activate.ps1` because `west` "
+            "lives there, and run `west sdk install --gnu-toolchains arm-zephyr-eabi "
+            "--no-hosttools --install-dir \"$PWD/zephyr-sdk\"`; see "
+            "docs/getting-started.md section 1.",
+            "7-Zip must already be on PATH before either install on native Windows. "
+            "`west sdk install` delegates .7z extraction to patoolib, which shells out "
+            "to an external 7z/7za/7zr/7zz/7zzs/unar binary and has no pure-Python "
+            "fallback; `tan bootstrap` needs one of the same binaries except unar.",
             "The Zephyr SDK's native-Windows hosttools bundle ships neither `dtc` nor "
             "`gperf` (verified: `hosttools_windows-x86_64.7z`, sdk-ng v1.0.1, "
             "sha256-checked against upstream's own sha256.sum -- 1486 entries via "
@@ -1036,18 +1038,18 @@ def fallback_facts(min_python: tuple[int, int]) -> BootstrapFacts:
         # The refresh removed the conflict at its source; nothing here is
         # exempt from the field-for-field check any more.
         manual_install_posix=(
-            "The Zephyr SDK (`west sdk install`) is a separate, manual, one-time install on "
-            "Linux/macOS -- not auto-installed by bootstrap.sh. It is the one every Zephyr-on-M "
-            "customer on Linux or Apple Silicon macOS needs (Intel Mac excepted -- see below): it "
-            "provides the `arm-zephyr-eabi` cross toolchain the real-silicon build (`west build` / "
-            "`west flash`) actually uses. Run it from your west workspace's "
-            "top-level directory -- the alp-sdk checkout's parent directory -- after this script "
-            "completes, e.g. `west sdk install --gnu-toolchains arm-zephyr-eabi --no-hosttools "
-            "--install-dir \"$PWD/zephyr-sdk\"`; see docs/getting-started.md for the full one-liner "
-            "and select the checkout with `tan build --sdk-root <path>` or `.alp/sdk-path`. On an "
-            "Intel Mac this command has no target to install: the pinned SDK ships `macos-aarch64` "
-            "only (no `macos-x86_64`), so real-silicon Zephyr builds need a Linux host instead -- "
-            "`native_sim` and this bootstrap step are unaffected.",
+            "The Zephyr SDK provides the `arm-zephyr-eabi` cross toolchain every real-silicon "
+            "build uses. `tan bootstrap` installs it; skip this step if you ran that and it did "
+            "not report skipping the toolchain. bootstrap.sh does not install it. After "
+            "bootstrap.sh, go to your west workspace's top-level directory (the alp-sdk "
+            "checkout's parent directory), activate the workspace venv with `source "
+            ".venv/bin/activate` because `west` lives there, and run `west sdk install "
+            "--gnu-toolchains arm-zephyr-eabi --no-hosttools --install-dir \"$PWD/zephyr-sdk\"`; "
+            "see docs/getting-started.md section 1. Select the checkout with `tan build "
+            "--sdk-root <path>` or `.alp/sdk-path`. On an Intel Mac there is no Zephyr SDK to "
+            "install: the pinned SDK ships `macos-aarch64` only (no `macos-x86_64`), so "
+            "real-silicon Zephyr builds need a Linux host instead -- `native_sim` and this "
+            "bootstrap step are unaffected.",
             "The Arm GNU Toolchain (`arm-none-eabi-gcc`) is a SEPARATE manual install, needed by "
             "three opt-in paths -- rebuilding the GD32 bridge firmware (custom-carrier bring-up or"
             " bridge recovery), building the CC3501E bridge firmware's silicon-free stub target "
