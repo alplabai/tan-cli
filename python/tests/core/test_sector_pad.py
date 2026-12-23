@@ -7,12 +7,11 @@ import pytest
 from tan.core.flow_d_report import SECTOR_BYTES as S
 from tan.core.flow_d_report import SectorOverlapError
 from tan.core.sector_pad import (
-    DIFFERENT, LOOKS_ERASED, SAME, Difference, Region, SectorPadError, build_sector_image,
-    compare_sectors, edge_sectors, judge_saved_sector, whole_sectors,
+    Difference, Region, SectorPadError, build_sector_image, compare_sectors, edge_sectors,
+    whole_sectors,
 )
 
 BASE = 0x80000000
-MRAM = (BASE, 5767168)
 END = BASE + 5767168
 OLD = bytes(i % 251 for i in range(S))  # no 0xFF anywhere
 
@@ -41,26 +40,18 @@ def _r(address, size, name="app"):
     ],
 )
 def test_only_partly_covered_sectors_are_edges(address, size, edges):
-    assert edge_sectors([_r(address, size)], MRAM) == edges
+    assert edge_sectors([_r(address, size)]) == edges
 
 
 def test_the_edges_of_several_images_are_sorted_and_adjacent_sectors_are_allowed():
     assert edge_sectors([_r(BASE + S, 5, "b"), _r(BASE, 5, "a")]) == [BASE, BASE + S]
-    assert edge_sectors([]) == edge_sectors([], MRAM) == []
+    assert edge_sectors([]) == []
 
 
 def test_images_in_one_sector_are_refused_with_the_existing_code():
     with pytest.raises(SectorOverlapError, match="the a write and the b write share") as err:
         edge_sectors([_r(BASE, 16, "a"), _r(BASE + 0x2000, 16, "b")])
     assert err.value.code == "flash.write-sector-overlap"
-
-
-@pytest.mark.parametrize("address", [END - 1, END, BASE - 1])
-def test_a_known_mram_size_is_an_extra_check(address):
-    region = _r(address, 2)
-    with pytest.raises(SectorPadError, match="outside MRAM"):
-        edge_sectors([region], MRAM)
-    assert edge_sectors([region])  # an unknown size does not refuse
 
 
 @pytest.mark.parametrize("address, size", [(BASE, 0), (-1, 4), (0xFFFFFFFF, 2)])
@@ -114,7 +105,7 @@ def test_an_image_of_another_length_than_planned_is_refused():
         build_sector_image(_r(BASE, 4), b"\x00" * 3, {BASE: OLD})
 
 
-# ── after the write, and at a later run ─────────────────────────────────────
+# ── after the write ─────────────────────────────────────────────────────────
 # The image covers 0x108..0x20C, so both ends lie inside a 16-byte block.
 
 IMAGE = _r(BASE + 0x108, 0x104)
@@ -128,22 +119,20 @@ def _with(data, *changes):
     return bytes(out)
 
 
-#: (changes on the board, erased, other, rerun result)
+#: (changes on the board, erased, other)
 PADDING_ROWS = {
-    "nothing": ([], (0, None), (0, None), SAME),
-    "one aligned block": ([(0x40, FF * 16)], (16, 0x40), (0, None), LOOKS_ERASED),
-    "16 bytes across two blocks": ([(0x48, FF * 16)], (0, None), (16, 0x48), DIFFERENT),
-    "15 bytes of a block": ([(0x40, FF * 15)], (0, None), (15, 0x40), DIFFERENT),
-    "short piece before the image": ([(0x100, FF * 8)], (8, 0x100), (0, None), LOOKS_ERASED),
-    "short piece after the image": ([(0x20C, FF * 4)], (4, 0x20C), (0, None), LOOKS_ERASED),
-    "part of a short piece": ([(0x20C, FF * 3)], (0, None), (3, 0x20C), DIFFERENT),
-    "zeros": ([(0x40, b"\0" * 16)], (0, None), (16, 0x40), DIFFERENT),
-    "one other byte": ([(0x3000, b"\xfe")], (0, None), (1, 0x3000), DIFFERENT),
+    "nothing": ([], (0, None), (0, None)),
+    "one aligned block": ([(0x40, FF * 16)], (16, 0x40), (0, None)),
+    "16 bytes across two blocks": ([(0x48, FF * 16)], (0, None), (16, 0x48)),
+    "15 bytes of a block": ([(0x40, FF * 15)], (0, None), (15, 0x40)),
+    "short piece before the image": ([(0x100, FF * 8)], (8, 0x100), (0, None)),
+    "short piece after the image": ([(0x20C, FF * 4)], (4, 0x20C), (0, None)),
+    "part of a short piece": ([(0x20C, FF * 3)], (0, None), (3, 0x20C)),
+    "zeros": ([(0x40, b"\0" * 16)], (0, None), (16, 0x40)),
+    "one other byte": ([(0x3000, b"\xfe")], (0, None), (1, 0x3000)),
     "erased and other": (
-        [(0x20, b"\xfe"), (0x40, FF * 32), (0x3FF0, FF * 16)], (48, 0x40), (1, 0x20), LOOKS_ERASED,
-    ),
-    "all of it": ([(0, FF * 0x108), (0x20C, FF * (S - 0x20C))], (S - 0x104, 0), (0, None),
-                  LOOKS_ERASED),
+        [(0x20, b"\xfe"), (0x40, FF * 32), (0x3FF0, FF * 16)], (48, 0x40), (1, 0x20)),
+    "all of it": ([(0, FF * 0x108), (0x20C, FF * (S - 0x20C))], (S - 0x104, 0), (0, None)),
 }
 
 
@@ -153,13 +142,12 @@ def _diff(row):
 
 
 @pytest.mark.parametrize("row", PADDING_ROWS.values(), ids=PADDING_ROWS.keys())
-def test_padding_after_a_write_and_at_a_later_run(row):
-    changes, erased, other, later = row
+def test_padding_after_a_write(row):
+    changes, erased, other = row
     planned = build_sector_image(IMAGE, b"\x22" * IMAGE.size, {BASE: OLD})
     result = compare_sectors(planned, _with(planned.data, *changes))
     assert (result.image, result.erased, result.other) == (Difference(), _diff(erased), _diff(other))
     assert result.ok is (erased[0] == 0)
-    assert judge_saved_sector(BASE, OLD, _with(OLD, *changes), IMAGE) == later
 
 
 def test_a_changed_image_byte_fails_the_compare_even_when_it_is_0xff():
@@ -177,11 +165,11 @@ def test_image_and_padding_of_one_block_are_reported_apart():
     assert result.image == Difference(8, BASE + 0x108)
 
 
-def test_padding_that_was_already_erased_is_not_newly_erased():
-    old = _with(OLD, (0x40, FF * 16))
-    assert judge_saved_sector(BASE, old, old, IMAGE) == SAME
-    almost = _with(OLD, (0x40, FF * 15))  # one byte of real data was left in the block
-    assert judge_saved_sector(BASE, almost, old, IMAGE) == LOOKS_ERASED
+@pytest.mark.parametrize("erased, ok", [(16, True), (15, False)])  # 15: one real byte was left
+def test_padding_that_was_already_erased_is_not_newly_erased(erased, ok):
+    old = _with(OLD, (0x40, FF * erased))
+    planned = build_sector_image(IMAGE, b"\x22" * IMAGE.size, {BASE: old})
+    assert compare_sectors(planned, _with(planned.data, (0x40, FF * 16))).ok is ok
 
 
 def test_the_changes_of_head_and_tail_sectors_are_added_up():
@@ -193,24 +181,7 @@ def test_the_changes_of_head_and_tail_sectors_are_added_up():
     assert result.other == Difference(1, BASE + 3 * S - 1)
 
 
-def test_a_later_run_judges_only_padding():
-    changed = _with(OLD, (0x108, FF * 0x104))
-    assert judge_saved_sector(BASE, OLD, changed, IMAGE) == SAME
-
-
-@pytest.mark.parametrize("sector", [0, 2])
-def test_a_later_run_judges_each_edge_of_a_long_image(sector):
-    region = _r(BASE + 0x20, 2 * S)
-    address = BASE + sector * S
-    # Offset 0 is padding only in the head sector, the last block only in the tail sector.
-    head = judge_saved_sector(address, OLD, _with(OLD, (0, FF * 16)), region)
-    tail = judge_saved_sector(address, OLD, _with(OLD, (S - 16, FF * 16)), region)
-    assert (head, tail) == ((LOOKS_ERASED, SAME) if sector == 0 else (SAME, LOOKS_ERASED))
-
-
 def test_a_short_read_is_refused():
     planned = build_sector_image(IMAGE, b"\x22" * IMAGE.size, {BASE: OLD})
     with pytest.raises(SectorPadError, match="16383 bytes instead of 16384"):
         compare_sectors(planned, planned.data[:-1])
-    with pytest.raises(SectorPadError, match="16383 bytes instead of 16384"):
-        judge_saved_sector(BASE, OLD, OLD[:-1], IMAGE)

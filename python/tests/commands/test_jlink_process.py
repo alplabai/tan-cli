@@ -4,6 +4,7 @@ here are small Python scripts."""
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import signal
 import subprocess
@@ -135,6 +136,65 @@ def test_a_timeout_stops_the_whole_process_tree(wrapper):
     assert f"timed out after 5s and {ending}" in out.stderr
     assert "Connecting to J-Link" in out.stdout  # what it had printed is kept
     assert _gone(wrapper.started())
+
+
+windows = pytest.mark.skipif(os.name != "nt", reason="cmd.exe")
+
+
+def _batch(folder: Path, name: str = "jlink.cmd") -> str:
+    """A batch wrapper that prints the arguments which reach the program behind it."""
+    folder.mkdir(parents=True)
+    (folder / "echo.py").write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n",
+                                    encoding="utf-8")
+    (folder / name).write_text(f'@"{sys.executable}" "%~dp0echo.py" %*\n', encoding="utf-8")
+    return str(folder / name)
+
+
+@windows
+@pytest.mark.parametrize("wrapper", ["plain", "with space", "Hey!", "a&b", "a&b ^c!", "(a),b;c=d"])
+@pytest.mark.parametrize("script", ["plain", "with space", "Hey!", "a&b", "a&b ^c!", "(a),b;c=d"])
+def test_a_batch_wrapper_gets_every_argument_unchanged(tmp_path, wrapper, script):
+    exe = _batch(tmp_path / "wrapper" / wrapper, "jlink.CMD")
+    args = ["-NoGui", "1", "x|y<z>&echo planted", str(tmp_path / script / "s.jlink")]
+    out = jp.run_process(["JLinkExe", *args], exe, 60)
+    assert out.success and json.loads(out.stdout) == args, out
+
+
+@windows
+@pytest.mark.parametrize("text", ["100%", "%TEMP%", 'a"b', "a\nb", "a\rb"])
+def test_a_batch_wrapper_is_not_started_with_what_cmd_would_change(tmp_path, monkeypatch, text):
+    started = []
+    monkeypatch.setattr(jp.subprocess, "Popen", lambda *a, **k: started.append(a))
+    for argv, exe in ((["x", text], "C:/tools/JLink.CMD"), (["x"], f"C:/{text}/j.bat")):
+        out = jp.run_process(argv, exe, 5)
+        assert not out.started and "cmd.exe would change" in out.stderr
+        for help_ in ("TAN_JLINK", "--jlink", "%TEMP%", "session folder"):
+            assert help_ in out.stderr
+    assert started == []
+
+
+@windows
+def test_a_batch_wrapper_can_compare_plain_arguments(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    exe = tmp_path / "tools" / "jlink.cmd"
+    exe.parent.mkdir()
+    exe.write_text("@if %1==-NoGui if %2==1 if %3==C:\\a_b/c.jlink echo same\n", encoding="utf-8")
+    argv = ["JLinkExe", "-NoGui", "1", "C:\\a_b/c.jlink"]
+    for name in (str(exe), exe.as_posix(), "tools/jlink.cmd"):
+        assert jp.run_process(argv, name, 60).stdout.strip() == "same"
+
+
+@windows
+def test_a_backslash_at_the_end_stays_in_its_argument(tmp_path):
+    exe = _batch(tmp_path / "w")
+    args = ["C:\\a b\\", "C:\\a b\\\\", "C:\\ab\\", "", "x"]
+    assert json.loads(jp.run_process(["JLinkExe", *args], exe, 60).stdout) == args
+
+
+def test_j_link_itself_gets_its_arguments_as_they_are():
+    argv = ["JLinkExe", "a&b", "100%", 'x"y']
+    for exe in ("/usr/bin/JLinkExe", "C:/a b/JLink.exe"):
+        assert jp._command(argv, exe) == (argv, exe)
 
 
 def _speaks(tmp_path, monkeypatch, text, *, seconds):
@@ -522,3 +582,72 @@ def test_spawn_sends_the_preamble_and_removes_the_script_file():
     path, *lines = out.stdout.split()
     assert out.success and lines[:2] == ["exec", "DisableAutoUpdateFW"] and lines[-1] == "exit"
     assert os.path.basename(path).startswith("tan-jlink-") and not os.path.exists(path)
+
+
+@linux
+def test_a_dying_program_without_its_marker_still_runs(monkeypatch):
+    """tan-cli#1741: the environment of a killed program is gone before the program is."""
+    from tan.commands import jlink_proc_tree as pt
+
+    marker = pt.new_marker()
+    first = subprocess.Popen([sys.executable, "-c", "pass"])
+    left = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+                            env={**os.environ, **marker}, start_new_session=True)
+    try:
+        tree = pt.Tree(first, marker[pt.MARKER])
+        end = time.monotonic() + 20
+        while left.pid not in tree._members() and time.monotonic() < end:
+            time.sleep(0.02)  # its environment shows only after the program was loaded
+        monkeypatch.setattr(pt, "_marked", lambda *_a: False)
+        assert not tree.ended(0)
+        # Another program with the same PID has another start time.
+        real, tree._seen[left.pid] = tree._seen[left.pid], "0"
+        assert tree.ended(0)
+        tree._seen[left.pid] = real
+    finally:
+        left.kill()
+        left.wait()
+    assert tree.ended(1) and tree.reap(20)
+
+
+@linux
+def test_tan_looks_before_it_sends_a_signal(monkeypatch):
+    """tan-cli#1741: a wrapper can pass the signal on, so afterwards the marker may be gone."""
+    from tan.commands import jlink_proc_tree as pt
+
+    first = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+                             start_new_session=True)
+    order, real = [], os.killpg
+    tree = pt.Tree(first, "none")
+    members = tree._members
+    monkeypatch.setattr(tree, "_members", lambda: order.append("look") or members())
+    monkeypatch.setattr(os, "killpg", lambda *a: order.append("signal") or real(*a))
+    assert tree.stop(20, 20) and order[:2] == ["look", "signal"]
+
+
+@linux
+@pytest.mark.skipif(os.name == "nt" or os.uname().machine not in ("x86_64", "aarch64"),
+                    reason="needs the number of the exit call")
+def test_a_program_whose_first_thread_has_ended_still_runs():
+    """tan-cli#1741: `/proc` shows "Z" for it although another thread can still use the probe."""
+    from tan.commands import jlink_proc_tree as pt
+
+    number = {"x86_64": 60, "aarch64": 93}[os.uname().machine]  # exit: ends only this thread
+    code = ("import ctypes, sys, threading\n"
+            "threading.Thread(target=sys.stdin.read).start()\n"
+            f"ctypes.CDLL(None).syscall({number}, 0)\n")
+    marker = pt.new_marker()
+    first = subprocess.Popen([sys.executable, "-c", "pass"])
+    left = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                            env={**os.environ, **marker}, start_new_session=True)
+    try:
+        tree = pt.Tree(first, marker[pt.MARKER])
+        tree._seen[left.pid] = pt._stat(left.pid)[2]
+        end = time.monotonic() + 20
+        while _alive(left.pid) and time.monotonic() < end:
+            time.sleep(0.02)
+        assert not _alive(left.pid) and not tree.ended(0)
+    finally:
+        left.kill()
+        left.wait()
+    assert tree.ended(1) and tree.reap(20)

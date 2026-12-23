@@ -12,6 +12,14 @@ import time
 from typing import Any
 
 CREATE_SUSPENDED = 0x4
+#: Away from tan's console, whose Ctrl-C and closing end every program attached to it.
+#: `CREATE_NO_WINDOW` gives the process a console of its own, without a window;
+#: `CREATE_NEW_PROCESS_GROUP` alone would only keep Ctrl-C away.
+OWN_CONSOLE = 0x08000000 | 0x200
+#: Out of the jobs that tan is in, which may end everything in them. Windows refuses to create the
+#: process when a job does not allow it.
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+ERROR_ACCESS_DENIED = 5
 _KILL_ON_JOB_CLOSE = 0x2000
 _BASIC_ACCOUNTING, _EXTENDED_LIMIT = 1, 9  # JOBOBJECTINFOCLASS
 
@@ -46,6 +54,18 @@ def _kernel32() -> Any:
     dll.TerminateJobObject.argtypes = [handle, ctypes.c_uint32]
     dll.CloseHandle.argtypes = [handle]
     return dll
+
+
+def outside_every_job(proc: subprocess.Popen) -> bool:
+    """`False` also when Windows does not tell."""
+    inside = ctypes.c_int(1)
+    try:
+        dll = ctypes.WinDLL("kernel32")
+        dll.IsProcessInJob.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        known = dll.IsProcessInJob(int(proc._handle), None, ctypes.byref(inside))
+    except OSError:  # the process runs already, so this must not raise
+        return False
+    return bool(known) and inside.value == 0
 
 
 def start_in_job(proc: subprocess.Popen) -> WindowsJob | None:

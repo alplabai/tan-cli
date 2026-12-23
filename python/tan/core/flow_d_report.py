@@ -136,8 +136,8 @@ VTOR_ADDRESS = "0xE000ED08"
 def nohalt_probe_script(jlink_script: str, extra_reads: Sequence[str] = ()) -> str:
     """A fresh, read-only, NON-halting session: the write's preamble up to and including
     `connect`, one `mem32` of DHCSR, the PCSR samples, then `extra_reads` (the read-only uptime
-    reads of tan-cli#1539), VTOR, `exit` (tan-cli#1453). Raises `ValueError` without a `connect`
-    line."""
+    reads of tan-cli#1539), VTOR, DHCSR again, `exit` (tan-cli#1453). Raises `ValueError` without a
+    `connect` line."""
     out: list[str] = []
     for line in jlink_script.splitlines():
         out.append(line)
@@ -148,8 +148,9 @@ def nohalt_probe_script(jlink_script: str, extra_reads: Sequence[str] = ()) -> s
     out.append(f"mem32 {DHCSR_ADDRESS} 1")
     for _ in range(PCSR_SAMPLES):
         out += [f"mem32 {DWT_PCSR_ADDRESS} 1", "Sleep 5"]
-    # VTOR last (tan-cli#1730): the program had the most time to start.
-    out += [*extra_reads, f"mem32 {VTOR_ADDRESS} 1", "exit"]
+    # VTOR late (tan-cli#1730): the program had the most time to start. DHCSR again, because the
+    # reset that tan sent can take effect after the first read (tan-cli#1712).
+    out += [*extra_reads, f"mem32 {VTOR_ADDRESS} 1", f"mem32 {DHCSR_ADDRESS} 1", "exit"]
     return "\n".join(out) + "\n"
 
 

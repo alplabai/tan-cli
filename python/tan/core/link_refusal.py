@@ -54,7 +54,8 @@ def ram_run_only_project_refusal(
     `m55_hp` stock shim, still planned for an MRAM write) must not be flashed
     in a partial run -- UNLESS the operator explicitly selected only non-ram
     slices (`--core <non-ram core>`) or only a helper (`--helper`). Returns the
-    refusal message, else None. `--ram` is never affected.
+    refusal message, else None. `--ram` and `--raw` are never affected
+    (`ram=True`): the first writes no MRAM, the second only the files it names.
     """
     if ram:
         return None
