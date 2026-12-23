@@ -20,6 +20,7 @@ from tan.commands import build_output
 from tan.core import raw_write
 from tan.core.jlink_probe import JLinkProbe
 from tan.core.raw_write import RawError, RawSpec
+from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, NOT_HALTED, is_halt_check
 
 _real_window = flash_raw._mram_window
 _real_preflight = flash_cmd._flow_d_preflight
@@ -99,7 +100,8 @@ def test_the_script_writes_verifies_and_never_resets_or_runs():
     )
     assert script == (
         "si SWD\nspeed 4000\ndevice PART\nconnect\n"
-        "loadbin /b/a.bin 0x80010000\nloadbin /b/b.bin 0x8057C000\n"
+        "exec SetSkipProgOnCRCMatch = 0\nh\nmem32 0xE000EDF0, 0x1\n"
+        "loadbin /b/a.bin 0x80010000, noreset\nloadbin /b/b.bin 0x8057C000, noreset\n"
         "verifybin /b/a.bin 0x80010000\nverifybin /b/b.bin 0x8057C000\nexit\n"
     )
 
@@ -108,13 +110,19 @@ def test_the_script_writes_verifies_and_never_resets_or_runs():
 
 
 class FakeJlink:
-    def __init__(self, monkeypatch, *, read_back=None, write_rc=0, write_out="O.K.\n"):
+    def __init__(self, monkeypatch, *, read_back=None, write_rc=0,
+                 write_out=HALTED + LOADED + DONE, halt_out=HALTED + DONE):
         self.scripts: list[str] = []
+        self.halt_checks: list[str] = []  # kept apart from `scripts` (tan-cli#1712)
+        self.halt_out = halt_out
         self.read_back, self.write_rc, self.write_out = read_back or {}, write_rc, write_out
         self.blobs: list[bytes] = []
         monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
 
     def _spawn(self, argv, script, *a, **k):
+        if is_halt_check(script):
+            self.halt_checks.append(script)
+            return flash_cmd._Outcome(success=True, stdout=self.halt_out, returncode=0)
         self.scripts.append(script)
         if "ShowEmuList" in script:
             line = f"J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link"
@@ -207,7 +215,8 @@ def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatc
         "usbPath": USB}
     assert jl.kinds() == ["write"]
     script = jl.scripts[-1]
-    assert f"loadbin {paths[0]} 0x80010000" in script and f"verifybin {paths[1]} 0x8057C000" in script
+    assert f"loadbin {paths[0]} 0x80010000, noreset\n" in script
+    assert f"verifybin {paths[1]} 0x8057C000" in script and len(jl.halt_checks) == 1
     assert "device PART" in script
     assert not any(w in script for w in ("RSetType", "\nr\n", "\ng\n"))
     assert "power-cycle" in entry["message"] and "readback" not in entry["message"]
@@ -223,14 +232,16 @@ def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
         "{jlink_flash_device: PART}",
         "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}",
     ), encoding="utf-8")
-    jl = FakeJlink(monkeypatch, write_out="Found SW-DP with ID 0x4C013477\nO.K.\n")
+    jl = FakeJlink(monkeypatch, halt_out="Found SW-DP with ID 0x4C013477\n" + HALTED + DONE)
     rc, data, issues, _lines, _sdk = _run(tmp_path, _specs(paths))
     assert rc == 0, (data, issues)
-    preflight, write = [s for s in jl.scripts if "ShowEmuList" not in s]
+    (preflight,), (write,) = jl.halt_checks, [s for s in jl.scripts if "ShowEmuList" not in s]
     assert preflight.splitlines() == [
-        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
+        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55", "connect",
+        "h", "mem32 0xE000EDF0, 0x1", "exit"]
     assert "loadbin" in write
-    assert not any("InhibitConnectRetries" in s for s in jl.scripts)
+    assert not any("InhibitConnectRetries" in s for s in [preflight, *jl.scripts])
+    assert data["entries"][0]["jlink"]["haltCheck"]["session"] == "preflight"
 
 
 def test_readback_is_a_fresh_session_without_a_reset(tmp_path, monkeypatch):
@@ -312,9 +323,36 @@ def test_a_confirmed_write_without_a_reservation_is_refused(tmp_path, monkeypatc
 
 def test_a_failed_write_session_is_flash_raw_failed(tmp_path, monkeypatch):
     _blobs, paths = _setup(tmp_path, monkeypatch)
-    FakeJlink(monkeypatch, write_rc=1, write_out="Verify failed\n")
+    jl = FakeJlink(monkeypatch, write_rc=1, write_out="Verify failed\n")
+    jl.blobs = _blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"]
+    message = data["entries"][0]["message"]
+    assert "Verify failed" in message and "The data is on the board" in message
+    assert "power-cycle the board so that the Secure Enclave boots" in message
+
+
+def test_a_raw_write_never_starts_without_a_proven_halt(tmp_path, monkeypatch):
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, halt_out=NOT_HALTED + DONE)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == []
+    assert "Nothing was written in this run." in entry["message"]
+    assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
+
+
+def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path, monkeypatch):
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, write_out=NOT_HALTED + LOADED + DONE, read_back={1: b"\xff" * SECTOR})
+    jl.blobs = blobs
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    message = data["entries"][0]["message"]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write", "read"]
+    assert "sent the write anyway" in message and "other data at 0x8057C000" in message
+    assert "Do not reset the board or switch it off." in message
+    assert "No reset command is part of this run." in message
+    assert "the same `tan flash --raw` command writes it again" in message
 
 
 def test_raw_and_ram_cannot_be_combined(tmp_path, monkeypatch):
