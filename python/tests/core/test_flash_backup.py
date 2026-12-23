@@ -736,7 +736,7 @@ def test_an_error_of_the_caller_passes_through_and_frees_the_lock(store):
     [
         ((None, None), ("", " "), False),  # two runs that do not name their probe
         ((None, None), ("1", None), True),
-        (("001050295470", None), ("1050295470", None), False),
+        (("000999000001", None), ("999000001", None), False),
         (("0012", "3-4"), (" 12 ", "3-4 "), False),
         (("0012", "3-4"), ("0012", "3-5"), True),
         (("1", None), (None, "1"), True),
