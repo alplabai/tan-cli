@@ -191,7 +191,10 @@ for the MAC-weighted `computeOnNpuPctMax` figure, see
 
 `tan flash --ram` (AEN Flow C) loads an ITCM-linked image over J-Link and runs it
 without touching MRAM and without a reset: peripherals keep the state the previous
-firmware left. If the core is inside an exception when tan halts it, the run fails; run
+firmware left. The caches are the exception: tan switches them off and empties them before the load, as
+after a reset, so an image built with `CONFIG_DCACHE=n` runs without the data cache. This takes about 9 s. `ram.caches` has the
+CCR register before and after that. When J-Link reports no cache size, or one that tan does not support, tan
+leaves this out and warns with `flash.ram-caches-not-reset`. If the core is inside an exception when tan halts it, the run fails; run
 `tan reset`, then retry (see [`docs/setools.md`](setools.md)). When tan's J-Link session ends it clears `DEMCR.TRCENA`
 (bit 24), which stops the DWT cycle counter (`CYCCNT`) and ITM trace in the
 running image about 10 ms after start, while the envelope still reports
@@ -316,7 +319,9 @@ whose read from an HE attach leaves the core unhaltable until a PIN reset
 with `values: null` and a `flash.ram-watch-incomplete` warning (a distinct message when NO sample returned data). `ram.watch.spawnMs` is the wall-clock of the whole load J-Link spawn, including connect/halt/loadbin and any `--jlink` wrapper overhead (the board-farm shim adds about 45 s): an upper bound on the watch span, NOT a drift measure (J-Link prints no timestamps).
 
 For Alif Ensemble MRAM flashing with SETOOLS, see
-[`docs/setools.md`](setools.md).
+[`docs/setools.md`](setools.md). `tan flash` keeps the data beside the images in the 16 KiB
+sectors that it writes, and saves the old data of these sectors on the PC first:
+[The data beside the images](setools.md#the-data-beside-the-images).
 
 ## Which J-Link tan uses
 

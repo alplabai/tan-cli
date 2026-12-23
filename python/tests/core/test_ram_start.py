@@ -20,7 +20,8 @@ RECORDED = {v: (FIXTURES / v / "flash-ram.txt").read_text(encoding="utf-8")
             for v in ("V9.74", "V10.16")}
 VERSIONS = pytest.mark.parametrize("version", RECORDED)
 ENTRY = 0x6ED8
-IMAGE = SimpleNamespace(base=0x0, entry=ENTRY, initial_sp=0x20009320, reset_vector=0x6ED9)
+IMAGE = SimpleNamespace(
+    base=0x0, entry=ENTRY, initial_sp=0x20009320, reset_vector=0x6ED9, reset_caches=False)
 SETPC, GO = f"J-Link>setpc 0x{ENTRY:X}\n", "J-Link>go\n"
 NEW_WORDS = "The core state changed.\n"
 S_RETIRE_ST, S_RESTART_ST, S_RESET_ST, S_LOCKUP = 1 << 24, 1 << 26, 1 << 25, 1 << 19
@@ -159,7 +160,8 @@ def test_every_start_check_must_be_in_the_session(version):
 
 # ── recorded with the start checks (`ramcon` image on the M55-HE) ───────────
 
-RAMCON = SimpleNamespace(base=0x0, entry=0x6FC8, initial_sp=0x2000A0F0, reset_vector=0x6FC9)
+RAMCON = SimpleNamespace(
+    base=0x0, entry=0x6FC8, initial_sp=0x2000A0F0, reset_vector=0x6FC9, reset_caches=False)
 
 
 def recorded(name, version="V10.16"):

@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 from tan.commands import flash_cmd
 from tan.core import jlink_probe
 from tan.core.jlink_probe import JLinkProbe
+from tests.commands.fake_board import Board
 from tests.commands.flow_d_transcripts import DONE, HALTED
 from tests.commands.test_flash_command import _flow_d_run
 
@@ -52,6 +53,7 @@ class _Jlink:
         self.writes: list[str] = []
         self.listings = 0
         self.envs: list[dict | None] = []
+        self.board = Board()
         monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
 
     def _spawn(self, argv, script, *args, **kwargs):
@@ -68,7 +70,8 @@ class _Jlink:
                 lines.insert(0, f"TAN_PROBE_ISOLATED_USB_PATH={self.handshake}")
             return flash_cmd._Outcome(success=True, stdout="\n".join(lines), returncode=0)
         self.writes.append(script)
-        return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, returncode=0)
+        return self.board.answer(
+            script, flash_cmd._Outcome(success=True, stdout=HALTED + DONE, returncode=0))
 
 
 def _codes(issues):
@@ -96,7 +99,8 @@ def test_usb_path_with_unique_serial_overrides_flash_args_verifies_and_echoes(
     # Verified before EACH JLinkExe spawn that is not itself the verification
     # (the early gate and the write; the preflight is stubbed out here), and
     # the resolved USB path is exported to every one of them.
-    assert jl.listings == 3  # one more before the halt check (tan-cli#1712)
+    # Three more, for the halt check, the boot check and the compare (tan-cli#1712).
+    assert jl.listings == 5
     assert all(env == {"TAN_PROBE_USB_PATH": "3-4.3"} for env in jl.envs)
 
 
@@ -317,7 +321,7 @@ def test_a_host_that_cannot_enumerate_warns_and_still_verifies(tmp_path, monkeyp
         tmp_path, monkeypatch, flash_args=_SERIAL_ARGS,
         probe_kwargs={"enumerate_probes": lambda: None},
     )
-    assert rc == 0 and jl.listings == 3
+    assert rc == 0 and jl.listings == 5
     warned = [i for i in issues if i.code == "flash.probe-unverified"]
     assert len(warned) == 1 and warned[0].severity == "warning"
     assert data["entries"][0]["probe"]["visibleProbes"] is None
@@ -497,7 +501,7 @@ def test_an_unpinned_run_on_a_host_that_cannot_enumerate_wants_one_emulator(
     rc, data, _i, _l, _s = _flow_d_run(
         tmp_path, monkeypatch, probe_kwargs={"enumerate_probes": lambda: None},
     )
-    assert rc == 0 and ["loadbin" in s for s in jl.writes] == [False, True]
+    assert rc == 0 and ["loadbin" in s for s in jl.writes] == [False, True, False, False]
     assert data["entries"][0]["probe"]["isolation"] == "verified-single-emulator"
 
 
@@ -546,7 +550,9 @@ def test_dry_run_on_a_shared_serial_warns_that_a_real_run_needs_isolation(
     assert _codes(issues) == ["flash.probe-isolation-required"]
     assert issues[0].severity == "warning"
     assert "TAN_PROBE_ISOLATED_USB_PATH=3-4.2" in issues[0].message
-    assert any("does not run that check" in line for line in lines)
+    (said,) = [line for line in lines if "This preview starts no J-Link" in line]
+    assert "A real run checks that first: it goes on when JLinkExe prints" in said
+    assert "will refuse" not in said
     # A unique serial has nothing to warn about.
     rc, _d, issues, _l, _s = _flow_d_run(
         tmp_path, monkeypatch, dry_run=True,

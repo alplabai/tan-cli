@@ -18,7 +18,8 @@ from tests.commands.test_flash_probe_selection import _codes
 
 TICK = 0x200088C0
 HZ = 10000
-DHCSR = "E000EDF0 = 01040001\n"  # running, no S_RESET_ST: the DHCSR witness does not apply
+# Running, no S_RESET_ST: the DHCSR witness does not apply. VTOR is the new program's table.
+DHCSR = "E000EDF0 = 01040001\nE000ED08 = 80010000\n"
 
 
 def make_elf(symbols, load=(0x20000000, 0x10000)) -> bytes:
@@ -44,7 +45,8 @@ def make_elf(symbols, load=(0x20000000, 0x10000)) -> bytes:
     return out
 
 
-GOOD = {"curr_tick": (TICK, 8), "CONFIG_SYS_CLOCK_TICKS_PER_SEC": (HZ, 0)}
+GOOD = {"curr_tick": (TICK, 8), "CONFIG_SYS_CLOCK_TICKS_PER_SEC": (HZ, 0),
+        "_vector_table": (0x80010000, 0)}
 
 
 def reads(*values: int, address: int = TICK) -> str:
@@ -82,7 +84,9 @@ def test_a_small_increasing_tick_counter_confirms_the_new_image(tmp_path, monkey
     assert jl["bootProbe"]["uptime"]["ticks"] == ["0x2EE0", "0x4650", "0x5DC0", "0x7530"]
     assert jl["bootProbe"]["uptime"]["ticksPerSec"] == HZ
     msg = data["entries"][0]["message"]
-    assert "boot proven, PIN reset not" in msg and "curr_tick" in msg and "; PIN-reset" not in msg
+    assert "; the program started after the write (curr_tick 0x2EE0 -> 0x7530" in msg
+    assert "PIN" not in msg and "not proven" not in msg and "ailed" not in msg
+    assert "usual on this module and no problem" in jl["resetNote"] and jl["resetFailures"]
     assert jl["bootProbe"]["uptime"]["elapsedSinceWriteSeconds"] == 20.0
     probe = next(s for s in fake.scripts if "loadbin" not in s and "mem32" in s)
     assert f"mem32 0x{TICK:08X} 2" in probe  # the address came from the ELF
@@ -138,7 +142,8 @@ def test_a_missing_ambiguous_or_misplaced_symbol_stays_unconfirmed(tmp_path, mon
 def test_the_tick_rate_falls_back_to_the_build_config(tmp_path, monkeypatch):
     (tmp_path / "build").mkdir(exist_ok=True)
     (tmp_path / "build" / ".config").write_text("CONFIG_SYS_CLOCK_TICKS_PER_SEC=100\n")
-    _f, out = _flash(tmp_path, monkeypatch, DHCSR + reads(300, 400, 500), make_elf({"curr_tick": (TICK, 8)}))
+    _f, out = _flash(tmp_path, monkeypatch, DHCSR + reads(300, 400, 500),
+                     make_elf({"curr_tick": (TICK, 8), "_vector_table": (0x80010000, 0)}))
     jl, _i, _d = _jl(out)
     assert jl["resetConfirmedBy"] == "uptime" and jl["bootProbe"]["uptime"]["ticksPerSec"] == 100
 
