@@ -13,11 +13,10 @@ for one backend — see below — and says so in the report's `basis`.)
 This page exists so that the words it prints are not read as stronger
 claims than they are.
 
-> **`metadata/npu_ops/` is not on alp-sdk `dev` yet.** All three tables --
-> `ethos_u/u85@vela-5.1.0.json`, `ethos_u/u55-u65@vela-5.1.0.json` and
-> `drpai/onnx-i8@translator-1.12.json` -- arrive with **alp-sdk#1470, which
-> is OPEN and `mergeable_state: dirty` (CONFLICTING)**. Against an alp-sdk
-> checkout that does not carry them, no table resolves for any backend and
+> **`metadata/npu_ops/` needs alp-sdk `v0.17.0` or newer.** It holds three
+> tables: `ethos_u/u85@vela-5.2.0.json`, `ethos_u/u55-u65@vela-5.2.0.json` and
+> `drpai/onnx-i8@translator-1.12.json`. Against an older alp-sdk
+> checkout, which does not carry them, no table resolves for any backend and
 > every report comes back `undetermined`. The accompanying `reason` varies:
 > `no-table-for-backend` ("absence of data, not evidence of no support") in
 > the ordinary case, but `format-not-accepted` where the source-format gate

@@ -12,7 +12,8 @@ write, erase, `loadbin`, `setpc`, `go`, reset or `w1`/`w2`/`w4` command, and
 can still reset the target: when J-Link fails to attach it falls back on its own
 to "connect under reset", so the attaching scripts are opt-in or say so.
 `tan probe regs` (tan-cli#1642), the one verb that halts and resumes, builds its
-scripts in `tan.core.probe_regs`, held to its own verb allowlist.
+scripts in `tan.core.probe_regs`, held to its own verb allowlist. `tan probe dump`
+(tan-cli#1670) builds its `savebin` script in `tan.core.probe_dump`.
 """
 from __future__ import annotations
 
@@ -93,7 +94,7 @@ def parse_read(address: str, count: str | int | None) -> tuple[int, int]:
         raise ProbeArgError(
             CODE_READ_TOO_LARGE,
             f"{words} words requested; `tan probe read` returns at most {MAX_WORDS} "
-            "(1 KiB) per call",
+            "(1 KiB) per call; `tan probe dump` saves a larger region to a file",
         )
     if addr + 4 * words > 0x100000000:
         raise ProbeArgError(CODE_BAD_ARGUMENT, "the read would run past the 32-bit address space")
@@ -114,7 +115,7 @@ def touches_unsafe_window(address: int, words: int) -> bool:
     return address <= hi and address + 4 * words - 1 >= lo
 
 
-def window_refusal(address: int, words: int) -> str | None:
+def window_refusal(address: int, words: int, verb: str = "read") -> str | None:
     """The refusal for ANY overlap with 0x50000000-0x5FFFFFFF, on every core -- there is
     no HP exception: a bench-proven-safe HP read is not something an attach check can
     establish (a multiple-AP banner or `conflict-hp` still looks HP-ish), so the window
@@ -122,7 +123,7 @@ def window_refusal(address: int, words: int) -> str | None:
     if not touches_unsafe_window(address, words):
         return None
     return (
-        f"refusing to read 0x{address:08X}..0x{address + 4 * words - 1:08X}: `tan probe read` "
+        f"refusing to read 0x{address:08X}..0x{address + 4 * words - 1:08X}: `tan probe {verb}` "
         "refuses 0x50000000-0x5FFFFFFF on every core. From the HE that window is the HP ITCM "
         "alias (reading it leaves the core unhaltable until a PIN reset), and tan does not "
         "read it from any attach."
@@ -199,6 +200,23 @@ def itcm_skip_reason(core: str | None, selected_id: str | None, verdict: str) ->
             "so the HE-window read was not sent")
 
 
+class PartConflict(ValueError):
+    """The manifest's part and the one alp-sdk gives for its SKU are different."""
+
+
+def manifest_part(sku: str, from_sdk: str | None, from_manifest: str | None) -> str | None:
+    """The part of a manifest (tan-cli#1679): what alp-sdk's metadata says for its SKU, else
+    the manifest's own `hw_info.silicon`; `None` when neither names one. Raises
+    `PartConflict` when both do and they differ."""
+    if from_sdk and from_manifest and from_sdk != from_manifest:
+        raise PartConflict(
+            f"the build manifest says {sku or 'this board'} carries {from_manifest} "
+            f"(hw_info.silicon), but the alp-sdk metadata says {from_sdk}; tan does not pick "
+            "one. Rebuild, or pass --sdk-root <the alp-sdk checkout this image was built with>"
+        )
+    return from_sdk or from_manifest or None
+
+
 def ap_pin(
     core: str | None, silicon: str | None, manifest_present: bool
 ) -> tuple[int | None, str | None]:
@@ -206,8 +224,9 @@ def ap_pin(
 
     * a manifest whose part resolves to the E8: that core's AP, source `silicon`;
     * a manifest whose part resolves to anything else: J-Link's scan, source `scan`;
-    * a manifest whose SKU tan could not resolve (no SDK, no SKU): NO pin, source
-      `part-unresolved` -- tan does not assume an E8 for a part a manifest names;
+    * a manifest whose part tan could not resolve (`manifest_part`: no alp-sdk metadata for
+      its SKU and no `hw_info.silicon`): NO pin, source `part-unresolved` -- tan does not
+      assume an E8 for a part a manifest names;
     * NO manifest: the core names are the Ensemble's, so the core alone picks the E8 AP,
       source `core-name`. The command gates that pin on the DP-level SW-DP read
       (`needs_dp_gate`) before any `connect`.
@@ -237,9 +256,9 @@ def pin_hint(source: str | None) -> str:
                 "for this core name -- pass --build-root <the build root of this board's "
                 "image> so the part comes from its manifest")
     if source == "part-unresolved":
-        return ("; the manifest names a SKU tan could not resolve to a part (no alp-sdk "
-                "metadata found), so no access port was pinned -- pass --sdk-root <alp-sdk "
-                "checkout>")
+        return ("; the manifest has no hw_info.silicon and names a SKU tan could not resolve "
+                "to a part (no alp-sdk metadata found), so no access port was pinned -- pass "
+                "--sdk-root <alp-sdk checkout>, or rebuild")
     return ""
 
 

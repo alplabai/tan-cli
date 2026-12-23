@@ -120,6 +120,7 @@ from tan.core.dp_id import (
     _dp_id_value,
 )
 from tan.core.ram_preflight import PreflightWording, flow_d_wording
+from tan.core.raw_write import option_as_value
 from tan.core.flash_plan import (
     ATOC_REPLACEMENT_PREVIEW_NOTE,
     DPIDR_GUARD_COVERAGE,
@@ -5746,6 +5747,9 @@ def flash(
         raise typer.BadParameter("--ram-console / --wait / --assume-he only mean something with --ram")
     if isinstance(watch, list) and watch and ram is not True:
         raise typer.BadParameter("--watch only means something with --ram")
+    raw_problem = option_as_value(raw) if isinstance(raw, list) else None
+    if raw_problem:
+        raise typer.BadParameter(raw_problem)
     if isinstance(raw, list) and raw and ram is True:
         raise typer.BadParameter("--raw writes MRAM; it cannot be combined with --ram")
     if no_reset is True and (ram is True or (isinstance(raw, list) and raw)):

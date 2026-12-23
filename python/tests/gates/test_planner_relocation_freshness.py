@@ -515,32 +515,13 @@ from tests.conftest import sdk_root
 #: `v0.16.0`). Corrected below to say what the commit actually is; the pin
 #: value itself is unchanged.
 #:
-#: SECOND, INDEPENDENT REASON THIS PIN MUST MOVE AGAIN (tan-cli#791). None of
-#: the three bumps above carry ADR-0028's artefacts -- they moved this pin for
-#: reasons unrelated to the model-engine relocation, so `eb96112b` still
-#: predates every artefact ADR-0028 publishes on the alp-sdk side, all of
-#: which arrive together in alplabai/alp-sdk#1470
-#: (`feat/model-edge-ai-foundation` -> `dev`, still OPEN):
+#: The second reason to move this pin (tan-cli#791) is met: alp-sdk#1470
+#: merged on 2026-09-25, and the pin now carries `npu_toolchain.vela` and the
+#: `metadata/npu_ops/**` tables. Two parts of ADR-0028 did not land with it:
+#: `scripts/alp_model/` is still in alp-sdk, so two tests in
+#: `tests/model/test_package.py` still skip, and `person_detect_int8.tflite`
+#: was never added (tan-cli#1682).
 #:
-#:   - `fff41087` -- `npu_toolchain.vela` on all six Alif Ensemble parts and
-#:     on i.MX 93, the per-part `--memory-mode` `tan.model.targets` resolves.
-#:   - `93f2e8f8`/`ab6968e2` -- `metadata/npu_ops/**`, the committed
-#:     op-support tables `tan.model.analyze` resolves by SKU.
-#:   - `ab6968e2` -- deletes `scripts/alp_model/` and regenerates alp-sdk's
-#:     three committed C fixtures through the relocated generator, moving
-#:     their banner to `python -m tan.model._gen_fixture`.
-#:   - `4fd5fab5` -- `tests/fixtures/models/person_detect_int8.tflite`, the
-#:     public real-model fixture the Vela proof compiles.
-#:
-#: Until this pin (and the other three sites named above) moves onto an
-#: alp-sdk commit carrying `npu_toolchain.vela`, twelve tests under
-#: `python/tests/model/` SKIP rather than fail, each naming the one artefact
-#: it is missing -- see `tests/conftest.py`'s capability predicates. Moving
-#: the pin is what makes them run again, and it must happen in the SAME merge
-#: window as alp-sdk#1470: an alp-sdk that has merged #1470 while tan still
-#: pins `eb96112b` leaves the whole relocated model-engine surface unmeasured
-#: in CI. Do NOT move it before then -- #1470 is unmerged, so there is no
-#: post-merge SHA to move it to.
 #: `eb96112b` -> `722320a1` (tan-cli#996, auditing `auto/planner-resync`'s
 #: machine-proposed re-sync; the placeholder that used to sit here made no
 #: claim about behaviour and is replaced below). ONE file in `PINNED_HASHES`
@@ -1524,6 +1505,13 @@ from tests.conftest import sdk_root
 #: tan-cli#1688 moved both pins `023002f0b` -> `f35b289ba` (alp-sdk
 #: `v0.19.0-rc2`): no `scripts/alp_orchestrate/` file and no tracked hand-port
 #: source changed in range, so no hash moved.
+#:
+#: KNOWN DELIBERATE DIVERGENCE (tan-cli#1675): tan's `secure.py`
+#: (`psa_key_slot_count`) refuses `security.psa.persistent_slots` outside
+#: 1..65535. Upstream leaves the range to `board.schema.json`, whose released
+#: versions up to `v0.19.0-rc1` accept 0. Keep the check on a re-sync until no
+#: supported alp-sdk accepts 0. Pinned by
+#: `tests/planner/test_psa_persistent_slots_range_1675.py`.
 PINNED_SDK_COMMIT = "f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0"  # alp-sdk v0.19.0-rc2 -- tan-cli#1688 pin move
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
