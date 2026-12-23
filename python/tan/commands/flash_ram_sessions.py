@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The J-Link sessions of `tan flash --ram`: the board check (the SW-DP ID), the core check,
 for an image outside the TCM the two reads of the boot list (`flash_ram_memory`,
-tan-cli#1699), the load and the console read, in that order (tan-cli#1693).
+tan-cli#1699), the halt check (`flash_ram_halt`, tan-cli#1743), the load and the console read, in
+that order (tan-cli#1693).
 
 `tan.commands.jlink_runner` runs them, and its policy (`tan.core.jlink_session`) decides what
 is repeated. This module builds the jobs and puts what they show into the entry's `jlink`
@@ -18,7 +19,7 @@ from tan.commands import flash_cmd as fc
 from tan.commands import jlink_runner as jr
 from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
-from tan.core import ram_cache
+from tan.core import dhcsr, ram_cache
 from tan.core.jlink_crash import (
     BEFORE_TARGET,
     crash_refusal,
@@ -27,19 +28,22 @@ from tan.core.jlink_crash import (
     touched_no_target,
 )
 from tan.core.jlink_output import (
-    JlinkFacts, may_hang, only_memory_failed, printed_version, reached, read, session_problem,
-    version_text,
+    JlinkFacts, commands, may_hang, only_memory_failed, printed_version, reached, read,
+    session_problem, version_text,
 )
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.ram_fault import read_fault
-from tan.core.ram_load_check import reset_fallbacks
+from tan.core.ram_load_check import halt_problem, reset_fallbacks
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
 from tan.core.ram_run import (
     FAULT_LINES,
+    KEEP_HALTED,
     ap_verdict,
     attached_core,
     core_check,
     core_check_script,
+    halt_script,
+    release_script,
     trouble_markers,
 )
 from tan.core.ram_start import check_session
@@ -67,6 +71,22 @@ def record_reset_fallbacks(report: dict[str, Any], label: str, text: str) -> Non
 
 def _did_reset(out: Any) -> bool:
     return any(reset_fallbacks(out.text).values())
+
+
+def _may_stay_halted(out: Any) -> bool:
+    """For the halt check. J-Link lets the core run again when it ends, unless it came to
+    `KEEP_HALTED` or was cut off after `halt`. V9.74 comes to it after a failed halt too, and
+    then the core can still halt later."""
+    sent = commands(out.text)
+    return KEEP_HALTED in sent or ("halt" in sent and not read(out.text).completed)
+
+
+def _changed_nothing(out: Any) -> bool:
+    """For the load session: it is proven that J-Link ended before the first write."""
+    if not out.started or touched_no_target(out.stdout, out.stderr):
+        return True
+    return read(out.text).completed and not any(
+        c.split()[:1] in (["WReg"], ["w4"], ["loadbin"]) for c in commands(out.text))
 
 
 @dataclass(frozen=True)
@@ -98,11 +118,13 @@ class RamSessions:
     load_notes: list[Issue] = field(default_factory=list)
     #: the core check showed the data cache that the load session can reset (`ram_cache`)
     resets_caches: bool = False
+    #: the halt check may have left the core halted, and nothing shows that it runs again
+    may_be_halted: bool = False
     _board_ok: bool = False
 
     def _run(self, label: str, job: jr.Job) -> js.SessionResult:
         """Run `job` and report it as session `label` (`preflight`, `coreCheck`, `trailer`,
-        `bootList`, `load` or `consoleRead`)."""
+        `bootList`, `haltCheck`, `load`, `release` or `consoleRead`)."""
         res = self.runner.run(job)
         jlink = self.report["jlink"]
         for out in res.outputs:
@@ -116,9 +138,9 @@ class RamSessions:
 
     def _keep_failures(self, label: str, res: js.SessionResult) -> None:
         """The failed attempts, for `jlink.failedSessions[]`. A load or console read with one
-        attempt is reported by the entry itself."""
+        attempt is reported by the entry itself, and a failed halt by `flash_ram_halt`."""
         jlink, total = self.report["jlink"], len(res.outputs)
-        if total == 1 and label in ("load", "consoleRead"):
+        if total == 1 and label in ("haltCheck", "load", "consoleRead"):
             return
         for n, out in enumerate(res.outputs, 1):
             if n == total and res.ok:
@@ -297,6 +319,30 @@ class RamSessions:
             return "another SW-DP ID than the expected one answered"
         return check_session(facts.text, loadbin=False)
 
+    def check_halt(self) -> js.SessionResult:
+        """One try to halt the core and leave it halted (`flash_ram_halt`)."""
+        before, self.may_be_halted = self.may_be_halted, True  # until the output is known
+        job = self._read_job("haltCheck", halt_script(self.pre))
+        res = self._run("haltCheck", replace(job, check=self._halt_problem))
+        self.may_be_halted = before or any(map(_may_stay_halted, res.outputs))
+        return res
+
+    def _halt_problem(self, facts: JlinkFacts) -> str | None:
+        return self._read_problem(facts) or halt_problem(facts.text)
+
+    def release(self) -> None:
+        """Let the core run again. Without `-ExitOnError`: `go` is an error when it runs already.
+        The reason of the failure before it stays the one in `data.connection`."""
+        cause = self.runner.cause
+        options = self.options[: self.options.index("-ExitOnError")]
+        res = self._run("release", replace(
+            self._read_job("release", release_script(self.pre)), options=options))
+        self.runner.cause = cause
+        values = dhcsr.samples(res.facts.text)
+        self.may_be_halted = not (res.ok and values and values[-1] != dhcsr.NO_ANSWER
+                                  and values[-1] & (dhcsr.C_DEBUGEN | dhcsr.S_HALT)
+                                  == dhcsr.C_DEBUGEN)
+
     def load(
         self, script: str, timeout_s: float | None, problem: Callable[[Any], str | None]
     ) -> js.SessionResult:
@@ -310,6 +356,8 @@ class RamSessions:
         # A crash can lose the echo of `loadbin`, so only a proof that nothing ran counts.
         if any(o.started and not touched_no_target(o.stdout, o.stderr) for o in res.outputs):
             self.notes += self.load_notes
+        # Once it may have changed the core, `ram_load_check.target_state` tells the state.
+        self.may_be_halted = self.may_be_halted and all(map(_changed_nothing, res.outputs))
         return res
 
 
@@ -363,6 +411,10 @@ def retried_warning(entry_id: str, report: dict[str, Any]) -> str | None:
             f"{', '.join(read_only_retried)} {'writes' if one else 'write'} nothing, so "
             f"{'its retry' if one else 'their retries'} cannot change the board"
         )
+    halts = len(jlink.get("sessionRetries", ())) if "haltCheck" in retried else 0
+    if halts:
+        first = "try" if halts == 1 else f"{halts} tries"
+        parts.append(f"the core did not halt at the first {first}, and haltCheck loads nothing")
     if early:
         parts.append(
             f"JLinkExe crashed in {', '.join(early)} while opening the emulator, before "

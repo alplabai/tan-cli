@@ -7,11 +7,12 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from tan.core import ram_cache
+from tan.core import dhcsr, ram_cache
 from tan.core.flow_d_report import SKIPPED_RESET
 from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
 from tan.core.jlink_output import commands
 from tan.core.ram_run import (
+    DHCSR_LINE,
     WRITE_FAILED,
     XPSR_LINE,
     RamImage,
@@ -122,6 +123,18 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
     return ram_cache.problem(ram_cache.readings(answers), missing_is_problem=missing_is_problem)
 
 
+def halt_problem(transcript: str) -> str | None:
+    """Why DHCSR, read right after the `halt` of a load or halt session, does not prove that the
+    core is halted, or `None`. It comes before the first write (tan-cli#1743)."""
+    answers = _answers(transcript)
+    at = next((i for i, (command, _) in enumerate(answers) if command == "halt"), len(answers))
+    command, lines = answers[at + 1] if at + 1 < len(answers) else ("", [])
+    words = dhcsr.samples("\n".join(lines)) if command == DHCSR_LINE else []
+    value = words[0] if words else None
+    return None if dhcsr.proves_halt(value) else (
+        f"the core was not proven halted after `halt` ({dhcsr.describe(value)})")
+
+
 def exception_problem(transcript: str, *, unread_is_problem: bool = True) -> str | None:
     """Why the halted core cannot take a new image: an exception was active (IPSR not 0)
     before `loadbin`, or, with `unread_is_problem`, no IPSR was printed."""
@@ -199,7 +212,7 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
     everything = f"{transcript}\n{stderr}"
     problem = (
         check_session(everything, loadbin=False) or start_problem(transcript)
-        or takeover_problem(transcript, image) or unchecked(transcript)
+        or halt_problem(transcript) or takeover_problem(transcript, image) or unchecked(transcript)
     )
     if problem:
         return problem

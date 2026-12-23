@@ -407,6 +407,21 @@ def takeover_lines(image: RamImage) -> list[str]:
     ]
 
 
+#: SEGGER's default is 1: "restarts/resumes target execution on close (equivalent to `go`)".
+KEEP_HALTED = "exec SetRestartOnClose = 0"
+
+
+def halt_script(pre: Sequence[str]) -> str:
+    """Halt the core, read the proof and leave the core halted (tan-cli#1743); writes nothing.
+    `KEEP_HALTED` is last: J-Link V10.16 stops at a failed `halt`, so the core then runs on."""
+    return "\n".join([*pre, "halt", DHCSR_LINE, KEEP_HALTED, "exit"]) + "\n"
+
+
+def release_script(pre: Sequence[str]) -> str:
+    """Let a core that `halt_script` left halted run again, without a reset."""
+    return "\n".join([*pre, "go", DHCSR_LINE, "exit"]) + "\n"
+
+
 def load_script(
     pre: Sequence[str],
     binary_path: str,
@@ -416,8 +431,9 @@ def load_script(
 ) -> str:
     # Every address below is an `int` rendered with `0x%X`, never a string; the
     # caller passes only a path it staged itself (and already validated).
-    """`connect; halt; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; <XPSR>; Regs;
-    <DHCSR>; go; <DHCSR>`. The last three reads prove the start (`tan.core.ram_start`).
+    """`connect; halt; <DHCSR>; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; <XPSR>;
+    Regs; <DHCSR>; go; <DHCSR>`. The first DHCSR proves the halt before the first write
+    (`ram_load_check.halt_problem`), the last three reads prove the start (`tan.core.ram_start`).
     Nothing here resets the target: on the E8's M55-HE AIRCR.SYSRESETREQ does not reset the
     core, so `loadbin`'s implicit reset fell back to the reset pin and lost the HE access
     port (bench 2026-12-18, tan-cli#1610). `Regs` gives the IPSR and `mem32` the vector table
@@ -434,7 +450,7 @@ def load_script(
         raise RamRunError("the image path carries a control character")
     ccr = [ram_cache.CCR_LINE] if image.reset_caches else []
     return "\n".join(
-        [*pre, "halt", "Regs", *ccr, *takeover_lines(image), *ccr,
+        [*pre, "halt", DHCSR_LINE, "Regs", *ccr, *takeover_lines(image), *ccr,
          f"loadbin {binary_path} 0x{image.base:X}, noreset",
          f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs", *ccr,
          DHCSR_LINE, "go", DHCSR_LINE, *after_go,

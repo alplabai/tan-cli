@@ -57,7 +57,8 @@ def test_the_attempts_are_named_in_the_connection_report(tmp_path, monkeypatch):
     rows = [(a["session"], a["kind"], a["attempt"], a["outcome"]) for a in connection["attempts"]]
     own = [r for r in rows if not r[0].startswith("probe check before ")]
     assert own == [("preflight", "identify", 1, "ok"), ("coreCheck", "read", 1, "ok"),
-                   ("ram-load", "ram-load", 1, "ok"), ("read", "read", 1, "ok")]
+                   ("haltCheck", "read", 1, "ok"), ("ram-load", "ram-load", 1, "ok"),
+                   ("read", "read", 1, "ok")]
     assert [r[0] for r in rows[::2]] == [f"probe check before {r[0]}" for r in own]
     # One transcript for the whole run.
     log = connection["transcriptPath"]

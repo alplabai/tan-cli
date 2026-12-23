@@ -54,11 +54,13 @@ class ScriptedJlink(FakeJlink):
     """`FakeJlink` whose preflight and core-check answers are `(stdout, rc)` queues; the
     last answer repeats once the queue runs out."""
 
-    def __init__(self, monkeypatch, *, preflight=(), check=(), load=(), read=(), **kw):
+    def __init__(self, monkeypatch, *, preflight=(), check=(), halt=(), load=(), read=(),
+                 release=(), **kw):
         kw.setdefault("emulators", [BENCH_SERIAL])  # the probe in the recorded transcripts
         super().__init__(monkeypatch, **kw)
         self.preflight, self.check = list(preflight), list(check)
         self.load, self.read = list(load), list(read)
+        self.halt, self.release = list(halt), list(release)
 
     @staticmethod
     def _next(queue):
@@ -67,7 +69,7 @@ class ScriptedJlink(FakeJlink):
     def _spawn(self, argv, script, timeout, exe, **kw):
         kind = self.kind(script)
         queue = {"preflight": self.preflight, "check": self.check, "load": self.load,
-                 "read": self.read}.get(kind)
+                 "read": self.read, "halt": self.halt, "release": self.release}.get(kind)
         answer = self._next(queue) if queue else None
         if answer is None:  # unscripted, or `None` in the queue: the stock answer
             return super()._spawn(argv, script, timeout, exe, **kw)
@@ -101,7 +103,7 @@ def test_a_crashed_core_check_is_retried_and_its_transcript_kept(tmp_path, monke
     jl = ScriptedJlink(monkeypatch, check=[PRE_CRASH, None])
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 0, (data, issues)
-    assert _kinds(jl) == ["preflight", "check", "check", "load"]
+    assert _kinds(jl) == ["preflight", "check", "check", "halt", "load"]
     jlink = data["entries"][0]["jlink"]
     (failed,) = jlink["failedSessions"]
     assert failed["session"] == "coreCheck" and failed["attempt"] == 1 and failed["rc"] == 139
@@ -208,7 +210,7 @@ def test_under_the_wrapper_tan_retries_a_preflight_crash(tmp_path, monkeypatch):
     jl = ScriptedJlink(monkeypatch, preflight=[(CRASH, 139), GOOD_ID])
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 0, (data, issues)
-    assert _kinds(jl) == ["preflight", "preflight", "check", "load"]
+    assert _kinds(jl) == ["preflight", "preflight", "check", "halt", "load"]
     jlink = data["entries"][0]["jlink"]
     assert jlink["preflightAttempts"] == 2 and jlink["crashRetriesBy"] == "tan"
     assert jlink["wrapperInUse"] is True
@@ -225,7 +227,7 @@ def test_the_wrappers_exit_7_in_the_preflight_reads_as_a_crash(tmp_path, monkeyp
     assert "wrapper exit 7" in data["entries"][0]["message"]
 
 
-@pytest.mark.parametrize("label", ["check", "load"])
+@pytest.mark.parametrize("label", ["check", "halt", "load"])
 def test_the_wrappers_exit_7_in_a_session_that_connects_is_not_retried(tmp_path, monkeypatch, label):
     _setup(tmp_path, monkeypatch)
     jl = ScriptedJlink(monkeypatch, **{label: [("JLinkExe crashed on every attempt\n", 7), None]})
@@ -239,7 +241,7 @@ def test_an_unarmed_run_still_reads_the_id_first(tmp_path, monkeypatch):
     jl = FakeJlink(monkeypatch)
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 0, (data, issues)
-    assert _kinds(jl) == ["preflight", "check", "load"]
+    assert _kinds(jl) == ["preflight", "check", "halt", "load"]
     jlink = data["entries"][0]["jlink"]
     assert jlink["preflightAttempts"] == 1
     assert jlink["expectedDpidr"] == "0x4C013477" and jlink["expectedDpidrSource"] == "measured"
@@ -327,7 +329,7 @@ def test_a_pre_target_preflight_crash_is_retried_and_passes_on_attempt_2(tmp_pat
     jl = ScriptedJlink(monkeypatch, preflight=[PRE_CRASH, GOOD_ID])
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 0, (data, issues)
-    assert _kinds(jl) == ["preflight", "preflight", "check", "load"]
+    assert _kinds(jl) == ["preflight", "preflight", "check", "halt", "load"]
     jlink = data["entries"][0]["jlink"]
     assert jlink["preflightAttempts"] == 2
     assert jlink["preTargetCrashRetries"] == [{"session": "preflight", "attempt": 1, "rc": 139}]
@@ -368,7 +370,7 @@ def test_under_the_wrapper_a_post_target_preflight_crash_is_retried_by_tan(tmp_p
     jl = ScriptedJlink(monkeypatch, preflight=[POST_CRASH, GOOD_ID])
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 0, (data, issues)
-    assert _kinds(jl) == ["preflight", "preflight", "check", "load"]
+    assert _kinds(jl) == ["preflight", "preflight", "check", "halt", "load"]
     jlink = data["entries"][0]["jlink"]
     assert jlink["failedSessions"][0]["crashStage"] == "after-target"
     assert "preTargetCrashRetries" not in jlink
@@ -392,7 +394,7 @@ def test_a_pre_target_load_crash_is_retried(tmp_path, monkeypatch):
     jl = ScriptedJlink(monkeypatch, load=[PRE_CRASH, None])
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 0, (data, issues)
-    assert _kinds(jl) == ["preflight", "check", "load", "load"]
+    assert _kinds(jl) == ["preflight", "check", "halt", "load", "load"]
     jlink = data["entries"][0]["jlink"]
     assert jlink["preTargetCrashRetries"] == [{"session": "load", "attempt": 1, "rc": 139}]
     assert jlink["retriedSessions"] == ["load"]
@@ -419,7 +421,7 @@ def test_a_load_retry_that_fails_otherwise_is_not_reported_as_passed(tmp_path, m
     jl = ScriptedJlink(monkeypatch, load=[PRE_CRASH, second])
     rc, data, issues, _l, _s = _run(tmp_path)
     assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
-    assert _kinds(jl) == ["preflight", "check", "load", "load"]  # the post-target failure stops it
+    assert _kinds(jl) == ["preflight", "check", "halt", "load", "load"]  # the post-target failure stops it
     jlink = data["entries"][0]["jlink"]
     assert "retriedSessions" not in jlink
     assert "flash.ram-session-retried" not in _codes(issues)
@@ -432,7 +434,7 @@ def test_a_pre_target_console_read_crash_is_retried(tmp_path, monkeypatch):
     jl = ScriptedJlink(monkeypatch, read=[PRE_CRASH, None])
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
     assert rc == 0, (data, issues)
-    assert _kinds(jl) == ["preflight", "check", "load", "read", "read"]
+    assert _kinds(jl) == ["preflight", "check", "halt", "load", "read", "read"]
     jlink = data["entries"][0]["jlink"]
     assert jlink["preTargetCrashRetries"] == [{"session": "consoleRead", "attempt": 1, "rc": 139}]
     assert jlink["retriedSessions"] == ["consoleRead"]
@@ -446,7 +448,7 @@ def test_a_console_read_retry_that_fails_otherwise_is_not_reported_as_passed(tmp
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
     assert rc == 1 and "RAM console read failed" in data["entries"][0]["message"]
     assert "(after a retried pre-target JLinkExe crash)" in data["entries"][0]["message"]
-    assert _kinds(jl) == ["preflight", "check", "load", "read", "read"]
+    assert _kinds(jl) == ["preflight", "check", "halt", "load", "read", "read"]
     jlink = data["entries"][0]["jlink"]
     assert "retriedSessions" not in jlink
     assert "flash.ram-session-retried" not in _codes(issues)

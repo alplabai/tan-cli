@@ -13,7 +13,7 @@ import pytest
 
 from tan.core.ram_load_check import load_problem, target_state
 from tan.core.ram_start import Start, read_start, start_problem
-from tests.core.ram_start_transcripts import HALTED, RUNNING, with_checks
+from tests.core.ram_start_transcripts import HALTED, RUNNING, with_checks, with_halt
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts"
 RECORDED = {v: (FIXTURES / v / "flash-ram.txt").read_text(encoding="utf-8")
@@ -43,7 +43,8 @@ def test_the_recorded_session_without_the_checks_still_reads_as_started(version)
     """The older script. A run of today's script must show the checks (`load_problem`)."""
     assert start_problem(RECORDED[version]) is None
     assert read_start(RECORDED[version]).core is None
-    assert "did not run `Regs` after `setpc`" in load_problem(RECORDED[version], IMAGE)
+    assert "did not run `Regs` after `setpc`" in load_problem(with_halt(RECORDED[version]), IMAGE)
+    assert "not proven halted after `halt`" in load_problem(RECORDED[version], IMAGE)
 
 
 @VERSIONS
@@ -200,7 +201,7 @@ def test_a_recorded_start_is_proven(version):
     """V10.16 prints `OK` after `go`, V9.74 does not."""
     out = recorded("ram-start", version)
     assert read_start(out) == Start(None, "running")
-    assert load_problem(out, RAMCON) is None
+    assert load_problem(with_halt(out), RAMCON) is None
 
 
 @VERSIONS
@@ -226,7 +227,7 @@ def test_the_old_pc_in_the_core_before_go_is_no_refusal(version):
     before = out.partition(GO)[0]
     assert "E000EDF8 = 000071DE" in before and "PC = 00006FC8" in before.partition("J-Link>setpc")[2]
     assert (read_start(out).problem, read_start(out).core) == (None, "running")
-    assert load_problem(out, RAMCON) is None
+    assert load_problem(with_halt(out), RAMCON) is None
 
 
 @VERSIONS

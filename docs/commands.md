@@ -268,8 +268,10 @@ the boot list come before the load. They follow the rules of `tan probe` and
   without them tan cannot tell which board was loaded.
 
 `data.connection` has the cause of a failure and every attempt. Its session names are `preflight`,
-`coreCheck`, `trailer` and `bootList` (the boot list), `ram-load` and `read`. `ram.coreCheck.attempts[]` reports every core check (rc,
-verdict, access port, session error, crash stage). `jlink.wrapperInUse` says that
+`coreCheck`, `trailer` and `bootList` (the boot list), `haltCheck`, `ram-load`, `read` and, when
+nothing was loaded, `release` (docs/setools.md, tan-cli#1743).
+`ram.coreCheck.attempts[]` reports every core check (rc, verdict, access port, session error,
+crash stage). `jlink.wrapperInUse` says that
 `TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE` is set; tan makes the same retries with or without such a
 wrapper (`jlink.crashRetriesBy: tan`).
 

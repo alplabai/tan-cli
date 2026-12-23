@@ -1123,6 +1123,26 @@ Memory of the M55-HP, or memory that the image shares with a program there, is t
 outside the ITCM and DTCM: it is in `ranges`, and the run stops when the list has a program for an A32 core.
 A program for the M55-HP in the list never stops a run.
 
+### The core is halted before the load session (tan-cli#1743)
+
+A program that crashes and restarts all the time makes single halts fail, and the next one can
+work. So the last session before the load sends `connect`, `halt`, `mem32 0xE000EDF0, 0x1` (DHCSR)
+and `exec SetRestartOnClose = 0`. It writes no memory.
+
+* The halt is proven when DHCSR has `C_DEBUGEN`, `C_HALT` and `S_HALT`. Then the core stays halted
+  when the session ends, and the load session starts with a halted core.
+* When the core did not halt, tan tries again, up to 3 tries in all. Each extra try is in
+  `jlink.sessionRetries`, and `flash.ram-session-retried` says so when a later try worked.
+* After 3 failed halts nothing is loaded, and the run fails with `flash.ram-failed`. The same is
+  true at once when J-Link reset the board, or when tan cannot tell whether the core halted.
+* When the run ends before the load changed anything, the session `release` sends `go`, so that the
+  program on the board runs on. If tan cannot show that it runs, the message says so.
+* `ram.haltCheck` has `halted`, the last `dhcsr` and `tries`.
+
+The load session halts the core and reads DHCSR once more before its first write. When that halt
+fails, J-Link V10.16 stops and writes nothing. V9.74 goes on, and a J-Link script cannot stop it:
+tan sees it in DHCSR after the session and fails the run. The load is not repeated.
+
 ### The load does not reset the target (tan-cli#1610)
 
 On the E8's M55-HE `AIRCR.SYSRESETREQ` does not reset the core (bench, E1M-AEN803, J-Link
@@ -1649,7 +1669,7 @@ the result. The other ways of `tan flash` still have their own and move over lat
 | | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
 | `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
 | | | a hang proven to be before the target | 2 | |
-| `read` | `read`, `dump`, both reads of `boot-list` (also before a RAM load outside the TCM), the core check, both sessions of `regs` that attach, the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
+| `read` | `read`, `dump`, both reads of `boot-list` (also before a RAM load outside the TCM), the core check, both sessions of `regs` that attach, the halt check (a failed halt has its own 3 tries, tan-cli#1743), the release and the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
 | `ram-load` | the load of `flash --ram` | the same as `attach` | 3 or 2 | 900 s, or more for a longer `--wait` with `--watch` or a hold |
 | `reset` | the pulse of `tan reset` | never | 1 | 180 s and the length of the pulse |
 

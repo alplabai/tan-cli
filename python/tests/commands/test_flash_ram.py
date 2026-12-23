@@ -18,7 +18,7 @@ from tan.core import jlink_output, ram_load_check, ram_run, ram_start
 from tan.core.jlink_probe import JLinkProbe
 from tests.core.ram_cache_transcripts import GEOMETRY, with_caches
 from tests.core.ram_fault_answers import THREAD, answers
-from tests.core.ram_start_transcripts import with_checks
+from tests.core.ram_start_transcripts import HALTED, RUNNING, dhcsr, with_checks, with_halt
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -115,6 +115,14 @@ def core_check_out(*, ap_addr="0x00300000", local=ITCM_WORDS, he=ITCM_WORDS):
 CLEAN_LOAD = with_caches(with_checks(
     _connect_banner() + CLEAN_LOAD.replace("Found Cortex-M55 r1p0, Little endian.\n", "", 1), 0x100))
 
+#: The halt check and the session that lets the core run again (tan-cli#1743). The answers are
+#: SYNTHETIC, after recorded ones (`jlink_halt_m55_he_v974.txt`).
+HALT_OUT = (_connect_banner() + f"J-Link>halt\n{HALT_DUMP}" + dhcsr(HALTED)
+            + "J-Link>exec SetRestartOnClose = 0\nJ-Link>exit\n\n" + DONE)
+RELEASE_OUT = (_connect_banner()
+               + "J-Link>go\nMemory map 'after startup completion point' is active\n"
+               + dhcsr(RUNNING) + "J-Link>exit\n\n" + DONE)
+
 #: E8 HE apertures as the SoC metadata gives them (SRAM4_M55_HE_ITCM / SRAM5_M55_HE_DTCM
 #: 256 KiB, SRAM0 4096 KiB).
 E8_BANKS = [
@@ -180,6 +188,10 @@ class FakeJlink:
             return "load"
         if "mem8" in script:  # it has `mem32` lines too (tan-cli#1721)
             return "read"
+        if "SetRestartOnClose" in script:  # tan-cli#1743
+            return "halt"
+        if "\ngo\n" in script:
+            return "release"
         if "mem32" in script:
             return "check"
         return "preflight"
@@ -204,6 +216,10 @@ class FakeJlink:
                 stdout=f"{probe}Read DP register 0 = {self.dpidr}\n{DONE}", returncode=0)
         if kind == "check":
             return Spawned(stdout=probe + self.check_out, returncode=0)
+        if kind == "halt":
+            return Spawned(stdout=probe + HALT_OUT, returncode=0)
+        if kind == "release":
+            return Spawned(stdout=probe + RELEASE_OUT, returncode=0)
         if kind == "read":
             full = bytes(self.console) + bytes(0x40 - len(self.console))
             lines = [
@@ -330,7 +346,7 @@ def test_the_scripts_are_the_proven_recipe_and_hold_no_mram_address():
     load = ram_run.load_script(pre, "/t/image.bin", image).splitlines()
     assert load == [
         f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
-        "exec InhibitConnectRetries = 1", "connect", "halt", "Regs",
+        "exec InhibitConnectRetries = 1", "connect", "halt", "mem32 0xE000EDF0, 0x1", "Regs",
         "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
         "WReg CONTROL_S 0x00000000", "WReg MSP_S 0x20003000",
         *(f"w4 0x{a:08X} 0xFFFFFFFF" for a in NVIC_WORDS),
@@ -386,7 +402,7 @@ def test_a_ram_run_loads_runs_and_reports_the_console(tmp_path, monkeypatch):
     assert entry["ram"]["loadAddress"] == "0x00000000" and entry["ram"]["writesMram"] is False
     assert entry["ram"]["entry"] == "0x00000100" and entry["ram"]["initialSp"] == "0x20003000"
     assert entry["jlink"]["binary"] == stub
-    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load", "read"]
+    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load", "read"]
     load = next(x for x in jl.scripts if jl.kind(x) == "load").splitlines()
     assert "halt" in load and "setpc 0x100" in load and "go" in load
     # The ONLY path in the script is tan's staged copy, never the project artefact.
@@ -411,14 +427,14 @@ def test_a_uart_console_build_is_ok_and_says_so(tmp_path, monkeypatch):
     assert "UART console" in entry["message"]
     warn = [i for i in issues if i.code == "flash.ram-console-symbol-missing"]
     assert warn and warn[0].severity == "warning"
-    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load"]  # nothing to read
+    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load"]  # nothing to read
 
 
 def test_without_ram_console_nothing_is_read(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch)
     rc, data, issues, _l, _s = _run(tmp_path)
-    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load"]
+    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load"]
     assert "text" not in data["entries"][0]["ramConsole"]
     assert _codes(issues) == [
         "flash.ram-debugger-detach-clears-trcena", "flash.dpidr-preflight-unarmed",
@@ -463,7 +479,7 @@ def test_the_dpidr_preflight_refuses_the_wrong_board_before_loading(tmp_path, mo
     # And the right board goes through, reporting the DPIDR it read.
     jl = FakeJlink(monkeypatch, dpidr="0x4C013477")
     rc, data, issues, _l, _s = _run(tmp_path)
-    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load"]
+    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load"]
     assert data["entries"][0]["jlink"]["dpidr"] == "0x4C013477"
     assert "flash.dpidr-preflight-unarmed" not in _codes(issues)
 
@@ -485,8 +501,10 @@ def test_the_probe_guard_runs_before_the_load_and_before_the_read(tmp_path, monk
     )
     assert rc == 0, (data, issues)
     # verified before EACH session
-    assert jl.order == ["list", "preflight", "list", "check", "list", "load", "list", "read"]
-    assert all(f"SelectEmuBySN {SERIAL}" in x for x in jl.scripts if jl.kind(x) in ("check", "load"))
+    assert jl.order == [k for own in ("preflight", "check", "halt", "load", "read")
+                        for k in ("list", own)]
+    assert all(f"SelectEmuBySN {SERIAL}" in x for x in jl.scripts
+               if jl.kind(x) in ("check", "halt", "load"))
     assert data["entries"][0]["probe"]["usbPath"] == "3-4.3"
 
 
@@ -613,7 +631,7 @@ def test_ram_run_needs_confirm_like_any_write(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch, manifest=_manifest("{jlink_flash_device: PART, confirm: true}"))
     jl = FakeJlink(monkeypatch)
     rc, _d, _i, _l, _s = _run(tmp_path, confirm_flag=False)
-    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load"]
+    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load"]
 
 
 def test_only_the_he_core_is_ram_run(tmp_path, monkeypatch):
@@ -793,7 +811,7 @@ def test_the_he_ap_with_a_matching_itcm_is_confirmed(tmp_path, monkeypatch):
     assert script[-3:] == ["mem32 0x0, 0x4", "mem32 0x58000000, 0x4", "exit"]
     assert "0x50000000" not in " ".join(jl.scripts)  # the HP ITCM window is NEVER read
     assert not any(w in script for w in ("halt", "go", "erase")) and "loadbin" not in " ".join(script)
-    assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check", "load"]
+    assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check", "halt", "load"]
 
 
 def test_the_he_ap_alone_is_enough_when_the_itcm_is_silent(tmp_path, monkeypatch):
@@ -865,7 +883,7 @@ def test_missing_evidence_refuses_unless_assume_he(tmp_path, monkeypatch):
         tmp_path, monkeypatch, out, load_out=same_ap_load, assume_he=True
     )
     assert rc == 0, (data, issues)
-    assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check", "load"]
+    assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check", "halt", "load"]
     assert data["entries"][0]["ram"]["coreCheck"]["assumed"] is True
 
 
@@ -891,7 +909,7 @@ def test_a_load_session_that_attached_elsewhere_fails_loudly(tmp_path, monkeypat
     hp_load = CLEAN_LOAD.replace("APAddr 0x00300000", "APAddr 0x00200000")
     jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, core_check_out(), load_out=hp_load)
     assert rc == 1 and _codes(issues) == ["flash.ram-core-mismatch"]
-    assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check", "load"]  # it did load: the failure is after the fact
+    assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check", "halt", "load"]  # it did load: the failure is after the fact
     jlink = data["entries"][0]["jlink"]
     assert jlink["attachedCore"]["apAddr"] == "0x00300000"
     assert jlink["attachedCoreAtLoad"]["apAddr"] == "0x00200000"
@@ -1133,7 +1151,7 @@ def test_a_watched_ram_run_samples_in_the_load_session_and_reports_data_watch(tm
     load = next(x for x in jl.scripts if jl.kind(x) == "load").splitlines()
     assert load[load.index("go") + 1 :] == [
         "mem32 0xE000EDF0, 0x1", "mem32 0x42002000, 0x1", "Sleep 100", "mem32 0x42002000, 0x1", "exit"]
-    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load"]  # no extra session
+    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load"]  # no extra session
     assert data["watch"] == [
         {"address": "0x42002000", "words": 1, "index": 0, "elapsedMs": 0, "values": ["0x00000001"]},
         {"address": "0x42002000", "words": 1, "index": 1, "elapsedMs": 100, "values": ["0x00000003"]},
@@ -1242,7 +1260,7 @@ def test_watch_with_ram_console_skips_the_pre_sleep_but_still_reads(tmp_path, mo
     )
     assert rc == 0, (data, issues)
     assert slept == []
-    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load", "read"]
+    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load", "read"]
     assert data["entries"][0]["ramConsole"]["text"]
 
 
@@ -1292,7 +1310,7 @@ def test_the_hold_load_script_sleeps_after_go_and_the_read_does_not_wait(tmp_pat
     # Behind `go` nothing writes or halts (alp-sdk#2076).
     assert {l.split()[0] for l in load[load.index("go"):]} == {"go", "mem32", "Sleep", "exit"}
     assert sleeps == []  # no second wait before the reread
-    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load", "read"]
+    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load", "read"]
     entry = data["entries"][0]
     assert entry["ram"]["holdSession"] is True
     assert entry["ramConsole"]["text"] == "hello\n\nRESULT PASS\n"
@@ -1656,7 +1674,8 @@ BENCH_GOOD_LOAD = (
 def test_a_command_tan_sent_without_an_echo_is_a_problem():
     """The good bench loads never wrote CONTROL_S, so they do not prove today's script ran."""
     image = ram_run.RamImage(0, 0x47EC, 0x2000A2C8, 0x47ED, 64, None)
-    assert "did not run `WReg CONTROL_S 0x00000000`" in ram_load_check.load_problem(BENCH_GOOD_LOAD, image)
+    assert "did not run `WReg CONTROL_S 0x00000000`" in ram_load_check.load_problem(
+        with_halt(BENCH_GOOD_LOAD), image)
     stack = _STACK.format("2000A2C8")
     full = BENCH_GOOD_LOAD.replace("J-Link>w4 0xE000E180", stack + "J-Link>w4 0xE000E180")
     full = full.replace("J-Link>loadbin", _CORE + "J-Link>loadbin").replace("J-Link>go", _XPSR + "J-Link>go")
@@ -1745,13 +1764,14 @@ def test_an_active_exception_is_named_before_another_failed_check(tmp_path, monk
 
 def test_the_load_script_is_the_one_the_bench_ran():
     """The sha256 is that of the script d870ffc40 generates for the blink image, before the
-    three reads that prove the start (tan-cli#1703). A change here means that the recipe needs
-    a new bench run."""
+    three reads that prove the start (tan-cli#1703) and the one after `halt` (tan-cli#1743). A
+    change here means that the recipe needs a new bench run."""
     image = ram_run.RamImage(0, 0x47EC, 0x2000A2C8, 0x47ED, 64, None)
     pre = ram_run.preamble(SERIAL, 4000, "Cortex-M55", ap_addr=ram_run.HE_AP_ADDR)
     script = ram_run.load_script(pre, "/t/image.bin", image)
     dhcsr = "mem32 0xE000EDF0, 0x1\n"
-    script = script.replace(f"Regs\n{dhcsr}go\n{dhcsr}", "go\n", 1)
+    script = script.replace(f"Regs\n{dhcsr}go\n{dhcsr}", "go\n", 1).replace(
+        f"halt\n{dhcsr}", "halt\n", 1)
     assert "EDF0" not in script and hashlib.sha256(script.encode()).hexdigest() == (
         "9053f6c5c76a2893656c77a5cd9763e48984ce067d0758704dcd93d30458c0ed")
 
@@ -1942,7 +1962,7 @@ def test_a_core_halted_in_an_exception_fails_the_run(tmp_path, monkeypatch, ipsr
     assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
     message = data["entries"][0]["message"]
     assert expected in message and "untrusted state" in message and "`tan reset`" in message
-    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load"]  # no retry, no console read
+    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load"]  # no retry, no console read
     ram = data["entries"][0]["ram"]
     assert "loaded" not in ram and ram["started"] is True  # it runs, but is not trusted
 
@@ -2024,7 +2044,7 @@ def test_every_ram_session_inhibits_connect_retries_before_the_pin(tmp_path, mon
     rc, *_ = _run(tmp_path, ram_console=True, probe_usb_path="3-4.3",
                   enumerate_probes=lambda: [JLinkProbe("3-4.3", SERIAL)])
     sessions = {jl.kind(s): s.splitlines() for s in jl.scripts if jl.kind(s) != "list"}
-    assert rc == 0 and list(sessions) == ["preflight", "check", "load", "read"]
+    assert rc == 0 and list(sessions) == ["preflight", "check", "halt", "load", "read"]
     assert sessions.pop("preflight") == [
         f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "SWDSelect", "SWDReadDP 0", "exit"]
     for kind, lines in sessions.items():
@@ -2055,7 +2075,7 @@ def test_without_a_serial_the_inhibit_follows_si_swd(tmp_path, monkeypatch):
         "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}"))
     jl = FakeJlink(monkeypatch)
     rc, *_ = _run(tmp_path)
-    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load"]
+    assert rc == 0 and [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load"]
     assert all(s.splitlines()[0] == f"SelectEmuBySN {SERIAL}" for s in jl.scripts)
 
 
