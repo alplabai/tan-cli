@@ -223,9 +223,7 @@ class SectorGuard:
 
     def _show_open(self) -> None:
         """`jlink.openBackups`. A record of another chip is of another board."""
-        chip = (self._block().get("dpidr") or "").lower()
-        left = [
-            r for r in self.left_open if not (chip and r.chip_id and r.chip_id.lower() != chip)]
+        left = [r for r in self.left_open if not self._other_chip(r)]
         first = _oldest_with_data([r for r in left if not r.write_good])
         self._block().pop("openBackups", None)
         if left:
@@ -236,37 +234,49 @@ class SectorGuard:
                      "writeGood": r.write_good}
                     for r in left]}
 
+    def _other_chip(self, record: backup.Record) -> bool:
+        chip = (self._block().get("dpidr") or "").lower()
+        return bool(chip and record.chip_id and record.chip_id.lower() != chip)
+
+    def _waiting(self, record: backup.Record) -> bool:
+        """An earlier good write that was never compared, because its program slept."""
+        return record.write_good and not record.jlink_may_run and not self._other_chip(record)
+
+    def _also_read(self, edges: list[int]) -> list[int]:
+        """The sectors that such a write still waits for and this one does not touch. Only inside
+        the known MRAM: the record can be of another board."""
+        window = mram_window(self.ctx)
+        if window is None:
+            return []
+        return sorted({
+            s.address for r in self.left_open if self._waiting(r) for s in r.sectors
+            if window[0] <= s.address and s.address + SECTOR_BYTES <= window[1]} - set(edges))
+
     def _judge_unread(self, old: dict[int, bytes]) -> None:
-        """`old`: what a new J-Link session has just read, before the write. It is the compare
-        that an earlier good write is still waiting for, because its program slept: close that
-        record, or treat it like one of an interrupted write when data beside its image is 0xFF."""
+        """`old`: what a new J-Link session has just read, before the write. It is the compare that
+        an earlier good write is still waiting for. Its record is closed only when every sector
+        holds exactly the planned data. When data beside its image is 0xFF on the same probe, treat
+        it like one of an interrupted write. Else it stays: it can be of another board."""
         left = []
         for record in self.left_open:
-            if record.write_good and not record.jlink_may_run and all(
-                    s.address in old for s in record.sectors):
-                state = self._unread_state(record, old)
-                if state == backup.DONE:
+            if self._waiting(record):
+                if all(s.address in old and hashlib.sha256(old[s.address]).hexdigest()
+                       == s.planned_sha256 for s in record.sectors):
                     backup.mark_done(record)
                     continue
-                if state is None:
+                if self._erased(record, old):
                     record = backup.set_write_good(record, False)
             left.append(record)
         self.left_open = left
         self._show_open()
 
-    def _unread_state(self, record: backup.Record, old: dict[int, bytes]) -> str | None:
-        """`DONE`, `None` when data is lost, or `OPEN` when this may be another board."""
-        if all(hashlib.sha256(old[s.address]).hexdigest() == s.planned_sha256
-               for s in record.sectors):  # this board has all of the data, whatever the probe
-            return backup.DONE
-        ours = self._our_probe()
-        if not ours[0] or self._probe_of(record) != ours:
-            return backup.OPEN
-        erased = any(
+    def _erased(self, record: backup.Record, old: dict[int, bytes]) -> bool:
+        """The USB port does not count: the same probe can be on another one now."""
+        serial = self._our_probe()[0]
+        return bool(serial) and self._probe_of(record)[0] == serial and any(
             judge_saved_sector(s.address, s.old, old[s.address], image) == LOOKS_ERASED
-            for s in record.sectors for image in record.images
+            for s in record.sectors if s.address in old for image in record.images
             if s.address in range(*whole_sectors(image)))
-        return None if erased else backup.DONE
 
     def _lock_others(
         self, marked: list[backup.Record], locks: contextlib.ExitStack,
@@ -324,13 +334,14 @@ class SectorGuard:
         folder = self._folder()
         edges = edge_sectors([r for r, _ in images])
         old_files = [(base, _file(folder, "old", base)) for base in edges]
+        more = [(base, _file(folder, "old", base)) for base in self._also_read(edges)]
         refusal = write_guard.check_halt(
             plan, self.ctx, self.probe, self.jlink_exe, self.entry_id, self.report,
-            messages.FLOW_D, old_files)
+            messages.FLOW_D, old_files + more)
         if refusal is not None:
             unread = self._block().get("haltCheck", {}).get("unreadSectors")
             raise Refused(UNREAD if unread else None, refusal)
-        old = {base: Path(path).read_bytes() for base, path in old_files}
+        old = {base: Path(path).read_bytes() for base, path in old_files + more}
         self._judge_unread(old)
         before = self.planned
         self.planned = [

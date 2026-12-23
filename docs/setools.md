@@ -279,8 +279,12 @@ variable itself names stays as it is.
   folder to another place and keep it there as long as you like.
 - **A program that sleeps** also leaves an `open` folder, because tan cannot compare the board then.
   J-Link reported a good write, so this is no warning (`writeGood` in `manifest.json`). The next
-  flash with the same probe reads the same sectors: when nothing beside the program was erased, it
-  closes the folder. If something was, `flash.backup-open` appears.
+  flash reads those sectors too, before it writes, also when the new program does not touch them.
+  Only when they hold exactly the data of that write does tan close the folder. If data beside the
+  program is 0xFF and the serial number of the probe is the same, `flash.backup-open` appears. In
+  every other case the folder stays `open` without a warning, because it can belong to another board:
+  other data, a probe without a serial number, or sectors that tan could not read because the SDK
+  does not know the MRAM of the module. `jlink.openBackups` lists it; if you miss data, look there.
 - **A folder with a name like `.tmp-...`** is a save that was interrupted at its end. A complete one
   counts as `open` at the next flash. An incomplete one is ignored: tan writes nothing to the board
   before the save is complete, so you can delete it.

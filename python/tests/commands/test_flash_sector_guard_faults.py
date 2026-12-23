@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd, flash_sector_guard, jlink_running
+from tan.commands import flash_cmd, flash_raw, flash_sector_guard, jlink_running
 from tan.core import flash_backup as backup
 from tan.core.jlink_probe import JLinkProbe
+from tan.core.raw_write import RawError
 from tan.core.sector_pad import Region
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import is_board_read, is_halt_check
@@ -386,9 +387,10 @@ def test_the_warning_ends_when_the_folder_is_moved_away(tmp_path, monkeypatch):
 
 
 def test_a_record_of_another_chip_is_not_of_this_board(tmp_path, monkeypatch):
-    _save(b"\x11", 1, chip="0x4C013477")
+    other = backup.set_write_good(_save(b"\x11", 1, probe=C_SERIAL, chip="0x4C013477"), True)
     same = _save(b"\x22", 2, chip="0x0BE12477")
-    JLink(monkeypatch)
+    fake = JLink(monkeypatch)
+    fake.board.sectors[ATOC_SECTOR] = bytearray(FF)
     execute = flash_cmd._flow_d_preflight
 
     def preflight(*a, **k):
@@ -396,8 +398,8 @@ def test_a_record_of_another_chip_is_not_of_this_board(tmp_path, monkeypatch):
         return execute(*a, **k)
 
     monkeypatch.setattr(flash_cmd, "_flow_d_preflight", preflight)
-    out = _flash(tmp_path, monkeypatch, real_preflight=True)
-    assert _jlink(out)["dpidr"] == "0x0BE12477"
+    out = _flash(tmp_path, monkeypatch, real_preflight=True, probe_kwargs=ON_C)
+    assert _jlink(out)["dpidr"] == "0x0BE12477" and _records()[0] == other  # not judged
     assert [r["path"] for r in _jlink(out)["openBackups"]["records"]] == [str(same.path)]
 
 
@@ -421,8 +423,80 @@ def test_the_next_read_judges_a_good_write_that_was_never_compared(
         assert (first.state, first.write_good, _codes(out)) == (
             "open", False, ["flash.backup-open"])
         assert str(record.path) in _issue(out, "flash.backup-open").message
-    else:
-        assert (first.state, _codes(out)) == ("done", [])
+    else:  # it can also be another board on this probe, so the folder stays
+        assert (first.state, first.write_good, _codes(out)) == ("open", True, [])
+
+
+def _slept(tmp_path, monkeypatch, **kw):
+    """A good flash that tan could not compare: `(its record, the fake)`."""
+    fake = JLink(monkeypatch, after=_asleep)
+    assert _codes(_flash(tmp_path, monkeypatch, **kw)) == ["flash.readback-fresh-unconfirmed"]
+    fake.after = None
+    return _records()[-1], fake
+
+
+@pytest.mark.parametrize("before, now", [("1-2", "3-4.5"), ("1-2", None), (None, "3-4.5")])
+def test_erased_data_is_a_warning_on_every_usb_port(tmp_path, monkeypatch, before, now):
+    def on(port):
+        return {"probe_kwargs": _on(port) if port else ON_C}
+
+    record, fake = _slept(tmp_path, monkeypatch, **on(before))
+    fake.board.poke(ATOC_SECTOR + 0x20, b"\xff" * 64)
+    out = _flash(tmp_path, monkeypatch, **on(now))
+    assert str(record.path) in _issue(out, "flash.backup-open").message
+
+
+def test_the_record_of_a_board_survives_another_board_on_the_same_probe(tmp_path, monkeypatch):
+    a, fake = _slept(tmp_path, monkeypatch, probe_kwargs=ON_C)
+    board_a = fake.board
+    other = Board()
+    other.poke(ATOC_SECTOR, b"\x42" * SECTOR)
+    fake.board = other
+    out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)
+    assert out[0] == 0 and _codes(out) == []
+    assert (_records()[0].path, _records()[0].state) == (a.path, "open")
+    fake.board = board_a  # it comes back, and has lost its data
+    board_a.poke(ATOC_SECTOR + 0x20, b"\xff" * 64)
+    out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)
+    assert str(a.path) in _issue(out, "flash.backup-open").message
+
+
+@pytest.mark.parametrize("lost", [False, True])
+@pytest.mark.parametrize("size", [SECTOR * 3 + 64, SECTOR])  # another edge sector, or none
+def test_a_program_of_another_size_does_not_hide_the_sector(tmp_path, monkeypatch, size, lost):
+    record, fake = _slept(tmp_path, monkeypatch, probe_kwargs=ON_C)
+    at = APP_AT + SECTOR
+    assert at in [s.address for s in record.sectors]
+    if lost:
+        fake.board.poke(at + 0x2000, b"\xff" * 64)
+    n = len(fake.scripts)
+    out = _flash(tmp_path, monkeypatch, app=b"\xa6" * size, probe_kwargs=ON_C)
+    first = _records()[0]
+    assert out[0] == 0 and f"0x{at:08X} 0x4000" in fake.scripts[n]
+    assert f"old-{at:08X}" not in fake.scripts[n + 1]  # the write has only its own sectors
+    assert (first.state, "flash.backup-open" in _codes(out)) == (
+        ("open", True) if lost else ("done", False))
+    n = len(fake.scripts)
+    _flash(tmp_path, monkeypatch, app=b"\xa6" * size, probe_kwargs=ON_C)
+    assert f"0x{at:08X} 0x4000" not in fake.scripts[n]  # judged: not read again
+
+
+@pytest.mark.parametrize("window", [(0x80000000, 0x580000), (0x80000000, 0x57C000), None])
+def test_a_sector_of_an_old_record_outside_the_mram_is_not_read(tmp_path, monkeypatch, window):
+    _record, slept = _slept(tmp_path, monkeypatch, probe_kwargs=ON_C)
+
+    def mram(_ctx):
+        if window is None:
+            raise RawError("not known")
+        return window
+
+    monkeypatch.setattr(flash_raw, "_mram_window", mram)
+    fake = JLink(monkeypatch, board=slept.board)
+    out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C, flash_args=ARGS.replace(
+        "0x8057F5B0", "0x80100000"))
+    assert out[0] == 0 and _records()[0].state == (
+        "done" if window == (0x80000000, 0x580000) else "open")
+    assert ("0x8057C000 0x4000" in fake.scripts[0]) == (window == (0x80000000, 0x580000))
 
 
 def test_a_good_write_whose_compare_did_not_end_is_closed_by_the_next_run(tmp_path, monkeypatch):
