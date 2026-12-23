@@ -93,12 +93,22 @@ project; the live form replaces the running image and needs `--confirm`). Run `t
 --help` for every flag.
 
 `tan model ab --device` also compares the measured energy.
-`comparison.energyDeltaMjPerInference` is B minus A in mJ per inference, so a positive
-number means that A needs less energy. It is `null`, with the reason in
-`comparison.energyDeltaReason`, when a side has no energy value or a value that is not
-above zero, or when the two were measured on different supply rails. Without `--device`
-it is always `null`. tan does not check whether the difference is larger than the
-measurement spread: compare it with `energy.spreadMj` of both sides.
+`comparison.energyDeltaMjPerInference` is measured B minus measured A in mJ per
+inference, so a positive number means that A measured lower.
+`comparison.energyDeltaResolved` says whether that difference is above the measurement
+noise, and the text output names the model that needs less energy only when it is `true`:
+
+- `true`: the difference is larger than 3 standard errors, that is
+  `3 * sqrt(spreadA^2 / pairsA + spreadB^2 / pairsB)`. The spread is `energy.spreadMj` and
+  the pairs are the entries of `diagnostics.energyWindows` of each side.
+- `false`: the difference is not larger than that, so it can be noise.
+- `null`: not known. Either there is no difference to check, or a side has only one
+  measurement pair; at least 2 pairs on both sides are needed.
+
+`comparison.energyDeltaReason` says why a field is `null`. There is no difference when a
+side has no energy value, a value below the measurement noise or a value that is not above
+zero, or when the two were measured on different supply rails. Without `--device` there is
+never one.
 
 `tan clean --build-root PATH` takes the same PATH as `tan build --build-root` (the
 project tree, relative to the current directory) and removes `PATH/build`; it

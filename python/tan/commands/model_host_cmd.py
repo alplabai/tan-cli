@@ -385,19 +385,26 @@ def comparison_data(cmp: Any) -> dict[str, Any]:
         "bLatencyMs": cmp.b_latency_ms,
         "sizeDeltaBytes": cmp.size_delta_bytes,
         "energyDeltaMjPerInference": cmp.energy_delta_mj_per_inference,
+        "energyDeltaResolved": cmp.energy_delta_resolved,
         "energyDeltaReason": cmp.energy_delta_reason,
     }
 
 
 def _energy_line(c: dict) -> str:
-    """Which model needs less energy, or why that cannot be said (tan-cli#1676)."""
+    """Which model needs less energy, named only when the difference is above the
+    measurement noise; else what was measured and why no model is named (tan-cli#1676)."""
     delta = c["energyDeltaMjPerInference"]
     if delta is None:
         return f"energy not compared: {c['energyDeltaReason']}"
     if delta == 0:
-        return "energy: A and B need the same energy per inference"
+        return "energy: no energy difference measured"
     less, more = ("A", "B") if delta > 0 else ("B", "A")
-    return f"energy: {less} needs {abs(delta):.6g} mJ less per inference than {more}"
+    if c["energyDeltaResolved"]:
+        return f"energy: {less} needs {abs(delta):.6g} mJ less per inference than {more}"
+    measured = f"energy: measured difference {abs(delta):.6g} mJ per inference ({less} lower)"
+    if c["energyDeltaResolved"] is None:
+        return f"{measured}, not checked against the measurement noise: {c['energyDeltaReason']}"
+    return f"{measured}, smaller than the measurement noise"
 
 
 def _device_summary(r: dict) -> str:

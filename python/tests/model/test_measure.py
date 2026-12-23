@@ -13,25 +13,26 @@ def energy(value, rail="+5V"):
     return EnergyMeasurement(value, [rail], 10, 1000.0, 4)
 
 
-# tan-cli#1676: measured energy of B minus A, or a reason and no number.
+# tan-cli#1676: measured energy of B minus A. The CLI cases are in
+# tests/commands/test_model_ab_energy.py.
 @pytest.mark.parametrize("a, b, delta", [(0.3, 0.1, -0.2), (0.1, 0.3, 0.2), (0.1, 0.1, 0.0)])
 def test_compare_energy_delta_is_b_minus_a(a, b, delta):
-    c = compare(result(1.0, energy(a)), result(1.0, energy(b)))
-    assert c.energy_delta_mj_per_inference == delta and c.energy_delta_reason is None
+    assert compare(result(1.0, energy(a)), result(1.0, energy(b))).energy_delta_mj_per_inference == delta
 
 
-@pytest.mark.parametrize("a, b, reason", [
-    (None, energy(1.0), "A has no energy value"),
-    (energy(1.0), None, "B has no energy value"),
-    (None, None, "A and B have no energy value"),
-    (energy(0.0), energy(1.0), "the energy value of A is not above zero"),
-    (energy(1.0), energy(-1.0), "the energy value of B is not above zero"),
-    (energy(1.0), energy(float("nan")), "the energy value of B is not above zero"),
-    (energy(1.0), energy(1.0, "+3V3"), "A was measured on +5V and B on +3V3"),
-])
-def test_compare_energy_gives_a_reason_instead_of_a_number(a, b, reason):
-    c = compare(result(1.0, a), result(1.0, b))
-    assert c.energy_delta_mj_per_inference is None and reason in c.energy_delta_reason
+@pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf")])
+def test_compare_energy_needs_a_value_above_zero(value):
+    c = compare(result(1.0, energy(1.0)), result(1.0, energy(value)))
+    assert c.energy_delta_mj_per_inference is None and c.energy_delta_resolved is None
+    assert c.energy_delta_reason == "B has an energy value that is not above zero"
+
+
+@pytest.mark.parametrize("b, resolved", [(2.49, False), (2.51, True)])
+def test_compare_energy_limit_uses_the_pairs_of_each_side(b, resolved):
+    # The limit is 3 * sqrt(0.6^2 / 4 + 1.2^2 / 9) = 1.5 mJ, and A is 1 mJ.
+    ea = EnergyMeasurement(1.0, ["+5V"], 100, 1000.0, 50, spread_mj=0.6, pairs=4)
+    eb = EnergyMeasurement(b, ["+5V"], 900, 1000.0, 70, spread_mj=1.2, pairs=9)
+    assert compare(result(1.0, ea), result(1.0, eb)).energy_delta_resolved is resolved
 
 
 def test_compare_faster_tie_and_ratio():
