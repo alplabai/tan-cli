@@ -2328,7 +2328,24 @@ def print_env_block(
     return lines
 
 
-def optional_libs_block(facts: BootstrapFacts, host: str) -> list[str]:
+def _manual_install_section(notes: tuple[str, ...], toolchain_installed: bool) -> list[str]:
+    """The manual-install notes under their heading, or nothing.
+
+    A note that names `west sdk install` is about installing the cross
+    toolchain by hand, so it is left out once tan has installed it
+    (tan-cli#1690). The manifest writes these notes for `bootstrap.sh` /
+    `bootstrap.ps1`, which never install a toolchain.
+    """
+    if toolchain_installed:
+        notes = tuple(note for note in notes if "west sdk install" not in note)
+    if not notes:
+        return []
+    return ["", "bootstrap: NOT auto-installed (manual, one-time):", *(f"  {n}" for n in notes)]
+
+
+def optional_libs_block(
+    facts: BootstrapFacts, host: str, *, toolchain_installed: bool = False
+) -> list[str]:
     """The trailing manual-install hint.
 
     POSIX prints the manifest's per-OS optional-native-libs note (plus its
@@ -2348,9 +2365,7 @@ def optional_libs_block(facts: BootstrapFacts, host: str) -> list[str]:
     because `bootstrap.sh` genuinely echoes one.
     """
     if host == WINDOWS:
-        lines = ["", "bootstrap: NOT auto-installed (manual, one-time):"]
-        lines.extend(f"  {line}" for line in facts.manual_install_windows)
-        return lines
+        return _manual_install_section(facts.manual_install_windows, toolchain_installed)
 
     lines = ["", "bootstrap: Optional native libraries unlock the Yocto-side backends:"]
     hint = facts.native_lib_hint(host)
@@ -2370,9 +2385,7 @@ def optional_libs_block(facts: BootstrapFacts, host: str) -> list[str]:
             lines.append("")
             lines.append(f"  {hint.command}")
     # tan-cli#495 defect 6: `manualInstallHints.posix.note`, which the port
-    # dropped at parse, at render AND in the fallback -- so Linux/macOS
-    # customers were never told that `west sdk install` is a separate manual
-    # step, the one every Zephyr-on-M customer needs. Lands AFTER the
+    # dropped at parse, at render AND in the fallback. Lands AFTER the
     # optional-native-libs section because the oracle prints it after
     # (`blocks.rs:229-245`, `bootstrap.sh:594` vs `:638`), under the same
     # heading the Windows arm uses.
@@ -2381,10 +2394,8 @@ def optional_libs_block(facts: BootstrapFacts, host: str) -> list[str]:
     # MacOs)` and the shell `case` behind it -- never `OTHER`, which must not
     # start rendering a POSIX-specific fact by accident. The Windows arm
     # returned early above, so this is unreachable there regardless.
-    if host in (LINUX, MACOS) and facts.manual_install_posix:
-        lines.append("")
-        lines.append("bootstrap: NOT auto-installed (manual, one-time):")
-        lines.extend(f"  {line}" for line in facts.manual_install_posix)
+    if host in (LINUX, MACOS):
+        lines.extend(_manual_install_section(facts.manual_install_posix, toolchain_installed))
     return lines
 
 
@@ -2444,9 +2455,10 @@ def next_steps_block(
                 "  #  automatically (ADR 0021 Lane 1 P1); `tan doctor` above confirms "
                 "whether it",
                 "  #  landed, and names the exact install command if it did not):",
-                "  west build -b alp_e1m_aen801_m55_he/ae822fa0e5597ls0/rtss_he `",
-                f"      examples\\peripheral-io\\uart-echo -- "
-                f"-DEXTRA_ZEPHYR_MODULES={repo_root}",
+                # `tan build`, not `west build`: Zephyr does not search tan's
+                # toolchain store, so a raw build cannot find it (tan-cli#1690).
+                f'  tan build --sdk-root "{repo_root}" `',
+                f'      --project "{repo_root}\\examples\\peripheral-io\\uart-echo"',
                 "",
                 "References:",
                 "  - docs\\cross-platform-setup.md  -- the full per-OS setup guide",

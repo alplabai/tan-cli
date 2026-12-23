@@ -137,7 +137,7 @@ together with the command that fixes it:
 ```text
 bootstrap.prerequisites-missing: missing from PATH: cmake, ninja
 doctor.zephyr-sdk: Zephyr SDK toolchain not detected (ZEPHYR_SDK_INSTALL_DIR unset)
-                   -- from an initialised west workspace, run `west sdk install`
+                   -- run `tan bootstrap`
 doctor.west-resolved: west resolved neither through the workspace venv nor PATH
                    -- no build slice can be executed. Run `tan bootstrap`
 ```
