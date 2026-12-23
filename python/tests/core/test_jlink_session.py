@@ -172,7 +172,7 @@ def test_other_options_are_refused(options):
 def _result(kind, outcome, text="", tries=1, **kw):
     rows = tuple(js.Attempt("x", kind, n + 1, outcome, 139) for n in range(tries))
     return js.SessionResult(kind, outcome, js.cause_of(outcome), rows, None, (jo.read(text),),
-                            **{"limit_s": 60.0, "write_state": js.write_state(kind, [outcome]),
+                            **{"limit_s": 75.0, "write_state": js.write_state(kind, [outcome]),
                                "problem": "why", "program": "/x/JLinkExe", **kw})
 
 
@@ -304,7 +304,7 @@ def test_a_repeated_hang_names_the_version_and_the_advice():
     text = js.retries(js.SessionResult(Kind.READ, Outcome.OK, None, rows, None, seen))
     assert text.startswith(
         "JLinkExe hung before it reached the board in the read session, so tan ran the same script "
-        "again (2 tries in all); tan stopped J-Link after 75 s, so the board may have been reset; "
+        "again (2 tries in all); tan stopped J-Link, so the board may have been reset; "
         "J-Link V9.74 hung, so update the J-Link software")
 
 

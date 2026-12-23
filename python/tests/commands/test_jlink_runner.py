@@ -39,7 +39,8 @@ TIMEOUT = Spawned(CONNECTED_BANNER, timed_out=True)
 _HUNG = Path(__file__).parents[1] / "fixtures" / "jlink_transcripts" / "V9.74" / "hang-flash-ram.txt"
 HANG = Spawned(_HUNG.read_text(encoding="utf-8").replace("S/N: 000000000", "S/N: 600000000"),
                timed_out=True)
-HUNG = replace(HANG, hung=True, killed=True)  # ended early, as `jlink_process` returns it
+#: ended early, as `jlink_process` returns it
+HUNG = replace(HANG, hung=True, killed=True, limit_s=75.0)
 
 
 class Stub:
@@ -159,6 +160,8 @@ def test_a_hang_without_a_sign_of_the_target_is_ended_early(tmp_path, monkeypatc
     assert "J-Link V9.74 hung and tan stopped it after 75 s." in res.message()
     assert stub.sent[1].watch.limit_s == 75.0 and stub.sent[1].watch.idle_s >= 5.0
     assert stub.sent[1].timeout == job.limit_s  # when it shows the target, its own limit stays
+    Stub(monkeypatch, [replace(HUNG, limit_s=180.0)])  # J-Link still used the probe on USB
+    assert " 180 s" in _runner(tmp_path).run(job).message()
 
 
 @pytest.mark.parametrize("kind", [Kind.MRAM_WRITE, Kind.RESET])

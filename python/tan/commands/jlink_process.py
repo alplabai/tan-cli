@@ -27,6 +27,7 @@ _SETTLE_S = 1.0
 _TERM_GRACE_S = 2.0
 _KILL_GRACE_S = 2.0
 _POLL_S = 0.02
+_clock = time.monotonic
 
 
 @dataclass
@@ -45,12 +46,13 @@ class Spawned:
     certain: bool = True
     #: tan stopped J-Link, or a part of it that was left behind
     killed: bool = False
-    #: tan ended it before its time limit, because it showed no sign of the target (`HangWatch`)
+    #: tan ended it because it showed no sign of the target (`HangWatch`)
     hung: bool = False
-    #: and until then nothing used the probe on USB
+    #: and nothing used the probe on USB just before that
     idle: bool = False
     #: the system's reason when J-Link was not started
     error: str | None = None
+    #: the limit that ended it: its time limit, or for `hung` that of the `HangWatch`
     limit_s: float = 0.0
 
     @property
@@ -64,18 +66,35 @@ class Spawned:
 
 @dataclass(frozen=True)
 class HangWatch:
-    """End a session after `limit_s` when its output shows no sign of the target by then
-    (`jlink_crash.no_sign_of_the_target`). Only for a session that may be ended.
+    """End a session that has printed nothing for `limit_s` and shows no sign of the target
+    (`jlink_crash.no_sign_of_the_target`). Only for a session that may be ended. The time counts
+    from the last output, so a slow wrapper, or one that starts J-Link again, takes none of it.
 
-    `traffic` counts the USB transfers of the probe, `None` when the system does not tell. The
-    same number `idle_s` apart shows that J-Link did nothing with the probe, and with an output
-    that ends while the probe is opened (`touched_no_target`) that is the proof of a hang before
-    the target. `only_proven`: without the proof the session goes on to its time limit."""
+    `traffic` counts the USB transfers of the probe, `None` when the system does not tell. tan
+    looks every `idle_s`; while the number changes, J-Link is at work and gets `busy_limit_s`.
+
+    The proof of a hang before the target is the output, which must end while the probe is opened
+    (`touched_no_target`). A number that stayed the same for `idle_s` (`Spawned.idle`) is asked for
+    as well, and proves nothing alone: a good session that sleeps has no transfers either.
+
+    `only_proven`: the session has no more than `limit_s` in all. It is ended there anyway, and
+    called a hang only with the proof and when it printed nothing for `start_s`."""
 
     limit_s: float
     traffic: Callable[[], int | None]
     only_proven: bool = False
     idle_s: float = js.IDLE_S
+    busy_limit_s: float = js.BUSY_LIMIT_S
+    start_s: float = js.SLOWEST_START_S
+
+    def passed(self, silent_s: float, count: int | None, idle: bool, texts: list[str],
+               over: bool) -> float | None:
+        """The limit that makes this session a hung one, or `None`. `over`: its time is over."""
+        if self.only_proven:
+            proven = over and idle and touched_no_target(*texts)
+            return self.limit_s if proven and silent_s >= self.start_s else None
+        limit_s = self.limit_s if count is None or idle else self.busy_limit_s
+        return limit_s if silent_s >= limit_s and no_sign_of_the_target(*texts) else None
 
 
 def _not_started(reason: str) -> Spawned:
@@ -201,6 +220,8 @@ class _Output:
     output are two things: a program that runs on can hold the pipes open."""
 
     def __init__(self, proc: subprocess.Popen) -> None:
+        #: when the last output came, on either pipe; until then the start
+        self.changed = _clock()
         self._parts: tuple[list[bytes], list[bytes]] = ([], [])
         self._threads = [
             threading.Thread(target=self._read, args=(pipe, parts), daemon=True)
@@ -208,11 +229,11 @@ class _Output:
         for thread in self._threads:
             thread.start()
 
-    @staticmethod
-    def _read(pipe: Any, parts: list[bytes]) -> None:
+    def _read(self, pipe: Any, parts: list[bytes]) -> None:
         try:
             with pipe:
                 while chunk := os.read(pipe.fileno(), 65536):
+                    self.changed = _clock()  # first, so no text is there without its time
                     parts.append(chunk)
         except (OSError, ValueError):
             pass
@@ -238,30 +259,36 @@ class _Run:
         self.killed = False
 
     def wait(self, timeout: float, watch: HangWatch | None = None) -> Spawned:
-        left = timeout
-        if watch is not None and watch.limit_s <= timeout:
-            if self._exited(watch.limit_s - watch.idle_s):
+        end = _clock() + timeout
+        seen, since = None, 0.0  # the USB transfers at the last look, and since when
+        while True:
+            left = max(0.0, end - _clock())
+            if self._exited(left if watch is None else min(left, watch.idle_s)):
                 return self.result(self._settle())
-            before = watch.traffic()
-            if self._exited(watch.idle_s):
-                return self.result(self._settle())
-            idle, texts = before is not None and before == watch.traffic(), self.output.texts()
-            proven = idle and touched_no_target(*texts)
-            if proven or (not watch.only_proven and no_sign_of_the_target(*texts)):
-                return self._end(f"no sign of the target after {watch.limit_s:.0f}s, so it",
-                                 hung=True, idle=idle)
-            left -= watch.limit_s
-        if not self._exited(left):
-            return self._end(f"timed out after {timeout:.0f}s and")
-        return self.result(self._settle())
+            over = watch is None or _clock() >= end
+            if watch is not None:
+                count, now = watch.traffic(), _clock()
+                if count != seen:
+                    seen, since = count, now
+                idle = count is not None and now - since >= watch.idle_s
+                texts = self.output.texts()  # before `changed`: see `_Output._read`
+                limit_s = watch.passed(now - self.output.changed, count, idle, texts, over)
+                if limit_s is not None:
+                    return self._end(f"no sign of the target after {limit_s:.0f}s, so it",
+                                     limit_s, hung=True, idle=idle)
+            if over:
+                return self._end(f"timed out after {timeout:.0f}s and", timeout)
 
-    def _end(self, why: str, *, hung: bool = False, idle: bool = False) -> Spawned:
+    def _end(
+        self, why: str, limit_s: float, *, hung: bool = False, idle: bool = False
+    ) -> Spawned:
         """Stop it and say why."""
         stopped = self.stop()
         how = ("could not be stopped completely" if not stopped else "was killed"
                if self.certain else "a part of it may still run")
         result = self.result(stopped, f"{why} {how}")
         result.timed_out, result.returncode, result.hung, result.idle = True, -1, hung, idle
+        result.limit_s = limit_s
         return result
 
     def _exited(self, timeout: float) -> bool:

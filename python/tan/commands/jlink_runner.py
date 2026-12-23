@@ -331,7 +331,8 @@ class JlinkRunner:
             self._log(f"{label} (interrupted)", script, cut, f"## result\n{said}\n")
             _tell(f"{self.title}: {said}")
             raise
-        out.limit_s, self.survivor = limit_s, self.survivor or not out.stopped
+        out.limit_s = out.limit_s if out.hung else limit_s
+        self.survivor = self.survivor or not out.stopped
         self.firmware_doubt = self.firmware_doubt or read(out.text).firmware_block_doubt
         self.unsettled = out.timed_out or out.killed
         self.killed = self.killed or self.unsettled

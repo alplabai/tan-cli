@@ -51,10 +51,10 @@ class Outcome(StrEnum):
     #: also a crash whose place is not known
     CRASHED_AFTER_TARGET = "crashed-after-target"
     TIMED_OUT = "timed-out"
-    #: tan ended it at `HANG_LIMIT_S`: no sign of the target, and no proof that it was not reached
+    #: tan ended it early: no sign of the target, and no proof that it was not reached
     HUNG = "jlink-hung"
-    #: the same with that proof: the output ends while J-Link opens the probe, and nothing used
-    #: the probe on USB for `IDLE_S` before tan stopped J-Link
+    #: the same with that proof: the output ends while J-Link opens the probe (and, as an extra
+    #: condition, nothing used the probe on USB for `IDLE_S` before tan stopped J-Link)
     HUNG_BEFORE_TARGET = "hung-before-target"
     #: neither the USB list nor J-Link's own shows the probe any more (it may be re-enumerating)
     PROBE_LOST = "probe-lost"
@@ -135,20 +135,27 @@ _REPEAT: dict[Kind, frozenset[Outcome]] = {
     Kind.MRAM_WRITE: frozenset(),
     Kind.RESET: frozenset(),
 }
-#: Seconds after which a J-Link that shows no sign of the target counts as hung. V9.74 did that
-#: twice, right after its `S/N:` line, about 1 s after the start. The slowest start on record took
-#: 49 s, on a host with a USB fault (docs/reset.md), and this is 1.5 times that; the slowest good
-#: session on a loaded computer took 19.662 s in all.
+#: The slowest start of J-Link on record, on a host with a USB fault (docs/reset.md). The slowest
+#: good session on a loaded computer took 19.662 s in all.
+SLOWEST_START_S = 49.0
+#: Seconds without any output after which a J-Link that shows no sign of the target counts as hung:
+#: 1.5 times the slowest start. V9.74 hung twice, right after its `S/N:` line.
 HANG_LIMIT_S = 75.0
-#: The time between the two looks at the USB traffic, the last part of `HANG_LIMIT_S`. In a recorded
-#: hang the number of transfers stayed the same for 400 s.
+#: The same while J-Link still uses the probe on USB.
+BUSY_LIMIT_S = 180.0
+#: The time between two looks at the output and the USB traffic. In a recorded hang the number of
+#: transfers stayed the same for 400 s; in a good session that sleeps it does so too.
 IDLE_S = 5.0
 #: The sessions that are ended then. A RAM load that is cut off leaves nothing permanent behind. A
 #: reset pulse and an MRAM write are never ended early: the pulse could leave the board in reset.
-#: Required for the change that brings MRAM writes here: a write is not repeated either, also when
-#: it is proven that it never reached the board. When `HANG_LIMIT_S` pass without a sign of the
-#: target, tan says in one line that J-Link has not reached the board yet, which version it is, and
-#: that tan keeps waiting because stopping a write can harm the board.
+#: Required for the change that brings MRAM writes here:
+#: - A write is not repeated either, also when it is proven that it never reached the board.
+#: - When `HANG_LIMIT_S` pass without a sign of the target, tan says in one line that J-Link has not
+#:   reached the board yet, which version it is, and that tan keeps waiting because stopping a
+#:   write can harm the board.
+#: - A write must survive its 900 s limit, Ctrl-C, a closed terminal, a wrapper that ends before
+#:   J-Link does, and on Windows the end of tan (`jlink_win_job`, `_KILL_ON_JOB_CLOSE`). In each of
+#:   these cases `jlink_process` stops J-Link today.
 ENDED_WHEN_HUNG = frozenset({Kind.ATTACH, Kind.READ, Kind.RAM_LOAD})
 #: Seconds. An ID session never needs longer than a start does; a hang, the stopping, the recovery
 #: and one repeat then end within 120 s. The sessions that connect get more, and the writes most,
@@ -315,10 +322,10 @@ def classify(
     hung: bool = False, idle: bool = False, problem: str | None = None, probe_seen: bool = True,
     no_core: bool = False,
 ) -> Outcome:
-    """How one attempt ended. `hung`: tan ended it at `HANG_LIMIT_S`, and `idle`: nothing used the
-    probe on USB before that. The output is judged once more here, because J-Link can go on
-    between tan's last look and the stop. `problem` is the caller's own objection to an exit-0
-    session."""
+    """How one attempt ended. `hung`: tan ended it without a sign of the target, and `idle`: nothing
+    used the probe on USB just before that. The output is judged once more here, because J-Link
+    can go on between tan's last look and the stop. `problem` is the caller's own objection to an
+    exit-0 session."""
     if not started:
         return Outcome.JLINK_NOT_STARTED
     facts = read(f"{stdout}\n{stderr}")
@@ -567,7 +574,7 @@ def _hung(result: SessionResult) -> str:
     proven = result.outcome is Outcome.HUNG_BEFORE_TARGET
     where, doubt, first = (" before it reached the board", "", "Run") if proven else (
         "", " It is not proven that it never reached the board.", "Run `tan reset`, then run")
-    text = f"{name} hung{where}{_tries(result)} and {ended} after {HANG_LIMIT_S:.0f} s.{doubt}"
+    text = f"{name} hung{where}{_tries(result)} and {ended} after {result.limit_s:.0f} s.{doubt}"
     return (f"{_with_reset(text, result)} {first} the command again, and update the J-Link "
             "software.")
 
@@ -719,8 +726,7 @@ def _own_repeats(name: str, tries: Sequence[Attempt]) -> list[str]:
     if any(t.outcome is Outcome.TIMED_OUT for t in ran if t is not tries[-1]):
         notes.append("tan stopped J-Link after its time limit, so the board may have been reset")
     if any(t.outcome in _HANGS for t in ran if t is not tries[-1]):
-        notes.append(f"tan stopped J-Link after {HANG_LIMIT_S:.0f} s, so the board may have been "
-                     "reset")
+        notes.append("tan stopped J-Link, so the board may have been reset")
     return notes
 
 
