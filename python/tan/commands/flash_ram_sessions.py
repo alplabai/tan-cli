@@ -94,6 +94,11 @@ def _may_stay_halted(out: Any) -> bool:
     return KEEP_HALTED in sent or ("halt" in sent and not read(out.text).completed)
 
 
+def _added(places: list[str], place: str) -> list[str]:
+    """`RamSessions.halted` with `place` as the last one."""
+    return [*(p for p in places if p != place), place]
+
+
 def _changed_nothing(out: Any) -> bool:
     """For the load session: it is proven that J-Link ended before the first write."""
     if not out.started or touched_no_target(out.stdout, out.stderr):
@@ -344,9 +349,10 @@ class RamSessions:
         res = self._run("haltCheck", replace(
             self._read_job("haltCheck", halt_script(self.pre)), check_output=self._halt_problem,
             first_try=tried + 1))
-        self.halted, place = before, self._place(res)
-        if any(map(_may_stay_halted, res.outputs)):
-            self._add_halted(place)
+        place = self._place(res)
+        # One assignment: a signal can end tan between two lines, and must find the core in it.
+        self.halted = (_added(before, place) if any(map(_may_stay_halted, res.outputs))
+                       else before)
         return res
 
     def _halt_problem(self, out: Any) -> str | None:
@@ -363,9 +369,6 @@ class RamSessions:
             place = CHECKED if wrong is None else HP_CORE
         self.astray = self.astray or res.refused or place != CHECKED
         return place
-
-    def _add_halted(self, place: str) -> None:
-        self.halted = [*(p for p in self.halted if p != place), place]
 
     def release(self) -> None:
         """Let the core run again, when it is the only thing that may be halted and the load
@@ -405,7 +408,7 @@ class RamSessions:
         if any("go" in commands(o.text) for o in res.outputs):
             self.halted = [p for p in self.halted if p != place]
         elif self.changed:
-            self._add_halted(place)
+            self.halted = _added(self.halted, place)
         return res
 
 

@@ -39,8 +39,9 @@ _FW_BLOCK_ANSWER = re.compile(
     re.M | re.I | re.S)
 #: The only answers that count as a refusal. Recorded for a rejected `exec` (V9.74, V10.16, exit
 #: code 0): `ERROR: Command not found.` right below its echo; for an accepted one no line (V9.74)
-#: or `OK (returned: 0)` (V10.16). The other forms are precautions, not recorded. Another number
-#: is reported as a doubt (`_DOUBTFUL`), and any other line without a number is ignored.
+#: or `OK (returned: 0)` (V10.16; some settings give 1, see `exec_error`). The other forms are
+#: precautions, not recorded. For `exec DisableAutoUpdateFW` another number is reported as a doubt
+#: (`_DOUBTFUL`), and any other line without a number is ignored.
 _REFUSED = re.compile(
     r"^[ \t]*(ERROR:.*|FAILED\b.*|Unknown command\b.*|.*\(returned:? *-0*[1-9]\d*\).*)$", re.M)
 #: tan does not know what such an answer means (`OK (returned: 1)`), so it warns and goes on.
@@ -413,10 +414,10 @@ def answer(transcript: str, command: str) -> str | None:
 
 
 def exec_error(transcript: str, command: str) -> str | None:
-    """The line in which J-Link reports an error for the `exec` line `command`. `transcript` is
+    """The line in which J-Link refuses the `exec` line `command`. `OK (returned: 1)` is no
+    refusal: V10.16 prints it for `exec SetRestartOnClose = 0`, which works. `transcript` is
     J-Link's own output: `JlinkFacts.text` has no `(returned: <number>)` lines any more."""
-    said = answer(transcript, command) or ""
-    found = _REFUSED.search(said) or _DOUBTFUL.search(said)
+    found = _REFUSED.search(answer(transcript, command) or "")
     return found[1].strip() if found else None
 
 

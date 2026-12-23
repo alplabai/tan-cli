@@ -11,14 +11,15 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_ram, jlink_runner
+from tan.commands import flash_ram, flash_ram_sessions, jlink_runner
 from tests.commands.test_flash_ram import (
     CLEAN_LOAD, DONE, HALT_OUT, RELEASE_OUT, _codes, _connect_banner, _run, _setup,
+    recorded_session,
 )
 from tests.commands.test_flash_ram_session_retry import (
     POST_CRASH, PRE_CRASH, ScriptedJlink, _kinds,
 )
-from tests.core.ram_start_transcripts import HALTED, RUNNING, dhcsr
+from tests.core.ram_start_transcripts import HALTED, dhcsr
 from tests.scripts.test_board_repeat_test import brt
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -36,7 +37,10 @@ OTHER = (" The program on the other board may still be halted. Switch that board
          "start it again.")
 #: the issues of every good run here
 USUAL = ["flash.ram-debugger-detach-clears-trcena", "flash.dpidr-preflight-unarmed"]
-KEEP_OK = f"{KEEP}OK (returned: 0)\n"
+#: the line and its answer in `HALT_OUT` (V10.16)
+KEEP_OK = f"{KEEP}OK (returned: 1)\n"
+#: DHCSR in `RELEASE_OUT`
+RELEASED = 0x00150001
 
 
 def _recorded(version):
@@ -123,10 +127,9 @@ def test_three_failed_halts_load_nothing(tmp_path, monkeypatch, version):
     (HALT_OUT.replace(dhcsr(HALTED), ""), "its DHCSR could not be read"),
     (HALT_OUT.replace(dhcsr(HALTED), dhcsr(0xFFFFFFFF)), "debug access did not answer"),
     (HALT_OUT.replace(DONE, ""), "no 'Script processing completed.' line"),
-    (HALT_OUT.replace(KEEP, f"{KEEP}ERROR: Command not found.\n"),
+    (HALT_OUT.replace(KEEP_OK, f"{KEEP}ERROR: Command not found.\n"),
      "J-Link answered `ERROR: Command not found.` to `exec SetRestartOnClose = 0`"),
-    (HALT_OUT.replace(KEEP, f"{KEEP}Failed (returned: -1)\n"), "`Failed (returned: -1)`"),
-    (HALT_OUT.replace(KEEP, f"{KEEP}OK (returned: 1)\n"), "`OK (returned: 1)`"),
+    (HALT_OUT.replace(KEEP_OK, f"{KEEP}Failed (returned: -1)\n"), "`Failed (returned: -1)`"),
 ])
 def test_an_unproven_halt_for_another_reason_ends_the_run(tmp_path, monkeypatch, answer, why):
     """tan repeats only a halt that J-Link shows to have failed."""
@@ -136,7 +139,6 @@ def test_an_unproven_halt_for_another_reason_ends_the_run(tmp_path, monkeypatch,
     assert _kinds(jl) == [*BEFORE, "halt", "release"] and "sessionRetries" not in entry["jlink"]
 
 
-HP = _connect_banner("0x00200000", 2)
 WRONG_CHIP = ("0x4C013477", "0x6BA02477")
 
 
@@ -159,10 +161,14 @@ def test_a_halt_at_another_core_or_board_sends_no_go(
     assert entry["ram"]["haltCheck"]["halted"] is False and issues[0].severity == "error"
 
 
-@pytest.mark.parametrize("answer", [KEEP, KEEP_OK])
-def test_both_known_answers_keep_the_core_halted(tmp_path, monkeypatch, answer):
-    jl, rc, _e, issues, _d = _go(
-        tmp_path, monkeypatch, halt=[(PROBE + HALT_OUT.replace(KEEP, answer), 0)])
+@pytest.mark.parametrize("answer", [
+    HALT_OUT, recorded_session("V9.74", "halt-check"),
+    # not recorded: what proves the halt is DHCSR, not the words behind this line
+    HALT_OUT.replace(KEEP_OK, f"{KEEP}OK (returned: 0)\n"),
+    HALT_OUT.replace(KEEP_OK, f"{KEEP_OK}Some new line\n"),
+])
+def test_only_a_refusal_of_the_setting_ends_the_run(tmp_path, monkeypatch, answer):
+    jl, rc, _e, issues, _d = _go(tmp_path, monkeypatch, halt=[(PROBE + answer, 0)])
     assert rc == 0 and _kinds(jl) == [*BEFORE, "halt", "load"] and _codes(issues) == USUAL
 
 
@@ -306,13 +312,14 @@ def test_a_load_that_never_reached_the_board_lets_the_core_run(tmp_path, monkeyp
 
 @pytest.mark.parametrize("release,told", [
     (RELEASE_OUT, False),
+    (recorded_session("V9.74", "halt-release"), False),
     # recorded words of V9.74 for a core that runs already
     (_connect_banner() + "J-Link>go\n\n****** Error: CPU is not halted\n" + dhcsr(0x01110001)
      + DONE, False),
-    (RELEASE_OUT.replace(dhcsr(RUNNING), dhcsr(HALTED)), True),
-    (RELEASE_OUT.replace(dhcsr(RUNNING), dhcsr(None)), True),
-    (RELEASE_OUT.replace(dhcsr(RUNNING), dhcsr(0xFFFFFFFF)), True),
-    (RELEASE_OUT.replace(_connect_banner(), ""), True),  # no core is named
+    (RELEASE_OUT.replace(dhcsr(RELEASED), dhcsr(HALTED)), True),
+    (RELEASE_OUT.replace(dhcsr(RELEASED), dhcsr(None)), True),
+    (RELEASE_OUT.replace(dhcsr(RELEASED), dhcsr(0xFFFFFFFF)), True),
+    ("J-Link>go\n" + RELEASE_OUT.partition("J-Link>go\n")[2], True),  # no core is named
 ])
 def test_a_core_that_may_still_be_halted_is_told(tmp_path, monkeypatch, release, told):
     _jl, rc, entry, _i, _d = _go(
@@ -321,7 +328,7 @@ def test_a_core_that_may_still_be_halted_is_told(tmp_path, monkeypatch, release,
 
 
 @pytest.mark.parametrize("change", [
-    (_connect_banner(), HP), WRONG_CHIP, (PROBE, "S/N: 600000001\n")])
+    ("0x00300000", "0x00200000"), WRONG_CHIP, (PROBE, "S/N: 600000001\n")])
 def test_a_release_at_another_core_or_board_does_not_count(tmp_path, monkeypatch, change):
     _jl, rc, entry, _i, _d = _go(tmp_path, monkeypatch, load=[PRE_CRASH],
                                  release=[((PROBE + RELEASE_OUT).replace(*change), 0)])
@@ -338,6 +345,20 @@ def test_ctrl_c_between_the_halt_and_the_load_tells_the_state(tmp_path, monkeypa
         return jl._spawn(argv, script, *args, **kw)
 
     monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path)
+    assert STILL.strip() in capsys.readouterr().err
+
+
+def test_a_signal_while_tan_reads_the_halt_answer_tells_the_state(tmp_path, monkeypatch, capsys):
+    """tan has not judged the session yet, so the core counts as halted."""
+    _setup(tmp_path, monkeypatch)
+    ScriptedJlink(monkeypatch)
+
+    def interrupted(_out):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(flash_ram_sessions, "_may_stay_halted", interrupted)
     with pytest.raises(KeyboardInterrupt):
         _run(tmp_path)
     assert STILL.strip() in capsys.readouterr().err

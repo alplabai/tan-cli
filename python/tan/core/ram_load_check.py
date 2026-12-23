@@ -139,8 +139,10 @@ def halt_problem(transcript: str) -> str | None:
 
 
 def keep_halted_problem(transcript: str) -> str | None:
-    """Why the core may run again when the halt session ends, or `None`. J-Link V10.16 answers
-    `OK (returned: 0)` and V9.74 nothing. `transcript` is J-Link's own output (tan-cli#1743)."""
+    """Why the core may run again when the halt session ends, or `None`: J-Link refused the
+    setting. V10.16 answers `OK (returned: 1)` and V9.74 nothing, and both keep the core halted
+    (recorded: `fixtures/jlink_transcripts/*/halt-check.txt`). `transcript` is J-Link's own output.
+    DHCSR proves the halt, here and again in the load session (tan-cli#1743)."""
     error = exec_error(transcript, KEEP_HALTED)
     return None if error is None else f"J-Link answered `{error}` to `{KEEP_HALTED}`"
 

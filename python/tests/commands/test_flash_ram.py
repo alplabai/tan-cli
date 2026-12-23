@@ -18,7 +18,7 @@ from tan.core import jlink_output, ram_load_check, ram_run, ram_start
 from tan.core.jlink_probe import JLinkProbe
 from tests.core.ram_cache_transcripts import GEOMETRY, with_caches
 from tests.core.ram_fault_answers import THREAD, answers
-from tests.core.ram_start_transcripts import HALTED, RUNNING, dhcsr, with_checks, with_halt
+from tests.core.ram_start_transcripts import with_checks, with_halt
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -115,13 +115,20 @@ def core_check_out(*, ap_addr="0x00300000", local=ITCM_WORDS, he=ITCM_WORDS):
 CLEAN_LOAD = with_caches(with_checks(
     _connect_banner() + CLEAN_LOAD.replace("Found Cortex-M55 r1p0, Little endian.\n", "", 1), 0x100))
 
-#: The halt check and the session that lets the core run again (tan-cli#1743). The answers are
-#: SYNTHETIC, after recorded ones (`jlink_halt_m55_he_v974.txt`).
-HALT_OUT = (_connect_banner() + f"J-Link>halt\n{HALT_DUMP}" + dhcsr(HALTED)
-            + "J-Link>exec SetRestartOnClose = 0\nJ-Link>exit\n\n" + DONE)
-RELEASE_OUT = (_connect_banner()
-               + "J-Link>go\nMemory map 'after startup completion point' is active\n"
-               + dhcsr(RUNNING) + "J-Link>exit\n\n" + DONE)
+
+
+def recorded_session(version, scenario):
+    """A recording from `si SWD` on: `FakeJlink` names the probe itself."""
+    path = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts" / version
+    _probe, first, rest = (path / f"{scenario}.txt").read_text(encoding="utf-8").partition(
+        "J-Link>si SWD\n")
+    assert first
+    return first + rest
+
+
+#: The halt check and the session that lets the core run again (tan-cli#1743), recorded.
+HALT_OUT = recorded_session("V10.16", "halt-check")
+RELEASE_OUT = recorded_session("V10.16", "halt-release")
 
 #: E8 HE apertures as the SoC metadata gives them (SRAM4_M55_HE_ITCM / SRAM5_M55_HE_DTCM
 #: 256 KiB, SRAM0 4096 KiB).
