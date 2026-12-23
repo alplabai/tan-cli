@@ -16,6 +16,7 @@ from typing import Any
 
 from tan.core import dhcsr
 from tan.core.flow_d_report import SKIPPED_RESET, write_failures
+from tan.core.flow_d_sectors import judge_prechecks
 from tan.core.jlink_ending import session_end
 
 #: The events that decide a proof, in transcript order: an echoed command, a sign of a
@@ -49,6 +50,10 @@ class Verdict:
     halt_failed: bool
     reset: str
     may_run: bool
+    #: J-Link found other data than tan had just read, before it wrote anything.
+    old_data_changed: bool = False
+    #: J-Link wrote without the proof that the old data was still the same.
+    unchecked_write: bool = False
 
     @property
     def jlink_reset(self) -> str:
@@ -57,17 +62,25 @@ class Verdict:
             self.reset, "unconfirmed")
 
 
-def halt_proof(transcript: str) -> tuple[dict[str, Any], str | None]:
-    """For a session that only halts: `(facts, why it is no proof)`."""
-    value = None
+def halt_proof(transcript: str, reads: int = 1) -> tuple[dict[str, Any], str | None]:
+    """For a session that only halts, and reads DHCSR `reads` times after it: `(facts, why it is
+    no proof)`. Every value must prove the halt."""
+    values: list[int] = []
     for event in _EVENT.finditer(transcript):
         command = (event["cmd"] or "").lower()
         if command in _ENDS_A_HALT and command not in ("exit", "q"):
-            value = None
+            values = []
         elif event["word"]:
-            value = int(event["word"], 16)
-    facts = {"halted": dhcsr.proves_halt(value), "dhcsr": _hex(value)}
-    return facts, None if facts["halted"] else _why(value, transcript)
+            values.append(int(event["word"], 16))
+    bad = [v for v in values if not dhcsr.proves_halt(v)]
+    value = bad[0] if bad else values[-1] if values else None
+    halted = len(values) >= reads and not bad
+    facts = {"halted": halted, "dhcsr": _hex(value)}
+    if halted:
+        return facts, None
+    if values and not bad:
+        return facts, "DHCSR was not read again after the old data"
+    return facts, _why(value, transcript)
 
 
 def judge(
@@ -79,23 +92,13 @@ def judge(
     text = f"{stdout}\n{stderr}"
     end = session_end(
         stdout, stderr, returncode if not success else 0, started=started, timed_out=timed_out)
-    #: False also when the output shows what follows a `loadbin`, but not the `loadbin`.
+    checks = judge_prechecks(script, text)
+    #: False also when the output shows what follows a `loadbin`, but not the `loadbin`. The
+    #: pre-checks of the old data are sent before it and do not count.
     whole = end.whole and not (
-        _AFTER_A_LOAD.search(text) and not re.search(r"J-Link>[ \t]*loadbin\b", text, re.I))
-    value = last = None
-    halt_sent = False
-    loads: list[int | None] = []  # the DHCSR value in force at each `loadbin`
-    first_load = len(text)
-    for event in _EVENT.finditer(text):
-        command = (event["cmd"] or "").lower()
-        if event["word"]:
-            value = last = int(event["word"], 16)
-        elif event["load"] or command == "loadbin":
-            first_load = min(first_load, event.start())
-            loads.append(value)
-        elif command in _ENDS_A_HALT:
-            value = None
-            halt_sent = halt_sent or command in _HALTS
+        _AFTER_A_LOAD.search(checks.rest)
+        and not re.search(r"J-Link>[ \t]*loadbin\b", text, re.I))
+    loads, last, halt_sent, first_load = _walk(text)
     unproven = [v for v in loads if not dhcsr.proves_halt(v)]
     shown = unproven[0] if unproven else loads[-1] if loads else last
     halted = dhcsr.proves_halt(shown) and not unproven
@@ -114,11 +117,41 @@ def judge(
         problems.append("J-Link reported a failed write: " + ", ".join(f"`{f}`" for f in failures))
     if success and not end.ended:
         problems.append("J-Link's output of the write has no end")
+    unchecked = checks.passed < checks.expected
+    if checks.expected:
+        facts["oldDataChecks"] = {"passed": checks.passed, "expected": checks.expected}
+    if unchecked and (success or loads):
+        problems.append(
+            f"J-Link confirmed only {checks.passed} of {checks.expected} old sectors before the "
+            "write")
     if not success or problems:
         facts["written"] = "nothing" if whole and not loads else "unknown"
+    nothing = facts.get("written") == "nothing"
     return Verdict(
         facts, "; ".join(problems) or None, halt_failed, _reset_state(script, text, whole),
-        not end.ended)
+        not end.ended,
+        old_data_changed=nothing and not halt_failed and checks.failed > 0,
+        unchecked_write=unchecked and bool(loads))
+
+
+def _walk(text: str) -> tuple[list[int | None], int | None, bool, int]:
+    """The DHCSR value in force at each `loadbin`, the last value, whether a halt was sent, and
+    where the first `loadbin` is."""
+    value = last = None
+    halt_sent = False
+    loads: list[int | None] = []
+    first_load = len(text)
+    for event in _EVENT.finditer(text):
+        command = (event["cmd"] or "").lower()
+        if event["word"]:
+            value = last = int(event["word"], 16)
+        elif event["load"] or command == "loadbin":
+            first_load = min(first_load, event.start())
+            loads.append(value)
+        elif command in _ENDS_A_HALT:
+            value = None
+            halt_sent = halt_sent or command in _HALTS
+    return loads, last, halt_sent, first_load
 
 
 def _hex(value: int | None) -> str | None:

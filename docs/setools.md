@@ -138,8 +138,11 @@ verbatim.
 `argv`, `writes[]` as `{name, address, size, path, sectorSpan}`, and `atoc`
 `{address, size, entries, signedByTan}`. `sectorSpan` counts 16 KiB sectors
 (`first`, `end` exclusive, `count`, `bytes`) because the loader rewrites whole
-sectors and fills the remainder with 0xFF -- an ATOC of 2640 B at `0x8057F5B0`
-still rewrites the sector `0x8057C000`-`0x80580000`. For an ATOC tan signs, the
+sectors: an ATOC of 2640 B at `0x8057F5B0` rewrites the sector
+`0x8057C000`-`0x80580000`. tan therefore writes whole sectors with the old data around the
+images (see "The data beside the images" below). `wholeSectors[]` as
+`{name, first, end, keptBytes}` shows them, and `jlinkScript` names their files with
+placeholders (`tan-sectors/...`). For an ATOC tan signs, the
 placement and entry list come from `app-gen-toc` run in the scratch overlay, so
 they are what a real run will write; a dry run still never spawns the J-Link tool.
 
@@ -158,23 +161,27 @@ connect
 exec SetSkipProgOnCRCMatch = 0
 h
 mem32 0xE000EDF0, 0x1
-loadbin <app.bin> <slot0 address>, noreset
-loadbin <atoc.bin> <ATOC address>, noreset
-verifybin <app.bin> <slot0 address>
-verifybin <atoc.bin> <ATOC address>
+verifybin <old data> <sector address>
+loadbin <app sectors> <first sector of the app>, noreset
+loadbin <ATOC sectors> <first sector of the ATOC>, noreset
+verifybin <app sectors> <first sector of the app>
+verifybin <ATOC sectors> <first sector of the ATOC>
 RSetType 2
 r
 g
 exit
 ```
 
+- **Old data:** one `verifybin <old data>` line for each sector that an image covers only partly;
+  see "The data beside the images" below.
 - **More applications:** one `loadbin` and one `verifybin` line each; the ATOC is always last.
   Without `slot0_load_address` the application is inside the ATOC, and only the ATOC is written.
 - **Proof of the halt:** the `mem32` line reads DHCSR. `C_DEBUGEN` (bit 0), `C_HALT` (bit 1) and
   `S_HALT` (bit 17) must be set, for example `00130003`. `0xFFFFFFFF` is no answer and no proof.
   Every `loadbin` needs a proof after the last `connect` or `h` before it.
 - **Checked twice:** before the write session, tan runs a short session with the same device:
-  `connect`, `h`, `mem32 0xE000EDF0, 0x1`, `exit`. It runs after the wrong-board check
+  `connect`, `h`, `mem32 0xE000EDF0, 0x1`, one `savebin` for each partly covered sector, the
+  `mem32` again, `exit`. Every value must prove the halt. It runs after the wrong-board check
   (`expect_dpidr`), which only reads the chip ID, so a wrong board is never halted. Without the
   proof tan starts no write session. Neither does it when J-Link failed, or when it is not proven
   that J-Link has ended (see "Has J-Link ended?" below). The write session checks again, because
@@ -206,6 +213,48 @@ exit
   the core afterwards; this is usual on this module".
 - The loader inside J-Link uses the RAM at `0x20000000`, size `0x00010000` (DTCM).
 
+#### The data beside the images
+
+J-Link's loader rewrites whole 16 KiB sectors and fills the bytes that a file does not supply
+with 0xFF. An image rarely fills its last sector, and the ATOC never fills its own. `tan flash`
+keeps the other data in these sectors, without a question. (`tan flash --raw` takes only whole
+sectors.) One write has these steps:
+
+1. **Read:** the session of the halt check also reads every partly covered sector. A sector that
+   cannot be read completely stops the run: `flash.sector-read-failed`.
+2. **Save:** tan saves these sectors on the PC before the write.
+3. **Check:** the write session first compares them with the board (`verifybin`). This is a new
+   J-Link process, because after a `savebin` J-Link would only check its own copy. If the data has
+   changed, nothing is written; tan reads it again and tries once more
+   (`jlink.oldDataRetry`). The second time the run stops: `flash.old-data-changed`.
+4. **Write:** whole sectors, which are the old data with the image on top.
+5. **Compare:** after a good write and the boot check, a new session reads all written sectors
+   without halting the core. The result is in `jlink.freshReadback`; see `--readback` below.
+
+**The saved data** is in one folder per write, which `jlink.backup.path` names:
+
+- Linux and macOS: `~/.local/state/tan/flash-backups/`, or `$XDG_STATE_HOME/tan/flash-backups/`
+- Windows: `%LOCALAPPDATA%\tan\flash-backups\`
+
+The folder belongs to the user who runs tan. `<ADDRESS>.bin` is the old data of one sector, and
+`manifest.json` has the time, the images, the probe and the state: `open` until the compare was
+good, then `done`. tan keeps the last 10 `done` folders and never deletes an `open` one.
+
+- **An `open` folder from an earlier run** does not stop the next flash. tan names it in the info
+  issue `flash.backup-open` (`jlink.openBackups`). A program that sleeps also leaves one, because
+  tan cannot compare the board then.
+- **After an interrupted flash**, a sector can already hold 0xFF instead of its old data. The next
+  flash keeps what is on the board at that time, so it does not bring the old data back. The
+  `open` folder has it.
+- **J-Link may still run:** if tan was stopped during a write, its J-Link can go on. While any
+  J-Link runs on the PC, the next flash with that probe stops with `flash.jlink-still-running`. tan
+  does not see a J-Link on another PC behind a wrapper.
+- **One write per probe:** a second `tan flash` with the same probe stops with `flash.probe-busy`.
+  Boards on different probes can be flashed at the same time, if tan knows the probes: name them
+  with `--probe-serial` or `--probe-usb-path`. The lock is per user.
+- **A damaged folder** stops the run with `flash.backup-damaged`, and a folder that cannot be used,
+  for example on a full disk, with `flash.backup-store-unusable`. Nothing was written then.
+
 #### After a failed write
 
 `jlink.haltBeforeWrite.written` is `nothing` only when J-Link's output proves that no `loadbin`
@@ -233,12 +282,12 @@ that writes nothing. `jlink.failedWrite.state` has the result:
   missing DLL), without any output of J-Link. Then nothing was written and no J-Link runs.
 - **When the run stops:** tan starts no session for the remaining entries while J-Link may still
   run, when the board may hold an incomplete program (`differs`, `unreadable`, `not-read`, or
-  `--readback` read other data after a good write), or when the core was not proven to halt: the
+  tan read other data after a good write), or when the core was not proven to halt: the
   next entry would reset the same board. The remaining entries get `status: "skipped"` and
   `flash.entry-failed`, and the exit code is not 0. If only a check after a good write did not
   finish, that write stays good, and only the entries that were not started need a flash. The run
-  goes on when the read-back in the write session matched and only the new session read other data:
-  a sleeping program can cause that, so it is a warning.
+  goes on when the new session after a good write could not read the board: a sleeping program can
+  cause that.
 
 `jlink.failedWrite.reset` says whether the reset at the end was sent: `sent`, `not-sent`,
 `unknown`, or `not-planned` (`--no-reset`, `--raw`). `jlink.reset` agrees with it: `unconfirmed`
@@ -252,7 +301,8 @@ If an earlier flash was interrupted, a reset or a power cycle can leave the boar
 
 - **The other cores keep running.** Only the core that J-Link is attached to is halted. A Linux
   system on the Cortex-A32 cores, or a program on the other Cortex-M55, runs on while the MRAM is
-  rewritten. Stop them first if they use the MRAM that you write.
+  rewritten. Stop them first if they use the MRAM that you write, or data in the same 16 KiB
+  sectors: what they write there between tan's check of the old data and the write is lost.
 - **A watchdog may keep counting** while the core is halted, and may reset the chip during the
   write.
 
@@ -269,8 +319,9 @@ leftover holds a copy of the keys -- remove it.
 
 `verifybin` compares the image against J-Link's flash **cache**, not the chip, so
 the JSON output says `cache-verified`, never a bare "verified", and the message says "J-Link
-compared the data with its own copy, not with the chip" (not after a `--readback` that matched in a
-fresh session: that one did compare with the chip). The entry's `jlink` block
+compared the data with its own copy, not with the chip". When the compare in a new session is
+good, which is the usual case, that one did compare with the chip: the value is
+`readback-verified`, and the message says so instead (tan-cli#1712). The entry's `jlink` block
 carries the evidence: `dpidr` (the SW-DP ID the write transcript read, else the
 read-only preflight's, with `dpidrSource`), `transcriptPath` (a file under
 `<build>/flash-logs/` with the Commander script and both streams) and
@@ -306,16 +357,25 @@ the app run on stale state first, and the chip is read before the new image can 
 debug domain to sleep). Same probe-selection guard as the write; sha256 compared with the source
 files. A match is reported as `jlink.verification: "insession-readback"` (`jlink.readbackMode:
 "in-session"`), **not** `readback-verified`: J-Link may serve an in-session read from its flash
-cache. Afterwards a short **fresh** `savebin` session runs; a match upgrades the value to
-`readback-verified` (`jlink.freshReadback.state: "verified"`). It never fails the entry. Otherwise
-the value stays `insession-readback`, and `jlink.freshReadback.state` says why:
+cache.
+
+**The compare in a new session** runs after every good Flow D write, also without `--readback`. It
+reads all written sectors and writes, halts and resets nothing. It reads DHCSR before and after
+the sectors: without an answer to both, the data does not count. A match gives
+`readback-verified` (`jlink.freshReadback.state: "verified"`). Otherwise the value stays
+`cache-verified` (`insession-readback` with `--readback`), and `jlink.freshReadback.state` says
+why:
 
 - `unreachable`: the new session could not read the board, or it did not finish (`reason`). The
-  write was good, so this is no reason to flash again. Info issue `flash.readback-fresh-unconfirmed`.
-- `differs`: the new session read other data. A sleeping program can cause this, or the chip does
-  not hold the data. With `--no-reset`, the previous program may also have run and changed the
-  memory. Keep the board switched on and do not reset it; read the ranges again with
-  `tan probe dump`, or run the same command again. The same issue code, as a warning.
+  write was good, so this is no reason to flash again. A sleeping program can cause it. Info issue
+  `flash.readback-fresh-unconfirmed`.
+- `differs`: the new session read other data in an image, or data beside the images was erased
+  (`beside.erased`). The entry fails with `flash.readback-mismatch`. With `--no-reset`, the
+  previous program may also have run and changed the memory. Keep the board switched on, do not
+  reset it, and do what the message says.
+- `beside.changed` is no state of its own: bytes beside the images have other values than before,
+  but are not erased. A running program can change its own data, so it is the warning
+  `flash.neighbour-changed`, with the count and the first address.
 - `not-read`: tan did not start the new session, because the boot check before it did not finish
   and J-Link may still be running. `flash.jlink-reset-unconfirmed` says so.
 

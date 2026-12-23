@@ -32,5 +32,10 @@ def whole(text: str) -> str:
 
 
 def is_halt_check(script: str) -> bool:
-    """The short session tan runs before a write: it halts the core and transfers nothing."""
-    return "\nh\nmem32 0xE000EDF0, 0x1\nexit" in script
+    """The short session tan runs before a write: it halts the core and writes nothing."""
+    return "\nh\nmem32 0xE000EDF0, 0x1\n" in script and "loadbin" not in script
+
+
+def is_board_read(script: str) -> bool:
+    """A session that only reads the board: after a write, or after a failed one."""
+    return "savebin" in script and "loadbin" not in script and not is_halt_check(script)

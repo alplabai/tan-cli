@@ -33,7 +33,8 @@ from tan.core import flash_plan
 #: `tests/conftest.py`'s own note, and `_driver_env` below, which is this
 #: module's one consumer (tan-cli#541).
 from tests.conftest import REAL_ENVIRON
-from tests.commands.flow_d_transcripts import DONE, HALTED, is_halt_check
+from tests.commands.fake_board import Board, parse
+from tests.commands.flow_d_transcripts import DONE, HALTED, is_board_read, is_halt_check
 from tan.core.bootstrap import venv_layout
 from tan.core.flash_plan import (
     FlashInputs,
@@ -1733,9 +1734,13 @@ boot_order: []
 
     calls = spawned if spawned is not None else []
 
+    board = Board()
+
     def _fake_spawn(*args, **kwargs):
         calls.append((args, kwargs))
-        return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr="")
+        script = Path(args[0][-1]).read_text(encoding="utf-8")
+        return board.answer(
+            script, flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr=""))
 
     monkeypatch.setattr(flash_cmd, "_spawn", _fake_spawn)
     return flash_cmd._run(
@@ -1819,12 +1824,12 @@ def test_flow_d_write_with_expect_dpidr_armed_does_not_warn(tmp_path, monkeypatc
 def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
     """tan-cli#1661: `exec InhibitConnectRetries` belongs to `--ram` and `tan probe`; the
     preflight builder is shared, so this holds the scripts a Flow D run really spawns."""
-    scripts = []
+    scripts, board = [], Board()
 
     def spawn_jlink(_argv, script, *_a, **_k):
         scripts.append(script)
-        return flash_cmd._Outcome(
-            success=True, stdout=f"Found SW-DP with ID 0x4C013477\n{HALTED}O.K.\n{DONE}", returncode=0)
+        return board.answer(script, flash_cmd._Outcome(
+            success=True, stdout=f"Found SW-DP with ID 0x4C013477\n{HALTED}O.K.\n{DONE}", returncode=0))
 
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn_jlink)
     armed = (
@@ -1839,7 +1844,8 @@ def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatc
     assert exit_code == 0, data
     assert scripts[0].splitlines() == [
         "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
-    assert len(scripts) == 3 and is_halt_check(scripts[1]) and "loadbin" in scripts[2]
+    assert len(scripts) == 4 and is_halt_check(scripts[1]) and "loadbin" in scripts[2]
+    assert is_board_read(scripts[3])
     assert not any("InhibitConnectRetries" in s for s in scripts)
 
 
@@ -4467,7 +4473,7 @@ def test_the_dry_run_envelope_shows_the_script_the_writes_and_the_atoc(tmp_path)
     script = plan["jlinkScript"]
     assert script[0] == "exec DisableAutoUpdateFW"
     assert any(line.startswith("loadbin ") and line.endswith(" 0x80010000, noreset") for line in script)
-    assert any(line.startswith("loadbin ") and line.endswith(" 0x8057ea50, noreset") for line in script)
+    assert any(line.startswith("loadbin ") and line.endswith(" 0x8057C000, noreset") for line in script)
     assert script[-1] == "exit"
     app, atoc_write = plan["writes"]
     assert (app["name"], app["address"], app["size"]) == ("app", "0x80010000", 68)
@@ -5651,10 +5657,12 @@ boot_order: []
     monkeypatch.setattr(flash_cmd, "venv_bin_dir", lambda *_a, **_k: None)
 
     scripts: list[str] = []
+    board = Board()
 
     def _fake_run(argv, **kwargs):
         scripts.append(Path(argv[-1]).read_text(encoding="utf-8"))
-        return subprocess.CompletedProcess(list(argv), 0, stdout=HALTED + DONE, stderr="")
+        return subprocess.CompletedProcess(
+            list(argv), 0, stdout=board.text(scripts[-1], HALTED + DONE), stderr="")
 
     monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
 
@@ -5666,19 +5674,15 @@ boot_order: []
 
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
-    assert len(scripts) == 2 and "loadbin" not in scripts[0], scripts  # the halt check first
+    # The halt check, the write, and the compare.
+    assert ["loadbin" in s for s in scripts] == [False, True, False], scripts
     script = scripts[1]
-    # Not a plain string-equality check against `real_atoc`: `_abs_join`
-    # deliberately preserves `app_path`'s own `.` component (see its own
-    # docstring), so the resolved path is textually `<work>\.\build\atoc.bin`,
-    # not pathlib's normalised `<work>\build\atoc.bin` -- both name the SAME
-    # file, which `samefile` is what actually proves.
-    loadbin_line = next(line for line in script.splitlines() if line.startswith("loadbin "))
-    written_path, written_addr = loadbin_line.split()[1:3]
-    assert written_addr == "0x8057F5B0,", script
-    assert Path(written_path).is_absolute(), script
-    assert Path(written_path).samefile(real_atoc), script
-    assert f"verifybin {written_path} 0x8057F5B0" in script, script
+    # tan-cli#1712: the write is a whole sector with the old data around the ATOC.
+    _name, written_path, address, _size = [c for c in parse(script) if c[0] == "loadbin"][0]
+    assert address == 0x8057C000 and Path(written_path).is_absolute(), script
+    assert script.count(f"{written_path} 0x8057C000") == 2, script  # loadbin and verifybin
+    data = real_atoc.read_bytes()
+    assert board.read(0x8057F5B0, len(data)) == data
     # The un-resolved relative spelling must not survive into the script at all.
     assert "loadbin atoc.bin " not in script, script
 
@@ -5767,8 +5771,12 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
         "CPU is not halted\n" + DONE
     )
 
+    board = Board()
+
     def _fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(list(argv), 0, stdout=transcript, stderr="")
+        script = Path(argv[-1]).read_text(encoding="utf-8")
+        return subprocess.CompletedProcess(
+            list(argv), 0, stdout=board.text(script, transcript), stderr="")
 
     monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
 
@@ -5781,7 +5789,7 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
     message = data["entries"][0]["message"]
-    assert "not with the chip" in message and message.endswith("(it writes again)"), message
+    assert message.endswith("(sha256 match)") and "PIN-reset" not in message, message
     assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" not in message, message
     assert "could not reach the core afterwards" in message, message
 
@@ -5795,9 +5803,12 @@ def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_t
     unchanged. Proves the fix does not turn every Flow D write into the
     qualified sentence regardless of what actually happened."""
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
+    board = Board()
 
     def _fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(list(argv), 0, stdout=HALTED + DONE, stderr="")
+        script = Path(argv[-1]).read_text(encoding="utf-8")
+        return subprocess.CompletedProcess(
+            list(argv), 0, stdout=board.text(script, HALTED + DONE), stderr="")
 
     monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
 
@@ -5809,12 +5820,12 @@ def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_t
 
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
-    assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" in data["entries"][0]["message"], data
+    assert "; PIN-reset; read back in a fresh J-Link session" in data["entries"][0]["message"], data
 
 
 @pytest.mark.skipif(
     os.name == "nt",
-    reason="the fake JLinkExe below is a POSIX shell script (#!/bin/sh)",
+    reason="the fake JLinkExe below starts through its #! line",
 )
 def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypatch):
     """tan-cli#522 review, MAJOR 1 -- the SAME defect as `test_flow_d_ok_
@@ -5828,24 +5839,31 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
 
     Stubbing `subprocess.run` (the sibling test's technique) does not reach
     this bug at all: `_spawn`'s live-console branch calls `subprocess.Popen`
-    directly, so this test spawns a REAL fake `JLinkExe` -- a tiny POSIX
-    shell script that prints the same busy-resident transcript -- instead.
+    directly, so this test spawns a REAL fake `JLinkExe` -- a small script
+    that prints the same busy-resident transcript -- instead.
     Fails against the pre-fix source (measured: the entry message ends
     `J-Link compared the data with its own copy, not with the chip; PIN-reset` here too, in text mode, same as JSON mode
     before that fix landed)."""
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
     jlink_path = _jlink_stub_path(work / "faketools")
+    busy = (
+        HALTED + "RSetType 2\nr\nVC_CORERESET did not halt CPU\n"
+        "WARNING: CPU could not be halted\n****** Error: Failed to halt CPU\ng\n" + DONE)
+    state = work / "board.json"
     jlink_path.write_text(
-        "#!/bin/sh\n"
-        "echo 'E000EDF0 = 00130003'\n"
-        "echo 'RSetType 2'\n"
-        "echo 'r'\n"
-        "echo 'VC_CORERESET did not halt CPU'\n"
-        "echo 'WARNING: CPU could not be halted'\n"
-        "echo '****** Error: Failed to halt CPU'\n"
-        "echo 'g'\n"
-        "echo 'CPU is not halted' 1>&2\n"
-        "echo 'Script processing completed.'\n",
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})\n"
+        "from tests.commands.fake_board import Board\n"
+        f"state = Path({str(state)!r})\n"
+        "board = Board()\n"
+        "for base, data in json.loads(state.read_text() if state.exists() else '{}').items():\n"
+        "    board.sectors[int(base)] = bytearray.fromhex(data)\n"
+        "script = Path(sys.argv[-1]).read_text(encoding='utf-8')\n"
+        f"print(board.text(script, {busy!r} if 'loadbin' in script else {HALTED + DONE!r}))\n"
+        "print('CPU is not halted', file=sys.stderr)\n"
+        "state.write_text(json.dumps({b: d.hex() for b, d in board.sectors.items()}))\n",
         encoding="utf-8",
     )
     os.chmod(jlink_path, 0o755)
@@ -5859,7 +5877,7 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
     message = data["entries"][0]["message"]
-    assert "not with the chip" in message and message.endswith("(it writes again)"), message
+    assert message.endswith("(sha256 match)") and "PIN-reset" not in message, message
     assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" not in message, message
     assert "could not reach the core afterwards" in message, message
 

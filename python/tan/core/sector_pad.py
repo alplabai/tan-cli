@@ -3,7 +3,8 @@
 
 J-Link's MRAM loader rewrites whole 16 KiB sectors and fills the bytes that a file does not
 supply with 0xFF. So the partly covered ("edge") sectors are read first, and each image is
-written as whole sectors: the old bytes, with the image on top. Nothing calls this module yet.
+written as whole sectors: the old bytes, with the image on top. Used by
+`tan.commands.flash_sector_guard`.
 
 "Padding" is every byte of a written sector that is not an image byte.
 

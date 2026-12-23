@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tan.commands import flash_cmd
+from tests.commands.fake_board import Board
 from tests.commands.flow_d_transcripts import (
     DONE, HALTED, LOADED, NOT_HALTED, RESET, STOPPED_AT_HALT, is_halt_check,
 )
@@ -37,11 +38,16 @@ ARMED = (
 DP = "Found SW-DP with ID 0x4C013477\n"
 END = "\nScript processing completed.\n"
 HALT_CHECK = [
-    "si SWD", "speed 4000", "device PART_PROFILE", "connect", "h", "mem32 0xE000EDF0, 0x1", "exit"]
+    "si SWD", "speed 4000", "device PART_PROFILE", "connect", "h", "mem32 0xE000EDF0, 0x1",
+    "savebin 0x80010000 0x4000", "savebin 0x8057C000 0x4000", "mem32 0xE000EDF0, 0x1", "exit"]
 _O = flash_cmd._Outcome
 GOOD_CHECK = _O(success=True, stdout=HALTED + DONE, returncode=0)
 GOOD_WRITE = _O(success=True, stdout=HALTED + LOADED + RESET + DONE, returncode=0)
 FAILED_WRITE = _O(success=False, stdout=HALTED + LOADED + END, returncode=1)
+
+
+def _without_files(script):
+    return re.sub(r"(?m)^(savebin) .+?( 0x\S+ 0x\S+)$", r"\1\2", script).splitlines()
 
 
 def _timed_out(text):
@@ -73,8 +79,9 @@ def _sessions(tmp_path, monkeypatch, *, id_check=_O(success=True, stdout=DP + DO
             kind = "id"
             outcome = id_check.pop(0) if isinstance(id_check, list) else id_check
         seen.append((kind, script))
-        return outcome
+        return board.answer(script, outcome)
 
+    board = Board()
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
     return seen, _flow_d_run(tmp_path, monkeypatch, **kw)
 
@@ -88,8 +95,8 @@ def _kinds(seen):
 
 def test_the_halt_check_is_a_session_of_its_own_on_the_device_of_the_write(tmp_path, monkeypatch):
     fake, out = _run(tmp_path, monkeypatch)
-    assert out[0] == 0 and len(fake.scripts) == 1
-    assert [s.splitlines() for s in fake.halt_checks] == [HALT_CHECK]
+    assert out[0] == 0 and ["loadbin" in s for s in fake.scripts] == [True, False]
+    assert [_without_files(s) for s in fake.halt_checks] == [HALT_CHECK]
     jlink = _entry(out)["jlink"]
     assert jlink["haltCheck"].pop("transcriptPath")
     assert jlink["haltCheck"] == {"halted": True, "dhcsr": "0x00130003", "ended": True}
@@ -99,10 +106,10 @@ def test_the_halt_check_is_a_session_of_its_own_on_the_device_of_the_write(tmp_p
 def test_an_armed_run_reads_the_id_first_and_halts_nothing_there(tmp_path, monkeypatch):
     """`jlink_device` (`Cortex-M55`) can attach to the HP while the write uses the HE."""
     seen, out = _sessions(tmp_path, monkeypatch, flash_args=ARMED, real_preflight=True)
-    assert out[0] == 0 and _kinds(seen) == ["id", "halt", "write"]
+    assert out[0] == 0 and _kinds(seen) == ["id", "halt", "write", "read"]
     assert seen[0][1].splitlines() == [
         "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
-    assert seen[1][1].splitlines() == HALT_CHECK
+    assert _without_files(seen[1][1]) == HALT_CHECK
     saved = _entry(out)["jlink"]["idCheck"]
     assert saved["ended"] is True and "-id-check-" in Path(saved["transcriptPath"]).name
     assert DP in Path(saved["transcriptPath"]).read_text(encoding="utf-8")
@@ -152,7 +159,7 @@ def test_a_wrong_board_after_a_good_write_speaks_of_its_own_entry(tmp_path, monk
     _two_slices(monkeypatch)
     ids = [_O(success=True, stdout=text + DONE, returncode=0) for text in (DP, OTHER)]
     seen, out = _sessions(tmp_path, monkeypatch, id_check=ids, flash_args=ARMED, real_preflight=True)
-    assert out[0] == 1 and _kinds(seen) == ["id", "halt", "write", "id"]
+    assert out[0] == 1 and _kinds(seen) == ["id", "halt", "write", "read", "id"]
     assert _entry(out)["id"] == "m55_he" and _entry(out)["status"] == "ok"
     _says(_entry(out, 1), WRONG_CHIP)
 
@@ -380,7 +387,7 @@ def test_after_the_real_time_limit_no_new_session_starts(tmp_path, monkeypatch, 
     def spawn_jlink(_argv, script, *_a, **_k):
         scripts.append(script)
         if is_halt_check(script):
-            return GOOD_CHECK
+            return Board().answer(script, GOOD_CHECK)
         return real([sys.executable, str(child)], True, 5.0)
 
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn_jlink)
@@ -539,41 +546,43 @@ def _fresh(out):
 
 
 @pytest.mark.parametrize("no_reset, cause", [
-    (False, "A sleeping program can cause this, or the chip does not hold the data. "),
-    (True, "A sleeping program can cause this; the previous program may also have run and changed "
-           "the memory, because J-Link's exit can resume the core; or the chip does not hold the "
-           "data. "),
+    (False, ""),
+    (True, " The previous program may have run and changed the memory, because J-Link's exit can "
+           "resume the core."),
 ])
-def test_other_data_only_in_the_new_session_does_not_stop_the_run(
-        tmp_path, monkeypatch, no_reset, cause):
-    """The read in the write session matched, so it is a warning. If the chip does not hold the
-    data, a reset starts an incomplete program: nothing here may advise one."""
+def test_other_data_only_in_the_new_session_stops_the_run(tmp_path, monkeypatch, no_reset, cause):
+    """The read in the write session matched, but J-Link can answer that one from its cache. A
+    reset may start an incomplete program: nothing here may advise one."""
     _two_slices(monkeypatch)
     failed_reset = {"write_out": HALTED + LOADED + RESET + "****** Error: Failed to halt CPU.\n"}
     jlink, out = _run(tmp_path, monkeypatch, {
         "fresh_back": {0: b"\xff", 1: b""}, **({} if no_reset else failed_reset)},
         readback=True, no_reset=no_reset)
-    assert out[0] == 0 and len(jlink.halt_checks) == 2
-    assert [e["status"] for e in out[1]["entries"]] == ["ok", "ok"]
+    assert out[0] == 1 and len(jlink.halt_checks) == 1
+    assert [e["status"] for e in out[1]["entries"]] == ["failed", "skipped"]
+    assert "flash.readback-mismatch" in _codes(out[2])
     assert _entry(out)["jlink"]["freshReadback"]["state"] == "differs"
     # The second region came back empty: tan read no other data there.
-    assert _fresh(out)[0] == (
-        "warning", "m55_he: The read-back in the write session matched, but a new J-Link session "
-        f"read other data at 0x80200000. {cause}Keep the board switched on and do not reset it. "
-        "Read the ranges again with `tan probe dump`, or run the same command again.")
-    assert ("flash.jlink-reset-unconfirmed" in _codes(out[2])) is not no_reset
+    assert _entry(out)["message"] == (
+        "alif_mram_jlink[m55_he]: J-Link reported a good write, but a new J-Link session read "
+        f"other data at 0x80200000, {INCOMPLETE}{cause} Keep it switched on, do not reset it, and "
+        "run the same command again.")
     said = " ".join([str(out[1]), *(i.message for i in out[2]), *out[3]]).lower()
     for words in ("power-cycle the", "power-cycle when", "power-cycle and", "after the reset"):
         assert words not in said
 
 
-def test_a_new_session_that_cannot_read_keeps_the_write_good(tmp_path, monkeypatch):
-    _jlink, out = _run(tmp_path, monkeypatch, {"fresh_rc": 1}, readback=True)
+@pytest.mark.parametrize("readback, known", [
+    (True, "only the read-back in the write session counts"),
+    (False, "tan did not compare the chip with the new data"),
+])
+def test_a_new_session_that_cannot_read_keeps_the_write_good(tmp_path, monkeypatch, readback, known):
+    _jlink, out = _run(tmp_path, monkeypatch, {"fresh_rc": 1}, readback=readback)
     fresh = _entry(out)["jlink"]["freshReadback"]
     assert out[0] == 0 and fresh["state"] == "unreachable" and fresh["reason"]
     assert _fresh(out) == [(
-        "info", "m55_hp: A new J-Link session could not read the board, so only the read-back in "
-        "the write session counts. The write was good; do not flash again because of this.")]
+        "info", f"m55_hp: A new J-Link session could not read the board, so {known}. The write "
+        "was good; do not flash again because of this. A program that sleeps can cause it.")]
 
 
 def test_a_new_session_without_an_end_says_only_that(tmp_path, monkeypatch):
@@ -595,12 +604,10 @@ def test_a_boot_check_without_an_end_is_said_on_the_last_entry_too(tmp_path, mon
     said = "m55_hp: " + GOOD_BUT.format("boot check")
     assert [i.message for i in out[2] if i.code == "flash.jlink-reset-unconfirmed"] == [said]
     assert said in out[3] and _fresh(out) == []
-    if readback:
-        assert entry["jlink"]["freshReadback"] == {
-            "transcript": None, "state": "not-read", "reason": "the boot check did not finish"}
-        assert not any("savebin" in s and "loadbin" not in s for s in jlink.scripts)
-    else:
-        assert "freshReadback" not in entry["jlink"]
+    assert entry["jlink"]["freshReadback"] == {
+        "transcript": None, "state": "not-read", "reason": "the boot check did not finish"}
+    assert not any("savebin" in s and "loadbin" not in s for s in jlink.scripts)
+    assert entry["jlink"]["backup"]["jlinkMayRun"] is True
 
 
 NO_HALT_AFTER = {"write_out": HALTED + LOADED + RESET + "****** Error: Failed to halt CPU.\n"}
@@ -713,9 +720,8 @@ def test_the_recorded_good_writes_stay_good(tmp_path, monkeypatch, version):
     assert entry["jlink"]["reset"] == "unconfirmed"
     said = "J-Link sent the pin reset but could not reach the core afterwards"
     assert entry["message"].endswith(
-        f"; J-Link compared the data with its own copy, not with the chip; {said}; this is usual "
-        "on this module; to compare with the chip itself, add `--readback` to the next flash (it "
-        "writes again)")
+        f"(PART_PROFILE); {said}; this is usual "
+        "on this module; read back in a fresh J-Link session (sha256 match)")
     note = next(i for i in out[2] if i.code == "flash.jlink-reset-unconfirmed")
     assert note.severity == "info" and said in note.message
 

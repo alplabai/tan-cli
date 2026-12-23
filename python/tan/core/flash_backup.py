@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The store for the old bytes of partly covered flash sectors, and the lock per probe
-(tan-cli#1712). Nothing calls this module yet.
+(tan-cli#1712). Used by `tan.commands.flash_sector_guard`.
 
 One folder per write, `<UTC time>-<entry>-<random>/`, holds `<ADDRESS>.bin` per edge sector and
 `manifest.json`. It is written under a hidden temporary name, flushed to disk and renamed, so a

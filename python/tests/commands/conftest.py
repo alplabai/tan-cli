@@ -10,6 +10,8 @@ The same shape for the yocto_wic in-use guard: the real write path asks the
 host whether the target is mounted, which differs per CI image (no /sys on
 macOS). Every test gets a host with nothing mounted and nothing claimed;
 `test_yocto_wic_target_in_use.py` installs its own fake over this one."""
+import uuid
+
 import pytest
 
 from tan.commands import flash_cmd
@@ -19,6 +21,15 @@ from tan.core.block_busy import HostFs
 @pytest.fixture(autouse=True)
 def _no_visible_jlinks(monkeypatch):
     monkeypatch.setattr(flash_cmd, "enumerate_jlinks", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _own_flash_backup_store(monkeypatch, tmp_path_factory):
+    """tan-cli#1712: never the store of the user who runs the tests. The folder is only made when
+    a test writes to it."""
+    state = str(tmp_path_factory.getbasetemp() / f"state-{uuid.uuid4().hex}")
+    monkeypatch.setenv("LOCALAPPDATA", state)
+    monkeypatch.setenv("XDG_STATE_HOME", state)
 
 
 @pytest.fixture(autouse=True)

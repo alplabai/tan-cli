@@ -285,7 +285,9 @@ whose read from an HE attach leaves the core unhaltable until a PIN reset
 with `values: null` and a `flash.ram-watch-incomplete` warning (a distinct message when NO sample returned data). `ram.watch.spawnMs` is the wall-clock of the whole load J-Link spawn, including connect/halt/loadbin and any `--jlink` wrapper overhead (the board-farm shim adds about 45 s): an upper bound on the watch span, NOT a drift measure (J-Link prints no timestamps).
 
 For Alif Ensemble MRAM flashing with SETOOLS, see
-[`docs/setools.md`](setools.md).
+[`docs/setools.md`](setools.md). `tan flash` keeps the data beside the images in the 16 KiB
+sectors that it writes, and saves the old data of these sectors on the PC first:
+[The data beside the images](setools.md#the-data-beside-the-images).
 
 ## Which J-Link tan uses
 

@@ -16,7 +16,10 @@ import pytest
 
 from tan.commands import flash_cmd
 from tan.core import flow_d_report
-from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, is_halt_check, whole
+from tests.commands.fake_board import Board, parse
+from tests.commands.flow_d_transcripts import (
+    DONE, HALTED, LOADED, is_board_read, is_halt_check, whole,
+)
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_probe_selection import (
     A, C, SHARED, _SERIAL_ARGS, _codes, _probes,
@@ -25,6 +28,8 @@ from tests.commands.test_flash_probe_selection import (
 # Match the one-byte fixtures `_flow_d_run` lays down, so planned sizes agree.
 ATOC = b"\x00"
 APP = b"\x00"
+#: Where the images of the Flow D tests go, one or two cores.
+IMAGES = (0x80010000, 0x80200000, 0x8057F5B0, 0x80300000)
 _ARGS = (
     '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
     'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, atoc_unqueryable: true}'
@@ -58,9 +63,26 @@ class FakeJlink:
         self.tail_rc, self.read_out = tail_rc, read_out
         self.fresh_rc, self.fresh_back = fresh_rc, fresh_back
         self.scripts: list[str] = []
+        self.board = Board()
         monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
 
     def _spawn(self, argv, script, *args, **kwargs):
+        outcome = self.board.answer(script, self._outcome(script))
+        if is_board_read(script):
+            self._change_reads(script)
+        return outcome
+
+    def _change_reads(self, script):
+        """`fresh_back`: other image bytes, or an empty file, per region."""
+        for n, (_c, path, address, size) in enumerate(parse(script)):
+            data = (self.fresh_back or {}).get(n)
+            if data is None:
+                continue
+            at = next(a for a in IMAGES if address <= a < address + size) - address
+            old = Path(path).read_bytes()
+            Path(path).write_bytes(old[:at] + data + old[at + len(data):] if data else b"")
+
+    def _outcome(self, script):
         self.scripts.append(script)
         if "ShowEmuList" in script:
             lines = [
@@ -74,6 +96,12 @@ class FakeJlink:
             self.halt_checks.append(self.scripts.pop())
             return flash_cmd._Outcome(success=self.halt_rc == 0, stdout=self.halt_out,
                                       returncode=self.halt_rc)
+        if is_board_read(script):
+            text = "Reading 1 byte...\nO.K.\n"
+            return flash_cmd._Outcome(
+                success=self.fresh_rc == 0, stdout=whole(text) if self.fresh_end else text,
+                returncode=self.fresh_rc,
+            )
         if "mem32" in script and "loadbin" not in script:  # the boot probe
             return flash_cmd._Outcome(
                 success=self.probe_rc == 0, returncode=self.probe_rc,
@@ -84,13 +112,6 @@ class FakeJlink:
             return flash_cmd._Outcome(
                 success=ok, stdout=whole(self.write_out + "Reading 1 byte...\n" + self.read_out),
                 returncode=0 if ok else 1,
-            )
-        if "savebin" in script:  # a FRESH read-back session (no loadbin)
-            self._dump(script, self.fresh_back)
-            text = "Reading 1 byte...\nO.K.\n"
-            return flash_cmd._Outcome(
-                success=self.fresh_rc == 0, stdout=whole(text) if self.fresh_end else text,
-                returncode=self.fresh_rc,
             )
         return flash_cmd._Outcome(
             success=self.write_rc == 0, stdout=whole(self.write_out), returncode=self.write_rc
@@ -182,14 +203,14 @@ def test_the_combined_script_reads_back_inside_the_write_session_with_no_exit_be
 # ── the envelope ────────────────────────────────────────────────────────────
 
 
-def test_the_envelope_carries_the_transcript_the_dpidr_and_cache_verified(tmp_path, monkeypatch):
+def test_the_envelope_carries_the_transcript_the_dpidr_and_the_compare(tmp_path, monkeypatch):
     fake, (rc, data, issues, lines, _s) = _run(tmp_path, monkeypatch)
     assert rc == 0, (data, issues)
     entry = data["entries"][0]
     jlink = entry["jlink"]
     assert jlink["dpidr"] == "0x4C013477" and jlink["dpidrSource"] == "write-transcript"
-    assert jlink["verification"] == "cache-verified"
-    assert "flash cache" in jlink["verificationNote"]
+    assert jlink["verification"] == "readback-verified"  # by the new session (tan-cli#1712)
+    assert jlink["verificationNote"] == flash_cmd.VERIFICATION_READBACK_NOTE
     assert jlink["reset"] == "pin-reset" and jlink["resetFailures"] == []
     assert "Found SW-DP with ID 0x4C013477" in jlink["transcriptTail"]
     log = Path(jlink["transcriptPath"])
@@ -198,8 +219,8 @@ def test_the_envelope_carries_the_transcript_the_dpidr_and_cache_verified(tmp_pa
     text = log.read_text(encoding="utf-8")
     assert "loadbin" in text and "Found SW-DP with ID 0x4C013477" in text
     assert entry["message"].endswith(
-        "; J-Link compared the data with its own copy, not with the chip; PIN-reset; to "
-        "compare with the chip itself, add `--readback` to the next flash (it writes again)")
+        "(PART_PROFILE); PIN-reset; read back in "
+        "a fresh J-Link session (sha256 match)")
     assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
 
 
@@ -209,7 +230,7 @@ def test_a_failed_reset_is_a_warning_not_a_claimed_pin_reset(tmp_path, monkeypat
     assert rc == 0, (data, issues)  # the write itself landed
     entry = data["entries"][0]
     assert entry["status"] == "ok"
-    assert "not with the chip; J-Link sent the pin reset but could not reach" in entry["message"]
+    assert "(PART_PROFILE); J-Link sent the pin reset but could not reach" in entry["message"]
     assert "; PIN-reset" not in entry["message"]
     assert entry["jlink"]["reset"] == "unconfirmed"
     assert entry["jlink"]["resetFailures"] == ["Reset: Failed", "CPU may have not been reset"]
@@ -363,7 +384,7 @@ def test_the_image_ranges_come_from_the_elf_next_to_the_flashed_bin(tmp_path):
 
 def test_a_clean_reset_runs_no_boot_probe(tmp_path, monkeypatch):
     fake, (rc, *_rest) = _run(tmp_path, monkeypatch)
-    assert rc == 0 and len(fake.scripts) == 1
+    assert rc == 0 and [is_board_read(s) for s in fake.scripts] == [False, True]
 
 
 def test_dhcsr_helpers():
@@ -500,7 +521,8 @@ def test_readback_runs_inside_the_write_session_with_no_exit_between(tmp_path, m
     assert len(sessions) == 2  # the combined write session, then the fresh confirm
     lines = _lines(sessions[0])
     verbs = list(dict.fromkeys(l.split()[0] for l in lines[lines.index("connect"):] if l != "h"))
-    assert verbs == ["connect", "exec", "mem32", "loadbin", "verifybin", "savebin", "RSetType",
+    # The first `verifybin` lines check the old data beside the images (tan-cli#1712).
+    assert verbs == ["connect", "exec", "mem32", "verifybin", "loadbin", "savebin", "RSetType",
                      "r", "g", "exit"]
     # Halted before the write (tan-cli#1712) and again before the read-back.
     assert [lines[i + 1].split()[0] for i, l in enumerate(lines) if l == "h"] == ["mem32", "savebin"]
@@ -537,13 +559,13 @@ def test_the_in_session_read_alone_is_insession_readback_not_readback_verified(t
     assert "may be J-Link cache" in message and "with its own copy, not with the chip" in message
 
 
-def test_a_fresh_read_that_differs_after_a_matching_in_session_read_is_a_warning(tmp_path, monkeypatch):
+def test_a_fresh_read_that_differs_after_a_matching_in_session_read_is_a_failure(tmp_path, monkeypatch):
+    """tan-cli#1712: J-Link can serve the read in the write session from its cache. The new
+    session answered, so its data is the data of the chip."""
     fake, (rc, data, issues, _l, _s) = _readback(tmp_path, monkeypatch, fresh_back={1: b"\xff"})
-    assert rc == 0, (data, issues)  # never fails the entry: the target may have gone to low power
+    assert rc == 1 and _codes(issues) == ["flash.readback-mismatch"]
     assert data["entries"][0]["jlink"]["verification"] == "insession-readback"
     assert data["entries"][0]["jlink"]["freshReadback"]["state"] == "differs"
-    note = [i for i in issues if i.code == "flash.readback-fresh-unconfirmed"]
-    assert [i.severity for i in note] == ["warning"]
 
 
 def test_a_failed_halt_in_the_combined_session_is_still_confirmed_by_dhcsr(tmp_path, monkeypatch):
@@ -610,12 +632,14 @@ def test_a_failed_combined_session_says_what_landed_and_whether_the_reset_ran(tm
     assert data["entries"][0]["jlink"]["failedWrite"]["reset"] == "sent"
 
 
-def test_without_the_flag_there_is_no_readback_spawn(tmp_path, monkeypatch):
+def test_without_the_flag_only_the_new_session_reads(tmp_path, monkeypatch):
     fake, (rc, data, _i, _l, _s) = _run(tmp_path, monkeypatch)
     assert rc == 0
-    assert [s for s in fake.scripts if "savebin" in s] == []
+    write, compare = fake.scripts
+    assert "savebin" not in write and is_board_read(compare)
     assert "readback" not in data["entries"][0]["jlink"]
-    assert fake.scripts[-1].count("\nh\n") == 1  # only the halt before the write
+    assert write.count("\nh\n") == 1  # only the halt before the write
+    assert "\nh\n" not in compare and "\nr\n" not in compare and "\ng\n" not in compare
 
 
 def test_the_combined_session_goes_through_the_probe_guard(tmp_path, monkeypatch):
@@ -699,6 +723,7 @@ def _plant_hostile_venv(tmp_path):
 class SpawnRecorder:
     def __init__(self, monkeypatch):
         self.calls: list[tuple[str, object, object]] = []
+        self.board = Board()
         monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
 
     def _spawn(self, argv, script, capture, timeout, venv_bin=None, workspace=None,
@@ -706,7 +731,8 @@ class SpawnRecorder:
         kind = "list" if "ShowEmuList" in script else "write"
         self.calls.append((kind, executable, venv_bin))
         out = "J-Link[0]: Serial number: 000999000001\n" if kind == "list" else CLEAN + DONE
-        return flash_cmd._Outcome(success=True, stdout=out, returncode=0)
+        return self.board.answer(
+            script, flash_cmd._Outcome(success=True, stdout=out, returncode=0))
 
 
 def _drive_confirmed_flow_d(tmp_path, monkeypatch, path_dir, **kwargs):
@@ -1044,7 +1070,8 @@ def test_no_reset_sends_no_reset_or_run_and_says_so(tmp_path, monkeypatch):
     assert "no reset command was sent" in msg and "may resume the core" in msg and "PIN-reset" not in msg
     assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
     assert "over the rewritten MRAM" in jl["resetNote"]  # tan-cli#1712: halted, not reset
-    assert len(fake.scripts) == 1  # nothing to confirm: no boot probe
+    # Nothing to confirm: no boot probe, only the compare.
+    assert [is_board_read(s) for s in fake.scripts] == [False, True]
 
 
 def test_no_reset_with_readback_reads_in_session_and_ends_at_exit(tmp_path, monkeypatch):
