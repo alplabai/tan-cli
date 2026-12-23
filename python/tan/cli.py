@@ -72,8 +72,15 @@ from tan.version import TAN_VERSION
 _dispatched_json_mode: bool | None = None
 
 
+def is_retired_option(param) -> bool:
+    """An option kept only to refuse it with its replacement: its help starts
+    with `Retired --`."""
+    return (getattr(param, "help", None) or "").startswith("Retired --")
+
+
 class _DispatchedCommand(TyperCommand):
-    """A `TyperCommand` that records the `--format` its own parse resolved.
+    """A `TyperCommand` that records the `--format` its own parse resolved, and
+    never suggests a retired option for an unknown one (tan-cli#1700).
 
     `Command.invoke` is called by Click only after `cmd.make_context(...)` has
     already succeeded, so reaching it means the FULL parse (root's flags, the
@@ -85,6 +92,16 @@ class _DispatchedCommand(TyperCommand):
     `output_format` parameter name every command happens to use today: the name
     is a convention 32 modules share, the option string is the contract.
     """
+
+    def parse_args(self, ctx, args):
+        try:
+            return super().parse_args(ctx, args)
+        except Exception as err:
+            # By attribute: `NoSuchOption` is private to typer's vendored click.
+            if getattr(err, "possibilities", None):
+                retired = {o for p in self.params if is_retired_option(p) for o in p.opts}
+                err.possibilities = [o for o in err.possibilities if o not in retired]
+            raise
 
     def invoke(self, ctx):
         global _dispatched_json_mode

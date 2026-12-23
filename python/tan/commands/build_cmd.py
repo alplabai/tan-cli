@@ -1715,8 +1715,7 @@ def build(
         "--plan-from",
         metavar="FILE",
         help="Read the build plan from a JSON file instead of invoking the SDK planner. "
-        "Implies --plan: shows the plan and exits unless --materialise or --execute "
-        "is given.",
+        "Only shows the plan, unless --materialise or --execute is given.",
     ),
     materialise: bool = typer.Option(
         False,
@@ -1735,8 +1734,8 @@ def build(
         False,
         "--native",
         help="Build natively: materialise the plan, then run each slice's command. "
-        "The default when no plan-mode flag is given. Does NOT override the --plan "
-        "implied by --plan-from -- use --execute for that.",
+        "The default when no plan-mode flag is given. With --plan-from it changes "
+        "nothing: use --execute to build a plan file.",
     ),
     execute: bool = typer.Option(
         False,
