@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.scripts.test_board_repeat_test import _args, _bench
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "board_repeat_test.py"
 _spec = importlib.util.spec_from_file_location("board_repeat_test_source", _SCRIPT)
 assert _spec and _spec.loader
@@ -61,3 +63,11 @@ def test_the_commit_of_an_installed_copy_is_named_only_when_the_files_are_the_sa
     assert brt.tan_source(str(tan)).endswith(f"commit {head}")
     (copied / "__init__.py").write_text("x = 1\n")
     assert brt.tan_source(str(tan)).endswith("; commit not known")
+
+
+def test_macos_is_refused_in_one_sentence(tmp_path, monkeypatch, capsys):
+    tan = _bench(tmp_path)
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "platform", "darwin")
+        assert brt.main(_args(tan)) == 2
+    assert "untested on macOS" in capsys.readouterr().out and not (tan.parent / "calls.txt").exists()

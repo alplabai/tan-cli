@@ -10,8 +10,10 @@ import sys
 import pytest
 
 from tests.scripts.test_board_repeat_test import (  # noqa: F401 -- `_clean` is a fixture
-    FLASH, SECTIONS, _args, _bench, _calls, _clean, _elf, _flash_record, _of, _run, _start, _wait_for,
-    brt)
+    FLASH, NOT_ON_MACOS, SECTIONS, _args, _bench, _calls, _clean, _elf, _flash_record, _of, _run, _start,
+    _wait_for, brt)
+
+pytestmark = NOT_ON_MACOS
 
 NOT_STOPPED = "data/connection/cause"
 

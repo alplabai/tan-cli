@@ -7,7 +7,9 @@ import json
 import pytest
 
 from tests.scripts.test_board_repeat_test import (  # noqa: F401 -- `_clean` is a fixture
-    SERIAL, _bench, _calls, _clean, _of, _run, brt)
+    NOT_ON_MACOS, SERIAL, _bench, _calls, _clean, _of, _run, brt)
+
+pytestmark = NOT_ON_MACOS
 
 BOARD = "data/entries/0"
 NUMBER = SERIAL.lstrip("0")
