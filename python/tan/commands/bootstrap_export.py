@@ -12,6 +12,8 @@ import re
 import shlex
 from typing import TYPE_CHECKING
 
+from tan.commands.bootstrap_sdk_registry import package_location
+
 if TYPE_CHECKING:  # bootstrap_cmd imports THIS module, so no runtime import back
     from tan.commands.bootstrap_cmd import Log, Runner, VenvBin, Workspace
 
@@ -58,6 +60,11 @@ def export_phase(ws: Workspace, venv: VenvBin, log: Log, runner: Runner) -> None
     from tan.commands.bootstrap_cmd import _native, _west_argv
 
     args = list(ws.facts.west_export_args)
+    # `west zephyr-export` runs the `zephyr_export.cmake` of both packages.
+    for package in ("Zephyr", "ZephyrUnittest"):
+        runner.outside.add(
+            package_location(package), "gets an entry for this workspace's Zephyr (CMake package registry)"
+        )
     log.line(f"Registering the Zephyr CMake package (west {' '.join(args)})")
     detail = runner.run(_west_argv(venv, args), cwd=ws.workspace_dir, tail_lines=_OUTPUT_LINES)
     if detail is None:

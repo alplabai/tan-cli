@@ -106,12 +106,20 @@ class PruneOutcome:
     failed: tuple[str, ...]
 
 
+def package_location(package: str) -> str:
+    """Where this host's CMake registry keeps `package`'s entries, for a message."""
+    if HOST_IS_WINDOWS:
+        return "HKEY_CURRENT_USER\\" + WINDOWS_SUBKEY.rsplit("\\", 1)[0] + "\\" + package
+    return str(Path.home().joinpath(*POSIX_RELPATH[:-1], package))
+
+
 def prune_tan_tmp_registrations(
-    registry: Registry, root: Path, *, case_insensitive: bool
+    registry: Registry, root: Path, *, case_insensitive: bool, dry_run: bool = False
 ) -> PruneOutcome:
     """Remove every entry pointing at a tan `.tmp-*` directory under `root`
     (`tan.core.sdk_registry`). Never raises: every failure is returned in
-    `failed` for the caller to report."""
+    `failed` for the caller to report. With `dry_run`, `removed` is what a real
+    run would remove, and nothing is."""
     try:
         entries = registry.list_entries()
     except OSError as err:
@@ -122,7 +130,8 @@ def prune_tan_tmp_registrations(
         if not is_tan_tmp_registration(name, data, str(root), case_insensitive=case_insensitive):
             continue
         try:
-            registry.remove(name)
+            if not dry_run:
+                registry.remove(name)
         except OSError as err:
             failed.append(f"{data}: {err}")
         else:

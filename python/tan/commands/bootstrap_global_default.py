@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tan.core.atomic_write import atomic_write_bytes
+from tan.core.bootstrap_outside import OutsideChanges
 from tan.core.global_default_policy import (
     KEPT_BACKUP_FAILED,
     KEPT_NO_WEST,
@@ -28,6 +29,7 @@ from tan.core.global_default_policy import (
     pointer_sdk_path,
     replaced_message,
 )
+from tan.core.sdk_default_registry import registry_path
 
 POINTER_NAME = "sdk-default"
 BACKUP_GLOB = "sdk-default.*.bak"
@@ -98,6 +100,29 @@ def relocated_default_clause(
         verb = "would leave" if dry_run else "left"
         default = f"{verb} your default SDK as it was (bootstrap.global-default-kept)"
     return f"{note}, and {default} (tan-cli#185)"
+
+
+def record_relocation(
+    outside: OutsideChanges,
+    old_root: str,
+    new_root: str,
+    default: GlobalDefaultPlan,
+    *,
+    home_alp: Path,
+    project_pin: Path | None,
+    native: Callable[[Path | str], str],
+) -> None:
+    """What moving the checkout changes outside the workspace. `project_pin` is
+    the project's own `.alp/sdk-path` when the move rewrites it."""
+    new = native(new_root)
+    outside.add(native(old_root), f"the alp-sdk checkout is moved to {new}")
+    if default.write:
+        outside.add(native(home_alp / POINTER_NAME), f"the default SDK is set to {new}")
+        if default.warning is not None:  # `global-default-replaced`
+            outside.add(native(home_alp / BACKUP_GLOB), "gets a backup of the old default SDK")
+    outside.add(native(registry_path(home_alp)), f"this project's SDK is set to {new}")
+    if project_pin is not None:
+        outside.add(native(project_pin), f"the SDK path is changed to {new}")
 
 
 def plan_global_default(
