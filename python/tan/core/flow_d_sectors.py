@@ -15,6 +15,7 @@ from typing import Any
 from tan.core import dhcsr
 from tan.core.flash_plan import commander_path, validate_commander_path
 from tan.core.flow_d_report import hex_addr
+from tan.core.jlink_output import HALT_FAILURES
 from tan.core.sector_pad import Region, SectorPadError, whole_sectors
 
 READ_DHCSR = dhcsr.HALT_LINES[1]
@@ -129,6 +130,12 @@ def read_while_halted(transcript: str) -> bool:
     """For `compare_script(halted=True)`: the core was halted before and after the reads."""
     values = dhcsr.samples(transcript)
     return len(values) >= 2 and all(dhcsr.proves_halt(v) for v in values)
+
+
+def halt_failed(transcript: str) -> bool:
+    """For the same script: J-Link says so, or a real value of DHCSR shows a core that runs."""
+    return any(line in transcript for line in HALT_FAILURES) or any(
+        v != dhcsr.NO_ANSWER and not dhcsr.proves_halt(v) for v in dhcsr.samples(transcript))
 
 
 def left_halted(transcript: str) -> bool:

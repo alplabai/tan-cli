@@ -230,10 +230,11 @@ def explain_failure(
     except OSError as err:  # a source file is gone, or no room for the read data
         failure = ("flash.readback-failed", str(err))
         scratch["readback"] = {"reason": str(err)}
+    if scratch.get("sessionRetries"):
+        block.setdefault("sessionRetries", []).extend(scratch["sessionRetries"])
     readback = scratch.get("readback", {})
-    regions = readback.get("regions", [])
     failed = {
-        "state": "matches", "reset": verdict.reset, "regions": regions,
+        "state": "matches", "reset": verdict.reset, "regions": readback.get("regions", []),
         "transcript": scratch.get("readbackSession", {}).get("transcriptPath"),
         **({"beside": readback["beside"]} if readback.get("beside") else {}),
         **({"haltedRead": scratch["haltedRead"]} if "haltedRead" in scratch else {}),
@@ -247,17 +248,18 @@ def explain_failure(
         failed["state"] = "differs"
         if readback.get("message"):
             return readback["message"]
-        return messages.data_differs(fc._other_data_at(regions), what)
+        return messages.data_differs(fc._other_data_at(failed["regions"]), what)
     failed.update(state="unreadable", reason=readback.get("reason") or failure[1])
     return messages.data_unknown(may_run, what)
 
 
 def doubt(code: str, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
     """A check after a write that J-Link calls good failed with `code`. If it read other data, also
-    without a proven halt, the write is not good and no further entry starts."""
+    without a proven halt, the write is not proven to be good and no further entry starts."""
     halted = (block.get("freshReadback") or block).get("haltedRead", {})
     if code == "flash.readback-mismatch" or halted.get("unconfirmed"):
-        ctx.stopped_by.insert(0, (entry_id, messages.STOP_INCOMPLETE))
+        ctx.stopped_by.insert(0, (entry_id, messages.STOP_NO_HALT if halted.get("haltFailed") else (
+            messages.STOP_INCOMPLETE)))
         block.update(NOT_VERIFIED)
 
 

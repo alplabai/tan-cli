@@ -182,6 +182,13 @@ def session_retried(sessions: Sequence[tuple[str, str]]) -> str:
         "nothing. If it happens often, use another J-Link version.")
 
 
+def halt_retried(count: int) -> str:
+    """The halted read of the board ran `count` more times."""
+    return (
+        "The core could not be halted for the read-back, and tan ran that session "
+        f"{'once' if count == 1 else f'{count} times'} more. It writes nothing.")
+
+
 def check_unfinished(
     words: Wording, check: str, transcript: str | None, halts: bool = False,
 ) -> str:
@@ -327,6 +334,20 @@ def difference_unconfirmed(
         f"J-Link reported a good write, but tan read other data at {', '.join(where)} and could not "
         "halt the core to read again, so the board may hold an incomplete program."
         f"{halted}{runs} {_again(folder, may_run)}")
+
+
+def halt_impossible(
+    where: Sequence[str], tries: int, locked_up: bool, left_halted: bool,
+) -> str:
+    """The first read found other data (`where`), and J-Link could not halt the core in `tries`
+    sessions. So nothing says that the write is bad."""
+    crashed = (
+        " The core was in lockup, so the program that runs has crashed." if locked_up else "")
+    halted = " The core may still be halted, so that no program runs." if left_halted else ""
+    return (
+        f"{NOT_CHECKED}: a read found other data at {', '.join(where)}, but such a read can be wrong "
+        f"while the core runs, and the core could not be halted for a second read ({tries} tries)."
+        f"{crashed}{halted} Keep the board switched on and run the same command again.")
 
 
 def new_session_unreadable(read_before: bool, crashed: bool) -> str:

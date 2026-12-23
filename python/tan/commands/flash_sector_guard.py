@@ -442,7 +442,7 @@ class SectorGuard:
         `flash_cmd._flow_d_readback`."""
         failure = read_board(
             lambda halted, out: self._read_once(plan, out, after_good_write, halted),
-            scratch, self.ctx, self._block().get("backup", {}).get("path"))
+            scratch, self.ctx, self._block().get("backup", {}).get("path"), self._block())
         # A second read without a proven halt decides nothing, also when it found no difference.
         self.good = self.good and failure is None
         return failure
@@ -648,10 +648,12 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     far."""
     jlink, setools = entry.extra.get("jlink", {}), entry.extra.get("setools", {})
     out = []
-    if jlink.get("sessionRetries"):
-        out.append(Issue("flash.session-retried", "warning", f"{entry.id}: " + (
-            messages.session_retried(
-                [(r["session"], r["exitStatus"]) for r in jlink["sessionRetries"]]))))
+    retries = jlink.get("sessionRetries", ())
+    crashed = [(r["session"], r["exitStatus"]) for r in retries if "reason" not in r]
+    if retries:
+        out.append(Issue("flash.session-retried", "warning", f"{entry.id}: " + " ".join([
+            *([messages.session_retried(crashed)] if crashed else []),
+            *([messages.halt_retried(n)] if (n := len(retries) - len(crashed)) else [])])))
     if setools.get("scratch") and not setools.get("scratchRemoved"):
         out.append(Issue(
             "flash.setools-scratch-left", "warning", messages.scratch_left(setools["scratch"])))

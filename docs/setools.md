@@ -360,7 +360,8 @@ written ranges in a new J-Link session that writes nothing.
   boot check), tan runs that session once more. Measured with J-Link V9.74: exit status 139 right
   after the `S/N:` line of a read-back, and the write was good. `jlink.sessionRetries` has the
   `session`, `exitStatus` and `transcript` of each crash, and the warning `flash.session-retried`
-  names them. If J-Link crashes again, tan says so; after a good write this is no reason to flash
+  names them. (A repeat with a `reason` is no crash; see "A second read with the core halted" below.)
+  If J-Link crashes again, tan says so; after a good write this is no reason to flash
   again. tan never repeats a write session.
 - **Has J-Link ended?** tan's own child process can end while J-Link still runs on another PC, for
   example when an ssh connection is lost. Only `Script processing completed.` as the last line, or
@@ -468,6 +469,12 @@ failure. A sleeping app whose timer fires less often than the 1.8 s read window 
 the old image idling, so they only set `jlink.coreRunning` ("core running, reset not
 proven"). Otherwise the message says "J-Link sent the pin reset but could not reach the core afterwards; this is usual on this module", and `flash.jlink-reset-unconfirmed` (info) appears.
 
+**A program that crashes after the boot check.** The boot check reads DHCSR one time. So tan also
+looks at the DHCSR values of the read-back sessions after it. If one has `S_LOCKUP`, the program has
+crashed (`jlink.coreState: "locked-up"`). If a later value of one session has `S_RESET_ST`, the core
+was reset again, because a read clears that bit (`"reset-again"`). In both cases `coreRunning` is
+`false`, and `resetNote` and the message say it. `reset` and the exit code do not change.
+
 **Which program runs (tan-cli#1730).** A tick counter that has just started, or `S_RESET_ST`, does not say which program was
 started. So the same session also reads VTOR (`0xE000ED08`), the address of the vector table in use, without a halt. tan compares
 it with the vector table in the new ELF (`_vector_table` and the usual names of other startup files), and the PC samples with
@@ -519,7 +526,9 @@ the sectors: without an answer to both, the data does not count. A match gives
   the message says.
 - `unconfirmed`: the first read found other data, and tan could not halt the core to read again (see
   below). Unproven is not good: the entry fails with
-  `flash.readback-failed`, no further entry starts, and the saved data stays `open`.
+  `flash.readback-failed`, no further entry starts, and the saved data stays `open`. When only the
+  halt failed (`haltedRead.haltFailed`), the message says that tan could not check the chip: J-Link
+  reported a good write, and the first read can be wrong.
 - `beside.changed` is no state of its own: bytes beside the images have other values than before,
   but are not erased. A running program can change its own data, so it is the warning
   `flash.neighbour-changed`, with the count, the first address and the folder with the old data. That
@@ -535,7 +544,12 @@ in lockup, tan halts the core, reads again, and lets the core run on. There is n
 second result counts. `freshReadback.haltedRead` (`failedWrite.haltedRead` after a failed write,
 `jlink.haltedRead` with `--raw --readback`) says why (`because`: `difference` or `lockup`), whether
 the core was `halted`, and has the transcript of the first read. A program that matches at once is
-never halted. If the core cannot be halted, `haltedRead.unconfirmed` has the addresses with other data.
+never halted. A core that locks up right after every reset can be halted only now and then (measured:
+DHCSR changed between `0x03190001` and `0x03110001`). So when only the halt failed, tan runs the
+halted read again, up to 3 times in total (`haltedRead.tries`), each time in a new session. Each
+repeat is in `jlink.sessionRetries` with its `reason`, and `flash.session-retried` says so. A halted
+read that found other data is not repeated.
+If the core cannot be halted, `haltedRead.unconfirmed` has the addresses with other data.
 After a good write that is `unconfirmed` as above, and with `--raw --readback` it is
 `flash.readback-failed` too. When the first read found no other data but only a core in lockup, it is
 `unreachable` after a good write, and the entry stays `ok`. `flash.readback-fresh-unconfirmed` is then a

@@ -15,6 +15,8 @@ from tan.core.flash_plan import FlashPlan
 from tan.core.jlink_ending import session_end
 
 CHIP_ID, HALT, READ_BACK, BOOT = "chip ID check", "halt check", "read-back", "boot check"
+#: The `reason` of a repeat in `flash_halted_read`. A repeat after a crash has none.
+NO_HALT = "the core could not be halted"
 
 
 def crashed(outcome: Any) -> bool:

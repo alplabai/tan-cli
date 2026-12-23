@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from tan.core import dhcsr
 from tan.core.flow_d_report import (
     DHCSR_S_HALT, DHCSR_S_LOCKUP, PCSR_NO_SAMPLES, dhcsr_confirms_reset, pcsr_in_ranges,
 )
@@ -161,6 +162,38 @@ def conclude(
     return False
 
 
+def locked_up(sessions: Sequence[Sequence[int]]) -> int | None:
+    """The first DHCSR value of the read-back sessions that shows a core in lockup."""
+    return next((
+        v for values in sessions for v in values if v != dhcsr.NO_ANSWER and v & DHCSR_S_LOCKUP),
+        None)
+
+
+def look_again(block: dict[str, Any], sessions: Sequence[Sequence[int]]) -> None:
+    """The boot check reads DHCSR one time, and a program that crashes after every reset can look
+    good at that moment. `sessions`: the DHCSR values of each read-back session after it. A read
+    clears S_RESET_ST, so a later value of the same session with it shows a new reset, and tan
+    sends none there. Corrects the `jlink` block; without a boot check there is nothing to correct."""
+    if "coreRunning" not in block:
+        return
+    if (value := locked_up(sessions)) is not None:
+        block["coreState"] = "locked-up"
+        what = "S_LOCKUP set: the core was in lockup, so the program that runs has crashed"
+    elif (value := next((
+            v for values in sessions for v in values[1:]
+            if v != dhcsr.NO_ANSWER and v & dhcsr.S_RESET_ST), None)) is not None:
+        block["coreState"] = "reset-again"
+        what = "S_RESET_ST set again: the core was reset, so the program may keep restarting"
+    else:
+        return
+    said = f"a later read shows DHCSR 0x{value:08X}, {what}"
+    if block.get("witness"):
+        block["witness"] += f"; {said}"
+    before = "A reset happened, but" if block.get("resetConfirmedBy") == "dhcsr" else (
+        f"{block['resetNote'].rstrip('.')}. But" if block.get("resetNote") else "After the reset,")
+    block.update(coreRunning=False, resetNote=f"{before} {said}.")
+
+
 def compared(extra: Mapping[str, Any]) -> bool:
     """`extra` of an entry: the data on the chip was just compared, so a power cycle does no harm."""
     fresh = extra.get("jlink", {}).get("freshReadback") or {}
@@ -190,6 +223,10 @@ def unseen(jlink: Mapping[str, Any]) -> str:
         return f"the boot check did not run: {check['reason']} "
     if check.get("crashed"):
         return "J-Link crashed two times in the boot check; this is no reason to flash again. "
+    if jlink.get("coreState") == "locked-up":
+        return "the core is in lockup, so the program that runs has crashed. "
+    if jlink.get("coreState") == "reset-again":
+        return "the core was reset again after the check, so the program may keep restarting. "
     if jlink.get("restarted"):
         return ("a program started after the write, but tan could not see whether it is the new "
                 "one. ")

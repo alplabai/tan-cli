@@ -13,7 +13,8 @@ import pytest
 from tan.commands import flash_cmd
 from tests.commands import test_flash_raw as raw
 from tests.commands.fake_board import parse
-from tests.commands.flow_d_transcripts import DONE, is_halted_read
+from tests.commands.flow_d_transcripts import DONE, LOADED, STOPPED_AT_HALT, is_halted_read
+from tests.commands.flow_d_transcripts import HALTED as HALTED_TEXT
 from tests.commands.test_flash_sector_guard import (
     APP_AT, ATOC_SECTOR, JLink, _codes, _flash, _issue, _jlink, _kind, _message, _records,
 )
@@ -22,6 +23,8 @@ from tests.commands.test_flash_write_guard import _two_slices
 LOCKUP, RUNS, HALTED_WORD = "02190001", "01010001", "00130003"
 #: Without the boot check, which only runs after a good write without `--no-reset`.
 AGAIN = ["read", "write", "compare", "halted compare"]
+#: The halt failed in every one.
+THREE_TIMES = AGAIN + ["halted compare"] * 2
 
 
 def _sessions(fake):
@@ -134,20 +137,128 @@ def test_other_data_without_a_halted_read_fails_the_entry(
     _two_slices(monkeypatch)
     fake = _reads(monkeypatch, wrong_at=wrong_at, halted=halted)
     out = _flash(tmp_path, monkeypatch, probe_kwargs={"no_reset": no_reset})
-    assert out[0] == 1 and _sessions(fake) == AGAIN
+    halts = halted is _files_lost  # then only the files are missing, and the halt is good
+    assert out[0] == 1 and _sessions(fake) == (AGAIN if halts else THREE_TIMES)
     assert [e["status"] for e in out[1]["entries"]] == ["failed", "skipped"]
-    assert set(_codes(out)) <= {"flash.readback-failed", "flash.entry-failed"}
+    assert set(_codes(out)) <= {
+        "flash.readback-failed", "flash.entry-failed", "flash.session-retried"}
     (record,) = _records()
     assert record.state == "open" and not record.write_good and not record.jlink_may_run
     assert _jlink(out)["freshReadback"]["state"] == "unconfirmed"
     assert _jlink(out)["freshReadback"]["haltedRead"]["unconfirmed"] == [f"0x{wrong_at:08X}"]
     assert _jlink(out)["verification"] == "not-verified"
     said = _message(out)
-    assert f"tan read other data at 0x{wrong_at:08X} and could not halt the core" in said
-    assert f"contact Alp Lab support with {record.path}." in said
+    if halts:
+        assert f"tan read other data at 0x{wrong_at:08X} and could not halt the core" in said
+        assert f"contact Alp Lab support with {record.path}." in said
+        assert "the board may hold an incomplete program after" in _message(out, 1)
+    else:
+        assert f"a read found other data at 0x{wrong_at:08X}" in said and str(record.path) in said
+        assert "incomplete" not in said + _message(out, 1)
+        assert "the core was not proven to halt for" in _message(out, 1)
     for text in (said, *(i.message for i in out[2]), _jlink(out).get("resetNote", "")):
         assert "power" not in text and "tan reset" not in text
-    assert "the board may hold an incomplete program after" in _message(out, 1)
+
+
+# ── a program that locks up right after every reset ─────────────────────────
+
+
+def _crash_loop(monkeypatch, failed_halts, *, wrong_at=APP_AT, before=None):
+    """Measured on an E1M-AEN803: DHCSR changes between 03190001 and 03110001, and a halt fails now
+    and then. The boot check sees the good moment."""
+    left = [STOPPED_AT_HALT] * failed_halts
+
+    def after(_n, script, _board, text):
+        kind = _kind(script)
+        if kind == "boot":
+            return text.replace(RUNS, "03110001")
+        if kind == "compare":
+            if wrong_at is not None:
+                _zeros(script, wrong_at)
+            return text.replace(RUNS, "03190001", 1).replace(RUNS, "03110001")
+        return left.pop() if kind == "halted compare" and left else None
+
+    return JLink(monkeypatch, after=after, before=before)
+
+
+@pytest.mark.parametrize("failed_halts", [0, 1, 2])
+def test_a_failed_halt_is_tried_again(tmp_path, monkeypatch, failed_halts):
+    fake = _crash_loop(monkeypatch, failed_halts)
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 0 and _sessions(fake) == AGAIN + ["halted compare"] * failed_halts
+    jlink = _jlink(out)
+    assert jlink["freshReadback"]["state"] == "verified" and _records()[0].state == "done"
+    assert jlink["freshReadback"]["haltedRead"]["tries"] == failed_halts + 1
+    retries = jlink.get("sessionRetries", [])
+    assert [(r["session"], r["reason"]) for r in retries] == [
+        ("read-back", "the core could not be halted")] * failed_halts
+    logs = {r["transcript"] for r in retries} | {jlink["freshReadback"]["transcript"]}
+    assert len(logs) == failed_halts + 1 and all(Path(p).is_file() for p in logs)
+    if not failed_halts:
+        assert "flash.session-retried" not in _codes(out)
+        return
+    assert _issue(out, "flash.session-retried").message == (
+        "m55_hp: The core could not be halted for the read-back, and tan ran that session "
+        f"{'once' if failed_halts == 1 else '2 times'} more. It writes nothing.")
+
+
+def test_a_core_that_never_halts_is_not_checked(tmp_path, monkeypatch):
+    fake = _crash_loop(monkeypatch, 3)
+    out = _flash(tmp_path, monkeypatch)
+    (record,) = _records()
+    assert out[0] == 1 and _sessions(fake) == THREE_TIMES and fake.kinds.count("write") == 1
+    assert _codes(out) == ["flash.readback-failed", "flash.session-retried"]
+    assert _message(out) == (
+        "alif_mram_jlink[m55_hp]: J-Link reported a good write; tan could not check the chip: a read "
+        "found other data at 0x80010000, but such a read can be wrong while the core runs, and the "
+        "core could not be halted for a second read (3 tries). The core was in lockup, so the "
+        "program that runs has crashed. Keep the board switched on and run the same command again. "
+        f"The data from before this flash is in {record.path}.")
+    assert (record.state, record.write_good, record.jlink_may_run) == ("open", False, False)
+    assert len(_jlink(out)["sessionRetries"]) == 2
+
+
+def test_a_halted_read_with_other_data_is_not_repeated(tmp_path, monkeypatch):
+    def before(_n, script, board):
+        if _kind(script) == "compare":
+            board.poke(APP_AT, b"\0")
+
+    fake = _crash_loop(monkeypatch, 0, before=before)
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 1 and _sessions(fake) == AGAIN
+    assert _codes(out) == ["flash.readback-mismatch"]
+
+
+@pytest.mark.parametrize("wrong_at", [APP_AT, None])
+def test_a_core_in_lockup_does_not_run_normally(tmp_path, monkeypatch, wrong_at):
+    _crash_loop(monkeypatch, 0, wrong_at=wrong_at)
+    out = _flash(tmp_path, monkeypatch)
+    jlink = _jlink(out)
+    assert out[0] == 0 and jlink["bootProbe"]["dhcsr"] == "0x03110001"
+    assert (jlink["reset"], jlink["coreRunning"], jlink["coreState"]) == (
+        "pin-reset", False, "locked-up")
+    crashed = ("a later read shows DHCSR 0x03190001, S_LOCKUP set: the core was in lockup, so the "
+               "program that runs has crashed")
+    assert jlink["resetNote"] == f"A reset happened, but {crashed}."
+    assert crashed in _message(out)
+
+
+@pytest.mark.parametrize("words, state", [
+    (("03110001", "03110001"), "reset-again"),  # a read clears S_RESET_ST
+    (("03110001", "01110001"), None), (("01110001", "FFFFFFFF"), None)])
+def test_a_new_reset_between_two_reads(tmp_path, monkeypatch, words, state):
+    def after(_n, script, _board, text):
+        if _kind(script) == "boot":
+            return text.replace(RUNS, "03110001")
+        if _kind(script) == "compare":
+            return text.replace(RUNS, words[0], 1).replace(RUNS, words[1])
+        return None
+
+    JLink(monkeypatch, after=after)
+    jlink = _jlink(_flash(tmp_path, monkeypatch))
+    assert jlink.get("coreState") == state and jlink["coreRunning"] is (state is None)
+    assert ("may keep restarting" in jlink["resetNote"]) is (state is not None)
+    assert ("the core runs" in jlink["resetNote"]) is (state is None)
 
 
 @pytest.mark.parametrize("halted", [_not_halted, _halt_fails, _files_lost])
@@ -155,7 +266,8 @@ def test_a_core_in_lockup_without_a_halted_read_is_no_failure(tmp_path, monkeypa
     """No read showed other data."""
     fake = _reads(monkeypatch, dhcsr=LOCKUP, halted=halted)
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 0 and _sessions(fake) == AGAIN
+    assert out[0] == 0
+    assert _sessions(fake) == (AGAIN if halted is _files_lost else THREE_TIMES)
     issue = _issue(out, "flash.readback-fresh-unconfirmed")
     assert issue.severity == "warning" and issue.message == (
         "m55_hp: The core is in lockup, so the program that runs has crashed. J-Link reported a good "
@@ -191,13 +303,34 @@ def test_the_read_after_a_failed_write(tmp_path, monkeypatch, halted, state):
     fake = _reads(monkeypatch, wrong_at=APP_AT, dhcsr=LOCKUP, halted=halted,
                   stop_at=lambda line: line.startswith("RSetType"))
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 1 and _sessions(fake) == AGAIN
+    assert out[0] == 1 and _sessions(fake) == (THREE_TIMES if halted else AGAIN)
+    assert ("could not be halted" in _message(out)) is False  # the write itself failed
+    assert len(_jlink(out).get("sessionRetries", ())) == (2 if halted else 0)
     failed = _jlink(out)["failedWrite"]
     assert failed["state"] == state and failed["haltedRead"]["because"] == "lockup"
     assert _records()[0].state == ("done" if state == "matches" else "open")
 
 
-# ── `--raw --readback` ──────────────────────────────────────────────────────
+# ── `--raw` ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
+def test_a_repeated_read_after_a_failed_raw_write_is_reported(tmp_path, monkeypatch):
+    blobs, paths = raw._setup(tmp_path, monkeypatch)
+    fake = raw.FakeJlink(
+        monkeypatch, write_rc=1, write_out=HALTED_TEXT + LOADED + "Verify failed\n" + DONE,
+        read_back={1: b"\xff" * raw.SECTOR})
+    fake.blobs, spawn = blobs, fake._spawn
+
+    def no_halt(argv, script, *a, **k):
+        out = spawn(argv, script, *a, **k)
+        return dataclasses.replace(out, stdout=out.stdout.replace(HALTED_WORD, "03110001")) if (
+            is_halted_read(script)) else out
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", no_halt)
+    rc, data, issues, _lines, _sdk = raw._run(tmp_path, raw._specs(paths))
+    assert rc == 1 and len(data["entries"][0]["jlink"]["sessionRetries"]) == 2
+    assert "flash.session-retried" in [i.code for i in issues]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
@@ -222,11 +355,17 @@ def test_raw_readback(tmp_path, monkeypatch, first, second, ok):
 
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
     rc, data, issues, _lines, _sdk = raw._run(tmp_path, raw._specs(paths), readback=True)
-    assert (rc == 0) == ok and states == [first] + [second] * (second is not None)
+    tries = 0 if second is None else 3 if second == "not halted" else 1
+    assert (rc == 0) == ok and states == [first] + [second] * tries
     entry = data["entries"][0]
     assert ("haltedRead" in entry["jlink"]) == (second is not None)
-    if second in ("not halted", "not ended"):
+    if second == "not halted":
+        assert "the core could not be halted for a second read (3 tries)" in entry["message"]
+        assert "incomplete" not in entry["message"]
+        assert [i.code for i in issues] == ["flash.readback-failed", "flash.session-retried"]
+    if second == "not ended":
         assert "tan read other data at 0x80010000 and could not halt the core" in entry["message"]
-        assert entry["jlink"]["verification"] == "not-verified"
-        assert ("J-Link may still be running" in entry["message"]) == (second == "not ended")
+        assert "J-Link may still be running" in entry["message"]
         assert [i.code for i in issues] == ["flash.readback-failed"]
+    if tries:
+        assert entry["jlink"]["verification"] == ("readback-verified" if ok else "not-verified")

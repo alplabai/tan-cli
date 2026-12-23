@@ -325,9 +325,9 @@ def test_a_raw_write_that_reads_other_data_and_cannot_halt_is_not_good(tmp_path,
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", no_halt)
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
     entry = data["entries"][0]
-    assert rc == 1 and _codes(issues) == ["flash.readback-failed"]
+    assert rc == 1 and _codes(issues) == ["flash.readback-failed", "flash.session-retried"]
     assert entry["jlink"]["verification"] == "not-verified"
-    assert "tan read other data at 0x8057C000 and could not halt the core" in entry["message"]
+    assert "a read found other data at 0x8057C000, but such a read can" in entry["message"]
     assert "power-cycle" not in entry["message"]
 
 

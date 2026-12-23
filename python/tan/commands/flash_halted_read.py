@@ -6,7 +6,11 @@ The first read does not halt the core, so a healthy program runs on undisturbed.
 lockup can give wrong data then. Measured on the M55-HE of an E1M-AEN803 with J-Link V10.16, DHCSR
 0x02190001: 674 words of a full dump were wrong, all read as 0, and three dumps with the core halted
 before, between and after it were right. `h` works in lockup and does not reset. So a difference is
-only real when a halted read shows it too."""
+only real when a halted read shows it too.
+
+A program that locks up right after every reset cannot always be halted (DHCSR changes between
+0x03190001 and 0x03110001), but often enough. So when only the halt failed, tan tries that read again.
+It writes nothing."""
 from __future__ import annotations
 
 import os
@@ -20,24 +24,30 @@ from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
 from tan.core import dhcsr
 from tan.core import flow_d_messages as messages
+from tan.core import flow_d_running as running
 from tan.core.flash_plan import FlashPlan, FlashPlanError
 from tan.core.flow_d_report import readback_script
-from tan.core.flow_d_sectors import left_halted, read_while_halted
+from tan.core.flow_d_sectors import halt_failed, left_halted, read_while_halted
 
 MISMATCH = "flash.readback-mismatch"
 Failure = tuple[str, str]
 #: `once(halted, out)` reads the board in one session and compares. It fills `out` with `readback`
 #: and `readbackSession` for the JSON output, `dhcsr` (every value that was read), `halted`: the
-#: session has ended and the core was halted during all of its reads, and `leftHalted`.
+#: session has ended and the core was halted during all of its reads, `haltFailed`: it has ended,
+#: and J-Link could not halt the core, and `leftHalted`.
 Once = Callable[[bool, dict[str, Any]], Failure | None]
-_FACTS = ("dhcsr", "halted", "leftHalted")
+_FACTS = ("dhcsr", "halted", "haltFailed", "leftHalted")
+#: The halted read, in total. Each one is a new session.
+HALT_TRIES = 3
 
 
 def session_facts(transcript: str, asked: bool, done: bool) -> dict[str, Any]:
     """These facts for `out`. `asked`: the session was to halt the core. `done`: it has ended."""
+    halted = asked and done and read_while_halted(transcript)
     return {
         "dhcsr": dhcsr.samples(transcript),
-        "halted": asked and done and read_while_halted(transcript),
+        "halted": halted,
+        "haltFailed": asked and done and not halted and halt_failed(transcript),
         "leftHalted": asked and left_halted(transcript)}
 
 
@@ -56,22 +66,46 @@ def _where(readback: dict[str, Any]) -> list[str]:
         *(d["first"] for d in readback.get("beside", {}).values())]
 
 
+def _read_halted(
+    once: Once, ctx: Any, jlink: dict[str, Any], sessions: list[list[int]],
+) -> tuple[Failure | None, dict[str, Any], int]:
+    """The result of the halted read, what it filled, and the number of tries. A try whose halt
+    failed is in `jlink.sessionRetries` when another one follows. `sessions`: gets the DHCSR values
+    of each."""
+    for tries in range(1, HALT_TRIES + 1):
+        out: dict[str, Any] = {}
+        result = once(True, out)
+        sessions.append(out.get("dhcsr", []))
+        if not out.get("haltFailed") or ctx.stopped_by or tries == HALT_TRIES:
+            break
+        jlink.setdefault("sessionRetries", []).append({
+            "session": read_session.READ_BACK, "exitStatus": None,
+            "reason": read_session.NO_HALT,
+            "transcript": out.get("readbackSession", {}).get("transcriptPath")})
+    return result, out, tries
+
+
 def read_board(
     once: Once, block: dict[str, Any], ctx: Any, kept: str | None = None,
+    jlink: dict[str, Any] | None = None,
 ) -> Failure | None:
     """`None`, or `(issue code, message)`, like `once`. Fills `block`, and `block["haltedRead"]` when
-    there was a second read. `kept`: where the data from before the write is. When the first read
-    found other data and the second one cannot say, the result is always a failure, and
-    `haltedRead.unconfirmed` has the addresses."""
+    there was a second read. `kept`: where the data from before the write is. `jlink`: the block of
+    the entry, when `block` is another one. When the first read found other data and the second one
+    cannot say, the result is always a failure, and `haltedRead.unconfirmed` has the addresses."""
     first: dict[str, Any] = {}
+    jlink = block if jlink is None else jlink
     failure = once(False, first)
+    sessions = [first.get("dhcsr", [])]
     why = _why_again(failure, first)
     if why is None or ctx.stopped_by:  # also when the first J-Link may still run
+        running.look_again(jlink, sessions)
         return _use(first, block, failure)
-    second: dict[str, Any] = {}
-    result = once(True, second)
+    result, second, tries = _read_halted(once, ctx, jlink, sessions)
+    running.look_again(jlink, sessions)
     block["haltedRead"] = {
-        "because": why, "halted": second.get("halted", False),
+        "because": why, "halted": second.get("halted", False), "tries": tries,
+        "haltFailed": second.get("haltFailed", False),
         "dhcsr": [f"0x{v:08X}" for v in first.get("dhcsr", ())],
         "firstTranscript": first.get("readbackSession", {}).get("transcriptPath")}
     if second.get("halted") and (result is None or result[0] == MISMATCH):
@@ -81,8 +115,13 @@ def read_board(
     if not where and result is not None and result[0].startswith("flash.probe-"):
         return _use(second, block, result)  # the probe is another one
     reason = second.get("readback", {}).get("reason") or "the core was not proven to be halted"
-    message = messages.difference_unconfirmed(
-        where, kept, bool(ctx.stopped_by), second.get("leftHalted", False))
+    if where and second.get("haltFailed"):
+        reason = read_session.NO_HALT
+        message = messages.halt_impossible(
+            where, tries, running.locked_up(sessions) is not None, second["leftHalted"])
+    else:
+        message = messages.difference_unconfirmed(
+            where, kept, bool(ctx.stopped_by), second.get("leftHalted", False))
     second["readback"] = {"performed": False, "reason": reason, "message": message}
     return _use(second, block, ("flash.readback-failed", message))
 
