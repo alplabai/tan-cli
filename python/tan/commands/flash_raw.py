@@ -41,7 +41,7 @@ from tan.core.flash_plan import (
     fa_str_checked,
     validate_identifier,
 )
-from tan.core.flow_d_messages import RAW as RAW_WORDING
+from tan.core.flow_d_messages import RAW as RAW_WORDING, STOP_JLINK
 from tan.core.flow_d_report import (
     VERIFICATION_READBACK,
     dpidr_in,
@@ -167,7 +167,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         if selection is not None and (selection.serial is not None or selection.visible is None):
             guard = fc._ProbeGuard(
                 selection, snapshot, ctx.enumerate_probes, probe_echo,
-                on_time_limit=lambda: ctx.open_jlink.append(entry_id))
+                on_time_limit=lambda: ctx.stopped_by.append((entry_id, STOP_JLINK)))
         serial = fa_str_checked(flash_args, "jlink_serial", False)
         speed = fa_int_checked(flash_args, "jlink_speed") or _DEFAULT_JLINK_SPEED
         if serial is not None:
@@ -268,17 +268,11 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     ]
     verdict = write_guard.judge_write(plan, outcome)
     report["jlink"]["haltBeforeWrite"] = verdict.facts
-    why = None
-    if not outcome.success:
-        why = f"the write session failed: {fc._capture_tail(outcome) or 'J-Link failed'}"
-    elif reset_failures(transcript):
-        why = (
-            "J-Link reported a halt/reset failure during a write that must not reset: "
-            + ", ".join(reset_failures(transcript))
-        )
-    if why is not None or verdict.problem is not None:
+    # A write that must not reset fails on J-Link's own report of a halt or reset failure.
+    report["jlink"]["resetFailures"] = list(reset_failures(transcript))
+    if not outcome.success or verdict.problem is not None or report["jlink"]["resetFailures"]:
         verdict.facts.setdefault("written", "unknown")
-        return fail((f"{why}. " if why else "") + write_guard.explain_failure(
+        return fail(write_guard.explain_failure(
             plan, outcome, verdict, ctx, writes, report, guard, exe, entry_id, RAW_WORDING))
 
     message = f"{METHOD}[{entry_id}]: wrote {summary}; cache-verified; no reset command was sent"

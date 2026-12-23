@@ -68,6 +68,25 @@ def test_j_link_may_still_run(stdout, stderr, rc):
     assert not end.ended and not end.whole
 
 
+LIBRARY = "JLinkExe: error while loading shared libraries: libjlinkarm.so\n"
+
+
+@pytest.mark.parametrize("rc", [126, 127, 0xC0000135, 0xC0000135 - (1 << 32), 0xC000007B])
+def test_j_link_could_not_start(rc):
+    for err in ("", LIBRARY, LIBRARY + _starts(1)):
+        end = session_end("", err, rc)
+        assert end.ended and end.whole and not end.started
+    # With output of J-Link, or after a second start, the code says nothing about J-Link.
+    for out, err in ((HALTED + LOADED, ""), (OPENED, ""), ("", LIBRARY + _starts(2))):
+        end = session_end(out, err, rc)
+        assert not end.ended and end.started
+
+
+def test_ctrl_c_does_not_prove_that_j_link_never_ran():
+    assert not session_end("", "", 0xC000013A).ended
+
+
 def test_what_tan_itself_knows_comes_first():
     assert session_end("", "", -1, started=False).whole
+    assert not session_end("", "", -1, started=False).started
     assert not session_end("", STOPPED_AT_HALT, -1, timed_out=True).ended

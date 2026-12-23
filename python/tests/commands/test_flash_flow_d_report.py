@@ -16,7 +16,7 @@ import pytest
 
 from tan.commands import flash_cmd
 from tan.core import flow_d_report
-from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, is_halt_check
+from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, is_halt_check, whole
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_probe_selection import (
     A, C, SHARED, _SERIAL_ARGS, _codes, _probes,
@@ -74,23 +74,23 @@ class FakeJlink:
                                       returncode=self.halt_rc)
         if "mem32" in script and "loadbin" not in script:  # the boot probe
             return flash_cmd._Outcome(
-                success=self.probe_rc == 0, stdout=self.probe_out, returncode=self.probe_rc
+                success=self.probe_rc == 0, stdout=whole(self.probe_out), returncode=self.probe_rc
             )
         if "savebin" in script and "loadbin" in script:  # the combined write + read-back session
             self._dump(script, self.read_back)
             ok = self.write_rc == 0 and self.read_rc == 0
             return flash_cmd._Outcome(
-                success=ok, stdout=self.write_out + "Reading 1 byte...\n" + self.read_out,
+                success=ok, stdout=whole(self.write_out + "Reading 1 byte...\n" + self.read_out),
                 returncode=0 if ok else 1,
             )
         if "savebin" in script:  # a FRESH read-back session (no loadbin)
             self._dump(script, self.fresh_back)
             return flash_cmd._Outcome(
-                success=self.fresh_rc == 0, stdout="Reading 1 byte...\nO.K.\n",
+                success=self.fresh_rc == 0, stdout=whole("Reading 1 byte...\nO.K.\n"),
                 returncode=self.fresh_rc,
             )
         return flash_cmd._Outcome(
-            success=self.write_rc == 0, stdout=self.write_out, returncode=self.write_rc
+            success=self.write_rc == 0, stdout=whole(self.write_out), returncode=self.write_rc
         )
 
     def _dump(self, script, back=None):
@@ -583,9 +583,9 @@ def test_a_combined_session_that_fails_is_an_entry_failure_with_a_hint(tmp_path,
         tmp_path, monkeypatch, read_rc=1, read_out="Could not read memory.\n"
     )
     assert rc == 1 and _codes(issues) == ["flash.entry-failed"]
-    msg = data["entries"][0]["message"]
-    assert "reads inside the write session; verifybin passed 0/2" in msg
-    assert "jlink.transcriptPath" in msg and "power-cycle" not in msg
+    entry = data["entries"][0]
+    assert entry["jlink"]["verifybin"] == {"passed": 0, "expected": 2}
+    assert "power-cycle" not in entry["message"]
 
 
 def test_a_failed_combined_session_says_what_landed_and_whether_the_reset_ran(tmp_path, monkeypatch):
@@ -593,13 +593,14 @@ def test_a_failed_combined_session_says_what_landed_and_whether_the_reset_ran(tm
     fake, (rc, data, issues, _l, _s) = _readback(
         tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="Could not read memory.\n" + DONE
     )
-    msg = data["entries"][0]["message"]
-    assert "verifybin passed 2/2" in msg and "The data is on the board" in msg
-    assert "The reset at the end was not sent" in msg
+    entry = data["entries"][0]
+    assert entry["jlink"]["verifybin"] == {"passed": 2, "expected": 2}
+    assert "it holds all the new data" in entry["message"]
+    assert entry["jlink"]["failedWrite"]["reset"] == "not-sent"
     fake, (rc, data, issues, _l, _s) = _readback(
         tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="J-Link>r\nboom\n" + DONE
     )
-    assert "The reset at the end was already sent" in data["entries"][0]["message"]
+    assert data["entries"][0]["jlink"]["failedWrite"]["reset"] == "sent"
 
 
 def test_without_the_flag_there_is_no_readback_spawn(tmp_path, monkeypatch):

@@ -52,6 +52,17 @@ def test_a_good_exit_status_needs_the_proof():
         assert verdict.facts["written"] == "unknown"
 
 
+@pytest.mark.parametrize("stdout, stderr", [
+    (HALTED + LOADED, ""),
+    (HALTED + LOADED + RESET, ""),
+    (HALTED + LOADED + RESET + DONE, "TAN_JLINK_STARTS=2\n"),
+])
+def test_a_good_exit_status_needs_the_end_of_the_output(stdout, stderr):
+    verdict = _judge(stdout, stderr, success=True, returncode=0)
+    assert verdict.problem == "J-Link's output of the write has no end" and verdict.may_run
+    assert verdict.facts["halted"] is True and verdict.facts["written"] == "unknown"
+
+
 def test_every_write_group_needs_its_own_halt():
     """A wrapper can start J-Link again in one call; an old proof does not count."""
     first = HALTED + LOADED + DONE

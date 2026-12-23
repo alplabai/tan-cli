@@ -232,7 +232,8 @@ from tan.core.jlink_binary import (
 )
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
 from tan.core.flow_d_messages import (
-    FLOW_D as FLOW_D_WORDING, RESET_NOT_SEEN, no_reset_note,
+    FLOW_D as FLOW_D_WORDING, RESET_NOT_SEEN, STOP_CHECK, STOP_JLINK, no_reset_note,
+    readback_unfinished,
 )
 from tan.core.flow_d_uptime import (
     UptimeProbe,
@@ -2308,8 +2309,8 @@ class _Context:
     enumerate_probes: Callable[[], Any] | None = None
     #: tan-cli#1509: manifest `alif_mram_jlink` slices a lone ATOC write leaves out.
     left_out_slices: tuple[str, ...] = ()
-    #: tan-cli#1712: the entries of this run whose J-Link may still run. No entry starts after one.
-    open_jlink: list[str] = field(default_factory=list)
+    #: tan-cli#1712: `(entry, why)` for each entry that stops the run (`flash_write_guard`).
+    stopped_by: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _flow_d_probe_selection(
@@ -3313,7 +3314,7 @@ def _flash_entry_body(
                 probe_guard = _ProbeGuard(
                     selection, snapshot, ctx.enumerate_probes, probe_echo,
                     jlink_source=found.source if found else None,
-                    on_time_limit=lambda: ctx.open_jlink.append(entry_id),
+                    on_time_limit=lambda: ctx.stopped_by.append((entry_id, STOP_JLINK)),
                 )
         if selection is not None and selection.refusal_code is not None:
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
@@ -3738,7 +3739,6 @@ def _flash_entry_body(
     readback_failure: tuple[str, str] | None = None
     if method == FLOW_D_METHOD:
         # tan-cli#1712: a session J-Link calls successful still fails without a proven halt.
-        jlink_ok = outcome.success
         verdict = write_guard.judge_write(exec_plan, outcome)
         if verdict.problem is not None:
             outcome = replace(outcome, success=False)
@@ -3762,12 +3762,12 @@ def _flash_entry_body(
         if ctx.no_reset:
             report["jlink"].update(reset="not-sent", resetNote=no_reset_note(
                 outcome.success and readback_failure is None))
-        if reset_unconfirmed and not ctx.open_jlink and _flow_d_confirm_boot(
+        if reset_unconfirmed and not ctx.stopped_by and _flow_d_confirm_boot(
             plan, ctx, report, probe_guard, jlink_exe, flow_d_ranges, entry_id, flow_d_uptime,
             write_ended,
         ):
             reset_unconfirmed = False
-    if inline is not None and readback_failure is None and outcome.success and not ctx.open_jlink:
+    if inline is not None and readback_failure is None and outcome.success and not ctx.stopped_by:
         _flow_d_fresh_confirm(plan, ctx, report, inline, probe_guard, jlink_exe, entry_id)
     if inline is not None:
         shutil.rmtree(inline.tmp, ignore_errors=True)
@@ -3839,10 +3839,9 @@ def _flash_entry_body(
         )
     msg = _execute_message(outcome, method, entry_id)
     if method == FLOW_D_METHOD:
-        # J-Link's own tail explains a failure it reported; after exit 0 it is only noise.
-        head = f"{method}[{entry_id}]: " if jlink_ok else msg + (
-            _inline_failure_note(outcome, exec_plan) if inline is not None else "") + ". "
-        msg = head + write_guard.explain_failure(
+        if inline is not None:
+            report["jlink"]["verifybin"] = _verifies_passed(outcome, exec_plan)
+        msg = f"{method}[{entry_id}]: " + write_guard.explain_failure(
             plan, outcome, verdict, ctx, flow_d_writes, report, probe_guard, jlink_exe, entry_id,
             FLOW_D_WORDING,
         )
@@ -4127,18 +4126,19 @@ def _flow_d_confirm_boot(
         True, ctx.venv_bin, ctx.workspace, probe_guard, jlink_exe=jlink_exe,
     )
     probe_ended = _now()
-    if probe.timed_out:
-        ctx.open_jlink.append(entry_id)
+    from tan.commands.flash_write_guard import ended
+
+    done = ended(probe, ctx, entry_id, STOP_CHECK)
     text = f"{probe.stdout}\n{probe.stderr}"
     saved = _save_session_log(ctx, entry_id, "bootprobe", script, probe)
-    value = dhcsr_in(text) if probe.success else None
+    value = dhcsr_in(text) if probe.success and done else None
     trouble = probe_trouble(text)
     block["bootProbe"] = {
         "performed": True, "dhcsr": None if value is None else f"0x{value:08X}",
-        "trouble": list(trouble), **saved,
+        "ended": done, "trouble": list(trouble), **saved,
     }
-    if trouble:
-        return False  # the probe itself reset/halted: its DHCSR says nothing about the flash
+    if trouble or not done:
+        return False  # reset or halted by the probe itself, or no proven end: DHCSR says nothing
     block["coreRunning"] = dhcsr_core_running(value)
     samples = pcsr_samples(text)
     block["bootProbe"]["pcsr"] = [f"0x{x:08X}" for x in samples]
@@ -4224,16 +4224,14 @@ def _flow_d_inline_verdict(
     )
 
 
-def _inline_failure_note(outcome: _Outcome, plan: FlashPlan) -> str:
+def _verifies_passed(outcome: _Outcome, plan: FlashPlan) -> dict[str, int]:
     """tan-cli#1458 review: how far a failed combined session came, from J-Link's own
     "Verify successful." lines. What the board holds comes from the read-back after it
     (tan-cli#1712)."""
     wanted = sum(1 for l in (plan.jlink_script or "").splitlines() if l.startswith("verifybin "))
-    passed = f"{outcome.stdout}\n{outcome.stderr}".count("Verify successful.")
-    return (
-        f" (--readback reads inside the write session; verifybin passed {passed}/{wanted}; see "
-        "jlink.transcriptPath)"
-    )
+    return {
+        "passed": f"{outcome.stdout}\n{outcome.stderr}".count("Verify successful."),
+        "expected": wanted}
 
 
 def _flow_d_fresh_confirm(
@@ -4337,9 +4335,14 @@ def _flow_d_readback(
         if probe_guard is not None and probe_guard.tripped:
             block["readback"] = {"performed": False, "reason": probe_guard.tripped}
             return f"flash.probe-{probe_guard.tripped_code}", probe_guard.tripped
-        if read.timed_out:
-            ctx.open_jlink.append(entry_id)
+        from tan.commands import flash_write_guard as write_guard
+
+        good = outcome is None or outcome.success  # tan-cli#1712: also called after a failed write
+        done = write_guard.ended(read, ctx, entry_id, STOP_CHECK if good else STOP_JLINK)
         block["readbackSession"] = _save_session_log(ctx, entry_id, "readback", script, read)
+        if not done:
+            block["readback"] = {"performed": False, "reason": write_guard.no_end(read, "read-back")}
+            return "flash.readback-failed", readback_unfinished()
         if not read.success:
             block["readback"] = {"performed": False, "reason": _capture_tail(read) or "session failed"}
             if target_unreachable(f"{read.stdout}\n{read.stderr}"):
@@ -5032,7 +5035,7 @@ def _run(
     co_rows: dict[int, list[dict[str, Any]]] = {}
     run_data: dict[str, Any] = {}
     for target in targets:
-        if ctx.open_jlink:
+        if ctx.stopped_by:
             from tan.commands.flash_write_guard import not_started
 
             for entry in not_started(target, ctx):

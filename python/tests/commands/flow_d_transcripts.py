@@ -26,6 +26,11 @@ RESET = "J-Link>RSetType 2\nReset type PIN\nJ-Link>r\nReset delay: 0 ms\nReset t
 DONE = "J-Link>exit\n\nScript processing completed.\n"
 
 
+def whole(text: str) -> str:
+    """`text` with J-Link's end of a session, unless it has one."""
+    return text if text.endswith("Script processing completed.\n") else text + DONE
+
+
 def is_halt_check(script: str) -> bool:
     """The short session tan runs before a write: it halts the core and transfers nothing."""
     return "\nh\nmem32 0xE000EDF0, 0x1\nexit" in script

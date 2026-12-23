@@ -325,7 +325,7 @@ def _confirmed(tmp_path, monkeypatch, manifest=CONFIRMED, **flags):
             return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr="")
         order.append("write")
         scripts.append(plan.jlink_script)
-        return flash_cmd._Outcome(success=True, stdout=HALTED, stderr="")
+        return flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr="")
 
     monkeypatch.setattr(flash_cmd, "_execute", fake_execute)
     out = _run(tmp_path, monkeypatch, manifest, dry_run=False, extra_flags=flags)

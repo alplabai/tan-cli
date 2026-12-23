@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from tan.core.jlink_crash import crashed, touched_no_target
+from tan.core.jlink_crash import WINDOWS_COULD_NOT_START, crashed, touched_no_target
 
 #: The last line of every J-Link Commander session, also of one that stopped at an error.
 COMPLETED = "Script processing completed."
@@ -27,6 +27,8 @@ class SessionEnd:
     ended: bool
     #: The output shows every start of J-Link to its end: a command without an echo was not sent.
     whole: bool
+    #: False when J-Link certainly never ran.
+    started: bool = True
 
 
 def session_end(
@@ -35,7 +37,7 @@ def session_end(
     """`started` is false when no program was ever started; `timed_out` when tan stopped
     waiting."""
     if not started:
-        return SessionEnd(True, True)
+        return SessionEnd(True, True, started=False)
     if timed_out:
         return SessionEnd(False, False)
     starts = [int(n) for n in _STARTS.findall(f"{stdout}\n{stderr}")]
@@ -46,9 +48,9 @@ def session_end(
         # The start that crashed is the only one without an end.
         return SessionEnd(
             True, touched_no_target(out, err) and starts in ([], [completed + 1]))
-    if starts == [0]:
-        nothing = not completed and _BANNER not in text and not ECHO.search(text)
-        return SessionEnd(nothing, nothing)
+    silent = not completed and _BANNER not in text and not ECHO.search(text)
+    if starts == [0] or (silent and starts in ([], [1]) and _could_not_start(returncode)):
+        return SessionEnd(silent, silent, started=not silent)
     last, other = (out, err) if COMPLETED in out else (err, out)
     ended = (
         completed >= max(1, text.count(_BANNER))
@@ -61,10 +63,10 @@ def session_end(
         ended, ended and bool(ECHO.search(last)) and (bool(starts) or not other.strip()))
 
 
-def reached_end(text: str) -> bool:
-    """J-Link's last line comes after the last command that the output shows."""
-    echoes = [m.start() for m in ECHO.finditer(text)]
-    return text.rfind(COMPLETED) > max(echoes, default=-1)
+def _could_not_start(returncode: int) -> bool:
+    """126 and 127 of a shell (not executable, not found, a missing library), or the Windows
+    codes for the same."""
+    return returncode in (126, 127) or returncode & 0xFFFFFFFF in WINDOWS_COULD_NOT_START
 
 
 def _was_stopped(returncode: int) -> bool:

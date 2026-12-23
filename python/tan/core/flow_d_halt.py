@@ -112,6 +112,8 @@ def judge(
     if failures:
         facts["writeFailures"] = list(failures)
         problems.append("J-Link reported a failed write: " + ", ".join(f"`{f}`" for f in failures))
+    if success and not end.ended:
+        problems.append("J-Link's output of the write has no end")
     if not success or problems:
         facts["written"] = "nothing" if whole and not loads else "unknown"
     return Verdict(

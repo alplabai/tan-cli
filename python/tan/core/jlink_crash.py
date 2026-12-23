@@ -61,14 +61,15 @@ BEFORE_TARGET = "before-target"
 AFTER_TARGET = "after-target"
 
 
-#: Windows statuses in the error range that are no crash of the program: it was stopped
-#: with Ctrl-C (a retry would override the operator), or Windows could not start it at all:
-#: wrong image format, a missing DLL or entry point, a DLL that failed to start, access
-#: denied (0xC0000022), or no memory left (0xC0000017, 0xC000012D).
-_WINDOWS_NOT_A_CRASH = frozenset({
-    0xC000013A, 0xC000007B, 0xC0000135, 0xC0000139, 0xC0000142,
-    0xC0000022, 0xC0000017, 0xC000012D,
+#: Windows could not start the program at all: wrong image format, a missing DLL or entry
+#: point, a DLL that failed to start, access denied (0xC0000022), or no memory left
+#: (0xC0000017, 0xC000012D).
+WINDOWS_COULD_NOT_START = frozenset({
+    0xC000007B, 0xC0000135, 0xC0000139, 0xC0000142, 0xC0000022, 0xC0000017, 0xC000012D,
 })
+#: Windows statuses in the error range that are no crash of the program: those, and Ctrl-C (a
+#: retry would override the operator).
+_WINDOWS_NOT_A_CRASH = WINDOWS_COULD_NOT_START | {0xC000013A}
 #: An uncaught Microsoft C++ exception; its code is outside the NTSTATUS error range.
 _WINDOWS_CPP_EXCEPTION = 0xE06D7363
 

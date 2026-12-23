@@ -130,7 +130,7 @@ class FakeJlink:
         if "savebin" in script:
             for n, m in enumerate(re.finditer(r'savebin\s+("[^"]+"|\S+)\s+', script)):
                 Path(m.group(1).strip('"')).write_bytes(self.read_back.get(n, self.blobs[n]))
-            return flash_cmd._Outcome(success=True, stdout="O.K.\n", returncode=0)
+            return flash_cmd._Outcome(success=True, stdout="O.K.\n" + DONE, returncode=0)
         return flash_cmd._Outcome(
             success=self.write_rc == 0, stdout=self.write_out, returncode=self.write_rc
         )
@@ -329,9 +329,23 @@ def test_a_failed_write_session_is_flash_raw_failed(tmp_path, monkeypatch):
     jl.blobs = _blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"]
-    message = data["entries"][0]["message"]
-    assert "Verify failed" in message and "The data is on the board" in message
-    assert "power-cycle the board so that the Secure Enclave boots" in message
+    entry = data["entries"][0]
+    assert "Verify failed" in entry["jlink"]["transcriptTail"]
+    assert entry["message"].endswith(
+        "The write failed, but tan read the board and it holds all the new data. Next step: "
+        "power-cycle the board so that the Secure Enclave boots the restored contents; no second "
+        "write is needed.")
+
+
+def test_a_raw_write_fails_on_a_reset_failure_after_exit_status_0(tmp_path, monkeypatch):
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, write_out=HALTED + LOADED + "Failed to halt CPU\n" + DONE)
+    jl.blobs = _blobs
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    jlink = data["entries"][0]["jlink"]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write", "read"]
+    assert jlink["resetFailures"] == ["Failed to halt CPU"]
+    assert jlink["failedWrite"]["state"] == "matches"
 
 
 def test_a_raw_write_never_starts_without_a_proven_halt(tmp_path, monkeypatch):
@@ -340,7 +354,7 @@ def test_a_raw_write_never_starts_without_a_proven_halt(tmp_path, monkeypatch):
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     entry = data["entries"][0]
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == []
-    assert "Nothing was written in this run." in entry["message"]
+    assert "The core did not halt, so tan wrote nothing in this run." in entry["message"]
     assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
 
 
@@ -350,10 +364,12 @@ def test_a_raw_write_that_may_still_run_starts_no_new_session(tmp_path, monkeypa
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     entry = data["entries"][0]
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write"]
-    assert "J-Link may still be writing." in entry["message"]
-    assert entry["jlink"]["failedWrite"] == {"state": "not-read", "reset": "not-planned"}
+    assert "J-Link may still be writing, so" in entry["message"]
+    assert entry["jlink"]["failedWrite"] == {
+        "state": "not-read", "reset": "not-planned",
+        "reason": "J-Link's output of the write has no end"}
     assert Path(entry["jlink"]["transcriptPath"]).read_text(encoding="utf-8")
-    assert entry["message"].endswith(entry["jlink"]["transcriptPath"])
+    assert entry["message"].endswith(entry["jlink"]["transcriptPath"] + ".")
 
 
 def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path, monkeypatch):
@@ -361,12 +377,13 @@ def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path
     jl = FakeJlink(monkeypatch, write_out=NOT_HALTED + LOADED + DONE, read_back={1: b"\xff" * SECTOR})
     jl.blobs = blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
-    message = data["entries"][0]["message"]
+    entry = data["entries"][0]
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write", "read"]
-    assert "sent the write anyway" in message and "other data at 0x8057C000" in message
-    assert "Do not reset the board or switch it off." in message
-    assert "No reset command is part of this run." in message
-    assert "the same `tan flash --raw` command writes it again" in message
+    assert "J-Link sent the write anyway" in entry["jlink"]["haltBeforeWrite"]["reason"]
+    assert entry["message"].endswith(
+        "The write failed and tan read other data at 0x8057C000, so the board may hold an "
+        "incomplete program. Keep it switched on, do not reset it, and run the same command again.")
+    assert entry["jlink"]["failedWrite"]["reset"] == "not-planned"
 
 
 def test_raw_and_ram_cannot_be_combined(tmp_path, monkeypatch):

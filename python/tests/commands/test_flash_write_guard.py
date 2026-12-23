@@ -17,9 +17,18 @@ from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_flow_d_report import _codes, _run
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
-KEEP = "Do not reset the board or switch it off"
-WAIT = "do not start another flash until J-Link has ended"
-ASK = "`tan probe identify --attach --core m55_hp`"
+ASK = (
+    "run `tan probe identify --attach --core m55_hp` (J-Link may reset the board if the core does "
+    "not answer)")
+ANSWER = "No answer: contact Alp Lab support with {}."
+WAIT = (
+    "switched on, do not reset it and do not flash until no JLinkExe or JLink.exe runs on the PC "
+    f"with the probe. Then {ASK}; if it answers, run the same command again. {ANSWER}")
+NOT_HALTING = (
+    ", so tan wrote nothing in this run. If every earlier flash ended without an error, run "
+    "`tan reset` and then the same command again at once. If not, or if that does not help, keep "
+    f"the board switched on, do not reset it, and {ASK}. {ANSWER}")
+INCOMPLETE = "so the board may hold an incomplete program."
 ARMED = (
     '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", atoc: atoc.bin, '
     'atoc_address: "0x8057F5B0", confirm: true, atoc_unqueryable: true, '
@@ -32,6 +41,7 @@ HALT_CHECK = [
 _O = flash_cmd._Outcome
 GOOD_CHECK = _O(success=True, stdout=HALTED + DONE, returncode=0)
 GOOD_WRITE = _O(success=True, stdout=HALTED + LOADED + RESET + DONE, returncode=0)
+FAILED_WRITE = _O(success=False, stdout=HALTED + LOADED + END, returncode=1)
 
 
 def _timed_out(text):
@@ -40,6 +50,10 @@ def _timed_out(text):
 
 def _entry(out, n=0):
     return out[1]["entries"][n]
+
+
+def _says(entry, text, transcript=None):
+    assert entry["message"] == "alif_mram_jlink[m55_hp]: " + text.format(transcript)
 
 
 def _sessions(tmp_path, monkeypatch, *, id_check=_O(success=True, stdout=DP + DONE, returncode=0),
@@ -107,21 +121,12 @@ def test_without_a_proven_halt_the_write_session_never_starts(tmp_path, monkeypa
     assert out[0] == 1 and entry["status"] == "failed" and _codes(out[2]) == ["flash.entry-failed"]
     assert fake.scripts == [] and len(fake.halt_checks) == 1
     assert entry["jlink"]["haltBeforeWrite"] == {"halted": False, "dhcsr": value, "written": "nothing"}
-    message = entry["message"]
-    assert "Nothing was written in this run." in message
-    assert "sleeps" in message and "held in reset" in message and "never started" in message
-    # A reset is only advised under the condition that no earlier flash was interrupted.
-    assert message.index("If every earlier flash") < message.index("`tan reset`")
-    assert "If an earlier flash may have been interrupted, do not reset" in message
-    _asks_the_board(message, entry["jlink"]["haltCheck"]["transcriptPath"])
-
-
-def _asks_the_board(message, transcript):
-    """The last step has no dead end: the attach, its risk, and who to ask with what."""
-    assert ASK in message and "`tan probe identify`" not in message
-    assert message.index(ASK) < message.index("may pulse the reset")
-    assert "keep it switched on and contact Alp Lab support" in message
-    assert transcript and message.rstrip(".").endswith(transcript)
+    check = entry["jlink"]["haltCheck"]
+    _says(entry, "The core did not halt" + NOT_HALTING, check["transcriptPath"])
+    # The details are in the JSON output.
+    assert check["ended"] is True and check["dhcsr"] == value
+    assert "not proven halted" in check["reason"]
+    assert check["transcriptTail"][-1] == "Script processing completed."
 
 
 @pytest.mark.parametrize("halt, why", [
@@ -131,8 +136,24 @@ def _asks_the_board(message, transcript):
 def test_a_failed_check_proves_nothing(tmp_path, monkeypatch, halt, why):
     seen, out = _sessions(tmp_path, monkeypatch, halt=halt)
     entry = _entry(out)
-    assert out[0] == 1 and _kinds(seen) == ["halt"] and why in entry["message"]
+    check = entry["jlink"]["haltCheck"]
+    assert out[0] == 1 and _kinds(seen) == ["halt"] and why in check["reason"]
+    _says(entry, "The halt check failed" + NOT_HALTING, check["transcriptPath"])
     assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
+
+
+LIBRARY = "JLinkExe: error while loading shared libraries: x.so"
+NO_START = _O(success=False, stderr=LIBRARY + "\n", returncode=127)
+
+
+@pytest.mark.parametrize("outcomes, kinds", [
+    ({"halt": NO_START}, ["halt"]), ({"write": NO_START}, ["halt", "write"])])
+def test_a_j_link_that_cannot_start_is_not_running(tmp_path, monkeypatch, outcomes, kinds):
+    seen, out = _sessions(tmp_path, monkeypatch, **outcomes)
+    assert out[0] == 1 and _kinds(seen) == kinds
+    _says(_entry(out), f"J-Link did not start ({LIBRARY}), so tan wrote nothing in this run. "
+          "Correct that and run the same command again.")
+    assert _entry(out)["jlink"]["haltBeforeWrite"]["written"] == "nothing"
 
 
 @pytest.mark.parametrize("armed", [False, True])
@@ -143,43 +164,81 @@ def test_a_failed_check_proves_nothing(tmp_path, monkeypatch, halt, why):
     (_O(success=True, stdout="", returncode=0), "has no end"),
     (_O(success=False, stdout=HALTED, stderr="Connection to host closed.\n", returncode=255),
      "has no end"),
+    (_O(success=True, stdout=HALTED + DONE, stderr="TAN_JLINK_STARTS=2\n", returncode=0),
+     "has no end"),
+    (_O(success=True, stdout=HALTED + DONE + "wrapper: attempt 2\n", returncode=0), "has no end"),
 ])
 def test_a_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, armed, halt, why):
     kw = {"flash_args": ARMED, "real_preflight": True} if armed else {}
     seen, out = _sessions(tmp_path, monkeypatch, halt=halt, **kw)
     entry = _entry(out)
     assert out[0] == 1 and _kinds(seen)[-1] == "halt" and "write" not in _kinds(seen)
-    message = entry["message"]
-    assert why in message and "Nothing was written in this run." in message
-    assert "may still be running and may hold the core" in message
-    assert KEEP in message and WAIT in message
-    assert "same command" not in message and "`tan reset`" not in message
-    _asks_the_board(message, entry["jlink"]["haltCheck"]["transcriptPath"])
+    check = entry["jlink"]["haltCheck"]
+    assert check["ended"] is False and why in check["reason"]
+    _says(entry, "The halt check did not finish, so tan wrote nothing in this run. J-Link may "
+          "still be running and may hold the core. Keep the board " + WAIT, check["transcriptPath"])
+
+
+LOST = _O(success=False, stdout=DP, stderr="Connection to host closed.\n", returncode=255)
+
+
+@pytest.mark.parametrize("check, text", [
+    (_timed_out(DP), "The chip ID check did not finish, so tan wrote nothing in this run."),
+    (LOST, "The chip ID check did not finish, so tan wrote nothing in this run."),
+    (_O(success=False, stderr=LOST.stderr, returncode=255), "refusing to write MRAM"),
+])
+def test_an_id_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, check, text):
+    _two_slices(monkeypatch)
+    seen, out = _sessions(tmp_path, monkeypatch, id_check=check, flash_args=ARMED,
+                          real_preflight=True)
+    assert out[0] == 1 and _kinds(seen) == ["id"]
+    message = _entry(out)["message"]
+    assert text in message and "J-Link may still be running" in message
+    assert "until no JLinkExe or JLink.exe runs on the PC with the probe" in message
+    assert _entry(out, 1)["status"] == "skipped"
 
 
 # ── after a failed write ────────────────────────────────────────────────────
+
+THERE = (
+    "The write failed, but tan read the board and it holds all the new data. Next step: run "
+    "`tan reset` to start the new program; no second flash is needed.")
+UNREADABLE = (
+    "The write failed and tan could not read the board, so it may hold an incomplete program. ")
 
 
 def test_the_core_stopped_halting_between_the_check_and_the_write(tmp_path, monkeypatch):
     fake, out = _run(tmp_path, monkeypatch, {"write_out": STOPPED_AT_HALT, "write_rc": 1})
     entry = _entry(out)
-    assert out[0] == 1 and "Nothing was written in this run." in entry["message"]
+    assert out[0] == 1
+    _says(entry, "The core did not halt" + NOT_HALTING, entry["jlink"]["transcriptPath"])
     assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
+    assert "not proven halted" in entry["jlink"]["haltBeforeWrite"]["reason"]
     assert entry["jlink"]["reset"] == "not-reached"
     assert len(fake.scripts) == 1  # nothing to read back
 
 
+def test_a_write_that_cannot_connect_wrote_nothing(tmp_path, monkeypatch):
+    seen, out = _sessions(tmp_path, monkeypatch, write=_O(
+        success=False, stdout="J-Link>connect\nCannot connect to target." + END, returncode=1))
+    assert _kinds(seen) == ["halt", "write"]
+    _says(_entry(out), "The write failed before J-Link sent any data, so tan wrote nothing in this "
+          "run. Run the same command again. If it fails again, contact Alp Lab support with {}.",
+          _entry(out)["jlink"]["transcriptPath"])
+
+
 @pytest.mark.parametrize("tail, rc, sent, reset", [
-    (RESET + DONE, 0, "The reset at the end was already sent.", "unconfirmed"),
-    (END, 1, "The reset at the end was not sent.", "not-reached"),
+    (RESET + DONE, 0, "sent", "unconfirmed"),
+    (END, 1, "not-sent", "not-reached"),
 ])
 def test_an_unhalted_write_says_so_and_whether_the_reset_was_sent(
         tmp_path, monkeypatch, tail, rc, sent, reset):
     fake, out = _run(tmp_path, monkeypatch, {"write_out": NOT_HALTED + LOADED + tail, "write_rc": rc})
-    message = _entry(out)["message"]
-    assert out[0] == 1 and "not proven halted" in message and "sent the write anyway" in message
-    assert sent in message and "The data is on the board" in message
-    assert _entry(out)["jlink"]["reset"] == reset
+    jlink = _entry(out)["jlink"]
+    reason = jlink["haltBeforeWrite"]["reason"]
+    assert out[0] == 1 and "not proven halted" in reason and "sent the write anyway" in reason
+    _says(_entry(out), THERE)
+    assert jlink["failedWrite"]["reset"] == sent and jlink["reset"] == reset
     assert "loadbin" not in fake.scripts[-1] and "RSetType" not in fake.scripts[-1]
 
 
@@ -187,7 +246,7 @@ def test_equal_data_is_reported_without_advice_to_flash_again(tmp_path, monkeypa
     fake, out = _run(tmp_path, monkeypatch, {"write_out": HALTED + LOADED + END, "write_rc": 1})
     entry = _entry(out)
     assert out[0] == 1 and entry["status"] == "failed" and len(fake.scripts) == 2
-    assert "The data is on the board" in entry["message"] and "tan flash`" not in entry["message"]
+    _says(entry, THERE)
     failed = entry["jlink"]["failedWrite"]
     assert failed["state"] == "matches" and failed["reset"] == "not-sent" and failed["transcript"]
     # The entry failed: the read-back does not become a verification of it.
@@ -198,39 +257,54 @@ def test_other_data_warns_before_it_names_the_next_flash(tmp_path, monkeypatch):
     _fake, out = _run(tmp_path, monkeypatch, {
         "write_out": HALTED + LOADED + END, "write_rc": 1, "fresh_back": {1: b"\xff"}})
     entry = _entry(out)
-    message = entry["message"]
-    assert (
-        "tan read other data at 0x8057F5B0 (0x80010000: equal to the image); the board may not "
-        "hold the new image.") in message
-    assert "does not hold" not in message
-    assert "neither the old nor the new program completely" in message
-    assert message.index(KEEP) < message.index("`tan flash` writes it again")
-    assert entry["jlink"]["failedWrite"]["state"] == "differs"
+    _says(entry, "The write failed and tan read other data at 0x8057F5B0, " + INCOMPLETE
+          + " Keep it switched on, do not reset it, and run the same command again.")
+    failed = entry["jlink"]["failedWrite"]
+    assert failed["state"] == "differs"
+    assert [(r["address"], r["match"]) for r in failed["regions"]] == [
+        ("0x80010000", True), ("0x8057F5B0", False)]
 
 
 @pytest.mark.parametrize("fake", [{"fresh_rc": 1}, {"fresh_back": {0: b"", 1: b""}}])
 def test_an_unreadable_board_is_unknown_and_is_not_flashed_again(tmp_path, monkeypatch, fake):
     _fake, out = _run(tmp_path, monkeypatch, {
         "write_out": HALTED + LOADED + END, "write_rc": 1, **fake})
-    jlink, message = _entry(out)["jlink"], _entry(out)["message"]
-    assert "It is unknown what was written" in message and KEEP in message
-    assert "do not flash again" in message and "`tan flash` writes" not in message
-    _asks_the_board(message, jlink["transcriptPath"])
-    assert jlink["failedWrite"]["state"] == "unreadable"
+    jlink = _entry(out)["jlink"]
+    _says(_entry(out), UNREADABLE + f"Keep it switched on and do not reset it. R{ASK[1:]}; if it "
+          f"answers, run the same command again. {ANSWER}", jlink["transcriptPath"])
+    assert jlink["failedWrite"]["state"] == "unreadable" and jlink["failedWrite"]["reason"]
 
 
-def test_a_read_back_that_runs_into_the_time_limit_says_so(tmp_path, monkeypatch):
-    seen, out = _sessions(
-        tmp_path, monkeypatch, read=_timed_out(""),
-        write=_O(success=False, stdout=HALTED + LOADED + END, returncode=1))
+READ_LOST = _O(success=False, stdout="J-Link>connect\n", stderr=LOST.stderr, returncode=255)
+
+
+@pytest.mark.parametrize("read, reason", [
+    (_timed_out(""), "the read-back ran into tan's time limit"),
+    (READ_LOST, "J-Link's output of the read-back has no end"),
+])
+def test_a_read_back_that_may_still_run_says_so(tmp_path, monkeypatch, read, reason):
+    seen, out = _sessions(tmp_path, monkeypatch, read=read, write=FAILED_WRITE)
     assert _kinds(seen) == ["halt", "write", "read"]
-    assert "J-Link may still be running" in _entry(out)["message"] and WAIT in _entry(out)["message"]
+    jlink = _entry(out)["jlink"]
+    _says(_entry(out), UNREADABLE + "J-Link may still be running. Keep it " + WAIT,
+          jlink["transcriptPath"])
+    assert jlink["failedWrite"]["state"] == "unreadable" and jlink["failedWrite"]["reason"] == reason
+
+
+@pytest.mark.parametrize("readback", [True, False])
+def test_a_write_with_exit_status_0_and_no_end_is_not_good(tmp_path, monkeypatch, readback):
+    write = _O(success=True, stdout=HALTED + LOADED, returncode=0)
+    seen, out = _sessions(tmp_path, monkeypatch, write=write, probe_kwargs={"readback": readback})
+    assert out[0] == 1 and _kinds(seen) == ["halt", "write"]
+    assert _entry(out)["status"] == "failed"
+    _still_writing(_entry(out))
 
 
 def test_a_failed_write_line_fails_an_exit_status_of_0(tmp_path, monkeypatch):
     text = HALTED + LOADED + "Timeout while preparing target, RAMCode did not respond\n" + RESET + DONE
     fake, out = _run(tmp_path, monkeypatch, {"write_out": text})
-    assert out[0] == 1 and "`Timeout while preparing target`" in _entry(out)["message"]
+    facts = _entry(out)["jlink"]["haltBeforeWrite"]
+    assert out[0] == 1 and facts["writeFailures"] == ["Timeout while preparing target"]
     assert _entry(out)["jlink"]["reset"] == "unconfirmed" and len(fake.scripts) == 2
 
 
@@ -253,17 +327,15 @@ def test_after_the_real_time_limit_no_new_session_starts(tmp_path, monkeypatch, 
     out = _flow_d_run(tmp_path, monkeypatch)
     entry = _entry(out)
     assert out[0] == 1 and len(scripts) == 2 and "loadbin" in scripts[-1]
-    _still_writing(entry)
-    assert "timed out after" in entry["message"]
+    _still_writing(entry, "the write ran into tan's time limit")
+    assert "timed out after" in entry["jlink"]["transcriptTail"][-1]
 
 
-def _still_writing(entry):
-    message, jlink = entry["message"], entry["jlink"]
-    assert "J-Link may still be writing." in message and KEEP in message and WAIT in message
-    assert "Nothing was written" not in message and "writes it again" not in message
-    _asks_the_board(message, jlink["transcriptPath"])
+def _still_writing(entry, reason="J-Link's output of the write has no end"):
+    jlink = entry["jlink"]
+    _says(entry, f"J-Link may still be writing, {INCOMPLETE} Keep it {WAIT}", jlink["transcriptPath"])
     assert jlink["haltBeforeWrite"]["written"] == "unknown"
-    assert jlink["failedWrite"] == {"state": "not-read", "reset": "unknown"}
+    assert jlink["failedWrite"] == {"state": "not-read", "reset": "unknown", "reason": reason}
     assert jlink["reset"] == "unconfirmed"  # the same answer as `failedWrite.reset`
 
 
@@ -274,7 +346,6 @@ def test_a_lost_connection_is_treated_as_a_time_limit(tmp_path, monkeypatch, pri
         success=False, stdout=HALTED + printed, returncode=255,
         stderr="Connection to host closed by remote host.\n"))
     assert out[0] == 1 and _kinds(seen) == ["halt", "write"]
-    assert "J-Link's output has no end" in _entry(out)["message"]
     _still_writing(_entry(out))
 
 
@@ -301,14 +372,18 @@ def _two_slices(monkeypatch):
     monkeypatch.setattr(Path, "write_text", write_text)
 
 
-@pytest.mark.parametrize("outcomes, kinds", [
-    ({"write": _timed_out(HALTED + LOADED)}, ["halt", "write"]),
-    ({"halt": _timed_out(HALTED)}, ["halt"]),
-    ({"write": _O(success=False, stdout=HALTED + LOADED, returncode=255)}, ["halt", "write"]),
-    ({"write": _O(success=False, stdout=HALTED + LOADED + END, returncode=1),
-      "read": _timed_out("")}, ["halt", "write", "read"]),
+RUNS, HOLDS = "J-Link may still be running", "the board may hold an incomplete program"
+
+
+@pytest.mark.parametrize("outcomes, kinds, why", [
+    ({"write": _timed_out(HALTED + LOADED)}, ["halt", "write"], RUNS),
+    ({"halt": _timed_out(HALTED)}, ["halt"], RUNS),
+    ({"write": _O(success=False, stdout=HALTED + LOADED, returncode=255)}, ["halt", "write"], RUNS),
+    ({"write": FAILED_WRITE, "read": _timed_out("")}, ["halt", "write", "read"], RUNS),
+    ({"write": FAILED_WRITE, "read": READ_LOST}, ["halt", "write", "read"], RUNS),
+    ({"write": FAILED_WRITE}, ["halt", "write", "read"], HOLDS),  # unreadable
 ])
-def test_no_further_entry_starts_while_j_link_may_run(tmp_path, monkeypatch, outcomes, kinds):
+def test_no_further_entry_starts_on_a_board_in_doubt(tmp_path, monkeypatch, outcomes, kinds, why):
     _two_slices(monkeypatch)
     seen, out = _sessions(tmp_path, monkeypatch, **outcomes)
     assert out[0] == 1 and _kinds(seen) == kinds
@@ -317,28 +392,66 @@ def test_no_further_entry_starts_while_j_link_may_run(tmp_path, monkeypatch, out
     rest = _entry(out, 1)
     assert rest["status"] == "skipped" and rest["rc"] == -1
     assert rest["message"] == (
-        "m55_hp: not started, nothing was written for it: J-Link may still be running for m55_he. "
-        "Flash it after J-Link has ended.")
+        f"m55_hp: not started, nothing was written for it, because {why} after m55_he. First do "
+        "what the message for m55_he says.")
     assert any(i.severity == "error" and i.message == rest["message"] for i in out[2])
     assert rest["message"] in out[3] and "flash: 2 failure(s)." in out[3]
 
 
-def test_a_time_limit_in_the_id_check_stops_the_run_too(tmp_path, monkeypatch):
+def test_other_data_on_the_board_stops_the_run(tmp_path, monkeypatch):
     _two_slices(monkeypatch)
-    seen, out = _sessions(tmp_path, monkeypatch, id_check=_timed_out(""), flash_args=ARMED,
-                          real_preflight=True)
-    assert out[0] == 1 and _kinds(seen) == ["id"] and _entry(out, 1)["status"] == "skipped"
+    fake, out = _run(tmp_path, monkeypatch, {
+        "write_out": HALTED + LOADED + END, "write_rc": 1, "fresh_back": {0: b"\xff"}})
+    assert _entry(out)["jlink"]["failedWrite"]["state"] == "differs"
+    assert _entry(out, 1)["status"] == "skipped" and HOLDS in _entry(out, 1)["message"]
+    assert len(fake.halt_checks) == 1 and len(fake.scripts) == 2
 
 
-def test_a_time_limit_after_a_good_write_keeps_it_good_and_stops_the_rest(tmp_path, monkeypatch):
-    """The read-only check of the reset ran into the time limit."""
+def test_after_a_failed_write_with_all_the_data_the_next_entry_runs(tmp_path, monkeypatch):
+    _two_slices(monkeypatch)
+    fake, out = _run(tmp_path, monkeypatch, {"write_out": HALTED + LOADED + END, "write_rc": 1})
+    assert _entry(out)["jlink"]["failedWrite"]["state"] == "matches" and len(fake.halt_checks) == 2
+
+
+CHECK_ONLY = (
+    "m55_hp: not started, nothing was written for it, because J-Link may still be running after "
+    "the check of m55_he. The write of m55_he was good. When no JLinkExe or JLink.exe runs on the "
+    "PC with the probe, flash only the entries that were not started.")
+RESET_BIT = "E000EDF0 = 03050001\n"  # would confirm the reset
+
+
+@pytest.mark.parametrize("probe", [
+    _timed_out(RESET_BIT),
+    _O(success=True, stdout=RESET_BIT, returncode=0),
+    _O(success=True, stdout=RESET_BIT + DONE, stderr="TAN_JLINK_STARTS=2\n", returncode=0),
+])
+def test_an_unfinished_boot_check_keeps_the_write_good_and_stops_the_rest(
+        tmp_path, monkeypatch, probe):
     _two_slices(monkeypatch)
     seen, out = _sessions(
-        tmp_path, monkeypatch, id_check=_timed_out(""), write=_O(
+        tmp_path, monkeypatch, id_check=probe, write=_O(
             success=True, returncode=0,
             stdout=HALTED + LOADED + RESET + "****** Error: Failed to halt CPU.\n" + DONE))
     assert _kinds(seen) == ["halt", "write", "id"]  # "id": also the check of the reset
     assert [e["status"] for e in out[1]["entries"]] == ["ok", "skipped"] and out[0] == 1
+    jlink = _entry(out)["jlink"]
+    assert jlink["reset"] == "unconfirmed" and jlink["bootProbe"]["ended"] is False
+    assert _entry(out, 1)["message"] == CHECK_ONLY
+
+
+@pytest.mark.parametrize("read", [_timed_out(""), READ_LOST])
+def test_an_unfinished_read_back_after_a_good_write(tmp_path, monkeypatch, read):
+    """Without the inline read-back, `--readback` uses a session of its own."""
+    _two_slices(monkeypatch)
+    monkeypatch.setattr(flash_cmd, "_flow_d_inline_readback", lambda *_a, **_k: None)
+    seen, out = _sessions(tmp_path, monkeypatch, read=read, probe_kwargs={"readback": True})
+    assert out[0] == 1 and _kinds(seen) == ["halt", "write", "read"]
+    assert _entry(out)["message"] == (
+        "alif_mram_jlink[m55_he]: The write was good; only the read-back did not finish. J-Link "
+        "may still be running: do not start another flash until no JLinkExe or JLink.exe runs on "
+        "the PC with the probe.")
+    assert "flash.readback-failed" in _codes(out[2]) and "failedWrite" not in _entry(out)["jlink"]
+    assert _entry(out, 1)["message"] == CHECK_ONLY
 
 
 def test_after_an_ordinary_failure_the_next_entry_runs(tmp_path, monkeypatch):
@@ -376,5 +489,5 @@ def test_the_no_reset_note_only_advises_a_reset_after_a_good_write(tmp_path, mon
     note = _entry(out)["jlink"]["resetNote"]
     assert (out[0] == 0) is good
     assert ("power-cycle when ready" in note) is good and ("rewritten MRAM" in note) is good
-    if not good and "Nothing" not in _entry(out)["message"] and not readback:
-        assert "No reset command is part of this run." in _entry(out)["message"]
+    failed = _entry(out)["jlink"].get("failedWrite")
+    assert failed is None or failed["reset"] == "not-planned"

@@ -2,8 +2,8 @@
 """The J-Link sessions around an MRAM write (tan-cli#1712), shared by Flow D and `--raw`:
 the halt check before it, and the read-back that says what a failed write left behind.
 
-`ctx.open_jlink` names the entries whose J-Link may still run. `_run` starts no entry after
-one."""
+`ctx.stopped_by` lists `(entry, reason)` for every entry after which `_run` starts no other:
+its J-Link may still run, or the board may hold an incomplete program."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -14,24 +14,55 @@ from tan.core import flow_d_messages as messages
 from tan.core.dhcsr import HALT_LINES
 from tan.core.flash_plan import FlashInputs, FlashPlan
 from tan.core.flow_d_halt import Verdict, halt_proof, judge
-from tan.core.jlink_crash import crashed, status_text
-from tan.core.jlink_ending import reached_end, session_end
+from tan.core.flow_d_report import transcript_tail
+from tan.core.jlink_crash import status_text
+from tan.core.jlink_ending import SessionEnd, session_end
+
+
+def _end(outcome: Any) -> SessionEnd:
+    return session_end(
+        outcome.stdout, outcome.stderr, outcome.returncode,
+        started=outcome.started, timed_out=outcome.timed_out)
+
+
+def ended(outcome: Any, ctx: Any, entry_id: str, why: str = messages.STOP_JLINK) -> bool:
+    """Whether the J-Link of a session has ended. If not, no further entry starts, and the
+    session proves nothing, whatever it printed."""
+    if _end(outcome).ended:
+        return True
+    ctx.stopped_by.append((entry_id, why))
+    return False
+
+
+def no_end(outcome: Any, session: str) -> str:
+    """The reason in the JSON output for a session that is not known to have ended."""
+    if outcome.timed_out:
+        return f"the {session} ran into tan's time limit"
+    return f"J-Link's output of the {session} has no end"
+
+
+def _start_error(outcome: Any) -> str:
+    tail = fc._capture_tail(outcome) or "no output"
+    return tail.removesuffix(" | TAN_JLINK_STARTS=0")
 
 
 def check_id(
     inputs: FlashInputs, ctx: Any, guard: Any, jlink_exe: str | None, facts: dict[str, Any],
 ) -> str | None:
-    """The wrong-board check, which halts nothing. A session that ran into the time limit is
-    refused even if it had read the right ID by then."""
+    """The wrong-board check, which halts nothing. A session without a proven end is refused even
+    if it read the right ID."""
     entry_id, spawned = inputs.core_id, []
     refusal = fc._flow_d_preflight(
         inputs, ctx.venv_bin, ctx.workspace, probe_guard=guard, facts=facts, jlink_exe=jlink_exe,
         outcome_out=spawned)
-    if not any(outcome.timed_out for outcome in spawned):
+    if all([ended(outcome, ctx, entry_id) for outcome in spawned]):
         return refusal
-    ctx.open_jlink.append(entry_id)
-    return messages.halt_refused(
-        "the read-only chip ID check ran into tan's time limit", True, entry_id, None)
+    if refusal is None or spawned[-1].timed_out:
+        text = messages.check_unfinished("chip ID check", entry_id, None)
+        return f"{fc.FLOW_D_METHOD}: {text}"
+    return (
+        f"{refusal} J-Link may still be running: do not start another flash until "
+        f"{messages.NO_JLINK_RUNS}.")
 
 
 def check_halt(
@@ -53,24 +84,25 @@ def check_halt(
     text = f"{outcome.stdout}\n{outcome.stderr}"
     halt, why = halt_proof(text)
     log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
-    ended = reached_end(text) and not outcome.timed_out
-    block["haltCheck"] = {**halt, "ended": ended, **log}
-    if outcome.timed_out:
-        why = "the halt check ran into tan's time limit"
-    elif not ended and outcome.started and not crashed(outcome.returncode):
-        why = "J-Link's output of the halt check has no end"
-    elif why is None and not outcome.success:
-        why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
-    if why is None:
+    path = log.get("transcriptPath")
+    done = ended(outcome, ctx, entry_id)
+    block["haltCheck"] = {**halt, "ended": done, **log}
+    if done and why is None and outcome.success:
         return None
+    if not done:
+        why = no_end(outcome, "halt check")
+        message = messages.check_unfinished("halt check", entry_id, path)
+    elif not _end(outcome).started:
+        why = f"J-Link did not start: {_start_error(outcome)}"
+        message = messages.jlink_not_started(_start_error(outcome))
+    elif why is None:
+        why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
+        message = messages.halt_refused(entry_id, path, "The halt check failed")
+    else:
+        message = messages.halt_refused(entry_id, path)
+    block["haltCheck"].update(reason=why, transcriptTail=transcript_tail(text))
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
-    may_run = not session_end(
-        outcome.stdout, outcome.stderr, outcome.returncode,
-        started=outcome.started, timed_out=outcome.timed_out).ended
-    if may_run:
-        ctx.open_jlink.append(entry_id)
-    tail = "" if outcome.success else f"{fc._capture_tail(outcome) or 'J-Link failed'}; "
-    return tail + messages.halt_refused(why, may_run, entry_id, log.get("transcriptPath"))
+    return message
 
 
 def judge_write(plan: FlashPlan, outcome: Any) -> Verdict:
@@ -87,15 +119,22 @@ def explain_failure(
 ) -> str:
     """What the board holds after a failed write session, and the next step. Reads the written
     ranges in a new, read-only session, unless nothing was written or J-Link may still run."""
-    prefix = f"{verdict.problem}. " if verdict.problem else ""
     block = report.setdefault("jlink", {})
     log = block.get("transcriptPath")
+    outcome = replace(outcome, success=False)
+    if verdict.problem:
+        verdict.facts["reason"] = verdict.problem
     if verdict.facts["written"] == "nothing":
-        return prefix + messages.nothing_written(verdict.halt_failed, entry_id, log)
+        if not _end(outcome).started:
+            return messages.jlink_not_started(_start_error(outcome))
+        if verdict.halt_failed:
+            return messages.halt_refused(entry_id, log)
+        return messages.nothing_written(log)
     if verdict.may_run:
-        ctx.open_jlink.append(entry_id)
-        block["failedWrite"] = {"state": "not-read", "reset": verdict.reset}
-        return prefix + messages.still_writing(outcome.timed_out, entry_id, log)
+        ctx.stopped_by.append((entry_id, messages.STOP_JLINK))
+        block["failedWrite"] = {
+            "state": "not-read", "reset": verdict.reset, "reason": no_end(outcome, "write")}
+        return messages.still_writing(entry_id, log)
     scratch: dict[str, Any] = {}
     try:
         failure = fc._flow_d_readback(
@@ -105,29 +144,29 @@ def explain_failure(
         scratch["readback"] = {"reason": str(err)}
     readback = scratch.get("readback", {})
     regions = readback.get("regions", [])
-    differ = [r["address"] for r in regions if not r["match"]]
-    if failure is None:
-        state, text = "matches", messages.data_is_there(verdict.reset, words)
-    elif failure[0] == "flash.readback-mismatch":
-        equal = [r["address"] for r in regions if r["match"]]
-        state, text = "differs", messages.data_differs(differ, equal, verdict.reset, words)
-    else:
-        reason = readback.get("reason") or failure[1]
-        state, text = "unreadable", messages.data_unknown(
-            reason, verdict.reset, bool(ctx.open_jlink), entry_id, log)
-    block["failedWrite"] = {
-        "state": state, "reset": verdict.reset, "regions": regions,
+    failed = {
+        "state": "matches", "reset": verdict.reset, "regions": regions,
         "transcript": scratch.get("readbackSession", {}).get("transcriptPath"),
     }
-    return prefix + text
+    block["failedWrite"] = failed
+    if failure is None:
+        return messages.data_is_there(words)
+    may_run = bool(ctx.stopped_by)
+    ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))
+    if failure[0] == "flash.readback-mismatch":
+        failed["state"] = "differs"
+        return messages.data_differs([r["address"] for r in regions if not r["match"]])
+    failed.update(state="unreadable", reason=readback.get("reason") or failure[1])
+    return messages.data_unknown(may_run, entry_id, log)
 
 
 def not_started(target: Any, ctx: Any) -> list[Any]:
-    """The results of `target` and of the slices in its boot package when an earlier entry left a
-    J-Link behind."""
+    """The results of `target` and of the slices in its boot package when an earlier entry
+    stopped the run."""
+    after, why = ctx.stopped_by[0]
     return [
         fc._Entry(
             kind=target.kind, id=name, method=None, status="skipped", rc=-1,
-            message=messages.not_started(name, ctx.open_jlink[0]))
+            message=messages.not_started(name, after, why))
         for name in (target.id, *(co.id for co in target.co_slices))
     ]
