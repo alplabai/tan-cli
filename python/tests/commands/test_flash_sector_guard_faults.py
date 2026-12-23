@@ -228,8 +228,10 @@ def test_a_write_with_a_failed_exit_status_is_never_called_nothing(tmp_path, mon
 # ── the check of the old data fails ─────────────────────────────────────────
 
 
-def test_data_that_changed_and_was_overwritten_is_called_so(tmp_path, monkeypatch):
-    """J-Link went on after the failed check, and wrote the copy that tan had read before."""
+@pytest.mark.parametrize("beside", [False, True])
+def test_data_that_changed_and_was_overwritten_is_called_so(tmp_path, monkeypatch, beside):
+    """J-Link went on after the failed check, and wrote the copy that tan had read before.
+    `beside`: other data beside the program is no longer that copy."""
     def before(_n, script, board):
         if "loadbin" in script:
             board.poke(ATOC_SECTOR + 0x10, b"\x81")
@@ -240,6 +242,8 @@ def test_data_that_changed_and_was_overwritten_is_called_so(tmp_path, monkeypatc
         for name, path, address, _size in parse(script):
             if name == "loadbin":
                 board.poke(address, Path(path).read_bytes())
+        if beside:
+            board.poke(ATOC_SECTOR + 0x80, b"\x90")
         return text.removesuffix(STOP) + "\nJ-Link>exit\n" + STOP
 
     fake = JLink(monkeypatch, before=before, after=after)
@@ -247,7 +251,9 @@ def test_data_that_changed_and_was_overwritten_is_called_so(tmp_path, monkeypatc
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.kinds == ["read", "write", "compare"]
     assert fake.board.read(ATOC_SECTOR, 0x40) == old
-    assert "had changed after tan had read it, and the write put the older copy back" in _message(out)
+    older = "had changed after tan had read it, and the write put the older copy back"
+    assert (older in _message(out)) == (not beside)
+    assert ("flash.neighbour-changed" in _codes(out)) == beside
 
 
 def test_a_hidden_first_write_stops_the_second_try(tmp_path, monkeypatch):
@@ -379,7 +385,7 @@ def test_the_warning_ends_when_the_folder_is_moved_away(tmp_path, monkeypatch):
 
 def test_a_record_of_another_chip_is_not_of_this_board(tmp_path, monkeypatch):
     _save(b"\x11", 1, chip="0x4C013477")
-    same = _save(b"\x22", 2, chip="0x0BE12477".lower())
+    same = _save(b"\x22", 2, chip="0x0BE12477")
     JLink(monkeypatch)
     execute = flash_cmd._flow_d_preflight
 
@@ -415,6 +421,20 @@ def test_the_next_read_judges_a_good_write_that_was_never_compared(
         assert str(record.path) in _issue(out, "flash.backup-open").message
     else:
         assert (first.state, _codes(out)) == ("done", [])
+
+
+def test_a_good_write_whose_compare_did_not_end_is_closed_by_the_next_run(tmp_path, monkeypatch):
+    def no_end(_n, script, _board, text):
+        return text.replace(STOP, "") if is_board_read(script) else None
+
+    fake = JLink(monkeypatch, after=no_end)
+    assert _flash(tmp_path, monkeypatch)[0] == 0
+    assert [(r.write_good, r.jlink_may_run) for r in _records()] == [(True, True)]
+    monkeypatch.setattr(jlink_running, "running", lambda _exe: False)
+    fake.after = None
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 0 and _codes(out) == []
+    assert [r.state for r in _records()] == ["done", "done"]
 
 
 def test_a_failed_write_is_never_marked_as_good(tmp_path, monkeypatch):
