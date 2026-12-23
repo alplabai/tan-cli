@@ -7,8 +7,18 @@ One folder per write, `<UTC time>-<entry>/`, holds `<ADDRESS>.bin` per edge sect
 crash leaves no record or a complete `open` one. Hidden names (`.tmp-*`, `.del-*`, `.locks`) are
 never records.
 
-A write without edge sectors can have a record too (a manifest only), because the mark "J-Link
-may still run" needs a place.
+The order of one write, for the caller:
+
+1. `probe_lock`, held until the end, and `prepare_store`.
+2. Read the old edge sectors (`savebin`).
+3. `save_record`. Every write gets a record, also one without edge sectors (a manifest only). It
+   starts with the mark "J-Link may still run": when tan is killed during the write, J-Link goes
+   on, and the next run must see that.
+4. Compare the old sectors with the board (`verifybin`) and write, in ANOTHER J-Link process than
+   step 2. After a `savebin`, a `verifybin` of the same sector in the same process reads 0 bytes
+   from the board and only checks J-Link's cache (measured with V10.16 and V9.74).
+5. `set_jlink_may_run(record, False)`, only when the end of the J-Link process is proven.
+6. `mark_done` after a good compare.
 """
 from __future__ import annotations
 
@@ -35,6 +45,7 @@ from tan.core.dir_removal import is_link, remove_dir
 from tan.core.file_lock import exclusive_lock
 from tan.core.flash_plan import FlashPlanError
 from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
+from tan.core.jlink_probe import canon_serial
 from tan.core.sector_pad import Region, build_sector_image, edge_sectors
 
 FORMAT_VERSION = 1
@@ -43,6 +54,8 @@ OPEN = "open"
 DONE = "done"
 KEEP_DONE = 10
 
+_WINDOWS = os.name == "nt"
+_CHECKSUM = "manifestSha256"
 _TMP = ".tmp-"
 _DELETED = ".del-"
 _LOCKS = ".locks"
@@ -100,7 +113,7 @@ class Damaged:
 # ── where, and whether it can be used ───────────────────────────────────────
 
 
-def default_store(env: Mapping[str, str], windows: bool = os.name == "nt") -> Path:
+def default_store(env: Mapping[str, str], windows: bool = _WINDOWS) -> Path:
     """`%LOCALAPPDATA%\\tan\\flash-backups`, or `${XDG_STATE_HOME:-~/.local/state}/tan/...`. A
     relative value is ignored, as the XDG rules say."""
     given = env.get("LOCALAPPDATA" if windows else "XDG_STATE_HOME", "")
@@ -149,8 +162,8 @@ def save_record(
     usb_path: str | None = None,
     now: datetime | None = None,
 ) -> Record:
-    """Save the `old` edge sectors (by base address) of a write as an `open` record. When this
-    returns, the record is on disk."""
+    """Save the `old` edge sectors (by base address) of a write as an `open` record with the mark
+    "J-Link may still run". When this returns, the record is on disk."""
     saved_images, sectors = _planned(images, old)
     prepare_store(store, len(sectors) * SECTOR_BYTES)
     record = Record(
@@ -158,7 +171,7 @@ def save_record(
         entry=entry,
         created=(now or datetime.now(UTC)).astimezone(UTC).strftime("%Y%m%dT%H%M%S.%fZ"),
         state=OPEN,
-        jlink_may_run=False,
+        jlink_may_run=True,
         chip_id=chip_id,
         probe_serial=probe_serial,
         usb_path=usb_path,
@@ -203,7 +216,8 @@ def _planned(
 
 
 def set_jlink_may_run(record: Record, may_run: bool) -> Record:
-    """Set or clear the mark "J-Link may still run"."""
+    """Set or clear the mark "J-Link may still run". Clear it only when the end of the J-Link
+    process is proven."""
     return _change(record, jlink_may_run=may_run)
 
 
@@ -232,9 +246,12 @@ def _change(record: Record, **changes: Any) -> Record:
 
 def prune_done(store: Path, keep: Path | None = None) -> None:
     """Delete all but the newest `KEEP_DONE` `done` records. `keep` always stays, even when a
-    wrong clock makes it look old. `open` and damaged records are never deleted."""
+    wrong clock makes it look old. `open` and damaged records, and those with the mark "J-Link may
+    still run", are never deleted."""
     records, _ = read_store(store)
-    done = [r.path for r in records if r.state == DONE and r.path != keep]
+    done = [
+        r.path for r in records if r.state == DONE and not r.jlink_may_run and r.path != keep
+    ]
     for path in done[: max(0, len(done) - KEEP_DONE + (keep is not None))]:
         # Renamed first: a crash in the middle must not leave a damaged record.
         with contextlib.suppress(OSError):
@@ -250,8 +267,8 @@ def prune_done(store: Path, keep: Path | None = None) -> None:
 
 
 def read_store(store: Path) -> tuple[list[Record], list[Damaged]]:
-    """Every record, oldest first, and every damaged one. A store that does not exist is
-    empty."""
+    """Every record, sorted by the time in its name, and every damaged one. That is the real order
+    only if the clock never went back. A store that does not exist is empty."""
     try:
         names = sorted(os.listdir(store))
     except FileNotFoundError:
@@ -277,7 +294,7 @@ def load_record(path: Path) -> Record | Damaged:
     if is_link(str(path)):
         return Damaged(path, "it is a link, not a folder")
     try:
-        return _parse(path, json.loads((path / MANIFEST).read_bytes()))
+        return _parse(path, json.loads(_read(path / MANIFEST)))
     except OSError as err:
         return Damaged(path, f"cannot read it: {err}")
     except KeyError as err:
@@ -292,6 +309,8 @@ def _parse(path: Path, raw: Any) -> Record:
     version = raw["formatVersion"]
     if type(version) is not int or version != FORMAT_VERSION:
         raise ValueError(f"unknown format version {version!r}")
+    if raw[_CHECKSUM] != _manifest_sha256(raw):
+        raise ValueError("the checksum of the manifest is wrong")
     if raw["sectorBytes"] != SECTOR_BYTES:
         raise ValueError(f"unknown sector size {raw['sectorBytes']!r}")
     if raw["state"] not in (OPEN, DONE):
@@ -329,7 +348,7 @@ def _parse_sector(path: Path, raw: Any) -> SavedSector:
         raise ValueError(f"the file name of the sector {hex_addr(address)} is wrong")
     if raw["size"] != SECTOR_BYTES:
         raise ValueError(f"the size of the sector {hex_addr(address)} is wrong")
-    old = (path / _sector_file(address)).read_bytes()
+    old = _read(path / _sector_file(address))
     if len(old) != SECTOR_BYTES or _sha256(old) != _digest(raw, "oldSha256"):
         raise ValueError(f"the checksum of the sector {hex_addr(address)} is wrong")
     return SavedSector(address, old, _digest(raw, "plannedSha256"))
@@ -361,7 +380,7 @@ def _digest(raw: Any, key: str) -> str:
 
 
 def _manifest_bytes(record: Record) -> bytes:
-    manifest = {
+    manifest: dict[str, Any] = {
         "formatVersion": FORMAT_VERSION,
         "entry": record.entry,
         "created": record.created,
@@ -391,7 +410,14 @@ def _manifest_bytes(record: Record) -> bytes:
             for s in record.sectors
         ],
     }
+    manifest[_CHECKSUM] = _manifest_sha256(manifest)
     return (json.dumps(manifest, indent=2) + "\n").encode("ascii")
+
+
+def _manifest_sha256(manifest: dict[str, Any]) -> str:
+    """Over the content without this field, with sorted keys and no white space."""
+    body = {key: value for key, value in manifest.items() if key != _CHECKSUM}
+    return _sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("ascii"))
 
 
 # ── the lock ────────────────────────────────────────────────────────────────
@@ -401,10 +427,9 @@ def _manifest_bytes(record: Record) -> bytes:
 def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterator[bool]:
     """Hold the lock of one probe, from the read of the old sectors to the compare. Yields
     `False` when another tan holds it. Give everything that is known about the probe: a run that
-    knows only the serial and one that knows both do not exclude each other."""
-    key = [(serial or "").strip(), (usb_path or "").strip()]
-    if not any(key):
-        raise StoreError("the probe has no serial number and no USB path, so it cannot be locked")
+    knows only the serial and one that knows both do not exclude each other. All runs that know
+    neither, as is usual on Windows and macOS, share one lock."""
+    key = [canon_serial(serial or ""), (usb_path or "").strip()]
     path = store / _LOCKS / f"{_sha256(json.dumps(key).encode('ascii'))[:32]}.lock"
     try:
         _make_private_dirs(path.parent)
@@ -459,6 +484,13 @@ def _write_file(path: Path, data: bytes) -> None:
         os.fsync(handle.fileno())
 
 
+def _read(path: Path) -> bytes:
+    """Read a file of a record. A link is refused: a state change would rewrite its target."""
+    if is_link(str(path)):
+        raise ValueError(f"{path.name} is a link")
+    return _retry(path.read_bytes)
+
+
 def _sync_dir(path: Path) -> None:
     """Flush the names in a folder. Windows has no such call."""
     if os.name == "nt":
@@ -485,12 +517,15 @@ def _rename_to_free_name(tmp: Path, store: Path, name: str) -> Path:
     raise FileExistsError(errno.EEXIST, "too many flash backups with this name", str(store / name))
 
 
-def _retry(action: Callable[[], None]) -> None:
-    """On Windows, a virus scanner can hold a new file for a moment."""
-    for attempt in range(1, 6):
+def _retry[T](action: Callable[[], T]) -> T:
+    """On Windows, a file cannot be opened or replaced while another process (tan or a virus
+    scanner) uses it for a moment."""
+    attempt = 1
+    while True:
         try:
             return action()
         except PermissionError:
-            if os.name != "nt" or attempt == 5:
+            if not _WINDOWS or attempt == 5:
                 raise
-            time.sleep(0.1 * attempt)
+        time.sleep(0.1 * attempt)
+        attempt += 1

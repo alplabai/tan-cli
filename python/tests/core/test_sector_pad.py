@@ -99,7 +99,11 @@ def test_the_last_sector_of_mram():
     assert built.data == OLD[:-4] + b"\x01\x02\x03\x04"
 
 
-@pytest.mark.parametrize("old, why", [({}, "missing"), ({BASE: OLD[:-1]}, "incomplete")])
+@pytest.mark.parametrize("old, why", [
+    ({}, "missing"),
+    ({BASE: OLD[:-1]}, "wrong length: 16383 instead of 16384"),
+    ({BASE: OLD + b"\0"}, "wrong length: 16385 instead of 16384"),
+])
 def test_old_bytes_are_never_guessed(old, why):
     with pytest.raises(SectorPadError, match=why):
         build_sector_image(_r(BASE, 1), b"\x00", old)

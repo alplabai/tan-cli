@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,21 @@ def _save(store, entry="core-m55", number=0, **kw):
     return fb.save_record(store, entry, IMAGES, EDGES, now=T0 + timedelta(seconds=number), **kw)
 
 
+def _ended(store, number=0):
+    """A record whose J-Link process has ended, so it can be closed."""
+    return fb.set_jlink_may_run(_save(store, number=number), False)
+
+
+def _link(target, link):
+    """A link to a folder. Windows allows a junction without extra rights."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
 def _names(store):
     return sorted(os.listdir(store)) if store.exists() else []
 
@@ -49,7 +65,7 @@ def test_a_record_reads_back_as_it_was_saved(store):
     saved = _save(store, chip_id="0x0BE12477", probe_serial="1", usb_path="3-4.2")
     assert fb.read_store(store) == ([saved], [])
     assert saved.path == store / "20260102T030405.000006Z-core-m55"
-    assert (saved.state, saved.jlink_may_run) == (fb.OPEN, False)
+    assert (saved.state, saved.jlink_may_run) == (fb.OPEN, True)
     assert (saved.chip_id, saved.probe_serial, saved.usb_path) == ("0x0BE12477", "1", "3-4.2")
     assert _names(saved.path) == ["80000000.bin", "80004000.bin", "manifest.json"]
     assert (saved.path / "80004000.bin").read_bytes() == TAIL
@@ -61,10 +77,17 @@ def test_a_record_reads_back_as_it_was_saved(store):
     )
 
 
-def test_a_write_without_edge_sectors_can_carry_the_jlink_mark(store):
+def test_a_write_without_edge_sectors_has_a_record_with_the_jlink_mark(store):
     record = fb.save_record(store, "app", [(Region("app", BASE, S), b"\1" * S)], {})
-    marked = fb.set_jlink_may_run(record, True)
-    assert record.sectors == () and fb.load_record(record.path) == marked
+    assert record.sectors == () and record.jlink_may_run is True
+    assert fb.load_record(record.path) == record
+
+
+def test_the_time_in_the_name_is_utc(store):
+    zone = timezone(timedelta(hours=2))
+    record = fb.save_record(store, "app", IMAGES, EDGES, now=T0.astimezone(zone))
+    assert record.created == "20260102T030405.000006Z"
+    assert record.path.name.startswith(record.created)
 
 
 def test_two_records_of_one_moment_both_stay(store):
@@ -113,7 +136,7 @@ def test_an_entry_name_cannot_leave_the_store(store, entry, part):
 def test_folders_and_files_are_private(store):
     old_umask = os.umask(0)
     try:
-        record = fb.mark_done(_save(store))
+        record = fb.mark_done(_ended(store))
         with fb.probe_lock(store, "1", None):
             pass
     finally:
@@ -269,10 +292,7 @@ def test_a_crash_while_saving_leaves_no_record_or_a_complete_open_one(tmp_path, 
 
 
 def test_a_crash_while_a_state_changes_leaves_the_old_or_the_new_state(tmp_path, monkeypatch):
-    def fresh(step):
-        return _save(tmp_path / str(step))
-
-    records = [fresh(step) for step in range(20)]
+    records = [_ended(tmp_path / str(step)) for step in range(20)]
 
     def check(step, finished):
         found = fb.load_record(records[step].path)
@@ -284,17 +304,18 @@ def test_a_crash_while_a_state_changes_leaves_the_old_or_the_new_state(tmp_path,
 
 def test_a_crash_while_old_records_are_deleted_leaves_no_damaged_one(tmp_path, monkeypatch):
     stores = [tmp_path / str(step) for step in range(20)]
+    newest = []
     monkeypatch.setattr(fb, "KEEP_DONE", 1)
     for store in stores:
         with monkeypatch.context() as patch:
             patch.setattr(fb, "prune_done", lambda *a, **kw: None)
-            newest = [fb.mark_done(_save(store, number=n)) for n in range(2)][-1]
+            newest.append([fb.mark_done(_ended(store, n)) for n in range(2)][-1])
 
     def check(step, finished):
         records, damaged = fb.read_store(stores[step])
-        assert damaged == [] and records[-1].path.name == newest.path.name
+        assert damaged == [] and records[-1] == newest[step]
         fb.prune_done(stores[step])
-        assert _names(stores[step]) == [newest.path.name]  # the next run finishes the job
+        assert _names(stores[step]) == [newest[step].path.name]  # the next run finishes the job
 
     assert _every_crash(monkeypatch, lambda step: fb.prune_done(stores[step]), check) >= 3
 
@@ -313,27 +334,58 @@ def test_every_file_is_flushed_before_the_rename(store, monkeypatch):
 # ── damaged records ─────────────────────────────────────────────────────────
 
 
-def _edit(change):
+def _edit(change, seal=True):
+    """Change the manifest. With `seal`, its own checksum is right again, so that the other
+    checks are reached."""
+
     def apply(path):
         raw = json.loads((path / fb.MANIFEST).read_text())
         change(raw)
+        if seal:
+            raw.pop("manifestSha256", None)
+            text = json.dumps(raw, sort_keys=True, separators=(",", ":"))
+            raw["manifestSha256"] = hashlib.sha256(text.encode()).hexdigest()
         (path / fb.MANIFEST).write_text(json.dumps(raw))
 
     return apply
 
 
-def _set(*keys, value):
+def _set(*keys, value, seal=True):
     def change(raw):
         for key in keys[:-1]:
             raw = raw[key]
         raw[keys[-1]] = value
 
-    return _edit(change)
+    return _edit(change, seal)
+
+
+def _manifest_link(path):
+    """The manifest is a link to something outside the store. The target of a junction must be a
+    folder."""
+    outside = path.parents[2] / "outside"
+    if os.name == "nt":
+        outside.mkdir()
+        (path / fb.MANIFEST).unlink()
+        _link(outside, path / fb.MANIFEST)
+    else:
+        os.rename(path / fb.MANIFEST, outside)
+        os.symlink(outside, path / fb.MANIFEST)
 
 
 DAMAGE = {
+    "manifest is a link": (_manifest_link, "manifest.json is a link"),
+    "other image size": (
+        _set("images", 0, "size", value=S + 1, seal=False), "checksum of the manifest",
+    ),
+    "mark cleared by hand": (
+        _set("jlinkMayRun", value=False, seal=False), "checksum of the manifest",
+    ),
+    "no manifest checksum": (
+        _edit(lambda raw: raw.pop("manifestSha256"), seal=False), "has no 'manifestSha256'",
+    ),
     "old byte changed": (lambda p: (p / "80000000.bin").write_bytes(b"\xff" + OLD[1:]), "checksum"),
     "short sector file": (lambda p: (p / "80000000.bin").write_bytes(OLD[:-1]), "checksum"),
+    "long sector file": (lambda p: (p / "80000000.bin").write_bytes(OLD + b"\0"), "checksum"),
     "missing sector file": (lambda p: (p / "80004000.bin").unlink(), "cannot read"),
     "missing manifest": (lambda p: (p / fb.MANIFEST).unlink(), "cannot read"),
     "cut manifest": (lambda p: (p / fb.MANIFEST).write_bytes(b'{"formatVersion": 1'), "not valid"),
@@ -402,20 +454,95 @@ def test_a_store_that_cannot_be_listed_is_an_error_not_an_empty_store(store, mon
 def test_a_link_to_a_record_is_not_a_record(store, tmp_path):
     record = _save(tmp_path / "elsewhere")
     fb.prepare_store(store, 0)
-    try:
-        os.symlink(record.path, store / "link", target_is_directory=True)
-    except OSError as err:
-        pytest.skip(f"no symlinks here: {err}")
+    _link(record.path, store / "link")
     records, damaged = fb.read_store(store)
-    assert records == [] and "link" in damaged[0].reason
+    assert records == [] and "it is a link" in damaged[0].reason
+
+
+def test_a_dangling_link_is_reported(store, tmp_path):
+    fb.prepare_store(store, 0)
+    (tmp_path / "gone").mkdir()
+    _link(tmp_path / "gone", store / "link")
+    (tmp_path / "gone").rmdir()
+    records, damaged = fb.read_store(store)
+    assert records == [] and [d.reason for d in damaged] == ["it is a link, not a folder"]
+
+
+def test_a_record_that_another_tan_deletes_during_the_read_is_not_damaged(store, monkeypatch):
+    gone, stays = _save(store), _save(store, number=1)
+    real = fb.load_record
+
+    def load(path):
+        if path == gone.path:
+            shutil.rmtree(path)
+        return real(path)
+
+    monkeypatch.setattr(fb, "load_record", load)
+    assert fb.read_store(store) == ([stays], [])
+
+
+# ── a file that Windows holds for a moment ──────────────────────────────────
+
+
+def _busy(monkeypatch, owner, name, failures, windows=True):
+    """The first `failures` calls find the file in use."""
+    real, calls = getattr(owner, name), []
+
+    def call(*a, **kw):
+        calls.append(a)
+        if len(calls) <= failures:
+            raise PermissionError(errno.EACCES, "in use")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(fb, "_WINDOWS", windows)
+    monkeypatch.setattr(fb.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(owner, name, call)
+    return calls
+
+
+@pytest.mark.parametrize("failures", [1, 4])
+def test_a_record_is_not_damaged_because_another_process_changes_it(store, monkeypatch, failures):
+    record = _save(store)
+    _busy(monkeypatch, Path, "read_bytes", failures)
+    assert fb.read_store(store) == ([record], [])
+
+
+def test_a_busy_sector_file_is_read_again(store, monkeypatch):
+    record, real, failed = _save(store), Path.read_bytes, []
+
+    def read_bytes(path):
+        if path.suffix == ".bin" and path not in failed:
+            failed.append(path)
+            raise PermissionError(errno.EACCES, "in use")
+        return real(path)
+
+    monkeypatch.setattr(fb, "_WINDOWS", True)
+    monkeypatch.setattr(fb.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert fb.load_record(record.path) == record and len(failed) == 2
+
+
+def test_a_busy_file_does_not_stop_a_save_or_a_change(store, monkeypatch):
+    with monkeypatch.context() as patch:
+        _busy(patch, os, "rename", 4)
+        record = _save(store)
+    _busy(monkeypatch, fb, "atomic_write_bytes", 4)
+    assert fb.set_jlink_may_run(record, False).jlink_may_run is False
+
+
+@pytest.mark.parametrize("windows, tries", [(True, 5), (False, 1)])
+def test_a_file_that_stays_unreadable_is_damaged(store, monkeypatch, windows, tries):
+    _save(store)
+    calls = _busy(monkeypatch, Path, "read_bytes", 99, windows)
+    records, damaged = fb.read_store(store)
+    assert records == [] and "cannot read it" in damaged[0].reason and len(calls) == tries
 
 
 # ── the state, and what stays ───────────────────────────────────────────────
 
 
 def test_done_is_refused_while_jlink_may_still_run(store):
-    record = fb.set_jlink_may_run(_save(store), True)
-    assert fb.load_record(record.path).jlink_may_run is True
+    record = _save(store)
     with pytest.raises(fb.StoreError, match="J-Link may still run"):
         fb.mark_done(record)
     assert fb.load_record(record.path).state == fb.OPEN
@@ -424,14 +551,14 @@ def test_done_is_refused_while_jlink_may_still_run(store):
 
 
 def test_a_change_starts_from_the_disk_not_from_an_old_object(store):
-    old_object = _save(store)
+    old_object = _ended(store)
     fb.set_jlink_may_run(old_object, True)
     with pytest.raises(fb.StoreError, match="J-Link may still run"):
         fb.mark_done(old_object)
 
 
 def test_a_state_that_cannot_be_written_is_an_error(store, monkeypatch):
-    record = _save(store)
+    record = _ended(store)
     monkeypatch.setattr(fb, "atomic_write_bytes", _raise(OSError(errno.ENOSPC, "full")))
     with pytest.raises(fb.StoreError, match="cannot update"):
         fb.mark_done(record)
@@ -440,20 +567,28 @@ def test_a_state_that_cannot_be_written_is_an_error(store, monkeypatch):
 
 def test_the_last_ten_done_records_and_every_open_one_stay(store):
     still_open = [_save(store, number=n) for n in range(3)]
-    done = [fb.mark_done(_save(store, number=n)) for n in range(10, 23)]
+    done = [fb.mark_done(_ended(store, n)) for n in range(10, 23)]
     records, _ = fb.read_store(store)
     assert records == still_open + done[-10:]
 
 
+def test_a_done_record_with_the_jlink_mark_is_never_deleted(store, monkeypatch):
+    marked = fb.set_jlink_may_run(fb.mark_done(_ended(store)), True)
+    assert (marked.state, marked.jlink_may_run) == (fb.DONE, True)
+    monkeypatch.setattr(fb, "KEEP_DONE", 0)
+    fb.prune_done(store)
+    assert fb.read_store(store) == ([marked], [])
+
+
 def test_a_record_that_was_just_closed_stays_even_with_a_wrong_clock(store):
-    done = [fb.mark_done(_save(store, number=n)) for n in range(10, 20)]
-    early = fb.mark_done(_save(store, number=0))
+    done = [fb.mark_done(_ended(store, n)) for n in range(10, 20)]
+    early = fb.mark_done(_ended(store, 0))
     records, _ = fb.read_store(store)
     assert records == [early, *done[1:]]
 
 
 def test_a_failed_clean_up_does_not_undo_done(store, monkeypatch):
-    record = _save(store)
+    record = _ended(store)
     monkeypatch.setattr(fb, "prune_done", _raise(fb.StoreError("no")))
     assert fb.mark_done(record).state == fb.DONE
 
@@ -498,9 +633,20 @@ def test_an_error_of_the_caller_passes_through_and_frees_the_lock(store):
     assert fb.read_store(store) == ([], [])  # the lock folder is not a record
 
 
-def test_a_probe_without_identity_cannot_be_locked(store):
-    with pytest.raises(fb.StoreError, match="no serial number"), fb.probe_lock(store, None, " "):
-        pass
+@pytest.mark.parametrize(
+    "first, second, free",
+    [
+        ((None, None), ("", " "), False),  # two runs that do not name their probe
+        ((None, None), ("1", None), True),
+        (("001050295470", None), ("1050295470", None), False),
+        (("0012", "3-4"), (" 12 ", "3-4 "), False),
+        (("0012", "3-4"), ("0012", "3-5"), True),
+        (("1", None), (None, "1"), True),
+    ],
+)
+def test_which_runs_share_a_lock(store, first, second, free):
+    with fb.probe_lock(store, *first) as one, fb.probe_lock(store, *second) as two:
+        assert (one, two) == (True, free)
 
 
 def test_a_lock_that_cannot_be_opened_is_a_clear_error(tmp_path):

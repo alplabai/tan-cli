@@ -138,8 +138,8 @@ def build_sector_image(region: Region, data: bytes, old: Mapping[int, bytes]) ->
             raise SectorPadError(f"the old bytes of the sector at {hex_addr(base)} are missing")
         if len(sector) != SECTOR_BYTES:
             raise SectorPadError(
-                f"the old bytes of the sector at {hex_addr(base)} are incomplete: "
-                f"{len(sector)} of {SECTOR_BYTES}"
+                f"the old bytes of the sector at {hex_addr(base)} have the wrong length: "
+                f"{len(sector)} instead of {SECTOR_BYTES}"
             )
         out[base - lo : base - lo + SECTOR_BYTES] = sector
     out[region.address - lo : region.end - lo] = data
