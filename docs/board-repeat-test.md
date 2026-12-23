@@ -3,7 +3,8 @@
 
 `python/scripts/board_repeat_test.py` runs `tan` many times against one real board and says
 whether connecting and flashing are reliable. Run it on **Linux and on Windows**. It does not run
-on macOS, where it is untested.
+on macOS, where it is untested. A pass on both is [required before every tan
+release](release-contract.md#the-board-repeat-test-must-pass-before-every-tan-tag).
 
 | Stage | Command | Runs | Writes |
 |---|---|---|---|
