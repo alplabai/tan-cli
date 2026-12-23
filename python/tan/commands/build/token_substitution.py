@@ -345,10 +345,10 @@ def _refuse_legacy_plan(
     if field is not None:
         raise TokenSubstitutionError(
             "build.plan-literal-build-root",
-            f"This build plan comes from an older alp-sdk and no board.yaml was found, so tan "
-            f"cannot tell whether the path in plan field `{field}` fits the build root "
-            f"`{base_dir}`, and nothing was built. Name the project with `--project` or `--board-yaml`, or build without "
-            f"`--build-root`.",
+            f"This build plan comes from an older alp-sdk and tan found no project for "
+            f"this plan, so tan cannot tell whether the path in plan field `{field}` fits the "
+            f"build root `{base_dir}`, and nothing was built. Build in the project: name it "
+            f"with `--project` or `--board-yaml`, and leave out `--build-root`.",
         )
 
 

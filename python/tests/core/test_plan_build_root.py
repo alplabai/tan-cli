@@ -133,3 +133,16 @@ def test_an_older_plan_built_into_the_project_itself_names_its_build_root(build_
     assert literal_build_root_field(old, "/p") == "buildRoot"
     new = _plan(["-DA=${BUILD_ROOT}/m/alp.conf"], build_root=build_root)
     assert literal_build_root_field(new, "/p") is None
+
+
+@pytest.mark.parametrize("arg", [
+    "-DA=C:/Users/My Name/proj/build/m/alp.conf", "-DA=/home/u/My Work/proj/build/a",
+    "-DA=C:/w/a,b/proj/build/a", "-DA=C:\\w\\proj\\build", "/proj/build",
+])
+def test_any_absolute_build_path_counts_when_the_project_is_unknown(arg):
+    assert literal_build_root_field(_legacy(arg)) == "slices[0].command.args[0]"
+
+
+@pytest.mark.parametrize("arg", ["-DA=build/m/alp.conf", "-DA=../x/build/a", "-DA=/w/build-x/a"])
+def test_a_relative_or_other_path_does_not_when_the_project_is_unknown(arg):
+    assert literal_build_root_field(_legacy(arg)) is None

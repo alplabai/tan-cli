@@ -68,7 +68,8 @@ def literal_build_root_field(plan: BuildPlan, *project_roots: str) -> str | None
     path there is the user's own (a `-D` value, a `.conf` line). A plan without
     `planPathMode` has no tokens, so it is `<root>/<buildRoot>` for any of
     `project_roots`, without case for a Windows root. With no `project_roots`
-    (the project is unknown) any absolute path to a `<buildRoot>` counts.
+    (the project is unknown) an absolute path with `<buildRoot>` anywhere after
+    its start counts, so a space or comma in it does not matter.
 
     `buildRoot` itself is named when a plan without `${BUILD_ROOT}` builds into
     the project directory: its build paths look like source paths."""
@@ -88,7 +89,7 @@ def literal_build_root_field(plan: BuildPlan, *project_roots: str) -> str | None
             if root.startswith("/") or PureWindowsPath(root).drive
         ]
         if not project_roots:
-            patterns = [re.compile(start + r"(?:[A-Za-z]:)?/[^;,\"'>\s]*?" + end)]
+            patterns = [re.compile(start + r"(?:[A-Za-z]:)?/.*?" + end)]
     for field, value in substituted_sites(plan):
         text = value.replace("\\", "/")
         if field.startswith("slices[") and any(p.search(text) for p in patterns):

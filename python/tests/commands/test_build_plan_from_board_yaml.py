@@ -210,6 +210,6 @@ def test_an_untokened_plan_without_a_project_is_refused_only_with_a_moved_root(t
             "--sdk-root", str(sdk), "--project", str(elsewhere), "--format", "json"]
     env = _invoke([*argv, "--build-root", str(tmp_path / "out")])
     assert codes(env) == ["build.plan-literal-build-root"], env["issues"]
-    assert "no board.yaml was found" in env["issues"][0]["message"]
+    assert "tan found no project for this plan" in env["issues"][0]["message"]
     assert not (tmp_path / "out" / "build").exists()
     assert _invoke(argv)["ok"] is True
