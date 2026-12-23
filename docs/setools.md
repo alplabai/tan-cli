@@ -120,7 +120,9 @@ opened to `any_master`, HFXO trims and `SE_BOOT_INFO`; a CPU-only Zephyr app
 boots without it (proven), bus masters writing to SRAM0 are not.
 
 The whole-ATOC acknowledgement (`--atoc-unqueryable`) names the entries the new
-ATOC carries (`This ATOC names: DEVICE, m55_he.`). Flow D cannot enumerate what
+ATOC carries (`This ATOC names: DEVICE, m55_he.`). For a package that you supply
+(`flash_args.atoc`), tan reads the names from the file (`DEVICE, ALP-HE`); if it
+cannot read them, it says so and names none. Flow D cannot enumerate what
 is resident, so the resident entries that will not be rewritten are listed only
 when you supply them as `flash_args.resident_atoc_entries: [DEVICE, ALP-HE, ...]`
 (read them off the SE-UART first with `maintenance -opt gettoc`); otherwise the

@@ -36,6 +36,15 @@ def test_opting_out_of_the_device_entry_says_the_resident_one_is_deleted():
     assert "resident DEVICE entry" in text and "is deleted" in text
 
 
+@pytest.mark.parametrize("writes", [None, ("DEVICE", "ALP-HE")])
+def test_a_slice_that_is_not_flashed_can_be_in_a_supplied_package(writes):
+    """tan-cli#1712: its name there can differ from the slice id."""
+    text = replacement_detail(
+        writes, None, device_config=True, left_out=("m55_hp",), supplied=True)
+    assert "(m55_hp) are not flashed in this run: a slice that the package does not name" in text
+    assert "NOT named" not in text
+
+
 def test_resident_entries_reads_a_list_and_refuses_a_malformed_one():
     assert resident_entries({}) is None
     assert resident_entries(None) is None

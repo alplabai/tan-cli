@@ -2004,14 +2004,13 @@ _MANIFEST_ACKNOWLEDGED_FLOW_D_ARGS = (
 
 
 def _is_the_atoc_refusal(message: str) -> bool:
-    """The pinned tan-cli#1252 refusal text, followed by tan-cli#1322's
-    specifics: the entries the new ATOC names (DEVICE first) and that the
-    resident table is unknown to Flow D."""
+    """The pinned tan-cli#1252 refusal text, followed by the specifics. The supplied package of
+    these tests is one zero byte, so tan names no program of it (tan-cli#1712)."""
     detail = message[len(_ATOC_REPLACEMENT_REFUSAL):]
     return (
         message.startswith(_ATOC_REPLACEMENT_REFUSAL)
-        and " This ATOC names: DEVICE, " in detail
-        and "The resident table is UNKNOWN" in detail
+        and "tan could not read which programs the supplied ATOC names" in detail
+        and "This ATOC names" not in detail
     )
 
 

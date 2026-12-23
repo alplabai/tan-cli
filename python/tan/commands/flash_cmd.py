@@ -101,6 +101,7 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 
 import typer
 
+from tan.commands import flash_package_names as package_names
 from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
 from tan.core.block_busy import HostFs, unused_device_refusal
 from tan.core.mram_link import CODE_NOT_MRAM_LINKED
@@ -215,11 +216,7 @@ from tan.core.setools import (
     sign_slot0,
     unresolved_message,
 )
-from tan.core.atoc_replacement import (
-    replacement_detail,
-    resident_entries,
-    written_entries,
-)
+from tan.core.atoc_replacement import resident_entries, written_entries
 from tan.core.jlink_binary import (
     ENV_OVERRIDE as JLINK_ENV,
     explicit_jdk_refusal,
@@ -3457,12 +3454,7 @@ def _flash_entry_body(
                 if not atoc_replacement_acknowledged(flash_args, ctx.atoc_unqueryable):
                     refusal = (
                         f"{atoc_replacement_refusal(method, entry_id)} "
-                        + replacement_detail(
-                            written_entries(entry_id, *co_ids, device_config=not ctx.no_device_config),
-                            resident_entries(flash_args),
-                            device_config=not ctx.no_device_config,
-                            left_out=ctx.left_out_slices,
-                        )
+                        + package_names.detail(ctx, flash_args, report, entry_id, co_ids)
                     )
                     lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                     lines.append(f"  FAIL: {refusal}")
@@ -3526,9 +3518,11 @@ def _flash_entry_body(
                 )
             from tan.commands import flash_placement
 
-            flash_placement.check(ctx, entry_id, flash_args, flow_d_writes, {
-                e["name"] for e in report.get("atoc", {}).get("entries", ())
-            } or written_entries(entry_id, *co_ids, device_config=not ctx.no_device_config))
+            device_config = not ctx.no_device_config
+            flash_placement.check(
+                ctx, entry_id, flash_args, flow_d_writes,
+                package_names.names(flash_args, report, entry_id, co_ids, device_config)
+                or written_entries(entry_id, *co_ids, device_config=device_config))
         except FlashPlanError as err:
             msg = str(err)
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
@@ -3585,16 +3579,9 @@ def _flash_entry_body(
         # replacement is exactly the silence this issue is about.
         atoc_note = ""
         if method == FLOW_D_METHOD:
-            signed_names = tuple(e["name"] for e in report.get("atoc", {}).get("entries", ()))
             atoc_note = (
                 f" {ATOC_REPLACEMENT_PREVIEW_NOTE} "
-                + replacement_detail(
-                    signed_names
-                    or written_entries(entry_id, *co_ids, device_config=not ctx.no_device_config),
-                    resident_entries(flash_args),
-                    device_config=not ctx.no_device_config,
-                    left_out=ctx.left_out_slices,
-                )
+                + package_names.detail(ctx, flash_args, report, entry_id, co_ids)
             )
         signed = f"{setools_note}; " if setools_note else ""
         if ctx.dry_run:
