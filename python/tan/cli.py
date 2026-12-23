@@ -598,9 +598,11 @@ def _version_callback(ctx: typer.Context, value: bool) -> bool:
         # `--version`: Rust routes clap's version output through
         # `emit_parse_error` (main.rs), giving exit 0, no `issues`, and the
         # rendered line as `data.message`. A development build adds `data.commit`.
-        from tan.core.doctor_stale import development_commit  # noqa: PLC0415
+        commit = None
+        if ".dev" in TAN_VERSION:
+            from tan.core.doctor_stale import development_commit  # noqa: PLC0415
 
-        commit = development_commit(TAN_VERSION)
+            commit = development_commit(TAN_VERSION)
         emit(
             Envelope(
                 "cli",

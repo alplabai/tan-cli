@@ -201,16 +201,19 @@ def checkout_commit(root: Path) -> str | None:
         return None
 
 
-def development_commit(version: str, root: Path | None = None) -> str | None:
+def development_commit(version: str, module: str = __file__) -> str | None:
     """The commit of a running development build (tan-cli#1735); `None` for a release, or when
-    it cannot be learned. Cannot raise and starts no program."""
+    it cannot be learned. Only a tan checkout counts, never another repository that holds a copy
+    of tan. Cannot raise and starts no program."""
     if ".dev" not in version:
         return None
     try:
+        above = Path(module).resolve().parents  # <root>/python/tan/core/<this file>
+        if len(above) > 3 and [p.name for p in above[:3]] == ["core", "tan", "python"]:
+            if (above[2] / "pyproject.toml").is_file():
+                return checkout_commit(above[3])
         origin = read_install_origin(installed_direct_url_text())
     except Exception:  # noqa: BLE001 -- the version output must never traceback
-        origin = None
-    if origin is not None and origin.kind == "vcs":
-        commit = origin.commit or ""
-        return commit if _SHA_RE.match(commit) else None
-    return checkout_commit(root or Path(__file__).resolve().parents[3])
+        return None
+    commit = origin.commit if origin is not None and origin.kind == "vcs" else None
+    return commit if commit and _SHA_RE.match(commit) else None

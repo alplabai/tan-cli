@@ -2,6 +2,8 @@
 """`tan doctor`'s stale-install verdict (`tan.core.doctor_stale`)."""
 import json
 
+import pytest
+
 from tan.commands import doctor_cmd
 from tan.core import doctor_stale as ds
 
@@ -94,16 +96,38 @@ def _checkout(tmp_path, head):
     return git
 
 
+def _module(parent):
+    core = parent / "tan" / "core"
+    core.mkdir(parents=True)
+    return str(core / "doctor_stale.py")
+
+
+def _direct_url(commit):
+    return json.dumps({"url": "https://github.com/alplabai/tan-cli.git",
+                       "vcs_info": {"vcs": "git", "commit_id": commit}})
+
+
 def test_two_commits_of_a_development_build_can_be_told_apart(tmp_path, monkeypatch):
     """tan-cli#1735."""
-    monkeypatch.setattr(ds, "installed_direct_url_text", lambda: None)
+    # An older install from git in the same environment is not the running code.
+    monkeypatch.setattr(ds, "installed_direct_url_text", lambda: _direct_url("c" * 40))
     git = _checkout(tmp_path, "ref: refs/heads/fix/x")
+    module = _module(tmp_path / "python")
+    (tmp_path / "python" / "pyproject.toml").write_text("", encoding="utf-8")
     branch = git / "refs" / "heads" / "fix" / "x"
     branch.parent.mkdir(parents=True)
     for sha in (SHA_A, SHA_B):
         branch.write_text(sha + "\n", encoding="utf-8")
-        assert ds.development_commit("0.9.0-rc5.dev0", tmp_path) == sha
-    assert ds.development_commit("0.9.0-rc5", tmp_path) is None  # a release shows no commit
+        assert ds.development_commit("0.9.0-rc5.dev0", module) == sha
+    assert ds.development_commit("0.9.0-rc5", module) is None  # a release shows no commit
+
+
+@pytest.mark.parametrize("folder", ["vendor", "python", ".venv/Lib/site-packages"])
+def test_the_commit_of_another_repository_is_never_shown(tmp_path, monkeypatch, folder):
+    monkeypatch.setattr(ds, "installed_direct_url_text", lambda: None)
+    _checkout(tmp_path, SHA_A)
+    assert ds.development_commit("0.9.0-rc5.dev0", _module(tmp_path / folder)) is None
+    assert ds.development_commit("0.9.0-rc5.dev0", "/doctor_stale.py") is None
 
 
 def test_the_commit_of_a_detached_a_packed_and_a_worktree_checkout(tmp_path):
@@ -129,11 +153,9 @@ def test_no_commit_is_not_an_error(tmp_path):
     assert ds.checkout_commit(tmp_path / "gone") is None
 
 
-def test_an_install_from_git_names_the_commit_it_was_built_from(monkeypatch):
-    monkeypatch.setattr(ds, "installed_direct_url_text", lambda: json.dumps(
-        {"url": "https://github.com/alplabai/tan-cli.git",
-         "vcs_info": {"vcs": "git", "commit_id": SHA_A}}))
-    assert ds.development_commit("0.9.0-rc5.dev0") == SHA_A
+def test_an_install_from_git_names_the_commit_it_was_built_from(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "installed_direct_url_text", lambda: _direct_url(SHA_A))
+    assert ds.development_commit("0.9.0-rc5.dev0", _module(tmp_path / "site-packages")) == SHA_A
 
 
 def test_doctor_shows_the_commit_of_a_development_build(monkeypatch):
