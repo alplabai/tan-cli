@@ -415,6 +415,16 @@ def test_a_flash_that_changes_nothing_proves_nothing(tmp_path):
     assert result == "failed" and "changed nothing" in reason
 
 
+@pytest.mark.parametrize("code, result, reason", [
+    ("flash.program-crashed", "failed", "the program crashed after the flash"),
+    ("flash.sector-size-unmeasured", "ok", "")])
+def test_a_crash_after_a_good_flash_fails_the_run(tmp_path, code, result, reason):
+    """The programs of this test are known to be good."""
+    envelope, image, _held = _flash_case(tmp_path)
+    envelope["issues"] = [{"code": code, "severity": "warning", "message": "m"}]
+    assert brt.judge("flash", 0, envelope, image, {})[:2] == (result, reason)
+
+
 def test_a_missing_image_file_is_accepted_only_for_the_boot_list_that_tan_signs(tmp_path):
     envelope, image, held = _flash_case(tmp_path)
     (tmp_path / "app.bin").unlink()

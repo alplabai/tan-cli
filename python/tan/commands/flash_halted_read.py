@@ -8,9 +8,8 @@ lockup can give wrong data then. Measured on the M55-HE of an E1M-AEN803 with J-
 before, between and after it were right. `h` works in lockup and does not reset. So a difference is
 only real when a halted read shows it too.
 
-A program that locks up right after every reset cannot always be halted (DHCSR changes between
-0x03190001 and 0x03110001), but often enough. So when only the halt failed, tan tries that read again.
-It writes nothing."""
+When only the halt failed, tan tries that read again (`flash_read_session.HALT_TRIES`). It writes
+nothing."""
 from __future__ import annotations
 
 import os
@@ -37,8 +36,6 @@ Failure = tuple[str, str]
 #: and J-Link could not halt the core, and `leftHalted`.
 Once = Callable[[bool, dict[str, Any]], Failure | None]
 _FACTS = ("dhcsr", "halted", "haltFailed", "leftHalted")
-#: The halted read, in total. Each one is a new session.
-HALT_TRIES = 3
 
 
 def session_facts(transcript: str, asked: bool, done: bool) -> dict[str, Any]:
@@ -54,13 +51,13 @@ def session_facts(transcript: str, asked: bool, done: bool) -> dict[str, Any]:
 def _why_again(failure: Failure | None, out: dict[str, Any]) -> str | None:
     if any(v != dhcsr.NO_ANSWER and v & dhcsr.S_LOCKUP for v in out.get("dhcsr", ())):
         return "lockup"
-    if failure is not None:
-        return "difference" if failure[0] == MISMATCH else None
+    if failure is not None and failure[0] == MISMATCH:
+        return "difference"
     return "difference" if out.get("readback", {}).get("beside") else None
 
 
 def _where(readback: dict[str, Any]) -> list[str]:
-    """Where a read found other data. A short read is none."""
+    """Where a read found other data. Of a short read, only the bytes that arrived can be that."""
     return [
         *fc._other_data_at(readback.get("regions", [])),
         *(d["first"] for d in readback.get("beside", {}).values())]
@@ -75,12 +72,10 @@ def _read_halted(
     while True:
         out: dict[str, Any] = {}
         reads.append((once(True, out), out))
-        if not out.get("haltFailed") or ctx.stopped_by or len(reads) == HALT_TRIES:
+        if not out.get("haltFailed") or ctx.stopped_by or len(reads) == read_session.HALT_TRIES:
             return reads
-        jlink.setdefault("sessionRetries", []).append({
-            "session": read_session.READ_BACK, "exitStatus": None,
-            "reason": read_session.NO_HALT,
-            "transcript": out.get("readbackSession", {}).get("transcriptPath")})
+        read_session.halt_again(
+            jlink, read_session.READ_BACK, out.get("readbackSession", {}).get("transcriptPath"))
 
 
 def read_board(
@@ -118,7 +113,8 @@ def read_board(
     if where and second.get("haltFailed"):
         reason = read_session.NO_HALT
         message = messages.halt_impossible(
-            where, kept, len(reads) - 1, running.locked_up(sessions) is not None,
+            where, kept, len(reads) - 1,
+            jlink.get("coreState") == "locked-up" or running.locked_up(sessions) is not None,
             second["leftHalted"])
     elif where:
         message = messages.difference_unconfirmed(
@@ -167,7 +163,7 @@ def read_regions(
         if not done:
             return failed(write_guard.no_end(read, "read-back"), messages.readback_unfinished())
         if not read.success and not block["halted"]:
-            tail = fc._capture_tail(read)
+            tail = read_session.tail(read)
             if read_session.crashed(read):
                 return failed("J-Link crashed two times",
                               messages.new_session_unreadable(False, True))
