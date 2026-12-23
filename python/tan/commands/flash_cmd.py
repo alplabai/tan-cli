@@ -5608,7 +5608,7 @@ def flash(
         "never read). Only an HE access port proceeds. HP evidence refuses "
         "(flash.ram-core-mismatch) and a contradiction on an HE attach refuses "
         "(flash.ram-core-unconfirmed), and --assume-he NEVER overrides either. It overrides "
-        "only a missing or unplaceable access port / an unreadable check, AT YOUR OWN RISK -- "
+        "only a missing or unplaceable access port, never a failed check, AT YOUR OWN RISK -- "
         "a generic Cortex-M55 attach picks whichever M55 access port it finds and the bench "
         "has seen HE 6 of 6 times, which is not proof.",
     ),

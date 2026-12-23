@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from tan.core.ram_load_check import load_problem, target_state
-from tan.core.ram_start import read_start, start_problem
+from tan.core.ram_start import Start, read_start, start_problem
 from tests.core.ram_start_transcripts import HALTED, RUNNING, with_checks
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts"
@@ -61,8 +61,29 @@ def test_a_refusal_of_setpc_with_new_words_is_no_success(version):
         "J-Link said: The core state changed.")
     out = good(version, pc=None).replace(SETPC, SETPC + NEW_WORDS)
     assert start_problem(out) == (
-        "the start is not proven: after `setpc` J-Link printed `The core state changed.`, which "
-        "tan does not know, and the PC could not be read")
+        "the start is not proven: the PC could not be read after `setpc`. J-Link said: The core "
+        "state changed.")
+
+
+@VERSIONS
+@pytest.mark.parametrize("gone,why", [
+    ({"pc": None}, "the PC could not be read after `setpc`"),
+    ({"halted": None}, "DHCSR could not be read before `go`"),
+    ({"after": None}, "DHCSR could not be read after `go`"),
+])
+def test_a_check_without_its_value_is_no_proof(version, gone, why):
+    """A core that never halted looks the same as one that runs after `go`."""
+    out = good(version, **gone)
+    assert read_start(out) == Start(f"the start is not proven: {why}")
+    assert load_problem(out, IMAGE) is not None
+
+
+@VERSIONS
+def test_a_checked_session_that_ends_after_go_is_no_proof(version):
+    head, go, tail = good(version).partition(GO)
+    out = head + go + tail.partition("J-Link>mem32")[0]
+    assert start_problem(out) == (
+        "the start is not proven: the core was not read after `go`")
 
 
 @VERSIONS
@@ -73,9 +94,11 @@ def test_a_wrong_pc_without_any_words_is_no_success(version):
 @VERSIONS
 @pytest.mark.parametrize("halted,after,why", [
     (HALTED, HALTED, "the core is still halted after `go` (DHCSR = 0x00130003)"),
-    (HALTED, HALTED | S_RESET_ST, "the core is still halted after `go` (DHCSR = 0x02130003)"),
+    (HALTED, HALTED | S_RESET_ST, "the core was reset after `go` (DHCSR = 0x02130003)"),
+    (HALTED, 0x02110001, "the core was reset after `go` (DHCSR = 0x02110001)"),
+    (HALTED, 0x02190001, "the core was reset after `go` (DHCSR = 0x02190001)"),
     # sticky bits from before the halt: nothing cleared them, so they prove nothing
-    (None, HALTED | S_RETIRE_ST, "the core is still halted after `go` (DHCSR = 0x01130003)"),
+    (None, HALTED | S_RETIRE_ST, "DHCSR could not be read before `go`"),
     (HALTED, None, "DHCSR could not be read after `go`"),
     (RUNNING, RUNNING, "the core was not halted before `go` (DHCSR = 0x05110001)"),
 ])
@@ -99,21 +122,24 @@ def test_without_the_checks_an_unknown_line_after_go_is_no_proof(version):
 @pytest.mark.parametrize("words", [
     "ERROR: no", "Unknown command.", "Failed to start CPU.", "CPU could not be started", "NOT OK",
     "OK (returned: -1)", "Invalid argument"])
-def test_a_known_refusal_fails_whatever_the_values_say(version, words):
-    for at, name in ((SETPC, "setpc"), (GO, "go")):
-        out = good(version).replace(at, f"{at}{words}\n")
-        assert start_problem(out) == f"{name} was rejected: {words}"
+def test_a_known_refusal_fails_unless_the_values_prove_the_start(version, words):
+    """After `go` the values beat the words, so that a harmless new line is no refusal."""
+    out = good(version).replace(SETPC, f"{SETPC}{words}\n")
+    assert start_problem(out) == f"setpc was rejected: {words}"
+    out = good(version, after=HALTED).replace(GO, f"{GO}{words}\n")
+    assert start_problem(out) == f"go was rejected: {words}"
+    out = good(version).replace(GO, f"{GO}{words}\n")
+    assert read_start(out) == Start(None, "running", words) and load_problem(out, IMAGE) is None
 
 
 @VERSIONS
 @pytest.mark.parametrize("after,core,state", [
     (HALTED | S_RETIRE_ST, "halted", "started, then halted"),
     (HALTED | S_RESTART_ST, "halted", "started, then halted"),
-    (RUNNING | S_RESET_ST, "reset", "started, then the core was reset"),
     (RUNNING | S_LOCKUP, "locked-up", "started, then the core locked up"),
 ])
 def test_a_program_that_stops_right_after_the_start_was_started(version, after, core, state):
-    """A program may halt or reset itself: that is no refusal of `go`."""
+    """That is no refusal of `go`."""
     out = good(version, after=after)
     assert (read_start(out).problem, read_start(out).core) == (None, core)
     assert load_problem(out, IMAGE) is None
@@ -161,6 +187,12 @@ def test_a_recorded_breakpoint_at_the_entry_is_started_then_halted():
     out = recorded("ram-start-halted").replace("J-Link>Sleep 200\nSleep(200 ms)\n", "")
     assert "E000EDF0 = 04130003" in out
     assert (read_start(out).problem, read_start(out).core) == (None, "halted")
+
+
+def test_a_recorded_lock_up_is_seen():
+    out = recorded("ram-start-locked-up")
+    assert "E000EDF0 = 05190001" in out
+    assert (read_start(out).problem, read_start(out).core) == (None, "locked-up")
 
 
 def test_a_recorded_refusal_of_setpc_is_named():

@@ -287,8 +287,9 @@ was measured, not theoretical: a real AEN MRAM write through `tan flash` on
 there was none — on a bench where one J-Link serial is cloned across two
 probes.
 
-`tan flash --ram` raises it only when tan cannot tell that the board is of the E1M-AEN family;
-for that family it expects the known SW-DP ID `0x4C013477` by itself (tan-cli#1693).
+`tan flash --ram` does not raise it for a board with an Alif Ensemble E8: for this part tan expects
+the known SW-DP ID `0x4C013477` by itself (tan-cli#1693). The ID was measured on the E8 only, so for
+every other part tan reads the ID, compares it with nothing and gives this warning.
 
 What each other path emits:
 
@@ -565,8 +566,9 @@ no halt, no write) and decides from two independent facts:
 Only an HE access port proceeds, and an HE access port whose local ITCM does not equal the
 HE window is a conflict that refuses. An HP access port refuses with
 `flash.ram-core-mismatch`; no placeable access port, or an unreadable check, refuses with
-`flash.ram-core-unconfirmed`. `--assume-he` overrides only that last, evidence-missing case
-(never HP evidence, never a conflict), at your own risk. After the load, the load session's
+`flash.ram-core-unconfirmed`. `--assume-he` overrides only the case that the check ended well and just
+the evidence is missing (never HP evidence, never a conflict), at your own risk. A check whose J-Link
+session failed loads nothing, with or without `--assume-he`. After the load, the load session's
 own Core-found AP is compared with the check's: a different AP, or HP, fails the entry with
 `flash.ram-core-mismatch` and reports both (`jlink.attachedCore`, `jlink.attachedCoreAtLoad`).
 
@@ -658,17 +660,23 @@ be set. The read is directly after `go`: a core that locks up later is still rep
 `S_RETIRE_ST` (bit 24), `S_RESET_ST` (bit 25) and `S_RESTART_ST` (bit 26) are sticky and cleared
 by a read, so after the read before `go` they describe this start only.
 
-* A line that tan does not know is ignored when the values prove the start. Without a value for
-  the PC, or without the DHCSR reads, it means that the start is not proven.
-* A refusal in known words (`error`, `unknown`, `invalid`, `failed`, `could not` and similar) fails
-  the run whatever the values say.
-* `ram.coreAfterStart` has what the core did right after the start: `running`, `halted`, `reset`
-  or `locked-up`. A program may halt or reset itself, so the last three are not a failed load; tan
-  warns with `flash.ram-stopped-after-start` and still reads the console.
-* A core that is still halted and shows no sign that it ran fails the run with `flash.ram-failed`.
+* When one of the three values cannot be read, the start is not proven and the run fails with
+  `flash.ram-failed`: a core that never halted looks the same as one that runs after `go`.
+* When all three values prove the start, a line that tan does not know changes nothing. One after `go` is
+  told in the message and in `ram.unknownAfterGo`.
+* A refusal of `setpc` in known words (`error`, `unknown`, `invalid`, `failed`, `could not` and similar)
+  fails the run whatever the values say.
+* `ram.coreAfterStart` has what the core did right after a proven start: `running`, `halted` or `locked-up`.
+  * `halted`: the image is not running. A program may halt itself, for example at a breakpoint, so tan
+    only warns with `flash.ram-stopped-after-start` and still reads the console.
+  * `locked-up`: the run fails with `flash.ram-failed`, although `ram.loaded` and `ram.started` are true.
+    With `--ram-console` the text is still read, without a `result`.
+  * In both cases the text in the RAM console can be from the previous image.
+* A core that was reset after `go`, or that is still halted and shows no sign that it ran, fails the run with
+  `flash.ram-failed`: the start is not proven.
 
 These reads were not part of the hardware test above. They were recorded with J-Link V10.16 on an
-E1M-AEN803, for a good start and for a breakpoint at the entry.
+E1M-AEN803, for a good start, for a breakpoint at the entry and for a core that locks up.
 
 ### A failed connect still resets the board (tan-cli#1661)
 
@@ -1003,8 +1011,9 @@ that the probe's firmware is protected. The command goes on and its exit code st
 * `cause`: `null`, or why the last session failed: `no-probe`, `several-probes`, `probe-lost` (it
   was there, and USB or J-Link does not list it any more), `probe-not-opened` (it is there, but J-Link
   could not open it), `probe-changed`, `probe-busy`, `no-target-power` (the target voltage is below
-  1.0 V), `chip-not-answering` (the read of the SW-DP ID gave none: no board, a board that is switched
-  off, or the debug cable), `core-unreachable` (also when `identify --attach` ended well but shows no core),
+  1.0 V), `chip-not-answering` (J-Link shows that the read of the SW-DP ID failed: no board, a board that
+  is switched off, or the debug cable; when tan just finds no ID in the output it is `null`),
+  `core-unreachable` (also when `identify --attach` ended well but shows no core),
   `wrong-chip`, `not-identified` (writes only), `jlink-crashed`, `timed-out`,
   `firmware-block-failed`, `jlink-not-started`, `jlink-not-stopped` or `jlink-missing`. When tan does
   not know the reason it is `null`, for example for a probe on USB that J-Link does not list.

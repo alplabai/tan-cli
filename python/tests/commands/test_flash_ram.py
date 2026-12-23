@@ -718,7 +718,8 @@ def test_a_transcript_that_does_not_prove_the_load_is_refused():
     # A rejected setpc / go.
     bad_setpc = clean.replace("J-Link>setpc 0x100\n", "J-Link>setpc 0x100\nERROR: no\n")
     assert "setpc was rejected" in ram_start.check_session(bad_setpc, loadbin=True)
-    bad_go = clean.replace("J-Link>go\n", "J-Link>go\nCPU could not be started\n")
+    bad_go = clean.replace("J-Link>go\n", "J-Link>go\nCPU could not be started\n").replace(
+        "E000EDF0 = 05110001", "E000EDF0 = 00130003")
     assert "go was rejected" in ram_start.check_session(bad_go, loadbin=True)
     # The read session needs no echoes.
     assert ram_start.check_session("Script processing completed.\n", loadbin=False) is None
@@ -839,27 +840,37 @@ def test_an_he_ap_contradicted_by_the_itcm_is_a_conflict_that_assume_he_cannot_o
         assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]
 
 
-@pytest.mark.parametrize(
-    ("label", "out", "verdict"),
-    [
-        ("unplaceable-ap", core_check_out(ap_addr="0x00400000"), "unidentified"),
-        ("failed-session", "Cannot connect to target.\nScript processing completed.\n", "unreadable"),
-    ],
-)
-def test_missing_evidence_refuses_unless_assume_he(tmp_path, monkeypatch, label, out, verdict):
+def test_missing_evidence_refuses_unless_assume_he(tmp_path, monkeypatch):
+    out = core_check_out(ap_addr="0x00400000")
     jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out)
-    assert rc == 1 and _codes(issues) == ["flash.ram-core-unconfirmed"], label
+    assert rc == 1 and _codes(issues) == ["flash.ram-core-unconfirmed"]
     assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]
     entry = data["entries"][0]
-    assert entry["ram"]["coreCheck"]["verdict"] == verdict
+    assert entry["ram"]["coreCheck"]["verdict"] == "unidentified"
     assert "--assume-he" in entry["message"]
     same_ap_load = CLEAN_LOAD.replace("APAddr 0x00300000", "APAddr 0x00400000")  # same AP as the check
     jl, (rc, data, issues, _l, _s) = _check_run(
         tmp_path, monkeypatch, out, load_out=same_ap_load, assume_he=True
     )
-    assert rc == 0, (label, data, issues)
+    assert rc == 0, (data, issues)
     assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check", "load"]
     assert data["entries"][0]["ram"]["coreCheck"]["assumed"] is True
+
+
+@pytest.mark.parametrize("out", [
+    "Cannot connect to target.\nScript processing completed.\n",
+    "Could not find core in Coresight setup\nScript processing completed.\n",
+    core_check_out().replace("Script processing completed.", ""),  # cut
+    # the access port says HE, but J-Link refused to protect the probe's firmware
+    "J-Link>exec DisableAutoUpdateFW\nERROR: Command not found.\n" + core_check_out(),
+])
+@pytest.mark.parametrize("assume_he", [False, True])
+def test_a_core_check_that_failed_loads_nothing(tmp_path, monkeypatch, out, assume_he):
+    """--assume-he covers missing evidence of a session that ended well, not a failed one."""
+    jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out, assume_he=assume_he)
+    assert rc == 1 and _codes(issues) == ["flash.ram-core-unconfirmed"]
+    assert jl.order[-1] == "check" and "load" not in jl.order
+    assert "--assume-he overrides this" not in data["entries"][0]["message"]
 
 
 def test_a_load_session_that_attached_elsewhere_fails_loudly(tmp_path, monkeypatch):
@@ -1686,12 +1697,14 @@ _GO_CUT = CLEAN_LOAD.partition("J-Link>go\n")[0] + "J-Link>go\n"
 
 @pytest.mark.parametrize("stdout,started", [
     (_GO_CUT, False),
-    (_GO_CUT + "Memory map 'after startup completion point' is active\n", True),
-    (_GO_CUT + "J-Link>exit\n", True),
+    (_GO_CUT + "Memory map 'after startup completion point' is active\n", False),
+    (_GO_CUT + "J-Link>exit\n", False),
+    (_GO_CUT + "J-Link>mem32 0xE000EDF0, 0x1\n", False),
+    (_GO_CUT + "J-Link>mem32 0xE000EDF0, 0x1\nE000EDF0 = 05110001\n", True),
 ])
 @pytest.mark.parametrize("stderr", ["", WRAPPER_STDERR])
 def test_a_start_needs_an_answer_after_go_in_stdout(tmp_path, monkeypatch, stdout, started, stderr):
-    """J-Link killed around `go`: the echo proves nothing, and stderr is not its answer."""
+    """J-Link killed around `go`: only the value read after it proves the start."""
     _setup(tmp_path, monkeypatch)
     _failing_load(monkeypatch, stdout=stdout, stderr=stderr)
     rc, data, _i, _l, _s = _run(tmp_path)
@@ -1731,24 +1744,83 @@ def test_the_load_script_is_the_one_the_bench_ran():
         "9053f6c5c76a2893656c77a5cd9763e48984ce067d0758704dcd93d30458c0ed")
 
 
-@pytest.mark.parametrize("dhcsr,core,words", [
-    ("05110001", "running", None),
-    ("01130003", "halted", "started, then halted"),
-    ("07110001", "reset", "started, then the core was reset"),
-    ("05190001", "locked-up", "started, then the core locked up"),
-])
-def test_an_image_that_does_not_keep_running_warns(tmp_path, monkeypatch, dhcsr, core, words):
-    """tan-cli#1703: a program may halt or reset itself, so the console is still read."""
+def _after_go(monkeypatch, dhcsr, **kw):
+    return FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace(
+        "E000EDF0 = 05110001", f"E000EDF0 = {dhcsr}"), **kw)
+
+
+@pytest.mark.parametrize("dhcsr,core", [("05110001", "running"), ("01130003", "halted")])
+def test_an_image_that_halts_right_after_the_start_warns(tmp_path, monkeypatch, dhcsr, core):
+    """tan-cli#1703: a program may halt itself, so the console is still read."""
     _setup(tmp_path, monkeypatch)
-    FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace("E000EDF0 = 05110001", f"E000EDF0 = {dhcsr}"))
+    _after_go(monkeypatch, dhcsr)
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
     entry = data["entries"][0]
     assert rc == 0 and entry["ramConsole"]["result"] == "pass"
     assert entry["ram"]["loaded"] and entry["ram"]["coreAfterStart"] == core
     warned = [i for i in issues if i.code == "flash.ram-stopped-after-start"]
-    assert f"; {words or 'running'}" in entry["message"] and len(warned) == (words is not None)
-    if words:
-        assert warned[0].severity == "warning" and f"the image was {words}." in warned[0].message
+    if core == "running":
+        assert "; running" in entry["message"] and not warned
+        return
+    assert "; started, then halted, so it is not running now" in entry["message"]
+    [warning] = warned
+    assert warning.severity == "warning" and warning.message == (
+        "m55_he: the core halted right after the start, so the image is not running. If the "
+        "program does not halt there itself, for example at a breakpoint, check that the image is "
+        "built for this board, then run `tan reset` and try again. Text in the RAM console can "
+        "be from the previous image.")
+
+
+LOCKED_UP = ("The image was loaded and started, but the core locked up right after the start. "
+             "Check that the image is built for this board, then run `tan reset` and try again.")
+
+
+def test_a_core_that_locks_up_fails_the_run(tmp_path, monkeypatch):
+    """The console still has `RESULT PASS`, which can be the text of the previous image."""
+    _setup(tmp_path, monkeypatch)
+    jl = _after_go(monkeypatch, "05190001")
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    entry = data["entries"][0]
+    assert rc == 1 and entry["status"] == "failed" and entry["message"].endswith(
+        f"{LOCKED_UP} The text in the RAM console can be from the previous image.")
+    assert _codes(issues)[0] == "flash.ram-failed"
+    assert "flash.ram-stopped-after-start" not in _codes(issues)
+    assert entry["ram"]["loaded"] and entry["ram"]["started"]
+    assert entry["ram"]["coreAfterStart"] == "locked-up"
+    console = entry["ramConsole"]
+    assert "RESULT PASS" in console["text"] and not {"result", "resultLine"} & set(console)
+    assert jl.order[-1] == "read"
+
+
+@pytest.mark.parametrize("console,tail", [
+    (False, ""), (True, " The RAM console could not be read.")])
+def test_a_core_that_locks_up_is_the_error_whatever_the_console_does(
+        tmp_path, monkeypatch, console, tail):
+    _setup(tmp_path, monkeypatch)
+    _after_go(monkeypatch, "05190001", read_rc=1)
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=console)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
+    assert data["entries"][0]["message"].endswith(LOCKED_UP + tail)
+
+
+def test_a_core_that_was_reset_after_go_is_no_proven_start(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    jl = _after_go(monkeypatch, "02110001")
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    ram, message = data["entries"][0]["ram"], data["entries"][0]["message"]
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed" and jl.order[-1] == "load"
+    assert "the core was reset after `go` (DHCSR = 0x02110001)" in message
+    assert not {"started", "loaded", "coreAfterStart"} & set(ram)
+
+
+def test_an_extra_line_after_go_is_told_when_the_values_prove_the_start(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    FakeJlink(monkeypatch, load_out=CLEAN_LOAD.replace(
+        "J-Link>go\n", "J-Link>go\nNo error detected.\n"))
+    rc, data, issues, _l, _s = _run(tmp_path)
+    entry = data["entries"][0]
+    assert rc == 0, (data, issues)
+    assert "; running (J-Link also printed after `go`: `No error detected.`)" in entry["message"]
 
 
 def test_a_core_that_stays_halted_fails_the_run(tmp_path, monkeypatch):

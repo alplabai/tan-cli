@@ -69,7 +69,6 @@ from tan.core import jlink_session as js
 from tan.core import probe_plan, ram_watch
 from tan.core.ram_preflight import expected_dpidr
 from tan.core.ram_run import (
-    CODE_CONSOLE_SYMBOL_MISSING,
     CODE_CORE_MISMATCH,
     CODE_CORE_UNCONFIRMED,
     OVERRIDABLE_VERDICTS,
@@ -194,6 +193,8 @@ def _report_start(report: dict[str, Any], stdout: str) -> None:
         report["ram"]["started"] = True
         if start.core is not None:
             report["ram"]["coreAfterStart"] = start.core
+        if start.said is not None:
+            report["ram"]["unknownAfterGo"] = start.said
 
 
 def _load_failure(res: js.SessionResult, image: Any) -> str:
@@ -253,19 +254,42 @@ def empty_console_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     return message + " The image may not have printed yet (raise --wait) or may have stopped early."
 
 
+#: Another image may have written it: a stopped one leaves the RAM console as it was.
+_OLD_TEXT = "ext in the RAM console can be from the previous image."
+LOCKED_UP = ("The image was loaded and started, but the core locked up right after the start. "
+             "Check that the image is built for this board, then run `tan reset` and try again.")
+
+
 def after_start(report: dict[str, Any]) -> str:
-    return CORE_WORDS.get(report["ram"].get("coreAfterStart"), "running")
+    ram = report["ram"]
+    state = CORE_WORDS.get(ram.get("coreAfterStart"))
+    said = f" (J-Link also printed after `go`: `{ram['unknownAfterGo']}`)" if (
+        "unknownAfterGo" in ram) else ""
+    return (f"{state}, so it is not running now" if state else "running") + said
 
 
 def stopped_warning(entry_id: str, report: dict[str, Any]) -> str | None:
-    """The `flash.ram-stopped-after-start` text when the image did not keep running, else
-    `None` (tan-cli#1703). A program may halt or reset itself, so this is no failure."""
+    """The `flash.ram-stopped-after-start` text when the core halted right after the start, else
+    `None` (tan-cli#1703). A program may halt itself, so this is no failure."""
     ram = report.get("ram") or {}
-    words = CORE_WORDS.get(ram.get("coreAfterStart"))
-    if words is None or not ram.get("loaded"):
+    if ram.get("coreAfterStart") != "halted" or not ram.get("loaded"):
         return None
-    return (f"{entry_id}: the image was {words}. If the program does not do that itself, check "
-            "that the image is built for this board.")
+    return (f"{entry_id}: the core halted right after the start, so the image is not running. If "
+            "the program does not halt there itself, for example at a breakpoint, check that the "
+            "image is built for this board, then run `tan reset` and try again. "
+            f"T{_OLD_TEXT}")
+
+
+def _locked_up(sessions: RamSessions, console: tuple[int, int] | None) -> str:
+    """The message for a core that locked up. The RAM console is read as a help only: its text
+    can be the previous image's, so it gives no result."""
+    if console is None:
+        return LOCKED_UP
+    refusal, _note = _read_console(sessions, console, 0.0)
+    for key in ("result", "resultLine"):
+        sessions.report["ramConsole"].pop(key, None)
+    return f"{LOCKED_UP} " + (
+        "The RAM console could not be read." if refusal is not None else f"The t{_OLD_TEXT}")
 
 
 def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
@@ -513,12 +537,14 @@ def _run_ram_entry(
         report["ram"]["watch"]["spawnMs"] = spawn_ms
         watch_note = _watch_note(entry_id, report["watch"])
 
+    trouble = report["ram"]["coreCheck"]["resetFailures"]
+    notes = {"preflight_unarmed": unarmed, "reset_unconfirmed": bool(trouble), "trcena_note": True,
+             "trcena_hold": hold, "ram_watch_incomplete": watch_note, **warn_missing}
+    if report["ram"].get("coreAfterStart") == "locked-up":
+        return fail(_locked_up(sessions, console if ctx.ram_console else None), **notes)
     message = f"{METHOD}[{entry_id}]: {summary}; {after_start(report)}"
-    check_trouble = report["ram"]["coreCheck"]["resetFailures"]
-    if check_trouble:
-        message += (
-            "; the core check reported halt/reset trouble (" + ", ".join(check_trouble) + ")"
-        )
+    if trouble:
+        message += "; the core check reported halt/reset trouble (" + ", ".join(trouble) + ")"
     if ctx.ram_console and console is None:
         message += (
             f"; no {CONSOLE_SYMBOL} symbol -- this build selected the UART console "
@@ -533,19 +559,11 @@ def _run_ram_entry(
             return fail(
                 "the image was loaded and ran, but its RAM console reported "
                 f"`{ram_console['resultLine']}`",
-                CODE_CONSOLE_RESULT_FAIL, preflight_unarmed=unarmed,
-                reset_unconfirmed=bool(check_trouble), trcena_note=True, trcena_hold=hold,
-                ram_watch_incomplete=watch_note, **warn_missing,
+                CODE_CONSOLE_RESULT_FAIL, **notes,
             )
         message += note
     lines.append(f"  ok: {message}")
-    return (
-        0,
-        entry("ok", 0, message, preflight_unarmed=unarmed,
-              reset_unconfirmed=bool(check_trouble), trcena_note=True, trcena_hold=hold,
-              ram_watch_incomplete=watch_note, **warn_missing),
-        lines,
-    )
+    return 0, entry("ok", 0, message, **notes), lines
 
 
 def _load_limit_s(watches: Any, watch_ms: int, hold_ms: int) -> float:
@@ -590,15 +608,20 @@ def _core_refusal(sessions: RamSessions, assume_he: bool) -> Refusal | None:
             + ") -- refusing to load the HE image into it. Select the HE core's debug port. "
             "--assume-he never overrides HP evidence.", CODE_CORE_MISMATCH,
         )
-    if verdict == "he":
+    # A failed session loads nothing, whatever it named; --assume-he covers only evidence that
+    # is missing in a session that ended well.
+    failed = not res.ok or bad is not None
+    if verdict == "he" and not failed:
         return None
-    if assume_he and verdict in OVERRIDABLE_VERDICTS:
+    unknown = verdict in OVERRIDABLE_VERDICTS and not failed and not res.facts.core_error
+    if assume_he and unknown:
         report["ram"]["coreCheck"]["assumed"] = True
         return None
-    return Refusal(_unconfirmed(verdict, res.message() or bad, note), CODE_CORE_UNCONFIRMED)
+    return Refusal(_unconfirmed(verdict, res.message() or bad or res.problem, note, unknown),
+                   CODE_CORE_UNCONFIRMED)
 
 
-def _unconfirmed(verdict: str, bad: str | None, note: str) -> str:
+def _unconfirmed(verdict: str, bad: str | None, note: str, overridable: bool) -> str:
     return (
         f"cannot confirm the attached core is the M55-HE ({verdict}"
         + (f": {bad}" if bad else "")
@@ -607,6 +630,8 @@ def _unconfirmed(verdict: str, bad: str | None, note: str) -> str:
             "the access port says HE but the local ITCM does not equal the HE window "
             "-- contradictory, and not overridable. "
             if verdict == "conflict"
+            else "the check session failed, so what it named is no proof. "
+            if verdict == "he"
             else "J-Link named no Core-found access port tan can place "
             "(HE 0x00300000), or the check session could not be read. "
         )
@@ -616,7 +641,7 @@ def _unconfirmed(verdict: str, bad: str | None, note: str) -> str:
             " --assume-he overrides this at your own risk (the bench has seen the "
             "generic attach land on HE 6 of 6 times, which is not proof); it never "
             "overrides HP evidence or a contradiction."
-            if verdict in OVERRIDABLE_VERDICTS
+            if overridable
             else ""
         )
     )
@@ -694,8 +719,9 @@ def _read_console(
     sessions: RamSessions, console: tuple[int, int], wait_s: float
 ) -> tuple[Refusal | None, str]:
     """Wait, then read and decode `ram_console_buf`: `(why it failed or None, a note)`."""
-    report, state = sessions.report, after_start(sessions.report)
-    image = "the image is running" if state == "running" else f"the image was {state},"
+    report = sessions.report
+    state = CORE_WORDS.get(report["ram"].get("coreAfterStart"))
+    image = f"the image was {state}," if state else "the image is running"
     if wait_s > 0:
         time.sleep(wait_s)
         sessions.runner.limit_s += wait_s  # the wait is no J-Link time

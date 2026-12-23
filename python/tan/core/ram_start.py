@@ -14,8 +14,12 @@ differently or print a harmless extra line. `ram_run.load_script` therefore read
   (S_SLEEP). A core that locks up later is not seen here. S_HALT set with
   S_RETIRE_ST or S_RESTART_ST means that it ran and halted again, which a program may do. J-Link
   can read DHCSR itself in between; then these two are gone and the start counts as not proven.
+  S_RESET_ST means that the core was reset, so nothing says that it runs the image.
 
-A refusal in words that tan knows always fails. Where no value was read, an unknown line fails."""
+A check that was sent and shows no value proves nothing: a core that never halted looks the same.
+When all values prove the start, a line after `go` is only told, whatever its words. Otherwise a
+refusal in words that tan knows is the reason. A session without the checks (the older script)
+is judged by J-Link's words alone."""
 from __future__ import annotations
 
 import re
@@ -39,20 +43,22 @@ _DHCSR = 0xE000EDF0
 _C_DEBUGEN, _S_HALT, _S_LOCKUP = 1 << 0, 1 << 17, 1 << 19
 _S_RETIRE_ST, _S_RESET_ST, _S_RESTART_ST = 1 << 24, 1 << 25, 1 << 26
 
+_NOT_PROVEN = "the start is not proven: "
 #: `Start.core`, as said behind "the image was"
 CORE_WORDS = {
-    "halted": "started, then halted", "reset": "started, then the core was reset",
-    "locked-up": "started, then the core locked up",
+    "halted": "started, then halted", "locked-up": "started, then the core locked up",
 }
 
 
 @dataclass(frozen=True)
 class Start:
     """`problem`: why the start is refused or not proven. `core`: what the core did right after
-    a proven start (`running` or a key of `CORE_WORDS`); `None` when DHCSR was not read."""
+    a proven start (`running` or a key of `CORE_WORDS`); `None` when DHCSR was not read. `said`:
+    what J-Link printed after `go` that tan does not know, although the values prove the start."""
 
     problem: str | None
     core: str | None = None
+    said: str | None = None
 
 
 #: One echoed command and the lines J-Link printed for it.
@@ -141,7 +147,7 @@ def _rejected(name: str, odd: list[str]) -> str | None:
 
 
 def _unknown(name: str, odd: list[str], but: str) -> str:
-    return (f"the start is not proven: after `{name}` J-Link printed `{' | '.join(odd)}`, which "
+    return (f"{_NOT_PROVEN}after `{name}` J-Link printed `{' | '.join(odd)}`, which "
             f"tan does not know, and {but}")
 
 
@@ -151,8 +157,10 @@ def _setpc_problem(answers: list[_Answer]) -> str | None:
     rejected = _rejected("setpc", odd)
     if rejected:
         return rejected
-    dump = next((said for cmd, said in answers[1:] if cmd == "Regs"), [])
-    pc = next((int(m[1], 16) for m in map(_PC.match, dump) if m), None)
+    dump = next((said for cmd, said in answers[1:] if cmd == "Regs"), None)
+    pc = next((int(m[1], 16) for m in map(_PC.match, dump or ()) if m), None)
+    if pc is None and dump is not None:
+        return f"{_NOT_PROVEN}the PC could not be read after `setpc`{_said(odd)}"
     if pc is None:
         return _unknown("setpc", odd, "the PC could not be read") if odd else None
     sent = re.fullmatch(r"setpc (0x[0-9A-Fa-f]+)", command)
@@ -178,32 +186,40 @@ def _dhcsr(answer: _Answer) -> int | None:
 def _go(before: list[_Answer], after: list[_Answer]) -> Start:
     lines = after[0][1]
     odd = _odd(lines)
+    read = len(after) > 1 and after[1][0] == DHCSR_LINE
+    why = None
+    if read:
+        halted = next((_dhcsr(a) for a in reversed(before) if a[0] == DHCSR_LINE), None)
+        core, why = _judge(halted, _dhcsr(after[1]))
+        if why is None:
+            return Start(None, core, " | ".join(odd) or None)
+    elif any(cmd in ("Regs", DHCSR_LINE) for cmd, _ in before[1:]):
+        why = "the core was not read after `go`"
     rejected = _rejected("go", odd)
     if rejected:
         return Start(rejected)
-    if len(after) == 1 or after[1][0] != DHCSR_LINE:
-        if odd:
-            return Start(_unknown("go", odd, "the core was not read"))
-        # The echo alone proves no start: J-Link can be killed right after printing it.
-        if len(after) == 1 and not any(ln != _COMPLETED for ln in lines):
-            return Start("J-Link printed nothing after `go`, so the start is not proven")
-        return Start(None)
-    halted = next((_dhcsr(a) for a in reversed(before) if a[0] == DHCSR_LINE), None)
-    core, why = _judge(halted, _dhcsr(after[1]))
-    return Start(None, core) if why is None else Start(
-        f"the start is not proven: {why}{_said(odd)}")
+    if why is not None:
+        return Start(f"{_NOT_PROVEN}{why}{_said(odd)}")
+    if odd:
+        return Start(_unknown("go", odd, "the core was not read"))
+    # The echo alone proves no start: J-Link can be killed right after printing it.
+    if len(after) == 1 and not any(ln != _COMPLETED for ln in lines):
+        return Start("J-Link printed nothing after `go`, so the start is not proven")
+    return Start(None)
 
 
 def _judge(halted: int | None, value: int | None) -> tuple[str | None, str | None]:
     """`(Start.core, None)`, or `(None, why)` when the two DHCSR values prove no start."""
-    if halted is not None and not halted & _S_HALT:
+    if halted is None:
+        return None, "DHCSR could not be read before `go`"
+    if not halted & _S_HALT:
         return None, f"the core was not halted before `go` (DHCSR = 0x{halted:08X})"
     if value is None:
         return None, "DHCSR could not be read after `go`"
+    if value & _S_RESET_ST:
+        return None, f"the core was reset after `go` (DHCSR = 0x{value:08X})"
     if value & _S_HALT:
-        if halted is not None and value & (_S_RETIRE_ST | _S_RESTART_ST):
+        if value & (_S_RETIRE_ST | _S_RESTART_ST):
             return "halted", None
         return None, f"the core is still halted after `go` (DHCSR = 0x{value:08X})"
-    if value & _S_LOCKUP:
-        return "locked-up", None
-    return ("reset" if value & _S_RESET_ST and halted is not None else "running"), None
+    return ("locked-up" if value & _S_LOCKUP else "running"), None
