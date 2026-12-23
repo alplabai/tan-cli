@@ -488,9 +488,9 @@ def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path
     assert "J-Link sent the write anyway" in entry["jlink"]["haltBeforeWrite"]["reason"]
     assert entry["message"].endswith(
         "The write failed and tan read other data at 0x8057C000, so the board may hold an "
-        "incomplete program. Any new access can make the probe restart and reset the board. Keep "
-        "the board switched on and run the same command again; if the core does not answer, "
-        f"contact Alp Lab support with {entry['jlink']['transcriptPath']}.")
+        "incomplete program. Any new access can make the probe restart and reset the board. Keep the "
+        "board switched on and run the same command again. If that fails too, tan cannot repair the "
+        f"board: do not switch it off, and contact Alp Lab support with {entry['jlink']['transcriptPath']}.")
     assert entry["jlink"]["failedWrite"]["reset"] == "not-planned"
 
 

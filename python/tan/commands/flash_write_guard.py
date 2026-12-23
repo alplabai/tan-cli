@@ -47,6 +47,14 @@ def no_end(outcome: Any, session: str) -> str:
     return f"J-Link's output of the {session} has no end"
 
 
+def _earlier_open(block: dict[str, Any]) -> str | None:
+    """The newest folder of an earlier flash that did not end well: this board may hold an
+    incomplete program. One that still has data goes first."""
+    rows = [r for r in block.get("openBackups", {}).get("records", ()) if not r["writeGood"]]
+    best = [r for r in rows if not r["onlyErased"]] or rows
+    return best[-1]["path"] if best else None
+
+
 def _start_error(outcome: Any) -> str:
     tail = fc._capture_tail(outcome) or "no output"
     return tail.removesuffix(" | TAN_JLINK_STARTS=0")
@@ -90,7 +98,10 @@ def check_id(
     if not done and (refusal is None or unknown):
         return head + messages.check_unfinished(
             words, read_session.CHIP_ID, log.get("transcriptPath"))
-    text = f"{head}{words.nothing}: {refusal}"
+    text, earlier = f"{head}{words.nothing}: {refusal}", _earlier_open(report["jlink"])
+    if earlier and refusal in (messages.ID_UNREAD["target"], messages.ID_UNREAD[None]):
+        text = head + messages.id_unread_after_open(
+            words, refusal == messages.ID_UNREAD[None], earlier)
     if done:
         return text
     return (
@@ -138,14 +149,15 @@ def check_halt(
     # A read of an old record that fails ends the session with an error.
     if done and why is None and (outcome.success or lost) and not unread:
         return None
-    return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block["haltCheck"])
+    return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block)
 
 
 def _halt_refusal(
     outcome: Any, done: bool, why: str | None, unread: list[str], ctx: Any, entry_id: str,
-    words: messages.Wording, check: dict[str, Any],
+    words: messages.Wording, block: dict[str, Any],
 ) -> str:
-    """The message when `check_halt` refuses. Fills `check`."""
+    """The message when `check_halt` refuses. Fills `block["haltCheck"]`."""
+    check = block["haltCheck"]
     text, path = f"{outcome.stdout}\n{outcome.stderr}", check.get("transcriptPath")
     if not done:
         why = no_end(outcome, read_session.HALT)
@@ -168,7 +180,7 @@ def _halt_refusal(
         if why is None:
             what = "The halt check failed"
             why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
-        message = messages.halt_refused(words, path, what)
+        message = messages.halt_refused(words, path, what, _earlier_open(block))
     check.update(reason=why, transcriptTail=transcript_tail(text))
     return message
 
@@ -203,7 +215,7 @@ def explain_failure(
     if verdict.problem:
         verdict.facts["reason"] = verdict.problem
     if verdict.facts["written"] == "nothing":
-        return _explain_nothing(words, outcome, verdict, ctx, entry_id, log)
+        return _explain_nothing(words, outcome, verdict, ctx, entry_id, block)
     if verdict.may_run:
         ctx.stopped_by.append((entry_id, messages.STOP_JLINK))
         block["failedWrite"] = {
@@ -261,15 +273,16 @@ def _explain_match(
 
 def _explain_nothing(
     words: messages.Wording, outcome: Any, verdict: Verdict, ctx: Any, entry_id: str,
-    log: str | None,
+    block: dict[str, Any],
 ) -> str:
+    log = block.get("transcriptPath")
     if not _end(outcome).started:
         return messages.jlink_not_started(words, _start_error(outcome))
     if verdict.halt_failed:
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
-        return messages.halt_refused(words, log)
+        return messages.halt_refused(words, log, earlier=_earlier_open(block))
     if verdict.old_data_changed:
-        return messages.old_data_changed(log)
+        return messages.old_data_changed(log, "oldDataRetry" in block)
     if verdict.check_error is not None:
         return messages.old_data_unchecked(verdict.check_error, log)
     return messages.nothing_written(words, log)

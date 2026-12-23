@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_read_session
 from tests.commands.flow_d_transcripts import DONE
 from tests.commands.test_flash_sector_guard import (
     JLink, _codes, _flash, _issue, _jlink, _kind, _message, _records,
@@ -112,6 +112,16 @@ def test_a_crashed_write_is_never_repeated(tmp_path, monkeypatch):
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.kinds.count("write") == 1
     assert "sessionRetries" not in _jlink(out) and "flash.session-retried" not in _codes(out)
+
+
+@pytest.mark.parametrize("line", ["loadbin a.bin 0x80010000, noreset", "  LoadFile a.hex"])
+def test_a_script_that_writes_is_refused_before_it_runs(line):
+    ran = []
+    with pytest.raises(ValueError, match="the read-back must not write the flash"):
+        flash_read_session.once_more(
+            lambda: ran.append(1), flash_read_session.READ_BACK, f"connect\n{line}\nexit\n",
+            None, "m55_hp", {})
+    assert ran == []
 
 
 @pytest.mark.parametrize("outcome", [

@@ -321,9 +321,9 @@ class SectorGuard:
         inline_for: Callable[[FlashPlan], Any],
     ) -> Attempt:
         """Raises `Refused` when no write session was started, with the text of the probe guard
-        when that one refused."""
+        when that one refused. After a Ctrl-C there is no second write session."""
         attempt = self._attempt(plan, writes, inline_for)
-        if attempt.verdict.old_data_changed:
+        if attempt.verdict.old_data_changed and not self.ctx.ctrl_c_in:
             self._first_failed(attempt)
             attempt = self._attempt(plan, writes, inline_for, attempt)
         return attempt

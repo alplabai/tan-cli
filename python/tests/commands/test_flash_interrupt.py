@@ -21,7 +21,8 @@ HOLDS = ("tan was stopped, but J-Link may still be writing, so the board may hol
          "program.")
 THEN = ("Any new access can make the probe restart and reset the board. Keep the board switched on "
         "until no JLinkExe or JLink.exe runs on the PC with the probe. Then run the same command "
-        "again; if the core does not answer, contact Alp Lab support with ")
+        "again. If that fails too, tan cannot repair the board: do not switch it off, and contact Alp "
+        "Lab support with ")
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +66,25 @@ def test_the_first_ctrl_c_during_the_write_is_ignored(tmp_path, monkeypatch, cap
         "with an incomplete program. Press Ctrl-C again to stop all the same."]
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
     assert _envelope() == _INTERRUPTED_MESSAGE  # a later Ctrl-C has nothing to say about it
+
+
+def test_after_a_ctrl_c_there_is_no_second_write_session(tmp_path, monkeypatch):
+    """The check of the old data failed, which normally starts a second read and write."""
+    press = _press(1)
+
+    def before(n, script, board):
+        press(n, script, board)
+        if n == 1:
+            board.poke(0x8057C010, b"\x81")
+
+    fake = JLink(monkeypatch, before=before)
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 1 and fake.kinds == ["read", "write"]
+    assert "flash.old-data-changed" in [i.code for i in out[2]]
+    said = out[1]["entries"][0]["message"]
+    assert ("between tan's read and the write, so tan wrote nothing for this entry. tan did not try "
+            "again, because you pressed Ctrl-C. Run the same command again.") in said
+    assert "two times" not in said and out[1]["entries"][0]["jlink"].get("oldDataRetry") is None
 
 
 def test_the_second_ctrl_c_ends_the_run_and_says_what_to_do(tmp_path, monkeypatch, capsys):

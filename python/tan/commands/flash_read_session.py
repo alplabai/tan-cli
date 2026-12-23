@@ -4,6 +4,7 @@
 read-back, and the write before it was good. A write session is never repeated."""
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -28,7 +29,10 @@ def once_more(
     block: dict[str, Any],
 ) -> Any:
     """The outcome of `run()`, or of a second `run()` when J-Link crashed in the first.
-    `block["sessionRetries"]` has the first. `None` from `run()`: no J-Link was started."""
+    `block["sessionRetries"]` has the first. `None` from `run()`: no J-Link was started. Raises
+    `ValueError` before the first one when `script` writes the flash."""
+    if re.search(r"^\s*load(bin|file)\b", script, re.M | re.I):
+        raise ValueError(f"the {session} must not write the flash")
     outcome = run()
     if outcome is None or not crashed(outcome):
         return outcome

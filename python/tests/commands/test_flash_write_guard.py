@@ -19,7 +19,8 @@ from tests.commands.test_flash_flow_d_report import A, C, FakeJlink, _codes, _pr
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 AGAIN = (
-    "run the same command again; if the core does not answer, contact Alp Lab support with {}.")
+    "run the same command again. If that fails too, tan cannot repair the board: do not switch it "
+    "off, and contact Alp Lab support with {}.")
 #: What tan says while the board may hold an incomplete program; with J-Link still running, too.
 KEEP = "Any new access can make the probe restart and reset the board. Keep the board switched on"
 RETRY = f"{KEEP} and {AGAIN}"

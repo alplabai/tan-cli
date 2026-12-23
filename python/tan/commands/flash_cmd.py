@@ -230,7 +230,7 @@ from tan.core.flow_d_messages import (
     RESET_NOT_SEEN, STOP_CHECK, STOP_JLINK, boot_check_unfinished, no_reset_note,
     previous_program_runs, write_differs, wrong_chip,
 )
-from tan.core import flow_d_running as running
+from tan.core import flow_d_power_advice as power_advice, flow_d_running as running
 from tan.core.flow_d_uptime import (
     load_elf,
     uptime_script_lines,
@@ -5048,8 +5048,7 @@ def _run(
                 issues.append(Issue("flash.device-config-mismatch", "info", mismatch))
             else:
                 issues.append(Issue("flash.device-config-mismatch", "warning", mismatch))
-        if entry.extra.get("jlink", {}).get("runningProgram") == running.OTHER and (
-                entry.status == "ok"):
+        if entry.status == "ok" and entry.extra.get("jlink", {}).get("runningProgram") == running.OTHER:
             message = f"{entry.id}: " + previous_program_runs(running.compared(entry.extra))
             text_lines.append(message)
             issues.append(Issue("flash.previous-program-running", "warning", message))
@@ -5076,11 +5075,11 @@ def _run(
                 "info" if entry.method == FLOW_D_METHOD else "warning", message))
         fresh = entry.extra.get("jlink", {}).get("freshReadback") or {}
         if fresh.get("state") == "unreachable":
-            # The new session could not read the board, which is no failure. Other data is one
-            # (tan-cli#1712: `flash.readback-mismatch`).
+            # No failure. Other data is one (tan-cli#1712: `flash.readback-mismatch`).
             message = f"{entry.id}: {fresh['message']}"
             text_lines.append(message)
-            issues.append(Issue("flash.readback-fresh-unconfirmed", "info", message))
+            level = "warning" if running.in_lockup(fresh) else "info"
+            issues.append(Issue("flash.readback-fresh-unconfirmed", level, message))
         if entry.status == "planned":
             # `status` alone is prose no automated consumer parses.
             issues.append(Issue("flash.confirm-required", "warning", entry.message))
@@ -5243,6 +5242,7 @@ def _run(
     exit_code = ExitCode.RUNTIME_FAILURE if failed > 0 else ExitCode.SUCCESS
     if co_rows:
         entries = [row for i, e in enumerate(entries) for row in [e, *co_rows.get(i, ())]]
+    power_advice.check(entries, text_lines, issues, ctx.stopped_by, bool(ctx.ctrl_c_in))
     data = _data(build_root, entries)
     data.update(run_data)
     return exit_code, data, issues, text_lines, sdk

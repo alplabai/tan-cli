@@ -107,8 +107,21 @@ def _again(what: str | None, wait: bool = False) -> str:
     from before this flash, or a transcript. `wait`: J-Link may still run."""
     until = f" until {NO_JLINK_RUNS}. Then" if wait else " and"
     return (
-        f"{NEW_ACCESS} Keep the board switched on{until} run the same command again; if the core "
-        f"does not answer, {_contact(what)}.")
+        f"{NEW_ACCESS} Keep the board switched on{until} run the same command again. "
+        f"{_fails_too(what)}")
+
+
+def _fails_too(what: str | None) -> str:
+    """No promise that a second flash repairs the board: after a cut-off write the core can stay
+    off, and then J-Link does not reach it any more."""
+    return (
+        "If that fails too, tan cannot repair the board: do not switch it off, and "
+        f"{_contact(what)}.")
+
+
+#: The start of a refusal while there is an `open` record without `writeGood`: a reset, a power
+#: cycle or an unplugged cable can do harm then.
+_MAY_BE_INCOMPLETE = "An earlier flash of this board may be incomplete; keep it switched on."
 
 
 def data_folder(folder: str) -> str:
@@ -125,9 +138,24 @@ def no_reset_note(good: bool, compared: bool = False) -> str:
     return f"{NO_RESET}; {POWER_CYCLE}." if compared else f"{NO_RESET}."
 
 
+def id_unread_after_open(words: Wording, answered: bool, folder: str) -> str:
+    """Instead of `ID_UNREAD` when an earlier flash is open. `answered`: the board answered, but
+    without an ID. `folder`: the data from before that flash."""
+    what = "J-Link reported no chip ID" if answered else "The board did not answer"
+    return (
+        f"{_MAY_BE_INCOMPLETE} {what}, so {words.wrote_nothing}. Check that the debug cable is "
+        f"connected, and run the same command again. {_fails_too(folder)}")
+
+
 def halt_refused(
     words: Wording, transcript: str | None, what: str = "The core did not halt",
+    earlier: str | None = None,
 ) -> str:
+    """`earlier`: the folder with the data from before an earlier flash that is open."""
+    if earlier:
+        return (
+            f"{_MAY_BE_INCOMPLETE} {what}, so {words.wrote_nothing}. Run the same command again. "
+            f"{_fails_too(earlier)}")
     return (
         f"{what}, so {words.wrote_nothing}. If every earlier flash ended without an error, "
         "run `tan reset` and then the same command again at once. If not, or if that does not "
@@ -198,10 +226,19 @@ def write_interrupted(folder: str | None) -> str:
         f"program.{old} {_again(folder and 'that folder', wait=True)}")
 
 
+#: Instead of the advice of a power cycle, when another entry of the run failed.
+_OTHERS_FIRST = "First do what the other messages of this run say."
+
+
+def next_step(words: Wording, alone: bool = True) -> str:
+    """`alone`: no other entry of the run failed (`flow_d_power_advice`)."""
+    return f"Next step: {words.start}." if alone else _OTHERS_FIRST
+
+
 def data_is_there(words: Wording) -> str:
     return (
-        "The write failed, but tan read the board and it holds all the new data. Next step: "
-        f"{words.start}.")
+        "The write failed, but tan read the board and it holds all the new data. "
+        f"{next_step(words)}")
 
 
 def data_differs(differ: Sequence[str], what: str | None) -> str:
@@ -236,14 +273,14 @@ def boot_check_unfinished() -> str:
     return _unfinished("boot check")
 
 
-def previous_program_runs(compared: bool) -> str:
-    """`compared`: the new program was compared with the chip, and nothing else in this run went
-    wrong. Else a power cycle can do harm."""
+def previous_program_runs(compared: bool, alone: bool = True) -> str:
+    """`compared`: the new program was compared with the chip. `alone`: no other entry of the run
+    failed. Without both, a power cycle can do harm."""
     if not compared:
         return ("The previous program is still running, and tan did not compare the new one with "
-                "the chip. First do what the other messages of this run say.")
-    return (f"{OTHER_RUNS[0].upper()}{OTHER_RUNS[1:]}. Switch the board's power off and on to "
-            "start the new one.")
+                f"the chip. {_OTHERS_FIRST}")
+    step = "Switch the board's power off and on to start the new one." if alone else _OTHERS_FIRST
+    return f"{OTHER_RUNS[0].upper()}{OTHER_RUNS[1:]}. {step}"
 
 
 def write_differs(differ: Sequence[str], folder: str | None) -> str:
@@ -274,8 +311,8 @@ def difference_unconfirmed(
     runs = " J-Link may still be running." if may_run else ""
     if not where:
         return (
-            f"{NOT_CHECKED}, because the core was in lockup and tan could not halt it to read "
-            f"again.{halted}{runs} {_again(folder, may_run)}")
+            f"The core is in lockup, so the program that runs has crashed. {NOT_CHECKED}. This is no "
+            f"reason to flash again.{halted}{runs}")
     return (
         f"J-Link reported a good write, but tan read other data at {', '.join(where)} and could not "
         "halt the core to read again, so the board may hold an incomplete program."
@@ -347,8 +384,13 @@ def sector_unread(addresses: Sequence[str]) -> str:
         "of this run.")
 
 
-def old_data_changed(transcript: str | None) -> str:
-    """The check before the write failed two times."""
+def old_data_changed(transcript: str | None, tried_again: bool) -> str:
+    """The check before the write failed two times, or one time and then the user pressed Ctrl-C."""
+    if not tried_again:
+        return _nothing(
+            "The data beside the new program did not stay the same between tan's read and the "
+            "write") + (
+            " tan did not try again, because you pressed Ctrl-C. Run the same command again.")
     return _nothing(
         "The data beside the new program did not stay the same between tan's read and the write, "
         "two times") + (

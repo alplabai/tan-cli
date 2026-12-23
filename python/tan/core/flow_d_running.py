@@ -167,12 +167,20 @@ def compared(extra: Mapping[str, Any]) -> bool:
     return fresh.get("state") == "verified"
 
 
+def in_lockup(fresh: Mapping[str, Any]) -> bool:
+    """`jlink.freshReadback` with the state `unreachable`: the first read found no other data, only
+    a core in lockup, and there was no good read with the core halted."""
+    return "unconfirmed" in fresh.get("haltedRead", {})
+
+
+#: `flow_d_power_advice` takes it out when another entry of the run failed.
+OR_POWER_CYCLE = "; otherwise switch the board's power off and on"
+
+
 def next_step(extra: Mapping[str, Any], flow_d: bool) -> str:
     """The last part of `flash.jlink-reset-unconfirmed`."""
-    if flow_d and not compared(extra):
-        return "If the console shows the new app it booted."
-    return ("If the console shows the new app it booted; otherwise switch the board's power off "
-            "and on.")
+    advice = "" if flow_d and not compared(extra) else OR_POWER_CYCLE
+    return f"If the console shows the new app it booted{advice}."
 
 
 def unseen(jlink: Mapping[str, Any]) -> str:

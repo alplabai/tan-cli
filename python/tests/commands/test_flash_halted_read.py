@@ -121,8 +121,8 @@ def _unproven(where, folder, halted="", runs=False):
         f"{halted}{' J-Link may still be running.' if runs else ''} Any new access can make the "
         "probe restart and reset the board. Keep the board switched on "
         + ("until no JLinkExe or JLink.exe runs on the PC with the probe. Then " if runs else "and ")
-        + "run the same command again; if the core does not answer, contact Alp Lab support with "
-        f"{folder}.")
+        + "run the same command again. If that fails too, tan cannot repair the board: do not switch "
+        f"it off, and contact Alp Lab support with {folder}.")
 
 
 @pytest.mark.parametrize("no_reset", [False, True])
@@ -146,7 +146,7 @@ def test_other_data_without_a_halted_read_fails_the_entry(
     assert f"tan read other data at 0x{wrong_at:08X} and could not halt the core" in said
     assert f"contact Alp Lab support with {record.path}." in said
     for text in (said, *(i.message for i in out[2]), _jlink(out).get("resetNote", "")):
-        assert "power" not in text.replace("board has power", "") and "tan reset" not in text
+        assert "power" not in text and "tan reset" not in text
     assert "the board may hold an incomplete program after" in _message(out, 1)
 
 
@@ -157,9 +157,11 @@ def test_a_core_in_lockup_without_a_halted_read_is_no_failure(tmp_path, monkeypa
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 0 and _sessions(fake) == AGAIN
     issue = _issue(out, "flash.readback-fresh-unconfirmed")
-    assert "tan could not check the chip, because the core was in lockup" in issue.message
+    assert issue.severity == "warning" and issue.message == (
+        "m55_hp: The core is in lockup, so the program that runs has crashed. J-Link reported a good "
+        "write; tan could not check the chip. This is no reason to flash again.")
     (record,) = _records()
-    assert record.state == "open" and record.write_good and str(record.path) in issue.message
+    assert record.state == "open" and record.write_good
     assert _jlink(out)["freshReadback"]["state"] == "unreachable"
     assert _jlink(out)["verification"] == "cache-verified"
 

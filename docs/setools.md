@@ -353,8 +353,9 @@ written ranges in a new J-Link session that writes nothing.
   J-Link was killed at 10 % of a write. On the next access, about 3 s later, the probe restarted by
   itself and very likely reset the chip. The boot firmware refused the incomplete program, and the
   core did not answer any more. `tan probe identify --attach` is such an access too, so it is no
-  first step here. If the core does not answer, keep the board switched on and contact Alp Lab
-  support with the folder that tan names: it has the data from before this flash.
+  first step here. Run the same command again. If the core does not answer any more, that fails too,
+  and tan cannot repair the board: do not switch it off, and contact Alp Lab support with the folder
+  that tan names. It has the data from before this flash.
 - **When J-Link crashes in a session that writes nothing** (chip ID check, halt check, read-back or
   boot check), tan runs that session once more. Measured with J-Link V9.74: exit status 139 right
   after the `S/N:` line of a read-back, and the write was good. `jlink.sessionRetries` has the
@@ -387,7 +388,11 @@ for `sent` and `unknown`, `not-reached` for `not-sent`, and `not-sent` with `--n
 
 "Nothing was written for this entry" is about this entry only: an earlier entry of the same run may
 have been written, and its own message says so. For `--raw`, tan says "No --raw region was written".
-If an earlier flash was interrupted, a reset or a power cycle can leave the board unable to start.
+If an earlier flash was interrupted, a reset or a power cycle can leave the board unable to start. So
+when there is saved data of a flash that did not end well, a refusal because the core did not halt or
+no chip ID was read starts with "An earlier flash of this board may be incomplete; keep it switched
+on." and does not advise `tan reset`. When one entry of a run failed or was not started, tan gives no
+advice to switch the power off and on for the others either.
 
 #### Known limits
 
@@ -471,7 +476,7 @@ the program's memory. `jlink.runningProgram` has the result:
 - `other`: VTOR or all PC samples belong to another program. The write is still good and the exit code stays 0, `jlink.reset` is
   `unconfirmed`, and the warning `flash.previous-program-running` says: "The new program is in the flash, but the previous program is
   still running. Switch the board's power off and on to start the new one." When tan could not compare the new program with the
-  chip, it gives no such advice.
+  chip, or another entry of the run failed or was not started, it gives no such advice.
 - `unknown`: no ELF, no answer, a sleeping program that moved its vector table to RAM, MCUboot itself as the new program (it
   starts another one), or evidence that does not agree.
 
@@ -531,8 +536,10 @@ the core was `halted`, and has the transcript of the first read. A program that 
 never halted. If the core cannot be halted, `haltedRead.unconfirmed` has the addresses with other data.
 After a good write that is `unconfirmed` as above, and with `--raw --readback` it is
 `flash.readback-failed` too. When the first read found no other data but only a core in lockup, it is
-`unreachable` after a good write, and the entry stays `ok`. `haltedRead.leftHalted` is `true` when the second read ended before it let the core run
-on; the message then says that the core may still be halted.
+`unreachable` after a good write, and the entry stays `ok`. `flash.readback-fresh-unconfirmed` is then a
+warning: the program that runs has crashed, which is no reason to flash again. `haltedRead.leftHalted`
+is `true` when the second read ended before it let the core run on; the message then says that the
+core may still be halted.
 
 A full-length difference in the in-session read is `flash.readback-mismatch`: the board may hold an
 incomplete program, so keep it switched on and flash again. A read that cannot read

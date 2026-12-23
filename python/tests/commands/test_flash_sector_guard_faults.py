@@ -17,12 +17,14 @@ from tan.core.jlink_probe import JLinkProbe
 from tan.core.raw_write import RawError
 from tan.core.sector_pad import Region
 from tests.commands.fake_board import SECTOR, Board, parse
-from tests.commands.flow_d_transcripts import is_board_read, is_halt_check
+from tests.commands.flow_d_transcripts import (
+    DONE, STOPPED_AT_HALT, is_board_read, is_halt_check,
+)
 from tests.commands.test_flash_sector_guard import (
     APP_AT, ARGS, ATOC, ATOC_AT, ATOC_SECTOR, C_SERIAL, ON_C, JLink, _codes, _flash, _issue,
     _jlink, _killed_run, _message, _records, _store,
 )
-from tests.commands.test_flash_write_guard import _two_slices
+from tests.commands.test_flash_write_guard import ARMED, _sessions, _two_slices
 
 FF = b"\xff" * SECTOR
 
@@ -385,6 +387,50 @@ def test_the_warning_ends_when_the_folder_is_moved_away(tmp_path, monkeypatch):
         out, "flash.backup-open").message
     record.path.rename(tmp_path / "moved")
     assert _codes(_flash(tmp_path, monkeypatch)) == []
+
+
+NO_REPAIR = (
+    "Run the same command again. If that fails too, tan cannot repair the board: do not switch it "
+    "off, and contact Alp Lab support with {}.")
+
+
+@pytest.mark.parametrize("good", [False, True])
+@pytest.mark.parametrize("where", ["halt check", "write"])
+def test_a_core_that_does_not_halt_after_an_open_flash(tmp_path, monkeypatch, where, good):
+    """A `tan reset` could start the incomplete program of the earlier flash."""
+    backup.set_write_good(_save(b"\x11", 1), good)
+    newest = backup.set_write_good(_save(b"\x22", 2), good)
+    _save(b"\xff", 3) if not good else None
+
+    def after(_n, script, _board, _text):
+        hit = is_halt_check(script) if where == "halt check" else "loadbin" in script
+        return STOPPED_AT_HALT if hit else None
+
+    JLink(monkeypatch, after=after, stop_at=lambda line: line == "h", stop_status=1)
+    out = _flash(tmp_path, monkeypatch)
+    head, _, said = _message(out).partition(": ")
+    assert out[0] == 1 and head == "alif_mram_jlink[m55_hp]"
+    if good:
+        assert said.startswith("The core did not halt, so") and "`tan reset`" in said
+        return
+    assert said.startswith(
+        "An earlier flash of this board may be incomplete; keep it switched on. The core did not "
+        "halt, so tan wrote nothing for this entry. " + NO_REPAIR.format(newest.path))
+    assert "tan reset" not in said
+
+
+@pytest.mark.parametrize("text, what", [
+    ("Cannot connect to target.\n", "The board did not answer"), ("", "J-Link reported no chip ID")])
+def test_a_board_without_an_id_after_an_open_flash(tmp_path, monkeypatch, text, what):
+    record = _save(b"\x11", 1)
+    seen, out = _sessions(tmp_path, monkeypatch, flash_args=ARMED, real_preflight=True, id_check=(
+        flash_cmd._Outcome(success=False, stdout=text + DONE, returncode=1)))
+    assert out[0] == 1 and [kind for kind, _s in seen] == ["id"]
+    assert _message(out) == (
+        "alif_mram_jlink[m55_hp]: An earlier flash of this board may be incomplete; keep it "
+        f"switched on. {what}, so tan wrote nothing for this entry. Check that the debug cable is "
+        "connected, and run the same command again. "
+        + NO_REPAIR.partition(". ")[2].format(record.path))
 
 
 def test_a_record_of_another_chip_is_not_of_this_board(tmp_path, monkeypatch):
