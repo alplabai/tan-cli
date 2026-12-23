@@ -235,7 +235,8 @@ from tan.core.jlink_binary import (
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
 from tan.core.flow_d_messages import (
     CHECK_THE_CHIP, FLOW_D as FLOW_D_WORDING, RESET_NOT_SEEN, STOP_CHECK, STOP_INCOMPLETE,
-    STOP_JLINK, no_reset_note, readback_unfinished,
+    STOP_JLINK, boot_check_unfinished, new_session_differs, new_session_unreadable, no_reset_note,
+    readback_unfinished, write_differs,
 )
 from tan.core.flow_d_uptime import (
     UptimeProbe,
@@ -3769,8 +3770,12 @@ def _flash_entry_body(
             write_ended,
         ):
             reset_unconfirmed = False
-    if inline is not None and readback_failure is None and outcome.success and not ctx.stopped_by:
-        _flow_d_fresh_confirm(plan, ctx, report, inline, probe_guard, jlink_exe, entry_id)
+    if inline is not None and readback_failure is None and outcome.success:
+        if ctx.stopped_by:  # only the boot check can have stopped the run here
+            report["jlink"]["freshReadback"] = {
+                "transcript": None, "state": "not-read", "reason": "the boot check did not finish"}
+        else:
+            _flow_d_fresh_confirm(plan, ctx, report, inline, probe_guard, jlink_exe, entry_id)
     if inline is not None:
         shutil.rmtree(inline.tmp, ignore_errors=True)
     if readback_failure is not None:
@@ -4249,12 +4254,12 @@ def _flow_d_fresh_confirm(
     jlink_exe: str | None,
     entry_id: str,
 ) -> None:
-    """After the combined session (and its reset), a short FRESH `savebin` session. A match
-    upgrades `insession-readback` to `readback-verified`. It never fails the entry: after the
-    reset the app may already be in STOP (tan-cli#1450), so an unreachable target keeps
-    `insession-readback` with an info note, and a full-length difference is a warning (the
-    in-session read matched, so it may be low-power garbage or a real fault -- check the
-    transcript). Reported as `jlink.freshReadback` and `flash.readback-fresh-unconfirmed`."""
+    """After the combined session, a short FRESH `savebin` session. A match upgrades
+    `insession-readback` to `readback-verified`. It never fails the entry: the app may already be
+    in STOP (tan-cli#1450), so an unreachable target keeps `insession-readback` with an info note,
+    and a full-length difference is a warning (the in-session read matched, so it may be low-power
+    garbage or a real fault). Reported as `jlink.freshReadback` and
+    `flash.readback-fresh-unconfirmed`."""
     block = report.setdefault("jlink", {})
     scratch: dict[str, Any] = {}
     writes = [{"address": a, "size": n, "path": p, "sha256": h} for (a, n, p, h) in inline.regions]
@@ -4267,17 +4272,14 @@ def _flow_d_fresh_confirm(
         block["verificationNote"] = VERIFICATION_READBACK_NOTE
         info["state"] = "verified"
     elif failure[0] == "flash.readback-mismatch":
-        info.update(state="differs", message=(
-            "the fresh-session read-back after the reset returned full-length bytes that differ "
-            "from the in-session read-back. The target may have been in low power (the debug "
-            "domain returns garbage) or the chip may not hold the image: power-cycle and read "
-            "the regions back again before trusting this flash."
-        ))
+        info.update(state="differs", message=new_session_differs(
+            _other_data_at(scratch["readback"]["regions"]), ctx.no_reset))
+        if ctx.no_reset:  # the note of a good write advises a reset
+            block["resetNote"] = no_reset_note(False)
     else:
-        info.update(state="unreachable", message=(
-            "no fresh-session confirmation: the target could not be read after the reset "
-            f"(low power?): {failure[1]} Verification stays `insession-readback`."
-        ))
+        info.update(
+            state="unreachable", reason=scratch.get("readback", {}).get("reason") or failure[1],
+            message=failure[1] if ctx.stopped_by else new_session_unreadable())  # no end, or no read
     block["freshReadback"] = info
 
 
@@ -4363,6 +4365,16 @@ def _flow_d_readback(
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _short(region: dict[str, Any]) -> bool:
+    actual = str(region["sha256Actual"])
+    return actual.startswith("short-read:") or actual == "missing"
+
+
+def _other_data_at(regions: list[dict[str, Any]]) -> list[str]:
+    """The regions whose full-length dump differs, which is a real mismatch."""
+    return [r["address"] for r in regions if not r["match"] and not _short(r)]
+
+
 def _readback_verdict(
     block: dict[str, Any],
     regions: list[tuple[str, int, str, Any]],
@@ -4387,18 +4399,10 @@ def _readback_verdict(
         )
     ok = all(r["match"] for r in results)
     block["readback"] = {"performed": True, "ok": ok, "regions": results}
-    short = [r for r in results if str(r["sha256Actual"]).startswith("short-read:")
-             or r["sha256Actual"] == "missing"]
-    # A full-length dump that differs is a real mismatch, whatever else happened.
-    mismatched = [r["address"] for r in results if not r["match"] and r not in short]
+    mismatched = _other_data_at(results)
     if mismatched:
-        return (
-            "flash.readback-mismatch",
-            "J-Link reported a good write, but the read-back read DIFFERENT bytes "
-            f"back at {', '.join(mismatched)} -- the chip does not hold the image. Do not "
-            "trust this board's slot0; re-flash.",
-        )
-    if short:
+        return "flash.readback-mismatch", write_differs(mismatched)
+    if any(_short(r) for r in results):
         return _flow_d_readback_unreachable(block, "J-Link returned no data", results)
     block["verification"] = verification
     block["verificationNote"] = note
@@ -5253,7 +5257,9 @@ def _run(
             # tan-cli#1453: on Flow D this is `info`: the halt that would confirm the
             # reset fails on an app that already sleeps, so it is not evidence of a
             # failed boot. A RAM load keeps the warning.
-            running = entry.extra.get("jlink", {}).get("coreRunning")
+            jlink = entry.extra.get("jlink", {})
+            running = jlink.get("coreRunning")
+            differs = jlink.get("freshReadback", {}).get("state") == "differs"
             message = (
                 f"{entry.id}: "
                 + (RESET_NOT_SEEN if entry.method == FLOW_D_METHOD else "J-Link reported a failed reset")
@@ -5265,8 +5271,12 @@ def _run(
                     "no witness: the halt failed and the read-only DHCSR/PCSR check read nothing "
                     "that confirms the reset (the target may be in low power). "
                 )
-                + "If the console shows the new app it booted; otherwise power-cycle the board."
+                # tan-cli#1712: no power cycle while the chip may not hold the data.
+                + ("If the console shows the new app it booted." if differs else
+                   "If the console shows the new app it booted; otherwise power-cycle the board.")
             )
+            if jlink.get("bootProbe", {}).get("ended") is False:
+                message = f"{entry.id}: {boot_check_unfinished()}"
             text_lines.append(message)
             issues.append(Issue(
                 "flash.jlink-reset-unconfirmed",
@@ -5722,14 +5732,14 @@ def flash(
     readback: bool = typer.Option(
         False,
         "--readback",
-        help="After a Flow D (alif_mram_jlink) write, re-read every written region "
-        "in a FRESH J-Link session and compare its sha256 (tan-cli#1321). The "
-        "write's own `verifybin` compares against J-Link's flash cache, not the "
-        "chip, so the envelope reports it as `cache-verified`; a matching read-back "
-        "upgrades that to `readback-verified`, a differing one fails the entry "
-        "(flash.readback-mismatch). Goes through the same probe-selection guard as "
-        "the write. A fresh session is stronger than the cache but still weaker than "
-        "reading after a cold power cycle.",
+        help="Also read every written region back and compare its sha256 (tan-cli#1321): a Flow D "
+        "(alif_mram_jlink) write reads inside the write session and again in a new J-Link "
+        "session. The write's own `verifybin` compares with J-Link's flash cache, not with the "
+        "chip (`cache-verified`); a match in the new session is `readback-verified`. Other data "
+        "in the write session fails the entry (flash.readback-mismatch); other data that only "
+        "the new session reads is a warning (flash.readback-fresh-unconfirmed). --raw reads only "
+        "in a new session, and other data there fails the entry. Goes through the same "
+        "probe-selection guard as the write. Weaker than reading after a cold power cycle.",
     ),
     no_device_config: bool = typer.Option(
         False,

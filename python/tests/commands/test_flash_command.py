@@ -5841,7 +5841,7 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
     message = data["entries"][0]["message"]
-    assert "not with the chip" in message and message.endswith("to check the chip itself"), message
+    assert "not with the chip" in message and message.endswith("(it writes again)"), message
     assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" not in message, message
     assert "could not reach the core afterwards" in message, message
 
@@ -5919,7 +5919,7 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
     message = data["entries"][0]["message"]
-    assert "not with the chip" in message and message.endswith("to check the chip itself"), message
+    assert "not with the chip" in message and message.endswith("(it writes again)"), message
     assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" not in message, message
     assert "could not reach the core afterwards" in message, message
 

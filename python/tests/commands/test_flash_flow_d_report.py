@@ -45,7 +45,9 @@ class FakeJlink:
 
     def __init__(self, monkeypatch, *, write_out=CLEAN, write_rc=0, read_back=None,
                  read_rc=0, emulators=(), probe_out="", probe_rc=0, tail_rc=0, read_out="", fresh_rc=0, fresh_back=None,
-                 halt_out=HALTED + DONE, halt_rc=0):
+                 halt_out=HALTED + DONE, halt_rc=0, probe_end=True, fresh_end=True):
+        #: Whether J-Link's output of the boot probe / the new-session read has its last line.
+        self.probe_end, self.fresh_end = probe_end, fresh_end
         #: The halt checks before a write (tan-cli#1712), kept apart from `scripts`.
         self.halt_checks: list[str] = []
         self.halt_out, self.halt_rc = halt_out, halt_rc
@@ -74,8 +76,8 @@ class FakeJlink:
                                       returncode=self.halt_rc)
         if "mem32" in script and "loadbin" not in script:  # the boot probe
             return flash_cmd._Outcome(
-                success=self.probe_rc == 0, stdout=whole(self.probe_out), returncode=self.probe_rc
-            )
+                success=self.probe_rc == 0, returncode=self.probe_rc,
+                stdout=whole(self.probe_out) if self.probe_end else self.probe_out)
         if "savebin" in script and "loadbin" in script:  # the combined write + read-back session
             self._dump(script, self.read_back)
             ok = self.write_rc == 0 and self.read_rc == 0
@@ -85,8 +87,9 @@ class FakeJlink:
             )
         if "savebin" in script:  # a FRESH read-back session (no loadbin)
             self._dump(script, self.fresh_back)
+            text = "Reading 1 byte...\nO.K.\n"
             return flash_cmd._Outcome(
-                success=self.fresh_rc == 0, stdout=whole("Reading 1 byte...\nO.K.\n"),
+                success=self.fresh_rc == 0, stdout=whole(text) if self.fresh_end else text,
                 returncode=self.fresh_rc,
             )
         return flash_cmd._Outcome(
@@ -195,8 +198,8 @@ def test_the_envelope_carries_the_transcript_the_dpidr_and_cache_verified(tmp_pa
     text = log.read_text(encoding="utf-8")
     assert "loadbin" in text and "Found SW-DP with ID 0x4C013477" in text
     assert entry["message"].endswith(
-        "; J-Link compared the data with its own copy, not with the chip; PIN-reset; use "
-        "`--readback` to check the chip itself")
+        "; J-Link compared the data with its own copy, not with the chip; PIN-reset; to "
+        "compare with the chip itself, add `--readback` to the next flash (it writes again)")
     assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
 
 
@@ -527,7 +530,7 @@ def test_the_in_session_read_alone_is_insession_readback_not_readback_verified(t
     assert jl["verification"] == "insession-readback" and "NOT a fresh-session" in jl["verificationNote"]
     assert jl["freshReadback"]["state"] == "unreachable"
     note = [i for i in issues if i.code == "flash.readback-fresh-unconfirmed"]
-    assert [i.severity for i in note] == ["info"] and "insession-readback" in note[0].message
+    assert [i.severity for i in note] == ["info"]
     assert "may be J-Link cache" in data["entries"][0]["message"]
 
 
@@ -563,7 +566,7 @@ def test_a_full_length_mismatch_wins_over_a_short_region(tmp_path, monkeypatch):
     fake, (rc, data, issues, _l, _s) = _readback(tmp_path, monkeypatch, read_back={0: b"", 1: b"\xff"})
     assert rc == 1 and _codes(issues) == ["flash.readback-mismatch"]
     assert "0x8057F5B0" in data["entries"][0]["message"]
-    assert "0x80010000" not in data["entries"][0]["message"].split("DIFFERENT bytes")[1]
+    assert "0x80010000" not in data["entries"][0]["message"].split("other data")[1]
 
 
 def test_a_readback_that_differs_fails_the_entry_with_its_code(tmp_path, monkeypatch):
@@ -572,7 +575,7 @@ def test_a_readback_that_differs_fails_the_entry_with_its_code(tmp_path, monkeyp
     entry = data["entries"][0]
     assert entry["status"] == "failed"
     assert _codes(issues) == ["flash.readback-mismatch"]
-    assert "DIFFERENT bytes" in entry["message"] and "0x8057F5B0" in entry["message"]
+    assert "other data" in entry["message"] and "0x8057F5B0" in entry["message"]
     rb = entry["jlink"]["readback"]
     assert rb["ok"] is False
     assert [r["match"] for r in rb["regions"]] == [True, False]

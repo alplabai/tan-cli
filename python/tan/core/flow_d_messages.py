@@ -20,7 +20,8 @@ RESET_NOT_SEEN = (
 )
 
 #: Follows `flash_plan.COMPARED` in the message of a good write without a read-back.
-CHECK_THE_CHIP = "; use `--readback` to check the chip itself"
+CHECK_THE_CHIP = (
+    "; to compare with the chip itself, add `--readback` to the next flash (it writes again)")
 
 #: Why no further entry starts: J-Link may still run after an entry, or after the check that
 #: follows a good write, or the board may hold an incomplete program, or the core did not halt.
@@ -79,11 +80,12 @@ def halt_refused(core: str, transcript: str | None, what: str = "The core did no
         f"{_support(transcript)}")
 
 
-def check_unfinished(check: str, core: str, transcript: str | None) -> str:
-    """A check before the write whose J-Link may still run."""
+def check_unfinished(check: str, core: str, transcript: str | None, halts: bool = False) -> str:
+    """A check before the write whose J-Link may still run. `halts`: the check halts the core."""
+    holds = " and may hold the core" if halts else ""
     return (
         f"The {check} did not finish, so tan wrote nothing in this run. J-Link may still be "
-        f"running and may hold the core. {_wait(core, transcript, 'the board')}")
+        f"running{holds}. {_wait(core, transcript, 'the board')}")
 
 
 def jlink_not_started(tail: str) -> str:
@@ -129,11 +131,48 @@ def data_unknown(may_run: bool, core: str, transcript: str | None) -> str:
         f"answers, run the same command again. {_support(transcript)}")
 
 
-def readback_unfinished() -> str:
-    """After a good write."""
+def _unfinished(check: str) -> str:
+    """A check after a good write whose J-Link may still run."""
     return (
-        "The write was good; only the read-back did not finish. J-Link may still be running: do "
+        f"The write was good; only the {check} did not finish. J-Link may still be running: do "
         f"not start another flash until {NO_JLINK_RUNS}.")
+
+
+def readback_unfinished() -> str:
+    return _unfinished("read-back")
+
+
+def boot_check_unfinished() -> str:
+    return _unfinished("boot check")
+
+
+def write_differs(differ: Sequence[str]) -> str:
+    """`--readback` read other data although J-Link reported a good write."""
+    return (
+        f"J-Link reported a good write, but the read-back read other data at {', '.join(differ)}, "
+        "so the board may hold an incomplete program. Keep it switched on, do not reset it, and "
+        "run the same command again.")
+
+
+def new_session_differs(differ: Sequence[str], no_reset: bool) -> str:
+    """The read in the write session matched. If the chip does not hold the data all the same, a
+    reset would start an incomplete program."""
+    cause = "A sleeping program can cause this, or the chip does not hold the data."
+    if no_reset:
+        cause = (
+            "A sleeping program can cause this; the previous program may also have run and "
+            "changed the memory, because J-Link's exit can resume the core; or the chip does not "
+            "hold the data.")
+    return (
+        "The read-back in the write session matched, but a new J-Link session read other data at "
+        f"{', '.join(differ)}. {cause} Keep the board switched on and do not reset it. Read the "
+        "ranges again with `tan probe dump`, or run the same command again.")
+
+
+def new_session_unreadable() -> str:
+    return (
+        "A new J-Link session could not read the board, so only the read-back in the write "
+        "session counts. The write was good; do not flash again because of this.")
 
 
 def not_started(entry_id: str, after: str, why: str) -> str:

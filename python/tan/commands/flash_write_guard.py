@@ -100,7 +100,7 @@ def check_halt(
         return None
     if not done:
         why = no_end(outcome, "halt check")
-        message = messages.check_unfinished("halt check", entry_id, path)
+        message = messages.check_unfinished("halt check", entry_id, path, halts=True)
     elif not _end(outcome).started:
         why = f"J-Link did not start: {_start_error(outcome)}"
         message = messages.jlink_not_started(_start_error(outcome))

@@ -222,7 +222,8 @@ def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatc
     assert "power-cycle" in entry["message"] and "still runs" not in entry["message"]
     assert (
         "; J-Link compared the data with its own copy, not with the chip; no reset command was "
-        "sent; use `--readback` to check the chip itself") in entry["message"]
+        "sent; to compare with the chip itself, add `--readback` to the next flash (it writes "
+        "again)") in entry["message"]
     assert entry["jlink"]["verification"] == "cache-verified"
     assert entry["jlink"]["reset"] == "not-sent"
 

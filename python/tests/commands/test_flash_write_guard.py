@@ -201,6 +201,8 @@ def test_an_id_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, 
     assert "device Cortex-M55\nconnect\nexit\n" in log and check.stderr in log
     if check.stdout or check.timed_out:
         assert message.endswith(f"contact Alp Lab support with {saved['transcriptPath']}.")
+        assert "J-Link may still be running. Keep the board switched on" in message
+    assert "hold the core" not in message  # this check halts nothing
     assert text in message and "J-Link may still be running" in message
     assert "until no JLinkExe or JLink.exe runs on the PC with the probe" in message
     assert _entry(out, 1)["status"] == "skipped"
@@ -425,6 +427,9 @@ CHECK_ONLY = (
     "m55_hp: not started, nothing was written for it, because J-Link may still be running after "
     "the check of m55_he. The write of m55_he was good. When no JLinkExe or JLink.exe runs on the "
     "PC with the probe, flash only the entries that were not started.")
+GOOD_BUT = (
+    "The write was good; only the {} did not finish. J-Link may still be running: do not start "
+    "another flash until no JLinkExe or JLink.exe runs on the PC with the probe.")
 RESET_BIT = "E000EDF0 = 03050001\n"  # would confirm the reset
 
 
@@ -478,20 +483,83 @@ def test_a_core_that_does_not_halt_stops_the_run(tmp_path, monkeypatch, outcomes
         "for m55_he. First do what the message for m55_he says.")
 
 
-def test_other_data_only_after_the_reset_does_not_stop_the_run(tmp_path, monkeypatch):
-    """The read in the write session matched and the board was reset since: a sleeping program
-    can cause the difference."""
+def _fresh(out):
+    """`(severity, message)` of what tan says about the new-session read, one per entry."""
+    return [(i.severity, i.message) for i in out[2] if i.code == "flash.readback-fresh-unconfirmed"]
+
+
+@pytest.mark.parametrize("no_reset, cause", [
+    (False, "A sleeping program can cause this, or the chip does not hold the data. "),
+    (True, "A sleeping program can cause this; the previous program may also have run and changed "
+           "the memory, because J-Link's exit can resume the core; or the chip does not hold the "
+           "data. "),
+])
+def test_other_data_only_in_the_new_session_does_not_stop_the_run(
+        tmp_path, monkeypatch, no_reset, cause):
+    """The read in the write session matched, so it is a warning. If the chip does not hold the
+    data, a reset starts an incomplete program: nothing here may advise one."""
     _two_slices(monkeypatch)
-    jlink, out = _run(tmp_path, monkeypatch, {"fresh_back": {0: b"\xff"}}, readback=True)
+    failed_reset = {"write_out": HALTED + LOADED + RESET + "****** Error: Failed to halt CPU.\n"}
+    jlink, out = _run(tmp_path, monkeypatch, {
+        "fresh_back": {0: b"\xff", 1: b""}, **({} if no_reset else failed_reset)},
+        readback=True, no_reset=no_reset)
     assert out[0] == 0 and len(jlink.halt_checks) == 2
     assert [e["status"] for e in out[1]["entries"]] == ["ok", "ok"]
     assert _entry(out)["jlink"]["freshReadback"]["state"] == "differs"
-    notes = [i for i in out[2] if i.code == "flash.readback-fresh-unconfirmed"]
-    assert notes and {i.severity for i in notes} == {"warning"}
-    said = " ".join([*(i.message for i in out[2]), *(e["message"] for e in out[1]["entries"])])
-    assert "power-cycle and read" in said
-    for words in ("switched on", "switch it off", "do not reset", "incomplete program"):
+    # The second region came back empty: tan read no other data there.
+    assert _fresh(out)[0] == (
+        "warning", "m55_he: The read-back in the write session matched, but a new J-Link session "
+        f"read other data at 0x80200000. {cause}Keep the board switched on and do not reset it. "
+        "Read the ranges again with `tan probe dump`, or run the same command again.")
+    assert ("flash.jlink-reset-unconfirmed" in _codes(out[2])) is not no_reset
+    said = " ".join([str(out[1]), *(i.message for i in out[2]), *out[3]]).lower()
+    for words in ("power-cycle the", "power-cycle when", "power-cycle and", "after the reset"):
         assert words not in said
+
+
+def test_a_new_session_that_cannot_read_keeps_the_write_good(tmp_path, monkeypatch):
+    _jlink, out = _run(tmp_path, monkeypatch, {"fresh_rc": 1}, readback=True)
+    fresh = _entry(out)["jlink"]["freshReadback"]
+    assert out[0] == 0 and fresh["state"] == "unreachable" and fresh["reason"]
+    assert _fresh(out) == [(
+        "info", "m55_hp: A new J-Link session could not read the board, so only the read-back in "
+        "the write session counts. The write was good; do not flash again because of this.")]
+
+
+def test_a_new_session_without_an_end_says_only_that(tmp_path, monkeypatch):
+    _two_slices(monkeypatch)
+    _jlink, out = _run(tmp_path, monkeypatch, {"fresh_end": False}, readback=True)
+    fresh = _entry(out)["jlink"]["freshReadback"]
+    assert fresh["state"] == "unreachable" and "has no end" in fresh["reason"]
+    assert _fresh(out) == [("info", "m55_he: " + GOOD_BUT.format("read-back"))]
+    assert _entry(out)["status"] == "ok" and _entry(out, 1)["message"] == CHECK_ONLY
+
+
+@pytest.mark.parametrize("readback", [False, True])
+def test_a_boot_check_without_an_end_is_said_on_the_last_entry_too(tmp_path, monkeypatch, readback):
+    jlink, out = _run(tmp_path, monkeypatch, {
+        "write_out": HALTED + LOADED + RESET + "****** Error: Failed to halt CPU.\n",
+        "probe_out": RESET_BIT, "probe_end": False}, readback=readback)
+    entry = _entry(out)
+    assert out[0] == 0 and entry["status"] == "ok" and entry["jlink"]["bootProbe"]["ended"] is False
+    said = "m55_hp: " + GOOD_BUT.format("boot check")
+    assert [i.message for i in out[2] if i.code == "flash.jlink-reset-unconfirmed"] == [said]
+    assert said in out[3] and _fresh(out) == []
+    if readback:
+        assert entry["jlink"]["freshReadback"] == {
+            "transcript": None, "state": "not-read", "reason": "the boot check did not finish"}
+        assert not any("savebin" in s and "loadbin" not in s for s in jlink.scripts)
+    else:
+        assert "freshReadback" not in entry["jlink"]
+
+
+@pytest.mark.parametrize("n, address", [(0, "0x80010000"), (1, "0x8057F5B0")])
+def test_other_data_in_the_write_session_names_the_next_step(tmp_path, monkeypatch, n, address):
+    _jlink, out = _run(tmp_path, monkeypatch, {"read_back": {n: b"\xff"}}, readback=True)
+    assert out[0] == 1 and "flash.readback-mismatch" in _codes(out[2])
+    _says(_entry(out), f"J-Link reported a good write, but the read-back read other data at {address}, "
+          "so the board may hold an incomplete program. Keep it switched on, do not reset it, and "
+          "run the same command again.")
 
 
 def test_other_data_in_the_write_session_stops_the_run(tmp_path, monkeypatch):
@@ -524,7 +592,8 @@ def test_the_recorded_good_writes_stay_good(tmp_path, monkeypatch, version):
     said = "J-Link sent the pin reset but could not reach the core afterwards"
     assert entry["message"].endswith(
         f"; J-Link compared the data with its own copy, not with the chip; {said}; this is usual "
-        "on this module; use `--readback` to check the chip itself")
+        "on this module; to compare with the chip itself, add `--readback` to the next flash (it "
+        "writes again)")
     note = next(i for i in out[2] if i.code == "flash.jlink-reset-unconfirmed")
     assert note.severity == "info" and said in note.message
 

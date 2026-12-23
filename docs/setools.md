@@ -236,8 +236,8 @@ that writes nothing. `jlink.failedWrite.state` has the result:
   next entry would reset the same board. The remaining entries get `status: "skipped"` and
   `flash.entry-failed`, and the exit code is not 0. If only a check after a good write did not
   finish, that write stays good, and only the entries that were not started need a flash. The run
-  goes on when the read-back in the write session matched and only the new session after the reset
-  read other data: a sleeping program can cause that, so it is a warning.
+  goes on when the read-back in the write session matched and only the new session read other data:
+  a sleeping program can cause that, so it is a warning.
 
 `jlink.failedWrite.reset` says whether the reset at the end was sent: `sent`, `not-sent`,
 `unknown`, or `not-planned` (`--no-reset`, `--raw`). `jlink.reset` agrees with it: `unconfirmed`
@@ -304,11 +304,20 @@ debug domain to sleep). Same probe-selection guard as the write; sha256 compared
 files. A match is reported as `jlink.verification: "insession-readback"` (`jlink.readbackMode:
 "in-session"`), **not** `readback-verified`: J-Link may serve an in-session read from its flash
 cache. Afterwards a short **fresh** `savebin` session runs; a match upgrades the value to
-`readback-verified` (`jlink.freshReadback.state: "verified"`). It never fails the entry: if the
-target cannot be read after the reset (low power) the value stays `insession-readback` with the
-info issue `flash.readback-fresh-unconfirmed`; a full-length difference there is the same code as a
-warning (garbage from a gated debug domain, or a real fault: power-cycle and read again). A
-full-length difference in the in-session read is `flash.readback-mismatch`; a read that cannot read
+`readback-verified` (`jlink.freshReadback.state: "verified"`). It never fails the entry. Otherwise
+the value stays `insession-readback`, and `jlink.freshReadback.state` says why:
+
+- `unreachable`: the new session could not read the board, or it did not finish (`reason`). The
+  write was good, so this is no reason to flash again. Info issue `flash.readback-fresh-unconfirmed`.
+- `differs`: the new session read other data. A sleeping program can cause this, or the chip does
+  not hold the data. With `--no-reset`, the previous program may also have run and changed the
+  memory. Keep the board switched on and do not reset it; read the ranges again with
+  `tan probe dump`, or run the same command again. The same issue code, as a warning.
+- `not-read`: tan did not start the new session, because the boot check before it did not finish
+  and J-Link may still be running. `flash.jlink-reset-unconfirmed` says so.
+
+A full-length difference in the in-session read is `flash.readback-mismatch`: the board may hold an
+incomplete program, so keep it switched on, do not reset it, and flash again. A read that cannot read
 the chip is `flash.readback-failed` ("target unreachable (low-power?)"), never a mismatch that
 advises a re-flash. A session that dies in the halt/read steps is reported as the entry failure,
 `jlink.verifybin` has the number of `verifybin`s that `passed` and were `expected`, and tan reads the board as after any failed write (see
