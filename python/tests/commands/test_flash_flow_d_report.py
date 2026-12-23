@@ -394,9 +394,12 @@ def test_the_image_ranges_come_from_the_elf_next_to_the_flashed_bin(tmp_path):
     assert flash_cmd._flow_d_image_ranges(shape) == [(0x80010000, 0x80010008)]
 
 
-def test_a_clean_reset_runs_no_boot_probe(tmp_path, monkeypatch):
+def test_a_clean_reset_runs_the_boot_check_too(tmp_path, monkeypatch):
+    """tan-cli#1712 (bench): J-Link's "no problem" does not say which program runs."""
     fake, (rc, *_rest) = _run(tmp_path, monkeypatch)
-    assert rc == 0 and [is_board_read(s) for s in fake.scripts] == [False, True]
+    write, boot, compare = fake.scripts
+    assert rc == 0 and "loadbin" in write and is_board_read(compare)
+    assert "mem32 0xE000101C" in boot and "loadbin" not in boot and "\nh\n" not in boot
 
 
 def test_dhcsr_helpers():
@@ -530,7 +533,8 @@ def test_readback_runs_inside_the_write_session_with_no_exit_between(tmp_path, m
     assert rc == 0, (data, issues)
     entry = data["entries"][0]
     sessions = [s for s in fake.scripts if "ShowEmuList" not in s]
-    assert len(sessions) == 2  # the combined write session, then the fresh confirm
+    assert len(sessions) == 3  # the combined write session, the boot check, the fresh confirm
+    assert "mem32 0xE000101C" in sessions.pop(1)
     lines = _lines(sessions[0])
     verbs = list(dict.fromkeys(l.split()[0] for l in lines[lines.index("connect"):] if l != "h"))
     # The first `verifybin` lines check the old data beside the images (tan-cli#1712).
@@ -576,7 +580,7 @@ def test_a_fresh_read_that_differs_after_a_matching_in_session_read_is_a_failure
     session answered, so its data is the data of the chip."""
     fake, (rc, data, issues, _l, _s) = _readback(tmp_path, monkeypatch, fresh_back={1: b"\xff"})
     assert rc == 1 and _codes(issues) == ["flash.readback-mismatch"]
-    assert data["entries"][0]["jlink"]["verification"] == "insession-readback"
+    assert data["entries"][0]["jlink"]["verification"] == "not-verified"
     assert data["entries"][0]["jlink"]["freshReadback"]["state"] == "differs"
 
 
@@ -595,7 +599,7 @@ def test_short_reads_mean_unreachable_not_mismatch(tmp_path, monkeypatch):
     fake, (rc, data, issues, _l, _s) = _readback(tmp_path, monkeypatch, read_back={0: b"", 1: b""})
     assert rc == 1 and _codes(issues) == ["flash.readback-failed"]
     msg = data["entries"][0]["message"]
-    assert "target unreachable (low-power?)" in msg and "do not re-flash on it" in msg
+    assert "target unreachable (low-power?)" in msg and "no reason to flash again" in msg
     assert data["entries"][0]["jlink"]["readback"]["reason"] == "target unreachable (low-power?)"
 
 
@@ -616,7 +620,7 @@ def test_a_readback_that_differs_fails_the_entry_with_its_code(tmp_path, monkeyp
     rb = entry["jlink"]["readback"]
     assert rb["ok"] is False
     assert [r["match"] for r in rb["regions"]] == [True, False]
-    assert entry["jlink"]["verification"] == "cache-verified"  # never upgraded
+    assert entry["jlink"]["verification"] == "not-verified"
 
 
 def test_a_combined_session_that_fails_is_an_entry_failure_with_a_hint(tmp_path, monkeypatch):
@@ -647,7 +651,7 @@ def test_a_failed_combined_session_says_what_landed_and_whether_the_reset_ran(tm
 def test_without_the_flag_only_the_new_session_reads(tmp_path, monkeypatch):
     fake, (rc, data, _i, _l, _s) = _run(tmp_path, monkeypatch)
     assert rc == 0
-    write, compare = fake.scripts
+    write, _boot, compare = fake.scripts
     assert "savebin" not in write and is_board_read(compare)
     assert "readback" not in data["entries"][0]["jlink"]
     assert write.count("\nh\n") == 1  # only the halt before the write
@@ -1082,8 +1086,8 @@ def test_no_reset_sends_no_reset_or_run_and_says_so(tmp_path, monkeypatch):
     assert "PIN-reset" not in msg and "flash.jlink-reset-unconfirmed" not in _codes(issues)
     for said in (msg, jl["resetNote"]):  # tan-cli#1712: measured, both can happen
         assert "no reset command was sent" in said
-        assert ("Until you reset the board or switch it off and on, the new program may already "
-                "run, or a mix of the old and the new one") in said
+        assert ("the core is not stopped: the new program may already run, or a mix of the old and "
+                "the new one; switch the board's power off and on to start the new program") in said
     # Nothing to confirm: no boot probe, only the compare.
     assert [is_board_read(s) for s in fake.scripts] == [False, True]
 

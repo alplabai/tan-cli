@@ -199,7 +199,8 @@ exit
   that J-Link read, or `null` when no chip answered) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
   `ended` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`, J-Link's
-  last lines. `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure
+  last lines. `haltCheck.oldRecordsRead` is `false` when a sector of an older waiting folder could
+  not be read (see "The data beside the images"). `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure
   `reason`, and `resetSkipped`, which counts J-Link's lines
   `Skipping reset & halt of MCU before download.` A missing line is `not proven`, not a failure.
 - **A core that does not halt:** its program may sleep and close debug access, or the core may be
@@ -336,15 +337,23 @@ written ranges in a new J-Link session that writes nothing.
 
 | `state` | Meaning | What to do |
 |---|---|---|
-| `matches` | All the data is on the board; only the session failed. | `tan reset` starts the new program. After `--raw`, power-cycle the board. |
-| `differs` | tan read other data. The board may hold neither the old nor the new program completely. | Do not reset the board or switch it off. Write it again. |
-| `unreadable` | It is unknown what was written; `reason` says why tan could not read. | Do not reset the board or switch it off. Do not flash again before the board answers (see below). |
-| `not-read` | J-Link may still be writing: tan's time limit ended the session, or J-Link's output has no end (`reason`). This also fails a write with exit status 0. | Do not reset the board or switch it off, and do not flash until no JLinkExe or JLink.exe runs on the PC with the probe. |
+| `matches` | All the data is on the board; only the session failed. | Switch the board's power off and on to start the new program. A reset can start the previous one again. |
+| `differs` | tan read other data. The board may hold neither the old nor the new program completely. | Keep the board switched on and run the same command again. |
+| `unreadable` | It is unknown what was written; `reason` says why tan could not read. | Keep the board switched on and run the same command again. |
+| `not-read` | J-Link may still be writing: tan's time limit ended the wait, or J-Link's output has no end (`reason`). This also fails a write with exit status 0. | Keep the board switched on until no JLinkExe or JLink.exe runs on the PC with the probe. Then run the same command again. |
 
-- **Does the board answer?** Run `tan probe identify --attach --core m55_he` (or `m55_hp`). Without
-  `--attach` it reads only the debug port, which also answers when the core does not. If the
-  core does not answer, J-Link may reset the board while it tries. If there is no answer, keep the
-  board switched on and contact Alp Lab support with the transcript that tan names.
+- **After a write that was cut off, any new access can reset the board.** Measured on an E1M-AEN803:
+  J-Link was killed at 10 % of a write. On the next access, about 3 s later, the probe restarted by
+  itself and very likely reset the chip. The boot firmware refused the incomplete program, and the
+  core did not answer any more. `tan probe identify --attach` is such an access too, so it is no
+  first step here. If the core does not answer, keep the board switched on and contact Alp Lab
+  support with the folder that tan names: it has the data from before this flash.
+- **When J-Link crashes in a session that writes nothing** (chip ID check, halt check, read-back or
+  boot check), tan runs that session once more. Measured with J-Link V9.74: exit status 139 right
+  after the `S/N:` line of a read-back, and the write was good. `jlink.sessionRetries` has the
+  `session`, `exitStatus` and `transcript` of each crash, and the warning `flash.session-retried`
+  names them. If J-Link crashes again, tan says so; after a good write this is no reason to flash
+  again. tan never repeats a write session.
 - **Has J-Link ended?** tan's own child process can end while J-Link still runs on another PC, for
   example when an ssh connection is lost. Only `Script processing completed.` as the last line, or
   the exit status of a crash, shows that it has ended. A wrapper can print
@@ -381,13 +390,17 @@ If an earlier flash was interrupted, a reset or a power cycle can leave the boar
   sectors: what they write there between tan's check of the old data and the write is lost.
 - **A watchdog may keep counting** while the core is halted, and may reset the chip during the
   write.
-- **Ctrl-C can end J-Link in the middle of a write**, and tan's limit of 900 s for a session does.
-  The sector that J-Link is just writing can then be 0xFF. The old data is still on the PC: its
-  folder stays `open`. So let a write finish. tan itself ignores the first Ctrl-C during the write
-  and says so. But in a terminal J-Link gets the same Ctrl-C and can stop on its own; then the write
-  has failed, and tan says what to do. The second Ctrl-C ends tan and J-Link: tan names the folder with
-  the old data, also in the message of `cli.interrupted` with `--format json`. Then keep the board
-  switched on, do not reset it, and run the same command again.
+- **Ctrl-C can end J-Link in the middle of a write.** The sector that J-Link is just writing can then
+  be 0xFF. The old data is still on the PC: its folder stays `open`. So let a write finish. tan
+  itself never stops a J-Link that writes, not with Ctrl-C and not at its limit of 900 s for a
+  session. But in a terminal J-Link gets the same Ctrl-C and can stop on its own, and when tan has
+  ended, J-Link has no place for its output any more and can stop too (tan-cli#1731).
+  - On Linux and macOS, tan goes on at the first Ctrl-C and says so. It checks what the board holds
+    and starts no further entry. The second Ctrl-C ends tan. J-Link may still be writing then: tan
+    says so and names the folder with the old data, also in the message of `cli.interrupted` with
+    `--format json`. Keep the board switched on until no J-Link runs, and run the same command again.
+  - On Windows, tan sees a Ctrl-C only when J-Link has ended. Then it checks what the board holds and
+    starts no further entry; press Ctrl-C again to stop without this check.
 - **J-Link V9.74 goes on after a failed halt.** When `h` fails, V10.16 ends the script there, but
   V9.74 goes on to `loadbin`. tan's halt check right before the write catches a core that does not
   halt. If the halt works in that check and fails only in the write session, V9.74 writes while the
@@ -410,14 +423,15 @@ leftover holds a copy of the keys -- remove it.
 the JSON output says `cache-verified`, never a bare "verified", and the message says "J-Link
 compared the data with its own copy, not with the chip". When the compare in a new session is
 good, which is the usual case, that one did compare with the chip: the value is
-`readback-verified`, and the message says so instead (tan-cli#1712). The entry's `jlink` block
+`readback-verified`, and the message says so instead (tan-cli#1712). When the write failed, or tan
+read other data after it, the value is `not-verified`, with `--raw` too. The entry's `jlink` block
 carries the evidence: `dpidr` (the SW-DP ID the write transcript read, else the
 read-only preflight's, with `dpidrSource`), `transcriptPath` (a file under
 `<build>/flash-logs/` with the Commander script and both streams) and
-`transcriptTail`, `verification`, and `reset` / `resetFailures`. A transcript
-containing `Failed to halt CPU`, `CPU is not halted`, `Reset: Failed` or `CPU may
-have not been reset` first triggers a read-only, non-halting DHCSR check in a fresh
-session: only `S_RESET_ST` set with `S_HALT` and `S_LOCKUP` clear (and no `Reset:`
+`transcriptTail`, `verification`, and `reset` / `resetFailures`. After every good write without
+`--no-reset`, the boot check follows: a read-only, non-halting session. It answers which program
+runs (see below) and, when the transcript contains `Failed to halt CPU`, `CPU is not halted`,
+`Reset: Failed` or `CPU may have not been reset`, whether the reset took. It reads DHCSR for that: only `S_RESET_ST` set with `S_HALT` and `S_LOCKUP` clear (and no `Reset:`
 or halt trouble in that session) proves the reset took (`jlink.resetConfirmedBy:
 "dhcsr"`, no issue code). J-Link's own reads usually clear it, and `DWT_PCSR` (0xE000101C) PC samples inside the flashed image's range
 (the PF_X LOAD segments of the app ELF; `0xFFFFFFFF` and `0x00000000` are no sample, any sample outside vetoes) do **not**
@@ -449,13 +463,14 @@ the program's memory. `jlink.runningProgram` has the result:
 - `new`: VTOR is the vector table of the new program, or the PC samples are all in its code. `booted` needs this.
 - `other`: VTOR or all PC samples belong to another program. The write is still good and the exit code stays 0, `jlink.reset` is
   `unconfirmed`, and the warning `flash.previous-program-running` says: "The new program is in the flash, but the previous program is
-  still running. Switch the board's power off and on to start the new one."
+  still running. Switch the board's power off and on to start the new one." When tan could not compare the new program with the
+  chip, it gives no such advice.
 - `unknown`: no ELF, no answer, a sleeping program that moved its vector table to RAM, MCUboot itself as the new program (it
   starts another one), or evidence that does not agree.
 
 VTOR cannot tell two programs at the same address apart. There, the compare with the chip shows that the new one is in the flash, and the
-tick counter shows the restart. A boot loader other than MCUboot that starts a program from another place looks like `other`. When
-J-Link reports no problem with the reset, tan starts no such session, and `jlink.runningProgram` is missing.
+tick counter shows the restart. A boot loader other than MCUboot that starts a program from another place looks like `other`. tan checks
+this also when J-Link reports no problem with the reset; then `unknown` changes nothing and `jlink.reset` stays `pin-reset`.
 
 Measured on the M55-HE core of an E1M-AEN803 with J-Link V10.16: a program that runs in MRAM at `0x80250000` was replaced by one that
 the boot list copies to the ITCM. After every pin reset the old program ran again, although the ITCM already had the new one. After the
@@ -476,9 +491,9 @@ cache.
 reads all written sectors and writes and resets nothing. It does not halt the core either, except for
 the second read below. It reads DHCSR before and after
 the sectors: without an answer to both, the data does not count. A match gives
-`readback-verified` (`jlink.freshReadback.state: "verified"`). Otherwise the value stays
-`cache-verified` (`insession-readback` with `--readback`), and `jlink.freshReadback.state` says
-why:
+`readback-verified` (`jlink.freshReadback.state: "verified"`). With other data, the value is
+`not-verified`. Otherwise it stays `cache-verified` (`insession-readback` with `--readback`).
+`jlink.freshReadback.state` says why:
 
 - `unreachable`: the new session could not read the board, or it did not finish (`reason`). J-Link
   reported a good write, but tan could not check the chip. A sleeping program can cause it, so it is
@@ -486,8 +501,11 @@ why:
 - `differs`: the new session read other data in an image, or data beside the images is 0xFF now
   (`beside.erased`): J-Link may have erased it, or the new program has formatted its own storage.
   The entry fails with `flash.readback-mismatch`. With `--no-reset`, the
-  previous program may also have run and changed the memory. Keep the board switched on, do not
-  reset it, and do what the message says.
+  previous program may also have run and changed the memory. Keep the board switched on and do what
+  the message says.
+- `unconfirmed`: the first read found other data, and tan could not halt the core to read again (see
+  below). Unproven is not good: the entry fails with
+  `flash.readback-failed`, no further entry starts, and the saved data stays `open`.
 - `beside.changed` is no state of its own: bytes beside the images have other values than before,
   but are not erased. A running program can change its own data, so it is the warning
   `flash.neighbour-changed`, with the count, the first address and the folder with the old data. That
@@ -503,13 +521,14 @@ in lockup, tan halts the core, reads again, and lets the core run on. There is n
 second result counts. `freshReadback.haltedRead` (`failedWrite.haltedRead` after a failed write,
 `jlink.haltedRead` with `--raw --readback`) says why (`because`: `difference` or `lockup`), whether
 the core was `halted`, and has the transcript of the first read. A program that matches at once is
-never halted. If the core cannot be halted, tan calls nothing a difference: it says that it could not
-check the chip, and `haltedRead.unconfirmed` has the addresses. After a good write that is
-`unreachable` as above, and the saved data stays `open`; with `--raw --readback` it is
-`flash.readback-failed`.
+never halted. If the core cannot be halted, `haltedRead.unconfirmed` has the addresses with other data.
+After a good write that is `unconfirmed` as above, and with `--raw --readback` it is
+`flash.readback-failed` too. When the first read found no other data but only a core in lockup, it is
+`unreachable` after a good write, and the entry stays `ok`. `haltedRead.leftHalted` is `true` when the second read ended before it let the core run
+on; the message then says that the core may still be halted.
 
 A full-length difference in the in-session read is `flash.readback-mismatch`: the board may hold an
-incomplete program, so keep it switched on, do not reset it, and flash again. A read that cannot read
+incomplete program, so keep it switched on and flash again. A read that cannot read
 the chip is `flash.readback-failed` ("target unreachable (low-power?)"), never a mismatch that
 advises a re-flash. A session that dies in the halt/read steps is reported as the entry failure,
 `jlink.verifybin` has the number of `verifybin`s that `passed` and were `expected`, and tan reads the board as after any failed write (see
@@ -522,11 +541,12 @@ write, `verifybin` and (with `--readback`) the in-session read-back, at `exit`, 
 not start the new image and you can attach a console first. The honest limit: J-Link's `exit`
 has been seen to resume the core on its own (bench, tan-cli#1458) and the board is not held in
 reset, so this means "no reset command is sent", not "the core is stopped". The core was halted,
-not reset, for the write, and it runs on from there over the rewritten MRAM. So until you reset the
-board or switch it off and on, the new program may already run, or a mix of the old and the new one.
+not reset, for the write, and it runs on from there over the rewritten MRAM. So the new program
+may already run, or a mix of the old and the new one.
 The envelope says
 `jlink.reset: "not-sent"` with a `resetNote`, and the message says so. No boot probe runs (there
-is no reset to confirm). After a good write, reset or power-cycle when ready. Holding nRESET across `exit` (J-Link
+is no reset to confirm). When tan has compared the data with the chip, it says to switch the board's
+power off and on to start the new program: a reset can start the previous one again (tan-cli#1730). Holding nRESET across `exit` (J-Link
 `r0`) was considered and is not implemented: its behaviour could not be verified, an nRESET pulse
 does not wake an Alif E8 that is in a correctly configured STOP, and a board left in reset until
 `tan reset` or a power cycle is a worse default. Not valid with `--ram` or `--raw`: tan sends no

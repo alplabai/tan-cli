@@ -13,6 +13,7 @@ import pytest
 
 from tan.commands import flash_cmd, jlink_running
 from tan.core import flash_backup as backup
+from tan.core.flow_d_messages import NEW_ACCESS
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import is_board_read, is_halt_check, is_halted_read
 from tests.commands.test_flash_command import _flow_d_run
@@ -72,7 +73,9 @@ def _kind(script):
         return "write"
     if is_halted_read(script):
         return "halted compare"
-    return "read" if is_halt_check(script) else "compare" if is_board_read(script) else "other"
+    if is_board_read(script):
+        return "read" if is_halt_check(script) else "compare"
+    return "read" if is_halt_check(script) else "boot"
 
 
 def _flash(tmp_path, monkeypatch, *, app=APP, atoc=ATOC, **kw):
@@ -127,7 +130,7 @@ def test_a_flash_changes_no_byte_beside_the_images(tmp_path, monkeypatch):
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 0, out
     assert fake.board.read(*SPAN) == _expected(before, (APP_AT, APP), (ATOC_AT, ATOC))
-    assert fake.kinds == ["read", "write", "compare"]
+    assert fake.kinds == ["read", "write", "boot", "compare"]
     assert out[1]["entries"][0]["status"] == "ok" and _codes(out) == []  # nothing for the user to do
     jlink = _jlink(out)
     assert jlink["verification"] == "readback-verified"
@@ -159,7 +162,8 @@ def test_the_exact_scripts(tmp_path, monkeypatch):
         "verifybin new-80010000.bin 0x80010000",
         "verifybin new-8057C000.bin 0x8057C000",
         "RSetType 2", "r", "g", "exit"]
-    assert scripts[2].splitlines() == [
+    assert not {"h", "r", "g"} & set(scripts[2].splitlines()) and "bin" not in scripts[2]
+    assert scripts[3].splitlines() == [
         *connect, dhcsr,
         "savebin now-80010000.bin 0x80010000 0x8000",
         "savebin now-8057C000.bin 0x8057C000 0x4000",
@@ -173,11 +177,14 @@ def test_the_old_data_is_never_read_and_checked_in_one_process(tmp_path, monkeyp
     assert out[0] == 0, out
     for script in fake.scripts:
         names = [c[0] for c in parse(script)]
+        if _kind(script) == "boot":
+            assert names == []
+            continue
         if "loadbin" in names:
             assert set(names[: names.index("loadbin")]) == {"verifybin"}  # the first access
         else:
             assert set(names) == {"savebin"}
-    assert fake.kinds == ["read", "write", "compare"]
+    assert fake.kinds == ["read", "write", "boot", "compare"]
 
 
 def test_two_cores_keep_their_neighbours(tmp_path, monkeypatch):
@@ -188,7 +195,7 @@ def test_two_cores_keep_their_neighbours(tmp_path, monkeypatch):
     assert out[0] == 0, out
     assert fake.board.read(*SPAN) == _expected(
         before, (APP_AT, APP), (ATOC_AT, ATOC), (0x80200000, APP), (0x80300000, ATOC))
-    assert fake.kinds == ["read", "write", "compare"] * 2
+    assert fake.kinds == ["read", "write", "boot", "compare"] * 2
     assert [r.state for r in _records()] == ["done", "done"]
 
 
@@ -246,7 +253,8 @@ def test_a_failed_check_writes_nothing_and_reads_again(tmp_path, monkeypatch):
     before = fake.board.read(*SPAN)
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 0, out
-    assert fake.kinds == ["read", "write", "read", "write", "compare"] and loads == [False, True]
+    assert fake.kinds == ["read", "write", "read", "write", "boot", "compare"]
+    assert loads == [False, True]
     # The new value of the other program is kept, not the one of the first read.
     assert fake.board.read(*SPAN) == _expected(
         before, (APP_AT, APP), (ATOC_AT, ATOC), (ATOC_SECTOR + 0x10, b"\x81"))
@@ -337,9 +345,12 @@ def test_erased_neighbours_and_a_wrong_image_are_failures(tmp_path, monkeypatch,
     assert out[0] == 1 and _codes(out) == ["flash.readback-mismatch"], out
     (record,) = _records()
     assert record.state == "open" and record.jlink_may_run is False
-    assert "do not reset it" in _message(out)
+    assert NEW_ACCESS in _message(out) and str(record.path) in _message(out)
+    assert _jlink(out)["verification"] == "not-verified"
     if data[0] == 0xFF:
-        assert "16 bytes beside" in _message(out) and str(record.path) in _message(out)
+        assert "16 bytes beside" in _message(out) and "do not flash it again" in _message(out)
+    else:
+        assert "run the same command again" in _message(out)
 
 
 def test_a_sleeping_program_leaves_the_record_open_and_is_no_failure(tmp_path, monkeypatch):

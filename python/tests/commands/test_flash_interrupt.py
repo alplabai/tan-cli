@@ -15,8 +15,13 @@ from tan.commands import flash_interrupt
 from tan.core import interrupt_note
 from tests.commands import test_flash_raw as raw
 from tests.commands.test_flash_sector_guard import JLink, _flash, _records
+from tests.commands.test_flash_write_guard import _two_slices
 
-HOLDS = "the board may hold an incomplete program. Keep it switched on and do not reset it."
+HOLDS = ("tan was stopped, but J-Link may still be writing, so the board may hold an incomplete "
+         "program.")
+THEN = ("Any new access can make the probe restart and reset the board. Keep the board switched on "
+        "until no JLinkExe or JLink.exe runs on the PC with the probe. Then run the same command "
+        "again; if the core does not answer, contact Alp Lab support with ")
 
 
 @pytest.fixture(autouse=True)
@@ -45,13 +50,19 @@ def _envelope():
     return envelope["data"]["message"]
 
 
-def test_the_first_ctrl_c_during_the_write_is_ignored(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("windows", [False, True])
+def test_the_first_ctrl_c_during_the_write_is_ignored(tmp_path, monkeypatch, capsys, windows):
+    monkeypatch.setattr(flash_interrupt, "_WAITS", not windows)
     fake = JLink(monkeypatch, before=_press(1))
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 0 and fake.kinds == ["read", "write", "compare"]
+    assert out[0] == 0 and fake.kinds == ["read", "write", "boot", "compare"]
     said = [line for line in capsys.readouterr().err.splitlines() if "Ctrl-C" in line]
-    assert len(said) == 1 and said[0].startswith("tan does not stop yet, because J-Link is writing")
-    assert said[0].endswith("Press Ctrl-C again to stop all the same.")
+    assert said == [
+        # Python tells tan only after J-Link has ended.
+        "You pressed Ctrl-C while J-Link wrote the flash. tan now checks what the board holds; "
+        "press Ctrl-C again to stop without this check." if windows else
+        "tan does not stop yet, because J-Link is writing the flash and the board could be left "
+        "with an incomplete program. Press Ctrl-C again to stop all the same."]
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
     assert _envelope() == _INTERRUPTED_MESSAGE  # a later Ctrl-C has nothing to say about it
 
@@ -62,8 +73,7 @@ def test_the_second_ctrl_c_ends_the_run_and_says_what_to_do(tmp_path, monkeypatc
         _flash(tmp_path, monkeypatch)
     (record,) = _records()
     assert record.state == "open" and record.jlink_may_run
-    wanted = (f"The write was interrupted, so {HOLDS} The old data is in {record.path}. Run the "
-              "same command again.")
+    wanted = f"{HOLDS} The data from before this flash is in {record.path}. {THEN}that folder."
     assert capsys.readouterr().err.splitlines()[-1] == wanted
     assert _envelope() == f"{_INTERRUPTED_MESSAGE}: {wanted}"
     assert _envelope() == _INTERRUPTED_MESSAGE
@@ -76,19 +86,19 @@ def test_outside_the_write_the_first_ctrl_c_ends_the_run(tmp_path, monkeypatch, 
     JLink(monkeypatch, before=lambda n, s, b: "loadbin" not in s and before(n, s, b))
     with pytest.raises(KeyboardInterrupt):
         _flash(tmp_path, monkeypatch)
-    assert "The write was interrupted" not in capsys.readouterr().err
+    assert "tan was stopped" not in capsys.readouterr().err
     assert _envelope() == _INTERRUPTED_MESSAGE
 
 
 def test_an_ignored_signal_and_another_thread_are_left_alone():
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    with flash_interrupt.writing(None):
+    with flash_interrupt.writing(None, "m55_hp", []):
         assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
     signal.signal(signal.SIGINT, signal.default_int_handler)
     seen = []
 
     def run():
-        with flash_interrupt.writing(None):
+        with flash_interrupt.writing(None, "m55_hp", []):
             seen.append(signal.getsignal(signal.SIGINT))
 
     thread = threading.Thread(target=run)
@@ -111,5 +121,28 @@ def test_a_raw_write(tmp_path, monkeypatch, capsys, times):
         return
     with pytest.raises(KeyboardInterrupt):
         raw._run(tmp_path, raw._specs(paths))
-    assert _envelope() == (
-        f"{_INTERRUPTED_MESSAGE}: The write was interrupted, so {HOLDS} Run the same command again.")
+    assert _envelope() == f"{_INTERRUPTED_MESSAGE}: {HOLDS} {THEN}the output of this run."
+
+
+@pytest.mark.parametrize("stop_at", [None, "RSetType"])  # the write is good, or it fails
+def test_after_a_ctrl_c_no_further_entry_starts(tmp_path, monkeypatch, stop_at):
+    _two_slices(monkeypatch)
+    fake = JLink(monkeypatch, before=_press(1), stop_at=stop_at and (
+        lambda line: line.startswith(stop_at)))
+    out = _flash(tmp_path, monkeypatch)
+    # The entry itself is still checked.
+    assert fake.kinds == ["read", "write"] + ["boot"] * (stop_at is None) + ["compare"]
+    assert out[0] == 1 and [e["status"] for e in out[1]["entries"]] == [
+        "failed" if stop_at else "ok", "skipped"]
+    first, second = (e["id"] for e in out[1]["entries"])
+    assert out[1]["entries"][1]["message"] == (
+        f"{second}: not started, nothing was written for it, because you pressed Ctrl-C during the "
+        f"write of {first}. To write it, flash only the entries that were not started.")
+    assert [i.message for i in out[2] if i.code == "flash.entry-failed"][-1].startswith(second)
+    assert [r.state for r in _records()] == ["done"]
+
+
+def test_without_a_ctrl_c_both_entries_are_written(tmp_path, monkeypatch):
+    _two_slices(monkeypatch)
+    JLink(monkeypatch)
+    assert [e["status"] for e in _flash(tmp_path, monkeypatch)[1]["entries"]] == ["ok", "ok"]

@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd
+from tan.commands import flash_captured_spawn, flash_cmd
 from tan.core import flash_plan
 #: The REAL process environment, captured at COLLECTION time -- see
 #: `tests/conftest.py`'s own note, and `_driver_env` below, which is this
@@ -1844,8 +1844,8 @@ def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatc
     assert exit_code == 0, data
     assert scripts[0].splitlines() == [
         "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
-    assert len(scripts) == 4 and is_halt_check(scripts[1]) and "loadbin" in scripts[2]
-    assert is_board_read(scripts[3])
+    assert len(scripts) == 5 and is_halt_check(scripts[1]) and "loadbin" in scripts[2]
+    assert "mem32 0xE000101C" in scripts[3] and is_board_read(scripts[4])
     assert not any("InhibitConnectRetries" in s for s in scripts)
 
 
@@ -5590,6 +5590,14 @@ def test_flash_tool_gate_still_fails_when_neither_path_nor_the_venv_has_west(
 # ── Flow D atoc resolution is cwd-independent (tan-cli#289 follow-up) ───────
 
 
+def _stub_captured(monkeypatch, fake_run):
+    """Every captured program, also a write session, which `subprocess.run` does not start
+    (tan-cli#1712)."""
+    monkeypatch.setattr(flash_cmd.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        flash_captured_spawn, "run", lambda argv, _keep, _timeout, **kw: fake_run(argv, **kw))
+
+
 def test_flow_d_atoc_is_resolved_against_build_root_not_the_spawn_cwd(tmp_path, monkeypatch):
     """`flash_args.atoc` is the one MRAM-write input `plan_alif_mram_jlink`
     used to read straight off `flash_args` with NO resolution at all -- it
@@ -5663,7 +5671,7 @@ boot_order: []
         return subprocess.CompletedProcess(
             list(argv), 0, stdout=board.text(scripts[-1], HALTED + DONE), stderr="")
 
-    monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
+    _stub_captured(monkeypatch, _fake_run)
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,
@@ -5673,8 +5681,8 @@ boot_order: []
 
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
-    # The halt check, the write, and the compare.
-    assert ["loadbin" in s for s in scripts] == [False, True, False], scripts
+    # The halt check, the write, the boot check, and the compare.
+    assert ["loadbin" in s for s in scripts] == [False, True, False, False], scripts
     script = scripts[1]
     # tan-cli#1712: the write is a whole sector with the old data around the ATOC.
     _name, written_path, address, _size = [c for c in parse(script) if c[0] == "loadbin"][0]
@@ -5777,7 +5785,7 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
         return subprocess.CompletedProcess(
             list(argv), 0, stdout=board.text(script, transcript), stderr="")
 
-    monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
+    _stub_captured(monkeypatch, _fake_run)
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,
@@ -5809,7 +5817,7 @@ def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_t
         return subprocess.CompletedProcess(
             list(argv), 0, stdout=board.text(script, HALTED + DONE), stderr="")
 
-    monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
+    _stub_captured(monkeypatch, _fake_run)
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,

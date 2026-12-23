@@ -43,8 +43,11 @@ from tan.core.flash_plan import (
     fa_str_checked,
     validate_identifier,
 )
-from tan.core.flow_d_messages import CHECK_THE_CHIP, RAW as RAW_WORDING, START_RAW, STOP_JLINK
+from tan.core.flow_d_messages import (
+    CHECK_THE_CHIP, HALTED_FOR_RAW, RAW as RAW_WORDING, START_RAW, STOP_JLINK,
+)
 from tan.core.flow_d_report import (
+    NOT_VERIFIED,
     VERIFICATION_READBACK,
     dpidr_in,
     reset_failures,
@@ -255,12 +258,11 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
                     probe_refusal=guard.tripped_code if tripped else None)
 
     # ── write + verify (J-Link's flash cache), no reset ──
-    with flash_interrupt.writing(None):
+    with flash_interrupt.writing(None, entry_id, ctx.ctrl_c_in):
         outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe)
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
     report["jlink"]["dpidr"] = facts.get("dpidr") or dpidr_in(transcript)
-    report["jlink"]["verification"] = fc.VERIFICATION_CACHE
-    report["jlink"]["verificationNote"] = fc.VERIFICATION_NOTE
+    report["jlink"].update(NOT_VERIFIED)
     report["jlink"]["reset"] = "not-sent"  # as for `--no-reset`
     report["jlink"]["transcriptTail"] = fc.transcript_tail(transcript)
     report["jlink"].update(fc._save_session_log(ctx, entry_id, "raw-write", script, outcome))
@@ -277,8 +279,9 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         return fail(write_guard.explain_failure(
             plan, outcome, verdict, ctx, writes, report, guard, exe, entry_id, RAW_WORDING))
 
+    report["jlink"].update(fc.CACHE_VERIFIED)
     message = f"{METHOD}[{entry_id}]: wrote {summary}"
-    compared, checked = f"; {COMPARED}", CHECK_THE_CHIP
+    compared, checked, start = f"; {COMPARED}", CHECK_THE_CHIP, ""
     if ctx.readback:
         checked = ""
         failure = fc._flow_d_readback(
@@ -286,13 +289,13 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         )
         if failure is not None:
             code, text = failure
+            write_guard.doubt(code, report["jlink"], ctx, entry_id)
             return fail(text, code if code.startswith("flash.readback") else None,
                         probe_refusal=code[len("flash.probe-"):] if code.startswith("flash.probe-") else None)
         if report["jlink"].get("verification") == VERIFICATION_READBACK:
-            compared, checked = "", "; read back in a fresh J-Link session (sha256 match)"
-    message += (
-        f"{compared}; no reset command was sent{checked} -- the core was halted for the write; "
-        f"{START_RAW}")
+            compared, start = "", f"; {START_RAW}"
+            checked = "; read back in a fresh J-Link session (sha256 match)"
+    message += f"{compared}; no reset command was sent{checked} -- {HALTED_FOR_RAW}{start}"
     lines.append(f"  ok: {message}")
     return 0, entry("ok", 0, message, preflight_unarmed=not armed), lines
 

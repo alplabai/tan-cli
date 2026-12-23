@@ -131,6 +131,13 @@ def read_while_halted(transcript: str) -> bool:
     return len(values) >= 2 and all(dhcsr.proves_halt(v) for v in values)
 
 
+def left_halted(transcript: str) -> bool:
+    """For the same script: the core was halted, and nothing shows that `g` was sent."""
+    return (
+        any(dhcsr.proves_halt(v) for v in dhcsr.samples(transcript))
+        and not re.search(r"J-Link>[ \t]*g[ \t]*\r?$", transcript, re.M))
+
+
 def debug_access_answered(transcript: str) -> bool:
     """For `compare_script`: both reads of DHCSR gave a real value."""
     values = dhcsr.samples(transcript)

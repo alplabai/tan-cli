@@ -330,6 +330,8 @@ def _confirmed(tmp_path, monkeypatch, manifest=CONFIRMED, **flags):
         elif is_board_read(script):
             order.append("compare")
             text = "O.K.\n" + DONE
+        elif "loadbin" not in script:
+            order.append("boot")
         else:
             order.append("write")
             scripts.append(script)
@@ -353,7 +355,7 @@ def test_confirmed_run_preflights_before_signing_then_writes_once(tmp_path, monk
         tmp_path, monkeypatch, atoc_unqueryable=True
     )
     assert code == 0, data
-    assert order == ["preflight", "sign", "halt", "write", "compare"]
+    assert order == ["preflight", "sign", "halt", "write", "boot", "compare"]
     assert len(scripts) == 1 and scripts[0].count("loadbin") == 3
     assert [e["status"] for e in data["entries"]] == ["ok", "ok"]
 

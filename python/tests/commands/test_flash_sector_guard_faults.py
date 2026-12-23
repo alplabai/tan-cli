@@ -500,6 +500,65 @@ def test_a_sector_of_an_old_record_outside_the_mram_is_not_read(tmp_path, monkey
     assert ("0x8057C000 0x4000" in fake.scripts[0]) == (window == (0x80000000, 0x580000))
 
 
+@pytest.mark.parametrize("base, refused", [(0x8057C000, False), (0x80014000, True)])
+def test_only_the_own_edge_sectors_must_be_read(tmp_path, monkeypatch, base, refused):
+    """0x8057C000 is only in the old record: this flash does not write it."""
+    old, slept = _slept(tmp_path, monkeypatch, probe_kwargs=ON_C)
+    fake = JLink(monkeypatch, board=slept.board)
+    spawn = fake._spawn
+
+    def unreadable(argv, script, *a, **k):
+        out = spawn(argv, script, *a, **k)
+        at = out.stdout.find(f"0x{base:08X} 0x4000")
+        if not is_halt_check(script) or at < 0:
+            return out
+        for _name, path, address, _size in parse(script):
+            if address >= base:
+                Path(path).unlink()
+        return dataclasses.replace(
+            out, success=False, returncode=1,
+            stdout=out.stdout[:at] + "\nCould not read memory.\n\nScript processing completed.\n")
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", unreadable)
+    out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C, flash_args=ARGS.replace(
+        "0x8057F5B0", "0x80100000"))
+    assert (out[0] == 1) == refused and ("write" in fake.kinds) == (not refused), out
+    assert ("flash.sector-read-failed" in _codes(out)) == refused
+    assert _records()[0].path == old.path and _records()[0].state == "open"
+    assert _jlink(out)["haltCheck"]["oldRecordsRead"] is False
+
+
+def _no_files(_n, script, _board, _text):
+    """The read-back in the write session got no data."""
+    if "loadbin" in script:
+        for name, path, _address, _size in parse(script):
+            if name == "savebin":
+                Path(path).unlink()
+
+
+def _other(_n, script, board):
+    if is_board_read(script):
+        board.poke(APP_AT, b"\0")
+
+
+@pytest.mark.parametrize("fake, readback", [
+    ({"stop_at": lambda line: line.startswith("RSetType"), "after": _asleep}, False),
+    ({"stop_at": lambda line: "loadbin" in line and "8057C000" in line}, False),
+    ({"stop_at": lambda line: "loadbin" in line and "8057C000" in line, "stop_status": 255}, False),
+    ({"before": _other}, False), ({"before": _other}, True), ({"after": _no_files}, True),
+])
+def test_every_failure_after_a_write_names_the_folder_of_this_flash(
+        tmp_path, monkeypatch, fake, readback):
+    old = _save(b"\x11", 1)
+    JLink(monkeypatch, **fake)
+    out = _flash(tmp_path, monkeypatch, probe_kwargs={"readback": readback})
+    (new,) = [r for r in _records() if r.path != old.path]
+    assert out[0] == 1 and new.state == "open"
+    assert str(new.path) in _message(out) and str(old.path) not in _message(out)
+    unread = fake.get("after") is _no_files  # J-Link's own checks of the write were good
+    assert _jlink(out)["verification"] == ("cache-verified" if unread else "not-verified")
+
+
 def test_a_good_write_whose_compare_did_not_end_is_closed_by_the_next_run(tmp_path, monkeypatch):
     def no_end(_n, script, _board, text):
         return text.replace(STOP, "") if is_board_read(script) else None
@@ -610,7 +669,8 @@ def test_a_wrong_program_comes_before_the_erased_neighbours(tmp_path, monkeypatc
     (record,) = _records()
     assert out[0] == 1 and start in said and "formats its own storage" not in said
     wanted = [start, "the program on the board is incomplete", "64 bytes beside the new program",
-              str(record.path), "Keep the board switched on, do not reset it", "Alp Lab support"]
+              str(record.path), "Any new access can make the probe restart and reset the board.",
+              "Keep the board switched on, do not flash it again", "Alp Lab support"]
     assert [said.index(w) for w in wanted] == sorted(said.index(w) for w in wanted)
 
 

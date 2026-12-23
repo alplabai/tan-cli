@@ -204,9 +204,8 @@ def _specs(paths):
     return [f"{paths[0]}@0x80010000", f"{paths[1]}@0x8057C000"]
 
 
-START_IT = (
-    " -- the core was halted for the write; power-cycle the board to start it with the new "
-    "contents")
+HALTED_IT = " -- the core was halted for the write"
+START_IT = f"{HALTED_IT}; power-cycle the board to start it with the new contents"
 
 
 def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatch):
@@ -232,7 +231,7 @@ def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatc
     assert entry["message"].endswith(
         "; J-Link compared the data with its own copy, not with the chip; no reset command was "
         "sent; to compare with the chip itself, add `--readback` to the next flash (it writes "
-        "again)" + START_IT)
+        "again)" + HALTED_IT)  # nothing was compared with the chip: no advice to start it
     assert entry["jlink"]["verification"] == "cache-verified"
     assert entry["jlink"]["reset"] == "not-sent"
 
@@ -308,6 +307,47 @@ def test_a_readback_that_differs_fails_with_its_code(tmp_path, monkeypatch):
     jl.blobs = blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
     assert rc == 1 and _codes(issues) == ["flash.readback-mismatch"]
+    assert data["entries"][0]["jlink"]["verification"] == "not-verified"
+
+
+def test_a_raw_write_that_reads_other_data_and_cannot_halt_is_not_good(tmp_path, monkeypatch):
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, read_back={1: b"\xff" * SECTOR})
+    jl.blobs, spawn = blobs, jl._spawn
+
+    def no_halt(argv, script, *a, **k):
+        out = spawn(argv, script, *a, **k)
+        if not is_halted_read(script):
+            return out
+        return flash_cmd._Outcome(
+            success=True, returncode=0, stdout=out.stdout.replace("00130003", "01010001"))
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", no_halt)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.readback-failed"]
+    assert entry["jlink"]["verification"] == "not-verified"
+    assert "tan read other data at 0x8057C000 and could not halt the core" in entry["message"]
+    assert "power-cycle" not in entry["message"]
+
+
+def test_a_crashed_raw_read_back_runs_once_more_and_the_write_never(tmp_path, monkeypatch):
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    jl.blobs, spawn, crashes = blobs, jl._spawn, []
+
+    def crash(argv, script, *a, **k):
+        if "savebin" in script and not crashes:
+            crashes.append(jl.scripts.append(script))
+            return flash_cmd._Outcome(success=False, returncode=139, stdout="S/N: 1\n")
+        return spawn(argv, script, *a, **k)
+
+    monkeypatch.setattr(flash_cmd, "_spawn_jlink", crash)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
+    assert rc == 0 and jl.kinds() == ["write", "read", "read"]
+    assert _codes(issues) == ["flash.session-retried"]
+    retry, = data["entries"][0]["jlink"]["sessionRetries"]
+    assert (retry["session"], retry["exitStatus"]) == ("read-back", "139")
 
 
 @pytest.mark.parametrize(
@@ -382,6 +422,7 @@ def test_a_failed_write_session_is_flash_raw_failed(tmp_path, monkeypatch):
     assert entry["message"].endswith(
         "The write failed, but tan read the board and it holds all the new data. Next step: "
         "power-cycle the board to start it with the new contents; no second write is needed.")
+    assert entry["jlink"]["verification"] == "not-verified"
 
 
 def test_a_raw_write_fails_on_a_reset_failure_after_exit_status_0(tmp_path, monkeypatch):
@@ -447,7 +488,9 @@ def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path
     assert "J-Link sent the write anyway" in entry["jlink"]["haltBeforeWrite"]["reason"]
     assert entry["message"].endswith(
         "The write failed and tan read other data at 0x8057C000, so the board may hold an "
-        "incomplete program. Keep it switched on, do not reset it, and run the same command again.")
+        "incomplete program. Any new access can make the probe restart and reset the board. Keep "
+        "the board switched on and run the same command again; if the core does not answer, "
+        f"contact Alp Lab support with {entry['jlink']['transcriptPath']}.")
     assert entry["jlink"]["failedWrite"]["reset"] == "not-planned"
 
 

@@ -17,9 +17,15 @@ from tests.commands.flow_d_transcripts import DONE, is_halted_read
 from tests.commands.test_flash_sector_guard import (
     APP_AT, ATOC_SECTOR, JLink, _codes, _flash, _issue, _jlink, _kind, _message, _records,
 )
+from tests.commands.test_flash_write_guard import _two_slices
 
 LOCKUP, RUNS, HALTED_WORD = "02190001", "01010001", "00130003"
+#: Without the boot check, which only runs after a good write without `--no-reset`.
 AGAIN = ["read", "write", "compare", "halted compare"]
+
+
+def _sessions(fake):
+    return [k for k in fake.kinds if k != "boot"]
 
 
 def _zeros(script, at):
@@ -66,7 +72,7 @@ def test_the_halted_read_halts_first_and_lets_the_program_run_on(tmp_path, monke
 def test_wrong_data_read_in_lockup_is_no_difference(tmp_path, monkeypatch, wrong_at, no_reset):
     fake = _reads(monkeypatch, wrong_at=wrong_at, dhcsr=LOCKUP)
     out = _flash(tmp_path, monkeypatch, probe_kwargs={"no_reset": no_reset})
-    assert out[0] == 0 and fake.kinds == AGAIN
+    assert out[0] == 0 and _sessions(fake) == AGAIN
     fresh = _jlink(out)["freshReadback"]
     assert fresh["state"] == "verified" and "flash.neighbour-changed" not in _codes(out)
     assert fresh["haltedRead"]["because"] == "lockup" and fresh["haltedRead"]["halted"] is True
@@ -78,7 +84,7 @@ def test_wrong_data_read_in_lockup_is_no_difference(tmp_path, monkeypatch, wrong
 def test_a_false_difference_without_lockup_is_cleared(tmp_path, monkeypatch):
     fake = _reads(monkeypatch, wrong_at=APP_AT)
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 0 and fake.kinds == AGAIN
+    assert out[0] == 0 and _sessions(fake) == AGAIN
     assert _jlink(out)["freshReadback"]["haltedRead"]["because"] == "difference"
     assert _records()[0].state == "done"
 
@@ -90,7 +96,7 @@ def test_a_real_difference_is_still_a_failure(tmp_path, monkeypatch):
 
     fake = JLink(monkeypatch, before=before)
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 1 and fake.kinds == AGAIN
+    assert out[0] == 1 and _sessions(fake) == AGAIN
     assert _jlink(out)["freshReadback"]["state"] == "differs"
     assert "0x80010000" in _message(out) and _records()[0].state == "open"
 
@@ -105,33 +111,77 @@ def _files_lost(script, _text):
             Path(path).unlink()
 
 
+HALTED = " The core may still be halted, so that no program runs."
+
+
+def _unproven(where, folder, halted="", runs=False):
+    return (
+        f"alif_mram_jlink[m55_hp]: J-Link reported a good write, but tan read other data at {where} "
+        "and could not halt the core to read again, so the board may hold an incomplete program."
+        f"{halted}{' J-Link may still be running.' if runs else ''} Any new access can make the "
+        "probe restart and reset the board. Keep the board switched on "
+        + ("until no JLinkExe or JLink.exe runs on the PC with the probe. Then " if runs else "and ")
+        + "run the same command again; if the core does not answer, contact Alp Lab support with "
+        f"{folder}.")
+
+
+@pytest.mark.parametrize("no_reset", [False, True])
 @pytest.mark.parametrize("halted", [_not_halted, _halt_fails, _files_lost])
-@pytest.mark.parametrize("wrong_at, dhcsr, said", [
-    (APP_AT, RUNS, "it read other data at 0x80010000"),
-    (ATOC_SECTOR, RUNS, "it read other data at 0x8057C000"),
-    (None, LOCKUP, "the core was in lockup")])
-def test_without_a_halted_read_tan_says_it_could_not_check(
-        tmp_path, monkeypatch, wrong_at, dhcsr, said, halted):
-    fake = _reads(monkeypatch, wrong_at=wrong_at, dhcsr=dhcsr, halted=halted)
-    out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 0 and fake.kinds == AGAIN
-    issue = _issue(out, "flash.readback-fresh-unconfirmed")
-    assert "tan could not check the chip" in issue.message and said in issue.message
+@pytest.mark.parametrize("wrong_at", [0x80200000, 0x80300000])  # the first entry, and beside it
+def test_other_data_without_a_halted_read_fails_the_entry(
+        tmp_path, monkeypatch, wrong_at, halted, no_reset):
+    """Unproven is not good: no `writeGood`, no further entry, no advice to reset."""
+    _two_slices(monkeypatch)
+    fake = _reads(monkeypatch, wrong_at=wrong_at, halted=halted)
+    out = _flash(tmp_path, monkeypatch, probe_kwargs={"no_reset": no_reset})
+    assert out[0] == 1 and _sessions(fake) == AGAIN
+    assert [e["status"] for e in out[1]["entries"]] == ["failed", "skipped"]
+    assert set(_codes(out)) <= {"flash.readback-failed", "flash.entry-failed"}
     (record,) = _records()
-    assert record.state == "open" and record.write_good
-    assert (f"from before the write is in {record.path}" in issue.message) == (
-        wrong_at == ATOC_SECTOR)
+    assert record.state == "open" and not record.write_good and not record.jlink_may_run
+    assert _jlink(out)["freshReadback"]["state"] == "unconfirmed"
+    assert _jlink(out)["freshReadback"]["haltedRead"]["unconfirmed"] == [f"0x{wrong_at:08X}"]
+    assert _jlink(out)["verification"] == "not-verified"
+    said = _message(out)
+    assert f"tan read other data at 0x{wrong_at:08X} and could not halt the core" in said
+    assert f"contact Alp Lab support with {record.path}." in said
+    for text in (said, *(i.message for i in out[2]), _jlink(out).get("resetNote", "")):
+        assert "power" not in text.replace("board has power", "") and "tan reset" not in text
+    assert "the board may hold an incomplete program after" in _message(out, 1)
+
+
+@pytest.mark.parametrize("halted", [_not_halted, _halt_fails, _files_lost])
+def test_a_core_in_lockup_without_a_halted_read_is_no_failure(tmp_path, monkeypatch, halted):
+    """No read showed other data."""
+    fake = _reads(monkeypatch, dhcsr=LOCKUP, halted=halted)
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 0 and _sessions(fake) == AGAIN
+    issue = _issue(out, "flash.readback-fresh-unconfirmed")
+    assert "tan could not check the chip, because the core was in lockup" in issue.message
+    (record,) = _records()
+    assert record.state == "open" and record.write_good and str(record.path) in issue.message
     assert _jlink(out)["freshReadback"]["state"] == "unreachable"
-    assert _jlink(out)["verification"] != "readback-verified"
-    assert "flash.neighbour-changed" not in _codes(out)
+    assert _jlink(out)["verification"] == "cache-verified"
 
 
 def test_a_halted_read_that_did_not_end_stops_the_run(tmp_path, monkeypatch):
     _reads(monkeypatch, wrong_at=APP_AT, halted=lambda _s, text: text.replace(DONE.strip(), ""))
     out = _flash(tmp_path, monkeypatch)
-    assert "J-Link may still be running" in _issue(
-        out, "flash.readback-fresh-unconfirmed").message
-    assert _records()[0].jlink_may_run
+    (record,) = _records()
+    assert out[0] == 1 and record.jlink_may_run and not record.write_good
+    assert _message(out) == _unproven("0x80010000", record.path, runs=True)
+
+
+@pytest.mark.parametrize("wrong_at, dhcsr", [(APP_AT, RUNS), (None, LOCKUP)])
+def test_a_halted_read_that_stops_before_the_core_runs_on_says_so(
+        tmp_path, monkeypatch, wrong_at, dhcsr):
+    """The output ends between `h` and `g`."""
+    _reads(monkeypatch, wrong_at=wrong_at, dhcsr=dhcsr,
+           halted=lambda _s, text: text.rpartition("J-Link>mem32")[0])
+    out = _flash(tmp_path, monkeypatch)
+    said = _message(out) if wrong_at else _issue(out, "flash.readback-fresh-unconfirmed").message
+    assert HALTED in said and "J-Link may still be running" in said
+    assert _jlink(out)["freshReadback"]["haltedRead"]["leftHalted"] is True
 
 
 @pytest.mark.parametrize("halted, state", [(None, "matches"), (_not_halted, "unreadable")])
@@ -139,7 +189,7 @@ def test_the_read_after_a_failed_write(tmp_path, monkeypatch, halted, state):
     fake = _reads(monkeypatch, wrong_at=APP_AT, dhcsr=LOCKUP, halted=halted,
                   stop_at=lambda line: line.startswith("RSetType"))
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 1 and fake.kinds == AGAIN
+    assert out[0] == 1 and _sessions(fake) == AGAIN
     failed = _jlink(out)["failedWrite"]
     assert failed["state"] == state and failed["haltedRead"]["because"] == "lockup"
     assert _records()[0].state == ("done" if state == "matches" else "open")

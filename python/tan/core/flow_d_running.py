@@ -111,9 +111,9 @@ def evidence(program: NewProgram | None, vtor: int | None) -> dict[str, Any]:
 
 
 def other_runs(vtor: int | None, samples: Sequence[int]) -> dict[str, Any]:
-    """The update of the `jlink` block when another program runs. `reset` stays `unconfirmed`."""
+    """The update of the `jlink` block when another program runs."""
     return {
-        "coreRunning": True, "runningProgram": OTHER,
+        "reset": "unconfirmed", "coreRunning": True, "runningProgram": OTHER,
         "resetNote": f"VTOR is {evidence(None, vtor)['vtor']} and the PC samples are "
         f"{', '.join(f'0x{pc:08X}' for pc in samples) or 'missing'}: they do not belong to the "
         "new program. The compare with the chip says what is in the flash."}
@@ -141,8 +141,8 @@ def conclude(
         block.update(
             reset="pin-reset", resetConfirmedBy="dhcsr", dhcsr=f"0x{dhcsr:08X}",
             witness=f"DHCSR 0x{dhcsr:08X}, S_RESET_ST set",
-            resetNote="the halt after the reset failed, but DHCSR (read without halting) shows "
-            "S_RESET_ST set with S_HALT and S_LOCKUP clear: a reset happened and the core runs.")
+            resetNote="DHCSR, read without a halt, shows S_RESET_ST set with S_HALT and S_LOCKUP "
+            "clear: a reset happened and the core runs.")
         return True
     if booted and runs == NEW:
         block.update(booted)
@@ -152,6 +152,8 @@ def conclude(
     # previously linked there produces the same ones.
     if not halted and pcsr_in_ranges(samples, image_ranges):
         block["coreRunning"] = check["pcsrInImageRange"] = True
+        if block.get("reset") != "unconfirmed":  # J-Link reported no problem with the reset
+            return False
         block["resetNote"] = (
             "every PC sample (DWT_PCSR, read without halting) lies inside the flashed image's "
             "range, but an image previously linked there produces the same samples: the new "
@@ -159,11 +161,27 @@ def conclude(
     return False
 
 
+def compared(extra: Mapping[str, Any]) -> bool:
+    """`extra` of an entry: the data on the chip was just compared, so a power cycle does no harm."""
+    fresh = extra.get("jlink", {}).get("freshReadback") or {}
+    return fresh.get("state") == "verified"
+
+
+def next_step(extra: Mapping[str, Any], flow_d: bool) -> str:
+    """The last part of `flash.jlink-reset-unconfirmed`."""
+    if flow_d and not compared(extra):
+        return "If the console shows the new app it booted."
+    return ("If the console shows the new app it booted; otherwise switch the board's power off "
+            "and on.")
+
+
 def unseen(jlink: Mapping[str, Any]) -> str:
     """The middle part of `flash.jlink-reset-unconfirmed`: what the boot check saw."""
     check = jlink.get("bootProbe", {})
     if check.get("performed") is False:
         return f"the boot check did not run: {check['reason']} "
+    if check.get("crashed"):
+        return "J-Link crashed two times in the boot check; this is no reason to flash again. "
     if jlink.get("restarted"):
         return ("a program started after the write, but tan could not see whether it is the new "
                 "one. ")

@@ -26,6 +26,7 @@ from typing import Any
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_interrupt
+from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
 from tan.commands import jlink_running
 from tan.commands.flash_halted_read import read_board, session_facts
@@ -39,6 +40,7 @@ from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
 from tan.core.flow_d_sectors import (
     Swap, compare_script, debug_access_answered, whole_sector_script,
 )
+from tan.core.jlink_crash import status_text
 from tan.core.jlink_probe import canon_serial
 from tan.core.ram_run import E8_SILICON
 from tan.core.sector_pad import (
@@ -338,11 +340,12 @@ class SectorGuard:
         more = [(base, _file(folder, "old", base)) for base in self._also_read(edges)]
         refusal = write_guard.check_halt(
             plan, self.ctx, self.probe, self.jlink_exe, self.entry_id, self.report,
-            messages.FLOW_D, old_files + more)
+            messages.FLOW_D, old_files, more)
+        check = self._block().get("haltCheck", {})
         if refusal is not None:
-            unread = self._block().get("haltCheck", {}).get("unreadSectors")
-            raise Refused(UNREAD if unread else None, refusal)
-        old = {base: Path(path).read_bytes() for base, path in old_files + more}
+            raise Refused(UNREAD if check.get("unreadSectors") else None, refusal)
+        old = {base: Path(path).read_bytes() for base, path in old_files + (
+            more if check.get("oldRecordsRead") else [])}
         self._judge_unread(old)
         before = self.planned
         self.planned = [
@@ -375,7 +378,8 @@ class SectorGuard:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
         except (OSError, FlashPlanError) as err:
             raise Refused(None, messages.cannot_prepare(str(err))) from err
-        with flash_interrupt.writing(str(self.record.path) if self.record else None):
+        with flash_interrupt.writing(
+                str(self.record.path) if self.record else None, self.entry_id, self.ctx.ctrl_c_in):
             outcome = fc._execute(
                 padded, self.ctx.capture, self.ctx.venv_bin, self.ctx.workspace, self.probe,
                 jlink_exe=self.jlink_exe)
@@ -451,12 +455,14 @@ class SectorGuard:
         reads = [
             (i.address, len(i.data), _file(folder, "now", i.address)) for i, _w in self.planned]
         script = compare_script(plan.jlink_script or "", reads, halted)
-        outcome = fc._execute(
-            replace(plan, jlink_script=script), True, self.ctx.venv_bin, self.ctx.workspace,
-            self.probe, jlink_exe=self.jlink_exe)
+        outcome = read_session.execute(
+            plan, script, read_session.READ_BACK, self.ctx, self.probe, self.jlink_exe,
+            self.entry_id, self._block())
 
-        def unread(why: str) -> tuple[str, str]:
+        def unread(why: str, message: str | None = None) -> tuple[str, str]:
             scratch["readback"] = {"performed": False, "reason": why}
+            if message:
+                scratch["readback"]["message"] = message
             return "flash.readback-failed", why
 
         if self.probe is not None and self.probe.tripped:
@@ -467,10 +473,14 @@ class SectorGuard:
         scratch["readbackSession"] = fc._save_session_log(
             self.ctx, self.entry_id, "readback-halted" if halted else "readback", script, outcome)
         text = f"{outcome.stdout}\n{outcome.stderr}"
-        scratch.update(session_facts(text, halted and done))
+        scratch.update(session_facts(text, halted, done))
         if not done:
             return unread(write_guard.no_end(outcome, "read-back"))
         if not scratch["halted"]:
+            if read_session.crashed(outcome):
+                return unread(
+                    f"J-Link crashed two times (exit status {status_text(outcome.returncode)})",
+                    messages.new_session_unreadable(self.ctx.readback, True))
             if not outcome.success:
                 return unread(fc._capture_tail(outcome) or "session failed")
             if not debug_access_answered(text):
@@ -527,7 +537,8 @@ class SectorGuard:
 
     def confirm(self, plan: FlashPlan) -> tuple[str, str] | None:
         """The compare after a write that J-Link calls good: `None`, or the failure. A board that
-        cannot be read is no failure; then the record stays open. `jlink.freshReadback`."""
+        cannot be read is no failure; then the record stays open. Other data is one, also when the
+        core was not proven to be halted for the second read. `jlink.freshReadback`."""
         block, scratch = self._block(), {}
         try:
             failure = self.read_back(plan, scratch, True)
@@ -548,16 +559,23 @@ class SectorGuard:
             info["state"] = "verified"
             block["verification"] = fc.VERIFICATION_READBACK
             block["verificationNote"] = fc.VERIFICATION_READBACK_NOTE
+            if self.ctx.no_reset:
+                block["resetNote"] = messages.no_reset_note(True, compared=True)
             return None
+        if info.get("haltedRead", {}).get("unconfirmed"):
+            info.update(state="unconfirmed", reason=found["reason"])
+            return failure[0], found["message"]
         if failure[0] != "flash.readback-mismatch":
             info.update(
                 state="unreachable", reason=found["reason"],
-                message=messages.readback_unfinished() if self.ctx.stopped_by
-                else found.get("message") or messages.new_session_unreadable(self.ctx.readback))
+                message=found.get("message") or (
+                    messages.readback_unfinished() if self.ctx.stopped_by
+                    else messages.new_session_unreadable(self.ctx.readback, False)))
             return None
         info["state"] = "differs"
         return failure[0], found.get("message") or messages.new_session_differs(
-            fc._other_data_at(found["regions"]), self.ctx.no_reset)
+            fc._other_data_at(found["regions"]), self.ctx.no_reset,
+            block.get("backup", {}).get("path"))
 
     # ── the end ─────────────────────────────────────────────────────────────
 
@@ -577,6 +595,13 @@ class SectorGuard:
         except backup.StoreError as err:
             self._block().setdefault("backup", {})["error"] = str(err)
         self._show_record()
+
+    def with_folder(self, message: str) -> str:
+        """The message of a failure. While the record of this flash is open, it names the folder."""
+        if self.record is None or self.record.state != backup.OPEN or (
+                str(self.record.path) in message):
+            return message
+        return message + messages.data_folder(str(self.record.path))
 
     def _show_record(self) -> None:
         record = self.record
@@ -623,6 +648,10 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     far."""
     jlink, setools = entry.extra.get("jlink", {}), entry.extra.get("setools", {})
     out = []
+    if jlink.get("sessionRetries"):
+        out.append(Issue("flash.session-retried", "warning", f"{entry.id}: " + (
+            messages.session_retried(
+                [(r["session"], r["exitStatus"]) for r in jlink["sessionRetries"]]))))
     if setools.get("scratch") and not setools.get("scratchRemoved"):
         out.append(Issue(
             "flash.setools-scratch-left", "warning", messages.scratch_left(setools["scratch"])))

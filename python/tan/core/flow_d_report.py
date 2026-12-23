@@ -43,6 +43,15 @@ VERIFICATION_NOTE = (
     "(alp-sdk#2233). --readback adds a fresh-session read-back + sha256 compare."
 )
 
+#: Only for a write that J-Link calls good.
+CACHE_VERIFIED = {"verification": VERIFICATION_CACHE, "verificationNote": VERIFICATION_NOTE}
+#: The write failed, or tan read other data after it (tan-cli#1712).
+NOT_VERIFIED = {
+    "verification": "not-verified",
+    "verificationNote": "nothing shows that this write is complete; the message and "
+    "`jlink.failedWrite` or `jlink.freshReadback` say what tan read after it.",
+}
+
 #: What a matching read-back proves: a FRESH J-Link session read the same bytes. Still
 #: not a cold-cycle proof (alp-sdk#2233).
 VERIFICATION_READBACK_NOTE = (
