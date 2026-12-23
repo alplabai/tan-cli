@@ -150,6 +150,19 @@ def still_writing(core: str, transcript: str | None) -> str:
         f"{_wait(core, transcript)}")
 
 
+def ctrl_c_ignored() -> str:
+    return (
+        "tan does not stop yet, because J-Link is writing the flash and the board could be left "
+        "with an incomplete program. Press Ctrl-C again to stop all the same.")
+
+
+def write_interrupted(folder: str | None) -> str:
+    old = f" The old data is in {folder}." if folder else ""
+    return (
+        "The write was interrupted, so the board may hold an incomplete program. Keep it switched "
+        f"on and do not reset it.{old} Run the same command again.")
+
+
 def data_is_there(words: Wording) -> str:
     return (
         "The write failed, but tan read the board and it holds all the new data. Next step: "

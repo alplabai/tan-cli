@@ -27,6 +27,7 @@ import subprocess
 from typing import Any
 
 from tan.commands import flash_cmd as fc
+from tan.commands import flash_interrupt
 from tan.commands import flash_write_guard as write_guard
 from tan.core.flash_plan import (
     COMPARED,
@@ -254,7 +255,8 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
                     probe_refusal=guard.tripped_code if tripped else None)
 
     # ── write + verify (J-Link's flash cache), no reset ──
-    outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe)
+    with flash_interrupt.writing(None):
+        outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe)
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
     report["jlink"]["dpidr"] = facts.get("dpidr") or dpidr_in(transcript)
     report["jlink"]["verification"] = fc.VERIFICATION_CACHE
@@ -264,10 +266,8 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     report["jlink"].update(fc._save_session_log(ctx, entry_id, "raw-write", script, outcome))
     if guard is not None and guard.tripped:
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
-    writes = [
-        {"address": w["address"], "size": w["size"], "path": w["path"], "sha256": w["sha256"]}
-        for w in report["raw"]["writes"]
-    ]
+    keys = ("address", "size", "path", "sha256")
+    writes = [{key: w[key] for key in keys} for w in report["raw"]["writes"]]
     verdict = write_guard.judge_write(plan, outcome)
     report["jlink"]["haltBeforeWrite"] = verdict.facts
     # A write that must not reset fails on J-Link's own report of a halt or reset failure.

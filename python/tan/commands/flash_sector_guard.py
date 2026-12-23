@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
+from tan.commands import flash_interrupt
 from tan.commands import flash_write_guard as write_guard
 from tan.commands import jlink_running
 from tan.commands.flash_halted_read import read_board, session_facts
@@ -374,9 +375,10 @@ class SectorGuard:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
         except (OSError, FlashPlanError) as err:
             raise Refused(None, messages.cannot_prepare(str(err))) from err
-        outcome = fc._execute(
-            padded, self.ctx.capture, self.ctx.venv_bin, self.ctx.workspace, self.probe,
-            jlink_exe=self.jlink_exe)
+        with flash_interrupt.writing(str(self.record.path) if self.record else None):
+            outcome = fc._execute(
+                padded, self.ctx.capture, self.ctx.venv_bin, self.ctx.workspace, self.probe,
+                jlink_exe=self.jlink_exe)
         if not outcome.success and self.probe is not None and self.probe.tripped:
             self.good = True  # the write session was never started
             self.settle()

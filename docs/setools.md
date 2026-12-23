@@ -372,10 +372,13 @@ If an earlier flash was interrupted, a reset or a power cycle can leave the boar
   sectors: what they write there between tan's check of the old data and the write is lost.
 - **A watchdog may keep counting** while the core is halted, and may reset the chip during the
   write.
-- **Ctrl-C ends J-Link in the middle of a write**, and so does tan's limit of 900 s for a session.
+- **Ctrl-C can end J-Link in the middle of a write**, and tan's limit of 900 s for a session does.
   The sector that J-Link is just writing can then be 0xFF. The old data is still on the PC: its
-  folder stays `open`. So let a write finish. If you stopped one, keep the board switched on, do not
-  reset it, and do what the next flash says.
+  folder stays `open`. So let a write finish. tan itself ignores the first Ctrl-C during the write
+  and says so. But in a terminal J-Link gets the same Ctrl-C and can stop on its own; then the write
+  has failed, and tan says what to do. The second Ctrl-C ends tan and J-Link: tan names the folder with
+  the old data, also in the message of `cli.interrupted` with `--format json`. Then keep the board
+  switched on, do not reset it, and run the same command again.
 - **J-Link V9.74 goes on after a failed halt.** When `h` fails, V10.16 ends the script there, but
   V9.74 goes on to `loadbin`. tan's halt check right before the write catches a core that does not
   halt. If the halt works in that check and fails only in the write session, V9.74 writes while the
