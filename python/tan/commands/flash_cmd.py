@@ -4784,20 +4784,19 @@ def _run(
                 f"(and no --helper); {len(slices)} slice(s) matched.", sdk,
             )
         plan = dataclasses.replace(plan, targets=tuple(slices))
-    if no_reset:
-        # tan-cli#1445 review: refused BEFORE anything is flashed, so a multi-entry run cannot
-        # flash a Flow D slice and only then reject a helper MCU or a west_flash slice.
-        others = [
-            t.id for t in plan.targets
-            if t.kind != "slice" or (select_flash_method(t) or t.flash_method) != FLOW_D_METHOD
-        ]
-        if others:
-            return _error(
-                build_root, "flash.no-reset-invalid",
-                "--no-reset only applies to a Flow D (alif_mram_jlink) write, but these entries "
-                f"use another method or are helper MCUs: {', '.join(others)}. Narrow the run with "
-                "--core <id>, or drop --no-reset.", sdk,
-            )
+    # tan-cli#1445 review: refused BEFORE anything is flashed, so a multi-entry run cannot
+    # flash a Flow D slice and only then reject a helper MCU or a west_flash slice.
+    others = [
+        t.id for t in plan.targets
+        if t.kind != "slice" or (select_flash_method(t) or t.flash_method) != FLOW_D_METHOD]
+    if no_reset and others:
+        return _error(
+            build_root, "flash.no-reset-invalid",
+            "--no-reset only applies to a Flow D (alif_mram_jlink) write, but these entries "
+            f"use another method or are helper MCUs: {', '.join(others)}. Narrow the run with "
+            "--core <id>, or drop --no-reset.", sdk)
+    if ctx.old_data.option and others and not raw and len(others) == len(plan.targets):
+        return _error(build_root, "flash.old-data-invalid", options.OLD_DATA_UNUSED, sdk)
     unsupported = [] if ram else _probe_selector_unsupported(plan.targets, ctx)
     if unsupported:
         return (
@@ -5510,7 +5509,7 @@ def flash(
     ),
     no_reset: bool = options.NO_RESET,
     readback: bool = options.READBACK,
-    old_data: options.OldData = options.OLD_DATA,
+    old_data: str = options.OLD_DATA,
     non_interactive: bool = options.NON_INTERACTIVE,
     ci: bool = options.CI,
     no_device_config: bool = typer.Option(

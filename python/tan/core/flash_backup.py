@@ -89,8 +89,7 @@ class Record:
     `write_good`: J-Link reported a good write, but tan could not read the board after it. The data
     is on the PC and, as far as J-Link knows, also on the board.
     `wrapper`: J-Link ran behind another program, so it can run on another PC (`None`: not known).
-    `changed`: `(address, size)` of data beside the images that a failed write left with other
-    values."""
+    `changed`: `(address, data)` of the other data that a failed write left beside the images."""
 
     path: Path
     entry: str
@@ -104,7 +103,7 @@ class Record:
     sectors: tuple[SavedSector, ...]
     write_good: bool = False
     wrapper: bool | None = None
-    changed: tuple[tuple[int, int], ...] = ()
+    changed: tuple[tuple[int, bytes], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -279,8 +278,8 @@ def mark_done(record: Record) -> Record:
     return done
 
 
-def set_changed(record: Record, changed: Sequence[tuple[int, int]]) -> Record:
-    """A failed write left other data in these `(address, size)` ranges beside the images."""
+def set_changed(record: Record, changed: Sequence[tuple[int, bytes]]) -> Record:
+    """A failed write left this data beside the images: `(address, data)`."""
     return _change(record, changed=tuple(changed))
 
 
@@ -424,8 +423,8 @@ def _parse(path: Path, raw: Any) -> Record:
         write_good=_typed(raw, "writeGood", bool) if "writeGood" in raw else False,
         wrapper=None if raw.get("wrapper") is None else _typed(raw, "wrapper", bool),
         changed=tuple(
-            (_address(c), _typed(c, "size", int))
-            for c in (_typed(raw, "changed", list) if "changed" in raw else ())),
+            (_address(c), bytes.fromhex(_typed(c, "data", str)))
+            for c in (_typed(raw, "changed", list) if "changed" in raw else ()) if "data" in c),
     )
 
 
@@ -498,7 +497,9 @@ def _manifest_bytes(record: Record) -> bytes:
         ],
         "writeGood": record.write_good,
         "wrapper": record.wrapper,
-        "changed": [{"address": hex_addr(a), "size": size} for a, size in record.changed],
+        "changed": [
+            {"address": hex_addr(a), "size": len(data), "data": data.hex()}
+            for a, data in record.changed],
     }
     manifest[_CHECKSUM] = _manifest_sha256(manifest)
     return (json.dumps(manifest, indent=2) + "\n").encode("ascii")

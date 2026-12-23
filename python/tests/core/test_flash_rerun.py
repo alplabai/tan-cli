@@ -9,7 +9,7 @@ import pytest
 
 from tan.core.flash_backup import DONE, KEPT, OPEN, Record, SavedSector
 from tan.core.flash_rerun import (
-    changed_ranges, data_beside, fill, find_missing, judge_sector, sectors_of,
+    changed_ranges, data_beside, fill, find_missing, has_newer, judge_sector, sectors_of,
 )
 from tan.core.flow_d_report import SECTOR_BYTES as S
 from tan.core.sector_pad import Region
@@ -108,7 +108,7 @@ def test_each_block_has_its_own_winner():
 
 
 def test_changed_neighbours_come_back_only_where_the_failed_write_left_them():
-    record = _record(A, changed=[(BASE + 0x1000, 0x20)])
+    record = _record(A, changed=[(BASE + 0x1000, b"\x99" * 0x20)])
     board = _with(_with(A, 0x1000, b"\x99" * 0x20), 0x3000, b"\x77" * 0x10)
     out, found = _merged(board, record)
     assert [(m.address, len(m.data)) for m in found] == [
@@ -116,15 +116,42 @@ def test_changed_neighbours_come_back_only_where_the_failed_write_left_them():
     assert out == _with(A, 0x3000, b"\x77" * 0x10)
 
 
-def test_a_record_made_after_the_damage_does_not_win():
-    damaged = _with(A, 0x1000, b"\x99" * 0x10)
-    first = _record(A, name="first", changed=[(BASE + 0x1000, 0x10)])
-    out, _found = _merged(FF, first, _record(damaged, name="second"))
-    assert out[0x1000:0x1010] == A[:0x10]
+@pytest.mark.parametrize("later, back", [(b"\x99", A), (b"\x77", _with(A, 0x1000, b"\x77" * 0x10))])
+def test_a_later_record_wins_unless_it_saw_the_damage(later, back):
+    first = _record(A, name="first", changed=[(BASE + 0x1000, b"\x99" * 0x10)])
+    out, _found = _merged(FF, first, _record(_with(A, 0x1000, later * 0x10), name="second"))
+    assert out[0x1000:0x1010] == back[0x1000:0x1010]
 
 
 def test_changed_data_that_is_back_is_not_missing():
-    assert find_missing(BASE, A, [IMAGE], [_record(A, changed=[(BASE + 0x1000, 0x20)])]) == []
+    record = _record(A, changed=[(BASE + 0x1000, b"\x99" * 0x20)])
+    assert find_missing(BASE, A, [IMAGE], [record]) == []
+
+
+def test_a_new_value_that_a_program_wrote_later_is_not_missing():
+    record = _record(A, changed=[(BASE + 0x1000, b"\x99" * 0x20)])
+    board = _with(_with(A, 0x1000, b"\x77" * 0x10), 0x1010, b"\x99" * 0x10)
+    assert [m.address for m in find_missing(BASE, board, [IMAGE], [record])] == [BASE + 0x1010]
+
+
+@pytest.mark.parametrize("board, records, newer", [
+    (FF, [_record(A)], False),
+    (_with(FF, 0, A[:0x40]), [_record(A)], False),               # a part was not lost
+    (_with(FF, 0, b"\x77" * 0x20), [_record(A)], True),          # a new header
+    (_with(FF, 0x200, b"\x77" * 0x100), [_record(A)], False),    # the image
+    (_with(FF, 0x40, b"\x99" * 0x10), [_record(A, changed=[(BASE + 0x40, b"\x99" * 0x10)])], False),
+    # Where the copy had 0xFF, a program has written since.
+    (_with(FF, 0x3000, b"\x77" * 0x10), [_record(_with(A, 0x3000, FF[:0x1000]))], True),
+    # What the failed write left there is no data of a program.
+    (_with(FF, 0x3000, b"\x99" * 0x10), [_record(
+        _with(A, 0x3000, FF[:0x1000]), changed=[(BASE + 0x3000, b"\x99" * 0x10)])], False),
+    # Two copies of different times for one sector.
+    (FF, [_record(A, name="a"), _record(_with(B, 0x2000, FF[0x2000:]), name="b")], True),
+    (FF, [_record(A, name="a"), _record(B, name="b")], False),
+])
+def test_old_data_is_never_mixed_with_newer_data(board, records, newer):
+    missing = find_missing(BASE, board, [IMAGE], records)
+    assert missing and has_newer(BASE, board, [IMAGE], records, missing) is newer
 
 
 def test_the_ranges_of_changed_data():
@@ -134,7 +161,7 @@ def test_the_ranges_of_changed_data():
     board = _with(board, 0x2000, b"\xff" * 0x10)       # erased: shows itself
     board = _with(board, S + 0x40, b"\x99")
     assert changed_ranges(planned, board, BASE, IMAGE) == [
-        (BASE + 0x1000, 0x20), (BASE + S + 0x40, 0x10)]
+        (BASE + 0x1000, board[0x1000:0x1020]), (BASE + S + 0x40, board[S + 0x40 : S + 0x50])]
 
 
 # ── when a saved sector needs no attention any more ─────────────────────────

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tan.commands import flash_cmd, jlink_running
+from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
 from tan.core.flow_d_messages import NEW_ACCESS
 from tests.commands.fake_board import SECTOR, Board, parse
@@ -94,6 +95,19 @@ def _records():
     records, damaged = backup.read_store(_store())
     assert damaged == []
     return records
+
+
+class Says(OldDataAnswer):
+    """`--old-data` with the word `word` and the right ID for every question."""
+
+    def __init__(self, word):
+        super().__init__(word)
+        self.word, self.asked = word, []
+
+    def get(self, question):
+        self.asked.append(question)
+        self.option = f"{self.word}:{question.id}"
+        return super().get(question)
 
 
 def _codes(out):

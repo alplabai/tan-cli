@@ -15,6 +15,7 @@ from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, NOT_HALTED, 
 from tests.commands.test_flash_raw import (
     SECTOR, SERIAL, SLOT0, USB, FakeJlink, _codes, _run, _setup, _specs,
 )
+from tests.commands.test_flash_sector_guard import Says
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
 
@@ -126,7 +127,7 @@ def test_the_mark_of_an_earlier_run(tmp_path, monkeypatch, wrapper, runs, answer
     jl, specs = _start(tmp_path, monkeypatch)
     old = _marked(wrapper)
     monkeypatch.setattr(jlink_running, "running", lambda _exe: runs)
-    rc, _d, issues, _l, _s = _run(tmp_path, specs, old_data=OldDataAnswer(answer))
+    rc, _d, issues, _l, _s = _run(tmp_path, specs, old_data=Says(answer) if answer else OldDataAnswer())
     assert (rc == 1) is bool(code)
     if code:
         assert code in _codes(issues) and jl.kinds() == [] and jl.halt_checks == []

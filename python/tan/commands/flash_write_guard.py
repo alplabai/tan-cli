@@ -60,7 +60,7 @@ def kept_in(block: dict[str, Any]) -> str | None:
     back: the folder of this write only has what the board had. `None`: nothing was saved, for
     example for `--raw`."""
     own, given = block.get("backup", {}), block.get("oldData", {})
-    earlier = [r["path"] for r in given.get("from", ()) if given["answer"] == "restore"]
+    earlier = [r["path"] for r in given.get("restoredFrom", ())]
     return messages.AND.join([*earlier, *([own["path"]] if own.get("sectors") else [])]) or None
 
 

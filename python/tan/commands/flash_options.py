@@ -1,22 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Options of `tan flash` that belong to the write of an MRAM image, and the one question about the
-saved data of an earlier flash (tan-cli#1712)."""
+"""Options of `tan flash` that belong to the write of an MRAM image, and the answers to the questions
+about the saved data of an earlier flash (tan-cli#1712)."""
 from __future__ import annotations
 
-import enum
+import contextlib
+import os
+import re
 import sys
-from dataclasses import dataclass
+import threading
+import time
+from dataclasses import dataclass, field
 from typing import Any
 
 import typer
 
 from tan.core.consent import can_prompt
-
-
-class OldData(str, enum.Enum):
-    RESTORE = "restore"
-    KEEP = "keep"
-    OTHER_BOARD = "other-board"
+from tan.core.old_data_question import ANSWERS, WAIT_S, Question
 
 
 NO_RESET: Any = typer.Option(
@@ -44,51 +43,87 @@ READBACK: Any = typer.Option(
 OLD_DATA: Any = typer.Option(
     None,
     "--old-data",
-    help="After an interrupted Flow D flash (tan-cli#1712): what to do with the data beside the "
-    "program that tan saved before it. `restore` puts it back where the board has lost it, `keep` "
-    "keeps what is on the board, and `other-board` says that the data is of another board. Each "
-    "answer also says that no J-Link of an earlier flash runs any more, for example behind a "
-    "wrapper. Without this option, tan asks when it cannot know, or stops when it cannot ask.",
+    metavar="ANSWER:ID",
+    help="The answer to a question of an earlier `tan flash` that stopped (tan-cli#1712). When an "
+    "earlier Flow D flash did not end well, tan asks what to do with the data beside the program "
+    "that it saved then: `restore` puts it back, `keep` keeps what is on the board, `other-board` "
+    "says that it is of another board. A run that cannot ask stops and prints the options to use, "
+    "for example `--old-data restore:1a2b3c4d`. The ID counts only for that question.",
 )
+OLD_DATA_UNUSED = (
+    "--old-data only applies to a Flow D (alif_mram_jlink) or --raw write, but no entry of this run "
+    "uses one. Drop --old-data.")
 NON_INTERACTIVE: Any = typer.Option(
     False, "--non-interactive", help="Never ask; stop when an answer is needed.")
 CI: Any = typer.Option(False, "--ci", help="CI mode: implies --non-interactive.")
 
 
+def _read_stdin() -> str:
+    """Without the lock of `sys.stdin`, which a thread that still waits must not hold when Python
+    ends."""
+    try:
+        fd = sys.stdin.fileno()
+    except (OSError, ValueError):  # not a real file
+        return sys.stdin.readline()
+    return os.read(fd, 1024).decode("utf-8", "replace")
+
+
+def read_line(seconds: float) -> str | None:
+    """One line of the user, or `None` after `seconds`."""
+    got: list[str] = []
+
+    def read() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            got.append(_read_stdin())
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    end = time.monotonic() + seconds
+    while thread.is_alive() and time.monotonic() < end:
+        thread.join(0.2)  # short, so that Ctrl-C works on Windows too
+    return got[0] if got else None if thread.is_alive() else ""
+
+
 @dataclass
 class OldDataAnswer:
-    """The answer to the one question of a run. `probe`: the J-Link probe it was given for;
-    `None` for `--old-data`, which counts for all of them."""
+    """`option`: the text of `--old-data`. `typed`: what the user typed, by the ID of the question.
+    Each answer counts only for the question with its ID."""
 
-    value: str | None = None
+    option: str | None = None
     may_ask: bool = False
-    probe: tuple[str, str] | None = None
+    typed: dict[str, str] = field(default_factory=dict)
 
-    def get(self, probe: tuple[str, str], question: str) -> str | None:
-        """`None`: there is no answer, so nothing may be written. Asks only one time per run."""
-        if self.value is not None:
-            return self.value if self.probe in (None, probe) else None
-        if not self.may_ask:
-            return None
-        self.may_ask = False
-        print(question, file=sys.stderr)
-        print("Your answer: ", end="", file=sys.stderr, flush=True)
-        said = sys.stdin.readline().strip().lower()
-        if said in [o.value for o in OldData]:
-            self.value, self.probe = said, probe
-        return self.value
+    def get(self, question: Question) -> str | None:
+        """`None`: there is no answer, so nothing may be written."""
+        if self.option is not None:
+            said, _, given = self.option.partition(":")
+            return said if given == question.id and said in question.offers else None
+        if self.may_ask and question.id not in self.typed:
+            print(question.ask(), file=sys.stderr)
+            print("Your answer: ", end="", file=sys.stderr, flush=True)
+            line = read_line(WAIT_S)
+            if line is None:  # that read still waits, so there can be no second one
+                self.may_ask = False
+                print(f"\nNo answer in {WAIT_S} seconds.", file=sys.stderr)
+            self.typed[question.id] = (line or "").strip().lower()
+        said = self.typed.get(question.id)
+        return said if said in question.offers else None
 
     @property
     def source(self) -> str:
-        return "option" if self.probe is None else "question"
+        return "question" if self.option is None else "option"
 
 
 def old_data_answer(
     old_data: Any, non_interactive: Any, ci: Any, json_mode: bool, ram: Any,
 ) -> OldDataAnswer:
     """A direct call of `flash` leaves an option that was not given as typer's own object."""
-    given = old_data.value if isinstance(old_data, OldData) else None
+    given = old_data if isinstance(old_data, str) else None
     if given is not None and ram is True:
         raise typer.BadParameter("--ram never writes MRAM, so --old-data means nothing with it")
+    if given is not None and not re.fullmatch(rf"({'|'.join(ANSWERS)})(:[0-9a-f]{{8}})?", given):
+        raise typer.BadParameter(
+            f"--old-data takes {', '.join(ANSWERS[:-1])} or {ANSWERS[-1]}, and the ID that the "
+            "stopped run printed, for example restore:1a2b3c4d")
     return OldDataAnswer(given, given is None and can_prompt(
         non_interactive=non_interactive is True, ci=ci is True, json_mode=json_mode))

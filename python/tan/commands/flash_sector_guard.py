@@ -126,7 +126,7 @@ def preview_note(plan_block: dict[str, Any], ctx: Any, probe: Any) -> str:
     with contextlib.suppress(backup.StoreError):  # the real run refuses it
         saved, text = old_records.preview(
             backup.default_store(os.environ), _regions(plan_block["writes"]),
-            probe_key(*_probe_names(probe)), ctx.old_data.value)
+            probe_key(*_probe_names(probe)))
         if saved:
             plan_block["savedData"] = saved
         note += text
@@ -187,7 +187,7 @@ class SectorGuard:
         except backup.StoreError as err:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
         self.old = OldRecords(
-            ctx, entry_id, self.store, probe_key(serial, usb_path), jlink_exe, self._block())
+            ctx, entry_id, self.store, serial, usb_path, jlink_exe, self._block())
         self.record: backup.Record | None = None
         self.planned: list[tuple[SectorImage, dict[str, Any]]] = []
         #: As `planned`, but with only what the board had beside the images.
@@ -196,9 +196,9 @@ class SectorGuard:
         #: The compare inside the write session found other data, so nothing closes a record.
         self.inline_failed = False
         #: From the last read of the board: every written sector, and the other data beside the
-        #: images as `(address, size)`.
+        #: images as `(address, data)`.
         self.now: dict[int, bytes] = {}
-        self.changed: list[tuple[int, int]] = []
+        self.changed: list[tuple[int, bytes]] = []
 
     # ── read, save, write ───────────────────────────────────────────────────
 
@@ -273,7 +273,7 @@ class SectorGuard:
         the record stays `open` to say so, unless nothing was written."""
         if good:
             with self._record_errors():
-                self.old.settle({}, [])
+                self.old.settle({}, self.record.images if self.record else [])
         # Without this fact, the guard of the probe stopped the session before J-Link started.
         facts = self._block().get("haltBeforeWrite", {"written": "nothing"})
         self.good = good or facts.get("written") == "nothing"
@@ -549,6 +549,8 @@ class SectorGuard:
         with self._record_errors():
             if wrote and not self.good:
                 self.record = backup.set_write_good(self.record, True)
+            if wrote and not self.inline_failed:
+                self.old.close_judged(self.record.images)
             if not jlink_may_run(self.ctx):
                 self.record = backup.set_jlink_may_run(self.record, False)
                 if self.good:
@@ -601,7 +603,8 @@ def refusal_issue(code: str | None, message: str) -> Issue | None:
 
 
 def text_notes(entry: Any) -> list[str]:
-    """Lines of text only: `jlink.keptFolders` and `jlink.oldData` say it in the JSON output."""
+    """Lines of text only: the JSON output has the same in `jlink.keptFolders` and in the fields that
+    `flash_old_records.note` names."""
     jlink = entry.extra.get("jlink", {})
     kept = jlink.get("keptFolders")
     return [*old_records.note(jlink), *([messages.files_kept(kept)] if kept else [])]
@@ -642,6 +645,9 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
         out.append(Issue(
             "flash.backup-open", "warning", f"{entry.id}: " + messages.backup_open(
                 [(r["path"], r["created"]) for r in reversed(lost)])))
+    out += [
+        Issue("flash.backup-closed", "warning", f"{entry.id}: {text}")
+        for text in old_records.closed_warnings(jlink)]
     changed = next((
         found["beside"]["changed"]
         for found in (jlink.get("freshReadback") or {}, jlink.get("failedWrite") or {})

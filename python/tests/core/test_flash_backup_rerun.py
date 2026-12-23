@@ -27,9 +27,20 @@ def test_a_record_reads_back_what_the_next_run_needs(store):
     # The old data is what the board had; the planned data has what was put back.
     written = build_sector_image(*IMAGES[0], filled).data
     assert saved.sectors[0] == fb.SavedSector(BASE, OLD, fb._sha256(written[:S]))
-    changed = fb.set_changed(saved, [(BASE, 0x10), (BASE + S + 0x40, 3)])
-    assert fb.load_record(saved.path) == changed
-    assert changed.changed == ((BASE, 0x10), (BASE + S + 0x40, 3))
+    left = ((BASE, b"\x99" * 0x10), (BASE + S + 0x40, b"\1\2\3"))
+    changed = fb.set_changed(saved, left)
+    assert fb.load_record(saved.path) == changed and changed.changed == left
+
+
+def test_changed_data_without_its_bytes_says_nothing(store):
+    """An earlier build of tan saved only the size: then nothing shows whose data is there."""
+    saved = fb.set_changed(_save(store), [(BASE, b"\x99" * 0x10)])
+    path = saved.path / fb.MANIFEST
+    raw = json.loads(path.read_text(encoding="ascii"))
+    del raw["changed"][0]["data"]
+    raw[fb._CHECKSUM] = fb._manifest_sha256(raw)
+    path.write_text(json.dumps(raw), encoding="ascii")
+    assert fb.load_record(saved.path) == dataclasses.replace(saved, changed=())
 
 
 def test_a_record_without_the_new_fields_is_good(store):

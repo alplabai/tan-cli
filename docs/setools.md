@@ -305,12 +305,13 @@ variable itself names stays as it is.
 - **A program that sleeps** also leaves an `open` folder, because tan cannot compare the board then.
   J-Link reported a good write, so this is no warning (`writeGood` in `manifest.json`). The next
   flash reads those sectors too, before it writes, also when the new program does not touch them.
-  Only when they hold exactly the data of that write does tan close the folder. If data beside the
-  program is 0xFF and the serial number of the probe is the same, tan asks about it when the new
-  program goes into the same sector, and otherwise warns with `flash.backup-open`. In
-  every other case the folder stays `open` without a warning, because it can belong to another board:
-  other data, a probe without a serial number, or sectors that tan could not read because the SDK
-  does not know the MRAM of the module. `jlink.openBackups` lists it; if you miss data, look there.
+  When they hold exactly the data of that write, tan closes the folder after the new write. If data
+  beside the program is 0xFF and the serial number of the probe is the same, the program has probably
+  erased its own storage. tan does not stop for that: it keeps what is on the board, warns one time
+  with `flash.backup-closed`, and gives the folder the state `kept`. In every other case the folder
+  stays `open` without a warning, because it can belong to another board: other data, a probe without
+  a serial number, or sectors that tan could not read because the SDK does not know the MRAM of the
+  module. `jlink.openBackups` lists it; if you miss data, look there.
 - **A folder with a name like `.tmp-...`** is a save that was interrupted at its end. A complete one
   counts as `open` at the next flash. An incomplete one is ignored: tan writes nothing to the board
   before the save is complete, so you can delete it.
@@ -330,7 +331,9 @@ variable itself names stays as it is.
 - **An interrupted flash without a probe serial number** can be of any probe. Its folder keeps the
   mark that J-Link may still run until a later flash finds no J-Link on the PC, so every later
   flash, also of another board, is refused while any J-Link runs on that PC. Its data is never put
-  back without the question, and its folder is closed only after your answer.
+  back without the question, and its folder is closed only after your answer. The other way round, a
+  run that does not know its serial number cannot end the mark of a named probe, so it asks about a
+  J-Link behind a wrapper at every flash. Use `--probe-serial` to end that.
 - **The files of that J-Link stay:** while J-Link may still run, tan does not delete the temporary
   folders with the sector files (`jlink.keptFolders`), and one line of its output names them. Delete
   them by hand when no J-Link runs. The folder with the signed package and the keys is always
@@ -348,7 +351,8 @@ variable itself names stays as it is.
 If a flash was interrupted, or failed after J-Link had started to write, run the same command again.
 tan compares the board with the `open` folders. Where the board has data, that data stays. Where the
 board has lost data beside the images, tan can put the saved data back in the same write. Lost means
-0xFF in blocks of 16 bytes, or another value that tan read there right after the failed write.
+0xFF in blocks of 16 bytes, or exactly the wrong value that tan read there after the failed write. A
+value that your program wrote later is not lost.
 
 **This works only while J-Link still finds the core.** On an E1M-AEN803, J-Link was killed during a
 write, the probe then reset the board, and both Cortex-M55 cores stayed off. No flash is possible
@@ -356,32 +360,54 @@ then, and tan has no way to repair that. So keep the board switched on, and cont
 with the folder if the second flash fails.
 
 tan cannot know whether this is the same board: a probe can be moved from one board to another. So
-it asks, at most one time per run, and names the folders with their times:
+it asks. The question names each folder with its time, the serial number and the USB port of its
+probe, and says when the probe of this run is not the same:
 
-| Answer | Same as | What tan does |
-|---|---|---|
-| `restore` | `--old-data restore` | Puts the lost data back. |
-| `keep` | `--old-data keep` | Keeps what is on the board. The folder gets the state `kept`: tan does not delete it and does not ask about it again. |
-| `other-board` | `--old-data other-board` | Keeps what is on the board. The folder stays `open` for the other board. |
+| Answer | What tan does |
+|---|---|
+| `restore` | Puts the lost data back. |
+| `keep` | Keeps what is on the board. After the write the folder gets the state `kept`: tan does not delete it and does not ask about it again. Take this answer if your program erases or formats this storage itself. |
+| `other-board` | Keeps what is on the board. The folder stays `open` for the other board, so tan can ask again at the next flash. To end that, move the folder to another place. |
 
-- **The same question** comes before any J-Link starts when tan cannot know whether the J-Link of the
-  interrupted flash still runs. Look on the PC with the probe before you answer. That answer also
-  counts for lost data, so there is no second question.
-- **When tan cannot ask** (no terminal, `--format json`, `--ci`, `--non-interactive`) or gets another
-  text, it writes nothing and stops with `flash.old-data-missing` or `flash.jlink-still-running`.
-  The remaining entries are not started.
+- **An answer counts only for its question.** `--old-data` takes the answer with the ID of the
+  question, for example `--old-data restore:1a2b3c4d`. The stopped run prints it. The ID comes from
+  the kind of question, the folders, the lost ranges and the probes. An answer without an ID, or with
+  another one, stops the run, and tan prints the new options. So a fixed option in a script cannot
+  put the data of one board on another. When several entries need an answer, each one has its own
+  question; without a terminal, each run gets one step further.
+- **The question about J-Link** comes before any J-Link starts, when tan cannot know whether the J-Link
+  of the interrupted flash still runs. Look on the PC with the probe before you answer; tan looks
+  again after your answer. The answer also counts for data that is lost from the folders of this
+  question. If other folders have data for the same place, tan asks about them too.
+- **When the board has newer data** in the same 16 KiB sector, tan does not offer `restore`: the
+  storage would be a mix of old and new data. The old data stays in the folder.
+- **When tan cannot ask** (no terminal, `--format json`, `--ci`, `--non-interactive`), gets another
+  text, or gets no answer for 120 seconds, it writes nothing and stops with `flash.old-data-missing`
+  or `flash.jlink-still-running`. After `flash.old-data-missing` the remaining entries are not
+  started. A script that runs in a real terminal should pass `--non-interactive`, so that it never
+  waits.
+- **Other methods:** `--old-data` without a Flow D or `--raw` entry is refused
+  (`flash.old-data-invalid`).
 - **Several folders for the same place:** the newest one with data wins, for each block of 16 bytes.
-  A folder that has only 0xFF there never wins, nor one that was saved after a failed write had
-  changed that place. The message names the others, and their folders stay `open`.
+  A folder that has only 0xFF there never wins, nor one that saw only the wrong value of an earlier
+  failed write. The message names the others. After `restore`, a folder stays `open` while its data is
+  not on the board.
 - **Another probe or chip:** data of a probe with another serial number, or of a chip with another
   ID, is never used.
-- **When a folder is closed:** only after the write, when a new J-Link session has read the data on
-  the board. If the board cannot be read, the folder stays `open`. When a new program now covers the
-  place of the saved data, that data cannot go back, and the folder gets the state `kept`.
+- **When a folder is closed:** only after a good write. tan closes a folder that no question named only
+  when it is of the same probe (serial number and USB port), and when a new J-Link session has read
+  its data on the board, or a new program is now in the place of that data (state `kept`). If the
+  board cannot be read, the folder stays `open`. One line of text and `jlink.closedBackups` name each
+  closed folder and the reason. `flash.backup-closed` warns when that earlier flash did not end
+  properly and this one did not write its program again, because that program may be incomplete. When
+  tan cannot change a folder, it says so in one line (`jlink.backup.error`), and the write is still
+  good.
 - **`tan flash --raw`** takes whole sectors, so it saves no data and never asks about lost data. After
   a failed `--raw` write its folder stays `open` until the next good write with the same probe.
-- **`jlink.oldData`** has the answer, the number of bytes, the first address, the folders, and whether
-  the data was put back (`restored`) and read there again (`checked`).
+- **`jlink.oldData`** has the question (`jlink` or `data`), its ID, the options (`answers`), the answer,
+  the folders with their probes (`from`), the probe of this run (`thisProbe`), and for lost data the
+  number of bytes, the first address, and whether the data was put back (`restored`), from which
+  folders (`restoredFrom`), and read there again (`checked`).
 - **`tan flash --dry-run`** does not read the board. It names the folders that have data for these
   sectors and how many bytes at most tan would put back (`plan.savedData`). It changes nothing.
 

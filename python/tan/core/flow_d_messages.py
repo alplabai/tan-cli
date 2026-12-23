@@ -447,69 +447,6 @@ def jlink_still_running(folder: str) -> str:
         f" It may still be writing. {_again(folder, wait=True)}")
 
 
-# The question about the saved data of an earlier flash: one sentence says what is wrong, one says
-# what to do. Without an answer, the refusal has the same two parts.
-
-
-def jlink_unknown(folder: str, created: str, listed: bool) -> str:
-    """`listed`: tan could list the programs of this PC, and no J-Link is there."""
-    why = (
-        "its J-Link may still run on the other PC of the J-Link wrapper" if listed else
-        "tan cannot list the programs of this PC, so its J-Link may still run")
-    return (
-        f"The flash of {_time(created)}, whose old data is in {folder}, did not end properly, and "
-        f"{why}")
-
-
-def data_missing(count: int, first: str, folders: Sequence[tuple[str, str]],
-                 others: Sequence[tuple[str, str]]) -> str:
-    """`folders` and `others`: `(folder, time)`."""
-    more = "" if not others else (
-        f"; other saved data for the same place is in {_folders(others)}, and tan takes the newest "
-        "that no failed write had changed")
-    return (
-        f"The board has lost {count} bytes beside the new program, the first at {first}, which "
-        f"tan saved in {_folders(folders)}{more}, but tan cannot know whether this is the same "
-        "board")
-
-
-_ANSWERS = (
-    "{restore} to put lost data back, {keep} to keep what is on the board, or {other} if the saved "
-    "data is of another board")
-
-
-def question(what: str, jlink: bool) -> str:
-    when = f"When {NO_JLINK_RUNS}, type" if jlink else "Type"
-    answers = _ANSWERS.format(restore="restore", keep="keep", other="other-board")
-    return f"{what}.\nKeep the board switched on. {when} {answers}; anything else stops."
-
-
-def no_answer(what: str, jlink: bool) -> str:
-    when = f"{NEW_ACCESS} Keep the board switched on" + (
-        f". When {NO_JLINK_RUNS}, run" if jlink else " and run")
-    answers = _ANSWERS.format(
-        restore="`--old-data restore`", keep="`--old-data keep`", other="`--old-data other-board`")
-    return f"{_nothing(what)} {when} the same command again with {answers}."
-
-
-def put_back(count: int, folders: Sequence[tuple[str, str]], checked: bool) -> str:
-    seen = "and a new J-Link session read them there" if checked else (
-        "but tan could not check them in a new J-Link session")
-    return f"tan put {count} bytes of old data back from {_folders(folders)}, {seen}."
-
-
-def preview_old_data(count: int, folders: Sequence[tuple[str, str]], answer: str | None) -> str:
-    """For `--dry-run`, which does not read the board."""
-    if answer in ("keep", "other-board"):
-        return (
-            f"; {count} bytes for these sectors are saved in {_folders(folders)}, and with "
-            f"--old-data {answer} tan would not put them back")
-    asked = "" if answer else " after a question"
-    return (
-        f"; what the board has lost there, tan would put back{asked}, up to {count} bytes from "
-        f"{_folders(folders)}")
-
-
 def sector_unread(addresses: Sequence[str]) -> str:
     return _nothing(
         "tan could not read the data beside the new program at " + ", ".join(addresses)) + (
@@ -599,19 +536,16 @@ def backup_open(folders: Sequence[tuple[str, str]]) -> str:
     """`folders`: `(folder, time)` of the records that have data, the newest first."""
     many, which, them = ("An earlier flash", "it", "that folder") if len(folders) == 1 else (
         f"{len(folders)} earlier flashes", "each of them, the newest first,", "these folders")
+    places = ", ".join(f"{folder} ({time_text(created)})" for folder, created in folders)
     return (
         f"{many} did not end properly or could not be checked, so data beside the programs on that "
         "board may already be erased. tan cannot know whether it is the board that is connected "
-        f"now. The data from before {which} is in {_folders(folders)}. To put it back, flash the "
+        f"now. The data from before {which} is in {places}. To put it back, flash the "
         "program again that you flashed then: tan asks when data is missing there. If you miss "
         f"nothing, move {them} to another place: then this warning ends.")
 
 
-def _folders(folders: Sequence[tuple[str, str]]) -> str:
-    return ", ".join(f"{folder} ({_time(created)})" for folder, created in folders)
-
-
-def _time(created: str) -> str:
+def time_text(created: str) -> str:
     """`20261223T101112.000001Z` as `2026-12-23 10:11:12 UTC`."""
     d, _, t = created.partition("T")
     return f"{d[:4]}-{d[4:6]}-{d[6:8]} {t[:2]}:{t[2:4]}:{t[4:6]} UTC"
