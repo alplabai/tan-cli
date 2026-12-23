@@ -346,6 +346,16 @@ def read(text: str) -> JlinkFacts:
     )
 
 
+def no_id_from(text: str) -> str | None:
+    """Why the output has no SW-DP ID: `"target"` (the board did not answer), `"probe"`, or
+    `None` when the output does not say. The target wins: its remedy is power and cable, and
+    advice to wait would never fix an unplugged cable (tan-cli#312)."""
+    facts = read(text)
+    if facts.dp_read_failed or _dp_id_value(text) is not None:  # an ID in `_NO_DP`
+        return "target"
+    return "probe" if facts.probe_refusal else None
+
+
 def session_problem(facts: JlinkFacts) -> str | None:
     """Why a session that exited 0 still did not do its work, or `None`."""
     refusal = facts.probe_refusal or facts.connect_error

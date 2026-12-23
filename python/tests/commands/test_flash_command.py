@@ -3399,16 +3399,17 @@ def _stub_flow_d_probe(monkeypatch, tmp_path, stdout: str, stderr: str = "", suc
     )
 
 
+# `flash_write_guard.check_id` puts "Nothing was written for this entry: " in front.
 _NO_BOARD = (
-    "Nothing was written: the board did not answer, so tan could not read the ID of the chip. "
-    "Check that the board has power and that the debug cable is connected.")
+    "the board did not answer, so tan could not read the ID of the chip. Check that the board has "
+    "power and that the debug cable is connected.")
 _NO_PROBE = (
-    "Nothing was written: J-Link could not connect to the probe, so tan could not read the ID of "
-    "the chip. Wait a few seconds and run the same command again; if that does not help, check the "
-    "USB cable of the probe and choose the probe with --probe-usb-path.")
+    "J-Link could not connect to the probe, so tan could not read the ID of the chip. Wait a few "
+    "seconds and run the same command again; if that does not help, check the USB cable of the "
+    "probe and choose the probe with --probe-serial, or on Linux with --probe-usb-path.")
 _NO_CHIP_ID = (
-    "Nothing was written: J-Link reported no chip ID. Check that the board has power and that the "
-    "debug cable is connected.")
+    "J-Link reported no chip ID. Check that the board has power and that the debug cable is "
+    "connected.")
 
 
 def test_flow_d_preflight_wrong_dp_id_names_the_actual_id_too(monkeypatch, tmp_path):
@@ -3430,9 +3431,9 @@ def test_flow_d_preflight_wrong_dp_id_names_the_actual_id_too(monkeypatch, tmp_p
     # tan-cli#369: it must not name `jlink_serial` as the remedy (a serial can be cloned);
     # `docs/setools.md` explains why (tan-cli#1712).
     assert _preflight(_flow_d_preflight_inputs()) == (
-        "Nothing was written: the connected chip reports the ID 0x2BA01477, but this build is for "
-        "0x4C013477. Check that the project is for this board; if several boards are connected, "
-        "choose the right one with --probe-usb-path.")
+        "the connected chip reports the ID 0x2BA01477, but this build is for 0x4C013477. Check that "
+        "the project is for this board; if several boards are connected, choose the probe with "
+        "--probe-serial, or on Linux with --probe-usb-path.")
 
 
 def test_flow_d_preflight_a_probe_that_refuses_gets_wait_and_retry(monkeypatch, tmp_path):
@@ -3492,6 +3493,20 @@ def test_flow_d_preflight_a_wrong_jlink_serial_gets_the_probe_selection(monkeypa
         success=False,
     )
     assert _preflight(_flow_d_preflight_inputs()) == _NO_PROBE
+
+
+@pytest.mark.parametrize("text, expected", [
+    # Recorded: `Connecting to J-Link ...FAILED` with nothing after it.
+    ("V10.16/wrong-serial", _NO_PROBE), ("V9.74/wrong-serial", _NO_PROBE),
+    ("V10.16/probe-busy", _NO_PROBE), ("V10.16/no-power", _NO_BOARD),
+    ("J-Link>connect\nNo emulators connected\n", _NO_PROBE),
+])
+def test_flow_d_preflight_finds_the_cause_in_recorded_output(monkeypatch, tmp_path, text, expected):
+    recorded = Path(__file__).parents[1] / "fixtures" / "jlink_transcripts" / f"{text.strip()}.txt"
+    if "\n" not in text:
+        text = recorded.read_text(encoding="utf-8")
+    _stub_flow_d_probe(monkeypatch, tmp_path, stdout=text)
+    assert _preflight(_flow_d_preflight_inputs()) == expected
 
 
 # `0x0BE12477` is used throughout the tests below purely as an arbitrary,

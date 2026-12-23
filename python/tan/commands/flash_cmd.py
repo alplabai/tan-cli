@@ -113,7 +113,8 @@ from tan.core.sdk_discovery import (
     sdk_search_summary,
 )
 from tan.core.system_manifest import manifest_candidates
-from tan.core.dp_id import _connect_refused_by, _dp_id_matches, _dp_id_value
+from tan.core.dp_id import _dp_id_matches, _dp_id_value
+from tan.core.jlink_output import no_id_from, parse_dp_read
 from tan.core.raw_write import option_as_value
 from tan.core.flash_plan import (
     ATOC_REPLACEMENT_PREVIEW_NOTE,
@@ -3477,7 +3478,7 @@ def _flash_entry_body(
 
                 refusal = write_guard.check_id(
                     preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report,
-                    head=f"{method}[{entry_id}]: ")
+                    FLOW_D_WORDING, head=f"{method}[{entry_id}]: ")
                 if refusal is not None:
                     lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                     lines.append(f"  FAIL: {refusal}")
@@ -3702,7 +3703,8 @@ def _flash_entry_body(
         # tan-cli#1712: no write session without a proven halt. This session sends no `loadbin`.
         from tan.commands import flash_write_guard as write_guard
 
-        refusal = write_guard.check_halt(plan, ctx, probe_guard, jlink_exe, entry_id, report)
+        refusal = write_guard.check_halt(
+            plan, ctx, probe_guard, jlink_exe, entry_id, report, FLOW_D_WORDING)
         if refusal is not None:
             tripped = probe_guard is not None and probe_guard.tripped == refusal
             msg = refusal if tripped else f"{method}[{entry_id}]: {refusal}"
@@ -4460,8 +4462,8 @@ def _flow_d_preflight(
     restores, not just documents.
 
     `outcome_out` (tan-cli#1712): the spawned session's `_Outcome` is appended to it, so the
-    caller can check that J-Link has ended. A refusal after that session names no method: the
-    caller puts its own in front."""
+    caller can check that J-Link has ended. A refusal after that session is only the cause: the
+    caller puts the entry and "nothing was written" in front."""
     try:
         prepared = flow_d_preflight_script(inputs, method, read_device=read_device)
     except FlashPlanError as err:
@@ -4526,10 +4528,10 @@ def _flow_d_preflight(
         return None
     # Another ID is another board; no ID has another cause: the board or the probe did not
     # answer (tan-cli#312, #373). `docs/setools.md` explains cloned serials (tan-cli#369).
-    actual = _dp_id_value(banner)
+    actual = parse_dp_read(banner)
     if actual is not None:
         return wrong_chip(expected, actual)
-    return ID_UNREAD[_connect_refused_by(banner)]
+    return ID_UNREAD[no_id_from(banner)]
 
 
 def _yocto_wic_block_device_refusal(

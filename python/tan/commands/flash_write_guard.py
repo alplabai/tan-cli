@@ -18,6 +18,7 @@ from tan.core.flow_d_halt import Verdict, halt_proof, judge
 from tan.core.flow_d_report import transcript_tail
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import SessionEnd, session_end
+from tan.core.jlink_output import parse_dp_read
 
 
 def _end(outcome: Any) -> SessionEnd:
@@ -49,7 +50,7 @@ def _start_error(outcome: Any) -> str:
 
 def check_id(
     inputs: FlashInputs, ctx: Any, guard: Any, jlink_exe: str | None, facts: dict[str, Any],
-    report: dict[str, Any], head: str = "",
+    report: dict[str, Any], words: messages.Wording, head: str = "",
 ) -> str | None:
     """The wrong-board check, which halts nothing. A session without a proven end is refused even
     if it read the right ID. `jlink.idCheck` has the ID and the transcript of the session. `head`
@@ -64,23 +65,27 @@ def check_id(
     script, _expected = fc.flow_d_preflight_script(inputs, fc.FLOW_D_METHOD) or ("", "")
     log = fc._save_session_log(ctx, entry_id, "id-check", script, outcome)
     done = ended(outcome, ctx, entry_id)
-    read = fc._dp_id_value(f"{outcome.stdout}\n{outcome.stderr}")
+    read = parse_dp_read(f"{outcome.stdout}\n{outcome.stderr}")
     report.setdefault("jlink", {})["idCheck"] = {"ended": done, "dpidr": read, **log}
-    if done:
-        if refusal is not None and not _end(outcome).started:
-            refusal = messages.jlink_not_started(_start_error(outcome))
-        return refusal and head + refusal
-    if refusal in (None, messages.ID_UNREAD[None]) or outcome.timed_out:
+    if done and refusal is None:
+        return None
+    if done and not _end(outcome).started:
+        return head + messages.jlink_not_started(words, _start_error(outcome))
+    unknown = refusal == messages.ID_UNREAD[None] or (outcome.timed_out and read is None)
+    if not done and (refusal is None or unknown):
         return head + messages.check_unfinished(
-            "chip ID check", entry_id, log.get("transcriptPath"))
+            words, "chip ID check", entry_id, log.get("transcriptPath"))
+    text = f"{head}{words.nothing}: {refusal}"
+    if done:
+        return text
     return (
-        f"{head}{refusal} J-Link may still be running: do not start another flash until "
+        f"{text} J-Link may still be running: do not start another flash until "
         f"{messages.NO_JLINK_RUNS}.")
 
 
 def check_halt(
     plan: FlashPlan, ctx: Any, guard: Any, jlink_exe: str | None, entry_id: str,
-    report: dict[str, Any],
+    report: dict[str, Any], words: messages.Wording,
 ) -> str | None:
     """`None` when the core is proven to halt, else the refusal. One short session on the write's
     own connection, after the wrong-board check: the device of that check can attach to another
@@ -104,17 +109,17 @@ def check_halt(
         return None
     if not done:
         why = no_end(outcome, "halt check")
-        message = messages.check_unfinished("halt check", entry_id, path, halts=True)
+        message = messages.check_unfinished(words, "halt check", entry_id, path, halts=True)
     elif not _end(outcome).started:
         why = f"J-Link did not start: {_start_error(outcome)}"
-        message = messages.jlink_not_started(_start_error(outcome))
+        message = messages.jlink_not_started(words, _start_error(outcome))
     else:
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         what = "The core did not halt"
         if why is None:
             what = "The halt check failed"
             why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
-        message = messages.halt_refused(entry_id, path, what)
+        message = messages.halt_refused(words, entry_id, path, what)
     block["haltCheck"].update(reason=why, transcriptTail=transcript_tail(text))
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     return message
@@ -141,11 +146,11 @@ def explain_failure(
         verdict.facts["reason"] = verdict.problem
     if verdict.facts["written"] == "nothing":
         if not _end(outcome).started:
-            return messages.jlink_not_started(_start_error(outcome))
+            return messages.jlink_not_started(words, _start_error(outcome))
         if verdict.halt_failed:
             ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
-            return messages.halt_refused(entry_id, log)
-        return messages.nothing_written(log)
+            return messages.halt_refused(words, entry_id, log)
+        return messages.nothing_written(words, log)
     if verdict.may_run:
         ctx.stopped_by.append((entry_id, messages.STOP_JLINK))
         block["failedWrite"] = {

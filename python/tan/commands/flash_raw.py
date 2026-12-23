@@ -241,13 +241,13 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
             dry_run=False, force_confirm=ctx.force_confirm,
         ),
-        ctx, guard, exe, facts, report,
+        ctx, guard, exe, facts, report, RAW_WORDING,
     )
     if refusal is not None:
         tripped = guard is not None and guard.tripped == refusal
         return fail(refusal, None, probe_refusal=guard.tripped_code if tripped else None)
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=script)
-    refusal = write_guard.check_halt(plan, ctx, guard, exe, entry_id, report)
+    refusal = write_guard.check_halt(plan, ctx, guard, exe, entry_id, report, RAW_WORDING)
     if refusal is not None:
         tripped = guard is not None and guard.tripped == refusal
         return fail(refusal, None if tripped else CODE_FAILED,

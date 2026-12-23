@@ -34,36 +34,47 @@ STOP_JLINK, STOP_CHECK, STOP_INCOMPLETE, STOP_NO_HALT = "j-link", "check", "inco
 
 @dataclass(frozen=True)
 class Wording:
-    """What differs between Flow D and `--raw`: the next step when the data is complete."""
+    """What differs between Flow D and `--raw`: the next step when the data is complete, and how
+    to say that this entry wrote nothing. An earlier entry of the run may have written, and the
+    prefix of every message names the entry."""
 
     start: str
+    nothing: str
+    wrote_nothing: str
 
 
-FLOW_D = Wording("run `tan reset` to start the new program; no second flash is needed")
+FLOW_D = Wording(
+    "run `tan reset` to start the new program; no second flash is needed",
+    "Nothing was written for this entry", "tan wrote nothing for this entry")
 START_RAW = "power-cycle the board to start it with the new contents"
-RAW = Wording(f"{START_RAW}; no second write is needed")
+RAW = Wording(
+    f"{START_RAW}; no second write is needed",
+    "No --raw region was written", "tan wrote no --raw region")
 
-#: The wrong-board check read no ID. The key is `dp_id._connect_refused_by`.
+#: `--probe-usb-path` reads sysfs, so it works on Linux only.
+_CHOOSE_PROBE = "choose the probe with --probe-serial, or on Linux with --probe-usb-path"
+
+#: Why the wrong-board check read no ID. The key is `jlink_output.no_id_from`.
 ID_UNREAD: dict[str | None, str] = {
     "target": (
-        "Nothing was written: the board did not answer, so tan could not read the ID of the chip. "
-        "Check that the board has power and that the debug cable is connected."),
+        "the board did not answer, so tan could not read the ID of the chip. Check that the board "
+        "has power and that the debug cable is connected."),
     "probe": (
-        "Nothing was written: J-Link could not connect to the probe, so tan could not read the ID "
-        "of the chip. Wait a few seconds and run the same command again; if that does not help, "
-        "check the USB cable of the probe and choose the probe with --probe-usb-path."),
+        "J-Link could not connect to the probe, so tan could not read the ID of the chip. Wait a "
+        "few seconds and run the same command again; if that does not help, check the USB cable "
+        f"of the probe and {_CHOOSE_PROBE}."),
     None: (
-        "Nothing was written: J-Link reported no chip ID. Check that the board has power and that "
-        "the debug cable is connected."),
+        "J-Link reported no chip ID. Check that the board has power and that the debug cable is "
+        "connected."),
 }
 
 
 def wrong_chip(expected: str, actual: str) -> str:
     """The wrong-board check read another ID than `flash_args.expect_dpidr`."""
     return (
-        f"Nothing was written: the connected chip reports the ID {actual}, but this build is for "
-        f"{expected}. Check that the project is for this board; if several boards are connected, "
-        "choose the right one with --probe-usb-path.")
+        f"the connected chip reports the ID {actual}, but this build is for {expected}. Check that "
+        "the project is for this board; if several boards are connected, "
+        f"{_CHOOSE_PROBE}.")
 
 
 def _identify(core: str) -> str:
@@ -97,32 +108,36 @@ def no_reset_note(good: bool) -> str:
     )
 
 
-def halt_refused(core: str, transcript: str | None, what: str = "The core did not halt") -> str:
+def halt_refused(
+    words: Wording, core: str, transcript: str | None, what: str = "The core did not halt",
+) -> str:
     return (
-        f"{what}, so tan wrote nothing in this run. If every earlier flash ended without an error, "
+        f"{what}, so {words.wrote_nothing}. If every earlier flash ended without an error, "
         "run `tan reset` and then the same command again at once. If not, or if that does not "
         f"help, keep the board switched on, do not reset it, and {_identify(core)}. "
         f"{_support(transcript)}")
 
 
-def check_unfinished(check: str, core: str, transcript: str | None, halts: bool = False) -> str:
+def check_unfinished(
+    words: Wording, check: str, core: str, transcript: str | None, halts: bool = False,
+) -> str:
     """A check before the write whose J-Link may still run. `halts`: the check halts the core."""
     holds = " and may hold the core" if halts else ""
     return (
-        f"The {check} did not finish, so tan wrote nothing in this run. J-Link may still be "
+        f"The {check} did not finish, so {words.wrote_nothing}. J-Link may still be "
         f"running{holds}. {_wait(core, transcript, 'the board')}")
 
 
-def jlink_not_started(tail: str) -> str:
+def jlink_not_started(words: Wording, tail: str) -> str:
     return (
-        f"J-Link did not start ({tail}), so tan wrote nothing in this run. Correct that and run "
+        f"J-Link did not start ({tail}), so {words.wrote_nothing}. Correct that and run "
         "the same command again.")
 
 
-def nothing_written(transcript: str | None) -> str:
+def nothing_written(words: Wording, transcript: str | None) -> str:
     """The write session failed for another reason than the halt, before any `loadbin`."""
     return (
-        "The write failed before J-Link sent any data, so tan wrote nothing in this run. Run the "
+        f"The write failed before J-Link sent any data, so {words.wrote_nothing}. Run the "
         "same command again. If it fails again, contact Alp Lab support with "
         f"{transcript or 'the output of this run'}.")
 

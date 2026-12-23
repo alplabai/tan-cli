@@ -180,7 +180,7 @@ exit
   that J-Link has ended (see "Has J-Link ended?" below). The write session checks again, because
   J-Link's `exit` lets the core run in between.
 - **In the JSON output:** `jlink.idCheck` is the wrong-board check: `ended`, `dpidr` (the chip ID
-  that J-Link read, or `null`) and `transcriptPath`.
+  that J-Link read, or `null` when no chip answered) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
   `ended` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`, J-Link's
   last lines. `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure
@@ -244,8 +244,9 @@ that writes nothing. `jlink.failedWrite.state` has the result:
 `unknown`, or `not-planned` (`--no-reset`, `--raw`). `jlink.reset` agrees with it: `unconfirmed`
 for `sent` and `unknown`, `not-reached` for `not-sent`, and `not-sent` with `--no-reset` or `--raw`.
 
-"Nothing was written" is about this run only. If an earlier flash was interrupted, a reset or a
-power cycle can leave the board unable to start.
+"Nothing was written for this entry" is about this entry only: an earlier entry of the same run may
+have been written, and its own message says so. For `--raw`, tan says "No --raw region was written".
+If an earlier flash was interrupted, a reset or a power cycle can leave the board unable to start.
 
 #### Known limits
 
@@ -391,14 +392,15 @@ the real per-silicon discriminator for this case — `tan` reads it back on
 connect, before ever writing MRAM, and refuses when it doesn't match. Set
 both when your bench has more than one probe, or when a shared/cloned serial
 is a possibility; do not rely on `jlink_serial` alone to disambiguate.
-`--probe-usb-path` chooses the probe by its USB port, also when serials are cloned.
+`--probe-serial` chooses the probe for one run. On Linux, `--probe-usb-path` chooses it by its USB
+port, also when serials are cloned.
 
 What tan says when this check stops a Flow D or `--raw` write:
 
 - **"the connected chip reports the ID ..., but this build is for ..."**: a board answered, but
   another one. The project is for another board, or the selected probe is wired to another board.
-- **"the board did not answer"**: J-Link printed `Cannot connect to target.` Check the power of the
-  board and the debug cable.
+- **"the board did not answer"**: J-Link printed `Cannot connect to target.`, or the ID
+  `0xFFFFFFFF` or `0x00000000`, which no chip has. Check the power of the board and the debug cable.
 - **"J-Link could not connect to the probe"**: the USB side. Right after another J-Link session the
   probe may need a few seconds. A `jlink_serial` that no connected probe has, or several probes and
   no selection, also give this.

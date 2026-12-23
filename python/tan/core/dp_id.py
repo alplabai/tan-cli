@@ -46,17 +46,6 @@ def _dp_id_matches(expected: str, banner: str) -> bool:
 #: (tan-cli#512) so `_dp_id_value` can report what was ACTUALLY read.
 _DP_ID_RE = re.compile(r"(?:with\s+ID|DPIDR)\s*:?\s*(0x[0-9A-Fa-f]+)", re.IGNORECASE)
 
-#: SEGGER's own wording for a PROBE that refuses the connection: "Cannot connect to the
-#: probe/programmer." (measured on the rc3 bench run while the probe was still re-enumerating,
-#: tan-cli#312) or "Cannot connect to J-Link." (a refused `jlink_serial`). Deliberately NOT a
-#: bare `FAILED`/`Cannot connect` match: JLinkExe prints "FAILED" in many contexts.
-_PROBE_REFUSED_RE = re.compile(
-    r"Cannot connect to (?:the probe/programmer|J-Link\b)", re.IGNORECASE)
-
-#: SEGGER's own wording for a board that does not answer: an unplugged SWD ribbon or an
-#: unpowered board.
-_TARGET_REFUSED_RE = re.compile(r"Cannot connect to target\b", re.IGNORECASE)
-
 
 def _dp_id_value(banner: str) -> str | None:
     """The actual SW-DP ID text the banner reported, verbatim (whatever hex
@@ -64,12 +53,3 @@ def _dp_id_value(banner: str) -> str | None:
     match at all."""
     match = _DP_ID_RE.search(banner)
     return match.group(1) if match else None
-
-
-def _connect_refused_by(banner: str) -> str | None:
-    """Who refused the connection, for a banner without an SW-DP ID: `"target"`, `"probe"`, or
-    `None` when the banner does not say. The target wins: its remedy is power and cable, and
-    advice to wait would never fix an unplugged cable (tan-cli#312)."""
-    if _TARGET_REFUSED_RE.search(banner) is not None:
-        return "target"
-    return "probe" if _PROBE_REFUSED_RE.search(banner) is not None else None

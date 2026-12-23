@@ -25,7 +25,7 @@ WAIT = (
     "switched on, do not reset it and do not flash until no JLinkExe or JLink.exe runs on the PC "
     f"with the probe. Then {ASK}; if it answers, run the same command again. {ANSWER}")
 NOT_HALTING = (
-    ", so tan wrote nothing in this run. If every earlier flash ended without an error, run "
+    ", so tan wrote nothing for this entry. If every earlier flash ended without an error, run "
     "`tan reset` and then the same command again at once. If not, or if that does not help, keep "
     f"the board switched on, do not reset it, and {ASK}. {ANSWER}")
 INCOMPLETE = "so the board may hold an incomplete program."
@@ -70,7 +70,8 @@ def _sessions(tmp_path, monkeypatch, *, id_check=_O(success=True, stdout=DP + DO
         elif "savebin" in script:
             kind, outcome = "read", read
         else:
-            kind, outcome = "id", id_check
+            kind = "id"
+            outcome = id_check.pop(0) if isinstance(id_check, list) else id_check
         seen.append((kind, script))
         return outcome
 
@@ -109,18 +110,24 @@ def test_an_armed_run_reads_the_id_first_and_halts_nothing_there(tmp_path, monke
 
 
 WRONG_CHIP = (
-    "Nothing was written: the connected chip reports the ID 0x0BE12477, but this build is for "
-    "0x4C013477. Check that the project is for this board; if several boards are connected, choose "
-    "the right one with --probe-usb-path.")
+    "Nothing was written for this entry: the connected chip reports the ID 0x0BE12477, but this "
+    "build is for 0x4C013477. Check that the project is for this board; if several boards are "
+    "connected, choose the probe with --probe-serial, or on Linux with --probe-usb-path.")
+NO_BOARD = (
+    "Nothing was written for this entry: the board did not answer, so tan could not read the ID of "
+    "the chip. Check that the board has power and that the debug cable is connected.")
 OTHER = DP.replace("0x4C013477", "0x0BE12477")
-RUNS = (
+MAY_RUN = (
     " J-Link may still be running: do not start another flash until no JLinkExe or JLink.exe runs "
     "on the PC with the probe.")
 
 
-@pytest.mark.parametrize("end, more", [(DONE, ""), ("", RUNS)])
-def test_a_wrong_board_is_never_halted(tmp_path, monkeypatch, end, more):
-    other = _O(success=True, stdout=OTHER + end, returncode=0)
+@pytest.mark.parametrize("other, more", [
+    (_O(success=True, stdout=OTHER + DONE, returncode=0), ""),
+    (_O(success=True, stdout=OTHER, returncode=0), MAY_RUN),
+    (_timed_out(OTHER), MAY_RUN),  # the time limit does not hide the cause
+])
+def test_a_wrong_board_is_never_halted(tmp_path, monkeypatch, other, more):
     seen, out = _sessions(tmp_path, monkeypatch, id_check=other, flash_args=ARMED, real_preflight=True)
     entry = _entry(out)
     assert _kinds(seen) == ["id"] and _codes(out[2])[0] == "flash.entry-failed"
@@ -128,13 +135,26 @@ def test_a_wrong_board_is_never_halted(tmp_path, monkeypatch, end, more):
     assert entry["jlink"]["idCheck"]["dpidr"] == "0x0BE12477"
 
 
-def test_an_id_that_was_never_read_is_no_wrong_board(tmp_path, monkeypatch):
-    silent = _O(success=False, stdout="Cannot connect to target.\n" + DONE, returncode=1)
+@pytest.mark.parametrize("text", [
+    "Cannot connect to target.\n",
+    # A floating or unpowered SWDIO line: no chip answered.
+    DP.replace("0x4C013477", "0xFFFFFFFF"), DP.replace("0x4C013477", "0x00000000"),
+])
+def test_an_id_that_was_never_read_is_no_wrong_board(tmp_path, monkeypatch, text):
+    silent = _O(success=False, stdout=text + DONE, returncode=1)
     seen, out = _sessions(tmp_path, monkeypatch, id_check=silent, flash_args=ARMED, real_preflight=True)
     assert _kinds(seen) == ["id"]
-    _says(_entry(out), "Nothing was written: the board did not answer, so tan could not read the ID "
-          "of the chip. Check that the board has power and that the debug cable is connected.")
+    _says(_entry(out), NO_BOARD)
     assert _entry(out)["jlink"]["idCheck"]["dpidr"] is None
+
+
+def test_a_wrong_board_after_a_good_write_speaks_of_its_own_entry(tmp_path, monkeypatch):
+    _two_slices(monkeypatch)
+    ids = [_O(success=True, stdout=text + DONE, returncode=0) for text in (DP, OTHER)]
+    seen, out = _sessions(tmp_path, monkeypatch, id_check=ids, flash_args=ARMED, real_preflight=True)
+    assert out[0] == 1 and _kinds(seen) == ["id", "halt", "write", "id"]
+    assert _entry(out)["id"] == "m55_he" and _entry(out)["status"] == "ok"
+    _says(_entry(out, 1), WRONG_CHIP)
 
 
 @pytest.mark.parametrize("text, rc, value", [
@@ -178,7 +198,7 @@ NO_START = _O(success=False, stderr=LIBRARY + "\n", returncode=127)
 def test_a_j_link_that_cannot_start_is_not_running(tmp_path, monkeypatch, outcomes, kinds):
     seen, out = _sessions(tmp_path, monkeypatch, **outcomes)
     assert out[0] == 1 and _kinds(seen) == kinds
-    _says(_entry(out), f"J-Link did not start ({LIBRARY}), so tan wrote nothing in this run. "
+    _says(_entry(out), f"J-Link did not start ({LIBRARY}), so tan wrote nothing for this entry. "
           "Correct that and run the same command again.")
     assert _entry(out)["jlink"]["haltBeforeWrite"]["written"] == "nothing"
 
@@ -187,7 +207,7 @@ def test_a_j_link_that_cannot_start_the_id_check_names_that_cause(tmp_path, monk
     seen, out = _sessions(tmp_path, monkeypatch, id_check=NO_START, flash_args=ARMED,
                           real_preflight=True)
     assert out[0] == 1 and _kinds(seen) == ["id"]
-    _says(_entry(out), f"J-Link did not start ({LIBRARY}), so tan wrote nothing in this run. "
+    _says(_entry(out), f"J-Link did not start ({LIBRARY}), so tan wrote nothing for this entry. "
           "Correct that and run the same command again.")
 
 
@@ -210,7 +230,7 @@ def test_a_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, arme
     assert out[0] == 1 and _kinds(seen)[-1] == "halt" and "write" not in _kinds(seen)
     check = entry["jlink"]["haltCheck"]
     assert check["ended"] is False and why in check["reason"]
-    _says(entry, "The halt check did not finish, so tan wrote nothing in this run. J-Link may "
+    _says(entry, "The halt check did not finish, so tan wrote nothing for this entry. J-Link may "
           "still be running and may hold the core. Keep the board " + WAIT, check["transcriptPath"])
 
 
@@ -232,8 +252,8 @@ def test_an_id_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, 
     assert "device Cortex-M55\nconnect\nexit\n" in log and check.stderr in log
     # No "hold the core": this check halts nothing.
     assert _entry(out)["message"] == (
-        "alif_mram_jlink[m55_he]: The chip ID check did not finish, so tan wrote nothing in this "
-        "run. J-Link may still be running. Keep the board "
+        "alif_mram_jlink[m55_he]: The chip ID check did not finish, so tan wrote nothing for this "
+        "entry. J-Link may still be running. Keep the board "
         + WAIT.replace("m55_hp", "m55_he").format(saved["transcriptPath"]))
     assert _entry(out, 1)["status"] == "skipped"
 
@@ -262,8 +282,8 @@ def test_a_write_that_cannot_connect_wrote_nothing(tmp_path, monkeypatch):
     seen, out = _sessions(tmp_path, monkeypatch, write=_O(
         success=False, stdout="J-Link>connect\nCannot connect to target." + END, returncode=1))
     assert _kinds(seen) == ["halt", "write"]
-    _says(_entry(out), "The write failed before J-Link sent any data, so tan wrote nothing in this "
-          "run. Run the same command again. If it fails again, contact Alp Lab support with {}.",
+    _says(_entry(out), "The write failed before J-Link sent any data, so tan wrote nothing for this "
+          "entry. Run the same command again. If it fails again, contact Alp Lab support with {}.",
           _entry(out)["jlink"]["transcriptPath"])
 
 

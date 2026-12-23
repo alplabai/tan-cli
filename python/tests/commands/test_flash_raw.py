@@ -269,9 +269,10 @@ def test_a_raw_write_to_the_wrong_chip_names_raw_and_the_two_ids(tmp_path, monke
     entry = data["entries"][0]
     assert rc == 1 and _codes(issues) == ["flash.entry-failed"], issues
     assert entry["message"] == (
-        "mram_raw[m55_he]: Nothing was written: the connected chip reports the ID 0x4C013477, but "
-        "this build is for 0x0BE12477. Check that the project is for this board; if several boards "
-        "are connected, choose the right one with --probe-usb-path.")
+        "mram_raw[m55_he]: No --raw region was written: the connected chip reports the ID "
+        "0x4C013477, but this build is for 0x0BE12477. Check that the project is for this board; if "
+        "several boards are connected, choose the probe with --probe-serial, or on Linux with "
+        "--probe-usb-path.")
     assert entry["jlink"]["idCheck"]["dpidr"] == "0x4C013477"
     assert jl.halt_checks == [] and not any("loadbin" in s for s in jl.scripts)
 
@@ -395,7 +396,8 @@ def test_a_raw_write_never_starts_without_a_proven_halt(tmp_path, monkeypatch):
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     entry = data["entries"][0]
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == []
-    assert "The core did not halt, so tan wrote nothing in this run." in entry["message"]
+    assert entry["message"].startswith(
+        "mram_raw[m55_he]: The core did not halt, so tan wrote no --raw region. If every ")
     assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
 
 
