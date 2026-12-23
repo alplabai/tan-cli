@@ -9,8 +9,8 @@ bench-gated follow-on that fills the SAME `RunResult` schema with real numbers;
 the host run leaves `power_mj`/`peak_sram_kib` `None` and nothing here
 fabricates them; the device tier (`tan.core.model_device`) fills `peak_sram_kib`
 from the app's ENERGY-CFG `sram_peak_bytes` and energy from its capture. The energy-integration math (`integrate_energy`, `windowed_delta`,
-`EnergyMeasurement`) is the on-device tier's, ported unchanged and PURE; the
-estimate-vs-measured feedback loop is not ported yet.
+`EnergyMeasurement`) is the on-device tier's, ported unchanged and PURE. tan has
+no energy estimate, so there is no estimate-against-measured energy comparison.
 
 `numpy`/`onnxruntime` (the optional `model` extra) are imported inside the
 functions that use them.
