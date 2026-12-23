@@ -415,7 +415,7 @@ def test_dhcsr_helpers():
     script = flow_d_report.nohalt_probe_script("si SWD\ndevice P\nconnect\nloadbin x 0x1\nexit\n")
     assert script == (
         "si SWD\ndevice P\nconnect\nmem32 0xE000EDF0 1\n"
-        + "mem32 0xE000101C 1\nSleep 5\n" * 3 + "mem32 0xE000ED08 1\nexit\n"
+        + "mem32 0xE000101C 1\nSleep 5\n" * 3 + "mem32 0xE000ED08 1\nmem32 0xE000EDF0 1\nexit\n"
     )
     assert flow_d_report.pcsr_samples("E000101C = 80010004\nE000101C = FFFFFFFF") == [0x80010004, 0xFFFFFFFF]
     rng = [(0x80010000, 0x80020000)]

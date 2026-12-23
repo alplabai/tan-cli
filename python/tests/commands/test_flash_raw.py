@@ -441,9 +441,10 @@ def test_a_raw_write_never_starts_without_a_proven_halt(tmp_path, monkeypatch):
     jl = FakeJlink(monkeypatch, halt_out=NOT_HALTED + DONE)
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     entry = data["entries"][0]
-    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == []
+    assert rc == 1 and jl.kinds() == []
+    assert _codes(issues) == ["flash.raw-failed", "flash.session-retried"]
     assert entry["message"].startswith(
-        "mram_raw[m55_he]: The core did not halt, so tan wrote no --raw region. If every ")
+        "mram_raw[m55_he]: The core did not halt in 3 tries, so tan wrote no --raw region. If every ")
     assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
 
 

@@ -74,8 +74,10 @@ def test_two_crashes_of_the_read_back_do_not_blame_the_program(tmp_path, monkeyp
     assert out[0] == 0 and fake.kinds == ["read", "write", "boot", "compare", "compare"]
     assert _codes(out) == ["flash.session-retried", "flash.readback-fresh-unconfirmed"]
     said = _issue(out, "flash.readback-fresh-unconfirmed").message
-    assert "because J-Link crashed two times. This is no reason to flash again." in said
-    assert "sleeps" not in said
+    assert said == (
+        "m55_hp: J-Link reported a good write, but tan could not compare the board with the new data, "
+        "because J-Link crashed two times. Keep the board switched on and run the same command again. "
+        "If J-Link crashes again, use another J-Link version.")
     assert _records()[0].state == "open" and _records()[0].write_good
 
 

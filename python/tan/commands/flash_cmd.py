@@ -102,6 +102,7 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 import typer
 
 from tan.commands import flash_interrupt
+from tan.commands import flash_options as options
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
 from tan.core.block_busy import HostFs, unused_device_refusal
@@ -2310,6 +2311,7 @@ class _Context:
     stopped_by: list[tuple[str, str]] = field(default_factory=list)
     #: The entries in whose write the user pressed Ctrl-C: no further entry starts.
     ctrl_c_in: list[str] = field(default_factory=list)
+    old_data: options.OldDataAnswer = field(default_factory=options.OldDataAnswer)
 
 
 def _flow_d_probe_selection(
@@ -2923,10 +2925,12 @@ def _flash_entry(
     """
     report: dict[str, Any] = {}
     with contextlib.ExitStack() as scratch_stack:
-        return _flash_entry_body(
+        rc, entry, lines = _flash_entry_body(
             target, ctx, scratch_stack, report, yocto_wic_stat=yocto_wic_stat,
             earlier_sections=earlier_sections,
         )
+    ctx.old_data.ended(target, rc, entry.status)
+    return rc, entry, lines
 
 
 def _register_scratch(
@@ -3592,8 +3596,7 @@ def _flash_entry_body(
         if ctx.dry_run:
             # The user explicitly asked for a preview -- nothing was ever going
             # to run. rc 0 / status "ok" (alp_flash's "clean-dry-run").
-            kept = _kept_data_note(report.get("plan"))
-            msg = f"{signed}would run {shown}{kept}{atoc_note}{probe_note}"
+            msg = f"{signed}would run {shown}{atoc_note}{probe_note}"
             lines.append(f"  {msg}")
             return 0, entry(method, "ok", 0, msg), lines
         # The BACKEND declined a real write because the confirm gate is not
@@ -3733,13 +3736,8 @@ def _flash_entry_body(
             reset_unconfirmed = not _flow_d_confirm_boot(
                 plan, ctx, report, probe_guard, jlink_exe, flow_d_ranges, entry_id, flow_d_witness,
                 write_ended) and (reset_unconfirmed or bool(ctx.stopped_by))
-    if method == FLOW_D_METHOD and readback_failure is None and outcome.success:
-        if ctx.stopped_by:  # only the boot check can have stopped the run here
-            report["jlink"]["freshReadback"] = {
-                "transcript": None, "state": "not-read", "reason": "the boot check did not finish"}
-        else:
-            readback_failure = sector_guard.confirm(plan)
     if method == FLOW_D_METHOD and outcome.success:
+        readback_failure = sector_guard.confirm(plan, readback_failure)
         sector_guard.settle(wrote=readback_failure is None)
     if readback_failure is not None:
         code, text = readback_failure
@@ -4171,13 +4169,6 @@ def _flow_d_inline_verdict(
     )
 
 
-def _kept_data_note(plan_block: Any) -> str:
-    """For a dry run (tan-cli#1712); empty for every other method than Flow D."""
-    from tan.commands.flash_sector_guard import preview_note
-
-    return preview_note(plan_block or {})
-
-
 def _sector_refusal(entry: _Entry) -> Issue | None:
     from tan.commands.flash_sector_guard import refusal_issue
 
@@ -4185,9 +4176,9 @@ def _sector_refusal(entry: _Entry) -> Issue | None:
 
 
 def _add_sector_notes(entry: _Entry, text_lines: list[str], issues: list[Issue]) -> None:
-    from tan.commands.flash_sector_guard import files_note, notes
+    from tan.commands.flash_sector_guard import notes, text_notes
 
-    text_lines.extend(files_note(entry))
+    text_lines.extend(text_notes(entry))
     for note in notes(entry, issues):
         text_lines.append(note.message)
         issues.append(note)
@@ -4216,7 +4207,7 @@ def _flow_d_readback_unreachable(
     return (
         "flash.readback-failed",
         f"target unreachable (low-power?): {why}, so nothing was compared. This is NOT "
-        "evidence the write failed: it is no reason to flash again.",
+        "evidence the write failed: this alone is no reason to flash again.",
     )
 
 
@@ -4243,13 +4234,14 @@ def _flow_d_readback(
     A core in lockup, or other data: a second session reads with the core halted, and that one
     counts (tan-cli#1712, `flash_halted_read`)."""
     from tan.commands.flash_halted_read import read_board, read_regions
+    from tan.commands.flash_write_guard import kept_in
 
     good = outcome is None or outcome.success  # tan-cli#1712: also called after a failed write
     jlink = report.setdefault("jlink", {})
     return read_board(
         lambda halted, out: read_regions(
             plan, good, ctx, writes, out, probe_guard, jlink_exe, entry_id, halted, jlink),
-        jlink, ctx, jlink.get("backup", {}).get("path"))
+        jlink, ctx, kept_in(jlink))
 
 
 def _short(region: dict[str, Any]) -> bool:
@@ -4258,8 +4250,8 @@ def _short(region: dict[str, Any]) -> bool:
 
 
 def _other_data_at(regions: list[dict[str, Any]]) -> list[str]:
-    """The regions whose full-length dump differs, which is a real mismatch."""
-    return [r["address"] for r in regions if not r["match"] and not _short(r)]
+    """The regions with other data: a full-length dump that differs, or the start of a short one."""
+    return [r["address"] for r in regions if r.get("differs", not r["match"] and not _short(r))]
 
 
 def _readback_verdict(
@@ -4288,8 +4280,9 @@ def _readback_verdict(
     block["readback"] = {"performed": True, "ok": ok, "regions": results}
     mismatched = _other_data_at(results)
     if mismatched:
-        return "flash.readback-mismatch", write_differs(
-            mismatched, block.get("backup", {}).get("path"))
+        from tan.commands.flash_write_guard import kept_in
+
+        return "flash.readback-mismatch", write_differs(mismatched, kept_in(block))
     if any(_short(r) for r in results):
         return _flow_d_readback_unreachable(block, "J-Link returned no data", results)
     block["verification"] = verification
@@ -4523,6 +4516,7 @@ def _run(
     ram_watch: tuple[str, ...] = (),
     raw: tuple[str, ...] = (),
     ram_result_gate: bool = True,
+    old_data: options.OldDataAnswer | None = None,
 ) -> tuple[ExitCode, dict[str, Any], list[Issue], list[str], SdkInfo | None]:
     """Everything between argument parsing and the envelope. Returns
     `(exit_code, data, issues, text_lines, sdk)`."""
@@ -4755,12 +4749,11 @@ def _run(
         target_partition=target_partition,
         ram=ram,
         ram_console=ram_console,
-        ram_wait=ram_wait,
-        ram_result_gate=ram_result_gate,
-        ram_watch=ram_watch,
+        ram_wait=ram_wait, ram_result_gate=ram_result_gate, ram_watch=ram_watch,
         raw=raw,
         assume_he=assume_he,
         left_out_slices=left_out,
+        old_data=(old_data or options.OldDataAnswer()).of_run(targets),
         **({"enumerate_probes": enumerate_probes} if enumerate_probes is not None else {}),
     )
     if ram and raw:
@@ -4785,20 +4778,19 @@ def _run(
                 f"(and no --helper); {len(slices)} slice(s) matched.", sdk,
             )
         plan = dataclasses.replace(plan, targets=tuple(slices))
-    if no_reset:
-        # tan-cli#1445 review: refused BEFORE anything is flashed, so a multi-entry run cannot
-        # flash a Flow D slice and only then reject a helper MCU or a west_flash slice.
-        others = [
-            t.id for t in plan.targets
-            if t.kind != "slice" or (select_flash_method(t) or t.flash_method) != FLOW_D_METHOD
-        ]
-        if others:
-            return _error(
-                build_root, "flash.no-reset-invalid",
-                "--no-reset only applies to a Flow D (alif_mram_jlink) write, but these entries "
-                f"use another method or are helper MCUs: {', '.join(others)}. Narrow the run with "
-                "--core <id>, or drop --no-reset.", sdk,
-            )
+    # tan-cli#1445 review: refused BEFORE anything is flashed, so a multi-entry run cannot
+    # flash a Flow D slice and only then reject a helper MCU or a west_flash slice.
+    others = [
+        t.id for t in plan.targets
+        if t.kind != "slice" or (select_flash_method(t) or t.flash_method) != FLOW_D_METHOD]
+    if no_reset and others:
+        return _error(
+            build_root, "flash.no-reset-invalid",
+            "--no-reset only applies to a Flow D (alif_mram_jlink) write, but these entries "
+            f"use another method or are helper MCUs: {', '.join(others)}. Narrow the run with "
+            "--core <id>, or drop --no-reset.", sdk)
+    if ctx.old_data.options and others and not raw and len(others) == len(plan.targets):
+        return _error(build_root, "flash.old-data-invalid", options.OLD_DATA_UNUSED, sdk)
     unsupported = [] if ram else _probe_selector_unsupported(plan.targets, ctx)
     if unsupported:
         return (
@@ -5509,28 +5501,11 @@ def flash(
         "flash_args.flash_partition, else the run refuses "
         "(flash.linux-mtd-partition-mismatch). mtd0 is always refused.",
     ),
-    no_reset: bool = typer.Option(
-        False,
-        "--no-reset",
-        help="Flow D (tan-cli#1445): send NO reset/run commands after the write, verify and "
-        "(with --readback) read-back, so the new image is not started by tan and a console can be "
-        "attached first. HONEST LIMIT: J-Link's `exit` has been seen to resume the core on its own "
-        "(bench), and the board is not held in reset: the new program may already run, or a mix of "
-        "the old and the new one, until you switch the board's power off and on. The envelope "
-        "says `jlink.reset: not-sent`. Not valid with --ram or --raw.",
-    ),
-    readback: bool = typer.Option(
-        False,
-        "--readback",
-        help="Also read every written region back and compare its sha256 (tan-cli#1321): a Flow D "
-        "(alif_mram_jlink) write reads inside the write session and again in a new J-Link "
-        "session. The write's own `verifybin` compares with J-Link's flash cache, not with the "
-        "chip (`cache-verified`); a match in the new session is `readback-verified`. Other data "
-        "in either session fails the entry (flash.readback-mismatch). Without this option, a Flow "
-        "D write still compares in the new session. --raw reads only "
-        "in a new session, and other data there fails the entry. Goes through the same "
-        "probe-selection guard as the write. Weaker than reading after a cold power cycle.",
-    ),
+    no_reset: bool = options.NO_RESET,
+    readback: bool = options.READBACK,
+    old_data: list[str] = options.OLD_DATA,
+    non_interactive: bool = options.NON_INTERACTIVE,
+    ci: bool = options.CI,
     no_device_config: bool = typer.Option(
         False,
         "--no-device-config",
@@ -5630,6 +5605,7 @@ def flash(
         raise typer.BadParameter(NO_RESET_UNUSED)
     if ram is True and (readback is True):
         raise typer.BadParameter("--ram never writes, so there is nothing to --readback")
+    answer = options.old_data_answer(old_data, non_interactive, ci, json_mode, ram)
 
     # Resolved OUTSIDE the guard: `project_obj` is reported on every path
     # including the internal-failure one, and `_resolve_project` is pure string
@@ -5677,6 +5653,7 @@ def flash(
             assume_he=assume_he if isinstance(assume_he, bool) else False,
             ram_watch=tuple(watch) if isinstance(watch, list) else (),
             raw=tuple(raw) if isinstance(raw, list) else (),
+            old_data=answer,
         )
     except Exception as err:  # noqa: BLE001 -- the whole point of this guard
         # Anything reaching here is a tan bug, and it is reported AS ONE, with an
@@ -5705,8 +5682,7 @@ def flash(
     raise typer.Exit(int(exit_code))
 
 
-# tan-cli#261: adds the seven oracle `GlobalArgs` flags this command was
-# still missing (`--all`/`--ci`/`--no-color`/`--non-interactive`/`--quiet`/
-# `--target`/`--verbose`) on top of `--board-yaml`, already declared and read
-# above; see `tan.core.global_flags`.
+# tan-cli#261: adds the oracle `GlobalArgs` flags this command does not read
+# (`--all`/`--no-color`/`--quiet`/`--target`/`--verbose`) to `--board-yaml`,
+# `--ci` and `--non-interactive`, declared above; see `tan.core.global_flags`.
 flash = accept_global_flags(flash)

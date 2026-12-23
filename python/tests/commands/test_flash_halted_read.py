@@ -199,8 +199,8 @@ def test_a_failed_halt_is_tried_again(tmp_path, monkeypatch, failed_halts):
         assert "flash.session-retried" not in _codes(out)
         return
     assert _issue(out, "flash.session-retried").message == (
-        "m55_hp: The core could not be halted for the read-back, and tan ran that session "
-        f"{'once' if failed_halts == 1 else '2 times'} more. It writes nothing.")
+        "m55_hp: The core did not halt at first; tan tried the check "
+        f"{'1 more time' if failed_halts == 1 else '2 more times'}. Nothing was written by that.")
 
 
 def test_a_core_that_never_halts_is_not_checked(tmp_path, monkeypatch):
@@ -260,14 +260,56 @@ def test_a_core_in_lockup_does_not_run_normally(tmp_path, monkeypatch, wrong_at)
     assert out[0] == 0 and jlink["bootProbe"]["dhcsr"] == "0x03110001"
     assert (jlink["reset"], jlink["coreRunning"], jlink["coreState"]) == (
         "pin-reset", False, "locked-up")
-    crashed = ("a later read shows DHCSR 0x03190001, S_LOCKUP set: the core was in lockup, so the "
-               "program that runs has crashed")
+    crashed = ("DHCSR was 0x03190001, S_LOCKUP set: the core was in lockup, so the program that runs "
+               "has crashed")
     assert jlink["resetNote"] == f"A reset happened, but {crashed}."
     assert crashed in _message(out)
     issue = _issue(out, "flash.program-crashed")
     assert issue.severity == "warning" and issue.message == (
         "m55_hp: The new program is complete in the flash, but the core is in lockup, so the program "
         "that runs has crashed. This is no reason to flash the same program again.")
+
+
+def test_a_lockup_that_only_the_boot_check_saw_is_a_crash(tmp_path, monkeypatch):
+    """Measured: the boot check read 0x03190001, and both later reads 0x03110001."""
+    JLink(monkeypatch, after=lambda _n, script, _board, text: text.replace(
+        RUNS, "03190001" if _kind(script) == "boot" else "03110001"))
+    out = _flash(tmp_path, monkeypatch)
+    jlink = _jlink(out)
+    assert out[0] == 0 and (jlink["coreState"], jlink["coreRunning"]) == ("locked-up", False)
+    assert "flash.program-crashed" in _codes(out)
+
+
+def test_a_lockup_before_the_reset_took_effect_is_no_crash(tmp_path, monkeypatch):
+    """The first read of the boot check still sees the previous program."""
+    JLink(monkeypatch, after=lambda _n, script, _board, text: text.replace(
+        RUNS, "01190001", 1) if _kind(script) == "boot" else None)
+    out = _flash(tmp_path, monkeypatch)
+    jlink = _jlink(out)
+    assert out[0] == 0 and "coreState" not in jlink and _codes(out) == []
+    assert (jlink["bootProbe"]["dhcsr"], jlink["bootProbe"]["dhcsrEnd"]) == (
+        "0x01190001", f"0x{RUNS}")
+
+
+@pytest.mark.parametrize("on_stderr", [True, False])
+def test_the_reason_is_what_jlink_said_and_not_the_count_of_a_wrapper(
+        tmp_path, monkeypatch, on_stderr):
+    real = flash_cmd._execute
+
+    def execute(plan, *args, **kw):
+        outcome = real(plan, *args, **kw)
+        if _kind(plan.jlink_script or "") != "compare":
+            return outcome
+        said, count = "Could not connect to the target.\n" + DONE, "TAN_JLINK_STARTS=1\n"
+        return dataclasses.replace(
+            outcome, success=False, returncode=1, stdout=said if on_stderr else count + said,
+            stderr=count if on_stderr else "")
+
+    JLink(monkeypatch)
+    monkeypatch.setattr(flash_cmd, "_execute", execute)
+    fresh = _jlink(_flash(tmp_path, monkeypatch))["freshReadback"]
+    assert "Could not connect to the target." in fresh["reason"]
+    assert "TAN_JLINK_STARTS" not in fresh["reason"]
 
 
 @pytest.mark.parametrize("runs, said", [
@@ -286,7 +328,7 @@ def test_a_crash_of_the_previous_program_is_not_one_of_the_new(runs, said):
 def test_a_new_reset_between_two_reads(tmp_path, monkeypatch, words, state):
     def after(_n, script, _board, text):
         if _kind(script) == "boot":
-            return text.replace(RUNS, "03110001")
+            return text.replace(RUNS, "03110001", 1)
         if _kind(script) == "compare":
             return text.replace(RUNS, words[0], 1).replace(RUNS, words[1])
         return None
@@ -347,6 +389,49 @@ def test_a_core_in_lockup_without_a_complete_read_can_come_from_a_bad_write(
                 "until no JLinkExe or JLink.exe runs on the PC with the probe. Then" if runs
                 else "and")
             + " run the same command again. If the program still crashes then, check the program.")
+
+
+@pytest.mark.parametrize("at, where", [(APP_AT, "0x80010000"), (ATOC_SECTOR, "0x8057C000")])
+@pytest.mark.parametrize("halted, codes", [
+    ("empty", ["flash.readback-failed"]), ("good", []), ("short", None)])
+def test_the_part_of_a_short_read_that_arrived_is_compared(
+        tmp_path, monkeypatch, at, where, halted, codes):
+    """64 bytes arrived, and their start is wrong: in the image, or beside it."""
+    def after(_n, script, _board, text):
+        kind = _kind(script)
+        if kind == "halted compare" and halted == "empty":
+            _files_lost(script, text)
+        elif kind == "compare" or (kind == "halted compare" and halted == "short"):
+            for name, path, address, _size in parse(script):
+                if name == "savebin" and address == at:
+                    Path(path).write_bytes(bytes(8) + Path(path).read_bytes()[8:64])
+
+    fake = JLink(monkeypatch, after=after)
+    out = _flash(tmp_path, monkeypatch)
+    fresh = _jlink(out)["freshReadback"]
+    assert _sessions(fake) == AGAIN and fresh["haltedRead"]["because"] == "difference"
+    assert out[0] == (0 if halted == "good" else 1)
+    assert _records()[0].state == ("done" if halted == "good" else "open")
+    if codes is not None:
+        assert _codes(out) == codes
+    if halted == "empty":
+        assert fresh["state"] == "unconfirmed" and not _records()[0].write_good
+        assert fresh["haltedRead"]["unconfirmed"] == [where]
+
+
+def test_a_short_read_with_the_right_start_is_no_difference(tmp_path, monkeypatch):
+    def after(_n, script, _board, _text):
+        if _kind(script) == "compare":
+            for name, path, _address, _size in parse(script):
+                if name == "savebin":
+                    Path(path).write_bytes(Path(path).read_bytes()[:64])
+
+    fake = JLink(monkeypatch, after=after)
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 0 and _sessions(fake) == ["read", "write", "compare"]
+    assert _jlink(out)["freshReadback"]["state"] == "unreachable"
+    said = _issue(out, "flash.readback-fresh-unconfirmed").message
+    assert said.endswith("A program that sleeps can cause this. This alone is no reason to flash again.")
 
 
 def test_a_halted_read_that_did_not_end_stops_the_run(tmp_path, monkeypatch):

@@ -24,14 +24,9 @@ from tan.core.flash_plan import FlashPlanError
 from tan.core.flow_d_report import (
     SECTOR_BYTES, SectorOverlapError, find_overlaps, hex_addr, sector_span,
 )
-from tan.core.raw_write import RawError, RawSpec, validate_ranges
 
 #: The aligned block that decides whether padding looks erased.
 ERASE_BLOCK_BYTES = 16
-
-SAME = "same"
-LOOKS_ERASED = "looks-erased"
-DIFFERENT = "different"
 
 _ADDRESS_LIMIT = 1 << 32
 
@@ -93,10 +88,9 @@ def whole_sectors(region: Region) -> tuple[int, int]:
     return int(span["first"], 16), int(span["end"], 16)
 
 
-def edge_sectors(regions: Sequence[Region], mram: tuple[int, int] | None = None) -> list[int]:
+def edge_sectors(regions: Sequence[Region]) -> list[int]:
     """The sorted base addresses of all partly covered sectors. Refuses an empty image, one
-    outside the 32-bit address space or outside `mram` (`(base, size)`, when it is known), and
-    images that share a sector."""
+    outside the 32-bit address space, and images that share a sector."""
     for r in regions:
         if r.size <= 0:
             raise SectorPadError(f"the {r.name} image is empty")
@@ -107,15 +101,9 @@ def edge_sectors(regions: Sequence[Region], mram: tuple[int, int] | None = None)
     )
     if overlaps:
         raise SectorOverlapError("; ".join(overlaps))
-    spans = [(r, *whole_sectors(r)) for r in regions]
-    if mram is not None and spans:
-        base, size = mram
-        try:
-            validate_ranges([RawSpec(r.name, lo, hi - lo) for r, lo, hi in spans], size, base)
-        except RawError as err:
-            raise SectorPadError(str(err)) from None
     edges: set[int] = set()
-    for r, lo, hi in spans:
+    for r in regions:
+        lo, hi = whole_sectors(r)
         if r.address != lo:
             edges.add(lo)
         if r.end != hi:
@@ -158,18 +146,6 @@ def compare_sectors(planned: SectorImage, board: bytes) -> SectorCompare:
         erased=erased,
         other=other,
     )
-
-
-def judge_saved_sector(address: int, saved: bytes, board: bytes, region: Region) -> str:
-    """For a later run: the padding of one saved sector against the board, as `SAME`,
-    `LOOKS_ERASED` or `DIFFERENT`. `region` is the image of the SAVED record, because it decides
-    which bytes are padding. One erased block is enough for `LOOKS_ERASED`, whatever else
-    differs."""
-    _same_length(saved, board, address)
-    erased, other = _padding_changes(saved, board, address, region)
-    if erased.count:
-        return LOOKS_ERASED
-    return DIFFERENT if other.count else SAME
 
 
 def _same_length(expected: bytes, board: bytes, address: int) -> None:

@@ -1719,7 +1719,7 @@ boot_order: []
     fake_tools = tmp_path / "faketools"
     fake_tools.mkdir(exist_ok=True)
     tool_path = fake_tools / ("JLinkExe.exe" if os.name == "nt" else "JLinkExe")
-    tool_path.write_text("", encoding="utf-8")
+    tool_path.write_text("\x7fELF", encoding="utf-8")  # a program, not a wrapper script
     if os.name != "nt":
         os.chmod(tool_path, 0o755)
     monkeypatch.setenv("PATH", str(fake_tools))
