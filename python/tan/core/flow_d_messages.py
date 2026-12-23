@@ -212,6 +212,17 @@ def new_session_differs(differ: Sequence[str], no_reset: bool) -> str:
         "switched on, do not reset it, and run the same command again.")
 
 
+def difference_unconfirmed(where: Sequence[str], kept: str | None = None) -> str:
+    """The first read found other data, or a core in lockup; no read with a halted core. `kept`:
+    where the data from before the write is, when data beside the program looked different."""
+    found = f"it read other data at {', '.join(where)}" if where else "the core was in lockup"
+    saved = f" The data from before the write is in {kept}." if kept else ""
+    return (
+        f"{NOT_CHECKED}: {found}, but a read can be wrong while the core is not halted, and tan "
+        f"could not halt it to read again.{saved} Keep the board switched on, do not reset it, and "
+        "run the same command again.")
+
+
 def new_session_unreadable(read_before: bool) -> str:
     """`read_before`: `--readback` read the data in the write session."""
     known = (

@@ -14,7 +14,7 @@ import pytest
 from tan.commands import flash_cmd, jlink_running
 from tan.core import flash_backup as backup
 from tests.commands.fake_board import SECTOR, Board, parse
-from tests.commands.flow_d_transcripts import is_board_read, is_halt_check
+from tests.commands.flow_d_transcripts import is_board_read, is_halt_check, is_halted_read
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_probe_selection import A, C, SHARED, _probes
 from tests.commands.test_flash_write_guard import _two_slices
@@ -70,6 +70,8 @@ class JLink:
 def _kind(script):
     if "loadbin" in script:
         return "write"
+    if is_halted_read(script):
+        return "halted compare"
     return "read" if is_halt_check(script) else "compare" if is_board_read(script) else "other"
 
 

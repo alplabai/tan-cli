@@ -113,13 +113,22 @@ def whole_sector_script(script: str, swaps: Sequence[Swap], old: Sequence[tuple[
     return "\n".join(out) + "\n"
 
 
-def compare_script(script: str, reads: Sequence[tuple[int, int, str]]) -> str:
-    """A new session that halts and writes nothing: `(address, size, file)` of each range. DHCSR
-    before and after the reads shows whether debug access answered."""
+def compare_script(
+    script: str, reads: Sequence[tuple[int, int, str]], halted: bool = False,
+) -> str:
+    """A new session that writes nothing: `(address, size, file)` of each range. DHCSR before and
+    after the reads shows whether debug access answered. `halted`: halt the core for the reads and
+    let it run on after them; there is no reset."""
     return "\n".join([
-        *_up_to_connect(script), READ_DHCSR,
+        *_up_to_connect(script), *(["h"] if halted else []), READ_DHCSR,
         *(savebin_line(path, address, size) for address, size, path in reads),
-        READ_DHCSR, "exit"]) + "\n"
+        READ_DHCSR, *(["g"] if halted else []), "exit"]) + "\n"
+
+
+def read_while_halted(transcript: str) -> bool:
+    """For `compare_script(halted=True)`: the core was halted before and after the reads."""
+    values = dhcsr.samples(transcript)
+    return len(values) >= 2 and all(dhcsr.proves_halt(v) for v in values)
 
 
 def debug_access_answered(transcript: str) -> bool:

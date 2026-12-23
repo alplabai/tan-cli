@@ -100,7 +100,8 @@ class Board:
             word = _last_word(text)
             if word:  # the halt check
                 return text[: word.end()] + echoes + text[word.start() - 29 :]
-            return DHCSR.format(RUNNING) + echoes + DHCSR.format(RUNNING) + text
+            state = DHCSR.format(HALTED if "\nh\n" in script else RUNNING)
+            return state + echoes + state + text
         return text
 
     def _save(self, command):

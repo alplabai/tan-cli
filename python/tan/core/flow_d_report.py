@@ -325,11 +325,14 @@ def combined_script(
 def readback_script(
     jlink_script: str,
     regions: Sequence[tuple[str, int, str]],
+    halted: bool = False,
 ) -> str:
     """The Commander script of a FRESH read-back session: the same preamble the
     write used (everything up to and including `connect`, so the same probe,
     interface, speed and part-number device), then one `savebin <file>, <addr>,
     <size>` per region and `exit`. `regions` is `(address_hex, size, dest_path)`.
+    DHCSR before and after the reads shows a core in lockup. `halted` (tan-cli#1712): halt the
+    core for the reads and let it run on after them, without a reset.
     The session ends at `exit` WITHOUT the write's reset/run tail (a raw sector write must
     not reset or run anything, tan-cli#1446; Flow D reads inside its write session instead,
     see [`combined_script`]).
@@ -341,10 +344,12 @@ def readback_script(
             break
     else:
         raise ValueError("the write script has no `connect` line to build a read-back from")
+    halt, read = dhcsr.HALT_LINES
+    out += [halt, read] if halted else [read]
     for address, size, dest in regions:
         validate_commander_path(dest, "the read-back destination path")
         out.append(f"savebin {commander_path(dest)} {address} 0x{size:X}")
-    out.append("exit")
+    out += [read, "g", "exit"] if halted else [read, "exit"]
     return "\n".join(out) + "\n"
 
 

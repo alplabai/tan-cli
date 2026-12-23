@@ -21,7 +21,9 @@ from tan.core import raw_write
 from tan.core.jlink_probe import JLinkProbe
 from tan.core.raw_write import RawError, RawSpec
 from tests.commands.fake_board import with_new_checks
-from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, NOT_HALTED, is_halt_check
+from tests.commands.flow_d_transcripts import (
+    DONE, HALTED, LOADED, NOT_HALTED, is_halt_check, is_halted_read,
+)
 
 _real_window = flash_raw._mram_window
 _real_preflight = flash_cmd._flow_d_preflight
@@ -131,7 +133,8 @@ class FakeJlink:
         if "savebin" in script:
             for n, m in enumerate(re.finditer(r'savebin\s+("[^"]+"|\S+)\s+', script)):
                 Path(m.group(1).strip('"')).write_bytes(self.read_back.get(n, self.blobs[n]))
-            return flash_cmd._Outcome(success=True, stdout="O.K.\n" + DONE, returncode=0)
+            state = "E000EDF0 = " + ("00130003 \n" if is_halted_read(script) else "01010001 \n")
+            return flash_cmd._Outcome(success=True, stdout=state * 2 + "O.K.\n" + DONE, returncode=0)
         good = self.write_rc == 0
         return flash_cmd._Outcome(
             success=good, returncode=self.write_rc,
@@ -439,7 +442,8 @@ def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path
     jl.blobs = blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     entry = data["entries"][0]
-    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write", "read"]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"]
+    assert jl.kinds() == ["write", "read", "read"]  # the second read halts the core
     assert "J-Link sent the write anyway" in entry["jlink"]["haltBeforeWrite"]["reason"]
     assert entry["message"].endswith(
         "The write failed and tan read other data at 0x8057C000, so the board may hold an "

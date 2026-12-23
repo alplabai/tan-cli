@@ -184,8 +184,14 @@ def test_the_readback_script_reuses_the_write_preamble_and_ends_at_exit():
     script = flow_d_report.readback_script(write, [("0x80010000", 15, "/tmp/r0.bin")])
     assert script == (
         "SelectEmuBySN 000999000001\nsi SWD\nspeed 4000\ndevice PART\nconnect\n"
-        "savebin /tmp/r0.bin 0x80010000 0xF\nexit\n"
+        "mem32 0xE000EDF0, 0x1\n"
+        "savebin /tmp/r0.bin 0x80010000 0xF\n"
+        "mem32 0xE000EDF0, 0x1\nexit\n"
     )
+    halted = flow_d_report.readback_script(write, [("0x80010000", 15, "/tmp/r0.bin")], True)
+    assert halted.partition("connect\n")[2] == (
+        "h\nmem32 0xE000EDF0, 0x1\nsavebin /tmp/r0.bin 0x80010000 0xF\n"
+        "mem32 0xE000EDF0, 0x1\ng\nexit\n")
     # A fresh read-back (used by --raw and as Flow D's fallback) resets and runs nothing.
     assert "loadbin" not in script and "verifybin" not in script and "RSetType" not in script
 

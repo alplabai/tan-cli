@@ -178,7 +178,8 @@ def test_a_write_that_the_output_does_not_show_is_never_called_nothing(
     fake = JLink(monkeypatch, after=after)
     old = fake.board.read(ATOC_SECTOR, SECTOR)
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 1 and fake.kinds == ["read", "write", "compare"]  # no second write
+    assert out[0] == 1  # and no second write
+    assert fake.kinds == ["read", "write", "compare"] + ["halted compare"] * (not complete)
     assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
     assert "wrote nothing" not in _message(out)
     (record,) = _records()
@@ -218,7 +219,7 @@ def test_a_write_with_a_failed_exit_status_is_never_called_nothing(tmp_path, mon
 
     monkeypatch.setattr(flash_cmd, "_execute", execute)
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 1 and fake.kinds == ["read", "write", "compare"]
+    assert out[0] == 1 and fake.kinds == ["read", "write", "compare", "halted compare"]
     assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
     assert "wrote nothing" not in _message(out) and "are 0xFF" in _message(out)
     (record,) = _records()
@@ -249,7 +250,8 @@ def test_data_that_changed_and_was_overwritten_is_called_so(tmp_path, monkeypatc
     fake = JLink(monkeypatch, before=before, after=after)
     old = fake.board.read(ATOC_SECTOR, 0x40)
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 1 and fake.kinds == ["read", "write", "compare"]
+    assert out[0] == 1
+    assert fake.kinds == ["read", "write", "compare"] + ["halted compare"] * beside
     assert fake.board.read(ATOC_SECTOR, 0x40) == old
     older = "had changed after tan had read it, and the write put the older copy back"
     assert (older in _message(out)) == (not beside)

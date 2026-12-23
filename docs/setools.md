@@ -249,7 +249,8 @@ not checked. One write has these steps:
    every file with `Verify successful.` in the answer to that check, also when it exits with 0
    (`haltBeforeWrite.newDataChecks`). A `Verify failed` after the write started is always a failure.
 5. **Compare:** after a good write and the boot check, a new session reads all written sectors
-   without halting the core. The result is in `jlink.freshReadback`; see `--readback` below.
+   without halting the core, and a second time with the core halted if the first read found other
+   data or a core in lockup. The result is in `jlink.freshReadback`; see `--readback` below.
 
 **The saved data** is in one folder per write, which `jlink.backup.path` names:
 
@@ -425,7 +426,8 @@ files. A match is reported as `jlink.verification: "insession-readback"` (`jlink
 cache.
 
 **The compare in a new session** runs after every good Flow D write, also without `--readback`. It
-reads all written sectors and writes, halts and resets nothing. It reads DHCSR before and after
+reads all written sectors and writes and resets nothing. It does not halt the core either, except for
+the second read below. It reads DHCSR before and after
 the sectors: without an answer to both, the data does not count. A match gives
 `readback-verified` (`jlink.freshReadback.state: "verified"`). Otherwise the value stays
 `cache-verified` (`insession-readback` with `--readback`), and `jlink.freshReadback.state` says
@@ -445,6 +447,19 @@ why:
   folder is one of the last 10 `done` ones, so copy it if you need it.
 - `not-read`: tan did not start the new session, because the boot check before it did not finish
   and J-Link may still be running. `flash.jlink-reset-unconfirmed` says so.
+
+**A second read with the core halted.** A read without a halt can be wrong. This was measured on the
+M55-HE of an E1M-AEN803 with J-Link V10.16: while the core was in lockup (DHCSR `0x02190001`), a full
+dump had 674 wrong words, all read as 0. Dumps with the core halted were right; `h` works in lockup
+and does not reset. So when the first read finds other data (also `beside.changed`), or shows a core
+in lockup, tan halts the core, reads again, and lets the core run on. There is no reset, and only this
+second result counts. `freshReadback.haltedRead` (`failedWrite.haltedRead` after a failed write,
+`jlink.haltedRead` with `--raw --readback`) says why (`because`: `difference` or `lockup`), whether
+the core was `halted`, and has the transcript of the first read. A program that matches at once is
+never halted. If the core cannot be halted, tan calls nothing a difference: it says that it could not
+check the chip, and `haltedRead.unconfirmed` has the addresses. After a good write that is
+`unreachable` as above, and the saved data stays `open`; with `--raw --readback` it is
+`flash.readback-failed`.
 
 A full-length difference in the in-session read is `flash.readback-mismatch`: the board may hold an
 incomplete program, so keep it switched on, do not reset it, and flash again. A read that cannot read

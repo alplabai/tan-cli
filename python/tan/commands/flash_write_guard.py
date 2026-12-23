@@ -186,6 +186,7 @@ def explain_failure(
         "state": "matches", "reset": verdict.reset, "regions": regions,
         "transcript": scratch.get("readbackSession", {}).get("transcriptPath"),
         **({"beside": readback["beside"]} if readback.get("beside") else {}),
+        **({"haltedRead": scratch["haltedRead"]} if "haltedRead" in scratch else {}),
     }
     block["failedWrite"] = failed
     if failure is None:

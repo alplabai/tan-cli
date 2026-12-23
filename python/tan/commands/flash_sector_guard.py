@@ -27,6 +27,7 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_write_guard as write_guard
 from tan.commands import jlink_running
+from tan.commands.flash_halted_read import read_board, session_facts
 from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
 from tan.core import flash_backup as backup
@@ -418,13 +419,25 @@ class SectorGuard:
     def read_back(
         self, plan: FlashPlan, scratch: dict[str, Any], after_good_write: bool,
     ) -> tuple[str, str] | None:
-        """Read all written sectors in a new session. `None` when the images are there and
+        """Read all written sectors in a new session, and again with the core halted when that
+        matters (`flash_halted_read`). `None` when the images are there and
         nothing beside them was erased; else `(issue code, message)`. Fills `scratch` like
         `flash_cmd._flow_d_readback`."""
+        failure = read_board(
+            lambda halted, out: self._read_once(plan, out, after_good_write, halted),
+            scratch, self.ctx, self._block().get("backup", {}).get("path"))
+        # A second read without a proven halt decides nothing, also when it found no difference.
+        self.good = self.good and failure is None
+        return failure
+
+    def _read_once(
+        self, plan: FlashPlan, scratch: dict[str, Any], after_good_write: bool, halted: bool,
+    ) -> tuple[str, str] | None:
+        self.good = False  # only the read that counts decides
         folder = self._folder()
         reads = [
             (i.address, len(i.data), _file(folder, "now", i.address)) for i, _w in self.planned]
-        script = compare_script(plan.jlink_script or "", reads)
+        script = compare_script(plan.jlink_script or "", reads, halted)
         outcome = fc._execute(
             replace(plan, jlink_script=script), True, self.ctx.venv_bin, self.ctx.workspace,
             self.probe, jlink_exe=self.jlink_exe)
@@ -439,13 +452,16 @@ class SectorGuard:
             outcome, self.ctx, self.entry_id,
             messages.STOP_CHECK if after_good_write else messages.STOP_JLINK)
         scratch["readbackSession"] = fc._save_session_log(
-            self.ctx, self.entry_id, "readback", script, outcome)
+            self.ctx, self.entry_id, "readback-halted" if halted else "readback", script, outcome)
+        text = f"{outcome.stdout}\n{outcome.stderr}"
+        scratch.update(session_facts(text, halted and done))
         if not done:
             return unread(write_guard.no_end(outcome, "read-back"))
-        if not outcome.success:
-            return unread(fc._capture_tail(outcome) or "session failed")
-        if not debug_access_answered(f"{outcome.stdout}\n{outcome.stderr}"):
-            return unread("debug access did not answer")
+        if not scratch["halted"]:
+            if not outcome.success:
+                return unread(fc._capture_tail(outcome) or "session failed")
+            if not debug_access_answered(text):
+                return unread("debug access did not answer")
         return self._judge_reads(reads, scratch, unread, after_good_write)
 
     def _judge_reads(
@@ -513,6 +529,8 @@ class SectorGuard:
             info["regions"] = found["regions"]
         if found.get("beside"):
             info["beside"] = found["beside"]
+        if scratch.get("haltedRead"):
+            info["haltedRead"] = scratch["haltedRead"]
         if failure is None:
             info["state"] = "verified"
             block["verification"] = fc.VERIFICATION_READBACK
@@ -522,7 +540,7 @@ class SectorGuard:
             info.update(
                 state="unreachable", reason=found["reason"],
                 message=messages.readback_unfinished() if self.ctx.stopped_by
-                else messages.new_session_unreadable(self.ctx.readback))
+                else found.get("message") or messages.new_session_unreadable(self.ctx.readback))
             return None
         info["state"] = "differs"
         return failure[0], found.get("message") or messages.new_session_differs(

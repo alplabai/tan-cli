@@ -471,7 +471,7 @@ def test_other_data_on_the_board_stops_the_run(tmp_path, monkeypatch):
         "write_out": HALTED + LOADED + END, "write_rc": 1, "fresh_back": {0: b"\xff"}})
     assert _entry(out)["jlink"]["failedWrite"]["state"] == "differs"
     assert _entry(out, 1)["status"] == "skipped" and HOLDS in _entry(out, 1)["message"]
-    assert len(fake.halt_checks) == 1 and len(fake.scripts) == 2
+    assert len(fake.halt_checks) == 1 and len(fake.scripts) == 3  # the write and two reads
 
 
 def test_after_a_failed_write_with_all_the_data_the_next_entry_runs(tmp_path, monkeypatch):

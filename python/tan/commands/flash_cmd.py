@@ -226,8 +226,7 @@ from tan.core.jlink_binary import (
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
 from tan.core.flow_d_messages import (
     FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET_UNUSED, RESET_NOT_SEEN, STOP_CHECK,
-    STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, no_reset_note, readback_unfinished,
-    write_differs, wrong_chip,
+    STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, no_reset_note, write_differs, wrong_chip,
 )
 from tan.core.flow_d_uptime import (
     UptimeProbe,
@@ -252,7 +251,6 @@ from tan.core.flow_d_report import (
     dpidr_in,
     nohalt_probe_script,
     planned_write,
-    readback_script,
     reset_failures,
     sha256_of,
     combined_script,
@@ -4277,51 +4275,17 @@ def _flow_d_readback(
 
     It spawns through `_execute` with the SAME `probe_guard` the write used, so the
     probe-selection verification runs again immediately before this spawn; a guard refusal
-    comes back as its own `flash.probe-*` code."""
-    block = report.setdefault("jlink", {})
-    regions = [
-        (w["address"], w["size"], w["path"], w.get("sha256")) for w in writes if w.get("size")
-    ]
-    if not regions or plan.jlink_script is None:
-        block["readback"] = {"performed": False, "reason": "no readable written region"}
-        return "flash.readback-failed", "no written region to read back"
-    tmp = tempfile.mkdtemp(prefix="tan-readback-")
-    try:
-        dests = [os.path.join(tmp, f"region{i}.bin") for i in range(len(regions))]
-        try:
-            script = readback_script(
-                plan.jlink_script, [(a, n, d) for (a, n, _p, _h), d in zip(regions, dests)],
-            )
-        except (ValueError, FlashPlanError) as err:
-            block["readback"] = {"performed": False, "reason": str(err)}
-            return "flash.readback-failed", f"could not build the read-back session: {err}"
-        read = _execute(
-            dataclasses.replace(plan, jlink_script=script),
-            True, ctx.venv_bin, ctx.workspace, probe_guard, jlink_exe=jlink_exe,
-        )
-        if probe_guard is not None and probe_guard.tripped:
-            block["readback"] = {"performed": False, "reason": probe_guard.tripped}
-            return f"flash.probe-{probe_guard.tripped_code}", probe_guard.tripped
-        from tan.commands import flash_write_guard as write_guard
+    comes back as its own `flash.probe-*` code.
 
-        good = outcome is None or outcome.success  # tan-cli#1712: also called after a failed write
-        done = write_guard.ended(read, ctx, entry_id, STOP_CHECK if good else STOP_JLINK)
-        block["readbackSession"] = _save_session_log(ctx, entry_id, "readback", script, read)
-        if not done:
-            block["readback"] = {"performed": False, "reason": write_guard.no_end(read, "read-back")}
-            return "flash.readback-failed", readback_unfinished()
-        if not read.success:
-            block["readback"] = {"performed": False, "reason": _capture_tail(read) or "session failed"}
-            if target_unreachable(f"{read.stdout}\n{read.stderr}"):
-                return _flow_d_readback_unreachable(block, "the session could not read memory")
-            return (
-                "flash.readback-failed",
-                "J-Link reported a good write, but the fresh read-back session "
-                f"failed: {_capture_tail(read) or 'no output'}",
-            )
-        return _readback_verdict(block, regions, dests)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    A core in lockup, or other data: a second session reads with the core halted, and that one
+    counts (tan-cli#1712, `flash_halted_read`)."""
+    from tan.commands.flash_halted_read import read_board, read_regions
+
+    good = outcome is None or outcome.success  # tan-cli#1712: also called after a failed write
+    return read_board(
+        lambda halted, out: read_regions(
+            plan, good, ctx, writes, out, probe_guard, jlink_exe, entry_id, halted),
+        report.setdefault("jlink", {}), ctx)
 
 
 def _short(region: dict[str, Any]) -> bool:
