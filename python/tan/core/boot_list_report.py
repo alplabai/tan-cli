@@ -42,7 +42,7 @@ _START_WORDS = {
     START_BOOT: "starts at boot",
     START_DEFERRED: "another program starts it later",
     START_LOAD_ONLY: "is only loaded, not started",
-    START_NONE: "is only stored, not loaded or started by the list",
+    START_NONE: "is not started by this list, but another program, such as a boot loader, can start it",
 }
 _KINDS = {TYPE_APP: "program", TYPE_DEVICE: "device-configuration"}
 _IMAGE_CHECK = {None: "not-checked", True: "match", False: "mismatch"}
@@ -92,6 +92,7 @@ def judge(table: AtocTable, data: bytes, base: int) -> AtocTable:
 
 def _entry_data(entry: AtocEntry) -> dict[str, Any]:
     load = entry.load_address_raw
+    runs = start_of(entry) not in (None, START_NONE)
     return {
         "name": entry.name,
         "kind": _KINDS.get(entry.type, "unknown"),
@@ -100,7 +101,7 @@ def _entry_data(entry: AtocEntry) -> dict[str, Any]:
         "start": start_of(entry),
         "address": hex_addr(entry.image_address),
         "size": entry.size,
-        "runsInPlace": load is None if entry.type == TYPE_APP else None,
+        "runsInPlace": load is None if runs else None,
         "loadAddressSecureEnclave": None if load is None else hex_addr(load),
         "compressed": bool(entry.flags & FLAG_COMPRESSED),
         "encrypted": bool(entry.flags & FLAG_ENCRYPTED),
@@ -155,9 +156,10 @@ def ok_lines(table: AtocTable) -> list[str]:
     count = "1 program" if len(boots) == 1 else f"{len(boots)} programs"
     said = (f"The boot list names {count} to start at boot: {_names(boots)}." if boots
             else "The boot list was read, but it names no program to start at boot.")
-    images = f", the stored bytes of {_names(unchecked)}" if unchecked else ""
-    return [said, "The signatures of all entries are valid. Not checked: which key the chip accepts"
-                  f"{images}. So the board can still refuse to start a program."]
+    images = (f"; the stored bytes of {_names(unchecked)} (outside the memory that tan read, "
+              "compressed or encrypted)" if unchecked else "")
+    return [said, "tan found no damage, and the signatures of all entries are valid. Not checked: "
+                  f"whether the chip accepts the signing key{images}."]
 
 
 EMPTY_LINE = ("The boot list is empty: its memory reads as blank. A failed read can look the same. If "

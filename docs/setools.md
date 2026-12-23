@@ -409,7 +409,7 @@ a certificate.
 |---|---|
 | last 16 bytes of the region | CRC-32 of the header and all entries, header address, package start, package size |
 | header, 0x20 bytes | `OEMTOC01`; +0x8 entry size (low half, 0x20) and entry count (high half); +0xC always `0x00020020`, meaning unknown; +0x10 text that looks like a part number |
-| entry, 0x20 bytes each | +0x0 address of its certificates, +0x4 size, +0x8 type (3 `DEVICE`, 4 program), +0xC flags, +0x10 version (major, minor, patch, 0), +0x14 name, 8 characters, +0x1C zero |
+| entry, 0x20 bytes each | +0x0 address of its certificates, +0x4 size, +0x8 type (3 `DEVICE`, 4 program), +0xC flags, +0x10 version (one word: major in the top byte, then minor, patch and 0; the bytes `00 00 05 00` are 0.5.0), +0x14 name, 8 characters, +0x1C zero |
 | certificates, one chain per entry | signed SHA-256 of the stored program, load address, size as decimal digits, encrypted yes/no; then, unsigned, the image address + `0x10000000` and the size |
 
 A name longer than 8 characters is cut: `MCUBOOT-HE` is stored as `MCUBOOT-`.
@@ -926,7 +926,7 @@ is needed. tan sends no write, halt or reset.
 DEVICE: device configuration, not a program, stored at 0x8057FE50 (312 bytes)
 ALP-HE: core M55_HE, stored at 0x80010000 (171292 bytes), runs from there, starts at boot
 The boot list names 1 program to start at boot: ALP-HE.
-The signatures of all entries are valid. Not checked: which key the chip accepts, the stored bytes of ALP-HE. So the board can still refuse to start a program.
+tan found no damage, and the signatures of all entries are valid. Not checked: whether the chip accepts the signing key; the stored bytes of ALP-HE (outside the memory that tan read, compressed or encrypted).
 ```
 
 **Why it can restart the board.** The memory can only be read with `connect`, which attaches a CPU. A
@@ -972,7 +972,8 @@ Each entry has:
 * `start`: `boot`; `deferred` (another program starts it later); `load-only`; `none` (the list only
   says where it is stored; a boot loader can start it, as with a Linux image). A program that was
   disabled when the package was signed is not in the list at all.
-* `address` and `size` of the stored program, `compressed`, `encrypted`, `runsInPlace`.
+* `address` and `size` of the stored program, `compressed`, `encrypted`. `runsInPlace`: `null` for an
+  entry that the list neither loads nor starts.
 * `loadAddressSecureEnclave`: where the program is copied to, **as the secure enclave sees the
   memory**. The M55 cores and J-Link use other addresses for the same memory. `null` when it runs in place.
 * `imageCheck`: `match` or `mismatch` with the signed SHA-256, or `not-checked` for a program outside

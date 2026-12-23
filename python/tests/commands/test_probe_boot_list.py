@@ -180,12 +180,15 @@ def test_a_list_with_programs(board):
         "as the secure enclave sees it) and runs there, starts at boot")
     assert text["PEER"].endswith(", another program starts it later")
     assert text["DATA"].endswith(", is only loaded, not started")
-    assert text["OFF"].endswith(", is only stored, not loaded or started by the list")
+    assert text["OFF"].endswith(
+        ", is not started by this list, but another program, such as a boot loader, can start it")
+    assert by_name["OFF"]["runsInPlace"] is None and by_name["DATA"]["runsInPlace"] is False
     assert text["DEVICE"].startswith("DEVICE: device configuration, not a program, stored at ")
     assert lines[-2:] == [
         "The boot list names 2 programs to start at boot: ALP-HE, RAMAPP.",
-        "The signatures of all entries are valid. Not checked: which key the chip accepts, the "
-        "stored bytes of ALP-HE. So the board can still refuse to start a program."]
+        "tan found no damage, and the signatures of all entries are valid. Not checked: whether the "
+        "chip accepts the signing key; the stored bytes of ALP-HE (outside the memory that tan read, "
+        "compressed or encrypted)."]
     assert len(lines) == 8
     assert [by_name[n]["start"] for n in ("DEVICE", "ALP-HE", "PEER", "DATA", "OFF")] == [
         None, "boot", "deferred", "load-only", "none"]
@@ -330,7 +333,7 @@ def test_entries_signed_with_different_keys_are_not_damaged(board):
     rc, data, issues, lines = board.run()
     assert rc == 0 and issues == []
     assert [e["signature"] for e in data["bootList"]["entries"]] == ["valid"] * 3
-    assert "Not checked: which key the chip accepts" in lines[-1]
+    assert "Not checked: whether the chip accepts the signing key" in lines[-1]
 
 
 @pytest.mark.parametrize("offset", [4, 840 + 12, 1680 + 12])
