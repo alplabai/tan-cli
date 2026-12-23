@@ -116,12 +116,6 @@ def preview(script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[s
     return padded, sectors
 
 
-def preview_note(plan_block: dict[str, Any]) -> str:
-    """For a dry run."""
-    rows = plan_block.get("wholeSectors") or ()
-    return messages.keeps_old_data([f"{r['first']}-{r['end']}" for r in rows]) if rows else ""
-
-
 def _probe_names(probe: Any) -> tuple[str | None, str | None]:
     """The serial number and the USB path of the probe, as far as they are known."""
     if probe is None:
@@ -545,7 +539,6 @@ class SectorGuard:
                 if self.good:
                     self.record = backup.mark_done(self.record)
         if wrote:  # after the own record, so that no older one can stop that
-            self.ctx.old_data.wrote = True
             self.old.close(self.record.images, self.now if self.good else {})
         self._show_record()
 

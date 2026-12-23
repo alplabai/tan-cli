@@ -186,8 +186,7 @@ class OldRecords:
         answer = given.get(question)
         self.block["oldData"] = {**question.block(), "answer": answer}
         if answer is None:
-            raise Refused(code, question.refusal(
-                given.unused(), self.entry_id if given.wrote else None))
+            raise Refused(code, question.refusal(given.unused(), given.left(self.entry_id)))
         self.block["oldData"]["source"] = given.source
         return answer
 

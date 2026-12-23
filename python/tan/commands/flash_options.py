@@ -9,12 +9,14 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import typer
 
 from tan.core.consent import can_prompt
+from tan.core.flash_plan import SLICE, FlashTarget, helper_flash_gate
 from tan.core.old_data_question import ANSWERS, WAIT_S, Question
 
 
@@ -89,13 +91,37 @@ def read_line(seconds: float) -> str | None:
 @dataclass
 class OldDataAnswer:
     """`options`: the texts of `--old-data`. `typed`: what the user typed, by the ID of the question.
-    Each answer counts only for the question with its ID. `wrote`: the run has written an entry."""
+    Each answer counts only for the question with its ID. `open`: the entries of the run that are not
+    flashed, in their order. `wrote`: the run has written an entry."""
 
     options: tuple[str, ...] = ()
     may_ask: bool = False
     typed: dict[str, str] = field(default_factory=dict)
     used: set[str] = field(default_factory=set)
+    open: list[FlashTarget] = field(default_factory=list)
     wrote: bool = False
+
+    def of_run(self, targets: Sequence[FlashTarget]) -> OldDataAnswer:
+        self.open = list(targets)
+        return self
+
+    def ended(self, target: FlashTarget, rc: int, status: str) -> None:
+        """An entry ended. One that failed, was skipped or was only planned stays open."""
+        if rc == 0 and status != "planned":
+            self.open = [t for t in self.open if t is not target]
+            self.wrote = self.wrote or status == "ok"
+
+    def left(self, entry_id: str) -> list[str] | None:
+        """For `Question.refusal`. Not the helpers that a run never flashes without their name."""
+        if not self.wrote:
+            return None
+        if any(t.co_slices for t in self.open):  # one write for several cores: `--core` breaks it up
+            return []
+        todo = [t for t in self.open if helper_flash_gate(t) is None and (
+            t.flash_method or not t.update_channel)]
+        return [
+            f"--{'core' if t.kind == SLICE else 'helper'} {t.id}"
+            for t in sorted(todo, key=lambda t: t.id != entry_id)]
 
     def get(self, question: Question) -> str | None:
         """`None`: there is no answer, so nothing may be written."""

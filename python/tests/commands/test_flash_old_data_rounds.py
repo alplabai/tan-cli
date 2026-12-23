@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
 from tan.commands import flash_cmd, jlink_running
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
-from tan.core.old_data_question import not_seen
+from tan.core.flash_plan import FlashTarget
+from tan.core.old_data_question import about_data, not_seen
 from tan.core.sector_pad import Region
 from tests.commands.fake_board import SECTOR, Board
 from tests.commands.flow_d_transcripts import STOPPED_AT_HALT, is_halt_check
@@ -191,6 +193,74 @@ def test_two_entries_with_a_question_each_are_written_once(tmp_path, monkeypatch
     board = _erased_board()
     board.sectors[base] = bytearray(FF)
     assert _until_done(tmp_path, monkeypatch, board, word) == (3, ["m55_he", "m55_hp"])
+
+
+HELPER = ("helper_mcus:\n- {name: gd32, chip: x, firmware_path: f.bin, "
+          "flash_method: alif_mram_jlink, flash_args: {}UPDATE}\n")
+
+
+def _question_in_the_middle(tmp_path, monkeypatch, helper=""):
+    """`a32_0` is written, `m55_he` asks, `m55_hp` and a helper follow: the result of the run."""
+    _two_slices(monkeypatch)
+    real = Path.write_text
+
+    def write_text(self, text, *a, **k):
+        if self.name == "system-manifest.yaml":
+            one = re.search(r"- \{core_id: m55_hp.*?\}\}\n", text, re.S)[0]
+            first = one.replace("m55_hp", "a32_0").replace("0x80010000", "0x80400000").replace(
+                "0x8057F5B0", "0x80480000")
+            text = text.replace("slices:\n", "slices:\n" + first)
+            text = text.replace("helper_mcus: []\n", helper or "helper_mcus: []\n")
+        return real(self, text, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    base = HE_ATOC // SECTOR * SECTOR
+    backup.set_jlink_may_run(backup.save_record(
+        _store(), "m55_he", [(Region("atoc", HE_ATOC, 16), b"\1" * 16)],
+        {base: b"\x33" * SECTOR}, wrapper=False, probe_serial=C_SERIAL, usb_path=USB), False)
+    board = Board()
+    board.sectors[base] = bytearray(FF)
+    out = _rerun(tmp_path, monkeypatch, board)[1]
+    assert [(e["id"], e["status"]) for e in out[1]["entries"]][:3] == [
+        ("a32_0", "ok"), ("m55_he", "failed"), ("m55_hp", "skipped")]
+    return out
+
+
+@pytest.mark.parametrize("helper, last", [
+    ("", ""), (HELPER.replace("UPDATE", ""), ", then with `--helper gd32`"),
+    # A run never flashes this one by itself.
+    (HELPER.replace("UPDATE", ", flash_policy: factory"), "")])
+def test_the_message_lists_everything_that_is_not_flashed_yet(
+        tmp_path, monkeypatch, helper, last):
+    said = _message(_question_in_the_middle(tmp_path, monkeypatch, helper), 1)
+    assert (
+        "run the same command again one time for each entry that is not flashed yet: with `--core "
+        f"m55_he` and one of the options below, then with `--core m55_hp`{last}.\n") in said
+
+
+def _target(name, **kw):
+    return FlashTarget("slice", name, "alif_mram_jlink", {}, **kw)
+
+
+def test_one_write_for_several_cores_is_never_broken_up():
+    first, both = _target("a32_0"), _target("m55_he", co_slices=(_target("m55_hp"),))
+    given = OldDataAnswer(open=[first, both])
+    assert given.left("m55_he") is None  # nothing is written yet
+    given.ended(first, 0, "ok")
+    assert given.left("m55_he") == []
+    said = about_data([(0, 16)], [], ("", ""), False).refusal(left=[])
+    assert "run the same command again. That also writes again what is already flashed" in said
+
+
+@pytest.mark.parametrize("rc, status, left", [
+    (1, "failed", ["--core m55_he", "--core a32_0"]), (0, "planned", ["--core m55_he", "--core a32_0"]),
+    (-1, "skipped", ["--core m55_he", "--core a32_0"]), (0, "ok", ["--core m55_he"])])
+def test_an_entry_that_was_not_flashed_is_still_open(rc, status, left):
+    first, second, asks = _target("a32_0"), _target("m55_hp"), _target("m55_he")
+    given = OldDataAnswer(open=[first, second, asks])
+    given.ended(first, rc, status)
+    given.ended(second, 0, "ok")
+    assert given.left("m55_he") == left
 
 
 @pytest.mark.parametrize("word", ["other-board", "keep"])

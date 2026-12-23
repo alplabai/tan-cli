@@ -602,13 +602,6 @@ def unchecked_write(overwrote: bool) -> str:
         "J-Link version again, and contact Alp Lab support with the output of this run.")
 
 
-def keeps_old_data(ranges: Sequence[str]) -> str:
-    """For a preview."""
-    return (
-        f"; tan writes the whole 16 KiB sectors {', '.join(ranges)} and keeps the other data in "
-        "them. After an interrupted flash, the real run can ask about old data")
-
-
 #: In every message of `not_started`, and in no other one.
 NOT_STARTED = ": not started, nothing was written for it, because "
 

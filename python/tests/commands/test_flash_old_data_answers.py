@@ -200,7 +200,7 @@ def test_newer_data_on_the_board_is_never_mixed_with_the_old(tmp_path, monkeypat
     fake, out = _rerun(tmp_path, monkeypatch, board, "restore")
     said = _message(out)
     assert out[0] == 1 and "write" not in fake.kinds
-    assert "The board has newer data there, so `restore` is not possible." in said
+    assert "The copies are from different times, so `restore` is not possible." in said
     assert str(record.path) in said and "--old-data restore:" not in said
     assert [a.split()[1].split(":")[0] for a in _jlink(out)["oldData"]["answers"]] == [
         "keep", "other-board"]
@@ -231,7 +231,7 @@ def test_the_question_names_the_probe_of_this_run_only_when_it_differs():
     _question(), _question(newer=True),
     about_jlink([ONE], True, OURS, True, False), about_jlink([ONE], True, OURS, False, False)])
 def test_a_question_is_short(question):
-    assert max(len(question.refusal()), len(question.ask())) < 540
+    assert max(len(question.refusal()), len(question.ask())) < 570
 
 
 @pytest.mark.parametrize("probe, hint", [({}, True), (ON_C, False)])
@@ -248,6 +248,9 @@ def test_a_run_without_a_serial_number_is_told_how_to_end_the_question(
 
 def test_several_folders_with_a_mark_are_all_named():
     question = about_jlink([ONE, TWO], True, OURS, False, False)
+    # This question comes before tan has read the board.
+    assert "restore: put back the data saved in this folder, if some is lost\n" in question.ask()
+    assert "restore: put the copy back\n" in _question().ask()
     assert question.what == (
         "An earlier flash did not end properly, and its J-Link may still run. tan cannot list the "
         "programs of this PC, so check the PC with the probe first. Folders: /s/1, /s/2.")

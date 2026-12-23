@@ -27,6 +27,8 @@ _DOES = {
     KEEP: "leave the board as it is, also when your program erased this data itself",
     OTHER_BOARD: "the copy is of another board, tan asks again next time",
 }
+#: In the question about J-Link, which comes before tan knows what is lost.
+_RESTORE_LOST = "put back the data saved in this folder, if some is lost"
 
 
 class Saved(NamedTuple):
@@ -83,22 +85,32 @@ class Question:
         return [f"--old-data {offer}:{self.id}" for offer in self.offers]
 
     def _answers(self, words: Sequence[str]) -> str:
-        return "".join(f"\n  {word}: {_DOES[offer]}" for word, offer in zip(words, self.offers))
+        does = {**_DOES, RESTORE: _RESTORE_LOST} if self.kind == JLINK else _DOES
+        return "".join(f"\n  {word}: {does[offer]}" for word, offer in zip(words, self.offers))
 
     def ask(self) -> str:
         return (
             f"{self.what} Keep the board switched on. Type one of these; anything else, or no answer "
             f"in {WAIT_S} seconds, stops:{self._answers(self.offers)}")
 
-    def refusal(self, unused: Sequence[str] = (), only: str | None = None) -> str:
+    def refusal(self, unused: Sequence[str] = (), left: Sequence[str] | None = None) -> str:
         """Nothing was written. `unused`: answers of `--old-data` that no question of this run had.
-        `only`: the core of this entry, when the run has already written another one."""
+        `left`: the options that flash what is not flashed yet, one entry each, this one first.
+        `None`: the run has written nothing. Empty: no options flash only the rest."""
         wrong = f" No question of this run has the ID of {', '.join(unused)}." if unused else ""
-        left = f" only for what is not flashed yet (`--core {only}`)" if only else ""
+        how = " with one of these options:"
+        if left is not None and not left:
+            how = (". That also writes again what is already flashed, because no option flashes only "
+                   "the rest. Add one of these options:")
+        elif left:
+            how = f" only for what is not flashed yet (`{left[0]}`){how}"
+        if left and len(left) > 1:
+            rest = "".join(f", then with `{one}`" for one in left[1:])
+            how = (f" one time for each entry that is not flashed yet: with `{left[0]}` and one of the "
+                   f"options below{rest}.")
         return (
             f"{self.what}{wrong} {FLOW_D.wrote_nothing}. Keep the board switched on, and run the same "
-            f"command again{left} with one of these options:"
-            f"{self._answers([f'`{option}`' for option in self.options()])}")
+            f"command again{how}{self._answers([f'`{option}`' for option in self.options()])}")
 
     def block(self) -> dict[str, Any]:
         """For the JSON output."""
@@ -132,7 +144,7 @@ def about_data(
     """`newer`: `flash_rerun.has_newer`."""
     copies = ", ".join(
         f"{time_text(s.created)}: {s.path} ({_probe(s.serial, s.usb_path)})" for s in saved)
-    mixed = " The board has newer data there, so `restore` is not possible." if newer else ""
+    mixed = " The copies are from different times, so `restore` is not possible." if newer else ""
     what = (
         f"The board has lost {sum(size for _at, size in lost)} bytes at 0x{lost[0][0]:08X}. tan has "
         f"a copy from {copies}.{mixed}{_this_run(saved, ours)} tan cannot see whether this is the "

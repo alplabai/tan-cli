@@ -474,7 +474,7 @@ def test_data_that_a_program_changes_before_the_write_is_never_mixed(tmp_path, m
     fake = JLink(monkeypatch, board=board, before=before)
     _fake, out = _rerun(tmp_path, monkeypatch, board, "restore", fake=fake)
     assert out[0] == 1 and fake.kinds == ["read", "write", "read"]
-    assert _codes(out)[0] == "flash.old-data-missing" and "newer data" in _message(out)
+    assert _codes(out)[0] == "flash.old-data-missing" and "from different times" in _message(out)
     _fake, out = _rerun(tmp_path, monkeypatch, board, "keep")
     assert out[0] == 0
     assert board.read(ATOC_SECTOR, 0x60) == b"\xff" * 0x40 + b"\x42" + b"\xff" * 0x1F
@@ -624,16 +624,13 @@ def test_the_record_of_another_probe_keeps_its_temporary_name(tmp_path, monkeypa
 # ── the dry run ─────────────────────────────────────────────────────────────
 
 
-def test_a_dry_run_only_says_that_a_question_can_come(tmp_path, monkeypatch):
+def test_a_dry_run_changes_nothing(tmp_path, monkeypatch):
     board, _data = _interrupted(tmp_path, monkeypatch)
     (record,) = _records()
     before = sorted(str(p) for p in _store().rglob("*"))
     fake, out = _rerun(tmp_path, monkeypatch, board, dry_run=True)
     assert out[0] == 0 and fake.scripts == [] and _records() == [record]
     assert sorted(str(p) for p in _store().rglob("*")) == before
-    said = _message(out)
-    assert "After an interrupted flash, the real run can ask about old data" in said
-    assert str(record.path) not in said
     # An unfinished record keeps its temporary name.
     tmp = _unfinished()
     _fake, out = _rerun(tmp_path, monkeypatch, board, dry_run=True)

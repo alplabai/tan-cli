@@ -10,6 +10,7 @@ import pytest
 from tan.commands import jlink_running
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
+from tan.core.old_data_question import not_seen
 from tan.core.sector_pad import Region
 from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, NOT_HALTED, STOPPED_AT_HALT
 from tests.commands.test_flash_raw import (
@@ -63,6 +64,20 @@ def test_a_good_write_leaves_a_closed_record_without_data(tmp_path, monkeypatch)
     (record,) = _records()
     assert (record.state, record.jlink_may_run) == ("done", False)
     assert data["entries"][0]["jlink"]["backup"]["path"] == str(record.path)
+
+
+def test_a_good_write_names_the_folder_of_an_interrupted_flash(tmp_path, monkeypatch):
+    """`--raw` closes it like every other good write, and never saw its data."""
+    old = backup.set_jlink_may_run(backup.save_record(
+        _store(), "m55_he", [(Region("app", SLOT0, 16), b"\1" * 16)], {SLOT0: b"\x33" * SECTOR},
+        probe_serial=SERIAL, usb_path=USB, wrapper=False), False)
+    _jl, specs = _start(tmp_path, monkeypatch)
+    rc, _d, issues, lines, _s = _run(tmp_path, specs)
+    (said,) = [i for i in issues if i.code == "flash.backup-closed"]
+    assert rc == 0 and said.severity == "warning"
+    assert said.message == f"m55_he: {not_seen(str(old.path))}" and str(old.path) in "".join(lines)
+    assert [r.state for r in _records() if r.path == old.path] == [backup.KEPT]
+    assert "flash.backup-closed" not in _codes(_run(tmp_path, specs)[2])  # one time
 
 
 @pytest.mark.parametrize("out, status, marked", [

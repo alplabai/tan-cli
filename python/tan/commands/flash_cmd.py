@@ -2925,10 +2925,12 @@ def _flash_entry(
     """
     report: dict[str, Any] = {}
     with contextlib.ExitStack() as scratch_stack:
-        return _flash_entry_body(
+        rc, entry, lines = _flash_entry_body(
             target, ctx, scratch_stack, report, yocto_wic_stat=yocto_wic_stat,
             earlier_sections=earlier_sections,
         )
+    ctx.old_data.ended(target, rc, entry.status)
+    return rc, entry, lines
 
 
 def _register_scratch(
@@ -3594,8 +3596,7 @@ def _flash_entry_body(
         if ctx.dry_run:
             # The user explicitly asked for a preview -- nothing was ever going
             # to run. rc 0 / status "ok" (alp_flash's "clean-dry-run").
-            kept = _kept_data_note(report.get("plan"))
-            msg = f"{signed}would run {shown}{kept}{atoc_note}{probe_note}"
+            msg = f"{signed}would run {shown}{atoc_note}{probe_note}"
             lines.append(f"  {msg}")
             return 0, entry(method, "ok", 0, msg), lines
         # The BACKEND declined a real write because the confirm gate is not
@@ -4166,13 +4167,6 @@ def _flow_d_inline_verdict(
         block, inline.regions, inline.dests, verification=VERIFICATION_INSESSION,
         note=VERIFICATION_INSESSION_NORESET_NOTE if no_reset else VERIFICATION_INSESSION_NOTE,
     )
-
-
-def _kept_data_note(plan_block: Any) -> str:
-    """For a dry run (tan-cli#1712); empty for every other method than Flow D."""
-    from tan.commands.flash_sector_guard import preview_note
-
-    return preview_note(plan_block or {})
 
 
 def _sector_refusal(entry: _Entry) -> Issue | None:
@@ -4759,7 +4753,7 @@ def _run(
         raw=raw,
         assume_he=assume_he,
         left_out_slices=left_out,
-        old_data=old_data or options.OldDataAnswer(),
+        old_data=(old_data or options.OldDataAnswer()).of_run(targets),
         **({"enumerate_probes": enumerate_probes} if enumerate_probes is not None else {}),
     )
     if ram and raw:

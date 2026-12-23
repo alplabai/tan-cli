@@ -242,8 +242,6 @@ def test_a_dry_run_shows_the_sectors_and_touches_nothing(tmp_path, monkeypatch):
         {"name": "atoc","first": "0x8057C000", "end": "0x80580000",
          "keptBytes": SECTOR - len(ATOC)}]
     assert sum(l.startswith("verifybin") for l in plan["jlinkScript"]) == 4
-    assert ("0x80010000-0x80018000, 0x8057C000-0x80580000 and keeps the other data in them"
-            in _message(out))
 
 
 # ── the old data changes, or cannot be read ─────────────────────────────────

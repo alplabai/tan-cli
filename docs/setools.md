@@ -372,15 +372,18 @@ probe, and the probe of this run when it is not the same:
   another board to the same probe: the ID is the same then, and `restore` would write the data of the
   first board on the second one.
 - **Several questions:** give `--old-data` one time for each. When the run has already flashed an
-  entry before it stops, the message names the core that is left, so that you do not flash the first
-  one again: run the same command with `--core` and the options.
+  entry before it stops, the message lists each entry that is not flashed yet with its option
+  (`--core <id>` or `--helper <name>`): run the same command one time for each, so that you do not
+  flash the first one again. When no option flashes only the rest, because one write is for several
+  cores, the message says so.
 - **The question about J-Link** comes before any J-Link starts, when tan cannot know whether the J-Link
   of the interrupted flash still runs. Look on the PC with the probe before you answer; tan looks
   again after your answer. The answer also counts for data that is lost from the folders of this
   question. If other folders have data for the same place, tan asks about them too.
-- **When the board has newer data** in the same 16 KiB sector, tan does not offer `restore`: the
-  storage would be a mix of old and new data. The old data stays in the folder. tan looks at each sector
-  alone, so storage that goes on in the next sector can still become such a mix.
+- **When the copies are from different times** (other data on the board or in another folder, in the
+  same 16 KiB sector), tan does not offer `restore`: the storage would be a mix of old and new data.
+  The old data stays in the folder. tan looks at each sector alone, so storage that goes on in the
+  next sector can still become such a mix.
 - **When tan cannot ask** (no terminal, `--format json`, `--ci`, `--non-interactive`), gets another
   text, or gets no answer for 120 seconds, it writes nothing and stops with `flash.old-data-missing`
   or `flash.jlink-still-running`. After `flash.old-data-missing` the remaining entries are not
@@ -388,10 +391,14 @@ probe, and the probe of this run when it is not the same:
   waits.
 - **Other methods:** `--old-data` without a Flow D or `--raw` entry is refused
   (`flash.old-data-invalid`).
-- **Only the newest folder of a sector counts.** tan uses an older one only where the newer one saw
-  the data already missing (0xFF, or the wrong value of a failed write), for example after a second
-  interrupted flash or the answer `other-board`. When the newest one is of a good write, tan does not
-  ask.
+- **Only the newest folder of a sector counts**, for one probe (serial number and USB port). tan uses
+  an older one only where the newer one saw the data already missing (0xFF, or the wrong value of a
+  failed write), for example after a second interrupted flash or the answer `other-board`. When the
+  newest one is of a good write, tan does not ask.
+- **A good write does not hide a folder of another USB port or without a serial number.** Two probes
+  can have the same serial number, so that folder can be of another board. tan can then ask about it
+  although a newer copy exists, and it does not name the newer copy. Look at the date in the question
+  before you answer `restore`.
 - **Another probe or chip:** data of a probe with another serial number, or of a chip with another
   ID, is never used. The same serial number on another USB port can be the same probe, so tan asks.
 - **When a folder is closed:** a good write closes the older folders of the same probe (serial number
@@ -410,8 +417,8 @@ probe, and the probe of this run when it is not the same:
   the folders with their probes (`from`), the probe of this run (`thisProbe`), and for lost data the
   number of bytes, the first address, and whether the data was put back (`restored`), from which
   folders (`restoredFrom`), and read there again (`checked`).
-- **`tan flash --dry-run`** does not read the board or the folders. It only says that the real run can
-  ask.
+- **`tan flash --dry-run`** does not read the board or the folders, so it cannot say whether the real
+  run will ask.
 
 #### After a failed write
 
