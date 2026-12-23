@@ -17,6 +17,7 @@ import pytest
 
 from tan.commands import flash_cmd, flash_mram_guard
 from tan.core import mram_link
+from tests.commands.flow_d_transcripts import HALTED
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_ram import make_elf
 
@@ -197,7 +198,7 @@ def _run(tmp_path, monkeypatch, *, elf, flash_args=SLOT0_AND_ATOC, dry_run=False
     jlink: list = []
     monkeypatch.setattr(
         flash_cmd, "_spawn_jlink",
-        lambda *a, **k: jlink.append((a, k)) or flash_cmd._Outcome(success=True, stdout=""),
+        lambda *a, **k: jlink.append((a, k)) or flash_cmd._Outcome(success=True, stdout=HALTED),
     )
     spawned: list = []
     kwargs = {} if flash_args is SLOT0_AND_ATOC else {"flash_args": flash_args}
@@ -294,7 +295,7 @@ def test_an_elf_artefact_with_a_much_newer_bin_is_refused_on_flow_d(
     jlink: list = []
     monkeypatch.setattr(
         flash_cmd, "_spawn_jlink",
-        lambda *a, **k: jlink.append((a, k)) or flash_cmd._Outcome(success=True, stdout=""),
+        lambda *a, **k: jlink.append((a, k)) or flash_cmd._Outcome(success=True, stdout=HALTED),
     )
     spawned: list = []
     kwargs = {} if flash_args is SLOT0_AND_ATOC else {"flash_args": flash_args}

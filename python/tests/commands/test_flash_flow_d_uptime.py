@@ -84,7 +84,7 @@ def test_a_small_increasing_tick_counter_confirms_the_new_image(tmp_path, monkey
     msg = data["entries"][0]["message"]
     assert "boot proven, PIN reset not" in msg and "curr_tick" in msg and "and PIN-reset" not in msg
     assert jl["bootProbe"]["uptime"]["elapsedSinceWriteSeconds"] == 20.0
-    probe = next(s for s in fake.scripts if "mem32" in s)
+    probe = next(s for s in fake.scripts if "loadbin" not in s and "mem32" in s)
     assert f"mem32 0x{TICK:08X} 2" in probe  # the address came from the ELF
     assert not any(w in probe for w in ("RSetType", "loadbin", "halt", "\ng\n"))
 

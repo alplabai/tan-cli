@@ -40,6 +40,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
+from tan.core.flow_d_halt import PRE_WRITE_LINES
 from tan.core.pending import PENDING_PLACEHOLDER as PENDING_SENTINEL, is_pending_placeholder
 
 #: The system-manifest schema major this command consumes. A different value is
@@ -2116,8 +2117,11 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
         validate_address(extra_address, "slot0_load_address")
         apps.append((commander_path(extra_bin), extra_address))
     lines += ["si SWD", f"speed {speed}", f"device {device}", "connect"]
-    lines += [f"loadbin {path} {addr}" for path, addr in apps]
-    lines.append(f"loadbin {commander_atoc} {atoc_address}")
+    # tan-cli#1712: halt the core first and suppress `loadbin`'s implicit reset, which would
+    # start the old program from the MRAM being written. The comma form is the bench-proven one.
+    lines += PRE_WRITE_LINES
+    lines += [f"loadbin {path} {addr}, noreset" for path, addr in apps]
+    lines.append(f"loadbin {commander_atoc} {atoc_address}, noreset")
     lines += [f"verifybin {path} {addr}" for path, addr in apps]
     lines += [
         f"verifybin {commander_atoc} {atoc_address}",

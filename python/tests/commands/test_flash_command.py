@@ -33,6 +33,7 @@ from tan.core import flash_plan
 #: `tests/conftest.py`'s own note, and `_driver_env` below, which is this
 #: module's one consumer (tan-cli#541).
 from tests.conftest import REAL_ENVIRON
+from tests.commands.flow_d_transcripts import HALTED
 from tan.core.bootstrap import venv_layout
 from tan.core.flash_plan import (
     FlashInputs,
@@ -1734,7 +1735,7 @@ boot_order: []
 
     def _fake_spawn(*args, **kwargs):
         calls.append((args, kwargs))
-        return flash_cmd._Outcome(success=True, stdout="", stderr="")
+        return flash_cmd._Outcome(success=True, stdout=HALTED, stderr="")
 
     monkeypatch.setattr(flash_cmd, "_spawn", _fake_spawn)
     return flash_cmd._run(
@@ -1823,7 +1824,7 @@ def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatc
     def spawn_jlink(_argv, script, *_a, **_k):
         scripts.append(script)
         return flash_cmd._Outcome(
-            success=True, stdout="Found SW-DP with ID 0x4C013477\nO.K.\n", returncode=0)
+            success=True, stdout=f"Found SW-DP with ID 0x4C013477\n{HALTED}O.K.\n", returncode=0)
 
     monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn_jlink)
     armed = (
@@ -2915,8 +2916,12 @@ def test_flow_d_script_writes_both_blobs_verifies_and_pin_resets():
         "speed 4000",
         "device PART_PROFILE",
         "connect",
-        "loadbin /build/zephyr/zephyr.bin 0x80010000",
-        "loadbin /blobs/AppTocPackage.bin 0x8057F5B0",
+        # tan-cli#1712: halt first, then no `loadbin` may reset the target.
+        "exec SetSkipProgOnCRCMatch = 0",
+        "h",
+        "mem32 0xE000EDF0, 0x1",
+        "loadbin /build/zephyr/zephyr.bin 0x80010000, noreset",
+        "loadbin /blobs/AppTocPackage.bin 0x8057F5B0, noreset",
         "verifybin /build/zephyr/zephyr.bin 0x80010000",
         "verifybin /blobs/AppTocPackage.bin 0x8057F5B0",
         # PIN reset, not a core reset: the Secure Enclave boot ROM must re-read
@@ -2952,7 +2957,7 @@ def test_flow_d_script_quotes_a_path_containing_a_space(tmp_path):
         flow_d_inputs(atoc=str(atoc), confirm=True), lambda t: t == "JLinkExe"
     )
     script = plan.jlink_script or ""
-    assert f'loadbin "{atoc}" 0x8057F5B0' in script, script
+    assert f'loadbin "{atoc}" 0x8057F5B0, noreset\n' in script, script
     assert f'verifybin "{atoc}" 0x8057F5B0' in script, script
     # The unquoted no-space artefact line is untouched.
     assert "loadbin /build/zephyr/zephyr.bin 0x80010000" in script, script
@@ -3007,7 +3012,10 @@ def test_flow_d_default_shape_omits_the_app_blob_when_slot0_load_address_is_abse
         "speed 4000",
         "device PART_PROFILE",
         "connect",
-        "loadbin /blobs/AppTocPackage.bin 0x8057F5B0",
+        "exec SetSkipProgOnCRCMatch = 0",
+        "h",
+        "mem32 0xE000EDF0, 0x1",
+        "loadbin /blobs/AppTocPackage.bin 0x8057F5B0, noreset",
         "verifybin /blobs/AppTocPackage.bin 0x8057F5B0",
         "RSetType 2",
         "r",
@@ -3026,7 +3034,7 @@ def test_flow_d_mramxip_shape_still_writes_both_blobs_when_slot0_load_address_is
     before this fix, just now reachable only when `slot0_load_address` opts in."""
     plan = plan_alif_mram_jlink(flow_d_inputs(confirm=True), lambda t: t == "JLinkExe")
     lines = plan.jlink_script.splitlines()
-    assert "loadbin /build/zephyr/zephyr.bin 0x80010000" in lines
+    assert "loadbin /build/zephyr/zephyr.bin 0x80010000, noreset" in lines
     assert "verifybin /build/zephyr/zephyr.bin 0x80010000" in lines
 
 
@@ -4518,8 +4526,8 @@ def test_the_dry_run_envelope_shows_the_script_the_writes_and_the_atoc(tmp_path)
     plan = payload["data"]["entries"][0]["plan"]
     script = plan["jlinkScript"]
     assert script[0] == "exec DisableAutoUpdateFW"
-    assert any(line.startswith("loadbin ") and line.endswith(" 0x80010000") for line in script)
-    assert any(line.startswith("loadbin ") and line.endswith(" 0x8057ea50") for line in script)
+    assert any(line.startswith("loadbin ") and line.endswith(" 0x80010000, noreset") for line in script)
+    assert any(line.startswith("loadbin ") and line.endswith(" 0x8057ea50, noreset") for line in script)
     assert script[-1] == "exit"
     app, atoc_write = plan["writes"]
     assert (app["name"], app["address"], app["size"]) == ("app", "0x80010000", 68)
@@ -5706,7 +5714,7 @@ boot_order: []
 
     def _fake_run(argv, **kwargs):
         scripts.append(Path(argv[-1]).read_text(encoding="utf-8"))
-        return subprocess.CompletedProcess(list(argv), 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(list(argv), 0, stdout=HALTED, stderr="")
 
     monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
 
@@ -5727,7 +5735,7 @@ boot_order: []
     # file, which `samefile` is what actually proves.
     loadbin_line = next(line for line in script.splitlines() if line.startswith("loadbin "))
     written_path, written_addr = loadbin_line.split()[1:3]
-    assert written_addr == "0x8057F5B0", script
+    assert written_addr == "0x8057F5B0,", script
     assert Path(written_path).is_absolute(), script
     assert Path(written_path).samefile(real_atoc), script
     assert f"verifybin {written_path} 0x8057F5B0" in script, script
@@ -5810,7 +5818,7 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
     reset actually landed)."""
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
     transcript = (
-        "RSetType 2\n"
+        f"{HALTED}RSetType 2\n"
         "r\n"
         "VC_CORERESET did not halt CPU\n"
         "WARNING: CPU could not be halted\n"
@@ -5849,7 +5857,7 @@ def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_t
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
 
     def _fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(list(argv), 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(list(argv), 0, stdout=HALTED, stderr="")
 
     monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
 
@@ -5889,6 +5897,7 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
     jlink_path = _jlink_stub_path(work / "faketools")
     jlink_path.write_text(
         "#!/bin/sh\n"
+        "echo 'E000EDF0 = 00130003'\n"
         "echo 'RSetType 2'\n"
         "echo 'r'\n"
         "echo 'VC_CORERESET did not halt CPU'\n"

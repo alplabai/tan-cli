@@ -230,6 +230,7 @@ from tan.core.jlink_binary import (
     skipped_note,
 )
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
+from tan.core.flow_d_halt import judge as judge_halt
 from tan.core.flow_d_uptime import (
     UptimeProbe,
     load_uptime_probe,
@@ -3705,16 +3706,26 @@ def _flash_entry_body(
     write_ended = _now()  # tan-cli#1539: the clock the uptime witness is bounded by
     reset_unconfirmed = False
     readback_failure: tuple[str, str] | None = None
+    halt_failure: str | None = None
     if method == FLOW_D_METHOD:
+        # tan-cli#1712: a session J-Link calls successful still fails without a proven halt.
+        jlink_ok = outcome.success
+        halt_facts, halt_failure = judge_halt(outcome.stdout, outcome.stderr, jlink_ok)
+        if halt_failure is not None:
+            outcome = replace(outcome, success=False)
         reset_unconfirmed = _flow_d_record(
             exec_plan, outcome, ctx, entry_id, report, preflight_facts
         )
+        report["jlink"]["haltBeforeWrite"] = halt_facts
+        if halt_failure is not None and jlink_ok:
+            report["jlink"]["reset"] = "unconfirmed"  # the reset tail was sent, nothing proves it
         if ctx.no_reset:
             reset_unconfirmed = False
             report["jlink"].update(
                 reset="not-sent",
                 resetNote="--no-reset: no reset command was sent. J-Link's exit may still resume "
-                "the core; the board is not held in reset. Reset or power-cycle when ready.",
+                "the core, in the previous program and over the rewritten MRAM; the board is not "
+                "held in reset. Reset or power-cycle when ready.",
             )
         if outcome.success and ctx.readback:
             if inline is not None:
@@ -3803,7 +3814,10 @@ def _flash_entry_body(
             lines,
         )
     msg = _execute_message(outcome, method, entry_id)
-    if inline is not None:
+    if halt_failure is not None:
+        # J-Link's own tail explains a failure it reported; after exit 0 it is only noise.
+        msg = f"{method}[{entry_id}]: {halt_failure}" if jlink_ok else f"{msg}; {halt_failure}"
+    elif inline is not None:
         msg += _inline_failure_note(outcome, exec_plan, ctx.no_reset)
     refused = False
     noise: list[str] = []

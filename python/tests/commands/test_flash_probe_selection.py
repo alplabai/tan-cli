@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 from tan.commands import flash_cmd
 from tan.core import jlink_probe
 from tan.core.jlink_probe import JLinkProbe
+from tests.commands.flow_d_transcripts import HALTED
 from tests.commands.test_flash_command import _flow_d_run
 
 SHARED = "000603000869"
@@ -67,7 +68,7 @@ class _Jlink:
                 lines.insert(0, f"TAN_PROBE_ISOLATED_USB_PATH={self.handshake}")
             return flash_cmd._Outcome(success=True, stdout="\n".join(lines), returncode=0)
         self.writes.append(script)
-        return flash_cmd._Outcome(success=True, returncode=0)
+        return flash_cmd._Outcome(success=True, stdout=HALTED, returncode=0)
 
 
 def _codes(issues):

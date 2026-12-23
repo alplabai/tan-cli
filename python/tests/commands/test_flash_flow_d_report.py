@@ -16,6 +16,7 @@ import pytest
 
 from tan.commands import flash_cmd
 from tan.core import flow_d_report
+from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, NOT_HALTED, STOPPED_AT_HALT
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_probe_selection import (
     A, C, SHARED, _SERIAL_ARGS, _codes, _probes,
@@ -31,7 +32,7 @@ _ARGS = (
 
 CLEAN = (
     "Connecting to J-Link via USB...O.K.\n"
-    "Found SW-DP with ID 0x4C013477\n"
+    "Found SW-DP with ID 0x4C013477\n" + HALTED +
     "Downloading file [atoc.bin]...\nO.K.\n"
     "Verifying flash...\nO.K.\n"
     "Reset delay: 0 ms\nReset type: PIN\n"
@@ -63,7 +64,7 @@ class FakeJlink:
             return flash_cmd._Outcome(success=True, stdout="\n".join(lines), returncode=0)
         if "RSetType" in script and "savebin" not in script and "loadbin" not in script:
             return flash_cmd._Outcome(success=self.tail_rc == 0, stdout="", returncode=self.tail_rc)
-        if "mem32" in script:
+        if "mem32" in script and "loadbin" not in script:  # the boot probe
             return flash_cmd._Outcome(
                 success=self.probe_rc == 0, stdout=self.probe_out, returncode=self.probe_rc
             )
@@ -229,7 +230,7 @@ def test_a_failed_halt_is_confirmed_by_dhcsr_without_a_halt(tmp_path, monkeypatc
     assert "NOT confirmed" not in entry["message"]
     assert "boot confirmed without a halt: DHCSR 0x03050001, S_RESET_ST set" in entry["message"]
     # The probe never halts or resets: connect, one mem32, exit.
-    probe = next(s for s in fake.scripts if "mem32" in s)
+    probe = next(s for s in fake.scripts if "loadbin" not in s and "mem32" in s)
     assert "mem32 0xE000EDF0 1" in probe
     assert not any(w in probe for w in ("RSetType", "\nr\n", "\ng\n", "loadbin", "halt"))
 
@@ -350,7 +351,7 @@ def test_the_image_ranges_come_from_the_elf_next_to_the_flashed_bin(tmp_path):
 
 def test_a_clean_reset_runs_no_boot_probe(tmp_path, monkeypatch):
     fake, (rc, *_rest) = _run(tmp_path, monkeypatch)
-    assert rc == 0 and not any("mem32" in s for s in fake.scripts)
+    assert rc == 0 and len(fake.scripts) == 1
 
 
 def test_dhcsr_helpers():
@@ -485,9 +486,11 @@ def test_readback_runs_inside_the_write_session_with_no_exit_between(tmp_path, m
     sessions = [s for s in fake.scripts if "ShowEmuList" not in s]
     assert len(sessions) == 2  # the combined write session, then the fresh confirm
     lines = _lines(sessions[0])
-    pos = {k: next(i for i, l in enumerate(lines) if l.startswith(k))
-           for k in ("connect", "loadbin", "verifybin", "h", "savebin", "RSetType")}
-    assert list(pos) == sorted(pos, key=pos.get)  # in that order
+    verbs = list(dict.fromkeys(l.split()[0] for l in lines[lines.index("connect"):] if l != "h"))
+    assert verbs == ["connect", "exec", "mem32", "loadbin", "verifybin", "savebin", "RSetType",
+                     "r", "g", "exit"]
+    # Halted before the write (tan-cli#1712) and again before the read-back.
+    assert [lines[i + 1].split()[0] for i, l in enumerate(lines) if l == "h"] == ["mem32", "savebin"]
     assert lines.count("exit") == 1 and lines[-4:] == ["RSetType 2", "r", "g", "exit"]
     fresh = _lines(sessions[1])
     assert any(l.startswith("savebin") for l in fresh) and "loadbin" not in sessions[1]
@@ -534,7 +537,7 @@ def test_a_failed_halt_in_the_combined_session_is_still_confirmed_by_dhcsr(tmp_p
     assert rc == 0, (data, issues)
     assert data["entries"][0]["jlink"]["resetConfirmedBy"] == "dhcsr"
     assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
-    assert any("mem32" in s for s in fake.scripts)
+    assert any("mem32" in s and "loadbin" not in s for s in fake.scripts)
 
 
 def test_short_reads_mean_unreachable_not_mismatch(tmp_path, monkeypatch):
@@ -578,7 +581,7 @@ def test_a_combined_session_that_fails_is_an_entry_failure_with_a_hint(tmp_path,
 
 
 def test_a_failed_combined_session_says_what_landed_and_whether_the_reset_ran(tmp_path, monkeypatch):
-    done = "Verify successful.\nVerify successful.\n"
+    done = HALTED + "Verify successful.\nVerify successful.\n"
     fake, (rc, data, issues, _l, _s) = _readback(
         tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="Could not read memory.\n"
     )
@@ -596,7 +599,47 @@ def test_without_the_flag_there_is_no_readback_spawn(tmp_path, monkeypatch):
     assert rc == 0
     assert [s for s in fake.scripts if "savebin" in s] == []
     assert "readback" not in data["entries"][0]["jlink"]
-    assert "\nh\n" not in fake.scripts[-1]
+    assert fake.scripts[-1].count("\nh\n") == 1  # only the halt before the write
+
+
+# ── tan-cli#1712: the halt before the write ─────────────────────────────────
+
+
+def test_a_proven_halt_is_in_the_envelope(tmp_path, monkeypatch):
+    _fake, (rc, data, _i, _l, _s) = _run(tmp_path, monkeypatch)
+    assert rc == 0
+    assert data["entries"][0]["jlink"]["haltBeforeWrite"] == {"halted": True, "dhcsr": "0x00130003"}
+
+
+def test_a_session_that_ends_at_the_failed_halt_wrote_nothing(tmp_path, monkeypatch):
+    fake, (rc, data, issues, _l, _s) = _run(
+        tmp_path, monkeypatch, {"write_out": STOPPED_AT_HALT, "write_rc": 1})
+    entry = data["entries"][0]
+    assert rc == 1 and entry["status"] == "failed" and _codes(issues) == ["flash.entry-failed"]
+    assert "Nothing was written" in entry["message"] and "tan reset" in entry["message"]
+    assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
+    assert len(fake.scripts) == 1  # no boot probe, no read-back
+
+
+@pytest.mark.parametrize("readback", [False, True])
+def test_a_running_core_fails_the_entry_even_when_jlink_exits_0(tmp_path, monkeypatch, readback):
+    out = NOT_HALTED + LOADED + "Verify successful.\n" * 2 + DONE
+    fake, (rc, data, issues, _l, _s) = _run(
+        tmp_path, monkeypatch, {"write_out": out}, readback=readback)
+    entry = data["entries"][0]
+    assert rc == 1 and entry["status"] == "failed" and "flash.entry-failed" in _codes(issues)
+    assert "unknown whether anything was written" in entry["message"]
+    assert "Nothing was written" not in entry["message"]
+    assert entry["jlink"]["haltBeforeWrite"] == {
+        "halted": False, "dhcsr": "0x00110003", "written": "unknown"}
+    assert entry["jlink"]["reset"] == "unconfirmed" and len(fake.scripts) == 1
+
+
+def test_a_failed_loadbin_after_a_proven_halt_keeps_jlinks_message(tmp_path, monkeypatch):
+    out = HALTED + "J-Link>loadbin a.bin 0x80010000, noreset\nUnspecified error -1\n"
+    _fake, (rc, data, _i, _l, _s) = _run(tmp_path, monkeypatch, {"write_out": out, "write_rc": 1})
+    message = data["entries"][0]["message"]
+    assert rc == 1 and "Unspecified error -1" in message and "not proven halted" not in message
 
 
 def test_the_combined_session_goes_through_the_probe_guard(tmp_path, monkeypatch):
@@ -1024,7 +1067,8 @@ def test_no_reset_sends_no_reset_or_run_and_says_so(tmp_path, monkeypatch):
     msg = data["entries"][0]["message"]
     assert "no reset command was sent" in msg and "may resume the core" in msg and "PIN-reset" not in msg
     assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
-    assert not any("mem32" in s for s in fake.scripts)  # nothing to confirm
+    assert "over the rewritten MRAM" in jl["resetNote"]  # tan-cli#1712: halted, not reset
+    assert len(fake.scripts) == 1  # nothing to confirm: no boot probe
 
 
 def test_no_reset_with_readback_reads_in_session_and_ends_at_exit(tmp_path, monkeypatch):

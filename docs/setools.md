@@ -143,6 +143,44 @@ still rewrites the sector `0x8057C000`-`0x80580000`. For an ATOC tan signs, the
 placement and entry list come from `app-gen-toc` run in the scratch overlay, so
 they are what a real run will write; a dry run still never spawns the J-Link tool.
 
+### The write halts the core and does not reset it (tan-cli#1712)
+
+By default `loadbin` resets the target first. The boot firmware then starts the old program from
+the MRAM that is being written. The write session therefore halts the core and resets it only at
+the end. For one application and the boot package (the ATOC) the script is, after the probe
+selection:
+
+```
+si SWD
+speed 4000
+device <part-number profile>
+connect
+exec SetSkipProgOnCRCMatch = 0
+h
+mem32 0xE000EDF0, 0x1
+loadbin <app.bin> <slot0 address>, noreset
+loadbin <atoc.bin> <ATOC address>, noreset
+verifybin <app.bin> <slot0 address>
+verifybin <atoc.bin> <ATOC address>
+RSetType 2
+r
+g
+exit
+```
+
+- **More applications:** one `loadbin` and one `verifybin` line each; the ATOC is always last.
+  Without `slot0_load_address` the application is inside the ATOC, and only the ATOC is written.
+- **Proof of the halt:** tan reads `S_HALT` (bit 17) from the `mem32` line, which is DHCSR.
+  `jlink.haltBeforeWrite` reports `halted` and `dhcsr`. Without the proof the entry fails with
+  `flash.entry-failed`, even if J-Link exits with 0.
+- **What a failed halt wrote:** `jlink.haltBeforeWrite.written` is `nothing` only when J-Link's
+  output shows that the session ended before the first `loadbin`. Otherwise it is `unknown`:
+  J-Link may go on after a failed `h`. Run `tan flash` again before you power-cycle the board.
+- **A sleeping application** can close debug access, so the halt fails. Run `tan reset` or
+  power-cycle the board, then flash as soon as it starts.
+- **Limit:** only the core J-Link is attached to is halted. The other M55 core and the
+  Cortex-A32 cores keep running during the write.
+
 ### Interrupted runs and Windows
 
 The scratch tree is removed when the entry ends, including on an interrupt (it is
@@ -184,7 +222,7 @@ failure. A sleeping app whose timer fires less often than the 1.8 s read window 
 the old image idling, so they only set `jlink.coreRunning` ("core running, reset not
 proven"). Otherwise the message becomes `PIN-reset NOT confirmed` and `flash.jlink-reset-unconfirmed` (info) appear.
 
-`--readback` (Flow D) reads every written region back **inside the write session**: connect,
+`--readback` (Flow D) reads every written region back **inside the write session**: connect, `h`,
 `loadbin`, `verifybin`, `h`, `savebin` per region, then the reset/run tail and a single `exit`
 (tan-cli#1458: J-Link's `exit` resumes the core even after `h`, so a separate read-back session let
 the app run on stale state first, and the chip is read before the new image can boot and put the
@@ -208,7 +246,9 @@ reset command was sent", never "before the reset".
 write, `verifybin` and (with `--readback`) the in-session read-back, at `exit`, so tan does
 not start the new image and you can attach a console first. The honest limit: J-Link's `exit`
 has been seen to resume the core on its own (bench, tan-cli#1458) and the board is not held in
-reset, so this means "no reset command is sent", not "the core is stopped". The envelope says
+reset, so this means "no reset command is sent", not "the core is stopped". The core was halted,
+not reset, for the write: if it resumes, the previous program continues over the rewritten MRAM.
+The envelope says
 `jlink.reset: "not-sent"` with a `resetNote`, and the message says so. No boot probe runs (there
 is no reset to confirm). Reset or power-cycle when ready. Holding nRESET across `exit` (J-Link
 `r0`) was considered and is not implemented: its behaviour could not be verified, an nRESET pulse
