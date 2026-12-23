@@ -12,15 +12,17 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd, flash_ram, jlink_runner
+from tan.commands import flash_cmd, flash_ram, flash_ram_memory, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import ram_run
 from tan.core.jlink_binary import JlinkBinary
+from tan.core.jlink_output import read
 from tests.commands.test_flash_ram import (
     CLEAN_LOAD, DONE, SERIAL, FakeJlink, _codes, _connect_banner, _manifest, _run, _setup, make_elf,
 )
 from tests.commands.test_model_device_live import invoke
 from tests.core.atoc_bytes import ALP_HE, DEVICE, REGION, Prog, memory, package
+from tests.core.jlink_crash_transcripts import PRE_TARGET_CRASH
 from tests.core.ram_elf import BANKS, elf
 from tests.core.ram_fault_answers import USAGE_FAULT
 
@@ -211,7 +213,20 @@ RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board on its own
     (Spawned(ATTACHED, returncode=-9, timed_out=True, killed=True),
      f"{FAILED}. The J-Link program did not finish within "),
     (Spawned(f"{ATTACHED}Could not read memory.\n", returncode=1), f"{FAILED}: "),
-], ids=["no-core", "reset-pin", "under-reset", "crash", "time-limit", "exit-1"])
+    (Spawned("Cannot connect to target.\nAttach to CPU failed. Executing connect under reset.\n",
+             returncode=1),
+     RESET.format("connect under reset x1").replace("Switch the board off and on", (
+         "The probe also could not connect to the core. Check the debug cable, switch the board off and on"))),
+    # The endings below have exit status 0 and `Script processing completed.`
+    (Spawned(f"Connecting to J-Link ...FAILED\n{DONE}", returncode=0),
+     f"{FAILED}: J-Link reported `Connecting to J-Link ...FAILED`. "),
+    (Spawned(f"S/N: {SERIAL.lstrip('0')}\n{DONE}", returncode=0), f"{FAILED}: J-Link found no core. "),
+    (Spawned(f"{ATTACHED}J-Link connection lost\n{DONE}", returncode=0),
+     f"{FAILED}: J-Link reported `J-Link connection lost`. "),
+    (Spawned(f"S/N: {SERIAL.lstrip('0')}\n{_connect_banner('0x00200000')}{DONE}", returncode=0),
+     f"{FAILED}: J-Link attached to the M55-HP core. "),
+], ids=["no-core", "reset-pin", "under-reset", "crash", "time-limit", "exit-1", "reset-and-no-core",
+        "probe-not-opened", "no-banner", "connection-lost", "hp-core"])
 def test_a_failed_session_loads_nothing(tmp_path, monkeypatch, session, ending, said):
     """After it the core check is no proof any more, and Linux may be starting."""
     setup(tmp_path, monkeypatch)
@@ -252,13 +267,22 @@ def test_a_list_that_changed_during_the_read_and_shows_an_a32_program(tmp_path, 
     assert rc == 1 and STOP in _codes(issues) and "load" not in board.sessions()
 
 
-def test_the_warning_is_given_only_when_the_load_starts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
+def test_a_recorded_good_session_proves_the_core(version):
+    recorded = Path(__file__).parents[1] / "fixtures" / "jlink_transcripts" / version / "connect.txt"
+    assert flash_ram_memory.unproven_core(read(recorded.read_text(encoding="utf-8"))) is None
+
+
+@pytest.mark.parametrize("text,warned", [
+    (PRE_TARGET_CRASH.replace("600000000", SERIAL.lstrip("0")), False),
+    (ATTACHED, True),  # the crash may have lost the echo of `loadbin`
+])
+def test_the_warning_is_left_out_only_when_nothing_was_loaded(tmp_path, monkeypatch, text, warned):
     setup(tmp_path, monkeypatch, preset=False)
     board = Board(monkeypatch, GOOD)
-    board.tricks["load"] = Spawned(
-        f"S/N: {SERIAL.lstrip('0')}\nCannot connect to target.\n", returncode=1)
+    board.tricks["load"] = Spawned(text, returncode=139)
     rc, entry, issues, _l, _d = run(tmp_path)
-    assert rc == 1 and board.sessions()[-1] == "load" and UNKNOWN not in _codes(issues)
+    assert rc == 1 and board.sessions()[-1] == "load" and (UNKNOWN in _codes(issues)) == warned
     assert "A32" not in entry["message"]
 
 

@@ -168,6 +168,8 @@ def test_the_raw_entries():
     assert [e.name for e in a32_entries(_window(BOOTLOAD, ALP_HE, KERNEL))] == ["BOOTLOAD", "A32_APP"]
     assert a32_entries(_window(replace(BOOTLOAD, name=b"A\x01B")))[0].name == "A?B"
     assert a32_entries(_window(BOOTLOAD, signature=b"XXXXXX01")) == ()
+    # Not a program, whatever the core bits say: 0 would be the A32_0.
+    assert a32_entries(_window(replace(DEVICE, flags=0), replace(BOOTLOAD, kind=5))) == ()
     for data in (b"", bytes(15), bytes(4096), b"\xff" * 4096, ONE[-0x30:], ONE[-0x50:]):
         assert a32_entries(data) == ()
 

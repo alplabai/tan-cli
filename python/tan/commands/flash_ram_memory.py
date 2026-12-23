@@ -17,8 +17,11 @@ from tan.core.atoc_region import AtocRegion, AtocRegionError
 from tan.core.atoc_table import UNREADABLE, AtocTable
 from tan.core.boot_list_read import board_region
 from tan.core.boot_list_report import CHECK_AND_REPEAT
+from tan.core.jlink_output import JlinkFacts, session_problem
 from tan.core.ram_load_check import describe_fallbacks, reset_fallbacks
-from tan.core.ram_run import CODE_CORE_UNCONFIRMED, Apertures, RamImage, parse_elf
+from tan.core.ram_run import (
+    CODE_CORE_UNCONFIRMED, Apertures, RamImage, ap_verdict, parse_elf,
+)
 from tan.envelope import Issue
 
 CODE_USED_BY_A32 = "flash.ram-memory-used-by-a32"
@@ -70,10 +73,21 @@ class _Stopped(Exception):
         self.refusal = refusal
 
 
+def unproven_core(facts: JlinkFacts) -> str | None:
+    """Why the output does not prove that J-Link was attached to the right core to the end, or
+    `None`. An exit status of 0 proves nothing: J-Link also gives it without a probe or a core."""
+    problem = session_problem(facts)
+    if problem is not None:
+        return problem
+    if facts.core_error or facts.attached is None:
+        return "J-Link found no core"
+    return "J-Link attached to the M55-HP core" if ap_verdict(facts.attached) == "hp" else None
+
+
 def _session_refusal(sessions: RamSessions, label: str, res: js.SessionResult) -> Refusal | None:
     """Why nothing may be loaded after the session `label`, or `None`. "tan cannot tell" is only
-    for a session that ended well: after a failed one or a reset the core check in front of it is
-    no proof any more, and Linux may be starting just now."""
+    for a session that ended well and proves the attached core: after any other one, or a reset,
+    the core check in front of it is no proof any more, and Linux may be starting just now."""
     refusal = sessions.probe_refusal(res)
     if refusal is not None:
         return refusal
@@ -81,16 +95,20 @@ def _session_refusal(sessions: RamSessions, label: str, res: js.SessionResult) -
     if res.cause is js.Cause.WRONG_CHIP:
         return Refusal(f"{res.message()} Nothing was loaded.{note}")
     resets = list(filter(None, (describe_fallbacks(reset_fallbacks(o.text)) for o in res.outputs)))
-    if res.ok and not res.facts.core_error and not resets:
+    unproven = unproven_core(res.facts)
+    if res.ok and unproven is None and not resets:
         return None
     said = res.message()
     if resets:
+        if res.cause is js.Cause.CORE_UNREACHABLE:  # its sentence tells the reset once more
+            said = ("The probe also could not connect to the core. Check the debug cable, switch the "
+                    "board off and on and run the command again.")
         why = (f"J-Link reset the board on its own ({', '.join(resets)}) while tan read the boot list, "
                "so tan no longer knows what the board runs.")
         after = said or "Switch the board off and on and run the command again."
     else:
         why = "the session that reads the boot list of the board failed"
-        found = "J-Link found no core" if res.facts.core_error else res.problem or res.outcome.value
+        found = res.problem or unproven or res.outcome.value
         why += "." if said else f": {found.rstrip('.')}."
         after = said or CHECK_AND_REPEAT
     return Refusal(f"Nothing was loaded: {why} {after}{note}", CODE_CORE_UNCONFIRMED)
