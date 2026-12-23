@@ -112,6 +112,71 @@ def test_an_elf_that_cannot_be_read_is_refused_not_skipped(elf, why):
     assert "could not be parsed" in message and why in message
 
 
+# ── a program for another MRAM address (tan-cli#1728) ───────────────────────
+
+HP_SLOT = 0x802B0000
+
+
+def _refusal(paddr, size, start, segments=None):
+    elf = mini_elf(segments or [(paddr, paddr, 64)])
+    return mram_link.mram_link_refusal(elf, SLOT0, "slot0_load_address", (size, start))
+
+
+@pytest.mark.parametrize("paddr, size, start", [
+    (HP_SLOT, 0x4000, b"\0" * 64),  # after the end of the file, whatever the file has in it
+    (SLOT0 + 0x4000, 0x4000, b"\0" * 64),  # just after the end
+    # A very large file. The segments of `mini_elf` are at file offset 0.
+    (HP_SLOT, 0x400000, mini_elf([(HP_SLOT, HP_SLOT, 64)])[:64]),
+])
+def test_a_program_for_another_mram_address_is_refused(paddr, size, start):
+    message = _refusal(paddr, size, start)
+    assert message is not None
+    assert f"linked for 0x{paddr:X}, but slot0_load_address is 0x80010000" in message
+    assert f"Set slot0_load_address to 0x{paddr:X}" in message
+
+
+@pytest.mark.parametrize("paddr, size, start", [
+    (SLOT0, 64, mini_elf([(SLOT0, SLOT0, 64)])[:64]),  # the slot itself
+    (SLOT0 + 0x200, 0x4000, b"\x3d\xb8\xf3\x96" + b"\0" * 60),  # an MCUboot header before it
+    (SLOT0 + 0x200, 0x4000, b"\0" * 64),  # padding for the header
+    (SLOT0 + 0x3FFF, 0x4000, b"\xff" * 64),  # the last byte of the file
+])
+def test_a_program_behind_a_header_or_padding_is_accepted(paddr, size, start):
+    assert _refusal(paddr, size, start) is None
+
+
+def test_the_lowest_segment_of_a_program_with_more_than_one_counts():
+    segments = [(HP_SLOT, HP_SLOT, 64), (0x0, SLOT0, 64)]
+    assert _refusal(None, 0x4000, b"\0" * 64, segments) is None
+
+
+def test_a_segment_of_equal_bytes_proves_nothing():
+    elf = bytearray(mini_elf([(SLOT0 + 0x200, SLOT0 + 0x200, 64)]))
+    elf[52 + 4 : 52 + 8] = struct.pack("<I", len(elf))  # p_offset: 64 zeros at the end
+    assert mram_link.mram_link_refusal(
+        bytes(elf) + b"\0" * 64, SLOT0, "slot0_load_address", (0x4000, b"\0" * 64)) is None
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_program_for_another_slot_is_refused_before_any_session(tmp_path, monkeypatch, dry_run):
+    elf = make_elf(base=HP_SLOT, entry=HP_SLOT | 1)
+    (rc, _d, issues, _l, _s), spawned, jlink = _run(
+        tmp_path, monkeypatch, elf=elf, dry_run=dry_run)
+    assert rc == 1 and [i.code for i in issues] == [CODE]
+    assert "0x802B0000" in issues[0].message and spawned == jlink == []
+
+
+@pytest.mark.parametrize("artefact", ["a.bin", "a.elf"])
+def test_the_file_that_is_written_is_looked_at(tmp_path, artefact):
+    """A signed image is larger than its header, and does not start with the program."""
+    (tmp_path / "a.elf").write_bytes(make_elf(base=SLOT0 + 0x200))
+    (tmp_path / "a.bin").write_bytes(b"\x3d\xb8\xf3\x96" * 0x100)
+    guard = flash_mram_guard.mram_link_guard
+    assert guard(str(tmp_path / artefact), "m55_he", slot0=SLOT0) is None
+    (tmp_path / "a.bin").write_bytes(b"\x3d\xb8\xf3\x96" * 0x80)
+    assert "linked for 0x80010200" in guard(str(tmp_path / artefact), "m55_he", slot0=SLOT0)
+
+
 # ── the pairing ─────────────────────────────────────────────────────────────
 
 

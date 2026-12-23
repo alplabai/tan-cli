@@ -226,7 +226,13 @@ copy of data you need from these sectors before you flash.
 Before all that, and in a dry run too, tan checks that every image and its whole sectors lie in the
 MRAM of the module, as `--raw` does: the SDK metadata of the SKU in `board.yaml` gives the range.
 Otherwise it refuses with `flash.write-outside-mram`. If the SDK does not know the range, tan writes
-without this check and warns with `flash.mram-window-unknown`. One write has these steps:
+without this check and warns with `flash.mram-window-unknown`.
+
+tan also compares the link address in the ELF of the program with `slot0_load_address`. A program
+that is linked below it (for the ITCM), or for another MRAM address, is refused with
+`flash.mram-image-not-mram-linked`: it would be written without an error and then not start. A header
+or padding in front of the program, as with MCUboot, is fine. A `.bin` without its ELF beside it is
+not checked. One write has these steps:
 
 1. **Read:** the session of the halt check also reads every partly covered sector. A sector that
    cannot be read completely stops the run: `flash.sector-read-failed`.

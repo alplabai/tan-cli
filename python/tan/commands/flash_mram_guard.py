@@ -19,7 +19,7 @@ import os
 from typing import Any
 
 from tan.core.flash_plan import FLOW_D_METHOD, FlashPlanError, fa_str_checked, resolve_slot0_binary
-from tan.core.mram_link import mram_link_refusal
+from tan.core.mram_link import HEAD_BYTES, mram_link_refusal
 
 #: Ceiling on the bytes read: a Zephyr ELF with debug info is tens of MiB, never this.
 MAX_ELF_BYTES = 512 * 1024 * 1024
@@ -115,9 +115,9 @@ def slot0_address(flash_args: Any) -> int | None:
 
 
 def mram_link_guard(artefact_path: str, entry_id: str, *, slot0: int) -> str | None:
-    """The refusal for a Flow D entry whose ELF is loaded below `slot0`
-    (`slot0_load_address`), or whose same-stem ELF is much older than its `.bin`, or whose `.bin`
-    is older than its ELF, or whose sibling `.bin` (what `loadbin` writes) is much newer than an
+    """The refusal for a Flow D entry whose ELF is loaded below `slot0` (`slot0_load_address`) or
+    belongs at another MRAM address, or whose same-stem ELF is much older than its `.bin`, or whose
+    `.bin` is older than its ELF, or whose sibling `.bin` (what `loadbin` writes) is much newer than an
     ELF artefact, else `None`.
     The caller invokes this only for the shapes tan controls (see the module docstring)."""
     prefix = f"{FLOW_D_METHOD}[{entry_id}]: refusing -- "
@@ -146,5 +146,18 @@ def mram_link_guard(artefact_path: str, entry_id: str, *, slot0: int) -> str | N
             ".elf) is older than the .bin, so its link address cannot vouch for it. Rebuild, "
             "or pass the ELF itself as the artefact."
         )
-    message = mram_link_refusal(data, slot0, "slot0_load_address")
+    message = mram_link_refusal(data, slot0, "slot0_load_address", _written_file(artefact_path))
     return None if message is None else prefix + message
+
+
+def _written_file(artefact_path: str) -> tuple[int, bytes] | None:
+    """`(size, first bytes)` of the `.bin` that is written to slot0. `None` when there is none, or
+    it cannot be read: the plan refuses that later with its own message."""
+    path = resolve_slot0_binary(artefact_path, os.path.isfile)
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            return os.path.getsize(path), handle.read(HEAD_BYTES)
+    except OSError:
+        return None
