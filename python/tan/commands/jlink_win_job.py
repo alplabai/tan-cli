@@ -58,11 +58,14 @@ def _kernel32() -> Any:
 
 def outside_every_job(proc: subprocess.Popen) -> bool:
     """`False` also when Windows does not tell."""
-    dll = ctypes.WinDLL("kernel32")
-    dll.IsProcessInJob.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     inside = ctypes.c_int(1)
-    return bool(dll.IsProcessInJob(int(proc._handle), None, ctypes.byref(inside))) and (
-        inside.value == 0)
+    try:
+        dll = ctypes.WinDLL("kernel32")
+        dll.IsProcessInJob.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        known = dll.IsProcessInJob(int(proc._handle), None, ctypes.byref(inside))
+    except OSError:  # the process runs already, so this must not raise
+        return False
+    return bool(known) and inside.value == 0
 
 
 def start_in_job(proc: subprocess.Popen) -> WindowsJob | None:

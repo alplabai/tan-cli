@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """A stand-in for J-Link (tan-cli#1731): prints like it and "writes" `flash.bin` in 1 KiB steps.
 Half way it waits for the file `go`, so that a test decides what happens in the middle of a write.
-It logs its starts and signals. Usage: fake_jlink.py <folder> [quiet|leave|leave-other-stdout]"""
+It logs its starts and signals. Usage: fake_jlink.py <folder> [mode]
+Modes: write, quiet, leave, leave-other-stdout, dies, background"""
 import os
 import signal
 import subprocess
@@ -21,6 +22,13 @@ if how.startswith("leave"):  # a wrapper that ends before J-Link does
     other = {"stdout": subprocess.DEVNULL} if how == "leave-other-stdout" else {}
     subprocess.Popen([sys.executable, __file__, folder], **other)
     sys.exit(0)
+if how == "dies":  # like ssh that lost its connection: J-Link goes on where tan cannot see it
+    env = {k: v for k, v in os.environ.items() if k != "TAN_JLINK_RUN_ID"}
+    subprocess.Popen([sys.executable, __file__, folder], env=env, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+    while not os.path.exists(os.path.join(folder, "half")):
+        time.sleep(0.01)
+    sys.exit(255)
 
 
 def stopped(number, _frame):
@@ -50,5 +58,9 @@ with open(os.path.join(folder, "flash.bin"), "ab", buffering=0) as flash:
         print(f"Programming flash [{step * 100 // STEPS:3d}%]", file=sys.stdout, flush=True)
         print("progress", file=sys.stderr, flush=True)
         time.sleep(0.005)
+if how == "background":  # a helper program that outlives J-Link and has its output open
+    subprocess.Popen([sys.executable, "-c", "import os, sys, time\nend = time.monotonic() + 60\n"
+                      "while not os.path.exists(sys.argv[1]) and time.monotonic() < end:\n"
+                      "    time.sleep(0.01)", os.path.join(folder, "release")])
 print("O.K.\nScript processing completed.", flush=True)
 log("done", "")

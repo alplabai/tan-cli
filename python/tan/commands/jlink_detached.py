@@ -7,20 +7,31 @@ output in files instead of pipes, because a pipe breaks when tan ends.
 
 Each write has its own session folder. Nothing here deletes it: J-Link may still use it.
 
-    session.json   the ID of this session
+    session.json   the ID of this session, and the system it runs on (`system_identity`)
     session.jlink  the script
     started        created right before the start; the reason why a ticket works only once
     stdout.log     J-Link's output; held as long as J-Link runs (`jlink_token`)
     stderr.log
-    process.json   the process, written right after the start
+    process.json   the process, written right after the start, or that there was none
+    exited.json    the return code of that process
+    ended.json     tan saw the proof that J-Link has ended
 
-Not covered: logging off, a shutdown, and a service manager or CI runner that stops everything
-below it. On macOS and Windows also a wrapper that gives J-Link another stdout and then ends."""
+What counts as the end: nobody holds stdout.log, no process has the marker of this session (only
+Linux shows it), AND the output proves it (`jlink_ending.session_end`). The first two say nothing
+about a J-Link behind ssh, in a container, or behind a wrapper that has died.
+
+Not covered:
+- The write itself does not survive logging off, a shutdown, or a service manager or CI runner that
+  stops everything below it.
+- After a restart of this computer the answer is "no". A J-Link on another computer, behind ssh,
+  may still run then."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -35,14 +46,17 @@ from typing import Any, Sequence
 
 from tan.commands import jlink_proc_tree as pt
 from tan.commands import jlink_process as jp
-from tan.commands import jlink_token
+from tan.commands import jlink_token, system_identity
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import no_sign_of_the_target
+from tan.core.jlink_ending import session_end
 
 #: After this many seconds tan says once that it still waits.
 NOTE_AFTER_S = js.HANG_LIMIT_S
 #: Short steps: on Windows a longer wait would hide a Ctrl-C.
 _STEP_S = 0.1
+#: "Cannot tell" must stay the answer this long. A virus scanner can block a file for a moment.
+_DOUBT_S = 2.0
 
 
 class Runs(StrEnum):
@@ -54,64 +68,131 @@ class Runs(StrEnum):
 class End(StrEnum):
     #: nothing was started, so nothing was written
     NOT_STARTED = "not-started"
-    #: no part of J-Link runs any more. Whether the write is good is another question.
+    #: J-Link has ended, and its output proves it. Whether the write is good is another question.
     ENDED = "ended"
     #: a second Ctrl-C ended the waiting; J-Link goes on
     STILL_RUNNING = "still-running"
-    #: the first process has ended, but tan cannot tell whether a part of it still runs
+    #: the process that tan started has ended, but nothing proves that J-Link has: it may go on
+    #: behind ssh, in a container or behind a wrapper, and may still write
     UNPROVEN = "unproven"
 
 
 class TicketUsed(RuntimeError):
-    """A second start with the same ticket. The first J-Link may still be writing."""
+    """A second start with the same ticket, or one with a closed ticket. The first J-Link may still
+    be writing."""
+
+
+class NotStarted(Exception):
+    """The start itself failed: no J-Link runs."""
 
 
 class Ticket:
     """The right to start J-Link once. Only `open_session` makes one."""
 
-    def __init__(self, folder: Path, run_id: str, argv: list[str], stdout: int) -> None:
+    def __init__(self, folder: Path, run_id: str, argv: list[str],
+                 stdout: int | None) -> None:
         self.folder, self.run_id, self.argv = folder, run_id, argv
         #: the held stdout file (`jlink_token`), until the start
         self.stdout: int | None = stdout
+        #: this very ticket created `started`
+        self.used = False
 
     def use(self) -> None:
+        if self.stdout is None:
+            raise TicketUsed(f"the ticket for {self.folder} is closed")
         try:
-            os.close(os.open(self.folder / "started", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            fd = os.open(self.folder / "started", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
             raise TicketUsed(f"J-Link was already started once for {self.folder}") from None
+        self.used = True
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _sync_folder(self.folder)
 
     def close(self) -> None:
-        """Close tan's copy of the stdout file. The one of J-Link stays."""
-        if self.stdout is not None:
-            os.close(self.stdout)
-            self.stdout = None
+        """Close tan's copy of the stdout file. The one of J-Link stays. Never raises: J-Link may
+        run already."""
+        fd, self.stdout = self.stdout, None
+        if fd is not None:
+            with contextlib.suppress(OSError):  # a full disk quota can show up here
+                os.close(fd)
 
 
 def open_session(root: str | os.PathLike[str], script: str, options: Sequence[str] = ()) -> Ticket:
-    """Make a new session folder below `root`. `OSError`: do not write."""
+    """Make a new session folder below `root`. `OSError`: do not write; no folder is left."""
     argv, run_id = js.session_argv(options), uuid.uuid4().hex
-    os.makedirs(root, mode=0o700, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix="jlink-", dir=root)).absolute()
-    path = folder / "session.jlink"
-    # newline="": a `\r` would end up inside a script argument on Windows.
-    with open(path, "x", encoding="utf-8", newline="") as fh:
-        fh.write(js.full_script(script))
-    ticket = Ticket(folder, run_id, [*argv, str(path)], jlink_token.take(
-        str(folder / "stdout.log")))
     try:
-        # Last: without this file nobody looks at the others.
-        _record(folder / "session.json", {"schemaVersion": 1, "runId": run_id})
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix="jlink-", dir=root)).absolute()
+    except PermissionError as err:
+        if owner := foreign_owner(root):
+            raise PermissionError(owner) from err
+        raise
+    ticket = Ticket(folder, run_id, [*argv, str(folder / "session.jlink")], None)
+    try:
+        # newline="": a `\r` would end up inside a script argument on Windows.
+        with open(folder / "session.jlink", "x", encoding="utf-8", newline="") as fh:
+            fh.write(js.full_script(script))
+        ticket.stdout = jlink_token.take(str(folder / "stdout.log"))
+        # Last: without this file nobody trusts the others.
+        _record(folder / "session.json", {
+            "schemaVersion": 1, "runId": run_id, "system": system_identity.current()})
+        _sync_folder(folder.parent)
     except BaseException:
-        ticket.close()
+        ticket.close()  # Windows does not delete an open file
+        shutil.rmtree(folder, ignore_errors=True)
         raise
     return ticket
 
 
+def foreign_owner(folder: str | os.PathLike[str]) -> str | None:
+    """What to tell the user when `folder` belongs to another user, for example after a run with
+    `sudo`; else `None`. Always `None` on Windows."""
+    if os.name == "nt":
+        return None
+    try:
+        uid = os.stat(folder).st_uid
+    except OSError:
+        return None
+    if uid == os.geteuid():
+        return None
+    try:
+        import pwd  # noqa: PLC0415 -- not on Windows
+
+        name = pwd.getpwuid(uid).pw_name
+    except (ImportError, KeyError):
+        name = f"with the ID {uid}"
+    return (f"{os.fspath(folder)} belongs to the user {name}, not to you, so tan cannot use it. "
+            "Run tan as that user, or have the folder given to you")
+
+
 def _record(path: Path, data: dict[str, Any]) -> None:
-    """Write `path` once, so that a reader sees all of it or nothing."""
+    """Write `path` once and to the disk, so that a reader sees all of it or nothing."""
+    if path.exists():
+        raise FileExistsError(f"{path} is there already")
     part = path.with_suffix(".part")
-    part.write_text(json.dumps(data), encoding="utf-8")
+    with open(part, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(part, path)
+    _sync_folder(path.parent)
+
+
+def _sync_folder(folder: Path) -> None:
+    """New names in `folder` are on the disk too. Windows has no such call."""
+    if os.name == "nt":
+        return
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError as err:
+        if err.errno not in (errno.EINVAL, errno.ENOTSUP):  # this file system cannot do it
+            raise
+    finally:
+        os.close(fd)
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -123,16 +204,25 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def session_runs(folder: str | os.PathLike[str]) -> Runs:
-    """Whether a J-Link of this session still runs, for any tan at any time."""
+    """Whether a J-Link of this session still runs, for any tan at any time. For `UNKNOWN`,
+    `foreign_owner` may know the reason."""
     folder = Path(folder)
-    run_id = _read(folder / "session.json").get("runId")
-    if not isinstance(run_id, str) or not run_id:
+    session = _read(folder / "session.json")
+    run_id, system = session.get("runId"), session.get("system")
+    if not isinstance(run_id, str) or not run_id or not isinstance(system, dict):
+        # Also without `started`: a network folder can show new files late.
         return Runs.UNKNOWN
-    held = jlink_token.held(str(folder / "stdout.log"))  # before the other files are read
-    process = _read(folder / "process.json")
-    if held is not True and (process.get("started") is False or _never_started(folder)):
+    if (folder / "ended.json").is_file() or _read(folder / "process.json").get("started") is False:
+        return Runs.NO  # true on every system
+    here = system_identity.current()
+    same = system_identity.same(system, here)
+    if not same and not system_identity.restarted(system, here):
+        return Runs.UNKNOWN  # neither the lock nor the marker can be seen from here
+    held = jlink_token.held(str(folder / "stdout.log"))
+    if held is False and (not same or _never_started(folder)):
         return Runs.NO
-    return _judge(held, run_id, process.get("tokenWorks") is True)
+    code = _read(folder / "exited.json").get("returncode")
+    return _judge(folder, held, run_id, code if isinstance(code, int) else None)
 
 
 def _never_started(folder: Path) -> bool:
@@ -145,11 +235,28 @@ def _never_started(folder: Path) -> bool:
     return False
 
 
-def _judge(held: bool | None, run_id: str, token_works: bool) -> Runs:
-    # A wrapper can give J-Link another stdout. On Linux the marker finds that one too.
-    if held or pt.marked_runs(run_id):
+def _judge(folder: Path, held: bool | None, run_id: str, returncode: int | None) -> Runs:
+    """`returncode` of the first process, `None` when nobody was there to see it."""
+    marked = pt.marked_pids(run_id)
+    if held or marked:
         return Runs.YES
-    return Runs.NO if held is False and token_works else Runs.UNKNOWN
+    if held is None or marked is None or not _proves_the_end(folder, returncode):
+        return Runs.UNKNOWN
+    return Runs.NO
+
+
+def _proves_the_end(folder: Path, returncode: int | None) -> bool:
+    # Without a code only J-Link's own last line is a proof, as with the code 0.
+    return session_end(_text(folder, "stdout.log"), _text(folder, "stderr.log"),
+                       returncode or 0).ended
+
+
+def _text(folder: Path, name: str) -> str:
+    try:
+        text = (folder / name).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 @dataclass(frozen=True)
@@ -194,46 +301,55 @@ def run_write(ticket: Ticket, exe: str) -> WriteResult:
     with _Signals() as signals:
         try:
             running = start(ticket, exe)
-        except (OSError, ValueError) as err:
+        except NotStarted as err:
             return WriteResult(End.NOT_STARTED, ticket.folder, error=str(err),
                                interrupted=next(iter(signals.got), None))
         return running.wait(signals.got)
 
 
 def start(ticket: Ticket, exe: str) -> Running:
-    """Start J-Link. `OSError` or `ValueError`: nothing was started."""
+    """Start J-Link, or raise `NotStarted` or `TicketUsed`."""
     try:
-        proc, survives = jp.start_detached(exe, ticket)
-    except (OSError, ValueError):
-        with contextlib.suppress(OSError):
-            _record(ticket.folder / "process.json", {"started": False})
+        proc = jp.start_detached(exe, ticket)
+    except (OSError, ValueError) as err:
+        if ticket.used:
+            with contextlib.suppress(OSError):
+                _record(ticket.folder / "process.json", {"started": False})
         ticket.close()
-        raise
+        raise NotStarted(str(err)) from err
+    # J-Link runs from here on: nothing below may raise.
     ticket.close()
-    # J-Link runs from here on: nothing below may raise. It must hold the token by itself now.
-    # `poll` comes second: a J-Link that has ended in between has let it go rightly.
-    held = jlink_token.held(str(ticket.folder / "stdout.log"))
-    works = held is True or (held is False and proc.poll() is not None)
+    survives = True
+    if os.name == "nt":
+        from tan.commands.jlink_win_job import outside_every_job  # noqa: PLC0415 -- Windows only
+
+        survives = outside_every_job(proc)
     with contextlib.suppress(OSError):
         _record(ticket.folder / "process.json", {
-            "started": True, "pid": proc.pid, "survivesParent": survives, "tokenWorks": works})
-    return Running(ticket, proc, survives, works)
+            "started": True, "pid": proc.pid, "survivesParent": survives})
+    return Running(ticket, proc, survives)
 
 
 class Running:
     """A J-Link that was started detached."""
 
-    def __init__(self, ticket: Ticket, proc: subprocess.Popen, survives: bool,
-                 token_works: bool) -> None:
+    def __init__(self, ticket: Ticket, proc: subprocess.Popen, survives: bool) -> None:
         self.folder, self.proc, self.survives = ticket.folder, proc, survives
-        self._run_id, self._token_works = ticket.run_id, token_works
+        self._run_id, self._exit_seen = ticket.run_id, False
 
     def runs(self) -> Runs:
-        """Also right when `process.json` could not be written."""
-        if self.proc.poll() is None:
+        code = self.proc.poll()
+        if code is None:
             return Runs.YES
-        return _judge(jlink_token.held(str(self.folder / "stdout.log")), self._run_id,
-                      self._token_works)
+        if not self._exit_seen:
+            self._exit_seen = True
+            self._note("exited.json", {"returncode": code})
+        return _judge(self.folder, jlink_token.held(str(self.folder / "stdout.log")),
+                      self._run_id, code)
+
+    def _note(self, name: str, data: dict[str, Any]) -> None:
+        with contextlib.suppress(OSError):
+            _record(self.folder / name, data)
 
     def wait(self, got: list[int]) -> WriteResult:
         """`got`: the signals so far; it grows while tan waits."""
@@ -245,7 +361,12 @@ class Running:
                 told.add(what)
                 _say(text)
 
-        while (runs := self.runs()) is Runs.YES:
+        doubt = held = None  # since when tan cannot tell, and since when only the file is held
+        while (runs := self.runs()) is not Runs.NO:
+            now = time.monotonic()
+            doubt = None if runs is Runs.YES else doubt or now
+            if doubt is not None and now - doubt >= _DOUBT_S:
+                return self._result(End.UNPROVEN, got)
             ctrl_c = got.count(signal.SIGINT)
             if ctrl_c:
                 tell("ctrl-c", "J-Link goes on: stopping a write half way can leave the board "
@@ -258,29 +379,40 @@ class Running:
             if len(got) > ctrl_c:
                 tell("signal", "tan was told to end. It does so when J-Link has ended, because "
                      "stopping a write half way can leave the board unable to start.")
-            if time.monotonic() >= end:
+            if now >= end:
                 tell("long", self._long())
+            if "held" not in told:
+                held = held or now if runs is Runs.YES and self._only_held() else None
+                if held is not None and now - held >= _DOUBT_S:
+                    tell("held", "J-Link has written its last line, but a program that was started "
+                         f"with it still runs{self._who()} or has {self.folder / 'stdout.log'} "
+                         "open. tan waits until that is over.")
             time.sleep(_STEP_S)
-        return self._result(End.ENDED if runs is Runs.NO else End.UNPROVEN, got)
+        self._note("ended.json", {"returncode": self.proc.poll()})
+        return self._result(End.ENDED, got)
+
+    def _only_held(self) -> bool:
+        code = self.proc.poll()
+        return code is not None and _proves_the_end(self.folder, code)
+
+    def _who(self) -> str:
+        pids = pt.marked_pids(self._run_id)
+        return f" (PID {', '.join(map(str, pids))})" if pids else ""
 
     def _long(self) -> str:
         where = f"Its output: {self.folder / 'stdout.log'}"
-        if no_sign_of_the_target(self._text("stdout.log"), self._text("stderr.log")):
+        if no_sign_of_the_target(*self._texts()):
             return (f"J-Link has not reached the board after {NOTE_AFTER_S:.0f}s. tan keeps "
                     "waiting, because stopping a write can harm the board. If this happens again, "
                     f"update J-Link. {where}")
         return f"J-Link is still at work after {NOTE_AFTER_S:.0f}s. tan keeps waiting. {where}"
 
-    def _text(self, name: str) -> str:
-        try:
-            text = (self.folder / name).read_bytes().decode("utf-8", errors="replace")
-        except OSError:
-            return ""
-        return text.replace("\r\n", "\n").replace("\r", "\n")
+    def _texts(self) -> tuple[str, str]:
+        return _text(self.folder, "stdout.log"), _text(self.folder, "stderr.log")
 
     def _result(self, end: End, got: list[int]) -> WriteResult:
         return WriteResult(
-            end, self.folder, self._text("stdout.log"), self._text("stderr.log"),
+            end, self.folder, *self._texts(),
             self.proc.poll(), self.proc.pid, self.survives, next(iter(got), None))
 
 

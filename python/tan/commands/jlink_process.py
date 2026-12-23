@@ -7,6 +7,7 @@ What cannot be covered: on Linux and macOS a tan that is itself killed with SIGK
 J-Link running."""
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -184,11 +185,9 @@ def run_process(
 ) -> Spawned:
     """Run `exe`. An exception that ends the wait carries the output so far, and whether
     J-Link was stopped, as `jlink_output`."""
-    if exe.lower().endswith((".cmd", ".bat")):
-        argv = [exe, *argv[1:]]  # cmd.exe runs argv[0], whatever `executable` says
     with _Signals() as signals:
         try:
-            run = _start(argv, exe, extra_env)
+            run = _start(_command(argv, exe), exe, extra_env)
         except (OSError, ValueError) as err:
             return _not_started(getattr(err, "strerror", None) or str(err))
         try:
@@ -202,6 +201,25 @@ def run_process(
         finally:
             if run.job is not None:
                 run.job.close()
+
+
+#: What cmd.exe acts on instead of passing it on, also between quotes for some of them.
+_CMD_SPECIAL = "&|<>^%!\"\r\n"
+
+
+def _command(argv: list[str], exe: str) -> list[str]:
+    """`argv` as `exe` needs it. `ValueError`: `exe` is a batch file, and cmd.exe would run a part
+    of an argument as a command."""
+    if not exe.lower().endswith((".cmd", ".bat")):
+        return argv
+    argv = [exe, *argv[1:]]  # cmd.exe runs argv[0], whatever `executable` says
+    for text in argv:
+        if found := sorted(set(text) & set(_CMD_SPECIAL)):
+            raise ValueError(
+                f"J-Link is started through the batch file {exe!r}, and cmd.exe does not pass on "
+                f"{' '.join(map(repr, found))} in {text!r}. Use a path without that, or name "
+                "JLink.exe itself")
+    return argv
 
 
 def _start(argv: list[str], exe: str, extra_env: Mapping[str, str] | None) -> _Run:
@@ -221,16 +239,15 @@ def _start(argv: list[str], exe: str, extra_env: Mapping[str, str] | None) -> _R
     return _Run(proc, job, pt.Tree(proc, marker[pt.MARKER]))
 
 
-def start_detached(exe: str, ticket: Ticket) -> tuple[subprocess.Popen, bool]:
+def start_detached(exe: str, ticket: Ticket) -> subprocess.Popen:
     """Start `exe` for a write, once per `ticket`, so that it goes on whatever happens to tan
-    (tan-cli#1731); and whether it also survives a Windows job around tan. `jlink_detached` waits
-    for it. Nothing may stop it: no time limit, no job and no kill belongs here.
-    `OSError` and `ValueError`: nothing was started."""
+    (tan-cli#1731). `jlink_detached` waits for it. Nothing may stop it: no time limit, no job and no kill belongs here.
+    `OSError` and `ValueError`: nothing was started. Once it runs, nothing here may raise."""
     ticket.use()
-    argv = ticket.argv
-    if exe.lower().endswith((".cmd", ".bat")):
-        argv = [exe, *argv[1:]]  # as in `run_process`
-    with open(ticket.folder / "stderr.log", "xb") as stderr:
+    argv = _command(ticket.argv, exe)
+    # No buffer, so that closing it has nothing to write.
+    stderr = open(ticket.folder / "stderr.log", "xb", buffering=0)  # noqa: SIM115
+    try:
 
         def start(flags: int) -> subprocess.Popen:
             # Files, no pipes: a pipe breaks when tan ends. `close_fds`: J-Link gets these three
@@ -241,17 +258,19 @@ def start_detached(exe: str, ticket: Ticket) -> tuple[subprocess.Popen, bool]:
                 env=spawn_env({pt.MARKER: ticket.run_id, "JLINK_RUN_MAX_ATTEMPTS": "1"}))
 
         if os.name != "nt":
-            return start(0), True
+            return start(0)
         from tan.commands import jlink_win_job as wj  # noqa: PLC0415 -- Windows only
 
         try:
-            proc = start(wj.OWN_CONSOLE | wj.CREATE_BREAKAWAY_FROM_JOB)
+            return start(wj.OWN_CONSOLE | wj.CREATE_BREAKAWAY_FROM_JOB)
         except OSError as err:
             # Only when Windows refused to create the process: then nothing runs yet.
             if err.winerror != wj.ERROR_ACCESS_DENIED:
                 raise
-            proc = start(wj.OWN_CONSOLE)
-        return proc, wj.outside_every_job(proc)
+            return start(wj.OWN_CONSOLE)
+    finally:
+        with contextlib.suppress(OSError):  # a full disk quota can show up here
+            stderr.close()
 
 
 class _Output:

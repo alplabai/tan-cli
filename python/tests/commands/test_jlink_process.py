@@ -137,6 +137,18 @@ def test_a_timeout_stops_the_whole_process_tree(wrapper):
     assert _gone(wrapper.started())
 
 
+@pytest.mark.parametrize("sign", list("&|<>^%!\"") + ["\n"])
+def test_a_batch_wrapper_never_gets_what_cmd_would_run(tmp_path, monkeypatch, sign):
+    started = []
+    monkeypatch.setattr(jp.subprocess, "Popen", lambda *a, **k: started.append(a))
+    for argv, exe in ((["x", f"a{sign}b"], "C:/tools/JLink.CMD"), (["x"], f"C:/a{sign}b/j.bat")):
+        out = jp.run_process(argv, exe, 5)
+        assert not out.started and "cmd.exe does not pass on" in out.stderr
+    assert started == []
+    assert jp._command(["x", f"a{sign}b"], "/usr/bin/JLinkExe") == ["x", f"a{sign}b"]
+    assert jp._command(["x", "a b"], "j.cmd") == ["j.cmd", "a b"]
+
+
 def _speaks(tmp_path, monkeypatch, text, *, seconds):
     """A "J-Link" that prints `text` and runs for `seconds`. Each time limit begins when tan has
     the text, however slow this computer is."""

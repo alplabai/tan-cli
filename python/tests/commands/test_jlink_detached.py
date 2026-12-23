@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -18,7 +20,7 @@ import pytest
 from tan.commands import jlink_detached as jd
 from tan.commands import jlink_proc_tree as pt
 from tan.commands import jlink_process as jp
-from tan.commands import jlink_token
+from tan.commands import jlink_token, system_identity
 from tan.core import jlink_session as js
 
 HERE = Path(__file__).resolve()
@@ -105,6 +107,7 @@ class Write:
 def write(tmp_path):
     run = Write(tmp_path)
     yield run
+    (tmp_path / "release").touch()
     run.go()  # a fake that still waits comes to its end by itself
     if run.tan is not None and run.tan.poll() is None:
         run.tan.kill()
@@ -308,17 +311,44 @@ def test_a_long_write_is_mentioned_once(write, mode, text):
     assert len(write.said().splitlines()) == 1
 
 
-@pytest.mark.parametrize("mode", [
-    "leave", pytest.param("leave-other-stdout", marks=sees_all)])
-def test_a_wrapper_that_ends_first_does_not_end_the_waiting(write, mode):
+@pytest.mark.parametrize("mode, end, runs", [
+    ("leave", End.ENDED, Runs.NO),
+    # The marker shows that J-Link has gone, but there is no output that proves the end.
+    pytest.param("leave-other-stdout", End.UNPROVEN, Runs.UNKNOWN, marks=sees_all)])
+def test_a_wrapper_that_ends_first_does_not_end_the_waiting(write, mode, end, runs):
     write.start(mode=mode).half()
     wrapper = json.loads((write.session / "process.json").read_text(encoding="utf-8"))["pid"]
     assert int(write.lines("starts")[0].split()[0]) != wrapper
     time.sleep(5 * jd._STEP_S)
     assert write.tan.poll() is None and jd.session_runs(write.session) is Runs.YES
     write.go()
-    assert write.result()["end"] == End.ENDED
+    assert write.result()["end"] == end
     assert (write.folder / "flash.bin").read_bytes() == FLASH
+    assert jd.session_runs(write.session) is runs
+
+
+def test_a_j_link_out_of_sight_is_not_called_ended(write):
+    """The connection to it was lost: nobody holds the output, and no marker is there."""
+    write.start(mode="dies").half()
+    result = write.result()
+    assert (result["end"], result["returncode"]) == (End.UNPROVEN, 255)
+    exited = json.loads((write.session / "exited.json").read_text(encoding="utf-8"))
+    assert exited == {"returncode": 255}  # for a later tan
+    assert jd.session_runs(write.session) is Runs.UNKNOWN
+    assert len((write.folder / "flash.bin").read_bytes()) == len(FLASH) // 2  # it still writes
+    write.go()
+    _until((write.folder / "done").exists, "the end of J-Link")
+    assert jd.session_runs(write.session) is Runs.UNKNOWN
+
+
+def test_a_program_that_holds_the_output_is_named_and_waited_for(write):
+    write.start(mode="background").half()
+    write.go()
+    write.hears("J-Link has written its last line")
+    assert write.tan.poll() is None and jd.session_runs(write.session) is Runs.YES
+    (write.folder / "release").touch()
+    assert write.result()["end"] == End.ENDED
+    assert len(write.said().splitlines()) == 1
     assert jd.session_runs(write.session) is Runs.NO
 
 
@@ -380,7 +410,7 @@ def test_j_link_gets_no_other_handle_of_tan(write):
     seen: list[bytes] = []
     thread = threading.Thread(target=lambda: seen.append(os.read(reader, 1)), daemon=True)
     thread.start()
-    thread.join(5)  # the end of the pipe comes at once, unless J-Link holds the other side
+    thread.join(WAIT_S)  # the end of the pipe comes at once, unless J-Link holds the other side
     assert seen == [b""]
     write.half().ends_well()
     assert running.wait([]).end is End.ENDED
@@ -395,6 +425,165 @@ def test_a_program_that_cannot_be_started(tmp_path):
     with pytest.raises(jd.TicketUsed):
         jd.run_write(ticket, str(tmp_path / "missing"))
 
+
+def test_a_closed_ticket_starts_nothing(write):
+    ticket = _ticket(write)
+    ticket.close()
+    with pytest.raises(jd.TicketUsed, match="closed"):
+        jd.run_write(ticket, PYTHON)
+    assert not (ticket.folder / "started").exists() and write.lines("starts") == []
+
+
+def _full(*_args, **_kwargs):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize("what", ["take", "fsync", "json", "replace"])
+def test_a_full_disk_before_the_start_leaves_nothing_behind(tmp_path, monkeypatch, what):
+    monkeypatch.setattr(*{"take": (jlink_token, "take"), "fsync": (jd.os, "fsync"),
+                          "json": (jd.json, "dump"), "replace": (jd.os, "replace")}[what], _full)
+    with pytest.raises(OSError, match="No space"):
+        jd.open_session(tmp_path / "sessions", "r\n")
+    assert list((tmp_path / "sessions").iterdir()) == []
+
+
+def test_a_full_disk_at_the_start_starts_nothing(write, monkeypatch):
+    ticket = _ticket(write)
+    with monkeypatch.context() as patch:
+        patch.setattr(jd.os, "fsync", _full)
+        result = jd.run_write(ticket, PYTHON)
+    assert result.end is End.NOT_STARTED and write.lines("starts") == []
+    assert jd.session_runs(ticket.folder) is not Runs.YES
+
+
+def test_a_start_that_another_tan_may_own_leaves_no_record(write, monkeypatch):
+    """`started` could not be created, so this tan cannot say that nothing was started."""
+    ticket, opened = _ticket(write), os.open
+
+    def refuse(path, *args, **kwargs):
+        if str(path).endswith("started"):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return opened(path, *args, **kwargs)
+
+    monkeypatch.setattr(jd.os, "open", refuse)
+    assert jd.run_write(ticket, PYTHON).end is End.NOT_STARTED
+    assert not (ticket.folder / "process.json").exists() and write.lines("starts") == []
+
+
+@pytest.mark.parametrize("where", ["token", "records", "stderr", "job"])
+def test_an_error_after_the_start_is_not_called_not_started(write, monkeypatch, where):
+    """The disk is full, or a quota is, from the moment on when J-Link runs."""
+    ticket, start = _ticket(write), jp.subprocess.Popen
+    token = ticket.stdout
+    close, opened = os.close, []
+
+    def close_full(fd):
+        close(fd)
+        if fd == token:
+            monkeypatch.setattr(jd.os, "close", close)
+            _full()
+
+    class Stderr:
+        def __init__(self, file):
+            self.fileno, self.file = file.fileno, file
+
+        def close(self):
+            self.file.close()
+            _full()
+
+    def started(*args, **kwargs):
+        proc = start(*args, **kwargs)
+        opened.append(proc)
+        if where == "token":
+            monkeypatch.setattr(jd.os, "close", close_full)
+        if where == "records":
+            monkeypatch.setattr(jd, "_record", _full)
+        return proc
+
+    monkeypatch.setattr(jp.subprocess, "Popen", started)
+    if where == "stderr":
+        monkeypatch.setattr(jp, "open", lambda *a, **k: Stderr(open(*a, **k)), raising=False)
+    if where == "job":
+        if os.name != "nt":
+            pytest.skip("Windows jobs")
+        from tan.commands import jlink_win_job as wj
+
+        monkeypatch.setattr(wj.ctypes, "WinDLL", _full)
+        monkeypatch.setattr(jlink_token, "held", lambda _path: False)
+    write.go()
+    result = jd.run_write(ticket, PYTHON)
+    assert result.end is End.ENDED and result.pid == opened[0].pid
+    assert (write.folder / "flash.bin").read_bytes() == FLASH
+
+
+def test_a_failed_start_never_changes_the_record_of_a_running_one(write):
+    ticket = _ticket(write)
+    copy = jd.Ticket(ticket.folder, ticket.run_id, ticket.argv, os.dup(ticket.stdout))
+    jd.start(ticket, PYTHON)
+    record = (ticket.folder / "process.json").read_bytes()
+    with pytest.raises(jd.TicketUsed):
+        jd.start(copy, str(write.folder / "missing"))
+    copy.close()
+    with pytest.raises(FileExistsError):
+        jd._record(ticket.folder / "process.json", {"started": False})
+    assert (ticket.folder / "process.json").read_bytes() == record
+    write.half().ends_well()
+
+
+def test_everything_is_on_the_disk_before_the_start(write, monkeypatch):
+    """After a power cut the folder must show that J-Link may have been started."""
+    synced, at_start, fsync = [], [], os.fsync
+
+    def note(fd):
+        stat = os.fstat(fd)
+        synced.append((stat.st_dev, stat.st_ino))
+        fsync(fd)
+
+    def start(*_args, **_kwargs):
+        at_start.extend(synced)
+        raise OSError("enough")
+
+    monkeypatch.setattr(jd.os, "fsync", note)
+    monkeypatch.setattr(jp.subprocess, "Popen", start)
+    ticket = _ticket(write)
+    jd.run_write(ticket, PYTHON)
+    wanted = [ticket.folder / "session.json", ticket.folder / "started"]
+    if os.name != "nt":
+        wanted += [ticket.folder, ticket.folder.parent]
+    for path in wanted:
+        stat = os.stat(path)
+        assert (stat.st_dev, stat.st_ino) in at_start, path
+    if os.name != "nt":  # the folder once more, after `started` was created
+        stat = os.stat(ticket.folder)
+        started = os.stat(ticket.folder / "started")
+        assert at_start[-1] == (stat.st_dev, stat.st_ino)
+        assert at_start[-2] == (started.st_dev, started.st_ino)
+
+
+@posix
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root may use every folder")
+def test_a_folder_that_tan_may_not_use(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    root.mkdir(mode=0o500)
+    with pytest.raises(PermissionError) as mine:
+        jd.open_session(root, "r\n")
+    assert "belongs to" not in str(mine.value)
+
+
+@posix
+def test_a_folder_of_another_user_names_the_owner(tmp_path, monkeypatch):
+    import pwd
+
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    assert jd.foreign_owner(tmp_path) is None and jd.foreign_owner(tmp_path / "none") is None
+
+    def refused(**_kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(jd.tempfile, "mkdtemp", refused)
+    monkeypatch.setattr(jd.os, "geteuid", lambda: os.getuid() + 1)
+    with pytest.raises(PermissionError, match=f"{tmp_path} belongs to the user {me}, not to you"):
+        jd.open_session(tmp_path, "r\n")
 
 @windows
 @pytest.mark.parametrize("code, starts", [(5, 2), (2, 1), (8, 1)])
@@ -419,43 +608,167 @@ def test_no_other_program_can_write_into_the_output(tmp_path):
     ticket.close()
 
 
+@windows
+def test_a_batch_wrapper_never_gets_a_command_in_the_folder_name(tmp_path):
+    """cmd.exe would run what follows the `&`."""
+    wrapper = tmp_path / "jlink.cmd"
+    wrapper.write_text("@echo Script processing completed.\n", encoding="utf-8")
+    ticket = jd.open_session(tmp_path / "a&b", "r\n")
+    result = jd.run_write(ticket, str(wrapper))
+    assert result.end is End.NOT_STARTED and "cmd.exe does not pass on '&'" in result.error
+    assert jd.session_runs(ticket.folder) is Runs.NO
+    good = jd.run_write(jd.open_session(tmp_path / "a b", "r\n"), str(wrapper))
+    assert good.end is End.ENDED and good.stdout == "Script processing completed.\n"
+
+
 # ── "does it still run?" ────────────────────────────────────────────────────
 
 
-def test_a_session_that_was_never_started(tmp_path):
+def test_a_session_that_was_never_started(tmp_path, monkeypatch):
     ticket = jd.open_session(tmp_path, "r\n")
     assert jd.session_runs(ticket.folder) is Runs.YES  # a tan is about to start it
     ticket.close()
     assert jd.session_runs(ticket.folder) is Runs.NO
+    monkeypatch.setattr(jlink_token, "held", lambda _path: None)
+    assert jd.session_runs(ticket.folder) is Runs.UNKNOWN
 
 
 def test_a_start_without_a_record_is_not_called_ended(tmp_path):
-    """tan was killed right after the start: nothing shows that the token could be trusted."""
+    """tan was killed right after the start, and J-Link printed nothing."""
     ticket = jd.open_session(tmp_path, "r\n")
     ticket.use()
     ticket.close()
     assert jd.session_runs(ticket.folder) is Runs.UNKNOWN
 
 
+def _played(tmp_path, out: str, err: str = "", code: int | None = 0) -> Path:
+    """The folder of a session that is over and whose end no tan has seen."""
+    ticket = jd.open_session(tmp_path, "r\n")
+    ticket.use()
+    ticket.close()
+    (ticket.folder / "stdout.log").write_bytes(out.encode())
+    (ticket.folder / "stderr.log").write_bytes(err.encode())
+    if code is not None:
+        (ticket.folder / "exited.json").write_text(json.dumps({"returncode": code}))
+    return ticket.folder
+
+
 @pytest.mark.parametrize("lost", ["session.json", "stdout.log"])
-def test_a_folder_with_a_missing_file_is_not_called_ended(write, lost):
-    running = jd.start(_ticket(write), PYTHON)
-    write.half().ends_well()
-    running.wait([])
-    (running.folder / lost).unlink()
-    assert jd.session_runs(running.folder) is Runs.UNKNOWN
+def test_a_folder_with_a_missing_file_is_not_called_ended(tmp_path, lost):
+    folder = _played(tmp_path, "Script processing completed.\n")
+    assert jd.session_runs(folder) is Runs.NO
+    (folder / lost).unlink()
+    assert jd.session_runs(folder) is Runs.UNKNOWN
 
 
-def test_a_token_that_j_link_does_not_hold_is_not_trusted(write, monkeypatch):
-    held = jlink_token.held
-    ticket = _ticket(write)
-    monkeypatch.setattr(jlink_token, "held", lambda _path: False)
-    running = jd.start(ticket, PYTHON)
-    write.half()
-    monkeypatch.setattr(jlink_token, "held", held)
+#: Every recorded session of the real J-Link that came to its end.
+RECORDED = sorted(path for path in (HERE.parents[1] / "fixtures").glob("**/*.txt")
+                  if "jlink" in str(path.relative_to(HERE.parents[1])) and path.read_text(
+                      encoding="utf-8").rstrip().endswith("Script processing completed."))
+
+
+def test_there_are_recorded_sessions_with_a_write():
+    assert len(RECORDED) > 30 and any("flowd_write" in path.name for path in RECORDED)
+
+
+@pytest.mark.parametrize("path", RECORDED, ids=lambda path: f"{path.parent.name}-{path.stem}")
+def test_a_recorded_session_is_known_to_have_ended(tmp_path, path):
+    """Plain, behind the wrapper, and with the end that no tan saw (`None`)."""
+    out = path.read_text(encoding="utf-8")
+    for err in ("", "wrapper: using a port\nTAN_JLINK_STARTS=1\n"):
+        for code in (0, 1, None):
+            folder = _played(tmp_path, out.replace("\n", "\r\n"), err, code)
+            assert jd.session_runs(folder) is Runs.NO, (err, code)
+
+
+@pytest.mark.parametrize("out, err, code, runs", [
+    ("SEGGER J-Link Commander V9.99\nJ-Link>connect\n", "", 255, Runs.UNKNOWN),
+    ("SEGGER J-Link Commander V9.99\nJ-Link>connect\n", "", -11, Runs.NO),  # it crashed
+    ("SEGGER J-Link Commander V9.99\nJ-Link>connect\n", "", None, Runs.UNKNOWN),
+    ("Script processing completed.\n", "TAN_JLINK_STARTS=2\n", 0, Runs.UNKNOWN),
+    ("", "", 0, Runs.UNKNOWN),
+])
+def test_what_the_output_proves(tmp_path, out, err, code, runs):
+    assert jd.session_runs(_played(tmp_path, out, err, code)) is runs
+
+
+def test_a_process_list_that_cannot_be_read_is_no_proof(tmp_path, monkeypatch):
+    folder = _played(tmp_path, "Script processing completed.\n")
+    monkeypatch.setattr(pt, "marked_pids", lambda _run_id: None)
+    assert jd.session_runs(folder) is Runs.UNKNOWN
+
+
+@sees_all
+def test_proc_that_cannot_be_listed(write, monkeypatch):
+    def refused(_path):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(jd, "_DOUBT_S", 0.3)
+    monkeypatch.setattr(pt.os, "listdir", refused)
+    assert pt.marked_pids("x") is None
     write.go()
-    assert running.wait([]).end is End.UNPROVEN
-    assert jd.session_runs(running.folder) is Runs.UNKNOWN
+    assert jd.run_write(_ticket(write), PYTHON).end is End.UNPROVEN
+    monkeypatch.undo()
+    monkeypatch.setattr(pt, "SEES_ALL", False)
+    assert pt.marked_pids("x") is None
+
+
+def _system(folder: Path, **changes) -> None:
+    session = json.loads((folder / "session.json").read_text(encoding="utf-8"))
+    session["system"].update(changes)
+    (folder / "session.json").write_text(json.dumps(session), encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", [
+    {"os": "another"}, {"host": "another"}, {"host": None}, {"boot": None},
+    {"pids": "pid:[1]"}, {"host": "another", "boot": "another"}])
+def test_a_session_of_another_system_is_never_called_ended(tmp_path, change):
+    folder = _played(tmp_path, "Script processing completed.\n")
+    never = jd.open_session(tmp_path, "r\n")
+    never.close()
+    for one in (folder, never.folder):
+        assert jd.session_runs(one) is Runs.NO
+        _system(one, **change)
+        assert jd.session_runs(one) is Runs.UNKNOWN
+
+
+def test_after_a_restart_of_the_computer_nothing_runs(tmp_path, monkeypatch):
+    folder = _played(tmp_path, "SEGGER J-Link Commander V9.99\nJ-Link>connect\n", code=None)
+    assert jd.session_runs(folder) is Runs.UNKNOWN
+    _system(folder, boot="another", pids="pid:[1]")
+    if system_identity.current()["host"] is None:
+        pytest.skip("this system has no ID")
+    assert jd.session_runs(folder) is Runs.NO
+    monkeypatch.setattr(jlink_token, "held", lambda _path: None)
+    assert jd.session_runs(folder) is Runs.UNKNOWN
+
+
+def test_the_end_that_tan_saw_stays_known(write):
+    write.go()
+    running = jd.start(_ticket(write), PYTHON)
+    assert running.wait([]).end is End.ENDED
+    _system(running.folder, host="another")
+    (running.folder / "stdout.log").unlink()
+    assert jd.session_runs(running.folder) is Runs.NO
+
+
+def test_the_system_is_known_and_named_by_no_readable_name(tmp_path):
+    import platform
+
+    system = system_identity.current()
+    assert system == system_identity.current()
+    assert re.fullmatch("[0-9a-f]{32}", system["boot"]) and system_identity.same(system, system)
+    assert system["host"] is None or re.fullmatch("[0-9a-f]{32}", system["host"])
+    unknown = {**system, "boot": None}
+    assert not system_identity.same(unknown, unknown)
+    ticket = jd.open_session(tmp_path, "r\n")
+    ticket.close()
+    text = (ticket.folder / "session.json").read_text(encoding="utf-8")
+    assert json.loads(text)["system"] == system
+    assert platform.node() not in text
+    if os.path.isfile("/etc/machine-id"):
+        assert not Path("/etc/machine-id").read_text().strip() or Path(
+            "/etc/machine-id").read_text().strip() not in text
 
 
 def test_nothing_starts_where_files_cannot_be_locked(tmp_path, monkeypatch):

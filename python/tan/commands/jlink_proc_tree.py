@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import time
 import uuid
 
@@ -57,15 +58,19 @@ def _marked(pid: int, marker: str) -> bool:
         return False
 
 
-def marked_runs(run_id: str) -> bool:
-    """Whether a process with this marker is seen to run. `False` where tan cannot look."""
+def marked_pids(run_id: str) -> list[int] | None:
+    """The processes with this marker that run. `None`: tan cannot tell. Always empty on macOS and
+    Windows, which do not show the marker."""
+    if not sys.platform.startswith("linux"):
+        return []
     if not SEES_ALL:
-        return False
-    for pid in (int(n) for n in os.listdir("/proc") if n.isdigit()):
-        stat = _stat(pid)
-        if stat is not None and stat[0] not in "ZX" and _marked(pid, run_id):
-            return True
-    return False
+        return None
+    try:
+        pids = [int(n) for n in os.listdir("/proc") if n.isdigit()]
+    except OSError:
+        return None
+    return [pid for pid in pids if (stat := _stat(pid)) is not None and stat[0] not in "ZX"
+            and _marked(pid, run_id)]
 
 
 def exited(pid: int) -> bool:
