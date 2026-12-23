@@ -77,7 +77,8 @@ def test_j_link_reads_and_writes_only_files_of_the_sector_folders(tmp_path, monk
 
 def test_a_setools_folder_that_stays_is_a_warning():
     left = {"scratch": "/tmp/tan-setools-x", "scratchRemoved": False}
-    entry = type("E", (), {"id": "m55_hp", "extra": {"setools": left}})()
+    entry = type("E", (), {"id": "m55_hp", "method": "alif_mram_jlink",
+                          "extra": {"setools": left}})()
     (note,) = flash_sector_guard.notes(entry, [])
     assert (note.code, note.severity) == ("flash.setools-scratch-left", "warning")
     assert "/tmp/tan-setools-x" in note.message and "signing keys" in note.message
