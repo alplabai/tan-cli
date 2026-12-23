@@ -308,6 +308,34 @@ def test_a_repeated_hang_names_the_version_and_the_advice():
         "J-Link V9.74 hung, so update the J-Link software")
 
 
+@pytest.mark.parametrize("first,last,said,note", [
+    ((HUNG_BEFORE, -1), (BEFORE, 139), "crashed (exit 139) in the last of 2 tries.",
+     "JLinkExe hung before it reached the board in the read session, so tan ran the same script "
+     "again (2 tries in all), and the last try crashed (exit 139); "),
+    ((BEFORE, 139), (HUNG_BEFORE, -1), "before it reached the board in the last of 2 tries and",
+     "JLinkExe crashed (exit 139) in the read session, so tan ran the same script again (2 tries "
+     "in all), and the last try hung before it reached the board"),
+    ((BEFORE, 139), (BEFORE, 134), "crashed (exit 134) in the last of 2 tries.",
+     "(2 tries in all), and the last try crashed (exit 134)"),
+    ((BEFORE, 139), (BEFORE, 139), "crashed (exit 139) on each of 2 tries.", "(2 tries in all)"),
+])
+def test_different_ends_are_not_called_the_same(first, last, said, note):
+    rows = tuple(js.Attempt("read", Kind.READ, n, *end) for n, end in enumerate((first, last), 1))
+    result = js.SessionResult(
+        Kind.READ, last[0], js.cause_of(last[0]), rows, None, (jo.read(PRE_TARGET_CRASH),) * 2,
+        returncode=last[1])
+    assert said in result.message() and note in js.retries(result)
+    assert ("the last try" in js.retries(result)) is (first != last)
+
+
+def test_a_note_names_every_end_that_led_to_a_repeat():
+    text = _rows(("read", Kind.READ, 1, HUNG_BEFORE, -1), ("read", Kind.READ, 2, BEFORE, 139),
+                 ("read", Kind.READ, 3, Outcome.OK, 0))
+    assert text.startswith(
+        "JLinkExe hung before it reached the board and then crashed (exit 139) in the read "
+        "session, so tan ran the same script again (3 tries in all)")
+
+
 def test_a_refusal_beside_a_running_j_link_is_no_repeat():
     check, kind = "probe check before read", Kind.IDENTIFY
     blocked = (check, kind, 1, Outcome.JLINK_NOT_STOPPED, None, 0)

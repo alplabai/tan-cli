@@ -463,8 +463,12 @@ def exit_text(returncode: int | None) -> str:
 
 
 def _tries(result: SessionResult) -> str:
-    n = result.attempts[-1].attempt if result.attempts else 1
-    return f" on each of {n} tries" if n > 1 else ""
+    """` on each of 2 tries` only when they all ended the same way."""
+    last = result.attempts[-1] if result.attempts else None
+    if last is None or last.attempt < 2:
+        return ""
+    ends = {_how(a) for a in result.attempts if a.session == last.session}
+    return f" {'on each' if len(ends) == 1 else 'in the last'} of {last.attempt} tries"
 
 
 def _after_change(result: SessionResult) -> str | None:
@@ -679,6 +683,13 @@ _HOW = {Outcome.TIMED_OUT: "timed out", Outcome.PROBE_LOST: "lost the probe",
 CHECK_BEFORE = "probe check before "
 
 
+def _how(row: Attempt) -> str:
+    """How a failed attempt ended: `hung before it reached the board`, `crashed (exit 139)`."""
+    if row.outcome in _HOW:
+        return _HOW[row.outcome]
+    return f"{'crashed' if row.outcome in _CRASHES else 'failed'} ({exit_text(row.returncode)})"
+
+
 def _in(session: str) -> str:
     """`in the read session`, `in the probe check before the read session`."""
     if session.startswith(CHECK_BEFORE):
@@ -695,10 +706,14 @@ def _own_repeats(name: str, tries: Sequence[Attempt]) -> list[str]:
     if not first.starts:
         notes.append(f"the probe was missing on USB {_in(name)}, so tan checked USB again")
     if ran:
-        how = _HOW.get(ran[0].outcome, f"crashed ({exit_text(ran[0].returncode)})")
+        # Each end once, in order: a hang and a crash are not two hangs.
+        ends = list(dict.fromkeys(_how(t) for t in ran[:-1] or ran))
+        how, last = " and then ".join(ends), ran[-1]
         if len(ran) > 1:
+            other = last.outcome is not Outcome.OK and _how(last) not in ends
             notes.append(f"JLinkExe {how} {_in(name)}, so tan ran the same script again "
-                         f"({len(ran)} tries in all)")
+                         f"({len(ran)} tries in all)"
+                         f"{f', and the last try {_how(last)}' if other else ''}")
         elif first.starts:
             notes.append(f"JLinkExe {how} {_in(name)}, so tan checked USB again")
     if any(t.outcome is Outcome.TIMED_OUT for t in ran if t is not tries[-1]):
