@@ -35,6 +35,13 @@ def test_compare_energy_limit_uses_the_pairs_of_each_side(b, resolved):
     assert compare(result(1.0, ea), result(1.0, eb)).energy_delta_resolved is resolved
 
 
+def test_compare_energy_survives_a_huge_spread():
+    # A damaged capture can hold any number; squaring this one would overflow.
+    a, b = (EnergyMeasurement(v, ["+5V"], 10, 1000.0, 4, spread_mj=1e200, pairs=3) for v in (1.0, 2.0))
+    c = compare(result(1.0, a), result(1.0, b))
+    assert c.energy_delta_mj_per_inference == 1.0 and c.energy_delta_resolved is False
+
+
 def test_compare_faster_tie_and_ratio():
     assert compare(result(2.0), result(1.0)).faster == "b"
     assert compare(result(1.0), result(2.0)).latency_ratio == 2.0

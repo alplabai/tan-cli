@@ -18,7 +18,7 @@ functions that use them.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite, sqrt
+from math import hypot, isfinite, sqrt
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -245,7 +245,8 @@ def energy_delta(a: RunResult, b: RunResult) -> tuple[float | None, bool | None,
         return delta, None, f"{single}; at least 2 pairs on both sides are needed to know the noise"
     # With a spread of 0 on both sides the limit is 0, so the rule counts every
     # difference other than zero as resolved.
-    noise = NOISE_SIGMA * sqrt(ea.spread_mj ** 2 / ea.pairs + eb.spread_mj ** 2 / eb.pairs)
+    # hypot, not squares: a damaged capture with a huge spread must not overflow.
+    noise = NOISE_SIGMA * hypot(ea.spread_mj / sqrt(ea.pairs), eb.spread_mj / sqrt(eb.pairs))
     return delta, abs(delta) > noise, None
 
 

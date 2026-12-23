@@ -105,10 +105,10 @@ noise, and the text output names the model that needs less energy only when it i
 - `null`: not known. Either there is no difference to check, or a side has only one
   measurement pair; at least 2 pairs on both sides are needed.
 
-`comparison.energyDeltaReason` says why a field is `null`. There is no difference when a
+`comparison.energyDeltaReason` says why a field is `null`. tan reports no difference (`null`) when a
 side has no energy value, a value below the measurement noise or a value that is not above
-zero, or when the two were measured on different supply rails. Without `--device` there is
-never one.
+zero, or when the two were measured on different supply rails. Without `--device` no energy is
+measured, so the difference is always `null`.
 
 `tan clean --build-root PATH` takes the same PATH as `tan build --build-root` (the
 project tree, relative to the current directory) and removes `PATH/build`; it
