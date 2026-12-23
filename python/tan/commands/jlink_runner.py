@@ -249,7 +249,9 @@ class JlinkRunner:
             tries += 1
             if job.prepare is not None:
                 job.prepare()
-            label = job.label if tries == 1 else f"{job.label} (retry)"
+            # Every try has its own label: two probe checks with one name look like a repeated one.
+            again = {1: "", 2: " (retry)"}.get(tries, f" (retry {tries - 1})")
+            label = f"{job.label}{again}"
             stop = self._verify(label)
             if stop is not None:
                 return self._refused(job, stop, tally)

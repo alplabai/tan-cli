@@ -112,7 +112,11 @@ def test_every_try_of_a_session_without_connect_is_recorded(tmp_path, monkeypatc
     assert [a["attempt"] for a in link["attempts"] if a["session"] == "x"] == [1, 2, 3]
     text = open(link["transcriptPath"], encoding="utf-8").read()
     assert text.startswith("# tan test\n") and text.count("## stdout") == 6
-    assert text.count("## x (retry) script (exactly as sent)\nexec DisableAutoUpdateFW\n") == 2
+    for again in ("retry", "retry 2"):
+        assert text.count(f"## x ({again}) script (exactly as sent)\nexec DisableAutoUpdateFW\n") == 1
+    # The probe checks before the second and the third try were good: one check each, no repeat.
+    assert js.retries(res) == ("JLinkExe crashed (exit 139) in the x session, so tan ran the same "
+                               "script again (3 tries in all)")
     assert all(s.argv[1:3] == ["-NoGui", "1"] and s.timeout == 75.0 for s in stub.sent)
 
 
