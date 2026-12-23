@@ -24,7 +24,7 @@ IMAGE = SimpleNamespace(base=0x0, entry=ENTRY, initial_sp=0x20009320, reset_vect
 SETPC, GO = f"J-Link>setpc 0x{ENTRY:X}\n", "J-Link>go\n"
 NEW_WORDS = "The core state changed.\n"
 S_RETIRE_ST, S_RESTART_ST, S_RESET_ST, S_LOCKUP = 1 << 24, 1 << 26, 1 << 25, 1 << 19
-S_SLEEP = 1 << 18
+S_HALT, S_SLEEP = 1 << 17, 1 << 18
 
 
 def good(version, **kw):
@@ -157,7 +157,7 @@ def test_every_start_check_must_be_in_the_session(version):
         assert name in load_problem(head + setpc + tail.replace(cut, "", 1), IMAGE)
 
 
-# ── recorded with the start checks (V10.16, `ramcon` image on the M55-HE) ───
+# ── recorded with the start checks (`ramcon` image on the M55-HE) ───────────
 
 RAMCON = SimpleNamespace(base=0x0, entry=0x6FC8, initial_sp=0x2000A0F0, reset_vector=0x6FC9)
 
@@ -166,26 +166,73 @@ def recorded(name, version="V10.16"):
     return (FIXTURES / version / f"{name}.txt").read_text(encoding="utf-8")
 
 
-def test_a_recorded_start_is_proven():
-    out = recorded("ram-start")
-    assert (read_start(out).problem, read_start(out).core) == (None, "running")
+STARTS = pytest.mark.parametrize("name", ["ram-start", "ram-start-core-pc", "ram-go-while-running"])
+A_DHCSR = re.compile(r"E000EDF0 = ([0-9A-F]{8})")
+
+
+@VERSIONS
+@STARTS
+def test_recorded_regs_after_setpc_shows_the_new_pc(version, name):
+    """With another PC there tan would refuse every good run. Before `setpc` it is the old one."""
+    before, setpc, after = recorded(name, version).partition("J-Link>setpc 0x6FC8\n")
+    pcs = [re.findall(r"^PC = ([0-9A-F]{8})", part, re.M) for part in (before, after)]
+    assert setpc and pcs[0] and "00006FC8" not in pcs[0] and pcs[1] == ["00006FC8"]
+
+
+@VERSIONS
+@STARTS
+def test_recorded_dhcsr_right_before_go_is_readable_and_halted(version, name):
+    value = int(A_DHCSR.findall(recorded(name, version).partition(GO)[0])[-1], 16)
+    assert value == 0x00130003 and value & S_HALT
+
+
+@VERSIONS
+@STARTS
+def test_recorded_first_dhcsr_after_go_shows_no_reset(version, name):
+    value = int(A_DHCSR.findall(recorded(name, version).partition(GO)[2])[0], 16)
+    assert value == 0x05110001 and not value & (S_RESET_ST | S_HALT | S_LOCKUP)
+
+
+@VERSIONS
+def test_a_recorded_start_is_proven(version):
+    """V10.16 prints `OK` after `go`, V9.74 does not."""
+    out = recorded("ram-start", version)
+    assert read_start(out) == Start(None, "running")
     assert load_problem(out, RAMCON) is None
 
 
-def test_the_old_pc_in_the_core_before_go_is_no_refusal():
+@VERSIONS
+def test_a_recorded_go_on_a_running_core(version):
+    """The second `go` of the recording: V9.74 refuses it in words, V10.16 prints `OK`. DHCSR
+    shows in both that the core was not halted, so it proves no start. The first `go` and the
+    read before it are cut out."""
+    out = recorded("ram-go-while-running", version)
+    assert read_start(out) == Start(None, "running")
+    second, n = re.subn(r"J-Link>mem32 0xE000EDF0, 0x1\nE000EDF0 = 00130003 \nJ-Link>go\n"
+                        r"(?:[^J].*\n)*", "", out)
+    assert n == 1 and second.count(GO) == 1
+    assert start_problem(second) == (
+        "go was rejected: ****** Error: CPU is not halted" if version == "V9.74" else
+        "the start is not proven: the core was not halted before `go` (DHCSR = 0x05110001)")
+
+
+@VERSIONS
+def test_the_old_pc_in_the_core_before_go_is_no_refusal(version):
     """J-Link holds the new PC back until `go`: the core's own register (DCRDR) still has the
     old one, `Regs` has the entry. The start worked."""
-    out = recorded("ram-start-core-pc")
+    out = recorded("ram-start-core-pc", version)
     before = out.partition(GO)[0]
     assert "E000EDF8 = 000071DE" in before and "PC = 00006FC8" in before.partition("J-Link>setpc")[2]
     assert (read_start(out).problem, read_start(out).core) == (None, "running")
     assert load_problem(out, RAMCON) is None
 
 
-def test_a_recorded_breakpoint_at_the_entry_is_started_then_halted():
+@VERSIONS
+def test_a_recorded_breakpoint_at_the_entry_is_started_then_halted(version):
     """The recording waits 200 ms between `go` and the read, tan's script does not."""
-    out = recorded("ram-start-halted").replace("J-Link>Sleep 200\nSleep(200 ms)\n", "")
-    assert "E000EDF0 = 04130003" in out
+    out, n = re.subn(r"J-Link>Sleep 200\nSleep\(200(?: ms)?\)\n", "",
+                     recorded("ram-start-halted", version))
+    assert n == 1 and "E000EDF0 = 04130003" in out
     assert (read_start(out).problem, read_start(out).core) == (None, "halted")
 
 
@@ -195,9 +242,10 @@ def test_a_recorded_lock_up_is_seen():
     assert (read_start(out).problem, read_start(out).core) == (None, "locked-up")
 
 
-def test_a_recorded_refusal_of_setpc_is_named():
+@VERSIONS
+def test_a_recorded_refusal_of_setpc_is_named(version):
     """`-ExitOnError 1` ends the script there, so there is no `go`."""
-    assert start_problem(recorded("ram-setpc-refused")) == (
+    assert start_problem(recorded("ram-setpc-refused", version)) == (
         "setpc was rejected: Syntax: SetPC <addr>")
 
 

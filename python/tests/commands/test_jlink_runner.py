@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +35,9 @@ OK = Spawned(CONNECTED_BANNER + "Script processing completed.\n", returncode=0)
 BEFORE = Spawned(PRE_TARGET_CRASH, returncode=139)
 AFTER = Spawned(POST_TARGET_CRASH, returncode=139)
 TIMEOUT = Spawned(CONNECTED_BANNER, timed_out=True)
+_HUNG = Path(__file__).parents[1] / "fixtures" / "jlink_transcripts" / "V9.74" / "hang-flash-ram.txt"
+HANG = Spawned(_HUNG.read_text(encoding="utf-8").replace("S/N: 000000000", "S/N: 600000000"),
+               timed_out=True)
 
 
 class Stub:
@@ -116,8 +120,20 @@ def test_three_tries_after_a_crash_and_two_after_a_time_limit(tmp_path, monkeypa
     assert len(stub.scripts()) == starts and not res.ok
 
 
+def test_a_recorded_hang_after_the_serial_number(tmp_path, monkeypatch):
+    """J-Link V9.74 hung there for 524 s, until it was stopped. tan stops it at the time limit and
+    runs a session without `connect` once more."""
+    stub = Stub(monkeypatch, [HANG, OK])
+    res = _runner(tmp_path).run(jr.Job(Kind.IDENTIFY, "x", "exit\n"))
+    assert res.ok and _outcomes(res) == [Outcome.TIMED_OUT, Outcome.OK]
+    assert all(s.timeout == 75.0 for s in stub.sent)
+    stub = Stub(monkeypatch, [HANG])
+    res = _runner(tmp_path).run(jr.Job(Kind.IDENTIFY, "x", "exit\n"))
+    assert _outcomes(res) == [Outcome.TIMED_OUT] * 2 and res.cause is Cause.TIMED_OUT
+
+
 @pytest.mark.parametrize("kind", [Kind.IDENTIFY, Kind.ATTACH, Kind.READ])
-@pytest.mark.parametrize("first,starts", [(BEFORE, 2), (AFTER, 1), (TIMEOUT, 1)])
+@pytest.mark.parametrize("first,starts", [(BEFORE, 2), (AFTER, 1), (TIMEOUT, 1), (HANG, 1)])
 def test_a_session_with_connect_is_repeated_only_before_the_target(
         tmp_path, monkeypatch, kind, first, starts):
     stub = Stub(monkeypatch, [first, OK])
@@ -136,6 +152,7 @@ def test_nothing_is_repeated_after_a_connect_under_reset(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("kind,first,starts", [
     (Kind.RAM_LOAD, BEFORE, 2), (Kind.RAM_LOAD, AFTER, 1), (Kind.RAM_LOAD, TIMEOUT, 1),
+    (Kind.RAM_LOAD, HANG, 1),
     (Kind.MRAM_WRITE, BEFORE, 1), (Kind.MRAM_WRITE, AFTER, 1), (Kind.MRAM_WRITE, TIMEOUT, 1),
     (Kind.RESET, BEFORE, 1), (Kind.RESET, AFTER, 1), (Kind.RESET, TIMEOUT, 1),
 ])

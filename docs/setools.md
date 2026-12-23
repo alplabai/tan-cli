@@ -676,8 +676,8 @@ by a read, so after the read before `go` they describe this start only.
 * A core that was reset after `go`, or that is still halted and shows no sign that it ran, fails the run with
   `flash.ram-failed`: the start is not proven.
 
-These reads were not part of the hardware test above. They were recorded with J-Link V10.16 on an
-E1M-AEN803, for a good start, for a breakpoint at the entry and for a core that locks up.
+These reads were not part of the hardware test above. They were recorded with J-Link V9.74 and V10.16
+on an E1M-AEN803, for a good start and for a breakpoint at the entry, and with V10.16 for a core that locks up.
 
 ### A failed connect still resets the board (tan-cli#1661)
 

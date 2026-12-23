@@ -15,11 +15,13 @@ Recorded on an E1M-AEN803 (M55-HE) with a J-Link V13. Older V9.74 recordings are
 | `connect-wrong-ap` | the same with an access port that is not there: J-Link connects under reset | yes | yes |
 | `unknown-device` | `device NO_SUCH_DEVICE_XYZ`, no `connect` | yes | yes |
 | `flash-ram` | the load session of `tan flash --ram` | yes | yes |
-| `ram-start` | the same with the start checks of tan-cli#1703: `Regs` and DHCSR around `go` | to do | yes |
-| `ram-start-core-pc` | the same, and the PC also read from the core (DCRSR, DCRDR) before `go` | to do | yes |
-| `ram-start-halted` | the same with `BKPT` written over the entry, and `Sleep 200` and `Regs` after `go` | to do | yes |
+| `ram-start` | the same with the start checks of tan-cli#1703: `Regs` and DHCSR around `go` | yes | yes |
+| `ram-start-core-pc` | the same, and the PC also read from the core (DCRSR, DCRDR) before `go` | yes | yes |
+| `ram-start-halted` | the same with `BKPT` written over the entry, and `Sleep 200` and `Regs` after `go` | yes | yes |
+| `ram-go-while-running` | `ram-start` with a second `go` and DHCSR read while the core runs | yes | yes |
 | `ram-start-locked-up` | the same, started while the core was in a HardFault, and a second `go`: the core locks up | to do | yes |
-| `ram-setpc-refused` | the same with `setpc nonsense`; `-ExitOnError 1` ends it there with exit code 1 | to do | yes |
+| `ram-setpc-refused` | the same with `setpc nonsense`; `-ExitOnError 1` ends it there with exit code 1 | yes | yes |
+| `hang-flash-ram` | `ram-start`, hung after `S/N:` until SIGTERM ended it after 524 s | yes | never seen |
 | `crash-open` | the `open` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |
 | `crash-flash-ram` | a `tan flash --ram` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |
 | `identify` | `tan probe identify`: the `dpidr` session | to do | to do |
