@@ -549,7 +549,9 @@ def test_dry_run_on_a_shared_serial_warns_that_a_real_run_needs_isolation(
     assert _codes(issues) == ["flash.probe-isolation-required"]
     assert issues[0].severity == "warning"
     assert "TAN_PROBE_ISOLATED_USB_PATH=3-4.2" in issues[0].message
-    assert any("does not run that check" in line for line in lines)
+    (said,) = [line for line in lines if "This preview starts no J-Link" in line]
+    assert "A real run checks that first: it goes on when JLinkExe prints" in said
+    assert "will refuse" not in said
     # A unique serial has nothing to warn about.
     rc, _d, issues, _l, _s = _flow_d_run(
         tmp_path, monkeypatch, dry_run=True,

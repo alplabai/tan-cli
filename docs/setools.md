@@ -423,7 +423,9 @@ ends and another when the probe ends; the counter must rise across the reads and
 the time elapsed between those two timestamps plus 1 s of slack (the reset tail runs inside the write session, so the image
 boots just before the first timestamp). That proves the running image booted after the write ended (SysTick freezes while the core is halted for the write, so
 an image already running resumes with its pre-write uptime and passes only if that was under the 1 s slack); it does **not** prove the SE PIN reset took, so the value is
-`booted`, not `pin-reset`, and the message says "boot proven, PIN reset not". `bootProbe.uptime` records `symbol`, `address`,
+`booted`, not `pin-reset`, and the message says "the program started after the write". `resetFailures` still lists
+"Failed to halt CPU" and "Reset: Failed" then: J-Link prints them after nearly every good flash of this module, because it cannot
+halt the core after the reset. `bootProbe.uptime` records `symbol`, `address`,
 `ticks` (hex strings), `ticksPerSec` and `elapsedSinceWriteSeconds`. A counter that is flat (halted or gated), larger than the
 elapsed time, or all-ones, a missing / duplicated / unreadable symbol, or an unknown tick rate keeps `unconfirmed`, with no new
 failure. A sleeping app whose timer fires less often than the 1.8 s read window stays `unconfirmed`. `S_RETIRE_ST` / `S_SLEEP` alone clear on read and are also

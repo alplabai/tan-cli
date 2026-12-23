@@ -1961,7 +1961,7 @@ _FLOW_D_NO_RESET = (
 )
 #: tan-cli#1453: the halt failed but a non-halting DHCSR read proved the core ran.
 _FLOW_D_VERIFIED_BOOTED = (
-    f"; {COMPARED}; boot proven, PIN reset not (the image booted after the write: {{witness}})"
+    f"; {COMPARED}; the program started after the write ({{witness}})"
 )
 _FLOW_D_VERIFIED_NOHALT = f"; {COMPARED}; PIN-reset (boot confirmed without a halt: {{witness}})"
 
@@ -4922,11 +4922,11 @@ def _run(
             # this exact port.
             required = (
                 f"{entry.id}: serial {entry.probe.get('serial')} is shared by "
-                f"{', '.join(entry.probe['candidates'])}; a real run will refuse "
-                "(flash.probe-ambiguous) unless the JLinkExe on PATH is isolated to "
-                f"{entry.probe.get('usbPath')} and prints TAN_PROBE_ISOLATED_USB_PATH="
-                f"{entry.probe.get('usbPath')} in its ShowEmuList output. The preview "
-                "does not run that check."
+                f"{', '.join(entry.probe['candidates'])}. This preview starts no J-Link, so it "
+                "cannot say whether the JLinkExe on PATH uses only the probe at "
+                f"{entry.probe.get('usbPath')}. A real run checks that first: it goes on when "
+                f"JLinkExe prints TAN_PROBE_ISOLATED_USB_PATH={entry.probe.get('usbPath')} in its "
+                "ShowEmuList output, and refuses (flash.probe-ambiguous) when it does not."
             )
             text_lines.append(required)
             issues.append(Issue("flash.probe-isolation-required", "warning", required))

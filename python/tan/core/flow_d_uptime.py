@@ -157,7 +157,8 @@ def uptime_evidence(
         "coreRunning": True, "reset": "booted", "resetConfirmedBy": "uptime",
         "witness": f"{probe.symbol} 0x{ticks[0]:X} -> 0x{ticks[-1]:X}, up "
         f"{ticks[-1] / probe.ticks_per_sec:.1f} s, {elapsed_s:.1f} s after the write",
-        "resetNote": "the halt after the reset failed, but the kernel tick counter "
+        "resetNote": "J-Link could not halt the core after the reset (`resetFailures`), which is "
+        "usual on this module and no problem. The kernel tick counter "
         f"({probe.symbol}, read without halting at the flashed ELF's own address) is rising and "
         "shows no more uptime than the time elapsed since the write ended: the image booted "
         "after the write. That proves a recent boot, not that the SE PIN reset took.",

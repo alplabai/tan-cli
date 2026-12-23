@@ -385,8 +385,8 @@ def backup_open(folders: Sequence[tuple[str, str]]) -> str:
     return (
         f"{many} did not end properly or could not be checked, so data beside the programs on that "
         "board may already be erased. tan cannot know whether it is the board that is connected "
-        f"now. The data from before {which} is in {_folders(folders)}. If you miss data on the board, contact Alp Lab "
-        f"support with {them}. If you miss nothing, move {them} to another place: then this "
+        f"now. The data from before {which} is in {_folders(folders)}. If you miss data on the "
+        f"board, contact Alp Lab support with {them}. If you miss nothing, move {them} to another place: then this "
         "warning ends.")
 
 
