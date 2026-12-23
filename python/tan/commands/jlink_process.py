@@ -7,19 +7,24 @@ What cannot be covered: on Linux and macOS a tan that is itself killed with SIGK
 J-Link running."""
 from __future__ import annotations
 
+import contextlib
 import os
+import re
 import signal
 import subprocess
 import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from tan.commands import jlink_proc_tree as pt
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import no_sign_of_the_target, touched_no_target
 from tan.core.subprocess_env import spawn_env
+
+if TYPE_CHECKING:
+    from tan.commands.jlink_detached import Ticket
 
 #: Seconds the rest of the process tree gets to end after its first process has, then after
 #: SIGTERM, and then to be gone after SIGKILL.
@@ -183,11 +188,9 @@ def run_process(
 ) -> Spawned:
     """Run `exe`. An exception that ends the wait carries the output so far, and whether
     J-Link was stopped, as `jlink_output`."""
-    if exe.lower().endswith((".cmd", ".bat")):
-        argv = [exe, *argv[1:]]  # cmd.exe runs argv[0], whatever `executable` says
     with _Signals() as signals:
         try:
-            run = _start(argv, exe, extra_env)
+            run = _start(*_command(argv, exe), extra_env)
         except (OSError, ValueError) as err:
             return _not_started(getattr(err, "strerror", None) or str(err))
         try:
@@ -203,7 +206,36 @@ def run_process(
                 run.job.close()
 
 
-def _start(argv: list[str], exe: str, extra_env: Mapping[str, str] | None) -> _Run:
+def _command(argv: list[str], exe: str) -> tuple[list[str] | str, str]:
+    """`(command line, program)` for `Popen`. A batch file on Windows is run by cmd.exe, which acts
+    on characters like `&` and `!` outside quotes, so its whole line is written here: no AutoRun
+    (`/d`), no `!name!` (`/v:off`), and quotes around all but plain arguments. Those stay as they
+    are for a wrapper that compares `%1`. `ValueError` for what cmd.exe changes between quotes
+    too."""
+    if os.name != "nt" or not exe.lower().endswith((".cmd", ".bat")):
+        return argv, exe
+    parts = [exe, *argv[1:]]
+    for text in parts:
+        if found := sorted(set(text) & set('%"\r\n')):
+            raise ValueError(
+                f"{exe} is a batch file, and cmd.exe would change {' '.join(map(repr, found))} in "
+                f"{text!r}. Name JLink.exe itself, with TAN_JLINK or --jlink, or use a path "
+                "without that. The path of a J-Link script comes from %TEMP% or from the session "
+                "folder")
+    cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+    # The program always in quotes: cmd.exe reads `tools/x.cmd` as `tools` with an option.
+    line = " ".join([f'"{exe}"', *map(_quoted, argv[1:])])
+    return f'cmd.exe /d /v:off /s /c "{line}"', cmd
+
+
+def _quoted(text: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_.:\\/-]+", text):
+        return text
+    # A single backslash before the last quote would make that quote a part of the text.
+    return f'"{text}{chr(92) * (len(text) - len(text.rstrip(chr(92))))}"'
+
+
+def _start(argv: list[str] | str, exe: str, extra_env: Mapping[str, str] | None) -> _Run:
     marker, job = pt.new_marker(), None
     where: dict[str, Any] = {"start_new_session": True}  # its own process group, for `Tree`
     if os.name == "nt":
@@ -218,6 +250,41 @@ def _start(argv: list[str], exe: str, extra_env: Mapping[str, str] | None) -> _R
     if os.name == "nt":
         job = start_in_job(proc)
     return _Run(proc, job, pt.Tree(proc, marker[pt.MARKER]))
+
+
+def start_detached(exe: str, ticket: Ticket) -> subprocess.Popen:
+    """Start `exe` for a write, once per `ticket`, so that it goes on whatever happens to tan
+    (tan-cli#1731). `jlink_detached` waits for it. Nothing may stop it: no time limit, no job and
+    no kill belongs here.
+    `OSError` and `ValueError`: nothing was started. Once it runs, nothing here may raise."""
+    ticket.use(exe)
+    argv, exe = _command(ticket.argv, exe)
+    # No buffer, so that closing it has nothing to write.
+    stderr = open(ticket.folder / "stderr.log", "xb", buffering=0)  # noqa: SIM115
+    try:
+
+        def start(flags: int) -> subprocess.Popen:
+            # Files, no pipes: a pipe breaks when tan ends. `close_fds`: J-Link gets these three
+            # only. The wrapper must not repeat a write either.
+            return subprocess.Popen(  # noqa: S603 -- `exe` is the resolved trusted program
+                argv, executable=exe, stdin=subprocess.DEVNULL, stdout=ticket.stdout,
+                stderr=stderr, close_fds=True, start_new_session=True, creationflags=flags,
+                env=spawn_env({pt.MARKER: ticket.run_id, "JLINK_RUN_MAX_ATTEMPTS": "1"}))
+
+        if os.name != "nt":
+            return start(0)
+        from tan.commands import jlink_win_job as wj  # noqa: PLC0415 -- Windows only
+
+        try:
+            return start(wj.OWN_CONSOLE | wj.CREATE_BREAKAWAY_FROM_JOB)
+        except OSError as err:
+            # Only when Windows refused to create the process: then nothing runs yet.
+            if err.winerror != wj.ERROR_ACCESS_DENIED:
+                raise
+            return start(wj.OWN_CONSOLE)
+    finally:
+        with contextlib.suppress(OSError):  # a full disk quota can show up here
+            stderr.close()
 
 
 class _Output:
