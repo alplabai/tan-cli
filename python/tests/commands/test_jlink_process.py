@@ -127,7 +127,9 @@ def test_a_timeout_stops_the_whole_process_tree(wrapper):
     out = jp.run_process(wrapper("wait"), sys.executable, 5)
     assert out.timed_out and out.stopped and not out.success and time.monotonic() - start < 60
     assert out.killed
-    assert "timed out after 5s and was killed" in out.stderr
+    # Where tan cannot see every program (macOS), it says so instead of "was killed".
+    ending = "was killed" if out.certain else "a part of it may still run"
+    assert f"timed out after 5s and {ending}" in out.stderr
     assert "Connecting to J-Link" in out.stdout  # what it had printed is kept
     assert _gone(wrapper.started())
 
