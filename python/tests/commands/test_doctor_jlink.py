@@ -62,7 +62,7 @@ class FakeCommander:
         monkeypatch.setattr(jlink_process, "run_process", self._run)
         monkeypatch.setattr(doctor_cmd, "connection_verdict", lambda *_a: ("unknown", "", None))
 
-    def _run(self, argv, exe, timeout, extra_env=None):
+    def _run(self, argv, exe, timeout, extra_env=None, watch=None):
         self.started.append(exe)
         self.argvs.append(list(argv))
         assert argv[-2] == "-CommanderScript" and timeout > 0
