@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 from tan.core.flow_d_report import SKIPPED_RESET
 from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
+from tan.core.jlink_output import commands
 from tan.core.ram_run import (
     WRITE_FAILED,
     XPSR_LINE,
@@ -57,6 +58,11 @@ def describe_fallbacks(counts: dict) -> str:
     """`reset pin x4, connect under reset x6`; empty when neither happened."""
     named = (("reset pin", "resetPin"), ("connect under reset", "connectUnderReset"))
     return ", ".join(f"{label} x{counts[key]}" for label, key in named if counts.get(key))
+
+
+def loadbin_sent(transcript: str) -> bool:
+    """J-Link echoed `loadbin`, so the target's memory may be written."""
+    return any(c.partition(" ")[0] == "loadbin" for c in commands(transcript))
 
 
 def split_load_failure(lines: Sequence[str]) -> tuple[list[str], list[str]]:

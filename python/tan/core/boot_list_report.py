@@ -11,6 +11,7 @@ from dataclasses import replace
 from typing import Any
 
 from tan.core.atoc_region import AtocRegion
+from tan.core.atoc_scan import RawEntry
 from tan.core.atoc_signature import INVALID, NOT_CHECKED, check_certificates
 from tan.core.atoc_table import (
     DAMAGED,
@@ -48,7 +49,7 @@ _KINDS = {TYPE_APP: "program", TYPE_DEVICE: "device-configuration"}
 _IMAGE_CHECK = {None: "not-checked", True: "match", False: "mismatch"}
 
 
-def start_of(entry: AtocEntry) -> str | None:
+def start_of(entry: AtocEntry | RawEntry) -> str | None:
     """`None` for an entry that is no program."""
     if entry.type != TYPE_APP:
         return None

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The J-Link sessions of `tan flash --ram`: the board check (the SW-DP ID), the core check,
-the load and the console read, in that order (tan-cli#1693).
+for an image outside the TCM the two reads of the boot list (`flash_ram_memory`,
+tan-cli#1699), the load and the console read, in that order (tan-cli#1693).
 
 `tan.commands.jlink_runner` runs them, and its policy (`tan.core.jlink_session`) decides what
 is repeated. This module builds the jobs and puts what they show into the entry's `jlink`
@@ -22,6 +23,7 @@ from tan.core.jlink_crash import (
     crash_refusal,
     crash_stage,
     last_attempt_crashed,
+    touched_no_target,
 )
 from tan.core.jlink_output import (
     JlinkFacts, may_hang, only_memory_failed, printed_version, reached, read, session_problem,
@@ -43,7 +45,7 @@ from tan.core.ram_start import check_session
 from tan.envelope import Issue
 
 #: The sessions that write nothing on the target.
-_READ_ONLY = ("preflight", "coreCheck", "consoleRead")
+_READ_ONLY = ("preflight", "coreCheck", "trailer", "bootList", "consoleRead")
 #: tan-cli#1639: J-Link crashed in the last attempt of the board check.
 CODE_JLINK_CRASHED = "flash.jlink-crashed"
 
@@ -91,15 +93,17 @@ class RamSessions:
     source: str = "measured"
     #: warnings and notes about J-Link itself, for `ram_warnings`
     notes: list[Issue] = field(default_factory=list)
+    #: warnings about the image; left out when the load session provably never reached the target
+    load_notes: list[Issue] = field(default_factory=list)
     _board_ok: bool = False
 
     def _run(self, label: str, job: jr.Job) -> js.SessionResult:
-        """Run `job` and report it as session `label` (`preflight`, `coreCheck`, `load` or
-        `consoleRead`)."""
+        """Run `job` and report it as session `label` (`preflight`, `coreCheck`, `trailer`,
+        `bootList`, `load` or `consoleRead`)."""
         res = self.runner.run(job)
         jlink = self.report["jlink"]
         for out in res.outputs:
-            if label in ("coreCheck", "load"):
+            if label in ("coreCheck", "trailer", "bootList", "load"):
                 jlink["resetFailures"] = list(dict.fromkeys(
                     [*jlink.get("resetFailures", ()), *trouble_markers(out.text)]))
             record_reset_fallbacks(self.report, label, out.text)
@@ -239,6 +243,10 @@ class RamSessions:
         """The read-only core check (`ram_run.core_check_script`)."""
         return self._run("coreCheck", self._read_job("coreCheck", core_check_script(self.pre)))
 
+    def read_memory(self, label: str, script: str, **job: Any) -> js.SessionResult:
+        """One read of `boot_list_reader`; `job`: fields of `jlink_runner.Job`."""
+        return self._run(label, replace(self._read_job(label, script), **job))
+
     def read_console(self, script: str, text_read: Callable[[str], bool]) -> js.SessionResult:
         """`text_read`: the output holds the whole console. With `-ExitOnError 1` J-Link can end
         with an error when the core cannot answer the reads behind it (`ram_run.FAULT_LINES`);
@@ -290,6 +298,9 @@ class RamSessions:
             expected_dpidr=self.expected, timeout_s=timeout_s, identify=lambda: self._board_ok))
         if res.script is not None:  # the runner may have put the probe's serial in front
             self.report["plan"]["jlinkScript"] = res.script.splitlines()
+        # A crash can lose the echo of `loadbin`, so only a proof that nothing ran counts.
+        if any(o.started and not touched_no_target(o.stdout, o.stderr) for o in res.outputs):
+            self.notes += self.load_notes
         return res
 
 

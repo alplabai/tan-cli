@@ -802,7 +802,7 @@ own Core-found AP is compared with the check's: a different AP, or HP, fails the
 
 Halt/reset trouble (`CPU could not be halted`, `Could not find core`, `SYSRESETREQ has
 confused core`, `Reset: Failed`, `CPU may have not been reset`) is reported as
-`jlink.resetFailures`. In the core check it is also the `flash.jlink-reset-unconfirmed`
+`jlink.resetFailures` (from the core check, the two boot list sessions and the load). In the core check it is also the `flash.jlink-reset-unconfirmed`
 warning; in the load session it fails the run (see below). The words read and the verdicts
 are in `ram.coreCheck`.
 
@@ -818,7 +818,7 @@ Two fields in `data.entries[].ram` say whether the image reached the board:
 `jlink.resetFailures` is also set when the run fails (tan-cli#1610). When J-Link falls back on
 its own to the reset pin (`Using fallback: Reset pin`) or to connect-under-reset, either of
 which can pulse nRESET, `jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
-and the `sessions` they happened in: `preflight`, `coreCheck`, `load`, `consoleRead`) and the
+and the `sessions` they happened in: `preflight`, `coreCheck`, `trailer`, `bootList`, `load`, `consoleRead`) and the
 `flash.ram-reset-fallback` warning reports them, on success and on failure. In the load
 session any reset fails the run, because nothing in it may reset the target: either fallback,
 a `Reset: ` line, an implicit reset, `AIRCR.SYSRESETREQ`, `VECTRESET` or the halt/reset
@@ -827,6 +827,56 @@ before download.` A failed load session's `flash.ram-failed` message lists J-Lin
 lines with counts before the output tail, says when a fallback reset the target, and says
 whether the image was started. Every DPIDR preflight attempt is counted, retries included
 (tan-cli#1678).
+
+### Memory that Linux can use (tan-cli#1699)
+
+Linux on the A32 cores keeps its memory in SRAM0 and SRAM1. A RAM run that uses the same memory
+overwrites a running Linux, and Linux overwrites the image. The M55-HE has only its ITCM (`0x0`, and
+`0x58000000` for the other bus masters) and its DTCM (`0x20000000` and `0x58800000`) for itself. Every
+other address counts as shared, also SRAM1 at `0x08000000` and the memory of the M55-HP.
+
+What the image uses comes from its ELF file and `zephyr.bin`:
+
+* each LOAD segment, at its run address and at its load address;
+* each section that takes memory, such as `.bss`, `noinit`, stacks and NOLOAD buffers;
+* the whole `zephyr.bin`, and the first word of the stack.
+
+An image that needs only the ITCM and the DTCM is loaded as before, without another J-Link session. For
+every other image tan reads the boot list of the board after the core check, in the two read-only sessions
+of [`tan probe boot-list`](#tan-probe-boot-list-which-programs-a-board-starts-tan-cli1696).
+
+| What the boot list says | `ram.sharedMemory.a32` | Result |
+|---|---|---|
+| there is a program for an A32 core, also one without a start flag (a boot loader can start it) and also in a list with a wrong checksum, other damage or an unknown format | `in-list` | error `flash.ram-memory-used-by-a32`, nothing is loaded |
+| the list is good and has only M55 programs | `not-in-list` | the image is loaded |
+| the sessions ended well, but the list is empty, damaged, in an unknown format or unreadable and shows no A32 program, or a program has no known core; or the metadata does not say where the list is; or the ELF file has no section table and the rest of it needs only the ITCM and DTCM (then the list is not read) | `unknown` | warning `flash.ram-a32-unknown`, the image is loaded |
+| a session failed, its output does not prove that J-Link was attached to the M55-HE to the end (an exit status of 0 is not enough), or J-Link reset the board on its own: then the core check before it is no proof any more, and Linux may be starting | `unknown` | error `flash.ram-core-unconfirmed` (another chip or probe: the usual error for it), nothing is loaded |
+| not read: an image in the ITCM and DTCM, `--dry-run`, no `--confirm`, or the board check or the core check refused the run before it. An ELF file without a section table that seems to need only the ITCM and DTCM is `unknown` here too, without the warning | `not-read` | |
+
+* `ram.sharedMemory` also has `ranges` (`address` and `size` of the memory outside the ITCM and DTCM),
+  `bootListState` (the states of `tan probe boot-list`, `null` when nothing was read), `programs` (`name`,
+  `core` and `start` of the programs that are not for an M55) and `reason` (why `a32` is `unknown`).
+* `--dry-run` and a run without `--confirm` never touch the board. They only show the ranges.
+* No option passes these errors: `--confirm`, `ALP_FLASH_FORCE=1` and `--assume-he` do not.
+* Old entries count too. When only the last 16 bytes of the list are blank and the entries in front of them
+  are still there, the run stops. No option passes that yet: write a boot package without the A32 program.
+* The warning is left out only when the output of the load session proves that J-Link never reached the
+  board. A crash can lose the last lines, so in doubt the warning is given.
+* When the load fails after `loadbin`, or the program fails, the message of such an image also names a
+  program on the A32 cores as a possible cause.
+
+What tan does not see:
+
+* Memory that the program uses only by its address. The check knows the ELF file, and a buffer that has no
+  section there does not appear in it. Example: alp-sdk `examples/aen/aen-alp-rpc` keeps its RPMsg buffers
+  in SRAM0 at `0x02010000` through a devicetree node (`sram_ipc0`). Its image counts as "ITCM and DTCM
+  only", so tan loads it without a look at the boot list. Do not RAM-run such an image beside Linux.
+* A Linux that still runs but is no longer in the list, because the list was changed without a restart of
+  the board. Restart the board after you change the list.
+
+Memory of the M55-HP, or memory that the image shares with a program there, is treated like all other memory
+outside the ITCM and DTCM: it is in `ranges`, and the run stops when the list has a program for an A32 core.
+A program for the M55-HP in the list never stops a run.
 
 ### The load does not reset the target (tan-cli#1610)
 
@@ -1306,7 +1356,7 @@ the result. The other ways of `tan flash` still have their own and move over lat
 | | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
 | `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
 | | | a hang proven to be before the target | 2 | |
-| `read` | `read`, `dump`, both reads of `boot-list`, the core check, both sessions of `regs` that attach, the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
+| `read` | `read`, `dump`, both reads of `boot-list` (also before a RAM load outside the TCM), the core check, both sessions of `regs` that attach, the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
 | `ram-load` | the load of `flash --ram` | the same as `attach` | 3 or 2 | 900 s, or more for a longer `--wait` with `--watch` or a hold |
 | `reset` | the pulse of `tan reset` | never | 1 | 180 s and the length of the pulse |
 
