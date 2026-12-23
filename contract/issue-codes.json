@@ -2383,6 +2383,22 @@
       "note": "Added closing tan-cli#1721. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image, and the console read session then found the core in a fault exception: ICSR (0xE000ED04) VECTACTIVE, bits [8:0], is 3 to 7 (HardFault, MemManage, BusFault, UsageFault, SecureFault) in two reads 100 ms apart, without a halt; or it is 11 (SVCall) in both reads and the console text has a `ZEPHYR FATAL ERROR` or `ASSERTION FAIL` line (a kernel panic or a failed assert). The entry fails (status failed, exit 1) although the load was good: data.entries[].ram.loaded and .started are true, .coreAtConsoleRead has the exception, ICSR, CFSR and HFSR, and ramConsole keeps its text. CFSR and HFSR are sticky and the console text can be from an earlier program, so neither decides alone. Not raised without `--ram-console` (tan has no session after the start then), when the core could not be read, or when J-Link reset the board to connect. It is also raised when J-Link itself failed after both reads. A crash is reported before a RESULT FAIL line. A core that locked up or halted right after the start stays flash.ram-failed. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.ram-memory-used-by-a32",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram_memory.py",
+      "note": "Added by tan-cli#1699. EMISSION CONDITION: `tan flash --ram` was confirmed, the image uses memory outside the M55-HE's own ITCM and DTCM (LOAD segments at their run and load address, allocated sections such as .bss, noinit and NOLOAD buffers, the zephyr.bin span, the initial SP), and the boot list (ATOC) in the MRAM of the board has a program for an A32 core, normally Linux, whatever its start flag and also when the list is damaged. Nothing is loaded: the run ends after the two read sessions of the boot list. --confirm, ALP_FLASH_FORCE=1 and --assume-he do not pass it. data.entries[].ram.sharedMemory has ranges, a32 (`in-list`), bootListState, programs and reason. Never raised under --dry-run or without --confirm (a32 is `not-read` then), nor for an image in the ITCM and DTCM, which reads no boot list. A Linux that still runs but is no longer in the list is not detected. DISTINCT from flash.ram-a32-unknown, where the list does not tell. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-a32-unknown",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram_memory.py",
+      "note": "Added by tan-cli#1699. EMISSION CONDITION: `tan flash --ram` was confirmed, the image uses memory outside the M55-HE's own ITCM and DTCM, and tan cannot tell whether a program on the A32 cores uses the same memory: the boot list (ATOC) of the board reads as empty, is damaged, has an unknown format or could not be read and shows no A32 program, or it has a program whose core it does not name (core 0xF), or the alp-sdk metadata does not say where the list is. A WARNING: the image is loaded. data.entries[].ram.sharedMemory.a32 is `unknown`, .bootListState has the state (null when nothing was read) and .reason the details. When an A32 program is visible the run stops with flash.ram-memory-used-by-a32 instead. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.ram-console-empty",
       "status": "reserved",
       "severity": "warning",

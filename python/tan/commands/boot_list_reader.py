@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The two J-Link sessions that read the boot list (ATOC) of an E1M-AEN board, for `tan probe
+boot-list` (tan-cli#1696) and for `tan flash --ram` (tan-cli#1699). Each caller runs the
+sessions its own way (`ask`) and words its own refusals. `tan.core.boot_list_read` says what is
+read and why."""
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from tan.commands import flash_cmd as fc
+from tan.core import boot_list_read as br
+from tan.core import boot_list_report as report
+from tan.core import jlink_session as js
+from tan.core import probe_dump as pd
+from tan.core import probe_plan as pp
+from tan.core.atoc_region import AtocRegion
+from tan.core.atoc_table import AtocTable, parse_atoc
+from tan.core.flow_d_report import hex_addr
+from tan.core.som_schema_version import is_supported_som_schema_version
+from tan.core.system_manifest import SystemManifestError, load_yaml_document
+
+#: `ask(label, script, options=..., **job)` runs one read session (the fields of
+#: `jlink_runner.Job`) and gives its result. It raises when the session failed or another board
+#: answered.
+Ask = Callable[..., js.SessionResult]
+
+
+class NotRead(Exception):
+    """The sessions ended well, but there is no reliable list. The text is a full message."""
+
+
+def _not_read(why: str) -> NotRead:
+    return NotRead(f"The boot list could not be read: {why}. {report.CHECK_AND_REPEAT}")
+
+
+def som_preset(path: str) -> dict[str, Any] | None:
+    """The SoM metadata file, or `None` when tan cannot use it."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            root = load_yaml_document(fh.read())
+    except (OSError, UnicodeDecodeError, SystemManifestError):
+        return None
+    usable = isinstance(root, dict) and is_supported_som_schema_version(root.get("schema_version"))
+    return root if usable else None
+
+
+def read_boot_list(
+    ask: Ask, pre: Sequence[str], options: Sequence[str], region: AtocRegion
+) -> AtocTable:
+    """The decoded list, with the damage that its checksum does not cover (`report.judge`).
+    `options`: the J-Link options of a plain read. Raises `NotRead` and what `ask` raises."""
+    first = _first_trailer(ask, pre, options, region)
+    directory = tempfile.mkdtemp(prefix="tan-boot-list-")
+    try:
+        return _package(ask, pre, options, region, first, os.path.join(directory, "region.bin"))
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _first_trailer(
+    ask: Ask, pre: Sequence[str], options: Sequence[str], region: AtocRegion
+) -> bytes:
+    address, count = br.trailer_address(region), br.TRAILER_BYTES // 4
+    res = ask("trailer", pp.read_script(pre, address, count), options=options)
+    words = res.facts.words(address, count)
+    if words is None:
+        raise _not_read(f"J-Link could not read the memory at {hex_addr(address)}")
+    return br.trailer_bytes(words)
+
+
+def _package(
+    ask: Ask, pre: Sequence[str], options: Sequence[str], region: AtocRegion, first: bytes,
+    staged: str,
+) -> AtocTable:
+    """The second read, decoded. The trailer must be the same before, in and after it."""
+    address, length = br.read_range(first, region)
+    speed = int(options[options.index("-speed") + 1])
+    res = ask(
+        "bootList", br.list_script(pre, staged, region, address, length),
+        options=pd.dump_options(options),
+        timeout_s=pd.dump_timeout_s(length, speed, js.time_limit_s(js.Kind.READ)),
+        work_s=pd.dump_timeout_s(length, speed, 0.0),
+        prepare=lambda: fc._unlink(staged),  # never use what a crashed try left behind
+    )
+    try:
+        with open(staged, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        data = None
+    last = res.facts.words(br.trailer_address(region), br.TRAILER_BYTES // 4)
+    problem = pd.size_problem(length, None if data is None else len(data))
+    if problem or data is None or last is None or res.facts.memory_error or res.facts.core_error:
+        raise _not_read(problem or f"J-Link could not read the memory from {hex_addr(address)} on")
+    if not br.same_list(first, data, br.trailer_bytes(last)):
+        raise NotRead(report.CHANGED)
+    return report.judge(parse_atoc(data, address, region), data, address)

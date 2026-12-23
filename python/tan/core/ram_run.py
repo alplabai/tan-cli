@@ -181,10 +181,12 @@ _ITCM_GLOBAL = {"M55_HE": 0x58000000, "M55_HP": 0x50000000}
 @dataclass(frozen=True)
 class Apertures:
     """Where a core's code and data may live, with SIZES from the SoC metadata's
-    `sram_banks_kb` (never invented): `code` / `data` are `(base, size)` lists."""
+    `sram_banks_kb` (never invented): `code` / `data` are `(base, size)` lists. `tcm`: the part
+    of them that belongs to the core alone; SRAM0 is shared (tan-cli#1699)."""
 
     code: tuple[tuple[int, int], ...]
     data: tuple[tuple[int, int], ...]
+    tcm: tuple[tuple[int, int], ...] = ()
 
 
 def check_core(core_id: str, base: int) -> None:
@@ -232,10 +234,11 @@ def apertures_for(core_id: str, banks_kib: Sequence[tuple[str, float]]) -> Apert
         return None
     code = [(0x0, itcm), (_ITCM_GLOBAL[token], itcm)]
     data = [(0x20000000, dtcm)]
+    tcm = (*code, *data)
     if sram0 is not None:
         code.append((SRAM0_BASE, sram0))
         data.append((SRAM0_BASE, sram0))
-    return Apertures(tuple(code), tuple(data))
+    return Apertures(tuple(code), tuple(data), tcm)
 
 
 def _within(address: int, length: int, spans: Sequence[tuple[int, int]]) -> bool:

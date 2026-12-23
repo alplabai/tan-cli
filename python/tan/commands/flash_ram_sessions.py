@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The J-Link sessions of `tan flash --ram`: the board check (the SW-DP ID), the core check,
-the load and the console read, in that order (tan-cli#1693).
+for an image outside the TCM the two reads of the boot list (`flash_ram_memory`,
+tan-cli#1699), the load and the console read, in that order (tan-cli#1693).
 
 `tan.commands.jlink_runner` runs them, and its policy (`tan.core.jlink_session`) decides what
 is repeated. This module builds the jobs and puts what they show into the entry's `jlink`
@@ -43,7 +44,7 @@ from tan.core.ram_start import check_session
 from tan.envelope import Issue
 
 #: The sessions that write nothing on the target.
-_READ_ONLY = ("preflight", "coreCheck", "consoleRead")
+_READ_ONLY = ("preflight", "coreCheck", "trailer", "bootList", "consoleRead")
 #: tan-cli#1639: J-Link crashed in the last attempt of the board check.
 CODE_JLINK_CRASHED = "flash.jlink-crashed"
 
@@ -94,8 +95,8 @@ class RamSessions:
     _board_ok: bool = False
 
     def _run(self, label: str, job: jr.Job) -> js.SessionResult:
-        """Run `job` and report it as session `label` (`preflight`, `coreCheck`, `load` or
-        `consoleRead`)."""
+        """Run `job` and report it as session `label` (`preflight`, `coreCheck`, `trailer`,
+        `bootList`, `load` or `consoleRead`)."""
         res = self.runner.run(job)
         jlink = self.report["jlink"]
         for out in res.outputs:
@@ -238,6 +239,10 @@ class RamSessions:
     def check_core(self) -> js.SessionResult:
         """The read-only core check (`ram_run.core_check_script`)."""
         return self._run("coreCheck", self._read_job("coreCheck", core_check_script(self.pre)))
+
+    def read_memory(self, label: str, script: str, **job: Any) -> js.SessionResult:
+        """One read of `boot_list_reader`; `job`: fields of `jlink_runner.Job`."""
+        return self._run(label, replace(self._read_job(label, script), **job))
 
     def read_console(self, script: str, text_read: Callable[[str], bool]) -> js.SessionResult:
         """`text_read`: the output holds the whole console. With `-ExitOnError 1` J-Link can end

@@ -23,7 +23,9 @@ lives behind `tan flash`. A `run --ram` would re-expose a third copy of it.
    previous firmware left. tan writes MSP_S from the vector table and sets the PC from its
    reset handler (refused if that disagrees with the ELF entry). Any reset J-Link does in
    that session fails the run. So does a core halted inside an exception (IPSR not 0): no debugger
-   write clears one (alp-sdk#2422), so it needs `tan reset` first;
+   write clears one (alp-sdk#2422), so it needs `tan reset` first. An image that uses memory
+   outside the core's ITCM and DTCM is loaded only after a look at the board's boot list
+   (`tan.commands.flash_ram_memory`): a Linux on the A32 cores can use the same memory;
 3. with `--ram-console`, wait `--wait` seconds and read `ram_console_buf`
    (address and size from the ELF symbol, never hardcoded) in a second session
    through `mem8`, decode it and report it. The same session reads, without a halt, whether the
@@ -42,6 +44,7 @@ import time
 from typing import Any
 
 from tan.commands import flash_cmd as fc
+from tan.commands import flash_ram_memory
 from tan.commands import jlink_runner as jr
 from tan.core.flash_plan import (
     FlashPlanError,
@@ -87,6 +90,7 @@ from tan.core.ram_run import (
     preamble,
     read_script,
 )
+from tan.core.ram_shared_memory import SharedMemory, with_cause
 from tan.core.ram_start import CORE_WORDS, read_start
 from tan.core.ram_load_check import (
     describe_fallbacks,
@@ -376,6 +380,8 @@ def _run_ram_entry(
         )
     except RamRunError as err:
         return fail(str(err), err.code)
+    silicon = silicon_out[0] if silicon_out else None
+    shared = flash_ram_memory.plan(ctx, entry_id, silicon, elf_bytes, image, apertures)
 
     # ── J-Link: trusted binary, probe selection, parameters ──
     found = jr.find_jlink(ctx.jlink_path, ctx.project_dir)
@@ -413,7 +419,6 @@ def _run_ram_entry(
 
     try:
         staged = _stage_image(stack, bin_bytes)
-        silicon = silicon_out[0] if silicon_out else None
         pre = preamble(serial, speed, device, ap_addr=he_ap_for(silicon))
     except (OSError, FlashPlanError, RamRunError) as err:
         return fail(f"cannot prepare the RAM-run ({err})")
@@ -442,7 +447,7 @@ def _run_ram_entry(
         "initialSp": f"0x{image.initial_sp:08X}",
         "spNote": "from the vector table; written to MSP_S by tan before the start, no reset",
         "wait": ctx.ram_wait, "writesMram": False,
-        "holdSession": hold,
+        "holdSession": hold, "sharedMemory": shared.data(),
     }
     if watches:
         report["ram"]["watch"] = {
@@ -472,7 +477,8 @@ def _run_ram_entry(
     )
 
     if ctx.dry_run:
-        msg = f"{METHOD}[{entry_id}]: would run -- {summary}; no MRAM write; nothing spawned"
+        msg = (f"{METHOD}[{entry_id}]: would run -- {summary}; no MRAM write; nothing spawned"
+               f"{flash_ram_memory.preview(shared)}")
         lines.append(f"  {msg}")
         return 0, entry("ok", 0, msg, trcena_note=True, trcena_hold=hold, **warn_missing), lines
 
@@ -486,7 +492,7 @@ def _run_ram_entry(
         return fail(str(err))
     if not confirmed:
         msg = (
-            f"{METHOD}[{entry_id}]: would run -- {summary} -- NOT run: "
+            f"{METHOD}[{entry_id}]: would run -- {summary}{flash_ram_memory.preview(shared)} -- NOT run: "
             f"{confirm_gate_note('--confirm was not given')}. --ram halts the core and replaces the "
             "running image. It resets nothing: peripherals keep the previous firmware's state."
         )
@@ -507,10 +513,12 @@ def _run_ram_entry(
             "no wrong-board guard"
         )
     unarmed = expected is None
-    refusal = sessions.check_board() or _core_refusal(sessions, ctx.assume_he)
+    refusal = (sessions.check_board() or _core_refusal(sessions, ctx.assume_he)
+               or flash_ram_memory.check(sessions, ctx, shared))
     if refusal is None:
         started = time.monotonic()
-        refusal, transcript = _load(sessions, load, image, _load_limit_s(watches, watch_ms, hold_ms))
+        refusal, transcript = _load(
+            sessions, load, image, _load_limit_s(watches, watch_ms, hold_ms), shared)
         spawn_ms = int(round((time.monotonic() - started) * 1000))
     if refusal is not None:
         return fail(refusal.text, refusal.code, probe_refusal=refusal.probe)
@@ -526,7 +534,7 @@ def _run_ram_entry(
     notes = {"preflight_unarmed": unarmed, "reset_unconfirmed": bool(trouble), "trcena_note": True,
              "trcena_hold": hold, "ram_watch_incomplete": watch_note, **warn_missing}
     if (stopped := _stopped(sessions, console)) is not None:
-        return fail(stopped, **notes)
+        return fail(with_cause(shared, stopped), **notes)
     message = f"{METHOD}[{entry_id}]: {summary}; {after_start(report)}"
     if trouble:
         message += "; the core check reported halt/reset trouble (" + ", ".join(trouble) + ")"
@@ -539,12 +547,13 @@ def _run_ram_entry(
         # A watch or hold session has already run for the whole --wait window.
         refusal, note = read_console(sessions, console, 0.0 if watches or hold else ctx.ram_wait)
         if (crash := crash_refusal(report)) is not None:
-            return fail(crash.text, crash.code, **notes)
+            return fail(with_cause(shared, crash.text), crash.code, **notes)
         if refusal is not None:
             return fail(refusal.text, refusal.code, probe_refusal=refusal.probe)
         if ram_console["result"] == "fail" and ctx.ram_result_gate:
-            return fail("the image was loaded and ran, but its RAM console reported "
-                        f"`{ram_console['resultLine']}`", CODE_CONSOLE_RESULT_FAIL, **notes)
+            said = ("the image was loaded and ran, but its RAM console reported "
+                    f"`{ram_console['resultLine']}`")
+            return fail(with_cause(shared, said), CODE_CONSOLE_RESULT_FAIL, **notes)
         message += note
     lines.append(f"  ok: {message}")
     return 0, entry("ok", 0, message, **notes), lines
@@ -632,7 +641,7 @@ def _unconfirmed(verdict: str, bad: str | None, note: str, overridable: bool) ->
 
 
 def _load(
-    sessions: RamSessions, script: str, image: Any, limit_s: float
+    sessions: RamSessions, script: str, image: Any, limit_s: float, shared: SharedMemory
 ) -> tuple[Refusal | None, str]:
     """Load and start the image: `(why it failed or None, the output)`."""
     report = sessions.report
@@ -647,7 +656,9 @@ def _load(
         return Refusal(refusal.text + (f" On that probe: {state}." if state else ""),
                        probe=refusal.probe), text
     if not res.ok:
-        return Refusal(_load_failure(res, image) + retry_note(report, "load"), CODE_FAILED), text
+        why = _load_failure(res, image) + retry_note(report, "load")
+        # A failure with a named cause (the cable, a J-Link crash) is not the image's.
+        return Refusal(why if res.cause else with_cause(shared, why), CODE_FAILED), text
     # tan-cli#1497: from here the image IS on the board and was started,
     # whatever fails next; `model run --device` reads this to keep its provenance.
     report["ram"]["loaded"] = True

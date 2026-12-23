@@ -5080,8 +5080,8 @@ def _run(
                 issues.append(Issue("flash.setools-untrusted-source", "error", entry.message))
             elif entry.issue_code == "flash.write-sector-overlap":
                 issues.append(Issue("flash.write-sector-overlap", "error", entry.message))
-            elif (entry.issue_code or "").startswith(("flash.linux-mtd-", "flash.ram-program-")):
-                # tan-cli#1314, #1721: the literals live in `core.flash_linux_mtd` and `core.ram_fault`.
+            elif (entry.issue_code or "").startswith(("flash.linux-mtd-", "flash.ram-program-", "flash.ram-memory-")):
+                # tan-cli#1314, #1721, #1699: the literals live where the codes are made.
                 issues.append(Issue(entry.issue_code, "error", entry.message))
             elif entry.issue_code == "flash.readback-mismatch":
                 issues.append(Issue("flash.readback-mismatch", "error", entry.message))

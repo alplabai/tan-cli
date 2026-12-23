@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Does a `tan flash --ram` image use memory that a program on the A32 cores can be using?
+(tan-cli#1699). Pure: no IO.
+
+The M55-HE has its own ITCM and DTCM. Everything else is shared: Linux on the A32 cores keeps
+its memory in SRAM0 and SRAM1, and the M55 sees SRAM1 at an address that does not look like
+SRAM0's. So this module does not list the shared memory. Every byte that is not in the core's
+own TCM counts, and then the board's boot list says whether it starts an A32 program."""
+from __future__ import annotations
+
+import struct
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from tan.core.atoc_table import DAMAGED, EMPTY, OK, TYPE_DEVICE, UNKNOWN_FORMAT, AtocTable
+from tan.core.boot_list_report import start_of
+from tan.core.flow_d_report import hex_addr
+from tan.core.ram_run import Apertures, ElfImage, RamImage
+
+#: `[start, end)`
+Span = tuple[int, int]
+
+#: `ram.sharedMemory.a32`
+IN_LIST = "in-list"
+NOT_IN_LIST = "not-in-list"
+UNKNOWN = "unknown"
+#: the image needs no check, or the run stopped before it (`--dry-run`, no `--confirm`)
+NOT_READ = "not-read"
+
+_M55 = ("M55_HE", "M55_HP")
+_SHF_ALLOC, _SHF_TLS = 0x2, 0x400
+_SHT_NOBITS = 8
+#: Ranges that a message names; the JSON has all.
+_NAMED = 3
+
+
+def allocated_sections(elf: bytes) -> list[Span]:
+    """The memory of every section that has some, `.bss`, `noinit`, stacks and NOLOAD buffers
+    included. `elf` has passed `ram_run.parse_elf`."""
+    offset, = struct.unpack_from("<I", elf, 32)
+    size, count = struct.unpack_from("<HH", elf, 46)
+    found = []
+    for i in range(count if offset else 0):
+        _name, kind, flags, address, _at, length = struct.unpack_from("<6I", elf, offset + i * size)
+        # `.tbss` only describes a template: it takes no memory at its address.
+        template = kind == _SHT_NOBITS and flags & _SHF_TLS
+        if flags & _SHF_ALLOC and length and not template:
+            found.append((address, address + length))
+    return found
+
+
+def used_memory(elf: ElfImage, data: bytes, image: RamImage) -> list[Span]:
+    """Everything that the load writes or the program is linked to use. `data`: the ELF file."""
+    run = [(s.vaddr, s.vaddr + s.memsz) for s in elf.segments if s.memsz]
+    load = [(s.paddr, s.paddr + s.filesz) for s in elf.segments if s.filesz]
+    # The stack grows down, so the first word is below the initial SP.
+    stack = (max(image.initial_sp - 4, 0), image.initial_sp)
+    return [*run, *load, *allocated_sections(data), (image.base, image.base + image.size), stack]
+
+
+def outside(used: Iterable[Span], own: Sequence[Span]) -> tuple[Span, ...]:
+    """The parts of `used` that are not in `own`, sorted and joined."""
+    parts = list(used)
+    for low, high in own:
+        cut = []
+        for start, end in parts:
+            cut += [(start, min(end, low)), (max(start, high), end)]
+        parts = [(start, end) for start, end in cut if start < end]
+    joined: list[Span] = []
+    for start, end in sorted(parts):
+        if joined and start <= joined[-1][1]:
+            joined[-1] = (joined[-1][0], max(joined[-1][1], end))
+        else:
+            joined.append((start, end))
+    return tuple(joined)
+
+
+@dataclass(frozen=True)
+class SharedMemory:
+    """`ram.sharedMemory`: the memory outside the core's TCM that the image uses, and what the
+    boot list says about it. `programs`: those that are not proven to be for an M55. `reason`:
+    why `a32` is `unknown`, for a sentence after "because"; `detail`: the same, more exact."""
+
+    ranges: tuple[Span, ...]
+    a32: str = NOT_READ
+    state: str | None = None
+    programs: tuple[dict[str, Any], ...] = ()
+    reason: str | None = None
+    detail: str | None = None
+    #: `[start, end)` of SRAM0, for its name in a message
+    sram0: Span | None = None
+
+    def data(self) -> dict[str, Any]:
+        """Every key is always there."""
+        return {
+            "ranges": [{"address": hex_addr(low), "size": high - low} for low, high in self.ranges],
+            "a32": self.a32,
+            "bootListState": self.state,
+            "programs": list(self.programs),
+            "reason": self.detail or self.reason,
+        }
+
+    def words(self) -> str:
+        """`memory outside the core's own ITCM and DTCM (SRAM0 0x02010000-0x0208FFFF)`."""
+        named = []
+        for low, high in self.ranges[:_NAMED]:
+            in_sram0 = self.sram0 and self.sram0[0] <= low and high <= self.sram0[1]
+            named.append(f"{'SRAM0 ' if in_sram0 else ''}{hex_addr(low)}-{hex_addr(high - 1)}")
+        more = len(self.ranges) - _NAMED
+        rest = f" and {more} more" if more > 0 else ""
+        return f"memory outside the core's own ITCM and DTCM ({', '.join(named)}{rest})"
+
+
+def shared_memory(
+    elf: ElfImage, data: bytes, image: RamImage, apertures: Apertures, dtcm_global: int | None
+) -> SharedMemory:
+    """What the image uses besides its TCM. `dtcm_global`: the address of the core's DTCM for
+    the other bus masters, `None` when the metadata has none (then it counts as shared)."""
+    own = [(base, base + size) for base, size in apertures.tcm]
+    if dtcm_global is not None:
+        own.append((dtcm_global, dtcm_global + apertures.data[0][1]))
+    sram0 = next(((b, b + n) for b, n in apertures.data if (b, n) not in apertures.tcm), None)
+    return SharedMemory(outside(used_memory(elf, data, image), own), sram0=sram0)
+
+
+_WHY = {
+    EMPTY: "the boot list of the board reads as empty, and a failed read can look the same",
+    DAMAGED: "the boot list of the board is damaged",
+    UNKNOWN_FORMAT: "the boot list of the board has a format that tan does not know",
+}
+NOT_READABLE = "the boot list of the board could not be read"
+
+
+def judge_list(shared: SharedMemory, table: AtocTable) -> SharedMemory:
+    """`shared` with the answer of the boot list. An A32 program counts whatever its start flag
+    says, because another program, such as a boot loader, can start it, and also in a list with
+    damage. A core that the list does not name (0xF, which `app-gen-toc` also writes for the
+    A32_2 and A32_3) is `unknown`, never "no A32"."""
+    others = [e for e in table.entries if e.type != TYPE_DEVICE and e.core not in _M55]
+    programs = tuple({"name": e.name, "core": e.core, "start": start_of(e)} for e in others)
+    found = replace(shared, state=table.state, programs=programs)
+    if any(e.core is not None for e in others):
+        return replace(found, a32=IN_LIST)
+    if table.state != OK:
+        return unknown(found, _WHY.get(table.state, NOT_READABLE), table.reason, table.state)
+    if others:
+        names = ", ".join(e.name for e in others)
+        return unknown(found, f"the boot list of the board does not say which core runs {names}",
+                       state=table.state)
+    return replace(found, a32=NOT_IN_LIST)
+
+
+def unknown(
+    shared: SharedMemory, reason: str, detail: str | None = None, state: str | None = None
+) -> SharedMemory:
+    return replace(shared, a32=UNKNOWN, reason=reason, detail=detail or None, state=state)
+
+
+def stop_words(shared: SharedMemory) -> str:
+    names = [p["name"] for p in shared.programs if p["core"] is not None]
+    one = len(names) == 1
+    what = "the A32 program" if one else "the A32 programs"
+    return (f"Nothing was loaded: this image uses {shared.words()}, where {what} in the boot list of "
+            f"this board ({', '.join(names)}, normally Linux) can keep data. Build the image "
+            f"for ITCM and DTCM only, or flash a boot package without {'that program' if one else 'those programs'}, "
+            "restart the board and try again.")
+
+
+def unknown_words(shared: SharedMemory) -> str:
+    return (f"This image uses {shared.words()}, and tan cannot tell whether a program on the A32 cores, "
+            f"normally Linux, uses it too, because {shared.reason}. If this board can run Linux, do "
+            "not trust this run: restart the board and build the image for ITCM and DTCM only.")
+
+
+def with_cause(shared: SharedMemory, text: str) -> str:
+    """`text` of a run that failed after the image was written, with the A32 as a possible cause
+    when the image uses shared memory. Also when the list names no A32 program: a Linux that was
+    started before the list changed still runs."""
+    if not shared.ranges:
+        return text
+    return (f"{text.rstrip().removesuffix('.')}. The image also uses {shared.words()}, so a program that "
+            "runs on the A32 cores, for example Linux, is a possible cause.")

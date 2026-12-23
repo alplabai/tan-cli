@@ -182,6 +182,13 @@ after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
 
+An image that needs memory outside the core's own ITCM and DTCM, for example a `.bss` in SRAM0, can
+overwrite the memory of a Linux that runs on the A32 cores. For such an image tan reads the boot list
+of the board before the load. When the list has a program for an A32 core, nothing is loaded and the
+run fails with `flash.ram-memory-used-by-a32`. When the list does not tell, tan loads the image and
+warns with `flash.ram-a32-unknown`. `ram.sharedMemory` has the details; see "Memory that Linux can
+use" in [`docs/setools.md`](setools.md).
+
 With `--ram-console`, the console's verdict is reported as `ramConsole.result` (`pass`,
 `fail` or `null`, with the deciding line in `ramConsole.resultLine`). A verdict line
 starts with `RESULT PASS` or `RESULT FAIL`, optionally after one `[tag]` and one
@@ -212,7 +219,8 @@ console unless `diagnostics.console: ram` is set; when the build's `.config` has
 `CONFIG_UART_CONSOLE=y`, the warning names that setting.
 
 A `--ram` run has up to four J-Link sessions: the DPIDR preflight, the core check, the load
-and, with `--ram-console`, the console read. They follow the rules of `tan probe` and
+and, with `--ram-console`, the console read. For an image outside the ITCM and DTCM two short reads of
+the boot list come before the load. They follow the rules of `tan probe` and
 `tan reset` (see "Retries, time limits and `data.connection`" in
 [`docs/setools.md`](setools.md)):
 
@@ -237,7 +245,7 @@ and, with `--ram-console`, the console read. They follow the rules of `tan probe
   without them tan cannot tell which board was loaded.
 
 `data.connection` has the cause of a failure and every attempt. Its session names are `preflight`,
-`coreCheck`, `ram-load` and `read`. `ram.coreCheck.attempts[]` reports every core check (rc,
+`coreCheck`, `trailer` and `bootList` (the boot list), `ram-load` and `read`. `ram.coreCheck.attempts[]` reports every core check (rc,
 verdict, access port, session error, crash stage). `jlink.wrapperInUse` says that
 `TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE` is set; tan makes the same retries with or without such a
 wrapper (`jlink.crashRetriesBy: tan`).
