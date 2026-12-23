@@ -433,6 +433,20 @@ def test_a_board_without_an_id_after_an_open_flash(tmp_path, monkeypatch, text, 
         + NO_REPAIR.partition(". ")[2].format(record.path))
 
 
+@pytest.mark.parametrize("earlier", [True, False])
+def test_a_probe_that_is_not_found_after_an_open_flash(tmp_path, monkeypatch, earlier):
+    _save(b"\x11", 1) if earlier else None
+    _seen, out = _sessions(tmp_path, monkeypatch, flash_args=ARMED, real_preflight=True, id_check=(
+        flash_cmd._Outcome(success=False, returncode=1, stdout=(
+            "J-Link>connect\nNo emulators connected\n" + DONE))))
+    keep = "An earlier flash of this board may be incomplete; keep it switched on. "
+    assert out[0] == 1 and _message(out) == (
+        f"alif_mram_jlink[m55_hp]: {keep if earlier else ''}Nothing was written for this entry: "
+        "J-Link could not connect to the probe, so tan could not read the ID of the chip. Wait a "
+        "few seconds and run the same command again; if that does not help, check the USB cable of "
+        "the probe and choose the probe with --probe-serial, or on Linux with --probe-usb-path.")
+
+
 def test_a_record_of_another_chip_is_not_of_this_board(tmp_path, monkeypatch):
     other = backup.set_write_good(_save(b"\x11", 1, probe=C_SERIAL, chip="0x4C013477"), True)
     same = _save(b"\x22", 2, chip="0x0BE12477")

@@ -102,6 +102,8 @@ def check_id(
     if earlier and refusal in (messages.ID_UNREAD["target"], messages.ID_UNREAD[None]):
         text = head + messages.id_unread_after_open(
             words, refusal == messages.ID_UNREAD[None], earlier)
+    elif earlier and refusal == messages.ID_UNREAD["probe"]:
+        text = head + messages.probe_unread_after_open(words)
     if done:
         return text
     return (

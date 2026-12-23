@@ -3,17 +3,22 @@
 was not started. The harness is that of `test_flash_sector_guard.py`."""
 from __future__ import annotations
 
+import signal
+
 import pytest
 
 from tan.core import flow_d_running as running
-from tan.core.flow_d_messages import FLOW_D, RAW, START_RAW, data_is_there
-from tan.core.flow_d_power_advice import may_advise, without_advice
+from tan.core.flow_d_messages import (
+    FLOW_D, RAW, START_RAW, data_is_there, not_started, previous_program_runs,
+)
+from tan.core.flow_d_power_advice import check, may_advise, without_advice
 from tests.commands.test_flash_sector_guard import JLink, _codes, _flash, _issue, _kind, _message
 from tests.commands.test_flash_write_guard import _two_slices
 
 SECOND = "80010000"  # `m55_hp`; the first entry is `m55_he` at 0x80200000
 STILL = "The new program is in the flash, but the previous program is still running."
-OTHERS_FIRST = "First do what the other messages of this run say."
+LATER = "When a later flash has ended without an error, switch the board's power off and on."
+OTHERS_FIRST = f"First do what the other messages of this run say. {LATER}"
 
 
 @pytest.fixture
@@ -45,8 +50,9 @@ def _texts(value):
 
 
 def _advice(out):
-    """Every text of the run that speaks about the power."""
-    return [t for t in _texts(out[1]) + [i.message for i in out[2]] + out[3]
+    """Every text of the run that speaks about the power, but not only after a later flash."""
+    texts = _texts(out[1]) + [i.message for i in out[2]] + out[3]
+    return [t for t in (t.replace(LATER, "") for t in texts)
             if "power off and on" in t or "power-cycle the" in t]
 
 
@@ -126,20 +132,52 @@ def test_complete_data_after_a_failed_session(tmp_path, monkeypatch, second_fail
         assert there.startswith("Next step: switch the board's power off and on to start the new")
 
 
+def test_a_ctrl_c_that_skips_the_second_entry(tmp_path, monkeypatch, old_program_runs):
+    """The next run flashes only the second one, so this message must name the later step."""
+    def press(_n, script, _board):
+        if "loadbin" in script:
+            signal.raise_signal(signal.SIGINT)
+
+    old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        _f, out = _run(tmp_path, monkeypatch, before=press)
+    finally:
+        signal.signal(signal.SIGINT, old)
+    assert _statuses(out) == ["ok", "skipped"] and _advice(out) == []
+    assert _issue(out, "flash.previous-program-running").message == (
+        f"m55_he: {STILL} {OTHERS_FIRST}")
+
+
 def test_the_rule():
-    ok, failed, skipped = ({"status": s} for s in ("ok", "failed", "skipped"))
+    ok, failed = {"status": "ok"}, {"status": "failed"}
+    helper = {"status": "skipped", "message": "flash_policy: never"}
+    skipped = {"status": "skipped", "message": not_started("m55_hp", "m55_he", "ctrl-c")}
     complete = {"status": "failed", "jlink": {"failedWrite": {"state": "matches"}}}
-    assert may_advise([ok, complete], [], False)
-    assert may_advise([ok, skipped], [], False)  # a helper MCU that `tan flash` never writes
-    assert may_advise([ok], [], True)  # Ctrl-C in the last entry
-    assert not may_advise([ok, failed], [], False)
-    assert not may_advise([ok, skipped], [("m55_he", "no-halt")], False)
-    assert not may_advise([ok, skipped], [], True)
+    assert may_advise([ok, complete], []) and may_advise([ok], [])
+    # `tan flash` never writes this helper MCU, whatever else stopped the run.
+    assert may_advise([ok, helper], []) and may_advise([ok, helper], [("m55_he", "no-halt")])
+    assert not may_advise([ok, failed], [])
+    assert not may_advise([ok, helper, skipped], [])
     # The check of a good write has no end, so J-Link may still run.
-    assert not may_advise([ok, ok], [("m55_hp", "check")], False)
+    assert not may_advise([ok, ok], [("m55_hp", "check")])
+
+
+def test_texts_in_lists_change_too():
+    said = data_is_there(FLOW_D)
+    entries = [{"status": "failed", "message": said, "jlink": {"notes": [said, 1, {"a": [said]}]}}]
+    check(entries, [], [], [])
+    new = without_advice(said)
+    assert new != said and entries[0]["jlink"]["notes"] == [new, 1, {"a": [new]}]
 
 
 def test_raw_texts():
     assert without_advice(data_is_there(RAW)).endswith(f"new data. {OTHERS_FIRST}")
     assert without_advice(data_is_there(FLOW_D)) == without_advice(data_is_there(RAW))
     assert without_advice(f"was halted; {START_RAW}") == "was halted"
+
+
+@pytest.mark.parametrize("compared", [True, False])
+def test_the_later_power_cycle_is_named_only_beside_a_failure(compared):
+    alone = previous_program_runs(compared)
+    assert LATER not in alone and without_advice(alone).endswith(OTHERS_FIRST)
+    assert ("did not compare" in without_advice(alone)) is not compared

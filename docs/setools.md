@@ -391,8 +391,9 @@ have been written, and its own message says so. For `--raw`, tan says "No --raw 
 If an earlier flash was interrupted, a reset or a power cycle can leave the board unable to start. So
 when there is saved data of a flash that did not end well, a refusal because the core did not halt or
 no chip ID was read starts with "An earlier flash of this board may be incomplete; keep it switched
-on." and does not advise `tan reset`. When one entry of a run failed or was not started, tan gives no
-advice to switch the power off and on for the others either.
+on." and does not advise `tan reset`. When one entry of a run failed or was not started, tan does not
+advise to switch the power off and on for the others now, but only after a later flash without an
+error.
 
 #### Known limits
 
@@ -476,7 +477,8 @@ the program's memory. `jlink.runningProgram` has the result:
 - `other`: VTOR or all PC samples belong to another program. The write is still good and the exit code stays 0, `jlink.reset` is
   `unconfirmed`, and the warning `flash.previous-program-running` says: "The new program is in the flash, but the previous program is
   still running. Switch the board's power off and on to start the new one." When tan could not compare the new program with the
-  chip, or another entry of the run failed or was not started, it gives no such advice.
+  chip, it gives no such advice. When another entry of the run failed or was not started, it advises it only for after a later
+  flash without an error.
 - `unknown`: no ELF, no answer, a sleeping program that moved its vector table to RAM, MCUboot itself as the new program (it
   starts another one), or evidence that does not agree.
 

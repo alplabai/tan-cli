@@ -5242,7 +5242,7 @@ def _run(
     exit_code = ExitCode.RUNTIME_FAILURE if failed > 0 else ExitCode.SUCCESS
     if co_rows:
         entries = [row for i, e in enumerate(entries) for row in [e, *co_rows.get(i, ())]]
-    power_advice.check(entries, text_lines, issues, ctx.stopped_by, bool(ctx.ctrl_c_in))
+    power_advice.check(entries, text_lines, issues, ctx.stopped_by)
     data = _data(build_root, entries)
     data.update(run_data)
     return exit_code, data, issues, text_lines, sdk

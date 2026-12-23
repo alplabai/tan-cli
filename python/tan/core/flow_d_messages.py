@@ -147,6 +147,10 @@ def id_unread_after_open(words: Wording, answered: bool, folder: str) -> str:
         f"connected, and run the same command again. {_fails_too(folder)}")
 
 
+def probe_unread_after_open(words: Wording) -> str:
+    return f"{_MAY_BE_INCOMPLETE} {words.nothing}: {ID_UNREAD['probe']}"
+
+
 def halt_refused(
     words: Wording, transcript: str | None, what: str = "The core did not halt",
     earlier: str | None = None,
@@ -228,11 +232,15 @@ def write_interrupted(folder: str | None) -> str:
 
 #: Instead of the advice of a power cycle, when another entry of the run failed.
 _OTHERS_FIRST = "First do what the other messages of this run say."
+#: The next run may flash only the entry that failed, so this one must name the later step.
+_THEN_POWER_CYCLE = (
+    f"{_OTHERS_FIRST} When a later flash has ended without an error, switch the board's power off "
+    "and on.")
 
 
 def next_step(words: Wording, alone: bool = True) -> str:
     """`alone`: no other entry of the run failed (`flow_d_power_advice`)."""
-    return f"Next step: {words.start}." if alone else _OTHERS_FIRST
+    return f"Next step: {words.start}." if alone else _THEN_POWER_CYCLE
 
 
 def data_is_there(words: Wording) -> str:
@@ -278,8 +286,10 @@ def previous_program_runs(compared: bool, alone: bool = True) -> str:
     failed. Without both, a power cycle can do harm."""
     if not compared:
         return ("The previous program is still running, and tan did not compare the new one with "
-                f"the chip. {_OTHERS_FIRST}")
-    step = "Switch the board's power off and on to start the new one." if alone else _OTHERS_FIRST
+                f"the chip. {_OTHERS_FIRST if alone else _THEN_POWER_CYCLE}")
+    step = (
+        "Switch the board's power off and on to start the new one." if alone else
+        _THEN_POWER_CYCLE)
     return f"{OTHER_RUNS[0].upper()}{OTHER_RUNS[1:]}. {step}"
 
 
@@ -550,9 +560,13 @@ def keeps_old_data(ranges: Sequence[str]) -> str:
         "them")
 
 
+#: In every message of `not_started`, and in no other one.
+NOT_STARTED = ": not started, nothing was written for it, because "
+
+
 def not_started(entry_id: str, after: str, why: str) -> str:
     """An entry after one that stopped the run."""
-    head = f"{entry_id}: not started, nothing was written for it, because "
+    head = f"{entry_id}{NOT_STARTED}"
     if why == STOP_CHECK:
         return (
             f"{head}J-Link may still be running after the check of {after}. J-Link reported a "

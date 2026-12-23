@@ -20,15 +20,18 @@ def _failed(entry: Mapping[str, Any]) -> bool:
     return entry["status"] == "failed" and failed_write.get("state") != "matches"
 
 
+def _not_started(entry: Mapping[str, Any]) -> bool:
+    """Only an entry of `messages.not_started`. Another `skipped` one is never written by
+    `tan flash`, for example a helper MCU."""
+    return entry["status"] == "skipped" and messages.NOT_STARTED in entry["message"]
+
+
 def may_advise(
-    entries: Sequence[Mapping[str, Any]], stopped_by: Sequence[tuple[str, str]], ctrl_c: bool,
+    entries: Sequence[Mapping[str, Any]], stopped_by: Sequence[tuple[str, str]],
 ) -> bool:
-    """`stopped_by`, `ctrl_c`: why no further entry was started. Without them, an entry that is
-    `skipped` is one that `tan flash` never writes, for example a helper MCU."""
     if any(why in (messages.STOP_JLINK, messages.STOP_CHECK) for _entry, why in stopped_by):
         return False  # J-Link may still run
-    not_started = bool(stopped_by or ctrl_c) and any(e["status"] == "skipped" for e in entries)
-    return not not_started and not any(_failed(entry) for entry in entries)
+    return not any(_failed(entry) or _not_started(entry) for entry in entries)
 
 
 def without_advice(text: str) -> str:
@@ -36,23 +39,27 @@ def without_advice(text: str) -> str:
         text = text.replace(messages.next_step(words), messages.next_step(words, False))
     for start in (messages.POWER_CYCLE, messages.START_RAW):
         text = text.replace(f"; {start}", "")
-    return text.replace(
-        messages.previous_program_runs(True), messages.previous_program_runs(True, False)
-    ).replace(OR_POWER_CYCLE, "")
+    for compared in (True, False):
+        text = text.replace(
+            messages.previous_program_runs(compared),
+            messages.previous_program_runs(compared, False))
+    return text.replace(OR_POWER_CYCLE, "")
 
 
 def _in(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _in(v) for key, v in value.items()}
+    if isinstance(value, list):
+        return [_in(v) for v in value]
     return without_advice(value) if isinstance(value, str) else value
 
 
 def check(
     entries: list[dict[str, Any]], lines: list[str], issues: list[Issue],
-    stopped_by: Sequence[tuple[str, str]], ctrl_c: bool,
+    stopped_by: Sequence[tuple[str, str]],
 ) -> None:
     """Change the texts of a run in place."""
-    if may_advise(entries, stopped_by, ctrl_c):
+    if may_advise(entries, stopped_by):
         return
     entries[:] = [_in(entry) for entry in entries]
     lines[:] = [without_advice(line) for line in lines]
