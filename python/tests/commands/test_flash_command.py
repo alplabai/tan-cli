@@ -2937,7 +2937,7 @@ def test_flow_d_script_writes_both_blobs_verifies_and_pin_resets():
     # loader -- the three values a bench log needs to reproduce the burn.
     assert plan.ok_message == (
         "alif_mram_jlink[m55_he]: app -> 0x80010000, signed ATOC -> 0x8057F5B0 "
-        "via J-Link (PART_PROFILE); cache-verified and PIN-reset"
+        "via J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; PIN-reset"
     )
 
 
@@ -3025,7 +3025,7 @@ def test_flow_d_default_shape_omits_the_app_blob_when_slot0_load_address_is_abse
     assert not any("zephyr.bin" in line for line in lines)
     assert plan.ok_message == (
         "alif_mram_jlink[m55_he]: signed ATOC (app embedded) -> 0x8057F5B0 "
-        "via J-Link (PART_PROFILE); cache-verified and PIN-reset"
+        "via J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; PIN-reset"
     )
 
 
@@ -5814,7 +5814,7 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
     actually proves); it is the `PIN-reset` HALF of the static `ok_message`
     that overstates -- the identical string used to report both cases alike.
     Fails against the pre-fix source (measured: the entry message ends
-    `cache-verified and PIN-reset` here too, indistinguishable from a run whose
+    `J-Link compared the data with its own copy, not with the chip; PIN-reset` here too, indistinguishable from a run whose
     reset actually landed)."""
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
     transcript = (
@@ -5841,8 +5841,8 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
     message = data["entries"][0]["message"]
-    assert "verified" in message, message
-    assert "cache-verified and PIN-reset" not in message, message
+    assert "not with the chip" in message and message.endswith("to check the chip itself"), message
+    assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" not in message, message
     assert "could not reach the core afterwards" in message, message
 
 
@@ -5869,7 +5869,7 @@ def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_t
 
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
-    assert "cache-verified and PIN-reset" in data["entries"][0]["message"], data
+    assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" in data["entries"][0]["message"], data
 
 
 @pytest.mark.skipif(
@@ -5891,7 +5891,7 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
     directly, so this test spawns a REAL fake `JLinkExe` -- a tiny POSIX
     shell script that prints the same busy-resident transcript -- instead.
     Fails against the pre-fix source (measured: the entry message ends
-    `cache-verified and PIN-reset` here too, in text mode, same as JSON mode
+    `J-Link compared the data with its own copy, not with the chip; PIN-reset` here too, in text mode, same as JSON mode
     before that fix landed)."""
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
     jlink_path = _jlink_stub_path(work / "faketools")
@@ -5919,8 +5919,8 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
     message = data["entries"][0]["message"]
-    assert "verified" in message, message
-    assert "cache-verified and PIN-reset" not in message, message
+    assert "not with the chip" in message and message.endswith("to check the chip itself"), message
+    assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" not in message, message
     assert "could not reach the core afterwards" in message, message
 
 
@@ -5928,14 +5928,14 @@ def test_flow_d_reset_qualified_message_is_a_pure_substring_swap():
     """The helper itself, in isolation: the one tail `plan_alif_mram_jlink`
     always appends is swapped for the honest one, and nothing else about the
     message moves."""
-    base = "alif_mram_jlink[m55_he]: signed ATOC (app embedded) -> 0x8057F5B0 via J-Link (PART_PROFILE); cache-verified and PIN-reset"
+    base = "alif_mram_jlink[m55_he]: signed ATOC (app embedded) -> 0x8057F5B0 via J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; PIN-reset"
     outcome = flash_cmd._Outcome(
         success=True, stdout="****** Error: Failed to halt CPU\n", captured=True
     )
     qualified = flash_cmd._flow_d_reset_qualified_message(base, outcome)
     assert qualified == (
         "alif_mram_jlink[m55_he]: signed ATOC (app embedded) -> 0x8057F5B0 via "
-        "J-Link (PART_PROFILE); cache-verified; J-Link sent the pin reset but could not reach "
+        "J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; J-Link sent the pin reset but could not reach "
         "the core afterwards; this is usual on this module"
     )
 
@@ -5943,16 +5943,16 @@ def test_flow_d_reset_qualified_message_is_a_pure_substring_swap():
 def test_flow_d_reset_qualified_message_matches_cpu_is_not_halted_too():
     """The second marker: JLinkExe's OWN post-reset `g`/status line, not only
     the mid-transcript error banner -- either one alone is enough."""
-    base = "alif_mram_jlink[m55_he]: app -> 0x80010000, signed ATOC -> 0x8057F5B0 via J-Link (PART_PROFILE); cache-verified and PIN-reset"
+    base = "alif_mram_jlink[m55_he]: app -> 0x80010000, signed ATOC -> 0x8057F5B0 via J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; PIN-reset"
     outcome = flash_cmd._Outcome(success=True, stdout="", stderr="CPU is not halted\n", captured=True)
     qualified = flash_cmd._flow_d_reset_qualified_message(base, outcome)
     assert "CPU is not halted" not in qualified
     assert "J-Link sent the pin reset but could not reach the core afterwards" in qualified
-    assert "and PIN-reset" not in qualified
+    assert "; PIN-reset" not in qualified
 
 
 def test_flow_d_reset_qualified_message_untouched_without_the_reset_tail():
-    """A message that never carried `cache-verified and PIN-reset` in the first
+    """A message that never carried `J-Link compared the data with its own copy, not with the chip; PIN-reset` in the first
     place (any other backend's `ok_message`) passes through unchanged,
     regardless of what the transcript says -- the substring guard, not a
     method check, is what scopes this."""
@@ -6244,7 +6244,7 @@ def test_the_pty_transcript_still_feeds_the_flow_d_qualification(tmp_path):
     from tan.commands.flash_cmd import _Outcome, _flow_d_reset_qualified_message
 
     qualified = _flow_d_reset_qualified_message(
-        "alif_mram_jlink[m55-he]: written; cache-verified and PIN-reset",
+        "alif_mram_jlink[m55-he]: written; J-Link compared the data with its own copy, not with the chip; PIN-reset",
         _Outcome(success=True, stdout=transcript),
     )
     assert qualified.endswith("; this is usual on this module"), qualified
@@ -6433,10 +6433,10 @@ def test_flow_d_still_reads_its_markers_positionlessly(tmp_path):
         success=True, stdout=_LOAD_THEN_RESET_FAILURE_TRANSCRIPT, captured=True
     )
     qualified = _flow_d_reset_qualified_message(
-        "alif_mram_jlink[m55-he]: AE822 MRAM written; cache-verified and PIN-reset", outcome
+        "alif_mram_jlink[m55-he]: AE822 MRAM written; J-Link compared the data with its own copy, not with the chip; PIN-reset", outcome
     )
     assert qualified.endswith(
-        "; cache-verified; J-Link sent the pin reset but could not reach the core afterwards; "
+        "; J-Link compared the data with its own copy, not with the chip; J-Link sent the pin reset but could not reach the core afterwards; "
         "this is usual on this module")
 
 

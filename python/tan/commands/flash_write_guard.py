@@ -3,7 +3,8 @@
 the halt check before it, and the read-back that says what a failed write left behind.
 
 `ctx.stopped_by` lists `(entry, reason)` for every entry after which `_run` starts no other:
-its J-Link may still run, or the board may hold an incomplete program."""
+its J-Link may still run, the board may hold an incomplete program, or the core did not halt
+(the next entry would reset the same board, perhaps after an interrupted flash)."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -48,17 +49,25 @@ def _start_error(outcome: Any) -> str:
 
 def check_id(
     inputs: FlashInputs, ctx: Any, guard: Any, jlink_exe: str | None, facts: dict[str, Any],
+    report: dict[str, Any],
 ) -> str | None:
     """The wrong-board check, which halts nothing. A session without a proven end is refused even
-    if it read the right ID."""
+    if it read the right ID. `jlink.idCheck` names the transcript of the session."""
     entry_id, spawned = inputs.core_id, []
     refusal = fc._flow_d_preflight(
         inputs, ctx.venv_bin, ctx.workspace, probe_guard=guard, facts=facts, jlink_exe=jlink_exe,
         outcome_out=spawned)
-    if all([ended(outcome, ctx, entry_id) for outcome in spawned]):
+    if not spawned:  # not armed, or refused before J-Link started
         return refusal
-    if refusal is None or spawned[-1].timed_out:
-        text = messages.check_unfinished("chip ID check", entry_id, None)
+    outcome = spawned[-1]
+    script, _expected = fc.flow_d_preflight_script(inputs, fc.FLOW_D_METHOD) or ("", "")
+    log = fc._save_session_log(ctx, entry_id, "id-check", script, outcome)
+    done = ended(outcome, ctx, entry_id)
+    report.setdefault("jlink", {})["idCheck"] = {"ended": done, **log}
+    if done:
+        return refusal
+    if refusal is None or outcome.timed_out:
+        text = messages.check_unfinished("chip ID check", entry_id, log.get("transcriptPath"))
         return f"{fc.FLOW_D_METHOD}: {text}"
     return (
         f"{refusal} J-Link may still be running: do not start another flash until "
@@ -95,11 +104,13 @@ def check_halt(
     elif not _end(outcome).started:
         why = f"J-Link did not start: {_start_error(outcome)}"
         message = messages.jlink_not_started(_start_error(outcome))
-    elif why is None:
-        why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
-        message = messages.halt_refused(entry_id, path, "The halt check failed")
     else:
-        message = messages.halt_refused(entry_id, path)
+        ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
+        what = "The core did not halt"
+        if why is None:
+            what = "The halt check failed"
+            why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
+        message = messages.halt_refused(entry_id, path, what)
     block["haltCheck"].update(reason=why, transcriptTail=transcript_tail(text))
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     return message
@@ -128,6 +139,7 @@ def explain_failure(
         if not _end(outcome).started:
             return messages.jlink_not_started(_start_error(outcome))
         if verdict.halt_failed:
+            ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
             return messages.halt_refused(entry_id, log)
         return messages.nothing_written(log)
     if verdict.may_run:

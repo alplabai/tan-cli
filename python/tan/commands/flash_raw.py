@@ -29,19 +29,20 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_write_guard as write_guard
 from tan.core.flash_plan import (
+    COMPARED,
     FLOW_D_METHOD,
     FlashInputs,
     FlashPlan,
     FlashPlanError,
     FlashTarget,
+    RAW_CONFIRM_REMEDY,
     _DEFAULT_JLINK_SPEED,
-    confirm_gate_note,
     dpidr_preflight_unarmed,
     fa_int_checked,
     fa_str_checked,
     validate_identifier,
 )
-from tan.core.flow_d_messages import RAW as RAW_WORDING, STOP_JLINK
+from tan.core.flow_d_messages import CHECK_THE_CHIP, RAW as RAW_WORDING, STOP_JLINK
 from tan.core.flow_d_report import (
     VERIFICATION_READBACK,
     dpidr_in,
@@ -201,7 +202,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     if not confirmed:
         msg = (
             f"{METHOD}[{entry_id}]: would write {summary} -- NOT written: "
-            f"{confirm_gate_note('--confirm was not given (flash_args.confirm does not arm --raw)')}"
+            f"--confirm was not given (flash_args.confirm does not arm --raw) -- {RAW_CONFIRM_REMEDY}"
         )
         lines.append(f"  {msg}")
         return 0, entry("planned", 0, msg), lines
@@ -240,7 +241,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
             dry_run=False, force_confirm=ctx.force_confirm,
         ),
-        ctx, guard, exe, facts,
+        ctx, guard, exe, facts, report,
     )
     if refusal is not None:
         tripped = guard is not None and guard.tripped == refusal
@@ -258,6 +259,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     report["jlink"]["dpidr"] = facts.get("dpidr") or dpidr_in(transcript)
     report["jlink"]["verification"] = fc.VERIFICATION_CACHE
     report["jlink"]["verificationNote"] = fc.VERIFICATION_NOTE
+    report["jlink"]["reset"] = "not-sent"  # as for `--no-reset`
     report["jlink"]["transcriptTail"] = fc.transcript_tail(transcript)
     report["jlink"].update(fc._save_session_log(ctx, entry_id, "raw-write", script, outcome))
     if guard is not None and guard.tripped:
@@ -275,7 +277,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         return fail(write_guard.explain_failure(
             plan, outcome, verdict, ctx, writes, report, guard, exe, entry_id, RAW_WORDING))
 
-    message = f"{METHOD}[{entry_id}]: wrote {summary}; cache-verified; no reset command was sent"
+    message = f"{METHOD}[{entry_id}]: wrote {summary}; {COMPARED}; no reset command was sent"
     if ctx.readback:
         failure = fc._flow_d_readback(
             plan, outcome, ctx, writes, report, guard, exe, entry_id=entry_id
@@ -286,6 +288,8 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
                         probe_refusal=code[len("flash.probe-"):] if code.startswith("flash.probe-") else None)
         if report["jlink"].get("verification") == VERIFICATION_READBACK:
             message += "; read back in a fresh J-Link session (sha256 match)"
+    else:
+        message += CHECK_THE_CHIP
     message += (
         " -- the core was halted for the write; power-cycle the board so the Secure Enclave boots "
         "the restored contents"

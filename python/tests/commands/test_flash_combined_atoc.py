@@ -164,7 +164,7 @@ def test_single_slice_plan_is_unchanged():
     )
     assert plan.ok_message == (
         f"alif_mram_jlink[m55_he]: app -> {HE}, signed ATOC -> 0x8057ea50 via J-Link (P); "
-        "cache-verified and PIN-reset"
+        "J-Link compared the data with its own copy, not with the chip; PIN-reset"
     )
 
 

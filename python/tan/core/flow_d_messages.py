@@ -19,9 +19,12 @@ RESET_NOT_SEEN = (
     "module"
 )
 
+#: Follows `flash_plan.COMPARED` in the message of a good write without a read-back.
+CHECK_THE_CHIP = "; use `--readback` to check the chip itself"
+
 #: Why no further entry starts: J-Link may still run after an entry, or after the check that
-#: follows a good write, or the board may hold an incomplete program.
-STOP_JLINK, STOP_CHECK, STOP_INCOMPLETE = "j-link", "check", "incomplete"
+#: follows a good write, or the board may hold an incomplete program, or the core did not halt.
+STOP_JLINK, STOP_CHECK, STOP_INCOMPLETE, STOP_NO_HALT = "j-link", "check", "incomplete", "no-halt"
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,8 @@ def not_started(entry_id: str, after: str, why: str) -> str:
         return (
             f"{head}J-Link may still be running after the check of {after}. The write of {after} "
             f"was good. When {NO_JLINK_RUNS}, flash only the entries that were not started.")
-    what = "the board may hold an incomplete program" if why == STOP_INCOMPLETE else (
-        "J-Link may still be running")
-    return f"{head}{what} after {after}. First do what the message for {after} says."
+    what = {
+        STOP_INCOMPLETE: "the board may hold an incomplete program after",
+        STOP_NO_HALT: "the core was not proven to halt for",
+    }.get(why, "J-Link may still be running after")
+    return f"{head}{what} {after}. First do what the message for {after} says."

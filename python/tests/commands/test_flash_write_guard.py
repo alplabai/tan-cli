@@ -102,6 +102,9 @@ def test_an_armed_run_reads_the_id_first_and_halts_nothing_there(tmp_path, monke
     assert seen[0][1].splitlines() == [
         "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
     assert seen[1][1].splitlines() == HALT_CHECK
+    saved = _entry(out)["jlink"]["idCheck"]
+    assert saved["ended"] is True and "-id-check-" in Path(saved["transcriptPath"]).name
+    assert DP in Path(saved["transcriptPath"]).read_text(encoding="utf-8")
 
 
 def test_a_wrong_board_is_never_halted(tmp_path, monkeypatch):
@@ -192,7 +195,12 @@ def test_an_id_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, 
     seen, out = _sessions(tmp_path, monkeypatch, id_check=check, flash_args=ARMED,
                           real_preflight=True)
     assert out[0] == 1 and _kinds(seen) == ["id"]
-    message = _entry(out)["message"]
+    message, saved = _entry(out)["message"], _entry(out)["jlink"]["idCheck"]
+    assert saved["ended"] is False
+    log = Path(saved["transcriptPath"]).read_text(encoding="utf-8")
+    assert "device Cortex-M55\nconnect\nexit\n" in log and check.stderr in log
+    if check.stdout or check.timed_out:
+        assert message.endswith(f"contact Alp Lab support with {saved['transcriptPath']}.")
     assert text in message and "J-Link may still be running" in message
     assert "until no JLinkExe or JLink.exe runs on the PC with the probe" in message
     assert _entry(out, 1)["status"] == "skipped"
@@ -454,10 +462,39 @@ def test_an_unfinished_read_back_after_a_good_write(tmp_path, monkeypatch, read)
     assert _entry(out, 1)["message"] == CHECK_ONLY
 
 
+@pytest.mark.parametrize("outcomes, kinds", [
+    ({"halt": _O(success=False, stdout=STOPPED_AT_HALT, returncode=1)}, ["halt"]),
+    ({"halt": _O(success=True, stdout=NOT_HALTED + DONE, returncode=0)}, ["halt"]),
+    ({"halt": _O(success=False, stdout=HALTED + DONE, returncode=1)}, ["halt"]),
+    ({"write": _O(success=False, stdout=STOPPED_AT_HALT, returncode=1)}, ["halt", "write"]),
+])
+def test_a_core_that_does_not_halt_stops_the_run(tmp_path, monkeypatch, outcomes, kinds):
+    """The next entry would reset the same board, perhaps after an interrupted flash."""
+    _two_slices(monkeypatch)
+    seen, out = _sessions(tmp_path, monkeypatch, **outcomes)
+    assert out[0] == 1 and _kinds(seen) == kinds
+    assert _entry(out, 1)["status"] == "skipped" and _entry(out, 1)["message"] == (
+        "m55_hp: not started, nothing was written for it, because the core was not proven to halt "
+        "for m55_he. First do what the message for m55_he says.")
+
+
+@pytest.mark.parametrize("fake", [
+    {"read_back": {0: b"\xff"}},   # inside the write session: the entry fails
+    {"fresh_back": {0: b"\xff"}},  # in the new session after it: a warning
+])
+def test_other_data_after_a_good_write_stops_the_run(tmp_path, monkeypatch, fake):
+    _two_slices(monkeypatch)
+    jlink, out = _run(tmp_path, monkeypatch, fake, readback=True)
+    assert out[0] == 1 and len(jlink.halt_checks) == 1
+    assert _entry(out, 1)["status"] == "skipped" and _entry(out, 1)["message"] == (
+        "m55_hp: not started, nothing was written for it, because the board may hold an "
+        "incomplete program after m55_he. First do what the message for m55_he says.")
+
+
 def test_after_an_ordinary_failure_the_next_entry_runs(tmp_path, monkeypatch):
     _two_slices(monkeypatch)
     seen, out = _sessions(tmp_path, monkeypatch, write=_O(
-        success=False, stdout=STOPPED_AT_HALT, returncode=1))
+        success=False, stdout="J-Link>connect\nCannot connect to target." + END, returncode=1))
     assert _kinds(seen) == ["halt", "write"] * 2 and _entry(out, 1)["status"] == "failed"
 
 
@@ -473,7 +510,9 @@ def test_the_recorded_good_writes_stay_good(tmp_path, monkeypatch, version):
     assert out[0] == 0 and entry["status"] == "ok" and "failedWrite" not in entry["jlink"]
     assert entry["jlink"]["reset"] == "unconfirmed"
     said = "J-Link sent the pin reset but could not reach the core afterwards"
-    assert f"cache-verified; {said}; this is usual on this module" in entry["message"]
+    assert entry["message"].endswith(
+        f"; J-Link compared the data with its own copy, not with the chip; {said}; this is usual "
+        "on this module; use `--readback` to check the chip itself")
     note = next(i for i in out[2] if i.code == "flash.jlink-reset-unconfirmed")
     assert note.severity == "info" and said in note.message
 

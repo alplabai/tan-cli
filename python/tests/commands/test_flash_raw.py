@@ -219,8 +219,12 @@ def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatc
     assert f"verifybin {paths[1]} 0x8057C000" in script and len(jl.halt_checks) == 1
     assert "device PART" in script
     assert not any(w in script for w in ("RSetType", "\nr\n", "\ng\n"))
-    assert "power-cycle" in entry["message"] and "readback" not in entry["message"]
-    assert "no reset command was sent" in entry["message"] and "still runs" not in entry["message"]
+    assert "power-cycle" in entry["message"] and "still runs" not in entry["message"]
+    assert (
+        "; J-Link compared the data with its own copy, not with the chip; no reset command was "
+        "sent; use `--readback` to check the chip itself") in entry["message"]
+    assert entry["jlink"]["verification"] == "cache-verified"
+    assert entry["jlink"]["reset"] == "not-sent"
 
 
 def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
@@ -258,9 +262,10 @@ def test_readback_is_a_fresh_session_without_a_reset(tmp_path, monkeypatch):
     assert "loadbin" not in read and not any(w in read for w in ("RSetType", "\nr\n", "\ng\n"))
     assert read.splitlines()[-1] == "exit"
     assert entry["jlink"]["verification"] == "readback-verified"
+    assert "`--readback`" not in entry["message"]
     assert entry["jlink"]["readback"]["ok"] is True
     assert [r["sha256Actual"] for r in entry["jlink"]["readback"]["regions"]] == [_sha(b) for b in blobs]
-    assert entry["jlink"].get("reset") is None
+    assert entry["jlink"]["reset"] == "not-sent"
 
 
 def test_a_readback_that_differs_fails_with_its_code(tmp_path, monkeypatch):
@@ -300,9 +305,18 @@ def test_a_missing_file_is_refused(tmp_path, monkeypatch):
 def test_without_confirm_it_only_plans(tmp_path, monkeypatch):
     _blobs, paths = _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch)
-    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), confirm_flag=False)
-    assert data["entries"][0]["status"] == "planned" and "flash.confirm-required" in _codes(issues)
+    rc, data, issues, lines, _s = _run(tmp_path, _specs(paths), confirm_flag=False)
+    assert data["entries"][0]["status"] == "planned"
+    assert rc == 1 and _codes(issues) == ["flash.confirm-required", "flash.nothing-flashed"]
     assert jl.scripts == []
+    # The manifest and the environment are no advice here: only `--confirm`.
+    message = data["entries"][0]["message"]
+    assert message.endswith(
+        "NOT written: --confirm was not given (flash_args.confirm does not arm --raw) -- to "
+        "actually flash, add `--confirm` to the command line")
+    assert not any("flash_args.confirm: true" in text for text in [*lines, *(i.message for i in issues)])
+    assert lines[-1] == "flash: nothing was written, because the run was not confirmed."
+    assert "failure(s)" not in "\n".join(lines)
 
 
 def test_a_dry_run_previews_the_script_and_spawns_nothing(tmp_path, monkeypatch):
@@ -365,6 +379,7 @@ def test_a_raw_write_that_may_still_run_starts_no_new_session(tmp_path, monkeypa
     entry = data["entries"][0]
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write"]
     assert "J-Link may still be writing, so" in entry["message"]
+    assert entry["jlink"]["reset"] == "not-sent"
     assert entry["jlink"]["failedWrite"] == {
         "state": "not-read", "reset": "not-planned",
         "reason": "J-Link's output of the write has no end"}

@@ -194,8 +194,9 @@ def test_the_envelope_carries_the_transcript_the_dpidr_and_cache_verified(tmp_pa
     assert re.fullmatch(r"alif_mram_jlink-m55_hp-\d{8}T\d{6}Z(-\d+)?\.log", log.name), log.name
     text = log.read_text(encoding="utf-8")
     assert "loadbin" in text and "Found SW-DP with ID 0x4C013477" in text
-    assert "cache-verified and PIN-reset" in entry["message"]
-    assert "verified and PIN-reset" in entry["message"] and "readback" not in entry["message"]
+    assert entry["message"].endswith(
+        "; J-Link compared the data with its own copy, not with the chip; PIN-reset; use "
+        "`--readback` to check the chip itself")
     assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
 
 
@@ -205,8 +206,8 @@ def test_a_failed_reset_is_a_warning_not_a_claimed_pin_reset(tmp_path, monkeypat
     assert rc == 0, (data, issues)  # the write itself landed
     entry = data["entries"][0]
     assert entry["status"] == "ok"
-    assert "cache-verified; J-Link sent the pin reset but could not reach" in entry["message"]
-    assert "and PIN-reset" not in entry["message"]
+    assert "not with the chip; J-Link sent the pin reset but could not reach" in entry["message"]
+    assert "; PIN-reset" not in entry["message"]
     assert entry["jlink"]["reset"] == "unconfirmed"
     assert entry["jlink"]["resetFailures"] == ["Reset: Failed", "CPU may have not been reset"]
     note = next(i for i in issues if i.code == "flash.jlink-reset-unconfirmed")

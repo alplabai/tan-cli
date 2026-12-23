@@ -140,7 +140,9 @@ from tan.core.flash_plan import (
     YOCTO_WIC_METHODS,
     _DEV_ROOT,
     _JLINK_BINARIES,
+    COMPARED,
     CONFIRM_REMEDY,
+    RAW_CONFIRM_REMEDY,
     atoc_replacement_acknowledged,
     atoc_replacement_refusal,
     backend_for,
@@ -232,8 +234,8 @@ from tan.core.jlink_binary import (
 )
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
 from tan.core.flow_d_messages import (
-    FLOW_D as FLOW_D_WORDING, RESET_NOT_SEEN, STOP_CHECK, STOP_JLINK, no_reset_note,
-    readback_unfinished,
+    CHECK_THE_CHIP, FLOW_D as FLOW_D_WORDING, RESET_NOT_SEEN, STOP_CHECK, STOP_INCOMPLETE,
+    STOP_JLINK, no_reset_note, readback_unfinished,
 )
 from tan.core.flow_d_uptime import (
     UptimeProbe,
@@ -1956,24 +1958,24 @@ def _execute_message(outcome: _Outcome, method: str, entry_id: str) -> str:
 
 
 #: The exact tail `plan_alif_mram_jlink` always appends to `ok_message` -- see its
-#: own `f"...; cache-verified and PIN-reset"` lines (tan-cli#1321: "verified" was
-#: `verifybin` against J-Link's flash CACHE, not a chip readback). Matched
+#: own `f"...; {COMPARED}; PIN-reset"` lines (tan-cli#1321, #1712: `verifybin` compares
+#: with J-Link's flash CACHE, it is no chip readback). Matched
 #: verbatim so the qualification below is a targeted substring swap, not a
 #: re-derivation of the message shape. The markers that trigger it are
 #: `flow_d_report.RESET_FAILURE_MARKERS` (tan-cli#522, #1321).
-_FLOW_D_VERIFIED_AND_RESET = "; cache-verified and PIN-reset"
-_FLOW_D_VERIFIED_ONLY = f"; cache-verified; {RESET_NOT_SEEN}"
+_FLOW_D_VERIFIED_AND_RESET = f"; {COMPARED}; PIN-reset"
+_FLOW_D_VERIFIED_ONLY = f"; {COMPARED}; {RESET_NOT_SEEN}"
 #: tan-cli#1445: `--no-reset`. Honest about what tan can and cannot promise: J-Link's `exit`
 #: has been seen to resume the core even without a reset command (bench, tan-cli#1458).
 _FLOW_D_NO_RESET = (
-    "; cache-verified; --no-reset: no reset command was sent, but J-Link's exit may resume the "
+    f"; {COMPARED}; --no-reset: no reset command was sent, but J-Link's exit may resume the "
     "core (the board is not held in reset)"
 )
 #: tan-cli#1453: the halt failed but a non-halting DHCSR read proved the core ran.
 _FLOW_D_VERIFIED_BOOTED = (
-    "; cache-verified; boot proven, PIN reset not (the image booted after the write: {witness})"
+    f"; {COMPARED}; boot proven, PIN reset not (the image booted after the write: {{witness}})"
 )
-_FLOW_D_VERIFIED_NOHALT = "; cache-verified and PIN-reset (boot confirmed without a halt: {witness})"
+_FLOW_D_VERIFIED_NOHALT = f"; {COMPARED}; PIN-reset (boot confirmed without a halt: {{witness}})"
 
 
 def _flow_d_reset_qualified_message(ok_message: str, outcome: _Outcome) -> str:
@@ -3480,7 +3482,7 @@ def _flash_entry_body(
                 from tan.commands import flash_write_guard as write_guard
 
                 refusal = write_guard.check_id(
-                    preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts)
+                    preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report)
                 if refusal is not None:
                     lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                     lines.append(f"  FAIL: {refusal}")
@@ -3773,6 +3775,8 @@ def _flash_entry_body(
         shutil.rmtree(inline.tmp, ignore_errors=True)
     if readback_failure is not None:
         code, text = readback_failure
+        if code == "flash.readback-mismatch":
+            ctx.stopped_by.append((entry_id, STOP_INCOMPLETE))
         msg = f"{method}[{entry_id}]: {text}"
         lines.append(f"  FAIL: {msg}")
         return (
@@ -3819,6 +3823,8 @@ def _flash_entry_body(
                     "; read back in the write session and again in a fresh J-Link session (sha256 match)"
                     if inline is not None else "; read back in a fresh J-Link session (sha256 match)"
                 )
+            else:
+                ok_message += CHECK_THE_CHIP
         sections: tuple[str, ...] = ()
         if guard.guarded:
             ok_message, unguarded, sections = guarded_success(
@@ -4261,6 +4267,7 @@ def _flow_d_fresh_confirm(
         block["verificationNote"] = VERIFICATION_READBACK_NOTE
         info["state"] = "verified"
     elif failure[0] == "flash.readback-mismatch":
+        ctx.stopped_by.append((entry_id, STOP_INCOMPLETE))
         info.update(state="differs", message=(
             "the fresh-session read-back after the reset returned full-length bytes that differ "
             "from the in-session read-back. The target may have been in low power (the debug "
@@ -4349,7 +4356,7 @@ def _flow_d_readback(
                 return _flow_d_readback_unreachable(block, "the session could not read memory")
             return (
                 "flash.readback-failed",
-                "the write landed and cache-verified, but the fresh read-back session "
+                "J-Link reported a good write, but the fresh read-back session "
                 f"failed: {_capture_tail(read) or 'no output'}",
             )
         return _readback_verdict(block, regions, dests)
@@ -4388,7 +4395,7 @@ def _readback_verdict(
     if mismatched:
         return (
             "flash.readback-mismatch",
-            "the write cache-verified but the J-Link read-back read DIFFERENT bytes "
+            "J-Link reported a good write, but the read-back read DIFFERENT bytes "
             f"back at {', '.join(mismatched)} -- the chip does not hold the image. Do not "
             "trust this board's slot0; re-flash.",
         )
@@ -5418,17 +5425,21 @@ def _run(
     # wrote nothing at all.
     unconfirmed = [e for e in entries if e.get("status") == "planned"]
     wrote_something = any(e.get("status") == "ok" for e in entries)
+    real_failures = failed
     if unconfirmed and not wrote_something and not dry_run:
         failed += len(unconfirmed)
         message = (
             f"flash: {len(unconfirmed)} target(s) were planned but not written -- "
             f"the confirm gate is not armed; nothing reached the device. "
-            f"{CONFIRM_REMEDY}."
+            f"{RAW_CONFIRM_REMEDY if raw else CONFIRM_REMEDY}."
         )
         text_lines.append(message)
         issues.append(Issue("flash.nothing-flashed", "error", message))
 
-    text_lines.append(f"flash: {failed} failure(s).")
+    if failed and not real_failures:  # tan-cli#1712: a run that only planned did not fail
+        text_lines.append("flash: nothing was written, because the run was not confirmed.")
+    else:
+        text_lines.append(f"flash: {real_failures} failure(s).")
 
     exit_code = ExitCode.RUNTIME_FAILURE if failed > 0 else ExitCode.SUCCESS
     if co_rows:
