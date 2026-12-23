@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tan.core import dhcsr
+from tan.core.dhcsr import samples as dhcsr_words
 from tan.core.flow_d_report import (
     DHCSR_S_HALT, DHCSR_S_LOCKUP, PCSR_NO_SAMPLES, dhcsr_confirms_reset, pcsr_in_ranges,
 )
@@ -133,6 +134,8 @@ def conclude(
         check["uptime"], booted = uptime_evidence(text, witness.uptime, elapsed)
     vtor = vtor_in(text)
     check.update(evidence(witness.program, vtor))
+    if len(words := dhcsr_words(text)) > 1:
+        check["dhcsrEnd"] = f"0x{words[-1]:08X}"
     runs = judge(witness.program, vtor, samples)
     if runs == OTHER and dhcsr is not None and not halted:
         block.update(other_runs(vtor, samples))
@@ -173,28 +176,34 @@ RESTARTS = "may keep restarting, or it wakes from a deep sleep"
 
 
 def look_again(block: dict[str, Any], sessions: Sequence[Sequence[int]]) -> None:
-    """The boot check reads DHCSR one time, and a program that crashes after every reset can look
-    good at that moment. `sessions`: the DHCSR values of each read-back session after it. S_LOCKUP in
-    any read after the reset counts, also when a later one does not have it: the core restarts itself.
+    """A program that crashes after every reset can look good at the first read of DHCSR in the boot
+    check. `sessions`: the DHCSR values of each read-back session after it. S_LOCKUP in any later read
+    is a crash. The first read alone can still show the previous program, because the reset that tan
+    sent can take effect after it, so its S_LOCKUP counts only when the core was reset once more.
     A read clears S_RESET_ST, so a later value of the same session with it shows a new reset, and tan
-    sends none there. The tick counter of the boot check can show the same (`uptime_restarts`).
-    Corrects the `jlink` block; without a boot check there is nothing to correct."""
+    sends none there; in the boot check, only when the first value has it too. The tick counter can
+    show the same (`uptime_restarts`). Corrects the `jlink` block; without a boot check there is
+    nothing to correct."""
     if "coreRunning" not in block:
         return
     check = block.get("bootProbe", {})
-    first = [int(check["dhcsr"], 16)] if check.get("dhcsr") else []
-    answers = [[v for v in values if v != dhcsr.NO_ANSWER] for values in sessions]
-    if (value := locked_up([first, *sessions])) is not None:
+    boot = [int(check[key], 16) for key in ("dhcsr", "dhcsrEnd") if check.get(key)]
+    seen = [*([boot] if boot and boot[0] & dhcsr.S_RESET_ST else []), *sessions]
+    answers = [[v for v in values if v != dhcsr.NO_ANSWER] for values in seen]
+    again = next((v for values in answers for v in values[1:] if v & dhcsr.S_RESET_ST), None)
+    ticks = block.get("runningProgram") == NEW and check.get("uptime", {}).get("restarted")
+    value = locked_up([boot[1:], *sessions])
+    if value is None and (again is not None or ticks):
+        value = locked_up([boot[:1]])
+    if value is not None:
         block.update(coreState="locked-up", coreRunning=False)
-        where = "the boot check" if value in first else "a later read"
-        said = (f"{where} shows DHCSR 0x{value:08X}, S_LOCKUP set: the core was in lockup, so the "
-                "program that runs has crashed")
-    elif (value := next((
-            v for values in answers for v in values[1:] if v & dhcsr.S_RESET_ST), None)) is not None:
+        said = (f"DHCSR was 0x{value:08X}, S_LOCKUP set: the core was in lockup, so the program that "
+                "runs has crashed")
+    elif again is not None:
         block["coreState"] = "reset-again"
-        said = (f"a later read shows DHCSR 0x{value:08X}, S_RESET_ST set again: the core was reset, "
+        said = (f"a later read shows DHCSR 0x{again:08X}, S_RESET_ST set again: the core was reset, "
                 f"so the program {RESTARTS}")
-    elif block.get("runningProgram") == NEW and check.get("uptime", {}).get("restarted"):
+    elif ticks:
         block["coreState"] = "reset-again"
         said = (f"the tick counter {check['uptime']['symbol']} started again more than one time "
                 f"({', '.join(check['uptime']['ticks'])}), so the program {RESTARTS}")

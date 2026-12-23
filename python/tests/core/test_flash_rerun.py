@@ -2,14 +2,13 @@
 """tan-cli#1712: which saved data belongs on the board after an interrupted flash."""
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 import pytest
 
 from tan.core.flash_backup import DONE, KEPT, OPEN, Record, SavedSector
 from tan.core.flash_rerun import (
-    changed_ranges, data_beside, fill, find_missing, has_newer, judge_sector, sectors_of,
+    changed_ranges, fill, find_missing, has_newer, is_there, sectors_of,
 )
 from tan.core.flow_d_report import SECTOR_BYTES as S
 from tan.core.sector_pad import Region
@@ -22,11 +21,11 @@ IMAGE = Region("app", BASE + 0x200, 0x100)
 BESIDE = S - 0x100
 
 
-def _record(old, *, name="r", image=IMAGE, state=OPEN, changed=(), planned=b""):
+def _record(old, *, name="r", image=IMAGE, state=OPEN, changed=()):
     return Record(
         path=Path(name), entry="e", created=name, state=OPEN, jlink_may_run=False, chip_id=None,
         probe_serial=None, usb_path=None, images=(image,), changed=tuple(changed),
-        sectors=(SavedSector(BASE, old, hashlib.sha256(planned).hexdigest(), state),))
+        sectors=(SavedSector(BASE, old, "0" * 64, state),))
 
 
 def _merged(board, *records, regions=(IMAGE,)):
@@ -86,16 +85,14 @@ def test_borders_that_are_not_on_16_bytes():
 # ── several records ─────────────────────────────────────────────────────────
 
 
-def test_the_newest_real_data_wins_and_the_other_is_named():
-    old, new = _record(A, name="old"), _record(B, name="new")
-    out, found = _merged(FF, old, new)
-    assert out[:0x200] == B[:0x200]
-    assert {m.record.path.name for m in found} == {"new"} and found[0].others == (old,)
+def test_only_the_newest_real_data_counts():
+    out, found = _merged(FF, _record(A, name="old"), _record(B, name="new"))
+    assert out[:0x200] == B[:0x200] and {m.record.path.name for m in found} == {"new"}
 
 
 def test_a_record_that_saw_only_0xff_never_wins():
     out, found = _merged(FF, _record(A, name="old"), _record(FF, name="new"))
-    assert out[:0x200] == A[:0x200] and found[0].others == ()
+    assert out[:0x200] == A[:0x200] and {m.record.path.name for m in found} == {"old"}
 
 
 def test_each_block_has_its_own_winner():
@@ -134,6 +131,18 @@ def test_a_new_value_that_a_program_wrote_later_is_not_missing():
     assert [m.address for m in find_missing(BASE, board, [IMAGE], [record])] == [BASE + 0x1010]
 
 
+@pytest.mark.parametrize(
+    "later", [None, _record(_with(A, 0x1000, b"\x99" * 0x10 + FF[:0x10]), name="later")])
+def test_wrong_data_where_0xff_was_is_missing_too(later):
+    """The failed write left other data in a block that was free before."""
+    before, wrong = _with(A, 0x1000, FF[:0x20]), _with(A, 0x1000, b"\x99" * 0x10 + FF[:0x10])
+    record = _record(before, changed=[(BASE + 0x1000, b"\x99" * 0x10)])
+    out, found = _merged(wrong, record, *([later] if later else []))
+    assert [(m.address, m.data) for m in found] == [(BASE + 0x1000, FF[:0x10])] and out == before
+    # Another value there is of a program.
+    assert find_missing(BASE, _with(A, 0x1000, b"\x77" * 0x10), [IMAGE], [record]) == []
+
+
 @pytest.mark.parametrize("board, records, newer", [
     (FF, [_record(A)], False),
     (_with(FF, 0, A[:0x40]), [_record(A)], False),               # a part was not lost
@@ -167,26 +176,15 @@ def test_the_ranges_of_changed_data():
 # ── when a saved sector needs no attention any more ─────────────────────────
 
 
-@pytest.mark.parametrize("board, regions, state", [
-    (A, [IMAGE], DONE),
-    (_with(A, 0x200, b"\x00" * 0x100), [IMAGE], DONE),       # only the image is another one
-    (_with(A, 0x1000, b"\xff" * 0x10), [IMAGE], OPEN),       # a part is still lost
-    (_with(A, 0x1000, b"\x99" * 0x10), [IMAGE], OPEN),
-    (_with(A, 0x1000, b"\x99" * 0x10), [Region("n", BASE + 0x1000, 0x10)], KEPT),
-    (_with(_with(A, 0x1000, b"\x99" * 0x10), 0x2000, b"\x99"), [Region("n", BASE + 0x1000, 0x10)],
-     OPEN),
-])
-def test_the_state_after_a_good_compare(board, regions, state):
-    assert judge_sector(_record(A), BASE, board, regions) == state
+@pytest.mark.parametrize("saved, board, there", [
+    (A, A, True),
+    (A, _with(A, 0x200, b"\x00" * 0x100), True),       # only the image is another one
+    (_with(A, 0, FF[:0x10]), _with(A, 0, b"\1"), True),
+    (A, _with(A, 0x1000, b"\xff" * 0x10), False),
+    (A, _with(A, 0x1000, b"\x99" * 0x10), False)])
+def test_whether_the_board_has_the_saved_data(saved, board, there):
+    assert is_there(_record(saved), BASE, board) is there
 
 
-def test_the_planned_data_closes_the_sector_too():
-    assert judge_sector(_record(A, planned=B), BASE, B, [IMAGE]) == DONE
-    assert judge_sector(_record(_with(A, 0, FF[:0x10])), BASE, _with(A, 0, b"\1"), [IMAGE]) == DONE
-
-
-def test_the_data_of_a_preview():
-    assert len(data_beside(_record(A), [IMAGE])) == BESIDE
-    assert data_beside(_record(FF), [IMAGE]) == set()
-    assert data_beside(_record(A), [Region("n", BASE + S, 0x10)]) == set()
+def test_the_sectors_of_a_write():
     assert sectors_of([Region("n", BASE + 0x10, S)]) == {BASE, BASE + S}

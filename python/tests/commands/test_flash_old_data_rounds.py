@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: Apache-2.0
+"""tan-cli#1712: old data over several runs. Only the newest record of a sector counts, and without
+a terminal the questions come to an end. The harness is that of `test_flash_old_records.py`."""
+from __future__ import annotations
+
+import re
+import shutil
+
+import pytest
+
+from tan.commands import flash_cmd, jlink_running
+from tan.commands.flash_options import OldDataAnswer
+from tan.core import flash_backup as backup
+from tan.core.sector_pad import Region
+from tests.commands.fake_board import SECTOR
+from tests.commands.flow_d_transcripts import STOPPED_AT_HALT, is_halt_check
+from tests.commands.test_flash_old_records import FF, _erased_board, _interrupted, _rerun, _save
+from tests.commands.test_flash_sector_guard import (
+    APP_AT, ATOC_SECTOR, C_SERIAL, ON_C, JLink, _change_before, _codes, _flash, _issue, _jlink,
+    _message, _records, _store,
+)
+from tests.commands.test_flash_sector_guard_faults import _asleep
+from tests.commands.test_flash_write_guard import _two_slices
+
+USB = "3-4.3"  # where the probe of `ON_C` is
+SETTING = ATOC_SECTOR + 0x20
+HE_ATOC = 0x80300A50  # the ATOC of `m55_he` in `_two_slices`
+
+
+@pytest.fixture(autouse=True)
+def no_jlink_runs(monkeypatch):
+    monkeypatch.setattr(jlink_running, "running", lambda _exe: False)
+
+
+# ── only the newest record counts ───────────────────────────────────────────
+
+
+def test_an_interrupted_record_is_never_used_after_a_later_good_write(tmp_path, monkeypatch):
+    """The later write could not be compared, because its program slept."""
+    board, _data = _interrupted(tmp_path, monkeypatch, erase=())
+    (old,) = _records()
+    board.poke(SETTING, b"\x02" * 16)  # a program saves a new version of its setting
+    _fake, out = _rerun(tmp_path, monkeypatch, board, fake=JLink(
+        monkeypatch, board=board, after=_asleep))
+    assert out[0] == 0 and [(r.state, r.write_good) for r in _records()] == [
+        ("kept", False), ("open", True)]
+    board.sectors[ATOC_SECTOR][:0x100] = FF[:0x100]  # and then it erases the storage
+    _fake, out = _rerun(tmp_path, monkeypatch, board)
+    assert out[0] == 0 and board.read(SETTING, 16) == FF[:16]
+    assert "oldData" not in _jlink(out) and _codes(out) == ["flash.backup-closed"]
+    said = _issue(out, "flash.backup-closed").message  # only about the newer record
+    assert str(old.path) not in said and str(_records()[1].path) in said
+
+
+@pytest.mark.parametrize("good", [False, True])
+def test_the_newest_record_hides_an_older_open_one(tmp_path, monkeypatch, good):
+    """For example, tan was killed before it could close the older one."""
+    probe = {"probe_serial": C_SERIAL, "usb_path": USB}
+    _save(b"\x11" * SECTOR, 1, **probe)
+    newer = _save(b"\x22" * SECTOR, 2, **probe)
+    if good:
+        backup.set_write_good(newer, True)
+    board = _erased_board()
+    _fake, out = _rerun(tmp_path, monkeypatch, board, None if good else "restore")
+    assert out[0] == 0 and board.read(ATOC_SECTOR, 16) == (FF[:16] if good else b"\x22" * 16)
+    assert ("oldData" in _jlink(out)) is not good and _records()[0].state == "kept"
+
+
+@pytest.mark.parametrize("newer", [FF, None])
+def test_an_older_record_counts_where_the_newer_one_saw_the_data_missing(
+        tmp_path, monkeypatch, newer):
+    """An interrupted flash after the loss, or an answer `other-board`."""
+    probe = {"probe_serial": C_SERIAL, "usb_path": USB}
+    _save(b"\x11" * SECTOR, 1, **probe)
+    board = _erased_board()
+    if newer:
+        _save(newer, 2, **probe)
+    else:
+        assert _rerun(tmp_path, monkeypatch, board, "other-board")[1][0] == 0
+    _fake, out = _rerun(tmp_path, monkeypatch, board, "restore")
+    assert out[0] == 0 and board.read(ATOC_SECTOR, 16) == b"\x11" * 16
+
+
+def test_a_sleeping_program_lets_old_folders_close(tmp_path, monkeypatch):
+    board, _data = _interrupted(tmp_path, monkeypatch, erase=())
+    fake = JLink(monkeypatch, board=board, after=_asleep)
+    for _ in range(3):
+        _fake, out = _rerun(tmp_path, monkeypatch, board, fake=fake)
+        assert out[0] == 0 and _codes(out) == ["flash.readback-fresh-unconfirmed"]
+    assert [r.state for r in _records()] == ["done", "done", "done", "open"]
+
+
+@pytest.mark.parametrize("probe, state", [({}, "open"), (ON_C, "done")])
+def test_only_an_answer_closes_an_interrupted_record_without_a_probe(
+        tmp_path, monkeypatch, probe, state):
+    """It can be of any board."""
+    board, _data = _interrupted(tmp_path, monkeypatch, erase=(), probe=probe)
+    _fake, out = _rerun(tmp_path, monkeypatch, board, probe=probe)
+    assert out[0] == 0 and [r.state for r in _records()] == [state, "done"]
+    assert _codes(out) == ["flash.backup-open"] * (state == "open")
+
+
+def test_a_folder_that_was_moved_away_does_not_keep_the_own_record_open(tmp_path, monkeypatch):
+    board, _data = _interrupted(tmp_path, monkeypatch, erase=())
+    (old,) = _records()
+
+    def before(n, _script, _board):
+        if n == 1 and old.path.is_dir():
+            shutil.move(old.path, tmp_path / "moved")
+
+    _fake, out = _rerun(
+        tmp_path, monkeypatch, board, fake=JLink(monkeypatch, board=board, before=before))
+    assert out[0] == 0 and [r.state for r in _records()] == ["done"]
+    assert _jlink(out)["backup"]["state"] == "done" and _jlink(out)["backup"]["error"]
+
+
+# ── without a terminal, the questions come to an end ────────────────────────
+
+
+def _until_done(tmp_path, monkeypatch, board, word, *, probe=ON_C, between=lambda _run: None):
+    """A user who runs the printed command each time: `(runs, the entries that were written)`."""
+    options, core, written = [], None, []
+    real = flash_cmd._run
+    for run in range(1, 8):
+        fake = JLink(monkeypatch, board=board)
+        monkeypatch.setattr(
+            flash_cmd, "_run", lambda _core=core, **kw: real(**{**kw, "core": _core}))
+        out = _flash(tmp_path, monkeypatch, probe_kwargs={
+            **probe, "old_data": OldDataAnswer(tuple(options))})
+        written += [
+            "m55_he" if "0x80200000" in s else "m55_hp" for s in fake.scripts if "loadbin" in s]
+        if out[0] == 0:
+            return run, written
+        said = "\n".join(e["message"] for e in out[1]["entries"])
+        options.append(re.search(rf"`--old-data ({word}:[0-9a-f]{{8}})`", said).group(1))
+        core = (re.search(r"\(`--core (\w+)`\)", said) or [None, core])[1]
+        between(run)
+    raise AssertionError(f"no end: {options}")
+
+
+@pytest.mark.parametrize("word", ["other-board", "keep", "restore"])
+def test_two_entries_with_a_question_each_are_written_once(tmp_path, monkeypatch, word):
+    _two_slices(monkeypatch)
+    probe = {"probe_serial": C_SERIAL, "usb_path": USB}
+    _save(b"\x11" * SECTOR, 1, **probe)
+    base = HE_ATOC // SECTOR * SECTOR
+    backup.set_jlink_may_run(backup.save_record(
+        _store(), "m55_he", [(Region("atoc", HE_ATOC, 16), b"\1" * 16)],
+        {base: b"\x33" * SECTOR}, wrapper=False, **probe), False)
+    board = _erased_board()
+    board.sectors[base] = bytearray(FF)
+    assert _until_done(tmp_path, monkeypatch, board, word) == (3, ["m55_he", "m55_hp"])
+
+
+@pytest.mark.parametrize("word", ["other-board", "keep"])
+def test_a_run_without_a_probe_serial_comes_to_an_end(tmp_path, monkeypatch, word):
+    """One question about J-Link and one about data, from two folders."""
+    backup.save_record(
+        _store(), "m55_hp", [(Region("raw", APP_AT, SECTOR), b"\1" * SECTOR)], {},
+        probe_serial=C_SERIAL, wrapper=True)
+    _save(b"\x11" * SECTOR, 1)
+    assert _until_done(tmp_path, monkeypatch, _erased_board(), word, probe={}) == (3, ["m55_hp"])
+
+
+@pytest.mark.parametrize("word", ["other-board", "keep"])
+def test_a_program_that_writes_its_log_between_two_runs(tmp_path, monkeypatch, word):
+    board, _data = _interrupted(tmp_path, monkeypatch)
+    board.poke(ATOC_SECTOR, b"\x77" * 32)
+
+    def log(run):
+        board.poke(ATOC_SECTOR + 32 * run, b"\x78" * 32)
+
+    assert _until_done(tmp_path, monkeypatch, board, word, between=log) == (2, ["m55_hp"])
+
+
+def test_an_answer_with_restore_never_counts_for_other_ranges(tmp_path, monkeypatch):
+    board, _data = _interrupted(tmp_path, monkeypatch)
+    before = _rerun(tmp_path, monkeypatch, board)[1]
+    option = re.search(r"restore:[0-9a-f]{8}", _message(before)).group()
+    board.poke(ATOC_SECTOR, _records()[0].sectors[-1].old[:16])  # 16 bytes are there again
+    fake = JLink(monkeypatch, board=board)
+    out = _flash(tmp_path, monkeypatch, probe_kwargs={**ON_C, "old_data": OldDataAnswer((option,))})
+    assert _codes(out) == ["flash.old-data-missing"] and "write" not in fake.kinds
+
+
+# ── the second read after a failed check of the old data ────────────────────
+
+
+def test_a_second_read_without_a_halt_is_a_board_in_doubt(tmp_path, monkeypatch):
+    """Nothing shows then that the first write session wrote nothing."""
+    def after(n, script, _board, _text):
+        return STOPPED_AT_HALT if n >= 2 and is_halt_check(script) else None
+
+    fake = JLink(monkeypatch, before=_change_before(1), after=after)
+    out = _flash(tmp_path, monkeypatch)
+    said = _message(out)
+    assert out[0] == 1 and fake.kinds == ["read", "write", "read", "read", "read"]
+    assert str(_records()[0].path) in said and "may hold an incomplete program" in said
+    assert "witched on" in said and "tan reset" not in said and "wrote nothing" not in said
+    assert _records()[0].state == "open"
+    assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"

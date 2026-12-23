@@ -48,8 +48,8 @@ def test_a_failed_halt_is_tried_again_before_the_write(tmp_path, monkeypatch, fa
     assert len(logs) == failed + 1 and all(Path(p).is_file() for p in logs)
     assert _codes(out) == ["flash.session-retried"]
     assert _issue(out, "flash.session-retried").message == (
-        "m55_hp: The core could not be halted for the halt check, and tan ran that session "
-        f"{'once' if failed == 1 else '2 times'} more. It writes nothing.")
+        "m55_hp: The core did not halt at first; tan tried the check "
+        f"{'1 more time' if failed == 1 else '2 more times'}. Nothing was written by that.")
     assert [r.state for r in _records()] == ["done"]
 
 

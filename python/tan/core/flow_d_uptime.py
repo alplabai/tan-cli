@@ -144,10 +144,12 @@ def uptime_restarts(ticks: Sequence[int]) -> bool:
     """The counter of the running program fell two times or more, so the program started again by
     itself (tan-cli#1712). One fall proves nothing: the reset that tan sent can take effect after the
     first read, and until then the RAM has the old value. A fall from a value whose low word is near
-    its end is no restart: the word wrapped, or the two words were read at different times."""
+    its end is no restart: the word wrapped, or the two words were read at different times. A value
+    of 0 is no count: it can be a read that failed."""
+    counts = [t for t in ticks if t]
     return sum(
         b < a and a & 0xFFFFFFFF < 0x80000000 and a < 0xFFFFFFFF00000000
-        for a, b in zip(ticks, ticks[1:])) >= 2
+        for a, b in zip(counts, counts[1:])) >= 2
 
 
 def uptime_evidence(

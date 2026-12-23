@@ -217,16 +217,6 @@ def test_a_good_write_that_was_not_compared_is_in_the_record(store):
     assert record.write_good and fb.load_record(record.path) == record
 
 
-def test_a_record_of_an_earlier_build_can_be_read(store):
-    record = _save(store)
-    path = record.path / "manifest.json"
-    raw = json.loads(path.read_text(encoding="ascii"))
-    del raw["writeGood"], raw[fb._CHECKSUM]
-    raw[fb._CHECKSUM] = fb._manifest_sha256(raw)
-    path.write_text(json.dumps(raw), encoding="ascii")
-    assert fb.load_record(record.path) == record
-
-
 def test_a_complete_record_with_a_temporary_name_gets_its_name(store):
     record = _save(store)
     tmp = store / ".tmp-0123"

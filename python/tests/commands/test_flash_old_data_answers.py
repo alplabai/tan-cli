@@ -41,10 +41,10 @@ def no_jlink_runs(monkeypatch):
     monkeypatch.setattr(jlink_running, "running", lambda _exe: False)
 
 
-def _run(tmp_path, monkeypatch, board, option=None, **kw):
-    """A run with the text of `--old-data` as it is."""
+def _run(tmp_path, monkeypatch, board, *options, **kw):
+    """A run with the texts of `--old-data` as they are."""
     return _flash(tmp_path, monkeypatch, probe_kwargs={
-        **ON_C, **kw.pop("probe", {}), "old_data": OldDataAnswer(option)}, **kw)
+        **ON_C, **kw.pop("probe", {}), "old_data": OldDataAnswer(options)}, **kw)
 
 
 def _option(out, word):
@@ -54,8 +54,7 @@ def _option(out, word):
 
 def _question(**kw):
     return about_data(**{
-        "lost": [(ATOC_SECTOR, 16)], "sources": [ONE], "others": [], "ours": OURS, "newer": False,
-        **kw})
+        "lost": [(ATOC_SECTOR, 16)], "saved": [ONE], "ours": OURS, "newer": False, **kw})
 
 
 # ── the ID binds an answer to one question ──────────────────────────────────
@@ -65,14 +64,20 @@ def test_the_id_changes_with_all_that_the_question_shows():
     same = _question()
     others = [
         _question(lost=[(ATOC_SECTOR, 32)]), _question(lost=[(APP_AT, 16)]),
-        _question(sources=[TWO]), _question(others=[TWO]), _question(newer=True),
-        _question(sources=[ONE._replace(usb_path="1-2")]), _question(ours=("5", "")),
+        _question(saved=[TWO]), _question(saved=[ONE, TWO]), _question(newer=True),
+        _question(saved=[ONE._replace(usb_path="1-2")]), _question(ours=("5", "")),
         _question(ours=(C_SERIAL, "1-2")), about_jlink([ONE], True, OURS, True, False)]
     others += [dataclasses.replace(same, kind="jlink"), dataclasses.replace(same, saved=(TWO,))]
     assert len({q.id for q in (same, *others)}) == len(others)  # `TWO` is there two times
     assert _question().id == same.id and re.fullmatch("[0-9a-f]{8}", same.id)
     # Other text for the same serial number is no other probe.
     assert _question(ours=(C_SERIAL.lstrip("0"), "")).id == same.id
+    assert _question(saved=[TWO, ONE]).id == _question(saved=[ONE, TWO]).id
+
+
+def test_without_restore_the_lost_ranges_are_not_in_the_id():
+    """A program can write to its storage between two runs."""
+    assert _question(newer=True).id == _question(newer=True, lost=[(ATOC_SECTOR, 32)]).id
 
 
 def test_the_option_that_the_stopped_run_printed_is_the_answer(tmp_path, monkeypatch):
@@ -90,13 +95,13 @@ def test_an_option_without_the_right_id_stops_and_prints_the_new_one(
     JLink(monkeypatch, board=board)
     out = _run(tmp_path, monkeypatch, board, option)
     assert _codes(out) == ["flash.old-data-missing"] and board.read(*SPAN) == now
-    assert f"`--old-data {option}` does not answer this question. tan wrote nothing" in (
-        _message(out))
+    # Without `--old-data` in front, so nobody copies the wrong one.
+    assert f" No question of this run has the ID of {option}. tan wrote nothing" in _message(out)
+    assert f"--old-data {option}`" not in _message(out)
     assert _option(out, "restore") and [r.state for r in _records()] == ["open"]
 
 
-def test_a_fixed_option_never_counts_for_the_next_case(tmp_path, monkeypatch):
-    """A script that always passes the option of board A, and then board B is connected."""
+def test_an_option_never_counts_for_another_folder(tmp_path, monkeypatch):
     board, _data = _interrupted(tmp_path, monkeypatch)
     JLink(monkeypatch, board=board)
     option = _option(_run(tmp_path, monkeypatch, board), "restore")
@@ -122,19 +127,20 @@ def test_keep_closes_only_the_folders_of_the_question(tmp_path, monkeypatch):
         (lost.path, "kept"), (only_ff.path, "open")]
 
 
-def test_the_folder_of_a_twin_probe_is_named_before_an_answer_closes_it(tmp_path, monkeypatch):
-    ours = _save(b"\x11" * SECTOR, 1, probe_serial=C_SERIAL)
+def test_the_folder_of_a_twin_probe_is_named_and_an_answer_closes_only_it(tmp_path, monkeypatch):
+    older = _save(b"\x11" * SECTOR, 1, probe_serial=C_SERIAL)
     twin = _save(b"\x22" * SECTOR, 2, probe_serial=C_SERIAL, usb_path="9-9")
-    _fake, out = _rerun(tmp_path, monkeypatch, _erased_board())
+    board = _erased_board()
+    _fake, out = _rerun(tmp_path, monkeypatch, board)
     said = _message(out)
-    assert str(ours.path) in said and str(twin.path) in said
-    assert f"J-Link {C_SERIAL} on USB port 9-9" in said
-    assert "the USB port is not the same, so it can be another J-Link with this serial number" in (
-        said)
+    assert f"{twin.path} (J-Link {C_SERIAL}, USB port 9-9)" in said and str(older.path) not in said
+    assert f"This run uses J-Link {C_SERIAL}, USB port {USB}." in said
     rows = _jlink(out)["oldData"]
-    assert [(r["probeSerial"], r["usbPath"]) for r in rows["from"]] == [
-        (C_SERIAL, "9-9"), (C_SERIAL, None)]
+    assert [(r["probeSerial"], r["usbPath"]) for r in rows["from"]] == [(C_SERIAL, "9-9")]
     assert rows["thisProbe"] == {"probeSerial": C_SERIAL, "usbPath": USB}
+    _fake, out = _rerun(tmp_path, monkeypatch, board, "keep")
+    assert out[0] == 0 and [r.state for r in _records()[:2]] == ["kept", "open"][::-1]
+    assert str(older.path) in _issue(out, "flash.backup-open").message
 
 
 def test_the_answer_about_jlink_does_not_count_for_a_folder_it_did_not_name(tmp_path, monkeypatch):
@@ -148,7 +154,7 @@ def test_the_answer_about_jlink_does_not_count_for_a_folder_it_did_not_name(tmp_
     out = _run(tmp_path, monkeypatch, board)
     said = _message(out)
     assert QUESTION_1 in said and str(marked.path) in said and str(older.path) not in said
-    assert "There is no saved data in this folder." in said and "restore:" not in said
+    assert "restore:" not in said
     fake, out = _rerun(tmp_path, monkeypatch, board, "keep")
     asked = out[1]["entries"][0]["jlink"]["oldData"]
     assert out[0] == 0 and asked["question"] == "data"  # a second question, with its own ID
@@ -194,8 +200,8 @@ def test_newer_data_on_the_board_is_never_mixed_with_the_old(tmp_path, monkeypat
     fake, out = _rerun(tmp_path, monkeypatch, board, "restore")
     said = _message(out)
     assert out[0] == 1 and "write" not in fake.kinds
-    assert "The board has newer data in the same 16 KiB sector" in said and str(record.path) in said
-    assert "restore:" not in said.split("does not answer this question")[1]
+    assert "The board has newer data there, so `restore` is not possible." in said
+    assert str(record.path) in said and "--old-data restore:" not in said
     assert [a.split()[1].split(":")[0] for a in _jlink(out)["oldData"]["answers"]] == [
         "keep", "other-board"]
     _fake, out = _rerun(tmp_path, monkeypatch, board, "keep")
@@ -211,17 +217,21 @@ def test_the_first_answer_does_not_allow_a_mix_either(tmp_path, monkeypatch):
     assert _codes(out)[0] == "flash.old-data-missing" and "write" not in fake.kinds
 
 
-def test_the_question_names_both_probes():
+def test_the_question_names_the_probe_of_this_run_only_when_it_differs():
     same = _question().what
-    assert f"(2026-01-01 00:00:00 UTC, J-Link {C_SERIAL})" in same
-    assert "This run uses the same J-Link." in same
-    assert "If your program erases or formats this storage itself, answer keep." in same
+    assert f"2026-01-01 00:00:00 UTC: /s/1 (J-Link {C_SERIAL})." in same and "This run" not in same
     port = _question(ours=(C_SERIAL, "1-2")).what
-    assert f"This run uses J-Link {C_SERIAL} on USB port 1-2: the USB port is not the same" in port
+    assert f"This run uses J-Link {C_SERIAL}, USB port 1-2." in port
     for ours, saved in ((("", ""), ONE), (OURS, ONE._replace(serial=""))):
-        said = _question(ours=ours, sources=[saved]).what
-        assert "a J-Link without a known serial number" in said
-        assert "tan cannot know whether it is the same one" in said
+        said = _question(ours=ours, saved=[saved]).what
+        assert "a J-Link without a known serial number" in said and "This run uses" in said
+
+
+@pytest.mark.parametrize("question", [
+    _question(), _question(newer=True),
+    about_jlink([ONE], True, OURS, True, False), about_jlink([ONE], True, OURS, False, False)])
+def test_a_question_is_short(question):
+    assert max(len(question.refusal()), len(question.ask())) < 540
 
 
 @pytest.mark.parametrize("probe, hint", [({}, True), (ON_C, False)])
@@ -233,17 +243,16 @@ def test_a_run_without_a_serial_number_is_told_how_to_end_the_question(
     fake = JLink(monkeypatch, board=board)
     out = _flash(tmp_path, monkeypatch, probe_kwargs=probe)
     assert _codes(out)[-1] == "flash.jlink-still-running" and fake.scripts == []
-    assert ("name it with --probe-serial to end that" in _message(out)) is hint
+    assert ("Without `--probe-serial`, tan asks this at every flash." in _message(out)) is hint
 
 
 def test_several_folders_with_a_mark_are_all_named():
     question = about_jlink([ONE, TWO], True, OURS, False, False)
-    assert question.what.startswith(
-        "Earlier flashes did not end properly, and their J-Link may still run: tan cannot list the "
-        f"programs of this PC. Folders: /s/1 (2026-01-01 00:00:00 UTC, J-Link {C_SERIAL}), /s/2 (")
-    assert "The same answer counts for data that the board has lost from there." in question.what
-    assert "When no JLinkExe or JLink.exe runs on the PC with the probe, type restore" in (
-        question.ask())
+    assert question.what == (
+        "An earlier flash did not end properly, and its J-Link may still run. tan cannot list the "
+        "programs of this PC, so check the PC with the probe first. Folders: /s/1, /s/2.")
+    assert "/s/2 (J-Link 5)" in about_jlink(
+        [ONE, TWO._replace(serial="5")], True, OURS, False, False).what
 
 
 # ── the answer at the terminal ──────────────────────────────────────────────
@@ -251,7 +260,7 @@ def test_several_folders_with_a_mark_are_all_named():
 
 def test_a_typed_answer_counts_for_one_question(monkeypatch):
     asked = _typed(monkeypatch, "keep\nrestore\n")
-    given, one, two = OldDataAnswer(may_ask=True), _question(), _question(sources=[TWO])
+    given, one, two = OldDataAnswer(may_ask=True), _question(), _question(saved=[TWO])
     assert [given.get(q) for q in (one, one, two, one)] == ["keep", "keep", "restore", "keep"]
     assert asked.getvalue().count("Your answer") == 2
 
@@ -267,7 +276,7 @@ def test_an_answer_that_was_not_offered_is_none(monkeypatch):
     question = _question(newer=True)
     _typed(monkeypatch, "restore\n")
     assert OldDataAnswer(may_ask=True).get(question) is None
-    assert OldDataAnswer(f"restore:{question.id}").get(question) is None
+    assert OldDataAnswer((f"restore:{question.id}",)).get(question) is None
 
 
 def test_the_question_ends_without_an_answer(monkeypatch):
@@ -280,7 +289,7 @@ def test_the_question_ends_without_an_answer(monkeypatch):
         assert given.get(_question()) is None and time.monotonic() - start < 10
         assert "No answer in 0.3 seconds." in asked.getvalue()
         # The first read still waits, so a second question would lose its answer.
-        assert given.get(_question(sources=[TWO])) is None
+        assert given.get(_question(saved=[TWO])) is None
         assert asked.getvalue().count("Your answer") == 1
         out.write("\n")
         out.flush()
@@ -314,23 +323,29 @@ def test_when_tan_may_ask(monkeypatch, flags, terminal, asks):
     monkeypatch.setattr("tan.core.consent.stderr_is_tty", lambda: terminal)
     args = {"non_interactive": False, "ci": False, "json_mode": False, "ram": False, **flags}
     assert old_data_answer(None, **args).may_ask is asks
-    given = old_data_answer("keep:1a2b3c4d", **args)
-    assert (given.option, given.may_ask) == ("keep:1a2b3c4d", False)
+    two = ["keep:1a2b3c4d", "restore:00000000"]
+    given = old_data_answer([*two, two[0]], **args)
+    assert (given.options, given.may_ask) == (tuple(two), False)
 
 
 def test_the_option_means_nothing_without_a_write_to_mram():
     with pytest.raises(typer.BadParameter, match="--ram never writes MRAM"):
-        old_data_answer("keep", False, False, False, True)
+        old_data_answer(["keep"], False, False, False, True)
     # A direct call of `flash` leaves typer's own objects.
     given = old_data_answer(
         flash_options.OLD_DATA, flash_options.NON_INTERACTIVE, flash_options.CI, True, None)
-    assert given == OldDataAnswer(None, False)
+    assert given == OldDataAnswer()
 
 
 @pytest.mark.parametrize("text", ["", "yes", "keep:", "keep:12", "keep:1A2B3C4D", "drop:1a2b3c4d"])
 def test_a_wrong_option_is_refused_with_an_example(text):
     with pytest.raises(typer.BadParameter, match="for example restore:1a2b3c4d"):
-        old_data_answer(text, False, False, False, False)
+        old_data_answer(["keep:1a2b3c4d", text], False, False, False, False)
+
+
+def test_two_answers_for_one_question_are_refused():
+    with pytest.raises(typer.BadParameter, match="two answers for the same question"):
+        old_data_answer(["keep:1a2b3c4d", "restore:1a2b3c4d"], False, False, False, False)
 
 
 def test_the_option_is_refused_for_other_methods(tmp_path, monkeypatch):
@@ -355,13 +370,13 @@ def test_keep_closes_the_folder_only_after_the_write(tmp_path, monkeypatch):
     _fake, out = _rerun(tmp_path, monkeypatch, board, "keep", fake=fake)
     assert out[0] == 1 and _records()[0].state == "open" and "closedBackups" not in _jlink(out)
     _fake, out = _rerun(tmp_path, monkeypatch, board, "keep")
-    (said,) = _lines(out, f"tan closed the folder {record.path} (")
-    assert said.endswith("): you answered keep. tan does not delete it.")
+    assert _lines(out, "tan closed") == [
+        f"tan closed the folder {record.path}: you answered keep. tan does not delete it."]
     (row,) = [r for r in _jlink(out)["closedBackups"] if r["path"] == str(record.path)]
     assert (row["path"], row["state"], row["reason"]) == (str(record.path), "kept", "answered-keep")
 
 
-def test_a_folder_whose_data_a_new_image_covers_is_not_closed_in_silence(tmp_path, monkeypatch):
+def test_a_folder_whose_data_a_new_image_covers_is_never_deleted(tmp_path, monkeypatch):
     record = _save(b"\x11" * SECTOR, 1, probe_serial=C_SERIAL, usb_path=USB)
     board = Board()
     board.sectors[ATOC_SECTOR] = bytearray(b"\x11" * SECTOR)
@@ -370,26 +385,28 @@ def test_a_folder_whose_data_a_new_image_covers_is_not_closed_in_silence(tmp_pat
         tmp_path, monkeypatch, board, atoc=b"\1" * 0x100 + ATOC,
         flash_args=ARGS.replace("0x8057F5B0", f"0x{ATOC_AT - 0x100:X}"))
     assert out[0] == 0 and _records()[0].state == "kept" and _codes(out) == []
-    (said,) = _lines(out, "tan closed the folder")
-    assert str(record.path) in said and said.endswith(
-        ": the new program is now in the place of a part of its data. tan does not delete it.")
+    assert [(r["path"], r["reason"]) for r in _jlink(out)["closedBackups"]] == [
+        (str(record.path), "superseded")]
 
 
-@pytest.mark.parametrize("raw_at, warns", [(APP_AT, False), (0x80100000, True)])
-def test_a_program_that_was_not_written_again_is_a_warning(tmp_path, monkeypatch, raw_at, warns):
-    """The folder of a failed `--raw` write only says that its program may be incomplete."""
+@pytest.mark.parametrize("raw_at, size, warns", [
+    (APP_AT, SECTOR, False), (0x80100000, SECTOR, True), (ATOC_SECTOR, 0x100, True)])
+def test_a_program_that_was_not_written_again_is_a_warning(
+        tmp_path, monkeypatch, raw_at, size, warns):
+    """The last case: this flash wrote its sector, but not its image."""
     assert _rerun(tmp_path, monkeypatch, Board())[1][0] == 0
     (first,) = _records()
     record = backup.set_jlink_may_run(backup.save_record(
-        _store(), "m55_hp", [(Region("raw", raw_at, SECTOR), b"\1" * SECTOR)], {},
+        _store(), "m55_hp", [(Region("raw", raw_at, size), b"\1" * size)],
+        {ATOC_SECTOR: Board().read(ATOC_SECTOR, SECTOR)} if size < SECTOR else {},
         probe_serial=first.probe_serial, usb_path=first.usb_path), False)
     _fake, out = _rerun(tmp_path, monkeypatch, Board())
     assert out[0] == 0 and _codes(out) == ["flash.backup-closed"] * warns
-    (said,) = _lines(out, "tan closed the folder")
-    assert str(record.path) in said and "this flash was good" in said
+    assert _records()[1].path == record.path and _records()[1].state != "open"
     if warns:
         said = _issue(out, "flash.backup-closed").message
-        assert "did not write its program at 0x80100000 again" in said and "may be incomplete" in said
+        assert f"did not write its program at 0x{raw_at:08X} again" in said
+        assert "may be incomplete" in said
 
 
 def test_a_sleeping_program_that_erases_its_storage_never_stops_the_next_flash(

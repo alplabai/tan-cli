@@ -7,7 +7,6 @@ step that is still open to the user. One sentence for what is wrong, one for wha
 last lines, the reset at the end) are in the JSON output and in `docs/setools.md`."""
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -119,14 +118,6 @@ def _again(what: str | None, wait: bool = False, then: str = "") -> str:
         f"{_fails_too(what)}")
 
 
-#: Between two folders with old data: this flash has put data of an earlier one back.
-AND = " and "
-
-
-def _that(folder: str | None) -> str:
-    return "these folders" if AND in (folder or "") else "that folder"
-
-
 def _fails_too(what: str | None) -> str:
     """No promise that a second flash repairs the board: after a cut-off write the core can stay
     off, and then J-Link does not reach it any more."""
@@ -205,12 +196,10 @@ def session_retried(sessions: Sequence[tuple[str, str]]) -> str:
         "nothing. If it happens often, use another J-Link version.")
 
 
-def halt_retried(sessions: Sequence[str]) -> str:
-    """`sessions`: the name of the session, once for each time that tan ran it again."""
-    return " ".join(
-        f"The core could not be halted for the {name}, and tan ran that session "
-        f"{'once' if count == 1 else f'{count} times'} more. It writes nothing."
-        for name, count in Counter(sessions).items())
+def halt_retried(count: int) -> str:
+    return (
+        f"The core did not halt at first; tan tried the check {count} more "
+        f"{'time' if count == 1 else 'times'}. Nothing was written by that.")
 
 
 def check_unfinished(
@@ -258,7 +247,7 @@ def write_interrupted(folder: str | None) -> str:
     old = f" The data from before this flash is in {folder}." if folder else ""
     return (
         "tan was stopped, but J-Link may still be writing, so the board may hold an incomplete "
-        f"program.{old} {_again(folder and _that(folder), wait=True)}")
+        f"program.{old} {_again(folder and 'that folder', wait=True)}")
 
 
 #: Instead of the advice of a power cycle, when another entry of the run failed.
@@ -485,7 +474,15 @@ def old_data_erased(count: int, first: str, folder: str) -> str:
         f"{count} bytes of the data beside the new program became 0xFF after tan had read them, "
         f"the first at {first}. J-Link may have started a write that its output does not show, so "
         "tan stopped, and the board may hold an incomplete program. The data from before is in "
-        f"{folder}. {_again(_that(folder), then=_THEN_ASKS)}")
+        f"{folder}. {_again('that folder', then=_THEN_ASKS)}")
+
+
+def second_read_failed(why: str, folder: str, may_run: bool) -> str:
+    """The old data had changed after tan had read it, and then tan could not read it again. So
+    nothing shows that the write session before really wrote nothing."""
+    return (
+        "The data beside the new program changed after tan had read it, and tan could not read it "
+        f"again: {why}. The board may hold an incomplete program. {_again(folder, wait=may_run)}")
 
 
 def cannot_prepare(why: str) -> str:
@@ -500,7 +497,7 @@ def neighbours_erased(
     J-Link reported a good write."""
     old = f"The old data is in {folder or 'no backup'}"
     beside = f"{count} bytes beside the new program are 0xFF, the first at {first}"
-    next_step = f"{old}. {_again(_that(folder), then=_THEN_ASKS)}"
+    next_step = f"{old}. {_again('that folder', then=_THEN_ASKS)}"
     if good_write and not differ:
         return (
             f"After the write, {beside}. J-Link may have erased them, or a program on the chip "
@@ -528,7 +525,7 @@ def neighbours_changed_failed(count: int, first: str, folder: str | None) -> str
     return (
         f"After the failed write, {count} bytes beside the new program have other values than "
         f"before, the first at {first}. The data from before is in {folder or 'no backup'}; tan "
-        f"does not delete {_that(folder)}. A program that runs on the chip can change its own data. "
+        "does not delete that folder. A program that runs on the chip can change its own data. "
         f"If the values are still different when you flash again, tan {_ASKS}.")
 
 
@@ -609,7 +606,7 @@ def keeps_old_data(ranges: Sequence[str]) -> str:
     """For a preview."""
     return (
         f"; tan writes the whole 16 KiB sectors {', '.join(ranges)} and keeps the other data in "
-        "them")
+        "them. After an interrupted flash, the real run can ask about old data")
 
 
 #: In every message of `not_started`, and in no other one.

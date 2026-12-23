@@ -9,8 +9,8 @@ The order of one write, each step in its own J-Link process:
    has lost data that an older record has, the user says whether it goes into the write.
 3. Check that they are still the same, then write whole sectors. If they are not the same,
    nothing was written: steps 2 and 3 run once more, unless data became 0xFF in between.
-4. Compare all written sectors in a new session. Only a good compare closes the record, and the
-   older ones whose data is on the board.
+4. Compare all written sectors in a new session. Only a good compare closes the record. After every
+   write that J-Link calls good, the older records of this probe do not count any more there.
 
 The mark "J-Link may still run" of the record goes only when no session of this entry is left
 without a proven end (`ctx.stopped_by`). If tan is killed, the mark stays. While it stays, the
@@ -34,7 +34,7 @@ from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
 from tan.commands.flash_halted_read import MISMATCH, read_board, session_facts
 from tan.commands.flash_old_records import (
-    DAMAGED, MISSING, PROBE_BUSY, STILL_RUNNING, OldRecords, Refused, is_wrapper, probe_key,
+    DAMAGED, MISSING, PROBE_BUSY, STILL_RUNNING, OldRecords, Refused, is_wrapper,
 )
 from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
@@ -116,21 +116,10 @@ def preview(script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[s
     return padded, sectors
 
 
-def preview_note(plan_block: dict[str, Any], ctx: Any, probe: Any) -> str:
-    """For a dry run: the whole sectors, and the saved data of an earlier flash. The second also
-    goes into `plan.savedData`."""
+def preview_note(plan_block: dict[str, Any]) -> str:
+    """For a dry run."""
     rows = plan_block.get("wholeSectors") or ()
-    if not rows:
-        return ""
-    note = messages.keeps_old_data([f"{r['first']}-{r['end']}" for r in rows])
-    with contextlib.suppress(backup.StoreError):  # the real run refuses it
-        saved, text = old_records.preview(
-            backup.default_store(os.environ), _regions(plan_block["writes"]),
-            probe_key(*_probe_names(probe)))
-        if saved:
-            plan_block["savedData"] = saved
-        note += text
-    return note
+    return messages.keeps_old_data([f"{r['first']}-{r['end']}" for r in rows]) if rows else ""
 
 
 def _probe_names(probe: Any) -> tuple[str | None, str | None]:
@@ -223,21 +212,24 @@ class SectorGuard:
         folder = self._folder()
         edges = edge_sectors([r for r, _ in images])
         old_files = [(base, _file(folder, "old", base)) for base in edges]
-        more = [(base, _file(folder, "old", base)) for base in self.old.also_read(edges)]
         refusal = write_guard.check_halt(
             plan, self.ctx, self.probe, self.jlink_exe, self.entry_id, self.report,
-            messages.FLOW_D, old_files, more)
+            messages.FLOW_D, old_files)
         check = self._block().get("haltCheck", {})
         if refusal is not None:
+            tripped = self.probe is not None and self.probe.tripped
+            if first is not None and not tripped:
+                self._may_be_incomplete(first)
+                refusal = messages.second_read_failed(
+                    check["reason"], str(write_guard.kept_in(self._block())),
+                    jlink_may_run(self.ctx))
             raise Refused(UNREAD if check.get("unreadSectors") else None, refusal)
-        old, waited = (
-            {base: Path(path).read_bytes() for base, path in some}
-            for some in (old_files, more if check.get("oldRecordsRead") else []))
+        old = {base: Path(path).read_bytes() for base, path in old_files}
         before = self.found
         self.found = [build_sector_image(region, data, old) for region, data in images]
         if first is not None:
             self._check_second_read(first, before)
-        filled = self.old.fill(old, waited, [r for r, _ in images])
+        filled = self.old.fill(old, [r for r, _ in images])
         self.planned = [
             (build_sector_image(r, data, filled), w) for (r, data), w in zip(images, writes)]
         for image, _w in self.planned:
@@ -248,14 +240,14 @@ class SectorGuard:
         if inline is not None:
             self.stack.callback(self._remove, inline.tmp)
             padded = replace(padded, jlink_script=inline.script)
-        self._save(images, old, filled)
+        self._save(images, filled)
         return padded, inline
 
-    def _save(
-        self, images: list[tuple[Region, bytes]], old: dict[int, bytes], filled: dict[int, bytes],
-    ) -> None:
+    def _save(self, images: list[tuple[Region, bytes]], beside: dict[int, bytes]) -> None:
+        """`beside`: the whole edge sectors that are written around the images. So this record has
+        the data that comes back from an older one too, and the older one is not needed any more."""
         self.record = backup.save_record(
-            self.store, self.entry_id, images, old, filled=filled,
+            self.store, self.entry_id, images, beside,
             chip_id=self._block().get("dpidr"), probe_serial=self.serial, usb_path=self.usb_path,
             wrapper=is_wrapper(self.jlink_exe))
         self._show_record()
@@ -264,20 +256,17 @@ class SectorGuard:
         """For `--raw`: a record of whole sectors, with only the mark. Right before the write."""
         self.old.show()  # the ID of the chip is known now
         try:
-            self._save(images, {}, {})
+            self._save(images, {})
         except (backup.StoreError, FlashPlanError) as err:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
 
     def settle_mark(self, good: bool) -> None:
         """After a `--raw` write. `good`: it succeeded. Otherwise the board may be incomplete, and
         the record stays `open` to say so, unless nothing was written."""
-        if good:
-            with self._record_errors():
-                self.old.settle({}, self.record.images if self.record else [])
         # Without this fact, the guard of the probe stopped the session before J-Link started.
         facts = self._block().get("haltBeforeWrite", {"written": "nothing"})
         self.good = good or facts.get("written") == "nothing"
-        self.settle()
+        self.settle(wrote=good)
 
     def _attempt(
         self, plan: FlashPlan, writes: list[dict[str, Any]], inline_for: Callable[[FlashPlan], Any],
@@ -317,10 +306,14 @@ class SectorGuard:
             self.good = True
             self.settle()  # closes the first record
             return
-        self.ctx.stopped_by.append((self.entry_id, messages.STOP_INCOMPLETE))
-        self._block()["haltBeforeWrite"] = {**first.verdict.facts, "written": "unknown"}
+        self._may_be_incomplete(first)
         raise Refused(CHANGED, messages.old_data_erased(
             erased.count, hex_addr(erased.first), write_guard.kept_in(self._block())))
+
+    def _may_be_incomplete(self, first: Attempt) -> None:
+        """No second read shows that the first write session wrote nothing."""
+        self.ctx.stopped_by.append((self.entry_id, messages.STOP_INCOMPLETE))
+        self._block()["haltBeforeWrite"] = {**first.verdict.facts, "written": "unknown"}
 
     def _first_failed(self, attempt: Attempt) -> None:
         """The old data changed after tan had read it. The record stays open until the second
@@ -364,8 +357,6 @@ class SectorGuard:
                 # It looks like good data, so a later flash knows only from the record that the
                 # saved data belongs there.
                 self.record = backup.set_changed(self.record, sorted(set(self.changed)))
-            if failure is None and not self.inline_failed:
-                self.old.settle(self.now, [i.region for i, _w in self.planned])
         if failure is None:
             self.old.written(True)
         return failure
@@ -549,12 +540,13 @@ class SectorGuard:
         with self._record_errors():
             if wrote and not self.good:
                 self.record = backup.set_write_good(self.record, True)
-            if wrote and not self.inline_failed:
-                self.old.close_judged(self.record.images)
             if not jlink_may_run(self.ctx):
                 self.record = backup.set_jlink_may_run(self.record, False)
                 if self.good:
                     self.record = backup.mark_done(self.record)
+        if wrote:  # after the own record, so that no older one can stop that
+            self.ctx.old_data.wrote = True
+            self.old.close(self.record.images, self.now if self.good else {})
         self._show_record()
 
     def with_folder(self, message: str) -> str:
@@ -617,7 +609,7 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     out = []
     retries = jlink.get("sessionRetries", ())
     crashed = [(r["session"], r["exitStatus"]) for r in retries if "reason" not in r]
-    again = [r["session"] for r in retries if "reason" in r]
+    again = len(retries) - len(crashed)
     if retries:
         out.append(Issue("flash.session-retried", "warning", f"{entry.id}: " + " ".join([
             *([messages.session_retried(crashed)] if crashed else []),

@@ -199,8 +199,7 @@ exit
   that J-Link read, or `null` when no chip answered) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
   `ended` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`, J-Link's
-  last lines. `haltCheck.oldRecordsRead` is `false` when a sector of an older waiting folder could
-  not be read (see "The data beside the images"). `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure
+  last lines. `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure
   `reason`, and `resetSkipped`, which counts J-Link's lines
   `Skipping reset & halt of MCU before download.` A missing line is `not proven`, not a failure.
 - **A halt that fails now and then:** a core in lockup can restart while J-Link tries to halt it.
@@ -258,8 +257,7 @@ They must be on the board already, so tan refuses a write into one of their sect
 One write has these steps:
 
 1. **Read:** the session of the halt check also reads every partly covered sector. A sector that
-   cannot be read completely stops the run: `flash.sector-read-failed`. The same session reads
-   sectors of older waiting folders last; without them tan flashes all the same.
+   cannot be read completely stops the run: `flash.sector-read-failed`.
 2. **Save:** tan saves these sectors on the PC before the write.
 3. **Check:** the write session first compares them with the board (`verifybin`). This is a new
    J-Link process, because after a `savebin` J-Link would only check its own copy. If the data has
@@ -279,7 +277,8 @@ One write has these steps:
 - Linux and macOS: `~/.local/state/tan/flash-backups/`, or `$XDG_STATE_HOME/tan/flash-backups/`
 - Windows: `%LOCALAPPDATA%\tan\flash-backups\`
 
-The folder belongs to the user who runs tan. `<ADDRESS>.bin` is the old data of one sector, and
+The folder belongs to the user who runs tan. `<ADDRESS>.bin` is the data of one sector around which
+tan writes the images: what the board had, with the data in it that this run puts back. And
 `manifest.json` has the time, the images, the probe and the state: `open` until the compare was
 good, then `done`. tan keeps the last 10 `done` folders and never deletes an `open` one. It also
 never deletes the oldest folder of each board: that one has the data from before tan's first flash
@@ -303,15 +302,11 @@ variable itself names stays as it is.
   there. If nothing is missing, move the folder to another place and keep it there as long as you
   like.
 - **A program that sleeps** also leaves an `open` folder, because tan cannot compare the board then.
-  J-Link reported a good write, so this is no warning (`writeGood` in `manifest.json`). The next
-  flash reads those sectors too, before it writes, also when the new program does not touch them.
-  When they hold exactly the data of that write, tan closes the folder after the new write. If data
-  beside the program is 0xFF and the serial number of the probe is the same, the program has probably
-  erased its own storage. tan does not stop for that: it keeps what is on the board, warns one time
-  with `flash.backup-closed`, and gives the folder the state `kept`. In every other case the folder
-  stays `open` without a warning, because it can belong to another board: other data, a probe without
-  a serial number, or sectors that tan could not read because the SDK does not know the MRAM of the
-  module. `jlink.openBackups` lists it; if you miss data, look there.
+  J-Link reported a good write, so this is no warning (`writeGood` in `manifest.json`), and tan never
+  asks about it. The next good flash of the same sectors with the same serial number closes it. If
+  data beside the program is 0xFF then, the program has probably erased its own storage: tan keeps
+  what is on the board, and warns one time with `flash.backup-closed`. A folder whose sectors no later
+  flash writes stays `open`; `jlink.openBackups` lists it.
 - **A folder with a name like `.tmp-...`** is a save that was interrupted at its end. A complete one
   counts as `open` at the next flash. An incomplete one is ignored: tan writes nothing to the board
   before the save is complete, so you can delete it.
@@ -359,28 +354,33 @@ write, the probe then reset the board, and both Cortex-M55 cores stayed off. No 
 then, and tan has no way to repair that. So keep the board switched on, and contact Alp Lab support
 with the folder if the second flash fails.
 
-tan cannot know whether this is the same board: a probe can be moved from one board to another. So
-it asks. The question names each folder with its time, the serial number and the USB port of its
-probe, and says when the probe of this run is not the same:
+tan cannot see whether this is the same board: a probe can be moved from one board to another. So
+it asks. The question names the folder with its time, the serial number and the USB port of its
+probe, and the probe of this run when it is not the same:
 
 | Answer | What tan does |
 |---|---|
-| `restore` | Puts the lost data back. |
-| `keep` | Keeps what is on the board. After the write the folder gets the state `kept`: tan does not delete it and does not ask about it again. Take this answer if your program erases or formats this storage itself. |
-| `other-board` | Keeps what is on the board. The folder stays `open` for the other board, so tan can ask again at the next flash. To end that, move the folder to another place. |
+| `restore` | Puts the copy back. |
+| `keep` | Leaves the board as it is. After the write the folder gets the state `kept`: tan does not delete it and does not ask about it again. Take this answer if your program erases or formats this storage itself. |
+| `other-board` | Leaves the board as it is. The folder stays `open` for the other board, so tan asks again next time. To end that, move the folder to another place. |
 
 - **An answer counts only for its question.** `--old-data` takes the answer with the ID of the
   question, for example `--old-data restore:1a2b3c4d`. The stopped run prints it. The ID comes from
-  the kind of question, the folders, the lost ranges and the probes. An answer without an ID, or with
-  another one, stops the run, and tan prints the new options. So a fixed option in a script cannot
-  put the data of one board on another. When several entries need an answer, each one has its own
-  question; without a terminal, each run gets one step further.
+  the kind of question, the folder, the probes and, when `restore` is possible, the lost ranges. An
+  answer without an ID, or with another one, stops the run, and tan prints the new options.
+- **Use the option for one run, and not in a fixed script.** tan cannot see that you have connected
+  another board to the same probe: the ID is the same then, and `restore` would write the data of the
+  first board on the second one.
+- **Several questions:** give `--old-data` one time for each. When the run has already flashed an
+  entry before it stops, the message names the core that is left, so that you do not flash the first
+  one again: run the same command with `--core` and the options.
 - **The question about J-Link** comes before any J-Link starts, when tan cannot know whether the J-Link
   of the interrupted flash still runs. Look on the PC with the probe before you answer; tan looks
   again after your answer. The answer also counts for data that is lost from the folders of this
   question. If other folders have data for the same place, tan asks about them too.
 - **When the board has newer data** in the same 16 KiB sector, tan does not offer `restore`: the
-  storage would be a mix of old and new data. The old data stays in the folder.
+  storage would be a mix of old and new data. The old data stays in the folder. tan looks at each sector
+  alone, so storage that goes on in the next sector can still become such a mix.
 - **When tan cannot ask** (no terminal, `--format json`, `--ci`, `--non-interactive`), gets another
   text, or gets no answer for 120 seconds, it writes nothing and stops with `flash.old-data-missing`
   or `flash.jlink-still-running`. After `flash.old-data-missing` the remaining entries are not
@@ -388,28 +388,29 @@ probe, and says when the probe of this run is not the same:
   waits.
 - **Other methods:** `--old-data` without a Flow D or `--raw` entry is refused
   (`flash.old-data-invalid`).
-- **Several folders for the same place:** the newest one with data wins, for each block of 16 bytes.
-  A folder that has only 0xFF there never wins, nor one that saw only the wrong value of an earlier
-  failed write. The message names the others. After `restore`, a folder stays `open` while its data is
-  not on the board.
+- **Only the newest folder of a sector counts.** tan uses an older one only where the newer one saw
+  the data already missing (0xFF, or the wrong value of a failed write), for example after a second
+  interrupted flash or the answer `other-board`. When the newest one is of a good write, tan does not
+  ask.
 - **Another probe or chip:** data of a probe with another serial number, or of a chip with another
-  ID, is never used.
-- **When a folder is closed:** only after a good write. tan closes a folder that no question named only
-  when it is of the same probe (serial number and USB port), and when a new J-Link session has read
-  its data on the board, or a new program is now in the place of that data (state `kept`). If the
-  board cannot be read, the folder stays `open`. One line of text and `jlink.closedBackups` name each
-  closed folder and the reason. `flash.backup-closed` warns when that earlier flash did not end
-  properly and this one did not write its program again, because that program may be incomplete. When
-  tan cannot change a folder, it says so in one line (`jlink.backup.error`), and the write is still
-  good.
+  ID, is never used. The same serial number on another USB port can be the same probe, so tan asks.
+- **When a folder is closed:** a good write closes the older folders of the same probe (serial number
+  and USB port) for its sectors, because the new folder has all the data. The state is `done` when tan saw
+  the old data on the board, else `kept`; tan never deletes a `kept` one. So if you
+  have flashed another board with the same probe since then, tan does not ask about the first board
+  any more: look in its folder if you miss data there. `jlink.closedBackups` names each closed folder
+  and the reason. An interrupted flash without a probe serial number is closed only by your answer.
+  `flash.backup-closed` warns when that earlier flash did not end properly and this one did not write
+  its program again, because that program may be incomplete. When tan cannot change a folder, it says
+  so in one line (`jlink.backup.error`), and the write is still good.
 - **`tan flash --raw`** takes whole sectors, so it saves no data and never asks about lost data. After
   a failed `--raw` write its folder stays `open` until the next good write with the same probe.
 - **`jlink.oldData`** has the question (`jlink` or `data`), its ID, the options (`answers`), the answer,
   the folders with their probes (`from`), the probe of this run (`thisProbe`), and for lost data the
   number of bytes, the first address, and whether the data was put back (`restored`), from which
   folders (`restoredFrom`), and read there again (`checked`).
-- **`tan flash --dry-run`** does not read the board. It names the folders that have data for these
-  sectors and how many bytes at most tan would put back (`plan.savedData`). It changes nothing.
+- **`tan flash --dry-run`** does not read the board or the folders. It only says that the real run can
+  ask.
 
 #### After a failed write
 
@@ -548,10 +549,12 @@ failure. A sleeping app whose timer fires less often than the 1.8 s read window 
 the old image idling, so they only set `jlink.coreRunning` ("core running, reset not
 proven"). Otherwise the message says "J-Link sent the pin reset but could not reach the core afterwards; this is usual on this module", and `flash.jlink-reset-unconfirmed` (info) appears.
 
-**A program that crashes after the boot check.** The boot check reads DHCSR one time. So tan also
-looks at the DHCSR values of the read-back sessions after it. If one of all these values has
-`S_LOCKUP`, the program has crashed, also when later ones do not have it: a core in lockup can restart
-by itself (`jlink.coreState: "locked-up"`, and `coreRunning` is `false`). When the new program is complete
+**A program that crashes after the boot check.** The boot check reads DHCSR at its start and again at
+its end (`bootProbe.dhcsrEnd`), and tan also looks at the values of the read-back sessions after it. If
+one of the later values has `S_LOCKUP`, the program has crashed, also when the next ones do not have
+it: a core in lockup can restart by itself (`jlink.coreState: "locked-up"`, and `coreRunning` is
+`false`). `S_LOCKUP` only in the first value can be the previous program, because the reset that tan sent
+can take effect after that read. So it counts only when the core was reset once more after it. When the new program is complete
 in the flash, the warning `flash.program-crashed` says so too, but not when the previous program runs
 (`flash.previous-program-running`, below). If a later value of one session has
 `S_RESET_ST`, the core was reset again, because a read clears that bit (`"reset-again"`): the program

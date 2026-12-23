@@ -101,12 +101,12 @@ class Says(OldDataAnswer):
     """`--old-data` with the word `word` and the right ID for every question."""
 
     def __init__(self, word):
-        super().__init__(word)
+        super().__init__((word,))
         self.word, self.asked = word, []
 
     def get(self, question):
         self.asked.append(question)
-        self.option = f"{self.word}:{question.id}"
+        self.options = (f"{self.word}:{question.id}",)
         return super().get(question)
 
 

@@ -6,35 +6,33 @@ A partly covered sector is judged in blocks of 16 bytes, cut at every border of 
 old images. Only blocks beside the new images count, and from a record only blocks beside its own
 images: under an image it holds a program that was to be replaced.
 
-- The board wins when a block there is not all 0xFF, or when no record has data for it.
+- The board wins when a block there is not all 0xFF.
 - A block is MISSING when it is all 0xFF on the board but not in a record, or when the board still
   has exactly the other data there that a failed write left (`Record.changed`). A program can have
   written any other value.
-- For a missing block, the newest record with data wins: it saw the board last. A record that saw
-  only 0xFF, or the data that an earlier failed write left, has no data for that block.
+- The newest record counts. An older one only where the newer one itself saw nothing but 0xFF, or
+  what the failed write had left.
 - When the sector has newer data than the saved copy, the two must not be mixed (`has_newer`).
 
 tan cannot know whether a program erased its own storage or an interrupted flash did it, nor
 whether the same board is connected. So the caller asks before it puts data back."""
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
-from tan.core.flash_backup import DONE, KEPT, OPEN, Record, SavedSector
+from tan.core.flash_backup import OPEN, Record, SavedSector
 from tan.core.flow_d_report import SECTOR_BYTES
 from tan.core.sector_pad import ERASE_BLOCK_BYTES, Region, whole_sectors
 
 
 @dataclass(frozen=True)
 class Missing:
-    """`data` of `record` belongs at `address`. `others`: the other records with data there."""
+    """`data` of `record` belongs at `address`."""
 
     address: int
     data: bytes
     record: Record
-    others: tuple[Record, ...]
 
 
 def _erased(data: bytes) -> bool:
@@ -76,16 +74,17 @@ def find_missing(
     for lo, hi in _blocks(base, _borders(regions, [r for r, _ in mine])) if mine else ():
         if _inside(regions, lo):
             continue
-        now, copies = board[lo - base : hi - base], []
+        now, best = board[lo - base : hi - base], None
         damage: set[bytes] = set()
         for record, sector in mine:
-            data = sector.old[lo - base : hi - base]
-            if not (_inside(record.images, lo) or _erased(data) or data in damage):
-                copies.append((record, data))
-            damage |= _left(record, lo, hi)
-        if copies and now not in [data for _r, data in copies] and (_erased(now) or now in damage):
-            record, data = copies[-1]
-            out.append(Missing(lo, data, record, tuple(r for r, _d in copies[:-1])))
+            data, left = sector.old[lo - base : hi - base], _left(record, lo, hi)
+            # 0xFF is data too when the failed write left something else there.
+            if not _inside(record.images, lo) and data not in damage and (
+                    not _erased(data) or now in left):
+                best = Missing(lo, data, record)
+            damage |= left
+        if best and best.data != now and (_erased(now) or now in damage):
+            out.append(best)
     return out
 
 
@@ -118,40 +117,18 @@ def fill(base: int, board: bytes, missing: Sequence[Missing]) -> bytes:
     return bytes(out)
 
 
-def judge_sector(record: Record, base: int, board: bytes, regions: Sequence[Region]) -> str:
-    """The new state of one saved sector, from what a new J-Link session read after the write.
-    `DONE`: all its data is there. `KEPT`: a new image covers a part of its data. `OPEN`: data of
-    it is not on the board."""
+def is_there(record: Record, base: int, board: bytes) -> bool:
+    """`board` has all the data of this saved sector."""
     sector = _sector(record, base)
-    if sector is None or hashlib.sha256(board).hexdigest() == sector.planned_sha256:
-        return DONE
-    covered = False
-    for lo, hi in _blocks(base, _borders(regions, [record])):
-        data = sector.old[lo - base : hi - base]
-        if _inside(record.images, lo) or _erased(data) or data == board[lo - base : hi - base]:
-            continue
-        if not _inside(regions, lo):
-            return OPEN
-        covered = True
-    return KEPT if covered else DONE
+    return sector is None or not any(
+        not _inside(record.images, lo) and not _erased(data) and data != board[lo - base : hi - base]
+        for lo, hi in _blocks(base, _borders([], [record]))
+        for data in (sector.old[lo - base : hi - base],))
 
 
 def sectors_of(regions: Sequence[Region]) -> set[int]:
     """The base address of every sector that a write of `regions` touches."""
     return {base for r in regions for base in range(*whole_sectors(r), SECTOR_BYTES)}
-
-
-def data_beside(record: Record, regions: Sequence[Region]) -> set[int]:
-    """For a preview: the addresses of the saved bytes of `record` that are beside `regions` in the
-    same sectors. Without 0xFF blocks."""
-    out: set[int] = set()
-    for base in sectors_of(regions):
-        sector = _sector(record, base)
-        for lo, hi in _blocks(base, _borders(regions, [record])) if sector else ():
-            data = sector.old[lo - base : hi - base]
-            if not (_inside(regions, lo) or _inside(record.images, lo) or _erased(data)):
-                out.update(range(lo, hi))
-    return out
 
 
 def changed_ranges(

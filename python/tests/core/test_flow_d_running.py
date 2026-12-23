@@ -23,7 +23,8 @@ def _block(first="0x01110001", **kw):
     ([0x99999, 10, 6010, 12010], False), ([10, 6010, 5, 6005], False),
     # A 32-bit word that wraps, and two words read at different times.
     ([0xFFFFFFF0, 5, 0xFFFFFFF0, 5], False), ([0x1FFFFFFF0, 0x100000005, 0x1FFFFFFF0, 6], False),
-    # No answer.
+    # A read that failed.
+    ([0x1000, 0, 0x3000, 0], False), ([0x1000, 0, 0x2000, 0x800], False),
     ([0xFFFFFFFFFFFFFFFF, 5, 0xFFFFFFFFFFFFFFFF, 5], False)])
 def test_only_a_counter_that_falls_two_times_is_a_restart(ticks, restarts):
     assert uptime_restarts(ticks) is restarts
@@ -46,15 +47,27 @@ def test_the_counter_counts_only_for_the_new_program(runs, state):
             "deep sleep.")
 
 
-@pytest.mark.parametrize("sessions", [[], [[0x03110001, 0x03110001]], [[0x01110001]]])
-def test_lockup_in_the_boot_check_counts_when_later_reads_do_not_have_it(sessions):
-    block = _block("0x03190001")
+@pytest.mark.parametrize("first, end, sessions, ticks, state", [
+    # The previous program: the reset that tan sent took effect after the first read.
+    ("0x01190001", "0x03110001", [[0x01110001, 0x01110001]], {}, None),
+    ("0x03190001", "0x01110001", [[0x01110001, 0x01110001]], {}, None),
+    ("0x03190001", None, [[0x03110001]], {}, None),  # one value can be that of tan's reset
+    # The new one: a later read shows it too, or the core was reset once more.
+    ("0x01110001", "0x01190001", [], {}, "locked-up"),
+    ("0x01190001", "0x01190001", [], {}, "locked-up"),
+    ("0x01190001", "0x03110001", [[0x01190001]], {}, "locked-up"),
+    ("0x03190001", "0x03110001", [], {}, "locked-up"),
+    ("0x03190001", "0x01110001", [[0x03110001, 0x03110001]], {}, "locked-up"),  # measured
+    ("0x01190001", "0x01110001", [], {"restarted"}, "locked-up"),
+    # No lockup.
+    ("0x03110001", "0x03110001", [], {}, "reset-again"),
+    ("0x01110001", "0x03110001", [], {}, None),
+    ("0xFFFFFFFF", "0xFFFFFFFF", [[0x01110001]], {}, None)])
+def test_a_lockup_in_the_first_read_can_be_of_the_previous_program(
+        first, end, sessions, ticks, state):
+    block = _block(first, runningProgram=NEW)
+    block["bootProbe"].update(dhcsrEnd=end, uptime={"restarted": ticks})
     look_again(block, sessions)
-    assert (block["coreState"], block["coreRunning"]) == ("locked-up", False)
-    assert "the boot check shows DHCSR 0x03190001, S_LOCKUP set" in block["resetNote"]
-
-
-def test_no_answer_in_the_boot_check_is_no_lockup():
-    block = _block("0xFFFFFFFF")
-    look_again(block, [[0x01110001]])
-    assert "coreState" not in block
+    assert block.get("coreState") == state and block["coreRunning"] is (state != "locked-up")
+    if state == "locked-up":
+        assert "S_LOCKUP set: the core was in lockup" in block["resetNote"]

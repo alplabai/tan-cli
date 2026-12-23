@@ -199,8 +199,8 @@ def test_a_failed_halt_is_tried_again(tmp_path, monkeypatch, failed_halts):
         assert "flash.session-retried" not in _codes(out)
         return
     assert _issue(out, "flash.session-retried").message == (
-        "m55_hp: The core could not be halted for the read-back, and tan ran that session "
-        f"{'once' if failed_halts == 1 else '2 times'} more. It writes nothing.")
+        "m55_hp: The core did not halt at first; tan tried the check "
+        f"{'1 more time' if failed_halts == 1 else '2 more times'}. Nothing was written by that.")
 
 
 def test_a_core_that_never_halts_is_not_checked(tmp_path, monkeypatch):
@@ -260,8 +260,8 @@ def test_a_core_in_lockup_does_not_run_normally(tmp_path, monkeypatch, wrong_at)
     assert out[0] == 0 and jlink["bootProbe"]["dhcsr"] == "0x03110001"
     assert (jlink["reset"], jlink["coreRunning"], jlink["coreState"]) == (
         "pin-reset", False, "locked-up")
-    crashed = ("a later read shows DHCSR 0x03190001, S_LOCKUP set: the core was in lockup, so the "
-               "program that runs has crashed")
+    crashed = ("DHCSR was 0x03190001, S_LOCKUP set: the core was in lockup, so the program that runs "
+               "has crashed")
     assert jlink["resetNote"] == f"A reset happened, but {crashed}."
     assert crashed in _message(out)
     issue = _issue(out, "flash.program-crashed")
@@ -278,6 +278,17 @@ def test_a_lockup_that_only_the_boot_check_saw_is_a_crash(tmp_path, monkeypatch)
     jlink = _jlink(out)
     assert out[0] == 0 and (jlink["coreState"], jlink["coreRunning"]) == ("locked-up", False)
     assert "flash.program-crashed" in _codes(out)
+
+
+def test_a_lockup_before_the_reset_took_effect_is_no_crash(tmp_path, monkeypatch):
+    """The first read of the boot check still sees the previous program."""
+    JLink(monkeypatch, after=lambda _n, script, _board, text: text.replace(
+        RUNS, "01190001", 1) if _kind(script) == "boot" else None)
+    out = _flash(tmp_path, monkeypatch)
+    jlink = _jlink(out)
+    assert out[0] == 0 and "coreState" not in jlink and _codes(out) == []
+    assert (jlink["bootProbe"]["dhcsr"], jlink["bootProbe"]["dhcsrEnd"]) == (
+        "0x01190001", f"0x{RUNS}")
 
 
 @pytest.mark.parametrize("on_stderr", [True, False])
@@ -317,7 +328,7 @@ def test_a_crash_of_the_previous_program_is_not_one_of_the_new(runs, said):
 def test_a_new_reset_between_two_reads(tmp_path, monkeypatch, words, state):
     def after(_n, script, _board, text):
         if _kind(script) == "boot":
-            return text.replace(RUNS, "03110001")
+            return text.replace(RUNS, "03110001", 1)
         if _kind(script) == "compare":
             return text.replace(RUNS, words[0], 1).replace(RUNS, words[1])
         return None

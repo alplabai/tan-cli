@@ -5,10 +5,9 @@
    may still write. One that runs on this PC always stops the new flash. When tan cannot see it,
    because it ran behind a wrapper or the programs cannot be listed, only the user can know.
 2. `fill`, after the board was read: put back data that the board has lost, if the user says so.
-   Before that, that read is the compare that an earlier good write still waits for, because its
-   program slept (`write_good`). tan never asks about such a write.
-3. After a good write: `settle` closes the sectors whose saved data a new J-Link session read on the
-   board, and `close_judged` those that 2 has decided.
+3. `close`, after a good write: in its sectors, the older records of this probe do not count any
+   more. So only the newest record of a sector ever leads to a question, and none does after a write
+   that J-Link called good (`write_good`: tan could not compare it, because its program slept).
 
 An answer counts only for the records that its question names (`old_data_question.Question`). The
 answer to 1 also counts for 2 when the lost data is only in those records. A record of another
@@ -16,22 +15,20 @@ serial number or another chip ID is never used."""
 from __future__ import annotations
 
 import contextlib
-import hashlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from tan.commands import jlink_running
-from tan.commands.flash_placement import mram_window
 from tan.core import flash_backup as backup
 from tan.core import flash_rerun as rerun
 from tan.core import flow_d_messages as messages
 from tan.core import old_data_question as questions
 from tan.core.flash_plan import FlashPlanError
-from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
+from tan.core.flow_d_report import hex_addr
 from tan.core.jlink_probe import canon_serial
 from tan.core.old_data_question import KEEP, OTHER_BOARD, RESTORE, Question, Saved
-from tan.core.sector_pad import LOOKS_ERASED, Region, judge_saved_sector, whole_sectors
+from tan.core.sector_pad import Region
 
 PROBE_BUSY = "flash.probe-busy"
 DAMAGED = "flash.backup-damaged"
@@ -93,24 +90,6 @@ def is_wrapper(jlink_exe: str | None) -> bool | None:
     return not head.startswith(_PROGRAM_STARTS)
 
 
-def preview(
-    store: Path, regions: Sequence[Region], ours: tuple[str, str],
-) -> tuple[dict[str, Any] | None, str]:
-    """For `--dry-run`: the saved data that could be put back, for the plan and for the text. It
-    only reads the store."""
-    records, damaged = backup.read_store(store)
-    found = [
-        (places, r) for r in [*records, *backup.unfinished(store)]
-        if r.state == backup.OPEN and _can_be(r, ours) and (places := rerun.data_beside(r, regions))]
-    if not found and not damaged:
-        return None, ""
-    count, names = len(set().union(*(p for p, _r in found))), _saved([r for _p, r in found])
-    block = {
-        "bytes": count, "records": [s.row() for s in names],
-        "damaged": [str(d.path) for d in damaged]}
-    return block, questions.preview(count, names) if found else ""
-
-
 class OldRecords:
     """`block`: `report["jlink"]` of the entry. `serial`, `usb_path`: the probe of this run."""
 
@@ -125,9 +104,8 @@ class OldRecords:
         #: What the user said about each record: to the question about J-Link, and in total.
         self.first_said: dict[Path, str] = {}
         self.said: dict[Path, str] = {}
-        self.read: dict[int, bytes] = {}
-        #: `(record, its new sector states, why)`, for after the write.
-        self.judged: list[tuple[backup.Record, dict[int, str], str]] = []
+        #: The partly covered sectors, as the board had them before the write.
+        self.read: Mapping[int, bytes] = {}
 
     # ── before J-Link starts ────────────────────────────────────────────────
 
@@ -191,6 +169,7 @@ class OldRecords:
                 questions.about_jlink(
                     _saved(unknown), any(_has_data(r) for r in unknown), self.probe, seen is False,
                     any(_key(r) not in ended for r in unknown)), STILL_RUNNING))
+            self.said = dict(self.first_said)
             self._look_for_jlink(marked)  # the answer can have taken two minutes
         return {
             r.path: backup.set_jlink_may_run(r, False) for r in marked if _key(r) in ended}
@@ -207,7 +186,8 @@ class OldRecords:
         answer = given.get(question)
         self.block["oldData"] = {**question.block(), "answer": answer}
         if answer is None:
-            raise Refused(code, question.refusal(given.option))
+            raise Refused(code, question.refusal(
+                given.unused(), self.entry_id if given.wrote else None))
         self.block["oldData"]["source"] = given.source
         return answer
 
@@ -219,92 +199,43 @@ class OldRecords:
         chip = (self.block.get("dpidr") or "").lower()
         return [r for r in self.open if not (chip and r.chip_id and r.chip_id.lower() != chip)]
 
-    def _waiting(self) -> list[backup.Record]:
-        """Earlier good writes that were never compared, because their program slept."""
-        return [r for r in self._usable() if r.write_good and not r.jlink_may_run]
-
-    def also_read(self, edges: Sequence[int]) -> list[int]:
-        """The sectors that such a write still waits for and this one does not touch. Only inside
-        the known MRAM: the record can be of another board."""
-        window = mram_window(self.ctx)
-        if window is None:
-            return []
-        return sorted({
-            s.address for r in self._waiting() for s in r.sectors
-            if window[0] <= s.address and s.address + SECTOR_BYTES <= window[1]} - set(edges))
-
-    def _judge_waiting(self) -> None:
-        """Such a record is `DONE` when every sector holds exactly the planned data. When data beside
-        its image is 0xFF on the same probe, the board keeps that: J-Link reported a good write, so
-        probably its program did it. Else the record stays: it can be of another board."""
-        for record in self._waiting():
-            if self.said.get(record.path) == OTHER_BOARD:
-                continue
-            if all(hashlib.sha256(self.read.get(s.address, b"")).hexdigest() == s.planned_sha256
-                   for s in record.sectors):
-                self._judge(record, backup.DONE, questions.ON_BOARD)
-            elif self._erased(record):
-                self._judge(record, backup.KEPT, questions.CHANGED_LATER)
-
-    def _judge(
-        self, record: backup.Record, state: str, why: str, touched: set[int] | None = None,
-    ) -> None:
-        self.judged.append((record, {
-            s.address: state for s in record.sectors if touched is None or s.address in touched},
-            why))
-
-    def _erased(self, record: backup.Record) -> bool:
-        """The USB port does not count: the same probe can be on another one now."""
-        serial = self.ours[0]
-        return bool(serial) and _key(record)[0] == serial and any(
-            judge_saved_sector(s.address, s.old, self.read[s.address], image) == LOOKS_ERASED
-            for s in record.sectors if s.address in self.read for image in record.images
-            if s.address in range(*whole_sectors(image)))
-
-    def fill(
-        self, old: Mapping[int, bytes], more: Mapping[int, bytes], regions: Sequence[Region],
-    ) -> dict[int, bytes]:
-        """`old` is what the board has in the partly covered sectors, `more` in those of
-        `also_read`. Returns what to write around the images: `old`, with the lost data in it when
-        the user wants that."""
-        self.read, self.judged, self.said = {**old, **more}, [], dict(self.first_said)
+    def fill(self, old: Mapping[int, bytes], regions: Sequence[Region]) -> dict[int, bytes]:
+        """`old` is what the board has in the partly covered sectors. Returns what to write around
+        the images: `old`, with the lost data in it when the user wants that."""
+        self.read, self.said = old, dict(self.first_said)
         for key in ("missing", "restored", "restoredFrom", "checked"):  # of a first try
             self.block.get("oldData", {}).pop(key, None)
-        self._judge_waiting()
         self.show()  # the ID of the chip is known now
+        # A good write of this probe hides the older records, but it is never a question itself.
         records = [
-            r for r in self._usable()
-            if not r.write_good and self.said.get(r.path) != OTHER_BOARD]
-        found = {base: rerun.find_missing(base, data, regions, records) for base, data in old.items()}
+            r for r in self._usable() if self.said.get(r.path) != OTHER_BOARD
+            and (not r.write_good or _key(r) == self.ours)]
+        found = {
+            base: [m for m in rerun.find_missing(base, data, regions, records)
+                   if not m.record.write_good]
+            for base, data in old.items()}
         lost = [m for base in sorted(found) for m in found[base]]
         if not lost:
             return dict(old)
         newer = any(
             rerun.has_newer(base, old[base], regions, records, some)
             for base, some in found.items() if some)
-        named = [*(m.record for m in lost), *(r for m in lost for r in m.others)]
-        answer = self._answer_for(lost, named, newer)
-        self.said.update(dict.fromkeys((r.path for r in named), answer))
+        answer = self._answer_for(lost, newer)
+        self.said.update((m.record.path, answer) for m in lost)
         self.block["oldData"].update(restored=False, missing={
             "count": sum(len(m.data) for m in lost), "first": hex_addr(lost[0].address)})
-        if answer == KEEP:
-            for record in {r.path: r for r in named}.values():
-                self._judge(record, backup.KEPT, questions.ANSWERED, rerun.sectors_of(regions))
         if answer != RESTORE:
             return dict(old)
         self.block["oldData"]["restoredFrom"] = [
             s.row() for s in _saved([m.record for m in lost])]
         return {base: rerun.fill(base, data, found[base]) for base, data in old.items()}
 
-    def _answer_for(
-        self, lost: Sequence[rerun.Missing], named: Sequence[backup.Record], newer: bool,
-    ) -> str:
-        """`named`: the records with data for `lost`. The answer about J-Link counts when its
-        question named all of them, but it never mixes old and newer data."""
-        said = {self.said.get(r.path) for r in named}
+    def _answer_for(self, lost: Sequence[rerun.Missing], newer: bool) -> str:
+        """The answer about J-Link counts when its question named all the records of `lost`, but it
+        never mixes old and newer data."""
+        said = {self.said.get(m.record.path) for m in lost}
         if len(said) == 1 and (first := said.pop()) and not (newer and first == RESTORE):
             return first
-        sources = _saved([m.record for m in lost])
         ranges: list[tuple[int, int]] = []
         for m in lost:
             if ranges and sum(ranges[-1]) == m.address:
@@ -313,8 +244,7 @@ class OldRecords:
                 ranges.append((m.address, len(m.data)))
         try:
             return self._ask(questions.about_data(
-                ranges, sources, [s for s in _saved(named) if s not in sources], self.probe, newer,
-            ), MISSING)
+                ranges, _saved([m.record for m in lost]), self.probe, newer), MISSING)
         except Refused:
             self.ctx.stopped_by.append((self.entry_id, messages.STOP_QUESTION))
             raise
@@ -327,31 +257,32 @@ class OldRecords:
         if "restoredFrom" in self.block.get("oldData", {}):
             self.block["oldData"].update(restored=True, checked=checked)
 
-    def settle(self, board: Mapping[int, bytes], regions: Sequence[Region]) -> None:
-        """After a good write. `board`: every written sector, as a new J-Link session read it."""
-        for record in self._usable():
-            said = self.said.get(record.path, self.first_said.get(record.path))
-            if said == OTHER_BOARD or not said and (
-                    _key(record) != self.ours or self.ours == _UNNAMED):
-                continue  # perhaps another probe, so only the user can know
-            states = {}
-            for sector in record.sectors:
-                if sector.state != backup.OPEN or sector.address not in board:
-                    continue
-                state = rerun.judge_sector(record, sector.address, board[sector.address], regions)
-                before = self.read.get(sector.address)
-                if before and hashlib.sha256(before).hexdigest() == sector.planned_sha256:
-                    state = backup.DONE  # that write was complete, and this one kept its data
-                if state != backup.OPEN:
-                    states[sector.address] = state
-            if states or not record.sectors:  # without sectors: J-Link was only killed there
-                self._close(record, states, questions.COVERED, regions)
-        self.show()
+    def _superseded(self, record: backup.Record) -> bool:
+        """Only the user can know whether a record of another probe is of this board. After a good
+        write there is never a question, and `KEPT` loses nothing."""
+        said = self.said.get(record.path)
+        same = _key(record)[0] == self.ours[0] if record.write_good else (
+            _key(record) == self.ours != _UNNAMED)
+        return said in (RESTORE, KEEP) or said is None and same
 
-    def close_judged(self, regions: Sequence[Region]) -> None:
-        """After a good write, also when tan could not compare the board: what `fill` decided."""
-        for record, states, why in self.judged:
-            self._close(record, states, why, regions)
+    def close(self, regions: Sequence[Region], after: Mapping[int, bytes]) -> None:
+        """After a good write of `regions`. `after`: the written sectors, as a new J-Link session
+        read them, or nothing. A record is `KEPT`, and never deleted, when its data was not seen on
+        the board before or after the write."""
+        touched = rerun.sectors_of(regions)
+        for record in filter(self._superseded, self._usable()):
+            states, why = {}, questions.SUPERSEDED
+            for base in (s.address for s in record.sectors if s.address in touched):
+                boards = [b[base] for b in (self.read, after) if base in b]
+                seen = any(rerun.is_there(record, base, b) for b in boards)
+                states[base] = backup.DONE if seen else backup.KEPT
+                if record.write_good and boards and rerun.find_missing(
+                        base, boards[0], regions, [record]):
+                    why = questions.CHANGED_LATER
+            if self.said.get(record.path) == KEEP:
+                why = questions.ANSWERED
+            if states or not record.sectors:  # without sectors: that write only may be incomplete
+                self._close(record, states, why, regions)
         self.show()
 
     def _close(
@@ -359,19 +290,23 @@ class OldRecords:
         regions: Sequence[Region],
     ) -> None:
         """Close these sectors. A record without an open sector is closed, and `jlink.closedBackups`
-        says so. `why`: the reason when tan did not find all its data on the board."""
-        after = backup.settle_sectors(record, states)
-        self.open = [after if r.path == record.path else r for r in self.open]
-        if after.state == backup.OPEN or any(
-                r["path"] == str(record.path) for r in self.block.get("closedBackups", ())):
+        says so."""
+        try:
+            after = backup.settle_sectors(record, states)
+        except backup.StoreError as err:  # for example, the user moved the folder away
+            self.block.setdefault("backup", {})["error"] = str(err)
             return
-        if after.state == backup.DONE:
-            why = questions.ON_BOARD if record.sectors else questions.NO_DATA
-        left = rerun.sectors_of(record.images) - rerun.sectors_of(regions)
+        self.open = [after if r.path == record.path else r for r in self.open]
+        if after.state == backup.OPEN:
+            return
+        # A failed write can have left these incomplete, and this one did not write them.
+        left = [] if record.write_good else [
+            hex_addr(i.address) for i in record.images
+            if not any(r.address < i.end and i.address < r.end for r in regions)]
         self.block.setdefault("closedBackups", []).append({
-            **_saved([record])[0].row(), "state": after.state, "reason": why,
-            # A failed write can have left these incomplete, and this one did not write them.
-            "programNotWritten": [] if record.write_good else [hex_addr(a) for a in sorted(left)]})
+            **_saved([record])[0].row(), "state": after.state,
+            "reason": questions.ON_BOARD if after.state == backup.DONE else why,
+            "programNotWritten": left})
 
     def show(self) -> None:
         """`jlink.openBackups`. A record of another chip is of another board."""
@@ -387,26 +322,22 @@ class OldRecords:
                     for r in left]}
 
 
-def _of(row: Mapping[str, Any]) -> Saved:
-    return Saved(row["path"], row["created"], row["probeSerial"] or "", row["usbPath"] or "")
-
-
 def note(jlink: Mapping[str, Any]) -> list[str]:
     """What tan did with the folders, as lines of text. In the JSON output: `jlink.oldData`,
     `jlink.closedBackups` and `jlink.backup.error`."""
     data, error = jlink.get("oldData") or {}, (jlink.get("backup") or {}).get("error")
     return [
         *([questions.put_back(
-            data["missing"]["count"], [_of(r) for r in data["restoredFrom"]], data["checked"])]
+            data["missing"]["count"], [r["path"] for r in data["restoredFrom"]], data["checked"])]
           if data.get("restored") else []),
-        *(questions.closed(_of(r), r["state"], r["reason"]) for r in jlink.get("closedBackups", ())
-          if r["reason"] != questions.CHANGED_LATER),  # that is a warning
+        *(questions.answered_keep(r["path"]) for r in jlink.get("closedBackups", ())
+          if r["reason"] == questions.ANSWERED),
         *([questions.not_updated(error)] if error else [])]
 
 
 def closed_warnings(jlink: Mapping[str, Any]) -> list[str]:
     """What the user must look at after tan has closed a folder."""
     return [text for r in jlink.get("closedBackups", ()) for text in (
-        *([questions.changed_later(_of(r))] if r["reason"] == questions.CHANGED_LATER else []),
-        *([questions.program_not_written(_of(r), r["programNotWritten"])]
+        *([questions.changed_later(r["path"])] if r["reason"] == questions.CHANGED_LATER else []),
+        *([questions.program_not_written(r["created"], r["programNotWritten"])]
           if r["programNotWritten"] else []))]

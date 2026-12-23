@@ -173,13 +173,12 @@ def save_record(
     probe_serial: str | None = None,
     usb_path: str | None = None,
     wrapper: bool | None = None,
-    filled: Mapping[int, bytes] | None = None,
     now: datetime | None = None,
 ) -> Record:
     """Save the `old` edge sectors (by base address) of a write as an `open` record with the mark
-    "J-Link may still run". `filled`: what is written around the images when it is not `old`,
-    because data of an earlier record is put back. When this returns, the record is on disk."""
-    sectors = _planned_sectors(images, old, old if filled is None else filled)
+    "J-Link may still run". They are what is written around the images, so they have the data of an
+    earlier record that this write puts back. When this returns, the record is on disk."""
+    sectors = _planned_sectors(images, old)
     prepare_store(store, len(sectors) * SECTOR_BYTES)
     record = Record(
         path=store,
@@ -240,14 +239,13 @@ def adopt(record: Record) -> Record:
 
 
 def _planned_sectors(
-    images: Sequence[tuple[Region, bytes]], old: Mapping[int, bytes], filled: Mapping[int, bytes]
+    images: Sequence[tuple[Region, bytes]], old: Mapping[int, bytes]
 ) -> tuple[SavedSector, ...]:
     """The edge sectors with the planned data, computed here from the bytes that are written."""
     edge_sectors([region for region, _ in images])  # refuses images that share a sector
     sectors = []
     for region, data in images:
-        build_sector_image(region, data, old)  # refuses missing or short old bytes
-        image = build_sector_image(region, data, filled)
+        image = build_sector_image(region, data, old)  # refuses missing or short old bytes
         for base in edge_sectors([region]):
             at = base - image.address
             sectors.append(
@@ -419,12 +417,11 @@ def _parse(path: Path, raw: Any) -> Record:
         usb_path=_text_or_none(raw, "usbPath"),
         images=images,
         sectors=sectors,
-        # A record of an earlier build of tan does not have these, nor the state of a sector.
-        write_good=_typed(raw, "writeGood", bool) if "writeGood" in raw else False,
-        wrapper=None if raw.get("wrapper") is None else _typed(raw, "wrapper", bool),
+        write_good=_typed(raw, "writeGood", bool),
+        wrapper=None if raw["wrapper"] is None else _typed(raw, "wrapper", bool),
         changed=tuple(
             (_address(c), bytes.fromhex(_typed(c, "data", str)))
-            for c in (_typed(raw, "changed", list) if "changed" in raw else ()) if "data" in c),
+            for c in _typed(raw, "changed", list)),
     )
 
 
@@ -442,8 +439,7 @@ def _parse_sector(path: Path, raw: Any) -> SavedSector:
     old = _read(path / _sector_file(address))
     if len(old) != SECTOR_BYTES or _sha256(old) != _digest(raw, "oldSha256"):
         raise ValueError(f"the checksum of the sector {hex_addr(address)} is wrong")
-    return SavedSector(
-        address, old, _digest(raw, "plannedSha256"), _state({"state": OPEN, **raw}))
+    return SavedSector(address, old, _digest(raw, "plannedSha256"), _state(raw))
 
 
 def _typed(raw: Any, key: str, kind: type) -> Any:
@@ -498,8 +494,7 @@ def _manifest_bytes(record: Record) -> bytes:
         "writeGood": record.write_good,
         "wrapper": record.wrapper,
         "changed": [
-            {"address": hex_addr(a), "size": len(data), "data": data.hex()}
-            for a, data in record.changed],
+            {"address": hex_addr(a), "data": data.hex()} for a, data in record.changed],
     }
     manifest[_CHECKSUM] = _manifest_sha256(manifest)
     return (json.dumps(manifest, indent=2) + "\n").encode("ascii")

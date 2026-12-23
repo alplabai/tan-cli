@@ -21,37 +21,29 @@ def store(tmp_path):
 
 
 def test_a_record_reads_back_what_the_next_run_needs(store):
-    filled = {BASE: b"\x44" * S, BASE + S: TAIL}
-    saved = _save(store, wrapper=True, filled=filled)
+    saved = _save(store, wrapper=True)
     assert fb.load_record(saved.path) == saved and saved.wrapper is True
-    # The old data is what the board had; the planned data has what was put back.
-    written = build_sector_image(*IMAGES[0], filled).data
+    written = build_sector_image(*IMAGES[0], {BASE: OLD, BASE + S: TAIL}).data
     assert saved.sectors[0] == fb.SavedSector(BASE, OLD, fb._sha256(written[:S]))
     left = ((BASE, b"\x99" * 0x10), (BASE + S + 0x40, b"\1\2\3"))
     changed = fb.set_changed(saved, left)
     assert fb.load_record(saved.path) == changed and changed.changed == left
 
 
-def test_changed_data_without_its_bytes_says_nothing(store):
-    """An earlier build of tan saved only the size: then nothing shows whose data is there."""
+@pytest.mark.parametrize("remove", [
+    lambda raw: raw.pop("wrapper"), lambda raw: raw.pop("changed"),
+    lambda raw: raw.pop("writeGood"), lambda raw: raw["sectors"][0].pop("state"),
+    lambda raw: raw["changed"][0].pop("data")])
+def test_a_record_without_a_field_is_damaged_and_never_deleted(store, remove):
     saved = fb.set_changed(_save(store), [(BASE, b"\x99" * 0x10)])
     path = saved.path / fb.MANIFEST
     raw = json.loads(path.read_text(encoding="ascii"))
-    del raw["changed"][0]["data"]
+    remove(raw)
     raw[fb._CHECKSUM] = fb._manifest_sha256(raw)
     path.write_text(json.dumps(raw), encoding="ascii")
-    assert fb.load_record(saved.path) == dataclasses.replace(saved, changed=())
-
-
-def test_a_record_without_the_new_fields_is_good(store):
-    """An earlier build of tan wrote it."""
-    saved = _save(store, wrapper=True)
-    path = saved.path / fb.MANIFEST
-    raw = json.loads(path.read_text(encoding="ascii"))
-    del raw["wrapper"], raw["changed"], raw["sectors"][0]["state"], raw["sectors"][1]["state"]
-    raw[fb._CHECKSUM] = fb._manifest_sha256(raw)
-    path.write_text(json.dumps(raw), encoding="ascii")
-    assert fb.load_record(saved.path) == dataclasses.replace(saved, wrapper=None)
+    fb.prune_done(store)
+    (damaged,) = fb.read_store(store)[1]
+    assert damaged.path == saved.path and "the manifest has no" in damaged.reason
 
 
 @pytest.mark.parametrize("second, state", [(fb.DONE, fb.DONE), (fb.KEPT, fb.KEPT)])

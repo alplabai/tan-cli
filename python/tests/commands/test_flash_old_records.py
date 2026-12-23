@@ -100,8 +100,9 @@ def test_lost_data_comes_back_in_the_same_write(tmp_path, monkeypatch):
     (said,) = [line for line in out[3] if "old data back" in line]
     assert f"tan put {lost} bytes of old data back from {record.path}" in said
     assert "a new J-Link session read them there" in said
-    # The record of this write has what the board had, not what tan put back.
-    assert _records()[1].sectors[-1].old == FF
+    # The new folder has the data too, so from now on it alone is enough.
+    at = ATOC_AT - ATOC_SECTOR
+    assert _records()[1].sectors[-1].old[:at] == record.sectors[-1].old[:at] != FF[:at]
 
 
 def test_without_an_answer_nothing_is_written(tmp_path, monkeypatch):
@@ -113,7 +114,7 @@ def test_without_an_answer_nothing_is_written(tmp_path, monkeypatch):
     assert _codes(out)[0] == "flash.old-data-missing"
     said = _message(out)
     assert "tan wrote nothing for this entry" in said and str(_records()[0].path) in said
-    assert "cannot know whether this is the same board" in said
+    assert "tan cannot see whether this is the same board" in said
     for option in _jlink(out)["oldData"]["answers"]:
         assert f"`{option}`" in said
     assert out[1]["entries"][1]["status"] == "skipped"
@@ -241,18 +242,20 @@ def test_a_probe_that_is_not_known_to_be_the_same_closes_nothing_by_itself(
     assert out[0] == 0 and _records()[0].state == "done" and _codes(out) == []
 
 
-def test_two_records_with_other_data_are_both_named(tmp_path, monkeypatch):
-    old = _save(b"\x11" * SECTOR, 1, probe_serial=C_SERIAL)
-    new = _save(b"\x22" * SECTOR, 2, probe_serial=C_SERIAL)
+def test_only_the_newest_record_counts(tmp_path, monkeypatch):
+    old = _save(b"\x11" * SECTOR, 1, probe_serial=C_SERIAL, usb_path="3-4.3")
+    new = _save(b"\x22" * SECTOR, 2, probe_serial=C_SERIAL, usb_path="3-4.3")
     board = _erased_board()
     _fake, out = _rerun(tmp_path, monkeypatch, board)
     said = _message(out)
-    more = said.index("More saved data for the same place is in")
-    assert said.index(str(new.path)) < more < said.index(str(old.path))
-    assert "2026-01-01 00:00:00 UTC" in said and "2026-01-02 00:00:00 UTC" in said
+    assert str(new.path) in said and "2026-01-02 00:00:00 UTC" in said and str(old.path) not in said
     _fake, out = _rerun(tmp_path, monkeypatch, board, "restore")
     assert out[0] == 0 and board.read(ATOC_SECTOR, 16) == b"\x22" * 16
-    assert [r.state for r in _records()[:2]] == ["open", "done"]  # the other data is only here
+    # The older one is closed without a word, and tan never deletes it.
+    assert [r.state for r in _records()[:2]] == ["kept", "done"] and _codes(out) == []
+    assert not any(str(old.path) in line for line in out[3])
+    assert [(r["path"], r["reason"]) for r in _jlink(out)["closedBackups"]] == [
+        (str(old.path), "superseded"), (str(new.path), "on-board")]
 
 
 # ── a failed write changed or erased the data ───────────────────────────────
@@ -397,17 +400,16 @@ def test_after_such_a_mismatch_no_record_is_closed(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("answer", ["restore", "keep"])
-def test_a_failure_names_every_folder_with_the_old_data(tmp_path, monkeypatch, answer):
+def test_a_failure_names_the_new_folder_which_has_all_the_data(tmp_path, monkeypatch, answer):
     board, _data = _interrupted(tmp_path, monkeypatch)
     fake = JLink(monkeypatch, board=board, stop_at=lambda line: line.startswith("loadbin"))
     _fake, out = _rerun(tmp_path, monkeypatch, board, answer, fake=fake)
     old, new = _records()
-    both = f"{old.path} and {new.path}"
-    assert out[0] == 1 and str(new.path) in _message(out)
-    assert (both in _message(out)) is (answer == "restore")
+    assert out[0] == 1 and str(new.path) in _message(out) and str(old.path) not in _message(out)
+    assert (new.sectors[-1].old[:16] == old.sectors[-1].old[:16]) is (answer == "restore")
 
 
-# ── closed only by a new session ────────────────────────────────────────────
+# ── what closes a record ────────────────────────────────────────────────────
 
 
 def test_a_good_flash_ends_the_record_of_a_failed_raw_write(tmp_path, monkeypatch):
@@ -423,13 +425,14 @@ def test_a_good_flash_ends_the_record_of_a_failed_raw_write(tmp_path, monkeypatc
     assert [r.state for r in _records()] == ["done"] * 3
 
 
-def test_a_board_that_cannot_be_read_closes_nothing(tmp_path, monkeypatch):
+def test_a_board_that_cannot_be_read_after_the_write_keeps_the_new_folder_open(
+        tmp_path, monkeypatch):
     board, data = _interrupted(tmp_path, monkeypatch)
     fake = JLink(monkeypatch, board=board, after=lambda _n, script, _b, text: (
         text.replace("01010001", "FFFFFFFF") if is_board_read(script) else None))
     _fake, out = _rerun(tmp_path, monkeypatch, board, "restore", fake=fake)
     assert out[0] == 0 and _complete(board, data)
-    assert [r.state for r in _records()] == ["open", "open"]
+    assert [(r.state, r.write_good) for r in _records()] == [("kept", False), ("open", True)]
     assert _jlink(out)["oldData"]["restored"] is True and _jlink(out)["oldData"]["checked"] is False
     assert any("could not check them in a new J-Link session" in line for line in out[3])
 
@@ -488,7 +491,9 @@ def test_a_wrapper_is_asked_about_one_time(tmp_path, monkeypatch, wrapper):
     assert _codes(out) == ["flash.jlink-still-running"] and fake.scripts == []
     assert _records() == [record]
     said = _message(out)
-    assert QUESTION_1 in said and "other PC of the J-Link wrapper" in said
+    assert said.startswith(
+        "An earlier flash did not end properly, and its J-Link may still run on the other PC. Check "
+        f"that PC first. Folder: {record.path}. tan wrote nothing")
     assert "Keep the board switched on" in said and str(record.path) in said
     assert "`--old-data restore:" in said and "--probe-serial" not in said
     # One answer counts for J-Link and for the data: the question names all the records.
@@ -563,12 +568,17 @@ def test_only_the_three_words_are_an_answer(tmp_path, monkeypatch, typed, writes
     asked = _typed(monkeypatch, typed)
     fake, out = _rerun(tmp_path, monkeypatch, board, may_ask=True)
     assert ("write" in fake.kinds) is writes and (out[0] == 0) is writes
-    assert asked.getvalue().count(QUESTION_2) == 1
-    assert (
-        "Type restore to put the lost data back, keep to keep what is on the board, or other-board "
-        "if the saved data is of another board (tan can then ask again at the next flash; to end "
-        "that, move the folder to another place). Anything else, or no answer in 120 seconds, stops."
-    ) in asked.getvalue()
+    record = _records()[0]
+    when = datetime.strptime(record.created[:15], "%Y%m%dT%H%M%S").strftime("%Y-%m-%d %H:%M:%S UTC")
+    assert asked.getvalue() == (
+        f"The board has lost {SECTOR - len(ATOC)} bytes at 0x8057C000. tan has a copy from {when}: "
+        f"{record.path} (J-Link {C_SERIAL}, USB port 3-4.3). tan cannot see whether this is the "
+        "same board. Keep the board switched on. Type one of these; anything else, or no answer in "
+        "120 seconds, stops:\n"
+        "  restore: put the copy back\n"
+        "  keep: leave the board as it is, also when your program erased this data itself\n"
+        "  other-board: the copy is of another board, tan asks again next time\n"
+        "Your answer: ")
 
 
 # ── a save that was interrupted ─────────────────────────────────────────────
@@ -612,31 +622,20 @@ def test_the_record_of_another_probe_keeps_its_temporary_name(tmp_path, monkeypa
 # ── the dry run ─────────────────────────────────────────────────────────────
 
 
-def test_a_dry_run_names_the_saved_data_and_changes_nothing(tmp_path, monkeypatch):
+def test_a_dry_run_only_says_that_a_question_can_come(tmp_path, monkeypatch):
     board, _data = _interrupted(tmp_path, monkeypatch)
     (record,) = _records()
     before = sorted(str(p) for p in _store().rglob("*"))
     fake, out = _rerun(tmp_path, monkeypatch, board, dry_run=True)
     assert out[0] == 0 and fake.scripts == [] and _records() == [record]
     assert sorted(str(p) for p in _store().rglob("*")) == before
-    saved = out[1]["entries"][0]["jlink"]["plan"]["savedData"] if "plan" in _jlink(out) else (
-        out[1]["entries"][0]["plan"]["savedData"])
-    assert saved["records"] == [{
-        "path": str(record.path), "created": record.created, "probeSerial": C_SERIAL,
-        "usbPath": record.usb_path}]
-    assert saved["bytes"] == sum(
-        len(s.old) for s in record.sectors) - len(APP) % SECTOR - len(ATOC)
-    assert "tan would put back after a question, up to" in _message(out)
-    assert str(record.path) in _message(out)
-
-
-def test_a_dry_run_sees_an_unfinished_record_but_not_that_of_another_probe(tmp_path, monkeypatch):
-    board, _data = _interrupted(tmp_path, monkeypatch)
+    said = _message(out)
+    assert "After an interrupted flash, the real run can ask about old data" in said
+    assert str(record.path) not in said
+    # An unfinished record keeps its temporary name.
     tmp = _unfinished()
     _fake, out = _rerun(tmp_path, monkeypatch, board, dry_run=True)
-    assert str(tmp) in _message(out) and tmp.is_dir()
-    _fake, out = _rerun(tmp_path, monkeypatch, board, dry_run=True, probe=ON_A)
-    assert out[0] == 0 and str(tmp) not in _message(out)
+    assert out[0] == 0 and tmp.is_dir()
 
 
 def test_a_dry_run_creates_no_store(tmp_path, monkeypatch):

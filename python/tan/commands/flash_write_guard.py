@@ -56,12 +56,10 @@ def _earlier_open(block: dict[str, Any]) -> str | None:
 
 
 def kept_in(block: dict[str, Any]) -> str | None:
-    """The folder with the data from before this write. Two when it puts data of an earlier flash
-    back: the folder of this write only has what the board had. `None`: nothing was saved, for
+    """The folder with the data beside the images of this write. `None`: nothing was saved, for
     example for `--raw`."""
-    own, given = block.get("backup", {}), block.get("oldData", {})
-    earlier = [r["path"] for r in given.get("restoredFrom", ())]
-    return messages.AND.join([*earlier, *([own["path"]] if own.get("sectors") else [])]) or None
+    own = block.get("backup", {})
+    return own["path"] if own.get("sectors") else None
 
 
 def _start_error(outcome: Any) -> str:
@@ -122,28 +120,23 @@ def check_id(
 def check_halt(
     plan: FlashPlan, ctx: Any, guard: Any, jlink_exe: str | None, entry_id: str,
     report: dict[str, Any], words: messages.Wording,
-    sectors: Sequence[tuple[int, str]] = (), optional: Sequence[tuple[int, str]] = (),
+    sectors: Sequence[tuple[int, str]] = (),
 ) -> str | None:
     """`None` when the core is proven to halt, else the refusal. One short session on the write's
     own connection, after the wrong-board check: the device of that check can attach to another
     core. It sends no `loadbin`, so tan knows that nothing was written.
     `sectors` are `(address, file)` of whole sectors to read while the core is halted. Then the
-    halt must be proven before and after the reads, and every file must be complete. `optional`:
-    the same for older records. They are read last, and tan flashes without them:
-    `jlink.haltCheck.oldRecordsRead` says whether they are all good."""
+    halt must be proven before and after the reads, and every file must be complete."""
     block = report.setdefault("jlink", {})
     head = (plan.jlink_script or "").partition("\nconnect\n")[0]
-    reads, more = (
-        [savebin_line(path, address, SECTOR_BYTES) for address, path in some]
-        for some in (sectors, optional))
+    reads = [savebin_line(path, address, SECTOR_BYTES) for address, path in sectors]
     script = "\n".join([
-        head, "connect", *HALT_LINES, *reads, *([READ_DHCSR] if reads else []),
-        *more, *([READ_DHCSR] if more else []), "exit"]) + "\n"
+        head, "connect", *HALT_LINES, *reads, *([READ_DHCSR] if reads else []), "exit"]) + "\n"
     needed = 2 if reads else 1
     for tries in range(1, read_session.HALT_TRIES + 1):
         outcome = read_session.execute(
             plan, script, read_session.HALT, ctx, guard, jlink_exe, entry_id, block,
-            files=[path for _a, path in (*sectors, *optional)], timeout_s=fc._PREFLIGHT_TIMEOUT_S)
+            files=[path for _a, path in sectors], timeout_s=fc._PREFLIGHT_TIMEOUT_S)
         if guard is not None and guard.tripped:
             return guard.tripped
         log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
@@ -158,12 +151,7 @@ def check_halt(
         **halt, "ended": done, "tries": tries, **ignores_failed_halt(text), **log}
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
-    lost = [a for a, p in optional if not _whole_sector(p)]
-    if optional:
-        block["haltCheck"]["oldRecordsRead"] = (
-            done and not lost and halt_proof(text, needed + 1)[1] is None)
-    # A read of an old record that fails ends the session with an error.
-    if done and why is None and (outcome.success or lost) and not unread:
+    if done and why is None and outcome.success and not unread:
         return None
     return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block)
 

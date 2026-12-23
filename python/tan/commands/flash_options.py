@@ -48,7 +48,9 @@ OLD_DATA: Any = typer.Option(
     "earlier Flow D flash did not end well, tan asks what to do with the data beside the program "
     "that it saved then: `restore` puts it back, `keep` keeps what is on the board, `other-board` "
     "says that it is of another board. A run that cannot ask stops and prints the options to use, "
-    "for example `--old-data restore:1a2b3c4d`. The ID counts only for that question.",
+    "for example `--old-data restore:1a2b3c4d`; give the option once for each question. The ID counts "
+    "only for this folder, place and probe. tan cannot see that you have changed the board, so use "
+    "the option for one run and not in a fixed script.",
 )
 OLD_DATA_UNUSED = (
     "--old-data only applies to a Flow D (alif_mram_jlink) or --raw write, but no entry of this run "
@@ -86,18 +88,22 @@ def read_line(seconds: float) -> str | None:
 
 @dataclass
 class OldDataAnswer:
-    """`option`: the text of `--old-data`. `typed`: what the user typed, by the ID of the question.
-    Each answer counts only for the question with its ID."""
+    """`options`: the texts of `--old-data`. `typed`: what the user typed, by the ID of the question.
+    Each answer counts only for the question with its ID. `wrote`: the run has written an entry."""
 
-    option: str | None = None
+    options: tuple[str, ...] = ()
     may_ask: bool = False
     typed: dict[str, str] = field(default_factory=dict)
+    used: set[str] = field(default_factory=set)
+    wrote: bool = False
 
     def get(self, question: Question) -> str | None:
         """`None`: there is no answer, so nothing may be written."""
-        if self.option is not None:
-            said, _, given = self.option.partition(":")
-            return said if given == question.id and said in question.offers else None
+        for option in self.options:
+            said, _, given = option.partition(":")
+            if given == question.id and said in question.offers:
+                self.used.add(option)
+                return said
         if self.may_ask and question.id not in self.typed:
             print(question.ask(), file=sys.stderr)
             print("Your answer: ", end="", file=sys.stderr, flush=True)
@@ -109,21 +115,26 @@ class OldDataAnswer:
         said = self.typed.get(question.id)
         return said if said in question.offers else None
 
+    def unused(self) -> list[str]:
+        return [o for o in self.options if o not in self.used]
+
     @property
     def source(self) -> str:
-        return "question" if self.option is None else "option"
+        return "option" if self.options else "question"
 
 
 def old_data_answer(
     old_data: Any, non_interactive: Any, ci: Any, json_mode: bool, ram: Any,
 ) -> OldDataAnswer:
     """A direct call of `flash` leaves an option that was not given as typer's own object."""
-    given = old_data if isinstance(old_data, str) else None
-    if given is not None and ram is True:
+    given = tuple(dict.fromkeys(old_data)) if isinstance(old_data, list) else ()
+    if given and ram is True:
         raise typer.BadParameter("--ram never writes MRAM, so --old-data means nothing with it")
-    if given is not None and not re.fullmatch(rf"({'|'.join(ANSWERS)})(:[0-9a-f]{{8}})?", given):
+    if not all(re.fullmatch(rf"({'|'.join(ANSWERS)})(:[0-9a-f]{{8}})?", one) for one in given):
         raise typer.BadParameter(
             f"--old-data takes {', '.join(ANSWERS[:-1])} or {ANSWERS[-1]}, and the ID that the "
             "stopped run printed, for example restore:1a2b3c4d")
-    return OldDataAnswer(given, given is None and can_prompt(
+    if len({one.partition(":")[2] for one in given}) != len(given):
+        raise typer.BadParameter("--old-data has two answers for the same question")
+    return OldDataAnswer(given, not given and can_prompt(
         non_interactive=non_interactive is True, ci=ci is True, json_mode=json_mode))

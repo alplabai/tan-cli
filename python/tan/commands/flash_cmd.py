@@ -3594,7 +3594,7 @@ def _flash_entry_body(
         if ctx.dry_run:
             # The user explicitly asked for a preview -- nothing was ever going
             # to run. rc 0 / status "ok" (alp_flash's "clean-dry-run").
-            kept = _kept_data_note(report.get("plan"), ctx, probe_guard)
+            kept = _kept_data_note(report.get("plan"))
             msg = f"{signed}would run {shown}{kept}{atoc_note}{probe_note}"
             lines.append(f"  {msg}")
             return 0, entry(method, "ok", 0, msg), lines
@@ -4168,11 +4168,11 @@ def _flow_d_inline_verdict(
     )
 
 
-def _kept_data_note(plan_block: Any, ctx: _Context, probe: _ProbeGuard | None) -> str:
+def _kept_data_note(plan_block: Any) -> str:
     """For a dry run (tan-cli#1712); empty for every other method than Flow D."""
     from tan.commands.flash_sector_guard import preview_note
 
-    return preview_note(plan_block or {}, ctx, probe)
+    return preview_note(plan_block or {})
 
 
 def _sector_refusal(entry: _Entry) -> Issue | None:
@@ -4795,7 +4795,7 @@ def _run(
             "--no-reset only applies to a Flow D (alif_mram_jlink) write, but these entries "
             f"use another method or are helper MCUs: {', '.join(others)}. Narrow the run with "
             "--core <id>, or drop --no-reset.", sdk)
-    if ctx.old_data.option and others and not raw and len(others) == len(plan.targets):
+    if ctx.old_data.options and others and not raw and len(others) == len(plan.targets):
         return _error(build_root, "flash.old-data-invalid", options.OLD_DATA_UNUSED, sdk)
     unsupported = [] if ram else _probe_selector_unsupported(plan.targets, ctx)
     if unsupported:
@@ -5509,7 +5509,7 @@ def flash(
     ),
     no_reset: bool = options.NO_RESET,
     readback: bool = options.READBACK,
-    old_data: str = options.OLD_DATA,
+    old_data: list[str] = options.OLD_DATA,
     non_interactive: bool = options.NON_INTERACTIVE,
     ci: bool = options.CI,
     no_device_config: bool = typer.Option(
