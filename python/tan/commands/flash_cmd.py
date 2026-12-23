@@ -4267,7 +4267,6 @@ def _flow_d_fresh_confirm(
         block["verificationNote"] = VERIFICATION_READBACK_NOTE
         info["state"] = "verified"
     elif failure[0] == "flash.readback-mismatch":
-        ctx.stopped_by.append((entry_id, STOP_INCOMPLETE))
         info.update(state="differs", message=(
             "the fresh-session read-back after the reset returned full-length bytes that differ "
             "from the in-session read-back. The target may have been in low power (the debug "

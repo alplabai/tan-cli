@@ -478,13 +478,25 @@ def test_a_core_that_does_not_halt_stops_the_run(tmp_path, monkeypatch, outcomes
         "for m55_he. First do what the message for m55_he says.")
 
 
-@pytest.mark.parametrize("fake", [
-    {"read_back": {0: b"\xff"}},   # inside the write session: the entry fails
-    {"fresh_back": {0: b"\xff"}},  # in the new session after it: a warning
-])
-def test_other_data_after_a_good_write_stops_the_run(tmp_path, monkeypatch, fake):
+def test_other_data_only_after_the_reset_does_not_stop_the_run(tmp_path, monkeypatch):
+    """The read in the write session matched and the board was reset since: a sleeping program
+    can cause the difference."""
     _two_slices(monkeypatch)
-    jlink, out = _run(tmp_path, monkeypatch, fake, readback=True)
+    jlink, out = _run(tmp_path, monkeypatch, {"fresh_back": {0: b"\xff"}}, readback=True)
+    assert out[0] == 0 and len(jlink.halt_checks) == 2
+    assert [e["status"] for e in out[1]["entries"]] == ["ok", "ok"]
+    assert _entry(out)["jlink"]["freshReadback"]["state"] == "differs"
+    notes = [i for i in out[2] if i.code == "flash.readback-fresh-unconfirmed"]
+    assert notes and {i.severity for i in notes} == {"warning"}
+    said = " ".join([*(i.message for i in out[2]), *(e["message"] for e in out[1]["entries"])])
+    assert "power-cycle and read" in said
+    for words in ("switched on", "switch it off", "do not reset", "incomplete program"):
+        assert words not in said
+
+
+def test_other_data_in_the_write_session_stops_the_run(tmp_path, monkeypatch):
+    _two_slices(monkeypatch)
+    jlink, out = _run(tmp_path, monkeypatch, {"read_back": {0: b"\xff"}}, readback=True)
     assert out[0] == 1 and len(jlink.halt_checks) == 1
     assert _entry(out, 1)["status"] == "skipped" and _entry(out, 1)["message"] == (
         "m55_hp: not started, nothing was written for it, because the board may hold an "

@@ -235,7 +235,9 @@ that writes nothing. `jlink.failedWrite.state` has the result:
   `--readback` read other data after a good write), or when the core was not proven to halt: the
   next entry would reset the same board. The remaining entries get `status: "skipped"` and
   `flash.entry-failed`, and the exit code is not 0. If only a check after a good write did not
-  finish, that write stays good, and only the entries that were not started need a flash.
+  finish, that write stays good, and only the entries that were not started need a flash. The run
+  goes on when the read-back in the write session matched and only the new session after the reset
+  read other data: a sleeping program can cause that, so it is a warning.
 
 `jlink.failedWrite.reset` says whether the reset at the end was sent: `sent`, `not-sent`,
 `unknown`, or `not-planned` (`--no-reset`, `--raw`). `jlink.reset` agrees with it: `unconfirmed`
