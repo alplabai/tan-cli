@@ -96,7 +96,7 @@ def test_usb_path_with_unique_serial_overrides_flash_args_verifies_and_echoes(
     # Verified before EACH JLinkExe spawn that is not itself the verification
     # (the early gate and the write; the preflight is stubbed out here), and
     # the resolved USB path is exported to every one of them.
-    assert jl.listings == 2
+    assert jl.listings == 3  # one more before the halt check (tan-cli#1712)
     assert all(env == {"TAN_PROBE_USB_PATH": "3-4.3"} for env in jl.envs)
 
 
@@ -317,7 +317,7 @@ def test_a_host_that_cannot_enumerate_warns_and_still_verifies(tmp_path, monkeyp
         tmp_path, monkeypatch, flash_args=_SERIAL_ARGS,
         probe_kwargs={"enumerate_probes": lambda: None},
     )
-    assert rc == 0 and jl.listings == 2
+    assert rc == 0 and jl.listings == 3
     warned = [i for i in issues if i.code == "flash.probe-unverified"]
     assert len(warned) == 1 and warned[0].severity == "warning"
     assert data["entries"][0]["probe"]["visibleProbes"] is None
@@ -497,7 +497,7 @@ def test_an_unpinned_run_on_a_host_that_cannot_enumerate_wants_one_emulator(
     rc, data, _i, _l, _s = _flow_d_run(
         tmp_path, monkeypatch, probe_kwargs={"enumerate_probes": lambda: None},
     )
-    assert rc == 0 and len(jl.writes) == 1
+    assert rc == 0 and ["loadbin" in s for s in jl.writes] == [False, True]
     assert data["entries"][0]["probe"]["isolation"] == "verified-single-emulator"
 
 

@@ -26,7 +26,7 @@ HALT_LINES = ("h", f"mem32 {ADDRESS}, 0x1")
 PRE_WRITE_LINES = ("exec SetSkipProgOnCRCMatch = 0", *HALT_LINES)
 
 #: `E000EDF0 = 00130003`. The echo of the command has no `=`.
-WORD = r"\b(?:0x)?E000EDF0\s*=\s*(?:0x)?([0-9A-Fa-f]{8})\b"
+WORD = r"\b(?:0x)?E000EDF0\s*=\s*(?:0x)?(?P<word>[0-9A-Fa-f]{8})\b"
 _WORD = re.compile(WORD, re.I)
 
 

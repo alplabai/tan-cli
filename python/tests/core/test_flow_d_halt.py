@@ -1,65 +1,185 @@
 # SPDX-License-Identifier: Apache-2.0
-"""tan-cli#1712: the halt before a Flow D write, judged from DHCSR and the transcript."""
+"""tan-cli#1712: what a J-Link MRAM write session proves, from DHCSR and the transcript."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
-from tan.core.flow_d_halt import judge
+from tan.commands import flash_cmd
+from tan.core.flow_d_halt import halt_proof, judge
+from tan.core.flow_d_report import WRITE_FAILURE_MARKERS
 from tests.commands.flow_d_transcripts import (
-    DONE, HALTED, LOADED, NOT_HALTED, STOPPED_AT_HALT,
+    DONE, HALTED, LOADED, NOT_HALTED, RESET, STOPPED_AT_HALT,
 )
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+SCRIPT = (
+    "connect\nexec SetSkipProgOnCRCMatch = 0\nh\nmem32 0xE000EDF0, 0x1\n"
+    "loadbin atoc.bin 0x8057F5B0, noreset\nverifybin atoc.bin 0x8057F5B0\nRSetType 2\nr\ng\nexit\n"
+)
+CONNECT = "J-Link>connect\nCannot connect to target.\n"
+END = "\nScript processing completed.\n"
 
 
-def test_a_halted_core_is_accepted_whatever_follows():
-    assert judge(HALTED + LOADED + DONE, "", True) == (
-        {"halted": True, "dhcsr": "0x00130003"}, None)
-    # The reset at the end cannot halt this part; that says nothing about the write.
-    late = LOADED + "****** Error: Failed to halt CPU\nE000EDF0 = 01010001\n" + DONE
-    assert judge(HALTED + late, "", True)[1] is None
-    # A failed `loadbin` after a proven halt keeps its own message.
-    assert judge(HALTED + LOADED, "", False)[1] is None
+def _judge(stdout="", stderr="", success=False, **kw):
+    return judge(SCRIPT, stdout, stderr, success, **kw)
 
 
-def test_the_real_v974_halt_recording_proves_a_halt():
+def _recording(name: str) -> str:
+    return (FIXTURES / f"jlink_halt_failed_m55_{name}.txt").read_text(encoding="utf-8")
+
+
+# ── the halt ────────────────────────────────────────────────────────────────
+
+
+def test_a_halted_core_is_accepted_whatever_the_reset_does():
+    for tail in ("", "****** Error: Failed to halt CPU\nE000EDF0 = 01010001\n"):
+        verdict = _judge(HALTED + LOADED + RESET + tail + DONE, success=True)
+        assert verdict.problem is None and not verdict.halt_failed and verdict.reset == "sent"
+        assert verdict.facts == {
+            "halted": True, "dhcsr": "0x00130003",
+            "resetSkipped": {"loadbins": 1, "confirmed": 1, "state": "proven"}}
+
+
+def test_a_good_exit_status_needs_the_proof():
+    for text in ("", LOADED + DONE, NOT_HALTED + LOADED + DONE, LOADED + HALTED + DONE,
+                 HALTED.replace("00130003", "FFFFFFFF") + LOADED + DONE):
+        verdict = _judge(text, success=True)
+        assert verdict.halt_failed and "not proven halted" in verdict.problem, text
+        assert verdict.facts["written"] == "unknown"
+
+
+def test_every_write_group_needs_its_own_halt():
+    """A wrapper can start J-Link again in one call; an old proof does not count."""
+    first = HALTED + LOADED + DONE
+    again = "J-Link>connect\nCortex-M55 identified.\n"
+    assert _judge(first + again + HALTED + LOADED + DONE, success=True).problem is None
+    for second in (again + LOADED, again + NOT_HALTED + LOADED, "J-Link>h\n" + LOADED,
+                   "J-Link>g\n" + LOADED, LOADED):
+        verdict = _judge(first + second + DONE, success=True)
+        assert verdict.halt_failed and verdict.facts["halted"] is False, second
+    verdict = _judge(NOT_HALTED + LOADED + DONE + again + HALTED + LOADED + DONE, success=True)
+    assert verdict.facts["dhcsr"] == "0x00110003"
+
+
+def test_a_wrapper_prefix_on_every_line_changes_nothing():
+    def prefixed(text):
+        return "".join(f"[jlink] {ln}\n" for ln in text.splitlines())
+
+    assert _judge(prefixed(HALTED + LOADED + RESET + DONE), success=True).problem is None
+    verdict = _judge(prefixed(STOPPED_AT_HALT))
+    assert verdict.halt_failed and verdict.facts["written"] == "nothing"
+
+
+def test_the_v974_recording_goes_on_after_a_failed_halt():
+    text = _recording("v974")
+    facts, why = halt_proof(text)
+    assert facts == {"halted": False, "dhcsr": "0x00110003"}
+    assert why == (
+        "the core was not proven halted (DHCSR reads 0x00110003: S_HALT clear; "
+        "J-Link: WARNING: CPU could not be halted)")
+    # The same J-Link in a write session: it exits 0 and has sent the `loadbin`.
+    verdict = _judge(text.partition("J-Link>exit")[0] + LOADED + RESET + DONE, success=True)
+    assert verdict.halt_failed and "J-Link sent the write anyway" in verdict.problem
+    assert verdict.facts["written"] == "unknown" and verdict.reset == "sent"
+
+
+def test_the_v1016_recording_stops_at_a_failed_halt():
+    text = _recording("v1016")
+    facts, why = halt_proof(text)
+    # The value printed before the `h` is no answer to it.
+    assert facts == {"halted": False, "dhcsr": None} and "could not be read" in why
+    verdict = _judge(text)
+    assert verdict.halt_failed and verdict.facts["written"] == "nothing"
+    assert verdict.reset == "not-sent"
+
+
+def test_the_good_recording_proves_a_halt():
     text = (FIXTURES / "jlink_halt_m55_he_v974.txt").read_text(encoding="utf-8")
-    assert judge(text.partition("J-Link>go")[0], "", True)[0] == {
-        "halted": True, "dhcsr": "0x00130003"}
+    assert halt_proof(text.partition("J-Link>go")[0]) == (
+        {"halted": True, "dhcsr": "0x00130003"}, None)
+    assert halt_proof(HALTED + DONE)[1] is None  # `exit` comes after the read
 
 
-def test_nothing_was_written_only_when_the_whole_session_shows_no_loadbin():
-    facts, message = judge(STOPPED_AT_HALT, "", False)
-    assert facts == {"halted": False, "dhcsr": None, "written": "nothing"}
-    assert "Nothing was written" in message and "CPU could not be halted" in message
-    assert "tan reset" in message
-    # Stopped at the DHCSR read instead: same proof.
-    facts, message = judge(NOT_HALTED + "\nScript processing completed.\n", "", False)
-    assert facts == {"halted": False, "dhcsr": "0x00110003", "written": "nothing"}
-    assert "0x00110003" in message
+# ── what was written ────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("stdout, stderr", [
-    (NOT_HALTED + LOADED + DONE, ""),                    # J-Link went on to `loadbin`
-    (STOPPED_AT_HALT.partition("\nScript")[0], ""),      # the transcript stops: lost output?
-    (STOPPED_AT_HALT, "Downloading file [atoc.bin]...\n"),
-    (LOADED + STOPPED_AT_HALT, ""),                      # an earlier attempt loaded
+@pytest.mark.parametrize("stdout, kw", [
+    (STOPPED_AT_HALT, {}),
+    (NOT_HALTED + END, {}),
+    (CONNECT + END, {}),
+    ("", {"started": False}),
+    ("Processing script file...\nJ-Link>exec DisableAutoUpdateFW\nS/N: 1\n", {}),  # crashed
 ])
-def test_a_transcript_that_cannot_prove_it_says_unknown(stdout, stderr):
-    facts, message = judge(stdout, stderr, False)
-    assert facts["written"] == "unknown"
-    assert "unknown whether" in message and "Nothing was written" not in message
-    assert "before you power-cycle" in message
+def test_nothing_is_said_only_with_a_proof(stdout, kw):
+    assert _judge(stdout, **kw).facts["written"] == "nothing"
 
 
-def test_success_needs_the_proof():
-    for text in ("", LOADED + DONE, NOT_HALTED + LOADED + DONE, LOADED + HALTED + DONE):
-        facts, message = judge(text, "", True)
-        assert facts["halted"] is False and facts["written"] == "unknown" and message
+@pytest.mark.parametrize("stdout, stderr, kw", [
+    ("", "", {}),
+    ("", "killed\n", {}),
+    (CONNECT, "", {}),                                    # the end is missing
+    (STOPPED_AT_HALT, "", {"timed_out": True}),
+    (HALTED, "", {}),
+    (HALTED + END + HALTED, "", {}),                      # a second start without an end
+    ("SEGGER J-Link Commander V9.74\n" * 2 + CONNECT + END, "", {}),
+    (NOT_HALTED + LOADED + DONE, "", {}),
+    (STOPPED_AT_HALT, "Downloading file [atoc.bin]...\n", {}),
+    (HALTED + LOADED + END, "", {}),
+    (HALTED + "Verify successful.\n" + DONE, "", {}),     # the `loadbin` lines were lost
+])
+def test_everything_else_is_unknown(stdout, stderr, kw):
+    assert _judge(stdout, stderr, **kw).facts["written"] == "unknown"
 
 
-def test_a_session_that_failed_before_the_halt_keeps_its_own_message():
-    facts, message = judge("J-Link>connect\nCannot connect to target.\n", "", False)
-    assert facts == {"halted": False, "dhcsr": None} and message is None
+def test_a_failure_after_a_proven_halt_is_not_blamed_on_the_halt():
+    verdict = _judge(HALTED + LOADED + END)
+    assert verdict.problem is None and not verdict.halt_failed
+    assert verdict.facts["halted"] is True and verdict.reset == "not-sent"
+    # Nor is a failed connect.
+    assert _judge(CONNECT + END).problem is None
+
+
+@pytest.mark.parametrize("line", WRITE_FAILURE_MARKERS)
+def test_a_failed_write_line_fails_whatever_the_exit_status(line):
+    text = HALTED + LOADED + f"****** Error: {line}, more text\n" + RESET + DONE
+    verdict = _judge(text, success=True)
+    assert verdict.problem == f"J-Link reported a failed write: `{line}`"
+    assert verdict.facts["written"] == "unknown" and verdict.facts["writeFailures"] == [line]
+
+
+def test_a_missing_skipped_reset_line_is_recorded_and_is_no_failure():
+    verdict = _judge(HALTED + "J-Link>loadbin atoc.bin 0x8057F5B0, noreset\nO.K.\n" + DONE, success=True)
+    assert verdict.problem is None
+    assert verdict.facts["resetSkipped"] == {"loadbins": 1, "confirmed": 0, "state": "not proven"}
+
+
+def test_whether_the_reset_was_sent():
+    assert _judge(HALTED + LOADED, success=False).reset == "unknown"
+    assert _judge(started=False).reset == "not-sent"
+    assert judge("connect\nloadbin a 0x1, noreset\nexit\n", HALTED + LOADED, "", False).reset == "not-planned"
+
+
+# ── the time limit ──────────────────────────────────────────────────────────
+
+
+def test_the_real_time_limit_moves_the_output_to_stderr(tmp_path):
+    """`_spawn` puts everything the killed program printed into `stderr`."""
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import sys, time\n"
+        f"sys.stdout.write({(NOT_HALTED + LOADED)!r})\nsys.stdout.flush()\ntime.sleep(60)\n",
+        encoding="utf-8")
+    outcome = flash_cmd._spawn([sys.executable, str(child)], True, 5.0)
+    assert outcome.stdout == "" and outcome.timed_out and outcome.started
+    verdict = judge(SCRIPT, outcome.stdout, outcome.stderr, outcome.success,
+                    started=outcome.started, timed_out=outcome.timed_out)
+    assert verdict.facts["dhcsr"] == "0x00110003" and verdict.halt_failed
+    assert verdict.facts["written"] == "unknown" and verdict.reset == "unknown"
+
+
+def test_a_program_that_cannot_start_wrote_nothing(tmp_path):
+    outcome = flash_cmd._spawn([str(tmp_path / "missing")], True, 5.0)
+    assert outcome.started is False and outcome.timed_out is False

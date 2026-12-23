@@ -1838,8 +1838,10 @@ def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatc
     )
     assert exit_code == 0, data
     assert scripts[0].splitlines() == [
-        "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
-    assert any("loadbin" in s for s in scripts[1:])
+        "si SWD", "speed 4000", "device Cortex-M55", "connect", "h", "mem32 0xE000EDF0, 0x1",
+        "exit"]
+    # tan-cli#1712: the preflight proved the halt, so no session of its own runs for it.
+    assert len(scripts) == 2 and "loadbin" in scripts[1]
     assert not any("InhibitConnectRetries" in s for s in scripts)
 
 
@@ -5726,8 +5728,8 @@ boot_order: []
 
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
-    assert len(scripts) == 1, scripts
-    script = scripts[0]
+    assert len(scripts) == 2 and "loadbin" not in scripts[0], scripts  # the halt check first
+    script = scripts[1]
     # Not a plain string-equality check against `real_atoc`: `_abs_join`
     # deliberately preserves `app_path`'s own `.` component (see its own
     # docstring), so the resolved path is textually `<work>\.\build\atoc.bin`,

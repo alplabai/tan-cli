@@ -1,24 +1,31 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What J-Link prints for the part of a Flow D write session that comes before the first
-`loadbin` (tan-cli#1712). The line shapes are those of the bench recordings
-`tests/fixtures/jlink_halt_m55_he_v974.txt` and `jlink_ram_load_m55_he_v1016.txt`."""
+"""What J-Link prints in a Flow D write session (tan-cli#1712). The line shapes are those of
+the bench recordings `tests/fixtures/jlink_halt_*.txt` and `jlink_ram_load_m55_he_v1016.txt`."""
 
 _HALT = "J-Link>exec SetSkipProgOnCRCMatch = 0\nOK (returned: 0)\nJ-Link>h\n"
-#: The core halted: DHCSR has S_HALT (bit 17) set.
-HALTED = (
-    _HALT + "PC = 00005EC8, CycleCnt = 59013762\n"
-    "J-Link>mem32 0xE000EDF0, 0x1\nE000EDF0 = 00130003\n"
+_READ = "J-Link>mem32 0xE000EDF0, 0x1\nE000EDF0 = "
+_FAILED = (
+    "\n**************************\nWARNING: CPU could not be halted\n"
+    "**************************\n\n"
 )
-#: The core kept running: the failure line of the bench and a DHCSR without S_HALT.
-NOT_HALTED = (
-    _HALT + "WARNING: CPU could not be halted\n"
-    "J-Link>mem32 0xE000EDF0, 0x1\nE000EDF0 = 00110003\n"
+#: The core halted.
+HALTED = _HALT + "PC = 00005EC8, CycleCnt = 59013762\n" + _READ + "00130003 \n"
+#: The core kept running and J-Link went on, as V9.74 does.
+NOT_HALTED = _HALT + _FAILED + _READ + "00110003 \n"
+#: The session ended at the failed `h`, as V10.16 does under `-ExitOnError 1`.
+STOPPED_AT_HALT = (
+    _HALT + _FAILED + "ERROR: Failed to halt core(s): 'Connect' was not previously called on "
+    "specified core(s)\n\nScript processing completed.\n"
 )
-#: The session ended at the failed `h`: no later command was echoed.
-STOPPED_AT_HALT = _HALT + "WARNING: CPU could not be halted\n\nScript processing completed.\n"
 LOADED = (
     "J-Link>loadbin atoc.bin 0x8057F5B0, noreset\n"
     "'loadbin': Skipping reset & halt of MCU before download.\n"
     "Downloading file [atoc.bin]...\nO.K.\n"
 )
+RESET = "J-Link>RSetType 2\nReset type PIN\nJ-Link>r\nReset delay: 0 ms\nReset type: PIN\nJ-Link>g\n"
 DONE = "J-Link>exit\n\nScript processing completed.\n"
+
+
+def is_halt_check(script: str) -> bool:
+    """The short session tan runs before a write: it halts the core and transfers nothing."""
+    return "\nh\nmem32 0xE000EDF0, 0x1\nexit" in script

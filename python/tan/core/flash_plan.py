@@ -40,7 +40,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
-from tan.core.dhcsr import PRE_WRITE_LINES
+from tan.core.dhcsr import HALT_LINES, PRE_WRITE_LINES
 from tan.core.pending import PENDING_PLACEHOLDER as PENDING_SENTINEL, is_pending_placeholder
 
 #: The system-manifest schema major this command consumes. A different value is
@@ -2291,6 +2291,7 @@ def _validate_expect_dpidr_width(expected: str, method: str) -> None:
 
 def flow_d_preflight_script(
     inp: FlashInputs, method: str = FLOW_D_METHOD, *, read_device: str | None = None,
+    prove_halt: bool = False,
 ) -> tuple[str, str] | None:
     """The read-only DPIDR preflight script for a Flow D J-Link plan (tan-cli
     #520 generalised this out of a Flow D-only shape so a second backend
@@ -2310,6 +2311,9 @@ def flow_d_preflight_script(
     `expect_dpidr` in `flash_args`, as it always has been. `swd_probe`'s
     J-Link arm was the one caller that passed a `read_device` until tan-cli
     #732 removed the backend; the parameter stays for the next one.
+
+    `prove_halt` (tan-cli#1712, the MRAM writes only): halt the core after `connect` and read
+    DHCSR, so a core that does not halt is found before the write. `exit` lets it run again.
 
     Run BEFORE any write, with a live-core attach profile (which the part-number one is
     not), so the caller can abort on the wrong board while the session is still read-only.
@@ -2358,7 +2362,8 @@ def flow_d_preflight_script(
     if serial is not None:
         validate_identifier(serial, "jlink_serial", destination=_JLINK_SERIAL_DESTINATION)
         lines.append(f"SelectEmuBySN {serial}")
-    lines += ["si SWD", f"speed {speed}", f"device {read_device}", "connect", "exit"]
+    lines += ["si SWD", f"speed {speed}", f"device {read_device}", "connect",
+              *(HALT_LINES if prove_halt else ()), "exit"]
     return "\n".join(lines) + "\n", expected
 
 

@@ -16,7 +16,7 @@ import pytest
 
 from tan.commands import flash_cmd
 from tan.core import flow_d_report
-from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, NOT_HALTED, STOPPED_AT_HALT
+from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, is_halt_check
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_probe_selection import (
     A, C, SHARED, _SERIAL_ARGS, _codes, _probes,
@@ -44,7 +44,11 @@ class FakeJlink:
     index -> the bytes `savebin` writes (default: the true source bytes)."""
 
     def __init__(self, monkeypatch, *, write_out=CLEAN, write_rc=0, read_back=None,
-                 read_rc=0, emulators=(), probe_out="", probe_rc=0, tail_rc=0, read_out="", fresh_rc=0, fresh_back=None):
+                 read_rc=0, emulators=(), probe_out="", probe_rc=0, tail_rc=0, read_out="", fresh_rc=0, fresh_back=None,
+                 halt_out=HALTED + DONE, halt_rc=0):
+        #: The halt checks before a write (tan-cli#1712), kept apart from `scripts`.
+        self.halt_checks: list[str] = []
+        self.halt_out, self.halt_rc = halt_out, halt_rc
         self.write_out, self.write_rc = write_out, write_rc
         self.read_back, self.read_rc = read_back, read_rc
         self.emulators = list(emulators)
@@ -64,6 +68,10 @@ class FakeJlink:
             return flash_cmd._Outcome(success=True, stdout="\n".join(lines), returncode=0)
         if "RSetType" in script and "savebin" not in script and "loadbin" not in script:
             return flash_cmd._Outcome(success=self.tail_rc == 0, stdout="", returncode=self.tail_rc)
+        if is_halt_check(script):
+            self.halt_checks.append(self.scripts.pop())
+            return flash_cmd._Outcome(success=self.halt_rc == 0, stdout=self.halt_out,
+                                      returncode=self.halt_rc)
         if "mem32" in script and "loadbin" not in script:  # the boot probe
             return flash_cmd._Outcome(
                 success=self.probe_rc == 0, stdout=self.probe_out, returncode=self.probe_rc
@@ -575,23 +583,22 @@ def test_a_combined_session_that_fails_is_an_entry_failure_with_a_hint(tmp_path,
     )
     assert rc == 1 and _codes(issues) == ["flash.entry-failed"]
     msg = data["entries"][0]["message"]
-    assert "reads inside the write session" in msg and "jlink.transcriptPath" in msg
-    assert "the write may NOT have landed (verifybin passed 0/2)" in msg
-    assert "the board was NOT reset: reset or power-cycle it" in msg
+    assert "reads inside the write session; verifybin passed 0/2" in msg
+    assert "jlink.transcriptPath" in msg and "power-cycle" not in msg
 
 
 def test_a_failed_combined_session_says_what_landed_and_whether_the_reset_ran(tmp_path, monkeypatch):
-    done = HALTED + "Verify successful.\nVerify successful.\n"
+    done = HALTED + LOADED + "Verify successful.\nVerify successful.\n"
     fake, (rc, data, issues, _l, _s) = _readback(
-        tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="Could not read memory.\n"
+        tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="Could not read memory.\n" + DONE
     )
     msg = data["entries"][0]["message"]
-    assert "the write landed (verifybin passed 2/2)" in msg and "NOT reset" in msg
+    assert "verifybin passed 2/2" in msg and "The data is on the board" in msg
+    assert "The reset at the end was not sent" in msg
     fake, (rc, data, issues, _l, _s) = _readback(
-        tmp_path, monkeypatch, read_rc=1, write_out=done + "J-Link>RSetType 2\n", read_out="boom\n"
+        tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="J-Link>r\nboom\n"
     )
-    msg = data["entries"][0]["message"]
-    assert "the write landed" in msg and "the reset tail started" in msg and "NOT reset" not in msg
+    assert "The reset at the end was already sent" in data["entries"][0]["message"]
 
 
 def test_without_the_flag_there_is_no_readback_spawn(tmp_path, monkeypatch):
@@ -600,46 +607,6 @@ def test_without_the_flag_there_is_no_readback_spawn(tmp_path, monkeypatch):
     assert [s for s in fake.scripts if "savebin" in s] == []
     assert "readback" not in data["entries"][0]["jlink"]
     assert fake.scripts[-1].count("\nh\n") == 1  # only the halt before the write
-
-
-# ── tan-cli#1712: the halt before the write ─────────────────────────────────
-
-
-def test_a_proven_halt_is_in_the_envelope(tmp_path, monkeypatch):
-    _fake, (rc, data, _i, _l, _s) = _run(tmp_path, monkeypatch)
-    assert rc == 0
-    assert data["entries"][0]["jlink"]["haltBeforeWrite"] == {"halted": True, "dhcsr": "0x00130003"}
-
-
-def test_a_session_that_ends_at_the_failed_halt_wrote_nothing(tmp_path, monkeypatch):
-    fake, (rc, data, issues, _l, _s) = _run(
-        tmp_path, monkeypatch, {"write_out": STOPPED_AT_HALT, "write_rc": 1})
-    entry = data["entries"][0]
-    assert rc == 1 and entry["status"] == "failed" and _codes(issues) == ["flash.entry-failed"]
-    assert "Nothing was written" in entry["message"] and "tan reset" in entry["message"]
-    assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
-    assert len(fake.scripts) == 1  # no boot probe, no read-back
-
-
-@pytest.mark.parametrize("readback", [False, True])
-def test_a_running_core_fails_the_entry_even_when_jlink_exits_0(tmp_path, monkeypatch, readback):
-    out = NOT_HALTED + LOADED + "Verify successful.\n" * 2 + DONE
-    fake, (rc, data, issues, _l, _s) = _run(
-        tmp_path, monkeypatch, {"write_out": out}, readback=readback)
-    entry = data["entries"][0]
-    assert rc == 1 and entry["status"] == "failed" and "flash.entry-failed" in _codes(issues)
-    assert "unknown whether anything was written" in entry["message"]
-    assert "Nothing was written" not in entry["message"]
-    assert entry["jlink"]["haltBeforeWrite"] == {
-        "halted": False, "dhcsr": "0x00110003", "written": "unknown"}
-    assert entry["jlink"]["reset"] == "unconfirmed" and len(fake.scripts) == 1
-
-
-def test_a_failed_loadbin_after_a_proven_halt_keeps_jlinks_message(tmp_path, monkeypatch):
-    out = HALTED + "J-Link>loadbin a.bin 0x80010000, noreset\nUnspecified error -1\n"
-    _fake, (rc, data, _i, _l, _s) = _run(tmp_path, monkeypatch, {"write_out": out, "write_rc": 1})
-    message = data["entries"][0]["message"]
-    assert rc == 1 and "Unspecified error -1" in message and "not proven halted" not in message
 
 
 def test_the_combined_session_goes_through_the_probe_guard(tmp_path, monkeypatch):

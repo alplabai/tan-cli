@@ -66,6 +66,23 @@ def reset_failures(transcript: str) -> tuple[str, ...]:
     return tuple(m for m in RESET_FAILURE_MARKERS if m in transcript)
 
 
+#: J-Link's lines for a flash loader that did not work (seen by alp-sdk's Flow D scripts,
+#: tan-cli#1712). The exit code does not always show them.
+WRITE_FAILURE_MARKERS = (
+    "Failed to perform RAMCode-sided Prepare()",
+    "Timeout while preparing target",
+    "Failed to preserve target RAM",
+    "Unspecified error -1",
+)
+#: `loadbin ..., noreset` prints this; all three good bench loads of 2026-12-18 have it.
+SKIPPED_RESET = "Skipping reset & halt of MCU before download."
+
+
+def write_failures(transcript: str) -> tuple[str, ...]:
+    """Every write-failure marker present in `transcript`, in marker order."""
+    return tuple(m for m in WRITE_FAILURE_MARKERS if m in transcript)
+
+
 #: Core-debug DHCSR (0xE000EDF0) bits (tan-cli#1453). S_RESET_ST and S_RETIRE_ST are
 #: sticky but CLEAR ON READ, and J-Link reads DHCSR itself (a failed halt, the probe's
 #: own `connect`) before tan does -- so only S_RESET_ST (a reset happened since the last
