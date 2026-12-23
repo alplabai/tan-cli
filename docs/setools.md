@@ -128,6 +128,13 @@ when you supply them as `flash_args.resident_atoc_entries: [DEVICE, ALP-HE, ...]
 (read them off the SE-UART first with `maintenance -opt gettoc`); otherwise the
 text says the resident table is unknown.
 
+Write an entry as `ALP-HP@0x80020000+0x4000` to protect that program: tan refuses a
+write that touches its sectors (`flash.write-sector-overlap`). The refusal does not
+apply when this run writes the program itself, or when the new ATOC starts it from
+another place. A name in a package that you supply is not enough: if that package
+still starts the program from the old place, it stays protected. If tan cannot read
+the package, every program that this run does not write stays protected.
+
 If you already resolved a signature yourself — an explicit `flash_args.atoc`
 + `flash_args.atoc_address`, or `flash_args.atoc_map` pointing at your own
 `app-package-map.txt` — none of the above runs; `tan` uses what you gave it
