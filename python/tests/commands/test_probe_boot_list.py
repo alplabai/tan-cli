@@ -251,7 +251,8 @@ def test_old_bytes_above_a_blank_end_are_no_valid_list(board, blank):
 def test_a_format_tan_does_not_know(board):
     board.memory = mram(DEVICE, ALP_HE, signature=b"OEMTOC02")
     message = refused(board.run(), "probe.boot-list-unknown-format", "unknown-format")
-    assert "damaged" not in message and "Update tan" in message
+    assert "its format is new to tan, or the list is damaged" in message
+    assert message.index("Run the command again") < message.index("update tan")
     assert "`tan probe dump 0x80038000 0x8000 --out FILE`" in message
 
 
@@ -337,7 +338,7 @@ def test_an_unknown_certificate_header(board, offset):
     """The version of the first, the flags of the second and of the content certificate."""
     board.memory = in_certificates("ALP-HE", offset)
     message, entries = bad_entry(board, "unknown-format")
-    assert "ALP-HE: a certificate has a header tan has not seen before. Update tan" in message
+    assert "ALP-HE: a certificate has a header tan has not seen before. Run the command again" in message
     assert [e["signature"] for e in entries] == ["valid", "not-checked", "valid"]
 
 

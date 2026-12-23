@@ -183,6 +183,7 @@ def bad_list_message(table: AtocTable, region: AtocRegion) -> str:
                 "and others, for example Linux, would no longer start.")
     if table.state == UNREADABLE:
         return f"The boot list could not be read: {table.reason}. {CHECK_AND_REPEAT}"
-    return (f"The board has a boot list, but tan does not know its format: {table.reason}. Update "
-            "tan, and if that does not help, report it with the file from "
+    return ("The board has a boot list that tan cannot check: its format is new to tan, or the list is "
+            f"damaged: {table.reason}. Run the command again to rule out a read error. If the result is "
+            "the same, update tan. If that does not help, report it with the file from "
             f"{_dump_command(region.atoc_start, region.end)}.")
