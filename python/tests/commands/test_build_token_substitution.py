@@ -454,6 +454,37 @@ def test_mixed_plan_is_refused_when_the_build_root_moves(sdk_root):
     assert "Nothing was built." in e.value.message
 
 
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [
+        ("${PROJECT_ROOT}/build/keys/k.pem", "build/keys/k.pem"),
+        ('-DKEY=\\"${PROJECT_ROOT}/build/my keys/k.pem\\"', "build/my keys/k.pem"),
+        ("-DKEY=${PROJECT_ROOT}/build/my keys/k.pem", "build/my keys/k.pem"),
+        ("${PROJECT_ROOT}/src;${PROJECT_ROOT}/build/a;/x", "build/a"),
+    ],
+)
+def test_mixed_plan_refusal_names_the_file_and_how_to_fix_it(sdk_root, value, named):
+    """tan-cli#1689: the plan is new already, so a newer alp-sdk changes nothing."""
+    with pytest.raises(TokenSubstitutionError) as e:
+        _substitute_build_root(_build_root_plan("${BUILD_ROOT}", keep=value), sdk_root, "/elsewhere")
+    assert e.value.code == "build.plan-mixed-build-root"
+    assert f"`{named}`" in e.value.message
+    assert "out of the build folder" in e.value.message
+    assert "without `--build-root`" in e.value.message
+    assert "alp-sdk" not in e.value.message
+
+
+def test_mixed_plan_refusal_names_a_file_in_a_generated_conf(sdk_root):
+    text = _build_root_plan("${BUILD_ROOT}").replace(
+        '"configArtefacts": []',
+        '"configArtefacts": [{"path": "build/m33-zephyr/alp.conf", "contents": '
+        '"CONFIG_A=y\\nCONFIG_K=${PROJECT_ROOT}/build/k.pem CONFIG_B=y\\n"}]',
+    )
+    with pytest.raises(TokenSubstitutionError) as e:
+        _substitute_build_root(text, sdk_root, "/elsewhere")
+    assert "`build/k.pem`" in e.value.message
+
+
 @pytest.mark.parametrize("base", [None, "/p/proj", "/p/proj/"])
 def test_mixed_plan_is_not_refused_when_the_build_root_is_the_project(sdk_root, base):
     text = _build_root_plan("${BUILD_ROOT}", keep="${PROJECT_ROOT}/build/keep")

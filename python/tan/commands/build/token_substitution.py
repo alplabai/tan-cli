@@ -37,7 +37,12 @@ from tan.core.plan_tokens import (
     substitute_plan_tokens,
 )
 from tan.envelope import Issue
-from tan.core.plan_build_root import InvalidBuildRoot, build_root_value, literal_build_root_field
+from tan.core.plan_build_root import (
+    InvalidBuildRoot,
+    build_root_value,
+    literal_build_root_field,
+    project_build_root_path,
+)
 from tan.core.subprocess_env import spawn_env
 from tan.core.sysbuild_image import rescope_sysbuild_extra_conf
 from tan.core.tool_lookup import resolve_tool
@@ -303,7 +308,8 @@ def _refuse_literal_build_root(
 ) -> None:
     """With the build root away from the project, a `<project>/<buildRoot>/...`
     path in the plan names a file materialise does not write there. Refuse it:
-    the plan is an older alp-sdk's, or mixes that form with `${BUILD_ROOT}`."""
+    the plan is an older alp-sdk's, or it already uses `${BUILD_ROOT}` and the
+    path is the user's own file in the build folder (tan-cli#1689)."""
     if base_dir is None or _same_dir(project_dirs[0], base_dir):
         return
     field = _literal_field(plan, project_dirs)
@@ -312,11 +318,10 @@ def _refuse_literal_build_root(
     if plan_uses_token(plan, TOKEN_BUILD_ROOT):
         raise TokenSubstitutionError(
             "build.plan-mixed-build-root",
-            f"plan field `{field}` names a build-root path as "
-            f"`${{PROJECT_ROOT}}/{plan.build_root}/...` while other fields use "
-            f"`${{BUILD_ROOT}}`, so with `--build-root` `{base_dir}` its generated files would "
-            f"be split across two directories. Nothing was built. Re-emit the plan with an "
-            f"alp-sdk that writes `${{BUILD_ROOT}}` for every build-root path, or build "
+            f"The project uses `{project_build_root_path(plan, field)}` (plan field `{field}`), "
+            f"which is in its build folder `{plan.build_root}`, but `--build-root` `{base_dir}` "
+            f"puts the build folder somewhere else. Nothing was built. Move it out of the "
+            f"build folder, change the path in the project and create the plan again, or build "
             f"without `--build-root`.",
         )
     raise TokenSubstitutionError(

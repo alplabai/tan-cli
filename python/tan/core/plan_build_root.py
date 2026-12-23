@@ -25,7 +25,12 @@ from tan.core.plan_tokens import (
     substituted_sites,
 )
 
-__all__ = ["InvalidBuildRoot", "build_root_value", "literal_build_root_field"]
+__all__ = [
+    "InvalidBuildRoot",
+    "build_root_value",
+    "literal_build_root_field",
+    "project_build_root_path",
+]
 
 
 class InvalidBuildRoot(PlanTokenError):
@@ -95,3 +100,22 @@ def literal_build_root_field(plan: BuildPlan, *project_roots: str) -> str | None
         if field.startswith("slices[") and any(p.search(text) for p in patterns):
             return field
     return None
+
+
+def project_build_root_path(plan: BuildPlan, field: str) -> str:
+    """The `<buildRoot>/...` path, relative to the project, that `field` of a
+    tokened plan names (`field` from `literal_build_root_field`).
+
+    A path in quotes ends at the closing quote, so it may hold spaces. Without
+    quotes it ends at a list separator, and in a file's `contents` also at a
+    space."""
+    rel = _relative_build_root(plan.build_root)
+    text = next(v for f, v in substituted_sites(plan) if f == field).replace("\\", "/")
+    stop = r";:,\"'>\n\r" + (r"\s" if field.endswith(".contents") else "")
+    path = re.escape(f"{TOKEN_PROJECT_ROOT}/")
+    name = re.escape(rel) + r"(?=[/;:,\"'>\s]|$)"
+    found = re.search(rf"(?P<q>[\"']){path}(?P<quoted>{name}[^\n]*?)(?P=q)", text)
+    if found is not None:
+        return found["quoted"]
+    found = re.search(rf"{path}(?P<bare>{name}[^{stop}]*)", text)
+    return found["bare"].rstrip() if found is not None else rel

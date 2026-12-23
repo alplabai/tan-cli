@@ -112,8 +112,11 @@ alp-sdk names the generated files as `${PROJECT_ROOT}/build/...`, or as an
 absolute path in the project. It builds in the project as before. With a PATH
 that is not the project, the build stops with `build.plan-literal-build-root`
 before anything is written: create the plan again with a newer alp-sdk, or
-build without `--build-root`. A plan that mixes both forms stops with
-`build.plan-mixed-build-root` in the same case. An older plan whose `buildRoot`
+build without `--build-root`. A plan with the token stops with
+`build.plan-mixed-build-root` in the same case when the project uses a file of
+your own in its build folder, for example `key_file: build/keys/k.pem`. The
+message names the file: move it out of the build folder, change its path in the
+project and create the plan again, or build without `--build-root`. An older plan whose `buildRoot`
 is `.`, or one with absolute build paths whose project cannot be found, is
 refused too. A `buildRoot` that is rooted, drive-qualified or climbs out with `..` gives
 `build.plan-invalid`; for an older plan only when PATH is not the project.
