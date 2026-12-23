@@ -19,6 +19,22 @@ HALT = (FIXTURES / "jlink_halt_m55_he_v974.txt").read_text(encoding="utf-8")
 DP_READ = ("J-Link>SWDSelect\nSelect SWD by sending SWD switching sequence.\n"
            "J-Link>SWDReadDP 0\nRead DP register 0 = 0x4C013477\n")
 
+
+@pytest.mark.parametrize("before,after,arrived,failed", [
+    ("", "Could not read memory.\n", True, True), ("", "", True, False),
+    ("Could not read memory.\n", "", True, False),  # an earlier read
+    ("Cannot connect to target.\n", "Could not read memory.\n", False, False),
+    ("Could not find core in Coresight setup\n", "Could not read memory.\n", False, False),
+    ("", "Could not read memory.\nJ-Link connection lost\n", True, False),
+])
+@pytest.mark.parametrize("end", ["\n", "\r\n", " \n"])
+def test_a_command_that_was_reached_and_only_a_read_that_failed(before, after, arrived, failed, end):
+    facts = jo.read(f"S/N: 600000000\n{before}J-Link>mem32 0x10, 0x1{end}{after}J-Link>exit\n")
+    assert jo.reached(facts, "mem32 0x10, 0x1") is arrived
+    assert jo.only_memory_failed(facts, "mem32 0x10, 0x1") is failed
+    assert not jo.reached(facts, "mem32 0x1") and not jo.only_memory_failed(facts, "mem32 0x1")
+
+
 # ── recorded transcripts ────────────────────────────────────────────────────
 
 PROBE = {"version": (9, 74, ""), "serial": "600000000", "probe_opened": True,

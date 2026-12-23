@@ -195,10 +195,11 @@ proof that this image wrote it. `tan model run --device` reads the verdict itsel
 is not failed by it.
 
 With `--ram-console` tan also checks whether the program crashed. When the core is in a fault while
-the console is read, the run fails with `flash.ram-program-crashed` and exit code 1, although the
-load was good (`ram.loaded: true`); `ram.coreAtConsoleRead` has the exception and the fault
-registers. This also holds for `tan model run --device`. Without `--ram-console`, for a crash after the
-read and for a kernel panic tan cannot tell; see "A program that crashes after the start" in
+the console is read, or in a kernel panic or a failed assert that the console text shows, the run
+fails with `flash.ram-program-crashed` and exit code 1, although the load was good
+(`ram.loaded: true`); `ram.coreAtConsoleRead` has the exception and the fault registers. This also
+holds for `tan model run --device`, which saves the console text and names the file in the message
+and in `flash.consolePath`. Without `--ram-console` and for a crash after the read tan cannot tell; see "A program that crashes after the start" in
 [`docs/setools.md`](setools.md).
 
 If the RAM console is read but holds no text, the run keeps `ok: true` and carries the

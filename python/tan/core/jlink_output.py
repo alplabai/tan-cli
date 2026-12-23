@@ -412,6 +412,27 @@ def answer(transcript: str, command: str) -> str | None:
     return "\n".join(lines[start + 1:] if end is None else lines[start + 1:start + 1 + end])
 
 
+def _echo(facts: JlinkFacts, command: str) -> re.Match[str] | None:
+    return re.search(rf"^{PROMPT}{re.escape(command)}[ \t]*\r?$", facts.text, re.M)
+
+
+def reached(facts: JlinkFacts, command: str) -> bool:
+    """J-Link had the probe and the core when it came to `command`: nothing that it printed
+    before the first echo says otherwise."""
+    echo = _echo(facts, command)
+    if echo is None:
+        return False
+    first = read(facts.text[:echo.start()])
+    return not (first.probe_refusal or first.connect_error or first.core_error)
+
+
+def only_memory_failed(facts: JlinkFacts, command: str) -> bool:
+    """J-Link reached `command`, a memory read from there on failed, and the probe was not lost."""
+    echo = _echo(facts, command)
+    return (echo is not None and reached(facts, command) and facts.probe_refusal is None
+            and _NO_MEMORY.search(facts.text, echo.end()) is not None)
+
+
 def halt_output(transcript: str) -> str:
     """What J-Link printed for `halt` (the register dump, or its failure line), from the
     echo on. Without the echo the whole transcript (conservative: a failure marker

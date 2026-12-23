@@ -9,7 +9,7 @@ from typing import Any
 
 from tan.commands.flash_ram_sessions import RamSessions, Refusal, retry_note
 from tan.core.console_verdict import console_result
-from tan.core.ram_fault import CODE_PROGRAM_CRASHED, crash_words, has_crashed, hint, read_fault
+from tan.core.ram_fault import CODE_PROGRAM_CRASHED, crash_words, has_crashed, hint
 from tan.core.ram_run import (
     CODE_FAILED, CONSOLE_SYMBOL, RamRunError, decode_console, read_back, read_script,
 )
@@ -55,11 +55,12 @@ def crash_refusal(report: dict[str, Any]) -> Refusal | None:
                    CODE_PROGRAM_CRASHED)
 
 
-def _all_read(text: str, console: tuple[int, int]) -> bool:
+def _console_text(transcript: str, console: tuple[int, int]) -> str | None:
+    """The console, or `None` when a part of it was not read."""
     try:
-        return bool(read_back(text, *console))
+        return decode_console(read_back(transcript, *console))
     except RamRunError:
-        return False
+        return None
 
 
 def read_console(
@@ -72,18 +73,18 @@ def read_console(
         time.sleep(wait_s)
         sessions.runner.limit_s += wait_s  # the wait is no J-Link time
     res = sessions.read_console(
-        read_script(sessions.pre, *console), lambda text: _all_read(text, console))
+        read_script(sessions.pre, *console), lambda out: _console_text(out, console) is not None)
     refusal = sessions.probe_refusal(res)
     if refusal is not None:
         return Refusal(f"{image} but tan did not read its RAM console. {refusal.text}",
                        probe=refusal.probe), ""
-    if not res.ok:
+    core, was_reset = sessions.core_after_start(res, lambda out: _console_text(out, console) or "")
+    if core is not None:
+        report["ram"]["coreAtConsoleRead"] = core
+    # A proven crash comes first (`crash_refusal`): J-Link failed only after it had read that.
+    if not res.ok and not has_crashed(report["ram"]):
         return Refusal(f"{image} but the RAM console read failed: {res.message() or res.problem}"
                        f"{retry_note(report, 'consoleRead')}", CODE_FAILED), ""
-    core = read_fault(res.outputs[-1].stdout)
-    # After a reset by J-Link the core runs what is in the flash memory, not this program.
-    if core is not None and res.facts.reset_fallback is None:
-        report["ram"]["coreAtConsoleRead"] = core
     try:
         data = read_back(res.outputs[-1].text, console[0], console[1])
     except RamRunError as err:
@@ -94,4 +95,5 @@ def read_console(
         {"bytesRead": len(data), "textBytes": len(text.encode()), "text": text,
          "result": result, "resultLine": result_line}
     )
-    return None, f"; read {len(data)} B of {CONSOLE_SYMBOL} ({len(text)} chars){hint(core, text)}"
+    return None, (f"; read {len(data)} B of {CONSOLE_SYMBOL} ({len(text)} chars)"
+                  f"{hint(core, text, was_reset)}")

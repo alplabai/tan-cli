@@ -432,6 +432,40 @@ def test_a_failed_ram_run_after_the_load_keeps_the_flash_provenance(tmp_path, mo
     assert doc["issues"][0]["code"] == "flash.ram-failed"
     assert doc["data"]["flash"]["transcriptPath"] == "/t/ram_run-m55_he-1.log"
     assert doc["data"]["flash"]["core"] == "m55_he"
+    assert "consolePath" not in doc["data"]["flash"]  # there is no text
+    assert doc["issues"][0]["message"] == boom.message
+
+
+@pytest.mark.parametrize("build", ["", "elsewhere"])
+def test_the_console_of_a_program_that_crashed_is_saved(tmp_path, monkeypatch, build):
+    """tan-cli#1721: the text is the best help after a crash, so it must not be lost."""
+    p, text = project(tmp_path, "a"), ">>> ZEPHYR FATAL ERROR 2: Stack overflow on CPU 0\n"
+    crash = Issue("flash.ram-program-crashed", "error", "The program crashed.")
+    note = Issue("flash.probe-unverified", "warning", "probe not verified")
+    root = tmp_path / build if build else None
+    result = flow_result(text, status="failed", rc=1, issues=[note, crash], build_root=root)
+    result[1]["entries"][0]["ram"] = {"loaded": True, "started": True}
+    Stub(monkeypatch, [result])
+    code, doc = invoke("run", "--device", "--confirm", "--project", str(p))
+    assert code == 1 and [i["code"] for i in doc["issues"]] == [note.code, crash.code]
+    saved = Path(doc["data"]["flash"]["consolePath"])
+    assert saved.parent == (root or p / "build") / "flash-logs"
+    assert saved.read_bytes() == text.encode()
+    assert doc["issues"][0]["message"] == note.message
+    assert doc["issues"][1]["message"] == f"The program crashed. The RAM console text is saved in {saved}"
+
+
+def test_a_crash_whose_console_cannot_be_saved_keeps_its_code(tmp_path, monkeypatch):
+    p = project(tmp_path, "a")
+    (p / "build" / "flash-logs").write_text("a file", encoding="utf-8")
+    crash = Issue("flash.ram-program-crashed", "error", "The program crashed.")
+    result = flow_result("text\n", status="failed", rc=1, issues=[crash])
+    result[1]["entries"][0]["ram"] = {"loaded": True}
+    Stub(monkeypatch, [result])
+    code, doc = invoke("run", "--device", "--confirm", "--project", str(p))
+    assert code == 1 and "consolePath" not in doc["data"]["flash"]
+    assert [i["code"] for i in doc["issues"]] == [crash.code, "model.device-console-unsaved"]
+    assert doc["issues"][0]["message"] == crash.message
 
 
 def test_ab_checks_b_preflight_before_a_loads_the_board(tmp_path, monkeypatch):

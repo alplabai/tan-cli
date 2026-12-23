@@ -917,28 +917,46 @@ reads the state of the core, without a halt or a write:
 | `mem32 0xE000ED04, 0x1` (ICSR), and again after `Sleep 100` | bits [8:0], `VECTACTIVE`: the exception that the core is in |
 | `mem32 0xE000ED28, 0x2` (CFSR, HFSR) | details of the fault, for the message only: their bits stay set after older faults |
 
-* The program crashed when both ICSR reads show a fault: 2 NMI, 3 HardFault, 4 MemManage, 5 BusFault,
+* The program crashed when both ICSR reads show a fault: 3 HardFault, 4 MemManage, 5 BusFault,
   6 UsageFault or 7 SecureFault. The run fails with `flash.ram-program-crashed` and exit code 1. The load was good,
   so `ram.loaded` and `ram.started` stay true, and the console text is still reported.
+* After a kernel panic or a failed `__ASSERT` in a thread, Zephyr stays in the handler SVCall (11). When both reads show
+  it and the console text has a `ZEPHYR FATAL ERROR` or `ASSERTION FAIL` line, the run fails in the same way.
+  Without such a line tan says nothing about SVCall.
+* The message quotes the last `ASSERTION FAIL` line of the console text, or else the last `ZEPHYR FATAL ERROR` line.
+  It names `tan faultdecode` only when CFSR or HFSR is not 0. Both were 0 after a stack overflow on the board.
 * `ram.coreAtConsoleRead` has `exception`, `exceptionName`, `crashed`, both `icsr` values, `cfsr` and `hfsr`. It is
-  missing when the core could not be read, for example because it sleeps or has no power, and when J-Link
-  reset the board to connect. tan then says nothing about a crash, and the result is the same as without these reads.
-* Thread mode (0) and every handler from 11 on, such as an interrupt, are no crash.
+  missing when the core could not be read, and when J-Link reset the board to connect. tan then cannot tell whether the
+  program crashed, and the result is the same as without these reads.
+* A crash that both reads show is also reported when J-Link itself fails after them.
+* Thread mode (0) and every other handler, such as an interrupt, are no crash. An NMI (2) can be a handler at work, so
+  tan only mentions it.
 * tan does not clear the RAM console before the load. A program that crashes very early leaves the text of the
-  program before it there. So a `ZEPHYR FATAL ERROR` line in the text never fails a run. tan only quotes it
-  and says that it can be old.
+  program before it there, so the quoted line can be old. A line in the text alone never fails a run: tan quotes
+  it and says what the core shows.
 
 What tan does not see:
 
 * **A run without `--ram-console`.** tan has no session after the start then, so it cannot tell a crash.
 * **A crash after the last read.** Use a longer `--wait` for a program that crashes late. A crash
   between the two ICSR reads is missed too.
-* **A kernel panic or a failed assert.** Zephyr then stays in the handler SVCall (11), which is no fault. Look for the
-  `ZEPHYR FATAL ERROR` line that tan quotes.
+* **A kernel panic or a failed assert without its text**, for example when the program prints to the UART.
+* **A fatal error that ends only one thread.** The other threads go on, and tan only quotes the line.
 
 After a crash the core is still inside the exception, so run `tan reset` before the next load.
 
-These reads have not been tried on a board yet.
+These reads were tried on an E1M-AEN803 with J-Link V9.74 and V10.16. Both versions gave the same values:
+
+| Program | Both ICSR reads | CFSR, HFSR |
+|---|---|---|
+| Stack overflow | `0x0440F806` (UsageFault) | 0, 0 |
+| `k_panic()` or a failed `__ASSERT` in `main` | `0x0440F80B` (SVCall) | 0, 0 |
+| `k_panic()` in a timer handler | `0x0440F003` (HardFault) | 0, `0x40000000` |
+| Busy, asleep for ever, returned from `main`, or printing | `0x00400000` (thread mode) | 0, 0 |
+| A timer handler that is busy 9 of 10 ms | `0x0440F80F` (SysTick) | 0, 0 |
+
+In 200 reads of a program that switches threads all the time, 189 showed thread mode, 11 PendSV and none SVCall. The
+reads disturbed no program.
 
 ### A failed connect still resets the board (tan-cli#1661)
 
