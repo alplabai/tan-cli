@@ -5,7 +5,7 @@ J-Link rewrites whole 16 KiB sectors, so an image must not share one with anothe
 resident program (tan-cli#1343), and its sectors must lie in the MRAM (tan-cli#1712)."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from tan.commands import flash_raw
@@ -37,16 +37,19 @@ def mram_window(ctx: Any) -> tuple[int, int] | None:
 def check(
     ctx: Any, entry_id: str, flash_args: Any, writes: list[dict[str, Any]],
     keeps_place: Callable[[str, int, int | None], bool],
+    must_stay: Sequence[tuple[str, int, int]] = (),
 ) -> None:
-    """Raises `SectorOverlapError` or `OutsideMramError`. `keeps_place`: from
-    `flash_package_names.keeps_place`."""
+    """Raises `SectorOverlapError` or `OutsideMramError`. `keeps_place` and `must_stay`: from
+    `flash_package_names`. `must_stay` is checked also when the metadata names no program."""
     # A resident region that starts exactly where a write does IS that write's predecessor and is
     # REPLACED by it, whatever its name (the bench's `ALP-HE@0x80010000` vs tan's `m55_he`).
     write_starts = {int(w["address"], 16) for w in writes if w.get("address")}
-    overlaps = find_overlaps(writes, [
+    residents = [
         (name, address, size) for name, address, size in (resident_regions(flash_args) or ())
         if address is not None and address not in write_starts
-        and keeps_place(name, address, size)])
+        and keeps_place(name, address, size)]
+    known = {address for _name, address, _size in residents}
+    overlaps = find_overlaps(writes, residents + [p for p in must_stay if p[1] not in known])
     refusing = f"{FLOW_D_METHOD}[{entry_id}]: refusing -- "
     if overlaps:
         raise SectorOverlapError(

@@ -52,17 +52,41 @@ def keeps_place(
     entries = _entries_in_file(flash_args)
     if entries is None:
         return lambda name, _address, _size: name != DEVICE_ENTRY
-    # A program inside the range of another write is overwritten by it, not written.
-    starts = {int(w["address"], 16) for w in writes if w.get("address")}
-    package = int(fa_str_checked(flash_args, "atoc_address", True) or "0", 16)
-    elsewhere = [
-        e for e in entries if e.image_address < package and e.image_address not in starts]
+    others = _elsewhere(flash_args, writes)
 
     def keeps(name: str, address: int, size: int | None) -> bool:
         return name not in {e.name for e in entries} or any(
-            e.image_address < address + (size or 1) and address < e.image_end for e in elsewhere)
+            e.image_address < address + (size or 1) and address < e.image_end for e in others)
 
     return keeps
+
+
+def _elsewhere(
+    flash_args: Any, writes: Sequence[dict[str, Any]],
+) -> list[atoc_table.AtocEntry]:
+    """The programs that the supplied package starts and this run does not write. A program inside
+    the range of another write is overwritten by it, not written."""
+    starts = {int(w["address"], 16) for w in writes if w.get("address")}
+    package = int(fa_str_checked(flash_args, "atoc_address", True) or "0", 16)
+    return [
+        e for e in _entries_in_file(flash_args) or ()
+        if e.image_address < package and e.image_address not in starts]
+
+
+def must_stay(
+    flash_args: Any, report: dict[str, Any], writes: Sequence[dict[str, Any]],
+) -> list[tuple[str, int, int]]:
+    """`(name, address, size)` of such programs. They must be on the board already, so no write may
+    share a sector with one. A program completely inside one write is left out: one file can hold
+    several programs."""
+    if not supplied(flash_args, report):
+        return []
+    ranges = [(int(w["address"], 16), int(w["address"], 16) + (w.get("size") or 0))
+              for w in writes if w.get("address")]
+    return [
+        (e.name, e.image_address, e.image_end - e.image_address)
+        for e in _elsewhere(flash_args, writes)
+        if not any(low <= e.image_address and e.image_end <= high for low, high in ranges)]
 
 
 def _names_in_file(flash_args: Any) -> tuple[str, ...] | None:

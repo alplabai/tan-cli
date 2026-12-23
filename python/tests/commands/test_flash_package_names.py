@@ -83,6 +83,23 @@ def test_a_program_that_the_package_still_starts_at_its_old_place_is_protected(
     assert ("resident entry ALP-HP at 0x80020000" in _message(out)) == refused
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("hp_at, size, refused", [
+    (HP, 0x10100, True),  # the write ends inside the program
+    (0x80023000, 0x12000, True),  # the same sector
+    (HP, 0x10000, False), (0x80024000, 0x12000, False),
+    (HP, 0x12000, False),  # one file with both programs
+])
+def test_a_program_of_the_package_that_this_run_does_not_write_needs_no_metadata(
+        tmp_path, monkeypatch, hp_at, size, refused, dry_run):
+    data = package(DEVICE, ALP_HE, dataclasses.replace(ALP_HP, address=hp_at))[0]
+    out = _run(
+        tmp_path, monkeypatch, "atoc_unqueryable: true", atoc=data,
+        address=REGION.end - len(data), app=b"\xa5" * size, dry_run=dry_run)
+    assert (out[0], "flash.write-sector-overlap" in _codes(out)) == (int(refused), refused), out
+    assert (f"ALP-HP at 0x{hp_at:08X}" in _message(out)) == refused
+
+
 def test_an_entry_that_this_run_writes_again_is_not_protected(tmp_path, monkeypatch):
     """DEVICE is a part of the package, so the write of the package replaces it."""
     old = f"resident_atoc_entries: [DEVICE@0x{AT + 0x40:08X}+0x{len(PACKAGE) - 0x40:X}]"

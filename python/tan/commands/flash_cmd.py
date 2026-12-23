@@ -3526,7 +3526,8 @@ def _flash_entry_body(
 
             flash_placement.check(
                 ctx, entry_id, flash_args, flow_d_writes, package_names.keeps_place(
-                    flash_args, report, entry_id, co_ids, not ctx.no_device_config, flow_d_writes))
+                    flash_args, report, entry_id, co_ids, not ctx.no_device_config, flow_d_writes),
+                package_names.must_stay(flash_args, report, flow_d_writes))
         except FlashPlanError as err:
             msg = str(err)
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))

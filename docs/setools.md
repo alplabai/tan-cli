@@ -242,10 +242,17 @@ tan also compares the link address in the ELF of the program with `slot0_load_ad
 that is linked below it (for the ITCM), or for another MRAM address, is refused with
 `flash.mram-image-not-mram-linked`: it would be written without an error and then not start. A header
 or padding in front of the program, as with MCUboot, is fine. A `.bin` without its ELF beside it is
-not checked. One write has these steps:
+not checked.
+
+A boot package that you supply (`flash_args.atoc`) can start programs that this run does not write.
+They must be on the board already, so tan refuses a write into one of their sectors with
+`flash.write-sector-overlap`. One file that holds such a program completely is allowed.
+
+One write has these steps:
 
 1. **Read:** the session of the halt check also reads every partly covered sector. A sector that
-   cannot be read completely stops the run: `flash.sector-read-failed`.
+   cannot be read completely stops the run: `flash.sector-read-failed`. The same session reads
+   sectors of older waiting folders last; without them tan flashes all the same.
 2. **Save:** tan saves these sectors on the PC before the write.
 3. **Check:** the write session first compares them with the board (`verifybin`). This is a new
    J-Link process, because after a `savebin` J-Link would only check its own copy. If the data has
