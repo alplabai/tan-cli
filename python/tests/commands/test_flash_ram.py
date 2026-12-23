@@ -1751,12 +1751,12 @@ def _after_go(monkeypatch, dhcsr, **kw):
 
 @pytest.mark.parametrize("dhcsr,core", [("05110001", "running"), ("01130003", "halted")])
 def test_an_image_that_halts_right_after_the_start_warns(tmp_path, monkeypatch, dhcsr, core):
-    """tan-cli#1703: a program may halt itself, so the console is still read."""
+    """tan-cli#1703: a program may halt itself, so without --ram-console this is no failure."""
     _setup(tmp_path, monkeypatch)
     _after_go(monkeypatch, dhcsr)
-    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    rc, data, issues, _l, _s = _run(tmp_path)
     entry = data["entries"][0]
-    assert rc == 0 and entry["ramConsole"]["result"] == "pass"
+    assert rc == 0
     assert entry["ram"]["loaded"] and entry["ram"]["coreAfterStart"] == core
     warned = [i for i in issues if i.code == "flash.ram-stopped-after-start"]
     if core == "running":
@@ -1767,8 +1767,39 @@ def test_an_image_that_halts_right_after_the_start_warns(tmp_path, monkeypatch, 
     assert warning.severity == "warning" and warning.message == (
         "m55_he: the core halted right after the start, so the image is not running. If the "
         "program does not halt there itself, for example at a breakpoint, check that the image is "
-        "built for this board, then run `tan reset` and try again. Text in the RAM console can "
-        "be from the previous image.")
+        "built for this board, then run `tan reset` and try again.")
+
+
+HALTED_ADVICE = (" If the program does not halt there itself, for example at a breakpoint, check "
+                 "that the image is built for this board, then run `tan reset` and try again.")
+
+
+@pytest.mark.parametrize("read_rc,tail", [(0, ""), (1, " The RAM console could not be read.")])
+def test_a_halted_core_gives_no_console_result(tmp_path, monkeypatch, read_rc, tail):
+    """The console still has `RESULT PASS`, which can be the text of the previous image."""
+    _setup(tmp_path, monkeypatch)
+    jl = _after_go(monkeypatch, "01130003", read_rc=read_rc)
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    entry = data["entries"][0]
+    assert rc == 1 and entry["status"] == "failed" and entry["message"].endswith(
+        "The image was started, but the core stopped right after the start, so tan cannot tell "
+        f"whether the console text is from this image.{HALTED_ADVICE}{tail}")
+    assert _codes(issues)[0] == "flash.ram-failed"
+    assert "flash.ram-stopped-after-start" not in _codes(issues)
+    ram, console = entry["ram"], entry["ramConsole"]
+    assert ram["loaded"] and ram["started"] and ram["coreAfterStart"] == "halted"
+    assert not {"result", "resultLine"} & set(console) and jl.order[-1] == "read"
+    assert ("RESULT PASS" in console.get("text", "")) == (read_rc == 0)
+
+
+def test_a_halted_core_without_a_ram_console_in_the_image_fails_too(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, elf=make_elf())
+    jl = _after_go(monkeypatch, "01130003")
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    assert rc == 1 and _codes(issues)[0] == "flash.ram-failed" and jl.order[-1] == "load"
+    assert data["entries"][0]["message"].endswith(
+        "The image was started, but the core stopped right after the start, and the image has no "
+        f"RAM console to read.{HALTED_ADVICE}")
 
 
 LOCKED_UP = ("The image was loaded and started, but the core locked up right after the start. "

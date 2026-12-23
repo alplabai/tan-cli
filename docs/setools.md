@@ -668,10 +668,11 @@ by a read, so after the read before `go` they describe this start only.
   fails the run whatever the values say.
 * `ram.coreAfterStart` has what the core did right after a proven start: `running`, `halted` or `locked-up`.
   * `halted`: the image is not running. A program may halt itself, for example at a breakpoint, so tan
-    only warns with `flash.ram-stopped-after-start` and still reads the console.
-  * `locked-up`: the run fails with `flash.ram-failed`, although `ram.loaded` and `ram.started` are true.
-    With `--ram-console` the text is still read, without a `result`.
-  * In both cases the text in the RAM console can be from the previous image.
+    only warns with `flash.ram-stopped-after-start`. With `--ram-console` the run fails with
+    `flash.ram-failed`, because tan cannot tell whether the console text is from this image.
+  * `locked-up`: the run always fails with `flash.ram-failed`.
+  * In a run that fails this way `ram.loaded` and `ram.started` are true. With `--ram-console` the text is
+    still read, but without a `result`: it can be from the previous image.
 * A core that was reset after `go`, or that is still halted and shows no sign that it ran, fails the run with
   `flash.ram-failed`: the start is not proven.
 

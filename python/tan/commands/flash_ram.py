@@ -254,8 +254,8 @@ def empty_console_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     return message + " The image may not have printed yet (raise --wait) or may have stopped early."
 
 
-#: Another image may have written it: a stopped one leaves the RAM console as it was.
-_OLD_TEXT = "ext in the RAM console can be from the previous image."
+_HALTED_ADVICE = ("If the program does not halt there itself, for example at a breakpoint, check "
+                  "that the image is built for this board, then run `tan reset` and try again.")
 LOCKED_UP = ("The image was loaded and started, but the core locked up right after the start. "
              "Check that the image is built for this board, then run `tan reset` and try again.")
 
@@ -270,26 +270,37 @@ def after_start(report: dict[str, Any]) -> str:
 
 def stopped_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     """The `flash.ram-stopped-after-start` text when the core halted right after the start, else
-    `None` (tan-cli#1703). A program may halt itself, so this is no failure."""
+    `None` (tan-cli#1703). A program may halt itself, so this is no failure, unless
+    `--ram-console` asked for an answer that a stopped image cannot give (`_stopped`)."""
     ram = report.get("ram") or {}
-    if ram.get("coreAfterStart") != "halted" or not ram.get("loaded"):
+    if (ram.get("coreAfterStart") != "halted" or not ram.get("loaded")
+            or report["ramConsole"]["requested"]):
         return None
-    return (f"{entry_id}: the core halted right after the start, so the image is not running. If "
-            "the program does not halt there itself, for example at a breakpoint, check that the "
-            "image is built for this board, then run `tan reset` and try again. "
-            f"T{_OLD_TEXT}")
+    return (f"{entry_id}: the core halted right after the start, so the image is not running. "
+            f"{_HALTED_ADVICE}")
 
 
-def _locked_up(sessions: RamSessions, console: tuple[int, int] | None) -> str:
-    """The message for a core that locked up. The RAM console is read as a help only: its text
-    can be the previous image's, so it gives no result."""
-    if console is None:
-        return LOCKED_UP
-    refusal, _note = _read_console(sessions, console, 0.0)
-    for key in ("result", "resultLine"):
-        sessions.report["ramConsole"].pop(key, None)
-    return f"{LOCKED_UP} " + (
-        "The RAM console could not be read." if refusal is not None else f"The t{_OLD_TEXT}")
+def _stopped(sessions: RamSessions, console: tuple[int, int] | None) -> str | None:
+    """Why the run fails when the core stopped right after the start, else `None`. The RAM
+    console is read as a help only: a stopped image leaves the text of the previous one there,
+    so it gives no result."""
+    core = sessions.report["ram"].get("coreAfterStart")
+    asked = sessions.report["ramConsole"]["requested"]
+    if core != "locked-up" and not (core == "halted" and asked):
+        return None
+    read = None
+    if asked and console is not None:
+        read = _read_console(sessions, console, 0.0)[0] is None
+        for key in ("result", "resultLine"):
+            sessions.report["ramConsole"].pop(key, None)
+    unread = " The RAM console could not be read." if read is False else ""
+    if core == "locked-up":
+        old = " The text in the RAM console can be from the previous image." if read else ""
+        return f"{LOCKED_UP}{old}{unread}"
+    why = ("and the image has no RAM console to read" if console is None else
+           "so tan cannot tell whether the console text is from this image")
+    return ("The image was started, but the core stopped right after the start, "
+            f"{why}. {_HALTED_ADVICE}{unread}")
 
 
 def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
@@ -540,8 +551,8 @@ def _run_ram_entry(
     trouble = report["ram"]["coreCheck"]["resetFailures"]
     notes = {"preflight_unarmed": unarmed, "reset_unconfirmed": bool(trouble), "trcena_note": True,
              "trcena_hold": hold, "ram_watch_incomplete": watch_note, **warn_missing}
-    if report["ram"].get("coreAfterStart") == "locked-up":
-        return fail(_locked_up(sessions, console if ctx.ram_console else None), **notes)
+    if (stopped := _stopped(sessions, console)) is not None:
+        return fail(stopped, **notes)
     message = f"{METHOD}[{entry_id}]: {summary}; {after_start(report)}"
     if trouble:
         message += "; the core check reported halt/reset trouble (" + ", ".join(trouble) + ")"
@@ -719,9 +730,7 @@ def _read_console(
     sessions: RamSessions, console: tuple[int, int], wait_s: float
 ) -> tuple[Refusal | None, str]:
     """Wait, then read and decode `ram_console_buf`: `(why it failed or None, a note)`."""
-    report = sessions.report
-    state = CORE_WORDS.get(report["ram"].get("coreAfterStart"))
-    image = f"the image was {state}," if state else "the image is running"
+    report, image = sessions.report, "the image is running"
     if wait_s > 0:
         time.sleep(wait_s)
         sessions.runner.limit_s += wait_s  # the wait is no J-Link time
