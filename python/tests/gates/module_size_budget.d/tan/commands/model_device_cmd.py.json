@@ -5,10 +5,6 @@
   "lines": null,
   "long_functions": [
     [
-      54,
-      "run_device_ab"
-    ],
-    [
       57,
       "_row"
     ]
