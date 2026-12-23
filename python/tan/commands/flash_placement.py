@@ -51,8 +51,8 @@ def check(
     if overlaps:
         raise SectorOverlapError(
             refusing + "; ".join(overlaps)
-            + ". The loader rewrites whole 16 KiB sectors and fills the rest with 0xFF, so these "
-            "writes would erase each other. Move the app or the ATOC, or fix "
+            + ". J-Link rewrites whole 16 KiB sectors, so every program, and the ATOC, needs "
+            "sectors of its own. Move the app or the ATOC, or fix "
             "flash_args.slot0_load_address / atoc_address.")
     window = mram_window(ctx)
     outside = [] if window is None else [

@@ -66,6 +66,7 @@ def test_the_overlap_is_still_found_first(tmp_path, monkeypatch):
     JLink(monkeypatch)
     out = _flash(tmp_path, monkeypatch, flash_args=_at(APP_AT + SECTOR))
     assert out[0] == 1 and "rewrites whole 16 KiB sectors" in _message(out)
+    assert "0xFF" not in _message(out) and "erase each other" not in _message(out)
 
 
 # ── a J-Link that ignores a failed halt ─────────────────────────────────────

@@ -372,9 +372,10 @@ def neighbours_changed(count: int, first: str, folder: str | None) -> str:
 def neighbours_changed_failed(count: int, first: str, folder: str | None) -> str:
     return (
         f"After the failed write, {count} bytes beside the new program have other values than "
-        f"before, the first at {first}. The data from before is in {folder or 'no backup'}. A "
-        "program that runs on the chip can change its own data. If nothing should have written "
-        "there, contact Alp Lab support with that folder before you flash the board again.")
+        f"before, the first at {first}. The data from before is in {folder or 'no backup'}; tan "
+        "does not delete that folder, also when you flash again. A program that runs on the chip can "
+        "change its own data. If nothing should have written there, check that data when the flash "
+        "has worked.")
 
 
 def backup_open(folders: Sequence[tuple[str, str]]) -> str:
@@ -382,9 +383,9 @@ def backup_open(folders: Sequence[tuple[str, str]]) -> str:
     many, which, them = ("An earlier flash", "it", "that folder") if len(folders) == 1 else (
         f"{len(folders)} earlier flashes", "each of them, the newest first,", "these folders")
     return (
-        f"{many} did not end properly, so data beside the programs on that board may already be "
-        "erased. tan cannot know whether it is the board that is connected now. The data from "
-        f"before {which} is in {_folders(folders)}. If you miss data on the board, contact Alp Lab "
+        f"{many} did not end properly or could not be checked, so data beside the programs on that "
+        "board may already be erased. tan cannot know whether it is the board that is connected "
+        f"now. The data from before {which} is in {_folders(folders)}. If you miss data on the board, contact Alp Lab "
         f"support with {them}. If you miss nothing, move {them} to another place: then this "
         "warning ends.")
 

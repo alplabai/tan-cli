@@ -360,6 +360,7 @@ def test_the_message_names_every_record_that_has_data(tmp_path, monkeypatch):
     assert out[0] == 0 and said.severity == "warning"
     assert (f"the newest first, is in {second.path} (2026-01-03 00:00:00 UTC), "
             f"{first.path} (2026-01-02 00:00:00 UTC)") in said.message
+    assert "2 earlier flashes did not end properly or could not be checked, so" in said.message
     assert "already be erased" in said.message and str(erased.path) not in said.message
     assert "move these folders to another place: then this warning ends" in said.message
     left = _jlink(out)["openBackups"]
@@ -573,6 +574,9 @@ def test_changed_neighbours_after_a_failed_write_are_reported(tmp_path, monkeypa
     said = _issue(out, "flash.neighbour-changed")
     assert "2 bytes beside the new program" in said.message and "0x8057C020" in said.message
     assert str(record.path) in said.message and "is complete" not in said.message
+    # The error says what to do; the warning must not say something else.
+    assert ("run the same command again" in _message(out)) == image_too
+    assert "support" not in said.message and "before you flash" not in said.message
 
 
 def test_a_program_that_formats_its_storage_is_named_as_a_cause(tmp_path, monkeypatch):
