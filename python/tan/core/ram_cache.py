@@ -37,12 +37,8 @@ _SET_SHIFT, _WAY_SHIFT = 5, 30  # log2 of the line size, and 32 - log2 of the wa
 _GEOMETRY = re.compile(
     r"^D-Cache L1: \d+ KB, (\d+) Sets, (\d+) Bytes/Line, (\d+)-Way[ \t]*\r?$", re.M)
 
-#: The text of `flash.ram-caches-not-reset`.
-NOT_RESET = (
-    "tan did not reset the caches before the load, because J-Link did not report a data cache of "
-    f"{_SETS} sets, {_WAYS} ways and {_LINE_BYTES} bytes per line, so the image starts with the "
-    "caches as the previous program left them. Update the J-Link software and try again, and until "
-    "then do not trust data that the image receives by DMA.")
+#: The line with any size, also one in a form tan does not know.
+_ANY_CACHE = re.compile(r"^D-Cache L1:[ \t]*(\S.*?)[ \t]*\r?$", re.M)
 
 #: Sent after the other takeover lines and directly before `loadbin`, with `CCR_LINE` behind them.
 RESET_LINES = (
@@ -60,6 +56,20 @@ def known(transcript: str) -> bool:
     """J-Link reported the data cache that `RESET_LINES` is written for, and no other one."""
     found = {tuple(map(int, m)) for m in _GEOMETRY.findall(transcript)}
     return found == {(_SETS, _LINE_BYTES, _WAYS)}
+
+
+def not_reset(transcript: str) -> str:
+    """The text of `flash.ram-caches-not-reset` for a core check that is not `known`. New J-Link
+    software helps only when the line about the cache is missing."""
+    sizes = " and ".join(f"`{size}`" for size in dict.fromkeys(_ANY_CACHE.findall(transcript)))
+    why = (f"J-Link reported the data cache {sizes}, and tan supports only {_SETS} sets, {_WAYS} ways "
+           f"and {_LINE_BYTES} bytes per line" if sizes
+           else "J-Link did not report the size of the data cache")
+    todo = ("Do not trust data that the image receives by DMA, and report this cache size to Alp Lab."
+            if sizes else "Update the J-Link software and try again, and until then do not trust data "
+            "that the image receives by DMA.")
+    return (f"tan did not reset the caches before the load, because {why}, so the image starts with "
+            f"the caches as the previous program left them. {todo}")
 
 
 def readings(answers: Iterable[tuple[str, Sequence[str]]]) -> dict[str, str | None]:

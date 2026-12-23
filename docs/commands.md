@@ -191,7 +191,10 @@ for the MAC-weighted `computeOnNpuPctMax` figure, see
 
 `tan flash --ram` (AEN Flow C) loads an ITCM-linked image over J-Link and runs it
 without touching MRAM and without a reset: peripherals keep the state the previous
-firmware left. If the core is inside an exception when tan halts it, the run fails; run
+firmware left. The caches are the exception: tan switches them off and empties them before the load, as
+after a reset, so an image built with `CONFIG_DCACHE=n` runs without the data cache. `ram.caches` has the
+CCR register before and after that. When J-Link reports no cache size, or one that tan does not support, tan
+leaves this out and warns with `flash.ram-caches-not-reset`. If the core is inside an exception when tan halts it, the run fails; run
 `tan reset`, then retry (see [`docs/setools.md`](setools.md)). When tan's J-Link session ends it clears `DEMCR.TRCENA`
 (bit 24), which stops the DWT cycle counter (`CYCCNT`) and ITM trace in the
 running image about 10 ms after start, while the envelope still reports
@@ -199,11 +202,6 @@ running image about 10 ms after start, while the envelope still reports
 after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
-
-The caches are the exception: tan switches them off and empties them before the load, as after a reset, so an
-image built with `CONFIG_DCACHE=n` runs without the data cache. `ram.caches` has the CCR register before and
-after that. When J-Link does not report the cache size that tan knows, tan leaves this out and warns with
-`flash.ram-caches-not-reset`.
 
 An image that needs memory outside the core's own ITCM and DTCM, for example a `.bss` in SRAM0, can
 overwrite the memory of a Linux that runs on the A32 cores. For such an image tan reads the boot list

@@ -939,7 +939,8 @@ directly before `go` (`ccrBeforeStart`); `null` is a value that was not read, al
   usually already running, in an untrusted state, and the message says so.
 * The list of lines is only right for one cache size, which J-Link prints when it connects:
   `D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way`. When the core check shows another size or no such
-  line, tan leaves the step out, loads the image as before and warns with `flash.ram-caches-not-reset`.
+  line, tan leaves the step out, loads the image as before and warns with `flash.ram-caches-not-reset`. The
+  message names the other size; newer J-Link software can help only when the line is missing.
 * An image that wants the caches must switch them on itself, as it must after a reset. Zephyr does that with
   `CONFIG_DCACHE=y` and `CONFIG_ICACHE=y`. The reset value also clears the branch prediction bit (18) and
   the low-overhead-branch bit (19).

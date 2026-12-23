@@ -248,8 +248,8 @@ class RamSessions:
         res = self._run("coreCheck", self._read_job("coreCheck", core_check_script(self.pre)))
         self.resets_caches = ram_cache.known(res.facts.text)
         if not self.resets_caches:
-            self.load_notes.append(
-                Issue("flash.ram-caches-not-reset", "warning", ram_cache.NOT_RESET))
+            self.load_notes.append(Issue(
+                "flash.ram-caches-not-reset", "warning", ram_cache.not_reset(res.facts.text)))
         return res
 
     def read_memory(self, label: str, script: str, **job: Any) -> js.SessionResult:

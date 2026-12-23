@@ -33,8 +33,16 @@ def test_a_load_with_the_caches_reset(tmp_path, monkeypatch):
     assert CLEAN in entry["plan"]["jlinkScript"]
 
 
-@pytest.mark.parametrize("line", ["", GEOMETRY.replace("256 Sets", "512 Sets")])
-def test_another_cache_loads_as_before_and_warns(tmp_path, monkeypatch, line):
+@pytest.mark.parametrize("line,why,todo", [
+    ("", "J-Link did not report the size of the data cache",
+     "Update the J-Link software and try again, and until then do not trust data that the image "
+     "receives by DMA."),
+    (GEOMETRY.replace("256 Sets", "512 Sets"),
+     "J-Link reported the data cache `32 KB, 512 Sets, 32 Bytes/Line, 4-Way`, and tan supports only "
+     "256 sets, 4 ways and 32 bytes per line",
+     "Do not trust data that the image receives by DMA, and report this cache size to Alp Lab."),
+])
+def test_another_cache_loads_as_before_and_warns(tmp_path, monkeypatch, line, why, todo):
     setup(tmp_path, monkeypatch, elf())
     board = Board(monkeypatch, GOOD, load_out=without(CLEAN_LOAD),
                   check_out=core_check_out().replace(GEOMETRY, line))
@@ -44,10 +52,8 @@ def test_another_cache_loads_as_before_and_warns(tmp_path, monkeypatch, line):
     assert "0xE000ED14" not in "\n".join(entry["plan"]["jlinkScript"])
     [found] = [i for i in issues if i.code == CODE]
     assert found.severity == "warning" and found.message == (
-        "tan did not reset the caches before the load, because J-Link did not report a data cache of "
-        "256 sets, 4 ways and 32 bytes per line, so the image starts with the caches as the previous "
-        "program left them. Update the J-Link software and try again, and until then do not trust data "
-        "that the image receives by DMA.")
+        f"tan did not reset the caches before the load, because {why}, so the image starts with the "
+        f"caches as the previous program left them. {todo}")
 
 
 def test_a_wrong_ccr_fails_the_run(tmp_path, monkeypatch):

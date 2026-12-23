@@ -69,6 +69,14 @@ def test_the_recorded_cache_is_known(version):
 ])
 def test_another_or_no_cache_is_not_known(text):
     assert not ram_cache.known(text)
+    # The update advice is only for a session without the line.
+    assert ("Update the J-Link software" in ram_cache.not_reset(text)) == ("D-Cache L1" not in text)
+
+
+def test_the_warning_names_every_size_once():
+    other = "D-Cache L1: 16 KB, new wording\r\n"
+    text = ram_cache.not_reset(GEOMETRY + other + other)
+    assert "`32 KB, 256 Sets, 32 Bytes/Line, 4-Way` and `16 KB, new wording`, and tan" in text
 
 
 # ── the answers ─────────────────────────────────────────────────────────────
