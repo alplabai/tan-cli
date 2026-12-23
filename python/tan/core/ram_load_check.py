@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from tan.core import ram_cache
 from tan.core.flow_d_report import SKIPPED_RESET
 from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
 from tan.core.jlink_output import commands
@@ -19,7 +20,14 @@ from tan.core.ram_run import (
     takeover_lines,
     trouble_markers,
 )
-from tan.core.ram_start import CORE_WORDS, check_session, read_start, start_problem, unchecked
+from tan.core.ram_start import (
+    CORE_WORDS,
+    _answers,
+    check_session,
+    read_start,
+    start_problem,
+    unchecked,
+)
 
 #: J-Link's fallbacks that reset the target without tan asking (tan-cli#1606, #1610).
 #: Matched case-insensitively: V9.74 words the second one `Trying connect under reset`
@@ -65,6 +73,11 @@ def loadbin_sent(transcript: str) -> bool:
     return any(c.partition(" ")[0] == "loadbin" for c in commands(transcript))
 
 
+def cache_state(transcript: str) -> dict[str, str | None]:
+    """`ram.caches` of a load session (`ram_cache.readings`)."""
+    return ram_cache.readings(_answers(transcript))
+
+
 def split_load_failure(lines: Sequence[str]) -> tuple[list[str], list[str]]:
     """`(explaining, rest)`: the lines that carry a load-failure marker, one per marker
     combination in order of appearance with ` (xN)` when repeated, and every other line."""
@@ -83,16 +96,18 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
     """The first register or memory command tan sent that J-Link did not confirm, or `None`.
     A register must come back as `NAME = <value written>`, a word as `Writing <value> ->
     <address>` (the write only: ICSR does not read back as written). A command without an
-    echo did not run; `missing_is_problem=False` is for a session that stopped early."""
+    echo did not run; `missing_is_problem=False` is for a session that stopped early. With
+    `image.reset_caches` the CCR must also read back as reset (`ram_cache.problem`)."""
     written: dict[str, int] = {}
+    answers = _answers(transcript)  # once: with the cache lines there are over 1000 commands
+    first = {echo: "\n".join(lines) for echo, lines in reversed(answers)}
     for echo in (*takeover_lines(image), XPSR_LINE):
         words = echo.split()
-        window = _window(transcript, echo)
-        if window is None:
+        answer = first.get(echo)
+        if answer is None:
             if missing_is_problem:
                 return f"J-Link did not run `{echo}`: the transcript has no echo of it"
             continue
-        answer = window.strip()
         if words[0] == "w4":
             ok = answer.upper() == f"WRITING {int(words[2], 16):08X} -> {int(words[1], 16):08X}"
         else:
@@ -102,7 +117,9 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
             ok = got is not None and int(got[1], 16) == written.get(words[1])
         if not ok:
             return f"J-Link did not confirm `{echo}`: {' | '.join(answer.splitlines()) or 'no output'}"
-    return None
+    if not image.reset_caches:
+        return None
+    return ram_cache.problem(ram_cache.readings(answers), missing_is_problem=missing_is_problem)
 
 
 def exception_problem(transcript: str, *, unread_is_problem: bool = True) -> str | None:
