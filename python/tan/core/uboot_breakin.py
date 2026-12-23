@@ -61,14 +61,18 @@ def parse_escaped(text: str, what: str) -> bytes:
     """Turn a CLI string into bytes. Supported escapes: `\\xNN` (exactly two
     hex digits), `\\r`, `\\n`, `\\t`, `\\\\`. Any other backslash sequence is
     rejected rather than guessed at; other characters are taken literally
-    (UTF-8). Raises `ValueError` naming `what` on a bad escape or empty result.
+    (UTF-8). Raises `ValueError` naming `what` and the position, never the
+    text itself: a `--send` value can be a password.
     """
     out = bytearray()
     i = 0
     while i < len(text):
         ch = text[i]
         if ch != "\\":
-            out += ch.encode("utf-8")
+            try:
+                out += ch.encode("utf-8")
+            except UnicodeEncodeError:  # its own text quotes the character
+                raise ValueError(f"{what}: invalid character at position {i}") from None
             i += 1
             continue
         nxt = text[i + 1 : i + 2]
@@ -80,7 +84,7 @@ def parse_escaped(text: str, what: str) -> bytes:
             i += 4
         else:
             raise ValueError(
-                f"{what} {text!r}: unsupported escape at position {i} "
+                f"{what}: unsupported escape at position {i} "
                 "(allowed: \\xNN, \\r, \\n, \\t, \\\\)"
             )
     if not out:

@@ -9,7 +9,15 @@ Recorded from  : the SHIPPING Python CLI, `tan 0.6.1-rc1.dev0`
 Issue          : tan-cli#1165
 Branch         : feat/1165-monitor-no-port-envelope
 
-This is a NEW golden, not a re-recording: there was no previous recording to
+Re-recorded    : 2026-12-22, tan-cli#1693, `tan 0.9.0-rc4`. Only
+                 `issues[0].message` changed; code, exit code and `data` are
+                 the same bytes. The message now says what is wrong and what to
+                 do next. The fixed port list has no USB data, so this case
+                 pins the "only ports without USB data" refusal. `--format
+                 json` alone never opens a port, even with a single USB port:
+                 alp-sdk-vscode uses this call to list the ports.
+
+The text below describes the first recording. That was a NEW golden: there was no previous recording to
 be wrong. `monitor` was the only command surface with a `data` field a
 consumer reads (`data.availablePorts[].{device,description}`, alp-sdk-vscode
 `src/monitor.ts::listSerialPorts` -- alp-sdk-vscode#649, OPEN, not merged, as
