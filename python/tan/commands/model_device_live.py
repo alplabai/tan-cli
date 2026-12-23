@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from tan.commands import flash_cmd
@@ -162,6 +162,28 @@ def _save_console(
         )]
 
 
+def _name_console(issues: list[Issue], path: str | None) -> list[Issue]:
+    """`issues`, with the saved console named in the first error."""
+    first = next((n for n, i in enumerate(issues) if i.severity == "error"), None)
+    if path is None or first is None:
+        return issues
+    named = replace(issues[first], message=(
+        f"{issues[first].message} The RAM console text is saved in {path}"))
+    return [*issues[:first], named, *issues[first + 1:]]
+
+
+def _failed_run(context: ProjectContext, live: LiveOptions, entry: dict, build_root: object,
+                issues: list[Issue], exit_code: ExitCode) -> LiveRefusal:
+    """The refusal for a RAM-run that failed. A failure AFTER the image was loaded and started
+    (`ram.loaded`, or `ram.started`, tan-cli#1610) still happened: it keeps the provenance
+    (tan-cli#1497) and the console text, the best help after a crash (tan-cli#1721)."""
+    if not any((entry.get("ram") or {}).get(k) for k in ("loaded", "started")):
+        return LiveRefusal(issues, exit_code)
+    path, unsaved = _save_console(context, (entry.get("ramConsole") or {}).get("text"), build_root)
+    return LiveRefusal([*_name_console(issues, path), *unsaved], exit_code,
+                       flash=_provenance(entry, live, path))
+
+
 def live_console(context: ProjectContext, label: str | None, live: LiveOptions) -> LiveRun | LiveRefusal:
     """RAM-run the project and return its console plus Flow C's issues, or the refusal."""
     refused = preflight(context, live)
@@ -213,11 +235,7 @@ def live_console(context: ProjectContext, label: str | None, live: LiveOptions) 
             exit_code = ExitCode.VALIDATION_FAILURE
         else:
             exit_code = ExitCode(int(code)) if int(code) else ExitCode.RUNTIME_FAILURE
-        # tan-cli#1497: a failure AFTER the image was loaded and started
-        # (`ram.loaded`, or `ram.started`, tan-cli#1610) still happened: keep the provenance.
-        on_board = any((entry.get("ram") or {}).get(k) for k in ("loaded", "started"))
-        return LiveRefusal(flash_issues, exit_code,
-                           flash=_provenance(entry, live) if on_board else None)
+        return _failed_run(context, live, entry, data.get("buildRoot"), flash_issues, exit_code)
     console = entry.get("ramConsole") or {}
     text = console.get("text")
     console_path, save_issues = _save_console(context, text, data.get("buildRoot"))

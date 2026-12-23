@@ -16,6 +16,7 @@ from tan.commands import flash_cmd, flash_ram, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import jlink_output, ram_load_check, ram_run, ram_start
 from tan.core.jlink_probe import JLinkProbe
+from tests.core.ram_fault_answers import THREAD, answers
 from tests.core.ram_start_transcripts import with_checks
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -155,7 +156,8 @@ class FakeJlink:
     (`ShowEmuList`) apart, in `listings`. Every other answer names the probe (`S/N:`)."""
 
     def __init__(self, monkeypatch, *, console=b"hello\r\nRESULT PASS\n", dpidr="0x4C013477",
-                 load_out=None, emulators=(SERIAL,), read_rc=0, check_out=None):
+                 load_out=None, emulators=(SERIAL,), read_rc=0, check_out=None, core=THREAD):
+        self.core = core  # what the console session reads behind the text (`ram_fault_answers`)
         self.scripts: list[str] = []
         self.listings: list[str] = []
         self.order: list[str] = []  # the kinds of every session, listings included
@@ -173,10 +175,10 @@ class FakeJlink:
             return "list"
         if "loadbin" in script:
             return "load"
+        if "mem8" in script:  # it has `mem32` lines too (tan-cli#1721)
+            return "read"
         if "mem32" in script:
             return "check"
-        if "mem8" in script:
-            return "read"
         return "preflight"
 
     def _record(self, argv, script, exe):
@@ -205,7 +207,12 @@ class FakeJlink:
                 f"{CONSOLE_ADDR + i:08X} = " + " ".join(f"{b:02X}" for b in full[i : i + 16])
                 for i in range(0, 0x40, 16)
             ]
-            return Spawned(stdout=probe + "\n".join([*lines, DONE]), returncode=self.read_rc)
+            text = probe + "\n".join([*lines, ""])
+            if self.core is None:  # the text was read, the core behind it does not answer
+                return Spawned(stdout=text + answers(None) + ("" if self.read_rc else DONE),
+                               returncode=self.read_rc)
+            return Spawned(stdout=text + ("" if self.read_rc else answers(self.core)) + DONE,
+                           returncode=self.read_rc)
         return Spawned(stdout=probe + self.load_out, returncode=0)
 
 

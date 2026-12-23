@@ -131,6 +131,8 @@ class Job:
     check: Callable[[JlinkFacts], str | None] | None = None
     #: the same for a caller that must tell J-Link's own output from a wrapper's on stderr
     check_output: Callable[[Spawned], str | None] | None = None
+    #: for a read: J-Link failed, but the output already holds all that the caller must have
+    enough: Callable[[Spawned], bool] | None = None
     #: the SW-DP ID the board must show, for the "never repeat on a wrong chip" rule
     expected_dpidr: str | None = None
     timeout_s: float | None = None
@@ -283,6 +285,9 @@ class JlinkRunner:
         problem = _problem(out, job, facts) or js.board_problem(job.kind, identity, missing)
         no_core = js.lacks_core(job.kind, facts)
         outcome = Outcome.PROBE_CHANGED if words else self._judge(out, problem, no_core)
+        if (job.enough is not None and job.kind is Kind.READ and identity is None
+                and outcome in (Outcome.FAILED, Outcome.CORE_UNREACHABLE) and job.enough(out)):
+            outcome, problem = Outcome.OK, None
         if words is None:
             outcome, words = self._where_is_it(outcome)
         if job.kind not in js.NEVER_CUT:  # there the state of the board matters more

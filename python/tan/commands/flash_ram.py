@@ -26,7 +26,8 @@ lives behind `tan flash`. A `run --ram` would re-expose a third copy of it.
    write clears one (alp-sdk#2422), so it needs `tan reset` first;
 3. with `--ram-console`, wait `--wait` seconds and read `ram_console_buf`
    (address and size from the ELF symbol, never hardcoded) in a second session
-   through `mem8`, decode it and report it.
+   through `mem8`, decode it and report it. The same session reads, without a halt, whether the
+   core is in a fault: then the program crashed and the run fails (`tan.core.ram_fault`).
 
 **Nothing writes MRAM**: the only addresses in the script are the ITCM/SRAM load
 base and the console buffer, and an MRAM-linked image is refused.
@@ -55,7 +56,7 @@ from tan.core.flash_plan import (
     validate_commander_path,
     validate_identifier,
 )
-from tan.core.console_verdict import console_result
+from tan.commands.flash_ram_console import crash_refusal, empty_console_warning, read_console
 from tan.commands.flash_ram_sessions import (
     RamSessions,
     Refusal,
@@ -80,12 +81,10 @@ from tan.core.ram_run import (
     CODE_FAILED,
     CONSOLE_SYMBOL,
     RamRunError,
-    decode_console,
     load_script,
     parse_elf,
     plan_ram_image,
     preamble,
-    read_back,
     read_script,
 )
 from tan.core.ram_start import CORE_WORDS, read_start
@@ -225,35 +224,6 @@ def _load_failure(res: js.SessionResult, image: Any) -> str:
     return f"{message}. {res.message()}" if named else message
 
 
-def _uart_console_build(elf_path: str) -> bool:
-    """The build's `.config`, beside the ELF, says `CONFIG_UART_CONSOLE=y`."""
-    try:
-        with open(os.path.join(os.path.dirname(elf_path), ".config"), encoding="utf-8",
-                  errors="replace") as fh:
-            return any(line.strip() == "CONFIG_UART_CONSOLE=y" for line in fh)
-    except OSError:
-        return False
-
-
-def empty_console_warning(entry_id: str, report: dict[str, Any]) -> str | None:
-    """The `flash.ram-console-empty` text when the RAM console was read and holds no text
-    (tan-cli#1683), else `None`. After a core that stopped the run fails for that (`_stopped`)."""
-    text = (report.get("ramConsole") or {}).get("text")
-    if text is None or text.strip() or report["ram"].get("coreAfterStart") in CORE_WORDS:
-        return None
-    message = (
-        f"{entry_id}: --ram-console read {CONSOLE_SYMBOL} but it holds no text, so this run "
-        "says nothing about what the image printed."
-    )
-    if _uart_console_build(report["ram"]["elf"]):
-        return message + (
-            " The build has CONFIG_UART_CONSOLE=y, so the image prints to the UART: set "
-            "`diagnostics.console: ram` in board.yaml and rebuild, or read the UART "
-            "(`tan monitor`)."
-        )
-    return message + " The image may not have printed yet (raise --wait) or may have stopped early."
-
-
 _HALTED_ADVICE = ("If the program does not halt there itself, for example at a breakpoint, check "
                   "that the image is built for this board, then run `tan reset` and try again.")
 LOCKED_UP = ("The image was loaded and started, but the core locked up right after the start. "
@@ -290,7 +260,7 @@ def _stopped(sessions: RamSessions, console: tuple[int, int] | None) -> str | No
         return None
     read, text = None, ""
     if asked and console is not None:
-        read = _read_console(sessions, console, 0.0)[0] is None
+        read = read_console(sessions, console, 0.0)[0] is None
         for key in ("result", "resultLine"):
             found.pop(key, None)
         text = (found.get("text") or "").strip()
@@ -567,15 +537,14 @@ def _run_ram_entry(
         )
     elif ctx.ram_console:
         # A watch or hold session has already run for the whole --wait window.
-        refusal, note = _read_console(sessions, console, 0.0 if watches or hold else ctx.ram_wait)
+        refusal, note = read_console(sessions, console, 0.0 if watches or hold else ctx.ram_wait)
+        if (crash := crash_refusal(report)) is not None:
+            return fail(crash.text, crash.code, **notes)
         if refusal is not None:
             return fail(refusal.text, refusal.code, probe_refusal=refusal.probe)
         if ram_console["result"] == "fail" and ctx.ram_result_gate:
-            return fail(
-                "the image was loaded and ran, but its RAM console reported "
-                f"`{ram_console['resultLine']}`",
-                CODE_CONSOLE_RESULT_FAIL, **notes,
-            )
+            return fail("the image was loaded and ran, but its RAM console reported "
+                        f"`{ram_console['resultLine']}`", CODE_CONSOLE_RESULT_FAIL, **notes)
         message += note
     lines.append(f"  ok: {message}")
     return 0, entry("ok", 0, message, **notes), lines
@@ -728,35 +697,6 @@ def _watch_note(entry_id: str, samples: list[dict[str, Any]]) -> str | None:
             "the J-Link transcript (values: null); the rest are in data.watch[]"
         )
     return None
-
-
-def _read_console(
-    sessions: RamSessions, console: tuple[int, int], wait_s: float
-) -> tuple[Refusal | None, str]:
-    """Wait, then read and decode `ram_console_buf`: `(why it failed or None, a note)`."""
-    report, image = sessions.report, "the image is running"
-    if wait_s > 0:
-        time.sleep(wait_s)
-        sessions.runner.limit_s += wait_s  # the wait is no J-Link time
-    res = sessions.read_console(read_script(sessions.pre, *console))
-    refusal = sessions.probe_refusal(res)
-    if refusal is not None:
-        return Refusal(f"{image} but tan did not read its RAM console. {refusal.text}",
-                       probe=refusal.probe), ""
-    if not res.ok:
-        return Refusal(f"{image} but the RAM console read failed: {res.message() or res.problem}"
-                       f"{retry_note(report, 'consoleRead')}", CODE_FAILED), ""
-    try:
-        data = read_back(res.outputs[-1].text, console[0], console[1])
-    except RamRunError as err:
-        return Refusal(f"{image} but {err}", CODE_FAILED), ""
-    text = decode_console(data)
-    result, result_line = console_result(text)
-    report["ramConsole"].update(
-        {"bytesRead": len(data), "textBytes": len(text.encode()), "text": text,
-         "result": result, "resultLine": result_line}
-    )
-    return None, f"; read {len(data)} B of {CONSOLE_SYMBOL} ({len(text)} chars)"
 
 
 def _load_apertures(ctx: Any, core_id: str, silicon_out: list[str] | None = None) -> Any:

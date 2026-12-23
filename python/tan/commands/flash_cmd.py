@@ -5080,8 +5080,8 @@ def _run(
                 issues.append(Issue("flash.setools-untrusted-source", "error", entry.message))
             elif entry.issue_code == "flash.write-sector-overlap":
                 issues.append(Issue("flash.write-sector-overlap", "error", entry.message))
-            elif entry.issue_code and entry.issue_code.startswith("flash.linux-mtd-"):
-                # tan-cli#1314: the literals live in `tan.core.flash_linux_mtd`.
+            elif (entry.issue_code or "").startswith(("flash.linux-mtd-", "flash.ram-program-")):
+                # tan-cli#1314, #1721: the literals live in `core.flash_linux_mtd` and `core.ram_fault`.
                 issues.append(Issue(entry.issue_code, "error", entry.message))
             elif entry.issue_code == "flash.readback-mismatch":
                 issues.append(Issue("flash.readback-mismatch", "error", entry.message))
@@ -5544,8 +5544,8 @@ def flash(
         "build has no such symbol: nothing is read, the envelope says which console the "
         "build selected, and flash.ram-console-symbol-missing is a warning, not an error. "
         "The console's RESULT PASS / RESULT FAIL line is reported as ramConsole.result "
-        "(pass, fail or null); a RESULT FAIL fails the run (flash.ram-console-result-fail, "
-        "exit non-zero) although the image was loaded and ran.",
+        "(pass, fail or null); a RESULT FAIL (flash.ram-console-result-fail) or a crashed "
+        "program (flash.ram-program-crashed) fails the run, although the image was loaded.",
     ),
     watch: list[str] = typer.Option(
         None,

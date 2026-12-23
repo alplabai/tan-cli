@@ -37,6 +37,9 @@ FAIL_CODES = {
     "flash.ram-console-result-fail": "the program in RAM reported a failure",
 }
 SEVERITIES = {"error", "warning", "info"}
+#: What Zephyr prints when a program crashed. tan does not see every crash in the core's state: the
+#: core may not answer, or Zephyr ended only the thread.
+FATAL, CRASHED = "ZEPHYR FATAL ERROR", "the program in RAM crashed"
 
 OK, FAILED, MISMATCH = "ok", "failed", "read-back mismatch"
 
@@ -426,7 +429,10 @@ def _judge_ram(envelope: Any, image: RamImage, other: str) -> str | None:
     text = entry["ramConsole"].get("text")
     if not isinstance(text, str) or image.name not in text:
         return "the program was loaded, but it did not print its name"
-    return "the text of the program before it is still in RAM" if other in text else None
+    if other in text:
+        return "the text of the program before it is still in RAM"
+    # With only its own name in the text, a fatal error is from this run too.
+    return CRASHED if FATAL in text else None
 
 
 def judge(kind: str, returncode: int, envelope: Any, image: Image | RamImage | None = None,
@@ -440,7 +446,8 @@ def judge(kind: str, returncode: int, envelope: Any, image: Image | RamImage | N
         return MISMATCH, "the board does not hold the image that was written", {}
     code = envelope.get("exitCode")
     if returncode != 0 or envelope.get("ok") is not True or code != 0 or isinstance(code, bool):
-        return FAILED, "tan reported an error", {}
+        crashed = "flash.ram-program-crashed" in issue_codes(envelope)
+        return FAILED, CRASHED if crashed else "tan reported an error", {}
     if jlink_left_running(envelope):
         return FAILED, "tan could not stop a J-Link that it had started", {}
     problem = issue_problem(envelope)

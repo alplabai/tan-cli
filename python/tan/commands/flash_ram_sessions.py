@@ -10,7 +10,7 @@ transcript, `<build>/flash-logs/ram_run-<core>-<UTC>.log`."""
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from tan.commands import flash_cmd as fc
@@ -24,12 +24,15 @@ from tan.core.jlink_crash import (
     last_attempt_crashed,
 )
 from tan.core.jlink_output import (
-    JlinkFacts, may_hang, printed_version, session_problem, version_text,
+    JlinkFacts, may_hang, only_memory_failed, printed_version, reached, read, session_problem,
+    version_text,
 )
 from tan.core.jlink_session import Cause, Kind, Outcome
+from tan.core.ram_fault import read_fault
 from tan.core.ram_load_check import reset_fallbacks
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
 from tan.core.ram_run import (
+    FAULT_LINES,
     ap_verdict,
     attached_core,
     core_check,
@@ -57,6 +60,10 @@ def record_reset_fallbacks(report: dict[str, Any], label: str, text: str) -> Non
         total[key] += count
     if any(found.values()):
         total["sessions"].append(label)
+
+
+def _did_reset(out: Any) -> bool:
+    return any(reset_fallbacks(out.text).values())
 
 
 @dataclass(frozen=True)
@@ -232,8 +239,37 @@ class RamSessions:
         """The read-only core check (`ram_run.core_check_script`)."""
         return self._run("coreCheck", self._read_job("coreCheck", core_check_script(self.pre)))
 
-    def read_console(self, script: str) -> js.SessionResult:
-        return self._run("consoleRead", self._read_job("read", script))
+    def read_console(self, script: str, text_read: Callable[[str], bool]) -> js.SessionResult:
+        """`text_read`: the output holds the whole console. With `-ExitOnError 1` J-Link can end
+        with an error when the core cannot answer the reads behind it (`ram_run.FAULT_LINES`);
+        the console still counts then. Every other failure stays one."""
+        def enough(out: Any) -> bool:
+            # 128 and more, and below 0, is a signal, a crash or a Windows status.
+            return (0 < out.returncode < 128 and not last_attempt_crashed(out.returncode)
+                    and not _did_reset(out) and only_memory_failed(read(out.text), FAULT_LINES[0])
+                    and text_read(out.stdout))
+
+        job = self._read_job("read", script)
+        return self._run("consoleRead", replace(job, enough=enough))
+
+    def core_after_start(
+        self, res: js.SessionResult, console: Callable[[str], str]
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """`(ram.coreAtConsoleRead, J-Link reset the board)` of a console read; `console`: the text
+        in an output. After a reset the core runs what is in the flash memory, so there is no
+        state then. Of a session that failed only a proven crash counts, and only when the right
+        probe and chip answered."""
+        if not res.outputs or any(_did_reset(out) for out in res.outputs):
+            return None, bool(res.outputs)
+        transcript = res.outputs[-1].stdout
+        core = read_fault(transcript, console(transcript))
+        if res.ok or core is None:
+            return core, False
+        proven = (core["crashed"] and reached(res.facts, FAULT_LINES[0])
+                  and js.identity_in(res.facts, self.expected) is None)
+        if proven and not res.stopped:  # else only the refusal would tell it
+            self.notes.append(Issue("probe.jlink-not-stopped", "warning", js.MAY_STILL_RUN))
+        return core if proven else None, False
 
     def _read_job(self, label: str, script: str) -> jr.Job:
         return jr.Job(Kind.READ, label, script, self.options, check=self._read_problem,

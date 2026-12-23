@@ -216,6 +216,25 @@ def test_a_ram_run_without_its_own_text_is_a_failure(tmp_path, change):
     assert code == 1 and [r["result"] for r in _of(record, "ram")] == ["failed", "ok", "ok"]
 
 
+@pytest.mark.parametrize("change", [
+    {"errors": ["flash.ram-program-crashed"]},
+    # tan could not read the core, so it reports a success (tan-cli#1721).
+    {"set": {TEXT: "ram-a\n>>> ZEPHYR FATAL ERROR 4: Kernel panic on CPU 0\n"}},
+])
+def test_a_ram_program_that_crashed_is_a_failure(tmp_path, change):
+    code, record, _ = _run(_bench(tmp_path, ram2=change), "--stage", "ram")
+    runs = _of(record, "ram")
+    assert code == 1 and [r["result"] for r in runs] == ["failed", "ok", "ok"]
+    assert runs[0]["reason"] == "the program in RAM crashed"
+
+
+def test_a_fatal_error_beside_the_text_of_the_other_program_can_be_the_other_ones(tmp_path):
+    text = "ram-b\n>>> ZEPHYR FATAL ERROR 4: Kernel panic on CPU 0\nram-a\n"
+    code, record, _ = _run(_bench(tmp_path, ram2={"set": {TEXT: text}}), "--stage", "ram")
+    assert code == 1
+    assert _of(record, "ram")[0]["reason"] == "the text of the program before it is still in RAM"
+
+
 @pytest.mark.parametrize("change", ["silent", "both names", "other address"])
 def test_ram_programs_that_could_prove_nothing_are_refused(tmp_path, change):
     tan = _bench(tmp_path)
