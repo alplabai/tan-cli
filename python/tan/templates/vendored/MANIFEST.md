@@ -95,7 +95,13 @@ from an un-revendored SDK change.
   --sdk <7d58ef32>` is rc 0, **9/9** (template, sku) pairs PASS against this
   tree unchanged.
 
-- **Current vendor point (all templates):** **`f35b289ba`**
+- **Current vendor point (all templates):** **`a73f2cd12`**
+  (`a73f2cd1283d08a87d4311b05e3b528b3d480b1a`, alp-sdk `dev`, alp-sdk#3278's merge) — the tan-cli#1665
+  planner re-sync. Six files re-vendored: `testcase.yaml` of `minimal`, `sensor` and `diagnostics` for both
+  SKUs, each gaining the build-only AEN scenario alp-sdk#3272 added to its example. No other vendored byte
+  changed. `scaffold_byte_parity.py --sdk <a73f2cd12>` is rc 0, **10/10**. The pin moved in the same change
+  as every other pin site.
+- **Prior vendor point (all templates):** **`f35b289ba`**
   (`f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0`, alp-sdk `v0.19.0-rc2`) — the tan-cli#1688 pin move.
   Re-vendored by a 3-way merge per file (base = the old emit, theirs = the new emit, ours = the vendored
   bytes with their deliberate edits): in all 19 changed files the emit differs only in the doc-link ref,
@@ -763,14 +769,14 @@ from an un-revendored SDK change.
   itself tagged `v0.16.0`, so the guard finds it and renders the version link
   instead of degrading to `main`. See the `eb96112b` bullet above for the
   full re-vendor.
-- Commit: **`f35b289ba`** (alp-sdk `v0.19.0-rc2`, full sha
-  `f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0`) — the checkout the emit was RUN
+- Commit: **`a73f2cd12`** (alp-sdk `dev`, full sha
+  `a73f2cd1283d08a87d4311b05e3b528b3d480b1a`) — the checkout the emit was RUN
   against, matching the "Current vendor point" bullet above, asserted equal
   to it by
   `python/tests/core/test_template_integrity.py::
   test_the_manifest_states_one_vendor_point_not_two`.
 
-  This line used to say `023002f0b` (tan-cli#1650), and before that `0d2018149` (tan-cli#1634), and before that `94725ffb1` (tan-cli#1593), and before that `84132b98a` (tan-cli#1258), and before that `1d20103ba` (tan-cli#1487), and before that
+  This line used to say `f35b289ba` (tan-cli#1688), and before that `023002f0b` (tan-cli#1650), and before that `0d2018149` (tan-cli#1634), and before that `94725ffb1` (tan-cli#1593), and before that `84132b98a` (tan-cli#1258), and before that `1d20103ba` (tan-cli#1487), and before that
   `5a612e24a` (tan-cli#1216), and before that
   `a5a137c7b` (tan-cli#1393), and before that
   `0dee99fb5` (tan-cli#1440), and before that

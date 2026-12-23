@@ -7,12 +7,12 @@
 
 / {
     reserved-memory {
-        #address-cells = <2>;
-        #size-cells = <2>;
+        #address-cells = <1>;
+        #size-cells = <1>;
 
         alp_shmem0: alp_shmem0@23ef000 {
             compatible = "shared-dma-pool";
-            reg = <0x0 0x023ef000 0x0 0x00001000>;
+            reg = <0x023ef000 0x00001000>;
             no-map;
             label = "alp_shmem0";
         };

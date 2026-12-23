@@ -37,8 +37,7 @@ from tan.core.plan_tokens import (
     substitute_plan_tokens,
 )
 from tan.envelope import Issue
-from tan.core.plan_build_root import InvalidBuildRoot, build_root_value, mixed_build_root_field
-from tan.core.plan_relocation import relocate_build_root
+from tan.core.plan_build_root import InvalidBuildRoot, build_root_value, literal_build_root_field
 from tan.core.subprocess_env import spawn_env
 from tan.core.sysbuild_image import rescope_sysbuild_extra_conf
 from tan.core.tool_lookup import resolve_tool
@@ -250,8 +249,7 @@ def _token_values(
 ) -> TokenValues:
     """Every token value, resolved once. `${BUILD_ROOT}` (alp-sdk#3223) is the
     plan's `buildRoot` under `base_dir`, or under the project dir when no
-    `--build-root` moved it; resolved (and its guards run) only for a plan
-    that names it, so an older plan is never refused for its `buildRoot`."""
+    `--build-root` moved it; resolved only for a plan that names it."""
     build_root = None
     if plan_uses_token(plan, TOKEN_BUILD_ROOT):
         base = base_dir if base_dir is not None else project_root
@@ -259,7 +257,6 @@ def _token_values(
             build_root = build_root_value(base, plan.build_root)
         except InvalidBuildRoot as e:
             raise TokenSubstitutionError("build.plan-invalid", f"{e} -- nothing was built.") from e
-        _refuse_mixed_build_root(plan, project_root, base)
     return TokenValues(
         sdk_root=sdk_root,
         project_root=project_root,
@@ -276,22 +273,82 @@ def _same_dir(a: str, b: str) -> bool:
         return a.replace("\\", "/").rstrip("/") == b.replace("\\", "/").rstrip("/")
 
 
-def _refuse_mixed_build_root(plan: BuildPlan, project_root: str, base: str) -> None:
-    """A `${BUILD_ROOT}` plan is never relocated, so with the build root away
-    from the project a `${PROJECT_ROOT}/<buildRoot>/...` path in the same plan
-    would name a file materialise did not write there. Refuse it."""
-    if _same_dir(project_root, base):
+def _legacy_project_dirs(plan: BuildPlan, project_root: str | None) -> list[str]:
+    """Every spelling of the project directory a plan without tokens may name:
+    `project_root`, the directory of the plan's own absolute `boardYaml` when it
+    is the same one (or when `project_root` is `None`), and both resolved."""
+    dirs = [project_root] if project_root is not None else []
+    raw = plan.board_yaml
+    if raw and (raw.startswith("/") or os.path.isabs(raw)):
+        named = str(Path(raw).parent)
+        if not dirs or _same_dir(named, dirs[0]):
+            dirs.append(named)
+    for d in list(dirs):
+        try:
+            dirs.append(str(Path(d).resolve()))
+        except OSError:
+            continue
+    return dirs
+
+
+def _literal_field(plan: BuildPlan, project_dirs: list[str]) -> str | None:
+    try:
+        return literal_build_root_field(plan, *project_dirs)
+    except InvalidBuildRoot as e:
+        raise TokenSubstitutionError("build.plan-invalid", f"{e} -- nothing was built.") from e
+
+
+def _refuse_literal_build_root(
+    plan: BuildPlan, project_dirs: list[str], base_dir: str | None
+) -> None:
+    """With the build root away from the project, a `<project>/<buildRoot>/...`
+    path in the plan names a file materialise does not write there. Refuse it:
+    the plan is an older alp-sdk's, or mixes that form with `${BUILD_ROOT}`."""
+    if base_dir is None or _same_dir(project_dirs[0], base_dir):
         return
-    field = mixed_build_root_field(plan)
-    if field is not None:
+    field = _literal_field(plan, project_dirs)
+    if field is None:
+        return
+    if plan_uses_token(plan, TOKEN_BUILD_ROOT):
         raise TokenSubstitutionError(
             "build.plan-mixed-build-root",
             f"plan field `{field}` names a build-root path as "
             f"`${{PROJECT_ROOT}}/{plan.build_root}/...` while other fields use "
-            f"`${{BUILD_ROOT}}`, so with `--build-root` `{base}` its generated files would "
+            f"`${{BUILD_ROOT}}`, so with `--build-root` `{base_dir}` its generated files would "
             f"be split across two directories. Nothing was built. Re-emit the plan with an "
             f"alp-sdk that writes `${{BUILD_ROOT}}` for every build-root path, or build "
             f"without `--build-root`.",
+        )
+    raise TokenSubstitutionError(
+        "build.plan-literal-build-root",
+        f"This build plan comes from an older alp-sdk that writes the generated files under "
+        f"`{build_root_value(project_dirs[0], plan.build_root)}` (plan field `{field}`), but "
+        f"this build puts them under `{build_root_value(base_dir, plan.build_root)}`, so "
+        f"nothing was built. Create the plan again with a newer alp-sdk that writes "
+        f"`${{BUILD_ROOT}}`, or build in that project without `--build-root`.",
+    )
+
+
+def _refuse_legacy_plan(
+    plan: BuildPlan, project_root: str | None, base_dir: str | None, default_base_dir: str | None
+) -> None:
+    """The same check for a plan without `planPathMode`. With no project
+    directory to look for, an absolute build path in it cannot be checked, so it
+    is refused as soon as the build root is not the default one."""
+    dirs = _legacy_project_dirs(plan, project_root)
+    if dirs:
+        _refuse_literal_build_root(plan, dirs, base_dir)
+        return
+    if None in (base_dir, default_base_dir) or _same_dir(base_dir, default_base_dir):
+        return
+    field = _literal_field(plan, [])
+    if field is not None:
+        raise TokenSubstitutionError(
+            "build.plan-literal-build-root",
+            f"This build plan comes from an older alp-sdk and tan found no project for "
+            f"this plan, so tan cannot tell whether the path in plan field `{field}` fits the "
+            f"build root `{base_dir}`, and nothing was built. Build in the project: name it "
+            f"with `--project` or `--board-yaml`, and leave out `--build-root`.",
         )
 
 
@@ -306,6 +363,7 @@ def apply_plan_token_substitution(
     deferred_out: list[DeferredPlaceholder] | None = None,
     project_root: str | None = None,
     base_dir: str | None = None,
+    default_base_dir: str | None = None,
 ) -> tuple[BuildPlan, list[SliceDemotion]]:
     """Apply the build-plan token-substitution pass to `plan` before
     materialise writes anything or a slice command runs. A no-op unless
@@ -328,9 +386,14 @@ def apply_plan_token_substitution(
     still gets the exemption -- it just cannot report it.
 
     `base_dir` (tan-cli#1653) is where materialise writes; `${BUILD_ROOT}` is
-    `<base_dir>/<plan buildRoot>` (alp-sdk#3223). Only a plan without that token
-    has `${PROJECT_ROOT}/<buildRoot>/...` args moved there (`relocate_build_root`)."""
+    `<base_dir>/<plan buildRoot>` (alp-sdk#3223). A plan that names those paths
+    under the project instead is refused when `base_dir` is another directory
+    (`_refuse_literal_build_root`), with or without `planPathMode`.
+    `default_base_dir` is the build root without `--build-root`; only a plan
+    without `planPathMode` and without a known project needs it."""
     if plan.plan_path_mode is None:
+        root = str(Path(board_yaml_path).parent) if board_yaml_path is not None else None
+        _refuse_legacy_plan(plan, root, base_dir, default_base_dir)
         return plan, []
     if plan.plan_path_mode != PLAN_PATH_MODE_TOKENED:
         raise TokenSubstitutionError(
@@ -390,6 +453,7 @@ def apply_plan_token_substitution(
             )
 
     values = _token_values(plan, sdk_root, project_root, python, toolchain_root, base_dir)
+    _refuse_literal_build_root(plan, [project_root], base_dir)
     policy = DeferredPolicy(plan.deferred_placeholders)
     try:
         out, demoted = substitute_plan_tokens(plan, values, policy)
@@ -422,8 +486,6 @@ def apply_plan_token_substitution(
     # the substituted app dir so a relocated plan still configures its image
     # (see `tan.core.sysbuild_image` for why this rewrites rather than refuses).
     out = rescope_sysbuild_extra_conf(out)
-    if base_dir is not None and not plan_uses_token(plan, TOKEN_BUILD_ROOT):
-        out = relocate_build_root(out, project_root=project_root, base_dir=base_dir)
 
     slice_demotions = [
         SliceDemotion(

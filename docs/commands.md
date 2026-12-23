@@ -99,20 +99,23 @@ refuses a target that holds a `board.yaml`.
 `system-manifest.yaml` from a build root other than `<project>/build`, the same
 root `tan build --build-root` wrote to.
 
-With `tan build --build-root PATH` outside the project, the generated files
-(`alp_sysbuild.conf`, each core's `alp.conf`) are written under `PATH/build`
-and the `west build` arguments that name them point there too; the app
-sources still come from the project. A plan that names these paths with the
-`${BUILD_ROOT}` token gets `PATH/build` (the plan's `buildRoot` under the
-`--build-root` PATH, or under the project when none is given) substituted for
-it, like `${PROJECT_ROOT}`; tan then moves nothing else. If such a plan also
-names a build-root path as `${PROJECT_ROOT}/build/...` and PATH is not the
-project, the build stops with `build.plan-mixed-build-root` before anything is
-written: re-emit the plan with an alp-sdk that writes `${BUILD_ROOT}` for every
-build-root path, or build without `--build-root`. A `buildRoot` that is rooted,
-drive-qualified or climbs out with `..` stops it with `build.plan-invalid`. An
-older plan without the token still has its `${PROJECT_ROOT}/build/...`
-arguments moved to `PATH/build`.
+With `tan build --build-root PATH`, the generated files (`alp_sysbuild.conf`,
+each core's `alp.conf`) are written under `PATH/build` and the `west build`
+arguments that name them point there too; the app sources still come from the
+project. The plan names these paths with the `${BUILD_ROOT}` token, which
+stands for the plan's `buildRoot` under PATH, or under the project when no
+`--build-root` is given.
+
+tan never moves a path in a plan. A plan file (`--plan-from`) from an older
+alp-sdk names the generated files as `${PROJECT_ROOT}/build/...`, or as an
+absolute path in the project. It builds in the project as before. With a PATH
+that is not the project, the build stops with `build.plan-literal-build-root`
+before anything is written: create the plan again with a newer alp-sdk, or
+build without `--build-root`. A plan that mixes both forms stops with
+`build.plan-mixed-build-root` in the same case. An older plan whose `buildRoot`
+is `.`, or one with absolute build paths whose project cannot be found, is
+refused too. A `buildRoot` that is rooted, drive-qualified or climbs out with `..` gives
+`build.plan-invalid`; for an older plan only when PATH is not the project.
 
 `tan build --plan-from FILE --execute` (and a plain `tan build` or `tan run`)
 writes `build/system-manifest.yaml` from the plan's `boardYaml`. A relative

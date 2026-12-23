@@ -369,7 +369,7 @@ _tan_complete() {
       COMPREPLY=( $(compgen -W "$global_flags --no-pip --no-west --print-env --allow-partial --workspace" -- "$cur") )
       ;;
     build)
-      COMPREPLY=( $(compgen -W "$global_flags --plan-from --materialise --native --no-auto-bootstrap --pristine" -- "$cur") )
+      COMPREPLY=( $(compgen -W "$global_flags --plan-from --materialise --native --pristine" -- "$cur") )
       ;;
     kconfig)
       COMPREPLY=( $(compgen -W "$global_flags --core" -- "$cur") )
@@ -560,7 +560,7 @@ _tan() {
           _arguments '--no-pip[Skip pip install]' '--no-west[Skip west init/update]' '--print-env[Print environment lines only]' '--allow-partial[Report success despite a failed dependency install]' '--workspace[Build the workspace at this path]:path:_files -/' "${global_args[@]}"
           ;;
         build)
-          _arguments '--plan-from[Read build plan from file]:path:_files' '--materialise[Materialise plan files]' '--native[Build natively]' '--no-auto-bootstrap[Never bootstrap implicitly]' '--pristine[Force-wipe build dirs before dispatch]' "${global_args[@]}"
+          _arguments '--plan-from[Read build plan from file]:path:_files' '--materialise[Materialise plan files]' '--native[Build natively]' '--pristine[Force-wipe build dirs before dispatch]' "${global_args[@]}"
           ;;
         kconfig)
           _arguments '--core[Core id to scope the menu to]' "${global_args[@]}"
@@ -656,7 +656,6 @@ complete -c tan -n '__fish_seen_subcommand_from bootstrap' -l workspace -d 'Buil
 complete -c tan -n '__fish_seen_subcommand_from build' -l plan-from -d 'Read build plan from file'
 complete -c tan -n '__fish_seen_subcommand_from build' -l materialise -d 'Materialise plan files'
 complete -c tan -n '__fish_seen_subcommand_from build' -l native -d 'Build natively'
-complete -c tan -n '__fish_seen_subcommand_from build' -l no-auto-bootstrap -d 'Never bootstrap implicitly'
 complete -c tan -n '__fish_seen_subcommand_from build' -l pristine -d 'Force-wipe build dirs before dispatch'
 complete -c tan -n '__fish_seen_subcommand_from kconfig' -l core -d 'Core id to scope the menu to'
 complete -c tan -n '__fish_seen_subcommand_from image flash clean size' -l build-root -d 'Override build root'

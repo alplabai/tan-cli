@@ -2023,12 +2023,20 @@
       "note": "Constructed as the whole literal at a `TokenSubstitutionError` call site in `token_substitution.py` (`_FULL_CODE_CALLABLES` in python/tests/gates/test_every_issue_code_is_registered.py), several call frames from the eventual `Issue(err.code, ...)` re-emit -- invisible to a scan scoped to `Issue(\"family.code\", ...)`/`code=\"family.code\"` alone. Found and registered while remediating tan-cli#224's own review (the gate's first version missed this whole emit shape). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
+      "code": "build.plan-literal-build-root",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build/token_substitution.py",
+      "note": "tan-cli#1665: a plan without the `${BUILD_ROOT}` token (an alp-sdk before alp-sdk#3277) names a build-root path under the project, as `${PROJECT_ROOT}/<buildRoot>/...` or as an absolute path, in a slice field, and `--build-root` puts the build root somewhere other than the project. That path would name a file materialise did not write there; tan refuses before writing anything (it used to move such paths, tan-cli#1653). Also raised for such a plan with `buildRoot` `.`, and for a plan without `planPathMode` that names an absolute build path when no board.yaml resolves and its `boardYaml` is not absolute. Not raised when the build root is the project directory, or when no slice field names a build-root path. Remedy: create the plan again with an alp-sdk that writes `${BUILD_ROOT}`, or build without `--build-root`. Constructed as the whole literal at a `TokenSubstitutionError` call site. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
+    },
+    {
       "code": "build.plan-mixed-build-root",
       "status": "reserved",
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/build/token_substitution.py",
-      "note": "tan-cli#1665: a plan that uses the `${BUILD_ROOT}` token (alp-sdk#3223) also names a build-root path as `${PROJECT_ROOT}/<buildRoot>/...` in a slice field, and `--build-root` puts the build root somewhere other than the project. A `${BUILD_ROOT}` plan is never relocated, so that path would name a file materialise did not write there; tan refuses before writing anything. Not raised when the build root is the project directory. Remedy: re-emit the plan with an alp-sdk that writes `${BUILD_ROOT}` for every build-root path, or build without `--build-root`. Constructed as the whole literal at a `TokenSubstitutionError` call site. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
+      "note": "tan-cli#1665: a plan that uses the `${BUILD_ROOT}` token (alp-sdk#3223) also names a build-root path as `${PROJECT_ROOT}/<buildRoot>/...` in a slice field, and `--build-root` puts the build root somewhere other than the project. tan moves no path in a plan, so that path would name a file materialise did not write there; tan refuses before writing anything. Not raised when the build root is the project directory. Remedy: re-emit the plan with an alp-sdk that writes `${BUILD_ROOT}` for every build-root path, or build without `--build-root`. Constructed as the whole literal at a `TokenSubstitutionError` call site. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
     },
     {
       "code": "build.host-python-unsuitable",
