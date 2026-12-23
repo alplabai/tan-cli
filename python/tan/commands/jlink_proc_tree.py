@@ -39,12 +39,13 @@ def new_marker() -> dict[str, str]:
     return {MARKER: uuid.uuid4().hex}
 
 
-def _stat(pid: int) -> tuple[str, int, str] | None:
-    """`(state, process group, start time)`; `None` when the process is gone."""
+def _stat(pid: int) -> tuple[bool, int, str] | None:
+    """`(runs, process group, start time)`; `None` when the process is gone. A process is listed
+    as ended ("Z") when its first thread has ended; its other threads can still use the probe."""
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
             fields = fh.read().rpartition(")")[2].split()  # the name may contain `)` and spaces
-        return fields[0], int(fields[2]), fields[19]
+        return fields[0] not in "ZX" or int(fields[17]) > 1, int(fields[2]), fields[19]
     except (OSError, IndexError, ValueError):
         return None
 
@@ -80,7 +81,7 @@ class Tree:
         found = {}
         for pid in (int(n) for n in os.listdir("/proc") if n.isdigit()):
             stat = _stat(pid)
-            if stat is None or stat[0] in "ZX":
+            if stat is None or not stat[0]:
                 continue
             if ((self._held() and stat[1] == self._proc.pid) or self._seen.get(pid) == stat[2]
                     or _marked(pid, self._marker)):
@@ -97,7 +98,13 @@ class Tree:
         except (ProcessLookupError, PermissionError):
             return False
 
+    def look(self) -> None:
+        """Remember what runs now, for the time after it has lost its marker (Linux)."""
+        if SEES_ALL:
+            self._members()
+
     def _signal(self, sig: int) -> None:
+        self.look()
         if self._held():
             try:
                 os.killpg(self._proc.pid, sig)
