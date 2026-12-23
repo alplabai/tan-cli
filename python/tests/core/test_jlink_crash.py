@@ -7,7 +7,6 @@ import pytest
 
 from tan.core import jlink_crash as jc
 from tan.core import jlink_session as js
-from tan.core import ram_preflight as rp
 from tests.core.jlink_crash_transcripts import (
     CONNECTED_BANNER,
     POST_TARGET_CRASH,
@@ -20,8 +19,8 @@ ERR = PRE_TARGET_CRASH_STDERR
 
 def test_the_bench_crash_touched_no_target():
     assert jc.crash_stage(PRE_TARGET_CRASH, 139, ERR) == jc.BEFORE_TARGET
-    assert jc.crashed_before_target(PRE_TARGET_CRASH, 134, ERR)
-    assert jc.crashed_before_target(PRE_TARGET_CRASH, -11)
+    assert jc.crash_stage(PRE_TARGET_CRASH, 134, ERR) == jc.BEFORE_TARGET
+    assert jc.crash_stage(PRE_TARGET_CRASH, -11) == jc.BEFORE_TARGET
 
 
 def test_a_crash_after_si_swd_reached_the_target():
@@ -142,10 +141,10 @@ def test_other_windows_statuses_are_no_crash(status):
 def test_a_windows_crash_is_placed_by_the_same_strict_rule(rc):
     """Only a transcript that proves no target command ran lets a load run again."""
     crlf = PRE_TARGET_CRASH.replace("\n", "\r\n")
-    assert jc.crashed_before_target(PRE_TARGET_CRASH, rc) and jc.crashed_before_target(crlf, rc)
+    for stdout in (PRE_TARGET_CRASH, crlf):
+        assert jc.crash_stage(stdout, rc) == jc.BEFORE_TARGET
     for stdout in (POST_TARGET_CRASH, "", PRE_TARGET_CRASH + "License(s): RDI,Fl",
                    PRE_TARGET_CRASH + "J-Link>loadbin a.bin 0x0 noreset\n"):
-        assert not jc.crashed_before_target(stdout, rc)
         assert jc.crash_stage(stdout, rc) == jc.AFTER_TARGET
 
 
@@ -184,13 +183,19 @@ def test_a_script_that_was_never_written_is_no_crash_and_not_repeated():
 
 @pytest.mark.parametrize("stdout", [PRE_TARGET_CRASH, POST_TARGET_CRASH])
 def test_every_preflight_crash_is_retried(stdout):
-    """Before or after target access, under the wrapper or not: the preflight writes
-    nothing and the wrapper refuses to retry it."""
-    assert rp.preflight_retryable(f"{stdout}\n{ERR}", 139)
+    """Before or after target access, under the wrapper or not: the preflight has no
+    `connect` and writes nothing. A session with a `connect` is repeated only before it."""
+    outcome = js.classify(stdout, ERR, 139)
+    assert js.next_step(js.Kind.IDENTIFY, outcome, 1) is js.Step.RETRY
+    again = js.Step.RETRY if stdout is PRE_TARGET_CRASH else js.Step.STOP
+    assert js.next_step(js.Kind.READ, outcome, 1, connects=True) is again
+    assert js.next_step(js.Kind.RAM_LOAD, outcome, 1, connects=True) is again
 
 
-def test_the_wrapper_stop_codes_and_another_boards_id_still_stop():
-    assert not rp.preflight_retryable(PRE_TARGET_CRASH, 96)
-    assert not rp.preflight_retryable(PRE_TARGET_CRASH, 7)
+def test_a_wrapper_refusal_and_another_boards_id_still_stop():
+    refused = js.classify(PRE_TARGET_CRASH, ERR, 96)
+    assert js.next_step(js.Kind.IDENTIFY, refused, 1) is js.Step.STOP
     other = CONNECTED_BANNER.replace("0x4C013477", "0x0BE12477")
-    assert not rp.preflight_retryable(other, 139)
+    outcome, identity = js.classify(other, ERR, 139), js.identity_in(js.read(other), "0x4C013477")
+    assert identity is js.Identity.WRONG_CHIP
+    assert js.next_step(js.Kind.IDENTIFY, outcome, 1, identity=identity) is js.Step.STOP

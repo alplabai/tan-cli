@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The one place that runs J-Link sessions, for the commands that moved here
-(tan-cli#1693): `tan probe` and `tan reset` today.
+(tan-cli#1693): `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram` today.
 
 `JlinkRunner` runs one `Job` after the other for one command: it checks the selected probe
 before each attempt, starts J-Link (`tan.commands.jlink_process`), checks that the session
@@ -128,6 +128,8 @@ class Job:
     options: Sequence[str] = ()
     #: may object to a session that exited 0
     check: Callable[[JlinkFacts], str | None] | None = None
+    #: the same for a caller that must tell J-Link's own output from a wrapper's on stderr
+    check_output: Callable[[Spawned], str | None] | None = None
     #: the SW-DP ID the board must show, for the "never repeat on a wrong chip" rule
     expected_dpidr: str | None = None
     timeout_s: float | None = None
@@ -141,6 +143,8 @@ class Job:
     #: MRAM write only: does a separate read of the memory match? Without it the write state
     #: is never `done`.
     read_back: Callable[[], bool] | None = None
+    #: `False`: one try, also where the kind allows more
+    repeat: bool = True
 
     @property
     def limit_s(self) -> float:
@@ -153,6 +157,7 @@ class _Tally:
 
     first_row: int
     seen: list[JlinkFacts] = field(default_factory=list)
+    outputs: list[Spawned] = field(default_factory=list)
     outcomes: list[Outcome] = field(default_factory=list)
     ended_at: float | None = None
     script: str | None = None
@@ -221,14 +226,15 @@ class JlinkRunner:
         return self.started + self.limit_s - _clock() if self.started is not None else 0.0
 
     def _too_late(self) -> bool:
-        """Too little time is left for the job (`js.MIN_START_S`, `Job.work_s`)."""
+        """Too little time is left for the job (`js.needed_s`)."""
         return self._left() < self.need_s
 
     def run(self, job: Job) -> js.SessionResult:
         """The session, with the repeats its kind allows."""
         missing = js.missing_checks(
             job.kind, probe_check=self.guard is not None, identify=job.identify is not None,
-            expected_dpidr=job.expected_dpidr is not None, check=job.check is not None)
+            expected_dpidr=job.expected_dpidr is not None,
+            check=job.check is not None or job.check_output is not None)
         if missing:
             raise ValueError(f"a {job.kind} session needs {', '.join(missing)}")
         self.started = _clock() if self.started is None else self.started
@@ -237,7 +243,7 @@ class JlinkRunner:
         if job.identify is not None and not job.identify():
             return self._result(job, Outcome.NOT_IDENTIFIED, Cause.NOT_IDENTIFIED, tally,
                                 refused=True)
-        self.need_s, tries = js.MIN_START_S + job.work_s, 0
+        self.need_s, tries = js.needed_s(job.kind, job.limit_s, job.work_s), 0
         while True:
             tries += 1
             if job.prepare is not None:
@@ -247,7 +253,7 @@ class JlinkRunner:
             if stop is not None:
                 return self._refused(job, stop, tally)
             step, result = self._attempt(job, label, tries, tally)
-            if step is not Step.RETRY or self._too_late():
+            if step is not Step.RETRY or not job.repeat or self._too_late():
                 return result
             _sleep(js.RETRY_DELAY_S)
 
@@ -268,10 +274,13 @@ class JlinkRunner:
         outcome = Outcome.PROBE_CHANGED if words else self._judge(out, problem, no_core)
         if words is None:
             outcome, words = self._where_is_it(outcome)
+        if job.kind not in js.NEVER_CUT:  # there the state of the board matters more
+            words = words or self._stopped_early(outcome, out)
         self._row(job.label, job.kind, n, outcome, out)
         tally.outcomes.append(outcome)
         if out.started:
             tally.seen.append(facts)
+            tally.outputs.append(out)
         self.probe_seen = self.probe_seen or facts.probe_opened
         step = js.next_step(
             job.kind, outcome, n, identity=identity, connects=js.connects(job.script),
@@ -294,7 +303,7 @@ class JlinkRunner:
     ) -> Spawned:
         """Start J-Link once and add it to the transcript, also when tan is interrupted."""
         argv = js.session_argv(options)
-        if kind not in (Kind.RAM_LOAD, Kind.MRAM_WRITE):  # never cut a write short
+        if kind not in js.NEVER_CUT:
             limit_s = min(limit_s, self._left())
         try:
             out = spawn(argv, script, limit_s, self.binary.path,
@@ -336,6 +345,14 @@ class JlinkRunner:
             return Outcome.FAILED, _not_in_the_list(self.serial or self.guard.selection.serial)
         return outcome, None
 
+    def _stopped_early(self, outcome: Outcome, out: Spawned) -> str | None:
+        """tan's words when the program failed before J-Link started, as a wrapper can."""
+        line = read(out.text).foreign_line
+        if outcome is not Outcome.FAILED or out.success or line is None:
+            return None
+        on_usb = self.guard is not None and bool(self.guard.snapshot)
+        return js.stopped_early(self.binary.path, out.returncode, line, on_usb)
+
     def _row(
         self, label: str, kind: Kind, n: int, outcome: Outcome, out: Spawned | None = None
     ) -> None:
@@ -360,7 +377,8 @@ class JlinkRunner:
         state = js.write_state(job.kind, tally.outcomes, read_back=read_back)
         return js.SessionResult(
             job.kind, outcome, cause, tuple(self.attempts[tally.first_row:]), self.transcript_path,
-            seen=tuple(tally.seen), write_state=state, ended_at=tally.ended_at,
+            seen=tuple(tally.seen), outputs=tuple(tally.outputs), write_state=state,
+            ended_at=tally.ended_at,
             program=self.binary.path, script=tally.script, firmware_doubt=self.firmware_doubt,
             **facts)
 
@@ -443,6 +461,7 @@ class JlinkRunner:
                 check = self._late() if self._too_late() else _usb_change(self.guard) or check
         else:
             outcome, words = self._where_is_it(outcome)
+            words = words or self._stopped_early(outcome, out)
             check = _Check(outcome, CODE_VERIFY_FAILED, words, problem)
         check.out = out
         self._row(name, Kind.IDENTIFY, n, check.outcome, out)
@@ -543,7 +562,11 @@ def _problem(out: Spawned, job: Job | None, facts: JlinkFacts) -> str | None:
         from tan.commands import flash_cmd as fc  # noqa: PLC0415 -- flash will import this module
 
         return fc._capture_tail(out) or f"J-Link failed ({js.exit_text(out.returncode)})"
-    return job.check(facts) if job is not None and job.check is not None else None
+    if job is None:
+        return None
+    if job.check_output is not None:
+        return job.check_output(out)
+    return job.check(facts) if job.check is not None else None
 
 
 def refusal(guard: Any) -> str:

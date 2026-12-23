@@ -13,12 +13,11 @@ from tan.core.ram_run import (
     XPSR_LINE,
     RamImage,
     _window,
-    check_session,
     parse_mem32,
-    start_problem,
     takeover_lines,
     trouble_markers,
 )
+from tan.core.ram_start import CORE_WORDS, check_session, read_start, start_problem, unchecked
 
 #: J-Link's fallbacks that reset the target without tan asking (tan-cli#1606, #1610).
 #: Matched case-insensitively: V9.74 words the second one `Trying connect under reset`
@@ -147,8 +146,10 @@ def target_state(transcript: str, image: RamImage) -> str:
     J-Link echoed no command at all."""
     if "J-Link>" not in transcript:
         return ""
-    if start_problem(transcript) is None and vector_problem(transcript, image) is None:
-        return "the image is running in an untrusted state"
+    start = read_start(transcript)
+    if start.problem is None and vector_problem(transcript, image) is None:
+        stopped = CORE_WORDS.get(start.core)
+        return f"the image was {stopped}" if stopped else "the image is running in an untrusted state"
     if _GO_ECHO.search(transcript):
         return "`go` was sent, so the core may be running in an untrusted state"
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
@@ -176,7 +177,7 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
     everything = f"{transcript}\n{stderr}"
     problem = (
         check_session(everything, loadbin=False) or start_problem(transcript)
-        or takeover_problem(transcript, image)
+        or takeover_problem(transcript, image) or unchecked(transcript)
     )
     if problem:
         return problem

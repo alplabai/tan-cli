@@ -3,8 +3,9 @@
 
 It names the kinds of session tan runs, sorts how a session ended, decides what follows
 (done, stop, run it again) and words the result. `tan.commands.jlink_runner` starts the
-J-Link program and applies this. `tan probe` and `tan reset` use it today; `ram-load` and
-`mram-write` are here for the `tan flash` paths, which still have their own code.
+J-Link program and applies this. `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram`
+use it today; `mram-write` is here for the other `tan flash` paths, which still have their own
+code.
 
 The rule behind the table: a session that sends `connect` can reset the board, so it is
 repeated only when it is proven that it never reached the board (`jlink_crash.crash_stage`).
@@ -81,6 +82,8 @@ class Cause(StrEnum):
     PROBE_BUSY = "probe-busy"
     NO_TARGET_POWER = "no-target-power"
     CORE_UNREACHABLE = "core-unreachable"
+    #: the probe works, but the read of the SW-DP ID gave none: no board, no power or a bad cable
+    CHIP_NOT_ANSWERING = "chip-not-answering"
     WRONG_CHIP = "wrong-chip"
     JLINK_CRASHED = "jlink-crashed"
     TIMED_OUT = "timed-out"
@@ -135,9 +138,11 @@ _TIME_LIMIT_S = {
 _CHECKS_S = 540.0
 #: All sessions, probe checks and waits of one command together.
 COMMAND_LIMIT_S = 900.0
-#: With less than this left nothing is started: a wrapper needs up to 50 s, and a reset pulse
-#: must not be stopped half way.
+#: With less than this left nothing is started: a wrapper needs up to 50 s.
 MIN_START_S = 60.0
+#: Sessions that change the board. Stopping one half way can leave it in a bad state, so their
+#: time limit is never shortened to the time the command has left.
+NEVER_CUT = frozenset({Kind.RAM_LOAD, Kind.MRAM_WRITE, Kind.RESET})
 #: After tan stopped a J-Link, nothing is started until the probe has been on USB for
 #: `STABLE_POLLS` looks in a row, and at most `RECOVERY_POLLS` looks are taken. Recorded: a J-Link
 #: stopped while it read memory made the probe restart in 3 of 4 cases. It left USB up to about
@@ -157,6 +162,11 @@ def command_limit_s(session_limit_s: float) -> float:
     """The limit of a command with such a session: a session with a longer limit of its own
     (a large dump) also needs room for its probe check, the SW-DP check and that one's."""
     return max(COMMAND_LIMIT_S, session_limit_s + _CHECKS_S)
+
+
+def needed_s(kind: Kind, limit_s: float, work_s: float = 0.0) -> float:
+    """The time a session must still have when it starts: for `NEVER_CUT` its whole limit."""
+    return limit_s if kind in NEVER_CUT else MIN_START_S + work_s
 
 
 def cause_of(outcome: Outcome, identity: Identity | None = None) -> Cause | None:
@@ -359,6 +369,8 @@ class SessionResult:
     transcript_path: str | None
     #: what each started attempt proved; empty when the probe check refused the first
     seen: tuple[JlinkFacts, ...] = ()
+    #: the same attempts as they ended: exit status, stdout and stderr apart
+    outputs: tuple[Any, ...] = ()
     returncode: int | None = None
     #: why the session failed, in J-Link's or the caller's words
     problem: str | None = None
@@ -507,9 +519,46 @@ def no_power(facts: JlinkFacts) -> str:
             "Switch the board on, check the debug cable and run the command again.")
 
 
+def no_id(facts: JlinkFacts, transcript: str | None = None) -> tuple[Cause | None, str]:
+    """Cause and words for a session that ended well and gave no SW-DP ID. Only a failed read
+    that J-Link shows says something about the board. Without one a newer J-Link may just word
+    its answer differently. The voltage is told, but as no proof: 1.780 V was measured on a
+    probe without any board."""
+    if unpowered(facts):
+        return Cause.NO_TARGET_POWER, no_power(facts)
+    if not facts.dp_read_failed:
+        where = f" The J-Link transcript is {transcript}." if transcript else ""
+        return None, ("tan could not find the chip's ID in the output of J-Link. Run the command "
+                      "again. If the result is the same, use another J-Link version and report "
+                      f"the transcript to Alp Lab.{where}")
+    volts = "" if facts.volts is None else (
+        f" J-Link measured a target voltage of {facts.volts:.1f} V, but that does not prove that "
+        "a board is connected or switched on.")
+    return Cause.CHIP_NOT_ANSWERING, (
+        "The probe works, but the chip does not answer. Check that a board is connected and "
+        f"switched on, and check the debug cable, then run the command again.{volts}")
+
+
+#: A shell's exit codes for a program that is not there, or that it or its loader cannot run.
+_CANNOT_RUN = (126, 127)
+
+
+def stopped_early(program: str, returncode: int, line: str, on_usb: bool) -> str:
+    """The program ended before J-Link started. Only its first line is quoted: a wrapper may go
+    on with a guess at the cause, which tan has not checked."""
+    usb, example = "", ""
+    if returncode not in _CANNOT_RUN:
+        usb = " The probe is on USB." if on_usb else ""
+        example = " for example close another program that uses the probe,"
+    return (f"The J-Link program or its wrapper ({program}) stopped before J-Link started "
+            f"({exit_text(returncode)}): `{line}`.{usb} Correct what this line names,{example} "
+            "then run the command again.")
+
+
 def out_of_time(limit_s: float) -> str:
-    return (f"The command reached its total time limit of {limit_s:.0f} s before it could go on. "
-            "Check the probe and its cable, then run the command again.")
+    return (f"Not enough of the command's total time limit of {limit_s:.0f} s is left, so tan did "
+            "not start the next J-Link step. Check the probe and its cable, then run the command "
+            "again.")
 
 
 SENTENCES = {

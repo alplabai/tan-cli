@@ -20,12 +20,11 @@ The test is strict, so that a crash it cannot place is never called harmless:
   emulator (`S/N:`, `Firmware:`, `Hardware version:`, `J-Link uptime`, `Connecting to
   J-Link ...O.K.`, `License(s):`, `USB speed mode:`, `VTref=`).
 
-The emulator is opened by `SelectEmuBySN`, which tan sends only when a J-Link serial is
-selected (`flash_args.jlink_serial`, `--probe-serial`, or the serial `--probe-usb-path`
-resolved to). Without one, J-Link opens the emulator on the first command that needs it,
-`si SWD`; the same crash then follows an echoed `si SWD`, is placed after the target,
-and is not retried -- except in the DPIDR preflight and the core check, which retry
-their crashes either way (the core check unless it named the HP access port).
+The emulator is opened by `SelectEmuBySN`. The runner normally sends it: with the serial that
+was selected, else with that of the one probe its check found. In a session without it,
+J-Link opens the emulator on the first command that needs it, `si SWD`; the same crash
+then follows an echoed `si SWD`, is placed after the target, and is not retried -- except
+in a session that only reads the SW-DP ID, which runs again after any crash.
 
 Known limit: stdout that was lost exactly at a line boundary, right after a complete
 emulator-open line, looks the same as the bench crash and is still placed before the
@@ -128,11 +127,6 @@ def crash_stage(stdout: str, returncode: int, stderr: str = "") -> str | None:
     if not crashed(returncode):
         return None
     return BEFORE_TARGET if touched_no_target(stdout, stderr) else AFTER_TARGET
-
-
-def crashed_before_target(stdout: str, returncode: int, stderr: str = "") -> bool:
-    """A crash that touched nothing: any session kind may be run again."""
-    return crash_stage(stdout, returncode, stderr) == BEFORE_TARGET
 
 
 #: The board-farm wrapper's exit when every one of its own crash retries crashed.

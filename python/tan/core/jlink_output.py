@@ -25,6 +25,7 @@ from functools import cached_property
 from typing import Any
 
 from tan.core.dp_id import _dp_id_value
+from tan.core.jlink_probe import HANDSHAKE_PREFIX
 
 PROMPT = "J-Link>"
 #: `OK (returned: 0)` or its failing form, below the `exec` it belongs to.
@@ -83,6 +84,9 @@ _NO_MEMORY = re.compile(r"(?:Could not|Cannot) read memory")
 _FAILED = re.compile(r"FAILED|Could not open(?! J-Link)")
 CONNECT_UNDER_RESET = "connect under reset"
 _DP_READ = re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
+#: Recorded with V10.16 on a probe without a board: `Read DP register 0 = ERROR`.
+_DP_READ_FAILED = re.compile(
+    r"Read\s+DP\s+register\s+0\s*=\s*(?:ERROR|0x0{1,8}|0xF{8})\b", re.IGNORECASE)
 #: Every line that names an SW-DP ID: the answer to `SWDReadDP 0` and the `connect` banner.
 _DP_IDS = re.compile(
     r"(?:Read DP register 0 =|SW-DP with ID|DPIDR:) *(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
@@ -262,10 +266,20 @@ class JlinkFacts:
         return [i for i in _DP_IDS.findall(self.text) if int(i, 16) not in _NO_DP]
 
     @property
-    def no_sw_dp(self) -> bool:
-        """J-Link asked the target and it did not answer, unlike "no answer was found"."""
+    def dp_read_failed(self) -> bool:
+        """J-Link shows that the chip did not answer, unlike "tan found no ID in the output"."""
         return self.dpidr is None and (self.core_error or self.connect_error is not None
-                                       or _DP_READ.search(self.text) is not None)
+                                       or _DP_READ_FAILED.search(self.text) is not None)
+
+    @property
+    def foreign_line(self) -> str | None:
+        """The first line of an output in which nothing shows that J-Link started: a wrapper's,
+        or the system's. `None` when J-Link did start or nothing was printed."""
+        if (self.version is not None or self.probe_opened or self.completed or self.probe_refusal
+                or commands(self.text)):
+            return None
+        lines = (ln.strip() for ln in self.text.splitlines())
+        return next((ln for ln in lines if ln and not ln.startswith(HANDSHAKE_PREFIX)), None)
 
     @cached_property
     def memory(self) -> dict[int, int]:

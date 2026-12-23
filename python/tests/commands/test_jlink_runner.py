@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +35,9 @@ OK = Spawned(CONNECTED_BANNER + "Script processing completed.\n", returncode=0)
 BEFORE = Spawned(PRE_TARGET_CRASH, returncode=139)
 AFTER = Spawned(POST_TARGET_CRASH, returncode=139)
 TIMEOUT = Spawned(CONNECTED_BANNER, timed_out=True)
+_HUNG = Path(__file__).parents[1] / "fixtures" / "jlink_transcripts" / "V9.74" / "hang-flash-ram.txt"
+HANG = Spawned(_HUNG.read_text(encoding="utf-8").replace("S/N: 000000000", "S/N: 600000000"),
+               timed_out=True)
 
 
 class Stub:
@@ -116,8 +120,20 @@ def test_three_tries_after_a_crash_and_two_after_a_time_limit(tmp_path, monkeypa
     assert len(stub.scripts()) == starts and not res.ok
 
 
+def test_a_recorded_hang_after_the_serial_number(tmp_path, monkeypatch):
+    """J-Link V9.74 hung there for 524 s, until it was stopped. tan stops it at the time limit and
+    runs a session without `connect` once more."""
+    stub = Stub(monkeypatch, [HANG, OK])
+    res = _runner(tmp_path).run(jr.Job(Kind.IDENTIFY, "x", "exit\n"))
+    assert res.ok and _outcomes(res) == [Outcome.TIMED_OUT, Outcome.OK]
+    assert all(s.timeout == 75.0 for s in stub.sent)
+    stub = Stub(monkeypatch, [HANG])
+    res = _runner(tmp_path).run(jr.Job(Kind.IDENTIFY, "x", "exit\n"))
+    assert _outcomes(res) == [Outcome.TIMED_OUT] * 2 and res.cause is Cause.TIMED_OUT
+
+
 @pytest.mark.parametrize("kind", [Kind.IDENTIFY, Kind.ATTACH, Kind.READ])
-@pytest.mark.parametrize("first,starts", [(BEFORE, 2), (AFTER, 1), (TIMEOUT, 1)])
+@pytest.mark.parametrize("first,starts", [(BEFORE, 2), (AFTER, 1), (TIMEOUT, 1), (HANG, 1)])
 def test_a_session_with_connect_is_repeated_only_before_the_target(
         tmp_path, monkeypatch, kind, first, starts):
     stub = Stub(monkeypatch, [first, OK])
@@ -136,6 +152,7 @@ def test_nothing_is_repeated_after_a_connect_under_reset(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("kind,first,starts", [
     (Kind.RAM_LOAD, BEFORE, 2), (Kind.RAM_LOAD, AFTER, 1), (Kind.RAM_LOAD, TIMEOUT, 1),
+    (Kind.RAM_LOAD, HANG, 1),
     (Kind.MRAM_WRITE, BEFORE, 1), (Kind.MRAM_WRITE, AFTER, 1), (Kind.MRAM_WRITE, TIMEOUT, 1),
     (Kind.RESET, BEFORE, 1), (Kind.RESET, AFTER, 1), (Kind.RESET, TIMEOUT, 1),
 ])
@@ -174,8 +191,8 @@ def test_the_whole_command_has_one_time_limit(tmp_path, monkeypatch):
         res = runner.run(jr.Job(Kind.IDENTIFY, label, "x\n"))
     assert stub.clock - 1000.0 <= 900.0
     assert res.refused and res.message() == (
-        "The command reached its total time limit of 900 s before it could go on. Check the "
-        "probe and its cable, then run the command again.")
+        "Not enough of the command's total time limit of 900 s is left, so tan did not start the "
+        "next J-Link step. Check the probe and its cable, then run the command again.")
     assert res.cause is Cause.TIMED_OUT
 
 
@@ -188,6 +205,46 @@ def test_a_long_dump_is_not_started_with_too_little_time(tmp_path, monkeypatch):
     late = runner.run(jr.Job(Kind.READ, "dump", "dump\n", work_s=120.0))
     assert late.refused and late.cause is Cause.TIMED_OUT and "total time limit" in late.message()
     assert runner.run(jr.Job(Kind.READ, "b", "b\n")).ok and stub.scripts() == ["a\n", "b\n"]
+
+
+@pytest.mark.parametrize("kind", [Kind.RAM_LOAD, Kind.MRAM_WRITE, Kind.RESET])
+@pytest.mark.parametrize("timeout_s", [None, 5000.0])  # 5000: with --wait or a hold
+@pytest.mark.parametrize("spare,starts", [(-1.0, 0), (0.0, 1)])
+def test_a_job_that_changes_the_board_starts_only_when_its_whole_time_limit_fits(
+        tmp_path, monkeypatch, kind, timeout_s, spare, starts):
+    """With 60 s left a load ran 840 s past the end of the command, and a reset pulse was
+    stopped half way."""
+    stub = Stub(monkeypatch, [OK])
+    runner, job = _runner(tmp_path), _write(kind, timeout_s=timeout_s, read_back=lambda: True)
+    assert runner.run(jr.Job(Kind.READ, "a", "a\n")).ok
+    stub.clock += js.command_limit_s(job.limit_s) - job.limit_s - spare
+    res = runner.run(job)
+    assert stub.scripts() == ["a\n"] + ["w\n"] * starts and res.ok == bool(starts)
+    if starts:
+        assert stub.sent[-1].timeout == job.limit_s
+    else:
+        assert res.refused and "total time limit" in res.message()
+
+
+def test_two_slow_loads_in_one_command_both_start(tmp_path, monkeypatch):
+    """For two cores: 540 s of the command's time are free beside one load, so the second one
+    starts when the first took 480 s. A load over the debug cable takes seconds."""
+    stub = Stub(monkeypatch, [OK])
+    runner = _runner(tmp_path)
+    assert runner.run(_write(Kind.RAM_LOAD)).ok
+    stub.clock += 480.0
+    assert runner.run(_write(Kind.RAM_LOAD)).ok
+
+
+def test_a_slow_probe_check_does_not_leave_a_write_too_little_time(tmp_path, monkeypatch):
+    """The time fits before the check and does not fit after it."""
+    stub = Stub(monkeypatch, [OK], takes=50.0)
+    runner = _runner(tmp_path)
+    assert runner.run(jr.Job(Kind.READ, "a", "a\n")).ok
+    stub.clock = 1000.0 + js.command_limit_s(900.0) - 900.0 - 20.0
+    res = runner.run(_write(Kind.RAM_LOAD))
+    assert stub.scripts() == ["a\n"] and res.refused and res.cause is Cause.TIMED_OUT
+    assert "total time limit" in res.message()
 
 
 # ── after tan stopped a J-Link ──────────────────────────────────────────────

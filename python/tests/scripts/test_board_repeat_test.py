@@ -23,6 +23,10 @@ import pytest
 
 from tan.core import jlink_session
 
+#: The script refuses to run on macOS (test_board_repeat_test_source.py checks that).
+NOT_ON_MACOS = pytest.mark.skipif(sys.platform == "darwin", reason="the script does not run on macOS")
+pytestmark = NOT_ON_MACOS
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "board_repeat_test.py"
 _spec = importlib.util.spec_from_file_location("board_repeat_test", _SCRIPT)
 assert _spec and _spec.loader
@@ -776,14 +780,6 @@ def test_the_summary_holds_nothing_private(tmp_path, monkeypatch):
 def test_the_commit_of_a_released_file_is_not_known(tmp_path):
     _, _, text = _run(_bench(tmp_path), "--stage", "connections")
     assert "| Tested tan | commit not known: this tan is not a source install" in text
-
-
-def test_macos_is_refused_in_one_sentence(tmp_path, monkeypatch, capsys):
-    tan = _bench(tmp_path)
-    with monkeypatch.context() as patched:
-        patched.setattr(sys, "platform", "darwin")
-        assert brt.main(_args(tan)) == 2
-    assert "untested on macOS" in capsys.readouterr().out and not (tan.parent / "calls.txt").exists()
 
 
 @pytest.mark.parametrize("gone", ["--som=E1M-AEN803", "--max-failures=3"])

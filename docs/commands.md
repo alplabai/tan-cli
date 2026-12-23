@@ -196,31 +196,34 @@ usual cause is an image that prints to the UART. A `board.yaml` project uses the
 console unless `diagnostics.console: ram` is set; when the build's `.config` has
 `CONFIG_UART_CONSOLE=y`, the warning names that setting.
 
-The two read-only J-Link sessions before the load, the DPIDR preflight and the core
-check, are retried up to 3 times, 2 s apart. The preflight is retried when JLinkExe
-crashes (exit status 129..159, a negative signal status, or a Windows crash status
-such as 0xC0000005 or 0xC0000374), when the probe is still
-re-enumerating (`Cannot connect to the probe/programmer.`, whatever the exit status),
-or when it exits 0 with a banner that names no SW-DP ID. A banner naming any SW-DP ID
-(another board), `Cannot connect to target.` / `Cannot connect to J-Link.`, the
-board-farm wrapper's own refusals (96: USB-path mismatch, wrong board; 7: every one of
-its crash retries crashed) and any other non-zero exit refuse at once. The core check is
-retried only when JLinkExe crashes, and not when what it printed already names the
-M55-HP access port 0x00200000: an HP access port named by any attempt refuses with
-`flash.ram-core-mismatch`. `ram.coreCheck.attempts[]` reports every attempt (rc,
-verdict, access port, session error, crash stage). When `TAN_JLINK_WRAPPER` or
-`JLINK_RUN_PLACE` is set, tan runs through the board-farm J-Link wrapper
-(`jlink.wrapperInUse`). The wrapper retries only JLinkExe crashes (SIGSEGV rc 139,
-SIGABRT rc 134) of an invocation it classes read-only, up to 3 times, and exits 7 when
-every attempt crashed. It classes any script holding `device` or `connect` as a write,
-so it retries none of the `--ram` sessions, the preflight included. tan therefore makes
-the same retries with or without the wrapper (`jlink.crashRetriesBy: tan`).
-`jlink.preflightAttempts` is the number of preflight sessions tan ran (0 when no
-preflight is armed). The load writes ITCM and is never retried once it reached the
-target.
+A `--ram` run has up to four J-Link sessions: the DPIDR preflight, the core check, the load
+and, with `--ram-console`, the console read. They follow the rules of `tan probe` and
+`tan reset` (see "Retries, time limits and `data.connection`" in
+[`docs/setools.md`](setools.md)):
 
-A JLinkExe crash that never reached the target is retried in every session kind (the
-preflight, the core check, the load and the console read). tan places a crash there
+* The preflight always runs. It reads the chip's SW-DP ID without `connect`, so it cannot
+  reset the board, and it is tried up to 3 times after a crash and twice after a time limit
+  or a probe that J-Link lost. `jlink.preflightAttempts` counts these tries.
+* The core check, the load and the console read send `connect`, which can reset the board. They
+  are repeated only after a crash that is proven to have ended before the target (below), up to
+  3 tries, and never after a time limit. So the image is never loaded twice.
+* Nothing is repeated once another SW-DP ID or the M55-HP access port 0x00200000 was seen. An HP
+  access port named by any attempt refuses with `flash.ram-core-mismatch`.
+* The expected SW-DP ID is the build's `expect_dpidr`, else for an Alif Ensemble E8 the ID
+  measured on that part, `0x4C013477`. For every other part tan warns with
+  `flash.dpidr-preflight-unarmed`, and the load must show the ID that the preflight read.
+  `jlink.expectedDpidr` has the ID and `jlink.expectedDpidrSource` says `manifest`, `part` or
+  `measured`.
+* The output of the load must name the probe (`S/N:`) and the SW-DP ID, otherwise the run fails:
+  without them tan cannot tell which board was loaded.
+
+`data.connection` has the cause of a failure and every attempt. Its session names are `preflight`,
+`coreCheck`, `ram-load` and `read`. `ram.coreCheck.attempts[]` reports every core check (rc,
+verdict, access port, session error, crash stage). `jlink.wrapperInUse` says that
+`TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE` is set; tan makes the same retries with or without such a
+wrapper (`jlink.crashRetriesBy: tan`).
+
+tan places a crash before the target
 only when JLinkExe's stdout shows it processing the script, every echoed command just
 opens the emulator (`exec DisableAutoUpdateFW`, `SelectEmuBySN`, `USB`), no line shows
 target access (`Connecting to target`, a SW-DP ID, an access port, a `Device "..."
@@ -228,11 +231,7 @@ selected` line), and the last line is a complete, newline-terminated line J-Link
 while opening the emulator (`S/N:`, `Firmware:`, `Hardware version:`, `J-Link uptime`,
 `Connecting to J-Link ...O.K.`, `License(s):`, `USB speed mode:`, `VTref=`). The bench's
 JLinkExe V9.74 segfault right after the `S/N:` line is that case. A crash tan cannot
-place counts as after the target. `SelectEmuBySN` is sent only when a J-Link serial is
-selected (`flash_args.jlink_serial`, `--probe-serial`, or the serial `--probe-usb-path`
-resolved to); without one, J-Link opens the emulator on `si SWD`, so the same crash
-follows a target command, counts as after the target, and is retried only in the
-preflight and the core check, which retry their crashes either way. A load or console
+place counts as after the target. A load or console
 read whose retry then fails in another way is not reported as passed on a retry. Each
 retry of a crash before the target is listed in `jlink.preTargetCrashRetries[]`, and every failed attempt in
 `jlink.failedSessions[]` and `ram.coreCheck.attempts[]` carries `crashStage`
@@ -242,10 +241,10 @@ fails with `flash.jlink-crashed`: the message names the rc, before or after targ
 access, and the kept transcript, with no wiring advice, and `jlink.crash` carries the
 same facts.
 
-Every failed attempt's transcript is
-kept as `<build>/flash-logs/ram_run-<core>-<session>-<UTC>.log` and listed
-in `jlink.failedSessions[]`. A refusal names the last transcript, and a run that passed
-only on a retry warns with `flash.ram-session-retried`.
+All sessions of a run, failed attempts included, are in one transcript,
+`<build>/flash-logs/ram_run-<core>-<UTC>.log` (`jlink.transcriptPath`). A refusal names it, and
+a run that passed only on a retry warns with `flash.ram-session-retried`. tan does not print
+J-Link's output while it runs.
 
 Experimental (tan-cli#1372, off by default, pending a bench A/B): with `--ram-console`,
 setting `TAN_FLASH_RAM_HOLD=1` keeps the load session open for the `--wait` window
@@ -300,8 +299,26 @@ the "no J-Link binary found" message name it; use `--jlink` or `TAN_JLINK` to ru
 anyway. A wrapper script on `PATH` is accepted when it is named `JLinkExe`, or `JLink`
 in exactly this spelling.
 
-`tan doctor` starts Commander only to read its version. It switches the automatic probe
-firmware update off first and opens no probe.
+`tan doctor` starts Commander to read its version, which opens no probe, and to test the
+connection to the board (the `jlinkConnection` check). It switches the automatic probe
+firmware update off first. The test uses the probe and can disturb another program on it,
+such as a debug session, so it does not always run: text output tests the connection;
+`--format json`, `--ci` and `--non-interactive` do not and report `unknown`. Choose with `--connection` or
+`--no-connection`. The test has not been tried beside another open debugger on the same
+probe, so it is better to close that program first.
+
+The test opens the probe and reads the target voltage and the chip's SW-DP ID, as
+`tan probe identify` does: no connect to a core, no halt, no reset, no write. When the
+project's build has a `jlink_serial` or an `expect_dpidr`, that probe is used and the ID is
+compared. No probe, no power, a busy probe or another chip is a warning. With several
+probes connected, tan lists them and tests none; choose one with `--probe-serial SN` or
+`--probe-usb-path BUS-PORT`, which work as in `tan probe`. Either option also asks for the
+test with `--format json`, `--ci` and `--non-interactive`, unless `--no-connection` is given. The core and the console are
+not tested.
+
+When the chip does not answer, tan also prints the target voltage that J-Link measured. It
+does not prove that a board is connected or switched on: about 1.8 V was measured on a probe
+without a board.
 
 ## Choosing an SDK
 

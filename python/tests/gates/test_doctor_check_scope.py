@@ -71,6 +71,7 @@ _PINNED_SCOPES = {
     "hostPrerequisites": "host",
     "hostPython": "host",
     "jlink": "host",
+    "jlinkConnection": "host",
     "longPaths": "host",
     "setools": "host",
     "sevenZip": "host",

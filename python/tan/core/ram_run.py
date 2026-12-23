@@ -375,6 +375,8 @@ _CORE_CLEAR_LINES = ("w4 0xE000E010 0x0", "w4 0xE000ED04 0x0A000000", "w4 0xE000
 #: did not change XPSR there, so the order is not critical. It does NOT end an active
 #: exception (alp-sdk#2422), so the IPSR check stays.
 XPSR_LINE = "WReg XPSR 0x01000000"
+#: The debug status of the core, read directly before and directly after `go`.
+DHCSR_LINE = "mem32 0xE000EDF0, 0x1"
 
 
 def takeover_lines(image: RamImage) -> list[str]:
@@ -400,7 +402,8 @@ def load_script(
 ) -> str:
     # Every address below is an `int` rendered with `0x%X`, never a string; the
     # caller passes only a path it staged itself (and already validated).
-    """`connect; halt; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; <XPSR>; go`.
+    """`connect; halt; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; <XPSR>; Regs;
+    <DHCSR>; go; <DHCSR>`. The last three reads prove the start (`tan.core.ram_start`).
     Nothing here resets the target: on the E8's M55-HE AIRCR.SYSRESETREQ does not reset the
     core, so `loadbin`'s implicit reset fell back to the reset pin and lost the HE access
     port (bench 2026-12-18, tan-cli#1610). `Regs` gives the IPSR and `mem32` the vector table
@@ -415,7 +418,8 @@ def load_script(
         raise RamRunError("the image path carries a control character")
     return "\n".join(
         [*pre, "halt", "Regs", *takeover_lines(image), f"loadbin {binary_path} 0x{image.base:X}, noreset",
-         f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", XPSR_LINE, "go", *after_go,
+         f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs",
+         DHCSR_LINE, "go", DHCSR_LINE, *after_go,
          *([f"Sleep {int(hold_ms)}"] if hold_ms > 0 else []), "exit"]
     ) + "\n"
 
@@ -498,8 +502,6 @@ def decode_console(data: bytes) -> str:
 
 # ── transcript checks ───────────────────────────────────────────────────────
 
-_CONNECT_FAILURES = ("Cannot connect", "Could not connect", "Failed to power up DAP")
-
 
 def _window(transcript: str, echo: str) -> str | None:
     """What J-Link printed between the echo of `echo` and the next prompt, or
@@ -518,75 +520,6 @@ def _window(transcript: str, echo: str) -> str | None:
 
 #: J-Link's line for a `loadbin` whose write failed.
 WRITE_FAILED = "Writing target memory failed"
-#: The success line newer J-Link versions print after a command (V10.16: `OK` after `halt`
-#: and `go`, `OK (returned: 0)` after `exec`). V9.74 prints nothing there.
-_COMMAND_OK = re.compile(r"OK(?: \(returned: 0\))?")
-
-
-def check_session(transcript: str, *, loadbin: bool) -> str | None:
-    """The refusals `ram-run.sh` makes on a session transcript: a connect that
-    did not happen, a session that never reached `Script processing
-    completed.` (the J-Link process died mid-way -- NOT a reported command
-    failure), a `loadbin` that did not say `O.K.`, or a rejected `setpc`/`go`.
-    `tan.core.ram_load_check.load_problem` adds the checks of the `--ram` load script.
-
-    For the LOAD session (`loadbin=True`) the transcript must PROVE the load: the
-    `loadbin` echo with an `O.K.` after it, a `setpc` echo with nothing but blank
-    lines or J-Link's `OK` after it, and a `go` echo with at most the memory-map
-    banner and that `OK` after it. A
-    transcript without those echoes cannot confirm the load (a STALE image already in
-    ITCM could boot and pass for this run's). `None` when the transcript is clean."""
-    for marker in _CONNECT_FAILURES:
-        if marker in transcript:
-            return f"J-Link reported `{marker}`"
-    if "Script processing completed." not in transcript:
-        return (
-            "the J-Link transcript has no 'Script processing completed.' line -- the "
-            "process crashed, was killed or was truncated before finishing"
-        )
-    return start_problem(transcript) if loadbin else None
-
-
-def start_problem(transcript: str) -> str | None:
-    """Why the transcript does not prove that `loadbin` wrote the image and `setpc` and `go`
-    started it, or `None`: the load-session part of [`check_session`]. Pass J-Link's stdout
-    alone: in a cut transcript, stderr text would read as the answer to the last command."""
-    echoes = {
-        word: next(
-            (ln[len("J-Link>") :] for ln in transcript.splitlines() if ln.startswith(f"J-Link>{word} ")
-             or ln.strip() == f"J-Link>{word}"),
-            None,
-        )
-        for word in ("loadbin", "setpc", "go")
-    }
-    missing = [w for w, e in echoes.items() if e is None]
-    if missing:
-        return (
-            "cannot confirm the load: the J-Link transcript has no echo of "
-            + ", ".join(missing) + " (expected `J-Link>loadbin ...`, `J-Link>setpc ...`, `J-Link>go`)"
-        )
-    load = _window(transcript, echoes["loadbin"])
-    if load and WRITE_FAILED.lower() in load.lower():
-        return f"loadbin reported `{WRITE_FAILED}`"  # even next to an `O.K.`
-    if load is None or "O.K." not in load.split():
-        return "loadbin did not report 'O.K.' -- refusing to treat this as a fresh load"
-    bad = _window(transcript, echoes["setpc"]) or ""
-    if any(ln.strip() and not _COMMAND_OK.fullmatch(ln.strip()) for ln in bad.splitlines()):
-        return f"setpc was rejected: {bad.strip()}"
-    go = _window(transcript, echoes["go"]) or ""
-    if any(
-        ln.strip()
-        and ln.strip() != "Script processing completed."
-        and not _COMMAND_OK.fullmatch(ln.strip())
-        and not re.fullmatch(r"Memory map '.*' is active", ln.strip())
-        for ln in go.splitlines()
-    ):
-        return f"go was rejected: {go.strip()}"
-    # The echo alone does not prove a start: J-Link can be killed right after printing it.
-    after = re.split(r"^J-Link>go\s*$", transcript, maxsplit=1, flags=re.MULTILINE)[-1]
-    if not re.search(r"^(?:J-Link>|Memory map '.*' is active|OK\s*$)", after, re.MULTILINE):
-        return "J-Link printed nothing after `go`, so the start is not proven"
-    return None
 
 
 #: The debug access ports of the two M55s on the Ensemble E8, from the bench: HE AP

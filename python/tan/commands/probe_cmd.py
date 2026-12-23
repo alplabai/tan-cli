@@ -320,14 +320,8 @@ def _dpidr_issue(run: _Run, state: str, expected: str | None, facts: JlinkFacts,
             f"expected SW-DP IDR {expected} ({why}) but the probe reported "
             f"{facts.dpidr}: a different board is attached. Choose the right board with "
             "--probe-usb-path or --probe-serial and run the command again.")
-    if js.unpowered(facts):
-        run.jlink.cause = Cause.NO_TARGET_POWER
-        return Issue("probe.dpidr-unread", "error", js.no_power(facts))
-    run.jlink.cause = Cause.CORE_UNREACHABLE if facts.no_sw_dp else None
-    return Issue("probe.dpidr-unread", "error",
-                 "J-Link reported no SW-DP ID (nothing read, or 0x00000000/0xFFFFFFFF: no SW-DP "
-                 "answered). Check the debug cable and the board's power, and run the command "
-                 "again.")
+    run.jlink.cause, words = js.no_id(facts, run.jlink.transcript_path)
+    return Issue("probe.dpidr-unread", "error", words)
 
 
 def _pin_source(run: _Run) -> str | None:
