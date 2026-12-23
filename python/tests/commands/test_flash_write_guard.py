@@ -737,6 +737,6 @@ def test_the_no_reset_note_only_advises_a_reset_after_a_good_write(tmp_path, mon
     _fake, out = _run(tmp_path, monkeypatch, fake, no_reset=True, readback=readback)
     note = _entry(out)["jlink"]["resetNote"]
     assert (out[0] == 0) is good
-    assert ("power-cycle when ready" in note) is good and ("rewritten MRAM" in note) is good
+    assert ("reset the board" in note) is good and ("the new program may already run" in note) is good
     failed = _entry(out)["jlink"].get("failedWrite")
     assert failed is None or failed["reset"] == "not-planned"

@@ -16,6 +16,7 @@ from typing import Any
 
 from tan.core import dhcsr
 from tan.core.flow_d_report import SKIPPED_RESET, write_failures
+from tan.core.flow_d_reset import RESET_COMMAND, RESET_TAIL
 from tan.core.flow_d_sectors import PreChecks, judge_prechecks, last_step, new_data_checks
 from tan.core.jlink_ending import session_end
 from tan.core.jlink_output import printed_version
@@ -27,10 +28,11 @@ _EVENT = re.compile(
     r"J-Link>[ \t]*(?P<cmd>[A-Za-z]\w*)|(?P<load>'loadbin':|Downloading file)|" + dhcsr.WORD,
     re.I,
 )
-_RESET_ECHO = re.compile(r"J-Link>[ \t]*r[ \t]*\r?$", re.M)
+_RESET_ECHO = re.compile(rf"J-Link>[ \t]*{RESET_COMMAND}[ \t]*\r?$", re.M)
 #: What a write session prints only after its `loadbin` lines.
 _AFTER_A_LOAD = re.compile(
-    r"J-Link>[ \t]*(?:verifybin|savebin|RSetType)\b|Verify successful|Flash download:", re.I)
+    rf"J-Link>[ \t]*(?:verifybin|savebin|{RESET_TAIL[0].split()[0]})\b|Verify successful|"
+    "Flash download:", re.I)
 #: After one of these the core may run again, or J-Link may be attached to another core.
 _ENDS_A_HALT = frozenset({"connect", "h", "halt", "r", "reset", "g", "go", "exit", "q"})
 _HALTS = frozenset({"h", "halt"})
@@ -237,7 +239,7 @@ def _skipped_resets(script: str, text: str) -> dict[str, Any]:
 
 
 def _reset_state(script: str, text: str, whole: bool) -> str:
-    if "r" not in (line.strip().lower() for line in script.splitlines()):
+    if RESET_COMMAND not in (line.strip().lower() for line in script.splitlines()):
         return RESET_NOT_PLANNED
     if _RESET_ECHO.search(text):
         return RESET_SENT

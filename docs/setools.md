@@ -276,6 +276,9 @@ the PC can change which one it is. If a part of
 the path is a link or a junction, tan uses and names the real folder; a link that the environment
 variable itself names stays as it is.
 
+- **tan saves only the sectors that the images cover partly.** Data in a sector that the new images cover
+  completely is replaced, and tan keeps no copy of it. That can be the old program, or an old boot list
+  (ATOC). To be able to go back to them, make your own copy first, for example with `tan probe dump`.
 - **An `open` folder from an earlier run** does not stop the next flash. The warning
   `flash.backup-open` says that data on the board may already be erased, and names every such folder
   that has more than 0xFF in it, the newest first. `jlink.openBackups` lists all of them. A folder
@@ -519,7 +522,8 @@ write, `verifybin` and (with `--readback`) the in-session read-back, at `exit`, 
 not start the new image and you can attach a console first. The honest limit: J-Link's `exit`
 has been seen to resume the core on its own (bench, tan-cli#1458) and the board is not held in
 reset, so this means "no reset command is sent", not "the core is stopped". The core was halted,
-not reset, for the write: if it resumes, the previous program continues over the rewritten MRAM.
+not reset, for the write, and it runs on from there over the rewritten MRAM. So until you reset the
+board or switch it off and on, the new program may already run, or a mix of the old and the new one.
 The envelope says
 `jlink.reset: "not-sent"` with a `resetNote`, and the message says so. No boot probe runs (there
 is no reset to confirm). After a good write, reset or power-cycle when ready. Holding nRESET across `exit` (J-Link

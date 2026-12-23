@@ -1077,11 +1077,13 @@ def test_no_reset_sends_no_reset_or_run_and_says_so(tmp_path, monkeypatch):
     assert "loadbin" in write and "verifybin" in write and write.splitlines()[-1] == "exit"
     assert not any(t in write for t in _NO_TAIL)
     jl = data["entries"][0]["jlink"]
-    assert jl["reset"] == "not-sent" and "may still resume" in jl["resetNote"]
+    assert jl["reset"] == "not-sent"
     msg = data["entries"][0]["message"]
-    assert "no reset command was sent" in msg and "may resume the core" in msg and "PIN-reset" not in msg
-    assert "flash.jlink-reset-unconfirmed" not in _codes(issues)
-    assert "over the rewritten MRAM" in jl["resetNote"]  # tan-cli#1712: halted, not reset
+    assert "PIN-reset" not in msg and "flash.jlink-reset-unconfirmed" not in _codes(issues)
+    for said in (msg, jl["resetNote"]):  # tan-cli#1712: measured, both can happen
+        assert "no reset command was sent" in said
+        assert ("Until you reset the board or switch it off and on, the new program may already "
+                "run, or a mix of the old and the new one") in said
     # Nothing to confirm: no boot probe, only the compare.
     assert [is_board_read(s) for s in fake.scripts] == [False, True]
 
@@ -1148,6 +1150,35 @@ def test_no_reset_helpers():
     assert flow_d_report.combined_script(
         "connect\nloadbin x 0x1\nverifybin x 0x1\nexit\n", [("0x1", 4, "/t/r")], tail=False
     ) == "connect\nloadbin x 0x1\nverifybin x 0x1\nh\nsavebin /t/r 0x1 0x4\nexit\n"
+
+
+def test_another_reset_needs_a_change_in_one_place_only():
+    """tan-cli#1712: every script and every judge of a transcript follows `flow_d_reset`."""
+    import subprocess
+    import sys
+
+    code = """
+from tan.core import flow_d_reset
+flow_d_reset.RESET_TAIL, flow_d_reset.RESET_COMMAND = ("r0", "Sleep 100", "r1"), "r1"
+from tan.core import flow_d_halt, flow_d_report
+from tan.core.flash_plan import FlashInputs, plan_alif_mram_jlink
+write = plan_alif_mram_jlink(FlashInputs(
+    artefact="a.bin", core_id="m55_he", sku="S", dry_run=True, flash_args={
+        "jlink_flash_device": "P", "slot0_load_address": "0x80010000", "atoc": "t.bin",
+        "atoc_address": "0x8057ea50"}), lambda _t: True).jlink_script
+before = write.removesuffix("r0\\nSleep 100\\nr1\\nexit\\n")
+assert before.endswith("verifybin t.bin 0x8057ea50\\n"), write
+assert flow_d_report.drop_reset_tail(write) == before + "exit\\n"
+read = flow_d_report.combined_script(write, [("0x1", 1, "d")])
+assert read == before + "h\\nsavebin d 0x1 0x1\\nr0\\nSleep 100\\nr1\\nexit\\n", read
+state = flow_d_halt._reset_state
+assert state(write, "J-Link>r1\\n", True) == "sent"
+assert state(write, "J-Link>r0\\n", True) == "not-sent"
+assert state("connect\\nexit\\n", "", True) == "not-planned"
+assert flow_d_halt._AFTER_A_LOAD.search("J-Link>r0")
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
 
 
 def test_no_reset_cannot_be_combined_with_ram_or_raw():

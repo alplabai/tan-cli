@@ -41,6 +41,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from tan.core.dhcsr import PRE_WRITE_LINES
+from tan.core.flow_d_reset import RESET_TAIL
 from tan.core.pending import PENDING_PLACEHOLDER as PENDING_SENTINEL, is_pending_placeholder
 
 #: The system-manifest schema major this command consumes. A different value is
@@ -2129,16 +2130,7 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
     lines += [f"loadbin {path} {addr}, noreset" for path, addr in apps]
     lines.append(f"loadbin {commander_atoc} {atoc_address}, noreset")
     lines += [f"verifybin {path} {addr}" for path, addr in apps]
-    lines += [
-        f"verifybin {commander_atoc} {atoc_address}",
-        # PIN reset (RSetType 2), then run: the Secure Enclave boot ROM re-reads
-        # and boots the ATOC, exactly as it does after an SE-UART burn. A core
-        # reset would leave the SE out of the loop.
-        "RSetType 2",
-        "r",
-        "g",
-        "exit",
-    ]
+    lines += [f"verifybin {commander_atoc} {atoc_address}", *RESET_TAIL, "exit"]
     argv = (
         jlink, "-device", device, "-if", "SWD", "-speed", str(speed),
         "-ExitOnError", "1", "-NoGui", "1", "-CommanderScript",

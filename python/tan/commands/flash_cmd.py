@@ -225,8 +225,8 @@ from tan.core.jlink_binary import (
 )
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
 from tan.core.flow_d_messages import (
-    FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET_UNUSED, OTHER_RUNS, RESET_NOT_SEEN, STOP_CHECK,
-    STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, no_reset_note, previous_program_runs,
+    FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET, NO_RESET_UNUSED, OTHER_RUNS, RESET_NOT_SEEN,
+    STOP_CHECK, STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, no_reset_note, previous_program_runs,
     write_differs, wrong_chip,
 )
 from tan.core import flow_d_running as running
@@ -1950,10 +1950,7 @@ _FLOW_D_VERIFIED_AND_RESET = f"; {COMPARED}; PIN-reset"
 _FLOW_D_VERIFIED_ONLY = f"; {COMPARED}; {RESET_NOT_SEEN}"
 #: tan-cli#1445: `--no-reset`. Honest about what tan can and cannot promise: J-Link's `exit`
 #: has been seen to resume the core even without a reset command (bench, tan-cli#1458).
-_FLOW_D_NO_RESET = (
-    f"; {COMPARED}; --no-reset: no reset command was sent, but J-Link's exit may resume the "
-    "core (the board is not held in reset)"
-)
+_FLOW_D_NO_RESET = f"; {COMPARED}; {NO_RESET}"
 #: tan-cli#1453: the halt failed but a non-halting DHCSR read proved the core ran.
 _FLOW_D_VERIFIED_BOOTED = (
     f"; {COMPARED}; the program started after the write ({{witness}})"
@@ -5528,9 +5525,9 @@ def flash(
         help="Flow D (tan-cli#1445): send NO reset/run commands after the write, verify and "
         "(with --readback) read-back, so the new image is not started by tan and a console can be "
         "attached first. HONEST LIMIT: J-Link's `exit` has been seen to resume the core on its own "
-        "(bench), and the board is not held in reset, so this is 'no reset command is sent', not "
-        "'the core is guaranteed stopped'. The envelope says `jlink.reset: not-sent`. Reset or "
-        "power-cycle when ready. Not valid with --ram or --raw.",
+        "(bench), and the board is not held in reset: until you reset the board or switch it off and "
+        "on, the new program may already run, or a mix of the old and the new one. The envelope "
+        "says `jlink.reset: not-sent`. Not valid with --ram or --raw.",
     ),
     readback: bool = typer.Option(
         False,

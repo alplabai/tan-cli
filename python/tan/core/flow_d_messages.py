@@ -22,6 +22,11 @@ RESET_NOT_SEEN = (
 #: tan-cli#1730.
 OTHER_RUNS = "the new program is in the flash, but the previous program is still running"
 
+#: J-Link's `exit` lets the core run on, in the middle of the previous program.
+NO_RESET = (
+    "--no-reset: no reset command was sent, but the core is not stopped. Until you reset the board "
+    "or switch it off and on, the new program may already run, or a mix of the old and the new one")
+
 #: Both start or leave the core without a reset command of tan's own.
 NO_RESET_UNUSED = (
     "--no-reset cannot be used with --raw or --ram: tan sends no reset command there anyway")
@@ -104,13 +109,10 @@ def _wait(core: str, transcript: str | None, board: str = "it") -> str:
 
 def no_reset_note(good: bool) -> str:
     """`jlink.resetNote` of a `--no-reset` run. The advice only fits a complete write."""
-    note = "--no-reset: no reset command was sent. J-Link's exit may still resume the core"
     if not good:
-        return f"{note}; the board is not held in reset."
-    return (
-        f"{note}, in the previous program and over the rewritten MRAM; the board is not held in "
-        "reset. Reset or power-cycle when ready."
-    )
+        return ("--no-reset: no reset command was sent. J-Link's exit may still resume the core; "
+                "the board is not held in reset.")
+    return f"{NO_RESET}."
 
 
 def halt_refused(
