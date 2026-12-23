@@ -133,7 +133,8 @@ def read_while_halted(transcript: str) -> bool:
 
 
 def halt_failed(transcript: str) -> bool:
-    """For the same script: J-Link says so, or a real value of DHCSR shows a core that runs."""
+    """For the same script, and for the halt check: J-Link says so, or a real value of DHCSR shows a
+    core that runs."""
     return any(line in transcript for line in HALT_FAILURES) or any(
         v != dhcsr.NO_ANSWER and not dhcsr.proves_halt(v) for v in dhcsr.samples(transcript))
 

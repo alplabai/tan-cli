@@ -11,17 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd, flash_raw, flash_sector_guard, jlink_running
+from tan.commands import flash_cmd, flash_sector_guard, jlink_running
 from tan.core import flash_backup as backup
 from tan.core.jlink_probe import JLinkProbe
-from tan.core.raw_write import RawError
 from tan.core.sector_pad import Region
 from tests.commands.fake_board import SECTOR, Board, parse
-from tests.commands.flow_d_transcripts import (
-    DONE, STOPPED_AT_HALT, is_board_read, is_halt_check,
-)
+from tests.commands.flow_d_transcripts import DONE, STOPPED_AT_HALT, is_board_read, is_halt_check
 from tests.commands.test_flash_sector_guard import (
-    APP_AT, ARGS, ATOC, ATOC_AT, ATOC_SECTOR, C_SERIAL, ON_C, JLink, _codes, _flash, _issue,
+    APP_AT, ATOC, ATOC_AT, ATOC_SECTOR, C_SERIAL, ON_C, JLink, Says, _codes, _flash, _issue,
     _jlink, _killed_run, _message, _records, _store,
 )
 from tests.commands.test_flash_write_guard import ARMED, _sessions, _two_slices
@@ -77,7 +74,7 @@ def test_j_link_reads_and_writes_only_files_of_the_sector_folders(tmp_path, monk
 
 def test_a_setools_folder_that_stays_is_a_warning():
     left = {"scratch": "/tmp/tan-setools-x", "scratchRemoved": False}
-    entry = type("E", (), {"id": "m55_hp", "extra": {"setools": left}})()
+    entry = type("E", (), {"id": "m55_hp", "issue_code": None, "extra": {"setools": left}})()
     (note,) = flash_sector_guard.notes(entry, [])
     assert (note.code, note.severity) == ("flash.setools-scratch-left", "warning")
     assert "/tmp/tan-setools-x" in note.message and "signing keys" in note.message
@@ -278,7 +275,8 @@ def test_a_hidden_first_write_stops_the_second_try(tmp_path, monkeypatch):
     (record,) = _records()
     assert record.state == "open" and record.sectors[-1].old == old
     assert _codes(out)[0] == "flash.old-data-changed"
-    assert str(record.path) in _message(out) and "do not flash it again" in _message(out)
+    assert str(record.path) in _message(out)
+    assert "run the same command again: tan then asks whether to put the old data" in _message(out)
     assert "wrote nothing" not in _message(out)
     assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
     assert out[1]["entries"][1]["status"] == "skipped"
@@ -408,15 +406,17 @@ def test_a_core_that_does_not_halt_after_an_open_flash(tmp_path, monkeypatch, wh
 
     JLink(monkeypatch, after=after, stop_at=lambda line: line == "h", stop_status=1)
     out = _flash(tmp_path, monkeypatch)
-    head, _, said = _message(out).partition(": ")
-    assert out[0] == 1 and head == "alif_mram_jlink[m55_hp]"
+    assert out[0] == 1
+    said = _message(out).removeprefix("alif_mram_jlink[m55_hp]: ")
     if good:
-        assert said.startswith("The core did not halt, so") and "`tan reset`" in said
+        assert said.startswith("The core did not halt") and "`tan reset`" in said
         return
+    # Not "run the same command again" when tan has just tried three times.
+    tries, advice = (" in 3 tries", NO_REPAIR.partition("too, ")[2]) if (
+        where == "halt check") else ("", NO_REPAIR)
     assert said.startswith(
         "An earlier flash of this board may be incomplete; keep it switched on. The core did not "
-        "halt, so tan wrote nothing for this entry. " + NO_REPAIR.format(newest.path))
-    assert "tan reset" not in said
+        f"halt{tries}, so tan wrote nothing for this entry. " + advice.format(newest.path))
 
 
 @pytest.mark.parametrize("text, what", [
@@ -477,15 +477,13 @@ def test_the_next_read_judges_a_good_write_that_was_never_compared(
     fake.after = None
     out = _flash(tmp_path, monkeypatch, **on)
     first = _records()[0]
-    assert out[0] == 0 and first.path == record.path
-    if not named:  # it may be another board: nothing is decided, and nothing is claimed
-        assert (first.state, first.write_good, _codes(out)) == ("open", True, [])
-    elif erased:
-        assert (first.state, first.write_good, _codes(out)) == (
-            "open", False, ["flash.backup-open"])
-        assert str(record.path) in _issue(out, "flash.backup-open").message
-    else:  # it can also be another board on this probe, so the folder stays
-        assert (first.state, first.write_good, _codes(out)) == ("open", True, [])
+    # tan never stops for a good write, and never deletes the only copy.
+    assert out[0] == 0 and (first.path, first.state) == (record.path, "kept")
+    assert _codes(out) == ["flash.backup-closed"] * erased
+    if erased:  # the board keeps its data, and tan warns one time
+        said = _issue(out, "flash.backup-closed").message
+        assert str(record.path) in said and "tan kept what is on the board" in said
+        assert _codes(_flash(tmp_path, monkeypatch, **on)) == []
 
 
 def _slept(tmp_path, monkeypatch, **kw):
@@ -504,88 +502,31 @@ def test_erased_data_is_a_warning_on_every_usb_port(tmp_path, monkeypatch, befor
     record, fake = _slept(tmp_path, monkeypatch, **on(before))
     fake.board.poke(ATOC_SECTOR + 0x20, b"\xff" * 64)
     out = _flash(tmp_path, monkeypatch, **on(now))
-    assert str(record.path) in _issue(out, "flash.backup-open").message
+    assert out[0] == 0 and str(record.path) in _issue(out, "flash.backup-closed").message
 
 
 def test_the_record_of_a_board_survives_another_board_on_the_same_probe(tmp_path, monkeypatch):
     a, fake = _slept(tmp_path, monkeypatch, probe_kwargs=ON_C)
-    board_a = fake.board
     other = Board()
     other.poke(ATOC_SECTOR, b"\x42" * SECTOR)
     fake.board = other
     out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)
     assert out[0] == 0 and _codes(out) == []
-    assert (_records()[0].path, _records()[0].state) == (a.path, "open")
-    fake.board = board_a  # it comes back, and has lost its data
-    board_a.poke(ATOC_SECTOR + 0x20, b"\xff" * 64)
-    out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)
-    assert str(a.path) in _issue(out, "flash.backup-open").message
+    # tan cannot see that it is another board, but it never deletes the only copy.
+    assert _records()[0].path == a.path and _records()[0].state == "kept"
+    assert _jlink(out)["closedBackups"][0]["path"] == str(a.path)
 
 
-@pytest.mark.parametrize("lost", [False, True])
-@pytest.mark.parametrize("size", [SECTOR * 3 + 64, SECTOR])  # another edge sector, or none
-def test_a_program_of_another_size_does_not_hide_the_sector(tmp_path, monkeypatch, size, lost):
+@pytest.mark.parametrize("size, state", [(SECTOR * 3 + 64, "kept"), (SECTOR, "open")])
+def test_only_the_written_sectors_are_read_and_closed(tmp_path, monkeypatch, size, state):
+    """The larger program has the place of the old edge sector; the smaller one does not touch it."""
     record, fake = _slept(tmp_path, monkeypatch, probe_kwargs=ON_C)
     at = APP_AT + SECTOR
-    assert at in [s.address for s in record.sectors]
-    if lost:
-        fake.board.poke(at + 0x2000, b"\xff" * 64)
     n = len(fake.scripts)
     out = _flash(tmp_path, monkeypatch, app=b"\xa6" * size, probe_kwargs=ON_C)
+    assert out[0] == 0 and _codes(out) == [] and f"0x{at:08X} 0x4000" not in fake.scripts[n]
     first = _records()[0]
-    assert out[0] == 0 and f"0x{at:08X} 0x4000" in fake.scripts[n]
-    assert f"old-{at:08X}" not in fake.scripts[n + 1]  # the write has only its own sectors
-    assert (first.state, "flash.backup-open" in _codes(out)) == (
-        ("open", True) if lost else ("done", False))
-    n = len(fake.scripts)
-    _flash(tmp_path, monkeypatch, app=b"\xa6" * size, probe_kwargs=ON_C)
-    assert f"0x{at:08X} 0x4000" not in fake.scripts[n]  # judged: not read again
-
-
-@pytest.mark.parametrize("window", [(0x80000000, 0x580000), (0x80000000, 0x57C000), None])
-def test_a_sector_of_an_old_record_outside_the_mram_is_not_read(tmp_path, monkeypatch, window):
-    _record, slept = _slept(tmp_path, monkeypatch, probe_kwargs=ON_C)
-
-    def mram(_ctx):
-        if window is None:
-            raise RawError("not known")
-        return window
-
-    monkeypatch.setattr(flash_raw, "_mram_window", mram)
-    fake = JLink(monkeypatch, board=slept.board)
-    out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C, flash_args=ARGS.replace(
-        "0x8057F5B0", "0x80100000"))
-    assert out[0] == 0 and _records()[0].state == (
-        "done" if window == (0x80000000, 0x580000) else "open")
-    assert ("0x8057C000 0x4000" in fake.scripts[0]) == (window == (0x80000000, 0x580000))
-
-
-@pytest.mark.parametrize("base, refused", [(0x8057C000, False), (0x80014000, True)])
-def test_only_the_own_edge_sectors_must_be_read(tmp_path, monkeypatch, base, refused):
-    """0x8057C000 is only in the old record: this flash does not write it."""
-    old, slept = _slept(tmp_path, monkeypatch, probe_kwargs=ON_C)
-    fake = JLink(monkeypatch, board=slept.board)
-    spawn = fake._spawn
-
-    def unreadable(argv, script, *a, **k):
-        out = spawn(argv, script, *a, **k)
-        at = out.stdout.find(f"0x{base:08X} 0x4000")
-        if not is_halt_check(script) or at < 0:
-            return out
-        for _name, path, address, _size in parse(script):
-            if address >= base:
-                Path(path).unlink()
-        return dataclasses.replace(
-            out, success=False, returncode=1,
-            stdout=out.stdout[:at] + "\nCould not read memory.\n\nScript processing completed.\n")
-
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", unreadable)
-    out = _flash(tmp_path, monkeypatch, probe_kwargs=ON_C, flash_args=ARGS.replace(
-        "0x8057F5B0", "0x80100000"))
-    assert (out[0] == 1) == refused and ("write" in fake.kinds) == (not refused), out
-    assert ("flash.sector-read-failed" in _codes(out)) == refused
-    assert _records()[0].path == old.path and _records()[0].state == "open"
-    assert _jlink(out)["haltCheck"]["oldRecordsRead"] is False
+    assert (first.path, {s.address: s.state for s in first.sectors}[at]) == (record.path, state)
 
 
 def _no_files(_n, script, _board, _text):
@@ -656,9 +597,11 @@ def test_the_way_out_when_the_programs_can_never_be_listed(tmp_path, monkeypatch
     JLink(monkeypatch)
     out = _flash(tmp_path, monkeypatch)
     assert _codes(out) == ["flash.jlink-still-running"]
-    assert f"move the folder {record.path} to another place" in _message(out)
-    record.path.rename(tmp_path / "moved")
-    assert _flash(tmp_path, monkeypatch)[0] == 0
+    assert "tan cannot list the programs of this PC" in _message(out)
+    assert "`--old-data keep:" in _message(out) and str(record.path) in _message(out)
+    keep = {"old_data": Says("keep")}
+    assert _flash(tmp_path, monkeypatch, probe_kwargs=keep)[0] == 0
+    assert _codes(_flash(tmp_path, monkeypatch)) == []  # one time only
 
 
 def test_the_mark_of_an_unnamed_run_that_is_alive_stays(tmp_path, monkeypatch):
@@ -730,7 +673,8 @@ def test_a_wrong_program_comes_before_the_erased_neighbours(tmp_path, monkeypatc
     assert out[0] == 1 and start in said and "formats its own storage" not in said
     wanted = [start, "the program on the board is incomplete", "64 bytes beside the new program",
               str(record.path), "Any new access can make the probe restart and reset the board.",
-              "Keep the board switched on, do not flash it again", "Alp Lab support"]
+              "Keep the board switched on and run the same command again: tan then asks whether",
+              "tan cannot repair the board", "Alp Lab support"]
     assert [said.index(w) for w in wanted] == sorted(said.index(w) for w in wanted)
 
 
@@ -780,13 +724,14 @@ def test_one_warning_when_the_sector_size_was_never_measured(
 
 
 def test_the_folder_with_the_old_data_stays_named(tmp_path, monkeypatch):
-    """Interrupted in the middle, then flashed three times with a program that sleeps."""
+    """Interrupted in the middle, then flashed three times without an answer."""
     record = _killed_run(tmp_path, monkeypatch)
     board = Board()
     board.sectors[ATOC_SECTOR] = bytearray(FF)
     monkeypatch.setattr(jlink_running, "running", lambda _exe: False)
     for _ in range(3):
-        JLink(monkeypatch, board=board, after=_asleep)
+        fake = JLink(monkeypatch, board=board, after=_asleep)
         out = _flash(tmp_path, monkeypatch)
-    assert str(record.path) in _issue(out, "flash.backup-open").message
-    assert _records()[0].sectors == record.sectors
+        assert out[0] == 1 and fake.kinds == ["read"]
+        assert str(record.path) in _issue(out, "flash.old-data-missing").message
+    assert [r.sectors for r in _records()] == [record.sectors]

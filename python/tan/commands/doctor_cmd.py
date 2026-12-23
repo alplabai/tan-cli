@@ -182,7 +182,7 @@ from tan.core.doctor_git import (
     _resolve_git_executable,
     classify_git_core_longpaths,
 )
-from tan.core.doctor_stale import StaleVerdict, running_tan_verdict
+from tan.core.doctor_stale import StaleVerdict, development_commit, running_tan_verdict
 from tan.core.doctor_libraries import LibraryReport, inspect_selection
 from tan.core.doctor_render import render_check_lines, render_doctor_footer
 from tan.core.doctor_scope import CHECK_SCOPES
@@ -2106,7 +2106,9 @@ def _tan_install_check() -> Check:
     verdict = running_tan_verdict(
         TAN_VERSION, _resolve_git_executable(), bool(os.environ.get("TAN_DOCTOR_OFFLINE"))
     )
-    return tan_install_check(verdict, TAN_VERSION)
+    commit = development_commit(TAN_VERSION)
+    shown = f"{TAN_VERSION} (commit {commit[:12]})" if commit else TAN_VERSION
+    return tan_install_check(verdict, shown)
 
 
 def home_path_check(home: str | None) -> Check:

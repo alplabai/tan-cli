@@ -17,6 +17,7 @@ or a map, so an ATOC/STOC is only ever written where the user said.
 """
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import os
@@ -24,6 +25,9 @@ import re
 import socket
 import stat
 import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
@@ -54,6 +58,8 @@ from tan.core.flow_d_report import (
     sha256_of,
 )
 from tan.core.jlink_binary import resolve_jlink
+from tan.core.link_refusal import RAM_RUN_ONLY_METHOD
+from tan.core.sector_pad import Region
 from tan.core.subprocess_env import spawn_env
 from tan.core.raw_write import (
     CODE_FAILED,
@@ -141,6 +147,11 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         specs = [parse_raw(raw) for raw in ctx.raw]
         sized, digests = _read_blobs(specs)
         validate_ranges(sized, *reversed(_mram_window(ctx)))
+        if target.flash_method == RAM_RUN_ONLY_METHOD and "jlink_flash_device" not in flash_args:
+            flash_args["jlink_flash_device"] = _flash_device(ctx)
+            if flash_args["jlink_flash_device"] is None:
+                raise RawError(f"the SDK metadata names no jlink_flash_device for '{ctx.sku}', so "
+                               "tan cannot write its MRAM through J-Link")
         device = fa_str_checked(flash_args, "jlink_flash_device", False)
         if device is None:
             raise RawError(
@@ -239,25 +250,69 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         if refusal is not None:
             return fail(refusal, None, probe_refusal=guard.tripped_code)
         guard.fresh = True
-    facts: dict[str, Any] = {}
-    refusal = write_guard.check_id(
-        FlashInputs(
-            artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
-            dry_run=False, force_confirm=ctx.force_confirm,
-        ),
-        ctx, guard, exe, facts, report, RAW_WORDING,
-    )
-    if refusal is not None:
-        tripped = guard is not None and guard.tripped == refusal
-        return fail(refusal, None, probe_refusal=guard.tripped_code if tripped else None)
+    inputs = FlashInputs(
+        artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
+        dry_run=False, force_confirm=ctx.force_confirm)
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=script)
-    refusal = write_guard.check_halt(plan, ctx, guard, exe, entry_id, report, RAW_WORDING)
-    if refusal is not None:
-        tripped = guard is not None and guard.tripped == refusal
-        return fail(refusal, None if tripped else CODE_FAILED,
-                    probe_refusal=guard.tripped_code if tripped else None)
+    return _locked_write(
+        _Raw(ctx, guard, exe, entry_id, report, plan, inputs, summary, fail, entry, lines), sized)
 
-    # ── write + verify (J-Link's flash cache), no reset ──
+
+@dataclass(frozen=True)
+class _Raw:
+    """What the write of one entry needs."""
+
+    ctx: Any
+    guard: Any
+    exe: str
+    entry_id: str
+    report: dict[str, Any]
+    plan: FlashPlan
+    inputs: FlashInputs
+    summary: str
+    fail: Callable[..., tuple[int, Any, list[str]]]
+    entry: Callable[..., Any]
+    lines: list[str]
+
+
+def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]:
+    """The same lock and the same mark "J-Link may still run" as an ordinary write
+    (tan-cli#1712). A `--raw` write covers whole sectors, so its record has no old data."""
+    from tan.commands import flash_sector_guard as sector_guard
+
+    def refused(refusal: str, code: str | None) -> tuple[int, Any, list[str]]:
+        tripped = raw.guard is not None and raw.guard.tripped == refusal
+        return raw.fail(refusal, None if tripped else code,
+                        probe_refusal=raw.guard.tripped_code if tripped else None)
+
+    with contextlib.ExitStack() as stack:
+        try:
+            sectors = sector_guard.open_guard(
+                raw.ctx, raw.entry_id, raw.guard, raw.exe, raw.report, stack, 0)
+            facts: dict[str, Any] = {}
+            refusal = write_guard.check_id(
+                raw.inputs, raw.ctx, raw.guard, raw.exe, facts, raw.report, RAW_WORDING)
+            if refusal is not None:
+                return refused(refusal, None)
+            refusal = write_guard.check_halt(
+                raw.plan, raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report, RAW_WORDING)
+            if refusal is not None:
+                return refused(refusal, CODE_FAILED)
+            sectors.save_mark(
+                [(Region("raw", s.address, s.size), Path(s.path).read_bytes()) for s in sized])
+        except sector_guard.Refused as err:
+            return raw.fail(str(err), err.code or CODE_FAILED)
+        except OSError as err:
+            return raw.fail(f"cannot read a --raw file ({err})", CODE_INVALID)
+        result = _write(raw, facts)
+        sectors.settle_mark(result[0] == 0)  # not after an exception: then the mark must stay
+        return result
+
+
+def _write(raw: _Raw, facts: dict[str, Any]) -> tuple[int, Any, list[str]]:
+    """Write and verify (J-Link's flash cache), no reset."""
+    ctx, guard, exe, entry_id, report = raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report
+    plan, fail = raw.plan, raw.fail
     with flash_interrupt.writing(None, entry_id, ctx.ctrl_c_in):
         outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe)
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
@@ -265,7 +320,8 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     report["jlink"].update(NOT_VERIFIED)
     report["jlink"]["reset"] = "not-sent"  # as for `--no-reset`
     report["jlink"]["transcriptTail"] = fc.transcript_tail(transcript)
-    report["jlink"].update(fc._save_session_log(ctx, entry_id, "raw-write", script, outcome))
+    report["jlink"].update(
+        fc._save_session_log(ctx, entry_id, "raw-write", plan.jlink_script or "", outcome))
     if guard is not None and guard.tripped:
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
     keys = ("address", "size", "path", "sha256")
@@ -280,7 +336,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             plan, outcome, verdict, ctx, writes, report, guard, exe, entry_id, RAW_WORDING))
 
     report["jlink"].update(fc.CACHE_VERIFIED)
-    message = f"{METHOD}[{entry_id}]: wrote {summary}"
+    message = f"{METHOD}[{entry_id}]: wrote {raw.summary}"
     compared, checked, start = f"; {COMPARED}", CHECK_THE_CHIP, ""
     if ctx.readback:
         checked = ""
@@ -296,8 +352,9 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             compared, start = "", f"; {START_RAW}"
             checked = "; read back in a fresh J-Link session (sha256 match)"
     message += f"{compared}; no reset command was sent{checked} -- {HALTED_FOR_RAW}{start}"
-    lines.append(f"  ok: {message}")
-    return 0, entry("ok", 0, message, preflight_unarmed=not armed), lines
+    raw.lines.append(f"  ok: {message}")
+    unarmed = dpidr_preflight_unarmed(FLOW_D_METHOD, raw.inputs.flash_args, None)
+    return 0, raw.entry("ok", 0, message, preflight_unarmed=unarmed), raw.lines
 
 
 def _platform_refusal() -> str | None:
@@ -560,11 +617,9 @@ def _labgrid_show(place: str) -> tuple[str | None, str]:
     return done.stdout, ""
 
 
-def _mram_window(ctx: Any) -> tuple[int, int]:
-    """`(base, length)` of the SKU's MRAM from the SoC metadata of the SDK in use: the SoC
-    document's `soc_flash_base` and the SKU's OWN variant `mram_mb` (E3 ships 1.5 MB and
-    5.5 MB parts, so there is no family fallback). Refuses -- never guesses -- when the SDK
-    metadata, the variant or either number cannot be read."""
+def _sku_variant(ctx: Any) -> tuple[str, str, dict[str, Any]] | None:
+    """`(metadata root, silicon, the SKU's own SoC variant)` from the SDK in use; the variant is
+    empty when the SKU resolves to none. `None`: the metadata cannot be read."""
     from tan.commands.build_output import read_sdk_som_and_soc
     from tan.core.size import resolve_variant
 
@@ -574,14 +629,33 @@ def _mram_window(ctx: Any) -> tuple[int, int]:
         if metadata_root and ctx.sku and os.path.isdir(metadata_root)
         else None
     )
-    if walked is None:
+    if metadata_root is None or walked is None:
+        return None
+    silicon, silicon_variant, variants, _soc_flash_mb, _cores = walked
+    return metadata_root, silicon, resolve_variant(silicon_variant, ctx.sku, variants) or {}
+
+
+def _flash_device(ctx: Any) -> str | None:
+    """The J-Link MRAM device of the SKU. The manifest of a RAM-only slice leaves it out, so that
+    the slice's own image is never written; `--raw` does not use that image (tan-cli#1719)."""
+    found = _sku_variant(ctx)
+    debug = found[2].get("debug") if found else None
+    return debug.get("jlink_flash_device") if isinstance(debug, dict) else None
+
+
+def _mram_window(ctx: Any) -> tuple[int, int]:
+    """`(base, length)` of the SKU's MRAM from the SoC metadata of the SDK in use: the SoC
+    document's `soc_flash_base` and the SKU's OWN variant `mram_mb` (E3 ships 1.5 MB and
+    5.5 MB parts, so there is no family fallback). Refuses -- never guesses -- when the SDK
+    metadata, the variant or either number cannot be read."""
+    found = _sku_variant(ctx)
+    if found is None:
         raise RawError(
             f"cannot bound the write: no readable SoM preset / SoC metadata for '{ctx.sku}' "
-            f"under {metadata_root} -- refusing to guess the MRAM window"
+            f"under {ctx.sdk_root} -- refusing to guess the MRAM window"
         )
-    silicon, silicon_variant, variants, _soc_flash_mb, _cores = walked
-    variant = resolve_variant(silicon_variant, ctx.sku, variants)
-    mb = variant.get("mram_mb") if variant else None
+    metadata_root, silicon, variant = found
+    mb = variant.get("mram_mb")
     if not isinstance(mb, (int, float)) or isinstance(mb, bool) or mb <= 0:
         raise RawError(
             f"cannot bound the write: '{ctx.sku}' does not resolve to a SoC variant that states "
