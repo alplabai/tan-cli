@@ -199,6 +199,11 @@ def _specs(paths):
     return [f"{paths[0]}@0x80010000", f"{paths[1]}@0x8057C000"]
 
 
+START_IT = (
+    " -- the core was halted for the write; power-cycle the board to start it with the new "
+    "contents")
+
+
 def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatch):
     blobs, paths = _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch)
@@ -219,11 +224,10 @@ def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatc
     assert f"verifybin {paths[1]} 0x8057C000" in script and len(jl.halt_checks) == 1
     assert "device PART" in script
     assert not any(w in script for w in ("RSetType", "\nr\n", "\ng\n"))
-    assert "power-cycle" in entry["message"] and "still runs" not in entry["message"]
-    assert (
+    assert entry["message"].endswith(
         "; J-Link compared the data with its own copy, not with the chip; no reset command was "
         "sent; to compare with the chip itself, add `--readback` to the next flash (it writes "
-        "again)") in entry["message"]
+        "again)" + START_IT)
     assert entry["jlink"]["verification"] == "cache-verified"
     assert entry["jlink"]["reset"] == "not-sent"
 
@@ -249,6 +253,27 @@ def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
         [*head, "device PART", "connect", "h", "mem32 0xE000EDF0, 0x1", "exit"]]
     assert "loadbin" in write
     assert not any("InhibitConnectRetries" in s for s in [*jl.halt_checks, *jl.scripts])
+    assert data["entries"][0]["jlink"]["idCheck"]["dpidr"] == "0x4C013477"
+
+
+def test_a_raw_write_to_the_wrong_chip_names_raw_and_the_two_ids(tmp_path, monkeypatch):
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", _real_preflight)
+    manifest = tmp_path / "build" / "system-manifest.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "{jlink_flash_device: PART}",
+        "{jlink_flash_device: PART, expect_dpidr: '0x0BE12477', jlink_device: Cortex-M55}",
+    ), encoding="utf-8")
+    jl = FakeJlink(monkeypatch, write_out="Found SW-DP with ID 0x4C013477\n" + DONE)
+    rc, data, issues, _lines, _sdk = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.entry-failed"], issues
+    assert entry["message"] == (
+        "mram_raw[m55_he]: Nothing was written: the connected chip reports the ID 0x4C013477, but "
+        "this build is for 0x0BE12477. Check that the project is for this board; if several boards "
+        "are connected, choose the right one with --probe-usb-path.")
+    assert entry["jlink"]["idCheck"]["dpidr"] == "0x4C013477"
+    assert jl.halt_checks == [] and not any("loadbin" in s for s in jl.scripts)
 
 
 def test_readback_is_a_fresh_session_without_a_reset(tmp_path, monkeypatch):
@@ -263,7 +288,9 @@ def test_readback_is_a_fresh_session_without_a_reset(tmp_path, monkeypatch):
     assert "loadbin" not in read and not any(w in read for w in ("RSetType", "\nr\n", "\ng\n"))
     assert read.splitlines()[-1] == "exit"
     assert entry["jlink"]["verification"] == "readback-verified"
-    assert "`--readback`" not in entry["message"]
+    assert "own copy" not in entry["message"]  # the read-back compared with the chip
+    assert entry["message"].endswith(
+        "; no reset command was sent; read back in a fresh J-Link session (sha256 match)" + START_IT)
     assert entry["jlink"]["readback"]["ok"] is True
     assert [r["sha256Actual"] for r in entry["jlink"]["readback"]["regions"]] == [_sha(b) for b in blobs]
     assert entry["jlink"]["reset"] == "not-sent"
@@ -348,8 +375,7 @@ def test_a_failed_write_session_is_flash_raw_failed(tmp_path, monkeypatch):
     assert "Verify failed" in entry["jlink"]["transcriptTail"]
     assert entry["message"].endswith(
         "The write failed, but tan read the board and it holds all the new data. Next step: "
-        "power-cycle the board so that the Secure Enclave boots the restored contents; no second "
-        "write is needed.")
+        "power-cycle the board to start it with the new contents; no second write is needed.")
 
 
 def test_a_raw_write_fails_on_a_reset_failure_after_exit_status_0(tmp_path, monkeypatch):

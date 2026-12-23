@@ -49,10 +49,11 @@ def _start_error(outcome: Any) -> str:
 
 def check_id(
     inputs: FlashInputs, ctx: Any, guard: Any, jlink_exe: str | None, facts: dict[str, Any],
-    report: dict[str, Any],
+    report: dict[str, Any], head: str = "",
 ) -> str | None:
     """The wrong-board check, which halts nothing. A session without a proven end is refused even
-    if it read the right ID. `jlink.idCheck` names the transcript of the session."""
+    if it read the right ID. `jlink.idCheck` has the ID and the transcript of the session. `head`
+    goes in front of a refusal after that session."""
     entry_id, spawned = inputs.core_id, []
     refusal = fc._flow_d_preflight(
         inputs, ctx.venv_bin, ctx.workspace, probe_guard=guard, facts=facts, jlink_exe=jlink_exe,
@@ -63,14 +64,17 @@ def check_id(
     script, _expected = fc.flow_d_preflight_script(inputs, fc.FLOW_D_METHOD) or ("", "")
     log = fc._save_session_log(ctx, entry_id, "id-check", script, outcome)
     done = ended(outcome, ctx, entry_id)
-    report.setdefault("jlink", {})["idCheck"] = {"ended": done, **log}
+    read = fc._dp_id_value(f"{outcome.stdout}\n{outcome.stderr}")
+    report.setdefault("jlink", {})["idCheck"] = {"ended": done, "dpidr": read, **log}
     if done:
-        return refusal
-    if refusal is None or outcome.timed_out:
-        text = messages.check_unfinished("chip ID check", entry_id, log.get("transcriptPath"))
-        return f"{fc.FLOW_D_METHOD}: {text}"
+        if refusal is not None and not _end(outcome).started:
+            refusal = messages.jlink_not_started(_start_error(outcome))
+        return refusal and head + refusal
+    if refusal in (None, messages.ID_UNREAD[None]) or outcome.timed_out:
+        return head + messages.check_unfinished(
+            "chip ID check", entry_id, log.get("transcriptPath"))
     return (
-        f"{refusal} J-Link may still be running: do not start another flash until "
+        f"{head}{refusal} J-Link may still be running: do not start another flash until "
         f"{messages.NO_JLINK_RUNS}.")
 
 

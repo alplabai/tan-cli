@@ -40,8 +40,8 @@ def expected_dpidr(manifest: str | None, silicon: str | None) -> tuple[str | Non
 
 @dataclass(frozen=True)
 class PreflightWording:
-    """The parts of a DPIDR-preflight refusal that depend on what tan was about to do
-    and how the probe was chosen. `flow_d_wording` gives Flow D's wording unchanged."""
+    """The parts of a `--ram` DPIDR-preflight refusal that depend on what tan was about to do
+    and how the probe was chosen. The texts of an MRAM write are in `flow_d_messages`."""
 
     #: Put in front of every refusal (the method name and a colon, or nothing).
     prefix: str
@@ -53,29 +53,6 @@ class PreflightWording:
     selection: str
     #: The remedy when the board answered with another SW-DP ID.
     wrong_board: str
-
-
-_FLOW_D_SELECTION = (
-    "Check the probe selection (flash_args.jlink_serial) and the wiring. If jlink_serial is "
-    "unset the script selects NO probe, which on a host carrying more than "
-    "one J-Link cannot connect at all (tan-cli#353)."
-)
-_FLOW_D_WRONG_BOARD = (
-    "Check the wiring and "
-    "which board is physically attached -- do NOT treat pinning "
-    "flash_args.jlink_serial alone as the fix: some OEM J-Link probes share a "
-    "CLONED serial across more than one physical unit, so jlink_serial cannot "
-    "disambiguate them even when set. The SW-DP ID is the real per-silicon "
-    "discriminator -- this preflight already checks it via "
-    "flash_args.expect_dpidr; if more than one board is reachable, confirm "
-    "which one answered by its own reported ID, not by serial alone."
-)
-
-
-def flow_d_wording(method: str, *, writes_mram: bool) -> PreflightWording:
-    """The wording every MRAM-writing caller has always had (byte for byte)."""
-    verb = "write MRAM" if writes_mram else "write"
-    return PreflightWording(f"{method}: ", verb, f"{verb} to", _FLOW_D_SELECTION, _FLOW_D_WRONG_BOARD)
 
 
 def ram_run_wording(

@@ -42,7 +42,7 @@ from tan.core.flash_plan import (
     fa_str_checked,
     validate_identifier,
 )
-from tan.core.flow_d_messages import CHECK_THE_CHIP, RAW as RAW_WORDING, STOP_JLINK
+from tan.core.flow_d_messages import CHECK_THE_CHIP, RAW as RAW_WORDING, START_RAW, STOP_JLINK
 from tan.core.flow_d_report import (
     VERIFICATION_READBACK,
     dpidr_in,
@@ -277,8 +277,10 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         return fail(write_guard.explain_failure(
             plan, outcome, verdict, ctx, writes, report, guard, exe, entry_id, RAW_WORDING))
 
-    message = f"{METHOD}[{entry_id}]: wrote {summary}; {COMPARED}; no reset command was sent"
+    message = f"{METHOD}[{entry_id}]: wrote {summary}"
+    compared, checked = f"; {COMPARED}", CHECK_THE_CHIP
     if ctx.readback:
+        checked = ""
         failure = fc._flow_d_readback(
             plan, outcome, ctx, writes, report, guard, exe, entry_id=entry_id
         )
@@ -287,13 +289,10 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             return fail(text, code if code.startswith("flash.readback") else None,
                         probe_refusal=code[len("flash.probe-"):] if code.startswith("flash.probe-") else None)
         if report["jlink"].get("verification") == VERIFICATION_READBACK:
-            message += "; read back in a fresh J-Link session (sha256 match)"
-    else:
-        message += CHECK_THE_CHIP
+            compared, checked = "", "; read back in a fresh J-Link session (sha256 match)"
     message += (
-        " -- the core was halted for the write; power-cycle the board so the Secure Enclave boots "
-        "the restored contents"
-    )
+        f"{compared}; no reset command was sent{checked} -- the core was halted for the write; "
+        f"{START_RAW}")
     lines.append(f"  ok: {message}")
     return 0, entry("ok", 0, message, preflight_unarmed=not armed), lines
 

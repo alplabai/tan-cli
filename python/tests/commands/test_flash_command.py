@@ -3399,28 +3399,22 @@ def _stub_flow_d_probe(monkeypatch, tmp_path, stdout: str, stderr: str = "", suc
     )
 
 
-def test_flow_d_preflight_a_different_reported_dp_id_keeps_the_wiring_message(
-    monkeypatch, tmp_path
-):
-    """tan-cli#312, case (a): the probe DID connect and reported a real, just
-    different, SW-DP ID -- a genuine wrong-board / wiring / probe-selection
-    problem, so the original remediation stands unchanged."""
-    _stub_flow_d_probe(
-        monkeypatch,
-        tmp_path,
-        stdout="Connecting to target via SWD\nFound SW-DP with ID 0x2BA01477\n",
-    )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "Check the wiring and which board is physically attached" in message
-    assert "re-enumerat" not in message
+_NO_BOARD = (
+    "Nothing was written: the board did not answer, so tan could not read the ID of the chip. "
+    "Check that the board has power and that the debug cable is connected.")
+_NO_PROBE = (
+    "Nothing was written: J-Link could not connect to the probe, so tan could not read the ID of "
+    "the chip. Wait a few seconds and run the same command again; if that does not help, check the "
+    "USB cable of the probe and choose the probe with --probe-usb-path.")
+_NO_CHIP_ID = (
+    "Nothing was written: J-Link reported no chip ID. Check that the board has power and that the "
+    "debug cable is connected.")
 
 
 def test_flow_d_preflight_wrong_dp_id_names_the_actual_id_too(monkeypatch, tmp_path):
     """tan-cli#512, secondary. The mismatch refusal used to name only the
     EXPECTED SW-DP IDR, never the actual one the preflight just read --
-    although it took this exact `_dp_id_reported(banner)` branch and
-    therefore had the value in hand. On a bench where two probes share a
+    although it had the value in hand. On a bench where two probes share a
     cloned USB serial (measured: `603000869` answers both a real E1M-AEN801
     at `0x4C013477` and the GD32 bridge), the actual ID is the single most
     useful datum for telling which board actually answered.
@@ -3433,37 +3427,19 @@ def test_flow_d_preflight_wrong_dp_id_names_the_actual_id_too(monkeypatch, tmp_p
         tmp_path,
         stdout="Connecting to target via SWD\nFound SW-DP with ID 0x2BA01477\n",
     )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "0x4C013477" in message, message  # the expected id (unchanged)
-    assert "0x2BA01477" in message, message  # tan-cli#512: the actual id, new
+    # tan-cli#369: it must not name `jlink_serial` as the remedy (a serial can be cloned);
+    # `docs/setools.md` explains why (tan-cli#1712).
+    assert _preflight(_flow_d_preflight_inputs()) == (
+        "Nothing was written: the connected chip reports the ID 0x2BA01477, but this build is for "
+        "0x4C013477. Check that the project is for this board; if several boards are connected, "
+        "choose the right one with --probe-usb-path.")
 
 
-def test_flow_d_preflight_wrong_dp_id_names_the_sw_dp_id_not_jlink_serial(monkeypatch, tmp_path):
-    """tan-cli#369: the wrong-DP-ID remediation used to read as "pin
-    jlink_serial to fix this" -- wrong on the bench this preflight actually
-    caught a mismatch on, where a cloned/shared USB serial made jlink_serial
-    ambiguous between two physical probes. The remediation must name the
-    SW-DP ID as the real discriminator and say plainly that a shared/cloned
-    serial cannot be disambiguated by jlink_serial alone."""
-    _stub_flow_d_probe(
-        monkeypatch,
-        tmp_path,
-        stdout="Connecting to target via SWD\nFound SW-DP with ID 0x2BA01477\n",
-    )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "SW-DP ID is the real" in message
-    assert "cannot disambiguate" in message
-    assert "CLONED serial" in message
-    assert "jlink_serial" in message
-
-
-def test_flow_d_preflight_no_dp_id_at_all_gets_the_re_enumeration_message(monkeypatch, tmp_path):
+def test_flow_d_preflight_a_probe_that_refuses_gets_wait_and_retry(monkeypatch, tmp_path):
     """tan-cli#312, case (b): measured verbatim on the rc3 bench run -- the
     probe refused the connect outright, mid re-enumeration after a prior
-    `JLinkExe` close, and reported no SW-DP ID whatsoever. This must NOT get
-    the wiring/jlink_serial sentence: nothing was wrong with either."""
+    `JLinkExe` close, and reported no SW-DP ID whatsoever. Waiting comes first,
+    and the board is not blamed."""
     _stub_flow_d_probe(
         monkeypatch,
         tmp_path,
@@ -3471,54 +3447,25 @@ def test_flow_d_preflight_no_dp_id_at_all_gets_the_re_enumeration_message(monkey
         stderr="J-Link uptime (since boot): 0d 00h 00m 01s\n",
         success=False,
     )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "re-enumerat" in message
-    assert "Check the probe selection" not in message
-    assert "0x4C013477" in message
+    assert _preflight(_flow_d_preflight_inputs()) == _NO_PROBE
 
 
-def test_flow_d_preflight_an_unrecognised_banner_falls_back_to_the_wiring_message(
-    monkeypatch, tmp_path
-):
-    """Conservative by design (tan-cli#312): a banner with neither a
-    recognisable DP-ID token NOR SEGGER's own connect-refused wording is not
-    confidently "just re-enumerating" -- the detector must not guess the
-    wiring is fine, so this keeps the original sentence.
-
-    **tan-cli#373**: no DP ID was reported here, so this must get the
-    ORIGINAL probe-selection/`jlink_serial` sentence -- not #369's
-    cloned-serial text, which only applies when a board DID answer with a
-    different ID (the wrong-DP-ID test below covers that one).
-
-    **tan-cli#795 review, minor**: this banner matches neither `_DP_ID_RE`
-    nor either `_CONNECT_FAILED_*_RE` -- distinct from the target-level-
-    refusal test below, which DOES match `_CONNECT_FAILED_TARGET_RE` -- so it
-    must carry the "could not recognise the connect banner" clause naming
-    that this is an unparsed banner, not a confirmed wiring diagnosis. The
-    remediation stays byte-for-byte the same either way."""
-    _stub_flow_d_probe(monkeypatch, tmp_path, stdout="some unrecognised probe banner\n")
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "could not recognise the connect banner" in message
-    assert "Check the probe selection (flash_args.jlink_serial) and the wiring" in message
-    assert "re-enumerat" not in message
-    assert "CLONED serial" not in message
+@pytest.mark.parametrize("banner", ["some unrecognised probe banner\n", "", " \n"])
+def test_flow_d_preflight_a_banner_without_an_id_is_no_wrong_board(monkeypatch, tmp_path, banner):
+    """tan-cli#312, #373, #795: neither an ID nor a refusal that tan knows. It says only that
+    no ID came back, and names neither a wrong board nor the board or the probe as the cause."""
+    _stub_flow_d_probe(monkeypatch, tmp_path, stdout=banner)
+    assert _preflight(_flow_d_preflight_inputs()) == _NO_CHIP_ID
 
 
-def test_flow_d_preflight_a_target_level_cannot_connect_keeps_the_wiring_message(
+def test_flow_d_preflight_a_target_that_does_not_answer_gets_power_and_cable(
     monkeypatch, tmp_path
 ):
     """tan-cli#312 review finding: an unplugged SWD ribbon / no board present
     produces "Cannot connect to target." -- a genuine wiring problem, not a
-    re-enumerating probe. This must NOT get the "not a wiring... problem"
-    re-enumeration message: on a bench that would turn a real unplugged cable
-    into an infinite wait-and-retry loop instead of the correct remediation.
-
-    **tan-cli#373**: no DP ID was reported here either, so the ORIGINAL
-    probe-selection sentence is correct, not the cloned-serial text -- #369's
-    rewrite gave this banner the cloned-serial message too, which never
-    applies (no ID was even read to compare)."""
+    re-enumerating probe. This must NOT advise to wait and retry: on a bench
+    that would turn a real unplugged cable into an infinite loop. No ID was
+    read, so it is no wrong board either (tan-cli#373)."""
     _stub_flow_d_probe(
         monkeypatch,
         tmp_path,
@@ -3530,43 +3477,21 @@ def test_flow_d_preflight_a_target_level_cannot_connect_keeps_the_wiring_message
         ),
         success=False,
     )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "Check the probe selection (flash_args.jlink_serial) and the wiring" in message
-    assert "re-enumerat" not in message
-    assert "CLONED serial" not in message
-    # tan-cli#795 review, minor: a genuine `_CONNECT_FAILED_TARGET_RE` match
-    # is NOT the "could not recognise the connect banner" case -- this IS a
-    # confirmed target-level refusal, so it must not carry that clause.
-    assert "could not recognise the connect banner" not in message
+    assert _preflight(_flow_d_preflight_inputs()) == _NO_BOARD
 
 
-def test_flow_d_preflight_a_wrong_jlink_serial_keeps_the_wiring_message(monkeypatch, tmp_path):
+def test_flow_d_preflight_a_wrong_jlink_serial_gets_the_probe_selection(monkeypatch, tmp_path):
     """tan-cli#312 review finding: a probe that IS reachable via USB but
     refuses the requested `flash_args.jlink_serial` prints "Cannot connect to
-    J-Link." -- a real probe-selection problem, so this keeps the original
-    wiring/`jlink_serial` remediation rather than the re-enumeration message.
-
-    **tan-cli#373**: this is the regression #367's own review pattern warned
-    about -- this test's docstring already promised the ORIGINAL wiring/
-    `jlink_serial` sentence, but its body asserted a phrase that actually
-    belongs to #369's cloned-serial rewrite (both messages happen to share
-    the words "Check the wiring...physically attached"). No DP ID was
-    reported here, so the ORIGINAL sentence -- naming `jlink_serial`
-    explicitly as the fix on a multi-probe host -- is correct; the
-    cloned-serial text does not apply."""
+    J-Link." -- a real probe-selection problem, so the message must name how to
+    choose the probe, not only advise to wait."""
     _stub_flow_d_probe(
         monkeypatch,
         tmp_path,
         stdout="Connecting to J-Link via USB...FAILED: Cannot connect to J-Link.\n",
         success=False,
     )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "Check the probe selection (flash_args.jlink_serial) and the wiring" in message
-    assert "tan-cli#353" in message
-    assert "re-enumerat" not in message
-    assert "CLONED serial" not in message
+    assert _preflight(_flow_d_preflight_inputs()) == _NO_PROBE
 
 
 # `0x0BE12477` is used throughout the tests below purely as an arbitrary,
@@ -4388,7 +4313,7 @@ boot_order: []
     assert exit_code == 1
     entry = data["entries"][0]
     assert entry["status"] == "failed"
-    assert "expected SW-DP IDR 0x0BE12477" in entry["message"], entry["message"]
+    assert "this build is for 0x0BE12477" in entry["message"], entry["message"]
     # tan-cli#512, secondary: the ACTUAL reported ID must reach the message too.
     assert "0x4C013477" in entry["message"], entry["message"]
     assert any(i.code == "flash.entry-failed" for i in issues)

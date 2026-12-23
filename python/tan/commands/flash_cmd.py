@@ -113,14 +113,7 @@ from tan.core.sdk_discovery import (
     sdk_search_summary,
 )
 from tan.core.system_manifest import manifest_candidates
-from tan.core.dp_id import (
-    _CONNECT_FAILED_TARGET_RE,
-    _connect_failed_outright,
-    _dp_id_matches,
-    _dp_id_reported,
-    _dp_id_value,
-)
-from tan.core.ram_preflight import flow_d_wording
+from tan.core.dp_id import _connect_refused_by, _dp_id_matches, _dp_id_value
 from tan.core.raw_write import option_as_value
 from tan.core.flash_plan import (
     ATOC_REPLACEMENT_PREVIEW_NOTE,
@@ -234,9 +227,9 @@ from tan.core.jlink_binary import (
 )
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
 from tan.core.flow_d_messages import (
-    CHECK_THE_CHIP, FLOW_D as FLOW_D_WORDING, RESET_NOT_SEEN, STOP_CHECK, STOP_INCOMPLETE,
-    STOP_JLINK, boot_check_unfinished, new_session_differs, new_session_unreadable, no_reset_note,
-    readback_unfinished, write_differs,
+    CHECK_THE_CHIP, FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET_UNUSED, RESET_NOT_SEEN,
+    STOP_CHECK, STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, new_session_differs,
+    new_session_unreadable, no_reset_note, readback_unfinished, write_differs, wrong_chip,
 )
 from tan.core.flow_d_uptime import (
     UptimeProbe,
@@ -3483,7 +3476,8 @@ def _flash_entry_body(
                 from tan.commands import flash_write_guard as write_guard
 
                 refusal = write_guard.check_id(
-                    preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report)
+                    preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report,
+                    head=f"{method}[{entry_id}]: ")
                 if refusal is not None:
                     lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                     lines.append(f"  FAIL: {refusal}")
@@ -3824,7 +3818,8 @@ def _flash_entry_body(
                     "(sha256 match, in-session: may be J-Link cache)"
                 )
             elif ver == VERIFICATION_READBACK:
-                ok_message += (
+                # This read-back did compare with the chip.
+                ok_message = ok_message.replace(f"; {COMPARED}", "", 1) + (
                     "; read back in the write session and again in a fresh J-Link session (sha256 match)"
                     if inline is not None else "; read back in a fresh J-Link session (sha256 match)"
                 )
@@ -4465,7 +4460,8 @@ def _flow_d_preflight(
     restores, not just documents.
 
     `outcome_out` (tan-cli#1712): the spawned session's `_Outcome` is appended to it, so the
-    caller can check that J-Link has ended."""
+    caller can check that J-Link has ended. A refusal after that session names no method: the
+    caller puts its own in front."""
     try:
         prepared = flow_d_preflight_script(inputs, method, read_device=read_device)
     except FlashPlanError as err:
@@ -4480,15 +4476,6 @@ def _flow_d_preflight(
     # already called just above to build `prepared` -- so a truncated
     # `expected` never reaches this point at all; it raised `FlashPlanError`,
     # caught above, before `prepared` was ever assigned.
-    # tan-cli#520 REVIEW, minor 3: Flow D's refusal text named its write
-    # target explicitly ("write MRAM") before this function served a second
-    # backend; a bare generalisation to backend-neutral "write" would have
-    # SILENTLY changed wording a bench operator reads, with nothing pinning
-    # the string to catch it. Branched on `method` instead, so Flow D's exact
-    # original wording is byte-for-byte unchanged and a future second backend
-    # can get its own correct noun.
-    words = flow_d_wording(method, writes_mram=method == FLOW_D_METHOD)
-    verb, onto, prefix = words.verb, words.onto, words.prefix
     # tan-cli#1336: never from the project venv -- the run's trusted J-Link.
     binary = jlink_exe  # resolved ONCE by the caller; never re-resolved here
     if binary is None:
@@ -4537,96 +4524,12 @@ def _flow_d_preflight(
             facts["dpidr"] = _dp_id_value(banner)
             facts["expectedDpidr"] = expected
         return None
-    if not banner.strip():
-        return (
-            f"{prefix}the read-only DPIDR preflight produced no output "
-            f"({outcome.stderr.strip() or 'probe silent'}); refusing to {verb} "
-            "without confirming which board is attached."
-        )
-    # `expected` is confirmed absent (checked above) -- but "absent" covers two
-    # measurably different banners (tan-cli#312): a connect that DID reach a
-    # board and reported some OTHER SW-DP ID (a real wrong-board / wiring /
-    # probe-selection problem), and a connect that reported no ID at all
-    # (measured on the rc3 bench: the probe still re-enumerating a few seconds
-    # after a prior `JLinkExe` close -- same probe, same cable, same
-    # `jlink_serial`, and nothing wrong with either). Both used to get the
-    # SAME wiring-and-jlink_serial sentence, which sent a user re-checking
-    # cables that were never the problem.
-    #
-    # Conservative on purpose: the "no ID at all" message below asserts the
-    # wiring is FINE, so it is only used when BOTH signals agree -- no
-    # DP-ID-shaped token anywhere in the banner, AND the banner carries
-    # SEGGER's own "the probe itself refused" wording. Anything the detector
-    # cannot place that confidently keeps the original sentence rather than
-    # guessing the wiring is innocent.
-    if not _dp_id_reported(banner) and _connect_failed_outright(banner):
-        return (
-            f"{prefix}the read-only DPIDR preflight's connect reported no "
-            f"SW-DP ID at all (expected {expected}) -- refusing to {onto} an "
-            "unidentified board. This looks like the J-Link probe still "
-            "re-enumerating after a previous JLinkExe session closed, not a wiring "
-            "or probe-selection problem -- wait a couple of seconds and retry."
-        )
-    # tan-cli#373 (regression in #369): this point is reached by FOUR distinct
-    # banners, and only ONE of them is the cloned-serial mismatch #369 was
-    # filed over -- a board DID answer, with a DIFFERENT SW-DP ID than
-    # expected. #369's rewrite gave all four this one sentence, silently
-    # deleting the original wiring/`jlink_serial` advice for the other three
-    # (an unrecognised banner shape, and the two `_CONNECT_FAILED_TARGET_RE`
-    # shapes -- an unplugged ribbon's "Cannot connect to target." and a
-    # refused `jlink_serial`'s "Cannot connect to J-Link.") even though #369
-    # scoped itself explicitly to the wrong-DP-ID case alone.
-    if _dp_id_reported(banner):
-        # A real board answered but with a DIFFERENT SW-DP ID than expected --
-        # the bench mismatch #369 actually measured. A USB serial can be
-        # CLONED across two separate physical probes (a real OEM J-Link clone
-        # measured sharing one with a different probe on a different board
-        # entirely), so `jlink_serial` alone cannot disambiguate them even
-        # when set -- `JLinkExe` selects by serial only, with no USB-port
-        # selector. The SW-DP ID this preflight already reads IS the true
-        # per-silicon discriminator; this remediation says so instead of
-        # pointing at the one field that cannot fix this.
-        # tan-cli#512, secondary: name the ACTUAL SW-DP ID this connect just read,
-        # not only the expected one -- on a bench where a USB serial is CLONED
-        # across two physical probes (measured: `603000869` answers both a real
-        # AEN E8 at `0x4C013477` and another board at `0x0BE12477`), the actual ID
-        # is the single most useful datum for working out which board actually
-        # answered. `_dp_id_value` reuses the exact regex `_dp_id_reported` just
-        # matched on this same banner, so it cannot fail to find a value here.
-        actual = _dp_id_value(banner) or "an ID this preflight could not parse back out"
-        return (
-            f"{prefix}expected SW-DP IDR {expected} was not reported on connect "
-            f"-- the probe reported {actual} instead. Refusing to {onto} an "
-            f"unidentified board. {words.wrong_board}"
-        )
-    # An unrecognised banner, or a genuine TARGET-level connect refusal (no DP
-    # ID was even read to compare against the cloned-serial case above) --
-    # `jlink_serial` pinning a probe IS the actual fix here when it is unset
-    # on a multi-probe host (tan-cli#353), so the original sentence survives
-    # for BOTH -- conservative by design (tan-cli#312 review): a banner
-    # neither `_DP_ID_RE` nor `_CONNECT_FAILED_TARGET_RE`/`_CONNECT_FAILED_RE`
-    # recognises is not confidently "wiring is fine" either, so this must not
-    # guess a softer diagnosis than the genuine target-refusal case gets.
-    #
-    # tan-cli#795 review, minor: the two ARE distinguishable, though -- a real
-    # `Cannot connect to target.`/`Cannot connect to J-Link.` (this preflight
-    # DID read a SEGGER refusal, just not a DP-ID-shaped one) is a confirmed
-    # target-level problem, while a banner matching neither RE at all is one
-    # this preflight could not parse in the first place. Naming that
-    # difference (remediation UNCHANGED either way -- still refuse, still
-    # point at jlink_serial/wiring) avoids reading "Check the probe
-    # selection" as a diagnosis when it is really "this preflight doesn't
-    # know what it read."
-    if _CONNECT_FAILED_TARGET_RE.search(banner) is None:
-        return (
-            f"{prefix}expected SW-DP IDR {expected} was not reported on connect, "
-            "and this preflight could not recognise the connect banner at all "
-            f"-- refusing to {onto} an unidentified board. {words.selection}"
-        )
-    return (
-        f"{prefix}expected SW-DP IDR {expected} was not reported on connect "
-        f"-- refusing to {onto} an unidentified board. {words.selection}"
-    )
+    # Another ID is another board; no ID has another cause: the board or the probe did not
+    # answer (tan-cli#312, #373). `docs/setools.md` explains cloned serials (tan-cli#369).
+    actual = _dp_id_value(banner)
+    if actual is not None:
+        return wrong_chip(expected, actual)
+    return ID_UNREAD[_connect_refused_by(banner)]
 
 
 def _yocto_wic_block_device_refusal(
@@ -5846,7 +5749,7 @@ def flash(
     if isinstance(raw, list) and raw and ram is True:
         raise typer.BadParameter("--raw writes MRAM; it cannot be combined with --ram")
     if no_reset is True and (ram is True or (isinstance(raw, list) and raw)):
-        raise typer.BadParameter("--no-reset only applies to a Flow D write, not --ram or --raw")
+        raise typer.BadParameter(NO_RESET_UNUSED)
     if ram is True and (readback is True):
         raise typer.BadParameter("--ram never writes, so there is nothing to --readback")
 

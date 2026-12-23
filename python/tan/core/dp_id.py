@@ -43,55 +43,33 @@ def _dp_id_matches(expected: str, banner: str) -> bool:
 #: Matched loosely on purpose: what this distinguishes is "a real board
 #: answered with a different identity" from "nothing answered", not the exact
 #: firmware/DLL version's phrasing. The hex value is its own capture group
-#: (tan-cli#512) so `_dp_id_value` can report what was ACTUALLY read, not only
-#: whether something was -- `_dp_id_reported` still just asks whether this
-#: matches at all.
+#: (tan-cli#512) so `_dp_id_value` can report what was ACTUALLY read.
 _DP_ID_RE = re.compile(r"(?:with\s+ID|DPIDR)\s*:?\s*(0x[0-9A-Fa-f]+)", re.IGNORECASE)
 
-#: SEGGER's own wording for the PROBE itself refusing the connection outright
-#: -- measured verbatim on the rc3 bench run: "Connecting to J-Link ...FAILED:
-#: Cannot connect to the probe/programmer." (tan-cli#312). Deliberately NOT a
-#: bare `FAILED`/`Cannot connect` match (that was the tan-cli#312 review
-#: finding): JLinkExe prints "FAILED" in many contexts, and "Cannot connect"
-#: alone also fires on a TARGET-level refusal -- see `_CONNECT_FAILED_TARGET_RE`
-#: below -- which is a real wiring/probe-selection problem, not a re-enumerating
-#: probe.
-_CONNECT_FAILED_RE = re.compile(r"Cannot connect to the probe/programmer", re.IGNORECASE)
+#: SEGGER's own wording for a PROBE that refuses the connection: "Cannot connect to the
+#: probe/programmer." (measured on the rc3 bench run while the probe was still re-enumerating,
+#: tan-cli#312) or "Cannot connect to J-Link." (a refused `jlink_serial`). Deliberately NOT a
+#: bare `FAILED`/`Cannot connect` match: JLinkExe prints "FAILED" in many contexts.
+_PROBE_REFUSED_RE = re.compile(
+    r"Cannot connect to (?:the probe/programmer|J-Link\b)", re.IGNORECASE)
 
-#: SEGGER's own wording for a TARGET-level connect refusal -- "Cannot connect
-#: to target." (unplugged SWD ribbon, unpowered board) or "Cannot connect to
-#: J-Link." (a probe that IS reachable via USB but refuses the requested
-#: `jlink_serial`). Both are genuine wiring/probe-selection problems, so their
-#: presence forces `_connect_failed_outright` to False even alongside the
-#: probe-level phrase above -- asserting "wiring is fine" here would be the
-#: false negative tan-cli#312's review flagged (measured against a real
-#: unplugged-ribbon and a real unpowered-target banner).
-_CONNECT_FAILED_TARGET_RE = re.compile(r"Cannot connect to (?:target|J-Link)\b", re.IGNORECASE)
-
-
-def _dp_id_reported(banner: str) -> bool:
-    """Whether the banner names ANY SW-DP ID -- not whether it matches
-    `expected` (the caller already ruled that out via `_dp_id_matches`), only
-    whether a connect got far enough to read one at all."""
-    return _DP_ID_RE.search(banner) is not None
+#: SEGGER's own wording for a board that does not answer: an unplugged SWD ribbon or an
+#: unpowered board.
+_TARGET_REFUSED_RE = re.compile(r"Cannot connect to target\b", re.IGNORECASE)
 
 
 def _dp_id_value(banner: str) -> str | None:
     """The actual SW-DP ID text the banner reported, verbatim (whatever hex
     casing/`0x` spelling SEGGER printed), or `None` if `_DP_ID_RE` does not
-    match at all. tan-cli#512: a caller that already knows `_dp_id_reported(
-    banner)` is `True` gets a non-`None` value here by construction -- both
-    read the same regex against the same banner."""
+    match at all."""
     match = _DP_ID_RE.search(banner)
     return match.group(1) if match else None
 
 
-def _connect_failed_outright(banner: str) -> bool:
-    """Whether the banner carries SEGGER's own wording for the PROBE itself
-    refusing the connection (still re-enumerating, no board reachable at all),
-    as opposed to a TARGET-level refusal -- a real wiring/probe-selection
-    problem that must keep the original remediation, not the re-enumeration
-    one."""
-    if _CONNECT_FAILED_TARGET_RE.search(banner) is not None:
-        return False
-    return _CONNECT_FAILED_RE.search(banner) is not None
+def _connect_refused_by(banner: str) -> str | None:
+    """Who refused the connection, for a banner without an SW-DP ID: `"target"`, `"probe"`, or
+    `None` when the banner does not say. The target wins: its remedy is power and cable, and
+    advice to wait would never fix an unplugged cable (tan-cli#312)."""
+    if _TARGET_REFUSED_RE.search(banner) is not None:
+        return "target"
+    return "probe" if _PROBE_REFUSED_RE.search(banner) is not None else None

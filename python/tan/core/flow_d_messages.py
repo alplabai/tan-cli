@@ -19,6 +19,10 @@ RESET_NOT_SEEN = (
     "module"
 )
 
+#: Both start or leave the core without a reset command of tan's own.
+NO_RESET_UNUSED = (
+    "--no-reset cannot be used with --raw or --ram: tan sends no reset command there anyway")
+
 #: Follows `flash_plan.COMPARED` in the message of a good write without a read-back.
 CHECK_THE_CHIP = (
     "; to compare with the chip itself, add `--readback` to the next flash (it writes again)")
@@ -36,9 +40,30 @@ class Wording:
 
 
 FLOW_D = Wording("run `tan reset` to start the new program; no second flash is needed")
-RAW = Wording(
-    "power-cycle the board so that the Secure Enclave boots the restored contents; no second "
-    "write is needed")
+START_RAW = "power-cycle the board to start it with the new contents"
+RAW = Wording(f"{START_RAW}; no second write is needed")
+
+#: The wrong-board check read no ID. The key is `dp_id._connect_refused_by`.
+ID_UNREAD: dict[str | None, str] = {
+    "target": (
+        "Nothing was written: the board did not answer, so tan could not read the ID of the chip. "
+        "Check that the board has power and that the debug cable is connected."),
+    "probe": (
+        "Nothing was written: J-Link could not connect to the probe, so tan could not read the ID "
+        "of the chip. Wait a few seconds and run the same command again; if that does not help, "
+        "check the USB cable of the probe and choose the probe with --probe-usb-path."),
+    None: (
+        "Nothing was written: J-Link reported no chip ID. Check that the board has power and that "
+        "the debug cable is connected."),
+}
+
+
+def wrong_chip(expected: str, actual: str) -> str:
+    """The wrong-board check read another ID than `flash_args.expect_dpidr`."""
+    return (
+        f"Nothing was written: the connected chip reports the ID {actual}, but this build is for "
+        f"{expected}. Check that the project is for this board; if several boards are connected, "
+        "choose the right one with --probe-usb-path.")
 
 
 def _identify(core: str) -> str:

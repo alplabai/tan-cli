@@ -179,7 +179,8 @@ exit
   proof tan starts no write session. Neither does it when J-Link failed, or when it is not proven
   that J-Link has ended (see "Has J-Link ended?" below). The write session checks again, because
   J-Link's `exit` lets the core run in between.
-- **In the JSON output:** `jlink.idCheck` is the wrong-board check: `ended` and `transcriptPath`.
+- **In the JSON output:** `jlink.idCheck` is the wrong-board check: `ended`, `dpidr` (the chip ID
+  that J-Link read, or `null`) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
   `ended` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`, J-Link's
   last lines. `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure
@@ -267,7 +268,8 @@ leftover holds a copy of the keys -- remove it.
 
 `verifybin` compares the image against J-Link's flash **cache**, not the chip, so
 the JSON output says `cache-verified`, never a bare "verified", and the message says "J-Link
-compared the data with its own copy, not with the chip". The entry's `jlink` block
+compared the data with its own copy, not with the chip" (not after a `--readback` that matched in a
+fresh session: that one did compare with the chip). The entry's `jlink` block
 carries the evidence: `dpidr` (the SW-DP ID the write transcript read, else the
 read-only preflight's, with `dpidrSource`), `transcriptPath` (a file under
 `<build>/flash-logs/` with the Commander script and both streams) and
@@ -336,7 +338,8 @@ The envelope says
 is no reset to confirm). After a good write, reset or power-cycle when ready. Holding nRESET across `exit` (J-Link
 `r0`) was considered and is not implemented: its behaviour could not be verified, an nRESET pulse
 does not wake an Alif E8 that is in a correctly configured STOP, and a board left in reset until
-`tan reset` or a power cycle is a worse default. Not valid with `--ram` or `--raw`.
+`tan reset` or a power cycle is a worse default. Not valid with `--ram` or `--raw`: tan sends no
+reset command there anyway.
 
 ### `--raw <file>@<addr>`: byte-exact sector restore
 
@@ -374,7 +377,7 @@ not a security boundary. The MRAM window is the SKU's own variant `mram_mb` at t
 document's `soc_flash_base`; a SKU that does not resolve is refused. The envelope's
 `raw.writes[]` carries each blob's absolute `path` (the file hashed and written), `sha256`, address and sector span;
 `raw.resetCommands` is `false` (no reset command is sent, but the core is halted for the
-write). Power-cycle afterwards so the Secure Enclave boots the restored contents.
+write). Power-cycle the board afterwards to start it with the new contents.
 
 ## Two probes, one cloned serial: why `jlink_serial` is not always enough
 
@@ -388,6 +391,19 @@ the real per-silicon discriminator for this case — `tan` reads it back on
 connect, before ever writing MRAM, and refuses when it doesn't match. Set
 both when your bench has more than one probe, or when a shared/cloned serial
 is a possibility; do not rely on `jlink_serial` alone to disambiguate.
+`--probe-usb-path` chooses the probe by its USB port, also when serials are cloned.
+
+What tan says when this check stops a Flow D or `--raw` write:
+
+- **"the connected chip reports the ID ..., but this build is for ..."**: a board answered, but
+  another one. The project is for another board, or the selected probe is wired to another board.
+- **"the board did not answer"**: J-Link printed `Cannot connect to target.` Check the power of the
+  board and the debug cable.
+- **"J-Link could not connect to the probe"**: the USB side. Right after another J-Link session the
+  probe may need a few seconds. A `jlink_serial` that no connected probe has, or several probes and
+  no selection, also give this.
+- **"J-Link reported no chip ID"**: none of these lines. `jlink.idCheck.transcriptPath` in the JSON
+  output names the file with J-Link's output.
 
 `flash_args.expect_dpidr` must be a **full 32-bit SW-DP ID — 8 hex digits**
 (an optional `0x`/`0X` prefix doesn't count towards the 8). `tan` refuses a

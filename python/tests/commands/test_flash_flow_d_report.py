@@ -516,7 +516,9 @@ def test_readback_runs_inside_the_write_session_with_no_exit_between(tmp_path, m
     jl = entry["jlink"]
     assert jl["readbackMode"] == "in-session" and jl["freshReadback"]["state"] == "verified"
     assert jl["verification"] == "readback-verified"  # earned by the FRESH session
-    assert "again in a fresh J-Link session" in entry["message"]
+    assert entry["message"].endswith(
+        "via J-Link (PART_PROFILE); PIN-reset; read back in the write session and again in a fresh "
+        "J-Link session (sha256 match)")  # tan-cli#1712: nothing about J-Link's own copy
     assert jl["reset"] == "pin-reset"
     assert "flash.readback-fresh-unconfirmed" not in _codes(issues)
 
@@ -531,7 +533,8 @@ def test_the_in_session_read_alone_is_insession_readback_not_readback_verified(t
     assert jl["freshReadback"]["state"] == "unreachable"
     note = [i for i in issues if i.code == "flash.readback-fresh-unconfirmed"]
     assert [i.severity for i in note] == ["info"]
-    assert "may be J-Link cache" in data["entries"][0]["message"]
+    message = data["entries"][0]["message"]
+    assert "may be J-Link cache" in message and "with its own copy, not with the chip" in message
 
 
 def test_a_fresh_read_that_differs_after_a_matching_in_session_read_is_a_warning(tmp_path, monkeypatch):
@@ -1055,6 +1058,8 @@ def test_no_reset_with_readback_reads_in_session_and_ends_at_exit(tmp_path, monk
     jl = data["entries"][0]["jlink"]
     assert jl["verification"] == "readback-verified" and jl["reset"] == "not-sent"
     assert jl["freshReadback"]["state"] == "verified"
+    message = data["entries"][0]["message"]
+    assert "own copy" not in message and "; --no-reset: no reset command was sent" in message
 
 
 def test_no_reset_readback_wording_never_says_before_the_reset(tmp_path, monkeypatch):
@@ -1114,4 +1119,9 @@ def test_no_reset_cannot_be_combined_with_ram_or_raw():
     for extra in (["--ram"], ["--raw", "x.bin@0x80010000"]):
         result = CliRunner().invoke(app, ["flash", "--no-reset", *extra, "."])
         assert result.exit_code != 0
-        assert "--no-reset only applies" in (result.output or "") + str(result.exception or "")
+        # The error box wraps the text and draws a frame around it.
+        said = " ".join(re.sub(r"[^\w\s.,;:-]", " ", result.output).split())
+        assert (
+            "--no-reset cannot be used with --raw or --ram: tan sends no reset command there "
+            "anyway") in said
+        assert "Flow D" not in said

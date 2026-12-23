@@ -105,12 +105,36 @@ def test_an_armed_run_reads_the_id_first_and_halts_nothing_there(tmp_path, monke
     saved = _entry(out)["jlink"]["idCheck"]
     assert saved["ended"] is True and "-id-check-" in Path(saved["transcriptPath"]).name
     assert DP in Path(saved["transcriptPath"]).read_text(encoding="utf-8")
+    assert saved["dpidr"] == "0x4C013477"
 
 
-def test_a_wrong_board_is_never_halted(tmp_path, monkeypatch):
-    other = _O(success=True, stdout=DP.replace("0x4C013477", "0x0BE12477") + DONE, returncode=0)
+WRONG_CHIP = (
+    "Nothing was written: the connected chip reports the ID 0x0BE12477, but this build is for "
+    "0x4C013477. Check that the project is for this board; if several boards are connected, choose "
+    "the right one with --probe-usb-path.")
+OTHER = DP.replace("0x4C013477", "0x0BE12477")
+RUNS = (
+    " J-Link may still be running: do not start another flash until no JLinkExe or JLink.exe runs "
+    "on the PC with the probe.")
+
+
+@pytest.mark.parametrize("end, more", [(DONE, ""), ("", RUNS)])
+def test_a_wrong_board_is_never_halted(tmp_path, monkeypatch, end, more):
+    other = _O(success=True, stdout=OTHER + end, returncode=0)
     seen, out = _sessions(tmp_path, monkeypatch, id_check=other, flash_args=ARMED, real_preflight=True)
-    assert _kinds(seen) == ["id"] and "0x0BE12477" in _entry(out)["message"]
+    entry = _entry(out)
+    assert _kinds(seen) == ["id"] and _codes(out[2])[0] == "flash.entry-failed"
+    _says(entry, WRONG_CHIP + more)
+    assert entry["jlink"]["idCheck"]["dpidr"] == "0x0BE12477"
+
+
+def test_an_id_that_was_never_read_is_no_wrong_board(tmp_path, monkeypatch):
+    silent = _O(success=False, stdout="Cannot connect to target.\n" + DONE, returncode=1)
+    seen, out = _sessions(tmp_path, monkeypatch, id_check=silent, flash_args=ARMED, real_preflight=True)
+    assert _kinds(seen) == ["id"]
+    _says(_entry(out), "Nothing was written: the board did not answer, so tan could not read the ID "
+          "of the chip. Check that the board has power and that the debug cable is connected.")
+    assert _entry(out)["jlink"]["idCheck"]["dpidr"] is None
 
 
 @pytest.mark.parametrize("text, rc, value", [
@@ -159,6 +183,14 @@ def test_a_j_link_that_cannot_start_is_not_running(tmp_path, monkeypatch, outcom
     assert _entry(out)["jlink"]["haltBeforeWrite"]["written"] == "nothing"
 
 
+def test_a_j_link_that_cannot_start_the_id_check_names_that_cause(tmp_path, monkeypatch):
+    seen, out = _sessions(tmp_path, monkeypatch, id_check=NO_START, flash_args=ARMED,
+                          real_preflight=True)
+    assert out[0] == 1 and _kinds(seen) == ["id"]
+    _says(_entry(out), f"J-Link did not start ({LIBRARY}), so tan wrote nothing in this run. "
+          "Correct that and run the same command again.")
+
+
 @pytest.mark.parametrize("armed", [False, True])
 @pytest.mark.parametrize("halt, why", [
     (_timed_out(HALTED + "J-Link>exit\n"), "time limit"),
@@ -185,26 +217,24 @@ def test_a_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, arme
 LOST = _O(success=False, stdout=DP, stderr="Connection to host closed.\n", returncode=255)
 
 
-@pytest.mark.parametrize("check, text", [
-    (_timed_out(DP), "The chip ID check did not finish, so tan wrote nothing in this run."),
-    (LOST, "The chip ID check did not finish, so tan wrote nothing in this run."),
-    (_O(success=False, stderr=LOST.stderr, returncode=255), "refusing to write MRAM"),
+@pytest.mark.parametrize("check", [
+    _timed_out(DP), LOST, _O(success=False, stderr=LOST.stderr, returncode=255),
+    _O(success=True, stdout="", returncode=0),
 ])
-def test_an_id_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, check, text):
+def test_an_id_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, check):
     _two_slices(monkeypatch)
     seen, out = _sessions(tmp_path, monkeypatch, id_check=check, flash_args=ARMED,
                           real_preflight=True)
     assert out[0] == 1 and _kinds(seen) == ["id"]
-    message, saved = _entry(out)["message"], _entry(out)["jlink"]["idCheck"]
+    saved = _entry(out)["jlink"]["idCheck"]
     assert saved["ended"] is False
     log = Path(saved["transcriptPath"]).read_text(encoding="utf-8")
     assert "device Cortex-M55\nconnect\nexit\n" in log and check.stderr in log
-    if check.stdout or check.timed_out:
-        assert message.endswith(f"contact Alp Lab support with {saved['transcriptPath']}.")
-        assert "J-Link may still be running. Keep the board switched on" in message
-    assert "hold the core" not in message  # this check halts nothing
-    assert text in message and "J-Link may still be running" in message
-    assert "until no JLinkExe or JLink.exe runs on the PC with the probe" in message
+    # No "hold the core": this check halts nothing.
+    assert _entry(out)["message"] == (
+        "alif_mram_jlink[m55_he]: The chip ID check did not finish, so tan wrote nothing in this "
+        "run. J-Link may still be running. Keep the board "
+        + WAIT.replace("m55_hp", "m55_he").format(saved["transcriptPath"]))
     assert _entry(out, 1)["status"] == "skipped"
 
 
