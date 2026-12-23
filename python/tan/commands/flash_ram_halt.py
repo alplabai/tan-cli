@@ -16,11 +16,10 @@ import contextlib
 from collections.abc import Iterator
 
 from tan.commands import jlink_runner as jr
-from tan.commands.flash_halted_read import HALT_TRIES
 from tan.commands.flash_ram_sessions import (
     CHECKED, HP_CORE, OTHER_BOARD, RamSessions, Refusal, unproven_core,
 )
-from tan.commands.flash_read_session import HALT, NO_HALT
+from tan.commands.flash_read_session import HALT, HALT_TRIES, NO_HALT
 from tan.commands.jlink_process import _Signals
 from tan.core import dhcsr
 from tan.core import jlink_session as js
