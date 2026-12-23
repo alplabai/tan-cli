@@ -32,6 +32,11 @@
 # `labgrid-client show`. A place held with a plain `labgrid-client acquire` has no hold record
 # and can never be adopted. Plain `acquire` refuses any already-acquired place.
 #
+# labgrid refuses a place while one of its resources is missing, for example an unplugged
+# serial adapter. `acquire --allow-unmatched` takes the place without it (tan-cli#1707). The
+# option changes nothing else: a place that somebody holds stays refused, and tan checks the
+# lease, the holder and the debug probe as before.
+#
 # The lease directory is fixed (~/.cache/alplab-leases): tan reads the same path, so an
 # override here would only produce leases tan ignores.
 #
@@ -39,13 +44,18 @@
 # labgrid-client resolved from fixed directories). LG_COORDINATOR must be set for it.
 set -euo pipefail
 
-usage() { echo "usage: $0 hold <place> | acquire [--adopt] <place> | release <place>" >&2; exit 2; }
+usage() { echo "usage: $0 hold <place> | acquire [--adopt | --allow-unmatched] <place> | release <place>" >&2; exit 2; }
 
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 adopt=0
-if [ "$cmd" = acquire ] && [ "${1:-}" = --adopt ]; then
-    adopt=1; shift
+allow_unmatched=0
+if [ "$cmd" = acquire ]; then
+    # One or the other: `--adopt` acquires nothing, so it has no missing resource to allow.
+    case "${1:-}" in
+        --adopt) adopt=1; shift ;;
+        --allow-unmatched) allow_unmatched=1; shift ;;
+    esac
 fi
 [ $# -eq 1 ] || usage
 place="$1"
@@ -109,9 +119,22 @@ prepare_dir() {
 # then name that session's `changed:`; tan's lease check still binds to the holder and that
 # value, and a release/re-acquire by anyone after the write makes the record stale.
 acquire_place() {
-    local show
+    local show errfile missing rc=0
     # Explicit `|| return`: `set -e` does not apply inside a function called from `||`.
-    labgrid-client -p "$place" acquire >&2 || return 1
+    errfile="$(mktemp "${TMPDIR:-/tmp}/tan-lease.XXXXXX")" || return 1
+    if [ "$allow_unmatched" = 1 ]; then
+        labgrid-client -p "$place" acquire --allow-unmatched >&2 2>"$errfile" || rc=$?
+    else
+        labgrid-client -p "$place" acquire >&2 2>"$errfile" || rc=$?
+    fi
+    cat "$errfile" >&2
+    # labgrid names the first missing resource only.
+    missing="$(tr -d '\r' < "$errfile" | sed -n 's/^.*Match \(.*\) has no matching remote resource.*$/\1/p')"
+    rm -f "$errfile"
+    if [ "$rc" != 0 ]; then
+        [ -z "$missing" ] || echo "tan-lease: $place was not leased, because its resource '$missing' is missing. Connect it, or run \`tan-lease.sh acquire --allow-unmatched $place\` to take the place without it." >&2
+        return 1
+    fi
     if ! show="$(show_place)"; then
         labgrid-client -p "$place" release >&2 || true
         return 1

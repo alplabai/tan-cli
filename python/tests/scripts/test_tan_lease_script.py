@@ -61,7 +61,12 @@ show)
     echo "   'params': {'busnum': 3, 'path': '3-4.2'}}$eol"
     ;;
 acquire)
+    echo "$*" >> "$state/acquire_argv"
     if [ "$h" != None ]; then echo "place $2 is already acquired by $h" >&2; exit 1; fi
+    if [ -e "$state/unmatched" ] && [ "${4:-}" != --allow-unmatched ]; then
+        echo "labgrid-client: error: Match $(cat "$state/unmatched") has no matching remote resource" >&2
+        exit 1
+    fi
     echo "$FAKE_LG_ME" > "$state/holder"
     echo "2026-12-20 13:40:26.700000" > "$state/changed"
     ;;
@@ -158,6 +163,73 @@ def test_plain_acquire_still_refuses_a_place_this_user_holds(tmp_path):
     assert proc.returncode != 0
     assert bench.calls() == ["acquire"]
     assert not bench.lease.exists()
+
+
+CONSOLE = f"lab-host/{PLACE}/NetworkSerialPort/console"
+
+
+@pytest.mark.parametrize("cmd", ["acquire", "hold"])
+def test_a_missing_resource_is_refused_and_named_with_the_option(tmp_path, cmd):
+    """tan-cli#1707: labgrid's refusal stays the default."""
+    bench = Bench(tmp_path, unmatched=CONSOLE)
+    proc = bench.run(cmd, PLACE)
+    _refused(bench, proc, f"'{CONSOLE}'", f"acquire --allow-unmatched {PLACE}")
+    assert "has no matching remote resource" in proc.stderr  # labgrid's own words stay
+    assert proc.stdout == ""
+    assert bench.calls() == ["acquire"] and not bench.hold_record.exists()
+
+
+def test_allow_unmatched_leases_a_place_with_a_missing_resource(tmp_path):
+    bench = Bench(tmp_path, unmatched=CONSOLE)
+    proc = bench.run("acquire", "--allow-unmatched", PLACE)
+    nonce = _exported(proc, "TAN_LEASE_NONCE")
+    argv = (bench.state / "acquire_argv").read_text(encoding="utf-8")
+    assert argv == f"-p {PLACE} acquire --allow-unmatched\n"
+    text = bench.lease.read_text(encoding="utf-8")
+    assert text == f"place={PLACE}\nnonce={nonce}\nchanged={NEW_AT}\n"
+
+
+def test_plain_acquire_never_passes_the_option(tmp_path):
+    bench = Bench(tmp_path)
+    _exported(bench.run("acquire", PLACE), "TAN_LEASE_NONCE")
+    argv = (bench.state / "acquire_argv").read_text(encoding="utf-8")
+    assert argv == f"-p {PLACE} acquire\n"
+
+
+@pytest.mark.parametrize("holder", [ME, f"{HOST}/someone-else"], ids=["this-user", "other-user"])
+def test_allow_unmatched_still_refuses_a_held_place(tmp_path, holder):
+    bench = Bench(tmp_path, holder, unmatched=CONSOLE)
+    proc = bench.run("acquire", "--allow-unmatched", PLACE)
+    assert proc.returncode != 0 and "already acquired" in proc.stderr
+    assert "--allow-unmatched" not in proc.stderr  # the option is no way around a holder
+    assert bench.calls() == ["acquire"] and bench.holder() == holder
+    assert not bench.lease.exists()
+
+
+def test_allow_unmatched_still_refuses_an_existing_lease(tmp_path):
+    bench = Bench(tmp_path)
+    bench.lease.parent.mkdir(parents=True)
+    bench.lease.write_text("place=x\nnonce=other\nchanged=y\n", encoding="utf-8")
+    proc = bench.run("acquire", "--allow-unmatched", PLACE)
+    assert proc.returncode == 1 and "exists" in proc.stderr
+    assert bench.calls() == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("hold", "--allow-unmatched", PLACE),
+        ("release", "--allow-unmatched", PLACE),
+        ("acquire", "--adopt", "--allow-unmatched", PLACE),
+        ("acquire", "--allow-unmatched", "--adopt", PLACE),
+        ("acquire", "--allow-unmatched"),
+    ],
+)
+def test_allow_unmatched_belongs_to_a_fresh_acquire_only(tmp_path, args):
+    bench = Bench(tmp_path)
+    proc = bench.run(*args)
+    assert proc.returncode == 2
+    assert bench.calls() == []
 
 
 def test_hold_writes_a_private_record(tmp_path):

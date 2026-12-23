@@ -212,6 +212,18 @@ scripts/bench/tan-lease.sh release <place>   # releases the hold and the place
 `labgrid-client acquire` has no hold record and can never be adopted: release it and
 use `hold` (or plain `acquire`) instead. The adopted lease records `adopted=1`.
 
+labgrid refuses a place while one of its resources is missing, for example when the
+serial adapter is unplugged. The script then names the resource. To take the place
+without it, use `acquire --allow-unmatched` (tan-cli#1707):
+
+```sh
+eval "$(scripts/bench/tan-lease.sh acquire --allow-unmatched <place>)"
+```
+
+A place that somebody already holds stays refused, and tan checks the lease, the
+holder and the probe as before. Without the place's `swd` resource, tan still refuses.
+`hold` and `acquire --adopt` do not take the option.
+
 A session that died without `release` leaves its records behind, and `hold`/`acquire`
 then refuse with `... exists`. After checking with `labgrid-client -p <place> show` that
 no live session of yours still uses the place, clear it by hand:
