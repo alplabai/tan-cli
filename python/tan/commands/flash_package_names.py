@@ -16,8 +16,9 @@ from tan.core.flash_plan import FlashPlanError, fa_str, fa_str_checked
 
 
 def supplied(flash_args: Any, report: dict[str, Any]) -> bool:
-    """The manifest supplies the package; tan did not sign it and will not."""
-    return not _signed(report) and any(
+    """The manifest supplies the package; tan did not sign it and will not. The block `atoc` is
+    there when tan signed, also when the map of the signing tool lists no entry."""
+    return "atoc" not in report and any(
         fa_str(flash_args, key) is not None for key in ("atoc", "atoc_map", "atoc_address"))
 
 

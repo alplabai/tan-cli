@@ -66,4 +66,6 @@ def test_a_package_that_tan_signs_has_the_names_that_tan_gives():
     assert names({}, {}, "m55_he", ("m55_hp",), True) == ("DEVICE", "m55_he", "m55_hp")
     signed = {"atoc": {"entries": [{"name": "DEVICE"}, {"name": "x"}]}}
     assert names({"atoc": "scratch.bin"}, signed, "m55_he", (), True) == ("DEVICE", "x")
+    unlisted = {"atoc": {"entries": []}}  # signed by tan, but the map file lists nothing
+    assert names({"atoc": "scratch.bin"}, unlisted, "m55_he", (), False) == ("m55_he",)
     assert names({"atoc_map": "map.txt"}, {}, "m55_he", (), True) is None
