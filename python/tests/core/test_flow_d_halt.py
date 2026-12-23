@@ -40,7 +40,7 @@ def test_a_halted_core_is_accepted_whatever_the_reset_does():
         verdict = _judge(HALTED + LOADED + RESET + tail + DONE, success=True)
         assert verdict.problem is None and not verdict.halt_failed and verdict.reset == "sent"
         assert verdict.facts == {
-            "halted": True, "dhcsr": "0x00130003",
+            "halted": True, "dhcsr": "0x00130003", "newDataChecks": {"passed": 1, "expected": 1},
             "resetSkipped": {"loadbins": 1, "confirmed": 1, "state": "proven"}}
 
 
@@ -124,7 +124,7 @@ def test_the_board_s_good_write_sessions_are_good(version):
     verdict = _judge(text, "TAN_JLINK_STARTS=1\n", success=True, returncode=0)
     assert verdict.problem is None and verdict.reset == "sent" and not verdict.may_run
     assert verdict.facts == {
-        "halted": True, "dhcsr": "0x00130003",
+        "halted": True, "dhcsr": "0x00130003", "newDataChecks": {"passed": 1, "expected": 1},
         "resetSkipped": {"loadbins": 1, "confirmed": 1, "state": "proven"}}
 
 
@@ -192,9 +192,20 @@ def test_the_failure_lines():
 
 
 def test_a_missing_skipped_reset_line_is_recorded_and_is_no_failure():
-    verdict = _judge(HALTED + "J-Link>loadbin atoc.bin 0x8057F5B0, noreset\nO.K.\n" + DONE, success=True)
+    text = HALTED + "J-Link>loadbin atoc.bin 0x8057F5B0, noreset\nO.K.\nVerify successful.\n" + DONE
+    verdict = _judge(text, success=True)
     assert verdict.problem is None
     assert verdict.facts["resetSkipped"] == {"loadbins": 1, "confirmed": 0, "state": "not proven"}
+
+
+@pytest.mark.parametrize("answer", [
+    "Verify failed @ address 0x8057F5B0.\nExpected 5A read 00\nERROR: Verify failed.\n", ""])
+def test_exit_0_without_a_good_check_of_the_new_data_is_a_problem(answer):
+    verdict = _judge(
+        HALTED + "Verify successful.\n" + LOADED.replace("Verify successful.\n", answer) + DONE,
+        success=True, returncode=0)
+    assert verdict.problem == "J-Link confirmed only 0 of 1 new files after the write"
+    assert verdict.facts["written"] == "unknown" and not verdict.may_run
 
 
 def test_whether_the_reset_was_sent():

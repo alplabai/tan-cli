@@ -173,10 +173,14 @@ def data_unknown(may_run: bool, core: str, transcript: str | None) -> str:
         f"answers, run the same command again. {_support(transcript)}")
 
 
+#: Never "the write was good": only a compare with the chip shows that.
+NOT_CHECKED = "J-Link reported a good write; tan could not check the chip"
+
+
 def _unfinished(check: str) -> str:
     """A check after a good write whose J-Link may still run."""
     return (
-        f"The write was good; only the {check} did not finish. J-Link may still be running: do "
+        f"{NOT_CHECKED}, because the {check} did not finish. J-Link may still be running: do "
         f"not start another flash until {NO_JLINK_RUNS}.")
 
 
@@ -211,18 +215,18 @@ def new_session_differs(differ: Sequence[str], no_reset: bool) -> str:
 def new_session_unreadable(read_before: bool) -> str:
     """`read_before`: `--readback` read the data in the write session."""
     known = (
-        "only the read-back in the write session counts" if read_before else
-        "tan did not compare the chip with the new data")
+        " The read-back in the write session was good, but J-Link may have read its own copy "
+        "there." if read_before else "")
     return (
-        f"A new J-Link session could not read the board, so {known}. The write was good; do not "
-        "flash again because of this. A program that sleeps can cause it.")
+        f"{NOT_CHECKED}, because a new J-Link session could not read it.{known} A program that "
+        "sleeps can cause this; it is no reason to flash again.")
 
 
 # ── the data beside the new program ─────────────────────────────────────────
 
 
 def _nothing(what: str) -> str:
-    return f"{what}, so tan wrote nothing in this run."
+    return f"{what}, so {FLOW_D.wrote_nothing}."
 
 
 def store_unusable(why: str) -> str:
@@ -232,9 +236,12 @@ def store_unusable(why: str) -> str:
         "locks can cause it.")
 
 
-def probe_busy() -> str:
-    return _nothing("Another tan is flashing with the same J-Link probe") + (
-        " Wait until it has ended and run the same command again.")
+def probe_busy(unnamed: bool = False) -> str:
+    """`unnamed`: the other run does not know its probe, so it can be the same one."""
+    which = (
+        "Another tan is flashing without a name for its J-Link probe, which can be this one"
+        if unnamed else "Another tan is flashing with the same J-Link probe")
+    return _nothing(which) + " Wait until it has ended and run the same command again."
 
 
 def backup_damaged(folder: str, why: str) -> str:
@@ -245,11 +252,18 @@ def backup_damaged(folder: str, why: str) -> str:
 
 
 def jlink_still_running(folder: str, seen: bool) -> str:
-    what = "a J-Link still runs on this PC" if seen else "tan cannot list the programs of this PC"
-    return _nothing(f"An earlier flash did not end properly, and {what}") + (
-        " It may still be writing: keep the board switched on and do not reset it. When "
-        f"{NO_JLINK_RUNS}, run the same command again. The data from before that flash is in "
-        f"{folder}.")
+    if seen:
+        return _nothing(
+            "An earlier flash did not end properly, and a J-Link still runs on this PC") + (
+            " It may still be writing: keep the board switched on and do not reset it. When "
+            f"{NO_JLINK_RUNS}, run the same command again. The data from before that flash is in "
+            f"{folder}.")
+    return _nothing(
+        "An earlier flash did not end properly, and tan cannot list the programs of this PC") + (
+        " A J-Link may still be writing: keep the board switched on and do not reset it. Look "
+        f"yourself whether a J-Link runs. When {NO_JLINK_RUNS}, move the folder {folder} to "
+        "another place and run the same command again. Keep that folder: it has the data from "
+        "before that flash.")
 
 
 def sector_unread(addresses: Sequence[str]) -> str:
@@ -264,9 +278,29 @@ def old_data_changed(transcript: str | None) -> str:
     return _nothing(
         "The data beside the new program did not stay the same between tan's read and the write, "
         "two times") + (
-        " Another program on the chip, for example Linux on the Cortex-A32 cores, may be writing "
-        "there. Stop it and run the same command again. If it fails again, contact Alp Lab "
-        f"support with {transcript or 'the output of this run'}.")
+        " A program on the module is probably writing there: the one that is on the board now, "
+        "which runs between the J-Link sessions, or Linux on the Cortex-A32 cores. Stop Linux, or "
+        "stop the program on the board by starting a small program in RAM with `tan flash --ram`, "
+        "and then run the same command again at once. If it fails again, contact Alp Lab support "
+        f"with {transcript or 'the output of this run'}.")
+
+
+def old_data_unchecked(error: str, transcript: str | None) -> str:
+    """The check of the old data failed, but not because the data differs."""
+    said = f"J-Link: {error}" if error else "J-Link gave no answer"
+    return _nothing(f"J-Link could not check the data beside the new program ({said})") + (
+        " Run the same command again. If it fails again, contact Alp Lab support with "
+        f"{transcript or 'the output of this run'}.")
+
+
+def old_data_erased(count: int, first: str, folder: str) -> str:
+    """tan read the old data two times, and J-Link said between them that it wrote nothing."""
+    return (
+        f"{count} bytes of the data beside the new program became 0xFF after tan had read them, "
+        f"the first at {first}. J-Link may have started a write that its output does not show, so "
+        "tan stopped, and the board may hold an incomplete program. The data from before is in "
+        f"{folder}. Keep the board switched on, do not reset it, do not flash it again, and "
+        "contact Alp Lab support with that folder.")
 
 
 def cannot_prepare(why: str) -> str:
@@ -276,9 +310,11 @@ def cannot_prepare(why: str) -> str:
 
 def neighbours_erased(count: int, first: str, folder: str | None) -> str:
     return (
-        f"The write erased {count} bytes beside the new program, the first at {first}. The old "
-        f"data is in {folder or 'no backup'}. Keep the board switched on, do not reset it, do not "
-        "flash it again, and contact Alp Lab support with that folder.")
+        f"After the write, {count} bytes beside the new program are 0xFF, the first at {first}. "
+        "J-Link may have erased them, or a program on the chip formats its own storage there. The "
+        f"old data is in {folder or 'no backup'}. If your program does not do that, keep the board "
+        "switched on, do not reset it, do not flash it again, and contact Alp Lab support with "
+        "that folder.")
 
 
 def neighbours_changed(count: int, first: str) -> str:
@@ -288,12 +324,29 @@ def neighbours_changed(count: int, first: str) -> str:
         "change its own data; if nothing should have written there, check that data.")
 
 
-def backup_open(count: int, folder: str) -> str:
-    many, last = ("An earlier flash", "that flash") if count == 1 else (
-        f"{count} earlier flashes", "the last one")
+def neighbours_changed_failed(count: int, first: str, folder: str | None) -> str:
     return (
-        f"{many} with this probe ended without a good check of the board. The data from before "
-        f"{last} is in {folder}.")
+        f"After the failed write, {count} bytes beside the new program have other values than "
+        f"before, the first at {first}. The data from before is in {folder or 'no backup'}. A "
+        "program that runs on the chip can change its own data. If nothing should have written "
+        "there, contact Alp Lab support with that folder before you flash the board again.")
+
+
+def backup_open(count: int, folder: str) -> str:
+    """`folder`: the oldest record that has data."""
+    many, which = ("An earlier flash", "that flash") if count == 1 else (
+        f"{count} earlier flashes", "the oldest of them")
+    return (
+        f"{many} ended without a good check of the board, so data beside the programs on the "
+        f"board may already be erased. The data from before {which} is in {folder}. If you miss "
+        "data on the board, contact Alp Lab support with that folder.")
+
+
+def sector_size_unmeasured() -> str:
+    return (
+        "tan keeps the data beside the new program by writing whole 16 KiB sectors. This sector "
+        "size was measured only on the Alif Ensemble E8. On this chip, J-Link may erase more, and "
+        "then data beside the new program is lost.")
 
 
 def unchecked_write() -> str:
@@ -314,8 +367,9 @@ def not_started(entry_id: str, after: str, why: str) -> str:
     head = f"{entry_id}: not started, nothing was written for it, because "
     if why == STOP_CHECK:
         return (
-            f"{head}J-Link may still be running after the check of {after}. The write of {after} "
-            f"was good. When {NO_JLINK_RUNS}, flash only the entries that were not started.")
+            f"{head}J-Link may still be running after the check of {after}. J-Link reported a "
+            f"good write for {after}. When {NO_JLINK_RUNS}, flash only the entries that were not "
+            "started.")
     what = {
         STOP_INCOMPLETE: "the board may hold an incomplete program after",
         STOP_NO_HALT: "the core was not proven to halt for",

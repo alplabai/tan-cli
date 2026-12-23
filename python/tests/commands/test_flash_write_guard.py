@@ -482,11 +482,12 @@ def test_after_a_failed_write_with_all_the_data_the_next_entry_runs(tmp_path, mo
 
 CHECK_ONLY = (
     "m55_hp: not started, nothing was written for it, because J-Link may still be running after "
-    "the check of m55_he. The write of m55_he was good. When no JLinkExe or JLink.exe runs on the "
-    "PC with the probe, flash only the entries that were not started.")
+    "the check of m55_he. J-Link reported a good write for m55_he. When no JLinkExe or JLink.exe "
+    "runs on the PC with the probe, flash only the entries that were not started.")
 GOOD_BUT = (
-    "The write was good; only the {} did not finish. J-Link may still be running: do not start "
-    "another flash until no JLinkExe or JLink.exe runs on the PC with the probe.")
+    "J-Link reported a good write; tan could not check the chip, because the {} did not finish. "
+    "J-Link may still be running: do not start another flash until no JLinkExe or JLink.exe runs "
+    "on the PC with the probe.")
 RESET_BIT = "E000EDF0 = 03050001\n"  # would confirm the reset
 
 
@@ -517,9 +518,7 @@ def test_an_unfinished_read_back_after_a_good_write(tmp_path, monkeypatch, read)
     seen, out = _sessions(tmp_path, monkeypatch, read=read, probe_kwargs={"readback": True})
     assert out[0] == 1 and _kinds(seen) == ["halt", "write", "read"]
     assert _entry(out)["message"] == (
-        "alif_mram_jlink[m55_he]: The write was good; only the read-back did not finish. J-Link "
-        "may still be running: do not start another flash until no JLinkExe or JLink.exe runs on "
-        "the PC with the probe.")
+        "alif_mram_jlink[m55_he]: " + GOOD_BUT.format("read-back"))
     assert "flash.readback-failed" in _codes(out[2]) and "failedWrite" not in _entry(out)["jlink"]
     assert _entry(out, 1)["message"] == CHECK_ONLY
 
@@ -573,16 +572,18 @@ def test_other_data_only_in_the_new_session_stops_the_run(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("readback, known", [
-    (True, "only the read-back in the write session counts"),
-    (False, "tan did not compare the chip with the new data"),
+    (True, " The read-back in the write session was good, but J-Link may have read its own copy "
+           "there."),
+    (False, ""),
 ])
 def test_a_new_session_that_cannot_read_keeps_the_write_good(tmp_path, monkeypatch, readback, known):
     _jlink, out = _run(tmp_path, monkeypatch, {"fresh_rc": 1}, readback=readback)
     fresh = _entry(out)["jlink"]["freshReadback"]
     assert out[0] == 0 and fresh["state"] == "unreachable" and fresh["reason"]
     assert _fresh(out) == [(
-        "info", f"m55_hp: A new J-Link session could not read the board, so {known}. The write "
-        "was good; do not flash again because of this. A program that sleeps can cause it.")]
+        "info", "m55_hp: J-Link reported a good write; tan could not check the chip, because a new "
+        f"J-Link session could not read it.{known} A program that sleeps can cause this; it is no "
+        "reason to flash again.")]
 
 
 def test_a_new_session_without_an_end_says_only_that(tmp_path, monkeypatch):

@@ -257,12 +257,14 @@ def test_the_second_failed_check_stops_the_run(tmp_path, monkeypatch):
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.kinds == ["read", "write"] * 2
     assert _codes(out) == ["flash.old-data-changed"]
-    assert "wrote nothing in this run" in _message(out) and "two times" in _message(out)
+    assert "wrote nothing for this entry" in _message(out) and "two times" in _message(out)
+    assert "tan flash --ram" in _message(out) and "Stop Linux" in _message(out)
     assert "incomplete program" not in _message(out)
     board = Board()
     board.poke(ATOC_SECTOR + 0x10, b"\x83")
     assert fake.board.read(ATOC_SECTOR, SECTOR) == board.read(ATOC_SECTOR, SECTOR)
-    assert not any(r.jlink_may_run or r.state == "open" for r in _records())
+    # The second record stays open: nobody has looked at the board after the last check.
+    assert [(r.state, r.jlink_may_run) for r in _records()] == [("done", False), ("open", False)]
 
 
 def test_a_sector_that_cannot_be_read_completely_is_never_guessed(tmp_path, monkeypatch):
@@ -334,7 +336,7 @@ def test_erased_neighbours_and_a_wrong_image_are_failures(tmp_path, monkeypatch,
     assert record.state == "open" and record.jlink_may_run is False
     assert "do not reset it" in _message(out)
     if data[0] == 0xFF:
-        assert "erased 16 bytes" in _message(out) and str(record.path) in _message(out)
+        assert "16 bytes beside" in _message(out) and str(record.path) in _message(out)
 
 
 def test_a_sleeping_program_leaves_the_record_open_and_is_no_failure(tmp_path, monkeypatch):
@@ -352,7 +354,7 @@ def test_a_sleeping_program_leaves_the_record_open_and_is_no_failure(tmp_path, m
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 0 and _codes(out) == ["flash.backup-open"]
     said = _issue(out, "flash.backup-open")
-    assert said.severity == "info" and str(record.path) in said.message
+    assert said.severity == "warning" and str(record.path) in said.message
     assert [r.state for r in _records()] == ["open", "done"]
 
 

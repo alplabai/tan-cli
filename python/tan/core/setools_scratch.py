@@ -36,6 +36,7 @@ copied instead.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -43,6 +44,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 
+from tan.core.dir_removal import is_link
 from tan.core.flash_plan import FlashPlanError
 
 #: Top-level directories that are symlinked, not copied: read-only to the sign
@@ -204,11 +206,26 @@ def make_scratch(setools_dir: str, parent: str | None = None) -> str:
     return root
 
 
-def cleanup_scratch(path: str | None) -> bool:
+def _remove_entry(path: str) -> None:
+    if os.path.isdir(path) and not is_link(path):
+        shutil.rmtree(path, ignore_errors=True)
+        return
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
+def cleanup_scratch(path: str | None, keep_package: bool = False) -> bool:
     """Remove a scratch overlay made by [`make_scratch`] -- ONLY the overlay:
-    symlinks are unlinked, never followed. `True` when nothing is left."""
+    symlinks are unlinked, never followed. `True` when nothing is left. `keep_package`: leave
+    `build/`, which has the signed package, and still remove the signing keys."""
     if not path:
         return True
+    if keep_package:
+        with contextlib.suppress(OSError):
+            for name in os.listdir(path):
+                if name != "build":
+                    _remove_entry(os.path.join(path, name))
+        return False
     shutil.rmtree(path, ignore_errors=True)
     return not os.path.exists(path)
 

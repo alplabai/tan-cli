@@ -229,9 +229,9 @@ from tan.core.jlink_binary import (
 )
 from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
 from tan.core.flow_d_messages import (
-    CHECK_THE_CHIP, FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET_UNUSED, RESET_NOT_SEEN,
-    STOP_CHECK, STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, no_reset_note,
-    readback_unfinished, write_differs, wrong_chip,
+    FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET_UNUSED, RESET_NOT_SEEN, STOP_CHECK,
+    STOP_INCOMPLETE, STOP_JLINK, boot_check_unfinished, no_reset_note, readback_unfinished,
+    write_differs, wrong_chip,
 )
 from tan.core.flow_d_uptime import (
     UptimeProbe,
@@ -2216,6 +2216,7 @@ class _Context:
     skip_missing_tools: bool
     force_confirm: bool
     capture: bool
+    silicon: str | None = None  #: `hw_info.silicon` of the manifest
     #: The west-capable workspace venv's bin dir, when one resolves
     #: (tan-cli#289/#59). `None` on CI, an activated venv, or the contract
     #: harness -- every spawn/gate below then behaves exactly as before.
@@ -2845,7 +2846,7 @@ def _resolve_flow_d_atoc_via_setools(
         # Registered BEFORE app-gen-toc runs (an interrupt mid-sign must not leak it).
         block["scratch"] = path
         if stack is not None:
-            _register_scratch(stack, report if report is not None else {}, path)
+            _register_scratch(stack, report if report is not None else {}, path, ctx)
 
     signed = sign_slot0(
         setools.path, app_gen_toc, shape.artefact, entry_id, shape.app_address,
@@ -2929,13 +2930,15 @@ def _flash_entry(
 
 
 def _register_scratch(
-    stack: contextlib.ExitStack, report: dict[str, Any], scratch_dir: str
+    stack: contextlib.ExitStack, report: dict[str, Any], scratch_dir: str, ctx: _Context
 ) -> None:
-    """Tie `scratch_dir`'s removal to `stack` and record the outcome in the
-    envelope's `setools` block when it happens."""
+    """Tie `scratch_dir`'s removal to `stack` and record the outcome in the envelope's `setools`
+    block when it happens. While J-Link may still run, the signed package stays (tan-cli#1712)."""
 
     def _remove() -> None:
-        removed = cleanup_scratch(scratch_dir)
+        from tan.commands.flash_sector_guard import jlink_may_run
+
+        removed = cleanup_scratch(scratch_dir, keep_package=jlink_may_run(ctx))
         block = report.get("setools")
         if isinstance(block, dict):
             block["scratchRemoved"] = removed
@@ -3483,7 +3486,8 @@ def _flash_entry_body(
                 from tan.commands import flash_sector_guard, flash_write_guard as write_guard
 
                 sector_guard = flash_sector_guard.open_guard(
-                    ctx, entry_id, probe_guard, jlink_exe, report, scratch_stack, 2 + len(extras))
+                    ctx, entry_id, probe_guard, jlink_exe, report, scratch_stack, 2 + len(extras),
+                    fa_str(flash_args, "jlink_flash_device"))
                 refusal = write_guard.check_id(
                     preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report,
                     FLOW_D_WORDING, head=f"{method}[{entry_id}]: ")
@@ -3825,8 +3829,6 @@ def _flash_entry_body(
                     "; read back in the write session and again in a fresh J-Link session (sha256 match)"
                     if inline is not None else "; read back in a fresh J-Link session (sha256 match)"
                 )
-            else:
-                ok_message += CHECK_THE_CHIP
         sections: tuple[str, ...] = ()
         if guard.guarded:
             ok_message, unguarded, sections = guarded_success(
@@ -4261,7 +4263,7 @@ def _sector_refusal(entry: _Entry) -> Issue | None:
 def _add_sector_notes(entry: _Entry, text_lines: list[str], issues: list[Issue]) -> None:
     from tan.commands.flash_sector_guard import notes
 
-    for note in notes(entry):
+    for note in notes(entry, issues):
         text_lines.append(note.message)
         issues.append(note)
 
@@ -4270,13 +4272,11 @@ def _verifies_passed(outcome: _Outcome, plan: FlashPlan) -> dict[str, int]:
     """tan-cli#1458 review: how far a failed combined session came, from J-Link's own
     "Verify successful." lines, without the checks of the old data. What the board holds comes
     from the read-back after it (tan-cli#1712)."""
-    from tan.core.flow_d_sectors import judge_prechecks
+    from tan.core.flow_d_sectors import judge_prechecks, new_data_checks
 
     script = plan.jlink_script or ""
     checks = judge_prechecks(script, f"{outcome.stdout}\n{outcome.stderr}")
-    wanted = sum(1 for l in script.splitlines() if l.startswith("verifybin "))
-    return {
-        "passed": checks.rest.count("Verify successful."), "expected": wanted - checks.expected}
+    return dict(zip(("passed", "expected"), new_data_checks(script, checks)))
 
 
 def _flow_d_readback_unreachable(
@@ -4833,7 +4833,7 @@ def _run(
     # `venv_bin_dir`/`west_workspace_dir` too -- not recomputed here.
 
     ctx = _Context(
-        sku=manifest.sku,
+        sku=manifest.sku, silicon=manifest.silicon,
         build_root=build_root,
         sdk_root=sdk_root_abs,
         dry_run=dry_run,
@@ -5641,8 +5641,8 @@ def flash(
         "(alif_mram_jlink) write reads inside the write session and again in a new J-Link "
         "session. The write's own `verifybin` compares with J-Link's flash cache, not with the "
         "chip (`cache-verified`); a match in the new session is `readback-verified`. Other data "
-        "in the write session fails the entry (flash.readback-mismatch); other data that only "
-        "the new session reads is a warning (flash.readback-fresh-unconfirmed). --raw reads only "
+        "in either session fails the entry (flash.readback-mismatch). Without this option, a Flow "
+        "D write still compares in the new session. --raw reads only "
         "in a new session, and other data there fails the entry. Goes through the same "
         "probe-selection guard as the write. Weaker than reading after a cold power cycle.",
     ),

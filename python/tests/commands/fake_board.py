@@ -35,6 +35,21 @@ def parse(script):
     return out
 
 
+def with_new_checks(script, text):
+    """The output of a good write with the answers to the `verifybin` lines after its `loadbin`."""
+    lines = script.splitlines()
+    first = next((i for i, line in enumerate(lines) if line.startswith("loadbin ")), len(lines))
+    new = [line for line in lines[first:] if line.startswith("verifybin ")]
+    if not new or any(f"J-Link>{line}\n" in text for line in new):
+        return text
+    word = _last_word(re.split("J-Link>loadbin|Downloading file", text)[0])
+    end = re.compile(r"J-Link>(RSetType|exit)|\n?Script processing").search(
+        text, word.end() if word else 0)
+    at = end.start() if end else len(text)
+    said = "".join(f"J-Link>{line}\nVerify successful.\n" for line in new)
+    return text[:at] + said + text[at:]
+
+
 class Board:
     def __init__(self):
         self.sectors: dict[int, bytearray] = {}
@@ -105,7 +120,8 @@ class Board:
         checks = "".join(
             f"J-Link>{line}\nVerify successful.\n"
             for line in lines[:first] if line.startswith("verifybin "))
-        return text[: word.end()] + checks + text[word.end() :] if word else text
+        text = text[: word.end()] + checks + text[word.end() :] if word else text
+        return with_new_checks(script, text) if success and word else text
 
     def run(self, script, *, stop_at=None):
         """`(output, exit status)` of J-Link with `-ExitOnError 1`. `stop_at(line)` makes it
@@ -142,7 +158,9 @@ class Board:
             self.load(address, data)
             out.append("'loadbin': Skipping reset & halt of MCU before download.\nO.K.\n")
         elif not bases & touched and self.read(address, len(data)) != data:
-            out.append("Verify failed.\n")
+            out.append(
+                f"Verify failed @ address 0x{address:08X}.\nExpected 0E read 0F\n"
+                "ERROR: Verify failed.\n")
             return False
         else:
             out.append("Verify successful.\n")

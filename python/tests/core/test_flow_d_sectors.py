@@ -2,6 +2,8 @@
 """tan-cli#1712: the script lines that keep the data beside an image, and J-Link's answers."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tan.core.flow_d_halt import halt_proof, judge
@@ -23,6 +25,8 @@ HEAD = "J-Link>h\nJ-Link>mem32 0xE000EDF0, 0x1\nE000EDF0 = 00130003 \n"
 END = "J-Link>exit\n\nScript processing completed.\n"
 STOP = "\nScript processing completed.\n"
 LOAD = "J-Link>loadbin /t/new-a.bin 0x80010000, noreset\nDownloading file [/t/new-a.bin]...\nO.K.\n"
+FAILED = "Verify failed @ address 0x80010010.\nExpected 0E read 0F\nERROR: Verify failed.\n"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
 def _check(n, answer="Verify successful.\n"):
@@ -97,9 +101,41 @@ def _judge(transcript, success):
 
 
 def test_a_failed_check_says_that_nothing_was_written():
-    verdict = _judge(HEAD + _check(0) + _check(1, "Verify failed.\n") + STOP, False)
+    verdict = _judge(HEAD + _check(0) + _check(1, FAILED) + STOP, False)
     assert verdict.facts["written"] == "nothing" and verdict.old_data_changed
+    assert verdict.check_error is None
     assert verdict.facts["oldDataChecks"] == {"passed": 1, "expected": 2}
+
+
+@pytest.mark.parametrize("version, address", [("v974", 0x80310000), ("v1016", 0x80308000)])
+def test_the_recorded_failed_checks(version, address):
+    text = (FIXTURES / f"jlink_verify_old_failed_m55_he_{version}.txt").read_text(encoding="utf-8")
+    script = whole_sector_script(SCRIPT, SWAPS, [(address, f"/other/folder/{version}-c2-old.bin")])
+    verdict = judge(script, text, "TAN_JLINK_STARTS=1\n", False, returncode=1)
+    assert verdict.old_data_changed and verdict.facts["written"] == "nothing"
+    assert verdict.facts["oldDataChecks"] == {"passed": 0, "expected": 1} and not verdict.may_run
+
+
+@pytest.mark.parametrize("answer, error", [
+    ("Loading binary file /t/old-p.bin\nCould not read memory.\n", "Could not read memory."),
+    ("Loading binary file /t/old-p.bin\nReading 16384 bytes data from target memory\n", "")])
+def test_a_check_that_fails_for_another_reason_is_no_changed_data(answer, error):
+    verdict = _judge(HEAD + _check(0) + _check(1, answer) + STOP, False)
+    assert not verdict.old_data_changed and verdict.check_error == error
+    assert verdict.facts["written"] == "nothing"
+
+
+@pytest.mark.parametrize("echo, counts", [
+    ('verifybin "C:\\Users\\M\ufffdller\\tan-sectors-x\\old-a.bin" 0x80010000', True),
+    ("VerifyBin D:/a b/old-a.bin   0x80010000\r", True),
+    ("verifybin /t/old-p.bin 0x80010000", False),  # another file
+    ("verifybin /t/old-a.bin 0x80014000", False),  # another sector
+    ("loadfile /t/old-a.bin 0x80010000", False),
+])
+def test_the_echo_is_matched_without_the_folder(echo, counts):
+    text = HEAD + f"J-Link>{echo}\nVerify successful.\n" + LOAD
+    checks = judge_prechecks(whole_sector_script(SCRIPT, SWAPS, OLD), text)
+    assert (checks.passed, checks.failed) == (int(counts), 0)
 
 
 def test_a_failed_check_without_the_end_of_jlink_proves_nothing():
@@ -108,7 +144,8 @@ def test_a_failed_check_without_the_end_of_jlink_proves_nothing():
 
 
 def test_a_write_without_every_check_is_a_problem():
-    good = _judge(HEAD + _check(0) + _check(1) + LOAD + END, True)
+    new = "Verify successful.\n" * 2
+    good = _judge(HEAD + _check(0) + _check(1) + LOAD + new + END, True)
     assert good.problem is None and not good.unchecked_write
-    bad = _judge(HEAD + _check(0) + LOAD + END, True)
+    bad = _judge(HEAD + _check(0) + LOAD + new + END, True)
     assert "only 1 of 2 old sectors" in bad.problem and bad.unchecked_write

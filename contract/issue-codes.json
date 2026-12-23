@@ -2204,7 +2204,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1321. EMISSION CONDITION: `tan flash --readback` on a Flow D (alif_mram_jlink) write whose J-Link read-back (savebin of every written region, taken inside the write session after a halt and before the reset) hashed differently from the source file (sha256). Since tan-cli#1712 also, with or without --readback, when the new J-Link session after a good write read other image data, or when bytes beside the images look erased (jlink.freshReadback.beside.erased; the old data is then in the folder jlink.backup.path, and the message says not to flash again). The write's own verifybin passed against J-Link's flash cache, so (the read-back runs before the post-write reset and reached the chip) the board may hold an incomplete program: keep it switched on, do not reset it, and flash again. Deliberately an error and distinct from flash.entry-failed: the write itself reported success, so this is the only channel that says the board was left in a suspect state. The read-back goes through the same probe-selection guard as the write. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1321. EMISSION CONDITION: `tan flash --readback` on a Flow D (alif_mram_jlink) write whose J-Link read-back (savebin of every written region, taken inside the write session after a halt and before the reset) hashed differently from the source file (sha256). Since tan-cli#1712 also, with or without --readback, when the new J-Link session after a good write read other image data, or when bytes beside the images are 0xFF now (jlink.freshReadback.beside.erased): J-Link may have erased them, or the new program has formatted its own storage. The old data is then in the folder jlink.backup.path, and the message says when not to flash again. The write's own verifybin passed against J-Link's flash cache, so (the read-back runs before the post-write reset and reached the chip) the board may hold an incomplete program: keep it switched on, do not reset it, and flash again. Deliberately an error and distinct from flash.entry-failed: the write itself reported success, so this is the only channel that says the board was left in a suspect state. The read-back goes through the same probe-selection guard as the write. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.readback-failed",
@@ -2260,7 +2260,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_sector_guard.py",
-      "note": "Added by tan-cli#1712. EMISSION CONDITION: another `tan flash` of the same user on this PC holds the lock of the same J-Link probe (or, when tan knows neither its serial number nor its USB path, of any such probe) for a Flow D write. Nothing was written. Wait until it has ended and run the same command again. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: another `tan flash` of the same user on this PC holds the lock of the same J-Link probe (or, when tan knows neither its serial number nor its USB path, of any such probe) for a Flow D write, or a run that does not know its probe is just writing. A run that knows its probe and one that does not are not kept apart otherwise. Nothing was written for this entry. Wait until it has ended and run the same command again. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.backup-damaged",
@@ -2276,7 +2276,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_sector_guard.py",
-      "note": "Added by tan-cli#1712. EMISSION CONDITION: an earlier Flow D write with the same probe (or with a probe that tan did not know) ended without a proof that its J-Link has ended, and a J-Link runs on this PC now, or tan cannot list the programs of this PC. That J-Link may still be writing, so keep the board switched on, do not reset it, and run the same command again when no J-Link runs. Nothing was written in this run. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: an earlier Flow D write with the same probe (or with a probe that tan did not know) ended without a proof that its J-Link has ended, and a J-Link runs on this PC now, or tan cannot list the programs of this PC. That J-Link may still be writing, so keep the board switched on, do not reset it, and run the same command again when no J-Link runs. If tan can never list the programs, the message says to look yourself and to move the named folder to another place. Nothing was written for this entry. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.sector-read-failed",
@@ -2292,15 +2292,23 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_sector_guard.py",
-      "note": "Added by tan-cli#1712. EMISSION CONDITION: in a Flow D write session, J-Link's `verifybin` of the old data beside the images failed before the first `loadbin`, two times in one run: another program on the chip, for example Linux on the Cortex-A32 cores, may be writing there. Nothing was written. The first time, tan reads the data again and tries once more without a message (data.entries[].jlink.oldDataRetry). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: in a Flow D write session, J-Link's `verifybin` of the old data beside the images found other data (`Verify failed`) before the first `loadbin`, two times in one run: the program on the board, or Linux on the Cortex-A32 cores, is probably writing there. Nothing was written. The first time, tan reads the data again and tries once more without a message (data.entries[].jlink.oldDataRetry). Also when this second read finds 0xFF where data was: J-Link may have started a write that its output does not show, so tan stops the run and the message names the folder with the data. A check that fails for another reason is flash.entry-failed with J-Link's own words. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.backup-open",
       "status": "reserved",
-      "severity": "info",
+      "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_sector_guard.py",
-      "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D run found copies of old flash data from earlier writes with the same probe (or with a probe that tan did not know) that ended without a good compare of the board, for example because the new program sleeps or the run was stopped. It does not stop the run. data.entries[].jlink.openBackups has the count and the newest folder. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D run found copies of old flash data from earlier writes with the same probe (or with a probe that tan did not know) that ended without a good compare of the board, for example because the new program sleeps or the run was stopped. Data beside the programs on the board may already be erased. It does not stop the run. The message names the oldest folder that has more than 0xFF in it (none: no issue); data.entries[].jlink.openBackups lists all of them. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.sector-size-unmeasured",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a confirmed Flow D write for a chip that is not the Alif Ensemble E8 (hw_info.silicon, or the part number in flash_args.jlink_flash_device), once per run. tan keeps the data beside the images by writing whole 16 KiB sectors; this size was measured only on the E8. If J-Link erases more on this chip, data beside the images is lost. It does not stop the run. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.neighbour-changed",
@@ -2308,7 +2316,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_sector_guard.py",
-      "note": "Added by tan-cli#1712. EMISSION CONDITION: after a good Flow D write, a new J-Link session read the images correctly, but bytes beside them in the written sectors have other values than before, and they do not look erased. A program that runs on the chip can change its own data. The message and data.entries[].jlink.freshReadback.beside have the count and the first address. Bytes that look erased are `flash.readback-mismatch` instead. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: after a good Flow D write, a new J-Link session read the images correctly, but bytes beside them in the written sectors have other values than before, and they do not look erased. A program that runs on the chip can change its own data. The message and data.entries[].jlink.freshReadback.beside have the count and the first address. Bytes that look erased are `flash.readback-mismatch` instead. Also after a failed write (data.entries[].jlink.failedWrite.beside): then the message names the folder with the old data, which stays open. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.readback-fresh-unconfirmed",

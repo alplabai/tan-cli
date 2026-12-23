@@ -21,6 +21,7 @@ LOADED = (
     "J-Link>loadbin atoc.bin 0x8057F5B0, noreset\n"
     "'loadbin': Skipping reset & halt of MCU before download.\n"
     "Downloading file [atoc.bin]...\nO.K.\n"
+    "J-Link>verifybin atoc.bin 0x8057F5B0\nVerify successful.\n"
 )
 RESET = "J-Link>RSetType 2\nReset type PIN\nJ-Link>r\nReset delay: 0 ms\nReset type: PIN\nJ-Link>g\n"
 DONE = "J-Link>exit\n\nScript processing completed.\n"

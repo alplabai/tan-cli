@@ -20,6 +20,7 @@ from tan.commands import build_output
 from tan.core import raw_write
 from tan.core.jlink_probe import JLinkProbe
 from tan.core.raw_write import RawError, RawSpec
+from tests.commands.fake_board import with_new_checks
 from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, NOT_HALTED, is_halt_check
 
 _real_window = flash_raw._mram_window
@@ -131,9 +132,10 @@ class FakeJlink:
             for n, m in enumerate(re.finditer(r'savebin\s+("[^"]+"|\S+)\s+', script)):
                 Path(m.group(1).strip('"')).write_bytes(self.read_back.get(n, self.blobs[n]))
             return flash_cmd._Outcome(success=True, stdout="O.K.\n" + DONE, returncode=0)
+        good = self.write_rc == 0
         return flash_cmd._Outcome(
-            success=self.write_rc == 0, stdout=self.write_out, returncode=self.write_rc
-        )
+            success=good, returncode=self.write_rc,
+            stdout=with_new_checks(script, self.write_out) if good else self.write_out)
 
     def kinds(self):
         return ["read" if "savebin" in s else "write" for s in self.scripts if "ShowEmuList" not in s]

@@ -215,6 +215,8 @@ def _explain_nothing(
         return messages.halt_refused(words, entry_id, log)
     if verdict.old_data_changed:
         return messages.old_data_changed(log)
+    if verdict.check_error is not None:
+        return messages.old_data_unchecked(verdict.check_error, log)
     return messages.nothing_written(words, log)
 
 

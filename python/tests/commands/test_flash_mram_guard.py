@@ -17,6 +17,7 @@ import pytest
 
 from tan.commands import flash_cmd, flash_mram_guard
 from tan.core import mram_link
+from tests.commands.fake_board import Board
 from tests.commands.flow_d_transcripts import DONE, HALTED
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_ram import make_elf
@@ -196,9 +197,11 @@ def _run(tmp_path, monkeypatch, *, elf, flash_args=SLOT0_AND_ATOC, dry_run=False
     (tmp_path / "build").mkdir(exist_ok=True)
     (tmp_path / "build" / "a.elf").write_bytes(elf)
     jlink: list = []
+    board = Board()
     monkeypatch.setattr(
         flash_cmd, "_spawn_jlink",
-        lambda *a, **k: jlink.append((a, k)) or flash_cmd._Outcome(success=True, stdout=HALTED + DONE),
+        lambda *a, **k: jlink.append((a, k)) or board.answer(
+            a[1], flash_cmd._Outcome(success=True, stdout=HALTED + DONE)),
     )
     spawned: list = []
     kwargs = {} if flash_args is SLOT0_AND_ATOC else {"flash_args": flash_args}

@@ -16,7 +16,7 @@ from typing import Any
 
 from tan.core import dhcsr
 from tan.core.flow_d_report import SKIPPED_RESET, write_failures
-from tan.core.flow_d_sectors import judge_prechecks
+from tan.core.flow_d_sectors import PreChecks, judge_prechecks, new_data_checks
 from tan.core.jlink_ending import session_end
 
 #: The events that decide a proof, in transcript order: an echoed command, a sign of a
@@ -52,6 +52,9 @@ class Verdict:
     may_run: bool
     #: J-Link found other data than tan had just read, before it wrote anything.
     old_data_changed: bool = False
+    #: Nothing was written, because the check of the old data failed for another reason: J-Link's
+    #: own words, or `""`.
+    check_error: str | None = None
     #: J-Link wrote without the proof that the old data was still the same.
     unchecked_write: bool = False
 
@@ -117,21 +120,35 @@ def judge(
         problems.append("J-Link reported a failed write: " + ", ".join(f"`{f}`" for f in failures))
     if success and not end.ended:
         problems.append("J-Link's output of the write has no end")
-    unchecked = checks.passed < checks.expected
-    if checks.expected:
-        facts["oldDataChecks"] = {"passed": checks.passed, "expected": checks.expected}
-    if unchecked and (success or loads):
-        problems.append(
-            f"J-Link confirmed only {checks.passed} of {checks.expected} old sectors before the "
-            "write")
+    problems += _missing_checks(script, checks, facts, success, bool(loads))
     if not success or problems:
         facts["written"] = "nothing" if whole and not loads else "unknown"
-    nothing = facts.get("written") == "nothing"
+    checked = facts.get("written") == "nothing" and not halt_failed
     return Verdict(
         facts, "; ".join(problems) or None, halt_failed, _reset_state(script, text, whole),
         not end.ended,
-        old_data_changed=nothing and not halt_failed and checks.failed > 0,
-        unchecked_write=unchecked and bool(loads))
+        old_data_changed=checked and checks.differs,
+        check_error=checks.error if checked else None,
+        unchecked_write=checks.passed < checks.expected and bool(loads))
+
+
+def _missing_checks(
+    script: str, checks: PreChecks, facts: dict[str, Any], success: bool, loaded: bool,
+) -> list[str]:
+    """The problems with J-Link's own checks of the old and the new data; counts them in
+    `facts`."""
+    problems = []
+    if checks.expected:
+        facts["oldDataChecks"] = {"passed": checks.passed, "expected": checks.expected}
+    if checks.passed < checks.expected and (success or loaded):
+        problems.append(
+            f"J-Link confirmed only {checks.passed} of {checks.expected} old sectors before the "
+            "write")
+    verified, sent = new_data_checks(script, checks)
+    facts["newDataChecks"] = {"passed": verified, "expected": sent}
+    if success and verified < sent:
+        problems.append(f"J-Link confirmed only {verified} of {sent} new files after the write")
+    return problems
 
 
 def _walk(text: str) -> tuple[list[int | None], int | None, bool, int]:

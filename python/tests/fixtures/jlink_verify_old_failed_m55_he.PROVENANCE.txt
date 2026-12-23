@@ -1,0 +1,18 @@
+SPDX-License-Identifier: Apache-2.0
+
+PROVENANCE — python/tests/fixtures/jlink_verify_old_failed_m55_he_v1016.txt
+             python/tests/fixtures/jlink_verify_old_failed_m55_he_v974.txt
+=================================================================
+
+Captured on : 2026-12-23
+Target      : E1M-AEN803 (Alif Ensemble E8), M55-HE, device AE822FA0E5597LS0_M55_HE
+Tool        : SEGGER J-Link Commander V10.16 and V9.74, J-Link firmware V13
+Command     : JLinkExe -ExitOnError 1 -NoGui 1 -CommandFile <script>
+Issue       : tan-cli#1712
+
+The start of a write session: the core is halted, then `verifybin <file> <address>` compares one
+16 KiB sector with other data than the board holds. Both versions stop there and print
+`Script processing completed.`: no later line of the script ran.
+
+Every file is JLinkExe's stdout. Left out: the lines with the probe serial number, the probe
+uptime and the USB port, and the folder in front of the file name. Nothing else was changed.

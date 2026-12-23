@@ -698,6 +698,19 @@ def test_scratch_overlay_copies_every_dir_but_the_allowlist_and_never_the_build_
     assert _tree_digest(shared) == before
 
 
+def test_a_kept_package_has_no_keys_beside_it(tmp_path):
+    """tan-cli#1712: J-Link may still run. The overlay can hold a COPY of the keys (Windows)."""
+    root = tmp_path / "tan-setools-x"
+    (root / "utils" / "key").mkdir(parents=True)
+    (root / "utils" / "key" / "OEMRoT.pem").write_text("PRIVATE", encoding="utf-8")
+    (root / "build").mkdir()
+    (root / "build" / "AppTocPackage.bin").write_bytes(b"toc")
+    (root / "app-gen-toc").write_text("tool", encoding="utf-8")
+    assert setools_scratch.cleanup_scratch(str(root), keep_package=True) is False
+    assert [p.name for p in root.iterdir()] == ["build"]
+    assert (root / "build" / "AppTocPackage.bin").read_bytes() == b"toc"
+
+
 def test_sign_slot0_registers_the_scratch_before_the_tool_runs(tmp_path):
     """tan-cli#1343 review (b): an interrupt during `app-gen-toc` must not leak
     the tree -- the caller hears about it BEFORE the spawn."""

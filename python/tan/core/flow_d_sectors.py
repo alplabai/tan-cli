@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from tan.core import dhcsr
 from tan.core.flash_plan import commander_path, validate_commander_path
@@ -18,8 +19,11 @@ from tan.core.sector_pad import Region, SectorPadError, whole_sectors
 
 READ_DHCSR = dhcsr.HALT_LINES[1]
 _PASSED = "Verify successful."
+_DIFFERS = re.compile(r"\bVerify failed\b", re.I)
 _PROMPT = re.compile(r"J-Link>")
 _LOAD = re.compile(r"J-Link>[ \t]*loadbin\b|'loadbin':|Downloading file", re.I)
+#: What J-Link prints around the answer of a `verifybin`.
+_NO_ANSWER = re.compile(r"Loading binary file |Reading \d+ bytes |Script processing completed")
 
 
 @dataclass(frozen=True)
@@ -35,11 +39,14 @@ class Swap:
 @dataclass(frozen=True)
 class PreChecks:
     """`expected` pre-checks were sent; `passed` and `failed` of them have an answer before the
-    first `loadbin`. `rest` is the transcript without them."""
+    first `loadbin`. `differs`: J-Link read other data. `error`: what it said when a check failed
+    for another reason (`""` for no answer). `rest` is the transcript without them."""
 
     expected: int
     passed: int
     failed: int
+    differs: bool
+    error: str | None
     rest: str
 
 
@@ -103,30 +110,62 @@ def debug_access_answered(transcript: str) -> bool:
     return len(values) >= 2 and dhcsr.NO_ANSWER not in values
 
 
+def _verify_key(line: str) -> tuple[str, str] | None:
+    """`(file name, address)` of a `verifybin` line. Without the folder: J-Link prints a path in
+    the code page of Windows, so a folder such as `C:\\Users\\Müller` can come back changed."""
+    words = line.split()
+    if len(words) < 3 or words[0].lower() != "verifybin":
+        return None
+    path = " ".join(words[1:-1]).strip('"')
+    return re.split(r"[\\/]", path)[-1], words[-1].upper()
+
+
+def _error_in(answer: str) -> str:
+    lines = [ln.strip() for ln in answer.splitlines()]
+    return next((ln for ln in lines if ln and not _NO_ANSWER.match(ln)), "")
+
+
 def judge_prechecks(script: str, transcript: str) -> PreChecks:
     """Match each pre-check of `script` with J-Link's own answer to it. An answer counts only
     between the echo of its command and the next command, and before any sign of a `loadbin`."""
-    wanted = []
+    wanted: list[tuple[str, str] | None] = []
     for line in script.splitlines():
         if _is(line, "loadbin"):
             break
         if _is(line, "verifybin"):
-            wanted.append(" ".join(line.split()))
+            wanted.append(_verify_key(line))
     else:
         wanted = []  # a session without a write
     load = _LOAD.search(transcript)
     first_load = load.start() if load else len(transcript)
     starts = [m.start() for m in _PROMPT.finditer(transcript, 0, first_load)]
-    answers: dict[str, bool] = {}
+    answers: dict[Any, bool] = {}
+    bad = []
     rest = [transcript[: starts[0]]] if starts else []
     for start, end in zip(starts, [*starts[1:], first_load]):
         part = transcript[start:end]
         command, _, answer = part.removeprefix("J-Link>").partition("\n")
-        command = " ".join(command.split())
-        if command in wanted:
-            answers[command] = answers.get(command, True) and _PASSED in answer
-        else:
+        key = _verify_key(command)
+        if key is None or key not in wanted:
             rest.append(part)
+            continue
+        good = _PASSED in answer and not _DIFFERS.search(answer)
+        answers[key] = answers.get(key, True) and good
+        if not good:
+            bad.append(answer)
     rest.append(transcript[first_load:] if starts else transcript)
     passed = sum(answers.values())
-    return PreChecks(len(wanted), passed, len(answers) - passed, "".join(rest))
+    differs = any(_DIFFERS.search(a) for a in bad)
+    return PreChecks(
+        len(wanted), passed, len(answers) - passed, differs,
+        _error_in(bad[0]) if bad and not differs else None, "".join(rest))
+
+
+def new_data_checks(script: str, checks: PreChecks) -> tuple[int, int]:
+    """`(passed, expected)` of the `verifybin` lines after the write. J-Link V9.74 can go on
+    after a failed one and exit with 0."""
+    sent = sum(_is(line, "verifybin") for line in script.splitlines()) - checks.expected
+    last = 0
+    for load in _LOAD.finditer(checks.rest):
+        last = load.end()
+    return checks.rest.count(_PASSED, last), sent

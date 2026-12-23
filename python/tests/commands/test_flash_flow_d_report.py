@@ -618,7 +618,7 @@ def test_a_combined_session_that_fails_is_an_entry_failure_with_a_hint(tmp_path,
 
 
 def test_a_failed_combined_session_says_what_landed_and_whether_the_reset_ran(tmp_path, monkeypatch):
-    done = HALTED + LOADED + "Verify successful.\nVerify successful.\n"
+    done = HALTED + LOADED + "Verify successful.\n"  # the second one; the first is in LOADED
     fake, (rc, data, issues, _l, _s) = _readback(
         tmp_path, monkeypatch, read_rc=1, write_out=done, read_out="Could not read memory.\n" + DONE
     )
