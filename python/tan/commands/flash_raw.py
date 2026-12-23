@@ -17,6 +17,7 @@ or a map, so an ATOC/STOC is only ever written where the user said.
 """
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import os
@@ -24,6 +25,9 @@ import re
 import socket
 import stat
 import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
@@ -55,6 +59,7 @@ from tan.core.flow_d_report import (
 )
 from tan.core.jlink_binary import resolve_jlink
 from tan.core.link_refusal import RAM_RUN_ONLY_METHOD
+from tan.core.sector_pad import Region
 from tan.core.subprocess_env import spawn_env
 from tan.core.raw_write import (
     CODE_FAILED,
@@ -245,25 +250,69 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         if refusal is not None:
             return fail(refusal, None, probe_refusal=guard.tripped_code)
         guard.fresh = True
-    facts: dict[str, Any] = {}
-    refusal = write_guard.check_id(
-        FlashInputs(
-            artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
-            dry_run=False, force_confirm=ctx.force_confirm,
-        ),
-        ctx, guard, exe, facts, report, RAW_WORDING,
-    )
-    if refusal is not None:
-        tripped = guard is not None and guard.tripped == refusal
-        return fail(refusal, None, probe_refusal=guard.tripped_code if tripped else None)
+    inputs = FlashInputs(
+        artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
+        dry_run=False, force_confirm=ctx.force_confirm)
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=script)
-    refusal = write_guard.check_halt(plan, ctx, guard, exe, entry_id, report, RAW_WORDING)
-    if refusal is not None:
-        tripped = guard is not None and guard.tripped == refusal
-        return fail(refusal, None if tripped else CODE_FAILED,
-                    probe_refusal=guard.tripped_code if tripped else None)
+    return _locked_write(
+        _Raw(ctx, guard, exe, entry_id, report, plan, inputs, summary, fail, entry, lines), sized)
 
-    # ── write + verify (J-Link's flash cache), no reset ──
+
+@dataclass(frozen=True)
+class _Raw:
+    """What the write of one entry needs."""
+
+    ctx: Any
+    guard: Any
+    exe: str
+    entry_id: str
+    report: dict[str, Any]
+    plan: FlashPlan
+    inputs: FlashInputs
+    summary: str
+    fail: Callable[..., tuple[int, Any, list[str]]]
+    entry: Callable[..., Any]
+    lines: list[str]
+
+
+def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]:
+    """The same lock and the same mark "J-Link may still run" as an ordinary write
+    (tan-cli#1712). A `--raw` write covers whole sectors, so its record has no old data."""
+    from tan.commands import flash_sector_guard as sector_guard
+
+    def refused(refusal: str, code: str | None) -> tuple[int, Any, list[str]]:
+        tripped = raw.guard is not None and raw.guard.tripped == refusal
+        return raw.fail(refusal, None if tripped else code,
+                        probe_refusal=raw.guard.tripped_code if tripped else None)
+
+    with contextlib.ExitStack() as stack:
+        try:
+            sectors = sector_guard.open_guard(
+                raw.ctx, raw.entry_id, raw.guard, raw.exe, raw.report, stack, 0)
+            facts: dict[str, Any] = {}
+            refusal = write_guard.check_id(
+                raw.inputs, raw.ctx, raw.guard, raw.exe, facts, raw.report, RAW_WORDING)
+            if refusal is not None:
+                return refused(refusal, None)
+            refusal = write_guard.check_halt(
+                raw.plan, raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report, RAW_WORDING)
+            if refusal is not None:
+                return refused(refusal, CODE_FAILED)
+            sectors.save_mark(
+                [(Region("raw", s.address, s.size), Path(s.path).read_bytes()) for s in sized])
+        except sector_guard.Refused as err:
+            return raw.fail(str(err), err.code or CODE_FAILED)
+        except OSError as err:
+            return raw.fail(f"cannot read a --raw file ({err})", CODE_INVALID)
+        result = _write(raw, facts)
+        sectors.settle_mark(result[0] == 0)  # not after an exception: then the mark must stay
+        return result
+
+
+def _write(raw: _Raw, facts: dict[str, Any]) -> tuple[int, Any, list[str]]:
+    """Write and verify (J-Link's flash cache), no reset."""
+    ctx, guard, exe, entry_id, report = raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report
+    plan, fail = raw.plan, raw.fail
     with flash_interrupt.writing(None, entry_id, ctx.ctrl_c_in):
         outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe)
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
@@ -271,7 +320,8 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     report["jlink"].update(NOT_VERIFIED)
     report["jlink"]["reset"] = "not-sent"  # as for `--no-reset`
     report["jlink"]["transcriptTail"] = fc.transcript_tail(transcript)
-    report["jlink"].update(fc._save_session_log(ctx, entry_id, "raw-write", script, outcome))
+    report["jlink"].update(
+        fc._save_session_log(ctx, entry_id, "raw-write", plan.jlink_script or "", outcome))
     if guard is not None and guard.tripped:
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
     keys = ("address", "size", "path", "sha256")
@@ -286,7 +336,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             plan, outcome, verdict, ctx, writes, report, guard, exe, entry_id, RAW_WORDING))
 
     report["jlink"].update(fc.CACHE_VERIFIED)
-    message = f"{METHOD}[{entry_id}]: wrote {summary}"
+    message = f"{METHOD}[{entry_id}]: wrote {raw.summary}"
     compared, checked, start = f"; {COMPARED}", CHECK_THE_CHIP, ""
     if ctx.readback:
         checked = ""
@@ -302,8 +352,9 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             compared, start = "", f"; {START_RAW}"
             checked = "; read back in a fresh J-Link session (sha256 match)"
     message += f"{compared}; no reset command was sent{checked} -- {HALTED_FOR_RAW}{start}"
-    lines.append(f"  ok: {message}")
-    return 0, entry("ok", 0, message, preflight_unarmed=not armed), lines
+    raw.lines.append(f"  ok: {message}")
+    unarmed = dpidr_preflight_unarmed(FLOW_D_METHOD, raw.inputs.flash_args, None)
+    return 0, raw.entry("ok", 0, message, preflight_unarmed=unarmed), raw.lines
 
 
 def _platform_refusal() -> str | None:

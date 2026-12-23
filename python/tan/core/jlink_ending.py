@@ -33,6 +33,11 @@ class SessionEnd:
     no_target: bool = False
 
 
+def without_starts(text: str) -> str:
+    """`text` without the count of a wrapper, which says nothing to a user."""
+    return _STARTS.sub("", text)
+
+
 def session_end(
     stdout: str, stderr: str, returncode: int, *, started: bool = True, timed_out: bool = False,
 ) -> SessionEnd:
@@ -43,7 +48,7 @@ def session_end(
     if timed_out:
         return SessionEnd(False, False)
     starts = [int(n) for n in _STARTS.findall(f"{stdout}\n{stderr}")]
-    out, err = _STARTS.sub("", stdout), _STARTS.sub("", stderr)
+    out, err = without_starts(stdout), without_starts(stderr)
     text = f"{out}\n{err}"
     completed = text.count(COMPLETED)
     if crashed(returncode) and not _was_stopped(returncode):

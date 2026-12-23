@@ -19,7 +19,7 @@ from tan.core.dhcsr import HALT_LINES
 from tan.core.flash_plan import FlashInputs, FlashPlan
 from tan.core.flow_d_halt import Verdict, halt_proof, ignores_failed_halt, judge
 from tan.core.flow_d_report import NOT_VERIFIED, SECTOR_BYTES, hex_addr, transcript_tail
-from tan.core.flow_d_sectors import READ_DHCSR, savebin_line
+from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, savebin_line
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import SessionEnd, session_end
 from tan.core.jlink_output import parse_dp_read
@@ -55,9 +55,15 @@ def _earlier_open(block: dict[str, Any]) -> str | None:
     return best[-1]["path"] if best else None
 
 
+def kept_in(block: dict[str, Any]) -> str | None:
+    """The folder with the data beside the images of this write. `None`: nothing was saved, for
+    example for `--raw`."""
+    own = block.get("backup", {})
+    return own["path"] if own.get("sectors") else None
+
+
 def _start_error(outcome: Any) -> str:
-    tail = fc._capture_tail(outcome) or "no output"
-    return tail.removesuffix(" | TAN_JLINK_STARTS=0")
+    return read_session.tail(outcome) or "no output"
 
 
 def check_id(
@@ -114,44 +120,52 @@ def check_id(
 def check_halt(
     plan: FlashPlan, ctx: Any, guard: Any, jlink_exe: str | None, entry_id: str,
     report: dict[str, Any], words: messages.Wording,
-    sectors: Sequence[tuple[int, str]] = (), optional: Sequence[tuple[int, str]] = (),
+    sectors: Sequence[tuple[int, str]] = (),
 ) -> str | None:
     """`None` when the core is proven to halt, else the refusal. One short session on the write's
     own connection, after the wrong-board check: the device of that check can attach to another
     core. It sends no `loadbin`, so tan knows that nothing was written.
     `sectors` are `(address, file)` of whole sectors to read while the core is halted. Then the
-    halt must be proven before and after the reads, and every file must be complete. `optional`:
-    the same for older records. They are read last, and tan flashes without them:
-    `jlink.haltCheck.oldRecordsRead` says whether they are all good."""
+    halt must be proven before and after the reads, and every file must be complete."""
     block = report.setdefault("jlink", {})
     head = (plan.jlink_script or "").partition("\nconnect\n")[0]
-    reads, more = (
-        [savebin_line(path, address, SECTOR_BYTES) for address, path in some]
-        for some in (sectors, optional))
+    reads = [savebin_line(path, address, SECTOR_BYTES) for address, path in sectors]
     script = "\n".join([
-        head, "connect", *HALT_LINES, *reads, *([READ_DHCSR] if reads else []),
-        *more, *([READ_DHCSR] if more else []), "exit"]) + "\n"
-    outcome = read_session.execute(
-        plan, script, read_session.HALT, ctx, guard, jlink_exe, entry_id, block,
-        timeout_s=fc._PREFLIGHT_TIMEOUT_S)
-    if guard is not None and guard.tripped:
-        return guard.tripped
-    text = f"{outcome.stdout}\n{outcome.stderr}"
+        head, "connect", *HALT_LINES, *reads, *([READ_DHCSR] if reads else []), "exit"]) + "\n"
     needed = 2 if reads else 1
+    for tries in range(1, read_session.HALT_TRIES + 1):
+        outcome = read_session.execute(
+            plan, script, read_session.HALT, ctx, guard, jlink_exe, entry_id, block,
+            files=[path for _a, path in sectors], timeout_s=fc._PREFLIGHT_TIMEOUT_S)
+        if guard is not None and guard.tripped:
+            return guard.tripped
+        log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
+        if tries == read_session.HALT_TRIES or not _only_the_halt_failed(
+                outcome, ctx, block, needed):
+            break
+        read_session.halt_again(block, read_session.HALT, log.get("transcriptPath"))
+    text = f"{outcome.stdout}\n{outcome.stderr}"
     halt, why = halt_proof(text, needed)
-    log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
     done = ended(outcome, ctx, entry_id)
-    block["haltCheck"] = {**halt, "ended": done, **ignores_failed_halt(text), **log}
+    block["haltCheck"] = {
+        **halt, "ended": done, "tries": tries, **ignores_failed_halt(text), **log}
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
-    lost = [a for a, p in optional if not _whole_sector(p)]
-    if optional:
-        block["haltCheck"]["oldRecordsRead"] = (
-            done and not lost and halt_proof(text, needed + 1)[1] is None)
-    # A read of an old record that fails ends the session with an error.
-    if done and why is None and (outcome.success or lost) and not unread:
+    if done and why is None and outcome.success and not unread:
         return None
     return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block)
+
+
+def _only_the_halt_failed(outcome: Any, ctx: Any, block: dict[str, Any], needed: int) -> bool:
+    """The halt check may run again: J-Link reached the right board and has ended, and the core did
+    not halt. `needed`: the DHCSR values that must prove the halt."""
+    text, end = f"{outcome.stdout}\n{outcome.stderr}", _end(outcome)
+    known, seen = block.get("idCheck", {}).get("dpidr"), parse_dp_read(text)
+    return (
+        end.ended and end.started and not end.no_target and not read_session.crashed(outcome)
+        and not ctx.stopped_by and not ctx.ctrl_c_in
+        and (known is None or seen is None or seen == known)
+        and halt_failed(text) and halt_proof(text, needed)[1] is not None)
 
 
 def _halt_refusal(
@@ -182,7 +196,8 @@ def _halt_refusal(
         if why is None:
             what = "The halt check failed"
             why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
-        message = messages.halt_refused(words, path, what, _earlier_open(block))
+        message = messages.halt_refused(
+            words, path, what, _earlier_open(block), check["tries"])
     check.update(reason=why, transcriptTail=transcript_tail(text))
     return message
 
@@ -212,7 +227,7 @@ def explain_failure(
     `read` replaces that read: it fills the given dict like `_flow_d_readback`."""
     block = report.setdefault("jlink", {})
     log = block.get("transcriptPath")
-    what = block.get("backup", {}).get("path") or log
+    what = kept_in(block) or log
     outcome = replace(outcome, success=False)
     if verdict.problem:
         verdict.facts["reason"] = verdict.problem

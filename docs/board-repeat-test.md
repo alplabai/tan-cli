@@ -193,6 +193,7 @@ A pass needs all of these:
 
 * No run failed, and all planned runs were done.
 * tan reported no error beside a success, and J-Link never had to reset the board to connect.
+  No program crashed after its flash (`flash.program-crashed`): these programs are known to be good.
   Other warnings do not fail the test; the summary lists each with the number of runs that had it.
 * Every RAM run printed the name of its own program.
 * Every flash wrote exactly what tan's preview named, was read back in a new J-Link session after

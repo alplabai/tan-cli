@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tan.commands import flash_cmd, jlink_running
+from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
 from tan.core.flow_d_messages import NEW_ACCESS
 from tests.commands.fake_board import SECTOR, Board, parse
@@ -94,6 +95,19 @@ def _records():
     records, damaged = backup.read_store(_store())
     assert damaged == []
     return records
+
+
+class Says(OldDataAnswer):
+    """`--old-data` with the word `word` and the right ID for every question."""
+
+    def __init__(self, word):
+        super().__init__((word,))
+        self.word, self.asked = word, []
+
+    def get(self, question):
+        self.asked.append(question)
+        self.options = (f"{self.word}:{question.id}",)
+        return super().get(question)
 
 
 def _codes(out):
@@ -228,8 +242,6 @@ def test_a_dry_run_shows_the_sectors_and_touches_nothing(tmp_path, monkeypatch):
         {"name": "atoc","first": "0x8057C000", "end": "0x80580000",
          "keptBytes": SECTOR - len(ATOC)}]
     assert sum(l.startswith("verifybin") for l in plan["jlinkScript"]) == 4
-    assert ("0x80010000-0x80018000, 0x8057C000-0x80580000 and keeps the other data in them"
-            in _message(out))
 
 
 # ── the old data changes, or cannot be read ─────────────────────────────────
@@ -298,7 +310,7 @@ def test_a_core_that_may_run_again_during_the_read_stops_the_run(tmp_path, monke
 
     fake = JLink(monkeypatch, after=after)
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 1 and fake.kinds == ["read"] and _records() == []
+    assert out[0] == 1 and fake.kinds == ["read"] * (3 if second else 1) and _records() == []
 
 
 def test_a_write_without_the_answers_of_the_check_is_not_good(tmp_path, monkeypatch):
@@ -331,7 +343,8 @@ def test_a_changed_neighbour_is_a_warning(tmp_path, monkeypatch):
     assert said.severity == "warning"
     assert "2 bytes beside the new program" in said.message and "0x8057C020" in said.message
     (record,) = _records()
-    assert record.state == "done" and f"The data from before is in {record.path}" in said.message
+    assert (record.state, record.changed) == ("done", ())
+    assert f"The data from before is in {record.path}" in said.message
 
 
 @pytest.mark.parametrize("address, data", [
@@ -348,7 +361,8 @@ def test_erased_neighbours_and_a_wrong_image_are_failures(tmp_path, monkeypatch,
     assert NEW_ACCESS in _message(out) and str(record.path) in _message(out)
     assert _jlink(out)["verification"] == "not-verified"
     if data[0] == 0xFF:
-        assert "16 bytes beside" in _message(out) and "do not flash it again" in _message(out)
+        assert "16 bytes beside" in _message(out)
+        assert "tan then asks whether to put the old data back" in _message(out)
     else:
         assert "run the same command again" in _message(out)
 

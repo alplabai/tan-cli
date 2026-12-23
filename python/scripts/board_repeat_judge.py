@@ -32,6 +32,7 @@ RETRY_LISTS = ("failedSessions", "retriedSessions", "preTargetCrashRetries", "se
 #: tan reports success beside these, but the board did not behave as it should.
 FAIL_CODES = {
     "flash.jlink-reset-unconfirmed": "the reset after the flash was not confirmed",
+    "flash.program-crashed": "the program crashed after the flash",
     "flash.ram-reset-fallback": "J-Link had to reset the board to connect",
     "probe.connect-under-reset": "J-Link had to reset the board to connect",
     "flash.ram-console-result-fail": "the program in RAM reported a failure",
