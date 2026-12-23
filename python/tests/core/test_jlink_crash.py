@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from tan.core import jlink_crash as jc
-from tan.core import probe_regs as pr
+from tan.core import jlink_session as js
 from tan.core import ram_preflight as rp
 from tests.core.jlink_crash_transcripts import (
     CONNECTED_BANNER,
@@ -42,6 +42,10 @@ def test_a_crash_after_si_swd_reached_the_target():
         (PRE_TARGET_CRASH + "License(s): RDI,Fl", ""),
         (PRE_TARGET_CRASH + "J-Link>si SWD\n", ""),
         (PRE_TARGET_CRASH.split("Connecting to J-Link")[0], ""),  # ends on the select echo
+        # tan-cli#1693: no echo of tan's first line, and a prompt that is not at a line start.
+        (PRE_TARGET_CRASH.replace("J-Link>exec DisableAutoUpdateFW\n", ""), ""),
+        ("Processing script file...\nS/N: 600000000\n", ""),
+        (PRE_TARGET_CRASH.replace("S/N:", "Licens J-Link>connect\nS/N:"), ""),
     ],
 )
 def test_a_crash_tan_cannot_place_counts_as_after_target(stdout, stderr):
@@ -75,6 +79,21 @@ def test_no_crash_has_no_stage():
 def test_wrapper_exit_7_counts_as_a_crashed_last_attempt():
     assert jc.last_attempt_crashed(7) and jc.last_attempt_crashed(139)
     assert not jc.last_attempt_crashed(96) and not jc.last_attempt_crashed(1)
+
+
+@pytest.mark.parametrize("returncode,is_crash", [
+    (0xC0000005, True), (0xC0000005 - (1 << 32), True), (0xC0000374, True), (0xE06D7363, True),
+    (0xC000013A, False),  # Ctrl-C
+    (0xC0000135, False),  # a missing DLL: it never ran
+    (1, False), (-1, False),
+])
+def test_windows_crash_statuses(returncode, is_crash):
+    assert jc.crashed(returncode) is is_crash and jc.last_attempt_crashed(returncode) is is_crash
+
+
+def test_a_windows_crash_is_printed_in_hex():
+    msg = jc.crash_refusal("load", 0xC0000005, jc.AFTER_TARGET, 1, None, before_load=False)
+    assert "rc=0xC0000005" in msg
 
 
 def test_the_crash_refusal_names_rc_stage_and_transcript_and_gives_no_wiring_advice():
@@ -137,22 +156,27 @@ def test_the_refusal_names_a_windows_status_in_hex(rc):
 
 
 @pytest.mark.parametrize(
-    ("rc", "text"),
+    ("rc", "is_crash", "text"),
     [
-        (0xC0000005, "crashed (exit 0xC0000005)"),
-        (0xC0000005 - (1 << 32), "crashed (exit 0xC0000005)"),
-        (0xC0000135, "exited abnormally (exit 0xC0000135)"),
-        (134, "crashed (exit 134)"), (-11, "crashed (exit -11)"),
-        (1, "exited abnormally (exit 1)"), (-1, "exited abnormally (exit -1)"),
+        (0xC0000005, True, "exit 0xC0000005"),
+        (0xC0000005 - (1 << 32), True, "exit 0xC0000005"),
+        (0xC0000135, False, "exit 0xC0000135"),
+        (134, True, "exit 134"), (-11, True, "exit -11"),
+        (1, False, "exit 1"), (-1, False, "exit -1"),
     ],
 )
-def test_probe_regs_words_an_exit_by_the_same_rule(rc, text):
-    assert pr.abnormal_exit(PRE_TARGET_CRASH, rc) == text
+def test_the_session_module_judges_and_words_an_exit_by_the_same_rule(rc, is_crash, text):
+    outcome = js.classify(PRE_TARGET_CRASH, "", rc)
+    assert (outcome is js.Outcome.CRASHED_BEFORE_TARGET) is is_crash
+    assert js.exit_text(rc) == text
 
 
-def test_probe_regs_does_not_retry_a_script_that_was_never_written():
+def test_a_script_that_was_never_written_is_no_crash_and_not_repeated():
     """JLinkExe did not start, so nothing crashed."""
-    assert not pr.crashed_before_target("\ncould not write the J-Link Commander script: no space\n")
+    outcome = js.classify("", "could not spawn: cannot write its script file: no space", -1,
+                          started=False)
+    assert outcome is js.Outcome.JLINK_NOT_STARTED
+    assert all(outcome not in js._REPEAT[kind] for kind in js.Kind)
 
 
 # -- the preflight decision ------------------------------------------------

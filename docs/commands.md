@@ -290,7 +290,8 @@ in the same way. The first match wins:
 A Java JDK ships a program with the same name on Windows, `jlink.exe`. tan never uses
 it: on `PATH` it is skipped and the search goes on, and with `--jlink` or `TAN_JLINK`
 the command stops with a message that names the JDK. `tan flash` then fails even with
-`--skip-missing-tools`: the tool is not missing, the wrong one was named.
+`--skip-missing-tools`: the tool is not missing, the wrong one was named. `tan probe`,
+`tan reset` and `tan doctor` also name a path that is a folder or no file.
 
 A `JLink` on `PATH` counts as SEGGER's when SEGGER's library is in the same folder. A
 `JLink.exe` without it, such as a package manager's shim, is skipped. `tan doctor` and

@@ -476,9 +476,12 @@ def test_one_emulator_on_a_shared_serial_without_a_handshake_is_refused(tmp_path
 )
 def test_an_incomplete_listing_run_refuses_with_verify_failed(tmp_path, monkeypatch, outcome):
     jl = _Jlink(monkeypatch, [], outcome=outcome)
-    rc, _d, issues, _l, _s = _usb_path_run(tmp_path, monkeypatch, A, C, path="3-4.3")
+    rc, data, issues, _l, _s = _usb_path_run(tmp_path, monkeypatch, A, C, path="3-4.3")
     assert rc == 1 and jl.writes == []
     assert _codes(issues) == ["flash.probe-verify-failed"]
+    if outcome.returncode != 0:  # words that also fit a session that only reads
+        assert data["entries"][0]["message"].endswith(
+            "nothing about which probe would be opened. This J-Link session was not started.")
 
 
 def test_an_unpinned_run_on_a_host_that_cannot_enumerate_wants_one_emulator(

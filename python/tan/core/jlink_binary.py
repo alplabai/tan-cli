@@ -268,6 +268,22 @@ def explicit_jdk_refusal(
     )
 
 
+def named_refusal(
+    cli_path: str | None, env: Mapping[str, str] | None = None, *, origin: str = "--jlink"
+) -> str | None:
+    """Why `resolve_jlink` refused the binary the operator named: a JDK's `jlink`, a folder or
+    no file; `None` when none was named."""
+    env = os.environ if env is None else env
+    value, name = (cli_path, origin) if cli_path else (env.get(ENV_OVERRIDE), ENV_OVERRIDE)
+    if not value or (jdk := explicit_jdk_refusal(cli_path, env, origin=origin)):
+        return jdk if value else None
+    if os.path.isfile(value):
+        return None
+    what = "is a folder, not a program file" if os.path.isdir(value) else "is no file"
+    return (f"{name} names {value}, which {what}. Point {name} at SEGGER's JLinkExe (JLink.exe on "
+            "Windows) or at a wrapper for it.")
+
+
 def resolve_jlink(
     cli_path: str | None,
     env: Mapping[str, str] | None = None,

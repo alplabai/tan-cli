@@ -1,0 +1,379 @@
+# SPDX-License-Identifier: Apache-2.0
+"""tan-cli#1693: starting and stopping one J-Link process. No J-Link: the programs started
+here are small Python scripts."""
+from __future__ import annotations
+
+import importlib
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tan.commands import jlink_process as jp
+
+LINUX = os.path.isfile("/proc/self/stat")
+posix = pytest.mark.skipif(os.name == "nt", reason="POSIX signals and process groups")
+linux = pytest.mark.skipif(not LINUX, reason="needs /proc")
+#: Before Python 3.13 macOS has no `os.waitid`: what a wrapper left behind is noticed there, but
+#: tan does not signal a group whose number may be free again.
+can_wait = pytest.mark.skipif(os.name != "nt" and not hasattr(os, "waitid"), reason="os.waitid")
+
+
+def _alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel32.CloseHandle(handle)
+        return code.value == 259  # STILL_ACTIVE
+    # A process that has ended stays in the list ("Z") until its parent collects it. For a J-Link
+    # whose wrapper is gone that is PID 1, at a time that neither tan nor the test controls.
+    if LINUX:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        state = stat.rpartition(")")[2].split()[0]
+    else:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                               text=True, timeout=30).stdout.strip()
+    return bool(state) and state[0] not in "ZX"
+
+
+@posix
+@can_wait
+def test_an_ended_process_that_nobody_collected_is_not_alive():
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    assert _alive(child.pid)
+    child.kill()
+    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # it has ended and is still listed
+    os.kill(child.pid, 0)
+    assert not _alive(child.pid)
+    child.communicate()
+
+
+def _gone(pids, wait_s=8.0) -> bool:
+    end = time.monotonic() + wait_s
+    while any(_alive(p) for p in pids) and time.monotonic() < end:
+        time.sleep(0.05)
+    return not any(_alive(p) for p in pids)
+
+
+#: A wrapper that starts the "J-Link", writes both PIDs and ends as `argv[2]` says. With
+#: `detach` the J-Link does not hold the wrapper's output; with `setsid` it leaves the group.
+WRAPPER = """
+import os, signal, subprocess, sys, time
+pids, ending, *how = sys.argv[1:]
+quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if "detach" in how else {}
+if "no-marker" in how:
+    quiet["env"] = {k: v for k, v in os.environ.items() if k != "TAN_JLINK_RUN_ID"}
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                         start_new_session="setsid" in how, **quiet)
+print("Connecting to J-Link", flush=True)
+with open(pids + ".part", "w") as fh:
+    fh.write(f"{os.getpid()} {child.pid}")
+os.replace(pids + ".part", pids)
+if ending == "crash":
+    os.kill(os.getpid(), signal.SIGSEGV)
+if ending == "wait":
+    time.sleep(120)
+sys.exit(int(ending))
+"""
+
+
+@pytest.fixture
+def wrapper(tmp_path, monkeypatch):
+    script, pids, real = tmp_path / "wrapper.py", tmp_path / "pids", jp._Run._exited
+    script.write_text(WRAPPER, encoding="utf-8")
+
+    def exited(run, limit_s):
+        """The time limit begins when the "J-Link" runs, however slow this computer starts it."""
+        end = time.monotonic() + 20
+        while not pids.exists() and time.monotonic() < end:
+            if real(run, 0.02):
+                return True
+        return real(run, limit_s)
+
+    monkeypatch.setattr(jp._Run, "_exited", exited)
+
+    def argv(*how):
+        return [sys.executable, str(script), str(pids), *how]
+
+    def started():
+        end = time.monotonic() + 20
+        while not pids.exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        return [int(p) for p in pids.read_text().split()]
+
+    argv.started = started
+    yield argv
+    for pid in started() if pids.exists() else ():
+        if _alive(pid):  # only what this test started
+            os.kill(pid, signal.SIGTERM)
+
+
+def test_a_timeout_stops_the_whole_process_tree(wrapper):
+    start = time.monotonic()
+    out = jp.run_process(wrapper("wait"), sys.executable, 5)
+    assert out.timed_out and out.stopped and not out.success and time.monotonic() - start < 60
+    assert out.killed
+    # Where tan cannot see every program (macOS), it says so instead of "was killed".
+    ending = "was killed" if out.certain else "a part of it may still run"
+    assert f"timed out after 5s and {ending}" in out.stderr
+    assert "Connecting to J-Link" in out.stdout  # what it had printed is kept
+    assert _gone(wrapper.started())
+
+
+@can_wait
+@pytest.mark.parametrize("ending,returncode", [
+    pytest.param("crash", -signal.SIGSEGV, marks=posix), ("3", 3)])
+def test_a_j_link_left_behind_by_its_wrapper_is_stopped(wrapper, ending, returncode):
+    """The wrapper dies or gives up while J-Link still runs: a repeat would meet it."""
+    out = jp.run_process(wrapper(ending, "detach"), sys.executable, 30)
+    pids = wrapper.started()
+    assert out.returncode == returncode and not out.timed_out and out.stopped and out.killed
+    assert not _alive(pids[1])  # already when `run_process` returns
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_j_link_that_ended_by_itself_was_not_stopped(code):
+    out = jp.run_process([sys.executable, "-c", f"raise SystemExit({code})"], sys.executable, 30)
+    assert out.returncode == code and out.stopped
+    assert out.killed is False or not out.certain  # without a full look tan stops the group
+
+
+@posix
+@can_wait
+def test_a_j_link_left_behind_after_exit_0_is_stopped(wrapper):
+    out = jp.run_process(wrapper("0", "detach"), sys.executable, 30)
+    pids = wrapper.started()
+    assert out.success and not _alive(pids[1])
+
+
+@posix
+def test_a_j_link_that_stays_after_exit_0_is_not_called_stopped(wrapper, monkeypatch):
+    monkeypatch.setattr(jp, "kill_tree", lambda *_a: False)
+    out = jp.run_process(wrapper("0", "detach"), sys.executable, 30)
+    assert out.success and out.stopped is False
+
+
+@linux
+@pytest.mark.parametrize("ending", ["wait", "3", "0"])
+def test_a_j_link_that_left_the_process_group_is_found(wrapper, ending):
+    """`setsid`, and its output goes elsewhere: only tan's marker still names it."""
+    out = jp.run_process(wrapper(ending, "setsid", "detach"), sys.executable, 2)
+    pids = wrapper.started()
+    assert out.stopped and out.certain and not _alive(pids[1])
+
+
+@posix
+@pytest.mark.parametrize("ending", ["wait", "3"])
+def test_a_survivor_that_holds_the_output_is_not_called_stopped(wrapper, monkeypatch, ending):
+    """Without the marker and outside the group it cannot be found; its open output still
+    gives it away."""
+    monkeypatch.setattr(jp, "_KILL_GRACE_S", 0.3)
+    out = jp.run_process(wrapper(ending, "setsid", "no-marker"), sys.executable, 2)
+    assert out.stopped is False and out.timed_out is (ending == "wait")
+    assert "could not be stopped completely" in out.stderr or ending == "3"
+
+
+@linux
+@pytest.mark.parametrize("ending", ["crash", "3", "0", "wait"])
+def test_the_group_is_signalled_only_while_its_number_is_taken(wrapper, monkeypatch, ending):
+    """Once its first process is reaped, the number of the group can belong to others."""
+    real, late = os.killpg, []
+
+    def killpg(pid, sig):
+        if sig != 0 and not os.path.exists(f"/proc/{pid}"):
+            late.append(sig)
+        real(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    jp.run_process(wrapper(ending, "detach"), sys.executable, 2)
+    assert late == [] and not _alive(wrapper.started()[1])
+
+
+@linux
+def test_a_reused_process_number_gets_no_signal(monkeypatch):
+    """The PID and the marker fit, but the process started at another time."""
+    from tan.commands import jlink_proc_tree as pt
+
+    marker = pt.new_marker()
+    proc = subprocess.Popen(["sleep", "60"], env={**os.environ, **marker}, start_new_session=True)
+    try:
+        tree = pt.Tree(SimpleNamespace(pid=-1, returncode=0), marker[pt.MARKER])
+        assert list(tree._members()) == [proc.pid]
+        sent = []
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "kill", lambda pid, sig: sent.append(pid))
+            tree._signal(signal.SIGTERM)
+            patch.setattr(tree, "_members", lambda: {proc.pid: "1"})
+            tree._signal(signal.SIGTERM)
+        assert sent == [proc.pid]
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@posix
+def test_no_permission_to_look_is_not_gone(monkeypatch):
+    from tan.commands import jlink_proc_tree as pt
+
+    def refused(_pid, _sig):
+        raise PermissionError  # macOS says so for ended members too
+
+    monkeypatch.setattr(pt, "SEES_ALL", False)
+    monkeypatch.setattr(os, "killpg", refused)
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    assert pt.Tree(proc, "x").reap(5) is False
+
+
+@posix
+@can_wait
+@pytest.mark.parametrize("ending", ["wait", "3", "0"])
+def test_without_proc_tan_does_not_claim_more_than_it_sees(wrapper, monkeypatch, ending):
+    """As on macOS: the group is stopped, but a program that left it would not be seen."""
+    from tan.commands import jlink_proc_tree as pt
+
+    monkeypatch.setattr(pt, "SEES_ALL", False)
+    out = jp.run_process(wrapper(ending, "detach"), sys.executable, 2)
+    assert _gone(wrapper.started()) and out.stopped and out.certain is False
+    assert "may still run" in out.stderr or ending != "wait"
+
+
+@linux
+def test_proc_of_another_pid_namespace_is_not_used(monkeypatch):
+    """As after `unshare -pf` without a new `/proc`: its numbers are those of other processes."""
+    from tan.commands import jlink_proc_tree as pt
+
+    def unreadable(_path):
+        raise OSError
+
+    try:
+        importlib.reload(pt)
+        assert pt.SEES_ALL is True
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "getpid", lambda: 1)
+            assert importlib.reload(pt).SEES_ALL is False
+            sent = []
+            patch.setattr(os, "killpg", lambda pid, sig: sent.append(("group", pid)))
+            patch.setattr(os, "kill", lambda pid, sig: sent.append(("process", pid)))
+            tree = pt.Tree(SimpleNamespace(pid=77, returncode=None), "x")
+            patch.setattr(tree, "_members", lambda: pytest.fail("looked at the wrong /proc"))
+            tree._signal(signal.SIGTERM)
+            assert sent == [("group", 77)] and tree.ended(0) is False
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "readlink", unreadable)
+            assert importlib.reload(pt).SEES_ALL is False
+    finally:
+        importlib.reload(pt)
+
+
+#: tan's side of an interrupted run: it says when J-Link is started and which exception came.
+DRIVER = """
+import sys
+sys.path.insert(0, {root!r})
+from tan.commands import jlink_process as jp
+{extra}
+try:
+    jp.run_process({argv!r}, sys.executable, 60)
+except BaseException as err:
+    out = err.jlink_output
+    print(type(err).__name__, getattr(err, "code", ""), "Connecting" in out.stdout,
+          "stopped" if out.stopped and out.certain else "may run", flush=True)
+"""
+
+
+def _tan(argv, extra=""):
+    root = str(Path(jp.__file__).resolve().parents[2])
+    code = DRIVER.format(root=root, argv=argv, extra=extra)
+    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+
+
+@posix
+@pytest.mark.parametrize("name,seen", [
+    ("SIGTERM", "SystemExit 143 True"), ("SIGHUP", "SystemExit 129 True"),
+    ("SIGQUIT", "SystemExit 131 True"), ("SIGINT", "KeyboardInterrupt  True")])
+def test_a_signal_to_tan_stops_j_link_first(wrapper, name, seen):
+    tan = _tan(wrapper("wait"))
+    pids = wrapper.started()
+    tan.send_signal(getattr(signal, name))
+    out, _ = tan.communicate(timeout=30)
+    how = "stopped" if LINUX else "may run"
+    assert out.strip() == f"{seen} {how}" and not any(_alive(p) for p in pids)
+
+
+@posix
+def test_an_interrupt_reports_a_j_link_it_could_not_stop(wrapper):
+    tan = _tan(wrapper("wait"), "jp.kill_tree = lambda *a: False")
+    wrapper.started()
+    tan.send_signal(signal.SIGINT)
+    out, _ = tan.communicate(timeout=30)
+    assert out.strip() == "KeyboardInterrupt  True may run"
+
+
+@posix
+def test_a_second_ctrl_c_does_not_interrupt_the_stopping(wrapper):
+    slow = ("real = jp.kill_tree\n"
+            "def kill(*a):\n    import time; print('stopping', flush=True); time.sleep(1)\n"
+            "    return real(*a)\n"
+            "jp.kill_tree = kill")
+    tan = _tan(wrapper("wait"), slow)
+    pids = wrapper.started()
+    tan.send_signal(signal.SIGINT)
+    assert tan.stdout.readline().strip() == "stopping"
+    tan.send_signal(signal.SIGINT)
+    out, _ = tan.communicate(timeout=30)
+    assert out.startswith("KeyboardInterrupt  True") and not any(_alive(p) for p in pids)
+
+
+def test_the_signal_handlers_are_put_back():
+    before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+    assert jp.run_process([sys.executable, "-c", "pass"], sys.executable, 30).success
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+def test_on_windows_j_link_ends_with_a_killed_tan(wrapper):
+    # Its own PID: in a virtual environment `python.exe` is a launcher and tan is its child.
+    tan = _tan(wrapper("wait"), "import os; print(os.getpid(), flush=True)")
+    pids, itself = wrapper.started(), int(tan.stdout.readline())
+    time.sleep(0.5)
+    assert all(_alive(p) for p in pids)
+    os.kill(itself, signal.SIGTERM)  # TerminateProcess: tan runs no code of its own any more
+    tan.communicate(timeout=20)
+    assert _gone(pids)
+
+
+def test_a_missing_program_is_not_started(tmp_path):
+    out = jp.run_process(["JLinkExe"], str(tmp_path / "none"), 5)
+    assert not out.started and not out.success and "could not spawn" in out.stderr and out.error
+
+
+def test_a_script_that_cannot_be_written_starts_nothing(monkeypatch):
+    def full(**_kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(jp.tempfile, "mkstemp", full)
+    monkeypatch.setattr(jp, "run_process", lambda *_a: pytest.fail("started"))
+    out = jp.spawn(["JLinkExe"], "exit\n", 5, "/x/JLinkExe")
+    assert not out.started and "No space left on device" in out.error
+
+
+def test_spawn_sends_the_preamble_and_removes_the_script_file():
+    """Python plays J-Link: it gets the script path as its last argument."""
+    show = "import sys; print(sys.argv[-1]); print(open(sys.argv[-1]).read())"
+    out = jp.spawn([sys.executable, "-c", show], "si SWD\nexit\n", 30, sys.executable)
+    path, *lines = out.stdout.split()
+    assert out.success and lines[:2] == ["exec", "DisableAutoUpdateFW"] and lines[-1] == "exit"
+    assert os.path.basename(path).startswith("tan-jlink-") and not os.path.exists(path)

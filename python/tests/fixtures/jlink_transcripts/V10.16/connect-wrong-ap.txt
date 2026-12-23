@@ -1,0 +1,54 @@
+SEGGER J-Link Commander V10.16 (Compiled Dec 22 2026 14:34:55)
+DLL version V10.16, compiled Dec 22 2026 14:27:13
+
+
+J-Link Command File read successfully.
+Processing script file...
+J-Link>exec DisableAutoUpdateFW
+OK (returned: 0)
+J-Link>si SWD
+J-Link connection not established yet but required for command.
+Connecting to J-Link ...O.K.
+Firmware: J-Link V13 compiled Aug 26 2026 13:07:02
+Hardware version: V13.00
+J-Link uptime (since boot): 11d 09h 10m 12s
+S/N: 000000000
+License(s): RDI,FlashBP,FlashDL,JFlash,GDB
+USB speed mode: High speed (480 MBit/s)
+VTref=1.780V
+Selecting SWD as current target interface.
+J-Link>speed 4000
+Selecting 4000 kHz as target interface speed
+J-Link>SWDSelect
+Select SWD by sending SWD switching sequence.
+J-Link>SWDReadDP 0
+Read DP register 0 = 0x4C013477
+J-Link>device Cortex-M55
+J-Link>exec InhibitConnectRetries = 1
+OK (returned: 0)
+J-Link>exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00400000
+OK (returned: 0)
+J-Link>exec CORESIGHT_SetIndexAHBAPToUse = 0
+OK (returned: 0)
+J-Link>connect
+Device "CORTEX-M55" selected.
+
+
+Connecting to target via SWD
+Found SW-DP with ID 0x4C013477
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+AP map detection skipped. User specified AP map and usage.
+AP[0]: Skipped. Could not read AHB ROM register
+Attach to CPU failed. Executing connect under reset.
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+AP map detection skipped. User specified AP map and usage.
+AP[0]: Skipped. Could not read AHB ROM register
+Could not find core in Coresight setup
+Error occurred: Could not connect to the target device.
+For troubleshooting steps visit: https://kb.segger.com/J-Link_Troubleshooting
+J-Link>exit
+
+Script processing completed.
+

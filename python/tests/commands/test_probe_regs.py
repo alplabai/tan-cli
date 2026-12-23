@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1642: `tan probe regs` -- halt a core, read its core and fault registers,
-resume it. No hardware: `_spawn_jlink` is a stub J-Link that echoes every script line as
+resume it. No hardware: `jlink_runner.spawn` is a stub J-Link that echoes every script line as
 `J-Link>...` (as JLinkExe does) and answers it."""
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import flash_cmd, probe_cmd
+from tan.commands import flash_cmd, jlink_runner, probe_cmd
+from tan.commands.jlink_runner import Spawned
+from tan.core import jlink_output
 from tan.core import probe_regs as pr
 from tests.commands.test_probe_command import (
     ITCM, PROBE, _banner, _manifest, assert_inhibit_order, codes, dp_transcript,
@@ -43,9 +45,10 @@ UNDER_RESET = "Failed to attach to CPU. Trying connect under reset."
 #: The shape of the bench SIGSEGV (JLinkExe V9.74, rc=139): the output stops in the
 #: emulator open, right after `S/N:`, before `si SWD`. Synthetic serial, not a real probe.
 EARLY_CRASH = ("SEGGER J-Link Commander V9.74 (Compiled Sep  2 2026 12:35:07)\n"
-               "J-Link>exec DisableAutoUpdateFW\nJ-Link>SelectEmuBySN 000123456789\n"
+               "J-Link Command File read successfully.\nProcessing script file...\n"
+               "J-Link>exec DisableAutoUpdateFW\nJ-Link>SelectEmuBySN 000999000001\n"
                "Connecting to J-Link ...O.K.\nFirmware: J-Link V13 compiled Aug 26 2026 13:07:02\n"
-               "Hardware version: V13.00\nS/N: 123456789\n")
+               "Hardware version: V13.00\nS/N: 999000001\n")
 FIXTURE = (Path(__file__).resolve().parents[1] / "fixtures" / "jlink_halt_m55_he_v974.txt")
 
 
@@ -68,7 +71,7 @@ class RegsJlink:
         #: a whole recorded halt-session stdout; and how many halt spawns crash in the
         #: emulator open, before any target command (the bench SIGSEGV)
         self.halt_stdout, self.early_crashes = halt_stdout, early_crashes
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        monkeypatch.setattr(jlink_runner, "spawn", self._spawn)
 
     def _answer(self, line, kind, dhcsr):
         if line == "connect":
@@ -87,25 +90,25 @@ class RegsJlink:
     def _spawn(self, argv, script, *a, **kw):
         if "ShowEmuList" in script:
             out = f"J-Link[0]: Connection: USB, Serial number: {PROBE.serial}\n"
-            return flash_cmd._Outcome(success=True, stdout=out, returncode=0)
+            return Spawned(stdout=out, returncode=0)
         self.scripts.append(script)
         if "SWDReadDP" in script:
-            return flash_cmd._Outcome(success=True, returncode=0,
+            return Spawned(returncode=0,
                                       stdout=dp_transcript(self.dpidr) + "Script processing completed.\n")
         kind = "halt" if "halt" in script.splitlines() else "state"
         if kind == "halt" and self.early_crashes:
             self.early_crashes -= 1
-            return flash_cmd._Outcome(success=False, stdout=EARLY_CRASH, returncode=139,
+            return Spawned(stdout=EARLY_CRASH, returncode=139,
                                       stderr="Segmentation fault (core dumped)\n")
         if kind == "halt" and self.halt_stdout is not None:
-            return flash_cmd._Outcome(success=True, stdout=self.halt_stdout, returncode=0)
+            return Spawned(stdout=self.halt_stdout, returncode=0)
         dhcsr = list(self.before) if kind == "state" else list(self.after)
         out = ""
         for line in script.splitlines():
             out += f"J-Link>{line}\n" + self._answer(line, kind, dhcsr)
             if kind == "halt" and self.crash_halt and line == "halt":
-                return flash_cmd._Outcome(success=False, stdout=out, returncode=1)
-        return flash_cmd._Outcome(success=True, stdout=out + "Script processing completed.\n",
+                return Spawned(stdout=out, returncode=1)
+        return Spawned(stdout=out + "Script processing completed.\n",
                                   returncode=0)
 
     def attaching(self):
@@ -288,7 +291,7 @@ def test_the_bench_halt_session_through_the_command(env, monkeypatch):
     assert data["attached"]["regs"]["dpidr"] == "0x4C013477"
 
 
-def test_an_emulator_open_crash_is_retried_once(env, monkeypatch):
+def test_an_emulator_open_crash_is_retried(env, monkeypatch):
     """Bench re-check item 4: JLinkExe SIGSEGV (rc=139) in the emulator open, before `si
     SWD`. No target output was seen, and a retry re-sends the same script, so it is safe."""
     jl = RegsJlink(monkeypatch, early_crashes=1)
@@ -297,23 +300,44 @@ def test_an_emulator_open_crash_is_retried_once(env, monkeypatch):
     assert issues[0].severity == "info" and "crashed (exit 139)" in issues[0].message
     assert "unless its output was lost" in issues[0].message
     assert len(jl.halted()) == 2 and data["regs"]["core"]["PC"] == "0x8001A60E"
+    rows = [a for a in data["connection"]["attempts"] if a["session"] == "regs"]
+    assert [a["outcome"] for a in rows] == ["crashed-before-target", "ok"]
+    assert data["connection"]["cause"] is None  # it worked in the end
 
 
-def test_two_emulator_open_crashes_hedge_the_resume(env, monkeypatch):
+def test_three_emulator_open_crashes_hedge_the_resume(env, monkeypatch):
     """Review of c6342e75 item 1: "no target output" is decided from MISSING output, so a
     halt session meant to resume still says how to check and resume the core."""
-    jl = RegsJlink(monkeypatch, early_crashes=2)
+    jl = RegsJlink(monkeypatch, early_crashes=9)
     rc, data, issues, _ = _regs(env)
     assert rc == 1 and codes(issues) == [
         "probe.jlink-retried", "probe.jlink-crashed", "probe.resume-unconfirmed"], issues
-    assert "unless its output was lost" in issues[1].message and "regs" not in data
+    assert "unless its output was lost" in issues[0].message and "regs" not in data
     assert "not touched" not in issues[1].message
     assert "0xE000EDF0" in issues[2].message and "tan reset" in issues[2].message
-    assert len(jl.halted()) == 2  # one retry, no more
+    assert len(jl.halted()) == 3 and data["connection"]["cause"] == "jlink-crashed"
 
 
-def test_two_crashes_on_an_already_halted_core_add_no_resume_warning(env, monkeypatch):
-    RegsJlink(monkeypatch, early_crashes=2, before=(HALTED, HALTED))
+def test_a_halt_session_that_may_have_reached_the_core_is_not_repeated(env, monkeypatch):
+    """A crash or a time limit after the attach: the halt may have run (tan-cli#1693)."""
+    for ending in ({"returncode": 139}, {"timed_out": True}):
+        jl = RegsJlink(monkeypatch)
+        real = jl._spawn
+
+        def spawn(argv, script, *a, _real=real, _end=ending, **kw):
+            out = _real(argv, script, *a, **kw)
+            if "halt" not in script.splitlines():
+                return out
+            return Spawned(stdout="Processing script file...\n" + _banner("he"), **_end)
+
+        monkeypatch.setattr(jlink_runner, "spawn", spawn)
+        rc, _d, issues, _ = _regs(env)
+        assert rc == 1 and "probe.jlink-retried" not in codes(issues), issues
+        assert "probe.resume-unconfirmed" in codes(issues) and len(jl.halted()) == 1
+
+
+def test_crashes_on_an_already_halted_core_add_no_resume_warning(env, monkeypatch):
+    RegsJlink(monkeypatch, early_crashes=9, before=(HALTED, HALTED))
     rc, _d, issues, _ = _regs(env)
     assert rc == 1 and codes(issues) == ["probe.jlink-retried", "probe.jlink-crashed"], issues
 
@@ -326,24 +350,13 @@ def test_a_spawn_failure_is_not_retried(env, monkeypatch):
     def spawn(argv, script, *a, **kw):
         if "halt" in script.splitlines():
             jl.scripts.append(script)
-            return flash_cmd._Outcome(success=False, stderr="could not spawn: [Errno 2] x")
+            return Spawned(stderr="could not spawn: [Errno 2] x", started=False)
         return real(argv, script, *a, **kw)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
     rc, _d, issues, _ = _regs(env)
     assert rc == 1 and codes(issues) == ["probe.read-failed"], issues
     assert len(jl.halted()) == 1
-
-
-def test_crashed_before_target_rule():
-    assert pr.crashed_before_target(EARLY_CRASH)
-    assert not pr.crashed_before_target(EARLY_CRASH + "J-Link>si SWD\n")
-    assert not pr.crashed_before_target(EARLY_CRASH + "Script processing completed.\n")
-    assert not pr.crashed_before_target(_banner("he"))
-    assert not pr.crashed_before_target("\ncould not spawn: [Errno 2] No such file\n")
-    assert pr.abnormal_exit(EARLY_CRASH, 139) == "crashed (exit 139)"
-    assert pr.abnormal_exit("timed out after 60s and was killed", -9) == "timed out and was killed"
-    assert pr.abnormal_exit(EARLY_CRASH, 1) == "exited abnormally (exit 1)"
 
 
 def test_a_refusal_before_any_spawn_claims_no_guard_and_no_transcript(env, monkeypatch):
@@ -370,10 +383,10 @@ def test_a_retried_connect_that_then_halts_still_reports_the_resume(env, monkeyp
         out = real(argv, script, *a, **kw)
         if "halt" not in script.splitlines():
             return out
-        return flash_cmd._Outcome(success=out.success, returncode=out.returncode,
-                                  stdout="Cannot connect to target.\n" + out.stdout)
+        return Spawned(returncode=out.returncode,
+                       stdout="Cannot connect to target.\n" + out.stdout)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
     rc, _d, issues, _ = _regs(env)
     assert rc == 1 and "probe.resume-unconfirmed" in codes(issues), issues
 
@@ -386,7 +399,7 @@ def test_a_session_two_gate_refusal_still_checks_the_resume(env, monkeypatch):
         jl.ap = "hp" if "halt" in script.splitlines() else "he"
         return real(argv, script, *a, **kw)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
     rc, data, issues, _ = _regs(env)
     assert rc == 1 and codes(issues) == ["probe.core-mismatch", "probe.resume-unconfirmed"]
     assert "regs" not in data
@@ -424,8 +437,8 @@ def test_a_halt_that_did_not_land_returns_no_registers_but_checks_the_resume(env
 def test_a_failure_marker_outside_the_halt_output_is_not_a_failed_halt():
     text = ("J-Link>halt\n" + REG_DUMP + "J-Link>regs\n" + REG_DUMP
             + "J-Link>go\nCPU is not halted\n" + _dump(pr.DHCSR, (HALTED,)))
-    assert pr.halt_output(text).splitlines()[0] == "J-Link>halt"
-    assert "CPU is not halted" not in pr.halt_output(text)
+    assert jlink_output.halt_output(text).splitlines()[0] == "J-Link>halt"
+    assert "CPU is not halted" not in jlink_output.halt_output(text)
     assert pr.regs_result(text, False).halt_problem is None
 
 
@@ -477,7 +490,7 @@ def test_the_cli_emits_the_regs_envelope(env, monkeypatch):
 def test_parse_dump_reads_only_the_halt_output_and_skips_memory_dumps():
     text = ("J-Link>connect\nTAN_X=3-4.1\nJ-Link>halt\n" + REG_DUMP + "J-Link>mem32 0xE000EDF0, 0x1\n"
             "E000EDF0 = 01030003\n")
-    dump = pr.parse_dump(text)
+    dump = jlink_output.parse_dump(text)
     assert dump.core["PC"] == 0x8001A60E and dump.core["LR"] == 0xFFFFFFF9
     assert dump.core["CONTROL"] == 0 and dump.core["R12"] == 0 and dump.core["CFBP"] == 0
     assert "E000EDF0" not in dump.core and "TAN_X" not in dump.core

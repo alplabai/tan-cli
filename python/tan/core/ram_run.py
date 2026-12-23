@@ -26,6 +26,8 @@ import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from tan.core.jlink_output import attached_core, parse_mem32
+
 #: Registered issue codes (`contract/issue-codes.json`).
 CODE_NOT_RAM_LINKED = "flash.ram-image-not-ram-linked"
 CODE_CONSOLE_SYMBOL_MISSING = "flash.ram-console-symbol-missing"
@@ -587,17 +589,6 @@ def start_problem(transcript: str) -> str | None:
     return None
 
 
-_AP_ADDR = re.compile(r"AP\[(\d+)\]\s*\(APAddr\s+(0x[0-9A-Fa-f]+)\)")
-_AP_CORE_FOUND = re.compile(r"AP\[(\d+)\]:\s*Core found")
-#: A user-specified AP map (`ap_pin_lines`, tan-cli#1566) makes J-Link skip its AP scan,
-#: so no `AP[n] (APAddr ...)` line appears; the address comes from the echoed command.
-_AP_PINNED = re.compile(r"CORESIGHT_AddAP\s*=\s*Index=(\d+)\b[^\n]*?\bAddr=(0x[0-9A-Fa-f]+)")
-#: J-Link's banner line proving it accepted the pinned map; without it the echoed
-#: `CORESIGHT_AddAP` is only what tan SENT, not what J-Link used.
-_AP_MAP_ACCEPTED = re.compile(r"AP map detection skipped|User specified AP map")
-_CPUID = re.compile(r"CPUID register:\s*(0x[0-9A-Fa-f]+)")
-_FOUND = re.compile(r"^Found Cortex-M\S*.*$", re.MULTILINE)
-
 #: The debug access ports of the two M55s on the Ensemble E8, from the bench: HE AP
 #: 0x00300000, HP AP 0x00200000 (alp-sdk scripts/bench/aen/openocd-ram-run.sh:16-17;
 #: changelog.d/2037-openocd-m55he-bench-core-selection.md:4 "0x00200000 is the M55-HP,
@@ -608,41 +599,6 @@ HP_AP_ADDR = 0x00200000
 #: The silicon those two access ports are bench-proven on (tan-cli#1566). `tan flash
 #: --ram` and `tan probe` pin them only for this part (`probe_plan.ap_pin`).
 E8_SILICON = "alif:ensemble:e8"
-
-
-def attached_core(transcript: str) -> dict | None:
-    """Which core J-Link attached to, from its own `connect` banner: the AP that reports
-    `AP[n]: Core found` (with its `APAddr`), the `CPUID register` and the `Found
-    Cortex-M55 ...` line. The `APAddr` of the Core-found AP is what tells HE from HP --
-    the `Found Cortex-M55 r1p0` line alone is identical for both. `None` when the
-    transcript names no Core-found AP. More than one distinct Core-found AP is
-    reported as `multiple`."""
-    addrs = {int(m.group(1)): m.group(2) for m in _AP_ADDR.finditer(transcript)}
-    pinned: set[int] = set()
-    if _AP_MAP_ACCEPTED.search(transcript):
-        for m in _AP_PINNED.finditer(transcript):
-            if int(m.group(1)) not in addrs:
-                addrs[int(m.group(1))] = m.group(2)
-                pinned.add(int(m.group(1)))
-    found = [int(m.group(1)) for m in _AP_CORE_FOUND.finditer(transcript)]
-    cpuid = _CPUID.search(transcript)
-    line = _FOUND.search(transcript)
-    if not found and not cpuid and not line:
-        return None
-    ports = sorted(set(found))
-    out: dict = {
-        "coreFoundAp": ports[0] if len(ports) == 1 else (ports or None),
-        "apAddr": addrs.get(ports[0]) if len(ports) == 1 else None,
-        "cpuid": cpuid.group(1) if cpuid else None,
-        "found": line.group(0).strip() if line else None,
-    }
-    if len(ports) > 1:
-        out["multiple"] = [addrs.get(p) for p in ports]
-    elif out["apAddr"] is not None:
-        # `pinned`: the address is the one tan wrote, so the HE verdict is true by
-        # construction and the ITCM comparison is the independent identity evidence.
-        out["apAddrSource"] = "pinned" if ports[0] in pinned else "scanned"
-    return out
 
 
 def ap_verdict(attached: dict | None) -> str:
@@ -708,34 +664,12 @@ def trouble_markers(transcript: str) -> tuple[str, ...]:
     return tuple(m for m in RAM_RUN_TROUBLE_MARKERS if m in transcript)
 
 
-_MEM32_LINE = re.compile(r"^([0-9A-Fa-f]{8}) = ((?:[0-9A-Fa-f]{8}(?:\s+|$))+)$")
-
-
 def core_check_script(pre: Sequence[str]) -> str:
     """The read-only identification session: `connect` (no halt, no loadbin), then
     `mem32` of the local ITCM and of the HE global alias ONLY. Addresses and the word
     count are ints rendered with `0x%X`."""
     reads = [f"mem32 0x{a:X}, 0x{CORE_CHECK_WORDS:X}" for a in (0x0, HE_ALIAS)]
     return "\n".join([*pre, *reads, "exit"]) + "\n"
-
-
-def parse_mem32(transcript: str, address: int, count: int = CORE_CHECK_WORDS) -> tuple[int, ...] | None:
-    """The `count` 32-bit words J-Link dumped at `address`, or `None` when the dump is
-    missing, short, or not contiguous from `address` (an unreadable window prints
-    `Could not read memory.` and no dump line). Strict: a line that does not match
-    `ADDR = WWWWWWWW ...` is ignored, never guessed at."""
-    words: dict[int, int] = {}
-    for raw in transcript.splitlines():
-        match = _MEM32_LINE.match(raw.strip())
-        if not match:
-            continue
-        base = int(match.group(1), 16)
-        for i, tok in enumerate(match.group(2).split()):
-            words.setdefault(base + 4 * i, int(tok, 16))
-    wanted = [address + 4 * i for i in range(count)]
-    if not all(a in words for a in wanted):
-        return None
-    return tuple(words[a] for a in wanted)
 
 
 def core_verdict(local: tuple[int, ...] | None, he: tuple[int, ...] | None) -> str:

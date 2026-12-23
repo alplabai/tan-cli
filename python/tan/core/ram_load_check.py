@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """What a `tan flash --ram` load transcript proves, and the resets J-Link did on its own
 (tan-cli#1610). Pure logic, no IO; the script it judges is `tan.core.ram_run.load_script`.
-`tan probe` shares [`attach_reset_marker`]."""
+The connect-under-reset wording is `tan.core.jlink_output`'s."""
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
 
+from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
 from tan.core.ram_run import (
     WRITE_FAILED,
     XPSR_LINE,
@@ -23,7 +24,6 @@ from tan.core.ram_run import (
 #: Matched case-insensitively: V9.74 words the second one `Trying connect under reset`
 #: and `Executing connect under reset`.
 _RESET_PIN_FALLBACK = "using fallback: reset pin"
-_CONNECT_UNDER_RESET = "connect under reset"
 #: V9.74's lines for an actual reset-pin pulse. `(Debug logic also reset by reset pin?)` is
 #: only a remark about one and must not be counted.
 _RESET_PIN_PULSES = ("via reset pin", "toggling reset pin")
@@ -42,14 +42,6 @@ _RESET_SIGNS = (
 #: `loadbin ..., noreset` prints this; all three good bench loads of 2026-12-18 have it.
 _SKIPPED_RESET = "Skipping reset & halt of MCU before download."
 _GO_ECHO = re.compile(r"^J-Link>go\s*$", re.MULTILINE)
-
-
-def attach_reset_marker(transcript: str) -> str | None:
-    """J-Link's own line saying it fell back to connect-under-reset, or `None`."""
-    for line in transcript.splitlines():
-        if _CONNECT_UNDER_RESET in line.lower():
-            return line.strip()
-    return None
 
 
 def reset_fallbacks(transcript: str) -> dict[str, int]:
