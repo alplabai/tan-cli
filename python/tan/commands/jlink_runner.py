@@ -173,6 +173,8 @@ class _Check:
     words: str | None = None
     problem: str | None = None
     out: Spawned = field(default_factory=Spawned)
+    #: nothing is wrong with the probe: only the time of the command is used up
+    late: bool = False
 
 
 @dataclass
@@ -245,6 +247,7 @@ class JlinkRunner:
             return self._result(job, Outcome.NOT_IDENTIFIED, Cause.NOT_IDENTIFIED, tally,
                                 refused=True)
         self.need_s, tries = js.needed_s(job.kind, job.limit_s, job.work_s), 0
+        result: js.SessionResult | None = None
         while True:
             tries += 1
             if job.prepare is not None:
@@ -253,6 +256,11 @@ class JlinkRunner:
             again = {1: "", 2: " (retry)"}.get(tries, f" (retry {tries - 1})")
             label = f"{job.label}{again}"
             stop = self._verify(label)
+            if stop is not None and stop.late and result is not None:
+                # No time for the repeat: what went wrong is how the attempt before it ended.
+                if self.guard is not None:
+                    self.guard.tripped = self.guard.tripped_code = None
+                return result
             if stop is not None:
                 return self._refused(job, stop, tally)
             step, result = self._attempt(job, label, tries, tally)
@@ -449,7 +457,8 @@ class JlinkRunner:
                       js.SENTENCES[Cause.JLINK_NOT_STOPPED])
 
     def _late(self) -> _Check:
-        return _Check(Outcome.TIMED_OUT, CODE_VERIFY_FAILED, js.out_of_time(self.limit_s))
+        return _Check(
+            Outcome.TIMED_OUT, CODE_VERIFY_FAILED, js.out_of_time(self.limit_s), late=True)
 
     def _check_probe(self, label: str, n: int) -> _Check:
         """One probe check: the USB list, `ShowEmuList`, and the USB list again, because the

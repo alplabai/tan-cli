@@ -8,6 +8,7 @@ from dataclasses import replace
 import pytest
 
 from tan.commands import jlink_runner as jr
+from tan.core import jlink_session as js
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tests.commands.test_jlink_runner import (
     HUNG, OK, Stub, Usb, _guard, _outcomes, _runner, _unpinned, _write,
@@ -58,6 +59,33 @@ def test_a_load_still_fits_after_a_hang(tmp_path, monkeypatch):
     monkeypatch.setattr(jr, "spawn", slow)
     assert _runner(tmp_path, _guard(usb)).run(_write(Kind.RAM_LOAD)).ok
     assert len(stub.scripts()) == 2 and stub.sent[-1].timeout == 900.0
+
+
+@pytest.mark.parametrize("job,left,guarded", [
+    (_write(Kind.RAM_LOAD), 904.0, True),  # the wait for the probe takes the rest
+    (jr.Job(Kind.READ, "w", "connect\n"), 61.0, False)], ids=["checked", "no probe check"])
+def test_without_time_for_the_repeat_the_hang_is_reported(
+        tmp_path, monkeypatch, job, left, guarded):
+    stub = Stub(monkeypatch, [HUNG_BEFORE, GOOD])
+    usb = Usb(monkeypatch, stub)
+    spawn = jr.spawn
+
+    def slow(*args, **kw):
+        out = spawn(*args, **kw)
+        if out.hung:
+            stub.clock = 1000.0 + js.command_limit_s(job.limit_s) - left
+        return out
+
+    monkeypatch.setattr(jr, "spawn", slow)
+    runner = _runner(tmp_path, _guard(usb))
+    if not guarded:
+        runner.guard = None
+    res = runner.run(job)
+    assert len(stub.scripts()) == 1 and not res.refused
+    assert res.cause is Cause.JLINK_HUNG and runner.connection()["cause"] == "jlink-hung"
+    assert "hung before it reached the board" in res.message()
+    assert "total time limit" not in res.message()
+    assert runner.guard is None or runner.guard.tripped is None
 
 
 @pytest.mark.parametrize("kind,only_proven", [(Kind.IDENTIFY, True), (Kind.READ, False)])
