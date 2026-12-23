@@ -4067,7 +4067,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify`, `read`, `dump` (tan-cli#1670) or `regs` (tan-cli#1642). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify`, `read`, `dump` (tan-cli#1670), `boot-list` (tan-cli#1696) or `regs` (tan-cli#1642). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.read-failed",
@@ -4075,7 +4075,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Also `tan probe regs` (tan-cli#1642): its no-halt DHCSR session or its halt session failed, or DHCSR was not read twice before the halt (then nothing is halted). Also `tan probe dump` (tan-cli#1670): the `savebin` session failed, J-Link's file is not the full length, or the --out file could not be written; no partial file is left. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Also `tan probe regs` (tan-cli#1642): its no-halt DHCSR session or its halt session failed, or DHCSR was not read twice before the halt (then nothing is halted). Also `tan probe dump` (tan-cli#1670): the `savebin` session failed, J-Link's file is not the full length, or the --out file could not be written; no partial file is left. Also `tan probe boot-list` (tan-cli#1696, python/tan/commands/probe_boot_list.py): one of its reads failed, or the list changed between them. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.failed",
@@ -4091,7 +4091,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Since tan-cli#1641/#1642 review, a gated run -- every `regs`, and any `identify --attach` / `read` whose access port is pinned from the core name or is the HP's -- requires that ID, else the E1M-AEN SW-DP 0x4C013477, from a DP-level read (`data.dpGate`) BEFORE any `connect`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Since tan-cli#1641/#1642 review, a gated run -- every `regs` and `boot-list` (tan-cli#1696), and any `identify --attach` / `read` whose access port is pinned from the core name or is the HP's -- requires that ID, else the E1M-AEN SW-DP 0x4C013477, from a DP-level read (`data.dpGate`) BEFORE any `connect`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.dpidr-unread",
@@ -4227,7 +4227,31 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose part tan could not resolve: no alp-sdk metadata for its SKU and, since tan-cli#1679, no `hw_info.silicon` in the manifest either. tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose part tan could not resolve: no alp-sdk metadata for its SKU and, since tan-cli#1679, no `hw_info.silicon` in the manifest either. tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Also `tan probe boot-list` (tan-cli#1696, emitted by python/tan/commands/probe_boot_list.py): the alp-sdk metadata does not say where the boot list of the board is (no metadata found, no usable module, or modules that differ and no build that names one). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.board-unsupported",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_boot_list.py",
+      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` where the build manifest is for a module that is not an E1M-AEN one (its chip, from the alp-sdk metadata or `hw_info.silicon`, is no Alif Ensemble). Refused before any J-Link spawn. Exit 2. A connected board with another chip ID is `probe.dpidr-mismatch`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.boot-list-damaged",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_boot_list.py",
+      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` read the boot list (ATOC) without an error, and its bytes contradict each other: no valid trailer (also a blank one with other bytes before it), a wrong checksum, overlapping entries, an entry with a certificate whose signature is not valid or with certificates that do not belong together (`entries[].signature` `invalid`), or an entry whose stored bytes do not have the signed SHA-256 (`entries[].imageCheck` `mismatch`). Entries signed with different valid keys are not damage. `data.bootList.state` is `damaged`, the detail is in `reason`. Not a failed read, which is `probe.read-failed`. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.boot-list-unknown-format",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_boot_list.py",
+      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` read a boot list with a value or a layout tan has not seen (`data.bootList.state` `unknown-format`), also a certificate with an unknown header (`entries[].signature` `not-checked`). The board can be fine and need a newer tan, or the bytes are damaged or were read wrongly; run the command again first. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.out-exists",

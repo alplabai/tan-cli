@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`tan probe <identify|read|dump|regs>` -- J-Link probes (tan-cli#1406, #1642, #1670).
+"""`tan probe <identify|read|dump|boot-list|regs>` -- J-Link probes (tan-cli#1406, #1642,
+#1670, #1696).
 
 The AEN bench dogfood needed raw `JLinkExe` for two read-only questions; this is
 that. The sessions run through `tan.commands.jlink_runner` (tan-cli#1693): the trusted
 J-Link binary, the check of the selected probe before every session
 (`--probe-usb-path` / `--probe-serial`, which the board-farm `JLINK_RUN_PLACE` shim
 hooks), the time limits, the retries and the transcript. No verb writes or
-resets, and `identify` / `read` / `dump` (`probe_dump`) send no halt: see `tan.core.probe_plan` for the
-script rules. `identify` reads the DPIDR at DP level and attaches no CPU unless
+resets, and `identify` / `read` / `dump` (`probe_dump`) / `boot-list` (`probe_boot_list`)
+send no halt: see `tan.core.probe_plan` for the script rules. `identify` reads the DPIDR at DP level and attaches no CPU unless
 `--attach` is given, because a failed attach makes J-Link fall back to connect
 under reset on its own (tan-cli#1606).
 `regs` (tan-cli#1642) is the one verb that halts: it gates the halt on a no-halt
@@ -63,7 +64,7 @@ from tan.exit_codes import ExitCode
 from tan.output_format import FORMAT_HELP, OutputFormat, resolve_format
 
 COMMAND = "probe"
-VERBS = ("identify", "read", "dump", "regs")
+VERBS = ("identify", "read", "dump", "boot-list", "regs")
 _SCHEMA_VERSION = fc._DATA_SCHEMA_VERSION  # the string "1", like every other command
 _SCRIPT_PREFIX = "tan-probe-"
 _GUARD_SCRIPT = js.full_script(LISTING).splitlines()
@@ -87,6 +88,9 @@ class _Run:
     report: dict[str, Any]
     issues: list[Issue] = field(default_factory=list)
     attach: bool = False
+    #: `(project dir, --sdk-root)`, and the manifest's `(sku, hw_info.silicon)`
+    where: tuple[str, str | None] = (".", None)
+    part: tuple[str, str | None] = ("", None)
 
 
 def _body(verb: str, report: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -226,7 +230,7 @@ def _prepare(
     options = ("-device", report["jlink"]["device"], "-if", "SWD", "-speed", str(speed))
     jlink = JlinkRunner(found, f"tan probe {verb}", transcript_file(f"probe-{verb}", build_root),
                         guard, script_prefix=_SCRIPT_PREFIX)
-    return _Run(verb, core, build_root, jlink, pre, options, echo, expected, selected_id, report, warn)
+    return _Run(verb, core, build_root, jlink, pre, options, echo, expected, selected_id, report, warn, part=part)
 
 
 def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attach: bool = True,
@@ -346,6 +350,8 @@ def _gate_dpidr(run: _Run) -> str | None:
 def _gate_why(run: _Run) -> str:
     if run.expected:
         return "manifest expect_dpidr"
+    if run.verb == "boot-list":
+        return "the ID of every E1M AEN board, and only those have this boot list"
     return ("the Alif Ensemble SW-DP, required at DP level before a core-name or HP "
             "access-port pin attaches and before `regs` halts anything")
 
@@ -629,8 +635,8 @@ def _run(
     bad = ExitCode.VALIDATION_FAILURE
     if verb not in VERBS:
         text = (f"unknown verb {verb!r}; use `tan probe identify`, `tan probe read <addr> "
-                "[words]`, `tan probe dump <addr> <length> --out <file>` or `tan probe regs "
-                "--core m55_he|m55_hp`")
+                "[words]`, `tan probe dump <addr> <length> --out <file>`, `tan probe boot-list` or "
+                "`tan probe regs --core m55_he|m55_hp`")
         return _refuse(verb, Issue("probe.unknown-verb", "error", text), rc=bad)
     try:
         core = pp.normalise_core(core)
@@ -644,11 +650,15 @@ def _run(
                    project_dir, enumerate_probes, sdk_root)
     if not isinstance(run, _Run):
         return run
-    run.attach = attach
+    run.attach, run.where = attach, (project_dir, sdk_root)
     if isinstance(target, DumpRequest):
         from tan.commands.probe_dump import dump  # it imports this module
 
         return dump(run, target)
+    if verb == "boot-list":
+        from tan.commands.probe_boot_list import boot_list  # it imports this module
+
+        return boot_list(run)
     if verb == "regs":
         return _regs(run)
     return _identify(run) if target is None else _read(run, *target)
@@ -656,7 +666,7 @@ def _run(
 
 def probe(
     ctx: typer.Context,
-    verb: str = typer.Argument(..., metavar="VERB", help="`identify`, `read`, `dump` or `regs`."),
+    verb: str = typer.Argument(..., metavar="VERB", help="`identify`, `read`, `dump`, `boot-list` or `regs`."),
     address: str = typer.Argument(
         None, metavar="[ADDR]", help="read, dump: first address, plain hex (0x...) or decimal, "
         "4-byte aligned."),
@@ -686,8 +696,8 @@ def probe(
         "regs needs it (or a one-slice manifest)."),
     sdk_root: str = typer.Option(
         None, "--sdk-root", metavar="PATH",
-        help="The alp-sdk checkout whose metadata names the manifest SKU's part (otherwise the "
-        "project's pin, the machine default, then a walk up)."),
+        help="The alp-sdk checkout whose metadata names the manifest SKU's part and, for boot-list, "
+        "says where the list is (otherwise the project's pin, the machine default, then a walk up)."),
     attach: bool = typer.Option(
         False, "--attach",
         help="identify only: after the DP-level DPIDR read, attach a CPU (`connect`) to report "
@@ -708,10 +718,11 @@ def probe(
     """J-Link probe: `identify` (the SW-DP ID, read at DP level with no CPU attach
     and no reset; `--attach` adds the access port, CPUID and core verdict),
     `read ADDR [WORDS]` (a bounded `mem32`), `dump ADDR LENGTH --out FILE` (save a region to
-    a file that `tan flash --raw FILE@ADDR` can restore) and `regs` (halt the core, read PC, LR, SP,
-    xPSR, CONTROL and the SCB fault registers, resume it if it was running). tan sends no
-    write, erase, reset or load; only `regs` halts and resumes.
-    `identify --attach`, `read`, `dump` and `regs` attach a CPU: if that attach fails, J-Link itself
+    a file that `tan flash --raw FILE@ADDR` can restore) and `regs` (halt the core, read PC, LR,
+    SP, xPSR, CONTROL and the SCB fault registers, resume it if it was running). `boot-list`: It
+    can restart a board whose M55 cores are off. It shows which programs an E1M-AEN board starts.
+    tan sends no write, erase, reset or load; only `regs` halts and resumes.
+    `identify --attach`, `read`, `dump`, `boot-list` and `regs` attach a CPU: if that attach fails, J-Link itself
     may fall back to connect under reset, which pulses nRESET (reported as
     probe.connect-under-reset).
 
@@ -720,6 +731,7 @@ def probe(
     tan probe identify --attach --probe-usb-path <bus-port> --core m55_he --format json
     tan probe read 0x80010000 4 --probe-usb-path <bus-port>
     tan probe dump 0x80010000 0x4000 --out he_slot0.bin --probe-usb-path <bus-port>
+    tan probe boot-list
     tan probe regs --core m55_he --probe-usb-path <bus-port> --format json
     """
     json_mode = resolve_format(output_format, ctx.obj, choices=OutputFormat) == "json"

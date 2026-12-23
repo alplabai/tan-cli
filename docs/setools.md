@@ -392,6 +392,92 @@ that did not prevent the mutation), and after the `ALP_FLASH_REQUIRE_DPIDR`
 gate — writing the right table to the wrong board is the worse of the two
 failures.
 
+### The boot list in memory (tan-cli#1696)
+
+[`tan probe boot-list`](#tan-probe-boot-list-which-programs-a-board-starts-tan-cli1696)
+reads the list from a board and shows it. **`tan flash` does not use it yet** and still
+asks for the acknowledgement above. The code decodes the list from memory bytes
+(`tan/core/atoc_table.py`) and can decide whether a write would lose a program
+(`tan/core/atoc_decision.py`).
+
+There is no vendor specification of the layout in our repositories. All of this was
+**observed**, in packages signed by `app-gen-toc` SE_FW_1.110.00 with one setting
+changed at a time, and in memory dumps. All values are little-endian, except the modulus of
+a certificate.
+
+| Where | Content |
+|---|---|
+| last 16 bytes of the region | CRC-32 of the header and all entries, header address, package start, package size |
+| header, 0x20 bytes | `OEMTOC01`; +0x8 entry size (low half, 0x20) and entry count (high half); +0xC always `0x00020020`, meaning unknown; +0x10 text that looks like a part number |
+| entry, 0x20 bytes each | +0x0 address of its certificates, +0x4 size, +0x8 type (3 `DEVICE`, 4 program), +0xC flags, +0x10 version (one word: major in the top byte, then minor, patch and 0; the bytes `00 00 05 00` are 0.5.0), +0x14 name, 8 characters, +0x1C zero |
+| certificates, one chain per entry | signed SHA-256 of the stored program, load address, size as decimal digits, encrypted yes/no; then, unsigned, the image address + `0x10000000` and the size |
+
+A name longer than 8 characters is cut: `MCUBOOT-HE` is stored as `MCUBOOT-`.
+A package can start below the `atoc` row of the metadata.
+
+The flags word:
+
+| Bits | Meaning |
+|---|---|
+| 0-3 | core: 0 `A32_0`, 1 `A32_1`, 2 `M55_HP`, 3 `M55_HE`. `0xF` names no core: it is on `DEVICE`, and `app-gen-toc` also writes it for `A32_2` and `A32_3` |
+| `0x10` `0x20` `0x40` `0x80` `0x100` | `compress`, `load`, `boot`, `encrypt`, `deferred` |
+
+Reading gives one of five states: `ok`, `empty` (the whole `atoc` region is blank and
+there is no signature in the bytes read), `damaged`, `unknown-format` or `unreadable`.
+A value tan has not seen, or more than 32 entries, is `unknown-format`.
+
+An entry has key certificates (`ckBS`; two or none were seen) and then one content
+certificate (`ccBS`). Each one has a 16-byte header, an RSA-3072 modulus (384 bytes,
+big-endian), 20 bytes that belong to the key, its own fields, and a signature over all of that
+(384 bytes, little-endian; RSASSA-PSS, SHA-256, 32 bytes of salt, exponent 65537). A key
+certificate ends with the SHA-256 of the next certificate's modulus and 20 bytes. The
+structure and the scheme are those of Arm's CryptoCell-312 code in Trusted Firmware-M
+(`lib/ext/cryptocell-312-runtime/codesafe/src/secure_boot_debug`). The header values, the sizes
+and the byte orders are derived from packages made with SETOOLS SE_FW_1.110.00.
+
+For the decision below tan checks the checksum of the list and the SHA-256 of stored programs,
+not the signatures. `tan probe boot-list` checks the signatures too (`tan/core/atoc_signature.py`).
+Both find damage, not forgery: only the secure enclave knows which key it accepts.
+
+The decision is `nothing-lost` only when all of this holds, and `ask` otherwise:
+
+- The board's list is `ok` and every entry is also in the new list with the same name,
+  core, image address, start flags and key certificates. A new version of a program in
+  the same place is a normal re-flash. So is `ALP-HE` becoming `m55_he` or `ALP-HP`
+  becoming `m55_hp` at the start of that core's slot, when nothing else changes.
+- `DEVICE` has the same content on both sides, and that content has its signed hash. It
+  may move inside the package. Adding a `DEVICE` entry the board does not have is asked about.
+- A list that reads as blank always leads to `ask`: a failed read can look the same as
+  an empty board.
+- Every entry has a name tan or the alp-sdk bench scripts give to a single program
+  (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), runs in place from MRAM and is
+  signed. Names such as `MCUBOOT-`, `BOOTLOAD`, `A32_APP`, `HP_APP` and `HE_APP`, and
+  programs that are copied to RAM, compressed, encrypted or deferred, always lead to `ask`.
+- No name occurs twice, and the new list does not start two programs on one core.
+- tan reads the same names, addresses and size from the new package as its own
+  `app-package-map.txt` states, and both lists are made for the same part.
+- The write contains the package and its programs, each with the SHA-256 that the list
+  signs, and nothing outside the MRAM. A program may be left out when the board already
+  holds exactly that program, read from it and with its signed SHA-256.
+- The write, rounded to 16 KiB sectors, erases no program that it does not also write.
+  Outside the program's own slot, the `atoc` row and the package the board has now, it
+  touches only memory that was read and is `0x00`. `0xFF` counts as used.
+
+The own slot is `he_slot0` or `hp_slot0`, and only when the program the board starts on
+that core now is stored in it. **tan does not look at the rest of that slot.** A program may
+grow over bytes there that no list entry names, without a question: the slot belongs to
+that core's application, and left-over bytes of an older build are normal. If you keep other
+data in the slot, tan does not see it. When the board starts nothing from the slot, or the
+bytes there are not the program that the list signs (after an interrupted flash, for
+example), all of the memory the write touches there must be read and blank.
+
+The region comes from the SoM metadata (`memory_map` rows `atoc` and `mram_main`,
+`tan/core/atoc_region.py`). Both rows and the new package must end at the same address.
+
+To check the decoder against your own files, set `TAN_ATOC_DUMPS` to a folder with
+packages or full MRAM dumps and `TAN_ATOC_END` to the end address of the MRAM, then run
+`python -m pytest tests/core/test_atoc_real_dumps.py -s` in `python/`.
+
 ### Flow A: the `alif_flash` runner checks first — `--replace-atoc`
 
 This is a **Flow D** guard, and only a Flow D guard. A slice that stays on
@@ -715,7 +801,7 @@ probe-selection refusal reuses `flash.probe-ambiguous` / `-not-found` /
 
 **A `connect` can reset the target (tan-cli#1606).** When J-Link fails to attach a CPU it
 falls back on its own to connect under reset, which pulses nRESET and resets the board. So the default
-`identify` attaches no CPU at all; `identify --attach`, `read` and `dump` do, and a transcript that
+`identify` attaches no CPU at all; `identify --attach`, `read`, `dump` and `boot-list` do, and a transcript that
 shows the fallback is reported as the `probe.connect-under-reset` warning.
 
 ```sh
@@ -825,6 +911,91 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
   included ahead of the session it guarded (tan-cli#1606), is written to
   `<build_root>/flash-logs/probe-<verb>-<ts>.log` (`$XDG_CACHE_HOME/tan/probe-logs`, else
   `~/.cache/tan/probe-logs`, when there is no build root; the oldest are pruned) and reported as `transcriptPath`. Temp scripts are `tan-probe-*.jlink`.
+
+## `tan probe boot-list`: which programs a board starts (tan-cli#1696)
+
+```sh
+tan probe boot-list [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH] [--build-root DIR] [--sdk-root DIR]
+```
+
+**It can restart a board whose M55 cores are off** (see below). It reads the boot list (ATOC) of an
+E1M-AEN board from its MRAM and prints one line for each entry. With one board connected no option
+is needed. tan sends no write, halt or reset.
+
+```
+DEVICE: device configuration, not a program, stored at 0x8057FE50 (312 bytes)
+ALP-HE: core M55_HE, stored at 0x80010000 (171292 bytes), runs from there, starts at boot
+The boot list names 1 program to start at boot: ALP-HE.
+tan found no damage, and the signatures of all entries are valid. Not checked: whether the chip accepts the signing key; the stored bytes of ALP-HE (outside the memory that tan read, compressed or encrypted).
+```
+
+**Why it can restart the board.** The memory can only be read with `connect`, which attaches a CPU. A
+running program keeps running then. But when J-Link finds no core, for example because both M55
+cores are off on a board that runs only Linux, it connects under reset: the board starts again and
+a running Linux is cut off. tan reports that as `probe.connect-under-reset`. The first session has
+no `connect`, so a board with another chip ID is never touched.
+
+* **Sessions.** Three J-Link sessions, each after the usual check of the probe: the chip ID (no
+  `connect`); the last 16 bytes of the region, which say where the package starts; then the package
+  and the 16 bytes again. The chip ID is checked in each session. When the 16 bytes are not the same
+  every time, the result is "could not be read reliably". Retries, time limits and `data.connection`
+  are [those of `read`](#retries-time-limits-and-dataconnection-tan-cli1693).
+* **Memory.** The package can start far below the `atoc` row: 475312 bytes were seen. Its start and
+  size must end exactly at the end of the MRAM; other values are not read, and then tan reads only the
+  `atoc` row (32 KiB) to say what is wrong. tan reads the whole package, not only the entries,
+  because the certificates, which hold the addresses, are spread over it.
+* **Which region.** From the alp-sdk metadata of the module that the build names. Without a build tan
+  takes all E1M-AEN modules of the metadata, which must have the same region. No usable metadata is
+  `probe.part-unresolved`, a build for another board is `probe.board-unsupported` (both exit 2, no
+  J-Link is started), and another chip ID is `probe.dpidr-mismatch`.
+
+| `bootList.state` | Exit code | Issue |
+|---|---|---|
+| `ok`: tan found no damage in what it checked | 0 | none |
+| `empty`: the whole `atoc` row is `0x00` or `0xFF`. A failed read can look the same | 0 | none |
+| `damaged`, also when there is no valid list: the last 16 bytes are blank, with other bytes before them | 1 | `probe.boot-list-damaged` |
+| `unknown-format`: a value tan has not seen | 1 | `probe.boot-list-unknown-format` |
+| `unreadable` | 1 | `probe.read-failed`, or the code of the failed session or chip ID check |
+
+After `damaged`, run the command again to rule out a read error. If the result is the same, save the
+memory with the `tan probe dump` command in the message. Then write a complete package with all
+programs of this board. `tan flash` writes only the programs of your project, and others, for example
+Linux, would no longer start.
+
+`data.bootList` has `state`, `reason` (`null` for `ok`), `region`, `packageAddress`, `packageSize` and
+`entries`. A list that is `damaged` or `unknown-format` has entries only when the problem is in a
+certificate or a stored program. `bootList` is absent when tan refused before the first session.
+Each entry has:
+
+* `name`, at most 8 characters: a longer name is cut in the list. `kind`: `program`,
+  `device-configuration` or `unknown`. `core`: `null` when the list does not name one. `version`, `flags`.
+* `start`: `boot`; `deferred` (another program starts it later); `load-only`; `none` (the list only
+  says where it is stored; a boot loader can start it, as with a Linux image). A program that was
+  disabled when the package was signed is not in the list at all.
+* `address` and `size` of the stored program, `compressed`, `encrypted`. `runsInPlace`: `null` for an
+  entry that the list neither loads nor starts.
+* `loadAddressSecureEnclave`: where the program is copied to, **as the secure enclave sees the
+  memory**. The M55 cores and J-Link use other addresses for the same memory. `null` when it runs in place.
+* `imageCheck`: `match` or `mismatch` with the signed SHA-256, or `not-checked` for a program outside
+  the bytes tan read, a compressed or an encrypted one.
+* `signature`: `valid` when the signature of each certificate of the entry is valid and each key
+  certificate names the key of the next one; `invalid`; or `not-checked` when a certificate has a
+  header tan does not know (the list is then `unknown-format`). An entry without key certificates has
+  only one signature.
+
+**The checksum is not enough.** It covers only the header and the entries. A board with 150 wrong bytes
+in a certificate of one entry had a right checksum, and both M55 cores stayed off. So tan also checks
+the signatures, and that the stored bytes it read have the signed SHA-256. Each finding is `damaged`
+with the name of the entry. Entries may be signed with different keys.
+
+**The board can still refuse a list that is `ok`.** The first certificate of an entry must be signed
+with a key that the chip accepts, and tan does not know which key that is. The image address after the
+content certificate is not signed; tan finds a wrong one only when it read the stored program. The
+output says what the list names, not what the board did start.
+
+On an E1M-AEN803 with a healthy list of seven entries the command reported `ok` with J-Link V9.74 and
+V10.16, with identical results and without a reset. Lists that are empty, damaged or in an unknown format
+are tested with a fake J-Link and recorded data only.
 
 ## `tan probe regs`: halt, read the core and fault registers, resume (tan-cli#1642)
 
@@ -942,7 +1113,7 @@ the result. The other ways of `tan flash` still have their own and move over lat
 | | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
 | `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
 | | | a hang proven to be before the target | 2 | |
-| `read` | `read`, `dump`, the core check, both sessions of `regs` that attach, the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
+| `read` | `read`, `dump`, both reads of `boot-list`, the core check, both sessions of `regs` that attach, the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
 | `ram-load` | the load of `flash --ram` | the same as `attach` | 3 or 2 | 900 s, or more for a longer `--wait` with `--watch` or a hold |
 | `reset` | the pulse of `tan reset` | never | 1 | 180 s and the length of the pulse |
 

@@ -241,11 +241,12 @@ def ap_pin(
 
 def needs_dp_gate(verb: str, core: str | None, pin_source: str | None) -> bool:
     """Whether a DP-level SW-DP read (no CPU attach) must show `AEN_DPIDR` (or the
-    manifest's `expect_dpidr`) before any `connect`: every `regs`, every core-name pin,
-    and every HP pin -- J-Link failing to find a powered-off HP at its pinned AP falls back
-    to connect under reset, which pulses nRESET (tan-cli#1606)."""
+    manifest's `expect_dpidr`) before any `connect`: every `regs` and `boot-list`, every
+    core-name pin, and every HP pin -- J-Link failing to find a powered-off HP at its pinned
+    AP falls back to connect under reset, which pulses nRESET (tan-cli#1606)."""
     pinned = pin_source in ("silicon", "core-name")
-    return verb == "regs" or pin_source == "core-name" or (pinned and core == "m55_hp")
+    return verb in ("regs", "boot-list") or pin_source == "core-name" or (
+        pinned and core == "m55_hp")
 
 
 def pin_hint(source: str | None) -> str:
