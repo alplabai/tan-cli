@@ -370,16 +370,34 @@ def run_ab(
     cmp = compare(a_res, b_res, size_a=a_path.stat().st_size, size_b=b_path.stat().st_size)
     data["a"] = _result_row(a_res, a_path)
     data["b"] = _result_row(b_res, b_path)
-    data["comparison"] = {
+    data["comparison"] = comparison_data(cmp)
+    return (project, sdk, data,
+            [*_cast_warnings(a_path, a_res), *_cast_warnings(b_path, b_res)],
+            ExitCode.SUCCESS)
+
+
+def comparison_data(cmp: Any) -> dict[str, Any]:
+    """`data.comparison` of `ab`, the same keys on the host and device tiers."""
+    return {
         "faster": cmp.faster,
         "latencyRatio": cmp.latency_ratio,
         "aLatencyMs": cmp.a_latency_ms,
         "bLatencyMs": cmp.b_latency_ms,
         "sizeDeltaBytes": cmp.size_delta_bytes,
+        "energyDeltaMjPerInference": cmp.energy_delta_mj_per_inference,
+        "energyDeltaReason": cmp.energy_delta_reason,
     }
-    return (project, sdk, data,
-            [*_cast_warnings(a_path, a_res), *_cast_warnings(b_path, b_res)],
-            ExitCode.SUCCESS)
+
+
+def _energy_line(c: dict) -> str:
+    """Which model needs less energy, or why that cannot be said (tan-cli#1676)."""
+    delta = c["energyDeltaMjPerInference"]
+    if delta is None:
+        return f"energy not compared: {c['energyDeltaReason']}"
+    if delta == 0:
+        return "energy: A and B need the same energy per inference"
+    less, more = ("A", "B") if delta > 0 else ("B", "A")
+    return f"energy: {less} needs {abs(delta):.6g} mJ less per inference than {more}"
 
 
 def _device_summary(r: dict) -> str:
@@ -420,6 +438,7 @@ def render_ab_text(data: dict) -> list[str]:
             f"B {b.get('model') or '(no model file)'}: {_device_summary(b)}",
             f"faster: {c['faster']}; B/A latency ratio {c['latencyRatio']}"
             + ("" if size is None else f"; size delta {size} bytes"),
+            _energy_line(c),
             "measured on the device (tier: device)",
         ]
     return [

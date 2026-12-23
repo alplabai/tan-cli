@@ -2,11 +2,36 @@
 """`tan.model.measure` host tier (tan-cli#1287). Ported from alp-sdk
 `tests/scripts/test_alp_model_measure.py` (host-tier parts only)."""
 import pytest
-from tan.model.measure import RunResult, compare
+from tan.model.measure import EnergyMeasurement, RunResult, compare
 
 
-def result(latency):
-    return RunResult("cpu-host", latency, 0, None, None, 5)
+def result(latency, energy=None):
+    return RunResult("cpu-host", latency, 0, None, None, 5, energy)
+
+
+def energy(value, rail="+5V"):
+    return EnergyMeasurement(value, [rail], 10, 1000.0, 4)
+
+
+# tan-cli#1676: measured energy of B minus A, or a reason and no number.
+@pytest.mark.parametrize("a, b, delta", [(0.3, 0.1, -0.2), (0.1, 0.3, 0.2), (0.1, 0.1, 0.0)])
+def test_compare_energy_delta_is_b_minus_a(a, b, delta):
+    c = compare(result(1.0, energy(a)), result(1.0, energy(b)))
+    assert c.energy_delta_mj_per_inference == delta and c.energy_delta_reason is None
+
+
+@pytest.mark.parametrize("a, b, reason", [
+    (None, energy(1.0), "A has no energy value"),
+    (energy(1.0), None, "B has no energy value"),
+    (None, None, "A and B have no energy value"),
+    (energy(0.0), energy(1.0), "the energy value of A is not above zero"),
+    (energy(1.0), energy(-1.0), "the energy value of B is not above zero"),
+    (energy(1.0), energy(float("nan")), "the energy value of B is not above zero"),
+    (energy(1.0), energy(1.0, "+3V3"), "A was measured on +5V and B on +3V3"),
+])
+def test_compare_energy_gives_a_reason_instead_of_a_number(a, b, reason):
+    c = compare(result(1.0, a), result(1.0, b))
+    assert c.energy_delta_mj_per_inference is None and reason in c.energy_delta_reason
 
 
 def test_compare_faster_tie_and_ratio():

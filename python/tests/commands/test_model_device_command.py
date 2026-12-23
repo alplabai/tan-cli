@@ -70,6 +70,48 @@ def test_ab_device_compares_two_captures(tmp_path):
     assert doc["data"]["a"]["tier"] == doc["data"]["b"]["tier"] == "device"
 
 
+def _ab_energy(tmp_path, a: str, b: str) -> tuple[dict, str]:
+    """`(data.comparison, text output)` of one `ab --device` on two captures."""
+    p = proj(tmp_path, **{"a.txt": a, "b.txt": b})
+    args = ["ab", "--device", "--capture", "a.txt", "--against-capture", "b.txt", "--project", str(p)]
+    code, doc = invoke(*args)
+    text = runner.invoke(app, args, catch_exceptions=False)
+    assert code == 0 and text.exit_code == 0, doc
+    return doc["data"]["comparison"], text.output
+
+
+def _without_samples(text: str) -> str:
+    return "".join(line for line in text.splitlines(True) if not line.startswith("ENERGY-S "))
+
+
+def test_ab_device_energy_delta(tmp_path):
+    # 2 W above idle for 1 s: 200 mJ per inference over 10, 100 mJ over 20 (tan-cli#1676).
+    ten, twenty = capture(inferences=10), capture(inferences=20)
+    c, text = _ab_energy(tmp_path, ten, twenty)
+    assert c["energyDeltaMjPerInference"] == -100.0 and c["energyDeltaReason"] is None
+    assert "energy: B needs 100 mJ less per inference than A" in text
+    c, text = _ab_energy(tmp_path, twenty, ten)
+    assert c["energyDeltaMjPerInference"] == 100.0
+    assert "energy: A needs 100 mJ less per inference than B" in text
+    c, text = _ab_energy(tmp_path, ten, ten)
+    assert c["energyDeltaMjPerInference"] == 0.0 and c["energyDeltaReason"] is None
+    assert "energy: A and B need the same energy per inference" in text
+
+
+def test_ab_device_energy_not_compared_says_why(tmp_path):
+    good, none = capture(), _without_samples(capture())
+    other_rail = capture().replace('"+5V"', '"+3V3"')
+    for a, b, reason in (
+        (none, good, "A has no energy value"),
+        (good, none, "B has no energy value"),
+        (none, none, "A and B have no energy value"),
+        (good, other_rail, "A was measured on +5V and B on +3V3, so the values are not comparable"),
+    ):
+        c, text = _ab_energy(tmp_path, a, b)
+        assert c["energyDeltaMjPerInference"] is None and c["energyDeltaReason"] == reason
+        assert f"energy not compared: {reason}" in text
+
+
 def test_without_a_capture_a_project_without_a_manifest_is_a_coded_refusal(tmp_path):
     code, doc = invoke("run", "--device", "--project", str(proj(tmp_path)))
     assert code == 2 and doc["issues"][0]["code"] == "model.device-no-project"

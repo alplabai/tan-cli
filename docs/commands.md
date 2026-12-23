@@ -92,6 +92,14 @@ from `--capture FILE` or live (a RAM-run of the built `diagnostics.link: itcm`
 project; the live form replaces the running image and needs `--confirm`). Run `tan model
 --help` for every flag.
 
+`tan model ab --device` also compares the measured energy.
+`comparison.energyDeltaMjPerInference` is B minus A in mJ per inference, so a positive
+number means that A needs less energy. It is `null`, with the reason in
+`comparison.energyDeltaReason`, when a side has no energy value or a value that is not
+above zero, or when the two were measured on different supply rails. Without `--device`
+it is always `null`. tan does not check whether the difference is larger than the
+measurement spread: compare it with `energy.spreadMj` of both sides.
+
 `tan clean --build-root PATH` takes the same PATH as `tan build --build-root` (the
 project tree, relative to the current directory) and removes `PATH/build`; it
 refuses a target that holds a `board.yaml`.
