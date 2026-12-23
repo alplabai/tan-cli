@@ -8,9 +8,8 @@ lockup can give wrong data then. Measured on the M55-HE of an E1M-AEN803 with J-
 before, between and after it were right. `h` works in lockup and does not reset. So a difference is
 only real when a halted read shows it too.
 
-A program that locks up right after every reset cannot always be halted (DHCSR changes between
-0x03190001 and 0x03110001), but often enough. So when only the halt failed, tan tries that read again.
-It writes nothing."""
+When only the halt failed, tan tries that read again (`flash_read_session.HALT_TRIES`). It writes
+nothing."""
 from __future__ import annotations
 
 import os
@@ -37,8 +36,6 @@ Failure = tuple[str, str]
 #: and J-Link could not halt the core, and `leftHalted`.
 Once = Callable[[bool, dict[str, Any]], Failure | None]
 _FACTS = ("dhcsr", "halted", "haltFailed", "leftHalted")
-#: The halted read, in total. Each one is a new session.
-HALT_TRIES = 3
 
 
 def session_facts(transcript: str, asked: bool, done: bool) -> dict[str, Any]:
@@ -75,12 +72,10 @@ def _read_halted(
     while True:
         out: dict[str, Any] = {}
         reads.append((once(True, out), out))
-        if not out.get("haltFailed") or ctx.stopped_by or len(reads) == HALT_TRIES:
+        if not out.get("haltFailed") or ctx.stopped_by or len(reads) == read_session.HALT_TRIES:
             return reads
-        jlink.setdefault("sessionRetries", []).append({
-            "session": read_session.READ_BACK, "exitStatus": None,
-            "reason": read_session.NO_HALT,
-            "transcript": out.get("readbackSession", {}).get("transcriptPath")})
+        read_session.halt_again(
+            jlink, read_session.READ_BACK, out.get("readbackSession", {}).get("transcriptPath"))
 
 
 def read_board(

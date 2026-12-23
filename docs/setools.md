@@ -203,6 +203,12 @@ exit
   not be read (see "The data beside the images"). `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure
   `reason`, and `resetSkipped`, which counts J-Link's lines
   `Skipping reset & halt of MCU before download.` A missing line is `not proven`, not a failure.
+- **A halt that fails now and then:** a core in lockup can restart while J-Link tries to halt it.
+  Measured on an E1M-AEN803: 1 of 4 flashes stopped at the halt check. This check writes nothing, so
+  when only the halt failed and J-Link has ended, tan runs it again, up to 3 times in total
+  (`haltCheck.tries`), with `--raw` too. `jlink.sessionRetries` has each repeat, and
+  `flash.session-retried` says so. The write session is never repeated: when the halt fails there,
+  tan stops.
 - **A core that does not halt:** its program may sleep and close debug access, or the core may be
   held in reset or never have been started. A sleeping core can still accept the halt: on an
   E1M-AEN803, DHCSR went from `00150001` to `00130003`. If every earlier flash ended without an

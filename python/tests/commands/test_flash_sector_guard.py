@@ -298,7 +298,7 @@ def test_a_core_that_may_run_again_during_the_read_stops_the_run(tmp_path, monke
 
     fake = JLink(monkeypatch, after=after)
     out = _flash(tmp_path, monkeypatch)
-    assert out[0] == 1 and fake.kinds == ["read"] and _records() == []
+    assert out[0] == 1 and fake.kinds == ["read"] * (3 if second else 1) and _records() == []
 
 
 def test_a_write_without_the_answers_of_the_check_is_not_good(tmp_path, monkeypatch):

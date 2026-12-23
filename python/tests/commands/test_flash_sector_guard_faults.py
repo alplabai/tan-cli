@@ -18,9 +18,7 @@ from tan.core.jlink_probe import JLinkProbe
 from tan.core.raw_write import RawError
 from tan.core.sector_pad import Region
 from tests.commands.fake_board import SECTOR, Board, parse
-from tests.commands.flow_d_transcripts import (
-    DONE, STOPPED_AT_HALT, is_board_read, is_halt_check,
-)
+from tests.commands.flow_d_transcripts import DONE, STOPPED_AT_HALT, is_board_read, is_halt_check
 from tests.commands.test_flash_sector_guard import (
     APP_AT, ARGS, ATOC, ATOC_AT, ATOC_SECTOR, C_SERIAL, ON_C, JLink, _codes, _flash, _issue,
     _jlink, _killed_run, _message, _records, _store,
@@ -410,15 +408,17 @@ def test_a_core_that_does_not_halt_after_an_open_flash(tmp_path, monkeypatch, wh
 
     JLink(monkeypatch, after=after, stop_at=lambda line: line == "h", stop_status=1)
     out = _flash(tmp_path, monkeypatch)
-    head, _, said = _message(out).partition(": ")
-    assert out[0] == 1 and head == "alif_mram_jlink[m55_hp]"
+    assert out[0] == 1
+    said = _message(out).removeprefix("alif_mram_jlink[m55_hp]: ")
     if good:
-        assert said.startswith("The core did not halt, so") and "`tan reset`" in said
+        assert said.startswith("The core did not halt") and "`tan reset`" in said
         return
+    # Not "run the same command again" when tan has just tried three times.
+    tries, advice = (" in 3 tries", NO_REPAIR.partition("too, ")[2]) if (
+        where == "halt check") else ("", NO_REPAIR)
     assert said.startswith(
         "An earlier flash of this board may be incomplete; keep it switched on. The core did not "
-        "halt, so tan wrote nothing for this entry. " + NO_REPAIR.format(newest.path))
-    assert "tan reset" not in said
+        f"halt{tries}, so tan wrote nothing for this entry. " + advice.format(newest.path))
 
 
 @pytest.mark.parametrize("text, what", [

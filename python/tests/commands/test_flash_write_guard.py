@@ -111,7 +111,8 @@ def test_the_halt_check_is_a_session_of_its_own_on_the_device_of_the_write(tmp_p
     assert [_without_files(s) for s in fake.halt_checks] == [HALT_CHECK]
     jlink = _entry(out)["jlink"]
     assert jlink["haltCheck"].pop("transcriptPath")
-    assert jlink["haltCheck"] == {"halted": True, "dhcsr": "0x00130003", "ended": True}
+    assert jlink["haltCheck"] == {
+        "halted": True, "dhcsr": "0x00130003", "ended": True, "tries": 1}
     assert jlink["haltBeforeWrite"]["halted"] is True and "failedWrite" not in jlink
 
 
@@ -176,19 +177,22 @@ def test_a_wrong_board_after_a_good_write_speaks_of_its_own_entry(tmp_path, monk
     _says(_entry(out, 1), WRONG_CHIP)
 
 
-@pytest.mark.parametrize("text, rc, value", [
-    (NOT_HALTED + DONE, 0, "0x00110003"),       # V9.74
-    (STOPPED_AT_HALT, 1, None),                  # V10.16
-    (HALTED.replace("00130003", "FFFFFFFF") + DONE, 0, "0xFFFFFFFF"),
+@pytest.mark.parametrize("text, rc, value, tries", [
+    (NOT_HALTED + DONE, 0, "0x00110003", 3),       # V9.74
+    (STOPPED_AT_HALT, 1, None, 3),                  # V10.16
+    (HALTED.replace("00130003", "FFFFFFFF") + DONE, 0, "0xFFFFFFFF", 1),
 ])
-def test_without_a_proven_halt_the_write_session_never_starts(tmp_path, monkeypatch, text, rc, value):
+def test_without_a_proven_halt_the_write_session_never_starts(
+        tmp_path, monkeypatch, text, rc, value, tries):
     fake, out = _run(tmp_path, monkeypatch, {"halt_out": text, "halt_rc": rc})
     entry = _entry(out)
-    assert out[0] == 1 and entry["status"] == "failed" and _codes(out[2]) == ["flash.entry-failed"]
-    assert fake.scripts == [] and len(fake.halt_checks) == 1
+    assert out[0] == 1 and entry["status"] == "failed" and _codes(out[2]) == [
+        "flash.entry-failed", *["flash.session-retried"] * (tries > 1)]
+    assert fake.scripts == [] and len(fake.halt_checks) == tries
     assert entry["jlink"]["haltBeforeWrite"] == {"halted": False, "dhcsr": value, "written": "nothing"}
     check = entry["jlink"]["haltCheck"]
-    _says(entry, "The core did not halt" + NOT_HALTING, check["transcriptPath"])
+    _says(entry, "The core did not halt" + " in 3 tries" * (tries > 1) + NOT_HALTING,
+          check["transcriptPath"])
     # The details are in the JSON output.
     assert check["ended"] is True and check["dhcsr"] == value
     assert "not proven halted" in check["reason"]
@@ -534,8 +538,8 @@ def test_an_unfinished_read_back_after_a_good_write(tmp_path, monkeypatch, read)
 
 
 @pytest.mark.parametrize("outcomes, kinds", [
-    ({"halt": _O(success=False, stdout=STOPPED_AT_HALT, returncode=1)}, ["halt"]),
-    ({"halt": _O(success=True, stdout=NOT_HALTED + DONE, returncode=0)}, ["halt"]),
+    ({"halt": _O(success=False, stdout=STOPPED_AT_HALT, returncode=1)}, ["halt"] * 3),
+    ({"halt": _O(success=True, stdout=NOT_HALTED + DONE, returncode=0)}, ["halt"] * 3),
     ({"halt": _O(success=False, stdout=HALTED + DONE, returncode=1)}, ["halt"]),
     ({"write": _O(success=False, stdout=STOPPED_AT_HALT, returncode=1)}, ["halt", "write"]),
 ])

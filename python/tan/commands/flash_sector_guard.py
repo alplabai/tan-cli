@@ -614,10 +614,11 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     out = []
     retries = jlink.get("sessionRetries", ())
     crashed = [(r["session"], r["exitStatus"]) for r in retries if "reason" not in r]
+    again = [r["session"] for r in retries if "reason" in r]
     if retries:
         out.append(Issue("flash.session-retried", "warning", f"{entry.id}: " + " ".join([
             *([messages.session_retried(crashed)] if crashed else []),
-            *([messages.halt_retried(n)] if (n := len(retries) - len(crashed)) else [])])))
+            *([messages.halt_retried(again)] if again else [])])))
     if (jlink.get("coreState") == "locked-up" and running.compared(entry.extra)
             and jlink.get("runningProgram") != running.OTHER):  # that has its own warning
         out.append(Issue(

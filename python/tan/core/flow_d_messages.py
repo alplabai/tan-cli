@@ -7,6 +7,7 @@ step that is still open to the user. One sentence for what is wrong, one for wha
 last lines, the reset at the end) are in the JSON output and in `docs/setools.md`."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -168,9 +169,16 @@ def probe_unread_after_open(words: Wording) -> str:
 
 def halt_refused(
     words: Wording, transcript: str | None, what: str = "The core did not halt",
-    earlier: str | None = None,
+    earlier: str | None = None, tries: int = 1,
 ) -> str:
-    """`earlier`: the folder with the data from before an earlier flash that is open."""
+    """`earlier`: the folder with the data from before an earlier flash that is open. `tries`: how
+    often tan ran the check; it does not advise what has just failed so often."""
+    if tries > 1:
+        what += f" in {tries} tries"
+    if earlier and tries > 1:
+        return (
+            f"{_MAY_BE_INCOMPLETE} {what}, so {words.wrote_nothing}. tan cannot repair the board: do "
+            f"not switch it off, and {_contact(earlier)}.")
     if earlier:
         return (
             f"{_MAY_BE_INCOMPLETE} {what}, so {words.wrote_nothing}. Run the same command again. "
@@ -197,11 +205,12 @@ def session_retried(sessions: Sequence[tuple[str, str]]) -> str:
         "nothing. If it happens often, use another J-Link version.")
 
 
-def halt_retried(count: int) -> str:
-    """The halted read of the board ran `count` more times."""
-    return (
-        "The core could not be halted for the read-back, and tan ran that session "
-        f"{'once' if count == 1 else f'{count} times'} more. It writes nothing.")
+def halt_retried(sessions: Sequence[str]) -> str:
+    """`sessions`: the name of the session, once for each time that tan ran it again."""
+    return " ".join(
+        f"The core could not be halted for the {name}, and tan ran that session "
+        f"{'once' if count == 1 else f'{count} times'} more. It writes nothing."
+        for name, count in Counter(sessions).items())
 
 
 def check_unfinished(
