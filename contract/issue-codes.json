@@ -2300,7 +2300,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_sector_guard.py",
-      "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D write was good and the compare in the new J-Link session found the new program (data.entries[].jlink.freshReadback.state is \"verified\"), but a DHCSR value of that compare has S_LOCKUP, so the program that runs has crashed (jlink.coreState is \"locked-up\"). Not when jlink.runningProgram is \"other\": flash.previous-program-running has that. The entry stays ok and the exit code stays 0. Without a compare, flash.readback-fresh-unconfirmed says it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D write was good and the compare in the new J-Link session found the new program (data.entries[].jlink.freshReadback.state is \"verified\"), but a DHCSR value of that compare or of the boot check has S_LOCKUP, so the program that runs has crashed (jlink.coreState is \"locked-up\"). Not when jlink.runningProgram is \"other\": flash.previous-program-running has that. The entry stays ok and the exit code stays 0. Without a compare, flash.readback-fresh-unconfirmed says it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.session-retried",

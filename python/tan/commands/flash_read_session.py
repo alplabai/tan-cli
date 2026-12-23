@@ -14,7 +14,7 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.core import jlink_crash
 from tan.core.flash_plan import FlashPlan
-from tan.core.jlink_ending import session_end
+from tan.core.jlink_ending import session_end, without_starts
 
 CHIP_ID, HALT, READ_BACK, BOOT = "chip ID check", "halt check", "read-back", "boot check"
 #: The `reason` of a repeat because the halt failed. A repeat after a crash has none.
@@ -36,6 +36,13 @@ def crashed(outcome: Any) -> bool:
     return jlink_crash.crashed(outcome.returncode) and session_end(
         outcome.stdout, outcome.stderr, outcome.returncode,
         started=outcome.started, timed_out=outcome.timed_out).ended
+
+
+def tail(outcome: Any) -> str | None:
+    """`flash_cmd._capture_tail` without the count of a wrapper on stderr, which would hide what
+    J-Link said."""
+    return fc._capture_tail(replace(
+        outcome, stdout=without_starts(outcome.stdout), stderr=without_starts(outcome.stderr)))
 
 
 def once_more(

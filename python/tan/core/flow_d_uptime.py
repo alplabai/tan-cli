@@ -140,6 +140,16 @@ def uptime_confirms_boot(
     return ticks[-1] / ticks_per_sec <= elapsed_s + slack_s
 
 
+def uptime_restarts(ticks: Sequence[int]) -> bool:
+    """The counter of the running program fell two times or more, so the program started again by
+    itself (tan-cli#1712). One fall proves nothing: the reset that tan sent can take effect after the
+    first read, and until then the RAM has the old value. A fall from a value whose low word is near
+    its end is no restart: the word wrapped, or the two words were read at different times."""
+    return sum(
+        b < a and a & 0xFFFFFFFF < 0x80000000 and a < 0xFFFFFFFF00000000
+        for a, b in zip(ticks, ticks[1:])) >= 2
+
+
 def uptime_evidence(
     transcript: str, probe: UptimeProbe, elapsed_s: float
 ) -> tuple[dict, dict | None]:
@@ -149,7 +159,7 @@ def uptime_evidence(
     evidence = {
         "symbol": probe.symbol, "address": f"0x{probe.address:08X}",
         "ticks": [f"0x{t:X}" for t in ticks], "ticksPerSec": probe.ticks_per_sec,
-        "elapsedSinceWriteSeconds": round(elapsed_s, 2),
+        "elapsedSinceWriteSeconds": round(elapsed_s, 2), "restarted": uptime_restarts(ticks),
     }
     if not uptime_confirms_boot(ticks, probe.ticks_per_sec, elapsed_s):
         return evidence, None

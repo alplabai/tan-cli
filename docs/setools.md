@@ -549,12 +549,15 @@ the old image idling, so they only set `jlink.coreRunning` ("core running, reset
 proven"). Otherwise the message says "J-Link sent the pin reset but could not reach the core afterwards; this is usual on this module", and `flash.jlink-reset-unconfirmed` (info) appears.
 
 **A program that crashes after the boot check.** The boot check reads DHCSR one time. So tan also
-looks at the DHCSR values of the read-back sessions after it. If one has `S_LOCKUP`, the program has
-crashed (`jlink.coreState: "locked-up"`, and `coreRunning` is `false`). When the new program is complete
+looks at the DHCSR values of the read-back sessions after it. If one of all these values has
+`S_LOCKUP`, the program has crashed, also when later ones do not have it: a core in lockup can restart
+by itself (`jlink.coreState: "locked-up"`, and `coreRunning` is `false`). When the new program is complete
 in the flash, the warning `flash.program-crashed` says so too, but not when the previous program runs
 (`flash.previous-program-running`, below). If a later value of one session has
 `S_RESET_ST`, the core was reset again, because a read clears that bit (`"reset-again"`): the program
-may keep restarting, or it wakes from a deep sleep. `coreRunning` stays as it was then. In both cases
+may keep restarting, or it wakes from a deep sleep. The state is the same when the new program runs and
+its tick counter fell two times or more in the boot check (`bootProbe.uptime.restarted`). One fall can
+come from the reset that tan sent. `coreRunning` stays as it was then. In both cases
 `resetNote` and the message say it. `reset` and the exit code do not change.
 
 **Which program runs (tan-cli#1730).** A tick counter that has just started, or `S_RESET_ST`, does not say which program was

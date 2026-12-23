@@ -413,7 +413,7 @@ class SectorGuard:
                     f"J-Link crashed two times (exit status {status_text(outcome.returncode)})",
                     messages.new_session_unreadable(self.ctx.readback, True))
             if not outcome.success:
-                return unread(fc._capture_tail(outcome) or "session failed")
+                return unread(read_session.tail(outcome) or "session failed")
             if not debug_access_answered(text):
                 return unread("debug access did not answer")
         return self._judge_reads(reads, scratch, unread, after_good_write)

@@ -174,22 +174,32 @@ RESTARTS = "may keep restarting, or it wakes from a deep sleep"
 
 def look_again(block: dict[str, Any], sessions: Sequence[Sequence[int]]) -> None:
     """The boot check reads DHCSR one time, and a program that crashes after every reset can look
-    good at that moment. `sessions`: the DHCSR values of each read-back session after it. A read
-    clears S_RESET_ST, so a later value of the same session with it shows a new reset, and tan
-    sends none there. Corrects the `jlink` block; without a boot check there is nothing to correct."""
+    good at that moment. `sessions`: the DHCSR values of each read-back session after it. S_LOCKUP in
+    any read after the reset counts, also when a later one does not have it: the core restarts itself.
+    A read clears S_RESET_ST, so a later value of the same session with it shows a new reset, and tan
+    sends none there. The tick counter of the boot check can show the same (`uptime_restarts`).
+    Corrects the `jlink` block; without a boot check there is nothing to correct."""
     if "coreRunning" not in block:
         return
+    check = block.get("bootProbe", {})
+    first = [int(check["dhcsr"], 16)] if check.get("dhcsr") else []
     answers = [[v for v in values if v != dhcsr.NO_ANSWER] for values in sessions]
-    if (value := locked_up(sessions)) is not None:
+    if (value := locked_up([first, *sessions])) is not None:
         block.update(coreState="locked-up", coreRunning=False)
-        what = "S_LOCKUP set: the core was in lockup, so the program that runs has crashed"
+        where = "the boot check" if value in first else "a later read"
+        said = (f"{where} shows DHCSR 0x{value:08X}, S_LOCKUP set: the core was in lockup, so the "
+                "program that runs has crashed")
     elif (value := next((
             v for values in answers for v in values[1:] if v & dhcsr.S_RESET_ST), None)) is not None:
         block["coreState"] = "reset-again"
-        what = f"S_RESET_ST set again: the core was reset, so the program {RESTARTS}"
+        said = (f"a later read shows DHCSR 0x{value:08X}, S_RESET_ST set again: the core was reset, "
+                f"so the program {RESTARTS}")
+    elif block.get("runningProgram") == NEW and check.get("uptime", {}).get("restarted"):
+        block["coreState"] = "reset-again"
+        said = (f"the tick counter {check['uptime']['symbol']} started again more than one time "
+                f"({', '.join(check['uptime']['ticks'])}), so the program {RESTARTS}")
     else:
         return
-    said = f"a later read shows DHCSR 0x{value:08X}, {what}"
     if block.get("witness"):
         block["witness"] += f"; {said}"
     before = "A reset happened, but" if block.get("resetConfirmedBy") == "dhcsr" else (

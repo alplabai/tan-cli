@@ -65,8 +65,7 @@ def kept_in(block: dict[str, Any]) -> str | None:
 
 
 def _start_error(outcome: Any) -> str:
-    tail = fc._capture_tail(outcome) or "no output"
-    return tail.removesuffix(" | TAN_JLINK_STARTS=0")
+    return read_session.tail(outcome) or "no output"
 
 
 def check_id(

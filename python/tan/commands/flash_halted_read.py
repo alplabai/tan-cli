@@ -113,7 +113,8 @@ def read_board(
     if where and second.get("haltFailed"):
         reason = read_session.NO_HALT
         message = messages.halt_impossible(
-            where, kept, len(reads) - 1, running.locked_up(sessions) is not None,
+            where, kept, len(reads) - 1,
+            jlink.get("coreState") == "locked-up" or running.locked_up(sessions) is not None,
             second["leftHalted"])
     elif where:
         message = messages.difference_unconfirmed(
@@ -162,7 +163,7 @@ def read_regions(
         if not done:
             return failed(write_guard.no_end(read, "read-back"), messages.readback_unfinished())
         if not read.success and not block["halted"]:
-            tail = fc._capture_tail(read)
+            tail = read_session.tail(read)
             if read_session.crashed(read):
                 return failed("J-Link crashed two times",
                               messages.new_session_unreadable(False, True))

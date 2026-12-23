@@ -270,6 +270,37 @@ def test_a_core_in_lockup_does_not_run_normally(tmp_path, monkeypatch, wrong_at)
         "that runs has crashed. This is no reason to flash the same program again.")
 
 
+def test_a_lockup_that_only_the_boot_check_saw_is_a_crash(tmp_path, monkeypatch):
+    """Measured: the boot check read 0x03190001, and both later reads 0x03110001."""
+    JLink(monkeypatch, after=lambda _n, script, _board, text: text.replace(
+        RUNS, "03190001" if _kind(script) == "boot" else "03110001"))
+    out = _flash(tmp_path, monkeypatch)
+    jlink = _jlink(out)
+    assert out[0] == 0 and (jlink["coreState"], jlink["coreRunning"]) == ("locked-up", False)
+    assert "flash.program-crashed" in _codes(out)
+
+
+@pytest.mark.parametrize("on_stderr", [True, False])
+def test_the_reason_is_what_jlink_said_and_not_the_count_of_a_wrapper(
+        tmp_path, monkeypatch, on_stderr):
+    real = flash_cmd._execute
+
+    def execute(plan, *args, **kw):
+        outcome = real(plan, *args, **kw)
+        if _kind(plan.jlink_script or "") != "compare":
+            return outcome
+        said, count = "Could not connect to the target.\n" + DONE, "TAN_JLINK_STARTS=1\n"
+        return dataclasses.replace(
+            outcome, success=False, returncode=1, stdout=said if on_stderr else count + said,
+            stderr=count if on_stderr else "")
+
+    JLink(monkeypatch)
+    monkeypatch.setattr(flash_cmd, "_execute", execute)
+    fresh = _jlink(_flash(tmp_path, monkeypatch))["freshReadback"]
+    assert "Could not connect to the target." in fresh["reason"]
+    assert "TAN_JLINK_STARTS" not in fresh["reason"]
+
+
 @pytest.mark.parametrize("runs, said", [
     ("new", True), ("unknown", True), (None, True), ("other", False)])
 def test_a_crash_of_the_previous_program_is_not_one_of_the_new(runs, said):
