@@ -31,6 +31,8 @@ _SETTLE_S = 1.0
 _TERM_GRACE_S = 2.0
 _KILL_GRACE_S = 2.0
 _POLL_S = 0.02
+#: How often tan looks which programs belong to a running J-Link (see `Tree.look`).
+_LOOK_S = 1.0
 _clock = time.monotonic
 
 
@@ -361,10 +363,14 @@ class _Run:
             except subprocess.TimeoutExpired:
                 return False
         end = time.monotonic() + timeout
+        look = 0.0
         try:
             while not pt.exited(self.proc.pid):
                 if time.monotonic() >= end:
                     return False
+                if time.monotonic() >= look:
+                    self.tree.look()  # before J-Link and its wrapper can end together
+                    look = time.monotonic() + _LOOK_S
                 time.sleep(_POLL_S)
         except ChildProcessError:  # tan runs with SIGCHLD ignored: the system has reaped it
             self.proc.poll()
