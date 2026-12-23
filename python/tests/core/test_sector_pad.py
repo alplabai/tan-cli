@@ -12,7 +12,6 @@ from tan.core.sector_pad import (
 )
 
 BASE = 0x80000000
-MRAM = (BASE, 5767168)
 END = BASE + 5767168
 OLD = bytes(i % 251 for i in range(S))  # no 0xFF anywhere
 
@@ -41,26 +40,18 @@ def _r(address, size, name="app"):
     ],
 )
 def test_only_partly_covered_sectors_are_edges(address, size, edges):
-    assert edge_sectors([_r(address, size)], MRAM) == edges
+    assert edge_sectors([_r(address, size)]) == edges
 
 
 def test_the_edges_of_several_images_are_sorted_and_adjacent_sectors_are_allowed():
     assert edge_sectors([_r(BASE + S, 5, "b"), _r(BASE, 5, "a")]) == [BASE, BASE + S]
-    assert edge_sectors([]) == edge_sectors([], MRAM) == []
+    assert edge_sectors([]) == []
 
 
 def test_images_in_one_sector_are_refused_with_the_existing_code():
     with pytest.raises(SectorOverlapError, match="the a write and the b write share") as err:
         edge_sectors([_r(BASE, 16, "a"), _r(BASE + 0x2000, 16, "b")])
     assert err.value.code == "flash.write-sector-overlap"
-
-
-@pytest.mark.parametrize("address", [END - 1, END, BASE - 1])
-def test_a_known_mram_size_is_an_extra_check(address):
-    region = _r(address, 2)
-    with pytest.raises(SectorPadError, match="outside MRAM"):
-        edge_sectors([region], MRAM)
-    assert edge_sectors([region])  # an unknown size does not refuse
 
 
 @pytest.mark.parametrize("address, size", [(BASE, 0), (-1, 4), (0xFFFFFFFF, 2)])
