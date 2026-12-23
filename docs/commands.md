@@ -318,7 +318,10 @@ with `values: null` and a `flash.ram-watch-incomplete` warning (a distinct messa
 For Alif Ensemble MRAM flashing with SETOOLS, see
 [`docs/setools.md`](setools.md). `tan flash` keeps the data beside the images in the 16 KiB
 sectors that it writes, and saves the old data of these sectors on the PC first:
-[The data beside the images](setools.md#the-data-beside-the-images).
+[The data beside the images](setools.md#the-data-beside-the-images). After an interrupted flash, run
+the same command again: if the board has lost data, tan asks whether to put it back, or takes
+`--old-data restore`, `keep` or `other-board`
+([Old data after an interrupted flash](setools.md#old-data-after-an-interrupted-flash)).
 
 ## Which J-Link tan uses
 

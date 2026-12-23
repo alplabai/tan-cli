@@ -55,6 +55,15 @@ def _earlier_open(block: dict[str, Any]) -> str | None:
     return best[-1]["path"] if best else None
 
 
+def kept_in(block: dict[str, Any]) -> str | None:
+    """The folder with the data from before this write. Two when it puts data of an earlier flash
+    back: the folder of this write only has what the board had. `None`: nothing was saved, for
+    example for `--raw`."""
+    own, given = block.get("backup", {}), block.get("oldData", {})
+    earlier = [r["path"] for r in given.get("from", ()) if given["answer"] == "restore"]
+    return messages.AND.join([*earlier, *([own["path"]] if own.get("sectors") else [])]) or None
+
+
 def _start_error(outcome: Any) -> str:
     tail = fc._capture_tail(outcome) or "no output"
     return tail.removesuffix(" | TAN_JLINK_STARTS=0")
@@ -212,7 +221,7 @@ def explain_failure(
     `read` replaces that read: it fills the given dict like `_flow_d_readback`."""
     block = report.setdefault("jlink", {})
     log = block.get("transcriptPath")
-    what = block.get("backup", {}).get("path") or log
+    what = kept_in(block) or log
     outcome = replace(outcome, success=False)
     if verdict.problem:
         verdict.facts["reason"] = verdict.problem

@@ -47,6 +47,8 @@ CHECK_THE_CHIP = (
 STOP_JLINK, STOP_CHECK, STOP_INCOMPLETE, STOP_NO_HALT = "j-link", "check", "incomplete", "no-halt"
 #: J-Link wrote without the check of the old data.
 STOP_UNCHECKED = "unchecked"
+#: The board has lost data that tan saved, and nobody said what to do with it.
+STOP_QUESTION = "question"
 #: The user pressed Ctrl-C during the write of an entry, and tan went on to check that entry.
 STOP_CTRL_C = "ctrl-c"
 
@@ -102,13 +104,26 @@ def _contact(what: str | None) -> str:
     return f"contact Alp Lab support with {what or 'the output of this run'}"
 
 
-def _again(what: str | None, wait: bool = False) -> str:
+_ASKS = "asks whether to put the old data back"
+_THEN_ASKS = f": tan then {_ASKS}"
+
+
+def _again(what: str | None, wait: bool = False, then: str = "") -> str:
     """The next step when the board may hold an incomplete program. `what`: the folder with the data
-    from before this flash, or a transcript. `wait`: J-Link may still run."""
+    from before this flash, or a transcript. `wait`: J-Link may still run. `then`: what follows
+    in that run."""
     until = f" until {NO_JLINK_RUNS}. Then" if wait else " and"
     return (
-        f"{NEW_ACCESS} Keep the board switched on{until} run the same command again. "
+        f"{NEW_ACCESS} Keep the board switched on{until} run the same command again{then}. "
         f"{_fails_too(what)}")
+
+
+#: Between two folders with old data: this flash has put data of an earlier one back.
+AND = " and "
+
+
+def _that(folder: str | None) -> str:
+    return "these folders" if AND in (folder or "") else "that folder"
 
 
 def _fails_too(what: str | None) -> str:
@@ -234,7 +249,7 @@ def write_interrupted(folder: str | None) -> str:
     old = f" The data from before this flash is in {folder}." if folder else ""
     return (
         "tan was stopped, but J-Link may still be writing, so the board may hold an incomplete "
-        f"program.{old} {_again(folder and 'that folder', wait=True)}")
+        f"program.{old} {_again(folder and _that(folder), wait=True)}")
 
 
 #: Instead of the advice of a power cycle, when another entry of the run failed.
@@ -414,17 +429,73 @@ def backup_damaged(folder: str, why: str) -> str:
         "folder to another place and run the same command again.")
 
 
-def jlink_still_running(folder: str, seen: bool) -> str:
-    if seen:
-        return _nothing(
-            "An earlier flash did not end properly, and a J-Link still runs on this PC") + (
-            f" It may still be writing. {_again(folder, wait=True)}")
+def jlink_still_running(folder: str) -> str:
     return _nothing(
-        "An earlier flash did not end properly, and tan cannot list the programs of this PC") + (
-        f" A J-Link may still be writing. {NEW_ACCESS} Keep the board switched on and look "
-        f"yourself whether a J-Link runs. When {NO_JLINK_RUNS}, move the folder {folder} to "
-        "another place and run the same command again. Keep that folder: it has the data from "
-        "before that flash.")
+        "An earlier flash did not end properly, and a J-Link still runs on this PC") + (
+        f" It may still be writing. {_again(folder, wait=True)}")
+
+
+# The question about the saved data of an earlier flash: one sentence says what is wrong, one says
+# what to do. Without an answer, the refusal has the same two parts.
+
+
+def jlink_unknown(folder: str, created: str, listed: bool) -> str:
+    """`listed`: tan could list the programs of this PC, and no J-Link is there."""
+    why = (
+        "its J-Link may still run on the other PC of the J-Link wrapper" if listed else
+        "tan cannot list the programs of this PC, so its J-Link may still run")
+    return (
+        f"The flash of {_time(created)}, whose old data is in {folder}, did not end properly, and "
+        f"{why}")
+
+
+def data_missing(count: int, first: str, folders: Sequence[tuple[str, str]],
+                 others: Sequence[tuple[str, str]]) -> str:
+    """`folders` and `others`: `(folder, time)`."""
+    more = "" if not others else (
+        f"; other saved data for the same place is in {_folders(others)}, and tan takes the newest "
+        "that no failed write had changed")
+    return (
+        f"The board has lost {count} bytes beside the new program, the first at {first}, which "
+        f"tan saved in {_folders(folders)}{more}, but tan cannot know whether this is the same "
+        "board")
+
+
+_ANSWERS = (
+    "{restore} to put lost data back, {keep} to keep what is on the board, or {other} if the saved "
+    "data is of another board")
+
+
+def question(what: str, jlink: bool) -> str:
+    when = f"When {NO_JLINK_RUNS}, type" if jlink else "Type"
+    answers = _ANSWERS.format(restore="restore", keep="keep", other="other-board")
+    return f"{what}.\nKeep the board switched on. {when} {answers}; anything else stops."
+
+
+def no_answer(what: str, jlink: bool) -> str:
+    when = f"{NEW_ACCESS} Keep the board switched on" + (
+        f". When {NO_JLINK_RUNS}, run" if jlink else " and run")
+    answers = _ANSWERS.format(
+        restore="`--old-data restore`", keep="`--old-data keep`", other="`--old-data other-board`")
+    return f"{_nothing(what)} {when} the same command again with {answers}."
+
+
+def put_back(count: int, folders: Sequence[tuple[str, str]], checked: bool) -> str:
+    seen = "and a new J-Link session read them there" if checked else (
+        "but tan could not check them in a new J-Link session")
+    return f"tan put {count} bytes of old data back from {_folders(folders)}, {seen}."
+
+
+def preview_old_data(count: int, folders: Sequence[tuple[str, str]], answer: str | None) -> str:
+    """For `--dry-run`, which does not read the board."""
+    if answer in ("keep", "other-board"):
+        return (
+            f"; {count} bytes for these sectors are saved in {_folders(folders)}, and with "
+            f"--old-data {answer} tan would not put them back")
+    asked = "" if answer else " after a question"
+    return (
+        f"; what the board has lost there, tan would put back{asked}, up to {count} bytes from "
+        f"{_folders(folders)}")
 
 
 def sector_unread(addresses: Sequence[str]) -> str:
@@ -465,8 +536,7 @@ def old_data_erased(count: int, first: str, folder: str) -> str:
         f"{count} bytes of the data beside the new program became 0xFF after tan had read them, "
         f"the first at {first}. J-Link may have started a write that its output does not show, so "
         "tan stopped, and the board may hold an incomplete program. The data from before is in "
-        f"{folder}. {NEW_ACCESS} Keep the board switched on, do not flash it again, and "
-        "contact Alp Lab support with that folder.")
+        f"{folder}. {_again(_that(folder), then=_THEN_ASKS)}")
 
 
 def cannot_prepare(why: str) -> str:
@@ -481,15 +551,12 @@ def neighbours_erased(
     J-Link reported a good write."""
     old = f"The old data is in {folder or 'no backup'}"
     beside = f"{count} bytes beside the new program are 0xFF, the first at {first}"
-    support = (
-        "keep the board switched on, do not flash it again, and contact Alp Lab support with that "
-        "folder.")
+    next_step = f"{old}. {_again(_that(folder), then=_THEN_ASKS)}"
     if good_write and not differ:
         return (
             f"After the write, {beside}. J-Link may have erased them, or a program on the chip "
-            f"formats its own storage there. {old}. {NEW_ACCESS} If your program does not do that, "
-            f"{support}")
-    next_step = f"{old}. {NEW_ACCESS} {support[0].upper()}{support[1:]}"
+            f"formats its own storage there. {next_step} If your program formats that storage "
+            "itself, answer `keep` when tan asks.")
     if not differ:
         return (
             f"The write failed. tan read the new program completely, but {beside}; J-Link may have "
@@ -512,9 +579,8 @@ def neighbours_changed_failed(count: int, first: str, folder: str | None) -> str
     return (
         f"After the failed write, {count} bytes beside the new program have other values than "
         f"before, the first at {first}. The data from before is in {folder or 'no backup'}; tan "
-        "does not delete that folder, also when you flash again. A program that runs on the chip can "
-        "change its own data. If nothing should have written there, check that data when the flash "
-        "has worked.")
+        f"does not delete {_that(folder)}. A program that runs on the chip can change its own data. "
+        f"If the values are still different when you flash again, tan {_ASKS}.")
 
 
 def backup_open(folders: Sequence[tuple[str, str]]) -> str:
@@ -524,9 +590,9 @@ def backup_open(folders: Sequence[tuple[str, str]]) -> str:
     return (
         f"{many} did not end properly or could not be checked, so data beside the programs on that "
         "board may already be erased. tan cannot know whether it is the board that is connected "
-        f"now. The data from before {which} is in {_folders(folders)}. If you miss data on the "
-        f"board, contact Alp Lab support with {them}. If you miss nothing, move {them} to another place: then this "
-        "warning ends.")
+        f"now. The data from before {which} is in {_folders(folders)}. To put it back, flash the "
+        "program again that you flashed then: tan asks when data is missing there. If you miss "
+        f"nothing, move {them} to another place: then this warning ends.")
 
 
 def _folders(folders: Sequence[tuple[str, str]]) -> str:
@@ -617,6 +683,7 @@ def not_started(entry_id: str, after: str, why: str) -> str:
             f"{head}you pressed Ctrl-C during the write of {after}. To write it, flash only the "
             "entries that were not started.")
     what = {
+        STOP_QUESTION: "tan needs an answer about the saved data for",
         STOP_INCOMPLETE: "the board may hold an incomplete program after",
         STOP_NO_HALT: "the core was not proven to halt for",
         STOP_UNCHECKED: "J-Link did not check the old data before the write of",

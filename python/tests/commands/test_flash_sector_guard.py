@@ -331,7 +331,8 @@ def test_a_changed_neighbour_is_a_warning(tmp_path, monkeypatch):
     assert said.severity == "warning"
     assert "2 bytes beside the new program" in said.message and "0x8057C020" in said.message
     (record,) = _records()
-    assert record.state == "done" and f"The data from before is in {record.path}" in said.message
+    assert (record.state, record.changed) == ("done", ())
+    assert f"The data from before is in {record.path}" in said.message
 
 
 @pytest.mark.parametrize("address, data", [
@@ -348,7 +349,8 @@ def test_erased_neighbours_and_a_wrong_image_are_failures(tmp_path, monkeypatch,
     assert NEW_ACCESS in _message(out) and str(record.path) in _message(out)
     assert _jlink(out)["verification"] == "not-verified"
     if data[0] == 0xFF:
-        assert "16 bytes beside" in _message(out) and "do not flash it again" in _message(out)
+        assert "16 bytes beside" in _message(out)
+        assert "tan then asks whether to put the old data back" in _message(out)
     else:
         assert "run the same command again" in _message(out)
 
