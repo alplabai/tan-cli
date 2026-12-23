@@ -77,8 +77,8 @@ class HangWatch:
     (`touched_no_target`). A number that stayed the same for `idle_s` (`Spawned.idle`) is asked for
     as well, and proves nothing alone: a good session that sleeps has no transfers either.
 
-    `only_proven`: the session has no more than `limit_s` in all. It is ended there anyway, and
-    called a hang only with the proof and when it printed nothing for `start_s`."""
+    `only_proven`: the whole session has no more than `limit_s`. It is ended at its time limit
+    anyway, and called a hang only with the proof and when it printed nothing for `start_s`."""
 
     limit_s: float
     traffic: Callable[[], int | None]
@@ -88,13 +88,16 @@ class HangWatch:
     start_s: float = js.SLOWEST_START_S
 
     def passed(self, silent_s: float, count: int | None, idle: bool, texts: list[str],
-               over: bool) -> float | None:
-        """The limit that makes this session a hung one, or `None`. `over`: its time is over."""
+               over_s: float | None) -> tuple[float, str] | None:
+        """The limit that makes this session a hung one and why, or `None`. `over_s`: its time
+        limit, once that is over."""
         if self.only_proven:
-            proven = over and idle and touched_no_target(*texts)
-            return self.limit_s if proven and silent_s >= self.start_s else None
+            proven = over_s is not None and idle and touched_no_target(*texts)
+            return (over_s, f"no sign of the target after {over_s:.0f}s, so it") if (
+                proven and silent_s >= self.start_s) else None
         limit_s = self.limit_s if count is None or idle else self.busy_limit_s
-        return limit_s if silent_s >= limit_s and no_sign_of_the_target(*texts) else None
+        return (limit_s, f"no output for {limit_s:.0f}s and no sign of the target, so it") if (
+            silent_s >= limit_s and no_sign_of_the_target(*texts)) else None
 
 
 def _not_started(reason: str) -> Spawned:
@@ -272,10 +275,11 @@ class _Run:
                     seen, since = count, now
                 idle = count is not None and now - since >= watch.idle_s
                 texts = self.output.texts()  # before `changed`: see `_Output._read`
-                limit_s = watch.passed(now - self.output.changed, count, idle, texts, over)
-                if limit_s is not None:
-                    return self._end(f"no sign of the target after {limit_s:.0f}s, so it",
-                                     limit_s, hung=True, idle=idle)
+                passed = watch.passed(now - self.output.changed, count, idle, texts,
+                                      timeout if over else None)
+                if passed is not None:
+                    limit_s, why = passed
+                    return self._end(why, limit_s, hung=True, idle=idle)
             if over:
                 return self._end(f"timed out after {timeout:.0f}s and", timeout)
 

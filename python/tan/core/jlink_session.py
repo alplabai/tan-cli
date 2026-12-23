@@ -567,16 +567,21 @@ def _timed_out(result: SessionResult) -> str:
 
 
 def _hung(result: SessionResult) -> str:
-    """`J-Link V9.74 hung ...` only with the proof, else what tan has seen."""
+    """`J-Link V9.74 hung ...` only with the proof, else what tan has seen. The limit is the time
+    without output; for an ID session, also that of the probe check, it is the whole time."""
     version, limit = result.facts.version, f"{result.limit_s:.0f} s"
     name = "The J-Link program" if version is None else f"J-Link {version_text(version)}"
-    proven = result.outcome is Outcome.HUNG_BEFORE_TARGET
-    said = f"{name} {_HOW[result.outcome]}{'' if proven else f' within {limit}'}"
+    proven, how = result.outcome is Outcome.HUNG_BEFORE_TARGET, _HOW[result.outcome]
+    silent = result.kind is not Kind.IDENTIFY and not result.refused
+    if not proven:
+        how = f"printed nothing for {limit} and {how}" if silent else f"{how} within {limit}"
+    said = f"{name} {how}"
     if not result.stopped:
-        return _with_reset(f"{said} and {_survivor(result)}", result)
+        return _with_reset(f"{said}, and {_survivor(result)}", result)
     if proven:
         ended = "tan stopped it" if result.certain else _MAY_RUN
-        text, first = f"{said}{_tries(result)} and {ended} after {limit}.", "Run"
+        after = f"{limit} without output" if silent else limit
+        text, first = f"{said}{_tries(result)} and {ended} after {after}.", "Run"
     else:
         ended = "so tan stopped it" if result.certain else f"and {_MAY_RUN}"
         text = (f"{said}{_tries(result)}, {ended}. It is not proven that it never reached the "

@@ -157,8 +157,8 @@ def test_a_hang_without_a_sign_of_the_target_is_ended_early(tmp_path, monkeypatc
     stub = Stub(monkeypatch, [HUNG, OK])
     res = _runner(tmp_path).run(job)
     assert _outcomes(res, "w") == [Outcome.HUNG] and res.cause is Cause.JLINK_HUNG
-    assert ("J-Link V9.74 showed no sign of the board within 75 s, so tan stopped it."
-            in res.message())
+    assert ("J-Link V9.74 printed nothing for 75 s and showed no sign of the board, so tan stopped "
+            "it." in res.message())
     assert stub.sent[1].watch.limit_s == 75.0 and stub.sent[1].watch.idle_s >= 5.0
     assert stub.sent[1].timeout == job.limit_s  # when it shows the target, its own limit stays
     Stub(monkeypatch, [replace(HUNG, limit_s=180.0)])  # J-Link still used the probe on USB

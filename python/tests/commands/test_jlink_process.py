@@ -233,7 +233,7 @@ def test_a_hang_is_counted_from_the_last_output(monkeypatch, said, urbs, at, lim
     run = _Played(monkeypatch, said)
     out = run.wait(900, jp.HangWatch(75, lambda: urbs(run.now)))
     assert out.hung and out.timed_out and (run.now, out.limit_s, out.idle) == (at, limit_s, idle)
-    assert f"no sign of the target after {limit_s}s" in out.stderr
+    assert f"no output for {limit_s}s and no sign of the target, so it was killed" in out.stderr
 
 
 @pytest.mark.parametrize("text", [
@@ -257,6 +257,13 @@ def test_an_id_session_hung_only_when_that_is_proven(monkeypatch, said, urbs, hu
     run = _Played(monkeypatch, said)
     out = run.wait(75, jp.HangWatch(75, lambda: urbs(run.now), only_proven=True))
     assert out.timed_out and out.hung is hung and out.idle is hung and run.now == 75
+
+
+def test_a_shortened_id_session_tells_its_real_limit(monkeypatch):
+    run = _Played(monkeypatch, [(1, STARTS)])  # the command had only 62 s left
+    out = run.wait(62, jp.HangWatch(75, lambda: 7, only_proven=True))
+    assert out.hung and run.now == 62 and out.limit_s == 62
+    assert "no sign of the target after 62s, so it was killed" in out.stderr
 
 
 def test_new_output_is_noticed(tmp_path):

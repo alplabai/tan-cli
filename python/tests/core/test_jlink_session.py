@@ -240,15 +240,21 @@ def test_a_stopped_j_link_may_have_reset_the_board():
 def test_a_hang_names_the_version_and_the_next_step():
     banner = "SEGGER J-Link Commander V9.74 (Compiled x)\n"
     assert _result(Kind.RAM_LOAD, Outcome.HUNG, banner).message() == (
-        "J-Link V9.74 showed no sign of the board within 75 s, so tan stopped it. It is not proven "
-        "that it never reached the board. The board may have been reset. Run `tan reset`, then run "
-        "the command again, and update the J-Link software.")
+        "J-Link V9.74 printed nothing for 75 s and showed no sign of the board, so tan stopped it. "
+        "It is not proven that it never reached the board. The board may have been reset. Run "
+        "`tan reset`, then run the command again, and update the J-Link software.")
     assert _result(Kind.RAM_LOAD, HUNG_BEFORE, banner, tries=2).message() == (
         "J-Link V9.74 hung before it reached the board on each of 2 tries and tan stopped it after "
-        "75 s. The board may have been reset. Run the command again, and update the J-Link "
-        "software.")
+        "75 s without output. The board may have been reset. Run the command again, and update the "
+        "J-Link software.")
+    # An ID session has a limit for all of it, so there the number is no silence.
+    for refused, kind in ((False, Kind.IDENTIFY), (True, Kind.READ)):  # or the probe check
+        proven, seen = (_result(kind, outcome, banner, limit_s=62.0, refused=refused).message()
+                        for outcome in (HUNG_BEFORE, Outcome.HUNG))
+        assert "and tan stopped it after 62 s. The" in proven
+        assert "J-Link V9.74 showed no sign of the board within 62 s, so tan" in seen
     unknown = _result(Kind.READ, Outcome.HUNG).message()
-    assert unknown.startswith("The J-Link program showed no sign of the board within 75 s, so tan")
+    assert unknown.startswith("The J-Link program printed nothing for 75 s and showed no sign of ")
     assert "update" not in unknown
     unsure = _result(Kind.READ, Outcome.HUNG, banner, certain=False).message()
     assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure

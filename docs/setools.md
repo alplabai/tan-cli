@@ -969,10 +969,12 @@ the result. The other ways of `tan flash` still have their own and move over lat
   probe has been on USB for 3 s without a break. After 10 s it goes on, or reports the probe as lost.
   Where tan cannot see the probe on USB it waits 6 s. The message says that the board may have been
   reset.
-* No time limit should stop a session that works: `identify` took at most 3.6 s in 400 trials.
-  J-Link V9.74 also printed the `S/N:` line of such a session and then hung. Its 75 s cover the
-  slowest start on record (49 s, on a host with a USB fault), and one hang with its repeat takes less
-  than 120 s where J-Link starts at normal speed. A `dump` is not started when less time is left
+* An `identify` session (the probe list or the chip's ID) has 75 s in all, also when it works. The start of
+  a wrapper and the start of J-Link together must stay below that. Such a session took at most 3.6 s in
+  400 trials, and the slowest start of J-Link on record took 49 s, on a host with a USB fault. With such a slow start a
+  wrapper that needs more than about 25 s itself gets a time limit, and tan repeats the session once.
+  J-Link V9.74 also printed the `S/N:` line of such a session and then hung. One hang with its repeat takes
+  less than 120 s where J-Link starts at normal speed. A `dump` is not started when less time is left
   than it needs.
 * `attach`, `read` and `ram-load` also end when J-Link has started, shows no sign of the target (no command
   that needs it, no `Connecting to target`, no SW-DP ID) and has printed nothing for 75 s. tan looks every
@@ -989,9 +991,9 @@ the result. The other ways of `tan flash` still have their own and move over lat
   prints while it opens the probe, also after the stop. As an extra condition the number of USB transfers
   must be the same for 5 s before tan stops J-Link. That number proves nothing alone, because a good session
   that sleeps has no transfers either. With both the outcome is `hung-before-target`, and the session is
-  repeated once. Windows and macOS do not show the USB transfers, so tan repeats nothing there except
-  `identify` sessions, which have no `connect`. An `identify` session ends after 75 s in all; it counts as
-  such a hang only when it also printed nothing for 49 s, else as `timed-out`.
+  repeated once. Windows and macOS do not show the USB transfers, so tan repeats nothing there after a
+  hang except `identify` sessions, which have no `connect`. An `identify` session ends after 75 s in all;
+  it counts as such a hang only when it also printed nothing for 49 s, else as `timed-out`.
 * A wrapper script must wait for J-Link to end. When a wrapper starts J-Link in the background and
   ends first, tan stops that J-Link after about 2 seconds, and also any other program that such a
   wrapper leaves behind.
