@@ -144,7 +144,7 @@ parsed (`tan.commands.model_device_live`, rows carry `source: live`).
 
 **`run` / `ab` (tan-cli#1287, host tier)** time an ONNX model on onnxruntime CPU
 (`backend: cpu-host`) and compare two models -- host references, never SoM
-performance; the on-device tier is bench-gated and not yet ported.
+performance. Use `--device` for figures measured on the module.
 """
 
 from __future__ import annotations

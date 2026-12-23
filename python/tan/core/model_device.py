@@ -47,7 +47,7 @@ from statistics import mean, median, stdev
 from typing import Any
 
 from tan.core.console_verdict import RESULT_FAIL, RESULT_PASS
-from tan.model.measure import EnergyMeasurement, RunResult, windowed_delta
+from tan.model.measure import NOISE_SIGMA, EnergyMeasurement, RunResult, windowed_delta
 
 #: +-5% agreement band between the ENERGY-W-measured clock and the DT constant.
 _CYCLES_PER_S_TOLERANCE = 0.05
@@ -71,11 +71,6 @@ _PAIR_SKIP_RE = re.compile(r"^ENERGY-PAIR (\d+) SKIPPED")
 
 #: The app's own verdict that its energy delta is noise (tan-cli#1387).
 _DEVICE_UNRESOLVED = f"{RESULT_FAIL}: delta not resolvable"
-
-#: aen-inference-energy's `NOISE_SIGMA`: a pair-to-pair mean must clear this
-#: many standard errors of the mean (`spread / sqrt(pairs)`) to be a result.
-#: Used only when the capture carries no device verdict of its own.
-NOISE_SIGMA = 3.0
 
 
 class DeviceCaptureError(Exception):
@@ -335,6 +330,7 @@ def measurement_from_capture(parsed: ParsedCapture) -> EnergyMeasurement:
         window_ms=mean(window_ms),
         sample_count=total_samples,
         spread_mj=None if len(per_window) < 2 else stdev(per_window),
+        pairs=len(per_window),
     )
 
 
@@ -446,5 +442,6 @@ def run_result_from_capture(parsed: ParsedCapture) -> tuple[RunResult, EnergyMea
         peak_sram_kib = _number(parsed.cfg["sram_peak_bytes"], "ENERGY-CFG sram_peak_bytes",
                                 positive=False) / 1024
     backend = "ethos-u" if parsed.cfg.get("npu_dispatched") else "cpu-device"
-    result = RunResult(backend, latency_ms, None, peak_sram_kib, None, inferences, energy)
+    result = RunResult(backend, latency_ms, None, peak_sram_kib, None, inferences, energy,
+                       energy_unresolved=unresolved is not None)
     return result, energy, diagnostics

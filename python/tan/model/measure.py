@@ -9,8 +9,8 @@ bench-gated follow-on that fills the SAME `RunResult` schema with real numbers;
 the host run leaves `power_mj`/`peak_sram_kib` `None` and nothing here
 fabricates them; the device tier (`tan.core.model_device`) fills `peak_sram_kib`
 from the app's ENERGY-CFG `sram_peak_bytes` and energy from its capture. The energy-integration math (`integrate_energy`, `windowed_delta`,
-`EnergyMeasurement`) is the on-device tier's, ported unchanged and PURE; the
-estimate-vs-measured feedback loop is not ported yet.
+`EnergyMeasurement`) is the on-device tier's, ported unchanged and PURE. tan has
+no energy estimate, so there is no estimate-against-measured energy comparison.
 
 `numpy`/`onnxruntime` (the optional `model` extra) are imported inside the
 functions that use them.
@@ -18,6 +18,7 @@ functions that use them.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import hypot, isfinite, sqrt
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -27,6 +28,12 @@ from typing import Any, Sequence
 class MeasureError(Exception):
     """The model could not be loaded or run for measurement."""
 
+
+#: aen-inference-energy's `NOISE_SIGMA`: a pair-to-pair mean must clear this
+#: many standard errors of the mean (`spread / sqrt(pairs)`) to be a result.
+#: `tan.core.model_device` applies it to one energy value when the capture has
+#: no device verdict of its own; `energy_delta` applies it to a difference.
+NOISE_SIGMA = 3.0
 
 # (t_seconds, power_watts) — power_watts is an on-board monitor Power-register (3h) read.
 PowerSample = tuple[float, float]
@@ -83,6 +90,7 @@ class EnergyMeasurement:
                                          # None for a single window
     source: str = "measured"
     scope: str = "carrier-rail-delta"
+    pairs: int = 1                       # (active, idle) window pairs behind the mean
 
     def __post_init__(self) -> None:
         if self.source != "measured" or self.scope != "carrier-rail-delta":
@@ -103,6 +111,8 @@ class RunResult:
     energy: EnergyMeasurement | None = None  # None until a real bench run populates it
     # Set when the caller's sample was cast to the model input dtype (tan-cli#1497).
     input_cast: str | None = None
+    # `energy` is None because the measured value is below the rail's noise (tan-cli#1387).
+    energy_unresolved: bool = False
 
 
 _ORT_DTYPES = {
@@ -198,6 +208,46 @@ class ABComparison:
     a_latency_ms: float
     b_latency_ms: float
     size_delta_bytes: int | None  # size_b - size_a
+    energy_delta_mj_per_inference: float | None  # measured b - a; None when not comparable
+    energy_delta_resolved: bool | None           # above the noise? None when not known
+    energy_delta_reason: str | None              # why one of the two above is None
+
+
+def _sides(a: str | None, b: str | None) -> str | None:
+    """"A has X", "A has X and B has Y" or "A and B have X"; None when both are fine."""
+    if a is not None and a == b:
+        return f"A and B have {a}"
+    return " and ".join(f"{n} has {what}" for n, what in (("A", a), ("B", b)) if what) or None
+
+
+def _energy_problem(run: RunResult) -> str | None:
+    if run.energy is None:
+        return "an energy value below the measurement noise" if run.energy_unresolved else "no energy value"
+    value = run.energy.value_mj_per_inference
+    return None if isfinite(value) and value > 0 else "an energy value that is not above zero"
+
+
+def energy_delta(a: RunResult, b: RunResult) -> tuple[float | None, bool | None, str | None]:
+    """`(measured b - a in mJ per inference, is it above the noise, reason)`
+    (tan-cli#1676). The reason says why the number or the verdict is None. The
+    number is rounded to 1e-9 mJ, which only drops float noise."""
+    problem = _sides(_energy_problem(a), _energy_problem(b))
+    if problem is not None:
+        return None, None, problem
+    ea, eb = a.energy, b.energy
+    if sorted(ea.rails) != sorted(eb.rails):
+        return None, None, (f"A was measured on {', '.join(ea.rails)} and B on {', '.join(eb.rails)}, "
+                            "so the values are not comparable")
+    delta = round(eb.value_mj_per_inference - ea.value_mj_per_inference, 9)
+    single = _sides(*("only one measurement pair" if e.pairs < 2 or e.spread_mj is None else None
+                      for e in (ea, eb)))
+    if single is not None:
+        return delta, None, f"{single}; at least 2 pairs on both sides are needed to know the noise"
+    # With a spread of 0 on both sides the limit is 0, so the rule counts every
+    # difference other than zero as resolved.
+    # hypot, not squares: a damaged capture with a huge spread must not overflow.
+    noise = NOISE_SIGMA * hypot(ea.spread_mj / sqrt(ea.pairs), eb.spread_mj / sqrt(eb.pairs))
+    return delta, abs(delta) > noise, None
 
 
 def compare(a: RunResult, b: RunResult, *, size_a: int | None = None,
@@ -210,7 +260,10 @@ def compare(a: RunResult, b: RunResult, *, size_a: int | None = None,
         faster = "tie"
     ratio = (b.latency_ms / a.latency_ms) if a.latency_ms else None
     delta = (size_b - size_a) if (size_a is not None and size_b is not None) else None
+    energy, resolved, reason = energy_delta(a, b)
     return ABComparison(faster=faster,
                         latency_ratio=round(ratio, 4) if ratio is not None else None,
                         a_latency_ms=a.latency_ms, b_latency_ms=b.latency_ms,
-                        size_delta_bytes=delta)
+                        size_delta_bytes=delta,
+                        energy_delta_mj_per_inference=energy,
+                        energy_delta_resolved=resolved, energy_delta_reason=reason)
