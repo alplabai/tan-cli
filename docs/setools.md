@@ -179,7 +179,8 @@ exit
   proof tan starts no write session. Neither does it when J-Link failed, or when it is not proven
   that J-Link has ended (see "Has J-Link ended?" below). The write session checks again, because
   J-Link's `exit` lets the core run in between.
-- **In the JSON output:** `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
+- **In the JSON output:** `jlink.idCheck` is the wrong-board check: `ended` and `transcriptPath`.
+  `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
   `ended` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`, J-Link's
   last lines. `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure
   `reason`, and `resetSkipped`, which counts J-Link's lines
@@ -230,14 +231,15 @@ that writes nothing. `jlink.failedWrite.state` has the result:
 - **J-Link did not start:** exit status 126 or 127, or a Windows code such as `0xC0000135` (a
   missing DLL), without any output of J-Link. Then nothing was written and no J-Link runs.
 - **When the run stops:** tan starts no session for the remaining entries while J-Link may still
-  run, or when the board may hold an incomplete program (`differs`, `unreadable`, `not-read`): the
-  next entry would reset the board. The remaining entries get `status: "skipped"` and
+  run, when the board may hold an incomplete program (`differs`, `unreadable`, `not-read`, or
+  `--readback` read other data after a good write), or when the core was not proven to halt: the
+  next entry would reset the same board. The remaining entries get `status: "skipped"` and
   `flash.entry-failed`, and the exit code is not 0. If only a check after a good write did not
   finish, that write stays good, and only the entries that were not started need a flash.
 
 `jlink.failedWrite.reset` says whether the reset at the end was sent: `sent`, `not-sent`,
 `unknown`, or `not-planned` (`--no-reset`, `--raw`). `jlink.reset` agrees with it: `unconfirmed`
-for `sent` and `unknown`, `not-reached` for `not-sent`, and `not-sent` with `--no-reset`.
+for `sent` and `unknown`, `not-reached` for `not-sent`, and `not-sent` with `--no-reset` or `--raw`.
 
 "Nothing was written" is about this run only. If an earlier flash was interrupted, a reset or a
 power cycle can leave the board unable to start.
@@ -262,7 +264,8 @@ leftover holds a copy of the keys -- remove it.
 ## What a Flow D write reports, and what it proves (tan-cli#1321)
 
 `verifybin` compares the image against J-Link's flash **cache**, not the chip, so
-tan says `cache-verified`, never a bare "verified". The entry's `jlink` block
+the JSON output says `cache-verified`, never a bare "verified", and the message says "J-Link
+compared the data with its own copy, not with the chip". The entry's `jlink` block
 carries the evidence: `dpidr` (the SW-DP ID the write transcript read, else the
 read-only preflight's, with `dpidrSource`), `transcriptPath` (a file under
 `<build>/flash-logs/` with the Commander script and both streams) and
