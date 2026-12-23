@@ -992,7 +992,9 @@ with a key that the chip accepts, and tan does not know which key that is. The i
 content certificate is not signed; tan finds a wrong one only when it read the stored program. The
 output says what the list names, not what the board did start.
 
-The tests use a fake J-Link. The command has not been run on a board yet.
+On an E1M-AEN803 with a healthy list of seven entries the command reported `ok` with J-Link V9.74 and
+V10.16, with identical results and without a reset. Lists that are empty, damaged or in an unknown format
+are tested with a fake J-Link and recorded data only.
 
 ## `tan probe regs`: halt, read the core and fault registers, resume (tan-cli#1642)
 
