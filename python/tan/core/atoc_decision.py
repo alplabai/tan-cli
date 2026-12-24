@@ -10,7 +10,8 @@ An entry of the board's list is kept in two cases:
   does not need to know what it is for.
 * **Written again:** same name, core and keys, and this run writes it as it was signed. Only for
   the names tan knows. Its place and start flags may change (`_replaces`): the user flashes this
-  very program, and the question is only about other ones.
+  very program, and the question is only about other ones. But the same build that runs in place
+  at another address is not judged.
 
 tan compares what two lists say and the hashes of the bytes. It verifies the signatures of the new
 package only, and it cannot see which key the board accepts. It never reads memory that no entry
@@ -574,6 +575,10 @@ def _entry_doubt(entry: AtocEntry) -> str | None:
 def _pair_doubt(old: AtocEntry, new: AtocEntry, case: _Case) -> str | None:
     if old.key_chain_hash != new.key_chain_hash:
         return f"{old.name} is signed with other keys than before"
+    if (old.name != DEVICE_ENTRY and not new.flags & FLAG_LOAD
+            and old.image_address != new.image_address and old.signed_hash == new.signed_hash):
+        return (f"{old.name} gets another address but was not built again for it, so it may not "
+                "run there")
     if old.name == DEVICE_ENTRY:
         if not _in_package(new, case.new):
             return "the new DEVICE configuration is not inside the package"

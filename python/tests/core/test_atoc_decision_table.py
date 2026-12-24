@@ -107,15 +107,31 @@ FAR_HE = replace(updated(M55_HE), address=HE + 0x8000)
 @pytest.mark.parametrize("now, then", [
     ((DEVICE, M55_HE, M55_HP), (DEVICE, FAR_HE, M55_HP)),
     ((DEVICE, M55_HE), (DEVICE, RAM_HE)),  # from MRAM to RAM, inside the package
-    ((DEVICE, RAM_HE), (DEVICE, M55_HE)),
+    ((DEVICE, RAM_HE), (DEVICE, updated(M55_HE))),
     ((RAM_HE,), (replace(RAM_HE, load=0x98000100),)),
-    ((replace(RAM_HE, flags=0x43, load=0xFFFFFFFF), RAM_HP),
-     (replace(RAM_HE, flags=0x43, load=0xFFFFFFFF), replace(RAM_HP, image=b"larger" * 400))),
     # Its old place gets the other program, which this run writes too.
     ((DEVICE, M55_HE, M55_HP), (DEVICE, FAR_HE, replace(updated(M55_HP), address=HE))),
 ])
 def test_a_program_that_is_flashed_itself_may_move_and_start_in_another_way(now, then, measured):
     assert _kept(judged(now, then, measured=measured))
+
+
+IN_PLACE = replace(RAM_HE, flags=0x43, load=0xFFFFFFFF)  # inside the package
+
+
+@pytest.mark.parametrize("now, then", [
+    ((DEVICE, M55_HE), (DEVICE, replace(M55_HE, address=HE + 0x8000))),
+    ((DEVICE, RAM_HE), (DEVICE, M55_HE)),
+    ((IN_PLACE, RAM_HP), (IN_PLACE, replace(RAM_HP, image=b"larger" * 400))),
+])
+def test_the_same_build_that_runs_in_place_at_another_address_is_not_judged(now, then):
+    """It was linked for the old address."""
+    result = judged(now, then)
+    assert (result.verdict, result.because, result.lost, result.not_judged) == (
+        ASK, NOT_JUDGED, (), ("m55_he",))
+    assert "was not built again for it" in result.sentence
+    built = tuple(updated(p) if p.name == b"m55_he" else p for p in then)
+    assert _kept(judged(now, built))
 
 
 def test_a_program_that_moves_but_is_not_written_is_lost():

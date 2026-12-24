@@ -1015,7 +1015,7 @@ the signing it reads the list from the board and compares it with the new one
 
 | What tan finds | At a terminal | Without one, or with `--format json`, `--ci` or `--non-interactive` |
 |---|---|---|
-| Every other program still starts, also when the program that you flash gets another address or other start flags | the flash goes on, without a question | the same |
+| Every other program still starts, also when a new build of the program that you flash gets another address or other start flags | the flash goes on, without a question | the same |
 | A program would no longer start, or this flash overwrites it | one question | stops, exit code 1, nothing written |
 | The list is damaged, blank, unreadable, or tan cannot judge an entry | one question | the same |
 
@@ -1232,8 +1232,9 @@ An entry of the board's list is kept in two cases:
 - **This run writes it again** as it was signed, with the same name, core and key certificates.
   Its address and start flags may change: tan asks only about other programs, not about the one
   that you flash. It still asks when the board's list has a second entry with that name or on that
-  core. tan does this only for the names that tan or the alp-sdk bench
-  scripts give to a single program (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), not for
+  core. It also asks when a program that runs in place gets another address with the same signed
+  hash: it was not built again for that address, so tan cannot tell whether it runs there. tan
+  does this only for the names that tan or the alp-sdk bench scripts give to a single program (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), not for
   names such as `MCUBOOT-` or `BOOTLOAD`, and not for a compressed, encrypted or deferred
   program. `ALP-HE` may become `m55_he`, and `ALP-HP` `m55_hp`, at the start of that core's slot.
 

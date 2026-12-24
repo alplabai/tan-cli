@@ -562,6 +562,24 @@ def test_two_cores_that_are_both_flashed_need_no_question(tmp_path, monkeypatch)
     assert _decision(out)["verdict"] == NOTHING_LOST
 
 
+@pytest.mark.parametrize("signed", [True, False], ids=["tan signs", "supplied package"])
+@pytest.mark.parametrize("built", [True, False], ids=["new build", "same build"])
+def test_a_program_that_moves_is_asked_about_only_when_it_is_the_same_build(
+        tmp_path, monkeypatch, signed, built):
+    new, old = (updated(M55_HE), M55_HE) if signed else (NEW_HP, M55_HP)
+    here = replace(old if built else new, address=new.address + 0x8000)
+    fake = JLink(monkeypatch, board=_board(DEVICE, here, *([M55_HP] if signed else [])))
+    before = _bytes(fake.board)
+    out = _two_cores(tmp_path, monkeypatch) if signed else _ask(tmp_path, monkeypatch)[0]
+    if built:
+        assert out[0] == 0 and _kinds(fake) == FULL and _codes(out) == [], out
+        assert _decision(out)["verdict"] == NOTHING_LOST
+        return
+    _nothing_happened(fake, out, before)
+    assert _codes(out) == [NO_ANSWER] and _decision(out)["because"] == "not-judged"
+    assert "gets another address but was not built again for it" in _message(out)
+
+
 def test_core_leaves_the_other_core_out_and_tan_says_how_to_keep_it(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*NOW))
     before = _bytes(fake.board)
