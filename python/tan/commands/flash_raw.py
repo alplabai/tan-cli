@@ -310,7 +310,8 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
             refusal = write_guard.check_halt(
                 raw.plan, raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report, RAW_WORDING)
             if refusal is not None:
-                return refused(refusal, CODE_FAILED)
+                changed = raw.report["jlink"].get("haltCheck", {}).get("chipChanged")
+                return refused(refusal, None if changed else CODE_FAILED)  # as the chip ID check
             copies = _own_copies(
                 sized, [w["sha256"] for w in raw.report["raw"]["writes"]], sectors.scratch())
             raw = replace(raw, plan=replace(

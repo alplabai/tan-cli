@@ -618,7 +618,7 @@ def test_another_chip_stops_the_flash(tmp_path, monkeypatch, seen, code):
     spoil = _change(CRC, ZERO, 0)
     fake = JLink(monkeypatch, board=_board(*NOW_2), after=lambda n, script, board, text: (
         spoil(n, script, board, text) or (
-            f"DPIDR: {seen}\n{text}" if re.search(r"list-\w{8}-", script) else None)))
+            f"DPIDR: {seen if re.search(r'list-[0-9A-F]{8}-', script) else CHIP}\n{text}")))
     out = _run(tmp_path, monkeypatch, THEN_2)
     assert out[0] == code
     if code:

@@ -168,6 +168,8 @@ def check_halt(
         if guard is not None and guard.tripped:
             return guard.tripped
         log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
+        if _another_chip(outcome, block):  # no more session on that board
+            break
         if extra and _only_extra_failed(outcome, ctx, sectors, before_extra, needed):
             for _address, path in extra:  # read without a proven halt
                 Path(path).unlink(missing_ok=True)
@@ -195,12 +197,49 @@ def _halt_result(
     text = f"{outcome.stdout}\n{outcome.stderr}"
     halt, why = halt_proof(text, needed)
     done = ended(outcome, ctx, entry_id)
-    block["haltCheck"] = {**halt, "ended": done, **ignores_failed_halt(text), **tried}
+    block["haltCheck"] = {
+        **halt, "ended": done, "dpidr": parse_dp_read(text), **ignores_failed_halt(text), **tried}
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
+    if done and _chip_changed(outcome, block):
+        return _chip_refusal(outcome, ctx, entry_id, words, block)
     if done and why is None and outcome.success and not unread:
         return None
     return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block)
+
+
+def _another_chip(outcome: Any, block: dict[str, Any]) -> bool:
+    """This session read another chip ID than the chip ID check."""
+    known = block.get("idCheck", {}).get("dpidr")
+    seen = parse_dp_read(f"{outcome.stdout}\n{outcome.stderr}")
+    return bool(known and seen and seen.lower() != known.lower())
+
+
+def _chip_changed(outcome: Any, block: dict[str, Any]) -> bool:
+    """The same, or it read none, although J-Link ran to its end. Without a known ID (no
+    `expect_dpidr`) there is nothing to compare."""
+    if _another_chip(outcome, block):
+        return True
+    return bool(
+        block.get("idCheck", {}).get("dpidr") and _end(outcome).started
+        and not read_session.crashed(outcome)
+        and parse_dp_read(f"{outcome.stdout}\n{outcome.stderr}") is None)
+
+
+def _chip_refusal(
+    outcome: Any, ctx: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
+) -> str:
+    """The chip is checked before every write, and this is not the one from the check. No later entry
+    starts: it may have no `expect_dpidr` that would find the wrong board."""
+    check, earlier = block["haltCheck"], _earlier_open(block)
+    ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
+    why = messages.chip_changed(block["idCheck"]["dpidr"], check["dpidr"])
+    check.update(
+        chipChanged=True, reason=why,
+        transcriptTail=transcript_tail(f"{outcome.stdout}\n{outcome.stderr}"))
+    if earlier and check["dpidr"] is None:
+        return messages.id_unread_after_open(words, True, earlier)
+    return f"{words.nothing}: {why}"
 
 
 def _only_extra_failed(
@@ -233,7 +272,8 @@ def _only_the_halt_failed(outcome: Any, ctx: Any, block: dict[str, Any], needed:
 def _first_counts(outcome: Any, ctx: Any, block: dict[str, Any], needed: int) -> bool:
     """After a good halt check, only the halt failed in this one. Only with a J-Link that is known to
     stop at a failed halt: with any other, nothing but this check stops the write."""
-    return _only_the_halt_failed(outcome, ctx, block, needed) and stops_at_failed_halt(
+    return not _chip_changed(outcome, block) and _only_the_halt_failed(
+        outcome, ctx, block, needed) and stops_at_failed_halt(
         f"{outcome.stdout}\n{outcome.stderr}")
 
 
