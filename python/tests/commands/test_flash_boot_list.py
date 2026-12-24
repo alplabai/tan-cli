@@ -222,7 +222,7 @@ def test_an_overwritten_program_is_named(tmp_path, monkeypatch):
     out = _run(tmp_path, monkeypatch, (DEVICE, NEW_HP))
     assert out[0] == 0 and _kinds(fake) == FULL
     assert _decision(out)["overwritten"] == ["A32_DTB"]
-    assert "it must be flashed again, because this flash overwrites it." in _issue(
+    assert "it must be flashed again, because this flash overwrote it." in _issue(
         out, "flash.programs-delisted").message
 
 
