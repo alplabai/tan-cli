@@ -4,13 +4,15 @@ and `--compare`. The simulated bench is that of `test_board_boot_list_test.py`."
 from __future__ import annotations
 
 import re
+import sys
 
 import pytest
 
+from tan.commands import flash_raw
 from tests.scripts.test_board_boot_list_test import (  # noqa: F401 -- fixtures
     AREA, AREA_END, BY_PROBE, END, HE_AT, HP_AT, SECTOR, SPOT, START, _area, _compare,
-    _no_visible_jlinks, _own_flash_backup_store, _real, _written, _write_session_of_a_test_double,
-    bench, ble, blj, blt, brt, pytestmark)
+    _no_visible_jlinks, _own_flash_backup_store, _real, _refused, _written,
+    _write_session_of_a_test_double, bench, ble, blj, blt, brt, pytestmark)
 
 LIST_AT = END - SECTOR  # the only sector of the list that these small packages reach
 OPEN = "an earlier run on this probe is not closed by a good --compare"
@@ -23,6 +25,37 @@ def _loaded(bench, first):
         return _written(bench)[0]
     finally:
         bench.link.scripts = every
+
+
+# ── a way back that `tan reset` would stop ──────────────────────────────────
+
+
+def test_without_a_good_lease_nothing_starts(bench, monkeypatch):
+    """With the check of `tan reset`: later, a reset that it refuses would leave the test programs
+    on the board."""
+    monkeypatch.setenv(ble.PLACE_ENV, "a-place")
+    monkeypatch.setenv("TAN_LEASE_NONCE", "0" * 32)
+    assert "`tan reset` would refuse to run" in _refused(bench, *_real(bench, "B1"))
+    assert [c[0] for c in bench.commands] == ["--version"] and ble.notes() == []
+    asked = []
+    monkeypatch.setattr(ble, "_reservation_refusal", lambda *a: asked.append(a) or (None, "x"))
+    monkeypatch.setattr(ble, "configured_wrapper", lambda: ("/wrapper", None))
+    monkeypatch.setattr(blt.Test, "_real_builds", lambda _t: (_ for _ in ()).throw(
+        blt.CannotRun("later")))
+    assert "later" in _refused(bench, *_real(bench, "B1"), "--probe-usb-path", "1-2", name="b")
+    assert asked == [("a-place", "/wrapper", "1-2")]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="labgrid places are only for Linux")
+def test_a_start_in_a_folder_above_the_wrapper_is_refused(bench, monkeypatch):
+    """The bench found it: from there `tan reset` does not trust the wrapper."""
+    monkeypatch.setenv(ble.PLACE_ENV, "a-place")
+    monkeypatch.setenv("TAN_JLINK_WRAPPER", str(bench.exe))
+    monkeypatch.setattr(flash_raw, "_lease_refusal", lambda _place: (None, "x"))
+    monkeypatch.chdir(bench.tmp)
+    assert "`tan reset` would refuse to run" in _refused(bench, *_real(bench, "B1"))
+    said = (bench.tmp / "out" / "results.json").read_text(encoding="utf-8")
+    assert "lives under the current directory" in said and ble.notes() == []
 
 
 # ── the way back ────────────────────────────────────────────────────────────

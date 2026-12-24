@@ -17,11 +17,12 @@ from pathlib import Path
 from typing import Any
 
 import board_repeat_test as brt
-from board_boot_list_judge import Memory
+from board_boot_list_judge import HALTED, NOT_JUDGED, Memory, core_state, table_of
 from board_repeat_judge import FAILED, OK, Image, file_sha256
 from board_repeat_test import CannotRun, say
 from tan.commands.flash_raw import _reservation_refusal
 from tan.commands.reset_cmd import PLACE_ENV
+from tan.core import dhcsr
 from tan.core.flash_backup import StoreError, default_store
 from tan.core.flash_boot_list import ranges_of, sectors_in
 from tan.core.trusted_path import configured_wrapper
@@ -99,6 +100,24 @@ class End(brt.Test):
             raise CannotRun(
                 f"the reset after a good flash failed. {LEAVE}", f"see {run['output']}")
         time.sleep(START_S)
+
+    def check_core(self, stage: str, number: int) -> str | None:
+        """After tan has stopped, M55-HE must run again. Why it does not, or `None`. Before the
+        first reset of this test the programs of the old list run, later always one for M55-HE."""
+        self.dumped = None
+        self.next = ["probe", "read", dhcsr.ADDRESS, "1", "--core", HE, "--project",
+                     self.args.project[0], "--sdk-root", str(self.sdk)]
+        run = self.tan_run(f"{stage}, core", number, self.args.project[0], kind="dump")
+        if run["result"] != OK:
+            raise CannotRun(f"the state of the core could not be read. {LEAVE}",
+                            f"see {run['output']}")
+        word = int(next(iter(run["held"].values())), 16)
+        has_program = self.he_runs or any(
+            e.core == "M55_HE" for e in table_of(self.before, self.region).entries)
+        state = core_state(word) if has_program else NOT_JUDGED
+        self.cores.append(state)
+        say(f"{stage} {number}: after the stop, M55-HE: {state} (DHCSR 0x{word:08X})")
+        return "the core was still halted after tan had stopped" if state == HALTED else None
 
     def check_lease(self) -> None:
         """With a reserved place, `tan reset` starts only with a good lease. So the same check comes

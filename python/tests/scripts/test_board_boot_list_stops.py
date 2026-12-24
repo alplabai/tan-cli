@@ -8,6 +8,7 @@ import errno
 import json
 import shlex
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -283,6 +284,61 @@ def test_no_write_after_a_reset_that_must_not_fail(bench, capsys, group, change)
     code, record, _text = bench.run(*_real(bench, group))
     assert code == 1 and record["runs"][-1]["kind"] == "reset"
     assert NOT_BACK in capsys.readouterr().out
+
+
+# ── M55-HE after a stop of tan ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("group, n", [("B2", 1), ("B4", 2), ("B5", 1)])
+def test_a_core_that_stays_halted_after_a_stop_fails(bench, group, n):
+    """tan has halted the core before its question, so it must run again when tan has stopped."""
+    bench.dhcsr = lambda read: 0x00030003 if read == n else 0x01010001
+    code, record, text = bench.run(*_given(bench, group))
+    assert code == 1 and "the core was still halted after tan had stopped" in text
+    assert f"runs: {n - 1}, halted: 1, not judged: 0 |" in text
+    assert record["runs"][-1]["stage"] == "way back" and bench.holds() == bench.content
+
+
+@pytest.mark.parametrize("word", [0x000B0003, 0x00090001, 0xFFFFFFFF, 0x00010000])
+def test_a_core_in_lockup_or_without_an_answer_is_not_judged(bench, word):
+    bench.dhcsr = lambda _read: word
+    code, _record, text = bench.run(*_area("B4"))
+    assert code == 4 and "runs: 0, halted: 0, not judged: 2 |" in text
+
+
+def test_without_a_program_for_the_core_a_halted_one_is_not_judged(bench, monkeypatch):
+    real = ble.table_of
+
+    def table(whole, region):
+        found = real(whole, region)
+        return replace(found, entries=tuple(e for e in found.entries if e.core != "M55_HE"))
+
+    monkeypatch.setattr(ble, "table_of", table)
+    bench.dhcsr = lambda _read: 0x00030003
+    code, _record, text = bench.run(*_area("B4"))
+    assert code == 4 and "runs: 0, halted: 0, not judged: 2 |" in text
+
+
+def test_a_core_that_cannot_be_read_ends_the_run(bench, capsys, monkeypatch):
+    """As every read that fails: J-Link can have reset the board to connect."""
+    monkeypatch.setattr(blt, "judge_core", lambda *_a: (brt.FAILED, "not read", {}))
+    code, record, text = bench.run(*_area("B4"))
+    assert code != 4 and record["runs"][-1]["stage"] == "B4, core"
+    assert "| Reads of the memory that failed | 1 |" in text
+    assert NOT_BACK in capsys.readouterr().out
+
+
+def test_what_a_read_of_the_core_must_say():
+    def say(word="0x01010001", **more):
+        read = {"address": "0xE000EDF0", "data": [word], **more}
+        return {"command": "probe", "ok": True, "issues": [], "data": {
+            "verb": "read", "read": read, "attached": {"dpidr": "0x4C013477"}, "probe": {}}}
+
+    assert blj.judge_core(0, say())[::2] == (brt.OK, {0xE000EDF0: "0x01010001"})
+    reset = {**say(), "issues": [{"code": "probe.connect-under-reset", "severity": "warning"}]}
+    for code, envelope in ((1, say()), (0, say(address="0xE000EDF4")), (0, say(data=[])),
+                           (0, say("word")), (0, {**say(), "ok": False}), (0, reset), (0, None)):
+        assert blj.judge_core(code, envelope)[0] == brt.FAILED
 
 
 # ── the way back by hand ────────────────────────────────────────────────────

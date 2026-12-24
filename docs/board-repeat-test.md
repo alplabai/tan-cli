@@ -291,8 +291,7 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
   Without `--replace-programs` only these two groups run.
 * **B1, B2 and B3 replace the programs and the boot list on the board.** They need SETOOLS, two
   different projects built for both cores and without a watchdog, and `--reference`, a copy of the
-  whole flash memory from `tan probe dump`. Shut Linux down before you start. They write the real
-  list 7 times, with the way back.
+  whole flash memory from `tan probe dump`. Shut Linux down before you start.
 * Each run ends with the way back: it writes the old content again, the boot list last. Exit code 4
   means that this is done and the script has printed the `--compare` command. **After B1, B2 or B3,
   first switch the board off, wait 10 seconds and switch it on again.** If the compare finds other

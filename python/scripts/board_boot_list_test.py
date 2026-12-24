@@ -39,8 +39,9 @@ import yaml
 import board_repeat_test as brt
 from board_boot_list_end import EXIT_OPEN, HE, HP, LEAVE, End, NotStarted, manifest_hash
 from board_boot_list_judge import (
-    MEASURED, METHOD, SECTOR, Expect, Memory, area_problem, flash_retries, judge, judge_dump,
-    judge_reset, linux_in, list_problem, names_in, raw_names, shape_problem, table_of, with_state)
+    CORE_STATES, MEASURED, METHOD, SECTOR, Expect, Memory, area_problem, flash_retries, judge,
+    judge_core, judge_dump, judge_reset, linux_in, list_problem, names_in, raw_names,
+    shape_problem, table_of, with_state)
 from board_repeat_judge import (
     FAILED, OK, Image, _dict, _rows, hidden_retries, issue_codes, parse_envelope, read_image,
     transcript_paths)
@@ -114,10 +115,12 @@ class Test(End):
         self.writes = {"real": 0, "area": 0}
         self.next: list[str] = []  # the arguments of the next tan
         self.want: Expect | None = None
-        self.own_reset, self.wrong, self.dumped = False, None, (0, 0, Path())
+        self.own_reset, self.wrong = False, None
+        self.dumped: tuple[int, int, Path] | None = None  # `None`: the next read is of the core
+        self.cores: list[str] = []  # what M55-HE did after each stop of tan
         self.state = "ok"  # of the list that the next flash finds on the board
         self.hp_on = False  # m55_hp may run from the memory that the way back writes
-        self.started = False  # the program of m55_he in the real list runs
+        self.he_runs = False  # the program of m55_he in the real list runs
         self.manifests: dict[str, str | None] = {}  # project -> SHA-256 when it had its preview
         self.note: Path | None = None  # set before the first write
         self.is_back = False  # the way back is complete, and nothing was written after it
@@ -141,7 +144,8 @@ class Test(End):
     def judge(self, kind: str, code: int, envelope: Any,
               image: Any) -> tuple[str, str, dict[int, str]]:
         if kind == "dump":
-            return judge_dump(code, envelope, *self.dumped)
+            return judge_dump(code, envelope, *self.dumped) if self.dumped else judge_core(
+                code, envelope)
         if kind == "reset":
             return judge_reset(code, envelope)
         found = judge(code, envelope, image, self.want, self.own_reset)
@@ -229,6 +233,8 @@ class Test(End):
             f"| Options of a counted flash | --confirm; {YES} only after tan had stopped |",
             f"| Flashes that wrote | {self.writes['real']} with the real list, "
             f"{self.writes['area']} in the area |",
+            "| M55-HE after a stop of tan in B2, B4 and B5 | "
+            + ", ".join(f"{s}: {self.cores.count(s)}" for s in CORE_STATES) + " |",
             f"| Longest J-Link session | at most {self.longest:.0f} s |",
             f"| Sectors that a second read showed to be right | {self.reread} |",
             "| Reads of the memory that failed | "
@@ -458,6 +464,8 @@ class Test(End):
                 f"a flash is not good, and it may have written. {LEAVE}", f"see {run['output']}")
         self.memory.wrote(image, {int(at, 16): digest for at, digest in run["held"].items()})
         self.writes["real" if sdk == self.sdk else "area"] += bool(run["held"])
+        if not run["held"] and stage != "B3":  # and before a dump, which attaches to the core too
+            self.wrong = self.check_core(stage, number) or self.wrong
         if self.wrong:
             run.update(result=FAILED, reason=self.wrong)
             self.save()
@@ -578,11 +586,11 @@ class Test(End):
 
     def group_real(self, name: str) -> None:
         """At its start only m55_he is in the list, and runs. B3 has left it there."""
-        if not self.started:
+        if not self.he_runs:
             if "B3" not in self.args.group:
                 self.flash_once("preparation", 1, self.real[0, HE], self.sdk)
             self.reset(f"start of {name}", 1)
-            self.started = True
+            self.he_runs = True
         good = Expect(self.region, programs=frozenset({HE}))
         both = replace(good, programs=frozenset({HE, HP}))
         asks = replace(both, verdict=ASK, because=LOST, names=([HP], [], []))

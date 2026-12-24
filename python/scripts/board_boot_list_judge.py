@@ -16,6 +16,7 @@ from board_repeat_judge import (
     FAILED, OK, RETRY_CODES, RETRY_LISTS, Image, _address, _count, _dict, _rows, _sha256, board_ids,
     chip_id, entries_of, file_sha256, issue_codes, issue_problem, jlink_left_running)
 from board_repeat_judge import judge as judge_flash
+from tan.core import dhcsr
 from tan.core import flash_boot_list as core
 from tan.core.atoc_decision import ASK, NOTHING_LOST
 from tan.core.atoc_region import AtocRegion
@@ -31,6 +32,8 @@ METHOD = "alif_mram_jlink"
 STOP_CODE = "flash.atoc-replacement-unacknowledged"
 #: A reason for a repeat that is right when the list is not good: tan must read such a list twice.
 SECOND_READ = core.NO_GOOD_LIST
+#: M55-HE after tan has stopped. No recording shows that J-Link's `exit` lets it run again.
+CORE_STATES = CORE_RUNS, HALTED, NOT_JUDGED = "runs", "halted", "not judged"
 
 
 @dataclass(frozen=True)
@@ -184,6 +187,28 @@ def judge_dump(
     if board_ids("dump", envelope)["chip"] is None:
         return FAILED, "tan reported success but no chip ID", {}
     return OK, "", {}
+
+
+def judge_core(code: int, envelope: Any) -> tuple[str, str, dict[int, str]]:
+    """The same for `tan probe read` of DHCSR, which halts and resets nothing. The third part is the
+    word that was read."""
+    data = _dict(_dict(envelope).get("data"))
+    read = _dict(data.get("read"))
+    words = read.get("data")
+    if (code != 0 or _dict(envelope).get("ok") is not True or envelope.get("command") != "probe"
+            or data.get("verb") != "read" or issue_problem(envelope)
+            or jlink_left_running(envelope) or board_ids("dump", envelope)["chip"] is None
+            or _address(read.get("address")) != int(dhcsr.ADDRESS, 16)
+            or not isinstance(words, list) or len(words) != 1 or _address(words[0]) is None):
+        return FAILED, "the state of the core could not be read", {}
+    return OK, "", {int(dhcsr.ADDRESS, 16): words[0]}
+
+
+def core_state(word: int) -> str:
+    """What a DHCSR word that was read without a halt says about the core."""
+    if word == dhcsr.NO_ANSWER or not word & dhcsr.C_DEBUGEN or word & dhcsr.S_LOCKUP:
+        return NOT_JUDGED
+    return HALTED if word & dhcsr.S_HALT else CORE_RUNS
 
 
 def judge_reset(code: int, envelope: Any) -> tuple[str, str, dict[int, str]]:

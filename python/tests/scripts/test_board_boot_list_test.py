@@ -113,10 +113,11 @@ class Bench:
     """`fault(n, envelope)` changes the JSON of flash `n`, counted over all flashes; `after(n)` runs
     after it. `memory(n, data)` changes what read-back `n` gives. `obeys` False: tan does not stop
     for its question. `needless`: the flash in which it stops without a reason. `refuses`: the
-    flash that fails before it writes. `reset_fault(envelope)` is `fault` for `tan reset`. When the program that the HE core
-    runs is replaced, the core crashes, and every dump has wrong words until a reset that starts a
-    program from that place, or the power cycle, as measured. `after_crash`: how many flashes came
-    then. `hp_crashes`: how many came after the program of m55_hp was replaced while it ran."""
+    flash that fails before it writes. `reset_fault(envelope)` is `fault` for `tan reset`.
+    `dhcsr(n)`: what read `n` of that word gives. When the program that the HE core runs is
+    replaced, the core crashes, and every dump has wrong words until a reset that starts a program
+    from that place, or the power cycle, as measured. `after_crash`: how many flashes came then.
+    `hp_crashes`: how many came after the program of m55_hp was replaced while it ran."""
 
     def __init__(self, tmp_path, monkeypatch):
         self.tmp, self.board = tmp_path, Board()
@@ -128,6 +129,7 @@ class Bench:
         for at in range(0, len(self.content), SECTOR):
             self.board.sectors[START + at] = bytearray(self.content[at : at + SECTOR])
         self.fault = self.after = self.memory = lambda *_a: None
+        self.dhcsr, self.core_reads = lambda _n: 0x01010001, 0  # it runs
         self.commands, self.flashes, self.reads = [], 0, 0
         self.stopping, self.obeys, self.needless = False, True, 0
         save = flash_sector_guard.SectorGuard._save
@@ -253,8 +255,13 @@ class Bench:
             if self.crashed:
                 data = b"\xEF\xBE\xAD\xDE" + data[4:]
             Path(path).write_bytes(self.memory(self.reads, data) or data)
+        core = ""
+        if re.search(r"^mem32 0xE000EDF0, 0x1$", script, re.M):
+            assert not re.search(r"^(h|halt|r|g|go|loadbin.*)$", script, re.M)
+            self.core_reads += 1
+            core = f"E000EDF0 = {self.dhcsr(self.core_reads):08X}\n"
         dp = f"Read DP register 0 = {CHIP}\n" if "SWDReadDP" in script else ""
-        return Spawned(f"{READ_BANNER}{dp}Script processing completed.\n", returncode=0)
+        return Spawned(f"{READ_BANNER}{dp}{core}Script processing completed.\n", returncode=0)
 
     def _tan(self, argv, out, err, _limit, stop, *, writes=False, on_start=lambda _pid: None):
         on_start(1)
@@ -387,6 +394,8 @@ def test_all_groups_on_a_good_board(bench, capsys):
     assert not any("--ram" in c or "--raw" in c for c in bench.commands)
     assert _written(bench)[1] == 10 + 7 == len(counted) - (1 + 1 + 2 + 5)
     assert "| Flashes that wrote | 7 with the real list, 10 in the area |" in text
+    assert "in B2, B4 and B5 | runs: 8, halted: 0, not judged: 0 |" in text
+    assert re.fullmatch(r"20\d\d-.*Z", record["startedAt"])
     # No flash had to stop a core that had crashed, and nothing touches the board after the last.
     assert bench.crashed and bench.after_crash == bench.hp_crashes == 0
     assert bench.commands[-1][0] == "flash" and "--no-reset" in bench.commands[-1]
@@ -736,22 +745,6 @@ def test_a_project_that_does_not_fit_is_refused(bench, core, change, why):
     change(_slice(manifest, core)["flash_args"])
     path.write_text(yaml.safe_dump(manifest))
     assert why in _refused(bench, *SPOT)
-
-
-def test_without_a_good_lease_nothing_starts(bench, monkeypatch):
-    """With the check of `tan reset`: later, a reset that it refuses would leave the test programs
-    on the board."""
-    monkeypatch.setenv(ble.PLACE_ENV, "a-place")
-    monkeypatch.setenv("TAN_LEASE_NONCE", "0" * 32)
-    assert "`tan reset` would refuse to run" in _refused(bench, *_real(bench, "B1"))
-    assert [c[0] for c in bench.commands] == ["--version"] and ble.notes() == []
-    asked = []
-    monkeypatch.setattr(ble, "_reservation_refusal", lambda *a: asked.append(a) or (None, "x"))
-    monkeypatch.setattr(ble, "configured_wrapper", lambda: ("/wrapper", None))
-    monkeypatch.setattr(blt.Test, "_real_builds", lambda _t: (_ for _ in ()).throw(
-        blt.CannotRun("later")))
-    assert "later" in _refused(bench, *_real(bench, "B1"), "--probe-usb-path", "1-2", name="b")
-    assert asked == [("a-place", "/wrapper", "1-2")]
 
 
 @pytest.mark.parametrize("where", ["build", "metadata"])
