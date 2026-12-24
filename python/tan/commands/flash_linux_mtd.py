@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
+from tan.commands import flash_stopped
 from tan.core import flash_linux_mtd as core
 from tan.core.flash_plan import confirm_gate_note
 from tan.core.subprocess_env import spawn_env
@@ -300,6 +301,7 @@ def run_linux_mtd_entry(
         if found is None:
             return job.fail("ssh and scp must both be on PATH", "flash.linux-mtd-failed")
         job.tools[tool] = found
+    flash_stopped.cannot_tell()
     try:
         failed = job.write()
     finally:

@@ -224,8 +224,8 @@ def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatc
         "usbPath": USB}
     assert jl.kinds() == ["write"]
     script = jl.scripts[-1]
-    assert f"loadbin {paths[0]} 0x80010000, noreset\n" in script
-    assert f"verifybin {paths[1]} 0x8057C000" in script and len(jl.halt_checks) == 1
+    assert "/raw-80010000.bin 0x80010000, noreset\n" in script  # a copy: `test_flash_raw_guard.py`
+    assert "/raw-8057C000.bin 0x8057C000" in script and len(jl.halt_checks) == 1
     assert "device PART" in script
     assert not any(w in script for w in ("RSetType", "\nr\n", "\ng\n"))
     assert entry["message"].endswith(
@@ -940,10 +940,10 @@ def test_a_relative_blob_path_is_the_file_hashed_and_the_file_written(
     monkeypatch.chdir(bench)
     rc, data, issues, _lines, _sdk = _run(tmp_path, ["a.bin@0x80010000", "b.bin@0x8057C000"])
     assert rc == 0, (data, issues)
-    script = jl.scripts[-1]
-    assert f"loadbin {bench / 'a.bin'} 0x80010000" in script
-    assert f"verifybin {bench / 'b.bin'} 0x8057C000" in script
-    assert [w["sha256"] for w in data["entries"][0]["raw"]["writes"]] == [_sha(b) for b in blobs]
+    loads = re.findall(r"^(?:loadbin|verifybin) (\S+) ", jl.scripts[-1], re.M)
+    assert len(loads) == 4 and all(os.path.isabs(path) for path in loads)
+    assert [(w["path"], w["sha256"]) for w in data["entries"][0]["raw"]["writes"]] == [
+        (str(bench / name), _sha(b)) for name, b in zip(("a.bin", "b.bin"), blobs)]
 
 
 def _ram_only(tmp_path, monkeypatch, debug, args="{expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}"):

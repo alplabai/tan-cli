@@ -123,10 +123,18 @@ case "${OS:-}" in Windows_NT) ADD_DATA_SEP=';' ;; esac
 # that let `click` go undeclared until `tests/gates/test_declared_dependencies.py`
 # existed (see that gate's own docstring). `truststore` needs no equivalent
 # flag: it carries no data files, only Python + the OS's own verifier APIs.
+#
+# --exclude-module setuptools & co (tan-cli#1762): PyInstaller itself depends on
+# setuptools, so every build venv has it, and PyInstaller's own run-time hook
+# then bundles it. Neither `tan` nor any package it ships imports it. MEASURED
+# on one clean Windows x86_64 venv, same commit: 22035487 B with it, 20910779 B
+# without. If a dependency ever imports one of these four, drop its flag.
 "${PYTHON:-python}" -m PyInstaller --onedir --name tan --clean --noconfirm \
   --console --distpath dist --workpath .build --specpath .build \
   --add-data "../tan/templates/vendored${ADD_DATA_SEP}tan/templates/vendored" \
   --collect-data certifi \
+  --exclude-module setuptools --exclude-module _distutils_hack \
+  --exclude-module distutils --exclude-module pkg_resources \
   --paths . tan/__main__.py
 
 # Developer ID signing (tan-cli#1506), for a LOCAL signed build only: set

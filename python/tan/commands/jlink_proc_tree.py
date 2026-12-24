@@ -10,12 +10,14 @@ is left. So the group is signalled only before tan reaps that process (`_held`).
 process outside the group is checked again right before its signal."""
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterable
 
 MARKER = "TAN_JLINK_RUN_ID"
 _POLL_S = 0.05
@@ -74,6 +76,24 @@ def marked_pids(run_id: str) -> list[int] | None:
             and _marked(pid, run_id)]
 
 
+def named(pids: Iterable[int]) -> list[str]:
+    """`PID 12 (JLinkExe)` for each of them, for a message."""
+    out = []
+    for pid in pids:
+        name = ""
+        with contextlib.suppress(OSError):
+            with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as fh:
+                name = fh.read().strip()
+        out.append(f"PID {pid} ({name})" if name.isprintable() and name else f"PID {pid}")
+    return out
+
+
+def start_time(pid: int) -> str | None:
+    """Of a program that runs, else `None`. With the number it names one program (Linux)."""
+    stat = _stat(pid)
+    return stat[2] if stat is not None and stat[0] else None
+
+
 def exited(pid: int) -> bool:
     """Whether tan's own child has ended, without reaping it. Needs `os.waitid`."""
     return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
@@ -83,7 +103,7 @@ class Tree:
     """The processes of one start: `proc` (its group's first process) and all below it."""
 
     def __init__(self, proc: subprocess.Popen, marker: str) -> None:
-        self._proc, self._marker = proc, marker
+        self._proc, self.marker = proc, marker
         self._seen: dict[int, str] = {}
 
     def _held(self) -> bool:
@@ -100,7 +120,7 @@ class Tree:
             if stat is None or not stat[0]:
                 continue
             if ((self._held() and stat[1] == self._proc.pid) or self._seen.get(pid) == stat[2]
-                    or _marked(pid, self._marker)):
+                    or _marked(pid, self.marker)):
                 found[pid] = stat[2]
         self._seen.update(found)
         return found
@@ -128,7 +148,7 @@ class Tree:
                 pass  # all ended, or some run as another user: the look afterwards tells
         for pid, start in self._members().items() if SEES_ALL else ():
             stat = _stat(pid)
-            if stat is None or stat[2] != start or not _marked(pid, self._marker):
+            if stat is None or stat[2] != start or not _marked(pid, self.marker):
                 continue
             if self._held() and stat[1] == self._proc.pid:
                 continue  # has just got it with the group

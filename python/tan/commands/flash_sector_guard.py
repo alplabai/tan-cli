@@ -3,7 +3,8 @@
 
 The order of one write, each step in its own J-Link process:
 
-1. The probe lock, the backup store, and the older records of this probe (`open_guard`, and
+1. The probe lock, the backup store, and the older records of this probe; only then J-Link lists the
+   probes (`open_guard`, and
    `flash_old_records` for everything about older records).
 2. Halt the core and read the partly covered sectors. Save them as an `open` record. When the board
    has lost data that an older record has, the user says whether it goes into the write.
@@ -12,8 +13,10 @@ The order of one write, each step in its own J-Link process:
 4. Compare all written sectors in a new session. Only a good compare closes the record. After every
    write that J-Link calls good, the older records of this probe do not count any more there.
 
-The mark "J-Link may still run" of the record goes only when no session of this entry is left
-without a proven end (`ctx.stopped_by`). If tan is killed, the mark stays. While it stays, the
+The mark "J-Link may still run" of the record is set with the session that writes. It goes only
+when no session of this entry is left without a proven end (`ctx.stopped_by`). If tan is killed, the
+mark stays; the record also says whether the write itself has ended, and only that one counts for
+the next run. For the other sessions there is `jlink_notes`. While it stays, the
 files of the sessions stay too, because that J-Link may still read them."""
 from __future__ import annotations
 
@@ -28,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_interrupt
+from tan.commands import flash_detached, flash_stopped, jlink_notes
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
@@ -116,13 +119,6 @@ def preview(script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[s
     return padded, sectors
 
 
-def _probe_names(probe: Any) -> tuple[str | None, str | None]:
-    """The serial number and the USB path of the probe, as far as they are known."""
-    if probe is None:
-        return None, None
-    return probe.serial_seen or probe.selection.serial, probe.selection.usb_path
-
-
 def size_measured(ctx: Any) -> bool:
     """Is 16 KiB known to be what J-Link rewrites on this chip? It was measured only on the E8. The
     chip comes from the manifest or the metadata of the SDK; one that is not known was not
@@ -140,19 +136,27 @@ def open_guard(
     ctx: Any, entry_id: str, probe: Any, jlink_exe: str | None, report: dict[str, Any],
     stack: contextlib.ExitStack, images: int,
 ) -> SectorGuard:
-    """Take the lock until `stack` closes, and look at what older runs left. Raises `Refused`.
-    `images`: how many can have data beside them; 0 for `--raw`, which writes whole sectors."""
-    if images and not size_measured(ctx):
-        report.setdefault("jlink", {})["sectorSizeMeasured"] = False
-    if images and mram_window(ctx) is None:
-        report.setdefault("jlink", {})["mramWindowKnown"] = False
-    serial, usb_path = _probe_names(probe)
-    guard = SectorGuard(ctx, entry_id, probe, jlink_exe, report, stack, serial, usb_path)
+    """Take the lock until `stack` closes, look at what older runs left, and only then let J-Link
+    list the probes: even a listing opens the probe of a write that runs. Raises `Refused`, with the
+    text of the probe guard when that one refused. `images`: how many can have data beside them; 0
+    for `--raw`, which writes whole sectors."""
+    guard = SectorGuard(ctx, entry_id, probe, jlink_exe, report, stack)
     try:
         backup.prepare_store(guard.store, 2 * images * SECTOR_BYTES)
-        if not stack.enter_context(backup.probe_lock(guard.store, serial, usb_path)):
-            raise Refused(PROBE_BUSY, messages.probe_busy())
-        guard.old.check()
+        guard.take_probe()
+        if refusal := jlink_notes.still_run(probe, jlink_exe):
+            raise Refused(STILL_RUNNING, refusal)
+        if not jlink_notes.rest(probe, jlink_exe):
+            raise Refused(None, messages.probe_not_stable())
+        if probe is not None:
+            refusal = fc._probe_guard_refusal(probe, fc._jlink_program(None, jlink_exe), None,
+                                              ctx.workspace)
+            if refusal is not None:
+                probe.tripped = old_records.with_open(refusal, *jlink_notes.probe_names(probe))
+                raise Refused(None, probe.tripped)
+            probe.fresh = True
+            if old_records.probe_key(*jlink_notes.probe_names(probe)) != guard.old.ours:
+                guard.take_probe()  # only the list told its serial number
     except backup.StoreError as err:
         raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
     return guard
@@ -161,16 +165,18 @@ def open_guard(
 class SectorGuard:
     def __init__(
         self, ctx: Any, entry_id: str, probe: Any, jlink_exe: str | None, report: dict[str, Any],
-        stack: contextlib.ExitStack, serial: str | None, usb_path: str | None,
+        stack: contextlib.ExitStack,
     ) -> None:
         self.ctx, self.entry_id, self.probe, self.jlink_exe = ctx, entry_id, probe, jlink_exe
-        self.report, self.stack, self.serial, self.usb_path = report, stack, serial, usb_path
+        self.report, self.stack = report, stack
+        self.serial: str | None = None
+        self.usb_path: str | None = None
+        self._locks = contextlib.ExitStack()
         try:
             self.store = backup.default_store(os.environ)
         except backup.StoreError as err:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
-        self.old = OldRecords(
-            ctx, entry_id, self.store, serial, usb_path, jlink_exe, self._block())
+        self.old: Any = None  # `OldRecords`, from `take_probe`
         self.record: backup.Record | None = None
         self.planned: list[tuple[SectorImage, dict[str, Any]]] = []
         #: As `planned`, but with only what the board had beside the images.
@@ -183,6 +189,30 @@ class SectorGuard:
         self.now: dict[int, bytes] = {}
         self.changed: list[tuple[int, bytes]] = []
 
+    def show_limits(self) -> None:
+        """What tan does not know about this chip, for a write that has data beside its images."""
+        if not size_measured(self.ctx):
+            self._block()["sectorSizeMeasured"] = False
+        if mram_window(self.ctx) is None:
+            self._block()["mramWindowKnown"] = False
+
+    def take_probe(self) -> None:
+        """Lock the probe as far as this run knows it now, and look at the older records of it. The
+        first time, no other run may be about this probe without a known name for it."""
+        first, names = self.old is None, jlink_notes.probe_names(self.probe)
+        locks = contextlib.ExitStack()
+        self.stack.callback(locks.close)
+        if not locks.enter_context(backup.probe_lock(self.store, *names)):
+            raise Refused(PROBE_BUSY, messages.probe_busy())
+        if first and backup.other_run_can_be_it(self.store, *names):
+            raise Refused(PROBE_BUSY, messages.probe_busy(messages.UNNAMED_PROBE))
+        self._locks.close()
+        self._locks, (self.serial, self.usb_path) = locks, names
+        self.old = OldRecords(
+            self.ctx, self.entry_id, self.store, *names, self.jlink_exe, self._block(),
+            getattr(self.probe, "snapshot", None) or (), {} if first else self.old.first_said)
+        self.old.check()
+
     # ── read, save, write ───────────────────────────────────────────────────
 
     def write(
@@ -190,9 +220,9 @@ class SectorGuard:
         inline_for: Callable[[FlashPlan], Any],
     ) -> Attempt:
         """Raises `Refused` when no write session was started, with the text of the probe guard
-        when that one refused. After a Ctrl-C there is no second write session."""
+        when that one refused. After a signal there is no second write session."""
         attempt = self._attempt(plan, writes, inline_for)
-        if attempt.verdict.old_data_changed and not self.ctx.ctrl_c_in:
+        if attempt.verdict.old_data_changed and not (self.ctx.ctrl_c_in or self.ctx.stopped_by):
             self._first_failed(attempt)
             attempt = self._attempt(plan, writes, inline_for, attempt)
         return attempt
@@ -203,7 +233,7 @@ class SectorGuard:
     ) -> tuple[FlashPlan, Any]:
         """Read the old sectors, build the files, and save the record: `(plan, inline)`."""
         images = [(r, Path(w["path"]).read_bytes()) for r, w in zip(_regions(writes), writes)]
-        folder = self._folder()
+        folder = self.scratch()
         edges = edge_sectors([r for r, _ in images])
         old_files = [(base, _file(folder, "old", base)) for base in edges]
         refusal = write_guard.check_halt(
@@ -239,15 +269,33 @@ class SectorGuard:
 
     def _save(self, images: list[tuple[Region, bytes]], beside: dict[int, bytes]) -> None:
         """`beside`: the whole edge sectors that are written around the images. So this record has
-        the data that comes back from an older one too, and the older one is not needed any more."""
+        the data that comes back from an older one too, and the older one is not needed any more.
+        The mark "J-Link may still run" comes with the session (`note_session`)."""
+        # A session of this run can have crashed and left a program that still uses the probe.
+        if refusal := jlink_notes.still_run(self.probe, self.jlink_exe):
+            raise Refused(STILL_RUNNING, refusal)
         self.record = backup.save_record(
             self.store, self.entry_id, images, beside,
             chip_id=self._block().get("dpidr"), probe_serial=self.serial, usb_path=self.usb_path,
-            wrapper=is_wrapper(self.jlink_exe))
+            wrapper=is_wrapper(self.jlink_exe), jlink_may_run=False)
         self._show_record()
 
+    def note_session(self, folder: str | None) -> None:
+        """Before J-Link starts: the record gets the mark and the name of the session folder."""
+        if self.record is not None:
+            self.record = backup.set_session(self.record, folder)
+            self._show_record()
+
+    def forget_session(self, folder: str) -> None:
+        """This J-Link has ended, and the record says so. The mark stays for the sessions that
+        follow, but no later run asks about the write. The folder goes at the end of the entry, but
+        not while the record still names it."""
+        with self._record_errors():
+            self.note_session(None)
+            self.stack.callback(flash_detached._remove, folder)
+
     def save_mark(self, images: list[tuple[Region, bytes]]) -> None:
-        """For `--raw`: a record of whole sectors, with only the mark. Right before the write."""
+        """For `--raw`: a record of whole sectors, without old data. Right before the write."""
         self.old.show()  # the ID of the chip is known now
         try:
             self._save(images, {})
@@ -274,20 +322,15 @@ class SectorGuard:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
         except (OSError, FlashPlanError) as err:
             raise Refused(None, messages.cannot_prepare(str(err))) from err
-        with flash_interrupt.writing(
-                write_guard.kept_in(self._block()), self.entry_id, self.ctx.ctrl_c_in):
-            outcome = fc._execute(
-                padded, self.ctx.capture, self.ctx.venv_bin, self.ctx.workspace, self.probe,
-                jlink_exe=self.jlink_exe)
+        outcome = flash_detached.execute(padded, self, write_guard.kept_in(self._block()))
         if not outcome.success and self.probe is not None and self.probe.tripped:
             self.good = True  # the write session was never started
             self.settle()
             raise Refused(None, self.probe.tripped)
         verdict = write_guard.judge_write(padded, outcome)
-        # Nothing was written, so there is nothing that the record must bring back. After the first
-        # failed check of the old data, the second read decides.
-        self.good = verdict.facts.get("written") == "nothing" and not (
-            verdict.old_data_changed and first is None)
+        # Nothing was written, so there is nothing that the record must bring back. After a failed
+        # check of the old data only J-Link says so: a second read decides, or the record stays open.
+        self.good = verdict.facts.get("written") == "nothing" and not verdict.old_data_changed
         return Attempt(padded, outcome, verdict, inline)
 
     def _check_second_read(self, first: Attempt, before: list[SectorImage]) -> None:
@@ -298,6 +341,7 @@ class SectorGuard:
             erased += compare_sectors(was, now.data).erased
         if erased.first is None or self.record is None:
             self.good = True
+            flash_stopped.wrote_nothing()
             self.settle()  # closes the first record
             return
         self._may_be_incomplete(first)
@@ -317,7 +361,8 @@ class SectorGuard:
             attempt.outcome)
         self.settle()
 
-    def _folder(self) -> str:
+    def scratch(self) -> str:
+        """A new temporary folder of this entry (`_remove`)."""
         folder = tempfile.mkdtemp(prefix="tan-sectors-")
         self.stack.callback(self._remove, folder)
         return folder
@@ -367,7 +412,7 @@ class SectorGuard:
         self, plan: FlashPlan, scratch: dict[str, Any], after_good_write: bool, halted: bool,
     ) -> tuple[str, str] | None:
         self.good = False  # only the read that counts decides
-        folder = self._folder()
+        folder = self.scratch()
         reads = [
             (i.address, len(i.data), _file(folder, "now", i.address)) for i, _w in self.planned]
         script = compare_script(plan.jlink_script or "", reads, halted)
@@ -471,14 +516,19 @@ class SectorGuard:
         when it found other data, only this compare sees what is beside the images."""
         if self.ctx.stopped_by:  # the boot check or the read-back did not finish
             if inline is None:
+                self.old.written(False)
                 self._block()["freshReadback"] = {
                     "transcript": None, "state": "not-read",
-                    "reason": "the boot check did not finish"}
+                    "reason": messages.TOLD_TO_END if self._told_to_end()
+                    else "the boot check did not finish"}
             return inline
         self.inline_failed = inline is not None
         if inline is None or inline[0] == MISMATCH:
             return self._compare(plan) or inline
         return inline
+
+    def _told_to_end(self) -> bool:
+        return any(why == messages.STOP_SIGNAL for _entry, why in self.ctx.stopped_by)
 
     def _compare(self, plan: FlashPlan) -> tuple[str, str] | None:
         """`None`, or the failure. A board that cannot be read is no failure; then the record stays
@@ -514,10 +564,12 @@ class SectorGuard:
             return failure[0], found["message"]
         if failure[0] != MISMATCH:
             self.old.written(False)
+            stopped = bool(self.ctx.stopped_by)
+            self.ctx.stopped_by.append((self.entry_id, messages.STOP_UNREAD))
             info.update(
                 state="unreachable", reason=found["reason"],
                 message=found.get("message") or (
-                    messages.readback_unfinished() if self.ctx.stopped_by
+                    messages.readback_unfinished() if stopped
                     else messages.new_session_unreadable(self.ctx.readback, False)))
             return None
         info["state"] = "differs"
@@ -595,6 +647,12 @@ def text_notes(entry: Any) -> list[str]:
     return [*old_records.note(jlink), *([messages.files_kept(kept)] if kept else [])]
 
 
+def _probe_in_use(entry_id: str, session: str, jlink: dict[str, Any]) -> Issue:
+    after_write = session in (read_session.READ_BACK, read_session.BOOT) or "oldDataRetry" in jlink
+    return Issue("flash.probe-busy", "warning",
+                 f"{entry_id}: {messages.probe_in_use(session, after_write)}")
+
+
 def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     """What a user must know beside the result of the entry. `before`: the issues of the run so
     far."""
@@ -608,6 +666,8 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
         out.append(Issue("flash.session-retried", "warning", f"{entry.id}: " + " ".join([
             *([messages.session_retried(crashed)] if crashed else []),
             *([messages.halt_retried(again)] if again else [])])))
+    if busy := jlink.get("probeBusy"):
+        out.append(_probe_in_use(entry.id, busy, jlink))
     if (jlink.get("coreState") == "locked-up" and running.compared(entry.extra)
             and jlink.get("runningProgram") != running.OTHER):  # that has its own warning
         out.append(Issue(

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import json
 import os
 import sys
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from tan.commands import flash_cmd, flash_sector_guard, jlink_running
 from tan.commands.flash_old_records import is_wrapper
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
+from tan.core.flow_d_messages import WAITS_FOR_PROBE
 from tan.core.sector_pad import Region
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import is_board_read
@@ -489,13 +491,17 @@ def test_a_wrapper_is_asked_about_one_time(tmp_path, monkeypatch, wrapper):
     board, data = _interrupted(tmp_path, monkeypatch)
     (record,) = _records()
     assert record.wrapper is wrapper
+    name = json.loads(Path(record.session, "started").read_text(encoding="utf-8"))["program"]
     fake, out = _rerun(tmp_path, monkeypatch, board)
     assert _codes(out) == ["flash.jlink-still-running"] and fake.scripts == []
     assert _records() == [record]
     said = _message(out)
     assert said.startswith(
-        "An earlier flash did not end properly, and its J-Link may still run on the other PC. Check "
-        f"that PC first. Folder: {record.path}. tan wrote nothing")
+        "An earlier flash did not end properly, and " + (
+            f"its J-Link was started by a script ({name}), so tan cannot see whether it still runs"
+            if wrapper else "tan cannot see whether its J-Link still runs")
+        + ". Look on this PC, and on the PC with the probe if that is another one. "
+        f"Folder: {record.path}. tan wrote nothing")
     assert "Keep the board switched on" in said and str(record.path) in said
     assert "`--old-data restore:" in said and "--probe-serial" not in said
     # One answer counts for J-Link and for the data: the question names all the records.
@@ -572,7 +578,8 @@ def test_only_the_three_words_are_an_answer(tmp_path, monkeypatch, typed, writes
     assert ("write" in fake.kinds) is writes and (out[0] == 0) is writes
     record = _records()[0]
     when = datetime.strptime(record.created[:15], "%Y%m%dT%H%M%S").strftime("%Y-%m-%d %H:%M:%S UTC")
-    assert asked.getvalue() == (
+    # Nobody saw how the J-Link of the killed tan ended, so tan first waits for the probe.
+    assert asked.getvalue() == f"{WAITS_FOR_PROBE}\n" + (
         f"The board has lost {SECTOR - len(ATOC)} bytes at 0x8057C000. tan has a copy from {when}: "
         f"{record.path} (J-Link {C_SERIAL}, USB port 3-4.3). tan cannot see whether this is the "
         "same board. Keep the board switched on. Type one of these; anything else, or no answer in "
@@ -610,7 +617,7 @@ def test_a_record_that_another_tan_is_saving_stays_alone(tmp_path, monkeypatch):
     with backup.probe_lock(_store(), None, None) as held:
         assert held
         _fake, out = _rerun(tmp_path, monkeypatch, board)
-    assert out[0] == 0 and tmp.is_dir()
+    assert _codes(out) == ["flash.probe-busy"] and tmp.is_dir()  # it can be the same probe
 
 
 def test_the_record_of_another_probe_keeps_its_temporary_name(tmp_path, monkeypatch):

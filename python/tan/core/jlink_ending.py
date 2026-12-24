@@ -7,7 +7,7 @@ answer is no."""
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from tan.core.jlink_crash import WINDOWS_COULD_NOT_START, crashed, touched_no_target
 
@@ -38,36 +38,65 @@ def without_starts(text: str) -> str:
     return _STARTS.sub("", text)
 
 
+def counted(text: str) -> bool:
+    """A wrapper counted its J-Link starts, so it saw the end of each."""
+    return _STARTS.search(text) is not None
+
+
 def session_end(
     stdout: str, stderr: str, returncode: int, *, started: bool = True, timed_out: bool = False,
+    ended: bool | None = None,
 ) -> SessionEnd:
     """`started` is false when no program was ever started; `timed_out` when tan stopped
-    waiting."""
+    waiting. `ended`: known from the session itself (`tan.commands.jlink_detached`), which counts
+    more than the output."""
+    end = _shown(stdout, stderr, returncode, started, timed_out)
+    if ended is None or not started:
+        return end
+    return replace(end, ended=ended, whole=end.whole and ended)
+
+
+def ended_cleanly(stdout: str, stderr: str, returncode: int | None) -> bool:
+    """J-Link ended by itself: with a code of its own and its last line. Also when it never ran.
+    Windows gives a program that somebody ended the code 1, so the code alone is no proof. `None`:
+    nobody saw the code. After any other end the probe may restart."""
+    end = session_end(stdout, stderr, -1 if returncode is None else returncode)
+    return end.ended and (returncode in (0, 1) or not end.started)
+
+
+def starts(text: str) -> int:
+    """How often a wrapper started J-Link, by its own count; 1 without one."""
+    return max((int(n) for n in _STARTS.findall(text)), default=1)
+
+
+def _shown(
+    stdout: str, stderr: str, returncode: int, started: bool, timed_out: bool,
+) -> SessionEnd:
     if not started:
         return SessionEnd(True, True, started=False, no_target=True)
     if timed_out:
         return SessionEnd(False, False)
-    starts = [int(n) for n in _STARTS.findall(f"{stdout}\n{stderr}")]
+    counts = [int(n) for n in _STARTS.findall(f"{stdout}\n{stderr}")]
     out, err = without_starts(stdout), without_starts(stderr)
     text = f"{out}\n{err}"
     completed = text.count(COMPLETED)
     if crashed(returncode) and not _was_stopped(returncode):
         # The start that crashed is the only one without an end.
-        untouched = touched_no_target(out, err) and starts in ([], [completed + 1])
+        untouched = touched_no_target(out, err) and counts in ([], [completed + 1])
         return SessionEnd(True, untouched, no_target=untouched)
     silent = not completed and _BANNER not in text and not ECHO.search(text)
-    if starts == [0] or (silent and starts in ([], [1]) and _could_not_start(returncode)):
+    if counts == [0] or (silent and counts in ([], [1]) and _could_not_start(returncode)):
         return SessionEnd(silent, silent, started=not silent, no_target=silent)
     last, other = (out, err) if COMPLETED in out else (err, out)
     ended = (
         completed >= max(1, text.count(_BANNER))
         and not last.rpartition(COMPLETED)[2].strip()
         and not ECHO.search(other)
-        and starts in ([], [completed])
+        and counts in ([], [completed])
     )
     # Without the count, text on the other stream may come from a later start.
     return SessionEnd(
-        ended, ended and bool(ECHO.search(last)) and (bool(starts) or not other.strip()))
+        ended, ended and bool(ECHO.search(last)) and (bool(counts) or not other.strip()))
 
 
 def _could_not_start(returncode: int) -> bool:

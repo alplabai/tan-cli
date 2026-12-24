@@ -150,14 +150,8 @@ BUSY_LIMIT_S = 180.0
 IDLE_S = 5.0
 #: The sessions that are ended then. A RAM load that is cut off leaves nothing permanent behind. A
 #: reset pulse and an MRAM write are never ended early: the pulse could leave the board in reset.
-#: Required for the change that brings MRAM writes here:
-#: - A write is not repeated either, also when it is proven that it never reached the board.
-#: - When `HANG_LIMIT_S` pass without a sign of the target, tan says in one line that J-Link has not
-#:   reached the board yet, which version it is, and that tan keeps waiting because stopping a
-#:   write can harm the board.
-#: - A write must survive its 900 s limit, Ctrl-C, a closed terminal, a wrapper that ends before
-#:   J-Link does, and on Windows the end of tan (`jlink_win_job`, `_KILL_ON_JOB_CLOSE`). In each of
-#:   these cases `jlink_process` stops J-Link today.
+#: The MRAM writes of `tan flash` do not run here but in `tan.commands.jlink_detached`: without a
+#: time limit, and so that they go on when tan ends.
 ENDED_WHEN_HUNG = frozenset({Kind.ATTACH, Kind.READ, Kind.RAM_LOAD})
 #: Seconds. An ID session never needs longer than a start does; a hang, the stopping, the recovery
 #: and one repeat then end within 120 s. The sessions that connect get more, and the writes most,
@@ -178,14 +172,17 @@ MIN_START_S = 60.0
 #: load that shows no sign of the target.)
 NEVER_CUT = frozenset({Kind.RAM_LOAD, Kind.MRAM_WRITE, Kind.RESET})
 #: After tan stopped a J-Link, nothing is started until the probe has been on USB for
-#: `STABLE_POLLS` looks in a row, and at most `RECOVERY_POLLS` looks are taken. Recorded: a J-Link
+#: `STABLE_POLLS` looks in a row, and at most `RECOVERY_POLLS` looks are taken. When tan did not see
+#: it leave, it can still do so until `SETTLED_S` after the stop. Recorded: a J-Link
 #: stopped while it read memory made the probe restart in 3 of 4 cases. It left USB up to about
-#: 3 s later, for 1 to 2 s, and the slowest recovery took 5.5 s.
+#: 3 s later (9 stops, all while J-Link only read), for 1 to 2 s, and the slowest recovery took 5.5 s.
+#: So `SETTLED_S` has a margin, and a probe that leaves just before it still has time to come back.
 RECOVERY_POLL_S = 0.25
 STABLE_POLLS = 13
-RECOVERY_POLLS = 40
+RECOVERY_POLLS = 64
+SETTLED_S = 10.0
 #: The wait where tan cannot see the probe on USB.
-BLIND_WAIT_S = 6.0
+BLIND_WAIT_S = 10.0
 
 
 def time_limit_s(kind: Kind) -> float:

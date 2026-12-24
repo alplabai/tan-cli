@@ -5595,7 +5595,7 @@ def _stub_captured(monkeypatch, fake_run):
     (tan-cli#1712)."""
     monkeypatch.setattr(flash_cmd.subprocess, "run", fake_run)
     monkeypatch.setattr(
-        flash_captured_spawn, "run", lambda argv, _keep, _timeout, **kw: fake_run(argv, **kw))
+        flash_captured_spawn, "run", lambda argv, _timeout, **kw: fake_run(argv, **kw))
 
 
 def test_flow_d_atoc_is_resolved_against_build_root_not_the_spawn_cwd(tmp_path, monkeypatch):

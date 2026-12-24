@@ -61,6 +61,8 @@ class Spawned:
     error: str | None = None
     #: the limit that ended it: its time limit, or for `hung` that of the `HangWatch`
     limit_s: float = 0.0
+    #: the marker in the environment of its programs (`jlink_proc_tree.MARKER`)
+    run_id: str = ""
 
     @property
     def success(self) -> bool:
@@ -269,7 +271,8 @@ def start_detached(exe: str, ticket: Ticket) -> subprocess.Popen:
             return subprocess.Popen(  # noqa: S603 -- `exe` is the resolved trusted program
                 argv, executable=exe, stdin=subprocess.DEVNULL, stdout=ticket.stdout,
                 stderr=stderr, close_fds=True, start_new_session=True, creationflags=flags,
-                env=spawn_env({pt.MARKER: ticket.run_id, "JLINK_RUN_MAX_ATTEMPTS": "1"}))
+                cwd=ticket.cwd, env=spawn_env({
+                    **ticket.env, pt.MARKER: ticket.run_id, "JLINK_RUN_MAX_ATTEMPTS": "1"}))
 
         if os.name != "nt":
             return start(0)
@@ -410,7 +413,7 @@ class _Run:
         code = self.proc.poll()
         return Spawned(out, f"{err.rstrip()}\n{note}".lstrip() if note else err,
                        -1 if code is None else code, stopped=stopped, certain=self.certain,
-                       killed=self.killed)
+                       killed=self.killed, run_id=self.tree.marker)
 
 
 def kill_tree(run: _Run) -> bool:

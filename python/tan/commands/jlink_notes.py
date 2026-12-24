@@ -1,0 +1,335 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What the next `tan flash` must know about a J-Link that did not end cleanly (tan-cli#1731).
+
+A J-Link that was stopped or crashed makes the probe leave USB about 3 s later, for 1 to 2 s, and
+the chip can restart then. A write in that moment would be cut off. And when tan is killed, its
+J-Link goes on. The write has its own record (`flash_detached`); this is for every other session.
+
+A session of `tan flash` has a note in the state folder from its start, which goes when it ends
+normally. The other commands (`jlink_runner`) leave one only after a bad end. A note without the end
+of its session always makes the next flash wait one time. The marker (Linux), or the number and the
+start time of the program that tan started, tie a program to its note.
+
+Behind a wrapper, J-Link can run on another PC, where tan cannot list it. tan goes on then, after
+the wait for the probe: a refusal would never end, because nothing on this PC could ever answer it.
+That J-Link can still hold the probe during the write, or make it restart when somebody stops it
+later. Nothing here protects against that; it belongs to the lease of the probe (part 3 of #1731)."""
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import os
+import re
+import sys
+import time
+import uuid
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from tan.commands import flash_captured_spawn, jlink_program, jlink_runner, jlink_running
+from tan.commands import jlink_proc_tree as pt
+from tan.commands.jlink_detached import is_jlink_itself
+from tan.core import flash_backup as backup
+from tan.core import flow_d_messages as messages
+from tan.core.atomic_write import atomic_write_bytes
+from tan.core.jlink_crash import crashed
+from tan.core.jlink_ending import ended_cleanly, session_end
+from tan.core.jlink_probe import canon_serial
+
+_FOLDER = "jlink-notes"
+#: A line of a script that writes the flash.
+WRITES = re.compile(r"^\s*load(bin|file)\b", re.M | re.I)
+#: This long after the end of a session, the probe has restarted long ago.
+FRESH_S = 180.0
+#: The longest time limit of a session that reads, and some time to start and to end. A J-Link that
+#: tan cannot tie to an older note is another one.
+REFUSES_S = 900.0 + 60.0
+#: How long tan waits for an earlier J-Link that still runs. The whole read of a check takes less.
+LEFT_POLLS, LEFT_POLL_S = 40, 0.25
+_sleep = time.sleep
+
+#: The serial number and the USB path of a probe, as far as they are known.
+Names = tuple[str | None, str | None]
+
+
+@dataclass(frozen=True)
+class Note:
+    path: Path
+    run_id: str
+    serial: str
+    usb_path: str
+    #: tan saw the end of the program that it started
+    ended: bool
+    #: its script does not write the flash
+    reads: bool
+    #: when its J-Link started, was stopped, or was last seen, whichever is the latest
+    at: float
+    #: when its J-Link started
+    since: float
+    #: the program that tan started; 0 when the system did not tell
+    pid: int = 0
+    start: str = ""
+    #: that program is J-Link itself and no wrapper
+    direct: bool = False
+
+    @property
+    def fresh(self) -> bool:
+        """The probe may still restart. A session without a seen end counts at any age, and one from the
+        future as well: the clock was changed."""
+        return not self.ended or time.time() - self.at <= FRESH_S
+
+    @property
+    def refuses(self) -> bool:
+        """A J-Link that is not tied to this note may still be the one of it."""
+        return not self.ended and 0 <= time.time() - self.since <= REFUSES_S
+
+    def data(self) -> dict[str, Any]:
+        return {"runId": self.run_id, "serial": self.serial, "usbPath": self.usb_path,
+                "ended": self.ended, "reads": self.reads, "at": self.at, "since": self.since,
+                "pid": self.pid, "start": self.start, "direct": self.direct}
+
+
+def probe_names(guard: Any) -> Names:
+    if guard is None:
+        return None, None
+    return guard.serial_seen or guard.selection.serial, guard.selection.usb_path
+
+
+# ── the files ───────────────────────────────────────────────────────────────
+
+#: tan has said that it cannot write notes.
+_told = False
+
+
+def _store() -> Path | None:
+    try:
+        return backup.default_store(os.environ).parent / _FOLDER
+    except backup.StoreError:
+        return None
+
+
+def _new(run_id: str, names: Names, ended: bool, reads: bool) -> Note:
+    now = time.time()
+    return Note((_store() or Path()) / f"{run_id}.json", run_id, names[0] or "", names[1] or "",
+                ended, reads, now, now)
+
+
+def _write(note: Note) -> None:
+    global _told
+    try:
+        if _store() is None:
+            raise OSError("there is no folder for it")
+        os.makedirs(note.path.parent, mode=0o700, exist_ok=True)
+        atomic_write_bytes(str(note.path), json.dumps(note.data()).encode())
+    except OSError as err:
+        if not _told:
+            _told = True
+            _say(messages.no_notes(str(note.path.parent), err.strerror or str(err)))
+
+
+def _remove(path: Path) -> None:
+    with contextlib.suppress(OSError):
+        path.unlink()
+
+
+def _read(path: Path) -> Note | None:
+    """`None` for a file that is gone, and for one without a valid note, which goes."""
+    try:
+        text = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        raw = json.loads(text)
+        at = float(raw["at"])
+        return Note(path, str(raw["runId"]), str(raw["serial"]), str(raw["usbPath"]),
+                    raw["ended"] is True, raw["reads"] is True, at, float(raw.get("since", at)),
+                    int(raw.get("pid", 0)), str(raw.get("start", "")), raw.get("direct") is True)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        _remove(path)
+        return None
+
+
+def _all() -> list[Note]:
+    folder, paths = _store(), []
+    with contextlib.suppress(OSError):
+        paths = sorted(folder.glob("*.json")) if folder is not None else []
+        for rest_of_write in folder.glob("*.tan-tmp") if folder is not None else ():
+            # tan was stopped while it wrote a note. A new one can be of a tan that works now.
+            if time.time() - rest_of_write.stat().st_mtime > FRESH_S:
+                _remove(rest_of_write)
+    return [note for path in paths if (note := _read(path)) is not None]
+
+
+def _of(names: Names) -> list[Note]:
+    """The notes that can be about this probe. Another serial number shows another one, and so does
+    another USB path: two probes can have the same serial number."""
+    serial, usb_path = canon_serial(names[0] or ""), names[1]
+    return [
+        n for n in _all()
+        if (not serial or not n.serial or canon_serial(n.serial) == serial)
+        and (not usb_path or not n.usb_path or n.usb_path == usb_path)]
+
+
+# ── around one session ──────────────────────────────────────────────────────
+
+
+def left_early(names: Names, ended: bool = True, reads: bool = True, run_id: str = "") -> None:
+    """The J-Link of this probe was stopped or crashed, or tan did not see its clean end. `ended`:
+    it does not run any more."""
+    _write(_new(run_id or uuid.uuid4().hex, names, ended, reads))
+    for note in _all():  # so that they do not pile up where nobody runs `tan flash`
+        if note.ended and not note.fresh:
+            _remove(note.path)
+
+
+def noted(
+    guard: Any, script: str, start: Callable[[dict[str, str]], Any], jlink_exe: str | None = None,
+) -> Any:
+    """The outcome of `start(marker)`, one J-Link session that tan waits for. `marker`: for its
+    environment."""
+    marker = pt.new_marker()
+    (run_id,) = marker.values()
+    if WRITES.search(script):  # a write that has no `SectorGuard`; that one waits itself
+        rest(guard, jlink_exe)
+    note = _new(run_id, probe_names(guard), False, not WRITES.search(script))
+    _write(note)
+
+    def started(pid: int) -> None:
+        nonlocal note
+        if start_time := jlink_program.started_at(pid):
+            note = replace(note, pid=pid, start=start_time,
+                           direct=jlink_exe is not None and is_jlink_itself(jlink_exe))
+            _write(note)
+
+    normal = last_line = False
+    try:
+        with flash_captured_spawn.tells(started):
+            outcome = start(marker)
+        normal = not crashed(outcome.returncode) and session_end(
+            outcome.stdout, outcome.stderr, outcome.returncode, started=outcome.started,
+            timed_out=outcome.timed_out).ended
+        last_line = session_end(outcome.stdout, outcome.stderr, 0).ended
+        return outcome
+    finally:
+        if normal:
+            _remove(note.path)
+        else:
+            # tan stops only the program that it started. Behind a script, J-Link can go on.
+            _write(replace(note, ended=note.direct or last_line, at=time.time()))
+
+
+# ── before the next one ─────────────────────────────────────────────────────
+
+
+class Runs(Enum):
+    #: this very program runs
+    YES = "yes"
+    #: a J-Link runs on this PC, perhaps another one
+    SOME = "some"
+    #: no program of this session runs on this PC
+    NO = "no"
+    UNKNOWN = "unknown"
+
+
+def _runs(note: Note, jlink_exe: str | None) -> tuple[Runs, list[str]]:
+    """Whether a program of this session runs, and the names of those programs for a message."""
+    own = bool(note.pid and note.start and jlink_program.started_at(note.pid) == note.start)
+    pids = pt.marked_pids(note.run_id) if sys.platform.startswith("linux") else None
+    if own or pids:
+        return Runs.YES, pt.named(sorted({*(pids or ()), *([note.pid] if own else ())}))
+    # A note with an end: that J-Link has gone, so one in the list is another one.
+    if pids is not None or note.ended or (note.direct and note.pid):
+        return Runs.NO, []
+    listed = jlink_running.running(jlink_exe)
+    return (Runs.UNKNOWN if listed is None else Runs.SOME if listed else Runs.NO), []
+
+
+def _is_jlink(name: str, note: Note) -> bool:
+    """`name`: from `pt.named`. J-Link itself, or the program that tan started for it. Any other one
+    only has the marker, for example an ssh connection that a wrapper opened and shares."""
+    pid, _, program = name.partition(" (")
+    return pid == f"PID {note.pid}" or program.rstrip(")") in jlink_running.NAMES
+
+
+def still_run(guard: Any, jlink_exe: str | None) -> str | None:
+    """The refusal when a program of an earlier session still runs after a short wait."""
+    notes, some = _of(probe_names(guard)), False
+    for n in range(LEFT_POLLS + 1):
+        ours, programs, some, may_end = [], [], False, True
+        for note in notes:
+            runs, names = _runs(note, jlink_exe)
+            if runs is Runs.YES:
+                # The probe can restart when this one ends, however long ago it started.
+                _write(replace(note, ended=False, at=time.time()))
+                ours.append(note)
+                programs += names
+                may_end = may_end and all(_is_jlink(name, note) for name in names)
+            some = some or runs is Runs.SOME and note.refuses
+        if not ours and not some:
+            return None
+        if n == 0:
+            _say(messages.waits_for_earlier(programs))
+        if n < LEFT_POLLS:
+            _sleep(LEFT_POLL_S)
+    if some:
+        left = max(n.since for n in notes if n.refuses) + REFUSES_S - time.time()
+        return messages.some_jlink_runs(math.ceil(max(left, 1.0) / 60))
+    return messages.earlier_runs(programs, all(n.reads for n in ours), may_end)
+
+
+#: The notes that this tan has waited for and that must stay: `(run_id, at)`.
+_waited: set[tuple[str, float]] = set()
+
+
+def rest(guard: Any, jlink_exe: str | None = None) -> bool:
+    """After a J-Link without a clean end: wait until the probe stays on USB. `False`: it did not.
+    Without such a note there is no wait. A program of that J-Link that still runs changes nothing: the
+    probe can restart all the same, and `still_run` is for the program."""
+    notes = [(n, _runs(n, jlink_exe)[0]) for n in _of(probe_names(guard))]
+    count = [n for n, _ in notes if n.fresh and (n.run_id, n.at) not in _waited]
+    if count:
+        _say(messages.WAITS_FOR_PROBE)
+        # Nobody knows when a J-Link without a seen end has ended: perhaps just now.
+        since = min(max(0.0, time.time() - n.at) if n.ended else 0.0 for n in count)
+        if not jlink_runner.wait_until_stable(guard, since):
+            return False
+    for note, runs in notes:
+        if runs is not Runs.YES and (note.ended or runs is Runs.NO or not note.refuses):
+            _remove(note.path)
+        else:  # its J-Link, or a program of it, may still run
+            _waited.add((note.run_id, note.at))
+    return True
+
+
+def _say(text: str) -> None:
+    # The terminal may be closed.
+    with contextlib.suppress(OSError, ValueError, RuntimeError):
+        print(text, file=sys.stderr, flush=True)
+
+
+# ── for `jlink_runner` ──────────────────────────────────────────────────────
+
+
+def after(out: Any, names: Names, script: str) -> str | None:
+    """A session of another command has ended (`jlink_process.Spawned`): the note that it leaves, or
+    `None` after a normal end. A healthy one costs no file and no time."""
+    if not out.started:
+        return None
+    silent = out.returncode == 0 and not out.stdout.strip() and not out.stderr.strip()
+    if out.stopped and not (out.timed_out or out.killed or crashed(out.returncode)) and (
+            silent or ended_cleanly(out.stdout, out.stderr, out.returncode)):
+        return None
+    run_id = out.run_id or uuid.uuid4().hex
+    left_early(names, out.stopped, not WRITES.search(script), run_id)
+    return run_id
+
+
+def forget(run_ids: Iterable[str]) -> None:
+    """The runner has waited for the probe itself."""
+    if (folder := _store()) is not None:
+        for run_id in run_ids:
+            _remove(folder / f"{run_id}.json")

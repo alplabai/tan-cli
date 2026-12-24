@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What `tan flash` says when a signal ends it (tan-cli#1731).
+
+During the write session, `flash_detached` handles the signals. This is for the time before and
+after it: tan ends at once, as without this module, and says in a few words what happened to the
+flash. It says so only for the ways to flash that tell it about their write: Flow D and `--raw`. An
+entry of any other kind calls `cannot_tell`."""
+from __future__ import annotations
+
+import contextlib
+import os
+import signal
+import sys
+import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import replace
+from typing import Any
+
+from tan.commands.jlink_detached import End
+from tan.core import flow_d_messages as messages
+from tan.core import interrupt_note
+from tan.core.flow_d_messages import State, Write
+from tan.envelope import Issue
+
+#: What the write of this run has done; `None` when this module does not know it. This is the only
+#: place that says so, for the text on stderr and for the JSON output.
+_write: Write | None = None
+#: The same before the entry that writes now.
+_before: Write | None = None
+
+
+def write_starts(folder: str | None = None, log: str | None = None) -> None:
+    """J-Link starts to write now. It "may write" from here until its end is proven."""
+    global _write, _before
+    _before, _write = _write, Write(State.MAY_WRITE, folder, None, log)
+
+
+def write_session(end: End, pid: int | None) -> None:
+    """What `jlink_detached` found out. Without a proven end, J-Link may still write."""
+    global _write
+    if end is End.NOT_STARTED:
+        _write = _before
+    elif _write is not None:
+        _write = replace(
+            _write, pid=pid, state=State.NOT_GOOD if end is End.ENDED else State.MAY_WRITE)
+
+
+def judged(outcome: Any, verdict: Any) -> None:
+    """The verdict about the write (`flash_write_guard.judge_write`)."""
+    if _write is None or _write.state is not State.NOT_GOOD:
+        return
+    if verdict.facts.get("written") == "nothing":
+        if not verdict.old_data_changed:
+            wrote_nothing()  # else only a second read shows it (`flash_sector_guard`)
+    elif outcome.success and verdict.problem is None:
+        write_is_there()
+
+
+def wrote_nothing() -> None:
+    """It is shown that the last write session wrote nothing."""
+    write_session(End.NOT_STARTED, None)
+
+
+def write_is_there() -> None:
+    """J-Link reported a good write, or tan read all the new data on the board."""
+    global _write
+    if _write is not None and _write.state is State.NOT_GOOD:
+        _write = replace(_write, state=State.WRITTEN)
+
+
+def board_differs() -> None:
+    """tan read other data on the board after a write that J-Link calls good."""
+    global _write
+    if _write is not None and _write.state is State.WRITTEN:
+        _write = replace(_write, state=State.NOT_GOOD)
+
+
+def cannot_tell() -> None:
+    """A write starts whose state this module does not follow."""
+    global _write
+    _write = None
+
+
+def run(what: Callable[..., Any], **options: Any) -> Any:
+    """`what(**options)`, the whole run. A signal that ends it leaves its text on stderr, and
+    Ctrl-C also in the JSON output."""
+    global _write
+    _write = None if options.get("ram") or options.get("dry_run") else Write(State.NOTHING)
+    try:
+        with _told():
+            return what(**options)
+    except KeyboardInterrupt:
+        leave_note()
+        raise
+    finally:
+        _write = None
+
+
+def leave_note() -> None:
+    """Ctrl-C ends tan: the text on stderr and for the JSON output, once."""
+    if not interrupt_note.is_left() and (note := _note()):
+        interrupt_note.leave(note)
+        _say(note)
+
+
+def _note() -> str | None:
+    return None if _write is None else messages.stopped(_write)
+
+
+@contextlib.contextmanager
+def _told() -> Iterator[None]:
+    """SIGTERM and SIGHUP still end tan at once and do not stop a J-Link that only reads. An
+    ignored one stays ignored."""
+    old: dict[int, Any] = {}
+    if threading.current_thread() is threading.main_thread():
+        for number in (getattr(signal, n, None) for n in ("SIGTERM", "SIGHUP")):
+            if number is not None and signal.getsignal(number) is signal.SIG_DFL:
+                old[number] = signal.signal(number, _end)
+    try:
+        yield
+    finally:
+        for number, handler in old.items():
+            signal.signal(number, handler)
+
+
+def _end(number: int, _frame: Any) -> None:
+    if note := _note():
+        _say(note)
+    signal.signal(number, signal.SIG_DFL)
+    os.kill(os.getpid(), number)
+
+
+def _say(text: str) -> None:
+    # The terminal may be closed.
+    with contextlib.suppress(OSError, ValueError, RuntimeError):
+        print(text, file=sys.stderr, flush=True)
+
+
+# ── a run that a signal ended after its write ───────────────────────────────
+
+
+def end_of_run(
+    entries: Iterable[Mapping[str, Any]], data: dict[str, Any], lines: list[str],
+    issues: list[Issue],
+) -> bool:
+    """Say that a signal ended the run (`data.interrupted`). Then the run has failed."""
+    name = next((
+        s["signal"] for e in entries
+        if "signal" in (s := (e.get("jlink") or {}).get("session") or {})), None)
+    if name is None:
+        return False
+    data["interrupted"] = name
+    message = messages.told_to_end(name, _write or Write(State.NOT_GOOD))
+    issues.append(Issue("cli.interrupted", "error", message))
+    lines.append(f"flash: {message}")
+    return True
+
+
+def exit_status(data: Mapping[str, Any], json_mode: bool, code: int) -> int:
+    """In text mode the usual 128 + signal, as for Ctrl-C. The JSON output has only 0 to 5."""
+    name = data.get("interrupted")
+    return code if json_mode or name is None else 128 + int(signal.Signals[name])

@@ -171,10 +171,25 @@ def test_an_id_that_was_never_read_is_no_wrong_board(tmp_path, monkeypatch, text
 def test_a_wrong_board_after_a_good_write_speaks_of_its_own_entry(tmp_path, monkeypatch):
     _two_slices(monkeypatch)
     ids = [_O(success=True, stdout=text + DONE, returncode=0) for text in (DP, OTHER)]
-    seen, out = _sessions(tmp_path, monkeypatch, id_check=ids, flash_args=ARMED, real_preflight=True)
+    seen, out = _sessions(tmp_path, monkeypatch, id_check=ids, flash_args=ARMED, real_preflight=True,
+                          read=_O(success=True, stdout=HALTED + DONE, returncode=0))
     assert out[0] == 1 and _kinds(seen) == ["id", "halt", "write", "boot", "read", "id"]
     assert _entry(out)["id"] == "m55_he" and _entry(out)["status"] == "ok"
     _says(_entry(out, 1), WRONG_CHIP)
+
+
+def test_no_entry_starts_after_one_that_tan_could_not_read(tmp_path, monkeypatch):
+    """tan-cli#1731: the first entry stays good, because J-Link said so."""
+    _two_slices(monkeypatch)
+    seen, out = _sessions(tmp_path, monkeypatch)
+    first, second = _entry(out), _entry(out, 1)
+    assert out[0] == 1 and _kinds(seen).count("write") == 1
+    assert first["status"] == "ok" and first["jlink"]["freshReadback"]["state"] == "unreachable"
+    assert "tan was stopped" not in first["jlink"]["freshReadback"]["message"]
+    assert second["status"] == "skipped" and second["message"] == (
+        "m55_hp: not started, nothing was written for it, because tan could not read the board "
+        "after the write of m55_he. J-Link reported a good write for m55_he. Keep the board switched "
+        "on, and flash only the entries that were not started.")
 
 
 @pytest.mark.parametrize("text, rc, value, tries", [
@@ -384,29 +399,6 @@ def test_a_failed_write_line_fails_an_exit_status_of_0(tmp_path, monkeypatch):
     facts = _entry(out)["jlink"]["haltBeforeWrite"]
     assert out[0] == 1 and facts["writeFailures"] == ["Timeout while preparing target"]
     assert _entry(out)["jlink"]["reset"] == "unconfirmed" and len(fake.scripts) == 2
-
-
-@pytest.mark.parametrize("printed", [NOT_HALTED + LOADED, HALTED + LOADED, STOPPED_AT_HALT, ""])
-def test_after_the_real_time_limit_no_new_session_starts(tmp_path, monkeypatch, printed):
-    """The write runs through the real `_spawn` with a child that never ends."""
-    child = tmp_path / "child.py"
-    child.write_text(
-        f"import sys, time\nsys.stdout.write({printed!r})\nsys.stdout.flush()\ntime.sleep(60)\n",
-        encoding="utf-8")
-    real, scripts = flash_cmd._spawn, []
-
-    def spawn_jlink(_argv, script, *_a, **_k):
-        scripts.append(script)
-        if is_halt_check(script):
-            return Board().answer(script, GOOD_CHECK)
-        return real([sys.executable, str(child)], True, 5.0)
-
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn_jlink)
-    out = _flow_d_run(tmp_path, monkeypatch)
-    entry = _entry(out)
-    assert out[0] == 1 and len(scripts) == 2 and "loadbin" in scripts[-1]
-    _still_writing(entry, "the write ran into tan's time limit")
-    assert "timed out after" in entry["jlink"]["transcriptTail"][-1]
 
 
 def _still_writing(entry, reason="J-Link's output of the write has no end"):

@@ -18,7 +18,7 @@ from tan.core import dhcsr
 from tan.core.flow_d_report import SKIPPED_RESET, write_failures
 from tan.core.flow_d_reset import RESET_COMMAND, RESET_TAIL
 from tan.core.flow_d_sectors import PreChecks, judge_prechecks, last_step, new_data_checks
-from tan.core.jlink_ending import session_end
+from tan.core.jlink_ending import session_end, starts
 from tan.core.jlink_output import printed_version
 
 #: The events that decide a proof, in transcript order: an echoed command, a sign of a
@@ -114,13 +114,14 @@ def halt_proof(transcript: str, reads: int = 1) -> tuple[dict[str, Any], str | N
 
 def judge(
     script: str, stdout: str, stderr: str, success: bool, *,
-    returncode: int = 1, started: bool = True, timed_out: bool = False,
+    returncode: int = 1, started: bool = True, timed_out: bool = False, ended: bool | None = None,
 ) -> Verdict:
-    """Judge a write session; `started` and `timed_out` are those of `session_end`. Both streams
-    count: a session that ran into the time limit has its whole output in `stderr`."""
+    """Judge a write session; `started`, `timed_out` and `ended` are those of `session_end`. Both
+    streams count: a session that ran into the time limit has its whole output in `stderr`."""
     text = f"{stdout}\n{stderr}"
-    end = session_end(
-        stdout, stderr, returncode if not success else 0, started=started, timed_out=timed_out)
+    code = returncode if not success else 0
+    shown_end = session_end(stdout, stderr, code, started=started, timed_out=timed_out)
+    end = session_end(stdout, stderr, code, started=started, timed_out=timed_out, ended=ended)
     checks = judge_prechecks(script, text)
     #: False also when the output shows what follows a `loadbin`, but not the `loadbin`. The
     #: pre-checks of the old data are sent before it and do not count. With exit status 0, every
@@ -145,12 +146,12 @@ def judge(
     if failures:
         facts["writeFailures"] = list(failures)
         problems.append("J-Link reported a failed write: " + ", ".join(f"`{f}`" for f in failures))
-    if success and not end.ended:
-        problems.append("J-Link's output of the write has no end")
+    problems += _end_problems(success, shown_end.ended, end.ended, starts(text))
     problems += _missing_checks(script, checks, facts, success, bool(loads))
     if not success or problems:
         stopped = end.no_target or checks.stopped or _stopped_before_the_write(script, text)
-        facts["written"] = "nothing" if whole and not loads and stopped else "unknown"
+        nothing = whole and not loads and stopped and starts(text) < 2
+        facts["written"] = "nothing" if nothing else "unknown"
     checked = facts.get("written") == "nothing" and not halt_failed
     unchecked = checks.passed < checks.expected and bool(
         loads or (checks.failed and facts.get("written") == "unknown"))
@@ -160,6 +161,16 @@ def judge(
         old_data_changed=checked and checks.differs,
         check_error=checks.error if checked else None,
         unchecked_write=unchecked, overwrote=unchecked and checks.differs)
+
+
+def _end_problems(success: bool, shown: bool, seen: bool, count: int) -> list[str]:
+    """`shown`: the output has an end; a good write must have one also when tan has `seen` the end.
+    `count`: how often J-Link was started."""
+    if success and not shown:
+        return ["J-Link's output of the write has no end"]
+    if success and not seen:
+        return ["tan could not see that J-Link has ended"]
+    return [f"J-Link was started {count} times"] if count > 1 else []
 
 
 def _stopped_before_the_write(script: str, text: str) -> bool:

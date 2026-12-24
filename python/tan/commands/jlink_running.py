@@ -12,7 +12,7 @@ import sys
 
 from tan.core.subprocess_env import spawn_env
 
-_NAMES = ("JLinkExe", "JLink", "JLink.exe", "JLinkCommander")
+NAMES = ("JLinkExe", "JLink", "JLink.exe", "JLinkCommander")
 #: Linux keeps only this many characters of a program's name.
 _COMM = 15
 
@@ -25,7 +25,7 @@ def running(jlink_exe: str | None = None) -> bool | None:
         return None
     if not names:  # there is always at least tan itself
         return None
-    wanted = {*_NAMES, *([os.path.basename(jlink_exe)] if jlink_exe else [])}
+    wanted = {*NAMES, *([os.path.basename(jlink_exe)] if jlink_exe else [])}
     if os.name == "nt":
         return bool({n.lower() for n in wanted} & {n.lower() for n in names})
     return bool({n[:_COMM] for n in wanted} & {n[:_COMM] for n in names})

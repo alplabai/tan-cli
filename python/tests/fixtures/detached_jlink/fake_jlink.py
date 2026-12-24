@@ -2,7 +2,8 @@
 """A stand-in for J-Link (tan-cli#1731): prints like it and "writes" `flash.bin` in 1 KiB steps.
 Half way it waits for the file `go`, so that a test decides what happens in the middle of a write.
 It logs its starts and signals. Usage: fake_jlink.py <folder> [mode]
-Modes: write, quiet, leave, leave-other-stdout, dies, crashes, background"""
+Without the mode `uncounted` it also prints what a wrapper that counts its starts adds.
+Modes: write, uncounted, quiet, leave, leave-other-stdout, dies, crashes, background"""
 import os
 import signal
 import subprocess
@@ -69,5 +70,7 @@ if how == "background":  # a helper program that outlives J-Link and has its out
     subprocess.Popen([sys.executable, "-c", "import os, sys, time\nend = time.monotonic() + 60\n"
                       "while not os.path.exists(sys.argv[1]) and time.monotonic() < end:\n"
                       "    time.sleep(0.01)", os.path.join(folder, "release")])
+if how != "uncounted":
+    print("TAN_JLINK_STARTS=1", file=sys.stderr, flush=True)
 print("O.K.\nScript processing completed.", flush=True)
 log("done", "")

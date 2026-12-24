@@ -332,7 +332,7 @@ def test_flash_dpidr_preflight_spawns_the_resolved_jlink(hostile, monkeypatch):
     seen: list[list[str]] = []
 
     def _fake_spawn_jlink(
-        argv, script, capture, timeout, venv_bin=None, workspace=None, executable=None
+        argv, script, capture, timeout, venv_bin=None, workspace=None, executable=None, extra_env=None
     ):
         seen.append([executable, *argv])
         # A banner carrying the expected ID, so the preflight answers "proceed"

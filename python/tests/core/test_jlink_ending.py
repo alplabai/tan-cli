@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from tan.core.jlink_ending import session_end
+from tan.core.jlink_ending import SessionEnd, session_end, starts
 from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, STOPPED_AT_HALT
 
 #: J-Link opened the probe and printed nothing more (`tan.core.jlink_crash`).
@@ -90,3 +90,14 @@ def test_what_tan_itself_knows_comes_first():
     assert session_end("", "", -1, started=False).whole
     assert not session_end("", "", -1, started=False).started
     assert not session_end("", STOPPED_AT_HALT, -1, timed_out=True).ended
+
+
+def test_the_session_counts_more_than_the_output():
+    good, cut = HALTED + LOADED + DONE, HALTED + LOADED
+    assert session_end(good, "", 0, ended=False) == SessionEnd(False, False)
+    assert session_end(cut, "", 1, ended=True) == SessionEnd(True, False)
+    assert session_end("", "", 1, started=False, ended=False).ended  # it never ran
+
+
+def test_the_number_of_starts():
+    assert [starts(t) for t in ("", _starts(1), "x\n" + _starts(3))] == [1, 1, 3]

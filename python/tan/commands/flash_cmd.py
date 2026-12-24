@@ -101,8 +101,8 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 
 import typer
 
-from tan.commands import flash_interrupt
 from tan.commands import flash_options as options
+from tan.commands import flash_stopped, jlink_notes
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
 from tan.core.block_busy import HostFs, unused_device_refusal
@@ -790,9 +790,8 @@ def _spawn(
     executable: str | None = None,
     extra_env: dict[str, str] | None = None,
     no_stdin: bool = False,
-    keep_running: bool = False,
 ) -> _Outcome:
-    """One process. `keep_running`: never kill it (`flash_captured_spawn`). Captured in JSON
+    """One process. Captured in JSON
     mode (its output is never re-spawned), TEED to stderr in text mode -- streamed live
     to the console AND collected, so a transcript-dependent qualification
     (`_flow_d_reset_qualified_message`, tan-cli#522) has the same evidence to
@@ -858,7 +857,7 @@ def _spawn(
     try:
         if capture:
             proc = flash_captured_spawn.run(
-                list(argv), keep_running, timeout, **common,
+                list(argv), timeout, **common,
                 # tan-cli#1312: a read-only probe listing must never wait on,
                 # or be steered by, tan's own stdin.
                 stdin=subprocess.DEVNULL if no_stdin else None,
@@ -876,7 +875,7 @@ def _spawn(
             # capture object). Capture and REPLAY instead of failing the spawn:
             # a flash must still run when the console is wrapped, it just cannot
             # stream live.
-            proc = flash_captured_spawn.run(list(argv), keep_running, timeout, **common)
+            proc = flash_captured_spawn.run(list(argv), timeout, **common)
             if proc.stdout:
                 print(proc.stdout, end="", file=sys.stderr)
             if proc.stderr:
@@ -932,13 +931,12 @@ def _spawn(
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if not keep_running:
-                proc.kill()
-                proc.wait()
+            proc.kill()
+            proc.wait()
             # `Popen.wait`'s own `TimeoutExpired` carries no output (unlike
             # `subprocess.run(capture_output=True)`'s) -- built by hand here so
             # the shared handler below sees the same shape either way.
-            raise (flash_captured_spawn.StillRuns if keep_running else subprocess.TimeoutExpired)(
+            raise subprocess.TimeoutExpired(
                 list(argv), timeout, output=_tee_text(out_tee), stderr=_tee_text(err_tee)
             ) from None
         return _Outcome(
@@ -999,10 +997,7 @@ def _timeout_stderr(exc: subprocess.TimeoutExpired, timeout: float) -> str:
     lines: list[str] = []
     for chunk in (exc.stdout, exc.stderr):
         lines.extend(line for line in _text(chunk).splitlines() if line.strip())
-    from tan.commands.flash_captured_spawn import StillRuns
-
-    end = "still runs" if isinstance(exc, StillRuns) else "was killed"
-    lines.append(f"timed out after {timeout:.0f}s and {end}")
+    lines.append(f"timed out after {timeout:.0f}s and was killed")
     return "\n".join(lines)
 
 
@@ -1504,7 +1499,6 @@ def _spawn_jlink(
         # doubles that stand in for `_spawn`) keeps the exact old call shape.
         extra: dict[str, Any] = {"extra_env": extra_env} if extra_env else {}
         extra.update({"no_stdin": True} if no_stdin else {})
-        extra.update({"keep_running": True} if flash_interrupt.is_write(script) else {})
         return _spawn([*argv, path], capture, timeout, venv_bin, workspace, executable, **extra)
     finally:
         _unlink(path)
@@ -1713,13 +1707,11 @@ def _execute(
             if refusal is not None:
                 return _Outcome(success=False, stderr=refusal, captured=capture)
             extra_env = probe_guard.env()
-        extra = {"extra_env": extra_env} if extra_env else {}
-        if script_prefix:
-            extra["script_prefix"] = script_prefix
-        return _spawn_jlink(
+        extra = {"script_prefix": script_prefix} if script_prefix else {}
+        return jlink_notes.noted(probe_guard, plan.jlink_script, lambda marker: _spawn_jlink(
             argv, plan.jlink_script, capture, timeout_s or _FLASH_TIMEOUT_S, None, workspace, exe,
-            **extra,
-        )
+            extra_env={**(extra_env or {}), **marker}, **extra,
+        ), exe)
     # `spawned` is what the child's own `argv` will be -- the oracle's argv,
     # venv rewrite included. `resolved` is the same list with each PROGRAM
     # position replaced by its absolute location; only its program entries are
@@ -2434,6 +2426,7 @@ def _probe_guard_refusal(
         return None
     guard.fresh = False
     guard.tripped = guard.tripped_code = None
+    jlink_notes.rest(guard, program)
     code, msg, isolation = _guard_verdict(guard, program, venv_bin, workspace)
     if code is None:
         if guard.echo is not None and isolation is not None:
@@ -3326,11 +3319,14 @@ def _flash_entry_body(
                     on_time_limit=lambda: ctx.stopped_by.append((entry_id, STOP_JLINK)),
                 )
         if selection is not None and selection.refusal_code is not None:
+            from tan.commands.flash_old_records import with_open
+
+            refusal = with_open(selection.refusal or "", selection.serial, selection.usb_path)
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
-            lines.append(f"  FAIL: {selection.refusal}")
+            lines.append(f"  FAIL: {refusal}")
             return (
                 1,
-                entry(method, "failed", 1, selection.refusal or "",
+                entry(method, "failed", 1, refusal,
                       probe_refusal=selection.refusal_code),
                 lines,
             )
@@ -3404,22 +3400,12 @@ def _flash_entry_body(
                 # tan-cli#1312: the spawn-time probe verification runs here
                 # FIRST (and again before the preflight and the write) so a
                 # shared-serial refusal lands before the SETOOLS sign mutates
-                # anything either.
-                if probe_guard is not None:
-                    guard_refusal = _probe_guard_refusal(
-                        probe_guard, _jlink_program(ctx.venv_bin, jlink_exe), None, ctx.workspace
-                    )
-                    if guard_refusal is None:
-                        probe_guard.fresh = True
-                    if guard_refusal is not None:
-                        lines.append(_entry_head(kind, entry_id, method, target.flash_method))
-                        lines.append(f"  FAIL: {guard_refusal}")
-                        return (
-                            1,
-                            entry(method, "failed", 1, guard_refusal,
-                                  probe_refusal=probe_guard.tripped_code),
-                            lines,
-                        )
+                # anything either. `open_guard` first looks for a write that
+                # still runs (tan-cli#1731).
+                from tan.commands import flash_sector_guard, flash_write_guard as write_guard
+
+                sector_guard = flash_sector_guard.open_guard(
+                    ctx, entry_id, probe_guard, jlink_exe, report, scratch_stack, 2 + len(extras))
                 # tan-cli#609: the strict switch's Flow D site. It has to be
                 # HERE, not at the shared one further down, for exactly the
                 # reason #512 hoisted the preflight to this point: the
@@ -3481,10 +3467,7 @@ def _flash_entry_body(
                     dry_run=ctx.dry_run,
                     force_confirm=ctx.force_confirm,
                 )
-                from tan.commands import flash_sector_guard, flash_write_guard as write_guard
-
-                sector_guard = flash_sector_guard.open_guard(
-                    ctx, entry_id, probe_guard, jlink_exe, report, scratch_stack, 2 + len(extras))
+                sector_guard.show_limits()
                 refusal = write_guard.check_id(
                     preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report,
                     FLOW_D_WORDING, head=f"{method}[{entry_id}]: ")
@@ -3540,7 +3523,9 @@ def _flash_entry_body(
             # (tan-cli#1322's `flash.device-config-missing`), else the generic one.
             return (
                 1,
-                entry(method, "failed", 1, msg, issue_code=getattr(err, "code", None)),
+                entry(method, "failed", 1, msg, issue_code=getattr(err, "code", None),
+                      probe_refusal=probe_guard.tripped_code
+                      if probe_guard is not None and probe_guard.tripped == msg else None),
                 lines,
             )
 
@@ -3702,9 +3687,9 @@ def _flash_entry_body(
                 probe_refusal=probe_guard.tripped_code if tripped else None), lines
         exec_plan, outcome, inline = attempt.plan, attempt.outcome, attempt.inline
     else:
-        outcome = _execute(
-            plan, ctx.capture, ctx.venv_bin, ctx.workspace, probe_guard, jlink_exe=jlink_exe
-        )
+        flash_stopped.cannot_tell()
+        outcome = _execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, probe_guard,
+                           jlink_exe=jlink_exe)
     write_ended = _now()  # tan-cli#1539: the clock the uptime witness is bounded by
     reset_unconfirmed = False
     readback_failure: tuple[str, str] | None = None
@@ -3724,7 +3709,7 @@ def _flash_entry_body(
                 readback_failure = _flow_d_inline_verdict(
                     report.setdefault("jlink", {}), outcome, inline, ctx.no_reset
                 )
-            else:  # no inline session could be built: a read-back in a fresh session
+            elif not ctx.stopped_by:  # no inline session: a read-back in a fresh one
                 readback_failure = _flow_d_readback(
                     plan, outcome, ctx, flow_d_writes, report, probe_guard, jlink_exe,
                     entry_id=entry_id,
@@ -4393,9 +4378,9 @@ def _flow_d_preflight(
         if guard_refusal is not None:
             return guard_refusal
         extra_env = probe_guard.env()
-    extra = {"extra_env": extra_env} if extra_env else {}
-    outcome = _spawn_jlink([spawned[0], "-NoGui", "1", "-CommanderScript"], script, True,
-                           _PREFLIGHT_TIMEOUT_S, on_path_bin, workspace, resolved[0], **extra)
+    outcome = jlink_notes.noted(probe_guard, script, lambda marker: _spawn_jlink(
+        [spawned[0], "-NoGui", "1", "-CommanderScript"], script, True, _PREFLIGHT_TIMEOUT_S,
+        on_path_bin, workspace, resolved[0], extra_env={**(extra_env or {}), **marker}), binary)
     if outcome_out is not None:
         outcome_out.append(outcome)
     banner = f"{outcome.stdout}\n{outcome.stderr}"
@@ -5232,12 +5217,12 @@ def _run(
     else:
         text_lines.append(f"flash: {real_failures} failure(s).")
 
+    failed += flash_stopped.end_of_run(entries, run_data, text_lines, issues)
     exit_code = ExitCode.RUNTIME_FAILURE if failed > 0 else ExitCode.SUCCESS
     if co_rows:
         entries = [row for i, e in enumerate(entries) for row in [e, *co_rows.get(i, ())]]
     power_advice.check(entries, text_lines, issues, ctx.stopped_by)
-    data = _data(build_root, entries)
-    data.update(run_data)
+    data = {**_data(build_root, entries), **run_data}
     return exit_code, data, issues, text_lines, sdk
 
 
@@ -5625,8 +5610,8 @@ def flash(
 
     sdk: SdkInfo | None = None
     try:
-        exit_code, data, issues, text_lines, sdk = _run(
-            app_path=app_path,
+        exit_code, data, issues, text_lines, sdk = flash_stopped.run(
+            _run, app_path=app_path,
             build_root_arg=build_root,
             sdk_root_arg=sdk_root,
             board_yaml=board_yaml,
@@ -5681,7 +5666,7 @@ def flash(
     else:
         for line in text_lines:
             print(line, file=sys.stderr)
-    raise typer.Exit(int(exit_code))
+    raise typer.Exit(flash_stopped.exit_status(data, json_mode, int(exit_code)))
 
 
 # tan-cli#261: adds the oracle `GlobalArgs` flags this command does not read

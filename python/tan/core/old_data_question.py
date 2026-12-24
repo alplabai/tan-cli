@@ -122,17 +122,24 @@ class Question:
 
 def about_jlink(
     saved: Sequence[Saved], with_data: bool, ours: tuple[str, str], listed: bool, again: bool,
+    script: str | None = None,
 ) -> Question:
     """`listed`: tan could list the programs of this PC, and no J-Link is there. `again`: tan asks
-    at every flash, because this run does not know its probe."""
-    where = " on the other PC. Check that PC first." if listed else (
-        ". tan cannot list the programs of this PC, so check the PC with the probe first.")
+    at every flash, because this run does not know its probe. `script`: the script that started
+    J-Link, empty when only its name is not known; `None`: perhaps there was none."""
+    why = "tan cannot see whether its J-Link still runs" if script is None else (
+        f"its J-Link was started by a script{f' ({script})' if script else ''}, so tan cannot see "
+        "whether it still runs")
+    where = (
+        f"{why}. Look on this PC, and on the PC with the probe if that is another one." if listed
+        else "its J-Link may still run. tan cannot list the programs of this PC, so check the PC "
+        "with the probe first.")
     folders = ", ".join(
         s.path + (f" ({_probe(s.serial, s.usb_path)})" if s.differs(ours) else "") for s in saved)
     hint = (
         " Without `--probe-serial`, tan asks this at every flash." if again else "")
     what = (
-        f"An earlier flash did not end properly, and its J-Link may still run{where} "
+        f"An earlier flash did not end properly, and {where} "
         f"{'Folders' if len(saved) > 1 else 'Folder'}: {folders}.{_this_run(saved, ours)}{hint}")
     return Question(
         JLINK, what, tuple(saved), ours, ANSWERS if with_data else (KEEP, OTHER_BOARD))

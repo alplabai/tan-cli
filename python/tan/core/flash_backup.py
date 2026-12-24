@@ -29,6 +29,7 @@ import json
 import ntpath
 import os
 import posixpath
+import random
 import re
 import shutil
 import stat
@@ -62,6 +63,8 @@ _CHECKSUM = "manifestSha256"
 _TMP = ".tmp-"
 _DELETED = ".del-"
 _LOCKS = ".locks"
+#: How long a lock of another run must stay taken.
+_LOOK_S = 0.5
 #: Room for the manifest, the folder and whole disk blocks, on top of the sectors.
 _SPARE_BYTES = 1 << 20
 #: A POSIX system that cannot `fsync` a folder (or a parent we may not read) says one of these.
@@ -89,7 +92,10 @@ class Record:
     `write_good`: J-Link reported a good write, but tan could not read the board after it. The data
     is on the PC and, as far as J-Link knows, also on the board.
     `wrapper`: J-Link ran behind another program, so it can run on another PC (`None`: not known).
-    `changed`: `(address, data)` of the other data that a failed write left beside the images."""
+    `changed`: `(address, data)` of the other data that a failed write left beside the images.
+    `session`: the folder of the J-Link session that writes (`tan.commands.jlink_detached`), until
+    that J-Link has provably ended. `write_ended`: it has. The mark can stay for the sessions after it,
+    which only read (`tan.commands.jlink_notes`)."""
 
     path: Path
     entry: str
@@ -104,6 +110,8 @@ class Record:
     write_good: bool = False
     wrapper: bool | None = None
     changed: tuple[tuple[int, bytes], ...] = ()
+    session: str | None = None
+    write_ended: bool = False
 
 
 @dataclass(frozen=True)
@@ -173,10 +181,11 @@ def save_record(
     probe_serial: str | None = None,
     usb_path: str | None = None,
     wrapper: bool | None = None,
+    jlink_may_run: bool = True,
     now: datetime | None = None,
 ) -> Record:
-    """Save the `old` edge sectors (by base address) of a write as an `open` record with the mark
-    "J-Link may still run". They are what is written around the images, so they have the data of an
+    """Save the `old` edge sectors (by base address) of a write as an `open` record, with the mark
+    "J-Link may still run" when `jlink_may_run`. They are what is written around the images, so they have the data of an
     earlier record that this write puts back. When this returns, the record is on disk."""
     sectors = _planned_sectors(images, old)
     prepare_store(store, len(sectors) * SECTOR_BYTES)
@@ -185,7 +194,7 @@ def save_record(
         entry=entry,
         created=(now or datetime.now(UTC)).astimezone(UTC).strftime("%Y%m%dT%H%M%S.%fZ"),
         state=OPEN,
-        jlink_may_run=True,
+        jlink_may_run=jlink_may_run,
         chip_id=chip_id,
         probe_serial=probe_serial,
         usb_path=usb_path,
@@ -260,7 +269,17 @@ def _planned_sectors(
 def set_jlink_may_run(record: Record, may_run: bool) -> Record:
     """Set or clear the mark "J-Link may still run". Clear it only when the end of the J-Link
     process is proven."""
-    return _change(record, jlink_may_run=may_run)
+    return _change(
+        record, jlink_may_run=may_run, session=record.session if may_run else None,
+        write_ended=record.write_ended and may_run)
+
+
+def set_session(record: Record, folder: str | None) -> Record:
+    """Name the session folder and set the mark, in one step, before J-Link starts. `None`: that
+    J-Link has ended."""
+    if folder is None:
+        return _change(record, session=None, write_ended=True)
+    return _change(record, session=folder, jlink_may_run=True, write_ended=False)
 
 
 def set_write_good(record: Record, good: bool) -> Record:
@@ -422,6 +441,8 @@ def _parse(path: Path, raw: Any) -> Record:
         changed=tuple(
             (_address(c), bytes.fromhex(_typed(c, "data", str)))
             for c in _typed(raw, "changed", list)),
+        session=_typed(raw, "session", str) if "session" in raw else None,
+        write_ended=_typed(raw, "writeEnded", bool) if "writeEnded" in raw else False,
     )
 
 
@@ -495,6 +516,8 @@ def _manifest_bytes(record: Record) -> bytes:
         "wrapper": record.wrapper,
         "changed": [
             {"address": hex_addr(a), "data": data.hex()} for a, data in record.changed],
+        **({"session": record.session} if record.session is not None else {}),
+        **({"writeEnded": True} if record.write_ended else {}),
     }
     manifest[_CHECKSUM] = _manifest_sha256(manifest)
     return (json.dumps(manifest, indent=2) + "\n").encode("ascii")
@@ -515,8 +538,7 @@ def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterato
     `False` when another tan holds it. Give everything that is known about the probe: a run that
     knows only the serial and one that knows both do not exclude each other. All runs that know
     neither, as is usual on Windows and macOS, share one lock."""
-    key = [canon_serial(serial or ""), (usb_path or "").strip()]
-    path = store / _LOCKS / f"{_sha256(json.dumps(key).encode('ascii'))[:32]}.lock"
+    path = _lock_path(store, serial, usb_path)
     try:
         _make_private_dirs(path.parent)
         lock = exclusive_lock(path)
@@ -527,6 +549,38 @@ def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterato
         yield held
     finally:
         lock.__exit__(None, None, None)
+
+
+def other_run_can_be_it(store: Path, serial: str | None, usb_path: str | None) -> bool:
+    """Another tan works now, and this run or that one does not know its probe, so both can mean the
+    same one. Ask with the own lock held: of two runs that start together, one or both see it. A look
+    at a lock takes it for a moment, also the look of another run, so only a lock that stays taken
+    counts."""
+    until = time.monotonic() + _LOOK_S
+    while _other_lock_is_held(store, serial, usb_path):
+        if time.monotonic() >= until:
+            return True
+        time.sleep(random.uniform(0.02, 0.08))  # not in step with the other run
+    return False
+
+
+def _other_lock_is_held(store: Path, serial: str | None, usb_path: str | None) -> bool:
+    own = _lock_path(store, serial, usb_path)
+    unnamed = _lock_path(store, None, None)
+    for path in sorted(own.parent.glob("*.lock")) if own == unnamed else [unnamed]:
+        if path != own and path.exists():
+            try:
+                with exclusive_lock(path) as free:
+                    if not free:
+                        return True
+            except OSError as err:
+                raise StoreError(f"cannot open the probe lock {path}: {err}") from err
+    return False
+
+
+def _lock_path(store: Path, serial: str | None, usb_path: str | None) -> Path:
+    key = [canon_serial(serial or ""), (usb_path or "").strip()]
+    return store / _LOCKS / f"{_sha256(json.dumps(key).encode('ascii'))[:32]}.lock"
 
 
 # ── files ───────────────────────────────────────────────────────────────────

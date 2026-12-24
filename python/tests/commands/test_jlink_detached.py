@@ -7,6 +7,7 @@ import contextlib
 import errno
 import json
 import os
+import select
 import signal
 import subprocess
 import threading
@@ -36,20 +37,33 @@ def test_a_write_without_a_disturbance(write):
     assert write.lines("starts")[0].endswith(" 1")  # and the wrapper must not repeat it
 
 
+def _read_all(fd: int, stop: threading.Event) -> None:
+    with contextlib.suppress(OSError):  # the other side is closed
+        while not stop.is_set():
+            if select.select([fd], [], [], 0.05)[0] and not os.read(fd, 1000):
+                return
+
+
 @contextlib.contextmanager
-def _terminal(write, *how: str, stderr_too: bool = False):
-    """tan as the foreground program of a real terminal; yields the other side of it."""
+def _terminal(write, *how: str, stderr_too: bool = False, half=None):
+    """tan as the foreground program of a real terminal; yields the other side of it. As a real
+    terminal does, it reads all that is shown there, also the `^C` of a Ctrl-C."""
     ours, theirs = os.openpty()
+    stop = threading.Event()
+    reader = threading.Thread(target=_read_all, args=(ours, stop), daemon=True)
     try:
         more = {"stderr": theirs} if stderr_too else {}
         write.start("tty", *how, stdin=theirs, start_new_session=True, **more)
         os.close(theirs)
-        write.half()
-        with open(ours, "wb", buffering=0) as terminal:
+        reader.start()
+        (half or write.half)()
+        with open(ours, "wb", buffering=0, closefd=False) as terminal:
             yield terminal
     finally:
-        with contextlib.suppress(OSError):
-            os.close(ours)
+        stop.set()
+        if reader.ident is not None:
+            reader.join()
+        os.close(ours)
 
 
 @posix
@@ -153,6 +167,12 @@ def test_a_second_ctrl_c_in_a_console_ends_only_tan(write):
     _console(write, "ctrl-c")
     write.hears("J-Link goes on")
     _console(write, "ctrl-c")
+    if "another Ctrl-C does nothing" in write.said():  # a job around the tests
+        time.sleep(5 * jd._STEP_S)
+        assert write.tan.poll() is None
+        write.ends_well()
+        assert write.result()["end"] == End.ENDED
+        return
     assert write.result()["end"] == End.STILL_RUNNING
     write.ends_well()
 
@@ -528,7 +548,8 @@ def test_a_batch_wrapper_gets_the_script_from_every_folder(tmp_path):
         result = run_write(ticket, str(wrapper))
         assert result.end is End.ENDED and result.returncode == 0, (name, result)
         assert result.stdout == "Script processing completed.\n"
-        assert json.loads((ticket.folder / "started").read_text()) == {"direct": False}
+        assert json.loads((ticket.folder / "started").read_text()) == {
+            "direct": False, "program": "jlink.cmd"}
     ticket = jd.open_session(tmp_path / "100%", "r\n")
     result = run_write(ticket, str(wrapper))
     assert result.end is End.NOT_STARTED and "cmd.exe would change '%'" in result.error

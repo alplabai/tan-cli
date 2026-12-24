@@ -13,6 +13,10 @@ def leave(text: str) -> None:
     _note = text
 
 
+def is_left() -> bool:
+    return _note is not None
+
+
 def added_to(message: str) -> str:
     """`message` with the text after it. The text is used once."""
     global _note

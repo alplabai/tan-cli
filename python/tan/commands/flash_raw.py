@@ -22,16 +22,17 @@ import hmac
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_interrupt
+from tan.commands import flash_detached
 from tan.commands import flash_write_guard as write_guard
 from tan.core.flash_plan import (
     COMPARED,
@@ -118,6 +119,20 @@ def _read_blobs(specs: list[RawSpec]) -> tuple[list[RawSpec], list[str]]:
     return sized, digests
 
 
+def _own_copies(sized: list[RawSpec], digests: list[str], folder: str) -> list[RawSpec]:
+    """The same files, copied to `folder`, which stays as long as J-Link may run. J-Link can read
+    them when tan has ended, and the user may build again by then. The copy must still be what tan
+    has reported and checked."""
+    copies = []
+    for spec, digest in zip(sized, digests):
+        path = os.path.join(folder, f"raw-{spec.address:08X}.bin")
+        shutil.copyfile(spec.path, path)
+        if sha256_of(path) != digest:
+            raise RawError(f"{spec.path} changed while tan prepared the write; nothing was written")
+        copies.append(RawSpec(path, spec.address, spec.size))
+    return copies
+
+
 def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     """Raw-write one slice's MRAM. Returns `(rc, entry, text-lines)` like `_flash_entry`."""
     kind, entry_id = target.kind, target.id
@@ -173,10 +188,13 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
         probe_echo = fc._probe_echo(selection, ctx)
         if selection is not None and selection.refusal_code is not None:
-            lines.append(f"  FAIL: {selection.refusal}")
+            from tan.commands.flash_old_records import with_open
+
+            refusal = with_open(selection.refusal or "", selection.serial, selection.usb_path)
+            lines.append(f"  FAIL: {refusal}")
             return (
                 1,
-                entry("failed", 1, selection.refusal or "", probe_refusal=selection.refusal_code),
+                entry("failed", 1, refusal, probe_refusal=selection.refusal_code),
                 lines,
             )
         guard = None
@@ -243,19 +261,12 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             "ALP_FLASH_REQUIRE_DPIDR=1 is set and flash_args.expect_dpidr / jlink_device are "
             "not both set -- refusing to write with no wrong-board guard", CODE_INVALID,
         )
-    if guard is not None:
-        refusal = fc._probe_guard_refusal(
-            guard, fc._jlink_program(ctx.venv_bin, exe), None, ctx.workspace
-        )
-        if refusal is not None:
-            return fail(refusal, None, probe_refusal=guard.tripped_code)
-        guard.fresh = True
     inputs = FlashInputs(
         artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
         dry_run=False, force_confirm=ctx.force_confirm)
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=script)
-    return _locked_write(
-        _Raw(ctx, guard, exe, entry_id, report, plan, inputs, summary, fail, entry, lines), sized)
+    return _locked_write(_Raw(
+        ctx, guard, exe, entry_id, report, plan, inputs, summary, fail, entry, lines, preamble), sized)
 
 
 @dataclass(frozen=True)
@@ -273,6 +284,8 @@ class _Raw:
     fail: Callable[..., tuple[int, Any, list[str]]]
     entry: Callable[..., Any]
     lines: list[str]
+    #: of the script, up to and including `connect`
+    preamble: str
 
 
 def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]:
@@ -298,23 +311,28 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
                 raw.plan, raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report, RAW_WORDING)
             if refusal is not None:
                 return refused(refusal, CODE_FAILED)
+            copies = _own_copies(
+                sized, [w["sha256"] for w in raw.report["raw"]["writes"]], sectors.scratch())
+            raw = replace(raw, plan=replace(
+                raw.plan, jlink_script=raw_script(raw.preamble, copies)))
             sectors.save_mark(
-                [(Region("raw", s.address, s.size), Path(s.path).read_bytes()) for s in sized])
+                [(Region("raw", s.address, s.size), Path(s.path).read_bytes()) for s in copies])
         except sector_guard.Refused as err:
-            return raw.fail(str(err), err.code or CODE_FAILED)
+            return refused(str(err), err.code or CODE_FAILED)
+        except RawError as err:
+            return raw.fail(str(err), CODE_INVALID)
         except OSError as err:
-            return raw.fail(f"cannot read a --raw file ({err})", CODE_INVALID)
-        result = _write(raw, facts)
+            return raw.fail(f"cannot copy a --raw file ({err})", CODE_INVALID)
+        result = _write(raw, facts, sectors)
         sectors.settle_mark(result[0] == 0)  # not after an exception: then the mark must stay
         return result
 
 
-def _write(raw: _Raw, facts: dict[str, Any]) -> tuple[int, Any, list[str]]:
+def _write(raw: _Raw, facts: dict[str, Any], sectors: Any) -> tuple[int, Any, list[str]]:
     """Write and verify (J-Link's flash cache), no reset."""
     ctx, guard, exe, entry_id, report = raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report
     plan, fail = raw.plan, raw.fail
-    with flash_interrupt.writing(None, entry_id, ctx.ctrl_c_in):
-        outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe)
+    outcome = flash_detached.execute(plan, sectors, None)
     transcript = f"{outcome.stdout}\n{outcome.stderr}"
     report["jlink"]["dpidr"] = facts.get("dpidr") or dpidr_in(transcript)
     report["jlink"].update(NOT_VERIFIED)
@@ -338,7 +356,7 @@ def _write(raw: _Raw, facts: dict[str, Any]) -> tuple[int, Any, list[str]]:
     report["jlink"].update(fc.CACHE_VERIFIED)
     message = f"{METHOD}[{entry_id}]: wrote {raw.summary}"
     compared, checked, start = f"; {COMPARED}", CHECK_THE_CHIP, ""
-    if ctx.readback:
+    if ctx.readback and not ctx.stopped_by:
         checked = ""
         failure = fc._flow_d_readback(
             plan, outcome, ctx, writes, report, guard, exe, entry_id=entry_id

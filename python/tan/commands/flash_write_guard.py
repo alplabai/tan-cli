@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
+from tan.commands import flash_stopped
 from tan.commands import flash_read_session as read_session
 from tan.core import flow_d_messages as messages
 from tan.core.dhcsr import HALT_LINES
@@ -28,7 +29,8 @@ from tan.core.jlink_output import parse_dp_read
 def _end(outcome: Any) -> SessionEnd:
     return session_end(
         outcome.stdout, outcome.stderr, outcome.returncode,
-        started=outcome.started, timed_out=outcome.timed_out)
+        started=outcome.started, timed_out=outcome.timed_out,
+        ended=getattr(outcome, "ended", None))
 
 
 def ended(outcome: Any, ctx: Any, entry_id: str, why: str = messages.STOP_JLINK) -> bool:
@@ -42,6 +44,8 @@ def ended(outcome: Any, ctx: Any, entry_id: str, why: str = messages.STOP_JLINK)
 
 def no_end(outcome: Any, session: str) -> str:
     """The reason in the JSON output for a session that is not known to have ended."""
+    if getattr(outcome, "look_error", None):
+        return messages.look_failed(outcome.look_error)
     if outcome.timed_out:
         return f"the {session} ran into tan's time limit"
     return f"J-Link's output of the {session} has no end"
@@ -85,7 +89,8 @@ def check_id(
 
     script, _expected = fc.flow_d_preflight_script(inputs, fc.FLOW_D_METHOD) or ("", "")
     outcome = read_session.once_more(
-        check, read_session.CHIP_ID, script, ctx, entry_id, report.setdefault("jlink", {}))
+        check, read_session.CHIP_ID, script, ctx, entry_id, report.setdefault("jlink", {}),
+        guard)
     refusal = refusals[-1]
     if outcome is None:  # not armed, or refused before J-Link started
         return refusal
@@ -210,10 +215,25 @@ def _whole_sector(path: str) -> bool:
 
 
 def judge_write(plan: FlashPlan, outcome: Any) -> Verdict:
-    return judge(
+    verdict = judge(
         plan.jlink_script or "", outcome.stdout, outcome.stderr, outcome.success,
         returncode=outcome.returncode, started=outcome.started, timed_out=outcome.timed_out,
-    )
+        ended=getattr(outcome, "ended", None))
+    flash_stopped.judged(outcome, verdict)
+    return verdict
+
+
+def _explain_unread(
+    outcome: Any, verdict: Verdict, ctx: Any, entry_id: str, block: dict[str, Any],
+) -> str:
+    """J-Link may still run, or tan was told to end: no session may start now."""
+    what = kept_in(block) or block.get("transcriptPath")
+    reason = no_end(outcome, "write") if verdict.may_run else messages.TOLD_TO_END
+    block["failedWrite"] = {"state": "not-read", "reset": verdict.reset, "reason": reason}
+    if not verdict.may_run:
+        return messages.write_failed_unread(what)
+    ctx.stopped_by.append((entry_id, messages.STOP_JLINK))
+    return messages.still_writing(what)
 
 
 def explain_failure(
@@ -233,11 +253,8 @@ def explain_failure(
         verdict.facts["reason"] = verdict.problem
     if verdict.facts["written"] == "nothing":
         return _explain_nothing(words, outcome, verdict, ctx, entry_id, block)
-    if verdict.may_run:
-        ctx.stopped_by.append((entry_id, messages.STOP_JLINK))
-        block["failedWrite"] = {
-            "state": "not-read", "reset": verdict.reset, "reason": no_end(outcome, "write")}
-        return messages.still_writing(what)
+    if verdict.may_run or (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by:
+        return _explain_unread(outcome, verdict, ctx, entry_id, block)
     scratch: dict[str, Any] = {}
     try:
         failure = read(scratch) if read is not None else fc._flow_d_readback(
@@ -256,6 +273,7 @@ def explain_failure(
     }
     block["failedWrite"] = failed
     if failure is None:
+        flash_stopped.write_is_there()
         return _explain_match(words, verdict, ctx, entry_id, bool(readback.get("beside")))
     may_run = bool(ctx.stopped_by)
     ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))
@@ -270,12 +288,16 @@ def explain_failure(
 
 def doubt(code: str, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
     """A check after a write that J-Link calls good failed with `code`. If it read other data, also
-    without a proven halt, the write is not proven to be good and no further entry starts."""
+    without a proven halt, the write is not proven to be good. No further entry starts, also when
+    the board could not be read."""
     halted = (block.get("freshReadback") or block).get("haltedRead", {})
     if code == "flash.readback-mismatch" or halted.get("unconfirmed"):
         ctx.stopped_by.insert(0, (entry_id, messages.STOP_NO_HALT if halted.get("haltFailed") else (
             messages.STOP_INCOMPLETE)))
         block.update(NOT_VERIFIED)
+        flash_stopped.board_differs()
+    elif not ctx.stopped_by:
+        ctx.stopped_by.append((entry_id, messages.STOP_UNREAD))
 
 
 def _explain_match(
@@ -301,7 +323,10 @@ def _explain_nothing(
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         return messages.halt_refused(words, log, earlier=_earlier_open(block))
     if verdict.old_data_changed:
-        return messages.old_data_changed(log, "oldDataRetry" in block)
+        verdict.facts["written"] = "unknown"  # only J-Link says that it stopped before that
+        told_to_end = (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by
+        ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))  # no later boot step
+        return messages.old_data_changed(log, "oldDataRetry" in block, told_to_end)
     if verdict.check_error is not None:
         return messages.old_data_unchecked(verdict.check_error, log)
     return messages.nothing_written(words, log)

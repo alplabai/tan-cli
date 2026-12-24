@@ -101,7 +101,11 @@ def test_usb_path_with_unique_serial_overrides_flash_args_verifies_and_echoes(
     # the resolved USB path is exported to every one of them.
     # Three more, for the halt check, the boot check and the compare (tan-cli#1712).
     assert jl.listings == 5
-    assert all(env == {"TAN_PROBE_USB_PATH": "3-4.3"} for env in jl.envs)
+    assert all(env["TAN_PROBE_USB_PATH"] == "3-4.3" for env in jl.envs)
+    # Every session but the listings and the write, which has its own way, has a marker of its own
+    # (tan-cli#1731).
+    markers = [env["TAN_JLINK_RUN_ID"] for env in jl.envs if "TAN_JLINK_RUN_ID" in env]
+    assert len(markers) == len({*markers}) == len(jl.writes) - 1
 
 
 def test_probe_serial_overrides_flash_args_serial(tmp_path, monkeypatch):

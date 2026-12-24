@@ -279,14 +279,28 @@ def test_the_second_failed_check_stops_the_run(tmp_path, monkeypatch):
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.kinds == ["read", "write"] * 2
     assert _codes(out) == ["flash.old-data-changed"]
-    assert "wrote nothing for this entry" in _message(out) and "two times" in _message(out)
+    assert "wrote nothing" not in _message(out) and "also when tan tried again" in _message(out)
+    assert "Keep the board switched on" in _message(out)
+    assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
     assert "tan flash --ram" in _message(out) and "Stop Linux" in _message(out)
     assert "incomplete program" not in _message(out)
     board = Board()
     board.poke(ATOC_SECTOR + 0x10, b"\x83")
     assert fake.board.read(ATOC_SECTOR, SECTOR) == board.read(ATOC_SECTOR, SECTOR)
-    # Nothing was written, so no record has data that the board does not have.
-    assert [(r.state, r.jlink_may_run) for r in _records()] == [("done", False)] * 2
+    # That nothing was written is only what J-Link says, so the last record stays.
+    assert [(r.state, r.jlink_may_run) for r in _records()] == [("done", False), ("open", False)]
+
+
+def test_after_the_second_failed_check_no_other_entry_starts(tmp_path, monkeypatch):
+    """Whether J-Link wrote is not known, and the boot step of the next entry resets the board."""
+    _two_slices(monkeypatch)
+    fake = JLink(monkeypatch, before=lambda n, _s, board: n in (1, 3) and board.poke(
+        0x80301000, bytes([0x80 + n])))
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 1 and fake.kinds == ["read", "write"] * 2
+    assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
+    assert out[1]["entries"][1]["status"] == "skipped"
+    assert "the board may hold an incomplete program after m55_he" in _message(out, 1)
 
 
 def test_a_sector_that_cannot_be_read_completely_is_never_guessed(tmp_path, monkeypatch):
