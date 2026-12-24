@@ -81,10 +81,10 @@ def test_after_a_ctrl_c_there_is_no_second_write_session(tmp_path, monkeypatch):
     assert out[0] == 1 and fake.kinds == ["read", "write"]
     assert "flash.old-data-changed" in [i.code for i in out[2]]
     said = out[1]["entries"][0]["message"]
-    assert ("between tan's read and the write, so J-Link stopped before the write, as far as its "
-            "output shows. tan did not read the board again to check that, because you pressed "
-            "Ctrl-C. Keep the board switched on") in said and "wrote nothing" not in said
-    assert "two times" not in said and out[1]["entries"][0]["jlink"].get("oldDataRetry") is None
+    assert ("The data beside the new program changed before the write, and tan did not read the board "
+            "again, because you pressed Ctrl-C. Keep the board switched on") in said
+    assert "wrote nothing" not in said
+    assert "tried again" not in said and out[1]["entries"][0]["jlink"].get("oldDataRetry") is None
 
 
 def test_the_second_ctrl_c_ends_the_run_and_says_what_to_do(tmp_path, monkeypatch, capsys):
@@ -188,7 +188,7 @@ def test_after_sigterm_the_old_data_is_not_written_again(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, before=before)
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.kinds == ["read", "write"]
-    assert "tan did not read the board again to check that, because tan was told to end." in out[1]["entries"][0]["message"]
+    assert "tan did not read the board again, because tan was told to end." in out[1]["entries"][0]["message"]
 
 
 @pytest.mark.parametrize("json_mode, code", [(True, 1), (False, 128 + signal.SIGTERM)])
@@ -397,7 +397,7 @@ def test_only_the_second_read_shows_that_nothing_was_written(
         assert out[0] == 0 and seen[1] == (State.MAY_WRITE, State.NOTHING)
 
 
-def test_two_failed_checks_of_the_old_data_wrote_nothing(tmp_path, monkeypatch):
+def test_two_failed_checks_of_the_old_data_do_not_say_that_nothing_was_written(tmp_path, monkeypatch):
     values = iter(range(0x80, 0x90))
 
     def before(_n, script, board):
@@ -407,4 +407,4 @@ def test_two_failed_checks_of_the_old_data_wrote_nothing(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, before=before)
     monkeypatch.setattr(flash_stopped, "_write", Write(State.NOTHING))
     assert _flash(tmp_path, monkeypatch)[0] == 1 and fake.kinds.count("write") == 2
-    assert flash_stopped._write.state is State.NOTHING
+    assert flash_stopped._write.state is State.NOT_GOOD

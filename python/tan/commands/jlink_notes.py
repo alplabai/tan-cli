@@ -37,7 +37,7 @@ from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
 from tan.core.atomic_write import atomic_write_bytes
 from tan.core.jlink_crash import crashed
-from tan.core.jlink_ending import session_end
+from tan.core.jlink_ending import ended_cleanly, session_end
 from tan.core.jlink_probe import canon_serial
 
 _FOLDER = "jlink-notes"
@@ -205,23 +205,21 @@ def noted(
                            direct=jlink_exe is not None and is_jlink_itself(jlink_exe))
             _write(note)
 
-    normal = stopped = False
+    normal = last_line = False
     try:
         with flash_captured_spawn.tells(started):
             outcome = start(marker)
         normal = not crashed(outcome.returncode) and session_end(
             outcome.stdout, outcome.stderr, outcome.returncode, started=outcome.started,
             timed_out=outcome.timed_out).ended
-        stopped = not outcome.timed_out
+        last_line = session_end(outcome.stdout, outcome.stderr, 0).ended
         return outcome
     finally:
         if normal:
             _remove(note.path)
         else:
-            # tan stops only the program that it started. J-Link can go on behind a script; on Linux
-            # its marker shows that.
-            seen = stopped or note.direct or sys.platform.startswith("linux")
-            _write(replace(note, ended=seen, at=time.time()))
+            # tan stops only the program that it started. Behind a script, J-Link can go on.
+            _write(replace(note, ended=note.direct or last_line, at=time.time()))
 
 
 # ── before the next one ─────────────────────────────────────────────────────
@@ -250,11 +248,18 @@ def _runs(note: Note, jlink_exe: str | None) -> tuple[Runs, list[str]]:
     return (Runs.UNKNOWN if listed is None else Runs.SOME if listed else Runs.NO), []
 
 
+def _is_jlink(name: str, note: Note) -> bool:
+    """`name`: from `pt.named`. J-Link itself, or the program that tan started for it. Any other one
+    only has the marker, for example an ssh connection that a wrapper opened and shares."""
+    pid, _, program = name.partition(" (")
+    return pid == f"PID {note.pid}" or program.rstrip(")") in jlink_running.NAMES
+
+
 def still_run(guard: Any, jlink_exe: str | None) -> str | None:
     """The refusal when a program of an earlier session still runs after a short wait."""
     notes, some = _of(probe_names(guard)), False
     for n in range(LEFT_POLLS + 1):
-        ours, programs, some = [], [], False
+        ours, programs, some, may_end = [], [], False, True
         for note in notes:
             runs, names = _runs(note, jlink_exe)
             if runs is Runs.YES:
@@ -262,6 +267,7 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
                 _write(replace(note, ended=False, at=time.time()))
                 ours.append(note)
                 programs += names
+                may_end = may_end and all(_is_jlink(name, note) for name in names)
             some = some or runs is Runs.SOME and note.refuses
         if not ours and not some:
             return None
@@ -272,7 +278,7 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
     if some:
         left = max(n.since for n in notes if n.refuses) + REFUSES_S - time.time()
         return messages.some_jlink_runs(math.ceil(max(left, 1.0) / 60))
-    return messages.earlier_runs(programs, all(n.reads for n in ours))
+    return messages.earlier_runs(programs, all(n.reads for n in ours), may_end)
 
 
 #: The notes that this tan has waited for and that must stay: `(run_id, at)`.
@@ -281,9 +287,9 @@ _waited: set[tuple[str, float]] = set()
 
 def rest(guard: Any, jlink_exe: str | None = None) -> bool:
     """After a J-Link without a clean end: wait until the probe stays on USB. `False`: it did not.
-    Without such a note there is no wait, and none for a J-Link that runs: `still_run` is for that."""
-    notes = [(n, runs) for n in _of(probe_names(guard))
-             if (runs := _runs(n, jlink_exe)[0]) is not Runs.YES]
+    Without such a note there is no wait. A program of that J-Link that still runs changes nothing: the
+    probe can restart all the same, and `still_run` is for the program."""
+    notes = [(n, _runs(n, jlink_exe)[0]) for n in _of(probe_names(guard))]
     count = [n for n, _ in notes if n.fresh and (n.run_id, n.at) not in _waited]
     if count:
         _say(messages.WAITS_FOR_PROBE)
@@ -292,9 +298,9 @@ def rest(guard: Any, jlink_exe: str | None = None) -> bool:
         if not jlink_runner.wait_until_stable(guard, since):
             return False
     for note, runs in notes:
-        if note.ended or runs is Runs.NO or not note.refuses:
+        if runs is not Runs.YES and (note.ended or runs is Runs.NO or not note.refuses):
             _remove(note.path)
-        else:  # its J-Link may still run
+        else:  # its J-Link, or a program of it, may still run
             _waited.add((note.run_id, note.at))
     return True
 
@@ -313,9 +319,9 @@ def after(out: Any, names: Names, script: str) -> str | None:
     `None` after a normal end. A healthy one costs no file and no time."""
     if not out.started:
         return None
+    silent = out.returncode == 0 and not out.stdout.strip() and not out.stderr.strip()
     if out.stopped and not (out.timed_out or out.killed or crashed(out.returncode)) and (
-            out.returncode in (0, 1)
-            or session_end(out.stdout, out.stderr, out.returncode).ended):
+            silent or ended_cleanly(out.stdout, out.stderr, out.returncode)):
         return None
     run_id = out.run_id or uuid.uuid4().hex
     left_early(names, out.stopped, not WRITES.search(script), run_id)

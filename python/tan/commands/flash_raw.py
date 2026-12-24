@@ -188,10 +188,13 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
         probe_echo = fc._probe_echo(selection, ctx)
         if selection is not None and selection.refusal_code is not None:
-            lines.append(f"  FAIL: {selection.refusal}")
+            from tan.commands.flash_old_records import with_open
+
+            refusal = with_open(selection.refusal or "", selection.serial, selection.usb_path)
+            lines.append(f"  FAIL: {refusal}")
             return (
                 1,
-                entry("failed", 1, selection.refusal or "", probe_refusal=selection.refusal_code),
+                entry("failed", 1, refusal, probe_refusal=selection.refusal_code),
                 lines,
             )
         guard = None
@@ -258,13 +261,6 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
             "ALP_FLASH_REQUIRE_DPIDR=1 is set and flash_args.expect_dpidr / jlink_device are "
             "not both set -- refusing to write with no wrong-board guard", CODE_INVALID,
         )
-    if guard is not None:
-        refusal = fc._probe_guard_refusal(
-            guard, fc._jlink_program(ctx.venv_bin, exe), None, ctx.workspace
-        )
-        if refusal is not None:
-            return fail(refusal, None, probe_refusal=guard.tripped_code)
-        guard.fresh = True
     inputs = FlashInputs(
         artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
         dry_run=False, force_confirm=ctx.force_confirm)
@@ -322,7 +318,7 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
             sectors.save_mark(
                 [(Region("raw", s.address, s.size), Path(s.path).read_bytes()) for s in copies])
         except sector_guard.Refused as err:
-            return raw.fail(str(err), err.code or CODE_FAILED)
+            return refused(str(err), err.code or CODE_FAILED)
         except RawError as err:
             return raw.fail(str(err), CODE_INVALID)
         except OSError as err:

@@ -262,7 +262,8 @@ One write has these steps:
 3. **Check:** the write session first compares them with the board (`verifybin`). This is a new
    J-Link process, because after a `savebin` J-Link would only check its own copy. If the data has
    changed, nothing is written; tan reads it again and tries once more
-   (`jlink.oldDataRetry`). The second time the run stops: `flash.old-data-changed`. It also stops
+   (`jlink.oldDataRetry`). The second time the run stops: `flash.old-data-changed`. Only J-Link says
+   then that nothing was written, so the copy of the old data stays open. The run also stops
    when the second read finds 0xFF where data was: J-Link may have started a write that its output
    does not show. If the check fails for another reason, the message has J-Link's own words.
 4. **Write:** whole sectors, which are the old data with the image on top. J-Link must confirm
@@ -527,7 +528,14 @@ When tan ended before J-Link, keep the board and the probe connected and switche
 `tan flash` with this probe stops with `flash.jlink-still-running` until J-Link has ended. Then it
 checks the board as after every interrupted flash, and `jlink.earlierWrites` names the transcript of
 the write that no tan waited for. If only a program that J-Link started still runs, the message says
-so and names it: the write is over then, and you may end that program.
+so and names it: the write is over then, and you may end that program if no other work needs it.
+
+**A second `tan flash` during a write** starts no J-Link at all, not even to list the probes. While the
+first tan waits, the second one stops with `flash.probe-busy`, and with `flash.jlink-still-running` when
+the first one has gone. You can flash another board at the same time when tan knows that it has another
+probe: by its serial number, or, with the same serial number, when Linux shows both probes on USB. On
+Windows and macOS tan does not see the USB devices, so give `--probe-serial` to both commands. Without
+it tan stops, because it cannot know which probe it would get.
 
 **A J-Link that hangs** is never ended by tan. When its output does not change for 10 minutes, you can
 only end it yourself. The board may hold an incomplete program after that: keep it switched on and run
@@ -544,16 +552,20 @@ text on stderr; Ctrl-C gives both.
 `tan reset`, `tan doctor` and `tan flash --ram`. So tan notes such an end in
 `~/.local/state/tan/jlink-notes/` (Windows: `%LOCALAPPDATA%\tan\jlink-notes\`), and the next
 `tan flash` first waits until the probe has come back and stayed on USB for 3 s, or has not left it for
-6 s after the stop, at most 10 s. Where tan cannot see the USB devices, it waits 6 s. A stop that is
+10 s after the stop, at most 16 s. Where tan cannot see the USB devices, it waits 10 s. Only sessions
+that read were measured, 9 stops; so 10 s has a margin. A stop that is
 more than 3 minutes old does not count. When tan was killed and nobody saw the end of its J-Link, the
 next flash waits one time, however long ago that was. When the probe does not come back, nothing is
 written.
 
 **A J-Link that only reads** goes on when tan is killed. The next `tan flash` with this probe waits up
-to 10 s for its end, and then stops with `flash.jlink-still-running`. On Linux, and elsewhere when tan
-started J-Link itself, the message names the program, and you may end it. If tan cannot tell whether a
-J-Link on this PC is that one, it says so: do not end it, because it may be writing to another board.
-16 minutes after the start of the earlier session, such a J-Link does not stop a flash any more.
+to 10 s for its end, and then stops with `flash.jlink-still-running`. So does a flash whose own J-Link
+crashed and left a program behind. On Linux, and elsewhere when tan started J-Link itself, the message
+names the program. You may end it when it is J-Link or the program that tan started. Another one, for
+example an ssh connection that a wrapper shares, is only named: other work can need it. If tan cannot
+tell whether a J-Link on this PC is that one, it says so: do not end it, because it may be writing to
+another board. 16 minutes after the start of the earlier session, such a J-Link does not stop a flash
+any more.
 
 **A script that starts J-Link** and does not print `TAN_JLINK_STARTS=<n>` leaves tan without a proof when
 no tan saw how the write ended: after SIGKILL, and also after a second Ctrl-C. Then the next flash asks
@@ -566,6 +578,9 @@ has looked and given `--old-data`. Let the script print the number.
   after its tan was killed. tan waits for the probe and goes on: it could never find out here that this
   J-Link has ended, so a refusal would last for ever. If somebody stops that J-Link later, during a
   write, the probe can restart and cut the write off.
+- After those 16 minutes, a reading J-Link that hangs can still run. This is possible on Windows and macOS
+  behind a script, or when tan was killed right after the start of J-Link. If somebody stops it later,
+  during a write, the probe can restart and cut the write off.
 - When the folder of the notes cannot be written, tan says so one time and goes on. Then wait 10 seconds
   before you flash after a Ctrl-C or a crash of J-Link.
 - When one of the other commands is itself killed with SIGKILL, it leaves no note.
@@ -1880,8 +1895,9 @@ the result. The other ways of `tan flash` still have their own and move over lat
 * Stopping J-Link while it reads memory can restart the probe and reboot the board: in 3 of 4 trials
   the probe left USB for 1 to 2 s, and the slowest one could be used again after 5.5 s. SIGTERM was
   no better than SIGKILL. So after tan has stopped a J-Link, it starts the next one only when the
-  probe has been on USB for 3 s without a break. After 10 s it goes on, or reports the probe as lost.
-  Where tan cannot see the probe on USB it waits 6 s. The message says that the board may have been
+  probe has come back and been on USB for 3 s without a break, or has not left it for 10 s. After 16 s
+  it goes on, or reports the probe as lost.
+  Where tan cannot see the probe on USB it waits 10 s. The message says that the board may have been
   reset.
 * An `identify` session (the probe list or the chip's ID) has 75 s in all, also when it works. The start of
   a wrapper and the start of J-Link together must stay below that. Such a session took at most 3.6 s in

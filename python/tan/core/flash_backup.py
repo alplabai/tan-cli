@@ -535,8 +535,7 @@ def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterato
     `False` when another tan holds it. Give everything that is known about the probe: a run that
     knows only the serial and one that knows both do not exclude each other. All runs that know
     neither, as is usual on Windows and macOS, share one lock."""
-    key = [canon_serial(serial or ""), (usb_path or "").strip()]
-    path = store / _LOCKS / f"{_sha256(json.dumps(key).encode('ascii'))[:32]}.lock"
+    path = _lock_path(store, serial, usb_path)
     try:
         _make_private_dirs(path.parent)
         lock = exclusive_lock(path)
@@ -547,6 +546,27 @@ def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterato
         yield held
     finally:
         lock.__exit__(None, None, None)
+
+
+def other_run_can_be_it(store: Path, serial: str | None, usb_path: str | None) -> bool:
+    """Another tan works now, and this run or that one does not know its probe, so both can mean the
+    same one. Ask with the own lock held: of two runs that start together, one or both see it."""
+    own = _lock_path(store, serial, usb_path)
+    unnamed = _lock_path(store, None, None)
+    for path in sorted(own.parent.glob("*.lock")) if own == unnamed else [unnamed]:
+        if path != own and path.exists():
+            try:
+                with exclusive_lock(path) as free:
+                    if not free:
+                        return True
+            except OSError as err:
+                raise StoreError(f"cannot open the probe lock {path}: {err}") from err
+    return False
+
+
+def _lock_path(store: Path, serial: str | None, usb_path: str | None) -> Path:
+    key = [canon_serial(serial or ""), (usb_path or "").strip()]
+    return store / _LOCKS / f"{_sha256(json.dumps(key).encode('ascii'))[:32]}.lock"
 
 
 # ── files ───────────────────────────────────────────────────────────────────

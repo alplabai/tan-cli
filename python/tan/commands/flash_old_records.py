@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """What earlier MRAM writes left in the backup store, seen from one new write (tan-cli#1712).
 
-1. `check`, under the lock of the probe and before any J-Link touches the board: a J-Link of an
+1. `check`, under the lock of the probe and before the first J-Link, also a listing: a J-Link of an
    earlier flash may still write. The session folder in its record shows whether it runs. Without a clear answer
    from there, any J-Link on this PC stops the new flash. When tan cannot see it, because it ran
    behind a wrapper or the programs cannot be listed, only the user can know. A write that has
@@ -17,7 +17,8 @@ serial number or another chip ID is never used."""
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Mapping, Sequence
+import os
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -102,20 +103,35 @@ def _script(records: Sequence[backup.Record]) -> str | None:
     return None
 
 
+def with_open(message: str, serial: str | None, usb_path: str | None) -> str:
+    """The message when tan cannot open the probe. An earlier flash of this board can have left an
+    incomplete program there, and tan could not look at it."""
+    with contextlib.suppress(backup.StoreError, OSError):
+        records, _damaged = backup.read_store(backup.default_store(os.environ))
+        for record in reversed(records):
+            if (record.state == backup.OPEN and not record.write_good
+                    and _can_be(record, probe_key(serial, usb_path))):
+                return message + messages.earlier_open(str(record.path))
+    return message
+
+
 class OldRecords:
     """`block`: `report["jlink"]` of the entry. `serial`, `usb_path`: the probe of this run."""
 
     def __init__(
         self, ctx: Any, entry_id: str, store: Path, serial: str | None, usb_path: str | None,
         jlink_exe: str | None, block: dict[str, Any],
+        attached: Collection[tuple[str, str]] = (), said: Mapping[Path, str] | None = None,
     ) -> None:
         self.ctx, self.entry_id, self.store = ctx, entry_id, store
         self.probe, self.ours = (serial or "", usb_path or ""), probe_key(serial, usb_path)
         self.jlink_exe, self.block = jlink_exe, block
         self.open: list[backup.Record] = []
+        #: The probes on USB, each with its path and serial number, when tan can see them.
+        self.attached = attached
         #: What the user said about each record: to the question about J-Link, and in total.
-        self.first_said: dict[Path, str] = {}
-        self.said: dict[Path, str] = {}
+        self.first_said: dict[Path, str] = dict(said or {})
+        self.said: dict[Path, str] = dict(self.first_said)
         #: The partly covered sectors, as the board had them before the write.
         self.read: Mapping[int, bytes] = {}
         #: The same sectors with the lost data in them, when this run puts it back.
@@ -129,7 +145,7 @@ class OldRecords:
         if damaged:
             raise Refused(DAMAGED, messages.backup_damaged(str(damaged[0].path), damaged[0].reason))
         flash_detached.delete_ended(self.store, [r.session for r in records])
-        mine = [r for r in records if _can_be(r, self.ours)]
+        mine = [r for r in records if _can_be(r, self.ours) and not self._writes_to_another(r)]
         marked = [r for r in mine if r.jlink_may_run]
         cleared = {}
         if marked:
@@ -138,6 +154,16 @@ class OldRecords:
         self.open = [
             r for r in (cleared.get(r.path, r) for r in mine) if r.state == backup.OPEN]
         self.show()
+
+    def _writes_to_another(self, record: backup.Record) -> bool:
+        """Two probes can have the same serial number. While its J-Link runs, the probe of `record`
+        stays where it is; so when both are on USB now, it is not the one of this run."""
+        probe = _key(record)
+        return (probe[0] == self.ours[0] and "" not in (probe[1], self.ours[1])
+                and probe[1] != self.ours[1]
+                and {(path, serial) for serial, path in (probe, self.ours)} <= {*self.attached}
+                and bool(record.session)
+                and jlink_detached.session_runs(record.session) is jlink_detached.Runs.YES)
 
     def _adopt(self) -> None:
         """Give interrupted records their real name. The lock of their probe shows that no other
@@ -184,14 +210,14 @@ class OldRecords:
                 str(runs[0].path), *jlink_detached.left_by(runs[0].session)))
         self._ask_about([
             r for r in marked if sessions.get(r.path) is not jlink_detached.Runs.NO
-            and not (r.write_ended and r.session is None)], ended)
+            and not (r.write_ended and r.session is None) and r.path not in self.first_said], ended)
         cleared = {}
         for record in (r for r in marked if _key(r) in ended):
-            # Before the mark goes: tan can be stopped in between. The names are those of this run:
-            # the same probe can have another USB path now.
+            # Before the mark goes: tan can be stopped in between. Without a USB path: the probe can
+            # have another one now, and another probe can have the same serial number.
             if not record.write_ended and not (
                     record.session and jlink_detached.ended_well(record.session)):
-                jlink_notes.left_early(self.probe)
+                jlink_notes.left_early((self.probe[0], None))
             cleared[record.path] = backup.set_jlink_may_run(record, False)
             if sessions.get(record.path) is jlink_detached.Runs.NO:
                 self._keep_output(record)
@@ -216,7 +242,7 @@ class OldRecords:
         unknown = marked if seen is None else [
             r for r in marked if r.wrapper is not False or r.session]
         if unknown:
-            self.first_said = dict.fromkeys((r.path for r in unknown), self._ask(
+            self.first_said |= dict.fromkeys((r.path for r in unknown), self._ask(
                 questions.about_jlink(
                     _saved(unknown), any(_has_data(r) for r in unknown), self.probe, seen is False,
                     any(_key(r) not in ended for r in unknown), _script(unknown)),

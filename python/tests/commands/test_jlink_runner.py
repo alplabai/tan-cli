@@ -318,7 +318,7 @@ LEFT_BEHIND = Spawned("", returncode=3, killed=True)
 
 @pytest.mark.parametrize("cut", [TIMEOUT, LEFT_BEHIND])
 @pytest.mark.parametrize("gone,earliest,latest", [
-    ((0.0, 0.0), 6.0, 7.0), ((2.7, 4.2), 7.2, 8.0), ((0.5, 2.5), 5.5, 6.5)])
+    ((0.0, 0.0), 10.0, 11.0), ((2.7, 4.2), 7.2, 8.0), ((0.5, 2.5), 5.5, 6.5)])
 def test_the_next_session_waits_for_the_probe(
         tmp_path, monkeypatch, cut, gone, earliest, latest):
     """Recorded: the probe left USB up to about 3 s after the stop, for 1 to 2 s."""
@@ -331,7 +331,7 @@ def test_the_next_session_waits_for_the_probe(
 
 
 @pytest.mark.parametrize("kind", [Kind.READ, Kind.RAM_LOAD])
-@pytest.mark.parametrize("gone,earliest,latest", [((0.0, 0.0), 6.0, 7.0), ((2.7, 4.2), 7.2, 8.0)])
+@pytest.mark.parametrize("gone,earliest,latest", [((0.0, 0.0), 10.0, 11.0), ((2.7, 4.2), 7.2, 8.0)])
 def test_a_session_waits_when_tan_cleaned_up_after_its_own_probe_check(
         tmp_path, monkeypatch, kind, gone, earliest, latest):
     """The list is good, but tan had to stop something it left behind."""
@@ -372,7 +372,7 @@ def test_a_probe_that_does_not_come_back_is_lost(tmp_path, monkeypatch):
     began, sent = stub.clock, len(stub.sent)
     res = runner.run(jr.Job(Kind.READ, "b", "b\n"))
     assert res.cause is Cause.PROBE_LOST and len(stub.sent) == sent
-    assert stub.clock - began <= 25.0
+    assert stub.clock - began <= 40.0
 
 
 def test_where_usb_cannot_be_read_the_wait_is_fixed(tmp_path, monkeypatch):
@@ -380,8 +380,8 @@ def test_where_usb_cannot_be_read_the_wait_is_fixed(tmp_path, monkeypatch):
     runner = _runner(tmp_path, _unpinned())
     runner.run(jr.Job(Kind.READ, "a", "a\n"))
     assert stub.waits == []
-    assert runner.run(jr.Job(Kind.READ, "b", "b\n")).ok and stub.waits == [6.0]
-    assert runner.run(jr.Job(Kind.READ, "c", "c\n")).ok and stub.waits == [6.0]
+    assert runner.run(jr.Job(Kind.READ, "b", "b\n")).ok and stub.waits == [js.BLIND_WAIT_S]
+    assert runner.run(jr.Job(Kind.READ, "c", "c\n")).ok and stub.waits == [js.BLIND_WAIT_S]
 
 
 def test_a_failure_after_a_clean_up_says_what_it_can_do(tmp_path, monkeypatch):

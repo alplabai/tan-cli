@@ -92,10 +92,10 @@ def test_the_note_is_there_while_the_session_runs():
 
 
 @pytest.mark.parametrize("platform, direct, ended", [
-    ("linux", False, True), ("darwin", True, True), ("darwin", False, False)])
+    ("linux", True, True), ("linux", False, False), ("darwin", True, True), ("darwin", False, False)])
 @pytest.mark.parametrize("how", ["ctrl-c", "time limit"])
 def test_a_stop_leaves_its_time(waits, monkeypatch, platform, direct, ended, how):
-    """Behind a script, tan stops only the script. Only on Linux it sees what is left of it."""
+    """Behind a script, tan stops only the script, so J-Link can still run."""
     def start(_marker):
         notes.flash_captured_spawn._started(5)
         monkeypatch.setattr(notes.time, "time", lambda: 5000.0)
@@ -200,7 +200,7 @@ def _left_open(serial="1", script=READS, **values):
 
 @sees_all
 @pytest.mark.parametrize("script, says", [
-    (READS, "It only reads, so you may end it yourself"),
+    (READS, "It may still use the probe."),
     (WRITES_TOO, "It may be writing, so do not end it.")])
 def test_a_j_link_that_still_runs_is_found_by_its_marker(script, says):
     _left_open(script=script)
@@ -224,7 +224,7 @@ def test_tan_waits_a_moment_for_its_end(monkeypatch, capsys):
     left = [[4], [4], []]
     monkeypatch.setattr(pt, "marked_pids", lambda _run: left.pop(0))
     assert notes.still_run(_guard(), None) is None and left == []
-    assert capsys.readouterr().err.count("The J-Link of an earlier tan still runs: PID 4") == 1
+    assert capsys.readouterr().err.count("The J-Link of an earlier session still runs: PID 4") == 1
 
 
 @pytest.fixture
@@ -249,7 +249,7 @@ def test_without_markers_the_list_of_programs_decides(no_markers, ended, listed,
     assert (text is not None) is refused
     if refused:  # it can be the write of another board
         assert "only reads" not in text and "you may end" not in text
-        assert "It may be writing to a board, also to another one, so do not end it." in text
+        assert "Do not end it, because it may be writing to a board" in text
 
 
 @pytest.mark.parametrize("age, refused", [
@@ -263,7 +263,7 @@ def test_a_j_link_without_a_tie_refuses_only_for_a_while(no_markers, waits, age,
     text = notes.still_run(_guard(), None)
     assert (text is not None) is refused
     if refused:
-        minutes = int(text.partition("after ")[2].split()[0])
+        minutes = int(text.partition("or in ")[2].split()[0])
         assert minutes == -(-(notes.REFUSES_S - age) // 60) or age == 0 and minutes == 16
     assert notes.rest(_guard()) and waits == [0.0]
     assert bool(_files()) is refused  # that J-Link may be the one of the note
@@ -271,9 +271,9 @@ def test_a_j_link_without_a_tie_refuses_only_for_a_while(no_markers, waits, age,
 
 
 @pytest.mark.parametrize("pid, start, direct, refused", [
-    (5, "monday", False, "It only reads, so you may end it yourself"),
+    (5, "monday", False, "It only reads, so wait for its end or end it yourself"),
     (5, "sunday", True, None), (6, "monday", True, None),  # it has ended
-    (6, "monday", False, "do not end it")])  # only the wrapper has
+    (6, "monday", False, "Do not end it")])  # only the wrapper has
 def test_the_number_and_the_start_time_tie_a_program(no_markers, pid, start, direct, refused):
     no_markers[0] = True
     old = time.time() - 30
@@ -371,3 +371,31 @@ def test_the_rest_of_a_stopped_write_goes_later(waits):
     old.touch(), new.touch()
     os.utime(old, (1000.0, 1000.0))
     assert notes.rest(_guard()) and [p.name for p in folder.iterdir()] == ["new.tan-tmp"]
+
+
+@pytest.mark.parametrize("name, pid, may", [
+    ("PID 7 (JLinkExe)", 5, True), ("PID 5 (bash)", 5, True), ("PID 7 (ssh)", 5, False),
+    ("PID 7", 5, False), ("PID 55 (ssh)", 5, False)])
+def test_only_j_link_and_the_program_that_tan_started_may_be_ended(monkeypatch, name, pid, may):
+    """A shared ssh connection of a wrapper has the marker too, and other work can use it."""
+    _left_open(pid=pid, start="monday")
+    monkeypatch.setattr(notes, "_runs", lambda *_a: (notes.Runs.YES, [name]))
+    text = notes.still_run(_guard(), None)
+    assert name in text and ("end it yourself" in text) is may
+
+
+@pytest.mark.parametrize("direct, stdout, ended", [
+    (False, "J-Link>connect\n", False), (True, "J-Link>connect\n", True), (False, GOOD, True)])
+def test_a_script_that_ends_without_the_last_line_proves_no_end(
+        waits, monkeypatch, direct, stdout, ended):
+    """An ssh connection that broke: J-Link can go on at the other end."""
+    monkeypatch.setattr(notes.jlink_program, "started_at", lambda _pid: "monday")
+    monkeypatch.setattr(notes, "is_jlink_itself", lambda _exe: direct)
+
+    def start(_marker):
+        notes.flash_captured_spawn._started(5)
+        return flash_cmd._Outcome(False, stdout, "", 137)
+
+    notes.noted(_guard(), READS, start, "x")
+    (note,) = notes._all()
+    assert note.ended is ended

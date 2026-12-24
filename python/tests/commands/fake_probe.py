@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A J-Link probe on USB with its own clock (tan-cli#1731). As measured, it leaves USB 3.0 s after a
-J-Link that was stopped or crashed, and comes back 1.2 s later. A session that starts in between, or
+"""A J-Link probe on USB with its own clock (tan-cli#1731). It leaves USB some time after a
+J-Link that was stopped or crashed, and comes back later (`TIMES`). A session that starts in between, or
 runs until then, would be cut off: `bad` has each of them."""
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ from tan.commands import flash_cmd, jlink_notes, jlink_runner
 from tan.core.jlink_probe import JLinkProbe
 
 LEAVES_S, AWAY_S = 3.0, 1.2
+#: When it leaves, and for how long. Measured: about 3 s, and back after 5.5 s at the latest; but only
+#: 9 stops were measured, and none during a write. So one is much later.
+TIMES = {"3.0": (LEAVES_S, AWAY_S), "3.1": (3.1, 1.2), "back at 5.5": (3.1, 2.4), "late": (8.5, 1.2)}
 SERIAL = "000999000001"
 
 
@@ -17,7 +20,8 @@ class Probe:
     #: The time that one session takes.
     SESSION_S = 0.5
 
-    def __init__(self, monkeypatch, *, visible=True) -> None:
+    def __init__(self, monkeypatch, *, visible=True, times=TIMES["3.0"]) -> None:
+        self.leaves, self.away = times
         self.now, self.visible = 1_700_000_000.0, visible
         self.stops: list[float] = []
         self.starts: list[tuple[str, float]] = []
@@ -33,7 +37,7 @@ class Probe:
         self.now += seconds
 
     def on_usb(self) -> list[JLinkProbe]:
-        away = any(LEAVES_S <= self.now - s < LEAVES_S + AWAY_S for s in self.stops)
+        away = any(self.leaves <= self.now - s < self.leaves + self.away for s in self.stops)
         return [] if away or not self.visible else [self.info]
 
     def stopped(self, seconds_ago: float = 0.0) -> None:
@@ -42,7 +46,7 @@ class Probe:
     def starts_one(self, what: str) -> None:
         self.starts.append((what, self.now))
         since = [self.now - s for s in self.stops]
-        if any(0 <= s < LEAVES_S + AWAY_S for s in since):
+        if any(0 <= s < self.leaves + self.away for s in since):
             self.bad.append((what, round(min(since), 2)))
         self.now += self.SESSION_S
 

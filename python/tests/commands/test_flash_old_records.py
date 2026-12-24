@@ -617,7 +617,7 @@ def test_a_record_that_another_tan_is_saving_stays_alone(tmp_path, monkeypatch):
     with backup.probe_lock(_store(), None, None) as held:
         assert held
         _fake, out = _rerun(tmp_path, monkeypatch, board)
-    assert out[0] == 0 and tmp.is_dir()
+    assert _codes(out) == ["flash.probe-busy"] and tmp.is_dir()  # it can be the same probe
 
 
 def test_the_record_of_another_probe_keeps_its_temporary_name(tmp_path, monkeypatch):

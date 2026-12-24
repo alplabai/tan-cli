@@ -2,7 +2,8 @@
 """`tan flash` with `fake_board_jlink.py`, as a program that a test can interrupt from outside
 (tan-cli#1731). Usage: flash_tan.py <folder> <write|raw> [json] [tty [shell]]
 With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper.
-With the file `usb`, tan sees a probe on USB."""
+With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
+and macOS."""
 import os
 import signal
 import subprocess
@@ -54,6 +55,8 @@ STOPS, AWAY_S = root / "stops", (3.0, 4.2)  # as `fake_probe`
 
 def on_usb():
     """With the file `usb`: one probe, which is away for a moment after a stopped J-Link."""
+    if (root / "unlisted").exists():
+        return None
     if not (root / "usb").exists():
         return []
     stops = [float(s) for s in STOPS.read_text().split()] if STOPS.exists() else []

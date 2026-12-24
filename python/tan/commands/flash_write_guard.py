@@ -323,6 +323,7 @@ def _explain_nothing(
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         return messages.halt_refused(words, log, earlier=_earlier_open(block))
     if verdict.old_data_changed:
+        verdict.facts["written"] = "unknown"  # only J-Link says that it stopped before that
         return messages.old_data_changed(
             log, "oldDataRetry" in block, (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by)
     if verdict.check_error is not None:

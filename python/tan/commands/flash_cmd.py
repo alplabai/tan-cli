@@ -3319,11 +3319,14 @@ def _flash_entry_body(
                     on_time_limit=lambda: ctx.stopped_by.append((entry_id, STOP_JLINK)),
                 )
         if selection is not None and selection.refusal_code is not None:
+            from tan.commands.flash_old_records import with_open
+
+            refusal = with_open(selection.refusal or "", selection.serial, selection.usb_path)
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
-            lines.append(f"  FAIL: {selection.refusal}")
+            lines.append(f"  FAIL: {refusal}")
             return (
                 1,
-                entry(method, "failed", 1, selection.refusal or "",
+                entry(method, "failed", 1, refusal,
                       probe_refusal=selection.refusal_code),
                 lines,
             )
@@ -3397,21 +3400,12 @@ def _flash_entry_body(
                 # tan-cli#1312: the spawn-time probe verification runs here
                 # FIRST (and again before the preflight and the write) so a
                 # shared-serial refusal lands before the SETOOLS sign mutates
-                # anything either.
-                if probe_guard is not None:
-                    guard_refusal = _probe_guard_refusal(
-                        probe_guard, _jlink_program(ctx.venv_bin, jlink_exe), None, ctx.workspace
-                    )
-                    probe_guard.fresh = guard_refusal is None
-                    if guard_refusal is not None:
-                        lines.append(_entry_head(kind, entry_id, method, target.flash_method))
-                        lines.append(f"  FAIL: {guard_refusal}")
-                        return (
-                            1,
-                            entry(method, "failed", 1, guard_refusal,
-                                  probe_refusal=probe_guard.tripped_code),
-                            lines,
-                        )
+                # anything either. `open_guard` first looks for a write that
+                # still runs (tan-cli#1731).
+                from tan.commands import flash_sector_guard, flash_write_guard as write_guard
+
+                sector_guard = flash_sector_guard.open_guard(
+                    ctx, entry_id, probe_guard, jlink_exe, report, scratch_stack, 2 + len(extras))
                 # tan-cli#609: the strict switch's Flow D site. It has to be
                 # HERE, not at the shared one further down, for exactly the
                 # reason #512 hoisted the preflight to this point: the
@@ -3473,10 +3467,7 @@ def _flash_entry_body(
                     dry_run=ctx.dry_run,
                     force_confirm=ctx.force_confirm,
                 )
-                from tan.commands import flash_sector_guard, flash_write_guard as write_guard
-
-                sector_guard = flash_sector_guard.open_guard(
-                    ctx, entry_id, probe_guard, jlink_exe, report, scratch_stack, 2 + len(extras))
+                sector_guard.show_limits()
                 refusal = write_guard.check_id(
                     preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report,
                     FLOW_D_WORDING, head=f"{method}[{entry_id}]: ")
@@ -3532,7 +3523,9 @@ def _flash_entry_body(
             # (tan-cli#1322's `flash.device-config-missing`), else the generic one.
             return (
                 1,
-                entry(method, "failed", 1, msg, issue_code=getattr(err, "code", None)),
+                entry(method, "failed", 1, msg, issue_code=getattr(err, "code", None),
+                      probe_refusal=probe_guard.tripped_code
+                      if probe_guard is not None and probe_guard.tripped == msg else None),
                 lines,
             )
 

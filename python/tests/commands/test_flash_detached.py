@@ -114,14 +114,17 @@ class Flash(Write):
             self.state.glob("tan/flash-backups/2*/manifest.json"))]
 
     def refuses(self, waits: bool | None = None) -> None:
-        """J-Link is in the middle of the write, so another tan starts no J-Link. While the first
+        """J-Link is in the middle of the write, so another tan starts no J-Link, also not to list the
+        probes. While the first
         tan still waits, its lock says so."""
+        lists = self.lines("lists")
+        assert lists, "the first tan did not list the probes, so this would prove nothing"
         before = self.kinds()
         waits = self.tan.poll() is None if waits is None else waits
         said = "flash.probe-busy" if waits else "flash.jlink-still-running"
         code, envelope = self.again()
         assert code == 1 and _codes(envelope) == [said], envelope
-        assert self.kinds() == before
+        assert self.kinds() == before and self.lines("lists") == lists
 
     def ended(self) -> None:
         """The heart of each test: J-Link wrote all of it, was started once, and got no signal."""
@@ -156,12 +159,14 @@ class Flash(Write):
 
 
 def _codes(envelope: dict) -> list[str]:
-    return [i["code"] for i in envelope["issues"]]
+    """Without the warning that tan cannot see the USB devices."""
+    return [i["code"] for i in envelope["issues"] if i["code"] != "flash.probe-unverified"]
 
 
 @pytest.fixture
 def write(tmp_path):
     run = Flash(tmp_path)
+    (tmp_path / "usb").touch()
     yield run
     run.go()  # a J-Link that still waits comes to its end by itself
     if run.tan is not None and run.tan.poll() is None:
@@ -187,6 +192,25 @@ def test_a_write_without_a_disturbance(write, what):
     envelope = json.loads(write.said().splitlines()[-1])
     assert envelope["data"]["entries"][0]["jlink"]["session"]["end"] == "ended"
     assert [r["state"] for r in write.records()] == ["done"] and write.sessions == []
+
+
+@pytest.mark.parametrize("what", ["write", "raw"])
+def test_no_list_of_the_probes_during_a_write(write, what):
+    """Where tan cannot see the USB devices, it knows its probe only from J-Link's list, so there it
+    must stop before it knows which one it would use."""
+    if what == "raw" and os.name == "nt":
+        pytest.skip("--raw needs POSIX")
+    write.what = what
+    (write.folder / "usb").unlink()
+    (write.folder / "unlisted").touch()
+    write.start("json").half()
+    write.refuses()  # the first tan waits
+    write.tan.kill()
+    write.tan.wait(WAIT_S)
+    write.refuses()  # it has gone
+    write.go()
+    write.ended()
+    write.next_is_good()
 
 
 def test_text_mode_shows_the_output_while_j_link_writes(write):

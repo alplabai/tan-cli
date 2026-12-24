@@ -114,6 +114,8 @@ def test_a_signal_at_any_moment(tmp_path, n):
     (tmp_path / "go").write_text("0.4")  # so long the write stays in the middle
     if usb:
         (tmp_path / "usb").touch()
+    else:  # only the list of J-Link tells which probe it is
+        (tmp_path / "unlisted").touch()
     _start_as(tmp_path, start)
     flash.start(start_new_session=True)
     until(lambda: flash.lines("sessions") or flash.tan.poll() is not None, "the first J-Link")
@@ -131,7 +133,7 @@ def test_a_signal_at_any_moment(tmp_path, n):
     envelope, last = _next_flash(flash, how, start, case)
     order = _order(flash)
     assert _writes(order, last) == 1 and _nothing_beside_a_write(order), (case, order)
-    assert flash.lines("gap") == [], (case, order)
+    assert flash.lines("gap") == flash.lines("beside") == [], (case, order)
     assert not [line for line in flash.lines("signals") if line.startswith("write")], case
     flash.complete()
     assert not any(r["jlinkMayRun"] or "session" in r for r in flash.records()), (case, envelope)

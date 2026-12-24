@@ -2,9 +2,10 @@
 """A stand-in for J-Link with the simulated board of `fake_board` (tan-cli#1731). The MRAM is the
 file `mram`, so it stays between two starts. A session that writes waits in the middle, after its
 first image, until the test makes the file `go`, and then the seconds that this file has. It logs
-its sessions, the signals with the kind of the session, and its ends. `order` has the start and the end
+its sessions, the lists of the probes (`lists`), the signals with the kind of the session, and its ends. `order` has the start and the end
 of each session with the name of the tan that started it. After a session that was stopped, the probe
-is away for a moment (`stops`, `flash_tan.py`); `gap` has each session that starts before it is back.
+is away for a moment (`stops`, `flash_tan.py`); `gap` has each session that starts before it is back,
+and `beside` each list of the probes during a write.
 Usage: fake_board_jlink.py <folder> <J-Link options> <script>"""
 import os
 import pickle
@@ -69,6 +70,10 @@ def half_way(line):
 
 if "ShowEmuList" in script:
     looks_at_the_probe("list")
+    log("lists", RUN)
+    writes = (folder / "writes").read_text().split() if (folder / "writes").exists() else []
+    if writes[-1:] == ["start"]:
+        log("beside", RUN)
     print("J-Link[0]: Connection: USB, Serial number: 999000001, ProductName: J-Link\n"
           "Script processing completed.")
     sys.exit(0)

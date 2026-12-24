@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1731: no session of `tan flash` starts before the probe is back after a J-Link that did
-not end cleanly. `fake_probe.Probe` leaves USB 3.0 s after such an end, for 1.2 s, and has the list
+not end cleanly. `fake_probe.Probe` leaves USB some seconds after such an end, and has the list
 of the sessions that would have been cut off."""
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from tan.commands import jlink_runner as jr
 from tan.commands.jlink_process import Spawned
 from tan.core.jlink_binary import JlinkBinary
 from tan.core.jlink_session import Kind
-from tests.commands.fake_probe import AWAY_S, LEAVES_S, SERIAL, Probe
+from tests.commands.fake_probe import AWAY_S, LEAVES_S, SERIAL, TIMES, Probe
 from tests.commands.test_flash_old_records import _interrupted, _rerun
 from tests.commands.test_flash_sector_guard import JLink, _flash, _records
 from tests.commands.test_flash_write_session import WHOLE, _ran
@@ -25,10 +25,11 @@ MINE = {"probe_serial": SERIAL}
 CUT = "SEGGER J-Link Commander V9.99\nJ-Link>connect\n"
 
 
-@pytest.fixture(params=[True, False], ids=["usb", "blind"])
+@pytest.fixture(params=[(see, when) for see in ("usb", "blind") for when in TIMES], ids=" ".join)
 def probe(monkeypatch, request):
     monkeypatch.setattr(jlink_running, "running", lambda _exe=None: False)
-    return Probe(monkeypatch, visible=request.param)
+    see, when = request.param
+    return Probe(monkeypatch, visible=see == "usb", times=TIMES[when])
 
 
 @pytest.fixture
@@ -164,7 +165,8 @@ def _cut(kind=KeyboardInterrupt, **said):
 BAD = {
     "ctrl-c": _cut(), "sigterm": _cut(SystemExit), "time limit": Spawned(CUT, timed_out=True),
     "crash": Spawned(CUT, returncode=139), "left behind": Spawned(WHOLE, returncode=0, killed=True),
-    "lost wrapper": Spawned(CUT, returncode=255)}
+    "lost wrapper": Spawned(CUT, returncode=255),
+    "Task Manager": Spawned(CUT, returncode=1), "no last line": Spawned(CUT, returncode=0)}
 
 
 @pytest.mark.parametrize("end", BAD)
@@ -214,3 +216,51 @@ def test_a_command_that_waited_itself_leaves_nothing(tmp_path, monkeypatch, prob
     monkeypatch.setattr(jr, "spawn", lambda *_a, **_k: Spawned(WHOLE, returncode=0))
     assert runner.run(jr.Job(Kind.READ, "good", "connect\nexit\n")).ok
     assert _files() == []
+
+
+@pytest.fixture
+def stays(monkeypatch, probe):
+    """The first read session crashes, and a program that it started stays: `for_s[0]` seconds, or
+    for ever. As on Linux: the marker shows it."""
+    for_s, crash = [None], []
+
+    def marked(run_id):
+        if not crash or run_id != crash[0][0]:
+            return []
+        return [4] if for_s[0] is None or probe.now - crash[0][1] < for_s[0] else []
+
+    def after(_n, script, _board, _text):
+        if not crash:
+            (path,) = [p for p in _files() if not notes._read(p).ended]
+            crash.append((path.stem, probe.now))
+            probe.stopped()
+            fake.stop_at = None
+            return CUT
+        return None
+
+    monkeypatch.setattr(notes.sys, "platform", "linux")
+    monkeypatch.setattr(notes.pt, "marked_pids", marked)
+    monkeypatch.setattr(notes.pt, "named", lambda pids: [f"PID {p} (ssh)" for p in pids])
+    fake = JLink(monkeypatch, after=after)
+    real = fake.board.run
+    monkeypatch.setattr(fake.board, "run", lambda script, **k: (
+        real(script, **k) if crash else (real(script, **k)[0], 139)))
+    probe.watches(monkeypatch)
+    return fake, for_s
+
+
+def test_a_crash_with_a_program_that_stays(tmp_path, monkeypatch, probe, mine, stays):
+    """The probe restarts all the same, and that program can still use it: no write starts."""
+    fake, _for_s = stays
+    out = _flash(tmp_path, monkeypatch, probe_kwargs=mine)
+    assert out[0] == 1 and "flash.jlink-still-running" in [i.code for i in out[2]], out
+    said = out[1]["entries"][0]["message"]
+    assert "PID 4 (ssh)" in said and "end it yourself" not in said and "wrote nothing" in said
+    assert probe.bad == [] and "write" not in fake.kinds and len(_files()) == 1
+
+
+def test_a_crash_with_a_program_that_ends_a_little_later(tmp_path, monkeypatch, probe, mine, stays):
+    fake, for_s = stays
+    for_s[0] = 15.0
+    assert _flash(tmp_path, monkeypatch, probe_kwargs=mine)[0] == 0
+    assert probe.bad == [] and "write" in fake.kinds and _files() == []

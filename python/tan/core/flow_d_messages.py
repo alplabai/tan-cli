@@ -323,28 +323,30 @@ WAITS_FOR_PROBE = (
 
 def waits_for_earlier(programs: Sequence[str]) -> str:
     """`programs`: none when tan cannot tie the J-Link that runs to the earlier session."""
-    what = (f"The J-Link of an earlier tan still runs: {', '.join(programs)}." if programs else
+    what = (f"The J-Link of an earlier session still runs: {', '.join(programs)}." if programs else
             "A J-Link still runs on this PC, perhaps the one of an earlier tan.")
     return f"{what} tan waits a few seconds for its end."
 
 
-def earlier_runs(programs: Sequence[str], reads: bool) -> str:
-    """`programs`: of that very session. `reads`: it does not write the flash."""
-    end = (
-        " It only reads, so you may end it yourself if it does not end." if reads else
-        " It may be writing, so do not end it.")
-    return _nothing(f"The J-Link of an earlier tan still runs: {', '.join(programs)}") + (
-        f"{end} Then run the same command again.")
+def earlier_runs(programs: Sequence[str], reads: bool, may_end: bool = True) -> str:
+    """`programs`: of that very session. `reads`: it does not write the flash. `may_end`: they are
+    J-Link itself or what tan started, and not something else that J-Link's script left."""
+    who = "The J-Link of an earlier session" if may_end else (
+        "A program that was started with the J-Link of an earlier session")
+    return _nothing(f"{who} still runs: {', '.join(programs)}") + (
+        " It may be writing, so do not end it. Run the same command again when it has ended."
+        if not reads else
+        " It only reads, so wait for its end or end it yourself, then run the same command again."
+        if may_end else
+        " It may still use the probe. Run the same command again when it has ended.")
 
 
 def some_jlink_runs(minutes: int) -> str:
     """An earlier tan was killed, and a J-Link runs that can be the one of it, or any other."""
     return _nothing(
-        "An earlier tan was stopped while its J-Link worked, and a J-Link runs on this PC. tan "
-        "cannot tell whether it is that one") + (
-        " It may be writing to a board, also to another one, so do not end it. Wait until it has "
-        "ended, and run the same command again. If it belongs to other work, wait: after "
-        f"{minutes} minutes tan does not stop because of it any more.")
+        "A J-Link runs on this PC, and tan cannot tell whether an earlier tan started it") + (
+        " Do not end it, because it may be writing to a board: run the same command again when it "
+        f"has ended, or in {minutes} minutes.")
 
 
 def no_notes(folder: str, why: str) -> str:
@@ -541,6 +543,13 @@ def probe_busy(how: str = SAME_PROBE) -> str:
         " Wait until it has ended and run the same command again.")
 
 
+def earlier_open(folder: str) -> str:
+    """After a message that tan cannot open the probe."""
+    return (
+        f" An earlier flash with this probe did not end well ({folder}), so the board may hold an "
+        "incomplete program: keep it switched on.")
+
+
 def backup_damaged(folder: str, why: str) -> str:
     return _nothing(f"The flash backup in {folder} is damaged ({why})") + (
         " It may be the only copy of data from an interrupted flash. Keep the board switched on "
@@ -571,10 +580,12 @@ def session_runs(folder: str, programs: Sequence[str], log: str, over: bool) -> 
     provably ended."""
     who = f" ({', '.join(programs)})" if programs else ""
     if over:
+        end = "you may end that program" if programs and all("(JLink" in p for p in programs) else (
+            "you may end that program if no other work needs it")
         return _nothing(
             "J-Link has ended an earlier write, but a program that was started with J-Link still "
             f"runs{who} or has {log} open") + (
-            " The write is over, so you may end that program. Keep the board switched on, and run "
+            f" The write is over, so {end}. Keep the board switched on, and run "
             "the same command again.")
     return (
         f"{jlink_still_running(folder)} J-Link{who} writes its output to {log}. "
@@ -592,22 +603,20 @@ def old_data_changed(
     transcript: str | None, tried_again: bool, told_to_end: bool = False,
 ) -> str:
     """The check before the write failed two times, or one time and then the user pressed Ctrl-C, or
-    tan was `told_to_end`."""
+    tan was `told_to_end`. That nothing was written is only what J-Link says."""
+    changed = "The data beside the new program changed before the write"
     if not tried_again:
         why = TOLD_TO_END if told_to_end else "you pressed Ctrl-C"
         return (
-            "The data beside the new program did not stay the same between tan's read and the "
-            "write, so J-Link stopped before the write, as far as its output shows. tan did not "
-            f"read the board again to check that, because {why}. Keep the board switched on and "
-            "run the same command again.")
-    return _nothing(
-        "The data beside the new program did not stay the same between tan's read and the write, "
-        "two times") + (
-        " A program on the module is probably writing there: the one that is on the board now, "
-        "which runs between the J-Link sessions, or Linux on the Cortex-A32 cores. Stop Linux, or "
-        "stop the program on the board by starting a small program in RAM with `tan flash --ram`, "
-        "and then run the same command again at once. If it fails again, contact Alp Lab support "
-        f"with {transcript or 'the output of this run'}.")
+            f"{changed}, and tan did not read the board again, because {why}. Keep the board "
+            "switched on and run the same command again.")
+    return (
+        f"{changed}, also when tan tried again. Keep the board switched on. A program on the module "
+        "is probably writing there: the one that is on the board now, which runs between the J-Link "
+        "sessions, or Linux on the Cortex-A32 cores. Stop Linux, or stop the program on the board "
+        "by starting a small program in RAM with `tan flash --ram`, and then run the same command "
+        "again at once. If it fails again, contact Alp Lab support with "
+        f"{transcript or 'the output of this run'}.")
 
 
 def old_data_unchecked(error: str, transcript: str | None) -> str:

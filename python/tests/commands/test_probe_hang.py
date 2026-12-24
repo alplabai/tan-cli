@@ -66,7 +66,7 @@ def test_a_hang_after_the_serial_number_is_stopped_and_repeated_once(
     assert [(a["outcome"], a["returncode"]) for a in data["connection"]["attempts"]] == [
         ("ok", 0), (outcome, -1), ("ok", 0), ("ok", 0)]
     assert max(limits) == 5.0 and 60 < skipped[0] <= 75  # a look every 5 s, up to the time limit
-    # The pause, then the probe was watched until 6 s after the stop. A slow computer needs fewer looks.
+    # The pause, then the probe was watched until `SETTLED_S` after the stop. A slow PC needs fewer looks.
     assert waits[0] == js.RETRY_DELAY_S and {*waits[1:]} == {js.RECOVERY_POLL_S}
     assert js.STABLE_POLLS <= len(waits) - 1 <= js.SETTLED_S / js.RECOVERY_POLL_S
     with pytest.raises(ProcessLookupError):  # tan started it, so tan has collected it
