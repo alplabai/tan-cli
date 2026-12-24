@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from tan.core import dhcsr, ram_cache
 from tan.core.flow_d_report import SKIPPED_RESET
 from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
-from tan.core.jlink_output import commands, exec_error
+from tan.core.jlink_output import commands, exec_error, parse_mem32
 from tan.core.ram_run import (
     DHCSR_LINE,
     KEEP_HALTED,
@@ -18,7 +18,6 @@ from tan.core.ram_run import (
     XPSR_LINE,
     RamImage,
     _window,
-    parse_mem32,
     takeover_lines,
     trouble_markers,
 )

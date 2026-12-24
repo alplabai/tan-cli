@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from tan.core import ram_cache
-from tan.core.jlink_output import attached_core, parse_mem32
+from tan.core.jlink_output import attached_core, parse_dp_read
 
 #: Registered issue codes (`contract/issue-codes.json`).
 CODE_NOT_RAM_LINKED = "flash.ram-image-not-ram-linked"
@@ -590,28 +590,22 @@ def ap_verdict(attached: dict | None) -> str:
     return {HE_AP_ADDR: "he", HP_AP_ADDR: "hp"}.get(addr, "unidentified")
 
 
-# ── which core did the generic attach land on? (tan-cli#1354) ───────────────
+# ── which core did the attach land on? (tan-cli#1354, tan-cli#1749) ─────────
 #
-# J-Link's "Found Cortex-M55 r1p0" is the same line for the HE and the HP core, and a
-# generic `Cortex-M55` attach takes whichever M55 access port it finds. The DECISION
-# rests on the access port: the AP that reports `AP[n]: Core found`, whose APAddr is
-# 0x00300000 for the HE and 0x00200000 for the HP.
+# Only the access port tells the two M55s apart: the AP that reports `AP[n]: Core found` has the
+# APAddr 0x00300000 for the HE and 0x00200000 for the HP. The CPUID, the type of the port and
+# J-Link's "Found Cortex-M55 r1p0" are the same for both.
 #
-# CORROBORATION is a single read-only `mem32` pair: a core's LOCAL ITCM at 0x0 is its own
-# global window, HE 0x58000000 (alp-sdk metadata/socs/alif/ensemble/e8.json
-# `itcm_global_base` 1476395008 at line 106; docs/aen-bench-bringup.md:20 "loadAddress=
-# 0x50000000 = HP ITCM global, vs HE's 0x58000000"). The HP window 0x50000000 is NEVER
-# read, and this is MEASURED, not cautious. Bench round 8 (2026-10-07, evk-02, AEN803
-# 2026W36-0001, read-only A/B): A2 = `mem32 0x0` + `mem32 0x58000000` ONLY -> A3 `h` OK
-# (DHCSR 00130003). A4 = the full check INCLUDING `mem32 0x50000000` -> A5/A6 `h` FAILS
-# (`WARNING: CPU could not be halted`, DHCSR 00110003) and the core stays unhaltable until a
-# PIN reset (C0-C2 recovered it); the read itself returned words with no error, and the later
-# load only worked through the fallback chain ending in `SYSRESETREQ has confused core` ->
-# VECTRESET. The shipped script is exactly the A2 reads: the local ITCM 0x0 and the HE
-# window, nothing else.
+# Nothing of tan's own reads 0x50000000 to 0x5FFFFFFF, live or halted:
+# * A live read of the HE window 0x58000000 fails when the core restarts during it, and the access
+#   port stays stuck. The next connection failed 38 of 38 times (J-Link V9.74 and V10.16), and
+#   J-Link then reset the whole chip; without such a read 0 of 320 (E1M-AEN803, 2026-12-24).
+# * A read of the HP window 0x50000000 from the HE left the core unhaltable until a pin reset
+#   (bench round 8, 2026-10-07).
 
 HE_ALIAS = _ITCM_GLOBAL["M55_HE"]
-CORE_CHECK_WORDS = 4
+#: The CPUID of the Ensemble M55s, the HE and the HP (bench, tan-cli#1566).
+M55_CPUID = 0x411FD220
 
 #: Halt/reset trouble J-Link reports in a load transcript. The Flow D reset markers plus
 #: the ones a RAM-run's halt-then-loadbin hits first: a core that would not halt, a core
@@ -633,62 +627,44 @@ def trouble_markers(transcript: str) -> tuple[str, ...]:
 
 
 def core_check_script(pre: Sequence[str]) -> str:
-    """The read-only identification session: `connect` (no halt, no loadbin), then
-    `mem32` of the local ITCM and of the HE global alias ONLY. Addresses and the word
-    count are ints rendered with `0x%X`."""
-    reads = [f"mem32 0x{a:X}, 0x{CORE_CHECK_WORDS:X}" for a in (0x0, HE_ALIAS)]
-    return "\n".join([*pre, *reads, "exit"]) + "\n"
+    """The identification session: `connect` alone. Its banner is the evidence, so nothing is
+    halted, read or written."""
+    return "\n".join([*pre, "exit"]) + "\n"
 
 
-def core_verdict(local: tuple[int, ...] | None, he: tuple[int, ...] | None) -> str:
-    """The ITCM corroboration alone: `match` when the local view equals the HE window,
-    `disagree` when both read and differ, `unreadable` when either could not be read."""
-    if local is None or he is None:
-        return "unreadable"
-    return "match" if local == he else "disagree"
-
-
-def combine_verdicts(ap: str, itcm: str) -> str:
-    """The decision. ONLY the access port can say HE: `he` needs `ap == he` and an ITCM
-    that matches or is silent. The ITCM never confirms on its own.
-
-    * `ap == he`, ITCM `disagree` -> `conflict` (a local view that is NOT the HE window
-      on an HE-looking attach is suspicious, and not overridable);
-    * `ap == hp` -> `hp` (an ITCM that matches the HE window against an HP access port is
-      reported as `conflict-hp`: still HP evidence, still never overridable);
-    * no AP evidence (`unidentified` / `multiple`) -> `unidentified`."""
-    if ap == "he":
-        return "conflict" if itcm == "disagree" else "he"
-    if ap == "hp":
-        return "conflict-hp" if itcm == "match" else "hp"
-    return "unidentified"
-
-
-#: Verdicts `--assume-he` may override: the evidence is MISSING, not contrary. Anything
-#: that involves HP evidence, or a contradiction on an HE attach, is never overridable.
+#: Verdicts `--assume-he` may override: the evidence is MISSING, not contrary. `hp`, and another
+#: core behind the HE's access port (`conflict`), are never overridable.
 OVERRIDABLE_VERDICTS = frozenset({"unidentified", "unreadable"})
 
 
-def core_check(transcript: str) -> tuple[str, dict]:
-    """`(verdict, evidence)` for a [`core_check_script`] transcript: the Core-found AP
-    (decisive) combined with the ITCM words (corroboration). `evidence` is the envelope's
-    `ram.coreCheck` body."""
-    local = parse_mem32(transcript, 0x0)
-    he = parse_mem32(transcript, HE_ALIAS)
+def _he_problem(attached: dict, transcript: str) -> tuple[str, str] | None:
+    """What the banner of a session with the pinned HE port (`ap_pin_lines`, the E8 only) lacks:
+    `(verdict, words)`. The echo of the pin is only what tan sent, not what J-Link used."""
+    cpuid = attached["cpuid"]
+    if cpuid is not None and int(cpuid, 16) != M55_CPUID:
+        return "conflict", (f"the core behind the M55-HE's access port reports CPUID {cpuid} and "
+                            f"not 0x{M55_CPUID:08X}")
+    missing = [words for words, there in (
+        ("the chip ID (SW-DP)", parse_dp_read(transcript)),
+        ("that it used the access port that tan gave it", attached["apAddrSource"] == "pinned"),
+        ("the CPUID", cpuid)) if not there]
+    return ("unidentified", f"J-Link did not report {' and '.join(missing)}") if missing else None
 
-    def hexed(words):
-        return None if words is None else [f"0x{w:08X}" for w in words]
 
+def core_check(transcript: str, pinned: bool) -> tuple[str, dict]:
+    """`(verdict, evidence)` from the banner of a session that attached; `evidence` is the
+    envelope's `ram.coreCheck` body. The access port decides: `he`, `hp`, or `unidentified` for
+    none, another one or several. With a `pinned` HE port the rest of the banner must fit too
+    (`_he_problem`). The caller compares the SW-DP ID. The ITCM fields are always empty: tan reads
+    no ITCM since tan-cli#1749."""
     attached = attached_core(transcript)
     ap = ap_verdict(attached)
-    itcm = core_verdict(local, he)
-    evidence = {
+    problem = _he_problem(attached, transcript) if attached and ap == "he" and pinned else None
+    verdict = problem[0] if problem else ap if ap in ("he", "hp") else "unidentified"
+    return verdict, {
         "ap": attached,
         "apVerdict": ap,
-        "itcmWords": {
-            "local0x00000000": hexed(local),
-            f"he0x{HE_ALIAS:08X}": hexed(he),
-        },
-        "itcmVerdict": itcm,
+        "itcmWords": {"local0x00000000": None, f"he0x{HE_ALIAS:08X}": None},
+        "itcmVerdict": "not-checked",
+        **({"problem": problem[1]} if problem else {}),
     }
-    return combine_verdicts(ap, itcm), evidence

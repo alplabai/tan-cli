@@ -30,7 +30,8 @@ KEEP = "J-Link>exec SetRestartOnClose = 0\n"
 BEFORE = ["preflight", "check"]
 FAILED = ("ram_run[m55_he]: nothing was loaded, because the core did not halt in 3 tries, which "
           "happens when its program crashes and restarts all the time. Write a working program to "
-          "the board with `tan flash`, then run this command again.")
+          "the board with `tan flash`, then run this command again. The program on the board runs "
+          "on.")
 STILL = " The program on the board may still be halted, and `tan reset` starts it again."
 CHECKED = STILL.replace("the board", "the core that tan checked")
 OTHER = (" The program on the other board may still be halted. Switch that board off and on to "
@@ -229,7 +230,9 @@ def test_a_reset_during_the_halt_ends_the_run(tmp_path, monkeypatch, halt):
     """After a reset the core check and the look at the boot list prove nothing any more."""
     answer = halt.replace("J-Link>halt\n", "Trying connect under reset.\nJ-Link>halt\n", 1)
     jl, rc, entry, issues, _d = _go(tmp_path, monkeypatch, halt=[(PROBE + answer, 0)])
-    assert rc == 1 and "J-Link reset the board on its own" in entry["message"]
+    assert rc == 1 and entry["message"] == (
+        "ram_run[m55_he]: nothing was loaded, because J-Link reset the board while it connected to "
+        "halt the core. Run the command again.")
     assert _kinds(jl) == [*BEFORE, "halt", "release"]
     assert "flash.ram-reset-fallback" in _codes(issues)
 

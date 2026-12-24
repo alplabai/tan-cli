@@ -196,7 +196,8 @@ def test_a_load_ended_early_says_to_reset_the_board(tmp_path, monkeypatch):
     assert rc == 1 and _codes(issues)[0] == "flash.ram-failed"
     assert jl.order.count("load") == 1 and data["connection"]["cause"] == "jlink-hung"
     assert data["entries"][0]["message"].endswith(
-        "Run `tan reset`, then run the command again, and update the J-Link software.")
+        "Run `tan reset`, then run the command again, and update the J-Link software. The program "
+        "on the board may still be halted, and `tan reset` starts it again.")
 
 
 def test_a_wrong_jlink_path_is_named_and_nothing_starts(tmp_path, monkeypatch):

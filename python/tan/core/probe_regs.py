@@ -6,20 +6,19 @@ The command runs three J-Link Commander sessions; the two that attach are built 
 
 0. (the command, `probe_plan.dp_script`) a DP-level SW-DP read, no CPU attach. It must
    show the manifest's `expect_dpidr`, else `probe_plan.AEN_DPIDR`, before any `connect`.
-1. `state_script`: `connect`, two `mem32` reads of DHCSR (0xE000EDF0) and, for the HE,
-   the ITCM corroboration (`mem32 0x0` and the HE global window `mem32 0x58000000` --
-   never the HP window 0x50000000). No halt. The command refuses to halt unless this
-   session's banner reports the expected SW-DP ID, CPUID `probe_plan.M55_CPUID` and a
-   Core-found AP on the claimed core (plus, for the HE, matching ITCM words), and unless
-   it shows no connect-under-reset fallback and no S_RESET_ST in DHCSR (`reset_seen`).
+1. `state_script`: `connect` and two `mem32` reads of DHCSR (0xE000EDF0). No halt. The
+   command refuses to halt unless this session's banner reports the expected SW-DP ID, CPUID
+   `ram_run.M55_CPUID` and a Core-found AP on the claimed core (`ram_run.core_check`), and
+   unless it shows no connect-under-reset fallback and no S_RESET_ST in DHCSR (`reset_seen`).
 2. `halt_script`: `connect`, `halt` (J-Link prints the register dump for it), `mem32`
    reads of DHCSR and the SCB, then -- only when session 1 found the core running -- `go`
    and one more DHCSR read, so a core that was already halted is left halted ("as found").
 
 The verbs are held to `ALLOWED_VERBS` (the tests scan every script): beyond the read
 set there is `halt` and `go`, never a write, reset, erase or load. Every `mem32`
-address is a System Control Space register except the two HE ITCM corroboration reads,
-and `scripts_touch_window` lets the tests prove nothing else enters 0x50000000-0x5FFFFFFF.
+address is a System Control Space register, and `scripts_touch_window` lets the tests prove
+that nothing enters 0x50000000-0x5FFFFFFF: a live read there can leave the debug port stuck
+(tan-cli#1749).
 
 Register addresses and bit positions are the ARMv8-M architecture's (System Control
 Space, DHCSR, DFSR, IPSR exception numbers); no vendor value is used. The register-dump
@@ -34,7 +33,6 @@ from typing import Any, Sequence
 from tan.core import dhcsr, faultdecode, jlink_output
 from tan.core.jlink_output import parse_dump
 from tan.core.probe_plan import window_refusal
-from tan.core.ram_run import core_check_script
 
 DHCSR = 0xE000EDF0
 S_HALT, S_RESET_ST = 17, 25
@@ -61,10 +59,6 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 OPTIONAL: dict[str, tuple[str, ...]] = {
     "MSP": ("MSP", "MSP_S", "MSP_NS"), "PSP": ("PSP", "PSP_S", "PSP_NS"),
 }
-#: The HE ITCM corroboration reads (`ram_run.core_check_script`): the only `mem32` lines a
-#: regs script may send inside 0x50000000-0x5FFFFFFF, and none of them below 0x58000000.
-ITCM_CHECK_LINES = frozenset(
-    ln for ln in core_check_script([]).splitlines() if ln.startswith("mem32 "))
 RECOVERY = ("resume it with a J-Link Commander `go` on the same probe, or pulse nRESET with "
             "`tan reset --probe-usb-path <bus-port>`")
 _EXCEPTIONS = {
@@ -78,11 +72,9 @@ def _mem32(address: int, words: int) -> str:
     return f"mem32 0x{address:X}, 0x{words:X}"
 
 
-def state_script(pre: Sequence[str], he: bool) -> str:
-    """Session 1: `connect`, DHCSR read twice and, for the HE, the ITCM corroboration
-    reads, `exit`. Nothing halts."""
-    itcm = sorted(ITCM_CHECK_LINES) if he else []
-    return "\n".join([*pre, *[_mem32(DHCSR, 1)] * STATE_SAMPLES, *itcm, "exit"]) + "\n"
+def state_script(pre: Sequence[str]) -> str:
+    """Session 1: `connect`, DHCSR read twice, `exit`. Nothing halts."""
+    return "\n".join([*pre, *[_mem32(DHCSR, 1)] * STATE_SAMPLES, "exit"]) + "\n"
 
 
 def halt_script(pre: Sequence[str], resume: bool) -> str:
@@ -100,12 +92,11 @@ def script_verbs(script: str) -> list[str]:
 
 
 def scripts_touch_window(scripts: Sequence[str]) -> list[str]:
-    """Every `mem32` line of `scripts` that overlaps 0x50000000-0x5FFFFFFF other than the
-    HE ITCM corroboration reads (should be none)."""
+    """Every `mem32` line of `scripts` that overlaps 0x50000000-0x5FFFFFFF (should be none)."""
     bad = []
     for script in scripts:
         for line in script.splitlines():
-            if line.startswith("mem32 ") and line not in ITCM_CHECK_LINES:
+            if line.startswith("mem32 "):
                 addr, words = (int(t.strip().rstrip(","), 16) for t in line.split()[1:3])
                 if window_refusal(addr, words):
                     bad.append(line)
@@ -220,8 +211,8 @@ def exception_name(ipsr: int) -> str:
 
 def halt_refusal(claim: str | None, verdict: str) -> str | None:
     """Why `regs` must not halt: it needs a claimed core and an attach CONFIRMED on that
-    core (stricter than `read`, which only refuses a contradiction). `verdict` is the
-    access-port verdict, or for the HE the combined AP + ITCM one."""
+    core (stricter than `read`, which only refuses a contradiction). `verdict` is
+    the one of `ram_run.core_check`."""
     if claim is None:
         return ("`tan probe regs` halts a core, so it needs --core m55_he|m55_hp (or a manifest "
                 "with exactly one slice)")
@@ -234,9 +225,13 @@ def halt_refusal(claim: str | None, verdict: str) -> str | None:
 
 def hp_pin_refusal(claim: str | None, pin_source: str | None) -> str | None:
     """`regs --core m55_hp` only on a part a manifest names as an Ensemble E8. Both M55s
-    report CPUID 0x411FD220 and there is no safe HP corroboration read (the HP ITCM window
-    0x50000000 is never read), so the HP's identity rests on the access-port pin alone; a
-    pin taken from the core name with no manifest is not enough to halt on."""
+    report CPUID 0x411FD220, so the core's identity rests on the access-port pin alone; a pin
+    taken from the core name with no manifest is not enough to halt the HP on.
+
+    TODO(tan-cli#1749): `--core m55_he` without a manifest has no other proof either since tan
+    reads no ITCM, and is still allowed. DTCMCR (0xE001E014), read from the halted core, can be
+    one: it holds the DTCM size, and the board gave 0x00000049 for the HE and 0x00000059 for
+    the HP."""
     if claim != "m55_hp" or pin_source != "core-name":
         return None
     return ("`tan probe regs --core m55_hp` needs a system manifest whose part resolves to an "

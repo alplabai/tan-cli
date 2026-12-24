@@ -684,9 +684,8 @@ def explain(cause: Cause, result: SessionResult) -> str:
     if cause is Cause.NO_TARGET_POWER:
         return no_power(result.facts)
     if cause is Cause.CORE_UNREACHABLE and any(f.reset_fallback for f in result.seen):
-        return ("The probe works, but it cannot connect to the core, and J-Link reset the board "
-                "while it tried. Check the debug cable and the selected core, then run the command "
-                "again.")
+        return ("J-Link reset the board while it connected, and could not connect to the core. Run "
+                "the command again. If the result is the same, check the selected core.")
     if cause is Cause.FIRMWARE_BLOCK_FAILED:
         return (f"J-Link refused `{SCRIPT_PREAMBLE.strip()}` ({result.problem}), so it could "
                 "change the firmware of the probe. Install another J-Link version, or name one "

@@ -16,6 +16,7 @@ from tan.commands import flash_cmd, flash_ram, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import jlink_output, ram_load_check, ram_run, ram_start
 from tan.core.jlink_probe import JLinkProbe
+from tests.core.jlink_pin import honour_pin
 from tests.core.ram_cache_transcripts import GEOMETRY, with_caches
 from tests.core.ram_fault_answers import THREAD, answers
 from tests.core.ram_start_transcripts import with_checks, with_halt
@@ -80,7 +81,6 @@ CLEAN_LOAD = (
     "J-Link>exit\n\nScript processing completed.\n"
 )
 ITCM_WORDS = (0x20003000, 0x00000101, 0x00000105, 0x00000109)
-OTHER_WORDS = (0xDEADBEEF, 0x0, 0x0, 0x0)
 
 
 def _connect_banner(ap_addr="0x00300000", ap=3):
@@ -96,17 +96,9 @@ def _connect_banner(ap_addr="0x00300000", ap=3):
     )
 
 
-def _mem32(addr, words):
-    return f"{addr:08X} = " + " ".join(f"{w:08X}" for w in words) + "\n"
-
-
-def core_check_out(*, ap_addr="0x00300000", local=ITCM_WORDS, he=ITCM_WORDS):
-    """A `mem32` core-check session: the banner, then the two dumps (a `None` window
-    prints `Could not read memory.` and no dump line). The HP window is never read."""
-    out = _connect_banner(ap_addr)
-    for addr, words in ((0x0, local), (0x58000000, he)):
-        out += _mem32(addr, words) if words is not None else "Could not read memory.\n"
-    return out + "Script processing completed.\n"
+def core_check_out(ap_addr="0x00300000"):
+    """A core-check session: the banner alone."""
+    return _connect_banner(ap_addr) + "Script processing completed.\n"
 
 
 #: A clean load transcript carries the same `connect` banner (AP, CPUID) the check does. The
@@ -199,7 +191,7 @@ class FakeJlink:
             return "halt"
         if "\ngo\n" in script:
             return "release"
-        if "mem32" in script:
+        if "\nconnect\n" in script:
             return "check"
         return "preflight"
 
@@ -222,7 +214,7 @@ class FakeJlink:
             return Spawned(
                 stdout=f"{probe}Read DP register 0 = {self.dpidr}\n{DONE}", returncode=0)
         if kind == "check":
-            return Spawned(stdout=probe + self.check_out, returncode=0)
+            return Spawned(stdout=probe + honour_pin(script, self.check_out), returncode=0)
         if kind == "halt":
             return Spawned(stdout=probe + HALT_OUT, returncode=0)
         if kind == "release":
@@ -239,7 +231,7 @@ class FakeJlink:
                                returncode=self.read_rc)
             return Spawned(stdout=text + ("" if self.read_rc else answers(self.core)) + DONE,
                            returncode=self.read_rc)
-        return Spawned(stdout=probe + self.load_out, returncode=0)
+        return Spawned(stdout=probe + honour_pin(script, self.load_out), returncode=0)
 
 
 _REAL_LOAD_APERTURES = flash_ram._load_apertures
@@ -804,84 +796,45 @@ def _check_run(tmp_path, monkeypatch, check_out, load_out=None, **kw):
     return jl, _run(tmp_path, **kw)
 
 
-def test_the_he_ap_with_a_matching_itcm_is_confirmed(tmp_path, monkeypatch):
+def test_the_he_ap_is_confirmed_by_the_banner_alone(tmp_path, monkeypatch):
     jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, core_check_out())
     assert rc == 0, (data, issues)
     check = data["entries"][0]["ram"]["coreCheck"]
-    assert check["verdict"] == "he" and check["apVerdict"] == "he" and check["itcmVerdict"] == "match"
+    assert check["verdict"] == "he" and check["apVerdict"] == "he"
     assert check["ap"] == {
         "coreFoundAp": 3, "apAddr": "0x00300000", "apAddrSource": "scanned",
         "cpuid": "0x411FD220", "found": "Found Cortex-M55 r1p0, Little endian.",
     }
-    words = check["itcmWords"]
-    assert set(words) == {"local0x00000000", "he0x58000000"}  # no HP window
-    assert words["local0x00000000"] == words["he0x58000000"] == [f"0x{w:08X}" for w in ITCM_WORDS]
-    assert check["assumeHe"] is False and "DECISIVE" in check["basis"]
+    assert check["itcmVerdict"] == "not-checked"
+    assert check["itcmWords"] == {"local0x00000000": None, "he0x58000000": None}
+    assert check["assumeHe"] is False and "the access port that J-Link found" in check["basis"]
     script = next(x for x in jl.scripts if jl.kind(x) == "check").splitlines()
-    assert script[-3:] == ["mem32 0x0, 0x4", "mem32 0x58000000, 0x4", "exit"]
-    assert "0x50000000" not in " ".join(jl.scripts)  # the HP ITCM window is NEVER read
-    assert not any(w in script for w in ("halt", "go", "erase")) and "loadbin" not in " ".join(script)
+    assert script[-2:] == ["connect", "exit"]
     assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check", "halt", "load"]
 
 
-def test_the_he_ap_alone_is_enough_when_the_itcm_is_silent(tmp_path, monkeypatch):
-    """The AP decides; an unreadable ITCM corroboration does not veto an HE attach."""
-    jl, (rc, data, _i, _l, _s) = _check_run(tmp_path, monkeypatch, core_check_out(he=None))
-    assert rc == 0
-    check = data["entries"][0]["ram"]["coreCheck"]
-    assert check["verdict"] == "he" and check["itcmVerdict"] == "unreadable"
+def test_no_access_port_is_no_confirmation(tmp_path, monkeypatch):
+    out_none = "Found Cortex-M55 r1p0, Little endian.\nScript processing completed.\n"
+    for out in (core_check_out("0x00400000"), out_none):
+        jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out)
+        assert rc == 1 and _codes(issues) == ["flash.ram-core-unconfirmed"]
+        assert data["entries"][0]["ram"]["coreCheck"]["verdict"] == "unidentified"
+        assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]
 
 
-def test_the_itcm_alone_never_confirms_the_he(tmp_path, monkeypatch):
-    """No AP evidence -> unconfirmed even when the ITCM matches the HE window."""
-    out = core_check_out(ap_addr="0x00400000")
-    jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out)
-    assert rc == 1 and _codes(issues) == ["flash.ram-core-unconfirmed"]
-    assert data["entries"][0]["ram"]["coreCheck"]["verdict"] == "unidentified"
-    assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]
-    out_none = "Found Cortex-M55 r1p0, Little endian.\n" + "".join(
-        _mem32(a, ITCM_WORDS) for a in (0x0, 0x58000000)
-    ) + "Script processing completed.\n"
-    jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out_none)
-    assert rc == 1 and data["entries"][0]["ram"]["coreCheck"]["verdict"] == "unidentified"
-
-
-def test_the_hp_ap_is_refused_as_a_core_mismatch_before_any_load(tmp_path, monkeypatch):
-    out = core_check_out(ap_addr="0x00200000", he=OTHER_WORDS)
-    jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out)
+@pytest.mark.parametrize("assume_he", [False, True])
+def test_the_hp_ap_is_refused_before_any_load(tmp_path, monkeypatch, assume_he):
+    jl, (rc, data, issues, _l, _s) = _check_run(
+        tmp_path, monkeypatch, core_check_out("0x00200000"), assume_he=assume_he)
     assert rc == 1 and _codes(issues) == ["flash.ram-core-mismatch"]
     assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]  # nothing was loaded
-    assert "attached to the M55-HP" in data["entries"][0]["message"]
+    message = data["entries"][0]["message"]
+    assert "attached to the M55-HP" in message and "never overrides HP evidence" in message
     assert data["entries"][0]["ram"]["coreCheck"]["verdict"] == "hp"
 
 
-def test_hp_evidence_is_never_overridden_by_assume_he(tmp_path, monkeypatch):
-    for out, verdict in (
-        (core_check_out(ap_addr="0x00200000", he=OTHER_WORDS), "hp"),
-        # An HP access port whose local ITCM nevertheless equals the HE window: still HP evidence.
-        (core_check_out(ap_addr="0x00200000"), "conflict-hp"),
-    ):
-        jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out, assume_he=True)
-        assert rc == 1 and _codes(issues) == ["flash.ram-core-mismatch"], verdict
-        assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]
-        assert data["entries"][0]["ram"]["coreCheck"]["verdict"] == verdict
-        assert "never overrides HP evidence" in data["entries"][0]["message"]
-
-
-def test_an_he_ap_contradicted_by_the_itcm_is_a_conflict_that_assume_he_cannot_override(
-    tmp_path, monkeypatch
-):
-    out = core_check_out(he=OTHER_WORDS)  # AP says HE, local ITCM is not the HE window
-    for kw in ({}, {"assume_he": True}):
-        jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out, **kw)
-        assert rc == 1 and _codes(issues) == ["flash.ram-core-unconfirmed"]
-        assert data["entries"][0]["ram"]["coreCheck"]["verdict"] == "conflict"
-        assert "not overridable" in data["entries"][0]["message"]
-        assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]
-
-
 def test_missing_evidence_refuses_unless_assume_he(tmp_path, monkeypatch):
-    out = core_check_out(ap_addr="0x00400000")
+    out = core_check_out("0x00400000")
     jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out)
     assert rc == 1 and _codes(issues) == ["flash.ram-core-unconfirmed"]
     assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]
@@ -935,32 +888,28 @@ def test_dry_run_shows_the_core_check_script_and_spawns_nothing(tmp_path, monkey
     rc, data, _i, _l, _s = _run(tmp_path, dry_run=True)
     assert rc == 0 and jl.scripts == []
     script = data["entries"][0]["plan"]["coreCheckScript"]
-    assert "mem32 0x58000000, 0x4" in script and not any("0x50000000" in l for l in script)
+    assert script[-2:] == ["connect", "exit"]
+
+
+def _mem32(addr, words):
+    return f"{addr:08X} = " + " ".join(f"{w:08X}" for w in words) + "\n"
 
 
 def test_the_mem32_parser_is_strict():
-    words = ram_run.parse_mem32(_mem32(0x58000000, ITCM_WORDS), 0x58000000)
+    words = jlink_output.parse_mem32(_mem32(0x58000000, ITCM_WORDS), 0x58000000)
     assert words == ITCM_WORDS
-    assert ram_run.parse_mem32("Could not read memory.\n", 0x0) is None
-    assert ram_run.parse_mem32(_mem32(0x0, ITCM_WORDS[:3]), 0x0) is None  # short
-    assert ram_run.parse_mem32(_mem32(0x4, ITCM_WORDS), 0x0) is None  # not from the address
-    assert ram_run.parse_mem32("00000000 = 2000300G 00000101 00000105 00000109\n", 0x0) is None
-    assert ram_run.parse_mem32("garbage 0 = 1 2 3 4\n", 0x0) is None
-
-
-def test_the_decision_table():
-    cv = ram_run.combine_verdicts
-    assert [cv("he", "match"), cv("he", "unreadable"), cv("he", "disagree")] == ["he", "he", "conflict"]
-    assert [cv("hp", "disagree"), cv("hp", "unreadable"), cv("hp", "match")] == ["hp", "hp", "conflict-hp"]
-    assert [cv("unidentified", "match"), cv("multiple", "match"), cv("unidentified", "unreadable")] == ["unidentified"] * 3
-    assert ram_run.OVERRIDABLE_VERDICTS == {"unidentified", "unreadable"}
+    assert jlink_output.parse_mem32("Could not read memory.\n", 0x0) is None
+    assert jlink_output.parse_mem32(_mem32(0x0, ITCM_WORDS[:3]), 0x0) is None  # short
+    assert jlink_output.parse_mem32(_mem32(0x4, ITCM_WORDS), 0x0) is None  # not from the address
+    assert jlink_output.parse_mem32("00000000 = 2000300G 00000101 00000105 00000109\n", 0x0) is None
+    assert jlink_output.parse_mem32("garbage 0 = 1 2 3 4\n", 0x0) is None
 
 
 def test_the_core_check_script_is_all_ints_and_read_only():
     script = ram_run.core_check_script(ram_run.preamble(SERIAL, 4000, "Cortex-M55")).splitlines()
     assert script == [
         f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
-        "exec InhibitConnectRetries = 1", "connect", "mem32 0x0, 0x4", "mem32 0x58000000, 0x4", "exit",
+        "exec InhibitConnectRetries = 1", "connect", "exit",
     ]
 
 
@@ -1006,15 +955,6 @@ def test_every_ram_run_trouble_marker_is_detected():
     assert ram_run.trouble_markers(CLEAN_LOAD) == ()
 
 
-def test_the_check_never_reads_the_hp_window_anywhere():
-    """The HP ITCM window read left the HE unhaltable on silicon (bench round 8)."""
-    import inspect
-
-    assert "0x50000000" not in ram_run.core_check_script(["connect"])
-    source = inspect.getsource(ram_run.core_check) + inspect.getsource(ram_run.core_check_script)
-    assert "HP_ALIAS" not in source
-
-
 def _two_core_banner(first="0x00300000", second="0x00200000"):
     return (
         "Found SW-DP with ID 0x4C013477\nDPv3 detected\n"
@@ -1025,7 +965,7 @@ def _two_core_banner(first="0x00300000", second="0x00200000"):
 
 
 def _out_with(banner):
-    return banner + "".join(_mem32(a, ITCM_WORDS) for a in (0x0, 0x58000000)) + "Script processing completed.\n"
+    return banner + "Script processing completed.\n"
 
 
 def test_several_core_found_aps_that_include_the_hp_are_hp_evidence(tmp_path, monkeypatch):
@@ -1035,7 +975,7 @@ def test_several_core_found_aps_that_include_the_hp_are_hp_evidence(tmp_path, mo
         assert rc == 1 and _codes(issues) == ["flash.ram-core-mismatch"], kw
         assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]
         check = data["entries"][0]["ram"]["coreCheck"]
-        assert check["apVerdict"] == "hp" and check["verdict"] == "conflict-hp"
+        assert check["apVerdict"] == "hp" and check["verdict"] == "hp"
         assert check["ap"]["multiple"] == ["0x00200000", "0x00300000"]
 
 
@@ -1430,29 +1370,6 @@ def test_a_pin_J_Link_did_not_acknowledge_is_not_trusted():
     attached = ram_run.attached_core(rejected)
     assert attached["apAddr"] is None and "apAddrSource" not in attached
     assert ram_run.ap_verdict(attached) == "unidentified"
-
-
-def test_the_pinned_basis_names_the_itcm_read_as_the_identity_evidence(tmp_path, monkeypatch):
-    jl, (rc, data, issues, _l, _s) = _check_run(
-        tmp_path, monkeypatch, _PINNED_HE_BANNER + _dump_itcm()
-    )
-    check = data["entries"][0]["ram"]["coreCheck"]
-    assert rc == 0, (data, issues)
-    assert check["ap"]["apAddrSource"] == "pinned" and check["itcmVerdict"] == "match"
-    assert "PINNED" in check["basis"] and "IDENTITY" in check["basis"]
-    assert "DECISIVE" not in check["basis"]
-
-
-def test_a_pinned_attach_still_refuses_when_the_itcm_disagrees(tmp_path, monkeypatch):
-    out = _PINNED_HE_BANNER + _dump_itcm(he=OTHER_WORDS)
-    jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, out)
-    check = data["entries"][0]["ram"]["coreCheck"]
-    assert rc != 0 and check["verdict"] == "conflict"
-
-
-def _dump_itcm(local=ITCM_WORDS, he=ITCM_WORDS):
-    fmt = lambda a, w: f"{a:08X} = " + " ".join(f"{x:08X}" for x in w) + "\n"  # noqa: E731
-    return fmt(0, local) + fmt(0x58000000, he) + "Script processing completed.\n"
 
 
 @pytest.mark.parametrize(

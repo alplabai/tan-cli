@@ -1113,31 +1113,33 @@ A generic `Cortex-M55` attach picks whichever M55 access port J-Link finds -- ex
 (`exec CORESIGHT_AddAP` + `exec CORESIGHT_SetIndexAHBAPToUse`, tan-cli#1566); other silicon
 keeps the scan. `tan probe` pins on its attaching sessions for both cores (HE `0x00300000`,
 HP `0x00200000`), and also when there is no manifest (tan-cli#1641, see below); the
-default DP-level `identify` read touches no access port. A pinned address is tan's
-own, so the AP verdict is true by construction (`ap.apAddrSource` is `pinned`, honoured only
-when J-Link's banner says it used the user-specified AP map); the ITCM read below is then
-the identity check. The `Found Cortex-M55 r1p0` line is identical for the HE and the HP core. Before it loads
-anything, `--ram` runs one read-only session (`connect`, then three `mem32` reads --
-no halt, no write) and decides from two independent facts:
+default DP-level `identify` read touches no access port. Before it loads anything, `--ram` runs one
+session with `connect` and nothing else (no halt, no read, no write), and J-Link's own banner decides:
 
-* **Primary -- the AP that reports `AP[n]: Core found`.** Its `APAddr` identifies the
+* **The access port that reports `AP[n]: Core found`.** Its `APAddr` identifies the
   core: HE `0x00300000`, HP `0x00200000` (alp-sdk `scripts/bench/aen/openocd-ram-run.sh:16-17`,
   `changelog.d/2037-openocd-m55he-bench-core-selection.md:4`, `changelog.d/2025.md:31`).
   The AP, its address, the `CPUID register` and the `Found Cortex-M55` line are reported
   as `jlink.attachedCore` and `ram.coreCheck.ap`.
-* **Corroboration -- the ITCM alias.** A core's local ITCM at `0x0` is its own global
-  window (HE `0x58000000`: alp-sdk `metadata/socs/alif/ensemble/e8.json` `itcm_global_base`
-  at line 106; `docs/aen-bench-bringup.md:20`), so the 4 words read at `0x0` must equal the
-  4 words at the HE window. **The check reads only the local ITCM `0x0` and the HE window
-  `0x58000000` -- never the HP window `0x50000000`:** bench round 8 (2026-10-07, evk-02)
-  measured that reading it from the HE attach returns words without an error yet leaves the
-  M55-HE unhaltable until a PIN reset.
+  Nothing else tells the two cores apart: `Found Cortex-M55 r1p0` and the CPUID are the same for both.
+* **On the E8, where tan gives J-Link the port**, the same banner must also show the SW-DP ID
+  `0x4C013477`, that J-Link used this port (`AP map detection skipped. User specified AP map and
+  usage.`, then `ap.apAddrSource` is `pinned`) and CPUID `0x411FD220`. These show that the output
+  belongs to a core behind that port. They do not tell the HE from the HP.
 
-Only an HE access port proceeds, and an HE access port whose local ITCM does not equal the
-HE window is a conflict that refuses. An HP access port refuses with
-`flash.ram-core-mismatch`; no placeable access port, or an unreadable check, refuses with
+**tan's own checks read nothing in `0x50000000` to `0x5FFFFFFF`, with a running or a halted core.**
+Until tan-cli#1749 the check compared the ITCM at `0x0` with the HE window `0x58000000`. When the core
+restarts during such a read, the debug port stays stuck, and the next connection resets the whole
+board, also Linux (E1M-AEN803, 38 of 38 after a failed read, 0 of 320 after a good one). A program that crashes
+and restarts all the time therefore made `--ram` fail. A read of the HP window `0x50000000` from
+the HE is worse: the M55-HE could not be halted until a pin reset (bench round 8, 2026-10-07).
+`itcmVerdict` is now `not-checked`, and the two entries of `itcmWords` are `null`.
+
+Only an HE access port proceeds. An HP access port refuses with
+`flash.ram-core-mismatch`; no placeable access port, missing evidence on the E8, another CPUID behind the HE port
+(`conflict`) or an unreadable check refuses with
 `flash.ram-core-unconfirmed`. `--assume-he` overrides only the case that the check ended well and just
-the evidence is missing (never HP evidence, never a conflict), at your own risk. A check whose J-Link
+the evidence is missing (never HP evidence, never a `conflict`), at your own risk. A check whose J-Link
 session failed loads nothing, with or without `--assume-he`. After the load, the load session's
 own Core-found AP is compared with the check's: a different AP, or HP, fails the entry with
 `flash.ram-core-mismatch` and reports both (`jlink.attachedCore`, `jlink.attachedCoreAtLoad`).
@@ -1145,7 +1147,7 @@ own Core-found AP is compared with the check's: a different AP, or HP, fails the
 Halt/reset trouble (`CPU could not be halted`, `Could not find core`, `SYSRESETREQ has
 confused core`, `Reset: Failed`, `CPU may have not been reset`) is reported as
 `jlink.resetFailures` (from the core check, the two boot list sessions and the load). In the core check it is also the `flash.jlink-reset-unconfirmed`
-warning; in the load session it fails the run (see below). The words read and the verdicts
+warning; in the load session it fails the run (see below). The verdicts
 are in `ram.coreCheck`.
 
 Two fields in `data.entries[].ram` say whether the image reached the board:
@@ -1234,11 +1236,15 @@ and `exec SetRestartOnClose = 0`. It writes no memory.
 * After 3 failed halts nothing is loaded, and the run fails with `flash.ram-failed`. The same is
   true at once when J-Link reset the board, when tan cannot tell whether the core halted, or when
   J-Link reports an error for `exec SetRestartOnClose = 0`. `tan reset` does not help against a
-  program that crashes: write a working program with `tan flash`, then repeat the RAM run.
+  program that crashes: write a working program with `tan flash`, then repeat the RAM run. After 3
+  failed halts the program on the board runs on (measured, tan-cli#1749). After a reset by J-Link, run
+  the command again: the board needs no power cycle.
 * When the run ends and it is proven that the load changed nothing, the session `release` sends
   `go`, so that the program on the board runs on. If tan cannot show that it runs, the message says
   that it may still be halted. After a load that was cut off, or a session that reached another
-  board or the M55-HP core, tan sends no `go` and the message says what may still be halted.
+  board, the M55-HP core or another access port, tan sends no `go` and the message says what may still be
+  halted. It is the same after a load that tan ended itself, unless the probe was idle: the load can
+  have gone on after the last output.
 * When Ctrl-C, SIGTERM, SIGHUP or SIGQUIT ends tan after the halt, also between two sessions, tan
   says this on standard error. After SIGKILL, or on Windows after a forced end, it can say
   nothing: run `tan reset`.
@@ -1308,9 +1314,11 @@ directly before `go` (`ccrBeforeStart`); `null` is a value that was not read, al
   Commander cannot compare a value, so tan sees a wrong value only after the session. The image is then
   usually already running, in an untrusted state, and the message says so.
 * The list of lines is only right for one cache size, which J-Link prints when it connects:
-  `D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way`. When the core check shows another size or no such
+  `D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way`. The core check and the halt check both show it,
+  and one right answer is enough: J-Link can misread it when the program crashes all the time. When both show another size or no such
   line, tan leaves the step out, loads the image as before and warns with `flash.ram-caches-not-reset`. The
-  message names the other size; newer J-Link software can help only when the line is missing.
+  message names the other size; newer J-Link software can help only when the line is missing and J-Link is
+  older than V9.74.
 * An image that wants the caches must switch them on itself, as it must after a reset. Zephyr does that with
   `CONFIG_DCACHE=y` and `CONFIG_ICACHE=y`. The reset value also clears the branch prediction bit (18) and
   the low-overhead-branch bit (19).
@@ -1487,11 +1495,9 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
   `attached` are `null`, and the info issue `probe.core-not-checked` names `--attach`.
 * `--attach` (`identity.mode: "attach"`, `identity.mayReset: true`) then runs an attach
   script (`device`, `exec InhibitConnectRetries = 1`, `connect`,
-  `exit`), plus the access-port pin when there is one, and reads the core from its banner. Only
-  when the target is the M55-HE (`--core m55_he`, or the manifest's selected slice is the HE)
-  does it then run the `--ram` attach check (`mem32 0x0` and `mem32 0x58000000`,
-  bench-proven only from an HE attach). For an HP or unknown target the verdict comes from
-  the attach banner's Core-found APAddr alone and `itcmVerdict` is `not-checked`. An attach
+  `exit`), plus the access-port pin when there is one. It connects once and tells the core from the
+  banner, by the rules of the `--ram` core check above. `itcmVerdict` is always `not-checked`, and the
+  info issue `probe.itcm-not-checked` says how the core was identified (tan-cli#1749). An attach
   that contradicts `--core` is `probe.core-mismatch` (exit 1).
   With no manifest, or no `expect_dpidr`, an info issue `probe.no-manifest` says the match was
   skipped, unless the ID was compared with the E1M-AEN's `0x4C013477` by the gate below; an existing but unparsable manifest is the `probe.manifest-unusable` warning.
@@ -1519,9 +1525,12 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
     address and a length that are multiples of `0x4000`:
     `tan probe dump 0x80010000 0x4000 --out he_slot0.bin`.
   * The tests use a fake J-Link. The command has not been run on a board yet.
-* `identify --attach` skips the ITCM corroboration (`itcmVerdict: "not-checked"`) unless the
-  target is the HE AND the attach session's banner placed the attach on the HE access port; it then emits the
-  info issue `probe.itcm-not-checked` naming the reason and the fix (`--core m55_he`). An AP
+* **A read that fails can leave the debug port stuck (tan-cli#1749).** When `read`, `dump` or
+  `boot-list` fails and the core was attached, the message says that the next connection can reset
+  the whole board, also Linux. `tan reset` frees a stuck port (measured 5 of 5 times) and restarts
+  Linux too; a power cycle is not needed. Failed reads of `0x0`, SRAM0 and MRAM did not leave the port
+  stuck on the board (3 failed reads).
+* An access port
   that contradicts the claimed core (`--core`, else the manifest's selected slice) is
   `probe.core-mismatch`.
 * **The core name picks the access port (tan-cli#1641).** On an attaching session
@@ -1555,13 +1564,8 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
   use `--core m55_hp` only when the HP is known to be powered. With no manifest, the E8
   access-port map is **assumed** for any part whose SW-DP answers `0x4C013477`: the gate
   cannot tell an E8 from another Ensemble behind the same SW-DP ID.
-* The only `0x50000000`-`0x5FFFFFFF` address any probe session reads is the HE global ITCM
-  window `0x58000000` (the HE corroboration); the HP window `0x50000000` is never read.
-  `probe read` still refuses the whole `0x50000000`-`0x5FFFFFFF` range for a user address:
-  the bench hazard is the HP window, whose read from an HE session wedges the HE, and a
-  blanket range refusal keeps any user read clear of it. The internal identity read is a
-  fixed 4-word read of `0x58000000`, the HE's own ITCM seen through the global map -- the
-  same corroboration `tan flash --ram` runs -- and never comes near `0x50000000`.
+* No `tan probe` session reads an address in `0x50000000`-`0x5FFFFFFF`, not for a check of its own
+  either (tan-cli#1749), and `read` and `dump` refuse the whole range.
 * The manifest's selected slice supplies `jlink_serial` / `jlink_speed` / `jlink_device`
   whether or not `expect_dpidr` is armed. Several slices that pin different serials need
   `--core`. A part-number `jlink_device` is replaced by `Cortex-M55` and the report says so
@@ -1674,19 +1678,16 @@ access-port pin as `read`. `regs` needs a core: `--core`, or a manifest with one
 manifest SKU tan cannot resolve). `regs --core m55_hp` also needs a manifest whose part
 resolves to `alif:ensemble:e8` (`--build-root`, plus `--sdk-root` if needed; with no
 manifest it is `probe.bad-argument`): the HP's identity rests on the access-port pin
-alone -- both M55s report CPUID `0x411FD220`, and there is no safe HP corroboration read
-(its ITCM window `0x50000000` is never read) -- so a pin merely assumed from the core name
+alone -- both M55s report CPUID `0x411FD220` -- so a pin merely assumed from the core name
 is not enough to halt on. These refusals spawn nothing. Then three sessions:
 
 0. **DP-level SW-DP gate, no attach.** `SWDSelect`, `SWDReadDP 0`: the ID must be the
    manifest's `expect_dpidr`, else `0x4C013477` (`data.dpGate`). Otherwise
    `probe.dpidr-mismatch` / `probe.dpidr-unread`, and nothing attaches.
-1. **No halt.** `connect`, `mem32 0xE000EDF0, 0x1` twice (DHCSR) and, for the HE, the ITCM
-   corroboration `mem32 0x0, 0x4` + `mem32 0x58000000, 0x4` (never `0x50000000`), `exit`.
+1. **No halt.** `connect`, `mem32 0xE000EDF0, 0x1` twice (DHCSR), `exit`.
    Nothing is halted unless the banner shows the required SW-DP ID, CPUID `0x411FD220`
-   (Cortex-M55) and a Core-found AP on the claimed core, and, for the HE, the local ITCM
-   words equal the HE global window (`itcmVerdict: "match"`): a pinned AP's address is
-   tan's own, so the ITCM words are the independent identity evidence. Any miss is
+   (Cortex-M55), a Core-found AP on the claimed core and, for the HE, that J-Link used the access
+   port that tan gave it. Any miss is
    `probe.core-mismatch` (or the DPIDR codes). A J-Link connect-under-reset fallback in
    this session, or S_RESET_ST (DHCSR bit 25) in either sample, is
    `probe.regs-reset-detected`: the core's state is no longer the one asked about, so
@@ -1702,8 +1703,8 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
    again (SW-DP ID, CPUID, AP); a refusal returns no registers.
 
 `data.attached` is `{state: {dpidr, ap, itcmVerdict}, regs: {dpidr, ap}}`: the banner of
-each attaching session (`ap` is `attached_core`'s shape, as `read.attached`; `itcmVerdict`
-only for an HE `state`). The report:
+each attaching session (`ap` is `attached_core`'s shape, as `read.attached`; `itcmVerdict` is
+`not-checked`). The report:
 
 * `regs.core`: every hex `NAME = value` of the `halt` dump except the FP registers, named
   as J-Link prints them, upper-cased (`SP(R13)` / `R14(LR)` become `SP` / `LR`): PC, LR,
@@ -1753,8 +1754,8 @@ only for an HE `state`). The report:
   carries no `guard`, no `connection` and no `transcriptPath`: nothing ran.
 
 The scripts are held to `halt` and `go` beyond `read`'s verbs: no write, reset, erase or
-load; every `mem32` address is in the System Control Space except the HE ITCM
-corroboration pair. The register-dump parser is pinned by a JLinkExe V9.74 capture of an
+load; every `mem32` address is in the System Control Space. The register-dump parser is pinned by a
+JLinkExe V9.74 capture of an
 E1M-AEN803 M55-HE halt session (`python/tests/fixtures/jlink_halt_m55_he_v974.txt`). The
 two attaching `regs` sessions send `exec InhibitConnectRetries = 1`, like every `tan probe`
 session that uses `connect` (tan-cli#1661). After a failed connect J-Link then connects
@@ -1792,7 +1793,7 @@ the result. The other ways of `tan flash` still have their own and move over lat
 * At the time limit, when J-Link has ended (on Linux and macOS also with exit code 0), and when tan
   itself gets Ctrl-C, SIGTERM, SIGHUP or SIGQUIT, tan stops every program that J-Link or a wrapper
   script left behind. When one of them stays, tan starts no other J-Link in that command, because
-  the first may still hold the probe (cause `jlink-not-stopped`; beside a session that succeeded,
+  the first may still hold the probe (cause `jlink-not-stopped`; beside a session that succeeded, and in `--ram` also beside a failed one,
   the warning `probe.jlink-not-stopped`). After an interrupt tan says on standard error whether it
   stopped J-Link; the transcript has it too.
 * Stopping J-Link while it reads memory can restart the probe and reboot the board: in 3 of 4 trials

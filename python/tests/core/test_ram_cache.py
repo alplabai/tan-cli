@@ -73,6 +73,16 @@ def test_another_or_no_cache_is_not_known(text):
     assert ("Update the J-Link software" in ram_cache.not_reset(text)) == ("D-Cache L1" not in text)
 
 
+@pytest.mark.parametrize("version,update", [("V9.74", False), ("V10.16", False), ("V9.50", True)])
+def test_no_update_advice_when_jlink_is_new_enough(version, update):
+    """A crashing program can hide the line from a J-Link that knows it (tan-cli#1749)."""
+    text = ram_cache.not_reset(
+        f"SEGGER J-Link Commander {version} (Compiled Jan  1 2026 00:00:00)\n")
+    assert ("Update the J-Link software and try again" in text) == update
+    assert ("Run the command again" in text) != update
+    assert text.endswith("do not trust data that the image receives by DMA.")
+
+
 def test_the_warning_names_every_size_once():
     other = "D-Cache L1: 16 KB, new wording\r\n"
     text = ram_cache.not_reset(GEOMETRY + other + other)

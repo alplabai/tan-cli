@@ -110,7 +110,7 @@ def test_a_crashed_core_check_is_retried_and_its_transcript_kept(tmp_path, monke
     assert failed["attempts"] == 2
     with open(failed["transcriptPath"], encoding="utf-8") as fh:
         log = fh.read()
-    assert "rc=139" in log and "refusing to retry a write" in log and "mem32 0x58000000" in log
+    assert "rc=139" in log and "refusing to retry a write" in log and "J-Link>exit" in log
     assert os.path.dirname(failed["transcriptPath"]) == os.path.dirname(jlink["transcriptPath"])
     assert jlink["retriedSessions"] == ["coreCheck"]
     assert "flash.ram-session-retried" in _codes(issues)

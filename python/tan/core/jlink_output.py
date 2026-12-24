@@ -152,8 +152,7 @@ def attached_core(transcript: str) -> dict | None:
     if len(ports) > 1:
         out["multiple"] = [addrs.get(p) for p in ports]
     elif out["apAddr"] is not None:
-        # `pinned`: the address is the one tan wrote, so the HE verdict is true by
-        # construction and the ITCM comparison is the independent identity evidence.
+        # `pinned`: the address is the one tan wrote, and J-Link said that it used it.
         out["apAddrSource"] = "pinned" if ports[0] in pinned else "scanned"
     return out
 

@@ -23,6 +23,7 @@ from tests.commands.test_flash_ram import (
 from tests.commands.test_model_device_live import invoke
 from tests.core.atoc_bytes import ALP_HE, DEVICE, REGION, Prog, memory, package
 from tests.core.jlink_crash_transcripts import PRE_TARGET_CRASH
+from tests.core.jlink_pin import honour_pin
 from tests.core.ram_elf import BANKS, elf
 from tests.core.ram_fault_answers import USAGE_FAULT
 
@@ -69,7 +70,7 @@ class Board(FakeJlink):
         if kind not in ("trailer", "bootList"):
             return super()._spawn(argv, script, timeout, exe, **kw)
         self._record(argv, script, exe)
-        out = f"S/N: {SERIAL.lstrip('0')}\n{_connect_banner()}"
+        out = f"S/N: {SERIAL.lstrip('0')}\n{honour_pin(script, _connect_banner())}"
         for line in script.splitlines():
             if line.startswith("savebin"):
                 path, at, size = re.fullmatch(r'savebin "?(.+?)"? 0x(\w+) 0x(\w+)', line).groups()
@@ -196,9 +197,8 @@ def test_a_list_that_cannot_be_read_in_a_good_session_is_a_warning(tmp_path, mon
 
 ATTACHED = f"S/N: {SERIAL.lstrip('0')}\n{_connect_banner()}"
 FAILED = "ram_run[m55_he]: Nothing was loaded: the session that reads the boot list of the board failed"
-RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board on its own ({}) while tan read the "
-         "boot list, so tan no longer knows what the board runs. Switch the board off and on and run the "
-         "command again.")
+RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board while it connected ({}) to "
+         "read the boot list, so tan no longer knows what the board runs. Run the command again.")
 
 
 @pytest.mark.parametrize("session", ["trailer", "bootList"])
@@ -215,8 +215,8 @@ RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board on its own
     (Spawned(f"{ATTACHED}Could not read memory.\n", returncode=1), f"{FAILED}: "),
     (Spawned("Cannot connect to target.\nAttach to CPU failed. Executing connect under reset.\n",
              returncode=1),
-     RESET.format("connect under reset x1").replace("Switch the board off and on", (
-         "The probe also could not connect to the core. Check the debug cable, switch the board off and on"))),
+     RESET.format("connect under reset x1").replace("Run the", (
+         "J-Link could not connect to the core either. Run the"))),
     # The endings below have exit status 0 and `Script processing completed.`
     (Spawned(f"Connecting to J-Link ...FAILED\n{DONE}", returncode=0),
      f"{FAILED}: J-Link reported `Connecting to J-Link ...FAILED`. "),

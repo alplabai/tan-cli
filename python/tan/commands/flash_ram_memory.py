@@ -89,11 +89,10 @@ def _session_refusal(sessions: RamSessions, label: str, res: js.SessionResult) -
     said = res.message()
     if resets:
         if res.cause is js.Cause.CORE_UNREACHABLE:  # its sentence tells the reset once more
-            said = ("The probe also could not connect to the core. Check the debug cable, switch the "
-                    "board off and on and run the command again.")
-        why = (f"J-Link reset the board on its own ({', '.join(resets)}) while tan read the boot list, "
-               "so tan no longer knows what the board runs.")
-        after = said or "Switch the board off and on and run the command again."
+            said = "J-Link could not connect to the core either. Run the command again."
+        why = (f"J-Link reset the board while it connected ({', '.join(resets)}) to read the boot "
+               "list, so tan no longer knows what the board runs.")
+        after = said or "Run the command again."
     else:
         why = "the session that reads the boot list of the board failed"
         found = res.problem or unproven or res.outcome.value
