@@ -2194,3 +2194,4 @@ command again."
 V9.88 and later print after `exec`. A line it needs and does not find counts as "not proven",
 never as a success. tan refuses no J-Link version; when J-Link crashes and its version is known
 to be bad, the message says what to install (V9.74 crashes now and then when it opens the probe).
+`tan doctor` warns about such a version before that happens.

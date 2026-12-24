@@ -300,3 +300,16 @@ def test_flash_refuses_a_jdk_named_by_the_operator(tmp_path, monkeypatch, jdk_jl
 def test_the_other_jlink_commands_word_the_refusal_the_same_way(host, jdk_jlink):
     assert "Java JDK" in flash_cmd._no_jlink_message(jdk_jlink)
     assert flash_cmd._no_jlink_message(None) == flash_cmd._NO_TRUSTED_JLINK
+
+
+def test_a_version_known_to_crash_is_a_warning_with_the_reason_and_the_next_step():
+    check = doctor_cmd.jlink_check(found="/usr/bin/JLinkExe", version=(9, 74))
+    assert check.status == "warn"
+    assert "J-Link V9.74 crashes now and then when it opens the probe" in check.detail
+    assert "/usr/bin/JLinkExe" in check.detail
+    assert "Install a newer" in check.fix
+
+
+@pytest.mark.parametrize("version", [(9, 50), (9, 75), (10, 16), (12, 0)])
+def test_good_and_unknown_newer_versions_pass(version):
+    assert doctor_cmd.jlink_check(found="/usr/bin/JLinkExe", version=version).status == "pass"

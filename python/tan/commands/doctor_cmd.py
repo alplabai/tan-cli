@@ -194,6 +194,7 @@ from tan.core.doctor_setools import (
 from tan.core.doctor_setools import verdict as setools_verdict
 from tan.core.global_flags import accept_global_flags
 from tan.core.inert import COMPATIBILITY, inert_help
+from tan.core.jlink_output import version_advice
 from tan.core.python_floor import (
     FALLBACK_PYTHON_FLOOR,
     ZEPHYR_PYTHON_FLOOR,
@@ -1901,6 +1902,12 @@ def jlink_check(
             f"to program MRAM with on this DLL. " + requirements,
             f"Upgrade the SEGGER J-Link pack to V{_fmt(JLINK_MIN_DLL)}+.",
             scope="host",
+        )
+    advice = version_advice((version[0], version[1], ""))
+    if advice is not None:  # tan still uses it: a warning, never a refusal
+        return Check(
+            "jlink", "warn", f"{advice} (found {found}). {requirements}",
+            "Install a newer SEGGER J-Link pack, then run `tan doctor` again.", scope="host",
         )
     return Check(
         "jlink", "pass", f"J-Link V{_fmt(version)} ({found}). " + requirements,
