@@ -218,7 +218,8 @@ RELEASE_OPT_OUT_INPUT = "skip_ceiling_interpreter"
 #: constant, not a diff that slips through on "it means the same thing".
 RELEASE_GUARD_EXPRESSION = "${{ !inputs." + RELEASE_OPT_OUT_INPUT + " }}"
 
-FULL_SUITE_COMMAND = "python -m pytest tests -q"
+#: `-n 4` changes how many tests run at once, not which tests run.
+FULL_SUITE_COMMAND = "python -m pytest tests -q -n 4"
 
 #: `env` keys the ceiling job's pytest step may carry. An allow-list rather
 #: than "no env at all", because that step legitimately binds one
