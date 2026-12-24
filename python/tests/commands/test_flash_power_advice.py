@@ -13,7 +13,7 @@ from tan.core.flow_d_messages import (
 )
 from tan.core.flow_d_power_advice import check, may_advise, without_advice
 from tests.commands.test_flash_sector_guard import JLink, _codes, _flash, _issue, _kind, _message
-from tests.commands.test_flash_write_guard import _two_slices
+from tests.commands.test_flash_write_guard import END, _two_slices
 
 SECOND = "80010000"  # `m55_hp`; the first entry is `m55_he` at 0x80200000
 STILL = "The new program is in the flash, but the previous program is still running."
@@ -81,12 +81,17 @@ def test_failed_then_nothing_further(tmp_path, monkeypatch, old_program_runs):
 
 
 def test_nothing_written_then_good(tmp_path, monkeypatch, old_program_runs):
-    """The second entry starts, because the first one wrote nothing."""
-    def change(n, _script, board):
-        if n in (1, 3):  # the old data beside the first entry, before both tries of its write
-            board.poke(0x80300000 + 0x3000, bytes([0x80 + n]))
+    """The second entry starts, because the first one wrote nothing: J-Link did not connect."""
+    def no_connection(self, argv, script, *a, **k):
+        outcome = spawn(self, argv, script, *a, **k)
+        if _kind(script) != "write" or f"0x{SECOND}" in script:
+            return outcome
+        return type(outcome)(success=False, returncode=1, stdout=(
+            "J-Link>connect\nCannot connect to target." + END))
 
-    _f, out = _run(tmp_path, monkeypatch, before=change)
+    spawn = JLink._spawn
+    monkeypatch.setattr(JLink, "_spawn", no_connection)
+    _f, out = _run(tmp_path, monkeypatch)
     assert _statuses(out) == ["failed", "ok"] and _advice(out) == []
 
 

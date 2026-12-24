@@ -108,10 +108,12 @@ def with_open(message: str, serial: str | None, usb_path: str | None) -> str:
     incomplete program there, and tan could not look at it."""
     with contextlib.suppress(backup.StoreError, OSError):
         records, _damaged = backup.read_store(backup.default_store(os.environ))
+        ours = probe_key(serial, usb_path)
         for record in reversed(records):
             if (record.state == backup.OPEN and not record.write_good
-                    and _can_be(record, probe_key(serial, usb_path))):
-                return message + messages.earlier_open(str(record.path))
+                    and _can_be(record, ours)):
+                same = bool(ours[0]) and _key(record)[0] == ours[0]
+                return message + messages.earlier_open(str(record.path), same)
     return message
 
 

@@ -29,6 +29,7 @@ import json
 import ntpath
 import os
 import posixpath
+import random
 import re
 import shutil
 import stat
@@ -62,6 +63,8 @@ _CHECKSUM = "manifestSha256"
 _TMP = ".tmp-"
 _DELETED = ".del-"
 _LOCKS = ".locks"
+#: How long a lock of another run must stay taken.
+_LOOK_S = 0.5
 #: Room for the manifest, the folder and whole disk blocks, on top of the sectors.
 _SPARE_BYTES = 1 << 20
 #: A POSIX system that cannot `fsync` a folder (or a parent we may not read) says one of these.
@@ -550,7 +553,18 @@ def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterato
 
 def other_run_can_be_it(store: Path, serial: str | None, usb_path: str | None) -> bool:
     """Another tan works now, and this run or that one does not know its probe, so both can mean the
-    same one. Ask with the own lock held: of two runs that start together, one or both see it."""
+    same one. Ask with the own lock held: of two runs that start together, one or both see it. A look
+    at a lock takes it for a moment, also the look of another run, so only a lock that stays taken
+    counts."""
+    until = time.monotonic() + _LOOK_S
+    while _other_lock_is_held(store, serial, usb_path):
+        if time.monotonic() >= until:
+            return True
+        time.sleep(random.uniform(0.02, 0.08))  # not in step with the other run
+    return False
+
+
+def _other_lock_is_held(store: Path, serial: str | None, usb_path: str | None) -> bool:
     own = _lock_path(store, serial, usb_path)
     unnamed = _lock_path(store, None, None)
     for path in sorted(own.parent.glob("*.lock")) if own == unnamed else [unnamed]:

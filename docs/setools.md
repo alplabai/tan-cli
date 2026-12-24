@@ -562,8 +562,8 @@ written.
 to 10 s for its end, and then stops with `flash.jlink-still-running`. So does a flash whose own J-Link
 crashed and left a program behind. On Linux, and elsewhere when tan started J-Link itself, the message
 names the program. You may end it when it is J-Link or the program that tan started. Another one, for
-example an ssh connection that a wrapper shares, is only named: other work can need it. If tan cannot
-tell whether a J-Link on this PC is that one, it says so: do not end it, because it may be writing to
+example an ssh connection that a wrapper shares, you may end only if no other work needs it. If tan
+cannot tell whether a J-Link on this PC is that one, it says so: do not end it, because it may be writing to
 another board. 16 minutes after the start of the earlier session, such a J-Link does not stop a flash
 any more.
 

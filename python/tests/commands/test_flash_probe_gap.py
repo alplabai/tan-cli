@@ -256,6 +256,7 @@ def test_a_crash_with_a_program_that_stays(tmp_path, monkeypatch, probe, mine, s
     assert out[0] == 1 and "flash.jlink-still-running" in [i.code for i in out[2]], out
     said = out[1]["entries"][0]["message"]
     assert "PID 4 (ssh)" in said and "end it yourself" not in said and "wrote nothing" in said
+    assert "If no other work needs it, you may end it." in said
     assert probe.bad == [] and "write" not in fake.kinds and len(_files()) == 1
 
 

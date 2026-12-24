@@ -338,7 +338,8 @@ def earlier_runs(programs: Sequence[str], reads: bool, may_end: bool = True) -> 
         if not reads else
         " It only reads, so wait for its end or end it yourself, then run the same command again."
         if may_end else
-        " It may still use the probe. Run the same command again when it has ended.")
+        " It may still use the probe. If no other work needs it, you may end it. Run the same command "
+        "again when it has ended.")
 
 
 def some_jlink_runs(minutes: int) -> str:
@@ -543,11 +544,11 @@ def probe_busy(how: str = SAME_PROBE) -> str:
         " Wait until it has ended and run the same command again.")
 
 
-def earlier_open(folder: str) -> str:
+def earlier_open(folder: str, same_probe: bool) -> str:
     """After a message that tan cannot open the probe."""
     return (
-        f" An earlier flash with this probe did not end well ({folder}), so the board may hold an "
-        "incomplete program: keep it switched on.")
+        f" An earlier flash {'with this probe' if same_probe else 'on this PC'} did not end well "
+        f"({folder}), so the board may hold an incomplete program: keep it switched on.")
 
 
 def backup_damaged(folder: str, why: str) -> str:

@@ -4,7 +4,10 @@ probes. Only a run that provably uses another probe goes on. `test_flash_detache
 real programs."""
 from __future__ import annotations
 
+import contextlib
 import os
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,6 +98,30 @@ def test_a_tan_that_does_not_know_its_probe_yet_stops_every_other(tmp_path, monk
     assert "without a name for its J-Link probe" in _message(out)
 
 
+def test_a_run_that_only_looks_at_a_lock_stops_no_other(tmp_path, monkeypatch):
+    """Two runs for two boards look at the lock of the runs without a name at the same moment."""
+    fake, looks = JLink(monkeypatch), []
+    with contextlib.ExitStack() as other:
+        assert other.enter_context(backup.probe_lock(_store(), None, None))
+
+        def sleep(seconds):
+            looks.append(seconds)
+            if len(looks) == 3:
+                other.close()
+
+        monkeypatch.setattr(backup, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
+        assert _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)[0] == 0
+    assert len(looks) == 3 and "write" in fake.kinds
+
+
+def test_a_lock_that_stays_is_looked_at_for_half_a_second(tmp_path):
+    store, start = tmp_path / "store", time.monotonic()
+    with backup.probe_lock(store, None, None):
+        assert backup.other_run_can_be_it(store, C_SERIAL, None)
+    assert 0.5 <= time.monotonic() - start < 5
+    assert not backup.other_run_can_be_it(store, C_SERIAL, None)
+
+
 def test_a_run_lets_others_go_on_when_it_knows_its_probe(tmp_path, monkeypatch):
     """Only the list told it. From then on it has the lock of that probe instead."""
     free = []
@@ -134,7 +161,7 @@ def test_two_probes_with_one_serial_number(tmp_path, monkeypatch, attached, runs
     assert old._writes_to_another(record) is another
 
 
-@pytest.mark.parametrize("probe", [ON_C, {**UNLISTED, "probe_serial": C_SERIAL}])
+@pytest.mark.parametrize("probe", NAMES, ids=["usb", "unlisted", "serial"])
 def test_a_probe_that_does_not_answer_after_an_interrupted_flash(
         tmp_path, monkeypatch, writing, probe):
     """The board can hold half a program, and the user must know that before looking for the probe."""
@@ -146,6 +173,8 @@ def test_a_probe_that_does_not_answer_after_an_interrupted_flash(
     said = _message(_rerun(tmp_path, monkeypatch, None, probe=probe, fake=fake)[1])
     (record,) = _records()
     assert str(record.path) in said and "keep it switched on" in said and fake.kinds == []
+    assert ("with this probe" in said) is (probe is not UNLISTED)
+    assert ("An earlier flash on this PC did" in said) is (probe is UNLISTED)
 
 
 def test_a_probe_that_is_not_on_usb_after_an_interrupted_flash(tmp_path, monkeypatch, writing):

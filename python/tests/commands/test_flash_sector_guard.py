@@ -291,6 +291,18 @@ def test_the_second_failed_check_stops_the_run(tmp_path, monkeypatch):
     assert [(r.state, r.jlink_may_run) for r in _records()] == [("done", False), ("open", False)]
 
 
+def test_after_the_second_failed_check_no_other_entry_starts(tmp_path, monkeypatch):
+    """Whether J-Link wrote is not known, and the boot step of the next entry resets the board."""
+    _two_slices(monkeypatch)
+    fake = JLink(monkeypatch, before=lambda n, _s, board: n in (1, 3) and board.poke(
+        0x80301000, bytes([0x80 + n])))
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 1 and fake.kinds == ["read", "write"] * 2
+    assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
+    assert out[1]["entries"][1]["status"] == "skipped"
+    assert "the board may hold an incomplete program after m55_he" in _message(out, 1)
+
+
 def test_a_sector_that_cannot_be_read_completely_is_never_guessed(tmp_path, monkeypatch):
     def after(_n, script, _board, _text):
         for name, path, _address, _size in parse(script):
