@@ -3683,7 +3683,10 @@ def _flash_entry_body(
         flash_stopped.cannot_tell()
         outcome = _execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, probe_guard,
                            jlink_exe=jlink_exe)
-    write_ended = _now()  # tan-cli#1539: the clock the uptime witness is bounded by
+    # tan-cli#1539: the clock the uptime witness is bounded by. tan may have waited since that end.
+    write_ended = getattr(outcome, "ended_at", None)
+    if write_ended is None:
+        write_ended = _now()
     reset_unconfirmed = False
     readback_failure: tuple[str, str] | None = None
     if method == FLOW_D_METHOD:

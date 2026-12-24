@@ -45,6 +45,9 @@ class WriteOutcome(fc._Outcome):
     ended: bool | None = None
     #: the first error of tan while it looked at J-Link
     look_error: str | None = None
+    #: `flash_cmd._now()` when tan saw the end of J-Link, before the wait of `CLOSING_S`. The program
+    #: on the board already runs then, and its uptime is compared with this moment.
+    ended_at: float | None = None
 
 
 def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
@@ -89,6 +92,7 @@ def _not_started(ctx: Any, why: str) -> WriteOutcome:
 
 
 def _finished(result: jd.WriteResult, sectors: Any) -> WriteOutcome:
+    ended_at = fc._now() if result.end is jd.End.ENDED else None
     ctx, entry_id = sectors.ctx, sectors.entry_id
     flash_stopped.write_session(result.end, result.pid)
     told = next((n for n in result.signals if n != signal.SIGINT), None)
@@ -121,7 +125,7 @@ def _finished(result: jd.WriteResult, sectors: Any) -> WriteOutcome:
     return WriteOutcome(
         success=result.returncode == 0, stdout=result.stdout, stderr=result.stderr,
         returncode=-1 if result.returncode is None else result.returncode, captured=ctx.capture,
-        ended=result.end is jd.End.ENDED, look_error=result.look_error)
+        ended=result.end is jd.End.ENDED, look_error=result.look_error, ended_at=ended_at)
 
 
 # ── the folders ─────────────────────────────────────────────────────────────
