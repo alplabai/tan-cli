@@ -27,6 +27,18 @@ RESET = "J-Link>RSetType 2\nReset type PIN\nJ-Link>r\nReset delay: 0 ms\nReset t
 DONE = "J-Link>exit\n\nScript processing completed.\n"
 
 
+def starts(text: str, *ids: tuple[str, ...]) -> str:
+    """`text` once for each start of J-Link by a wrapper. Each start prints its `ids` where J-Link
+    does: as the answer to `connect`, which some of the short texts here leave out."""
+    out = []
+    for shown in ids:
+        body = text if "J-Link Commander" in text else f"SEGGER J-Link Commander V10.16\n{text}"
+        after = "J-Link>connect\n" if "J-Link>connect\n" in body else "V10.16\n"
+        lines = "".join(f"Found SW-DP with ID {i}\nDPIDR: {i}\n" for i in shown)
+        out.append(body.replace(after, after + lines, 1))
+    return "".join(out)
+
+
 def whole(text: str) -> str:
     """`text` with J-Link's end of a session, unless it has one."""
     return text if text.endswith("Script processing completed.\n") else text + DONE

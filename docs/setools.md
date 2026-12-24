@@ -196,12 +196,24 @@ exit
   is never halted. Without the proof tan starts no write session. Neither does it when J-Link
   failed, or when it is not proven that J-Link has ended (see "Has J-Link ended?" below). The
   write session checks again, because J-Link's `exit` lets the core run in between.
+- **The halt check also compares the chip ID** with the one that the wrong-board check read
+  (tan-cli#1761), so with `expect_dpidr` only. If it reads another ID or none, tan stops, names what
+  both checks read, and writes nothing. No later entry starts. The code is `flash.entry-failed`, as
+  for the wrong-board check; for `--raw` without an ID it is `flash.raw-failed`. A wrapper can start
+  J-Link more than once: in both checks every ID must be the right one, and the last start must read
+  one. Two things stay unseen:
+  - All chips of one type have the same ID, so another board of the same type is not noticed.
+  - A board that changes between the halt check and the write. SEGGER documents no Commander command
+    that ends a session because of the chip ID, so the write session only prints it. What stops that
+    session is the comparison of the data beside the images, when that data differs. `--raw` and
+    images that fill whole sectors have no such comparison.
 - **In the JSON output:** `jlink.idCheck` is the wrong-board check: `ended`, `dpidr` (the chip ID
   that J-Link read, or `null` when no chip answered) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
-  `ended` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`, J-Link's
-  last lines. `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure
-  `reason`, and `resetSkipped`, which counts J-Link's lines
+  `ended`, `dpidr` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`,
+  J-Link's last lines, and `chipChanged: true` when the chip ID was the reason.
+  `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure `reason`, and
+  `resetSkipped`, which counts J-Link's lines
   `Skipping reset & halt of MCU before download.` A missing line is `not proven`, not a failure.
 - **A halt that fails now and then:** a core in lockup can restart while J-Link tries to halt it.
   Measured on an E1M-AEN803: 1 of 4 flashes stopped at the halt check. This check writes nothing, so
@@ -1071,8 +1083,8 @@ each before anything is written:
   them" above.
 - It is not proven that the J-Link of a session has ended. A write would be a second J-Link.
 - The probe is gone or does not come back after a J-Link that crashed, or another probe answers.
-- Another chip answers in an extra session than in the wrong-board check (`flash.entry-failed`). This
-  needs `expect_dpidr`, as that check does.
+- Another chip answers in the halt check or in an extra session than in the wrong-board check, or the
+  halt check reads no chip ID (`flash.entry-failed`). This needs `expect_dpidr`, as that check does.
 - A program that a crashed J-Link of this run has left still runs (`flash.jlink-still-running`).
 
 More sessions mean more chances for the last four. The core also stays halted a little longer, so a

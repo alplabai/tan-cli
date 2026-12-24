@@ -56,6 +56,8 @@ STOP_CTRL_C = "ctrl-c"
 STOP_SIGNAL = "signal"
 #: tan could not read the board after a write that J-Link calls good.
 STOP_UNREAD = "unread"
+#: Another chip, or none, answered after the chip ID check.
+STOP_CHIP = "chip"
 TOLD_TO_END = "tan was told to end"
 
 
@@ -103,6 +105,16 @@ def wrong_chip(expected: str, actual: str) -> str:
     return (
         f"the connected chip reports the ID {actual}, but this build is for {expected}. Check that "
         "the project is for this board; if several boards are connected, "
+        f"{_CHOOSE_PROBE}.")
+
+
+def chip_changed(known: str, seen: str | None) -> str:
+    """The halt check does not see the chip that the wrong-board check read right before it."""
+    found = f"read {seen}" if seen else "read no chip ID"
+    return (
+        f"the chip ID check read {known}, but the halt check after it {found}. The board or its "
+        "connection changed in between. Check that the right board is connected and that its cable "
+        "sits firmly, and run the same command again; if several boards are connected, "
         f"{_CHOOSE_PROBE}.")
 
 
@@ -779,6 +791,7 @@ def not_started(entry_id: str, after: str, why: str) -> str:
         STOP_QUESTION: "tan needs an answer about the saved data for",
         STOP_INCOMPLETE: "the board may hold an incomplete program after",
         STOP_NO_HALT: "the core was not proven to halt for",
+        STOP_CHIP: "the connected chip was not the same any more for",
         STOP_UNCHECKED: "J-Link did not check the old data before the write of",
     }.get(why, "J-Link may still be running after")
     return f"{head}{what} {after}. First do what the message for {after} says."

@@ -138,6 +138,18 @@ def count_starts(text: str) -> int:
     return len(at) + bool(lost)
 
 
+#: Where a start begins: at J-Link's first line, or, when that is lost, behind the last line of the
+#: session before it, if a command follows.
+_BEGIN_RE = re.compile(
+    rf"{_START_RE.pattern}|(?<=Script processing completed\.)(?=(?s:.*?)^J-Link>)", re.I | re.M)
+
+
+def from_last_start(text: str) -> str:
+    """`text` from the last start of J-Link on, whatever the earlier ones did."""
+    at = [m.start() for m in _BEGIN_RE.finditer(text)]
+    return text[at[-1]:] if at else text
+
+
 def last_start(stdout: str, stderr: str = "") -> str:
     """What the last start of J-Link printed, when a wrapper started it more than once and every
     earlier start is proven to have ended before the target (`touched_no_target`). Otherwise the

@@ -25,7 +25,7 @@ from functools import cached_property
 from typing import Any
 
 from tan.core.dp_id import _dp_id_value
-from tan.core.jlink_crash import count_starts
+from tan.core.jlink_crash import count_starts, from_last_start
 from tan.core.jlink_probe import HANDSHAKE_PREFIX
 
 PROMPT = "J-Link>"
@@ -371,14 +371,38 @@ def read(text: str) -> JlinkFacts:
     )
 
 
-def no_id_from(text: str) -> str | None:
+def no_id_from(stdout: str, stderr: str) -> str | None:
     """Why the output has no SW-DP ID: `"target"` (the board did not answer), `"probe"`, or
     `None` when the output does not say. The target wins: its remedy is power and cable, and
-    advice to wait would never fix an unplugged cable (tan-cli#312)."""
+    advice to wait would never fix an unplugged cable (tan-cli#312). Of stdout only the last
+    start of J-Link counts, as in `seen_chip`."""
+    text = f"{from_last_start(stdout)}\n{stderr}"
     facts = read(text)
-    if facts.dp_read_failed or _dp_id_value(text) is not None:  # an ID in `_NO_DP`
+    if facts.dp_read_failed or _DP_IDS.search(text) is not None:  # an ID in `_NO_DP`
         return "target"
     return "probe" if facts.probe_refusal else None
+
+
+def same_id(one: str, other: str) -> bool:
+    """Compared as numbers: `0x0BE12477` and `0xBE12477` are the same."""
+    return int(one, 16) == int(other, 16)
+
+
+def seen_chip(stdout: str, stderr: str, known: str | None) -> str | None:
+    """The chip ID of an output for the comparison with `known`. A wrapper can start J-Link more
+    than once, and each start can meet another board (tan-cli#1761). So any other ID in the output
+    counts first, then the ID of the last start. `None`: the last start read none.
+    Only lines of an SW-DP count; every healthy `connect` in our recordings (V9.74, V10.16) has
+    one, behind its echo. A wrapper's own lines on stderr can name J-Link too, so the last start
+    is looked for on stderr only when stdout has nothing of J-Link's."""
+    ids = _DP_IDS.findall(f"{stdout}\n{stderr}")
+    for found in ids:
+        if known and int(found, 16) not in _NO_DP and not same_id(found, known):
+            return found
+    own = PROMPT in stdout or _VERSION.search(stdout) or _DP_IDS.search(stdout)
+    last = from_last_start(stdout if own else stderr).rpartition(f"{PROMPT}connect")[2]
+    first = _DP_IDS.search(last)
+    return first[1] if first and int(first[1], 16) not in _NO_DP else None
 
 
 def session_problem(facts: JlinkFacts) -> str | None:

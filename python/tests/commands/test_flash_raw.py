@@ -245,8 +245,8 @@ def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
         "{jlink_flash_device: PART}",
         "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}",
     ), encoding="utf-8")
-    jl = FakeJlink(
-        monkeypatch, write_out="Found SW-DP with ID 0x4C013477\n" + HALTED + LOADED + DONE)
+    found = "Found SW-DP with ID 0x4C013477\n" + HALTED
+    jl = FakeJlink(monkeypatch, write_out=found + LOADED + DONE, halt_out=found + DONE)
     rc, data, issues, _lines, _sdk = _run(tmp_path, _specs(paths))
     assert rc == 0, (data, issues)
     preflight, write = [s for s in jl.scripts if "ShowEmuList" not in s]

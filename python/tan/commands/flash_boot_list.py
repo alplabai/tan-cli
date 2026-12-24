@@ -41,7 +41,7 @@ from tan.core.boot_list_read import board_region
 from tan.core.flash_plan import FlashPlan, fa_str, resolve_artefact_path
 from tan.core.flow_d_halt import halt_proof
 from tan.core.flow_d_report import SECTOR_BYTES
-from tan.core.jlink_output import parse_dp_read
+from tan.core.jlink_output import same_id, seen_chip
 from tan.core.probe_dump import dump_timeout_s
 from tan.core.setools_scratch import AtocReport
 
@@ -52,6 +52,16 @@ _SPEED = re.compile(r"^speed (\d+)$", re.M)
 _MAP = "app-package-map.txt"
 #: For `flash.confirm-required` of a Flow D entry: scripts must not rely on the preview.
 LATER_NOTE = " A later version of tan writes without `--confirm`; use `--dry-run` for a preview."
+
+
+def _refuse_another_chip(outcome: Any, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
+    """The chip is checked before every write. This one was swapped after that check, so no later
+    entry starts either: it may have no `expect_dpidr` that would find the wrong board."""
+    known = block.get("idCheck", {}).get("dpidr")
+    seen = seen_chip(outcome.stdout, outcome.stderr, known)
+    if known and seen and not same_id(known, seen):
+        ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
+        raise Refused(None, f"{messages.FLOW_D.nothing}: {messages.wrong_chip(known, seen)}")
 
 
 def _place(ctx: Any) -> tuple[AtocRegion | None, dict[str, Span], str]:
@@ -291,10 +301,7 @@ class BootList:
             raise Refused(None, messages.check_unfinished(
                 messages.FLOW_D, read_session.BOOT_LIST, log.get("transcriptPath"), halts=True))
         text = f"{outcome.stdout}\n{outcome.stderr}"
-        known, seen = block.get("idCheck", {}).get("dpidr"), parse_dp_read(text)
-        if known and seen and known.lower() != seen.lower():
-            # The chip is checked before every write, and this one was swapped after the check.
-            raise Refused(None, f"{messages.FLOW_D.nothing}: {messages.wrong_chip(known, seen)}")
+        _refuse_another_chip(outcome, block, ctx, guard.entry_id)
         if read_session.crashed(outcome):
             return {}, "J-Link crashed two times"
         if halt_proof(text, 2)[1] is not None:
