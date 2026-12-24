@@ -323,6 +323,30 @@ def test_the_old_content_comes_back_after_a_reset_that_was_not_confirmed(bench, 
     assert code == 1 and "The run that this compare has closed" in text and ble.notes() == []
 
 
+def _only_the_code(envelope):
+    envelope["issues"].append({"code": blj.RESET_UNCONFIRMED, "severity": "info", "message": "x"})
+
+
+def _only_the_word(envelope):
+    envelope["data"]["entries"][0]["jlink"]["reset"] = "unconfirmed"
+
+
+@pytest.mark.parametrize("sign", [_only_the_code, _only_the_word])
+def test_one_sign_of_an_unconfirmed_reset_is_enough(bench, capsys, sign):
+    _at_flash(bench, 2, sign)
+    code, _record, text = bench.run(*_real(bench, "B2"))
+    assert code == 1 and "the reset after the flash was not confirmed" in text
+    assert NOT_BACK not in capsys.readouterr().out and bench.holds() == bench.content
+
+
+@pytest.mark.parametrize("sign", [_only_the_code, _only_the_word])
+def test_a_reset_that_nobody_wanted_still_stops(bench, capsys, sign):
+    """The flash of B1 has `--no-reset`."""
+    _at_flash(bench, 2, sign)
+    assert bench.run(*_real(bench, "B1"))[0] == 1 and bench.flashes == 2
+    assert NOT_BACK in capsys.readouterr().out
+
+
 def _fresh(state):
     return lambda e: e["data"]["entries"][0]["jlink"]["freshReadback"].update(state=state)
 
