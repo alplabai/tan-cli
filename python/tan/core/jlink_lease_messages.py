@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import re
 from collections.abc import Sequence
 
 from tan.core.flash_backup import Holder
@@ -69,13 +71,22 @@ def ended_id(name: str) -> str:
     return hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
 
 
-def ended_command(names: tuple[str | None, str | None], sessions: Sequence[str]) -> str:
-    """`names`: the serial number and the USB path of the probe of this command."""
+def ended_command(
+    names: tuple[str | None, str | None], sessions: Sequence[str], jlink: str | None = None,
+) -> str:
+    """`names`: the serial number and the USB path of the probe of this command. `jlink`: its J-Link
+    program, when tan does not take that one by itself."""
     options = [
+        *([f"--jlink {_quoted(jlink)}"] if jlink else []),
         *([f"--probe-serial {names[0]}"] if names[0] else []),
         *([f"--probe-usb-path {names[1]}"] if names[1] else []),
         *(f"--jlink-ended {ended_id(name)}" for name in sessions)]
     return f"`tan probe identify {' '.join(options)}`"
+
+
+def _quoted(path: str) -> str:
+    """In double quotes, which every shell knows. A Windows path has nothing to escape."""
+    return f'"{path}"' if os.name == "nt" else '"' + re.sub(r'([\\"$`])', r"\\\1", path) + '"'
 
 
 def write_unknown(folder: str, command: str, serial: str | None = None) -> str:
@@ -95,9 +106,9 @@ def write_perhaps_runs(folder: str, serial: str | None = None) -> str:
             f"{folder}.{_probe_of(serial)}")
 
 
-def if_another(names: tuple[str | None, str | None], sessions: Sequence[str], read: bool) -> str:
+def if_another(command: str, read: bool) -> str:
     """After `some_jlink_runs`. `read`: all these sessions only read; nobody may guess about a write."""
-    return (f" If you know that it is another one, run {ended_command(names, sessions)} and then the same "
+    return (f" If you know that it is another one, run {command} and then the same "
             "command again.") if read else ""
 
 
@@ -135,10 +146,10 @@ def no_lock(why: str) -> str:
 EARLIER_RUNS = "the J-Link of an earlier `tan flash` still runs"
 
 
-def earlier_unknown(name: str) -> str:
-    """`name`: of the folder of that write."""
+def earlier_unknown(command: str) -> str:
+    """`command`: `ended_command`."""
     return ("an earlier `tan flash` did not end properly and tan cannot see whether its J-Link still writes "
-            f"(when you have checked that it has ended, run {ended_command((None, None), [name])})")
+            f"(when you have checked that it has ended, run {command})")
 
 
 def works_now(holder: Holder) -> str:

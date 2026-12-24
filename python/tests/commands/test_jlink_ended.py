@@ -4,7 +4,10 @@ an earlier command has ended."""
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
+import subprocess
 
 import pytest
 from typer.testing import CliRunner
@@ -14,6 +17,7 @@ from tan.commands import jlink_detached as jd
 from tan.commands import jlink_ended, jlink_lease, jlink_notes, jlink_running
 from tan.core import flash_backup as backup
 from tan.core import jlink_lease_messages as messages
+from tan.core.jlink_binary import JlinkBinary
 from tests.commands.detached_jlink import WAIT_S, until
 from tests.commands.test_flash_detached import COUNT, Flash
 from tests.commands.test_flash_sector_guard import _store
@@ -30,7 +34,7 @@ def _ids(text: str) -> list[str]:
 
 
 def _end(*ids, run=lambda: (0, {}, [], ["next"])):
-    return jlink_ended.before(ids, "identify", None, run)
+    return jlink_ended.before(ids, "identify", None, None, run)
 
 
 def _marked():
@@ -41,7 +45,7 @@ def test_the_message_has_the_command_and_it_works(tmp_path, monkeypatch, started
     record = _record(tmp_path, monkeypatch, jd.Runs.UNKNOWN)
     (tmp_path / "session" / "started").touch()
     said = _runner(tmp_path).run(READ).message()
-    assert f"`tan probe identify --probe-serial {SERIAL} --probe-usb-path {PORT} --jlink-ended " in said
+    assert f" --probe-serial {SERIAL} --probe-usb-path {PORT} --jlink-ended " in said
     assert started == []
     code, data, issues, lines = _end(*_ids(said))
     assert (code, issues) == (0, []) and lines[1:] == ["next"] and str(record.path) in lines[0]
@@ -56,6 +60,59 @@ def test_the_message_has_the_command_and_it_works(tmp_path, monkeypatch, started
     (note,) = jlink_notes._all()
     assert note.ended and note.fresh
     assert _runner(tmp_path).run(READ).ok and started
+
+
+def _program(path):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.mark.parametrize("which", ["write", "session"])
+@pytest.mark.parametrize("usual", [False, True])
+def test_the_command_has_the_same_j_link(tmp_path, monkeypatch, started, usual, which):  # noqa: F811
+    """A wrapper of `--jlink` must not be left out. The one that tan takes by itself is not named."""
+    wrapper = _program(tmp_path / "my tools" / "farm-jlink")
+    monkeypatch.setenv("TAN_JLINK", wrapper if usual else _program(tmp_path / "other" / "JLinkExe"))
+    if which == "write":
+        _record(tmp_path, monkeypatch, jd.Runs.UNKNOWN)
+    else:
+        _sees(monkeypatch, jlink_notes.Runs.SOME)
+        _note()
+    runner = _runner(tmp_path)
+    runner.binary = JlinkBinary(wrapper, "test")
+    said = runner.run(READ).message()
+    (command,) = re.findall(r"`(tan probe identify [^`]*)`", said)
+    assert started == [] and (f'--jlink "{wrapper}" ' in command) is not usual
+    assert ("--jlink " in command) is not usual
+    if os.name != "nt" and not usual:
+        assert shlex.split(command)[3:5] == ["--jlink", wrapper]
+
+
+@posix
+def test_the_shell_does_not_change_the_path():
+    path = '/a b/$HOME/`x`/"q"/\\z'
+    command = messages.ended_command((None, None), ["x"], path)[1:-1]
+    said = subprocess.run(["/bin/sh", "-c", f'for a in {command}; do printf "%s\\n" "$a"; done'],
+                          capture_output=True, text=True, check=True).stdout
+    assert path in said.splitlines()
+
+
+def test_a_mark_that_has_just_gone_is_not_cleared_again(tmp_path, monkeypatch):
+    """Another command had the answer between the first look and the lock."""
+    record = _record(tmp_path, monkeypatch, jd.Runs.UNKNOWN)
+    real = backup.probe_lock
+
+    def lock(*a):
+        backup.set_jlink_may_run(record, False)
+        return real(*a)
+
+    monkeypatch.setattr(backup, "probe_lock", lock)
+    wanted = messages.ended_id(record.path.name)
+    code, data, issues, _lines = _end(wanted)
+    assert (code, issues) == (0, []) and data["jlinkEnded"] == {"cleared": [], "notFound": [wanted]}
+    assert jlink_notes._all() == []
 
 
 def test_only_the_named_session_is_cleared(tmp_path, monkeypatch, started):  # noqa: F811
@@ -108,7 +165,7 @@ def test_an_unknown_id_changes_nothing(tmp_path, monkeypatch):
 
 
 def test_a_command_without_the_option_has_no_new_field():
-    assert jlink_ended.before(None, "read", None, lambda: (0, {}, [], [])) == (0, {}, [], [])
+    assert jlink_ended.before(None, "read", None, None, lambda: (0, {}, [], [])) == (0, {}, [], [])
 
 
 def _note(reads=True, **more):
@@ -168,12 +225,13 @@ def test_doctor_names_the_command(tmp_path, monkeypatch):
     record = _record(tmp_path, monkeypatch, jd.Runs.UNKNOWN)
     said = messages.version_skipped(jlink_lease.write_runs())
     assert _ids(said) == [messages.ended_id(record.path.name)]
+    assert f" --probe-serial {SERIAL} --jlink-ended " in said  # several probes can be connected
 
 
 def test_without_a_name_for_the_probe(tmp_path, monkeypatch, started):  # noqa: F811
     _record(tmp_path, monkeypatch, jd.Runs.UNKNOWN)
     said = _runner(tmp_path, **UNSEEN).run(READ).message()
-    assert "`tan probe identify --jlink-ended " in said and "With `--probe-serial`" in said
+    assert "--probe-usb-path" not in said and "With `--probe-serial`" in said
 
 
 @posix

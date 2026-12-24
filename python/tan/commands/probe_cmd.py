@@ -765,7 +765,7 @@ def probe(
     if isinstance(build_root, str) and not root.startswith("/"):
         root = fc._abs_join(cwd, root)
     try:
-        exit_code, data, issues, lines = jlink_ended.before(ended, verb, jlink, lambda: _run(
+        exit_code, data, issues, lines = jlink_ended.before(ended, verb, jlink, cwd, lambda: _run(
             verb, address, count, core if isinstance(core, str) else None, root,
             probe_serial, probe_usb_path, jlink if isinstance(jlink, str) else None, cwd,
             attach=attach is True, sdk_root=sdk_root if isinstance(sdk_root, str) else None,

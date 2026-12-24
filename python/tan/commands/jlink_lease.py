@@ -187,7 +187,7 @@ class Lease:
                 continue
             if listed:
                 return messages.write_perhaps_runs(str(record.path), theirs)
-            command = messages.ended_command(names, [record.path.name])
+            command = jlink_notes.way_out(names, [record.path.name], self.jlink_exe)
             return messages.write_unknown(str(record.path), command, theirs)
         unread = []
         for found, serial, sessions in _damaged_ones(store, records, damaged):
@@ -243,7 +243,7 @@ def _damaged_ones(
         yield found, canon_serial(serial) if isinstance(serial, str) and serial else None, sessions
 
 
-def write_runs() -> str | None:
+def write_runs(jlink_exe: str | None = None) -> str | None:
     """Why J-Link can write the flash through any probe of this PC now, for a command that must not
     wait. One look, which takes no lock."""
     try:
@@ -253,7 +253,7 @@ def write_runs() -> str | None:
                 return messages.works_now(holder)
         records, damaged = backup.read_store(store)
         marked = [r for r in records if r.jlink_may_run and r.session]
-        sessions, names = [r.session for r in marked], [r.path.name for r in marked]
+        sessions = [r.session for r in marked]
         sure = len(sessions)
         for *_, more in _damaged_ones(store, records, damaged):
             sessions += more
@@ -262,7 +262,9 @@ def write_runs() -> str | None:
             if runs is jlink_detached.Runs.YES and not jlink_detached.left_by(session)[2]:
                 return messages.EARLIER_RUNS
             if runs is jlink_detached.Runs.UNKNOWN and n < sure:
-                return messages.earlier_unknown(names[n])
+                return messages.earlier_unknown(jlink_notes.way_out(
+                    (marked[n].probe_serial, None if marked[n].probe_serial else marked[n].usb_path),
+                    [marked[n].path.name], jlink_exe))
     except (backup.StoreError, OSError):
         pass  # then nobody can have written its name there either
     return None

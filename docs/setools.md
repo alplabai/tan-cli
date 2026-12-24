@@ -651,6 +651,7 @@ connection test of `tan doctor`.
     that only read. If you know that it is another one, the same option ends the wait of up to 16 minutes.
   - `data.jlinkEnded` in the JSON output has `cleared` (`id`, `kind` `write` or `session`, `folder`,
     `probeSerial`, `usbPath`) and `notFound`.
+- **Which probe:** probes with other serial numbers do not stop each other. With the same serial number,
   tan needs the USB port of both. On Windows and macOS tan does not see the USB devices, so give
   `--probe-serial` to both commands. Without it tan stops, because it cannot know which probe it would get.
   This is also so for a write that was interrupted: when it was on another board, the message names the

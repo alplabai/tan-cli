@@ -38,13 +38,14 @@ class _Refused(Exception):
 
 
 def before(
-    given: Sequence[str] | None, verb: str, jlink: str | None, run: Callable[[], _Result],
+    given: Sequence[str] | None, verb: str, jlink: str | None, project_dir: str | None,
+    run: Callable[[], _Result],
 ) -> _Result:
     """Clear the sessions `given`, then `run()`. When one may not be cleared, nothing is run. `jlink`: the
     value of `--jlink`."""
     if not given or not isinstance(given, (list, tuple)):
         return run()
-    found = find_jlink(jlink if isinstance(jlink, str) else None, None)
+    found = find_jlink(jlink if isinstance(jlink, str) else None, project_dir)
     jlink_exe = found.path if found else None  # a wrapper can have another name than J-Link
     report: dict[str, Any] = {"cleared": [], "notFound": []}
     try:
@@ -74,11 +75,15 @@ def _write(wanted: str, jlink_exe: str | None) -> dict[str, Any] | None:
 
 def _clear(
     store: Path, record: backup.Record, wanted: str, jlink_exe: str | None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     # A run saves its record before its J-Link starts. Its lock shows that it still works.
     with backup.probe_lock(store, record.probe_serial, record.usb_path, jlink_lease.me("tan probe")) as held:
         if not held:
             raise _Refused(Issue("flash.probe-busy", "error", messages.busy(None)))
+        now = backup.load_record(record.path)
+        if not isinstance(now, backup.Record) or not now.jlink_may_run:
+            return None  # a `tan flash` has just had the answer
+        record = now
         if record.session and jlink_detached.session_runs(record.session) is jlink_detached.Runs.YES:
             raise _Refused(Issue(
                 "flash.jlink-still-running", "error", jlink_lease.runs_text(record.path, record.session, None)))

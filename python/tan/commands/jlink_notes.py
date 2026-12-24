@@ -282,8 +282,15 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
     if some:
         left = max(n.since for n in some) + REFUSES_S - time.time()
         return messages.some_jlink_runs(math.ceil(max(left, 1.0) / 60)) + lease_messages.if_another(
-            probe_names(guard), [n.run_id for n in some], all(n.reads for n in some))
+            way_out(probe_names(guard), [n.run_id for n in some], jlink_exe), all(n.reads for n in some))
     return messages.earlier_runs(programs, all(n.reads for n in ours), may_end)
+
+
+def way_out(names: Names, sessions: list[str], jlink_exe: str | None) -> str:
+    """`ended_command`, which must use the same J-Link program, for example a wrapper of `--jlink`."""
+    usual = jlink_runner.find_jlink(None, None)
+    return lease_messages.ended_command(
+        names, sessions, None if usual is not None and usual.path == jlink_exe else jlink_exe)
 
 
 def of_id(wanted: str) -> Note | None:
