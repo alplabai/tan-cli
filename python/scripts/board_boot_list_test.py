@@ -5,17 +5,18 @@
 How to run it is in docs/board-repeat-test.md. Linux and Windows. It needs the Python of a tan-cli
 checkout with tan's packages. It uses `tan` as a customer does and starts no J-Link program itself.
 Processes, locks, transcripts and the check of the probe are those of board_repeat_test.py; what
-counts as good is in board_boot_list_judge.py, the way back in board_boot_list_restore.py.
+counts as good is in board_boot_list_judge.py, the way back and --compare in board_boot_list_end.py.
 
 Rules the code below keeps:
 
 * Every write is one `tan flash` with a chip ID check, and a preview showed its addresses before.
-* A write that is not good ends the run. Nothing is written after it, not even the old content, and
-  a marker stops every later run until a person removes it.
+* A write that is not good, or a read that fails, ends the run. Nothing is written after it, not
+  even the old content.
+* No later run on this probe starts until a good --compare has closed this one.
 * Made-up lists go only to the area that the user names. tan looks for the list there because it
   gets a copy of the alp-sdk metadata in which the flash memory ends with this area.
-* The real groups run one after the other, and the old content comes back once, at the end. Only
-  after that comes a power cycle, so no write can meet a Linux that has started again.
+* The real groups run one after the other, and the old content comes back once, at the end. A person
+  switches the board off and on after that, so no write can meet a Linux that has started again.
 * Nothing is loaded into RAM.
 """
 from __future__ import annotations
@@ -35,11 +36,10 @@ from typing import Any
 import yaml
 
 import board_repeat_test as brt
+from board_boot_list_end import EXIT_OPEN, HE, HP, LEAVE, End
 from board_boot_list_judge import (
     MEASURED, METHOD, SECTOR, Expect, Memory, area_problem, flash_retries, judge, judge_dump,
-    linux_in, list_problem, names_in, raw_names, shape_problem, table_of, with_state, wrote_nothing)
-from board_boot_list_restore import (
-    FORGET, HE, HP, LEAVE, Forget, WayBack, check_marker, cycle_problem)
+    linux_in, list_problem, names_in, raw_names, shape_problem, table_of, with_state)
 from board_repeat_judge import (
     FAILED, OK, Image, _dict, _rows, hidden_retries, issue_codes, parse_envelope, read_image,
     transcript_paths)
@@ -48,6 +48,7 @@ from board_repeat_test import (
 from tan.core.atoc_decision import ASK, LOST, NOT_READABLE
 from tan.core.atoc_region import AtocRegion, AtocRegionError, atoc_region
 from tan.core.flash_boot_list import ranges_of, sectors_in
+from tan.core.flash_plan import FlashTarget, select_flash_method
 from tests.core import atoc_bytes  # the builder of made-up lists, with invented keys
 
 #: The runs of each group (B1 to B5 of the design in tan-cli#1712), and with `--flags none` only.
@@ -86,7 +87,7 @@ def bad_lists(row: bytes, region: AtocRegion, unknown: bytes) -> list[tuple[str,
             ("unknown format", unknown, "unknown-format")]
 
 
-class Test(WayBack):
+class Test(End):
     __test__ = False
 
     def __init__(self, args: argparse.Namespace, tan: str, output: Path,
@@ -104,15 +105,14 @@ class Test(WayBack):
         self.next: list[str] = []  # the arguments of the next tan
         self.want: Expect | None = None
         self.resets, self.wrong, self.dumped = False, None, (0, 0, Path())
-        self.safe = False  # the last flash failed, and it certainly wrote nothing
-        self.writing = False  # a flash runs, or nobody knows how it ended
-        self.changed = False  # the board does not hold its old content
-        self.unproven = False  # it does, but nothing compared it after the power cycle
-        self.returning = False  # the old content goes back, and that must not stop half-way
+        self.note: Path | None = None  # set before the first write
+        self.is_back = False  # the way back is complete, and nothing was written after it
+        self.closed: tuple[int, list[str], bool, str] | None = None  # the run --compare has closed
         self.real: dict[tuple[int, str | None], Image] = {}
+        self.area: AtocRegion | None = None
         self.old_file = output / "before.bin"
         self.count = self.reread = 0
-        self.session = self.longest = 0.0
+        self.longest = 0.0
         self.report.options = [f"--flags={args.flags}"]
 
     # -- what this test decides in its own way --
@@ -129,7 +129,6 @@ class Test(WayBack):
         if kind == "dump":
             return judge_dump(code, envelope, *self.dumped)
         self.wrong = list_problem(envelope, self.want) if self.want else None
-        self.safe = not self.hands_off and wrote_nothing(envelope)
         return judge(code, envelope, image, self.want, self.resets)
 
     def retries(self, kind: str, envelope: Any, by_wrapper: int) -> int | None:
@@ -144,8 +143,7 @@ class Test(WayBack):
         ends = [os.stat(p).st_mtime for p in set(transcript_paths(_dict(envelope).get("data")))
                 if os.path.isfile(p)]
         marks = sorted([since, *(t for t in ends if t > since), time.time()])
-        self.session = max(b - a for a, b in zip(marks, marks[1:]))
-        self.longest = max(self.longest, self.session)
+        self.longest = max(self.longest, *(b - a for a, b in zip(marks, marks[1:])))
         return super()._keep_transcripts(envelope, stem, since)
 
     def verdict(self) -> tuple[int, list[str]]:
@@ -156,9 +154,12 @@ class Test(WayBack):
             if bad := [r for r in rows if r["result"] != OK]:
                 failures.append(
                     f"{name}: {len(bad)} of {len(rows)} runs failed: {bad[0]['reason']}")
-        if self.args.restore:
-            return ((EXIT_FAIL, failures + missing) if failures else
-                    (EXIT_PASS, []) if report.finished else (EXIT_INCOMPLETE, missing))
+        if self.args.compare:
+            if failures or self.closed is None or not report.finished or self.stop.count:
+                return EXIT_FAIL if failures else EXIT_INCOMPLETE, failures + missing
+            code, reasons, gate, _text = self.closed
+            return (code, reasons) if code != EXIT_OPEN else (
+                (EXIT_PASS, []) if gate else (EXIT_PARTIAL, [GATE]))
         if report.retries():
             failures.append(f"hidden retries: {report.retries()}, none is allowed")
         if any(r["retries"] is None for r in counted):
@@ -175,25 +176,30 @@ class Test(WayBack):
                 missing.append(f"{name}: {done} of {planned} runs were done")
             if name not in self.checked:
                 missing.append(f"{name}: the flash memory was not compared after it")
-        if self.longest > (self.args.session_limit or self.longest):
-            missing.append("a J-Link session took longer than --session-limit")
+        if self.late():
+            missing.append("a J-Link session took longer than --session-limit "
+                           f"({self.args.session_limit:g} s): up to {self.longest:.0f} s")
+        if not self.is_back:
+            missing.append("the old content was not written back")
         if self.pending:
             missing.append("B3: the names of the lost programs were not compared")
         if failures:
             return EXIT_FAIL, failures + missing
         if missing or not report.finished or not counted:
             return EXIT_INCOMPLETE, missing
-        if report.planned != RUNS or self.args.flags != "none":
-            return EXIT_PARTIAL, [GATE]
-        return EXIT_PASS, []
+        return EXIT_OPEN, ["the last compare is missing"] + ([] if self.is_gate() else [GATE])
+
+    def is_gate(self) -> bool:
+        return self.report.planned == RUNS and self.args.flags == "none"
+
+    def late(self) -> bool:
+        return self.longest > (self.args.session_limit or self.longest)
 
     def summary(self) -> str:
         report, (code, reasons) = self.report, self.verdict()
         title = {EXIT_PASS: "PASS", EXIT_FAIL: "FAIL", EXIT_INCOMPLETE: "INCOMPLETE",
-                 EXIT_PARTIAL: "PARTIAL: what was run is good, but this is not the gate"}[code]
-        if self.args.restore:
-            title = "no test, only the way back: " + {
-                EXIT_PASS: "the board holds the reference file"}.get(code, title)
+                 EXIT_PARTIAL: "PARTIAL: what was run is good, but this is not the gate",
+                 EXIT_OPEN: "OPEN: way back written and read back; compare still open"}[code]
         lines = [
             f"## Board boot list test: {title}", "", "| | |", "|---|---|",
             f"| tan | {brt.public('tan', report.tan_version)} |",
@@ -207,11 +213,13 @@ class Test(WayBack):
             f"| Flashes that wrote | {self.writes['real']} with the real list, "
             f"{self.writes['area']} in the area |",
             f"| Longest J-Link session | at most {self.longest:.0f} s |",
-            f"| Sectors that a second read showed to be right | {self.reread} |"]
-        if not self.args.restore:
+            f"| Sectors that a second read showed to be right | {self.reread} |",
+            "| Reads of the memory that failed | "
+            f"{sum(r['kind'] == 'dump' and r['result'] != OK for r in report.runs)} |"]
+        if not self.args.compare:
             lines += ["", "| Group | Runs | Failures | Hidden retries | Memory compared after it |",
                       "|---|---|---|---|---|"]
-        for name in {} if self.args.restore else RUNS:
+        for name in {} if self.args.compare else RUNS:
             rows = report.of(name)
             lines.append(f"| {name}: {WHAT[name]} | " + (
                 f"{len(rows)} of {self.counts[name]} | {sum(r['result'] != OK for r in rows)} | "
@@ -226,12 +234,15 @@ class Test(WayBack):
         lines += [
             f"- {r['stage']} {r['number']}: {r['reason']} ({brt.public_codes(r['errorCodes'])})"
             for r in report.counted() if r["result"] != OK][:20]
+        if self.closed:
+            lines += ["", "The run that this compare has closed:", "", self.closed[3]]
         return "\n".join(lines) + "\n"
 
     # -- before the board is touched --
 
     def prepare(self) -> None:
-        check_marker()
+        if not self.args.compare:
+            self.check_open()
         super().prepare()
         args = self.args
         self.sdk = Path(args.sdk_root).resolve()
@@ -239,10 +250,12 @@ class Test(WayBack):
         self.sku, self.silicon = found[0][0], found[0][1]
         self.flash_args = {k: v for k, v in found[0][2].get(HE, {}).items()
                            if k in (*CHIP_ARGS, "jlink_serial", "jlink_speed")}
-        if set(CHIP_ARGS) - self.flash_args.keys():
+        if any(HE not in slices or not all(a.get(k) for a in slices.values() for k in CHIP_ARGS)
+               for _s, _c, slices in found):
             raise CannotRun(
-                f"the project has no `{HE}` program with `jlink_flash_device`, `jlink_device` and "
-                "`expect_dpidr`, so tan could not check the chip ID before a write")
+                f"a project has no `{HE}` program, or a program without `jlink_flash_device`, "
+                "`jlink_device` or `expect_dpidr`, so tan could not check the chip ID before a "
+                "write")
         if args.flags != "both" and (os.environ.get("ALP_FLASH_FORCE") or any(
                 k in a for _s, _c, slices in found for a in slices.values()
                 for k in ("confirm", "atoc_unqueryable"))):
@@ -271,7 +284,7 @@ class Test(WayBack):
         if args.area and (problem := shape_problem(*args.area, self.region)):
             raise CannotRun(problem)
         if args.replace_programs:
-            self._real_builds(all(HP in slices for _s, _c, slices in found))
+            self._real_builds()
         if set(args.group) - set(REAL):
             self._area_builds(preset)
 
@@ -283,12 +296,15 @@ class Test(WayBack):
             raise CannotRun("tan reads the boot list wrong, so nobody knows what a write changes")
 
     def _slices(self, project: str) -> tuple[str, str, dict[str, dict[str, Any]]]:
+        """The type, the chip, and the options of each program that tan writes over J-Link. The
+        manifest of `tan build` does not name that method: tan chooses it when it flashes."""
         manifest = Path(project, "build", "system-manifest.yaml")
         try:
             whole = yaml.safe_load(manifest.read_text(encoding="utf-8"))
             return whole["hw_info"]["sku"], whole["hw_info"].get("silicon") or "", {
-                s["core_id"]: _dict(s.get("flash_args")) for s in whole["slices"]
-                if s.get("flash_method") == METHOD}
+                s["core_id"]: s["flash_args"] for s in whole["slices"] if METHOD ==
+                select_flash_method(FlashTarget(
+                    "slice", s["core_id"], s.get("flash_method"), s.get("flash_args")))}
         except (OSError, yaml.YAMLError, KeyError, TypeError) as err:
             raise CannotRun("a project has no complete build", f"{project}: {err}") from None
 
@@ -316,7 +332,7 @@ class Test(WayBack):
         return ["flash", str(project), "--sdk-root", str(sdk),
                 *(["--core", core] if core else []), "--readback"]
 
-    def _real_builds(self, have_hp: bool) -> None:
+    def _real_builds(self) -> None:
         if "B3" in self.args.group:
             if not linux_in(self.reference, self.region):
                 raise CannotRun(
@@ -324,8 +340,7 @@ class Test(WayBack):
             if {HE, "ALP-HE"} & set(raw_names(self.reference, self.region)):
                 raise CannotRun("B3 needs a reference file whose list does not have the program "
                                 "that is flashed")
-        restore = self.args.restore  # then: all that any group can have written
-        for core in (HE, None) if "B2" in self.args.group or (restore and have_hp) else (HE,):
+        for core in (HE, None) if "B2" in self.args.group else (HE,):
             for n, project in enumerate(self.args.project):
                 self.real[n, core] = self._image(
                     project, self.sdk, self.region.mram_start, self.region.end, core)
@@ -337,13 +352,14 @@ class Test(WayBack):
             if any(len(i.sizes) != (2 if core else 3) for i in images):
                 raise CannotRun(
                     "a project does not write one program for each core and the boot list")
-        if not restore:
-            say("B1, B2 and B3 REPLACE THE PROGRAMS AND THE BOOT LIST ON THE BOARD, also Linux, "
-                "and write the reference file back at the end.")
+        say("B1, B2 and B3 REPLACE THE PROGRAMS AND THE BOOT LIST ON THE BOARD, also Linux, and "
+            "write the old content back at the end.")
 
     def _area_builds(self, preset: dict[str, Any]) -> None:
         self.low, self.high = self.args.area
         self.area = AtocRegion(self.region.mram_start, self.high - 2 * SECTOR, self.high)
+        self.area_parts = [(self.low, self.area.atoc_start - self.low),
+                           (self.area.atoc_start, 2 * SECTOR)]
         self.copy = self.output / "alp-sdk"
         shutil.copytree(self.sdk / "metadata", self.copy / "metadata")
         (self.copy / "scripts").mkdir()
@@ -398,55 +414,40 @@ class Test(WayBack):
 
     # -- one tan each --
 
-    def _in_time(self) -> None:
-        limit = self.args.session_limit
-        if limit is not None and self.session > limit and not self.returning:
-            raise CannotRun(f"a J-Link session took longer than --session-limit ({limit:g} s): "
-                            f"up to {self.session:.0f} s")
-
     def flash_once(self, stage: str, number: int, image: Image, sdk: Path, *,
                    core: str | None = HE, want: Expect | None = None, flags: str = "both",
                    resets: bool = False) -> dict[str, Any]:
         """One write, or one flash that must stop. Raises `CannotRun` when it failed. A wrong
         decision is a failure too, but then the old content can go back."""
+        if self.note is None:
+            self.open_note()
         self.next = [*self._flash(image.project, sdk, core), *FLAGS[flags],
                      *([] if resets else ["--no-reset"])]
-        self.want, self.resets, self.wrong, self.safe = want, resets, None, False
-        before, self.changed, self.writing = self.changed, True, True
+        self.want, self.resets, self.wrong, self.is_back = want, resets, None, False
         run = self.tan_run(stage, number, image.project, kind="flash", image=image)
-        if run["result"] == FAILED and self.safe:
-            self.hands_off, self.changed, self.writing = False, before, False
-            raise CannotRun("a flash failed before it wrote anything", f"see {run['output']}")
         if run["result"] != OK:
             raise CannotRun(
                 f"a flash is not good, and it may have written. {LEAVE}", f"see {run['output']}")
         self.memory.wrote(image, {int(at, 16): digest for at, digest in run["held"].items()})
-        self.writing = False
         self.writes["real" if sdk == self.sdk else "area"] += bool(run["held"])
         if self.wrong:
             run.update(result=FAILED, reason=self.wrong)
             self.save()
         say(f"{stage} {number}: {run['result']} {run['reason']}")
-        self._in_time()
         if want is not None and want.stops:
             # tan says that it wrote nothing. The next flash would hide a write, so look now.
             self.compare(stage, image)
         return run
 
-    def _dump(self, address: int, size: int, path: Path) -> list[str]:
-        return ["probe", "dump", f"0x{address:08X}", f"0x{size:X}", "--out", str(path),
-                "--core", HE, "--project", self.args.project[0], "--sdk-root", str(self.sdk)]
-
     def read(self, address: int, size: int) -> bytes:
         self.count += 1
         path = self.output / "runs" / f"memory-{self.count:03d}-{address:08X}.bin"
-        self.next = self._dump(address, size, path)
+        self.next = ["probe", "dump", f"0x{address:08X}", f"0x{size:X}", "--out", str(path),
+                     "--core", HE, "--project", self.args.project[0], "--sdk-root", str(self.sdk)]
         self.dumped = (address, size, path)
         run = self.tan_run("read-back", self.count, self.args.project[0], kind="dump")
         if run["result"] != OK:
-            self.hands_off |= run["result"] == brt.CHANGED  # never write to another board
             raise CannotRun("the flash memory could not be read back", f"see {run['output']}")
-        self._in_time()
         return path.read_bytes()
 
     def _read_into(self, whole: bytes, sectors: list[int]) -> bytes:
@@ -489,7 +490,6 @@ class Test(WayBack):
             found = ("the flash memory is not what this test wrote: "
                      f"{len(wrong)} sectors differ in two reads, the first at 0x{wrong[0]:08X}")
             self.failures.append(f"{name}: {found}")
-            self.hands_off = self.changed = True
             raise CannotRun(f"{found}. {LEAVE}")
         if image is None and not self.memory.accept(whole):
             self.report.problems.append(
@@ -500,6 +500,7 @@ class Test(WayBack):
     def begin(self) -> None:
         """The content of the board, read two times or equal to the reference."""
         whole = self.read_all()
+        self.check_open()  # now the probe is known, also without an option
         self.before = self.reference or whole
         self.memory = Memory(self.region.mram_start, bytearray(self.before), [])
         if self.reference is None:
@@ -516,6 +517,7 @@ class Test(WayBack):
             content = Path(file).read_bytes() if file else None
             if problem := area_problem(self.low, self.high, self.before, self.region, content):
                 raise CannotRun(problem)
+        self.plan_way_back()
         say("This test cannot see data that no boot list names, such as files that a program has "
             "saved. Before a write it only knows what the board's list says. The whole old content "
             f"is in {self.old_file}")
@@ -577,7 +579,8 @@ class Test(WayBack):
         start = self.region.mram_start
         self.with_good = (
             self.before[: self.low - start] + self.good + self.before[self.high - start :])
-        self.bring("area preparation", self.with_good, self.copy)
+        for image in self.flashes_of("area", self.with_good, self.area_parts, self.copy):
+            self.flash_once("area preparation", 1, image, self.copy)
         self.flash_once("good list", 1, self.good_image, self.copy, flags=self.args.flags,
                         want=with_state(Expect(self.area), self.with_good[: self.high - start]))
 
@@ -590,14 +593,17 @@ class Test(WayBack):
             if self.over():
                 return
             _name, row, state = lists[(n - 1) % len(lists)]
-            self.bring(f"{name} preparation", good[:at] + row + good[at + len(row) :], self.copy)
+            for image in self.flashes_of(f"{name}-{n}", good[:at] + row + good[at + len(row) :],
+                                         self.area_parts[1:], self.copy):
+                self.flash_once(f"{name} preparation", n, image, self.copy)
             want = Expect(self.area, state, ASK, NOT_READABLE, stops=stops)
             self.flash_once(name, n, self.good_image, self.copy, flags=only, want=with_state(
                 want, bytes(self.memory.data[: self.high - self.region.mram_start])))
 
     def over(self) -> bool:
         """No more counted runs. The old content still goes back."""
-        return bool(self.stop.count) or any(r["result"] != OK for r in self.report.counted())
+        return bool(self.stop.count) or self.late() or any(
+            r["result"] != OK for r in self.report.counted())
 
     def _groups(self, names: list[str], sdk: Path) -> None:
         for name in names:
@@ -611,11 +617,11 @@ class Test(WayBack):
                 self.compare_names()
         self.way_back(sdk)
 
-    def _steps(self) -> None:
+    def _go(self) -> None:
         self.report.system = brt.system_name()
         self.prepare()
-        if self.args.restore:
-            self.restore()
+        if self.args.compare:
+            self.compare_with_run()
             return
         self.begin()
         if (area := [g for g in self.args.group if g not in REAL]) and not self.over():
@@ -644,9 +650,10 @@ def _seconds(text: str) -> float:
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Check on a real board that `tan flash` judges the boot list right.",
-        epilog="Exit code: 0 all groups passed with --flags none, 1 fail, 2 could not run or "
-               "incomplete, 3 what was run is good, but it was not the whole test. See "
-               "docs/board-repeat-test.md.", allow_abbrev=False)
+        epilog="Exit code: 0 --compare has closed a good run of all groups with --flags none, 1 "
+               "fail, 2 could not run or incomplete, 3 --compare has closed a good run that was "
+               "not the whole test, 4 the old content is written back, but the compare is still "
+               "open. See docs/board-repeat-test.md.", allow_abbrev=False)
     p.add_argument("--tan", default="tan", help="the tan program to test (default: tan)")
     p.add_argument("--group", action="append", choices=list(RUNS),
                    help="run only this group; repeatable (default: B4 and B5, and all with "
@@ -655,15 +662,14 @@ def parser() -> argparse.ArgumentParser:
                    help="allow B1, B2 and B3, which REPLACE the programs and the boot list on the "
                         "board")
     p.add_argument("--reference", metavar="FILE",
-                   help="a copy of the whole flash memory; B1, B2, B3 and --restore need it")
-    p.add_argument("--restore", action="store_true",
-                   help="run no test: write --reference back where the groups of --area and "
-                        "--replace-programs write, then a power cycle and a compare")
-    p.add_argument("--power-cycle-command", metavar="CMD",
-                   help="switches the board off for 10 seconds and on again, exit code 0; without "
-                        "it the script asks you to do that after B1, B2, B3 and --restore")
-    p.add_argument(FORGET, action=Forget, nargs=0,
-                   help="only remove the marker that a write with an unknown result has left")
+                   help="a copy of the whole flash memory; B1, B2, B3 and --compare need it")
+    p.add_argument("--compare", action="store_true",
+                   help="the second step: only read the whole flash memory, compare it with "
+                        "--reference, and close the run of --results")
+    p.add_argument("--results", metavar="DIR", help="for --compare: the --output of that run")
+    p.add_argument("--despite-open-run", action="store_true",
+                   help="start although no good --compare has closed an earlier run on this probe, "
+                        "so nobody knows whether the board holds its old content")
     p.add_argument("--area", type=_area, metavar="START-END",
                    help="free flash memory for the made-up lists of B4 and B5; it is written")
     p.add_argument("--area-content", metavar="FILE",
@@ -688,27 +694,23 @@ def parser() -> argparse.ArgumentParser:
 
 def _check(p: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Choose the groups, and refuse options that do not fit together."""
-    if (args.restore or args.replace_programs) and not (args.probe_serial or args.probe_usb_path):
-        p.error("--restore and --replace-programs need --probe-serial or --probe-usb-path")
-    if args.restore:
-        if args.group or not args.reference or not (args.area or args.replace_programs):
-            p.error("--restore takes no group. It needs --reference, and --area or "
-                    "--replace-programs or both, as the run that wrote to the board had them")
+    if (args.compare or args.replace_programs) and not (args.probe_serial or args.probe_usb_path):
+        p.error("--compare and --replace-programs need --probe-serial or --probe-usb-path")
+    if args.compare != bool(args.results):
+        p.error("--compare and --results belong together")
+    if args.compare:
+        if args.group or args.area or args.replace_programs or not args.reference:
+            p.error("--compare only reads: it needs --reference, and takes no --group, --area or "
+                    "--replace-programs")
         args.group = []
-    if (args.restore or args.replace_programs) and (problem := cycle_problem(args)):
-        p.error(problem)
-    if args.restore:
         return
     chosen = set(args.group or (RUNS if args.replace_programs else ("B4", "B5")))
     args.group = [g for g in RUNS if g in chosen]
     if chosen & set(REAL) and not (args.replace_programs and args.reference):
         p.error("B1, B2 and B3 replace the programs on the board: they need --replace-programs and "
                 "--reference")
-    # The printed --restore gets these too, and must not write where this run cannot write.
     args.replace_programs = bool(chosen & set(REAL))
-    if not chosen - set(REAL):
-        args.area = None
-    elif not args.area:
+    if chosen - set(REAL) and not args.area:
         p.error("B4 and B5 need --area")
     if len(args.project) > 2 or (chosen & {"B1", "B2"} and len(args.project) != 2):
         p.error("B1 and B2 need --project twice, with two projects that differ")

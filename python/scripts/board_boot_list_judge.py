@@ -16,7 +16,6 @@ from board_repeat_judge import (
     FAILED, OK, RETRY_CODES, RETRY_LISTS, Image, _address, _count, _dict, _rows, _sha256, board_ids,
     chip_id, entries_of, file_sha256, issue_codes, issue_problem, jlink_left_running)
 from board_repeat_judge import judge as judge_flash
-from board_repeat_test import SETUP_CODES
 from tan.core import flash_boot_list as core
 from tan.core.atoc_decision import ASK, NOTHING_LOST
 from tan.core.atoc_region import AtocRegion
@@ -161,20 +160,6 @@ def judge(code: int, envelope: Any, image: Image, want: Expect | None,
     return found
 
 
-def wrote_nothing(envelope: Any) -> bool:
-    """Whether a flash that failed certainly wrote nothing: tan gave up before it saved a record,
-    which it does before every write, or it proved that J-Link stopped before the write."""
-    entries = entries_of(envelope)
-    if not entries or _dict(envelope).get("ok") is not False or jlink_left_running(envelope):
-        return False
-    blocks, errors = [e["jlink"] for e in entries if "jlink" in e], issue_codes(envelope, "error")
-    if not blocks:
-        return bool(errors) and set(errors) <= SETUP_CODES
-    return all(isinstance(b, dict) and (
-        _dict(b["haltBeforeWrite"]).get("written") == "nothing" if "haltBeforeWrite" in b
-        else "backup" not in b) for b in blocks)
-
-
 def judge_dump(
     code: int, envelope: Any, address: int, size: int, path: Path,
 ) -> tuple[str, str, dict[int, str]]:
@@ -266,13 +251,6 @@ class Memory:
         whole = not self.signed or min(s[0] for s in self.signed) == self.signed[-1][0]
         self.data, self.signed = bytearray(read), []
         return whole
-
-    def sectors_to_write(self, target: bytes) -> list[int]:
-        """The sectors that differ from `target`, and those of a list whose bytes are not known."""
-        unknown = core.sectors_in([(a, a + size) for a, size, _digest in self.signed])
-        return sorted({*unknown, *(
-            self.start + at for at in range(0, len(target), SECTOR)
-            if self.data[at : at + SECTOR] != target[at : at + SECTOR])})
 
 
 def shape_problem(low: int, high: int, region: AtocRegion) -> str | None:
