@@ -40,31 +40,34 @@ def _plan(monkeypatch):
     return seen
 
 
-@pytest.mark.parametrize("wrong_reads", [False, True])
-def test_the_way_back_is_fixed_and_written_completely(bench, monkeypatch, wrong_reads):
-    """The same writes, whatever a read says. Programs first, the list last."""
+@pytest.mark.parametrize("wrong_reads, fails", [(False, 0), (True, 0), (False, 3), (False, 5)])
+def test_the_way_back_is_fixed_and_written_completely(bench, monkeypatch, wrong_reads, fails):
+    """The same writes, whatever a read says. Programs first, the list last. m55_hp is switched off
+    before that, unless the last flash of B2 has done it already."""
     planned = _plan(monkeypatch)
+    bench.fault = lambda n, e: e["data"]["entries"][0]["bootList"].update(
+        state="x") if n == fails else None
     if wrong_reads:  # only in the first read of a sector, and in memory that the test writes
         bench.memory = lambda n, data: data[: HP_AT - START] + b"wrong" + data[
             HP_AT - START + 5 :] if len(data) == len(bench.content) and n > 1 else None
     code, record, _text = bench.run(*_real(bench, "B2"))
-    assert code == 4 and bench.holds() == bench.content and bench.hp_crashes == 0
-    back = [r for r in record["runs"] if r["stage"].startswith("way back")]
-    assert [r["stage"] for r in back] == [
-        "way back, m55_hp off", "way back, m55_hp off, reset", "way back", "way back"]
+    assert code == (1 if fails else 4)
+    assert bench.holds() == bench.content and bench.hp_crashes == 0
+    back = [r["stage"] for r in record["runs"] if r["stage"].startswith("way back")]
+    off = ["way back, m55_hp off", "way back, m55_hp off, reset"] if fails else []
+    assert back == [*off, "way back", "way back"]
     assert planned == [[[HP_AT], [HE_AT, LIST_AT]]]
-    assert [c[0] for c in bench.commands][-4:] == ["flash", "reset", "flash", "flash"]
     order = [int(at, 16) for at in re.findall(r"loadbin .* 0x(\w+),", "".join(
-        bench.link.scripts))][-5:]
+        bench.link.scripts))][-5:]  # in both cases m55_he alone was written before
     assert order[2:] == [HP_AT, HE_AT, LIST_AT] and set(order[:2]) == {HE_AT, LIST_AT}
 
 
 def test_nothing_is_left_out_when_the_board_is_equal_already(bench, monkeypatch):
     """The way back does not look at the board, so it writes what is there already."""
     planned, monkey = _plan(monkeypatch), []
-    bench.after = lambda n: n == 4 and monkey.append(len(bench.link.scripts)) or [
+    bench.after = lambda n: n == 2 and monkey.append(len(bench.link.scripts)) or [
         bench.board.poke(START + at, bench.content[at : at + SECTOR])
-        for at in range(0, len(bench.content), SECTOR)] if n == 4 else None
+        for at in range(0, len(bench.content), SECTOR)] if n == 2 else None
     monkeypatch.setattr(blt.Test, "compare", lambda *_a: None)
     assert bench.run(*_real(bench, "B1"))[2].count("FAIL") == 0
     assert {at for flash in planned[0] for at in flash} <= _loaded(bench, monkey[0])
@@ -97,14 +100,14 @@ def test_ctrl_c_between_good_writes_does_the_way_back(bench, monkeypatch, capsys
 
 
 @pytest.mark.parametrize("group", ["B1", "B2", "B5"])
-@pytest.mark.parametrize("number", [1, 3, 5, 6])
+@pytest.mark.parametrize("number", [1, 3, 5, 7])
 def test_no_write_after_a_flash_that_is_not_good(bench, capsys, group, number):
     """Also not when it is a flash of the way back."""
     bench.fault = lambda n, e: e.update(ok=False) if n == number else None
     code, record, _text = bench.run(*(_area(group) if group == "B5" else _real(bench, group)))
     said = capsys.readouterr().out
     if bench.flashes < number:
-        return  # B1 has five flashes
+        return  # B1 has three flashes
     assert code == 1 and bench.flashes == number and record["runs"][-1]["kind"] == "flash"
     assert "THE OLD CONTENT IS NOT BACK." in said and blt.LEAVE in said
     assert "--compare" not in said and str(bench.tmp / "out" / "before.bin") in said
@@ -193,8 +196,7 @@ def test_a_run_that_wrote_nothing_leaves_no_note(bench, capsys):
 
 
 def _gate(bench, capsys):
-    bench.stops = True
-    assert bench.run(*_real(bench), *SPOT, "--flags", "none")[0] == 4
+    assert bench.run(*_real(bench), *SPOT)[0] == 4
     return capsys.readouterr().out
 
 

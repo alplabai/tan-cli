@@ -20,8 +20,11 @@ import board_repeat_test as brt
 from board_boot_list_judge import Memory
 from board_repeat_judge import FAILED, OK, Image, file_sha256
 from board_repeat_test import CannotRun, say
+from tan.commands.flash_raw import _reservation_refusal
+from tan.commands.reset_cmd import PLACE_ENV
 from tan.core.flash_backup import StoreError, default_store
 from tan.core.flash_boot_list import ranges_of, sectors_in
+from tan.core.trusted_path import configured_wrapper
 
 HE, HP = "m55_he", "m55_hp"
 #: How long the programs get to start after a reset, before the next J-Link session.
@@ -96,6 +99,14 @@ class End(brt.Test):
             raise CannotRun(
                 f"the reset after a good flash failed. {LEAVE}", f"see {run['output']}")
         time.sleep(START_S)
+
+    def check_lease(self) -> None:
+        """With a reserved place, `tan reset` starts only with a good lease. So the same check comes
+        before the first write: a reset that fails later could leave the old content away."""
+        if place := os.environ.get(PLACE_ENV):
+            why = _reservation_refusal(place, configured_wrapper()[0], self.args.probe_usb_path)[0]
+            if why:
+                raise CannotRun("the board is reserved, but `tan reset` would refuse to run", why)
 
     def check_unchanged(self, image: Image) -> None:
         """The flash writes what the preview named: a build after it could write other memory."""
@@ -176,10 +187,10 @@ class End(brt.Test):
                 for n, step in enumerate([*([b] for b in blobs[:-2]), blobs[-2:]], 1)]
 
     def way_back(self, sdk: Path) -> None:
-        """tan reads each write back with the core halted. After a flash of m55_hp, m55_he comes
-        first, alone and with a reset, so that nothing runs from the memory of m55_hp when that is
+        """tan reads each write back with the core halted. When m55_hp may run, m55_he comes first,
+        alone and with a reset, so that nothing runs from the memory of m55_hp when that is
         written. After that there is no reset: it could start Linux before the last write."""
-        if sdk == self.sdk and self.hp_written:
+        if sdk == self.sdk and self.hp_on:
             self.flash_once("way back, m55_hp off", 1, self.off, sdk)
             self.reset("way back, m55_hp off", 1, must=True)
         for n, image in enumerate(self.back[sdk], 1):

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests.scripts.test_board_boot_list_test import (  # noqa: F401 -- fixtures
-    BY_PROBE, SPOT, _area, _compare, _no_visible_jlinks, _own_flash_backup_store, _real,
+    BY_PROBE, REGION, SPOT, _area, _compare, _no_visible_jlinks, _own_flash_backup_store, _real,
     _write_session_of_a_test_double, bench, ble, blj, blt, brt, pytestmark)
 
 NOT_BACK, NO_SPACE = "THE OLD CONTENT IS NOT BACK.", OSError(errno.ENOSPC, "No space left")
@@ -40,11 +40,11 @@ def _full_disk(monkeypatch, when):
 @pytest.mark.parametrize("group", ["B1", "B5"])
 def test_a_full_disk_does_not_hide_that_the_old_content_is_not_back(
         bench, monkeypatch, capsys, group):
-    _full_disk(monkeypatch, lambda _name: bench.flashes >= 3)
+    _full_disk(monkeypatch, lambda _name: bench.flashes >= 2)
     with pytest.raises(FileNotFoundError):  # there is no summary to read
         bench.run(*_given(bench, group))
     said = capsys.readouterr().out
-    assert bench.flashes == 3 and NOT_BACK in said and blt.LEAVE in said
+    assert bench.flashes == 2 and NOT_BACK in said and blt.LEAVE in said
     assert str(bench.tmp / "out" / "before.bin") in said and "--compare" not in said
     assert [NOT_BACK in note["end"] for _path, note in ble.notes()] == [True]
 
@@ -146,10 +146,10 @@ def test_every_preview_comes_before_the_first_write(bench):
 @pytest.mark.parametrize("group", ["B1", "B2"])
 def test_a_project_built_again_during_the_run_is_not_written(bench, monkeypatch, group, what):
     """The new build can go to other places than those of the way back."""
-    flash = blt.Test.flash_once
+    flash, after = blt.Test.flash_once, {"B1": 1, "B2": 2}[group]
 
     def build(test, *args, **kwargs):
-        if bench.flashes == 2:
+        if bench.flashes == after:
             files = [f for project in bench.projects for f in Path(project).rglob(what)]
             assert files
             for path in files:
@@ -160,7 +160,7 @@ def test_a_project_built_again_during_the_run_is_not_written(bench, monkeypatch,
     code, record, text = bench.run(*_real(bench, group))
     assert code == 1 and "a project was changed after its preview" in text
     stages = [r["stage"] for r in record["runs"] if r["kind"] == "flash"]
-    assert len([s for s in stages if not s.startswith("way back")]) == 2
+    assert len([s for s in stages if not s.startswith("way back")]) == after
     assert bench.holds() == bench.content and bench.hp_crashes == 0
 
 
@@ -208,8 +208,7 @@ def test_a_second_read_of_a_good_list_in_the_way_back_is_a_hidden_retry(bench):
 # ── what B5 tests ───────────────────────────────────────────────────────────
 
 
-def test_each_bad_list_is_refused_by_another_check_of_tan(bench, monkeypatch):
-    monkeypatch.setitem(blt.SHORT, "B5", 5)
+def test_each_bad_list_is_refused_by_another_check_of_tan(bench):
     _code, record, _text = bench.run(*_area("B5"))
     reasons = [json.loads(Path(r["output"]).read_text())["data"]["entries"][0]["bootList"]["reason"]
                for r in record["runs"] if r["stage"] == "B5"]
@@ -246,11 +245,41 @@ def test_a_failed_reset_after_a_good_flash_still_brings_the_old_content_back(ben
     assert not [r for r in record["runs"] if r["stage"] == "B1"]
 
 
-@pytest.mark.parametrize("group, change", [
-    ("B2", _failed),  # m55_hp may still run, so its memory must not be written
-    ("B1", lambda e: e["data"].update(connection={"cause": "jlink-not-stopped"}))])
+def _after_b2(bench, resets):
+    """The first `resets` resets after the last flash of B2 fail."""
+    seen = []
+
+    def fault(envelope):
+        if bench.flashes >= 5:
+            seen.append(1)
+            if len(seen) <= resets:
+                return _failed(envelope)
+        return None
+
+    bench.reset_fault = fault
+
+
+def test_the_way_back_switches_m55_hp_off_itself_when_the_last_reset_failed(bench):
+    _after_b2(bench, 1)
+    code, record, text = bench.run(*_real(bench, "B2"))
+    assert code == 1 and "tan could not reset the board" in text
+    assert [r["stage"] for r in record["runs"] if r["kind"] == "flash"][-3:] == [
+        "way back, m55_hp off", "way back", "way back"]
+    assert bench.holds() == bench.content and bench.hp_crashes == 0
+
+
+def _never_off(bench):
+    """m55_hp may still run, so its memory must not be written."""
+    _after_b2(bench, 2)
+
+
+def _still_runs(bench):
+    bench.reset_fault = lambda e: e["data"].update(connection={"cause": "jlink-not-stopped"})
+
+
+@pytest.mark.parametrize("group, change", [("B2", _never_off), ("B1", _still_runs)])
 def test_no_write_after_a_reset_that_must_not_fail(bench, capsys, group, change):
-    bench.reset_fault = change
+    change(bench)
     code, record, _text = bench.run(*_real(bench, group))
     assert code == 1 and record["runs"][-1]["kind"] == "reset"
     assert NOT_BACK in capsys.readouterr().out
@@ -259,10 +288,15 @@ def test_no_write_after_a_reset_that_must_not_fail(bench, capsys, group, change)
 # ── the way back by hand ────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("stop", range(1, 25))  # 1-11 in the area, 22-24 in the way back
+#: The flash that starts B2: 1-17 are in the area, 18-20 in B3 and B1, 25 and 26 in the way back.
+B2_STARTS = 21
+
+
+@pytest.mark.parametrize("stop", range(1, 27))
 def test_the_prepared_flashes_bring_the_old_content_back_by_hand(bench, monkeypatch, stop):
-    """The run ends after good write `stop`. Then a person flashes `builds/back-area-N` when it was
-    in B4 or B5, else `builds/back-N`, in the order of their numbers, and compares."""
+    """The run ends after good flash `stop`. Then a person flashes `builds/back-area-N` when it was
+    in B4 or B5, else `builds/back-N`, in the order of their numbers, and compares. When B2 had
+    started, `builds/hp-off` and `tan reset` come first."""
     flash, done, command = blt.Test.flash_once, [], []
 
     def once(test, *args, **kwargs):
@@ -276,11 +310,21 @@ def test_the_prepared_flashes_bring_the_old_content_back_by_hand(bench, monkeypa
     monkeypatch.setattr(blt.Test, "flash_once", once)
     code, _record, _text = bench.run(*_real(bench), *SPOT)
     assert code == 2 and len(done) == stop
-    by_hand(bench, area=done[-1])
-    assert bench.holds() == bench.content
+    by_hand(bench, *(["hp-off"] if stop >= B2_STARTS else []), "back-area" if done[-1] else "back")
+    assert bench.holds() == bench.content and bench.hp_crashes == 0
     bench.power_cycle()
     code, text = _compare(bench, command[0])
     assert code == 2 and "PASS" not in text and ble.notes() == []
+
+
+def test_the_way_by_hand_after_m55_hp_could_not_be_switched_off(bench, capsys):
+    """Only then the board is switched off and on before the way back: its list has only m55_he."""
+    _never_off(bench)
+    assert bench.run(*_real(bench, "B2"))[0] == 1 and NOT_BACK in capsys.readouterr().out
+    assert blj.raw_names(bench.holds(), REGION) == ["DEVICE", "m55_he"]
+    bench.power_cycle()
+    by_hand(bench, "back")
+    assert bench.holds() == bench.content and bench.hp_crashes == 0
 
 
 def test_after_a_full_disk_the_way_by_hand_and_the_compare_work_too(bench, monkeypatch):
@@ -292,21 +336,28 @@ def test_after_a_full_disk_the_way_by_hand_and_the_compare_work_too(bench, monke
         _full_disk(full, lambda _name: bench.flashes >= 3)
         with pytest.raises(FileNotFoundError):
             bench.run(*_area("B5"))
-    by_hand(bench, area=True)
+    by_hand(bench, "back-area")
     assert bench.holds() == bench.content
     code, text = _compare(bench, command[0])
     assert code == 2 and "PASS" not in text and ble.notes() == []
 
 
-def by_hand(bench, area):
+def by_hand(bench, *names):
+    """`hp-off`, `back-area` or `back`: the commands of the board plan."""
     out = bench.tmp / "out"
-    name, sdk = ("back-area", out / "alp-sdk") if area else ("back", bench.tmp / "sdk")
-    folders = sorted((out / "builds").glob(f"{name}-[0-9]"))
-    assert folders
-    for n, folder in enumerate(folders):
-        said = bench.tmp / f"hand-{n}.json"
-        ended = bench._tan(
-            ["tan", *shlex.split(f"flash {folder} --sdk-root {sdk} --core m55_he --readback "
-                                 "--confirm --atoc-unqueryable --no-reset --format json"),
-             *BY_PROBE], said, bench.tmp / "hand.err", 300, brt.StopRequests(), writes=True)
+
+    def tan(command):
+        said = bench.tmp / "hand.json"
+        ended = bench._tan(["tan", *shlex.split(command), "--format", "json", *BY_PROBE], said,
+                           bench.tmp / "hand.err", 300, brt.StopRequests(), writes=True)
         assert ended.returncode == 0 and json.loads(said.read_text())["ok"] is True
+
+    for name in names:
+        sdk = out / "alp-sdk" if name == "back-area" else bench.tmp / "sdk"
+        folders = sorted((out / "builds").glob(name if name == "hp-off" else f"{name}-[0-9]"))
+        assert folders
+        for folder in folders:
+            tan(f"flash {folder} --sdk-root {sdk} --core m55_he --readback --confirm "
+                "--atoc-unqueryable --no-reset")
+        if name == "hp-off":
+            tan(f"reset --project {bench.projects[0]}")

@@ -97,8 +97,11 @@ def names_in(before: bytes, after: bytes, image: Image,
     return lost, overwritten, not_judged
 
 
-def list_problem(envelope: Any, want: Expect) -> str | None:
-    """Why `entries[].bootList` is not what it must be, or `None`."""
+def list_problem(envelope: Any, want: Expect, wrote: bool) -> str | None:
+    """Why `entries[].bootList` is not what it must be, or `None`. `wrote`: tan did not stop."""
+    if wrote == want.stops:
+        return ("tan did not stop because of the boot list" if wrote
+                else "tan stopped, but it had no reason to ask")
     rows = [e for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
     if len(rows) != 1:
         return "tan did not report exactly one flash"
@@ -143,14 +146,15 @@ def _word(value: Any) -> str:
 def judge(code: int, envelope: Any, image: Image, want: Expect | None,
           resets: bool) -> tuple[str, str, dict[int, str]]:
     """`(result, reason, what the flash now holds)`: did this flash write what it had to, or stop
-    before the write? Not good means that nobody knows what the board holds."""
+    before the write? Not good means that nobody knows what the board holds. A stop or a write that
+    was not `want`ed is good here, as the memory is known: `list_problem` finds that fault."""
     entries = entries_of(envelope) or []
     blocks = [_dict(e.get("jlink")) for e in entries if e.get("status") != "skipped"]
-    if want is not None and want.stops:
+    if want is not None and STOP_CODE in issue_codes(envelope, "error"):
         errors = set(issue_codes(envelope, "error"))
         if (code != 1 or _dict(envelope).get("command") != "flash" or errors != {STOP_CODE}
                 or _dict(envelope).get("ok") is not False or jlink_left_running(envelope)):
-            return FAILED, "tan did not stop because of the boot list", {}
+            return FAILED, "tan stopped because of the boot list, but not only because of it", {}
         if not blocks or any("backup" in b or _dict(
                 b.get("haltBeforeWrite")).get("written", "nothing") != "nothing" for b in blocks):
             return FAILED, "tan stopped, but not before the write", {}

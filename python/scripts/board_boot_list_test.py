@@ -52,19 +52,18 @@ from tan.core.flash_boot_list import ranges_of, sectors_in
 from tan.core.flash_plan import FlashTarget, select_flash_method
 from tests.core import atoc_bytes  # the builder of made-up lists, with invented keys
 
-#: The runs of each group (B1 to B5 of the design in tan-cli#1712), and with `--flags none` only.
-RUNS = {"B1": 20, "B2": 20, "B3": 5, "B4": 10, "B5": 15}
-#: One run for each case. Such a run shows what tan decides today, but it is not the gate.
-SHORT = {"B1": 4, "B2": 4, "B3": 1, "B4": 2, "B5": 5}
+#: The runs of each group (B1 to B5 of the design in tan-cli#1712): one flash for each case, as many
+#: flashes in a row are the job of board_repeat_test.py.
+RUNS = {"B1": 1, "B2": 4, "B3": 2, "B4": 2, "B5": 5}
 #: In this order: B3 needs the old list, and after B1 the program of B1 runs.
 REAL = ("B3", "B1", "B2")
 WHAT = {
-    "B1": "one program, the same and a new version", "B2": "two programs, and one of them alone",
+    "B1": "a new version of one program", "B2": "two programs, and one of them alone",
     "B3": "a list with Linux, a program without it", "B4": "an empty list (0x00 and 0xFF)",
     "B5": "a damaged or unknown list, five kinds"}
-#: Which options a counted flash gets: those that tan needs today, and fewer for later versions.
-FLAGS = {"both": ("--confirm", "--atoc-unqueryable"), "confirm": ("--confirm",), "none": ()}
-GATE = "only a run with `--flags none` and all five groups is the gate"
+#: The answer to tan's question. A counted flash gets it only after tan has stopped without it.
+YES = "--atoc-unqueryable"
+GATE = "only a run with all five groups is the gate"
 #: What the generated flashes take from the user's project.
 CHIP_ARGS = ("jlink_flash_device", "jlink_device", "expect_dpidr")
 #: One `tan probe dump` reads this much, so that a session stays short.
@@ -103,9 +102,8 @@ class Test(End):
 
     def __init__(self, args: argparse.Namespace, tan: str, output: Path,
                  stop: StopRequests) -> None:
-        self.counts = RUNS if args.flags == "none" else SHORT
-        for name in RUNS:
-            setattr(args, name, self.counts[name])
+        for name, count in RUNS.items():
+            setattr(args, name, count)
         args.stage, args.ram_project, args.flash_project = args.group, [], args.project
         args.flash_limit = brt.LIMITS["flash"]
         args.dump_limit = args.reset_limit = brt.LIMITS["connections"]
@@ -118,7 +116,8 @@ class Test(End):
         self.want: Expect | None = None
         self.own_reset, self.wrong, self.dumped = False, None, (0, 0, Path())
         self.state = "ok"  # of the list that the next flash finds on the board
-        self.hp_written = False
+        self.hp_on = False  # m55_hp may run from the memory that the way back writes
+        self.started = False  # the program of m55_he in the real list runs
         self.manifests: dict[str, str | None] = {}  # project -> SHA-256 when it had its preview
         self.note: Path | None = None  # set before the first write
         self.is_back = False  # the way back is complete, and nothing was written after it
@@ -128,7 +127,7 @@ class Test(End):
         self.old_file = output / "before.bin"
         self.count = self.reread = 0
         self.longest = 0.0
-        self.report.options = [f"--flags={args.flags}"]
+        self.report.options = []
 
     # -- what this test decides in its own way --
 
@@ -145,8 +144,9 @@ class Test(End):
             return judge_dump(code, envelope, *self.dumped)
         if kind == "reset":
             return judge_reset(code, envelope)
-        self.wrong = list_problem(envelope, self.want) if self.want else None
-        return judge(code, envelope, image, self.want, self.own_reset)
+        found = judge(code, envelope, image, self.want, self.own_reset)
+        self.wrong = list_problem(envelope, self.want, bool(found[2])) if self.want else None
+        return found
 
     def retries(self, kind: str, envelope: Any, by_wrapper: int) -> int | None:
         if kind == "flash":
@@ -207,7 +207,7 @@ class Test(End):
         return EXIT_OPEN, ["the last compare is missing"] + ([] if self.is_gate() else [GATE])
 
     def is_gate(self) -> bool:
-        return self.report.planned == RUNS and self.args.flags == "none"
+        return self.report.planned == RUNS
 
     def late(self) -> bool:
         return self.longest > (self.args.session_limit or self.longest)
@@ -226,7 +226,7 @@ class Test(End):
             f"| Probe | {brt._probe_text(report)} |",
             f"| Operating system | {brt.public('system', report.system)} |",
             f"| SoM type | {brt.public('som', report.som)} |",
-            f"| Options of a counted flash | {' '.join(FLAGS[self.args.flags]) or 'none'} |",
+            f"| Options of a counted flash | --confirm; {YES} only after tan had stopped |",
             f"| Flashes that wrote | {self.writes['real']} with the real list, "
             f"{self.writes['area']} in the area |",
             f"| Longest J-Link session | at most {self.longest:.0f} s |",
@@ -239,7 +239,7 @@ class Test(End):
         for name in {} if self.args.compare else RUNS:
             rows = report.of(name)
             lines.append(f"| {name}: {WHAT[name]} | " + (
-                f"{len(rows)} of {self.counts[name]} | {sum(r['result'] != OK for r in rows)} | "
+                f"{len(rows)} of {RUNS[name]} | {sum(r['result'] != OK for r in rows)} | "
                 f"{brt._retries_text(rows)} | {'yes' if name in self.checked else 'NO'} |"
                 if name in report.planned else "not selected | - | - | - |"))
         rest = [r for r in report.counted() if r["stage"] not in RUNS]
@@ -273,11 +273,8 @@ class Test(End):
                 f"a project has no `{HE}` program, or a program without `jlink_flash_device`, "
                 "`jlink_device` or `expect_dpidr`, so tan could not check the chip ID before a "
                 "write")
-        if args.flags != "both" and (os.environ.get("ALP_FLASH_FORCE") or any(
-                k in a for _s, _c, slices in found for a in slices.values()
-                for k in ("confirm", "atoc_unqueryable"))):
-            raise CannotRun("the projects or ALP_FLASH_FORCE already give the options that --flags "
-                            "leaves out")
+        if any("atoc_unqueryable" in a for _s, _c, slices in found for a in slices.values()):
+            raise CannotRun("a project already gives the answer to tan's question")
         module = self.sdk / "metadata" / "e1m_modules" / f"{self.sku}.yaml"
         try:
             preset = yaml.safe_load(module.read_text(encoding="utf-8"))
@@ -301,6 +298,7 @@ class Test(End):
         if args.area and (problem := shape_problem(*args.area, self.region)):
             raise CannotRun(problem)
         if args.replace_programs:
+            self.check_lease()
             self._real_builds()
         if set(args.group) - set(REAL):
             self._area_builds(preset)
@@ -329,7 +327,7 @@ class Test(End):
                core: str | None = HE) -> Image:
         """What tan will write, all of it in `[low, high)`."""
         self.manifests.setdefault(str(project), manifest_hash(str(project)))
-        self.next = [*self._flash(project, sdk, core), *FLAGS["both"], "--dry-run"]
+        self.next = [*self._flash(project, sdk, core), YES, "--dry-run"]
         self.count += 1
         out = self.output / "runs" / f"preview-{self.count:03d}.json"
         ended = brt.run_program(self._argv(self.command("flash", "")), out,
@@ -348,7 +346,7 @@ class Test(End):
 
     def _flash(self, project: Path | str, sdk: Path, core: str | None = HE) -> list[str]:
         return ["flash", str(project), "--sdk-root", str(sdk),
-                *(["--core", core] if core else []), "--readback"]
+                *(["--core", core] if core else []), "--readback", "--confirm"]
 
     def _real_builds(self) -> None:
         if "B3" in self.args.group:
@@ -436,23 +434,24 @@ class Test(End):
     # -- one tan each --
 
     def flash_once(self, stage: str, number: int, image: Image, sdk: Path, *,
-                   core: str | None = HE, want: Expect | None = None, flags: str = "both",
+                   core: str | None = HE, want: Expect | None = None, yes: bool = False,
                    resets: bool = False) -> dict[str, Any]:
         """One write, or one flash that must stop. Raises `CannotRun` when it failed. A wrong
-        decision is a failure too, but then the old content can go back. `resets`: with `tan reset`
-        after a write that was read back. Only a flash of both programs has tan's own reset, before
-        that read-back: tan refuses `--no-reset` for a project with a helper MCU without --core."""
+        decision is a failure too, but then the old content can go back. `yes`: with the answer, as
+        every flash has it from which nothing is `want`ed. `resets`: with `tan reset` after a write
+        that was read back. Only a flash of both programs has tan's own reset, before that
+        read-back: tan refuses `--no-reset` for a project with a helper MCU without --core."""
         self.check_unchanged(image)
         if self.note is None:
             self.open_note()
         self.own_reset = resets and core is None
-        self.next = [*self._flash(image.project, sdk, core), *FLAGS[flags],
+        self.next = [*self._flash(image.project, sdk, core), *([YES] if yes or not want else []),
                      *([] if self.own_reset else ["--no-reset"])]
         region = self.region if sdk == self.sdk else self.area
         self.state = table_of(bytes(self.memory.data[: region.end - region.mram_start]),
                               region).state
         self.want, self.wrong, self.is_back = want, None, False
-        self.hp_written |= sdk == self.sdk and core is None
+        self.hp_on |= sdk == self.sdk and core is None
         run = self.tan_run(stage, number, image.project, kind="flash", image=image)
         if run["result"] != OK:
             raise CannotRun(
@@ -465,7 +464,7 @@ class Test(End):
         say(f"{stage} {number}: {run['result']} {run['reason']}")
         if resets and not self.own_reset and run["held"]:
             self.reset(stage, number)
-        if want is not None and want.stops:
+        if not run["held"]:
             # tan says that it wrote nothing. The next flash would hide a write, so look now.
             self.compare(stage, image)
         return run
@@ -522,7 +521,7 @@ class Test(End):
                      f"{len(wrong)} sectors differ in two reads, the first at 0x{wrong[0]:08X}")
             self.failures.append(f"{name}: {found}")
             raise CannotRun(f"{found}. {LEAVE}")
-        if image is None and not self.memory.accept(whole):
+        if not self.memory.accept(whole):
             self.report.problems.append(
                 f"{name}: a part of an earlier boot list was not compared")
 
@@ -555,22 +554,15 @@ class Test(End):
             "saved. Before a write it only knows what the board's list says. The whole old content "
             f"is in {self.old_file}")
 
-    def runs(self, name: str) -> range:
-        return range(1, self.counts[name] + 1)
-
     def group_linux(self, name: str) -> None:
-        only, stops, image = self.args.flags, self.args.flags != "both", self.real[0, HE]
-        want = with_state(Expect(
-            self.region, verdict=ASK, because=LOST, names=None, stops=stops), self.before)
-        for n in self.runs(name):
+        """No reset after it: the comparison comes before the first program of the test runs."""
+        want = with_state(Expect(self.region, verdict=ASK, because=LOST, names=None), self.before)
+        for n, stops in enumerate((True, False), 1):
             if self.over():
                 return
-            run = self.flash_once(name, n, image, self.sdk, want=want, flags=only)
-            self.pending.append((run, want))
-        if stops and not self.over():
-            want = replace(want, stops=False)
-            run = self.flash_once(f"{name} with the option", 1, image, self.sdk, want=want)
-            self.pending.append((run, want))
+            now = replace(want, stops=stops)
+            run = self.flash_once(name, n, self.real[0, HE], self.sdk, want=now, yes=not stops)
+            self.pending.append((run, now))
 
     def compare_names(self) -> None:
         """The new list was read back, so now it is known which programs it does not have."""
@@ -579,32 +571,31 @@ class Test(End):
         names = names_in(self.before, bytes(self.memory.data), self.real[0, HE], self.region)
         for run, want in self.pending:
             envelope = parse_envelope(Path(run["output"]).read_text(encoding="utf-8"))
-            if problem := list_problem(envelope, replace(want, names=names)):
+            if problem := list_problem(envelope, replace(want, names=names), bool(run["held"])):
                 run.update(result=FAILED, reason=problem)
         self.pending = []
         self.save()
 
     def group_real(self, name: str) -> None:
-        only, stops = self.args.flags, self.args.flags != "both"
+        """At its start only m55_he is in the list, and runs. B3 has left it there."""
+        if not self.started:
+            if "B3" not in self.args.group:
+                self.flash_once("preparation", 1, self.real[0, HE], self.sdk)
+            self.reset(f"start of {name}", 1)
+            self.started = True
         good = Expect(self.region, programs=frozenset({HE}))
         both = replace(good, programs=frozenset({HE, HP}))
-        asks = replace(both, verdict=ASK, because=LOST, names=([HP], [], []), stops=stops)
-        first = HE if name == "B1" else None
-        self.flash_once(f"{name} preparation", 1, self.real[0, first], self.sdk, core=first,
-                        resets=True)
-        alone = False  # the list on the board has only m55_he
-        for n in self.runs(name):
+        asks = replace(both, verdict=ASK, because=LOST, names=([HP], [], []))
+        for n, (version, core, want) in enumerate({
+                "B1": [(1, HE, good)],
+                "B2": [(0, None, good), (1, None, both), (0, HE, replace(asks, stops=True)),
+                       (0, HE, asks)]}[name], 1):
             if self.over():
                 return
-            if name == "B1":  # the same program again, then the other one
-                version, core, want = n // 2 % 2, HE, good
-            elif n % 3 == 2:
-                version, core, want = n % 2, HE, asks
-            else:  # two times in a row
-                version, core, want = n % 2, None, good if alone else both
             self.flash_once(name, n, self.real[version, core], self.sdk, core=core, want=want,
-                            flags=only, resets=True)
-            alone = want is asks and not stops
+                            yes=want is asks, resets=True)
+        # The last flash of B2 has switched m55_hp off, when also its reset was good.
+        self.hp_on &= self.over()
 
     def plan_area(self) -> None:
         """Every flash of B4 and B5 before the first write, as its preview can fail: the good list,
@@ -628,19 +619,16 @@ class Test(End):
         the list."""
         for image in self.area_good:
             self.flash_once("area preparation", 1, image, self.copy)
-        self.flash_once("good list", 1, self.good_image, self.copy, flags=self.args.flags,
-                        want=with_state(Expect(self.area), self.with_good[
-                            : self.high - self.region.mram_start]))
+        self.flash_once("good list", 1, self.good_image, self.copy, want=with_state(
+            Expect(self.area), self.with_good[: self.high - self.region.mram_start]))
 
     def group_area(self, name: str) -> None:
-        only, stops = self.args.flags, self.args.flags != "both"
-        for n in self.runs(name):
+        for n, (image, state, why) in enumerate(self.area_bad[name][: RUNS[name]], 1):
             if self.over():
                 return
-            image, state, why = self.area_bad[name][(n - 1) % len(self.area_bad[name])]
             self.flash_once(f"{name} preparation", n, image, self.copy)
-            want = Expect(self.area, state, ASK, NOT_READABLE, stops=stops, list_reason=why)
-            self.flash_once(name, n, self.good_image, self.copy, flags=only, want=with_state(
+            want = Expect(self.area, state, ASK, NOT_READABLE, stops=True, list_reason=why)
+            self.flash_once(name, n, self.good_image, self.copy, want=with_state(
                 want, bytes(self.memory.data[: self.high - self.region.mram_start])))
 
     def over(self) -> bool:
@@ -702,10 +690,10 @@ def _seconds(text: str) -> float:
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Check on a real board that `tan flash` judges the boot list right.",
-        epilog="Exit code: 0 --compare has closed a good run of all groups with --flags none, 1 "
-               "fail, 2 could not run or incomplete, 3 --compare has closed a good run that was "
-               "not the whole test, 4 the old content is written back, but the compare is still "
-               "open. See docs/board-repeat-test.md.", allow_abbrev=False)
+        epilog="Exit code: 0 --compare has closed a good run of all groups, 1 fail, 2 could not "
+               "run or incomplete, 3 --compare has closed a good run that was not the whole test, "
+               "4 the old content is written back, but the compare is still open. See "
+               "docs/board-repeat-test.md.", allow_abbrev=False)
     p.add_argument("--tan", default="tan", help="the tan program to test (default: tan)")
     p.add_argument("--group", action="append", choices=list(RUNS),
                    help="run only this group; repeatable (default: B4 and B5, and all with "
@@ -726,10 +714,6 @@ def parser() -> argparse.ArgumentParser:
                    help="free flash memory for the made-up lists of B4 and B5; it is written")
     p.add_argument("--area-content", metavar="FILE",
                    help="what the area holds now, if it is not blank")
-    p.add_argument("--flags", choices=list(FLAGS), default="both",
-                   help="the options of a counted flash: both (--confirm --atoc-unqueryable; tan "
-                        "writes, only its decision is judged, and one run for each case), confirm, "
-                        "or none (tan must stop by itself; all runs)")
     p.add_argument("--project", action="append", required=True, metavar="DIR",
                    help="a built project for m55_he; B1 and B2 need two that differ, B2 also with "
                         "m55_hp")
