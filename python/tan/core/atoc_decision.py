@@ -94,7 +94,9 @@ class AtocDecision:
     names, without the named parts: a kept boot loader could start a program from there
     (`_unnamed`). Only filled when this is the ONLY reason to ask. When ALL of these bytes are
     read and are 0x00, no program was found there, and the question can be dropped. That is no
-    proof: a program can have a blank area of a whole sector."""
+    proof: a program can have a blank area of a whole sector.
+
+    `doubts`: what tan could not judge, each in its own words, without what `lost` says."""
 
     verdict: str
     sentence: str
@@ -104,6 +106,7 @@ class AtocDecision:
     because: str | None = None
     not_judged: tuple[str, ...] = ()
     unnamed: tuple[Span, ...] = ()
+    doubts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -224,6 +227,7 @@ def _result(found: _Found, doubt: str | None) -> AtocDecision:
             LOST if found.lost or found.overwritten else NOT_JUDGED,
             tuple(dict.fromkeys(name for name, _ in found.not_judged)),
             found.unnamed if only_unnamed else (),
+            tuple(doubts),
         )
     sentence = "Every program the board starts now is also in the new boot list."
     if found.replaced:

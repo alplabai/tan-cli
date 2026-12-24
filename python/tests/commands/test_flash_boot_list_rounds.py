@@ -40,11 +40,11 @@ def _log_once(*more, at=BESIDE):
 
 
 def _is_unknown(out):
-    """tan asks, and shows nothing of the first list."""
+    """tan asks (`atoc_unqueryable: true` says yes), and shows nothing of the first list."""
     decision = _decision(out)
     assert (decision["verdict"], decision["because"]) == ("ask", "not-readable")
     assert _block(out)["state"] != "ok" and _block(out)["entries"] == []
-    assert any("tan cannot tell if another program" in line for line in out[3])
+    assert any("tan cannot read which programs this board starts" in line for line in out[3])
 
 
 # ── the second round ────────────────────────────────────────────────────────

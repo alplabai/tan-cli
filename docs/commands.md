@@ -10,7 +10,7 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Check a project | `tan validate` |
 | Build firmware | `tan build` |
 | Build and run or flash | `tan run --flash --confirm` (`--confirm` arms the write on a hardware target; see the quickstart) |
-| Flash an existing build | `tan flash --confirm` (an Alif Flow D slice also needs `--atoc-unqueryable`, which acknowledges the whole-ATOC replacement rather than arming the write; a Flow A slice refused by the `alif_flash` runner's ATOC guard takes `--replace-atoc` instead — see [SETOOLS setup](setools.md)) |
+| Flash an existing build | `tan flash --confirm` (before an Alif Flow D write that can stop another program on the board from starting, tan asks; `--atoc-unqueryable` says yes in advance, for a run without a terminal and for every chip other than the Ensemble E8; a Flow A slice refused by the `alif_flash` runner's ATOC guard takes `--replace-atoc` instead — see [SETOOLS setup](setools.md)) |
 | RAM-run an AEN image over J-Link (no MRAM write) | `tan flash --ram --core m55_he --confirm` (see the note below on `DEMCR.TRCENA`) |
 | Read the attached SW-DP / core, or a few words of memory (read-only J-Link) | `tan probe identify`, `tan probe read 0x80010000 4` (see [`tan probe`](setools.md#tan-probe-read-only-j-link-identity-and-memory-read-tan-cli1406)) |
 | Save a memory region to a file (read-only J-Link) | `tan probe dump 0x80010000 0x4000 --out he_slot0.bin` (the length is in bytes; `tan flash --raw he_slot0.bin@0x80010000` puts it back) |

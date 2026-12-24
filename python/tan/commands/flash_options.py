@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Options of `tan flash` that belong to the write of an MRAM image, and the answers to the questions
-about the saved data of an earlier flash (tan-cli#1712)."""
+of a write (tan-cli#1712): about the saved data of an earlier flash, and about the programs of the
+board (`flash_boot_question`)."""
 from __future__ import annotations
 
 import contextlib
@@ -92,7 +93,8 @@ def read_line(seconds: float) -> str | None:
 class OldDataAnswer:
     """`options`: the texts of `--old-data`. `typed`: what the user typed, by the ID of the question.
     Each answer counts only for the question with its ID. `open`: the entries of the run that are not
-    flashed, in their order. `wrote`: the run has written an entry."""
+    flashed, in their order. `wrote`: the run has written an entry. `terminal`: a person can answer
+    here, also when `--old-data` was given: that says nothing about the programs of the board."""
 
     options: tuple[str, ...] = ()
     may_ask: bool = False
@@ -100,6 +102,7 @@ class OldDataAnswer:
     used: set[str] = field(default_factory=set)
     open: list[FlashTarget] = field(default_factory=list)
     wrote: bool = False
+    terminal: bool = False
 
     def of_run(self, targets: Sequence[FlashTarget]) -> OldDataAnswer:
         self.open = list(targets)
@@ -131,15 +134,19 @@ class OldDataAnswer:
                 self.used.add(option)
                 return said
         if self.may_ask and question.id not in self.typed:
-            print(question.ask(), file=sys.stderr)
-            print("Your answer: ", end="", file=sys.stderr, flush=True)
-            line = read_line(WAIT_S)
-            if line is None:  # that read still waits, so there can be no second one
-                self.may_ask = False
-                print(f"\nNo answer in {WAIT_S} seconds.", file=sys.stderr)
-            self.typed[question.id] = (line or "").strip().lower()
+            self.typed[question.id] = self.ask(f"{question.ask()}\nYour answer: ") or ""
         said = self.typed.get(question.id)
         return said if said in question.offers else None
+
+    def ask(self, text: str) -> str | None:
+        """What the user typed, in small letters. `None`: no answer in time."""
+        print(text, end="", file=sys.stderr, flush=True)
+        line = read_line(WAIT_S)
+        if line is None:  # that read still waits, so there can be no second one
+            self.may_ask = self.terminal = False
+            print(f"\nNo answer in {WAIT_S} seconds.", file=sys.stderr)
+            return None
+        return line.strip().lower()
 
     def unused(self) -> list[str]:
         return [o for o in self.options if o not in self.used]
@@ -162,5 +169,5 @@ def old_data_answer(
             "stopped run printed, for example restore:1a2b3c4d")
     if len({one.partition(":")[2] for one in given}) != len(given):
         raise typer.BadParameter("--old-data has two answers for the same question")
-    return OldDataAnswer(given, not given and can_prompt(
-        non_interactive=non_interactive is True, ci=ci is True, json_mode=json_mode))
+    person = can_prompt(non_interactive=non_interactive is True, ci=ci is True, json_mode=json_mode)
+    return OldDataAnswer(given, not given and person, terminal=person)

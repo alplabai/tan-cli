@@ -126,11 +126,12 @@ def without_map(decision: AtocDecision) -> AtocDecision:
     the map as a second source for what is in the package, so nothing is proven without it."""
     if decision.verdict != NOTHING_LOST:
         return replace(decision, unnamed=())
+    why = "there is no app-package-map.txt for the boot package that the manifest supplies"
     return replace(
         decision, verdict=ASK, because=NOT_JUDGED,
-        sentence="tan cannot prove that nothing is lost: there is no app-package-map.txt for the "
-        "boot package that the manifest supplies. Set flash_args.atoc_map to the one from its "
-        "signing.")
+        doubts=(f"{why} (flash_args.atoc_map can name the one from its signing)",),
+        sentence=f"tan cannot prove that nothing is lost: {why}. Set flash_args.atoc_map to the one "
+        "from its signing.")
 
 
 def in_use(spans: Collection[Span], sectors: Mapping[int, bytes]) -> bool:
@@ -145,7 +146,7 @@ def unnamed_is_blank(decision: AtocDecision) -> AtocDecision:
     where = ", ".join(f"{hex_addr(low)}-{hex_addr(high)}" for low, high in decision.unnamed)
     swaps = "".join(f" {new} replaces {old}." for old, new in decision.replaced)
     return replace(
-        decision, verdict=NOTHING_LOST, because=None, unnamed=(),
+        decision, verdict=NOTHING_LOST, because=None, unnamed=(), doubts=(),
         sentence="Every program that the board's list names stays in the new one."
         f"{swaps} This write also covers memory that the list does not name (in the sectors at "
         f"{where}). tan read it, and it is blank.")
@@ -158,7 +159,8 @@ def report(
     table: AtocTable, region: AtocRegion | None, decision: AtocDecision | None,
 ) -> dict[str, Any]:
     """`entries[].bootList`: the shape of `data.bootList` of `tan probe boot-list`, and `decision`,
-    which is `None` as long as the list was not read."""
+    which is `None` as long as the list was not read. `question` is what tan asked or would ask, and
+    `answerFrom` where the yes came from; `BootList.note_answer` fills them."""
     return {**list_data(table, region), "decision": decision and {
         "verdict": decision.verdict,
         "because": decision.because,
@@ -169,15 +171,21 @@ def report(
         "unnamed": [{"address": hex_addr(low), "end": hex_addr(high)}
                     for low, high in decision.unnamed],
         "sentence": decision.sentence,
+        "question": None, "answer": None, "answerFrom": None,
     }}
 
 
 def text_line(entry_id: str, block: Mapping[str, Any] | None) -> list[str]:
-    """One line for a person when the flash can cost a program or tan cannot tell, else nothing."""
+    """One line for a person when the flash can cost a program or tan cannot tell, else nothing.
+    Also nothing when the person saw it already: in the question, in the refusal, or in the warning
+    `flash.programs-delisted`."""
     decision = (block or {}).get("decision")
     if not block or not decision or decision["verdict"] == NOTHING_LOST:
         return []
     lost, gone = decision["lost"], decision["overwritten"]
+    if decision["question"]:
+        silent = lost or gone or decision["answerFrom"] in (None, "terminal")
+        return [] if silent else [f"{entry_id}: {decision['question']}"]
     if lost or gone:
         said = [
             *([f"The new boot list does not start these programs as before: {', '.join(lost)}."]
