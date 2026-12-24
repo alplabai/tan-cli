@@ -179,20 +179,23 @@ class Lease:
             runs = record.session and jlink_detached.session_runs(record.session)
             theirs = record.probe_serial if not ours[0] else None
             if runs is jlink_detached.Runs.YES:
-                return _runs_text(record.path, record.session or "", theirs)
+                return runs_text(record.path, record.session or "", theirs)
             if runs is jlink_detached.Runs.NO or record.write_ended and not record.session:
                 continue
             listed = jlink_running.running(self.jlink_exe)
             if listed is False and record.wrapper is False and not record.session:
                 continue
-            return messages.write_unknown(str(record.path), theirs)
+            if listed:
+                return messages.write_perhaps_runs(str(record.path), theirs)
+            command = messages.ended_command(names, [record.path.name])
+            return messages.write_unknown(str(record.path), command, theirs)
         unread = []
         for found, serial, sessions in _damaged_ones(store, records, damaged):
             if ours[0] and serial and serial != ours[0]:
                 continue
             for session in sessions:
                 if jlink_detached.session_runs(session) is jlink_detached.Runs.YES:
-                    return _runs_text(found.path, session, None if ours[0] else serial)
+                    return runs_text(found.path, session, None if ours[0] else serial)
             unread.append((str(found.path), found.reason))
         if unread:
             self._say_once("damaged", messages.damaged(unread))
@@ -217,7 +220,7 @@ def _writer(store: Path, names: jlink_notes.Names) -> Path | None:
     return None
 
 
-def _runs_text(record: Path, session: str, serial: str | None) -> str:
+def runs_text(record: Path, session: str, serial: str | None) -> str:
     programs, log, over = jlink_detached.left_by(session)
     return messages.write_runs(str(record), programs, log, over, serial)
 
@@ -249,7 +252,8 @@ def write_runs() -> str | None:
             if (holder := _works(path)) is not None and holder.command == backup.FLASH:
                 return messages.works_now(holder)
         records, damaged = backup.read_store(store)
-        sessions = [r.session for r in records if r.jlink_may_run and r.session]
+        marked = [r for r in records if r.jlink_may_run and r.session]
+        sessions, names = [r.session for r in marked], [r.path.name for r in marked]
         sure = len(sessions)
         for *_, more in _damaged_ones(store, records, damaged):
             sessions += more
@@ -258,7 +262,7 @@ def write_runs() -> str | None:
             if runs is jlink_detached.Runs.YES and not jlink_detached.left_by(session)[2]:
                 return messages.EARLIER_RUNS
             if runs is jlink_detached.Runs.UNKNOWN and n < sure:
-                return messages.EARLIER_UNKNOWN
+                return messages.earlier_unknown(names[n])
     except (backup.StoreError, OSError):
         pass  # then nobody can have written its name there either
     return None

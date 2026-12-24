@@ -34,6 +34,7 @@ from tan.commands import jlink_proc_tree as pt
 from tan.commands.jlink_detached import is_jlink_itself
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
+from tan.core import jlink_lease_messages as lease_messages
 from tan.core.jlink_crash import crashed
 from tan.core.jlink_ending import ended_cleanly, session_end
 from tan.core.jlink_probe import canon_serial
@@ -259,9 +260,9 @@ def _is_jlink(name: str, note: Note) -> bool:
 
 def still_run(guard: Any, jlink_exe: str | None) -> str | None:
     """The refusal when a program of an earlier session still runs after a short wait."""
-    notes, some = _of(probe_names(guard)), False
+    notes, some = _of(probe_names(guard)), list[Note]()
     for n in range(LEFT_POLLS + 1):
-        ours, programs, some, may_end = [], [], False, True
+        ours, programs, some, may_end = [], [], [], True
         for note in notes:
             runs, names = _runs(note, jlink_exe)
             if runs is Runs.YES:
@@ -270,7 +271,8 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
                 ours.append(note)
                 programs += names
                 may_end = may_end and all(_is_jlink(name, note) for name in names)
-            some = some or runs is Runs.SOME and note.refuses
+            if runs is Runs.SOME and note.refuses:
+                some.append(note)
         if not ours and not some:
             return None
         if n == 0:
@@ -278,9 +280,28 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
         if n < LEFT_POLLS:
             _sleep(LEFT_POLL_S)
     if some:
-        left = max(n.since for n in notes if n.refuses) + REFUSES_S - time.time()
-        return messages.some_jlink_runs(math.ceil(max(left, 1.0) / 60))
+        left = max(n.since for n in some) + REFUSES_S - time.time()
+        return messages.some_jlink_runs(math.ceil(max(left, 1.0) / 60)) + lease_messages.if_another(
+            probe_names(guard), [n.run_id for n in some], all(n.reads for n in some))
     return messages.earlier_runs(programs, all(n.reads for n in ours), may_end)
+
+
+def of_id(wanted: str) -> Note | None:
+    """The note that `still_run` offered under this ID. Never one of a write."""
+    return next((n for n in _all() if n.refuses and n.reads and lease_messages.ended_id(
+        n.run_id) == wanted), None)
+
+
+def set_ended(note: Note, jlink_exe: str | None) -> str | None:
+    """The user says that its J-Link has ended. The refusal when tan sees it. Nobody saw when it ended, so
+    the next command still waits for the probe."""
+    runs, programs = _runs(note, jlink_exe)
+    if runs is Runs.YES:
+        return messages.earlier_runs(programs, note.reads, all(_is_jlink(p, note) for p in programs))
+    _write(replace(note, ended=True, at=time.time()))
+    if (now := _read(note.path)) is None or not now.ended:
+        raise backup.StoreError(f"cannot write {note.path}")
+    return None
 
 
 #: The notes that this tan has waited for and that must stay: `(run_id, at)`.
