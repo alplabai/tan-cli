@@ -533,12 +533,11 @@ first tan waits, the second one stops with `flash.probe-busy`, and with `flash.j
 the first one has gone. See "[Other tan commands with the same
 probe](#other-tan-commands-with-the-same-probe)".
 
-**Let a write end before you use a J-Link for something else.** The lock is only for Flow D and
-`tan flash --raw` of the same user on the same computer. `tan probe`, `tan reset`, `tan flash --ram`,
-the connection test of `tan doctor`, a flash through west with a J-Link runner, and a debug session do
-not see the write. `tan reset` resets the board in the middle of it. A flash of another board, and each
-of these commands, can also list the probes, and J-Link opens every connected probe for that. What this
-does to a running write is not measured.
+**Let a write end before you use a J-Link for something else.** The lock is only for tan commands of the
+same user on the same computer. A flash through west with a J-Link runner, a debug session, and tan as
+another user do not see the write, and a reset by one of them hits the board in the middle of it. These,
+and a tan command for another board, can also list the probes, and J-Link opens every connected probe for
+that. What this does to a running write is not measured.
 
 **A J-Link that hangs** is never ended by tan. When its output does not change for 10 minutes, you can
 only end it yourself. The board may hold an incomplete program after that: keep it switched on and run
