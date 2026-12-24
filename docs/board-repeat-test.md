@@ -271,3 +271,71 @@ programs and wait until no `tan` and no `JLinkExe` (`JLink.exe` on Windows) is l
 the file. If J-Link has not ended after more than an hour, treat the board as half written and flash
 it again by hand. If a connection or RAM run reports a J-Link that may still use the board, wait in
 the same way; there is no file then.
+
+## The board boot list test
+
+`python/scripts/board_boot_list_test.py` checks another thing: whether `tan flash` judges the boot
+list on the board right. It decides whether tan can do without `--confirm` and `--atoc-unqueryable`
+([tan-cli#1712](https://github.com/alplabai/tan-cli/issues/1712)). One wrong `nothing-lost` fails
+it. It is not part of the test before a release. It needs a tan-cli checkout with tan installed
+from it (`pip install -e ./python`), and runs on Linux and Windows.
+
+| Group | Runs | The list on the board | tan must say |
+|---|---|---|---|
+| B1 | 20 | the program that is flashed again, or its new version | nothing is lost |
+| B2 | 20 | two programs; in every other run only one of them is flashed | exactly the other one is lost, or nothing is lost |
+| B3 | 5 | the reference with Linux; the new list has no Linux | every Linux program is lost |
+| B4 | 10 | made up: empty | the list cannot be read |
+| B5 | 15 | made up: damaged in four ways, or an unknown format | the list cannot be read |
+
+**B4 and B5** write only to `--area`, a free part of the flash memory of at least three 16 KiB
+sectors. tan looks there because it gets a changed copy of the alp-sdk metadata. Before the first
+write the script checks that the board's own list names nothing in the area, and that the area is
+blank or equals the file given with `--area-content`. It cannot see data that no list names, so
+choose an area that you know:
+
+```sh
+python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a \
+  --area 0xSTART-0xEND
+```
+
+**B1, B2 and B3 replace the programs and the boot list on the board.** They run only with
+`--replace-programs` and with `--reference`, a copy of the whole flash memory that the board must
+hold at the start (`tan probe dump` makes one). They need SETOOLS and two projects that differ, for example `flash-a` and
+`flash-b` from above, each built for both cores. Shut Linux down before you start:
+
+```sh
+python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a --project flash-b \
+  --area 0xSTART-0xEND --replace-programs --reference FILE
+```
+
+* `--group B4` runs one group alone; the best result is then exit code 3.
+* `--flags` chooses the options of the counted flashes. With `both` (the default) tan writes in
+  every run, and the script judges only what tan says about the list. With `confirm` or `none` tan must
+  stop by itself where something is lost, and the script reads the board to see that nothing
+  changed. Use these with a tan that no longer needs the options; an older tan fails.
+* `--tan`, `--probe-serial`, `--probe-usb-path` and `--output` work as above.
+
+The script saves the whole flash memory as `before.bin` in the output folder. After each group it
+compares the whole memory, writes the old content back and compares again. Only when it says that
+the board holds its old content, switch the power off and on.
+
+**When the script says "Leave the board switched on, do not reset it", do that.** A write may be
+incomplete, and with a damaged boot list the board may not start again, so that J-Link cannot reach
+it. The script writes nothing more then, not even the old content. Look at the last run in
+`results.json` first; `before.bin` holds what was there.
+
+The exit codes are those of the board repeat test. A pass needs all five groups, no hidden retry,
+the same J-Link version, probe firmware, chip and probe in all runs, and an equal memory after each
+group. The second read of a list that is not good is no hidden retry: tan has to do it. A value that
+is missing or unknown is never a pass.
+
+What a pass does not show:
+
+* that a program started after a flash in B3, B4 or B5: these do not reset the board;
+* how the board starts with a damaged list, because the damaged lists are never the real one;
+* that `tan flash` made no other J-Link starts: it reports only its own repeats, and a wrapper
+  script those of the wrapper.
+
+`summary.md` is for a public issue. Do not publish the rest of the folder: it holds the content of
+the board.

@@ -1,0 +1,260 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The part of the board boot list test that decides whether tan judged a list right (tan-cli#1712).
+
+`board_boot_list_test.py` runs `tan`; this module only reads what `tan` reported and starts nothing.
+What must come out is written down before the run (`Expect`). Every value that is missing, or that
+this module does not know, is a problem: a wrong "good" is the worst fault of this test."""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from board_repeat_judge import (
+    FAILED, OK, RETRY_CODES, RETRY_LISTS, Image, _address, _count, _dict, _rows, _sha256, board_ids,
+    chip_id, entries_of, file_sha256, issue_codes, issue_problem, jlink_left_running)
+from board_repeat_judge import judge as judge_flash
+from tan.core import flash_boot_list as core
+from tan.core.atoc_decision import ASK, NOTHING_LOST
+from tan.core.atoc_region import AtocRegion
+from tan.core.atoc_table import AtocTable
+from tan.core.boot_list_report import list_data
+
+SECTOR = 0x4000
+METHOD = "alif_mram_jlink"
+#: The error of a flash that stops because of the boot list.
+STOP_CODE = "flash.atoc-replacement-unacknowledged"
+#: A reason for a repeat that is right when the list is not good: tan must read such a list twice.
+SECOND_READ = core.NO_GOOD_LIST
+
+
+@dataclass(frozen=True)
+class Expect:
+    """What tan must report about the list that is on the board. `None`: nothing to compare."""
+
+    region: AtocRegion
+    state: str = "ok"
+    verdict: str = NOTHING_LOST
+    because: str | None = None
+    lost: frozenset[str] = frozenset()
+    more_lost: bool = False  # other programs than `lost` may be named too
+    programs: frozenset[str] | None = None  # the names of the programs in the list
+    entries: tuple[dict[str, Any], ...] | None = None  # the whole list, as tan reports it
+    stops: bool = False  # tan must stop before the write
+
+
+def table_of(whole: bytes, region: AtocRegion) -> AtocTable:
+    """The list in a copy of the flash memory, decoded from as many sectors as tan reads for it."""
+    low = region.atoc_start
+    for _ in range(2):
+        table = core.decode({
+            at: whole[at - region.mram_start :][:SECTOR]
+            for at in range(low, region.end, SECTOR)}, region)
+        if table.needed_from is None:
+            break
+        low = table.needed_from - table.needed_from % SECTOR
+    return table
+
+
+def entries_in(table: AtocTable, region: AtocRegion) -> tuple[dict[str, Any], ...]:
+    return tuple(list_data(table, region)["entries"])
+
+
+def list_problem(envelope: Any, want: Expect) -> str | None:
+    """Why `entries[].bootList` is not what it must be, or `None`."""
+    rows = [e for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
+    if len(rows) != 1:
+        return "tan did not report exactly one flash"
+    block = _dict(rows[0].get("bootList"))
+    decision, region = _dict(block.get("decision")), _dict(block.get("region"))
+    verdict, state = decision.get("verdict"), block.get("state")
+    if verdict == NOTHING_LOST and want.verdict != NOTHING_LOST:
+        return "WRONG `nothing-lost`: a program is lost, or the list is not good"
+    if (_address(region.get("address")), _address(region.get("end"))) != (
+            want.region.atoc_start, want.region.end):
+        return "tan did not read the list at the place that this test uses"
+    if state != want.state:
+        return f"the state of the list is `{_word(state)}`, not `{want.state}`"
+    if verdict != want.verdict:
+        return f"the decision is `{_word(verdict)}`, not `{want.verdict}`"
+    if "because" not in decision or decision["because"] != want.because:
+        return f"the reason is `{_word(decision.get('because'))}`, not `{want.because}`"
+    entries = _rows(block.get("entries"))
+    names = {key: decision.get(key) for key in ("lost", "overwritten", "notJudged")}
+    if entries is None or not all(
+            isinstance(v, list) and all(isinstance(n, str) for n in v) for v in names.values()):
+        return "the entries of the list or the names of the lost programs are missing"
+    if want.entries is not None and entries != list(want.entries):
+        return "the entries are not those of the list on the board"
+    if want.programs is not None and sorted(want.programs) != sorted(
+            str(e.get("name")) for e in entries if e.get("kind") == "program"):
+        return "the programs in the list are not those that the flash before wrote"
+    lost = set(names["lost"])
+    if not want.lost <= lost or (not want.more_lost and any(
+            set(names[key]) - want.lost for key in names)):
+        return "tan did not name exactly the programs that are lost"
+    return None
+
+
+def _word(value: Any) -> str:
+    """For a public text: a word of tan, never another text."""
+    known = {NOTHING_LOST, ASK, "ok", "empty", "damaged", "unknown-format", "unreadable",
+             "not-read", "lost", "not-readable", "not-judged"}
+    return value if isinstance(value, str) and value in known else "missing or unknown"
+
+
+def judge(code: int, envelope: Any, image: Image, want: Expect | None,
+          resets: bool) -> tuple[str, str, dict[int, str]]:
+    """`(result, reason, what the flash now holds)`: did this flash write what it had to, or stop
+    before the write? Not good means that nobody knows what the board holds."""
+    entries = entries_of(envelope) or []
+    blocks = [_dict(e.get("jlink")) for e in entries if e.get("status") != "skipped"]
+    if want is not None and want.stops:
+        errors = set(issue_codes(envelope, "error"))
+        if (code != 1 or _dict(envelope).get("command") != "flash" or errors != {STOP_CODE}
+                or _dict(envelope).get("ok") is not False or jlink_left_running(envelope)):
+            return FAILED, "tan did not stop because of the boot list", {}
+        if not blocks or any("backup" in b or _dict(
+                b.get("haltBeforeWrite")).get("written", "nothing") != "nothing" for b in blocks):
+            return FAILED, "tan stopped, but not before the write", {}
+        return OK, "", {}
+    found = judge_flash("flash", code, envelope, image, {}, "",
+                        ("pin-reset", "booted") if resets else ("not-sent",))
+    if found[0] == OK and any(
+            chip_id(_dict(b.get("idCheck")).get("dpidr")) is None for b in blocks):
+        return FAILED, "tan did not check the chip ID before the write", found[2]
+    return found
+
+
+def judge_dump(
+    code: int, envelope: Any, address: int, size: int, path: Path,
+) -> tuple[str, str, dict[int, str]]:
+    """The same for `tan probe dump`."""
+    data = _dict(_dict(envelope).get("data"))
+    dump = _dict(data.get("dump"))
+    if (code != 0 or _dict(envelope).get("ok") is not True or envelope.get("command") != "probe"
+            or data.get("verb") != "dump" or issue_problem(envelope)
+            or jlink_left_running(envelope)):
+        return FAILED, "the flash memory could not be read back", {}
+    if (_address(dump.get("address")) != address or _count(dump.get("length")) != size
+            or not path.is_file() or path.stat().st_size != size
+            or _sha256(dump.get("sha256")) != file_sha256(path)):
+        return FAILED, "the read-back is incomplete", {}
+    if board_ids("dump", envelope)["chip"] is None:
+        return FAILED, "tan reported success but no chip ID", {}
+    return OK, "", {}
+
+
+def flash_retries(envelope: Any, want: Expect | None, by_wrapper: int = 0) -> int | None:
+    """How often a J-Link session was repeated in one flash, or `None` when that is not known.
+
+    A flash has no `data.connection.attempts` yet, so only what tan itself counts is known. The
+    second read of a list that is not good is no hidden retry: tan must do it."""
+    count, read_again = by_wrapper, False
+    blocks = [
+        _dict(e.get("jlink")) for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
+    for block in blocks:
+        for key in RETRY_LISTS:
+            rows = _rows(block.get(key, []))
+            if rows is None:
+                return None
+            count += len(rows)
+            if not read_again and (want is None or want.state != "ok") and any(
+                    r.get("reason") == SECOND_READ for r in rows):
+                count, read_again = count - 1, True
+        tries = _count(_dict(block.get("haltCheck")).get("tries"))
+        starts = block.get("preflightAttempts", 1)
+        if tries is None or _count(starts) is None:
+            return None
+        count = max(count, tries - 1) + starts - 1
+        count += ("oldDataRetry" in block) + ("failedAgain" in block["haltCheck"])
+    # tan warns about a repeat, and nothing above says which one it was.
+    unnamed = not count and not read_again and RETRY_CODES & set(issue_codes(envelope))
+    return None if not blocks or unnamed else count
+
+
+# ── what a flash must have left on the board ────────────────────────────────
+
+
+@dataclass
+class Memory:
+    """The flash memory as it must be now. `signed`: `(address, bytes, SHA-256)` of the boot lists
+    that tan signed itself: only their hashes are known until they are read back. `gap`: a part of
+    an earlier and longer list was still there, and nothing says what it had to be."""
+
+    start: int
+    data: bytearray
+    signed: list[tuple[int, int, str]]
+    gap: bool = False
+
+    def wrote(self, image: Image, held: dict[int, str]) -> None:
+        paths = {int(r["address"], 16): r.get("path") for r in image.rows}
+        for address, digest in held.items():
+            size = image.sizes[address]
+            if file_sha256(paths[address]) == digest:
+                self.put(address, Path(paths[address]).read_bytes())
+            else:
+                self.signed.append((address, size, digest))
+
+    def put(self, address: int, data: bytes) -> None:
+        end = address + len(data)
+        self.data[address - self.start : end - self.start] = data
+        self.signed = [s for s in self.signed if not (address <= s[0] and s[0] + s[1] <= end)]
+
+    def problem(self, read: bytes) -> str | None:
+        """Why the memory that was read is not the expected one, or `None`; then it is known."""
+        want = bytearray(self.data)
+        if self.signed:
+            address, size, digest = self.signed[-1]
+            low = min(s[0] for s in self.signed)
+            self.gap |= low < address
+            old = slice(low - self.start, address - self.start)
+            want[old] = read[old]
+            at = slice(address - self.start, address - self.start + size)
+            if hashlib.sha256(read[at]).hexdigest() != digest:
+                return "the boot list on the board is not the one that tan wrote"
+            want[at] = read[at]
+        if len(read) != len(want) or read != want:
+            return "the flash memory is not what this test wrote"
+        self.data, self.signed = bytearray(read), []
+        return None
+
+    def sectors_to_write(self, target: bytes) -> list[int]:
+        """The sectors that differ from `target`, and those of a list whose bytes are not known."""
+        unknown = core.sectors_in([(a, a + size) for a, size, _digest in self.signed])
+        return sorted({*unknown, *(
+            self.start + at for at in range(0, len(target), SECTOR)
+            if self.data[at : at + SECTOR] != target[at : at + SECTOR])})
+
+
+def shape_problem(low: int, high: int, region: AtocRegion) -> str | None:
+    """Why `[low, high)` can never be the area for the made-up lists, or `None`."""
+    if low % SECTOR or high % SECTOR or high - low < 3 * SECTOR:
+        return "the area must be whole 16 KiB sectors, and at least three of them"
+    if low < region.mram_start or high > region.atoc_start:
+        return "the area is not inside the flash memory below the boot list"
+    return None
+
+
+def area_problem(
+    low: int, high: int, whole: bytes, region: AtocRegion, content: bytes | None,
+) -> str | None:
+    """Why nothing may be written to `[low, high)` on this board, or `None`. `whole`: the flash
+    memory as it was read. `content`: what the user says is there, instead of blank memory."""
+    table = table_of(whole, region)
+    if table.state != "ok" or table.package_start is None:
+        return "the boot list on the board is not good, so nobody can tell which memory is free"
+    named = [(e.image_address, e.image_end) for e in table.entries]
+    named.append((table.package_start, region.end))
+    if any(start < high and low < end for start, end in named):
+        return "the boot list on the board names something in this area"
+    there = whole[low - region.mram_start : high - region.mram_start]
+    if content is not None:
+        return None if there == content else "the area does not hold what the given file has"
+    return None if there in (bytes(len(there)), b"\xff" * len(there)) else "the area is not blank"
+
+
+def with_state(want: Expect, whole: bytes) -> Expect:
+    """`want` with the entries that the list in `whole` has, decoded offline."""
+    return replace(want, entries=entries_in(table_of(whole, want.region), want.region))
