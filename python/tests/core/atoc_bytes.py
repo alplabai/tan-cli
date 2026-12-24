@@ -9,8 +9,9 @@ import struct
 import zlib
 from dataclasses import dataclass, replace
 
-from tan.core.atoc_decision import PlannedWrite
+from tan.core.atoc_decision import AtocDecision, PlannedWrite, decide
 from tan.core.atoc_region import AtocRegion
+from tan.core.atoc_table import parse_atoc, parse_package
 from tan.core.setools_scratch import AtocReport
 from tests.core.atoc_signing import public, sign
 
@@ -119,6 +120,24 @@ def writes_for(data: bytes, *progs: Prog) -> list[PlannedWrite]:
     """What a run writes for this package and its programs."""
     apps = [write(p.address, p.image) for p in progs if p.address is not None]
     return [*apps, write(REGION.end - len(data), data)]
+
+
+def judged(resident, new, writes=None, report=None, before=None, image=None, slots=SLOTS,
+           region=REGION, old_options=None, measured=True, **options) -> AtocDecision:
+    """`decide` for the programs `resident` and `new`. `image` is the whole MRAM as bytes,
+    `before` the board's decoded list. `measured` is `sector_size_measured`."""
+    data, own = package(*new, **options)
+    if image is None:
+        image = memory(package(*resident, **(old_options or {}))[0], *resident)
+    return decide(
+        parse_atoc(image, REGION.mram_start, REGION) if before is None else before,
+        parse_package(data, REGION),
+        writes_for(data, *new) if writes is None else writes,
+        own if report is None else report,
+        region,
+        slots,
+        sector_size_measured=measured,
+    )
 
 
 def updated(p: Prog) -> Prog:
