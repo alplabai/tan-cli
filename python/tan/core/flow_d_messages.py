@@ -322,18 +322,35 @@ WAITS_FOR_PROBE = (
 
 
 def waits_for_earlier(programs: Sequence[str]) -> str:
-    return (
-        f"The J-Link of an earlier tan still runs: {', '.join(programs)}. tan waits a few seconds "
-        "for its end.")
+    """`programs`: none when tan cannot tie the J-Link that runs to the earlier session."""
+    what = (f"The J-Link of an earlier tan still runs: {', '.join(programs)}." if programs else
+            "A J-Link still runs on this PC, perhaps the one of an earlier tan.")
+    return f"{what} tan waits a few seconds for its end."
 
 
 def earlier_runs(programs: Sequence[str], reads: bool) -> str:
-    """`reads`: that session does not write the flash."""
+    """`programs`: of that very session. `reads`: it does not write the flash."""
     end = (
         " It only reads, so you may end it yourself if it does not end." if reads else
         " It may be writing, so do not end it.")
     return _nothing(f"The J-Link of an earlier tan still runs: {', '.join(programs)}") + (
         f"{end} Then run the same command again.")
+
+
+def some_jlink_runs(minutes: int) -> str:
+    """An earlier tan was killed, and a J-Link runs that can be the one of it, or any other."""
+    return _nothing(
+        "An earlier tan was stopped while its J-Link worked, and a J-Link runs on this PC. tan "
+        "cannot tell whether it is that one") + (
+        " It may be writing to a board, also to another one, so do not end it. Wait until it has "
+        "ended, and run the same command again. If it belongs to other work, wait: after "
+        f"{minutes} minutes tan does not stop because of it any more.")
+
+
+def no_notes(folder: str, why: str) -> str:
+    return (
+        f"tan cannot write to {folder} ({why}). So the next `tan flash` will not know when a J-Link "
+        "was stopped: wait 10 seconds before you flash after a Ctrl-C or a crash of J-Link.")
 
 
 def probe_not_stable() -> str:
@@ -546,12 +563,12 @@ def end_a_hanging_one(who: str) -> str:
     return (
         f"If there is nothing new in its output for {HANGS_AFTER_MIN} minutes, it hangs. Then you can "
         f"only end it yourself{who}. The board may hold an incomplete program after that: keep it "
-        "switched on and run the same command again at once.")
+        "switched on and run the same command again; tan waits until the probe is ready.")
 
 
 def session_runs(folder: str, programs: Sequence[str], log: str, over: bool) -> str:
-    """Like `jlink_still_running`, when the session of that write shows it. `over`: J-Link's last
-    line is there."""
+    """Like `jlink_still_running`, when the session of that write shows it. `over`: the write has
+    provably ended."""
     who = f" ({', '.join(programs)})" if programs else ""
     if over:
         return _nothing(
@@ -578,10 +595,11 @@ def old_data_changed(
     tan was `told_to_end`."""
     if not tried_again:
         why = TOLD_TO_END if told_to_end else "you pressed Ctrl-C"
-        return _nothing(
+        return (
             "The data beside the new program did not stay the same between tan's read and the "
-            "write") + (
-            f" tan did not try again, because {why}. Run the same command again.")
+            "write, so J-Link stopped before the write, as far as its output shows. tan did not "
+            f"read the board again to check that, because {why}. Keep the board switched on and "
+            "run the same command again.")
     return _nothing(
         "The data beside the new program did not stay the same between tan's read and the write, "
         "two times") + (

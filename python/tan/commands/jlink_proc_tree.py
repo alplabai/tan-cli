@@ -103,7 +103,7 @@ class Tree:
     """The processes of one start: `proc` (its group's first process) and all below it."""
 
     def __init__(self, proc: subprocess.Popen, marker: str) -> None:
-        self._proc, self._marker = proc, marker
+        self._proc, self.marker = proc, marker
         self._seen: dict[int, str] = {}
 
     def _held(self) -> bool:
@@ -120,7 +120,7 @@ class Tree:
             if stat is None or not stat[0]:
                 continue
             if ((self._held() and stat[1] == self._proc.pid) or self._seen.get(pid) == stat[2]
-                    or _marked(pid, self._marker)):
+                    or _marked(pid, self.marker)):
                 found[pid] = stat[2]
         self._seen.update(found)
         return found
@@ -148,7 +148,7 @@ class Tree:
                 pass  # all ended, or some run as another user: the look afterwards tells
         for pid, start in self._members().items() if SEES_ALL else ():
             stat = _stat(pid)
-            if stat is None or stat[2] != start or not _marked(pid, self._marker):
+            if stat is None or stat[2] != start or not _marked(pid, self.marker):
                 continue
             if self._held() and stat[1] == self._proc.pid:
                 continue  # has just got it with the group

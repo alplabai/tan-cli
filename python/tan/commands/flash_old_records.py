@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached, jlink_detached, jlink_running
+from tan.commands import flash_detached, jlink_detached, jlink_notes, jlink_running
 from tan.core import flash_backup as backup
 from tan.core import flash_rerun as rerun
 from tan.core import flow_d_messages as messages
@@ -187,6 +187,11 @@ class OldRecords:
             and not (r.write_ended and r.session is None)], ended)
         cleared = {}
         for record in (r for r in marked if _key(r) in ended):
+            # Before the mark goes: tan can be stopped in between. The names are those of this run:
+            # the same probe can have another USB path now.
+            if not record.write_ended and not (
+                    record.session and jlink_detached.ended_well(record.session)):
+                jlink_notes.left_early(self.probe)
             cleared[record.path] = backup.set_jlink_may_run(record, False)
             if sessions.get(record.path) is jlink_detached.Runs.NO:
                 self._keep_output(record)

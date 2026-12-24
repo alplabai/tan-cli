@@ -1711,7 +1711,7 @@ def _execute(
         return jlink_notes.noted(probe_guard, plan.jlink_script, lambda marker: _spawn_jlink(
             argv, plan.jlink_script, capture, timeout_s or _FLASH_TIMEOUT_S, None, workspace, exe,
             extra_env={**(extra_env or {}), **marker}, **extra,
-        ))
+        ), exe)
     # `spawned` is what the child's own `argv` will be -- the oracle's argv,
     # venv rewrite included. `resolved` is the same list with each PROGRAM
     # position replaced by its absolute location; only its program entries are
@@ -2426,6 +2426,7 @@ def _probe_guard_refusal(
         return None
     guard.fresh = False
     guard.tripped = guard.tripped_code = None
+    jlink_notes.rest(guard, program)
     code, msg, isolation = _guard_verdict(guard, program, venv_bin, workspace)
     if code is None:
         if guard.echo is not None and isolation is not None:
@@ -3401,8 +3402,7 @@ def _flash_entry_body(
                     guard_refusal = _probe_guard_refusal(
                         probe_guard, _jlink_program(ctx.venv_bin, jlink_exe), None, ctx.workspace
                     )
-                    if guard_refusal is None:
-                        probe_guard.fresh = True
+                    probe_guard.fresh = guard_refusal is None
                     if guard_refusal is not None:
                         lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                         lines.append(f"  FAIL: {guard_refusal}")
@@ -4387,7 +4387,7 @@ def _flow_d_preflight(
         extra_env = probe_guard.env()
     outcome = jlink_notes.noted(probe_guard, script, lambda marker: _spawn_jlink(
         [spawned[0], "-NoGui", "1", "-CommanderScript"], script, True, _PREFLIGHT_TIMEOUT_S,
-        on_path_bin, workspace, resolved[0], extra_env={**(extra_env or {}), **marker}))
+        on_path_bin, workspace, resolved[0], extra_env={**(extra_env or {}), **marker}), binary)
     if outcome_out is not None:
         outcome_out.append(outcome)
     banner = f"{outcome.stdout}\n{outcome.stderr}"

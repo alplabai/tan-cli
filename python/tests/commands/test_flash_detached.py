@@ -66,13 +66,16 @@ class Flash(Write):
             "XDG_STATE_HOME": str(self.state), "PYTHONUTF8": "1"}
         self.env.pop("TAN_JLINK_WRAPPER", None)
 
+    def _env(self, name: str) -> dict[str, str]:
+        return {**self.env, "TAN_TEST_RUN": name}
+
     def _argv(self, *how: str) -> list[str]:
         return [PYTHON, str(PROGRAMS / "flash_tan.py"), str(self.folder), self.what, *how]
 
     def start(self, *how: str, **popen):
         with open(self.folder / "tan.err", "wb") as err:
             self.tan = subprocess.Popen(self._argv(*how), **{
-                "env": self.env, "stdin": subprocess.DEVNULL, "stdout": err, "stderr": err,
+                "env": self._env("first"), "stdin": subprocess.DEVNULL, "stdout": err, "stderr": err,
                 **popen})
         return self
 
@@ -101,8 +104,8 @@ class Flash(Write):
     def kinds(self) -> list[str]:
         return [line.rpartition(" ")[0] for line in self.lines("sessions")]
 
-    def again(self) -> tuple[int, dict]:
-        done = subprocess.run(self._argv("json"), env=self.env, stdin=subprocess.DEVNULL,
+    def again(self, name: str = "next") -> tuple[int, dict]:
+        done = subprocess.run(self._argv("json"), env=self._env(name), stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=WAIT_S)
         return done.returncode, json.loads(done.stdout)
 

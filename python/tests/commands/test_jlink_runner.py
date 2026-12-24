@@ -318,7 +318,7 @@ LEFT_BEHIND = Spawned("", returncode=3, killed=True)
 
 @pytest.mark.parametrize("cut", [TIMEOUT, LEFT_BEHIND])
 @pytest.mark.parametrize("gone,earliest,latest", [
-    ((0.0, 0.0), 3.0, 6.0), ((2.7, 4.2), 7.2, 8.0), ((0.5, 2.5), 5.5, 6.5)])
+    ((0.0, 0.0), 6.0, 7.0), ((2.7, 4.2), 7.2, 8.0), ((0.5, 2.5), 5.5, 6.5)])
 def test_the_next_session_waits_for_the_probe(
         tmp_path, monkeypatch, cut, gone, earliest, latest):
     """Recorded: the probe left USB up to about 3 s after the stop, for 1 to 2 s."""
@@ -331,7 +331,7 @@ def test_the_next_session_waits_for_the_probe(
 
 
 @pytest.mark.parametrize("kind", [Kind.READ, Kind.RAM_LOAD])
-@pytest.mark.parametrize("gone,earliest,latest", [((0.0, 0.0), 3.0, 6.0), ((2.7, 4.2), 7.2, 8.0)])
+@pytest.mark.parametrize("gone,earliest,latest", [((0.0, 0.0), 6.0, 7.0), ((2.7, 4.2), 7.2, 8.0)])
 def test_a_session_waits_when_tan_cleaned_up_after_its_own_probe_check(
         tmp_path, monkeypatch, kind, gone, earliest, latest):
     """The list is good, but tan had to stop something it left behind."""

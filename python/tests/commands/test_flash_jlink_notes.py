@@ -56,7 +56,7 @@ def test_a_crashed_write_makes_the_next_session_wait(tmp_path, monkeypatch, wait
 def test_a_flash_waits_before_its_first_session(tmp_path, monkeypatch, waits, stable):
     fake, first = JLink(monkeypatch), []
     fake.before = lambda n, _s, _b: first.append(len(waits)) if n == 0 else None
-    notes.left_early(None)
+    notes.left_early((None, None))
     waits.stable = stable
     out = _flash(tmp_path, monkeypatch)
     assert len(waits) == 1

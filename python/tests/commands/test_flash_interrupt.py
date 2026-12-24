@@ -19,7 +19,7 @@ from tan.commands import flash_write_guard as write_guard
 from tan.commands.jlink_detached import End
 from tan.core import flow_d_messages as messages
 from tan.core import interrupt_note
-from tan.core.flow_d_messages import State
+from tan.core.flow_d_messages import State, Write
 from tests.commands import test_flash_atoc_guard as atoc_guard
 from tests.commands import test_flash_raw as raw
 from tests.commands.test_flash_sector_guard import JLink, _flash, _records
@@ -81,8 +81,9 @@ def test_after_a_ctrl_c_there_is_no_second_write_session(tmp_path, monkeypatch):
     assert out[0] == 1 and fake.kinds == ["read", "write"]
     assert "flash.old-data-changed" in [i.code for i in out[2]]
     said = out[1]["entries"][0]["message"]
-    assert ("between tan's read and the write, so tan wrote nothing for this entry. tan did not try "
-            "again, because you pressed Ctrl-C. Run the same command again.") in said
+    assert ("between tan's read and the write, so J-Link stopped before the write, as far as its "
+            "output shows. tan did not read the board again to check that, because you pressed "
+            "Ctrl-C. Keep the board switched on") in said and "wrote nothing" not in said
     assert "two times" not in said and out[1]["entries"][0]["jlink"].get("oldDataRetry") is None
 
 
@@ -187,7 +188,7 @@ def test_after_sigterm_the_old_data_is_not_written_again(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, before=before)
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.kinds == ["read", "write"]
-    assert "tan did not try again, because tan was told to end." in out[1]["entries"][0]["message"]
+    assert "tan did not read the board again to check that, because tan was told to end." in out[1]["entries"][0]["message"]
 
 
 @pytest.mark.parametrize("json_mode, code", [(True, 1), (False, 128 + signal.SIGTERM)])
@@ -240,8 +241,9 @@ def test_what_tan_says_outside_the_write_session(capsys, begin, options, said):
 class _Judged:
     """A write that J-Link calls good or not, and what the verdict of tan is."""
 
-    def __init__(self, success, problem=None, written="unknown"):
+    def __init__(self, success, problem=None, written="unknown", changed=False):
         self.success, self.problem, self.facts = success, problem, {"written": written}
+        self.old_data_changed = changed
 
 
 UNKNOWN = "tan was stopped, but the write is not known to be good, so the board may hold"
@@ -254,6 +256,9 @@ STEPS = [
     ([End.ENDED], UNKNOWN), ([End.ENDED, _Judged(False)], UNKNOWN),
     ([End.ENDED, _Judged(True, "the halt is not proven")], UNKNOWN),
     ([End.ENDED, _Judged(False, written="nothing")], NOTHING),
+    # Only a second read shows that this wrote nothing.
+    ([End.ENDED, _Judged(False, written="nothing", changed=True)], UNKNOWN),
+    ([End.ENDED, _Judged(False, written="nothing", changed=True), "read again"], NOTHING),
     ([End.ENDED, _Judged(True)], NOT_CHECKED),
     ([End.ENDED, _Judged(False), "read"], NOT_CHECKED),
     ([End.ENDED, _Judged(True), "differs"], UNKNOWN)]
@@ -266,6 +271,8 @@ def test_a_late_signal_says_all_that_can_be_wrong(capsys, steps, said):
         for step in steps:
             if step == "read":
                 flash_stopped.write_is_there()
+            elif step == "read again":
+                flash_stopped.wrote_nothing()
             elif step == "differs":
                 write_guard.doubt("flash.readback-mismatch", {}, SimpleNamespace(stopped_by=[]), "e")
             elif isinstance(step, End):
@@ -364,3 +371,40 @@ def test_the_whole_command_says_what_was_written(tmp_path, monkeypatch, capsys, 
     with pytest.raises(KeyboardInterrupt):
         flash_stopped.run(lambda: _flash(tmp_path, monkeypatch))
     assert said in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("data, erased", [(b"\x81", False), (b"\xff" * 16, True)])
+def test_only_the_second_read_shows_that_nothing_was_written(
+        tmp_path, monkeypatch, data, erased):
+    """The check of the old data failed. Until tan has read the board again, it does not say that it
+    wrote nothing."""
+    seen = []
+
+    def before(n, _script, board):
+        if n == 1:
+            board.poke(0x8057C010, data)
+        if n in (2, 3):
+            seen.append((flash_stopped._write.state, flash_stopped._before.state))
+
+    fake = JLink(monkeypatch, before=before)
+    monkeypatch.setattr(flash_stopped, "_write", Write(State.NOTHING))
+    out = _flash(tmp_path, monkeypatch)
+    assert seen[0][0] is State.NOT_GOOD
+    if erased:
+        assert out[0] == 1 and fake.kinds == ["read", "write", "read"]
+        assert flash_stopped._write.state is State.NOT_GOOD
+    else:
+        assert out[0] == 0 and seen[1] == (State.MAY_WRITE, State.NOTHING)
+
+
+def test_two_failed_checks_of_the_old_data_wrote_nothing(tmp_path, monkeypatch):
+    values = iter(range(0x80, 0x90))
+
+    def before(_n, script, board):
+        if "loadbin" in script:
+            board.poke(0x8057C010, bytes([next(values)]))
+
+    fake = JLink(monkeypatch, before=before)
+    monkeypatch.setattr(flash_stopped, "_write", Write(State.NOTHING))
+    assert _flash(tmp_path, monkeypatch)[0] == 1 and fake.kinds.count("write") == 2
+    assert flash_stopped._write.state is State.NOTHING

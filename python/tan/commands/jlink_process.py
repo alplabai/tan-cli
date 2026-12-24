@@ -61,6 +61,8 @@ class Spawned:
     error: str | None = None
     #: the limit that ended it: its time limit, or for `hung` that of the `HangWatch`
     limit_s: float = 0.0
+    #: the marker in the environment of its programs (`jlink_proc_tree.MARKER`)
+    run_id: str = ""
 
     @property
     def success(self) -> bool:
@@ -411,7 +413,7 @@ class _Run:
         code = self.proc.poll()
         return Spawned(out, f"{err.rstrip()}\n{note}".lstrip() if note else err,
                        -1 if code is None else code, stopped=stopped, certain=self.certain,
-                       killed=self.killed)
+                       killed=self.killed, run_id=self.tree.marker)
 
 
 def kill_tree(run: _Run) -> bool:

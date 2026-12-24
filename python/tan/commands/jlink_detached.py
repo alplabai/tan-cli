@@ -55,7 +55,7 @@ from tan.commands import jlink_token, system_identity
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import crashed, no_sign_of_the_target
 from tan.core.flow_d_messages import HANGS_AFTER_MIN, end_a_hanging_one
-from tan.core.jlink_ending import counted, session_end
+from tan.core.jlink_ending import counted, ended_cleanly, session_end
 
 #: After this many seconds tan says once that it still waits.
 NOTE_AFTER_S = js.HANG_LIMIT_S
@@ -281,10 +281,28 @@ def program(folder: str | os.PathLike[str]) -> str | None:
 
 def left_by(folder: str | os.PathLike[str]) -> tuple[list[str], str, bool]:
     """For a message about a session that still runs: its programs (Linux), the file with its
-    output, and whether J-Link's last line is there."""
+    output, and whether the write is provably over, as for the tan that waits (`_only_held`)."""
     folder = Path(folder)
     looks = _Looks(folder, str(_read(folder / "session.json").get("runId") or ""))
-    return pt.named(looks.marked() or ()), str(folder / "stdout.log"), looks.last_line()
+    marked, code = looks.marked(), _read(folder / "exited.json").get("returncode")
+    code = code if isinstance(code, int) else None
+    first = _read(folder / "process.json").get("pid")
+    over = looks.proves_the_end(code)
+    if _read(folder / "started").get("direct") is True:
+        # Nobody saw J-Link end: then only the list of the programs shows that it did (Linux).
+        over = looks.last_line() and (
+            code is not None or bool(marked) and isinstance(first, int) and first not in marked)
+    return pt.named(marked or ()), str(folder / "stdout.log"), over
+
+
+def ended_well(folder: str | os.PathLike[str]) -> bool:
+    """For a session that has ended: tan saw it end by itself, so the probe does not restart."""
+    folder = Path(folder)
+    if _never_started(folder) or _read(folder / "process.json").get("started") is False:
+        return True
+    code = _read(folder / "exited.json").get("returncode")
+    return ended_cleanly(_text(folder, "stdout.log"), _text(folder, "stderr.log"),
+                         code if isinstance(code, int) else None)
 
 
 def _never_started(folder: Path) -> bool:

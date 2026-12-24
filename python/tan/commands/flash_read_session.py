@@ -59,7 +59,8 @@ def once_more(
     def rested() -> Any:
         jlink_notes.rest(guard)  # when the probe does not come back, the session says so itself
         outcome = run()
-        block.pop("probeBusy", None)
+        if block.get("probeBusy") == session:  # not the warning of another session
+            del block["probeBusy"]
         if outcome is not None and jlink_output.read(
                 f"{outcome.stdout}\n{outcome.stderr}").probe_busy:
             block["probeBusy"] = session  # the user gets a warning (`flash_sector_guard.notes`)

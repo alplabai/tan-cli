@@ -28,7 +28,7 @@ from tan.commands import jlink_detached as jd
 from tan.core import flow_d_messages as messages
 from tan.core.flash_backup import StoreError
 from tan.core.flash_plan import FlashPlan
-from tan.core.jlink_crash import crashed
+from tan.core.jlink_ending import ended_cleanly
 
 #: After an end that only J-Link's last line shows, J-Link may still be closing the probe.
 CLOSING_S = 2.0
@@ -53,7 +53,7 @@ def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
     ctx, exe, guard = sectors.ctx, sectors.jlink_exe, sectors.probe
     if exe is None:
         return _not_started(ctx, fc._NO_TRUSTED_JLINK)
-    if not jlink_notes.rest(guard):
+    if not jlink_notes.rest(guard, exe):
         return _not_started(ctx, messages.probe_not_stable())
     if guard is not None:
         refusal = fc._probe_guard_refusal(guard, exe, None, ctx.workspace)
@@ -108,8 +108,10 @@ def _finished(result: jd.WriteResult, sectors: Any) -> WriteOutcome:
         if result.look_error:
             _say(messages.look_failed(result.look_error))
     else:
-        if result.end is jd.End.ENDED and crashed(result.returncode):
-            jlink_notes.left_early(sectors.probe)  # the next session waits for the probe
+        if result.end is jd.End.ENDED and not ended_cleanly(
+                result.stdout, result.stderr, result.returncode):
+            # Before the record forgets the session: tan can be stopped in between.
+            jlink_notes.left_early(jlink_notes.probe_names(sectors.probe))
         if result.by_output and told is None:
             time.sleep(CLOSING_S)
         # Only now: when tan is stopped before this, the folder still shows that J-Link has ended.

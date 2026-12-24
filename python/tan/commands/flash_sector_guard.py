@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached, jlink_notes
+from tan.commands import flash_detached, flash_stopped, jlink_notes
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
@@ -150,7 +150,7 @@ def open_guard(
         guard.old.check()
         if refusal := jlink_notes.still_run(probe, jlink_exe):
             raise Refused(STILL_RUNNING, refusal)
-        if not jlink_notes.rest(probe):
+        if not jlink_notes.rest(probe, jlink_exe):
             raise Refused(None, messages.probe_not_stable())
     except backup.StoreError as err:
         raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
@@ -298,6 +298,8 @@ class SectorGuard:
         # failed check of the old data, the second read decides.
         self.good = verdict.facts.get("written") == "nothing" and not (
             verdict.old_data_changed and first is None)
+        if self.good and verdict.old_data_changed:
+            flash_stopped.wrote_nothing()
         return Attempt(padded, outcome, verdict, inline)
 
     def _check_second_read(self, first: Attempt, before: list[SectorImage]) -> None:
@@ -308,6 +310,7 @@ class SectorGuard:
             erased += compare_sectors(was, now.data).erased
         if erased.first is None or self.record is None:
             self.good = True
+            flash_stopped.wrote_nothing()
             self.settle()  # closes the first record
             return
         self._may_be_incomplete(first)

@@ -531,25 +531,44 @@ so and names it: the write is over then, and you may end that program.
 
 **A J-Link that hangs** is never ended by tan. When its output does not change for 10 minutes, you can
 only end it yourself. The board may hold an incomplete program after that: keep it switched on and run
-the same command again at once.
+the same command again. tan first waits until the probe is ready.
 
-A signal before or after the write session ends tan at once. tan then says what it knows: that it wrote
-nothing, that the write was good but not all checks were done, or that the board may hold an
+**A signal before or after the write session** ends tan at once. tan then says what it knows: that it
+wrote nothing, that the write was good but not all checks were done, or that the board may hold an
 incomplete program, with the folder of the old data. The program on the board may stand still after
-that, so run the same command again.
+that, so run the same command again. After such a SIGTERM or SIGHUP there is no JSON output, only the
+text on stderr; Ctrl-C gives both.
 
 **After a J-Link that was stopped or crashed**, the probe can restart: it leaves USB about 3 s later, for
-1 to 2 s. This also happens to sessions that only read, for example at Ctrl-C. So tan notes such an
-end in `~/.local/state/tan/jlink-notes/` (Windows: `%LOCALAPPDATA%\tan\jlink-notes\`), and before its
-next session it waits until the probe has stayed on USB for 3 s, at most 10 s. Where tan cannot see the
-USB devices, it waits 6 s. A note older than 3 minutes does not count. When the probe does not come
-back, nothing is written.
+1 to 2 s. This also happens to sessions that only read, for example at Ctrl-C, and with `tan probe`,
+`tan reset`, `tan doctor` and `tan flash --ram`. So tan notes such an end in
+`~/.local/state/tan/jlink-notes/` (Windows: `%LOCALAPPDATA%\tan\jlink-notes\`), and the next
+`tan flash` first waits until the probe has come back and stayed on USB for 3 s, or has not left it for
+6 s after the stop, at most 10 s. Where tan cannot see the USB devices, it waits 6 s. A stop that is
+more than 3 minutes old does not count. When tan was killed and nobody saw the end of its J-Link, the
+next flash waits one time, however long ago that was. When the probe does not come back, nothing is
+written.
 
-**A J-Link that only reads** goes on when tan is killed. On Linux the next `tan flash` finds it, waits
-up to 10 s for its end, and then stops with `flash.jlink-still-running` and names it; you may end it. On
-macOS and Windows tan cannot tell it from other J-Link programs, so there any J-Link on the PC counts.
-Behind a script it can run on another PC, where tan sees nothing. tan goes on then: that J-Link writes
-nothing, and nothing on this PC could ever show its end, so a refusal would last for ever.
+**A J-Link that only reads** goes on when tan is killed. The next `tan flash` with this probe waits up
+to 10 s for its end, and then stops with `flash.jlink-still-running`. On Linux, and elsewhere when tan
+started J-Link itself, the message names the program, and you may end it. If tan cannot tell whether a
+J-Link on this PC is that one, it says so: do not end it, because it may be writing to another board.
+16 minutes after the start of the earlier session, such a J-Link does not stop a flash any more.
+
+**A script that starts J-Link** and does not print `TAN_JLINK_STARTS=<n>` leaves tan without a proof when
+no tan saw how the write ended: after SIGKILL, and also after a second Ctrl-C. Then the next flash asks
+whether that J-Link has ended. In CI there is nobody to answer, so there it is a refusal until a person
+has looked and given `--old-data`. Let the script print the number.
+
+**What tan does not see:**
+
+- Behind a script, J-Link can run on another PC. A J-Link there that only reads can still hold the probe
+  after its tan was killed. tan waits for the probe and goes on: it could never find out here that this
+  J-Link has ended, so a refusal would last for ever. If somebody stops that J-Link later, during a
+  write, the probe can restart and cut the write off.
+- When the folder of the notes cannot be written, tan says so one time and goes on. Then wait 10 seconds
+  before you flash after a Ctrl-C or a crash of J-Link.
+- When one of the other commands is itself killed with SIGKILL, it leaves no note.
 
 **tan cannot protect a write against these.** Let a write end before you do one of them:
 

@@ -56,6 +56,14 @@ def session_end(
     return replace(end, ended=ended, whole=end.whole and ended)
 
 
+def ended_cleanly(stdout: str, stderr: str, returncode: int | None) -> bool:
+    """J-Link ended by itself: with a code of its own and its last line. Also when it never ran.
+    Windows gives a program that somebody ended the code 1, so the code alone is no proof. `None`:
+    nobody saw the code. After any other end the probe may restart."""
+    end = session_end(stdout, stderr, -1 if returncode is None else returncode)
+    return end.ended and (returncode in (0, 1) or not end.started)
+
+
 def starts(text: str) -> int:
     """How often a wrapper started J-Link, by its own count; 1 without one."""
     return max((int(n) for n in _STARTS.findall(text)), default=1)

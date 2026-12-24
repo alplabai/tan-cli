@@ -50,9 +50,15 @@ def judged(outcome: Any, verdict: Any) -> None:
     if _write is None or _write.state is not State.NOT_GOOD:
         return
     if verdict.facts.get("written") == "nothing":
-        write_session(End.NOT_STARTED, None)
+        if not verdict.old_data_changed:
+            wrote_nothing()  # else only a second read shows it (`flash_sector_guard`)
     elif outcome.success and verdict.problem is None:
         write_is_there()
+
+
+def wrote_nothing() -> None:
+    """It is shown that the last write session wrote nothing."""
+    write_session(End.NOT_STARTED, None)
 
 
 def write_is_there() -> None:

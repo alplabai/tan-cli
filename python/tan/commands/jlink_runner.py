@@ -207,6 +207,9 @@ class JlinkRunner:
     survivor: bool = False
     #: tan stopped a J-Link of this run, and since then it did not wait for the probe
     unsettled: bool = False
+    #: when that was, and the notes of such sessions for the next `tan flash` (`jlink_notes`)
+    stopped_at: float = 0.0
+    notes: list[str] = field(default_factory=list)
     #: tan stopped a J-Link of this run at some time
     killed: bool = False
     #: the first answer to `exec DisableAutoUpdateFW` in this run that tan does not know
@@ -332,6 +335,7 @@ class JlinkRunner:
             cut = getattr(err, "jlink_output", None) or Spawned(
                 stderr="tan was interrupted", stopped=False)
             self.survivor = not cut.stopped
+            self._note(script, cut)
             said = js.interrupted(kind, cut.stopped, cut.certain)
             self._log(f"{label} (interrupted)", script, cut, f"## result\n{said}\n")
             _tell(f"{self.title}: {said}")
@@ -340,9 +344,20 @@ class JlinkRunner:
         self.survivor = self.survivor or not out.stopped
         self.firmware_doubt = self.firmware_doubt or read(out.text).firmware_block_doubt
         self.unsettled = out.timed_out or out.killed
+        if self.unsettled:
+            self.stopped_at = _clock()
+        self._note(script, out)
         self.killed = self.killed or self.unsettled
         self._log(label, script, out)
         return out
+
+    def _note(self, script: str, out: Spawned) -> None:
+        """After a session without a normal end, the next `tan flash` must wait too."""
+        chosen = self.guard.selection if self.guard is not None else None
+        names = (chosen.serial or self.serial, chosen.usb_path or self.usb_path) if chosen else (
+            None, None)
+        if (run_id := _notes().after(out, names, script)) is not None:
+            self.notes.append(run_id)
 
     def _judge(self, out: Spawned, problem: str | None, no_core: bool = False) -> Outcome:
         if no_core and problem is None:
@@ -444,7 +459,9 @@ class JlinkRunner:
         if not self.unsettled or self.survivor or self._too_late():
             return
         self.unsettled = False
-        wait_until_stable(self.guard)
+        if wait_until_stable(self.guard, _clock() - self.stopped_at):
+            _notes().forget(self.notes)
+            self.notes.clear()
 
     def _blocked(self, label: str, n: int) -> _Check | None:
         """The refusal while a J-Link of this run may still hold the probe."""
@@ -588,6 +605,12 @@ def _problem(out: Spawned, job: Job | None, facts: JlinkFacts) -> str | None:
     return job.check(facts) if job.check is not None else None
 
 
+def _notes() -> Any:
+    from tan.commands import jlink_notes  # noqa: PLC0415 -- it imports this module
+
+    return jlink_notes
+
+
 def refusal(guard: Any) -> str:
     """The end of the `flash.probe-*` code when tan refused to start a session. Only the probe
     check sets `tripped_code`; other refusals count as "not verified"."""
@@ -618,16 +641,21 @@ def _probes(found: Any) -> str:
     return ", ".join(f"{path} (serial {sn})" for path, sn in sorted(found or ())) or "none"
 
 
-def wait_until_stable(guard: Any) -> bool:
+def wait_until_stable(guard: Any, since_s: float = 0.0) -> bool:
     """Wait until the selected probe is on USB and stays there. `False`: it did not within the time
-    limit. Where tan does not see it on USB, only a fixed time (`js.BLIND_WAIT_S`)."""
+    limit. `since_s`: the time since J-Link was stopped. A probe that did not leave USB yet may still
+    do so until `js.SETTLED_S` after that. Where tan does not see it on USB, only a fixed time
+    (`js.BLIND_WAIT_S`)."""
     if guard is None or not guard.snapshot:
         _sleep(js.BLIND_WAIT_S)
         return True
-    there = 0
-    for _ in range(js.RECOVERY_POLLS):
-        there = there + 1 if _usb_change(guard) is None else 0
-        if there >= js.STABLE_POLLS:
+    there, restarted = 0, False
+    for n in range(js.RECOVERY_POLLS):
+        change = _usb_change(guard)
+        there = there + 1 if change is None else 0
+        restarted = restarted or change is not None and change.outcome is Outcome.PROBE_LOST
+        if there >= js.STABLE_POLLS and (
+                restarted or since_s + n * js.RECOVERY_POLL_S >= js.SETTLED_S):
             return True
         _sleep(js.RECOVERY_POLL_S)
     return False

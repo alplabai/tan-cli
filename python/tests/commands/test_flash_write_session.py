@@ -243,6 +243,15 @@ def test_a_good_repeat_clears_the_warning_about_a_busy_probe():
         assert block == want
 
 
+def test_a_good_repeat_of_another_session_keeps_the_warning():
+    from tan.commands import flash_read_session as reads
+
+    block = {"probeBusy": reads.BOOT}
+    reads.once_more(lambda: flash_cmd._Outcome(True, WHOLE, "", 0), reads.READ_BACK, "exit\n",
+                    None, "e", block)
+    assert block == {"probeBusy": reads.BOOT}
+
+
 def test_old_data_is_restored_when_a_signal_follows_a_good_write(tmp_path, monkeypatch, killed):
     board, _record = killed
     from tests.commands.test_flash_interrupt import _press
@@ -290,7 +299,7 @@ def test_no_mark_before_the_session_is_named(tmp_path, monkeypatch, no_list):
     fake = JLink(monkeypatch)
     seen = []
 
-    def rest(_guard):
+    def rest(*_a):
         seen.extend(_records())
         if seen:
             raise KeyboardInterrupt
@@ -320,6 +329,7 @@ def test_the_mark_and_the_name_of_the_session_come_in_one_step(tmp_path, killed)
 @pytest.fixture
 def killed(tmp_path, monkeypatch):
     """`(board, its record)` of a tan that was killed during the write."""
+    monkeypatch.setattr("tan.commands.jlink_running.running", lambda _exe=None: False)
     board, _data = _interrupted(tmp_path, monkeypatch)
     (record,) = _records()
     return board, record

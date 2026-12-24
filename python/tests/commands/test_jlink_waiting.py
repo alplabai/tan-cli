@@ -3,6 +3,7 @@
 helper program outlives, or that ends together with tan. `fake_jlink.py` is J-Link."""
 from __future__ import annotations
 
+import json
 import os
 import signal
 import threading
@@ -111,3 +112,37 @@ def test_the_name_of_a_program(tmp_path):
     comm = Path(f"/proc/{os.getpid()}/comm").read_text(encoding="utf-8").strip()
     assert pt.named([os.getpid(), 2**22 + 1]) == [
         f"PID {os.getpid()} ({comm})", f"PID {2**22 + 1}"]
+
+
+@pytest.mark.parametrize("direct, code, count, first_runs, over", [
+    (False, None, False, False, False),  # its tan was killed: a script can still start J-Link
+    (False, 255, False, False, False), (False, 0, False, False, True),
+    (False, None, True, False, True),
+    (True, None, False, False, True), (True, None, False, True, False), (True, 0, False, True, True)])
+def test_only_a_write_that_is_provably_over_lets_the_user_end_a_program(
+        tmp_path, monkeypatch, direct, code, count, first_runs, over):
+    files = {"session.json": {"runId": "x"}, "started": {"direct": direct}, "process.json": {"pid": 7},
+             **({} if code is None else {"exited.json": {"returncode": code}})}
+    for name, data in files.items():
+        (tmp_path / name).write_text(json.dumps(data), encoding="utf-8")
+    (tmp_path / "stdout.log").write_text(
+        "J-Link>exit\nScript processing completed.\n", encoding="utf-8")
+    (tmp_path / "stderr.log").write_text("TAN_JLINK_STARTS=1\n" if count else "", encoding="utf-8")
+    monkeypatch.setattr(jd._Looks, "marked", lambda _self: [7, 8] if first_runs else [8])
+    assert jd.left_by(tmp_path)[2] is over
+
+
+@pytest.mark.parametrize("files, well", [
+    ({}, True), ({"started": {}, "process.json": {"started": False}}, True),  # it never ran
+    ({"started": {}, "exited.json": {"returncode": 1}}, True),
+    ({"started": {}, "exited.json": {"returncode": 255}}, False), ({"started": {}}, False)])
+def test_a_session_ended_well_only_when_tan_saw_it(tmp_path, files, well):
+    for name, data in files.items():
+        (tmp_path / name).write_text(json.dumps(data), encoding="utf-8")
+    (tmp_path / "stdout.log").write_text("Script processing completed.\n", encoding="utf-8")
+    assert jd.ended_well(tmp_path) is well
+
+
+def test_the_advice_after_ending_a_j_link_does_not_say_at_once():
+    text = messages.end_a_hanging_one("")
+    assert "at once" not in text and "tan waits until the probe is ready" in text
