@@ -123,10 +123,12 @@ def writes_for(data: bytes, *progs: Prog) -> list[PlannedWrite]:
 
 
 def judged(resident, new, writes=None, report=None, before=None, image=None, slots=SLOTS,
-           region=REGION, old_options=None, measured=True, **options) -> AtocDecision:
+           region=REGION, old_options=None, measured=True, data=None) -> AtocDecision:
     """`decide` for the programs `resident` and `new`. `image` is the whole MRAM as bytes,
-    `before` the board's decoded list. `measured` is `sector_size_measured`."""
-    data, own = package(*new, **options)
+    `before` the board's decoded list, `data` the package bytes if they are not the normal ones.
+    `measured` is `sector_size_measured`."""
+    normal, own = package(*new)
+    data = normal if data is None else data
     if image is None:
         image = memory(package(*resident, **(old_options or {}))[0], *resident)
     return decide(
@@ -136,6 +138,7 @@ def judged(resident, new, writes=None, report=None, before=None, image=None, slo
         own if report is None else report,
         region,
         slots,
+        new_package=data,
         sector_size_measured=measured,
     )
 

@@ -16,11 +16,13 @@ does not look at memory that no entry names.
 """
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from tan.core.atoc_region import AtocRegion
 from tan.core.atoc_replacement import DEVICE_ENTRY
+from tan.core.atoc_signature import VALID, check_certificates
 from tan.core.atoc_table import (
     CORE_MASK,
     EMPTY,
@@ -84,8 +86,12 @@ class AtocDecision:
     `lost`: entries that stop starting. `overwritten`: entries whose stored bytes the write
     covers and does not put back, so they must be flashed again; most are in `lost` too.
     `not_judged`: other entries of either list that tan cannot judge; empty when the reason is
-    the write or the new package as a whole. `replaced`: `(old name, new name)` of a normal
-    re-flash that changes the name. `sentence` says all of it in plain words."""
+    the write, the new package or the order of the list. `replaced`: `(old name, new name)` of a
+    normal re-flash that changes the name. `sentence` says all of it in plain words.
+
+    `unnamed`: `(start, end)` of memory that this run writes, that no entry names, and from which
+    a kept boot loader could start a program (`_unnamed`). Only filled when this is the ONLY
+    reason to ask: if all these bytes are read and are 0x00, nothing is lost."""
 
     verdict: str
     sentence: str
@@ -94,6 +100,7 @@ class AtocDecision:
     replaced: tuple[tuple[str, str], ...] = ()
     because: str | None = None
     not_judged: tuple[str, ...] = ()
+    unnamed: tuple[Span, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -104,6 +111,7 @@ class _Case:
     region: AtocRegion
     slots: Mapping[str, Span]
     exact: bool
+    package: bytes
 
 
 def decide(
@@ -114,15 +122,18 @@ def decide(
     region: AtocRegion,
     slots: Mapping[str, Span],
     *,
+    new_package: bytes,
     sector_size_measured: bool = False,
 ) -> AtocDecision:
     """Never raises; an argument of a wrong type gives `ask`.
 
     `resident` comes from `parse_atoc`, `new` from `parse_package`, both with `region`.
+    `new_package` is the bytes `new` was decoded from: their certificates are checked here.
     `new_report` is the new package's own `app-package-map.txt`. `region` and `slots` come
     from `atoc_region()` and `app_slots()`. `sector_size_measured`: the 16 KiB sector size was
-    measured on this chip, so the write keeps the bytes beside each file. Otherwise every sector
-    that the write touches counts as erased.
+    measured on this chip, so the write keeps the bytes beside each file. Otherwise J-Link may
+    erase more than tan knows: an entry in a touched 16 KiB sector counts as erased, and tan asks
+    about every other kept entry outside the package that this run does not write again.
 
     The caller must make sure of these; tan cannot see them from the arguments:
 
@@ -136,9 +147,9 @@ def decide(
     try:
         if not _well_typed(writes, slots):
             raise TypeError
-        return _judge(
-            _Case(resident, new, writes, region, slots, sector_size_measured is True), new_report
-        )
+        exact = sector_size_measured is True
+        case = _Case(resident, new, writes, region, slots, exact, new_package)
+        return _judge(case, new_report)
     except Exception:  # noqa: BLE001 -- the contract: no input may turn into anything but `ask`
         return AtocDecision(
             ASK,
@@ -178,6 +189,8 @@ class _Found:
     overwritten: tuple[str, ...] = ()
     not_judged: tuple[tuple[str, str], ...] = ()
     replaced: tuple[tuple[str, str], ...] = ()
+    order: str | None = None
+    unnamed: tuple[Span, ...] = ()
 
 
 def _result(found: _Found, doubt: str | None) -> AtocDecision:
@@ -187,7 +200,13 @@ def _result(found: _Found, doubt: str | None) -> AtocDecision:
         said.append(f"After this write the board no longer starts what it has now: {gone}.")
     if found.overwritten:
         said.append(f"This write erases the stored program of: {', '.join(found.overwritten)}.")
-    doubts = [*([doubt] if doubt else []), *dict.fromkeys(why for _, why in found.not_judged)]
+    doubts = [why for why in (doubt, found.order) if why]
+    doubts += dict.fromkeys(why for _, why in found.not_judged)
+    only_unnamed = not said and not doubts
+    if found.unnamed:
+        parts = ", ".join(f"{hex_addr(low)}-{hex_addr(high)}" for low, high in found.unnamed)
+        doubts.append(f"this write covers memory that the board's list does not name ({parts}), "
+                      "and a program that tan does not know could use it")
     if doubts:
         more = "nothing else" if said else "nothing"
         said.append(f"tan cannot prove that {more} is lost: {'; '.join(doubts)}.")
@@ -200,6 +219,7 @@ def _result(found: _Found, doubt: str | None) -> AtocDecision:
             found.replaced,
             LOST if found.lost or found.overwritten else NOT_JUDGED,
             tuple(dict.fromkeys(name for name, _ in found.not_judged)),
+            found.unnamed if only_unnamed else (),
         )
     sentence = "Every program the board starts now is also in the new boot list."
     if found.replaced:
@@ -266,6 +286,13 @@ def _new_package_doubt(case: _Case, report: AtocReport) -> str | None:
         )
     if any(e.image_matches is False for e in new.entries):
         return "a program in the new package does not have its signed hash"
+    if hashlib.sha256(case.package).hexdigest() != new.package_sha256:
+        return "the bytes of the new package are not the ones that were decoded"
+    for e in new.entries:  # the checksum of the list does not cover the certificates
+        status, why = check_certificates(
+            case.package[e.object_address - new.package_start :], e.key_certificates)
+        if status != VALID:
+            return f"the certificates of {e.name} in the new package are not good ({why})"
     if not case.writes:
         return "the memory ranges of this write are not known"
     if not _package_written(case):
@@ -299,11 +326,14 @@ def _stray_doubt(case: _Case) -> str | None:
 
 def _compare(case: _Case) -> _Found:
     before, after = list(case.resident.entries), list(case.new.entries)
+    kept: list[tuple[AtocEntry, AtocEntry]] = []
     for old in case.resident.entries:
         same = next((e for e in after if _same_entry(old, e, case)), None)
         if same is not None and _bytes_stay(old, same, case):
             before.remove(old)
             after.remove(same)
+            kept.append((old, same))
+    unnamed = _unnamed([old for old, _ in kept], case)
 
     lost, overwritten, replaced = [], [], []
     not_judged: list[tuple[str, str]] = []
@@ -313,7 +343,7 @@ def _compare(case: _Case) -> _Found:
         renewed = new is not None and not why and (
             _written(new, case)
             # What is in this file cannot be checked against the signed hash: `_entry_doubt`.
-            or not _plain(new) and any((w.address, w.size) == _place(new) for w in case.writes)
+            or not _plain(new) and _file_of(new, case) is not None
         )
         if _touched(old, case) and not renewed:
             overwritten.append(old.name)
@@ -326,14 +356,58 @@ def _compare(case: _Case) -> _Found:
         if new is None or why:
             lost.append((old.name, why or ""))
             continue
+        kept.append((old, new))
         if new.name != old.name:
             replaced.append((old.name, new.name))
         if doubt := _entry_doubt(old) or _pair_doubt(old, new, case):
             not_judged.append((old.name, doubt))
-    not_judged += _new_doubts(before, after, case)
+    not_judged += _new_doubts(before, after, case) + _sector_doubts(kept, case)
     gone = {*overwritten, *(name for name, _ in lost)}
     others = tuple(item for item in not_judged if item[0] not in gone)
-    return _Found(tuple(lost), tuple(overwritten), others, tuple(replaced))
+    order = _order_doubt(kept, case)
+    return _Found(tuple(lost), tuple(overwritten), others, tuple(replaced), order, unnamed)
+
+
+def _order_doubt(kept: Sequence[tuple[AtocEntry, AtocEntry]], case: _Case) -> str | None:
+    """tan does not know whether the chip handles the entries in the order of the list."""
+    before, after = case.resident.entries, case.new.entries
+    places = [after.index(new) for _, new in sorted(kept, key=lambda p: before.index(p[0]))]
+    if places == sorted(places):
+        return None
+    return "the new list has the programs in another order"
+
+
+def _sector_doubts(
+    kept: Sequence[tuple[AtocEntry, AtocEntry]], case: _Case
+) -> list[tuple[str, str]]:
+    """The kept entries that this run does not write again. One that it touches is written again,
+    or it is already in `overwritten`."""
+    if case.exact:
+        return []
+    names = [
+        old.name
+        for old, new in kept
+        if not _in_package(new, case.new) and not _touched(old, case)
+    ]
+    why = ("the flash sector size of this chip was not measured, so this write could also erase "
+           f"programs that it does not write again ({', '.join(names)})")
+    return [(name, why) for name in names]
+
+
+def _unnamed(identical: Sequence[AtocEntry], case: _Case) -> tuple[Span, ...]:
+    """What this run writes outside everything the board's list names, when an entry stays that
+    tan does not know: it can be a boot loader that starts a program from there.
+
+    Two cases stay unseen: such a program that starts in the last sector of a named one, and a
+    program with a known name, such as m55_he, that itself starts a program no entry names."""
+    if all(e.name == DEVICE_ENTRY or e.name in _KNOWN_APPS for e in identical):
+        return ()
+    old = case.resident
+    named = [(e.image_address, _sector_end(e.image_end)) for e in old.entries]
+    named += [(case.region.atoc_start, case.region.end)]
+    if old.package_start is not None:
+        named.append((old.package_start, case.region.end))
+    return tuple(part for span in sorted(_spans(case)) for part in _outside(span, named))
 
 
 def _new_doubts(
@@ -362,8 +436,9 @@ def _new_doubts(
 
 
 def _same_entry(old: AtocEntry, new: AtocEntry, case: _Case) -> bool:
-    """Every property that the list and the certificates state is the same. Only the place of a
-    program that is copied to RAM may differ, inside the package."""
+    """Every property that the entry and its certificates state is the same. Only the address of a
+    program that is copied to RAM may differ, inside the package. The place in the list is not
+    compared here, but in `_order_doubt`."""
     moves = _plain(old) and old.name != DEVICE_ENTRY and _may_move(old, new, case)
     return old == replace(
         new,
@@ -381,11 +456,9 @@ def _bytes_stay(old: AtocEntry, new: AtocEntry, case: _Case) -> bool:
     if old.image_matches is False:
         return False
     if _in_package(new, case.new):
-        if not _package_written(case):
-            return False
         then = new.stored_sha256
     else:
-        own = next((w for w in case.writes if (w.address, w.size) == _place(new)), None)
+        own = _file_of(new, case)
         if own is None:
             return not _touched(old, case)
         then = own.sha256
@@ -472,13 +545,13 @@ def _new_entry_doubt(entry: AtocEntry, case: _Case) -> str | None:
     if entry.name != DEVICE_ENTRY and any(e.core == entry.core for e in others):
         return f"the new list starts two programs on one core ({entry.core})"
     load = entry.load_address_raw
-    if load is not None and any(
-        e.load_address_raw is not None
-        and e.load_address_raw < load + entry.size
-        and load < e.load_address_raw + e.size
-        for e in others
-    ):
-        return f"the new list copies {entry.name} over another program"
+    for e in others:
+        if load is None or e.load_address_raw is None:
+            continue
+        if e.flags & FLAG_COMPRESSED:  # its size in RAM is in neither the entry nor its certificate
+            return f"{e.name} is compressed, so {entry.name} could be copied over it in RAM"
+        if e.load_address_raw < load + entry.size and load < e.load_address_raw + e.size:
+            return f"the new list copies {entry.name} over another program"
     return None
 
 
@@ -519,15 +592,35 @@ def _written(entry: AtocEntry, case: _Case) -> bool:
     )
 
 
+def _file_of(entry: AtocEntry, case: _Case) -> PlannedWrite | None:
+    """The file that this run writes exactly at the place of the entry, whatever is in it."""
+    return next((w for w in case.writes if (w.address, w.size) == _place(entry)), None)
+
+
+def _sector_end(address: int) -> int:
+    return -(-address // SECTOR_BYTES) * SECTOR_BYTES
+
+
 def _sectors(w: PlannedWrite) -> Span:
-    return (
-        w.address - w.address % SECTOR_BYTES,
-        -(-(w.address + w.size) // SECTOR_BYTES) * SECTOR_BYTES,
-    )
+    return w.address - w.address % SECTOR_BYTES, _sector_end(w.address + w.size)
+
+
+def _spans(case: _Case) -> list[Span]:
+    """The memory that this run changes, as far as tan knows."""
+    return [(w.address, w.address + w.size) if case.exact else _sectors(w) for w in case.writes]
 
 
 def _touched(entry: AtocEntry, case: _Case) -> bool:
-    spans = (
-        (w.address, w.address + w.size) if case.exact else _sectors(w) for w in case.writes
-    )
-    return any(low < entry.image_end and entry.image_address < high for low, high in spans)
+    return any(low < entry.image_end and entry.image_address < high for low, high in _spans(case))
+
+
+def _outside(span: Span, named: Sequence[Span]) -> list[Span]:
+    """The parts of `span` that no range in `named` contains."""
+    parts, at = [], span[0]
+    for low, high in sorted(named):
+        if low > at:
+            parts.append((at, min(low, span[1])))
+        at = max(at, high)
+        if at >= span[1]:
+            return parts
+    return [*parts, (at, span[1])]

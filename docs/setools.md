@@ -931,7 +931,7 @@ An entry of the board's list is kept in two cases:
 
 - **It is identical in the new list**, and its stored bytes stay the same: name, core, flags,
   version, address, load address, signed hash and key certificates. Then it can have any name,
-  and it can be compressed or encrypted.
+  and it can be compressed or encrypted. One more rule for a boot loader is below.
 - **This run writes it again** as it was signed, with the same name, core, start flags, key
   certificates and address. tan does this only for the names that tan or the alp-sdk bench
   scripts give to a single program (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), not for
@@ -948,19 +948,38 @@ These always lead to `ask`:
   empty board.
 - A `DEVICE` entry is missing, different, or new on the board.
 - A new or changed entry has a name that occurs twice, is a second program on its core, or is
-  copied to RAM over another program.
+  copied to RAM over another program. A compressed program in RAM has an unknown size, so
+  nothing new may be copied to RAM beside it.
+- The kept entries are in another order than before.
 - tan reads other names, addresses or another size from the new package than its own
   `app-package-map.txt` states, or the two lists are made for different parts.
+- A certificate in the new package is damaged. The checksum of the list does not cover them.
 - The write does not contain the package, does not contain a new or changed program as it was
   signed, contains something that the new list does not name, or goes outside the MRAM.
 
 Where the 16 KiB sector size is measured (Ensemble E8), an entry counts as erased when the
-write covers one of its bytes, because `tan flash` keeps the data beside a new program. On
-other chips the write is rounded to whole sectors.
+write covers one of its bytes, because `tan flash` keeps the data beside a new program. That
+is proven on the E8 only. On other chips J-Link may erase more. There, every entry in a 16 KiB
+sector that the write touches counts as erased, and tan asks about every other kept program
+outside the package that the run does not write again.
 
-**tan does not look at memory that no list entry names.** A program can grow over such bytes
-without a question. `tan flash` keeps them in sectors that it covers only partly; in sectors
-that it covers completely they are lost.
+**A boot loader can start a program that no list entry names.** When an entry stays that tan
+does not know (`MCUBOOT-`, Linux, any unknown name), tan asks if the write covers memory that
+the board's list does not name. The bytes of each old entry up to the end of its last 16 KiB
+sector, the old package and the `atoc` row count as named. The result gives the ranges
+(`unnamed`) when they are the only reason to ask: if they are blank, nothing is lost.
+
+tan does not see these two losses:
+
+- A program that no entry names starts in the last sector of a named program, and that program
+  grows over it.
+- A program with a known name, such as `m55_he`, itself starts a program that no entry names,
+  for example on the other core, and the write covers that one. tan never asks about memory
+  that no entry names when all kept entries have known names.
+
+On the E8, `tan flash` keeps bytes that no entry names in sectors that it covers only partly.
+In sectors that it covers completely they are lost. On other chips it does the same, but there
+it is not proven that the bytes beside a new program stay.
 
 The region comes from the SoM metadata (`memory_map` rows `atoc` and `mram_main`,
 `tan/core/atoc_region.py`). Both rows and the new package must end at the same address.

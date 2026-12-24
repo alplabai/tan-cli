@@ -14,6 +14,7 @@ from core.atoc_bytes import (
     HE,
     HP,
     REGION,
+    SLOTS,
     Prog,
     judged,
     memory,
@@ -29,8 +30,10 @@ from tan.core.atoc_decision import (
     NOT_READABLE,
     NOTHING_LOST,
     PlannedWrite,
+    _outside,
+    decide,
 )
-from tan.core.atoc_table import AtocTable, parse_atoc
+from tan.core.atoc_table import AtocTable, parse_atoc, parse_package
 from tan.core.boot_list_report import judge
 
 BASE = REGION.mram_start
@@ -222,6 +225,166 @@ def test_a_second_program_on_the_core_of_an_unchanged_one_is_asked_about():
         result = judged(now, (boot, updated(slot)))
         assert (result.verdict, result.not_judged) == (ASK, ("m55_he",))
         assert "two programs on one core" in result.sentence
+
+
+# ── what a kept boot loader could start ─────────────────────────────────────
+
+LOADER = replace(ALP_HE, name=b"MCUBOOT-", address=0x80008000)
+LOADER_A32 = replace(BOOT, address=0x80004000)  # at the start of a sector
+
+
+@pytest.mark.parametrize("now, then, unnamed", [
+    ((LOADER,), (LOADER, M55_HP), (HP, HP + 600)),
+    ((LOADER,), (LOADER, replace(M55_HP, address=HE)), (HE, HE + 600)),
+    ((BOOT,), (BOOT, replace(M55_HP, address=KERNEL.address)),
+     (KERNEL.address, KERNEL.address + 600)),
+    # The listed program grows past its last sector, here into the next slot.
+    ((LOADER, replace(M55_HP, address=HE)),
+     (LOADER, replace(M55_HP, address=HE, image=b"n" * 0x10010)), (HE + 0x4000, HP + 0x10)),
+])
+def test_a_kept_boot_loader_could_start_what_no_entry_names(now, then, unnamed):
+    result = judged((DEVICE, *now), (DEVICE, *then))
+    assert (result.verdict, result.because, result.lost, result.not_judged) == (
+        ASK, NOT_JUDGED, (), ()
+    )
+    assert result.unnamed == (unnamed,) and hex(unnamed[0])[2:].upper() in result.sentence.upper()
+    # Without an entry that tan does not know, nothing in the list starts it.
+    assert _kept(judged((DEVICE, *now[1:]), (DEVICE, *then[1:])))
+    # With another reason, blank memory would not be enough, so the ranges are not given.
+    result = judged((DEVICE, *now, RAM_HE), (DEVICE, *then))
+    assert result.because == LOST and result.unnamed == ()
+    assert "does not name" in result.sentence
+    result = judged(now, (DEVICE, *then))
+    assert result.not_judged == ("DEVICE",) and result.unnamed == ()
+
+
+def test_a_program_that_fills_its_last_sector_may_not_grow_next_to_a_boot_loader():
+    full = replace(M55_HP, image=b"n" * 0x4000)
+    result = judged((LOADER, full), (LOADER, replace(full, image=b"n" * 0x4001)))
+    assert result.unnamed == ((HP + 0x4000, HP + 0x4001),)
+
+
+def test_the_parts_of_a_range_that_nothing_names():
+    named = [(8, 9), (2, 4), (3, 5)]
+    assert _outside((0, 12), named) == [(0, 2), (5, 8), (9, 12)]
+    assert _outside((2, 5), named) == [] and _outside((4, 6), named) == [(5, 6)]
+
+
+@pytest.mark.parametrize("measured", [True, False])
+def test_a_program_may_grow_inside_its_last_sector_next_to_linux(measured):
+    linux = (LOADER_A32,replace(DTB, address=0x80028000), KERNEL)
+    for size, asks in ((0x4000, False), (0x4001, True)):
+        grown = replace(M55_HE, image=b"n" * size)
+        result = judged((DEVICE, *linux, M55_HE), (DEVICE, *linux, grown), measured=measured)
+        assert (result.verdict == ASK) is asks
+    assert result.unnamed == ((HE + 0x4000, HE + (0x4001 if measured else 0x8000)),)
+
+
+def test_whole_sectors_also_count_below_a_program_that_is_written_again():
+    assert _kept(judged((BOOT,), (BOOT,)))
+    assert judged((BOOT,), (BOOT,), measured=False).unnamed == ((BASE, BOOT.address),)
+
+
+def test_the_package_may_grow_inside_the_list_area_but_not_below_it():
+    for size, unnamed in ((0x1000, False), (0x9000, True)):
+        big = replace(RAM_HE, image=b"n" * size)
+        result = judged((DEVICE, BOOT, RAM_HE), (DEVICE, BOOT, big))
+        start = REGION.end - len(package(DEVICE, BOOT, big)[0])
+        assert result.unnamed == (((start, REGION.atoc_start),) if unnamed else ())
+        assert (result.verdict == ASK) is unnamed
+    # The board's package already reaches below the area.
+    assert _kept(judged((DEVICE, BOOT, big), (DEVICE, BOOT, replace(big, image=b"m" * size))))
+
+
+# ── a chip whose sector size is not measured ────────────────────────────────
+
+
+@pytest.mark.parametrize("stays", [LOADER_A32, M55_HP], ids=["unknown name", "known name"])
+def test_without_a_measured_sector_size_every_kept_program_must_be_written(stays):
+    now, then = (DEVICE, stays, M55_HE, RAM_HP), (DEVICE, stays, updated(M55_HE), RAM_HP)
+    if stays is M55_HP:
+        now, then = now[:3], then[:3]
+    pack = _package_only(*then)
+    some = [write(HE, updated(M55_HE).image), *pack]
+    assert _kept(judged(now, then, some)) and _kept(judged(now, then, measured=False))
+    result = judged(now, then, some, measured=False)
+    assert (result.because, result.not_judged) == (NOT_JUDGED, (stays.name.decode(),))
+    assert "was not measured" in result.sentence
+
+
+def test_what_the_package_holds_is_written_again_also_when_its_old_place_is_not():
+    large = replace(RAM_HP, image=b"n" * 0x6000)
+    assert _kept(judged((RAM_HE, large), (RAM_HE, RAM_HP), measured=False))
+
+
+def test_the_sector_size_also_matters_for_a_program_with_only_a_new_version():
+    new = replace(M55_HP, version=0x02000000)
+    assert _kept(judged((M55_HP,), (new,), _package_only(new)))
+    result = judged((M55_HP,), (new,), _package_only(new), measured=False)
+    assert result.not_judged == ("m55_hp",)
+    # Not read from the board: then nothing proves that it holds the signed program.
+    image = memory(package(M55_HP)[0], M55_HP)
+    listed = parse_atoc(image[REGION.atoc_start - BASE:], REGION.atoc_start, REGION)
+    result = judged((), (new,), _package_only(new), before=listed)
+    assert (result.because, result.not_judged) == (NOT_JUDGED, ("m55_hp",))
+
+
+# ── the new package, and the list as a whole ────────────────────────────────
+
+
+@pytest.mark.parametrize("which", [0, 1, 2], ids=["DEVICE", "kept", "new"])
+@pytest.mark.parametrize("offset", [4, 0x40, 0x1B0 - 4, 0x1B0 + 44 + 100], ids=[
+    "header", "key", "signed part", "signature"])
+def test_a_damaged_certificate_in_the_new_package_is_asked_about(which, offset):
+    progs = (DEVICE, BOOT, updated(M55_HE))
+    data = bytearray(package(*progs)[0])
+    entry = parse_atoc(memory(bytes(data), *progs), BASE, REGION).entries[which]
+    at = data.index(b"ccBS", entry.object_address - (REGION.end - len(data)))
+    data[at + offset] ^= 1
+    result = judged((DEVICE, BOOT, M55_HE), progs, writes_for(bytes(data), *progs),
+                    data=bytes(data))
+    assert (result.verdict, result.because) == (ASK, NOT_JUDGED)
+    assert f"certificates of {entry.name}" in result.sentence
+
+
+def test_the_checked_bytes_are_those_of_the_decoded_package():
+    data, own = package(DEVICE, M55_HE)
+    table = _table(DEVICE, M55_HE)
+    other = package(DEVICE, updated(M55_HE))[0]
+    for checked, verdict in ((data, NOTHING_LOST), (other, ASK)):
+        result = decide(table, parse_package(data, REGION), writes_for(data, M55_HE), own,
+                        REGION, SLOTS, new_package=checked)
+        assert result.verdict == verdict
+
+
+def test_a_program_in_the_package_with_other_bytes_than_signed_is_asked_about():
+    bad = replace(RAM_HE, digest=b"\x11" * 32)
+    result = judged((DEVICE, RAM_HE), (DEVICE, bad))
+    assert result.verdict == ASK and "signed hash" in result.sentence
+
+
+def test_kept_programs_must_stay_in_their_order():
+    for now, then in (
+        ((DEVICE, BOOT, KERNEL), (DEVICE, KERNEL, BOOT)),
+        ((M55_HE, M55_HP), (updated(M55_HP), updated(M55_HE))),
+        ((ALP_HE, BOOT), (BOOT, M55_HE)),
+    ):
+        result = judged(now, then)
+        assert (result.because, result.lost, result.not_judged) == (NOT_JUDGED, (), ())
+        assert "another order" in result.sentence
+    # A lost or a new program is no change of the order.
+    assert _kept(judged((M55_HP,), (M55_HE, M55_HP)))
+    assert "order" not in judged((BOOT, M55_HE, M55_HP), (M55_HE, M55_HP)).sentence
+
+
+def test_nothing_new_is_copied_to_ram_beside_a_compressed_program():
+    """The list has only its stored size, and it needs more memory than that."""
+    packed = replace(PACKED, flags=0x72, load=0x94000000)
+    assert _kept(judged((packed, RAM_HE), (packed, RAM_HE)))
+    result = judged((packed, RAM_HE), (packed, replace(RAM_HE, image=RAM_HE.image[::-1])))
+    assert (result.because, result.not_judged) == (NOT_JUDGED, ("m55_he",))
+    assert "PACKED is compressed" in result.sentence
+    assert _kept(judged((packed, M55_HE), (packed, updated(M55_HE))))
 
 
 # ── lost ────────────────────────────────────────────────────────────────────

@@ -381,8 +381,10 @@ def test_both_lists_must_come_from_the_given_region():
     data, own = package(ALP_HE)
     new = parse_package(data, other)
     writes = writes_for(data, ALP_HE)
-    rest = (own, REGION, SLOTS)
-    assert decide(parse_atoc(image, BASE, REGION), new, writes, *rest).verdict == ASK
+    result = decide(
+        parse_atoc(image, BASE, REGION), new, writes, own, REGION, SLOTS, new_package=data
+    )
+    assert result.verdict == ASK and "same memory region" in result.sentence
 
 
 def test_each_written_program_must_have_the_hash_the_list_signs():
@@ -443,7 +445,9 @@ def test_the_new_package_must_be_readable_and_completely_written():
 
     def verdict(table, writes):
         rest = (own, REGION, SLOTS)
-        return decide(before, table, writes, *rest).verdict
+        return decide(
+            before, table, writes, *rest, new_package=data, sector_size_measured=True
+        ).verdict
 
     assert verdict(new, good) == NOTHING_LOST
     for table in (AtocTable("damaged"), AtocTable("empty"), AtocTable("ok")):
@@ -474,19 +478,24 @@ def test_wrong_argument_types_give_ask_and_never_raise():
         parse_atoc(image, BASE, REGION), parse_package(data, REGION), writes_for(data, ALP_HE),
         own, REGION, SLOTS,
     ]
-    assert decide(*good).verdict == NOTHING_LOST
+
+    def verdict(*args, new_package=data):
+        return decide(*args, new_package=new_package).verdict
+
+    assert verdict(*good) == NOTHING_LOST
     app, pack = good[2]
     junk = [None, 1, "x", b"x", object(), [None], [(1, 2)], {"M55_HE": None}, {1: 2}, float("nan")]
-    for position in range(len(good)):
-        for value in junk:
+    for value in junk:
+        assert verdict(*good, new_package=value) == ASK, value
+        for position in range(len(good)):
             args = [*good[:position], value, *good[position + 1:]]
-            assert decide(*args).verdict == ASK, (position, value)
+            assert verdict(*args) == ASK, (position, value)
     for bad in (
         replace(app, address=float(app.address)), replace(app, size=str(app.size)),
         replace(app, sha256=b"x"), replace(app, size=True), (app.address, app.size),
     ):
-        assert decide(good[0], good[1], [bad, pack], *good[3:]).verdict == ASK
-    assert decide(*good[:3], AtocReport(entries=5), *good[4:]).verdict == ASK
+        assert verdict(good[0], good[1], [bad, pack], *good[3:]) == ASK
+    assert verdict(*good[:3], AtocReport(entries=5), *good[4:]) == ASK
 
 
 def test_changed_board_bytes_are_never_nothing_lost_unless_the_list_is_the_same():
