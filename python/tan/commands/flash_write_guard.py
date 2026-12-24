@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
@@ -17,8 +18,11 @@ from tan.commands import flash_stopped
 from tan.commands import flash_read_session as read_session
 from tan.core import flow_d_messages as messages
 from tan.core.dhcsr import HALT_LINES
+from tan.core.flash_boot_list import READ_FAILED
 from tan.core.flash_plan import FlashInputs, FlashPlan
-from tan.core.flow_d_halt import Verdict, halt_proof, ignores_failed_halt, judge
+from tan.core.flow_d_halt import (
+    Verdict, halt_proof, ignores_failed_halt, judge, stops_at_failed_halt, through_reads,
+)
 from tan.core.flow_d_report import NOT_VERIFIED, SECTOR_BYTES, hex_addr, transcript_tail
 from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, savebin_line
 from tan.core.jlink_crash import status_text
@@ -122,43 +126,96 @@ def check_id(
         f"{messages.NO_JLINK_RUNS}.")
 
 
+Read = tuple[int, int, str]
+
+
+def halted_script(plan: FlashPlan, *parts: Sequence[Read]) -> str:
+    """A session on the write's own connection that halts the core, reads the parts, each a list of
+    `(address, size, file)`, and writes nothing. DHCSR is read before the first part and after each
+    one."""
+    head = (plan.jlink_script or "").partition("\nconnect\n")[0]
+    lines = [line for part in parts if part for line in (
+        *(savebin_line(path, address, size) for address, size, path in part), READ_DHCSR)]
+    return "\n".join([head, "connect", *HALT_LINES, *lines, "exit"]) + "\n"
+
+
 def check_halt(
     plan: FlashPlan, ctx: Any, guard: Any, jlink_exe: str | None, entry_id: str,
     report: dict[str, Any], words: messages.Wording,
-    sectors: Sequence[tuple[int, str]] = (),
+    sectors: Sequence[tuple[int, str]] = (), extra: Sequence[tuple[int, str]] = (),
+    was_good: bool = False,
 ) -> str | None:
     """`None` when the core is proven to halt, else the refusal. One short session on the write's
     own connection, after the wrong-board check: the device of that check can attach to another
     core. It sends no `loadbin`, so tan knows that nothing was written.
     `sectors` are `(address, file)` of whole sectors to read while the core is halted. Then the
-    halt must be proven before and after the reads, and every file must be complete."""
+    halt must be proven before and after the reads, and every file must be complete.
+    `extra` is the same for sectors that the write does not need (the boot list, tan-cli#1696).
+    They are read last, with a proof of the halt of their own, and may stay incomplete. When only
+    they can be the reason for a failure, the check runs again without them, and that one counts.
+    `was_good`: the same check was good in this round. When now only the halt fails, that one still
+    counts (`_first_counts`), and the files hold nothing of use."""
     block = report.setdefault("jlink", {})
-    head = (plan.jlink_script or "").partition("\nconnect\n")[0]
-    reads = [savebin_line(path, address, SECTOR_BYTES) for address, path in sectors]
-    script = "\n".join([
-        head, "connect", *HALT_LINES, *reads, *([READ_DHCSR] if reads else []), "exit"]) + "\n"
-    needed = 2 if reads else 1
+    script = halted_script(
+        plan, *([(address, SECTOR_BYTES, path) for address, path in part]
+                for part in (sectors, extra)))
+    before_extra = 2 if sectors else 1
+    needed = before_extra + bool(extra)
     for tries in range(1, read_session.HALT_TRIES + 1):
         outcome = read_session.execute(
             plan, script, read_session.HALT, ctx, guard, jlink_exe, entry_id, block,
-            files=[path for _a, path in sectors], timeout_s=fc._PREFLIGHT_TIMEOUT_S)
+            files=[path for _a, path in (*sectors, *extra)], timeout_s=fc._PREFLIGHT_TIMEOUT_S)
         if guard is not None and guard.tripped:
             return guard.tripped
         log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
+        if extra and _only_extra_failed(outcome, ctx, sectors, before_extra, needed):
+            for _address, path in extra:  # read without a proven halt
+                Path(path).unlink(missing_ok=True)
+            crash = status_text(outcome.returncode) if read_session.crashed(outcome) else None
+            read_session.again(
+                block, read_session.HALT, READ_FAILED, log.get("transcriptPath"), crash)
+            return check_halt(plan, ctx, guard, jlink_exe, entry_id, report, words, sectors)
         if tries == read_session.HALT_TRIES or not _only_the_halt_failed(
                 outcome, ctx, block, needed):
             break
-        read_session.halt_again(block, read_session.HALT, log.get("transcriptPath"))
+        read_session.again(
+            block, read_session.HALT, read_session.NO_HALT, log.get("transcriptPath"))
+    tried = {"tries": tries, **log}
+    if was_good and _first_counts(outcome, ctx, block, needed):
+        block["haltCheck"]["failedAgain"] = tried
+        return None
+    return _halt_result(outcome, ctx, entry_id, words, block, sectors, needed, tried)
+
+
+def _halt_result(
+    outcome: Any, ctx: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
+    sectors: Sequence[tuple[int, str]], needed: int, tried: dict[str, Any],
+) -> str | None:
+    """What the last session of `check_halt` proves."""
     text = f"{outcome.stdout}\n{outcome.stderr}"
     halt, why = halt_proof(text, needed)
     done = ended(outcome, ctx, entry_id)
-    block["haltCheck"] = {
-        **halt, "ended": done, "tries": tries, **ignores_failed_halt(text), **log}
+    block["haltCheck"] = {**halt, "ended": done, **ignores_failed_halt(text), **tried}
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
     if done and why is None and outcome.success and not unread:
         return None
     return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block)
+
+
+def _only_extra_failed(
+    outcome: Any, ctx: Any, sectors: Sequence[tuple[int, str]], before: int, needed: int,
+) -> bool:
+    """The check failed, but everything that the write needs was read behind a proven halt: the
+    first `before` of the `needed` DHCSR values show it. So only the read of the boot list can be
+    the reason, also when the core left the halt during it."""
+    text, end = f"{outcome.stdout}\n{outcome.stderr}", _end(outcome)
+    good = outcome.success and halt_proof(text, needed)[1] is None
+    start = through_reads(text, before)
+    return (
+        not good and end.ended and end.started and not ctx.stopped_by and not ctx.ctrl_c_in
+        and start is not None and halt_proof(start, before)[1] is None and not halt_failed(start)
+        and all(_whole_sector(path) for _a, path in sectors))
 
 
 def _only_the_halt_failed(outcome: Any, ctx: Any, block: dict[str, Any], needed: int) -> bool:
@@ -171,6 +228,13 @@ def _only_the_halt_failed(outcome: Any, ctx: Any, block: dict[str, Any], needed:
         and not ctx.stopped_by and not ctx.ctrl_c_in
         and (known is None or seen is None or seen == known)
         and halt_failed(text) and halt_proof(text, needed)[1] is not None)
+
+
+def _first_counts(outcome: Any, ctx: Any, block: dict[str, Any], needed: int) -> bool:
+    """After a good halt check, only the halt failed in this one. Only with a J-Link that is known to
+    stop at a failed halt: with any other, nothing but this check stops the write."""
+    return _only_the_halt_failed(outcome, ctx, block, needed) and stops_at_failed_halt(
+        f"{outcome.stdout}\n{outcome.stderr}")
 
 
 def _halt_refusal(

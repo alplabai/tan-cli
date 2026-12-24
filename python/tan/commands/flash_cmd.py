@@ -3359,12 +3359,15 @@ def _flash_entry_body(
         # (or SETOOLS-less) run outright. Validating first means that early
         # return can only ever fire for an entry that has already passed
         # everything checkable without `atoc`/`atoc_address`.
+        from tan.commands import flash_boot_list
+
         try:
             flash_args = _resolve_flow_d_atoc_address(flash_args, ctx.build_root, ctx.sdk_root)
             flash_args = _resolve_flow_d_atoc_path(flash_args, ctx.build_root, ctx.sdk_root)
             shape = validate_flow_d_shape(flash_args, artefact_path, _is_file)
             extras.extend(_co_slice_shapes(target, ctx))
             validate_flow_d_preflight_args(flash_args)
+            boot_list = flash_boot_list.BootList(ctx, flash_args, report)  # tan-cli#1696
             resident_entries(flash_args)  # tan-cli#1322: a malformed list refuses now
             # tan-cli#487, defect 5: the SAME confirm gate `plan_alif_mram_
             # jlink` itself applies to the real MRAM write must ALSO cover
@@ -3406,6 +3409,7 @@ def _flash_entry_body(
 
                 sector_guard = flash_sector_guard.open_guard(
                     ctx, entry_id, probe_guard, jlink_exe, report, scratch_stack, 2 + len(extras))
+                sector_guard.boot_list = boot_list
                 # tan-cli#609: the strict switch's Flow D site. It has to be
                 # HERE, not at the shared one further down, for exactly the
                 # reason #512 hoisted the preflight to this point: the
@@ -3491,7 +3495,8 @@ def _flash_entry_body(
                 stack=scratch_stack, report=report, extras=extras,
             )
             if report.get("setools", {}).get("signSkipped"):
-                note = f"{setools_note}. {ATOC_REPLACEMENT_PREVIEW_NOTE}{probe_note}"
+                later = "" if ctx.dry_run else flash_boot_list.LATER_NOTE
+                note = f"{setools_note}. {ATOC_REPLACEMENT_PREVIEW_NOTE}{probe_note}{later}"
                 lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                 lines.append(f"  {note}")
                 return (
@@ -3592,6 +3597,7 @@ def _flash_entry_body(
         msg = (
             f"{signed}would run {shown} -- NOT written: "
             f"{confirm_gate_note('flash_args.confirm is false')}{atoc_note}"
+            f"{flash_boot_list.LATER_NOTE if method == FLOW_D_METHOD else ''}"
         )
         lines.append(f"  {msg}")
         return 0, entry(method, "planned", 0, msg), lines

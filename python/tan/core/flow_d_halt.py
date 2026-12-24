@@ -42,6 +42,7 @@ _HALT_TROUBLE = re.compile(r"could not be halted|failed to halt|not halted|could
 _STOPPED_AT_HALT = re.compile(r"ERROR: Failed to halt core", re.I)
 #: V9.74, see the module text. Other versions were not measured.
 _IGNORES_FAILED_HALT = (9, 74)
+_STOPS_AT_FAILED_HALT = (10, 16)
 #: No connection to the probe or to the target.
 _NO_CONNECTION = re.compile(
     r"(?:cannot|could not) connect to (?:the )?(?:target|core|CPU|probe|J-Link)\b|"
@@ -91,6 +92,12 @@ def ignores_failed_halt(transcript: str) -> dict[str, str]:
     return {"ignoresFailedHalt": "V{}.{}{}".format(*version)}
 
 
+def stops_at_failed_halt(transcript: str) -> bool:
+    """This J-Link is known (measured) to end the script at a failed `h`."""
+    version = printed_version(transcript)
+    return version is not None and version[:2] == _STOPS_AT_FAILED_HALT
+
+
 def halt_proof(transcript: str, reads: int = 1) -> tuple[dict[str, Any], str | None]:
     """For a session that only halts, and reads DHCSR `reads` times after it: `(facts, why it is
     no proof)`. Every value must prove the halt."""
@@ -110,6 +117,20 @@ def halt_proof(transcript: str, reads: int = 1) -> tuple[dict[str, Any], str | N
     if values and not bad:
         return facts, "DHCSR was not read again after the old data"
     return facts, _why(value, transcript)
+
+
+def through_reads(transcript: str, reads: int) -> str | None:
+    """The start of such a session, through the first `reads` DHCSR values after its halt. `None`
+    when it does not have that many. What comes after them says nothing about this part."""
+    count = 0
+    for event in _EVENT.finditer(transcript):
+        if (event["cmd"] or "").lower() in _ENDS_A_HALT:
+            count = 0
+        elif event["word"]:
+            count += 1
+            if count == reads:
+                return transcript[: event.end()]
+    return None
 
 
 def judge(
