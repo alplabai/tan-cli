@@ -537,6 +537,13 @@ probe: by its serial number, or, with the same serial number, when Linux shows b
 Windows and macOS tan does not see the USB devices, so give `--probe-serial` to both commands. Without
 it tan stops, because it cannot know which probe it would get.
 
+**Let a write end before you use a J-Link for something else.** The lock is only for Flow D and
+`tan flash --raw` of the same user on the same computer. `tan probe`, `tan reset`, `tan flash --ram`,
+the connection test of `tan doctor`, a flash through west with a J-Link runner, and a debug session do
+not see the write. `tan reset` resets the board in the middle of it. A flash of another board, and each
+of these commands, can also list the probes, and J-Link opens every connected probe for that. What this
+does to a running write is not measured.
+
 **A J-Link that hangs** is never ended by tan. When its output does not change for 10 minutes, you can
 only end it yourself. The board may hold an incomplete program after that: keep it switched on and run
 the same command again. tan first waits until the probe is ready.
