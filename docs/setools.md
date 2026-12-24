@@ -1023,7 +1023,7 @@ The question names what is lost:
 
 ```text
 m55_hp: After this flash the board no longer starts m55_he.
-Continue? Type yes. Anything else, or no answer in 120 seconds, stops:
+Nothing was written for this entry yet. Continue? Type yes. Anything else, or no answer in 120 seconds, stops:
 ```
 
 - **Only `yes` goes on.** Everything else, no answer in 120 seconds, and Ctrl-C write nothing. A stop is

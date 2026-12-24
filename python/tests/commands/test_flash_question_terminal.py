@@ -68,6 +68,8 @@ def test_the_question_at_a_real_terminal(write, typed, code):  # noqa: F811
         write.complete()
     else:
         assert write.kinds() == ["read"] and write.records() == [] and write.sessions == []
+        if code == 130:  # the message starts on its own line, also behind the `^C` of the terminal
+            assert re.search(r"stops: (\^C)?\r?\n", screen.text.decode()), screen.text
         assert ("because the answer was not yes" if code == 1 else "wrote nothing") in said
     # The lock is free: the next flash starts at once.
     write.what, before = "write", write.kinds()

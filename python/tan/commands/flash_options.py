@@ -141,7 +141,11 @@ class OldDataAnswer:
     def ask(self, text: str) -> str | None:
         """What the user typed, in small letters. `None`: no answer in time."""
         print(text, end="", file=sys.stderr, flush=True)
-        line = read_line(WAIT_S)
+        try:
+            line = read_line(WAIT_S)
+        except KeyboardInterrupt:
+            print(file=sys.stderr)  # the terminal has put `^C` on this line
+            raise
         if line is None:  # that read still waits, so there can be no second one
             self.may_ask = self.terminal = False
             print(f"\nNo answer in {WAIT_S} seconds.", file=sys.stderr)

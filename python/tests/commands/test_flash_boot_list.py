@@ -211,7 +211,7 @@ def test_a_lost_program_is_named_and_the_flash_goes_on(tmp_path, monkeypatch):
     assert out[0] == 0 and _kinds(fake) == FULL and _codes(out) == ["flash.programs-delisted"]
     decision = _decision(out)
     assert (decision["verdict"], decision["because"], decision["lost"]) == ("ask", "lost", ["m55_he"])
-    said = "m55_hp: After this flash the board no longer starts m55_he."
+    said = "m55_hp: Since this flash the board no longer starts m55_he."
     assert _issue(out, "flash.programs-delisted").message == said
     assert [line for line in out[3] if "m55_he" in line] == [said]
 

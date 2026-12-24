@@ -86,8 +86,8 @@ def _keep(decision: AtocDecision, left_out: Collection[str]) -> str:
 
 
 def ask(what: str, decision: AtocDecision, left_out: Collection[str], seconds: float) -> str:
-    return (f"{what}\n{_keep(decision, left_out)}Continue? Type {YES}. Anything else, or no answer in "
-            f"{seconds:g} seconds, stops:")
+    return (f"{what}\n{_keep(decision, left_out)}{FLOW_D.nothing} yet. Continue? Type {YES}. "
+            f"Anything else, or no answer in {seconds:g} seconds, stops:")
 
 
 def refusal(
@@ -98,6 +98,11 @@ def refusal(
     to = ("Keep the board switched on, and to" if decision.because == NOT_READABLE else "To")
     return (f"{what} {FLOW_D.nothing}{f', because {why}' if why else ''}. {_keep(decision, left_out)}"
             f"{to} flash anyway, {f'type {YES} next time, or ' if why else ''}add `{ATOC_ACK_FLAG}`.")
+
+
+def since(what: str) -> str:
+    """`what` after the write."""
+    return what.replace("After this flash", "Since this flash", 1)
 
 
 NOT_YES = f"the answer was not {YES}"

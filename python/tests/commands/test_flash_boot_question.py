@@ -82,11 +82,13 @@ def test_a_yes_goes_on_after_a_second_look(tmp_path, monkeypatch):
     out, screen = _ask(tmp_path, monkeypatch, typed=" YES \n")
     assert out[0] == 0 and _kinds(fake) == ASKED and _codes(out) == [DELISTED]
     assert screen == (
-        f"m55_hp: {SAID}\nContinue? Type yes. Anything else, or no answer in 120 seconds, stops: ")
-    assert _issue(out, DELISTED).message == f"m55_hp: {SAID}"
+        f"m55_hp: {SAID}\nNothing was written for this entry yet. Continue? Type yes. Anything else, or no "
+        "answer in 120 seconds, stops: ")
+    warning = f"m55_hp: {SAID.replace('After', 'Since')}"
+    assert _issue(out, DELISTED).message == warning
     assert (_decision(out)["question"], _decision(out)["answer"], _decision(out)["answerFrom"]) == (
         SAID, "yes", "terminal")
-    assert [line for line in out[3] if "m55_he" in line] == [f"m55_hp: {SAID}"]
+    assert [line for line in out[3] if "m55_he" in line] == [warning]
     assert "sessionRetries" not in _jlink(out)  # the second look is no repeat of a bad one
 
 

@@ -150,4 +150,6 @@ def delisted(entry: Any) -> list[Issue]:
     facts = entry.extra.get("jlink", {}).get("haltBeforeWrite", {})
     if entry.status != "ok" and facts.get("written", "nothing") == "nothing":
         return []
-    return [Issue("flash.programs-delisted", "warning", f"{entry.id}: {decision['question']}")]
+    # A failed entry may have written nothing, so its text stays the one of the question.
+    said = words.since(decision["question"]) if entry.status == "ok" else decision["question"]
+    return [Issue("flash.programs-delisted", "warning", f"{entry.id}: {said}")]
