@@ -138,8 +138,10 @@ class Lease:
         if refused is not None:
             locks.close()
             return refused
-        self._locks.close()
-        self._locks, self._key, self._paths = locks, key, paths
+        self._key = key
+        if paths:  # else the lock under the name before is better than none
+            self._locks.close()
+            self._locks, self._paths = locks, paths
         if self._blind:
             self._say_once("no lock", messages.no_lock(self._blind))
         return None
@@ -184,13 +186,16 @@ class Lease:
             if listed is False and record.wrapper is False and not record.session:
                 continue
             return messages.write_unknown(str(record.path), theirs)
+        unread = []
         for found, serial, sessions in _damaged_ones(store, records, damaged):
             if ours[0] and serial and serial != ours[0]:
                 continue
             for session in sessions:
                 if jlink_detached.session_runs(session) is jlink_detached.Runs.YES:
                     return _runs_text(found.path, session, None if ours[0] else serial)
-            self._say_once(str(found.path), messages.damaged(str(found.path), found.reason))
+            unread.append((str(found.path), found.reason))
+        if unread:
+            self._say_once("damaged", messages.damaged(unread))
         return None
 
     def only_reads(self) -> None:

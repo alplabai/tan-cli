@@ -253,6 +253,28 @@ def test_a_command_that_learned_its_probe_lets_the_others_go_on(tmp_path, starte
         assert not named
 
 
+def test_a_name_whose_lock_cannot_be_made_does_not_cost_the_lock_before(tmp_path, monkeypatch, started):
+    """For example a lock file of root: the unnamed lock still keeps the others away."""
+    real = backup.probe_lock
+
+    def lock(store, serial, *a):
+        if serial:
+            raise backup.StoreError("a file of root")
+        return real(store, serial, *a)
+
+    monkeypatch.setattr(backup, "probe_lock", lock)
+    runner = _runner(tmp_path, **UNSEEN)
+    assert runner.run(READ).ok and len(started) == 2
+    path = backup.lock_path(_store(), None, None)
+    with real(_store(), None, None) as unnamed:
+        assert not unnamed
+    runner.lease.only_reads()
+    assert backup.holder_of(path).only_reads
+    runner.close()
+    with real(_store(), None, None) as unnamed:
+        assert unnamed
+
+
 def test_another_command_takes_the_probe_that_the_list_tells(tmp_path, monkeypatch, started):
     """It has started before this one, so only its own lock shows it."""
     other = contextlib.ExitStack()
@@ -400,6 +422,17 @@ def test_a_record_that_tan_cannot_read(tmp_path, monkeypatch, started, capsys, h
     if not res.refused:
         assert runner.run(READ).ok
     assert capsys.readouterr().err.count(str(record.path)) == (0 if res.refused else 1)
+
+
+def test_all_records_that_tan_cannot_read_are_one_line(tmp_path, monkeypatch, started, capsys):
+    records = [_record(tmp_path, monkeypatch, jd.Runs.NO, session=False) for _ in range(3)]
+    for record in records:
+        _damage(record, "checksum")
+    runner = _runner(tmp_path)
+    assert runner.run(READ).ok and runner.run(READ).ok
+    (line,) = capsys.readouterr().err.splitlines()
+    assert all(str(record.path) in line for record in records)
+    assert "If no flash was interrupted, move these folders to another place." in line
 
 
 @pytest.mark.parametrize("how, refused", [("newer", False), ("cut off", True)])

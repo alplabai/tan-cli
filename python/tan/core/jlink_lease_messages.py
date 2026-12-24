@@ -71,10 +71,13 @@ def write_unknown(folder: str, serial: str | None = None) -> str:
             f"{_probe_of(serial)}")
 
 
-def damaged(folder: str, why: str) -> str:
-    return (f"tan cannot read what an earlier `tan flash` noted in {folder} ({why}), so it cannot see "
-            "whether that flash has ended. If that flash was interrupted, keep the board "
-            "switched on and contact Alp Lab support with that folder.")
+def damaged(records: Sequence[tuple[str, str]]) -> str:
+    """`records`: each folder, and why tan cannot read it."""
+    names = ", ".join(f"{folder} ({why})" for folder, why in records)
+    these = "that folder" if len(records) == 1 else "these folders"
+    return (f"tan cannot read what an earlier `tan flash` noted in {names}, so it cannot see whether that "
+            "flash has ended. If a flash was interrupted, keep the board switched on and contact Alp Lab "
+            f"support with {these}. If no flash was interrupted, move {these} to another place.")
 
 
 def no_lock(why: str) -> str:
