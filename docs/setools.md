@@ -189,12 +189,13 @@ exit
   `S_HALT` (bit 17) must be set, for example `00130003`. `0xFFFFFFFF` is no answer and no proof.
   Every `loadbin` needs a proof after the last `connect` or `h` before it.
 - **Checked twice:** before the write session, tan runs a short session with the same device:
-  `connect`, `h`, `mem32 0xE000EDF0, 0x1`, one `savebin` for each partly covered sector, the
-  `mem32` again, `exit`. Every value must prove the halt. It runs after the wrong-board check
-  (`expect_dpidr`), which only reads the chip ID, so a wrong board is never halted. Without the
-  proof tan starts no write session. Neither does it when J-Link failed, or when it is not proven
-  that J-Link has ended (see "Has J-Link ended?" below). The write session checks again, because
-  J-Link's `exit` lets the core run in between.
+  `connect`, `h`, `mem32 0xE000EDF0, 0x1`, one `savebin` for each partly covered sector and for each
+  other sector of the boot list (see "The boot list in memory" below), the `mem32` again, `exit`.
+  Every value must prove the halt. It runs after the wrong-board check (`expect_dpidr`), which only
+  reads the chip ID, so a wrong board is never halted. Without the proof tan starts no
+  write session. Neither does it when J-Link failed, or when it is not proven that J-Link has ended
+  (see "Has J-Link ended?" below). The write session checks again, because J-Link's `exit` lets the
+  core run in between.
 - **In the JSON output:** `jlink.idCheck` is the wrong-board check: `ended`, `dpidr` (the chip ID
   that J-Link read, or `null` when no chip answered) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
@@ -1015,10 +1016,42 @@ failures.
 ### The boot list in memory (tan-cli#1696)
 
 [`tan probe boot-list`](#tan-probe-boot-list-which-programs-a-board-starts-tan-cli1696)
-reads the list from a board and shows it. **`tan flash` does not use it yet** and still
-asks for the acknowledgement above. The code decodes the list from memory bytes
-(`tan/core/atoc_table.py`) and can decide whether a write would lose a program
-(`tan/core/atoc_decision.py`).
+reads the list from a board and shows it. **`tan flash` (Flow D) reads it too and reports the
+result, but the result changes nothing yet:** the acknowledgement above is still needed. The code
+decodes the list from memory bytes (`tan/core/atoc_table.py`) and decides whether a write would
+lose a program (`tan/core/atoc_decision.py`).
+
+**How `tan flash` reads it** (`tan/commands/flash_boot_list.py`):
+
+- **In the halt check before the write,** while the core is halted, after the chip ID and the
+  signing. The check reads the sectors of the `atoc` row besides the ones that the write needs:
+  normally one more `savebin` of 16 KiB and no more session.
+- **One more halted session** reads the rest of a package that starts below that row. One more reads
+  the whole list again when the first read gave no good list, also a blank one. It is a new J-Link
+  process, because a second read in the same one is answered from J-Link's cache. The repeat is in
+  `jlink.sessionRetries` (`the first read gave no good boot list`), and `flash.session-retried`
+  says so. `jlink.bootListReads` has the ranges and the transcript of every such session.
+- **Two bad reads:** with the same bytes, the state is what they say, for example `damaged`. With
+  different bytes it is `unreadable`.
+- **Memory that no entry names** (`unnamed`, below) is read when it is the only reason to ask, up to
+  1 MiB: about 2.1 s at 4000 kHz, less than the write of the same bytes. When all of it is `0x00`,
+  the reason is dropped. The same session reads one sector of the list again; if that differs, its
+  zeros prove nothing. Above 1 MiB the reason stays.
+- **A read that fails never stops the flash.** If J-Link fails while it reads the list, the halt
+  check runs once more without it, and only that result counts. A core that does not halt still
+  stops the flash, and so does a J-Link that may still be running.
+
+`entries[].bootList` has the fields of `data.bootList` of `tan probe boot-list`, and `decision`:
+`verdict` (`nothing-lost` or `ask`), `because` (`lost`, `not-readable`, `not-judged` or `null`),
+`lost`, `overwritten`, `notJudged`, `replaced` (`old`, `new`), `unnamed` (`address`, `end`) and
+`sentence`. `region` is `null` when the metadata does not say where the list is. The state
+`not-read`, with `decision: null`, means that the run stopped before the read. A dry run starts no
+J-Link, so it always has it. In text mode tan prints one line when a program would be lost or tan
+cannot tell, and nothing otherwise.
+
+For a package that you supply, tan compares its content with its `app-package-map.txt`:
+`flash_args.atoc_map`, or the file with that name beside the package. Without one the result is
+never `nothing-lost`.
 
 There is no vendor specification of the layout in our repositories. All of this was
 **observed**, in packages signed by `app-gen-toc` SE_FW_1.110.00 with one setting
@@ -1055,8 +1088,8 @@ structure and the scheme are those of Arm's CryptoCell-312 code in Trusted Firmw
 (`lib/ext/cryptocell-312-runtime/codesafe/src/secure_boot_debug`). The header values, the sizes
 and the byte orders are derived from packages made with SETOOLS SE_FW_1.110.00.
 
-For the decision below tan checks the checksum of the list and the SHA-256 of stored programs,
-not the signatures. `tan probe boot-list` checks the signatures too (`tan/core/atoc_signature.py`).
+`tan probe boot-list` and `tan flash` check the checksum of the list, the SHA-256 of stored programs
+and the signatures (`tan/core/atoc_signature.py`).
 Both find damage, not forgery: only the secure enclave knows which key it accepts.
 
 The decision is `nothing-lost` or `ask`. With `ask` it says why: programs are `lost`, the

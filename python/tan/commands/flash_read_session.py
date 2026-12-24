@@ -17,7 +17,9 @@ from tan.core.flash_plan import FlashPlan
 from tan.core.jlink_ending import session_end, without_starts
 
 CHIP_ID, HALT, READ_BACK, BOOT = "chip ID check", "halt check", "read-back", "boot check"
+BOOT_LIST = "boot list read"
 #: The `reason` of a repeat because the halt failed. A repeat after a crash has none.
+#: `tan.core.flash_boot_list.RETRIES` has the others.
 NO_HALT = "the core could not be halted"
 #: A session that halts the core and writes nothing, in total. A program that locks up right after
 #: every reset cannot always be halted (DHCSR changes between 0x03190001 and 0x03110001), but often
@@ -25,10 +27,13 @@ NO_HALT = "the core could not be halted"
 HALT_TRIES = 3
 
 
-def halt_again(block: dict[str, Any], session: str, transcript: str | None) -> None:
-    """`block["sessionRetries"]`: the halt failed in `session`, and tan runs it again."""
+def again(
+    block: dict[str, Any], session: str, reason: str, transcript: str | None,
+    exit_status: str | None = None,
+) -> None:
+    """`block["sessionRetries"]`: tan runs `session` again, for another reason than a crash."""
     block.setdefault("sessionRetries", []).append({
-        "session": session, "exitStatus": None, "reason": NO_HALT, "transcript": transcript})
+        "session": session, "exitStatus": exit_status, "reason": reason, "transcript": transcript})
 
 
 def crashed(outcome: Any) -> bool:

@@ -6,8 +6,9 @@ The order of one write, each step in its own J-Link process:
 1. The probe lock, the backup store, and the older records of this probe; only then J-Link lists the
    probes (`open_guard`, and
    `flash_old_records` for everything about older records).
-2. Halt the core and read the partly covered sectors. Save them as an `open` record. When the board
-   has lost data that an older record has, the user says whether it goes into the write.
+2. Halt the core and read the partly covered sectors, and the boot list for `flash_boot_list`. Save
+   the sectors as an `open` record. When the board has lost data that an older record has, the user
+   says whether it goes into the write.
 3. Check that they are still the same, then write whole sectors. If they are not the same,
    nothing was written: steps 2 and 3 run once more, unless data became 0xFF in between.
 4. Compare all written sectors in a new session. Only a good compare closes the record. After every
@@ -25,7 +26,7 @@ import hashlib
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ from tan.commands.flash_old_records import (
 from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
 from tan.core import flash_backup as backup
+from tan.core import flash_boot_list as boot_list
 from tan.core import flow_d_messages as messages
 from tan.core import flow_d_running as running
 from tan.core import jlink_lease_messages as lease_messages
@@ -178,6 +180,7 @@ class SectorGuard:
         except backup.StoreError as err:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
         self.old: Any = None  # `OldRecords`, from `take_probe`
+        self.boot_list: Any = None  # `BootList`, set for Flow D
         self.record: backup.Record | None = None
         self.planned: list[tuple[SectorImage, dict[str, Any]]] = []
         #: As `planned`, but with only what the board had beside the images.
@@ -240,7 +243,7 @@ class SectorGuard:
         old_files = [(base, _file(folder, "old", base)) for base in edges]
         refusal = write_guard.check_halt(
             plan, self.ctx, self.probe, self.jlink_exe, self.entry_id, self.report,
-            messages.FLOW_D, old_files)
+            messages.FLOW_D, old_files, self.boot_list.extra(folder, old_files))
         check = self._block().get("haltCheck", {})
         if refusal is not None:
             tripped = self.probe is not None and self.probe.tripped
@@ -255,6 +258,8 @@ class SectorGuard:
         self.found = [build_sector_image(region, data, old) for region, data in images]
         if first is not None:
             self._check_second_read(first, before)
+        self.boot_list.look(
+            self, plan, [(r.name, r.address, data) for r, data in images], old, folder)
         filled = self.old.fill(old, [r for r, _ in images])
         self.planned = [
             (build_sector_image(r, data, filled), w) for (r, data), w in zip(images, writes)]
@@ -642,11 +647,23 @@ def refusal_issue(code: str | None, message: str) -> Issue | None:
 
 
 def text_notes(entry: Any) -> list[str]:
-    """Lines of text only: the JSON output has the same in `jlink.keptFolders` and in the fields that
-    `flash_old_records.note` names."""
+    """Lines of text only: the JSON output has the same in `jlink.keptFolders`, in `bootList` and in
+    the fields that `flash_old_records.note` names."""
     jlink = entry.extra.get("jlink", {})
     kept = jlink.get("keptFolders")
-    return [*old_records.note(jlink), *([messages.files_kept(kept)] if kept else [])]
+    return [*old_records.note(jlink), *([messages.files_kept(kept)] if kept else []),
+            *boot_list.text_line(entry.id, entry.extra.get("bootList"))]
+
+
+def _retried(rows: Sequence[dict[str, Any]]) -> str:
+    """`jlink.sessionRetries` in words: a crash has no `reason`, and each reason has its own."""
+    crashed = [(r["session"], r["exitStatus"]) for r in rows if "reason" not in r]
+    lists = sum(r.get("reason") in boot_list.RETRIES for r in rows)
+    halts = len(rows) - len(crashed) - lists
+    return " ".join([
+        *([messages.session_retried(crashed)] if crashed else []),
+        *([messages.halt_retried(halts)] if halts else []),
+        *([boot_list.read_again(lists)] if lists else [])])
 
 
 def _probe_in_use(entry_id: str, session: str, jlink: dict[str, Any]) -> Issue:
@@ -662,12 +679,8 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     out = []
     # `flash_ram_sessions.retried_warning` tells those of a RAM run, which has no read-back.
     retries = jlink.get("sessionRetries", ()) if entry.method != "ram_run" else ()
-    crashed = [(r["session"], r["exitStatus"]) for r in retries if "reason" not in r]
-    again = len(retries) - len(crashed)
     if retries:
-        out.append(Issue("flash.session-retried", "warning", f"{entry.id}: " + " ".join([
-            *([messages.session_retried(crashed)] if crashed else []),
-            *([messages.halt_retried(again)] if again else [])])))
+        out.append(Issue("flash.session-retried", "warning", f"{entry.id}: {_retried(retries)}"))
     if busy := jlink.get("probeBusy"):
         out.append(_probe_in_use(entry.id, busy, jlink))
     if (jlink.get("coreState") == "locked-up" and running.compared(entry.extra)

@@ -74,8 +74,9 @@ def _read_halted(
         reads.append((once(True, out), out))
         if not out.get("haltFailed") or ctx.stopped_by or len(reads) == read_session.HALT_TRIES:
             return reads
-        read_session.halt_again(
-            jlink, read_session.READ_BACK, out.get("readbackSession", {}).get("transcriptPath"))
+        read_session.again(
+            jlink, read_session.READ_BACK, read_session.NO_HALT,
+            out.get("readbackSession", {}).get("transcriptPath"))
 
 
 def read_board(

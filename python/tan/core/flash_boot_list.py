@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What `tan flash` makes of the board's boot list (ATOC) before a Flow D write (tan-cli#1696):
+which sectors it reads, what several reads say together, and the words and JSON for it. Pure.
+
+`tan.commands.flash_boot_list` reads. `tan.core.atoc_decision` has the rules."""
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from dataclasses import replace
+from typing import Any
+
+from tan.core.atoc_decision import ASK, NOT_JUDGED, NOT_READABLE, NOTHING_LOST, AtocDecision, Span
+from tan.core.atoc_region import AtocRegion
+from tan.core.atoc_table import EMPTY, OK, UNREADABLE, AtocTable, parse_atoc
+from tan.core.boot_list_report import judge, list_data
+from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
+from tan.core.setools_scratch import AtocReport, parse_atoc_report
+
+#: `bootList.state` as long as tan has not read the list. A dry run starts no J-Link at all.
+NOT_READ = "not-read"
+NOT_READ_WHY = "tan reads the boot list only right before a write, and this run did not get that far"
+#: `jlink.sessionRetries[].reason`: why a session that reads the list ran again.
+READ_FAILED = "J-Link failed while it read the boot list"
+NO_GOOD_LIST = "the first read gave no good boot list"
+RETRIES = frozenset({READ_FAILED, NO_GOOD_LIST})
+#: tan reads at most this much memory that no entry names, to see if it is blank. 1 MiB takes about
+#: 2.1 s at 4000 kHz. That is less than the write of the same bytes, and more than most M55 programs
+#: need. Above it the reason to ask stays.
+UNNAMED_LIMIT = 0x100000
+_MAP_END = "END of APP Package"
+
+
+# ── which sectors ───────────────────────────────────────────────────────────
+
+
+def sectors_in(spans: Collection[Span]) -> list[int]:
+    """The addresses of all 16 KiB sectors that these ranges touch, in order."""
+    return sorted({
+        base for low, high in spans
+        for base in range(low - low % SECTOR_BYTES, high, SECTOR_BYTES)})
+
+
+def list_sectors(region: AtocRegion) -> list[int]:
+    return sectors_in([(region.atoc_start, region.end)])
+
+
+def ranges_of(sectors: Collection[int]) -> list[tuple[int, int]]:
+    """`(address, size)`, with neighbours as one range: one J-Link command each."""
+    out: list[tuple[int, int]] = []
+    for base in sorted(sectors):
+        if out and sum(out[-1]) == base:
+            out[-1] = (out[-1][0], out[-1][1] + SECTOR_BYTES)
+        else:
+            out.append((base, SECTOR_BYTES))
+    return out
+
+
+# ── what the reads say ──────────────────────────────────────────────────────
+
+
+def decode(sectors: Mapping[int, bytes], region: AtocRegion) -> AtocTable:
+    """The list in `sectors` (`{address: data}`): all of them from the lowest one to the end of the
+    region, with nothing missing. With the damage that its checksum does not cover."""
+    base = min(sectors)
+    data = b"".join(sectors[at] for at in range(base, region.end, SECTOR_BYTES))
+    return judge(parse_atoc(data, base, region), data, base)
+
+
+def two_reads(
+    first: Mapping[int, bytes], second: AtocTable, again: Mapping[int, bytes],
+) -> AtocTable:
+    """The list after a first read that gave no good one. `second` was decoded from `again`. A good
+    second read counts: its checksum and signatures prove the content."""
+    if second.state in (OK, UNREADABLE):
+        return second
+    if not first:
+        return replace(second, reason=f"{second.reason} (tan could read it only one time)")
+    if all(again.get(at) == data for at, data in first.items()):
+        return second
+    return AtocTable(UNREADABLE, "two reads of it gave different bytes", region=second.region)
+
+
+def last_report(text: str) -> AtocReport:
+    """The last block of an `app-package-map.txt`: an install collects one for each run."""
+    blocks = text.split(_MAP_END)
+    return parse_atoc_report(blocks[-2] if len(blocks) > 1 else text)
+
+
+# ── the decision ────────────────────────────────────────────────────────────
+
+
+def not_readable(why: str) -> AtocDecision:
+    return AtocDecision(
+        ASK, f"tan cannot prove that nothing is lost: {why}.", because=NOT_READABLE)
+
+
+def without_map(decision: AtocDecision) -> AtocDecision:
+    """For a package that the manifest supplies without its `app-package-map.txt`. The rules need
+    the map as a second source for what is in the package, so nothing is proven without it."""
+    if decision.verdict != NOTHING_LOST:
+        return replace(decision, unnamed=())
+    return replace(
+        decision, verdict=ASK, because=NOT_JUDGED,
+        sentence="tan cannot prove that nothing is lost: there is no app-package-map.txt for the "
+        "boot package that the manifest supplies. Set flash_args.atoc_map to the one from its "
+        "signing.")
+
+
+def in_use(spans: Collection[Span], sectors: Mapping[int, bytes]) -> bool:
+    """A byte of `spans` in these sectors is not 0x00. A sector that is not there says nothing."""
+    return any(
+        any(sectors[base][max(low - base, 0) : max(high - base, 0)])
+        for low, high in spans for base in sectors_in([(low, high)]) if base in sectors)
+
+
+def unnamed_is_blank(decision: AtocDecision) -> AtocDecision:
+    """`decision.unnamed` was the only reason to ask, and all of it is blank."""
+    where = ", ".join(f"{hex_addr(low)}-{hex_addr(high)}" for low, high in decision.unnamed)
+    swaps = "".join(f" {new} replaces {old}." for old, new in decision.replaced)
+    return replace(
+        decision, verdict=NOTHING_LOST, because=None, unnamed=(),
+        sentence="Every program that the board's list names stays in the new one."
+        f"{swaps} This write also covers memory that the list does not name (in the sectors at "
+        f"{where}). tan read it, and it is blank.")
+
+
+# ── words and JSON ──────────────────────────────────────────────────────────
+
+
+def report(
+    table: AtocTable, region: AtocRegion | None, decision: AtocDecision | None,
+) -> dict[str, Any]:
+    """`entries[].bootList`: the shape of `data.bootList` of `tan probe boot-list`, and `decision`,
+    which is `None` as long as the list was not read."""
+    return {**list_data(table, region), "decision": decision and {
+        "verdict": decision.verdict,
+        "because": decision.because,
+        "lost": list(decision.lost),
+        "overwritten": list(decision.overwritten),
+        "replaced": [{"old": old, "new": new} for old, new in decision.replaced],
+        "notJudged": list(decision.not_judged),
+        "unnamed": [{"address": hex_addr(low), "end": hex_addr(high)}
+                    for low, high in decision.unnamed],
+        "sentence": decision.sentence,
+    }}
+
+
+def text_line(entry_id: str, block: Mapping[str, Any] | None) -> list[str]:
+    """One line for a person when the flash can cost a program, else nothing."""
+    decision = (block or {}).get("decision")
+    if not block or not decision or decision["verdict"] == NOTHING_LOST:
+        return []
+    lost, gone = decision["lost"], decision["overwritten"]
+    if lost or gone:
+        said = [
+            *([f"The new boot list does not start these programs as before: {', '.join(lost)}."]
+              if lost else []),
+            *([f"The write covers the stored program of {', '.join(gone)}, which must then be "
+               "flashed again."] if gone else [])]
+    elif decision["because"] == NOT_READABLE:
+        why = "reads as blank" if block["state"] == EMPTY else f"is not readable ({block['reason']})"
+        said = ["tan cannot tell if another program no longer starts after this flash: the boot "
+                f"list on the board {why}."]
+    else:
+        said = ["tan cannot tell if another program no longer starts after this flash. The reason "
+                "is in `bootList.decision` with `--format json`."]
+    return [f"{entry_id}: {' '.join(said)}"]
+
+
+def read_again(count: int) -> str:
+    """For `flash.session-retried`."""
+    return (
+        f"The boot list on the board could not be read well at first; tan read it again {count} "
+        f"{'time' if count == 1 else 'times'}. Nothing was written by that.")

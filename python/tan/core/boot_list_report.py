@@ -112,12 +112,14 @@ def _entry_data(entry: AtocEntry) -> dict[str, Any]:
     }
 
 
-def list_data(table: AtocTable, region: AtocRegion) -> dict[str, Any]:
-    """`data.bootList`. Every key is always there."""
+def list_data(table: AtocTable, region: AtocRegion | None) -> dict[str, Any]:
+    """`data.bootList`. Every key is always there. `region` is only `None` in `tan flash`, when the
+    metadata does not say where the list is."""
     return {
         "state": table.state,
         "reason": table.reason or None,
-        "region": {"address": hex_addr(region.atoc_start), "end": hex_addr(region.end)},
+        "region": region and {
+            "address": hex_addr(region.atoc_start), "end": hex_addr(region.end)},
         "packageAddress": None if table.package_start is None else hex_addr(table.package_start),
         "packageSize": table.package_size,
         "entries": [_entry_data(e) for e in table.entries],

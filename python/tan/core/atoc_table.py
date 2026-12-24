@@ -10,8 +10,8 @@ So the parser is strict: whatever differs from the observed layout is `unknown-f
 `damaged`, never a guess. It never raises on arbitrary bytes.
 
 This parser does NOT verify signatures. It checks the list's checksum and the SHA-256 of
-stored programs, which finds damage, not forgery. `tan.core.atoc_signature` checks the
-signatures, for `tan probe boot-list` only. Only the secure enclave checks who signed.
+stored programs, which finds damage, not forgery. `boot_list_report.judge` checks the
+signatures too. Only the secure enclave checks who signed.
 """
 from __future__ import annotations
 
