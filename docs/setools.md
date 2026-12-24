@@ -655,8 +655,19 @@ connection test of `tan doctor`.
   load is over, the message says that you can also end it with Ctrl-C.
 - **A write without its tan still runs:** the command stops with `flash.jlink-still-running`. When only a
   program that was started with J-Link is left, the message says that the write is over, names that program,
-  and says when you may end it. When tan cannot know whether that write has ended, only `tan flash` asks
-  about it; the other commands stop until a `tan flash` with this probe has the answer.
+  and says when you may end it.
+- **tan cannot know whether a J-Link has ended,** for example behind a script that does not print
+  `TAN_JLINK_STARTS=<n>`, on another PC, or in a container. `tan flash` asks about a write; the other
+  commands stop, and their message has a command with an ID: `tan probe identify --jlink-ended <ID>`. Look
+  on this PC and on the PC with the probe first. When no J-Link runs there, run that command.
+  - It counts for this one session only. An ID that fits nothing changes nothing.
+  - It never counts for a J-Link that tan can see, nor for a write while any J-Link runs on this PC.
+  - The interrupted flash stays open: its saved data is kept, and the next `tan flash` still compares it
+    with the board.
+  - On Windows and macOS, tan can also stop because of a J-Link that perhaps belongs to an earlier session
+    that only read. If you know that it is another one, the same option ends the wait of up to 16 minutes.
+  - `data.jlinkEnded` in the JSON output has `cleared` (`id`, `kind` `write` or `session`, `folder`,
+    `probeSerial`, `usbPath`) and `notFound`.
 - **Which probe:** probes with other serial numbers do not stop each other. With the same serial number,
   tan needs the USB port of both. On Windows and macOS tan does not see the USB devices, so give
   `--probe-serial` to both commands. Without it tan stops, because it cannot know which probe it would get.
@@ -2194,3 +2205,4 @@ command again."
 V9.88 and later print after `exec`. A line it needs and does not find counts as "not proven",
 never as a success. tan refuses no J-Link version; when J-Link crashes and its version is known
 to be bad, the message says what to install (V9.74 crashes now and then when it opens the probe).
+`tan doctor` warns about such a version before that happens.

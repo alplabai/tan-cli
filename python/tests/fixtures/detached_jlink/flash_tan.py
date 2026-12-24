@@ -81,7 +81,8 @@ SERIAL = ["--probe-serial", "000999000001"] if (root / "usb").exists() else []
 JSON = ["--format", "json"] if "json" in how else []
 if what in ("probe", "reset"):
     args = ["probe", "identify"] if what == "probe" else ["reset"]
-    sys.argv = ["tan", *args, "--jlink", jlink, *SERIAL, *JSON]
+    more = os.environ.get("TAN_TEST_ARGS", "").split()
+    sys.argv = ["tan", *args, "--jlink", jlink, *SERIAL, *more, *JSON]
 else:
     sys.argv = [
         "tan", "flash", ".", "--sdk-root", str(root / "sdk"), "--confirm", "--jlink", jlink, *args,
