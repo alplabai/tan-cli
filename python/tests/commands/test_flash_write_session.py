@@ -104,11 +104,21 @@ def test_only_an_end_that_the_output_shows_needs_a_pause(tmp_path, monkeypatch, 
     assert guard.calls == ["note", "forget"]
 
 
+def test_the_end_of_the_write_is_noted_before_the_pause(tmp_path, monkeypatch, slept):
+    clock = [100.0]
+    monkeypatch.setattr(flash_cmd, "_now", lambda: clock[0])
+    monkeypatch.setattr(flash_detached.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    _result(monkeypatch, by_output=True)
+    outcome = flash_detached.execute(PLAN, _Guard(tmp_path), None)
+    assert clock == [102.0] and outcome.ended_at == 100.0
+
+
 def test_without_a_proven_end_the_folder_stays_and_the_reason_is_said(
         tmp_path, monkeypatch, slept, capsys):
     _result(monkeypatch, End.UNPROVEN, look_error="PermissionError: no")
     guard = _Guard(tmp_path)
     outcome = flash_detached.execute(PLAN, guard, None)
+    assert outcome.ended_at is None
     assert outcome.ended is False and guard.calls == ["note"] and len(guard.folders) == 1
     assert "tan could not check whether J-Link has ended (PermissionError: no)" in (
         capsys.readouterr().err)
