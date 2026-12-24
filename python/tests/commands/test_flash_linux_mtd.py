@@ -25,6 +25,7 @@ import pytest
 
 from tan.commands import flash_linux_mtd as fm
 from tan.commands import flash_stopped
+from tan.core.flow_d_messages import State, Write
 from tan.core import flash_linux_mtd as core
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -445,7 +446,7 @@ def test_the_image_is_snapshotted_once_so_later_edits_cannot_drift(tmp_path, mon
         sku="E1M-V2N101", dry_run=False, force_confirm=True,
     )
     seen = {}
-    monkeypatch.setattr(flash_stopped, "_written", False)
+    monkeypatch.setattr(flash_stopped, "_write", Write(State.NOTHING))
     rc, _, _ = fm.run_linux_mtd_entry(
         SimpleNamespace(id="cm33"), ctx, artefact_path=str(img),
         flash_args={"host": "h1", "flash_partition": "mtd1", "partition_name": "fip"},
@@ -453,7 +454,7 @@ def test_the_image_is_snapshotted_once_so_later_edits_cannot_drift(tmp_path, mon
         lines=[], report=seen,
     )
     assert rc == 0, seen
-    assert flash_stopped._written is None  # Ctrl-C does not say "nothing was written"
+    assert flash_stopped._write is None  # Ctrl-C does not say "nothing was written"
     assert (tmp_path / "fake" / "remote.bin").read_bytes() == IMAGE
     assert seen["linuxMtd"]["digest"]["match"] is True
     assert seen["linuxMtd"]["sha256"] == hashlib.sha256(IMAGE).hexdigest()

@@ -54,10 +54,15 @@ from tan.commands import jlink_process as jp
 from tan.commands import jlink_token, system_identity
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import crashed, no_sign_of_the_target
-from tan.core.jlink_ending import session_end
+from tan.core.flow_d_messages import HANGS_AFTER_MIN, end_a_hanging_one
+from tan.core.jlink_ending import counted, session_end
 
 #: After this many seconds tan says once that it still waits.
 NOTE_AFTER_S = js.HANG_LIMIT_S
+#: And when nothing new came for so long, it says once what the user can do.
+SILENT_S = HANGS_AFTER_MIN * 60.0
+#: J-Link Commander itself ends with one of these.
+_JLINK_CODES = (0, 1)
 #: Short steps: on Windows a longer wait would hide a Ctrl-C.
 _STEP_S = 0.1
 #: How often tan looks for the programs of J-Link while the first one runs.
@@ -274,6 +279,14 @@ def program(folder: str | os.PathLike[str]) -> str | None:
     return name if isinstance(name, str) and name.isprintable() else None
 
 
+def left_by(folder: str | os.PathLike[str]) -> tuple[list[str], str, bool]:
+    """For a message about a session that still runs: its programs (Linux), the file with its
+    output, and whether J-Link's last line is there."""
+    folder = Path(folder)
+    looks = _Looks(folder, str(_read(folder / "session.json").get("runId") or ""))
+    return pt.named(looks.marked() or ()), str(folder / "stdout.log"), looks.last_line()
+
+
 def _never_started(folder: Path) -> bool:
     try:
         os.stat(folder / "started")
@@ -327,11 +340,20 @@ class _Looks:
         return Runs.NO
 
     def proves_the_end(self, returncode: int | None) -> bool:
-        # A crash code can be the wrapper's own. Then, and without a code, only J-Link's last line
-        # is a proof, as with the code 0.
+        """`returncode` of a wrapper. J-Link's last line is a proof only when the wrapper saw it end:
+        it counted its starts, or it ended with a code of J-Link itself. A broken connection (255),
+        a signal, or no code at all is not that. Any code will do when J-Link never ran."""
+        out, err = _text(self.folder, "stdout.log"), _text(self.folder, "stderr.log")
+        knows = counted(f"{out}\n{err}")
         code = 0 if returncode is None or crashed(returncode) else returncode
+        end = self.safely(None, session_end, out, err, code)
+        return end is not None and end.ended and (
+            knows or returncode in _JLINK_CODES or not end.started)
+
+    def last_line(self) -> bool:
+        """J-Link's output is complete, so the write is over."""
         end = self.safely(None, session_end, _text(self.folder, "stdout.log"),
-                          _text(self.folder, "stderr.log"), code)
+                          _text(self.folder, "stderr.log"), 0)
         return end is not None and end.ended
 
 
@@ -458,6 +480,7 @@ class Running:
 
     def _wait(self, got: list[int], show: Callable[[], None]) -> WriteResult:
         end = time.monotonic() + NOTE_AFTER_S
+        size, grew = self._size(), time.monotonic()
         told: set[str] = set()
 
         def tell(what: str, text: str) -> None:
@@ -465,6 +488,9 @@ class Running:
                 told.add(what)
                 _say(text)
 
+        if not self.survives:
+            tell("tied", "Windows may end J-Link together with tan here, and that would stop the "
+                 "write half way. Do not close this window and do not end tan until the write is over.")
         doubt = held = None  # since when tan cannot tell, and since when only the file is held
         while (runs := self.runs()) is not Runs.NO:
             show()
@@ -475,8 +501,10 @@ class Running:
             ctrl_c = got.count(signal.SIGINT)
             if ctrl_c:
                 tell("ctrl-c", "J-Link goes on: stopping a write half way can leave the board "
-                     "unable to start. tan waits for it. Press Ctrl-C again to end only tan.")
-            if ctrl_c > 1:
+                     "unable to start. tan waits for it. " + (
+                         "Press Ctrl-C again to end only tan." if self.survives else
+                         "tan cannot end alone here, so another Ctrl-C does nothing."))
+            if ctrl_c > 1 and self.survives:
                 tell("leaving", f"tan ends, J-Link goes on (started as PID {self.proc.pid}). Keep "
                      "the board and the probe powered and connected until it has ended. Its "
                      f"output: {self.folder / 'stdout.log'}")
@@ -486,12 +514,17 @@ class Running:
                      "stopping a write half way can leave the board unable to start.")
             if now >= end:
                 tell("long", self._long())
+            if (new := self._size()) != size:
+                size, grew = new, now
+            if now - grew >= SILENT_S and "held" not in told:
+                tell("silent", self._silent())
             if "held" not in told:
                 held = held or now if runs is Runs.YES and self._only_held() else None
                 if held is not None and now - held >= _DOUBT_S:
                     tell("held", "J-Link itself has ended, but a program that was started "
                          f"with it still runs{self._who()} or has {self.folder / 'stdout.log'} "
-                         "open. tan waits until that is over.")
+                         "open. tan waits until that is over. The write is over, so you may "
+                         "end that program.")
             time.sleep(_STEP_S)
         self._note("ended.json", {"returncode": self.proc.poll()})
         return self._result(End.ENDED, got)
@@ -501,8 +534,22 @@ class Running:
         return code is not None and (self._direct or self._looks.proves_the_end(code))
 
     def _who(self) -> str:
-        pids = self._looks.marked()
-        return f" (PID {', '.join(map(str, pids))})" if pids else ""
+        names = pt.named(self._looks.marked() or ())
+        return f" ({', '.join(names)})" if names else ""
+
+    def _size(self) -> int:
+        """How much output there is."""
+        total = 0
+        for name in ("stdout.log", "stderr.log"):
+            with contextlib.suppress(OSError):
+                total += os.stat(self.folder / name).st_size
+        return total
+
+    def _silent(self) -> str:
+        leave = " Press Ctrl-C two times to end only tan first." if self.survives else ""
+        return (
+            f"{end_a_hanging_one(self._who() or f' (started as PID {self.proc.pid})')}{leave} "
+            f"Its output: {self.folder / 'stdout.log'}")
 
     def _long(self) -> str:
         where = f"Its output: {self.folder / 'stdout.log'}"

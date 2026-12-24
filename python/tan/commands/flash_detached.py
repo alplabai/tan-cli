@@ -23,16 +23,18 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_stopped
+from tan.commands import flash_stopped, jlink_notes
 from tan.commands import jlink_detached as jd
 from tan.core import flow_d_messages as messages
-from tan.core import interrupt_note
 from tan.core.flash_backup import StoreError
 from tan.core.flash_plan import FlashPlan
+from tan.core.jlink_crash import crashed
 
 #: After an end that only J-Link's last line shows, J-Link may still be closing the probe.
 CLOSING_S = 2.0
 _FOLDER = "jlink-sessions"
+#: No tan needs this long between the last change in a session folder and its use of it.
+MIN_AGE_S = 3600.0
 
 
 @dataclass
@@ -51,6 +53,8 @@ def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
     ctx, exe, guard = sectors.ctx, sectors.jlink_exe, sectors.probe
     if exe is None:
         return _not_started(ctx, fc._NO_TRUSTED_JLINK)
+    if not jlink_notes.rest(guard):
+        return _not_started(ctx, messages.probe_not_stable())
     if guard is not None:
         refusal = fc._probe_guard_refusal(guard, exe, None, ctx.workspace)
         if refusal is not None:
@@ -68,9 +72,9 @@ def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
         ticket.close()
         _remove(ticket.folder)
         return _not_started(ctx, f"could not note the session in the flash backup: {err}")
-    flash_stopped.write_starts()
+    flash_stopped.write_starts(folder, str(ticket.folder / "stdout.log"))
     result = jd.run_write(ticket, exe, None if ctx.capture else Follow(ticket.folder).show)
-    return _finished(result, sectors, folder)
+    return _finished(result, sectors)
 
 
 def _options(argv: Sequence[str]) -> list[str]:
@@ -84,8 +88,9 @@ def _not_started(ctx: Any, why: str) -> WriteOutcome:
     return WriteOutcome(success=False, stderr=why, captured=ctx.capture, started=False)
 
 
-def _finished(result: jd.WriteResult, sectors: Any, folder: str | None) -> WriteOutcome:
+def _finished(result: jd.WriteResult, sectors: Any) -> WriteOutcome:
     ctx, entry_id = sectors.ctx, sectors.entry_id
+    flash_stopped.write_session(result.end, result.pid)
     told = next((n for n in result.signals if n != signal.SIGINT), None)
     sectors.report.setdefault("jlink", {})["session"] = {
         "folder": str(result.folder), "pid": result.pid, "end": str(result.end),
@@ -95,9 +100,7 @@ def _finished(result: jd.WriteResult, sectors: Any, folder: str | None) -> Write
     if signal.SIGINT in result.signals:
         ctx.ctrl_c_in.append(entry_id)
     if result.end is jd.End.STILL_RUNNING:
-        note = messages.write_interrupted(folder, result.pid, str(result.folder / "stdout.log"))
-        interrupt_note.leave(note)
-        _say(note)
+        flash_stopped.leave_note()
         raise KeyboardInterrupt
     if told is not None:
         ctx.stopped_by.append((entry_id, messages.STOP_SIGNAL))
@@ -105,6 +108,8 @@ def _finished(result: jd.WriteResult, sectors: Any, folder: str | None) -> Write
         if result.look_error:
             _say(messages.look_failed(result.look_error))
     else:
+        if result.end is jd.End.ENDED and crashed(result.returncode):
+            jlink_notes.left_early(sectors.probe)  # the next session waits for the probe
         if result.by_output and told is None:
             time.sleep(CLOSING_S)
         # Only now: when tan is stopped before this, the folder still shows that J-Link has ended.
@@ -125,12 +130,15 @@ def _remove(folder: str | Path) -> None:
 
 
 def delete_ended(store: Path, named: Iterable[str | None]) -> None:
-    """Delete the session folders whose J-Link has provably ended, which a stopped tan left. Not
-    the folders in `named`: a record still needs them."""
+    """Delete the session folders that a stopped tan left: J-Link has provably ended, or never
+    started. Not the folders in `named`: a record still needs them. And not a young one: another
+    tan, with another probe, may be about to name it or to read it."""
     keep = {Path(name) for name in named if name}
     with contextlib.suppress(OSError):
         for folder in (store.parent / _FOLDER).glob("jlink-*"):
-            if folder not in keep and (folder / "ended.json").is_file():
+            if (folder not in keep and time.time() - folder.stat().st_mtime > MIN_AGE_S
+                    and (jd.session_runs(folder) is jd.Runs.NO
+                         or not (folder / "started").exists())):
                 _remove(folder)
 
 
@@ -155,7 +163,16 @@ class Follow:
                     data = fh.read()
                 at[0] += len(data)
                 if text := decoder.decode(data).replace("\r\n", "\n"):
-                    print(text, end="", file=sys.stderr, flush=True)
+                    _print(text)
+
+
+def _print(text: str) -> None:
+    """A Windows console may not know every character. Then `?` stands for it."""
+    try:
+        print(text, end="", file=sys.stderr, flush=True)
+    except UnicodeEncodeError:
+        known = sys.stderr.encoding or "ascii"
+        print(text.encode(known, "replace").decode(known), end="", file=sys.stderr, flush=True)
 
 
 def _say(text: str) -> None:

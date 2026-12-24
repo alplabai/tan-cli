@@ -4,16 +4,22 @@ ends the run and says what the board may hold. After SIGTERM and SIGHUP nothing 
 (tan-cli#1731). `test_flash_detached.py` does the same with real processes."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
 import signal
+from types import SimpleNamespace
 
 import pytest
 
 from tan.cli import _INTERRUPTED_MESSAGE, _interrupted_envelope
-from tan.commands import flash_stopped
+from tan.commands import flash_detached, flash_stopped
+from tan.commands import flash_write_guard as write_guard
+from tan.commands.jlink_detached import End
+from tan.core import flow_d_messages as messages
 from tan.core import interrupt_note
+from tan.core.flow_d_messages import State
 from tests.commands import test_flash_atoc_guard as atoc_guard
 from tests.commands import test_flash_raw as raw
 from tests.commands.test_flash_sector_guard import JLink, _flash, _records
@@ -214,7 +220,7 @@ NOT_CHECKED = "tan was stopped after the write, but before all checks were done"
 
 
 @pytest.mark.parametrize("begin, options, said", [
-    (None, {}, NOTHING), (flash_stopped.write_starts, {}, NOT_CHECKED),
+    (None, {}, NOTHING), (flash_stopped.write_starts, {}, HOLDS),
     # Another way to flash, or none at all: tan does not know, or there is nothing to say.
     (flash_stopped.cannot_tell, {}, None), (None, {"ram": True}, None),
     (None, {"dry_run": True}, None)])
@@ -222,7 +228,6 @@ def test_what_tan_says_outside_the_write_session(capsys, begin, options, said):
     def whole_run(**_options):
         if begin:
             begin()
-            flash_stopped.write_starts() if begin is flash_stopped.cannot_tell else None
         raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
@@ -230,6 +235,101 @@ def test_what_tan_says_outside_the_write_session(capsys, begin, options, said):
     err, message = capsys.readouterr().err, _envelope()
     assert err.startswith(said) and said in message if said else (
         err == "" and message == _INTERRUPTED_MESSAGE)
+
+
+class _Judged:
+    """A write that J-Link calls good or not, and what the verdict of tan is."""
+
+    def __init__(self, success, problem=None, written="unknown"):
+        self.success, self.problem, self.facts = success, problem, {"written": written}
+
+
+UNKNOWN = "tan was stopped, but the write is not known to be good, so the board may hold"
+#: `(what happened after the start of J-Link, what tan says about it)`, from the start on.
+STEPS = [
+    ([], HOLDS),
+    ([End.UNPROVEN], HOLDS), ([End.STILL_RUNNING], HOLDS),
+    ([End.UNPROVEN, _Judged(True)], HOLDS),  # its output counts for nothing
+    ([End.NOT_STARTED], NOTHING),
+    ([End.ENDED], UNKNOWN), ([End.ENDED, _Judged(False)], UNKNOWN),
+    ([End.ENDED, _Judged(True, "the halt is not proven")], UNKNOWN),
+    ([End.ENDED, _Judged(False, written="nothing")], NOTHING),
+    ([End.ENDED, _Judged(True)], NOT_CHECKED),
+    ([End.ENDED, _Judged(False), "read"], NOT_CHECKED),
+    ([End.ENDED, _Judged(True), "differs"], UNKNOWN)]
+
+
+@pytest.mark.parametrize("steps, said", STEPS)
+def test_a_late_signal_says_all_that_can_be_wrong(capsys, steps, said):
+    def whole_run():
+        flash_stopped.write_starts("/old", "/log")
+        for step in steps:
+            if step == "read":
+                flash_stopped.write_is_there()
+            elif step == "differs":
+                write_guard.doubt("flash.readback-mismatch", {}, SimpleNamespace(stopped_by=[]), "e")
+            elif isinstance(step, End):
+                flash_stopped.write_session(step, 77)
+            else:
+                flash_stopped.judged(step, step)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        flash_stopped.run(whole_run)
+    err = capsys.readouterr().err.rstrip("\n")
+    assert err.startswith(said) and _envelope().endswith(f": {err}")
+    danger = said in (HOLDS, UNKNOWN)
+    assert ("The data from before this flash is in /old." in err) is danger
+    assert ("Keep the board switched on" in err) is danger
+    assert ("/log" in err) is (said == HOLDS)
+    assert ("PID 77" in err) is (said == HOLDS and bool(steps))
+
+
+def test_a_second_entry_that_did_not_start_changes_nothing():
+    flash_stopped.write_starts()
+    flash_stopped.write_session(End.ENDED, 1)
+    flash_stopped.judged(_Judged(True), _Judged(True))
+    flash_stopped.write_starts()
+    flash_stopped.write_session(End.NOT_STARTED, None)
+    assert flash_stopped._write.state is State.WRITTEN
+
+
+@pytest.mark.parametrize("state, has, has_not", [
+    (State.MAY_WRITE, "it cannot tell whether J-Link has ended", "It waited until"),
+    (State.NOT_GOOD, "It waited until J-Link had ended", "cannot tell"),
+    (State.WRITTEN, "It waited until J-Link had ended", "Keep the board"),
+    (State.NOTHING, "Nothing was written", "It waited until")])
+def test_the_text_after_sigterm_follows_the_end_of_the_session(state, has, has_not):
+    text = messages.told_to_end("SIGTERM", messages.Write(state, "/old", 7, "/log"))
+    assert has in text and has_not not in text
+    danger = state in (State.MAY_WRITE, State.NOT_GOOD)
+    assert ("Keep the board switched on" in text and "/old" in text) is danger
+
+
+def test_a_signal_and_an_end_that_nobody_can_prove(tmp_path, monkeypatch):
+    """The whole command: what the user reads must not say that J-Link has ended."""
+    JLink(monkeypatch, before=_press(1, number=signal.SIGTERM))
+    real = flash_detached.jd.run_write
+    monkeypatch.setattr(flash_detached.jd, "run_write", lambda *a: dataclasses.replace(
+        real(*a), end=End.UNPROVEN))
+    issues = _flash(tmp_path, monkeypatch)[2]
+    (text,) = [i.message for i in issues if i.code == "cli.interrupted"]
+    (record,) = _records()
+    assert "cannot tell whether J-Link has ended" in text and str(record.path) in text
+    assert "It waited until J-Link had ended" not in text
+
+
+@pytest.mark.parametrize("when", ["now-8057C000"])
+def test_ctrl_c_while_tan_reads_the_board_after_a_failed_write(
+        tmp_path, monkeypatch, capsys, when):
+    before = _press(1, when)
+    JLink(monkeypatch, before=lambda n, s, b: "loadbin" not in s and before(n, s, b),
+          stop_at=lambda line: line.startswith("RSetType"))
+    with pytest.raises(KeyboardInterrupt):
+        flash_stopped.run(lambda: _flash(tmp_path, monkeypatch))
+    (record,) = _records()
+    err = capsys.readouterr().err
+    assert UNKNOWN in err and f"The data from before this flash is in {record.path}." in err
 
 
 def test_a_note_of_the_write_session_is_not_replaced(capsys):

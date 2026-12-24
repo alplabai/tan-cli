@@ -91,7 +91,8 @@ class Record:
     `wrapper`: J-Link ran behind another program, so it can run on another PC (`None`: not known).
     `changed`: `(address, data)` of the other data that a failed write left beside the images.
     `session`: the folder of the J-Link session that writes (`tan.commands.jlink_detached`), until
-    that J-Link has provably ended."""
+    that J-Link has provably ended. `write_ended`: it has. The mark can stay for the sessions after it,
+    which only read (`tan.commands.jlink_notes`)."""
 
     path: Path
     entry: str
@@ -107,6 +108,7 @@ class Record:
     wrapper: bool | None = None
     changed: tuple[tuple[int, bytes], ...] = ()
     session: str | None = None
+    write_ended: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,10 +178,11 @@ def save_record(
     probe_serial: str | None = None,
     usb_path: str | None = None,
     wrapper: bool | None = None,
+    jlink_may_run: bool = True,
     now: datetime | None = None,
 ) -> Record:
-    """Save the `old` edge sectors (by base address) of a write as an `open` record with the mark
-    "J-Link may still run". They are what is written around the images, so they have the data of an
+    """Save the `old` edge sectors (by base address) of a write as an `open` record, with the mark
+    "J-Link may still run" when `jlink_may_run`. They are what is written around the images, so they have the data of an
     earlier record that this write puts back. When this returns, the record is on disk."""
     sectors = _planned_sectors(images, old)
     prepare_store(store, len(sectors) * SECTOR_BYTES)
@@ -188,7 +191,7 @@ def save_record(
         entry=entry,
         created=(now or datetime.now(UTC)).astimezone(UTC).strftime("%Y%m%dT%H%M%S.%fZ"),
         state=OPEN,
-        jlink_may_run=True,
+        jlink_may_run=jlink_may_run,
         chip_id=chip_id,
         probe_serial=probe_serial,
         usb_path=usb_path,
@@ -264,12 +267,16 @@ def set_jlink_may_run(record: Record, may_run: bool) -> Record:
     """Set or clear the mark "J-Link may still run". Clear it only when the end of the J-Link
     process is proven."""
     return _change(
-        record, jlink_may_run=may_run, session=record.session if may_run else None)
+        record, jlink_may_run=may_run, session=record.session if may_run else None,
+        write_ended=record.write_ended and may_run)
 
 
 def set_session(record: Record, folder: str | None) -> Record:
-    """Name the session folder before J-Link starts, and forget it when that J-Link has ended."""
-    return _change(record, session=folder)
+    """Name the session folder and set the mark, in one step, before J-Link starts. `None`: that
+    J-Link has ended."""
+    if folder is None:
+        return _change(record, session=None, write_ended=True)
+    return _change(record, session=folder, jlink_may_run=True, write_ended=False)
 
 
 def set_write_good(record: Record, good: bool) -> Record:
@@ -432,6 +439,7 @@ def _parse(path: Path, raw: Any) -> Record:
             (_address(c), bytes.fromhex(_typed(c, "data", str)))
             for c in _typed(raw, "changed", list)),
         session=_typed(raw, "session", str) if "session" in raw else None,
+        write_ended=_typed(raw, "writeEnded", bool) if "writeEnded" in raw else False,
     )
 
 
@@ -506,6 +514,7 @@ def _manifest_bytes(record: Record) -> bytes:
         "changed": [
             {"address": hex_addr(a), "data": data.hex()} for a, data in record.changed],
         **({"session": record.session} if record.session is not None else {}),
+        **({"writeEnded": True} if record.write_ended else {}),
     }
     manifest[_CHECKSUM] = _manifest_sha256(manifest)
     return (json.dumps(manifest, indent=2) + "\n").encode("ascii")

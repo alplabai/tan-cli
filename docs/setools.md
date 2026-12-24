@@ -318,12 +318,13 @@ variable itself names stays as it is.
   of its old data; see "[Old data after an interrupted flash](#old-data-after-an-interrupted-flash)".
 - **J-Link may still run:** if tan was stopped during a write, its J-Link goes on (see "[When tan is
   stopped during a write](#when-tan-is-stopped-during-a-write)"). Until it has ended, the next flash
-  with that probe stops with `flash.jlink-still-running`, and no option changes that. tan knows the
-  end when the J-Link program itself has ended, or when J-Link has printed its last line. If tan
-  started a script instead of J-Link, for example one that uses the probe of another PC, and that
-  last line is missing, tan cannot know: it then asks you, but only when it sees no J-Link on this
-  PC. It also asks when it cannot list the programs of the PC, or when that flash ran in another
-  container.
+  with that probe stops with `flash.jlink-still-running`, and no option changes that. The folder of
+  that write session (`jlink.session.folder`) decides this, not other J-Link programs on the PC. tan
+  knows the end when the J-Link program itself has ended. If tan started a script instead of J-Link,
+  for example one that uses the probe of another PC, J-Link's last line is the proof, but only when
+  the script ended with 0 or 1 or printed `TAN_JLINK_STARTS=<n>` (see below). Without that proof tan
+  asks you, but only when it sees no J-Link on this PC. It also asks when it cannot list the
+  programs of the PC, or when that flash ran in another container.
 - **An interrupted flash without a probe serial number** can be of any probe. Its folder keeps the
   mark that J-Link may still run until a later flash finds no J-Link on the PC, so every later
   flash, also of another board, is refused while any J-Link runs on that PC. Its data is never put
@@ -457,7 +458,9 @@ written ranges in a new J-Link session that writes nothing.
   runs, for example on another PC when an ssh connection is lost. For the write, tan also looks at
   the program itself and at everything it started: when that is SEGGER's own J-Link, its end is the
   end of the write. Otherwise, only `Script processing completed.` as the last line, or
-  the exit status of a crash, shows that it has ended. A wrapper can print
+  the exit status of a crash, shows that it has ended. Behind a script, that is still no proof for the
+  write when the script ended with another code than 0 or 1, for example 255 after a lost ssh
+  connection, or when tan was killed and nobody saw the code. So a script should print
   `TAN_JLINK_STARTS=<n>` on stderr, the number of its J-Link starts; tan then also needs `n` ended
   sessions in the output. A write must run one time: with `n` above 1 its result is `unknown`. tan
   asks the wrapper for that with `JLINK_RUN_MAX_ATTEMPTS=1`. The chip ID check, the halt check, the write, the read-back and the boot
@@ -469,9 +472,8 @@ written ranges in a new J-Link session that writes nothing.
   tan read other data after a good write), or when the core was not proven to halt: the
   next entry would reset the same board. The remaining entries get `status: "skipped"` and
   `flash.entry-failed`, and the exit code is not 0. If only a check after a good write did not
-  finish, that entry stays `ok`, and only the entries that were not started need a flash. The run
-  goes on when the new session after a good write could not read the board: a sleeping program can
-  cause that.
+  finish, or could not read the board, that entry stays `ok`, and only the entries that were not
+  started need a flash. A sleeping program can cause that.
 
 If bytes beside the images have other values after a failed write (`failedWrite.beside.changed`),
 tan warns with `flash.neighbour-changed`, names the folder with the old data and leaves it `open`.
@@ -511,11 +513,11 @@ error.
 A write that stops half way can leave a board that does not start any more. So tan never stops a
 J-Link that writes, and never starts a write a second time. J-Link runs apart from tan and its
 terminal, and goes on when tan ends. This is for Flow D and `tan flash --raw`; the sessions before
-and after the write only read, and end together with tan.
+and after the write only read.
 
 | What happens during the write | What tan does |
 |---|---|
-| nothing, but it takes long | tan waits as long as J-Link needs. After 75 s it says one time that J-Link is still at work, or that J-Link has not reached the board yet. |
+| nothing, but it takes long | tan waits as long as J-Link needs. After 75 s it says one time that J-Link is still at work, or that J-Link has not reached the board yet. When nothing new comes for 10 minutes, tan says how to end a J-Link that hangs. |
 | Ctrl-C | tan says that J-Link goes on, waits for it, checks the board, and starts no further entry. |
 | Ctrl-C again | Only tan ends. It names J-Link's process number and the file with its output. J-Link goes on. |
 | SIGTERM, or SIGHUP (a closed terminal or a lost ssh connection) | tan waits until J-Link has ended. It starts no check and no further entry, and then ends as failed: `data.interrupted` has the name of the signal, the issue is `cli.interrupted`, and in text mode the exit status is 143 or 129. |
@@ -524,10 +526,30 @@ and after the write only read, and end together with tan.
 When tan ended before J-Link, keep the board and the probe connected and switched on. The next
 `tan flash` with this probe stops with `flash.jlink-still-running` until J-Link has ended. Then it
 checks the board as after every interrupted flash, and `jlink.earlierWrites` names the transcript of
-the write that no tan waited for.
+the write that no tan waited for. If only a program that J-Link started still runs, the message says
+so and names it: the write is over then, and you may end that program.
 
-A signal before the write ends tan at once. tan then says that it wrote nothing. The program on the
-board may stand still after that, so run the same command again.
+**A J-Link that hangs** is never ended by tan. When its output does not change for 10 minutes, you can
+only end it yourself. The board may hold an incomplete program after that: keep it switched on and run
+the same command again at once.
+
+A signal before or after the write session ends tan at once. tan then says what it knows: that it wrote
+nothing, that the write was good but not all checks were done, or that the board may hold an
+incomplete program, with the folder of the old data. The program on the board may stand still after
+that, so run the same command again.
+
+**After a J-Link that was stopped or crashed**, the probe can restart: it leaves USB about 3 s later, for
+1 to 2 s. This also happens to sessions that only read, for example at Ctrl-C. So tan notes such an
+end in `~/.local/state/tan/jlink-notes/` (Windows: `%LOCALAPPDATA%\tan\jlink-notes\`), and before its
+next session it waits until the probe has stayed on USB for 3 s, at most 10 s. Where tan cannot see the
+USB devices, it waits 6 s. A note older than 3 minutes does not count. When the probe does not come
+back, nothing is written.
+
+**A J-Link that only reads** goes on when tan is killed. On Linux the next `tan flash` finds it, waits
+up to 10 s for its end, and then stops with `flash.jlink-still-running` and names it; you may end it. On
+macOS and Windows tan cannot tell it from other J-Link programs, so there any J-Link on the PC counts.
+Behind a script it can run on another PC, where tan sees nothing. tan goes on then: that J-Link writes
+nothing, and nothing on this PC could ever show its end, so a refusal would last for ever.
 
 **tan cannot protect a write against these.** Let a write end before you do one of them:
 
@@ -536,7 +558,8 @@ board may stand still after that, so run the same command again.
   the job.
 - A logout on a Linux PC with `KillUserProcesses=yes` in `logind.conf`.
 - On Windows, a program that runs tan in a job which ends all its programs and lets none leave it.
-  `jlink.session.survivesParent` is `false` then.
+  `jlink.session.survivesParent` is `false` then, tan warns when the write starts, and a second Ctrl-C
+  does not end tan.
 - Power: the board, the probe, its USB cable or the PC is switched off, restarts or sleeps.
 - A second program that uses the probe, or somebody who stops J-Link itself.
 
@@ -545,7 +568,8 @@ The files of the write are in `~/.local/state/tan/jlink-sessions/` (Windows:
 J-Link has ended for certain. `jlink.session` in the JSON output has `folder`, `pid`, `end`
 (`ended`, `not-started`, `unproven`), `survivesParent`, and if there is one the `signal` and the
 first error of tan when it looked at J-Link (`lookError`). If a session after the write finds the
-probe in use, tan warns with `flash.probe-busy`: J-Link may still be closing.
+probe in use, tan warns with `flash.probe-busy`: J-Link may still be closing. J-Link reads copies of
+the files that you flash, also with `--raw`, so you can build again while it still writes.
 
 ### Interrupted runs and Windows
 

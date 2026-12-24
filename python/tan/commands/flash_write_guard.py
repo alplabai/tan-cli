@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
+from tan.commands import flash_stopped
 from tan.commands import flash_read_session as read_session
 from tan.core import flow_d_messages as messages
 from tan.core.dhcsr import HALT_LINES
@@ -88,7 +89,8 @@ def check_id(
 
     script, _expected = fc.flow_d_preflight_script(inputs, fc.FLOW_D_METHOD) or ("", "")
     outcome = read_session.once_more(
-        check, read_session.CHIP_ID, script, ctx, entry_id, report.setdefault("jlink", {}))
+        check, read_session.CHIP_ID, script, ctx, entry_id, report.setdefault("jlink", {}),
+        guard)
     refusal = refusals[-1]
     if outcome is None:  # not armed, or refused before J-Link started
         return refusal
@@ -213,10 +215,12 @@ def _whole_sector(path: str) -> bool:
 
 
 def judge_write(plan: FlashPlan, outcome: Any) -> Verdict:
-    return judge(
+    verdict = judge(
         plan.jlink_script or "", outcome.stdout, outcome.stderr, outcome.success,
         returncode=outcome.returncode, started=outcome.started, timed_out=outcome.timed_out,
         ended=getattr(outcome, "ended", None))
+    flash_stopped.judged(outcome, verdict)
+    return verdict
 
 
 def _explain_unread(
@@ -269,6 +273,7 @@ def explain_failure(
     }
     block["failedWrite"] = failed
     if failure is None:
+        flash_stopped.write_is_there()
         return _explain_match(words, verdict, ctx, entry_id, bool(readback.get("beside")))
     may_run = bool(ctx.stopped_by)
     ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))
@@ -283,12 +288,16 @@ def explain_failure(
 
 def doubt(code: str, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
     """A check after a write that J-Link calls good failed with `code`. If it read other data, also
-    without a proven halt, the write is not proven to be good and no further entry starts."""
+    without a proven halt, the write is not proven to be good. No further entry starts, also when
+    the board could not be read."""
     halted = (block.get("freshReadback") or block).get("haltedRead", {})
     if code == "flash.readback-mismatch" or halted.get("unconfirmed"):
         ctx.stopped_by.insert(0, (entry_id, messages.STOP_NO_HALT if halted.get("haltFailed") else (
             messages.STOP_INCOMPLETE)))
         block.update(NOT_VERIFIED)
+        flash_stopped.board_differs()
+    elif not ctx.stopped_by:
+        ctx.stopped_by.append((entry_id, messages.STOP_UNREAD))
 
 
 def _explain_match(

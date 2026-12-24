@@ -20,6 +20,7 @@ from tan.commands import (
     flash_cmd, flash_detached, flash_raw, flash_sector_guard, jlink_running,
 )
 from tan.commands import jlink_detached as jd
+from tan.commands import jlink_notes, jlink_runner
 from tan.core import jlink_session as js
 from tan.core.block_busy import HostFs
 from tan.core.flash_plan import FlashPlan
@@ -133,6 +134,9 @@ def _own_temp_folder_and_mram_window(request, monkeypatch, tmp_path_factory):
     folder.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(folder))
     monkeypatch.setattr(flash_raw, "_mram_window", lambda _ctx: (0x80000000, 0x580000))
+    # tan-cli#1731: no real wait for a probe that restarts or a J-Link that still reads.
+    monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
+    monkeypatch.setattr(jlink_notes, "_sleep", lambda _s: None)
 
 
 @pytest.fixture(autouse=True)

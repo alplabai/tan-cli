@@ -171,10 +171,25 @@ def test_an_id_that_was_never_read_is_no_wrong_board(tmp_path, monkeypatch, text
 def test_a_wrong_board_after_a_good_write_speaks_of_its_own_entry(tmp_path, monkeypatch):
     _two_slices(monkeypatch)
     ids = [_O(success=True, stdout=text + DONE, returncode=0) for text in (DP, OTHER)]
-    seen, out = _sessions(tmp_path, monkeypatch, id_check=ids, flash_args=ARMED, real_preflight=True)
+    seen, out = _sessions(tmp_path, monkeypatch, id_check=ids, flash_args=ARMED, real_preflight=True,
+                          read=_O(success=True, stdout=HALTED + DONE, returncode=0))
     assert out[0] == 1 and _kinds(seen) == ["id", "halt", "write", "boot", "read", "id"]
     assert _entry(out)["id"] == "m55_he" and _entry(out)["status"] == "ok"
     _says(_entry(out, 1), WRONG_CHIP)
+
+
+def test_no_entry_starts_after_one_that_tan_could_not_read(tmp_path, monkeypatch):
+    """tan-cli#1731: the first entry stays good, because J-Link said so."""
+    _two_slices(monkeypatch)
+    seen, out = _sessions(tmp_path, monkeypatch)
+    first, second = _entry(out), _entry(out, 1)
+    assert out[0] == 1 and _kinds(seen).count("write") == 1
+    assert first["status"] == "ok" and first["jlink"]["freshReadback"]["state"] == "unreachable"
+    assert "tan was stopped" not in first["jlink"]["freshReadback"]["message"]
+    assert second["status"] == "skipped" and second["message"] == (
+        "m55_hp: not started, nothing was written for it, because tan could not read the board "
+        "after the write of m55_he. J-Link reported a good write for m55_he. Keep the board switched "
+        "on, and flash only the entries that were not started.")
 
 
 @pytest.mark.parametrize("text, rc, value, tries", [

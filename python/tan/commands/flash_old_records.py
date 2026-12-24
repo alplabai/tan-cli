@@ -4,7 +4,8 @@
 1. `check`, under the lock of the probe and before any J-Link touches the board: a J-Link of an
    earlier flash may still write. The session folder in its record shows whether it runs. Without a clear answer
    from there, any J-Link on this PC stops the new flash. When tan cannot see it, because it ran
-   behind a wrapper or the programs cannot be listed, only the user can know.
+   behind a wrapper or the programs cannot be listed, only the user can know. A write that has
+   ended is no question, also when a session after it was interrupted (`jlink_notes`).
 2. `fill`, after the board was read: put back data that the board has lost, if the user says so.
 3. `close`, after a good write: in its sectors, the older records of this probe do not count any
    more. So only the newest record of a sector ever leads to a question, and none does after a write
@@ -179,9 +180,11 @@ class OldRecords:
         sessions = {
             r.path: jlink_detached.session_runs(r.session) for r in marked if r.session}
         if runs := [r for r in marked if sessions.get(r.path) is jlink_detached.Runs.YES]:
-            raise Refused(STILL_RUNNING, messages.jlink_still_running(str(runs[0].path)))
-        self._ask_about(
-            [r for r in marked if sessions.get(r.path) is not jlink_detached.Runs.NO], ended)
+            raise Refused(STILL_RUNNING, messages.session_runs(
+                str(runs[0].path), *jlink_detached.left_by(runs[0].session)))
+        self._ask_about([
+            r for r in marked if sessions.get(r.path) is not jlink_detached.Runs.NO
+            and not (r.write_ended and r.session is None)], ended)
         cleared = {}
         for record in (r for r in marked if _key(r) in ended):
             cleared[record.path] = backup.set_jlink_may_run(record, False)

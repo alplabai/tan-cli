@@ -10,12 +10,14 @@ is left. So the group is signalled only before tan reaps that process (`_held`).
 process outside the group is checked again right before its signal."""
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterable
 
 MARKER = "TAN_JLINK_RUN_ID"
 _POLL_S = 0.05
@@ -72,6 +74,18 @@ def marked_pids(run_id: str) -> list[int] | None:
         return None
     return [pid for pid in pids if (stat := _stat(pid)) is not None and stat[0]
             and _marked(pid, run_id)]
+
+
+def named(pids: Iterable[int]) -> list[str]:
+    """`PID 12 (JLinkExe)` for each of them, for a message."""
+    out = []
+    for pid in pids:
+        name = ""
+        with contextlib.suppress(OSError):
+            with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as fh:
+                name = fh.read().strip()
+        out.append(f"PID {pid} ({name})" if name.isprintable() and name else f"PID {pid}")
+    return out
 
 
 def start_time(pid: int) -> str | None:

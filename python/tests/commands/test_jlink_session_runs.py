@@ -75,12 +75,14 @@ def test_there_are_recorded_sessions_with_a_write():
 
 @pytest.mark.parametrize("path", RECORDED, ids=lambda path: f"{path.parent.name}-{path.stem}")
 def test_a_recorded_session_is_known_to_have_ended(tmp_path, path):
-    """Plain, behind the wrapper, and with the end that no tan saw (`None`)."""
+    """Plain and behind the wrapper. An end that no tan saw (`None`) is proven only by the count of
+    the wrapper."""
     out = path.read_text(encoding="utf-8")
     for err in ("", "wrapper: using a port\nTAN_JLINK_STARTS=1\n"):
         for code in (0, 1, None):
             folder = _played(tmp_path, out.replace("\n", "\r\n"), err, code)
-            assert jd.session_runs(folder) is Runs.NO, (err, code)
+            assert jd.session_runs(folder) is (
+                Runs.NO if err or code is not None else Runs.UNKNOWN), (err, code)
 
 
 @pytest.mark.parametrize("out, err, code, runs", [
@@ -88,7 +90,15 @@ def test_a_recorded_session_is_known_to_have_ended(tmp_path, path):
     # Whose crash this is, that of J-Link or of its wrapper, is not known.
     *[("SEGGER J-Link Commander V9.99\nJ-Link>connect\n", "", code, Runs.UNKNOWN)
       for code in (-11, -13, 139, 141, 0xC0000005, 0xC0000005 - (1 << 32))],
-    *[("Script processing completed.\n", "", code, Runs.NO) for code in (-11, 141, 0xC0000005)],
+    # The last line is no proof when the wrapper did not see the end of J-Link: ssh lost its
+    # connection (255), or something ended the wrapper. Its own count is one.
+    *[("Script processing completed.\n", "", code, Runs.UNKNOWN)
+      for code in (-11, 141, 0xC0000005, 255, 130, 2, None)],
+    *[("Script processing completed.\n", "TAN_JLINK_STARTS=1\n", code, Runs.NO)
+      for code in (-11, 141, 0xC0000005, 0, 1, None)],
+    *[("Script processing completed.\n", "", code, Runs.NO) for code in (0, 1)],
+    # J-Link never ran.
+    ("", "sh: JLinkExe: not found\n", 127, Runs.NO),
     ("SEGGER J-Link Commander V9.99\nJ-Link>connect\n", "", None, Runs.UNKNOWN),
     ("Script processing completed.\n", "TAN_JLINK_STARTS=2\n", 0, Runs.UNKNOWN),
     ("", "", 0, Runs.UNKNOWN),
@@ -114,7 +124,7 @@ CUT, WHOLE = "SEGGER J-Link Commander V9.99\nJ-Link>connect\n", "Script processi
 @pytest.mark.parametrize("code", [None, 0, 255, -11, 0xC0000005])
 @pytest.mark.parametrize("out, direct, runs", [
     (CUT, True, Runs.NO), (WHOLE, True, Runs.NO), (CUT, False, Runs.UNKNOWN),
-    (WHOLE, False, Runs.NO), (CUT, None, Runs.UNKNOWN), (WHOLE, None, Runs.NO)])
+    (WHOLE, False, None), (CUT, None, Runs.UNKNOWN), (WHOLE, None, None)])
 def test_only_j_link_itself_ends_without_its_last_line(tmp_path, out, direct, runs, code,
                                                        restarted):
     folder = _played(tmp_path, out, "", code, direct)
@@ -122,7 +132,8 @@ def test_only_j_link_itself_ends_without_its_last_line(tmp_path, out, direct, ru
         if system_identity.current()["host"] is None:
             pytest.skip("this system has no ID")
         _system(folder, boot="another", pids="another")
-    assert jd.session_runs(folder) is runs
+    wanted = runs or (Runs.NO if code == 0 else Runs.UNKNOWN)  # `None`: the code decides
+    assert jd.session_runs(folder) is wanted
 
 
 #: A real program of this system that a test may copy: it runs a command line.

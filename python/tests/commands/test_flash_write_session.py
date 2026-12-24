@@ -3,11 +3,13 @@
 real processes are in `test_flash_detached.py`."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,7 +20,7 @@ from tan.commands import jlink_detached as jd
 from tan.commands import jlink_proc_tree as pt
 from tan.core import flash_backup as backup
 from tan.core.flash_plan import FlashPlan
-from tests.commands.test_flash_old_records import _codes, _interrupted, _message, _rerun
+from tests.commands.test_flash_old_records import ON_C, _codes, _interrupted, _message, _rerun
 from tests.commands.test_flash_sector_guard import JLink, _flash, _records
 
 End, Runs = jd.End, jd.Runs
@@ -38,7 +40,9 @@ class _Guard:
             capture=True, workspace=str(workspace), ctrl_c_in=[], stopped_by=[])
         self.store, self.entry_id, self.report = tmp_path / "state" / "store", "m55", {}
         self.jlink_exe, self.calls = sys.executable, []
-        self.probe = SimpleNamespace(env=lambda: env)
+        self.probe = SimpleNamespace(
+            env=lambda: env, serial_seen=None, snapshot=(),
+            selection=SimpleNamespace(serial=None, usb_path=None))
 
     def note_session(self, folder):
         self.calls.append("note")
@@ -136,14 +140,32 @@ def test_the_output_is_shown_while_it_grows(tmp_path, capsys):
     assert capsys.readouterr().err == "one\ntwo \u00e4\n"
 
 
-def test_only_ended_sessions_that_no_record_names_are_deleted(tmp_path):
-    sessions = tmp_path / "jlink-sessions"
-    for name in ("jlink-ended", "jlink-named", "jlink-open", "other"):
+def test_a_character_that_the_console_does_not_know_loses_no_output(tmp_path, monkeypatch):
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(raw, encoding="cp1252", newline=""))
+    (tmp_path / "stdout.log").write_bytes("one \u2713\n".encode())
+    (tmp_path / "stderr.log").write_bytes(b"two\n")
+    flash_detached.Follow(tmp_path).show()
+    assert raw.getvalue() == b"one ?\ntwo\n"
+
+
+def test_only_old_ended_sessions_that_no_record_names_are_deleted(tmp_path, monkeypatch):
+    """Ended: J-Link's end is proven, by a note of tan or by the session itself."""
+    sessions, runs = tmp_path / "jlink-sessions", {
+        "jlink-ended": Runs.NO, "jlink-named": Runs.NO, "jlink-young": Runs.NO,
+        "jlink-runs": Runs.YES, "jlink-unknown": Runs.UNKNOWN, "jlink-never": Runs.UNKNOWN,
+        "other": Runs.NO}
+    for name in runs:
         (sessions / name).mkdir(parents=True)
-        if name != "jlink-open":
-            (sessions / name / "ended.json").touch()
+        if name != "jlink-never":
+            (sessions / name / "started").touch()
+        if name != "jlink-young":
+            old = time.time() - flash_detached.MIN_AGE_S - 60
+            os.utime(sessions / name, (old, old))
+    monkeypatch.setattr(jd, "session_runs", lambda folder: runs[Path(folder).name])
     flash_detached.delete_ended(tmp_path / "store", [str(sessions / "jlink-named"), None])
-    assert sorted(p.name for p in sessions.iterdir()) == ["jlink-named", "jlink-open", "other"]
+    assert sorted(p.name for p in sessions.iterdir()) == [
+        "jlink-named", "jlink-runs", "jlink-unknown", "jlink-young", "other"]
 
 
 # ── the verdict of the whole command ────────────────────────────────────────
@@ -195,6 +217,101 @@ def test_a_busy_probe_after_the_write_is_explained(tmp_path, monkeypatch):
     (issue,) = [i for i in out[2] if i.code == "flash.probe-busy"]
     assert "The J-Link of this flash may still be closing." in issue.message
     assert fake.kinds.count("write") == 1
+
+
+BUSY = ("SEGGER J-Link Commander V9.99\nConnecting to J-Link via USB...FAILED: Cannot connect to "
+        f"the probe/programmer.\n{WHOLE}")
+
+
+def test_a_busy_probe_before_the_write_has_another_reason(tmp_path, monkeypatch):
+    fake = JLink(monkeypatch)
+    monkeypatch.setattr(
+        flash_cmd, "_spawn_jlink", lambda *_a, **_k: flash_cmd._Outcome(False, BUSY, "", 1))
+    out = _flash(tmp_path, monkeypatch)
+    (issue,) = [i for i in out[2] if i.code == "flash.probe-busy"]
+    assert "another program uses the J-Link probe" in issue.message and fake.kinds == []
+    assert "The J-Link of this flash" not in issue.message
+
+
+def test_a_good_repeat_clears_the_warning_about_a_busy_probe():
+    from tan.commands import flash_read_session as reads
+
+    outcomes = [flash_cmd._Outcome(False, BUSY, "", 1), flash_cmd._Outcome(True, WHOLE, "", 0)]
+    block: dict = {}
+    for want in ({"probeBusy": reads.HALT}, {}):
+        reads.once_more(lambda: outcomes.pop(0), reads.HALT, "exit\n", None, "e", block)
+        assert block == want
+
+
+def test_old_data_is_restored_when_a_signal_follows_a_good_write(tmp_path, monkeypatch, killed):
+    board, _record = killed
+    from tests.commands.test_flash_interrupt import _press
+
+    fake = JLink(monkeypatch, board=board, before=_press(1, number=signal.SIGTERM))
+    _fake, out = _rerun(tmp_path, monkeypatch, board, "restore", fake=fake)
+    data = out[1]["entries"][0]["jlink"]["oldData"]
+    assert out[1]["interrupted"] == "SIGTERM" and fake.kinds == ["read", "write"]
+    assert data["restored"] is True and data["checked"] is False
+
+
+# ── a tan that ends beside its write session ────────────────────────────────
+
+
+@pytest.fixture
+def no_list(monkeypatch):
+    """As behind a wrapper on another PC: nobody can say whether a J-Link runs."""
+    monkeypatch.setattr("tan.commands.jlink_running.running", lambda _exe=None: None)
+
+
+@pytest.mark.parametrize("when, kinds, written", [
+    ("boot", ["read", "write", "boot"], True), ("compare", ["read", "write", "boot", "compare"], True),
+    ("read", ["read"], False)])
+def test_only_a_write_without_a_proven_end_is_a_question(
+        tmp_path, monkeypatch, no_list, when, kinds, written):
+    """R1 of the review: tan is killed in a session that reads. The write has ended, or never was."""
+    fake = JLink(monkeypatch)
+
+    def before(_n, _script, _board):
+        if fake.kinds[-1] == when:
+            raise KeyboardInterrupt
+
+    fake.before = before
+    with pytest.raises(KeyboardInterrupt):
+        _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)
+    assert fake.kinds == kinds
+    assert [(r.session, r.write_ended, r.jlink_may_run) for r in _records()] == (
+        [(None, True, True)] if written else [])
+    again, out = _rerun(tmp_path, monkeypatch, fake.board)
+    assert out[0] == 0 and _codes(out) == [] and again.kinds.count("write") == 1
+
+
+def test_no_mark_before_the_session_is_named(tmp_path, monkeypatch, no_list):
+    """The look at the probe right before the write is cut off."""
+    fake = JLink(monkeypatch)
+    seen = []
+
+    def rest(_guard):
+        seen.extend(_records())
+        if seen:
+            raise KeyboardInterrupt
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(flash_detached.jlink_notes, "rest", rest)
+        with pytest.raises(KeyboardInterrupt):
+            _flash(tmp_path, monkeypatch, probe_kwargs=ON_C)
+    (record,) = _records()
+    assert not record.jlink_may_run and record.session is None and "write" not in fake.kinds
+    assert _rerun(tmp_path, monkeypatch, fake.board)[1][0] == 0
+
+
+def test_the_mark_and_the_name_of_the_session_come_in_one_step(tmp_path, killed):
+    _board, record = killed
+    ended = backup.set_session(record, None)
+    assert (ended.jlink_may_run, ended.session, ended.write_ended) == (True, None, True)
+    assert _records()[0] == ended
+    again = backup.set_session(ended, "/new")
+    assert (again.jlink_may_run, again.session, again.write_ended) == (True, "/new", False)
 
 
 # ── the next tan ────────────────────────────────────────────────────────────

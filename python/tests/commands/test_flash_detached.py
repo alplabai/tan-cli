@@ -33,6 +33,10 @@ boot_order: []
 """
 
 
+#: The last line but one of a wrapper that counts its J-Link starts, as `docs/setools.md` asks for.
+COUNT = "echo TAN_JLINK_STARTS=1 >&2\n"
+
+
 class Flash(Write):
     """One `tan flash`; `again` runs another one."""
 
@@ -50,7 +54,8 @@ class Flash(Write):
             (folder / "JLink.exe").write_bytes(b"MZ")  # `flash_tan.py` starts the fake
         else:
             (folder / "JLinkExe").write_text(
-                f'#!/bin/sh\nexec "{PYTHON}" "{fake}" "{folder}" "$@"\n', encoding="utf-8")
+                f'#!/bin/sh\n"{PYTHON}" "{fake}" "{folder}" "$@"\ncode=$?\n{COUNT}exit $code\n',
+                encoding="utf-8")
             (folder / "JLinkExe").chmod(0o755)
         self.what = "write"
         self.state = folder / "state"
@@ -310,6 +315,11 @@ def test_a_tan_that_ends_first_on_windows(write, how):
     if how == "ctrl-c":
         write.hears("J-Link goes on")
         _console(write, how)
+        if "another Ctrl-C does nothing" in write.said():  # a job around the tests
+            write.go()
+            _ends(write, 0)
+            write.ended()
+            return
     write.tan.wait(WAIT_S)
     write.refuses()
     write.go()

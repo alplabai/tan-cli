@@ -5,13 +5,13 @@ read-back, and the write before it was good. When only the halt failed, the halt
 read run up to `HALT_TRIES` times. A write session is never repeated."""
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
+from tan.commands import jlink_notes
 from tan.core import jlink_crash, jlink_output
 from tan.core.flash_plan import FlashPlan
 from tan.core.jlink_ending import session_end, without_starts
@@ -47,17 +47,25 @@ def tail(outcome: Any) -> str | None:
 
 def once_more(
     run: Callable[[], Any], session: str, script: str, ctx: Any, entry_id: str,
-    block: dict[str, Any],
+    block: dict[str, Any], guard: Any = None,
 ) -> Any:
-    """The outcome of `run()`, or of a second `run()` when J-Link crashed in the first.
+    """The outcome of `run()`, or of a second `run()` when J-Link crashed in the first. Each one
+    waits until the probe is stable when the J-Link before it was stopped or crashed.
     `block["sessionRetries"]` has the first. `None` from `run()`: no J-Link was started. Raises
     `ValueError` before the first one when `script` writes the flash."""
-    if re.search(r"^\s*load(bin|file)\b", script, re.M | re.I):
+    if jlink_notes.WRITES.search(script):
         raise ValueError(f"the {session} must not write the flash")
-    outcome = run()
-    if outcome is not None and jlink_output.read(
-            f"{outcome.stdout}\n{outcome.stderr}").probe_busy:
-        block["probeBusy"] = session  # the user gets a warning (`flash_sector_guard.notes`)
+
+    def rested() -> Any:
+        jlink_notes.rest(guard)  # when the probe does not come back, the session says so itself
+        outcome = run()
+        block.pop("probeBusy", None)
+        if outcome is not None and jlink_output.read(
+                f"{outcome.stdout}\n{outcome.stderr}").probe_busy:
+            block["probeBusy"] = session  # the user gets a warning (`flash_sector_guard.notes`)
+        return outcome
+
+    outcome = rested()
     if outcome is None or not crashed(outcome):
         return outcome
     log = fc._save_session_log(
@@ -65,7 +73,7 @@ def once_more(
     block.setdefault("sessionRetries", []).append({
         "session": session, "exitStatus": jlink_crash.status_text(outcome.returncode),
         "transcript": log.get("transcriptPath")})
-    return run()
+    return rested()
 
 
 def execute(
@@ -81,4 +89,4 @@ def execute(
             replace(plan, jlink_script=script), True, ctx.venv_bin, ctx.workspace, guard,
             jlink_exe=jlink_exe, **kw)
 
-    return once_more(run, session, script, ctx, entry_id, block)
+    return once_more(run, session, script, ctx, entry_id, block, guard)

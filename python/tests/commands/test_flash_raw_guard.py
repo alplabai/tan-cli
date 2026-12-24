@@ -4,6 +4,7 @@ still run". The harness is that of `test_flash_raw.py`."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -149,3 +150,42 @@ def test_the_mark_of_an_earlier_run(tmp_path, monkeypatch, wrapper, runs, answer
         assert _records() == [old]
     else:
         assert jl.kinds() == ["write"] and {r.state for r in _records()} == {"done"}
+
+
+def test_j_link_reads_copies_that_stay_as_long_as_it_may_run(tmp_path, monkeypatch):
+    """tan-cli#1731: the user may change the files while a detached J-Link still writes them."""
+    jl, specs = _start(tmp_path, monkeypatch, write_out=HALTED + LOADED, write_rc=0)
+    rc, data, *_ = _run(tmp_path, specs)
+    entry = data["entries"][0]
+    (folder,) = entry["jlink"]["keptFolders"]
+    script = next(s for s in jl.scripts if "loadbin" in s)
+    copies = sorted(Path(folder).iterdir())
+    assert rc == 1 and [c.read_bytes() for c in copies] == jl.blobs
+    assert all(f"loadbin {c} 0x" in script and f"verifybin {c} 0x" in script for c in copies)
+    for spec, write in zip(specs, entry["raw"]["writes"]):
+        assert spec.rpartition("@")[0] == write["path"] not in script
+
+
+def test_the_copies_go_after_a_good_write(tmp_path, monkeypatch):
+    jl, specs = _start(tmp_path, monkeypatch)
+    rc, data, *_ = _run(tmp_path, specs)
+    path = next(s for s in jl.scripts if "loadbin" in s).partition("loadbin ")[2].split(" 0x")[0]
+    assert rc == 0 and "keptFolders" not in data["entries"][0]["jlink"]
+    assert not Path(path).parent.exists()
+
+
+def test_a_file_that_changed_after_its_hash_is_not_written(tmp_path, monkeypatch):
+    from tan.commands import flash_raw
+
+    jl, specs = _start(tmp_path, monkeypatch)
+    copy = flash_raw.shutil.copyfile
+
+    def changed(source, target):
+        data = Path(source).read_bytes()
+        Path(source).write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        return copy(source, target)
+
+    monkeypatch.setattr(flash_raw.shutil, "copyfile", changed)
+    rc, data, *_ = _run(tmp_path, specs)
+    assert rc == 1 and "changed while tan prepared the write" in data["entries"][0]["message"]
+    assert not any("loadbin" in s for s in jl.scripts) and _records() == []

@@ -444,15 +444,7 @@ class JlinkRunner:
         if not self.unsettled or self.survivor or self._too_late():
             return
         self.unsettled = False
-        if self.guard is None or not self.guard.snapshot:  # tan does not see it on USB
-            _sleep(js.BLIND_WAIT_S)
-            return
-        there = 0
-        for _ in range(js.RECOVERY_POLLS):
-            there = there + 1 if _usb_change(self.guard) is None else 0
-            if there >= js.STABLE_POLLS:
-                return
-            _sleep(js.RECOVERY_POLL_S)
+        wait_until_stable(self.guard)
 
     def _blocked(self, label: str, n: int) -> _Check | None:
         """The refusal while a J-Link of this run may still hold the probe."""
@@ -624,6 +616,21 @@ def _option(selection: Any) -> str:
 def _probes(found: Any) -> str:
     """`3-4.1 (serial 1), 3-4.2 (serial 2)` from a `probe_set`."""
     return ", ".join(f"{path} (serial {sn})" for path, sn in sorted(found or ())) or "none"
+
+
+def wait_until_stable(guard: Any) -> bool:
+    """Wait until the selected probe is on USB and stays there. `False`: it did not within the time
+    limit. Where tan does not see it on USB, only a fixed time (`js.BLIND_WAIT_S`)."""
+    if guard is None or not guard.snapshot:
+        _sleep(js.BLIND_WAIT_S)
+        return True
+    there = 0
+    for _ in range(js.RECOVERY_POLLS):
+        there = there + 1 if _usb_change(guard) is None else 0
+        if there >= js.STABLE_POLLS:
+            return True
+        _sleep(js.RECOVERY_POLL_S)
+    return False
 
 
 def _usb_change(guard: Any) -> _Check | None:

@@ -22,11 +22,12 @@ import hmac
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +116,20 @@ def _read_blobs(specs: list[RawSpec]) -> tuple[list[RawSpec], list[str]]:
         sized.append(RawSpec(path, spec.address, size))
         digests.append(digest)
     return sized, digests
+
+
+def _own_copies(sized: list[RawSpec], digests: list[str], folder: str) -> list[RawSpec]:
+    """The same files, copied to `folder`, which stays as long as J-Link may run. J-Link can read
+    them when tan has ended, and the user may build again by then. The copy must still be what tan
+    has reported and checked."""
+    copies = []
+    for spec, digest in zip(sized, digests):
+        path = os.path.join(folder, f"raw-{spec.address:08X}.bin")
+        shutil.copyfile(spec.path, path)
+        if sha256_of(path) != digest:
+            raise RawError(f"{spec.path} changed while tan prepared the write; nothing was written")
+        copies.append(RawSpec(path, spec.address, spec.size))
+    return copies
 
 
 def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
@@ -248,8 +263,8 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         artefact="", flash_args=flash_args, core_id=entry_id, sku=ctx.sku,
         dry_run=False, force_confirm=ctx.force_confirm)
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=script)
-    return _locked_write(
-        _Raw(ctx, guard, exe, entry_id, report, plan, inputs, summary, fail, entry, lines), sized)
+    return _locked_write(_Raw(
+        ctx, guard, exe, entry_id, report, plan, inputs, summary, fail, entry, lines, preamble), sized)
 
 
 @dataclass(frozen=True)
@@ -267,6 +282,8 @@ class _Raw:
     fail: Callable[..., tuple[int, Any, list[str]]]
     entry: Callable[..., Any]
     lines: list[str]
+    #: of the script, up to and including `connect`
+    preamble: str
 
 
 def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]:
@@ -292,12 +309,18 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
                 raw.plan, raw.ctx, raw.guard, raw.exe, raw.entry_id, raw.report, RAW_WORDING)
             if refusal is not None:
                 return refused(refusal, CODE_FAILED)
+            copies = _own_copies(
+                sized, [w["sha256"] for w in raw.report["raw"]["writes"]], sectors.scratch())
+            raw = replace(raw, plan=replace(
+                raw.plan, jlink_script=raw_script(raw.preamble, copies)))
             sectors.save_mark(
-                [(Region("raw", s.address, s.size), Path(s.path).read_bytes()) for s in sized])
+                [(Region("raw", s.address, s.size), Path(s.path).read_bytes()) for s in copies])
         except sector_guard.Refused as err:
             return raw.fail(str(err), err.code or CODE_FAILED)
+        except RawError as err:
+            return raw.fail(str(err), CODE_INVALID)
         except OSError as err:
-            return raw.fail(f"cannot read a --raw file ({err})", CODE_INVALID)
+            return raw.fail(f"cannot copy a --raw file ({err})", CODE_INVALID)
         result = _write(raw, facts, sectors)
         sectors.settle_mark(result[0] == 0)  # not after an exception: then the mark must stay
         return result

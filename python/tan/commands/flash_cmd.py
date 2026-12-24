@@ -102,7 +102,7 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 import typer
 
 from tan.commands import flash_options as options
-from tan.commands import flash_stopped
+from tan.commands import flash_stopped, jlink_notes
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
 from tan.core.block_busy import HostFs, unused_device_refusal
@@ -790,9 +790,8 @@ def _spawn(
     executable: str | None = None,
     extra_env: dict[str, str] | None = None,
     no_stdin: bool = False,
-    keep_running: bool = False,
 ) -> _Outcome:
-    """One process. `keep_running`: never kill it (`flash_captured_spawn`). Captured in JSON
+    """One process. Captured in JSON
     mode (its output is never re-spawned), TEED to stderr in text mode -- streamed live
     to the console AND collected, so a transcript-dependent qualification
     (`_flow_d_reset_qualified_message`, tan-cli#522) has the same evidence to
@@ -858,7 +857,7 @@ def _spawn(
     try:
         if capture:
             proc = flash_captured_spawn.run(
-                list(argv), keep_running, timeout, **common,
+                list(argv), timeout, **common,
                 # tan-cli#1312: a read-only probe listing must never wait on,
                 # or be steered by, tan's own stdin.
                 stdin=subprocess.DEVNULL if no_stdin else None,
@@ -876,7 +875,7 @@ def _spawn(
             # capture object). Capture and REPLAY instead of failing the spawn:
             # a flash must still run when the console is wrapped, it just cannot
             # stream live.
-            proc = flash_captured_spawn.run(list(argv), keep_running, timeout, **common)
+            proc = flash_captured_spawn.run(list(argv), timeout, **common)
             if proc.stdout:
                 print(proc.stdout, end="", file=sys.stderr)
             if proc.stderr:
@@ -932,13 +931,12 @@ def _spawn(
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if not keep_running:
-                proc.kill()
-                proc.wait()
+            proc.kill()
+            proc.wait()
             # `Popen.wait`'s own `TimeoutExpired` carries no output (unlike
             # `subprocess.run(capture_output=True)`'s) -- built by hand here so
             # the shared handler below sees the same shape either way.
-            raise (flash_captured_spawn.StillRuns if keep_running else subprocess.TimeoutExpired)(
+            raise subprocess.TimeoutExpired(
                 list(argv), timeout, output=_tee_text(out_tee), stderr=_tee_text(err_tee)
             ) from None
         return _Outcome(
@@ -999,10 +997,7 @@ def _timeout_stderr(exc: subprocess.TimeoutExpired, timeout: float) -> str:
     lines: list[str] = []
     for chunk in (exc.stdout, exc.stderr):
         lines.extend(line for line in _text(chunk).splitlines() if line.strip())
-    from tan.commands.flash_captured_spawn import StillRuns
-
-    end = "still runs" if isinstance(exc, StillRuns) else "was killed"
-    lines.append(f"timed out after {timeout:.0f}s and {end}")
+    lines.append(f"timed out after {timeout:.0f}s and was killed")
     return "\n".join(lines)
 
 
@@ -1712,13 +1707,11 @@ def _execute(
             if refusal is not None:
                 return _Outcome(success=False, stderr=refusal, captured=capture)
             extra_env = probe_guard.env()
-        extra = {"extra_env": extra_env} if extra_env else {}
-        if script_prefix:
-            extra["script_prefix"] = script_prefix
-        return _spawn_jlink(
+        extra = {"script_prefix": script_prefix} if script_prefix else {}
+        return jlink_notes.noted(probe_guard, plan.jlink_script, lambda marker: _spawn_jlink(
             argv, plan.jlink_script, capture, timeout_s or _FLASH_TIMEOUT_S, None, workspace, exe,
-            **extra,
-        )
+            extra_env={**(extra_env or {}), **marker}, **extra,
+        ))
     # `spawned` is what the child's own `argv` will be -- the oracle's argv,
     # venv rewrite included. `resolved` is the same list with each PROGRAM
     # position replaced by its absolute location; only its program entries are
@@ -4392,9 +4385,9 @@ def _flow_d_preflight(
         if guard_refusal is not None:
             return guard_refusal
         extra_env = probe_guard.env()
-    extra = {"extra_env": extra_env} if extra_env else {}
-    outcome = _spawn_jlink([spawned[0], "-NoGui", "1", "-CommanderScript"], script, True,
-                           _PREFLIGHT_TIMEOUT_S, on_path_bin, workspace, resolved[0], **extra)
+    outcome = jlink_notes.noted(probe_guard, script, lambda marker: _spawn_jlink(
+        [spawned[0], "-NoGui", "1", "-CommanderScript"], script, True, _PREFLIGHT_TIMEOUT_S,
+        on_path_bin, workspace, resolved[0], extra_env={**(extra_env or {}), **marker}))
     if outcome_out is not None:
         outcome_out.append(outcome)
     banner = f"{outcome.stdout}\n{outcome.stderr}"

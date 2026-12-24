@@ -90,7 +90,8 @@ class Write:
         return found
 
     def said(self) -> str:
-        return "\n".join(self.lines("tan.err"))
+        """Without the warning that a Windows job around the tests causes."""
+        return "\n".join(line for line in self.lines("tan.err") if "Windows may end" not in line)
 
     def hears(self, text: str) -> None:
         until(lambda: text in self.said(), f"{text!r} from tan")

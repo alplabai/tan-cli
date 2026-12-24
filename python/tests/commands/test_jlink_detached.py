@@ -153,6 +153,12 @@ def test_a_second_ctrl_c_in_a_console_ends_only_tan(write):
     _console(write, "ctrl-c")
     write.hears("J-Link goes on")
     _console(write, "ctrl-c")
+    if "another Ctrl-C does nothing" in write.said():  # a job around the tests
+        time.sleep(5 * jd._STEP_S)
+        assert write.tan.poll() is None
+        write.ends_well()
+        assert write.result()["end"] == End.ENDED
+        return
     assert write.result()["end"] == End.STILL_RUNNING
     write.ends_well()
 

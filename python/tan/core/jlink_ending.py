@@ -38,6 +38,11 @@ def without_starts(text: str) -> str:
     return _STARTS.sub("", text)
 
 
+def counted(text: str) -> bool:
+    """A wrapper counted its J-Link starts, so it saw the end of each."""
+    return _STARTS.search(text) is not None
+
+
 def session_end(
     stdout: str, stderr: str, returncode: int, *, started: bool = True, timed_out: bool = False,
     ended: bool | None = None,

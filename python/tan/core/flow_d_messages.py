@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum
 
 NO_JLINK_RUNS = "no JLinkExe or JLink.exe runs on the PC with the probe"
 #: The final `r` of a good write: every recorded session on the E1M-AEN803 prints
@@ -53,6 +54,8 @@ STOP_QUESTION = "question"
 STOP_CTRL_C = "ctrl-c"
 #: The same for SIGTERM and SIGHUP, but tan starts no check either.
 STOP_SIGNAL = "signal"
+#: tan could not read the board after a write that J-Link calls good.
+STOP_UNREAD = "unread"
 TOLD_TO_END = "tan was told to end"
 
 
@@ -245,23 +248,66 @@ def write_failed_unread(what: str | None) -> str:
         f"hold an incomplete program. {_again(what)}")
 
 
-def told_to_end(name: str) -> str:
+class State(Enum):
+    """What the write of this run has done to the board, as far as tan knows."""
+
+    NOTHING = "nothing"
+    #: From just before the start until the end of J-Link is proven.
+    MAY_WRITE = "may-write"
+    #: J-Link has ended, and nothing shows that the write is good.
+    NOT_GOOD = "not-good"
+    #: J-Link reported a good write.
+    WRITTEN = "written"
+
+
+@dataclass(frozen=True)
+class Write:
+    """`folder`: the data from before the write. `pid`, `log`: J-Link and its output."""
+
+    state: State
+    folder: str | None = None
+    pid: int | None = None
+    log: str | None = None
+
+
+def _danger(write: Write) -> str:
+    """What may be wrong with the board, and what the user must do; empty when nothing is known to
+    be. Every text about a signal gets it from here."""
+    if write.state not in (State.MAY_WRITE, State.NOT_GOOD):
+        return ""
+    old = f" The data from before this flash is in {write.folder}." if write.folder else ""
+    runs, what = write.state is State.MAY_WRITE, write.folder and "that folder"
+    if not runs:
+        return (
+            "the write is not known to be good, so the board may hold an incomplete program."
+            f"{old} {_again(what)}")
+    jlink = (
+        f" tan started J-Link as PID {write.pid}; its output is in {write.log}." if write.pid else
+        f" The output of J-Link is in {write.log}." if write.log else "")
+    return (
+        "J-Link may still be writing, so the board may hold an incomplete program."
+        f"{old}{jlink} {_again(what, wait=True)}")
+
+
+def told_to_end(name: str, write: Write) -> str:
+    """tan got the signal `name` during the write, and ended the run itself."""
+    if write.state is State.MAY_WRITE:
+        return (
+            f"tan was told to end ({name}), and it cannot tell whether J-Link has ended: "
+            f"{_danger(write)}")
+    if write.state is State.NOTHING:
+        return f"tan was told to end ({name}). Nothing was written, and no other entry was started."
+    danger = f" But {_danger(write)}" if write.state is State.NOT_GOOD else ""
     return (
         f"tan was told to end ({name}). It waited until J-Link had ended, and started no check and "
-        "no other entry after that.")
+        f"no other entry after that.{danger}")
 
 
-def write_interrupted(folder: str | None, pid: int | None, log: str) -> str:
-    old = f" The data from before this flash is in {folder}." if folder else ""
-    return (
-        "tan was stopped, but J-Link may still be writing, so the board may hold an incomplete "
-        f"program.{old} tan started J-Link as PID {pid}; its output is in {log}. "
-        f"{_again(folder and 'that folder', wait=True)}")
-
-
-def stopped(after_write: bool) -> str:
-    """A signal ended tan outside the write session."""
-    if after_write:
+def stopped(write: Write) -> str:
+    """A signal ended tan at once."""
+    if danger := _danger(write):
+        return f"tan was stopped, but {danger}"
+    if write.state is State.WRITTEN:
         return (
             "tan was stopped after the write, but before all checks were done, so it cannot say "
             "whether the board is good. Run the same command again.")
@@ -270,11 +316,39 @@ def stopped(after_write: bool) -> str:
         "board may stand still now: wait a few seconds, then run the same command again.")
 
 
-def probe_closing(session: str) -> str:
+WAITS_FOR_PROBE = (
+    "An earlier J-Link was stopped or crashed, which can make the probe restart. tan waits a few "
+    "seconds until the probe is stable.")
+
+
+def waits_for_earlier(programs: Sequence[str]) -> str:
     return (
-        f"another program uses the J-Link probe, so the {session} could not open it. The J-Link of "
-        f"this flash may still be closing. Wait until {NO_JLINK_RUNS}. Then run the same command "
-        "again.")
+        f"The J-Link of an earlier tan still runs: {', '.join(programs)}. tan waits a few seconds "
+        "for its end.")
+
+
+def earlier_runs(programs: Sequence[str], reads: bool) -> str:
+    """`reads`: that session does not write the flash."""
+    end = (
+        " It only reads, so you may end it yourself if it does not end." if reads else
+        " It may be writing, so do not end it.")
+    return _nothing(f"The J-Link of an earlier tan still runs: {', '.join(programs)}") + (
+        f"{end} Then run the same command again.")
+
+
+def probe_not_stable() -> str:
+    return _nothing(
+        "An earlier J-Link was stopped or crashed, and the J-Link probe did not come back to USB or "
+        "did not stay there") + (
+        " Check the USB cable of the probe, wait a few seconds, and run the same command again.")
+
+
+def probe_in_use(session: str, after_write: bool) -> str:
+    """`after_write`: this run has written before."""
+    closing = " The J-Link of this flash may still be closing." if after_write else ""
+    return (
+        f"another program uses the J-Link probe, so the {session} could not open it.{closing} Wait "
+        f"until {NO_JLINK_RUNS}. Then run the same command again.")
 
 
 #: Instead of the advice of a power cycle, when another entry of the run failed.
@@ -463,6 +537,33 @@ def jlink_still_running(folder: str) -> str:
         f" It may still be writing. {_again(folder, wait=True)}")
 
 
+#: tan's own choice, no measured limit: a write shows its progress much more often.
+HANGS_AFTER_MIN = 10
+
+
+def end_a_hanging_one(who: str) -> str:
+    """The only way out when J-Link hangs. It has a price, so the text names it."""
+    return (
+        f"If there is nothing new in its output for {HANGS_AFTER_MIN} minutes, it hangs. Then you can "
+        f"only end it yourself{who}. The board may hold an incomplete program after that: keep it "
+        "switched on and run the same command again at once.")
+
+
+def session_runs(folder: str, programs: Sequence[str], log: str, over: bool) -> str:
+    """Like `jlink_still_running`, when the session of that write shows it. `over`: J-Link's last
+    line is there."""
+    who = f" ({', '.join(programs)})" if programs else ""
+    if over:
+        return _nothing(
+            "J-Link has ended an earlier write, but a program that was started with J-Link still "
+            f"runs{who} or has {log} open") + (
+            " The write is over, so you may end that program. Keep the board switched on, and run "
+            "the same command again.")
+    return (
+        f"{jlink_still_running(folder)} J-Link{who} writes its output to {log}. "
+        f"{end_a_hanging_one('')}")
+
+
 def sector_unread(addresses: Sequence[str]) -> str:
     return _nothing(
         "tan could not read the data beside the new program at " + ", ".join(addresses)) + (
@@ -644,6 +745,11 @@ def not_started(entry_id: str, after: str, why: str) -> str:
         return (
             f"{head}J-Link may still be running after the check of {after}. J-Link reported a "
             f"good write for {after}. When {NO_JLINK_RUNS}, flash only the entries that were not "
+            "started.")
+    if why == STOP_UNREAD:
+        return (
+            f"{head}tan could not read the board after the write of {after}. J-Link reported a good "
+            f"write for {after}. Keep the board switched on, and flash only the entries that were not "
             "started.")
     if why == STOP_CTRL_C:
         return (
