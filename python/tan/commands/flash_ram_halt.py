@@ -17,7 +17,7 @@ from collections.abc import Iterator
 
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_ram_sessions import (
-    CHECKED, HP_CORE, OTHER_BOARD, OTHER_CORE, RamSessions, Refusal, unproven_core,
+    CHECKED, HP_CORE, OTHER_BOARD, OTHER_CORE, RamSessions, Refusal,
 )
 from tan.commands.flash_read_session import HALT, HALT_TRIES, NO_HALT
 from tan.commands.jlink_process import _Signals
@@ -37,11 +37,11 @@ def _reset(res: js.SessionResult) -> bool:
     return any(any(reset_fallbacks(out.text).values()) for out in res.outputs)
 
 
-def _only_the_halt_failed(res: js.SessionResult) -> bool:
+def _only_the_halt_failed(sessions: RamSessions, res: js.SessionResult) -> bool:
     """J-Link ended, was attached to the right core, reset nothing, and shows that this core did
     not halt. After anything else the checks before it may no longer hold."""
     return (res.outcome in (js.Outcome.OK, js.Outcome.FAILED) and res.cause is None and res.stopped
-            and not _reset(res) and unproven_core(res.facts) is None
+            and not _reset(res) and sessions.unproven(res) is None
             and halt_failed(res.facts.text))
 
 
@@ -53,7 +53,7 @@ def halt_core(sessions: RamSessions) -> Refusal | None:
         res = sessions.check_halt()
         words = dhcsr.samples(res.facts.text)
         proven = (res.ok and res.stopped and not sessions.astray and not _reset(res)
-                  and unproven_core(res.facts) is None)
+                  and sessions.unproven(res) is None)
         sessions.report["ram"]["haltCheck"] = {
             "halted": proven, "dhcsr": f"0x{words[-1]:08X}" if words else None, "tries": tries}
         if proven:
@@ -63,7 +63,7 @@ def halt_core(sessions: RamSessions) -> Refusal | None:
         refusal = sessions.probe_refusal(res)
         if refusal is not None:
             return refusal
-        if sessions.astray or not _only_the_halt_failed(res):
+        if sessions.astray or not _only_the_halt_failed(sessions, res):
             return _unusable(sessions, res)
         if tries < HALT_TRIES:
             jlink.setdefault("sessionRetries", []).append({
@@ -78,13 +78,13 @@ def halt_core(sessions: RamSessions) -> Refusal | None:
 def _unusable(sessions: RamSessions, res: js.SessionResult) -> Refusal:
     if _reset(res):
         return Refusal("nothing was loaded, because J-Link reset the board while it connected to "
-                       "halt the core. Run the command again.", CODE_FAILED)
+                       f"halt the core. {js.BOARD_WAS_RESET} Run the command again.", CODE_FAILED)
     said = res.message()
     if said is not None:
         return Refusal("nothing was loaded, because the session that halts the core failed. "
                        f"{said}", CODE_FAILED)
     other = sessions.astray and "J-Link did not name the core that tan checked"
-    why = (unproven_core(res.facts) or other or res.problem or "").rstrip(".")
+    why = (sessions.unproven(res) or other or res.problem or "").rstrip(".")
     if not res.stopped:
         return Refusal("nothing was loaded, because tan could not check that the core stays halted"
                        f"{why and f': {why}'}. {js.MAY_STILL_RUN} Then run the command again.",

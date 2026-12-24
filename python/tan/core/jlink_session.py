@@ -507,6 +507,10 @@ def _unproven_write(result: SessionResult) -> str:
     return text if result.stopped else f"{text} {MAY_STILL_RUN}"
 
 
+#: J-Link's connect under reset, measured on the E1M-AEN803: it restarts the whole chip.
+BOARD_WAS_RESET = "The board was reset, so Linux restarted too. The board needs no power cycle."
+
+
 #: Beside a session that succeeded: the user must not repeat it.
 MAY_STILL_RUN = ("A J-Link program of this command could not be stopped, so it may still hold the "
                  "probe. End the J-Link process before you use the probe again.")
@@ -684,8 +688,9 @@ def explain(cause: Cause, result: SessionResult) -> str:
     if cause is Cause.NO_TARGET_POWER:
         return no_power(result.facts)
     if cause is Cause.CORE_UNREACHABLE and any(f.reset_fallback for f in result.seen):
-        return ("J-Link reset the board while it connected, and could not connect to the core. Run "
-                "the command again. If the result is the same, check the selected core.")
+        return ("J-Link reset the board while it connected, and could not connect to the core. "
+                f"{BOARD_WAS_RESET} Run the command again. If the result is the same, check the "
+                "selected core.")
     if cause is Cause.FIRMWARE_BLOCK_FAILED:
         return (f"J-Link refused `{SCRIPT_PREAMBLE.strip()}` ({result.problem}), so it could "
                 "change the firmware of the probe. Install another J-Link version, or name one "

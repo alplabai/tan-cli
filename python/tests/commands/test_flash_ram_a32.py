@@ -14,6 +14,7 @@ import pytest
 
 from tan.commands import flash_cmd, flash_ram, flash_ram_memory, jlink_runner
 from tan.commands.jlink_process import Spawned
+from tan.core import jlink_session as js
 from tan.core import ram_run
 from tan.core.jlink_binary import JlinkBinary
 from tan.core.jlink_output import read
@@ -198,7 +199,8 @@ def test_a_list_that_cannot_be_read_in_a_good_session_is_a_warning(tmp_path, mon
 ATTACHED = f"S/N: {SERIAL.lstrip('0')}\n{_connect_banner()}"
 FAILED = "ram_run[m55_he]: Nothing was loaded: the session that reads the boot list of the board failed"
 RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board while it connected ({}) to "
-         "read the boot list, so tan no longer knows what the board runs. Run the command again.")
+         f"read the boot list, so tan no longer knows what the board runs. {js.BOARD_WAS_RESET} "
+         "Run the command again.")
 
 
 @pytest.mark.parametrize("session", ["trailer", "bootList"])

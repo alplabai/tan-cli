@@ -441,7 +441,7 @@ def _attached_result(run: _Run, ident: dict[str, Any], facts: JlinkFacts) -> _Re
     extra = [Issue("probe.itcm-not-checked", "info", pp.itcm_note(verdict, problem))]
     clash = pp.core_contradiction(pp.claimed_core(run.core, run.selected_id), verdict)
     if clash:
-        extra.append(_core_issue(run, clash + (f": {problem}" if problem else "")))
+        extra.append(_core_issue(run, (f"{problem}. " if problem else "") + clash))
     extra.extend(_manifest_note(run))
     rc = ExitCode.RUNTIME_FAILURE if clash else ExitCode.SUCCESS
     line = (f"probe identify: dpidr={ident['dpidr']} core={verdict} ap={ident['apAddr']} "

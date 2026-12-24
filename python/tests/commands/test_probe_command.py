@@ -784,8 +784,8 @@ def test_a_failed_read_names_the_possible_reset(env, monkeypatch, rc, ap):
     [error] = [i for i in issues if i.severity == "error"]
     assert got == 1
     assert error.message.endswith(
-        "The debug port may now be stuck. The next connection can reset the whole board, also "
-        "Linux. `tan reset` frees it, and restarts Linux too.") == (ap == "he")
+        "The debug port may now be stuck. The next connection may reset the board, also Linux. If "
+        "it cannot connect, run `tan reset`; it restarts Linux too.") == (ap == "he")
 
 
 @pytest.mark.parametrize("change,core,code", [

@@ -14,7 +14,7 @@ from tan.commands.jlink_process import Spawned
 from tan.core import jlink_session as js
 from tan.core.jlink_probe import JLinkProbe
 from tests.commands.test_flash_ram import (
-    DONE, HALT_OUT, RELEASE_OUT, _codes, _run, core_check_out, _setup as setup,
+    CLEAN_LOAD, DONE, HALT_OUT, RELEASE_OUT, _codes, _run, core_check_out, _setup as setup,
 )
 from tests.commands.test_flash_ram_halt import CHECKED, FAILS, PROBE, STILL
 from tests.commands.test_flash_ram_session_retry import (
@@ -135,11 +135,16 @@ def test_the_plan_and_regs_have_no_bus_read_either(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("change,verdict,why", [
     (("CPUID register: 0x411FD220", "CPUID register: 0x410FD210"), "conflict",
-     "the core behind the M55-HE's access port reports CPUID 0x410FD210 and not 0x411FD220"),
+     "the core that J-Link found reports CPUID 0x410FD210 and not 0x411FD220"),
     (("CPUID register: 0x411FD220\n", ""), "unidentified", "J-Link did not report the CPUID"),
     (("Found SW-DP with ID 0x4C013477\n", ""), "unidentified",
      "J-Link did not report the chip ID (SW-DP)"),
-    ((ACCEPTED, ""), "unidentified", None),
+    ((ACCEPTED, ""), "unidentified",
+     "J-Link did not report that it used the access port that tan gave it"),
+    # another CPUID counts first, also when the map line is missing too
+    ((f"{ACCEPTED}AP[0]: Core found\nCPUID register: 0x411FD220",
+      "AP[0]: Core found\nCPUID register: 0x410FD210"), "conflict",
+     "the core that J-Link found reports CPUID 0x410FD210 and not 0x411FD220"),
     ((f"{ACCEPTED}AP[0]:", "AP[3] (APAddr 0x00300000): AHB-AP (IDR: 0x34770008)\nAP[3]:"),
      "unidentified", "J-Link did not report that it used the access port that tan gave it"),
 ])
@@ -158,6 +163,9 @@ def test_the_e8_needs_the_whole_banner(tmp_path, monkeypatch, change, verdict, w
     assert "flash.ram-core-unconfirmed" in _codes(issues) and (why or "") in entry["message"]
     assert ("--assume-he" in entry["message"]) == (verdict == "unidentified")
     assert ("not overridable" in entry["message"]) == (verdict == "conflict")
+    assert ("the part in the project" in entry["message"]) == (verdict == "conflict")
+    assert ("Another J-Link version" in entry["message"]) == (verdict == "unidentified")
+    assert "J-Link named no Core-found" not in entry["message"]
 
 
 def test_the_basis_names_only_the_port_as_what_tells_the_cores_apart(tmp_path, monkeypatch):
@@ -191,7 +199,8 @@ def test_a_failed_attach_tells_the_reset_and_no_wrong_advice(tmp_path, monkeypat
     assert rc == 1 and _kinds(jl) == BEFORE and "flash.ram-core-unconfirmed" in _codes(issues)
     assert message.startswith(
         "ram_run[m55_he]: J-Link reset the board while it connected, and could not connect to the "
-        "core. Run the command again.")
+        "core. The board was reset, so Linux restarted too. The board needs no power cycle. Run "
+        "the command again.")
     assert "Nothing was loaded." in message
     assert "cable" not in message and "off and on" not in message and "assume-he" not in message
 
@@ -350,3 +359,92 @@ def test_no_go_after_a_load_that_tan_ended_while_the_probe_was_in_use(
     assert rc == 1 and _kinds(jl)[:4] == [*BEFORE, "halt", "load"]
     assert _kinds(jl)[-1] == ("load" if changed else "release")
     assert data["entries"][0]["message"].endswith(STILL) == changed
+
+
+# ── the same proof in every session, from one start of J-Link ───────────────
+
+
+def _with_pin(text):
+    """`CLEAN_LOAD` as the answer to a script with the pin."""
+    return PROBE + honour_pin(PIN, text)
+
+
+LOAD = _with_pin(CLEAN_LOAD)
+#: a start that names the M55-HE and dies, in front of one that finds no core
+DIED = START + CHECK.partition("Script processing")[0]
+NO_CORE = START + PROBE + DONE
+
+
+@pytest.mark.parametrize("second,code", [
+    (NO_CORE, "flash.ram-core-unconfirmed"), (START + CHECK, "flash.ram-core-unconfirmed")])
+@pytest.mark.parametrize("assume_he", [False, True])
+@pytest.mark.parametrize("silicon", [E8, "alif:ensemble:e7"])
+def test_a_core_check_with_two_starts_is_no_proof(
+        tmp_path, monkeypatch, second, code, assume_he, silicon):
+    """A wrapper started J-Link again: the banner can be from the start that failed."""
+    jl, rc, entry, issues, _d = _go(
+        tmp_path, monkeypatch, check=[(DIED + second, 0)], assume_he=assume_he, silicon=silicon)
+    assert rc == 1 and _kinds(jl) == BEFORE and code in _codes(issues)
+    assert "J-Link was started 2 times in this session" in entry["message"]
+    assert "Run the command again." in entry["message"]
+    assert "--assume-he" not in entry["message"]
+
+
+@pytest.mark.parametrize("assume_he", [False, True])
+def test_a_halt_check_with_two_starts_is_no_proof(tmp_path, monkeypatch, assume_he):
+    """The first start proves the halt and dies, and the core does not halt in the second one."""
+    check = [(PROBE + core_check_out(OTHER_PORT[1]), 0)] if assume_he else []
+    halted = HALTED_ONCE.replace(*OTHER_PORT) if assume_he else HALTED_ONCE
+    out = halted + START + FAILS["v974"][0].replace(*(OTHER_PORT if assume_he else ("", "")))
+    jl, rc, entry, _i, _d = _go(
+        tmp_path, monkeypatch, check=check, halt=[(out, 0)], assume_he=assume_he)
+    assert rc == 1 and "load" not in _kinds(jl) and _kinds(jl).count("halt") == 1
+    assert entry["ram"]["haltCheck"]["halted"] is False
+
+
+ANOTHER_CPUID = ("0x411FD220", "0x410FD210")
+
+
+@pytest.mark.parametrize("change,why", [
+    (ANOTHER_CPUID, "reports CPUID 0x410FD210"),
+    (("CPUID register: 0x411FD220", "CPUID"), "did not report the CPUID"),
+    ((ACCEPTED, ""), "did not report that it used the access port"),
+])
+@pytest.mark.parametrize("assumed", [False, True])
+def test_the_halt_check_needs_the_whole_banner_too(tmp_path, monkeypatch, change, why, assumed):
+    out = (PROBE + HALT_OUT).replace(*change)
+    assert out != PROBE + HALT_OUT
+    check = {"check": [(CHECK.replace(ACCEPTED, ""), 0)]} if assumed else {}
+    jl, rc, entry, issues, _d = _go(
+        tmp_path, monkeypatch, halt=[(out, 0)], assume_he=assumed, **check)
+    if assumed and change is not ANOTHER_CPUID:  # as before: --assume-he covers what is missing
+        assert "load" in _kinds(jl)
+        return
+    assert rc == 1 and "load" not in _kinds(jl) and why in entry["message"]
+    assert "flash.ram-failed" in _codes(issues)
+    # `go` could reach the other core again
+    assert ("release" in _kinds(jl)) == (why == "did not report the CPUID")
+
+
+@pytest.mark.parametrize("change,code", [
+    (ANOTHER_CPUID, "flash.ram-core-mismatch"),
+    (("CPUID register: 0x411FD220\n", ""), "flash.ram-core-unconfirmed"),
+    ((ACCEPTED, ""), "flash.ram-core-unconfirmed"),
+    ((PROBE, START + START + PROBE), "flash.ram-core-unconfirmed"),
+])
+def test_a_load_session_without_the_whole_banner_is_reported(tmp_path, monkeypatch, change, code):
+    """After the load tan can only report it."""
+    assert LOAD.replace(*change) != LOAD
+    jl, rc, entry, issues, _d = _go(tmp_path, monkeypatch, load=[(LOAD.replace(*change), 0)])
+    assert rc == 1 and code in _codes(issues) and _kinds(jl)[-1] == "load"
+    assert entry["ram"]["loaded"] is True
+    assert "does not prove that this was the M55-HE" in entry["message"]
+    assert "Run `tan reset`, then run the command again." in entry["message"]
+
+
+def test_an_old_log_on_stderr_proves_nothing(tmp_path, monkeypatch):
+    """A wrapper can print one. J-Link's own output is on stdout."""
+    jl, rc, _e, issues, _d = _go(
+        tmp_path, monkeypatch,
+        check=[(PROBE + "Found Cortex-M55 r1p0, Little endian.\n" + DONE, 0, CHECK)])
+    assert rc == 1 and _kinds(jl) == BEFORE and "flash.ram-core-unconfirmed" in _codes(issues)

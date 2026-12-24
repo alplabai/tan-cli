@@ -160,6 +160,8 @@ class RamSessions:
     #: it is not proven that the load session changed nothing
     changed: bool = False
     _board_ok: bool = False
+    #: `--assume-he` replaced evidence that the core check did not find
+    assumed: bool = False
     #: the core check named the M55-HE's access port, so every other one is another core
     _named_he: bool = False
 
@@ -323,6 +325,20 @@ class RamSessions:
         """tan gives J-Link the access port of the M55-HE (the E8 only)."""
         return set(ap_pin_lines(HE_AP_ADDR)) <= set(self.pre)
 
+    def unproven(self, res: js.SessionResult) -> str | None:
+        """Why the halt check or the load session does not prove the core, or `None`: by the same
+        rule as the core check, on J-Link's own output (a wrapper can print an old log to stderr).
+        `--assume-he` covers here what it covered there, but not a second start of J-Link."""
+        why = unproven_core(res.facts)
+        if why is not None or not res.outputs:
+            return why
+        out = res.outputs[-1].stdout
+        verdict, evidence = core_check(out, self.pinned)
+        if self.assumed and verdict != "conflict" and read(out).starts == 1:
+            return None
+        return evidence.get("problem") or (
+            None if verdict == "he" else "J-Link did not name the core that tan checked")
+
     def _judge_caches(self, res: js.SessionResult) -> None:
         """One answer with the right size is enough: J-Link can misread the sizes of the caches
         when the program crashes all the time (tan-cli#1749)."""
@@ -404,7 +420,8 @@ class RamSessions:
         else:  # `attached` is `None` when the output names no core at all
             other = self._named_he and res.facts.attached is not None and (
                 ap_verdict(res.facts.attached) != "he")
-            place = OTHER_CORE if other else CHECKED
+            conflict = core_check(res.facts.text, self.pinned)[0] == "conflict"
+            place = OTHER_CORE if other or conflict else CHECKED
         self.astray = self.astray or res.refused or place != CHECKED
         return place
 
@@ -550,7 +567,7 @@ def check_summary(
         text = out.text
         bad = None if out.success else _own_words(out)
         bad = bad or check_session(text, loadbin=False)
-        verdict, evidence = ("unreadable", {}) if bad else core_check(text, pinned)
+        verdict, evidence = ("unreadable", {}) if bad else core_check(out.stdout, pinned)
         rows.append((verdict, evidence, bad, text))
         attempts.append({"attempt": n, "rc": out.returncode, "verdict": verdict,
                          "apAddr": (attached_core(text) or {}).get("apAddr"), "sessionError": bad,

@@ -80,6 +80,7 @@ from tan.core.ram_run import (
     OVERRIDABLE_VERDICTS,
     trouble_markers,
     ap_verdict,
+    core_check,
     core_check_script,
     apertures_for,
     attached_core,
@@ -131,8 +132,9 @@ def core_check_basis(pinned: bool) -> str:
             "0x411FD220. Only the port address tells the HE from the HP"
         )
     return (
-        "the access port that J-Link found: 0x00300000 is the M55-HE and 0x00200000 the M55-HP. "
-        "Nothing else in the output tells the two cores apart"
+        "the access port that J-Link found: 0x00300000 counts as the M55-HE and 0x00200000 as the "
+        "M55-HP, which was measured on the Ensemble E8 only. Nothing else in the output tells the "
+        "two cores apart"
     )
 
 
@@ -298,9 +300,9 @@ def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     resets = describe_fallbacks(fallbacks)
     if resets:
         message = (
-            f"{entry.id}: a CPU reset or attach failed during --ram and J-Link fell back on its "
-            f"own to a reset that can pulse nRESET: {resets} (session: "
-            f"{', '.join(fallbacks['sessions'])}). Power-cycle the board before trusting its state."
+            f"{entry.id}: J-Link reset the board on its own during --ram: {resets} (session: "
+            f"{', '.join(fallbacks['sessions'])}). {js.BOARD_WAS_RESET} Run the command again if "
+            "this run failed."
         )
         lines.append(message)
         issues.append(Issue("flash.ram-reset-fallback", "warning", message))
@@ -616,17 +618,19 @@ def _core_refusal(sessions: RamSessions, assume_he: bool) -> Refusal | None:
     failed = not res.ok or bad is not None
     if verdict == "he" and not failed:
         return None
+    again = res.facts.starts > 1
     unknown = verdict in OVERRIDABLE_VERDICTS and not (
-        failed or res.facts.core_error or not res.stopped)
+        failed or res.facts.core_error or not res.stopped or again)
     if assume_he and unknown:
-        report["ram"]["coreCheck"]["assumed"] = True
+        report["ram"]["coreCheck"]["assumed"] = sessions.assumed = True
         return None
     why = res.message() or bad or res.problem or evidence.get("problem")
-    return Refusal(_unconfirmed(res, verdict, why, note, unknown), CODE_CORE_UNCONFIRMED)
+    return Refusal(_unconfirmed(res, verdict, why, note, unknown, "problem" in evidence),
+                   CODE_CORE_UNCONFIRMED)
 
 
 def _unconfirmed(
-    res: js.SessionResult, verdict: str, bad: str | None, note: str, overridable: bool
+    res: js.SessionResult, verdict: str, bad: str | None, note: str, overridable: bool, named: bool
 ) -> str:
     still_runs = not res.stopped and "End the J-Link process" not in (bad or "")
     return (
@@ -634,10 +638,16 @@ def _unconfirmed(
         + (f": {bad}" if bad else "")
         + "): "
         + (
-            "another core answers behind the M55-HE's access port, which is not overridable. "
+            "another core answers than the M55-HE, which is not overridable. Check the board and "
+            "the part in the project. "
             if verdict == "conflict"
             else "the check session failed, so what it named is no proof. "
             if verdict == "he"
+            else "Run the command again. "
+            if named and res.facts.starts > 1
+            else "J-Link found a core, but tan cannot read which one. Another J-Link version can "
+            "help. "
+            if named
             else "J-Link named no Core-found access port tan can place "
             "(HE 0x00300000), or the check session could not be read. "
             if ap_verdict(res.facts.attached) != "he"
@@ -680,7 +690,21 @@ def _load(
     # tan-cli#1497: from here the image IS on the board and was started,
     # whatever fails next; `model run --device` reads this to keep its provenance.
     report["ram"]["loaded"] = True
-    return _other_core(report, text), text
+    return _other_core(report, text) or _unproven_load(sessions, res), text
+
+
+def _unproven_load(sessions: RamSessions, res: js.SessionResult) -> Refusal | None:
+    """The load session is judged by the rule of the core check too. After the load tan can only
+    report it."""
+    why = sessions.unproven(res)
+    if why is None:
+        return None
+    conflict = core_check(res.outputs[-1].stdout, sessions.pinned)[0] == "conflict"
+    return Refusal(
+        "the image was loaded and started, but the output of the load session does not prove that "
+        f"this was the M55-HE: {why}. Run `tan reset`, then run the command again."
+        + transcript_note(sessions.report, "load"),
+        CODE_CORE_MISMATCH if conflict else CODE_CORE_UNCONFIRMED)
 
 
 def _other_core(report: dict[str, Any], transcript: str) -> Refusal | None:
@@ -707,8 +731,8 @@ def _other_core(report: dict[str, Any], transcript: str) -> Refusal | None:
         f"the load session attached to AP {loaded_on.get('apAddr')} "
         f"({ap_verdict(loaded_on)}) but the core check attached to AP "
         f"{(checked_on or {}).get('apAddr')}: the image may have been loaded into the "
-        "WRONG core. Power-cycle the board and check both cores before running "
-        "anything else.", CODE_CORE_MISMATCH,
+        "WRONG core. Run `tan reset`, which starts both cores from the flash memory again, before "
+        "you run anything else.", CODE_CORE_MISMATCH,
     )
 
 

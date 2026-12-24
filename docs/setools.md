@@ -1127,11 +1127,21 @@ session with `connect` and nothing else (no halt, no read, no write), and J-Link
   usage.`, then `ap.apAddrSource` is `pinned`) and CPUID `0x411FD220`. These show that the output
   belongs to a core behind that port. They do not tell the HE from the HP.
 
-**tan's own checks read nothing in `0x50000000` to `0x5FFFFFFF`, with a running or a halted core.**
+A session in which J-Link was started more than once, for example by a wrapper, proves no core: the
+banner can be from the start that failed. The halt check and the load session are judged by the same
+rules. After the load tan can only report it: the run fails with `flash.ram-core-unconfirmed`, or with
+`flash.ram-core-mismatch` for another CPUID, and `ram.loaded` is `true`.
+
+`ram.coreCheck.problem` says what the banner lacks or contradicts, and is absent when nothing is wrong
+with it. `tan probe identify --attach` has no such field: there only the messages say it.
+
+**tan's core checks read nothing in `0x50000000` to `0x5FFFFFFF`, with a running or a halted core.**
 Until tan-cli#1749 the check compared the ITCM at `0x0` with the HE window `0x58000000`. When the core
-restarts during such a read, the debug port stays stuck, and the next connection resets the whole
-board, also Linux (E1M-AEN803, 38 of 38 after a failed read, 0 of 320 after a good one). A program that crashes
-and restarts all the time therefore made `--ram` fail. A read of the HP window `0x50000000` from
+restarts during such a live read, the debug port stays stuck, and the next connection resets the whole
+board, also Linux (E1M-AEN803, 38 of 38 after a failed read, 0 of 320 after a good one). A program that
+crashes and restarts all the time therefore made `--ram` fail. One read is left there, and it is no core check: for an image
+that is linked at `0x58000000` the load session reads the first two words back. The core is proven
+halted then, and in that state 0 of 223 reads failed. A read of the HP window `0x50000000` from
 the HE is worse: the M55-HE could not be halted until a pin reset (bench round 8, 2026-10-07).
 `itcmVerdict` is now `not-checked`, and the two entries of `itcmWords` are `null`.
 
@@ -1161,9 +1171,10 @@ Two fields in `data.entries[].ram` say whether the image reached the board:
 
 `jlink.resetFailures` is also set when the run fails (tan-cli#1610). When J-Link falls back on
 its own to the reset pin (`Using fallback: Reset pin`) or to connect-under-reset, either of
-which can pulse nRESET, `jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
+which resets the board, `jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
 and the `sessions` they happened in: `preflight`, `coreCheck`, `trailer`, `bootList`, `load`, `consoleRead`) and the
-`flash.ram-reset-fallback` warning reports them, on success and on failure. In the load
+`flash.ram-reset-fallback` warning reports them, on success and on failure. Linux restarted then too, and
+the board needs no power cycle: run the command again if the run failed. In the load
 session any reset fails the run, because nothing in it may reset the target: either fallback,
 a `Reset: ` line, an implicit reset, `AIRCR.SYSRESETREQ`, `VECTRESET` or the halt/reset
 trouble above. The run also fails if `loadbin` does not say `Skipping reset & halt of MCU
@@ -1526,10 +1537,10 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
     `tan probe dump 0x80010000 0x4000 --out he_slot0.bin`.
   * The tests use a fake J-Link. The command has not been run on a board yet.
 * **A read that fails can leave the debug port stuck (tan-cli#1749).** When `read`, `dump` or
-  `boot-list` fails and the core was attached, the message says that the next connection can reset
-  the whole board, also Linux. `tan reset` frees a stuck port (measured 5 of 5 times) and restarts
-  Linux too; a power cycle is not needed. Failed reads of `0x0`, SRAM0 and MRAM did not leave the port
-  stuck on the board (3 failed reads).
+  `boot-list` fails and the core was attached, the message says that the next connection may reset
+  the board, also Linux. If it cannot connect, run `tan reset`, which freed a stuck port 5 of 5 times and
+  restarts Linux too; a power cycle is not needed. Failed reads of `0x0`, SRAM0 and MRAM did not leave
+  the port stuck on the board (7 failed reads).
 * An access port
   that contradicts the claimed core (`--core`, else the manifest's selected slice) is
   `probe.core-mismatch`.

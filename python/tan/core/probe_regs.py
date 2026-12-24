@@ -228,7 +228,7 @@ def hp_pin_refusal(claim: str | None, pin_source: str | None) -> str | None:
     report CPUID 0x411FD220, so the core's identity rests on the access-port pin alone; a pin
     taken from the core name with no manifest is not enough to halt the HP on.
 
-    TODO(tan-cli#1749): `--core m55_he` without a manifest has no other proof either since tan
+    TODO(tan-cli#1756): `--core m55_he` without a manifest has no other proof either since tan
     reads no ITCM, and is still allowed. DTCMCR (0xE001E014), read from the halted core, can be
     one: it holds the DTCM size, and the board gave 0x00000049 for the HE and 0x00000059 for
     the HP."""

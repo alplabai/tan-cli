@@ -5427,8 +5427,8 @@ def flash(
         "expires. The samples are data.watch[] (address, words, index, elapsedMs, values); "
         "elapsedMs is the SCHEDULED offset after `go`, not a measurement. Refused before any "
         "spawn: an unaligned address, a zero or excessive word count, an out-of-range "
-        "period, and the HP TCM windows 0x50000000..0x57FFFFFF (ITCM + DTCM), whose read from an "
-        "HE attach leaves the core unhaltable (flash.ram-watch-invalid / "
+        "period, and 0x50000000..0x5FFFFFFF, the global addresses of the TCMs: a live read there "
+        "can leave the debug port stuck, so use 0x0 and 0x20000000 (flash.ram-watch-invalid / "
         "flash.ram-watch-unsafe-address).",
     ),
     raw: list[str] = typer.Option(

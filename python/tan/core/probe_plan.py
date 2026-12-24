@@ -172,8 +172,8 @@ def select_slice(
 
 
 #: The end of a failed `read`, `dump` or `boot-list` whose session had attached (tan-cli#1749).
-PORT_MAY_BE_STUCK = ("The debug port may now be stuck. The next connection can reset the whole "
-                     "board, also Linux. `tan reset` frees it, and restarts Linux too.")
+PORT_MAY_BE_STUCK = ("The debug port may now be stuck. The next connection may reset the board, "
+                     "also Linux. If it cannot connect, run `tan reset`; it restarts Linux too.")
 
 
 def itcm_note(verdict: str, problem: str | None = None) -> str:
@@ -257,7 +257,8 @@ def core_contradiction(core: str | None, verdict: str) -> str | None:
     """A message when the attach `verdict` (`ram_run` vocabulary, or the bare AP verdict)
     contradicts the claimed `--core`; `None` when it agrees or says nothing."""
     if core == "m55_he" and verdict == "conflict":
-        return f"--core m55_he, but the attach verdict is contradictory ({verdict})"
+        return (f"--core m55_he, but another core answers ({verdict}). Check the board and the "
+                "part in the project")
     if core == "m55_he" and verdict == "hp":
         return f"--core m55_he, but the probe attached to the M55-HP ({verdict})"
     if core == "m55_hp" and verdict in ("he", "conflict"):

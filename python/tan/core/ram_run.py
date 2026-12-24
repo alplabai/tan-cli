@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from tan.core import ram_cache
-from tan.core.jlink_output import attached_core, parse_dp_read
+from tan.core.jlink_output import attached_core, parse_dp_read, read
 
 #: Registered issue codes (`contract/issue-codes.json`).
 CODE_NOT_RAM_LINKED = "flash.ram-image-not-ram-linked"
@@ -596,10 +596,12 @@ def ap_verdict(attached: dict | None) -> str:
 # APAddr 0x00300000 for the HE and 0x00200000 for the HP. The CPUID, the type of the port and
 # J-Link's "Found Cortex-M55 r1p0" are the same for both.
 #
-# Nothing of tan's own reads 0x50000000 to 0x5FFFFFFF, live or halted:
+# tan's core checks read nothing in 0x50000000 to 0x5FFFFFFF, live or halted:
 # * A live read of the HE window 0x58000000 fails when the core restarts during it, and the access
 #   port stays stuck. The next connection failed 38 of 38 times (J-Link V9.74 and V10.16), and
 #   J-Link then reset the whole chip; without such a read 0 of 320 (E1M-AEN803, 2026-12-24).
+#   Behind a proven halt 0 of 223 failed. `load_script` reads two words there in that state, for an
+#   image that is linked at 0x58000000.
 # * A read of the HP window 0x50000000 from the HE left the core unhaltable until a pin reset
 #   (bench round 8, 2026-10-07).
 
@@ -639,14 +641,15 @@ OVERRIDABLE_VERDICTS = frozenset({"unidentified", "unreadable"})
 
 def _he_problem(attached: dict, transcript: str) -> tuple[str, str] | None:
     """What the banner of a session with the pinned HE port (`ap_pin_lines`, the E8 only) lacks:
-    `(verdict, words)`. The echo of the pin is only what tan sent, not what J-Link used."""
+    `(verdict, words)`. Another CPUID counts first: `--assume-he` must not pass it when something
+    is missing too. The echo of the pin is only what tan sent, not what J-Link used."""
     cpuid = attached["cpuid"]
     if cpuid is not None and int(cpuid, 16) != M55_CPUID:
-        return "conflict", (f"the core behind the M55-HE's access port reports CPUID {cpuid} and "
-                            f"not 0x{M55_CPUID:08X}")
+        return "conflict", (f"the core that J-Link found reports CPUID {cpuid} and not "
+                            f"0x{M55_CPUID:08X}")
     missing = [words for words, there in (
         ("the chip ID (SW-DP)", parse_dp_read(transcript)),
-        ("that it used the access port that tan gave it", attached["apAddrSource"] == "pinned"),
+        ("that it used the access port that tan gave it", attached.get("apAddrSource") == "pinned"),
         ("the CPUID", cpuid)) if not there]
     return ("unidentified", f"J-Link did not report {' and '.join(missing)}") if missing else None
 
@@ -655,12 +658,17 @@ def core_check(transcript: str, pinned: bool) -> tuple[str, dict]:
     """`(verdict, evidence)` from the banner of a session that attached; `evidence` is the
     envelope's `ram.coreCheck` body. The access port decides: `he`, `hp`, or `unidentified` for
     none, another one or several. With a `pinned` HE port the rest of the banner must fit too
-    (`_he_problem`). The caller compares the SW-DP ID. The ITCM fields are always empty: tan reads
-    no ITCM since tan-cli#1749."""
+    (`_he_problem`). When J-Link was started more than once, for example by a wrapper, the banner
+    can be from a start that failed, so it names no core. The caller compares the SW-DP ID. The ITCM
+    fields are always empty: tan reads no ITCM since tan-cli#1749."""
     attached = attached_core(transcript)
     ap = ap_verdict(attached)
-    problem = _he_problem(attached, transcript) if attached and ap == "he" and pinned else None
-    verdict = problem[0] if problem else ap if ap in ("he", "hp") else "unidentified"
+    problem = _he_problem(attached, transcript) if attached and ap != "hp" and pinned else None
+    starts = read(transcript).starts
+    if problem is None and starts > 1:
+        problem = "unidentified", (f"J-Link was started {starts} times in this session, so its "
+                                   "output can be from a start that failed")
+    verdict = ap if ap == "hp" else problem[0] if problem else ap if ap == "he" else "unidentified"
     return verdict, {
         "ap": attached,
         "apVerdict": ap,

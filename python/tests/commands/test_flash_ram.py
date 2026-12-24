@@ -1008,12 +1008,12 @@ def test_trouble_in_the_check_session_is_reported_against_the_check(tmp_path, mo
     assert "flash.jlink-reset-unconfirmed" in _codes(issues)
 
 
-def test_a_load_banner_without_an_ap_is_noted_not_silently_skipped(tmp_path, monkeypatch):
+def test_a_load_banner_without_an_ap_fails_the_run(tmp_path, monkeypatch):
     bare = CLEAN_LOAD.replace("AP[3] (APAddr 0x00300000): AHB-AP (IDR: 0x34770008)\n", "").replace(
         "AP[3]: Core found\n", ""
     )
     jl, (rc, data, issues, _l, _s) = _check_run(tmp_path, monkeypatch, core_check_out(), load_out=bare)
-    assert rc == 0, (data, issues)
+    assert rc == 1 and "flash.ram-core-unconfirmed" in _codes(issues)
     jlink = data["entries"][0]["jlink"]
     assert jlink["attachedCoreAtLoad"] is None
     assert "not compared with the core check's" in jlink["attachedCoreAtLoadNote"]
@@ -1131,6 +1131,8 @@ def test_missing_samples_are_null_with_a_warning(tmp_path, monkeypatch):
         ("0x50000000", "flash.ram-watch-unsafe-address"),
         ("0x4FFFFFFC:2", "flash.ram-watch-unsafe-address"),
         ("0x57FFFFFC", "flash.ram-watch-unsafe-address"),
+        ("0x58000000", "flash.ram-watch-unsafe-address"),  # tan-cli#1749
+        ("0x5FFFFFFC", "flash.ram-watch-unsafe-address"),
     ],
 )
 def test_unsafe_or_invalid_watches_are_refused_before_any_spawn(tmp_path, monkeypatch, spec, code):
@@ -1141,10 +1143,10 @@ def test_unsafe_or_invalid_watches_are_refused_before_any_spawn(tmp_path, monkey
     assert jl.scripts == []
 
 
-def test_the_he_window_and_neighbours_are_not_refused():
+def test_the_neighbours_of_the_tcm_window_are_not_refused():
     from tan.core import ram_watch
 
-    for ok in ("0x58000000", "0x4FFFFFFC", "0x0:4", "0x42002000:64@10"):
+    for ok in ("0x60000000", "0x4FFFFFFC", "0x0:4", "0x42002000:64@10"):
         ram_watch.parse_watch(ok)
 
 
@@ -1499,7 +1501,9 @@ def test_a_failed_load_reports_the_jlink_lines_with_counts_then_the_stderr_tail(
     }
     assert "loaded" not in entry["ram"] and "started" not in entry["ram"]
     warn = issues[1]
-    assert warn.severity == "warning" and "nRESET" in warn.message
+    assert warn.severity == "warning" and warn.message.endswith(
+        "The board was reset, so Linux restarted too. The board needs no power cycle. Run the "
+        "command again if this run failed.")
     assert "reset pin x5, connect under reset x6 (session: load)" in warn.message
     assert warn.message in lines
     assert "flash.jlink-reset-unconfirmed" not in _codes(issues)

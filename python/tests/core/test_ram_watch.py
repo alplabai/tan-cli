@@ -46,9 +46,10 @@ def test_invalid_specs(bad):
     assert e.value.code == rw.CODE_INVALID
 
 
-def test_denylist_is_the_hp_window():
-    for bad in ("0x50000000", "0x57FFFFFC", "0x4FFFFFF8:4"):
+def test_the_global_addresses_of_the_tcms_are_refused():
+    for bad in ("0x50000000", "0x4FFFFFF8:4", "0x58000000", "0x58800000", "0x5FFFFFFC"):
         with pytest.raises(rw.WatchError) as e:
             rw.parse_watch(bad)
         assert e.value.code == rw.CODE_UNSAFE
-    assert rw.parse_watch("0x58000000").address == 0x58000000
+        assert "0x0 " in str(e.value) and "0x20000000" in str(e.value)
+    assert rw.parse_watch("0x60000000").address == 0x60000000

@@ -91,7 +91,7 @@ def _session_refusal(sessions: RamSessions, label: str, res: js.SessionResult) -
         if res.cause is js.Cause.CORE_UNREACHABLE:  # its sentence tells the reset once more
             said = "J-Link could not connect to the core either. Run the command again."
         why = (f"J-Link reset the board while it connected ({', '.join(resets)}) to read the boot "
-               "list, so tan no longer knows what the board runs.")
+               f"list, so tan no longer knows what the board runs. {js.BOARD_WAS_RESET}")
         after = said or "Run the command again."
     else:
         why = "the session that reads the boot list of the board failed"
