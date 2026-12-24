@@ -118,7 +118,7 @@ def test_usb_path_guard_runs_and_exports_the_path(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
     rc, _, _, _ = _run(env)
     assert rc == 0 and any("ShowEmuList" in s for s in jl.scripts)
-    assert {"TAN_PROBE_USB_PATH": "3-4.2"} in jl.envs
+    assert {"TAN_PROBE_USB_PATH": "3-4.2"}.items() <= jl.envs[0].items()
 
 
 def test_an_unknown_usb_path_is_a_probe_refusal(env, monkeypatch):
@@ -229,7 +229,7 @@ def test_with_a_place_there_is_one_spawn_and_no_serial_line(env, monkeypatch):
     assert rc == 0 and data["singleSpawn"] is True
     assert len(jl.scripts) == 1 and "ShowEmuList" not in jl.scripts[0]
     assert "SelectEmuBySN" not in jl.scripts[0]
-    assert jl.envs[0] == {"TAN_PROBE_USB_PATH": "3-4.2"}
+    assert jl.envs[0]["TAN_PROBE_USB_PATH"] == "3-4.2"
     assert data["probe"]["isolation"] == "wrapper-attested:3-4.2"
 
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`tan flash` with `fake_board_jlink.py`, as a program that a test can interrupt from outside
-(tan-cli#1731). Usage: flash_tan.py <folder> <write|raw> [json] [tty [shell]]
+"""`tan flash`, or another command, with `fake_board_jlink.py`, as a program that a test can interrupt from
+outside (tan-cli#1731). Usage: flash_tan.py <folder> <write|raw|probe|reset> [json] [tty [shell]]
 With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper.
 With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
 and macOS."""
@@ -41,7 +41,8 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 
 from tan import cli  # noqa: E402 -- the terminal and the signals come first
 from tan.commands import (  # noqa: E402
-    flash_cmd, flash_detached, flash_placement, flash_raw, jlink_detached, jlink_notes, jlink_runner,
+    flash_cmd, flash_detached, flash_placement, flash_raw, jlink_detached, jlink_lease, jlink_notes,
+    jlink_runner,
 )
 from tan.core.jlink_probe import JLinkProbe  # noqa: E402
 
@@ -66,6 +67,7 @@ def on_usb():
 
 flash_cmd.enumerate_jlinks = on_usb
 jlink_runner._sleep = lambda s: time.sleep(s / FASTER)
+jlink_lease.WAIT_S = float(os.environ.get("TAN_TEST_WAIT_S", "10"))
 jlink_notes.time = SimpleNamespace(time=lambda: CLOCK() * FASTER)
 flash_raw._mram_window = flash_placement.mram_window = lambda _ctx: (0x80000000, 0x80580000)
 flash_raw._reservation_refusal = lambda _place, exe, _usb: (None, exe)
@@ -75,9 +77,15 @@ if (root / "direct").exists():
 jlink = str(root / ("JLink.exe" if os.name == "nt" else "JLinkExe"))
 args = ["--raw", f"{root / 'raw.bin'}@0x80010000"] if what == "raw" else ["--atoc-unqueryable"]
 os.chdir(root)
-sys.argv = [
-    "tan", "flash", ".", "--sdk-root", str(root / "sdk"), "--confirm", "--jlink", jlink, *args,
-    *(["--probe-serial", "000999000001"] if (root / "usb").exists() else []),
-    *(["--old-data", os.environ["TAN_TEST_OLD_DATA"]] if "TAN_TEST_OLD_DATA" in os.environ else []),
-    *(["--format", "json"] if "json" in how else [])]
+SERIAL = ["--probe-serial", "000999000001"] if (root / "usb").exists() else []
+JSON = ["--format", "json"] if "json" in how else []
+if what in ("probe", "reset"):
+    args = ["probe", "identify"] if what == "probe" else ["reset"]
+    sys.argv = ["tan", *args, "--jlink", jlink, *SERIAL, *JSON]
+else:
+    sys.argv = [
+        "tan", "flash", ".", "--sdk-root", str(root / "sdk"), "--confirm", "--jlink", jlink, *args,
+        *SERIAL,
+        *(["--old-data", os.environ["TAN_TEST_OLD_DATA"]] if "TAN_TEST_OLD_DATA" in os.environ else []),
+        *JSON]
 cli.main()

@@ -13,7 +13,7 @@ import pytest
 
 from tan.commands import flash_cmd, jlink_running
 from tan.commands import jlink_detached as jd
-from tan.commands.flash_old_records import OldRecords
+from tan.commands.flash_old_records import OldRecords, writes_to_another
 from tan.core import flash_backup as backup
 from tan.core.jlink_probe import HANDSHAKE_PREFIX
 from tests.commands import test_flash_raw as raw
@@ -158,7 +158,7 @@ def test_two_probes_with_one_serial_number(tmp_path, monkeypatch, attached, runs
         images=(), sectors=(), chip_id=None, state=backup.OPEN, session="folder", jlink_may_run=True)
     on_usb = {(p.usb_path, p.serial.lstrip("0")) for p in attached}
     old = OldRecords(None, "e", tmp_path, B.serial, B.usb_path, None, {}, on_usb)
-    assert old._writes_to_another(record) is another
+    assert writes_to_another(record, old.ours, old.attached) is another
 
 
 @pytest.mark.parametrize("probe", NAMES, ids=["usb", "unlisted", "serial"])

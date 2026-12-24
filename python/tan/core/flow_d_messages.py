@@ -532,18 +532,6 @@ def store_unusable(why: str) -> str:
         "locks can cause it.")
 
 
-#: How another run can have the probe of this one.
-SAME_PROBE, SAME_SERIAL, UNNAMED_PROBE = (
-    "with the same J-Link probe",
-    "with a J-Link probe that has the same serial number",
-    "without a name for its J-Link probe, which can be this one")
-
-
-def probe_busy(how: str = SAME_PROBE) -> str:
-    return _nothing(f"Another tan is flashing {how}") + (
-        " Wait until it has ended and run the same command again.")
-
-
 def earlier_open(folder: str, same_probe: bool) -> str:
     """After a message that tan cannot open the probe."""
     return (

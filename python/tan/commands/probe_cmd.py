@@ -19,6 +19,7 @@ not a parser-level usage error.
 """
 from __future__ import annotations
 
+import contextlib
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -30,6 +31,7 @@ from tan.commands import flash_ram as fr
 from tan.commands.build_output import resolve_metadata_sdk_root
 from tan.commands.jlink_runner import (
     LISTING,
+    STILL_RUNNING,
     JlinkRunner,
     Job,
     connection_data,
@@ -296,6 +298,8 @@ def session_issue(run: _Run, res: js.SessionResult, what: str, read: bool) -> Is
     name, else J-Link's own last words."""
     if res.refused:
         text = res.message() or res.problem or ""
+        if refusal(run.jlink.guard) == STILL_RUNNING:
+            return Issue("flash.jlink-still-running", "error", text)
         return Issue(f"flash.probe-{refusal(run.jlink.guard)}", "error", text)
     if res.outcome is Outcome.PROBE_CHANGED:
         return Issue("flash.probe-verify-failed", "error", res.message() or "")
@@ -651,15 +655,20 @@ def _run(
     if not isinstance(run, _Run):
         return run
     run.attach, run.where = attach, (project_dir, sdk_root)
+    with contextlib.closing(run.jlink):
+        return _verb(run, target)
+
+
+def _verb(run: _Run, target: Any) -> _Result:
     if isinstance(target, DumpRequest):
         from tan.commands.probe_dump import dump  # it imports this module
 
         return dump(run, target)
-    if verb == "boot-list":
+    if run.verb == "boot-list":
         from tan.commands.probe_boot_list import boot_list  # it imports this module
 
         return boot_list(run)
-    if verb == "regs":
+    if run.verb == "regs":
         return _regs(run)
     return _identify(run) if target is None else _read(run, *target)
 

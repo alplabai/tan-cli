@@ -336,11 +336,9 @@ variable itself names stays as it is.
   folders with the sector files (`jlink.keptFolders`), and one line of its output names them. Delete
   them by hand when no J-Link runs. The folder with the signed package and the keys is always
   deleted, because J-Link does not read it.
-- **One write per probe:** a second `tan flash` that names the same probe in the same way stops with
-  `flash.probe-busy`, and so does a second one when both do not know their probe. A run that knows
-  its probe and one that does not are not kept apart; the first only stops with `flash.probe-busy`
-  if the other one is just writing. Boards on different probes can be flashed at the same time: name
-  the probes with `--probe-serial` or `--probe-usb-path`. The lock is per user.
+- **One tan per probe:** see "[Other tan commands with the same probe](#other-tan-commands-with-the-same-probe)".
+  A second `tan flash` that writes stops at once with `flash.probe-busy`. Boards on different probes can
+  be flashed at the same time: name the probes with `--probe-serial` or `--probe-usb-path`.
 - **A damaged folder** stops the run with `flash.backup-damaged`, and a folder that cannot be used,
   for example on a full disk, with `flash.backup-store-unusable`. Nothing was written then.
 
@@ -530,12 +528,10 @@ checks the board as after every interrupted flash, and `jlink.earlierWrites` nam
 the write that no tan waited for. If only a program that J-Link started still runs, the message says
 so and names it: the write is over then, and you may end that program if no other work needs it.
 
-**A second `tan flash` during a write** starts no J-Link at all, not even to list the probes. While the
+**Another tan command during a write** starts no J-Link at all, not even to list the probes. While the
 first tan waits, the second one stops with `flash.probe-busy`, and with `flash.jlink-still-running` when
-the first one has gone. You can flash another board at the same time when tan knows that it has another
-probe: by its serial number, or, with the same serial number, when Linux shows both probes on USB. On
-Windows and macOS tan does not see the USB devices, so give `--probe-serial` to both commands. Without
-it tan stops, because it cannot know which probe it would get.
+the first one has gone. See "[Other tan commands with the same
+probe](#other-tan-commands-with-the-same-probe)".
 
 **A J-Link that hangs** is never ended by tan. When its output does not change for 10 minutes, you can
 only end it yourself. The board may hold an incomplete program after that: keep it switched on and run
@@ -551,14 +547,14 @@ text on stderr; Ctrl-C gives both.
 1 to 2 s. This also happens to sessions that only read, for example at Ctrl-C, and with `tan probe`,
 `tan reset`, `tan doctor` and `tan flash --ram`. So tan notes such an end in
 `~/.local/state/tan/jlink-notes/` (Windows: `%LOCALAPPDATA%\tan\jlink-notes\`), and the next
-`tan flash` first waits until the probe has come back and stayed on USB for 3 s, or has not left it for
-10 s after the stop, at most 16 s. Where tan cannot see the USB devices, it waits 10 s. Only sessions
+tan command with this probe first waits until the probe has come back and stayed on USB for 3 s, or has
+not left it for 10 s after the stop, at most 16 s. Where tan cannot see the USB devices, it waits 10 s. Only sessions
 that read were measured, 9 stops; so 10 s has a margin. A stop that is
 more than 3 minutes old does not count. When tan was killed and nobody saw the end of its J-Link, the
-next flash waits one time, however long ago that was. When the probe does not come back, nothing is
-written.
+next command waits one time, however long ago that was. When the probe does not come back, no J-Link
+starts.
 
-**A J-Link that only reads** goes on when tan is killed. The next `tan flash` with this probe waits up
+**A J-Link that only reads** goes on when tan is killed. The next tan command with this probe waits up
 to 10 s for its end, and then stops with `flash.jlink-still-running`. So does a flash whose own J-Link
 crashed and left a program behind. On Linux, and elsewhere when tan started J-Link itself, the message
 names the program. You may end it when it is J-Link or the program that tan started. Another one, for
@@ -583,7 +579,6 @@ has looked and given `--old-data`. Let the script print the number.
   during a write, the probe can restart and cut the write off.
 - When the folder of the notes cannot be written, tan says so one time and goes on. Then wait 10 seconds
   before you flash after a Ctrl-C or a crash of J-Link.
-- When one of the other commands is itself killed with SIGKILL, it leaves no note.
 
 **tan cannot protect a write against these.** Let a write end before you do one of them:
 
@@ -595,7 +590,8 @@ has looked and given `--old-data`. Let the script print the number.
   `jlink.session.survivesParent` is `false` then, tan warns when the write starts, and a second Ctrl-C
   does not end tan.
 - Power: the board, the probe, its USB cable or the PC is switched off, restarts or sleeps.
-- A second program that uses the probe, or somebody who stops J-Link itself.
+- A second program that uses the probe and is not a tan command of the same user, or somebody who stops
+  J-Link itself.
 
 The files of the write are in `~/.local/state/tan/jlink-sessions/` (Windows:
 `%LOCALAPPDATA%\tan\jlink-sessions\`), one folder per write. tan deletes a folder only when its
@@ -604,6 +600,36 @@ J-Link has ended for certain. `jlink.session` in the JSON output has `folder`, `
 first error of tan when it looked at J-Link (`lookError`). If a session after the write finds the
 probe in use, tan warns with `flash.probe-busy`: J-Link may still be closing. J-Link reads copies of
 the files that you flash, also with `--raw`, so you can build again while it still writes.
+
+### Other tan commands with the same probe
+
+Two J-Link programs can open the same probe, and J-Link does not say so. The second one can stop the
+core or restart the probe while the first one writes. So only one tan command at a time uses a probe:
+`tan flash` (also `--raw` and `--ram`), `tan probe`, `tan reset`, `tan model` with `--device`, and the
+connection test of `tan doctor`.
+
+- **The probe is in use:** tan waits up to 10 s for the other command and says so after 1 s. Then it stops
+  with `flash.probe-busy`. The message names the other command and its process number; wait until that
+  command has ended. A second `tan flash` that writes does not wait for the first one: it would replace the
+  new program without a word.
+- **A `tan flash --ram` that shows the output of your program** keeps the probe until it ends. When its
+  load is over, the message says that you can also end it with Ctrl-C.
+- **A write without its tan still runs:** the command stops with `flash.jlink-still-running`. When tan cannot
+  know whether that write has ended, only `tan flash` asks about it; the other commands stop until a
+  `tan flash` with this probe has the answer.
+- **Which probe:** probes with other serial numbers do not stop each other. With the same serial number,
+  tan needs the USB port of both. On Windows and macOS tan does not see the USB devices, so give
+  `--probe-serial` to both commands. Without it tan stops, because it cannot know which probe it would get.
+- **`tan doctor`** does not read the version of J-Link while a write runs on this PC, with any probe. The
+  check is `unknown` then, with the info `doctor.jlink-version-skipped`, and the exit code stays the same.
+  With `--format json` doctor never waits, unless you ask for the connection test.
+
+**This works only between tan commands of the same user with the same state folder on the same PC.**
+Another user, `sudo tan ...`, another `XDG_STATE_HOME`, `HOME` or `LOCALAPPDATA`, and a container with its
+own files are **not** covered: tan does not see them, and they do not see the write. The same is true for
+every program that is not tan, such as SEGGER's own tools, `west flash`, a debugger or OpenOCD. Do not use
+them with this probe before the write has ended. When the state folder cannot be used, a command that does
+not write says so and goes on without this protection.
 
 ### Interrupted runs and Windows
 

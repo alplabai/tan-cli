@@ -87,6 +87,7 @@ def _pulse(data, found, guard, script: str, fast: bool) -> js.SessionResult:
     limit_s = js.time_limit_s(js.Kind.RESET) + data["pulseMs"] / 1000
     res = runner.run(jr.Job(js.Kind.RESET, "pulse", script, ("-ExitOnError", "1"),
                             check=_pulse_problem, timeout_s=limit_s))
+    runner.close()
     data["connection"] = runner.connection()
     runner.report_serial(data)
     if runner.transcript_error is not None:
@@ -128,6 +129,8 @@ def _verdict(data, res: js.SessionResult, guard, fast, usb_path) -> Issue | None
     """The refusal / failure for the finished session, else `None`."""
     if res.refused:
         text = res.message() or res.problem or ""
+        if jr.refusal(guard) == jr.STILL_RUNNING:
+            return Issue("flash.jlink-still-running", "error", text)
         return Issue(f"flash.probe-{jr.refusal(guard)}", "error", text)
     if res.outcome is js.Outcome.PROBE_CHANGED:
         return Issue("flash.probe-verify-failed", "error", res.message() or "")

@@ -27,6 +27,7 @@ from tan.commands import flash_detached, jlink_detached, jlink_notes, jlink_runn
 from tan.core import flash_backup as backup
 from tan.core import flash_rerun as rerun
 from tan.core import flow_d_messages as messages
+from tan.core import jlink_lease_messages as lease_messages
 from tan.core import old_data_question as questions
 from tan.core.flash_plan import FlashPlanError
 from tan.core.flow_d_report import hex_addr
@@ -61,10 +62,22 @@ def _key(record: backup.Record) -> tuple[str, str]:
     return probe_key(record.probe_serial, record.usb_path)
 
 
-def _can_be(record: backup.Record, ours: tuple[str, str]) -> bool:
+def can_be(record: backup.Record, ours: tuple[str, str]) -> bool:
     """Only another serial number shows another probe: the same probe can be on another USB port
     now, and a record without a probe can be of any."""
     return not _key(record)[0] or not ours[0] or _key(record)[0] == ours[0]
+
+
+def writes_to_another(
+    record: backup.Record, ours: tuple[str, str], attached: Collection[tuple[str, str]],
+) -> bool:
+    """Two probes can have the same serial number. While its J-Link runs, the probe of `record`
+    stays where it is; so when both are on USB now, it is not the one of this run."""
+    probe = _key(record)
+    return (probe[0] == ours[0] and "" not in (probe[1], ours[1]) and probe[1] != ours[1]
+            and {(path, serial) for serial, path in (probe, ours)} <= {*attached}
+            and bool(record.session)
+            and jlink_detached.session_runs(record.session) is jlink_detached.Runs.YES)
 
 
 def _has_data(record: backup.Record) -> bool:
@@ -111,7 +124,7 @@ def with_open(message: str, serial: str | None, usb_path: str | None) -> str:
         ours = probe_key(serial, usb_path)
         for record in reversed(records):
             if (record.state == backup.OPEN and not record.write_good
-                    and _can_be(record, ours)):
+                    and can_be(record, ours)):
                 same = bool(ours[0]) and _key(record)[0] == ours[0]
                 return message + messages.earlier_open(str(record.path), same)
     return message
@@ -147,7 +160,8 @@ class OldRecords:
         if damaged:
             raise Refused(DAMAGED, messages.backup_damaged(str(damaged[0].path), damaged[0].reason))
         flash_detached.delete_ended(self.store, [r.session for r in records])
-        mine = [r for r in records if _can_be(r, self.ours) and not self._writes_to_another(r)]
+        mine = [r for r in records if can_be(r, self.ours) and not writes_to_another(
+            r, self.ours, self.attached)]
         marked = [r for r in mine if r.jlink_may_run]
         cleared = {}
         if marked:
@@ -156,16 +170,6 @@ class OldRecords:
         self.open = [
             r for r in (cleared.get(r.path, r) for r in mine) if r.state == backup.OPEN]
         self.show()
-
-    def _writes_to_another(self, record: backup.Record) -> bool:
-        """Two probes can have the same serial number. While its J-Link runs, the probe of `record`
-        stays where it is; so when both are on USB now, it is not the one of this run."""
-        probe = _key(record)
-        return (probe[0] == self.ours[0] and "" not in (probe[1], self.ours[1])
-                and probe[1] != self.ours[1]
-                and {(path, serial) for serial, path in (probe, self.ours)} <= {*self.attached}
-                and bool(record.session)
-                and jlink_detached.session_runs(record.session) is jlink_detached.Runs.YES)
 
     def _adopt(self) -> None:
         """Give interrupted records their real name. The lock of their probe shows that no other
@@ -196,8 +200,9 @@ class OldRecords:
                 continue
             if not locks.enter_context(
                     backup.probe_lock(self.store, probe[0] or None, probe[1] or None)):
-                raise Refused(PROBE_BUSY, messages.probe_busy(
-                    messages.UNNAMED_PROBE if probe == _UNNAMED else messages.SAME_SERIAL))
+                raise Refused(PROBE_BUSY, lease_messages.busy(
+                    None, lease_messages.UNNAMED_PROBE if probe == _UNNAMED
+                    else lease_messages.SAME_SERIAL, messages.FLOW_D.wrote_nothing))
             held.add(probe)
         return held
 

@@ -510,8 +510,8 @@ def _run_ram_entry(
     expected, source = expected_dpidr(fa_str_checked(flash_args, "expect_dpidr", True), silicon)
     guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, probe_echo)
     sessions = RamSessions(
-        report, jr.JlinkRunner(found, f"tan flash --ram [{entry_id}]",
-                               jr.transcript_file(f"{METHOD}-{entry_id}", ctx.build_root), guard),
+        report, stack.enter_context(contextlib.closing(jr.JlinkRunner(found, f"tan flash --ram [{entry_id}]",
+            jr.transcript_file(f"{METHOD}-{entry_id}", ctx.build_root), guard))),
         options, pre, probe_wording(ctx, target), expected, source)
     if ctx.require_dpidr and expected is None:
         return fail(
