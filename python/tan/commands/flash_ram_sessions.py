@@ -25,6 +25,7 @@ from tan.core.jlink_crash import (
     crash_refusal,
     crash_stage,
     last_attempt_crashed,
+    last_start,
     touched_no_target,
 )
 from tan.core.jlink_output import (
@@ -37,8 +38,9 @@ from tan.core.ram_load_check import halt_problem, keep_halted_problem, reset_fal
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
 from tan.core.ram_run import (
     FAULT_LINES,
-    KEEP_HALTED,
+    HE_AP_ADDR,
     ap_verdict,
+    ap_pin_lines,
     attached_core,
     core_check,
     core_check_script,
@@ -52,7 +54,7 @@ from tan.envelope import Issue
 #: The sessions that write nothing on the target.
 _READ_ONLY = ("preflight", "coreCheck", "trailer", "bootList", "consoleRead")
 #: `RamSessions.halted`
-CHECKED, HP_CORE, OTHER_BOARD = "checked", "hp-core", "other-board"
+CHECKED, HP_CORE, OTHER_CORE, OTHER_BOARD = "checked", "hp-core", "other-core", "other-board"
 #: tan-cli#1639: J-Link crashed in the last attempt of the board check.
 CODE_JLINK_CRASHED = "flash.jlink-crashed"
 
@@ -86,12 +88,33 @@ def unproven_core(facts: JlinkFacts) -> str | None:
     return "J-Link attached to the M55-HP core" if ap_verdict(facts.attached) == "hp" else None
 
 
+def judged(out: Any) -> Any:
+    """`out` with only the part of J-Link's own output that proves something (`last_start`). The
+    core check, the halt check and the load session are all judged on it."""
+    return replace(out, stdout=last_start(out.stdout, out.stderr))
+
+
+def _never_at_the_target(out: Any) -> bool:
+    """It is proven that nothing reached the target. By the rule of `js.classify` the output is no
+    proof when tan ended J-Link while the probe was in use: J-Link can go on until the stop."""
+    return ((out.idle if out.hung else not out.timed_out)
+            and touched_no_target(out.stdout, out.stderr))
+
+
 def _may_stay_halted(out: Any) -> bool:
-    """For the halt check. J-Link lets the core run again when it ends, unless it came to
-    `KEEP_HALTED` or was cut off after `halt`. V9.74 comes to it after a failed halt too, and
-    then the core can still halt later."""
-    sent = commands(out.text)
-    return KEEP_HALTED in sent or ("halt" in sent and not read(out.text).completed)
+    """For a session that halts the core. Without the last line of J-Link the output can be cut, so
+    only a proof that nothing reached the target counts. J-Link V10.16 stops at a failed `halt` and
+    the core runs on. When it came to the next command the core was halted. Measured with a healthy
+    program (tan-cli#1749): when J-Link then ends at a command that it rejects itself, before
+    `exec SetRestartOnClose = 0`, the core runs again (V10.16 and V9.74, 3 of 3 each). Not measured:
+    an error from the target, such as a failed read, and a program that crashes. So it counts as
+    halted: a `release` too many does no harm. V9.74 goes on after a failed halt, and then the core
+    can still halt later. When a wrapper started J-Link twice, the last start does not show what the
+    first one did."""
+    if _never_at_the_target(out):
+        return False
+    facts = read(judged(out).text)
+    return not facts.completed or facts.starts > 1 or "halt" in commands(out.text)[:-1]
 
 
 def _added(places: list[str], place: str) -> list[str]:
@@ -101,7 +124,7 @@ def _added(places: list[str], place: str) -> list[str]:
 
 def _changed_nothing(out: Any) -> bool:
     """For the load session: it is proven that J-Link ended before the first write."""
-    if not out.started or touched_no_target(out.stdout, out.stderr):
+    if not out.started or _never_at_the_target(out):
         return True
     return read(out.text).completed and not any(
         c.split()[:1] in (["WReg"], ["w4"], ["loadbin"]) for c in commands(out.text))
@@ -136,14 +159,18 @@ class RamSessions:
     load_notes: list[Issue] = field(default_factory=list)
     #: the core check showed the data cache that the load session can reset (`ram_cache`)
     resets_caches: bool = False
-    #: what tan may have left halted, and nothing shows that it runs again: `CHECKED`, `HP_CORE`
-    #: or `OTHER_BOARD`
+    #: what tan may have left halted, and nothing shows that it runs again: `CHECKED`, `HP_CORE`,
+    #: `OTHER_CORE` or `OTHER_BOARD`
     halted: list[str] = field(default_factory=list)
     #: a later session reached another core or board, or tan refused to start it
     astray: bool = False
     #: it is not proven that the load session changed nothing
     changed: bool = False
     _board_ok: bool = False
+    #: `--assume-he` replaced evidence that the core check did not find
+    assumed: bool = False
+    #: the core check named the M55-HE's access port, so every other one is another core
+    _named_he: bool = False
 
     def _run(self, label: str, job: jr.Job) -> js.SessionResult:
         """Run `job` and report it as session `label` (`preflight`, `coreCheck`, `trailer`,
@@ -184,7 +211,12 @@ class RamSessions:
                     {"session": label, "attempt": n,
                      "jlinkVersion": version_text(version) if version else None})
         if total > 1 and res.ok:
-            jlink.setdefault("retriedSessions", []).append(label)
+            self.retried(label)
+
+    def retried(self, label: str) -> None:
+        """`label` passed only on another try."""
+        jlink = self.report["jlink"]
+        jlink["retriedSessions"] = list(dict.fromkeys([*jlink.get("retriedSessions", ()), label]))
 
     def _note(self, res: js.SessionResult) -> None:
         """What the user cannot see otherwise. `flash.ram-session-retried` reports a repeated
@@ -192,7 +224,7 @@ class RamSessions:
         retried = js.retries(res) if len(res.outputs) < 2 else None
         if retried is not None:
             self.notes.append(Issue("probe.jlink-retried", "info", retried))
-        if res.ok and not res.stopped:
+        if not res.stopped:
             self.notes.append(Issue("probe.jlink-not-stopped", "warning", js.MAY_STILL_RUN))
         doubt = res.firmware_doubt
         if doubt is not None and all(
@@ -293,14 +325,41 @@ class RamSessions:
     # -- the sessions that connect --
 
     def check_core(self) -> js.SessionResult:
-        """The read-only core check (`ram_run.core_check_script`). J-Link also prints the size of
-        the caches when it connects, which decides about the cache reset (tan-cli#1698)."""
+        """The core check (`ram_run.core_check_script`). J-Link also prints the size of the caches
+        when it connects, which decides about the cache reset (tan-cli#1698)."""
         res = self._run("coreCheck", self._read_job("coreCheck", core_check_script(self.pre)))
-        self.resets_caches = ram_cache.known(res.facts.text)
+        self._named_he = ap_verdict(res.facts.attached) == "he"
+        self._judge_caches(res)
+        return res
+
+    @property
+    def pinned(self) -> bool:
+        """tan gives J-Link the access port of the M55-HE (the E8 only)."""
+        return set(ap_pin_lines(HE_AP_ADDR)) <= set(self.pre)
+
+    def unproven(self, res: js.SessionResult) -> str | None:
+        """Why the halt check or the load session does not prove the core, or `None`: by the same
+        rule as the core check, on J-Link's own output (a wrapper can print an old log to stderr).
+        `--assume-he` covers here what it covered there, but not a second start of J-Link, unless
+        the first one never reached the target (`judged`)."""
+        why = unproven_core(res.facts)
+        if why is not None or not res.outputs:
+            return why
+        out = judged(res.outputs[-1]).stdout
+        verdict, evidence = core_check(out, self.pinned)
+        if self.assumed and verdict != "conflict" and read(out).starts == 1:
+            return None
+        return evidence.get("problem") or (
+            None if verdict == "he" else "J-Link did not name the core that tan checked")
+
+    def _judge_caches(self, res: js.SessionResult) -> None:
+        """One answer with the right size is enough: J-Link can misread the sizes of the caches
+        when the program crashes all the time (tan-cli#1749)."""
+        self.resets_caches = self.resets_caches or ram_cache.known(res.facts.text)
+        self.load_notes = [n for n in self.load_notes if n.code != "flash.ram-caches-not-reset"]
         if not self.resets_caches:
             self.load_notes.append(Issue(
                 "flash.ram-caches-not-reset", "warning", ram_cache.not_reset(res.facts.text)))
-        return res
 
     def read_memory(self, label: str, script: str, **job: Any) -> js.SessionResult:
         """One read of `boot_list_reader`; `job`: fields of `jlink_runner.Job`."""
@@ -334,8 +393,6 @@ class RamSessions:
             return core, False
         proven = (core["crashed"] and reached(res.facts, FAULT_LINES[0])
                   and js.identity_in(res.facts, self.expected) is None)
-        if proven and not res.stopped:  # else only the refusal would tell it
-            self.notes.append(Issue("probe.jlink-not-stopped", "warning", js.MAY_STILL_RUN))
         return core if proven else None, False
 
     def _read_job(self, label: str, script: str) -> jr.Job:
@@ -358,9 +415,11 @@ class RamSessions:
         # One assignment: a signal can end tan between two lines, and must find the core in it.
         self.halted = (_added(before, place) if any(map(_may_stay_halted, res.outputs))
                        else before)
+        self._judge_caches(res)
         return res
 
     def _halt_problem(self, out: Any) -> str | None:
+        out = judged(out)
         facts = read(out.text)
         return (self._read_problem(facts) or halt_problem(facts.text)
                 or keep_halted_problem(out.stdout))
@@ -370,8 +429,13 @@ class RamSessions:
         wrong = js.identity_in(res.facts, self.expected)
         if res.outcome is Outcome.PROBE_CHANGED or wrong is js.Identity.WRONG_CHIP:
             place = OTHER_BOARD
-        else:
-            place = CHECKED if wrong is None else HP_CORE
+        elif wrong is not None:
+            place = HP_CORE
+        else:  # `attached` is `None` when the output names no core at all
+            other = self._named_he and res.facts.attached is not None and (
+                ap_verdict(res.facts.attached) != "he")
+            conflict = core_check(res.facts.text, self.pinned)[0] == "conflict"
+            place = OTHER_CORE if other or conflict else CHECKED
         self.astray = self.astray or res.refused or place != CHECKED
         return place
 
@@ -388,9 +452,9 @@ class RamSessions:
             self._read_job("release", release_script(self.pre)), options=options))
         self.runner.cause = cause
         values = dhcsr.samples(res.facts.text)
-        self._place(res)
+        place = self._place(res)
         # `dhcsr.NO_ANSWER` has `S_HALT` too.
-        if (res.ok and unproven_core(res.facts) is None and values
+        if (res.ok and place == CHECKED and unproven_core(res.facts) is None and values
                 and values[-1] & (dhcsr.C_DEBUGEN | dhcsr.S_HALT) == dhcsr.C_DEBUGEN):
             self.halted = []
 
@@ -400,7 +464,8 @@ class RamSessions:
         """Load and start the image. Never cut short, and run again only after a crash proven
         to have ended before the target. The output must name the probe and the SW-DP ID."""
         res = self._run("load", jr.Job(
-            Kind.RAM_LOAD, "ram-load", script, self.options, check_output=problem,
+            Kind.RAM_LOAD, "ram-load", script, self.options,
+            check_output=lambda out: problem(judged(out)),
             expected_dpidr=self.expected, timeout_s=timeout_s, identify=lambda: self._board_ok))
         if res.script is not None:  # the runner may have put the probe's serial in front
             self.report["plan"]["jlinkScript"] = res.script.splitlines()
@@ -494,20 +559,30 @@ def retried_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     )
 
 
+def _own_words(out: Any) -> str:
+    """What J-Link said about a failure. It prints to stdout, and a wrapper adds its own lines to
+    stderr, so stderr counts only when stdout is empty: then J-Link did not run."""
+    if not out.stdout.strip():
+        return fc._capture_tail(out) or "J-Link failed"
+    return (session_problem(read(out.stdout)) or fc._capture_tail(replace(out, stderr=""))
+            or "J-Link failed")
+
+
 def check_summary(
-    res: js.SessionResult,
+    res: js.SessionResult, pinned: bool
 ) -> tuple[str, dict[str, Any], str | None, str, list[dict[str, Any]]]:
     """`(verdict, evidence, session error or None, transcript, attempts)` of the core
     check: the last attempt decides, except that an HP access port named by ANY attempt
     (a crashed one included) makes it `hp`, which `--assume-he` never overrides.
     `attempts` is every attempt's rc, verdict, access port, session error and crash stage
-    (`before-target`, `after-target`, or `None` when it did not crash)."""
+    (`before-target`, `after-target`, or `None` when it did not crash). `pinned`: see
+    `core_check`."""
     rows, attempts = [], []
     for n, out in enumerate(res.outputs, 1):
         text = out.text
-        bad = None if out.success else (fc._capture_tail(out) or "J-Link failed")
+        bad = None if out.success else _own_words(out)
         bad = bad or check_session(text, loadbin=False)
-        verdict, evidence = ("unreadable", {}) if bad else core_check(text)
+        verdict, evidence = ("unreadable", {}) if bad else core_check(judged(out).stdout, pinned)
         rows.append((verdict, evidence, bad, text))
         attempts.append({"attempt": n, "rc": out.returncode, "verdict": verdict,
                          "apAddr": (attached_core(text) or {}).get("apAddr"), "sessionError": bad,
@@ -516,7 +591,7 @@ def check_summary(
         return "unreadable", {}, res.message() or res.problem, "", []
     verdict, evidence, bad, text = rows[-1]
     hp = [r[3] for r in rows if ap_verdict(attached_core(r[3])) == "hp"]
-    if hp and verdict not in ("hp", "conflict-hp"):
+    if hp and verdict != "hp":
         # The evidence is the attempt that named the HP port, not a later one.
-        verdict, evidence = "hp", core_check(hp[0])[1]
+        verdict, evidence = "hp", core_check(hp[0], pinned)[1]
     return verdict, evidence, bad, text, attempts

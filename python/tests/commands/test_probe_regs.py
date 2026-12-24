@@ -17,9 +17,11 @@ from tan.commands.jlink_runner import Spawned
 from tan.core import jlink_output
 from tan.core import probe_regs as pr
 from tests.commands.test_probe_command import (
-    ITCM, PROBE, _banner, _manifest, assert_inhibit_order, codes, dp_transcript,
+    AT_TARGET, LOST_LINE, OPEN_CRASH, PROBE, _banner, _manifest, assert_inhibit_order, codes,
+    dp_transcript, start_again,
     env,  # noqa: F401 -- `env` fixture
 )
+from tests.core.jlink_pin import ACCEPTED
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -61,21 +63,22 @@ class RegsJlink:
 
     def __init__(self, monkeypatch, *, ap="he", dpidr="0x4C013477", cpuid="0x411FD220",
                  before=(RUNNING, RUNNING), after_halt=HALTED, after_go=RUNNING, halt_marker=None,
-                 dump=REG_DUMP, itcm_he=ITCM, reset_in=None, crash_halt=False, halt_stdout=None,
+                 dump=REG_DUMP, map_used=True, reset_in=None, crash_halt=False, halt_stdout=None,
                  early_crashes=0):
         self.scripts: list[str] = []
         self.ap, self.dpidr, self.cpuid, self.before = ap, dpidr, cpuid, list(before)
         self.after = [after_halt, after_go]
-        self.halt_marker, self.dump, self.itcm_he = halt_marker, dump, itcm_he
+        self.halt_marker, self.dump, self.map_used = halt_marker, dump, map_used
         self.reset_in, self.crash_halt = reset_in, crash_halt
         #: a whole recorded halt-session stdout; and how many halt spawns crash in the
         #: emulator open, before any target command (the bench SIGSEGV)
         self.halt_stdout, self.early_crashes = halt_stdout, early_crashes
         monkeypatch.setattr(jlink_runner, "spawn", self._spawn)
 
-    def _answer(self, line, kind, dhcsr):
+    def _answer(self, line, kind, dhcsr, script):
         if line == "connect":
-            out = _banner(self.ap, self.dpidr).replace("0x411FD220", self.cpuid)
+            out = _banner(self.ap, self.dpidr, script).replace("0x411FD220", self.cpuid)
+            out = out if self.map_used else out.replace(ACCEPTED, "")
             return (UNDER_RESET + "\n" if self.reset_in == kind else "") + out
         if line == "halt":
             return f"{self.halt_marker}\n" if self.halt_marker else self.dump
@@ -83,7 +86,7 @@ class RegsJlink:
             a, _n = (int(x.strip().rstrip(","), 16) for x in line.split()[1:3])
             if a == pr.DHCSR:
                 return _dump(a, (dhcsr.pop(0),)) if dhcsr else "Could not read memory.\n"
-            words = {0x0: ITCM, 0x58000000: self.itcm_he, **SCB}.get(a)
+            words = SCB.get(a)
             return _dump(a, words) if words else ""
         return ""
 
@@ -105,7 +108,7 @@ class RegsJlink:
         dhcsr = list(self.before) if kind == "state" else list(self.after)
         out = ""
         for line in script.splitlines():
-            out += f"J-Link>{line}\n" + self._answer(line, kind, dhcsr)
+            out += f"J-Link>{line}\n" + self._answer(line, kind, dhcsr, script)
             if kind == "halt" and self.crash_halt and line == "halt":
                 return Spawned(stdout=out, returncode=1)
         return Spawned(stdout=out + "Script processing completed.\n",
@@ -130,7 +133,8 @@ def test_regs_halts_reads_and_resumes_a_running_core(env, monkeypatch):
     dp, state, halt = jl.scripts
     assert "SWDReadDP 0" in dp and "connect" not in dp.split()  # DP level, before any attach
     assert "halt" not in state.splitlines() and state.count("mem32 0xE000EDF0, 0x1") == 2
-    assert "mem32 0x0, 0x4" in state and "mem32 0x58000000, 0x4" in state  # HE ITCM check
+    reads = [ln for ln in state.splitlines() if ln.startswith("mem32")]
+    assert reads == ["mem32 0xE000EDF0, 0x1"] * 2
     assert halt.splitlines()[-3:] == ["go", "mem32 0xE000EDF0, 0x1", "exit"]
     assert "halt" in halt.splitlines() and "regs" not in halt.splitlines()  # halt dumps once
     regs = data["regs"]
@@ -147,7 +151,7 @@ def test_regs_halts_reads_and_resumes_a_running_core(env, monkeypatch):
     assert regs["resumed"] is True and regs["dhcsrAfterResume"]["halted"] is False
     assert data["state"]["dhcsr"][0]["halted"] is False and data["state"]["resume"] is True
     assert data["dpGate"] == {"dpidr": "0x4C013477", "required": "0x4C013477", "match": True}
-    assert data["attached"]["state"]["itcmVerdict"] == "match"
+    assert data["attached"]["state"]["itcmVerdict"] == "not-checked"
     assert set(data["attached"]) == {"state", "regs"}
     assert data["apPin"]["address"] == "0x00300000" and data["writes"] is False
     assert "probe regs: PC = 0x8001A60E" in lines
@@ -156,18 +160,11 @@ def test_regs_halts_reads_and_resumes_a_running_core(env, monkeypatch):
 def test_every_regs_script_stays_inside_its_verb_allowlist_and_off_the_hp_window(env, monkeypatch):
     jl = RegsJlink(monkeypatch)
     _regs(env)
-    scripts = jl.scripts[1:] + [pr.state_script(["connect"], True),
-                                pr.state_script(["connect"], False),
+    scripts = jl.scripts[1:] + [pr.state_script(["connect"]),
                                 pr.halt_script(["connect"], False)]
     for script in scripts:
         assert set(pr.script_verbs(script)) <= pr.ALLOWED_VERBS, script
     assert pr.scripts_touch_window(scripts) == []
-    # the only read in 0x50000000-0x5FFFFFFF is the HE global window; never the HP's 0x5000_0000
-    for script in scripts:
-        for line in script.splitlines():
-            if line.startswith("mem32 0x5"):
-                assert line == "mem32 0x58000000, 0x4", line
-    assert "mem32 0x58000000" not in pr.state_script(["connect"], False)  # HP: no ITCM read
     assert not {"w1", "w2", "w4", "reset", "r", "loadbin", "erase", "setpc"} & pr.ALLOWED_VERBS
 
 
@@ -213,7 +210,7 @@ def test_a_one_slice_manifest_supplies_the_core(env, monkeypatch):
     ({"ap": "hp"}, "probe.core-mismatch"),
     ({"ap": "unidentified"}, "probe.core-mismatch"),  # stricter than read: must confirm
     ({"cpuid": "0x410FD210"}, "probe.core-mismatch"),  # not a Cortex-M55
-    ({"itcm_he": (1, 2, 3, 4)}, "probe.core-mismatch"),  # HE window != local ITCM
+    ({"map_used": False}, "probe.core-mismatch"),  # J-Link did not say that it used the port
 ])
 def test_nothing_is_halted_unless_session_one_confirms_the_core(env, monkeypatch, kw, code):
     jl = RegsJlink(monkeypatch, **kw)
@@ -563,3 +560,22 @@ def test_resume_problem_rule():
 def test_exception_names():
     assert pr.exception_name(0) == "Thread" and pr.exception_name(3) == "HardFault"
     assert pr.exception_name(16) == "IRQ0" and pr.exception_name(8) == "reserved(8)"
+
+
+def test_regs_after_a_start_that_never_reached_the_target(env, monkeypatch):
+    """A wrapper started J-Link again (tan-cli#1749)."""
+    jl = RegsJlink(monkeypatch)
+    start_again(monkeypatch, jl, OPEN_CRASH)
+    rc, data, issues, _ = _regs(env)
+    assert rc == 0 and set(codes(issues)) == {"probe.jlink-retried"}, issues
+    assert len(jl.halted()) == 1 and data["regs"]["core"]["PC"] == "0x8001A60E"
+
+
+@pytest.mark.parametrize("first", [AT_TARGET, LOST_LINE])
+def test_regs_after_a_start_that_reached_the_target_halts_nothing(env, monkeypatch, first):
+    jl = RegsJlink(monkeypatch)
+    start_again(monkeypatch, jl, first)
+    rc, _d, issues, _ = _regs(env)
+    assert rc == 1 and jl.halted() == []
+    [error] = [i for i in issues if i.code == "probe.core-mismatch"]
+    assert "J-Link was started 2 times" in error.message

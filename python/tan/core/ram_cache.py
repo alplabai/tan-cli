@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 
-from tan.core.jlink_output import parse_mem32
+from tan.core.jlink_output import parse_mem32, printed_version
 
 #: SCB->CCR, DCCISW (clean and invalidate one data cache line) and ICIALLU.
 _CCR, _DCCISW, _ICIALLU = 0xE000ED14, 0xE000EF74, 0xE000EF50
@@ -40,6 +40,8 @@ _GEOMETRY = re.compile(
 
 #: The line with any size, also one in a form tan does not know.
 _ANY_CACHE = re.compile(r"^D-Cache L1:[ \t]*(\S.*?)[ \t]*\r?$", re.M)
+#: The oldest J-Link on record that prints the line.
+_PRINTS_CACHE = (9, 74)
 
 #: Sent after the other takeover lines and directly before `loadbin`, with `CCR_LINE` behind them.
 RESET_LINES = (
@@ -61,14 +63,17 @@ def known(transcript: str) -> bool:
 
 def not_reset(transcript: str) -> str:
     """The text of `flash.ram-caches-not-reset` for a core check that is not `known`. New J-Link
-    software helps only when the line about the cache is missing."""
+    software helps only when the line about the cache is missing and J-Link is old: a new one can
+    leave it out when the program crashes all the time (tan-cli#1749)."""
     sizes = " and ".join(f"`{size}`" for size in dict.fromkeys(_ANY_CACHE.findall(transcript)))
     why = (f"J-Link reported the data cache {sizes}, and tan supports only {_SETS} sets, {_WAYS} ways "
            f"and {_LINE_BYTES} bytes per line" if sizes
            else "J-Link did not report the size of the data cache")
+    version = printed_version(transcript)
+    new = version is not None and version[:2] >= _PRINTS_CACHE
     todo = ("Do not trust data that the image receives by DMA, and report this cache size to Alp Lab."
-            if sizes else "Update the J-Link software and try again, and until then do not trust data "
-            "that the image receives by DMA.")
+            if sizes else f"{'Run the command' if new else 'Update the J-Link software and try'} "
+            "again, and until then do not trust data that the image receives by DMA.")
     return (f"tan did not reset the caches before the load, because {why}, so the image starts with "
             f"the caches as the previous program left them. {todo}")
 

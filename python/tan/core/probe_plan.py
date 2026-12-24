@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from tan.core.ram_run import E8_SILICON, HE_AP_ADDR, HP_AP_ADDR, core_check_script, preamble
+from tan.core.ram_run import E8_SILICON, HE_AP_ADDR, HP_AP_ADDR, preamble
 
 CODE_BAD_ARGUMENT = "probe.bad-argument"
 CODE_READ_TOO_LARGE = "probe.read-too-large"
@@ -41,9 +41,6 @@ CORE_AP = {"m55_he": HE_AP_ADDR, "m55_hp": HP_AP_ADDR}
 #: probe that shares its serial answers 0x0BE12477). Required at DP level, before any
 #: `connect`, for a core-name or HP pin and for every `regs` (tan-cli#1642 review).
 AEN_DPIDR = 0x4C013477
-#: The CPUID of the Ensemble M55s (bench, tan-cli#1566: `AP[0]: Core found`, CPUID
-#: 0x411FD220). `regs` halts nothing whose attach banner reports another CPUID.
-M55_CPUID = 0x411FD220
 
 #: The window a session attached to the M55-HE must never touch: reading the HP
 #: ITCM global alias from an HE attach leaves the core unhaltable until a PIN reset
@@ -174,29 +171,18 @@ def select_slice(
     return chosen, None, None, None
 
 
-def is_he_target(core: str | None, selected_id: str | None) -> bool:
-    """The target is the M55-HE: `--core m55_he`, or no `--core` and the manifest's
-    selected slice is the HE."""
-    return core == "m55_he" or (core is None and selected_id == "m55_he")
+#: The end of a failed `read`, `dump` or `boot-list` whose session had attached (tan-cli#1749).
+PORT_MAY_BE_STUCK = ("The debug port may now be stuck. The next connection may reset the board, "
+                     "also Linux. If it cannot connect, run `tan reset`; it restarts Linux too.")
 
 
-def itcm_check_allowed(target_he: bool, attach_verdict: str) -> bool:
-    """The `mem32 0x0` / `mem32 0x58000000` session is bench-proven only from an HE attach:
-    send it only when the target is the HE AND session 1's banner placed the attach on
-    the HE access port (exactly `he`), never on the claim alone."""
-    return target_he and attach_verdict == "he"
-
-
-def itcm_skip_reason(core: str | None, selected_id: str | None, verdict: str) -> str:
-    """Why the ITCM corroboration was not run, and the fix, for the info issue."""
-    if core is None and selected_id is None:
-        return ("the target core is ambiguous (several manifest slices, or none, and no --core); "
-                "pass --core m55_he to corroborate an HE attach")
-    if not is_he_target(core, selected_id):
-        return (f"the target is {core or selected_id}, and the ITCM read is bench-proven only "
-                "from an HE attach; pass --core m55_he to corroborate an HE attach")
-    return (f"the connect banner placed the attach on '{verdict}', not the M55-HE access port, "
-            "so the HE-window read was not sent")
+def itcm_note(verdict: str, problem: str | None = None) -> str:
+    """The text of `probe.itcm-not-checked`: what tells the core instead."""
+    named = {"he": "M55-HE", "hp": "M55-HP"}.get(verdict)
+    found = (f"The core was identified as the {named} by its access port." if named else
+             f"The core was not identified: {problem}." if problem else
+             "The core was not identified: J-Link named no access port that tan knows.")
+    return found + " tan does not read the ITCM: such a read can leave the debug port stuck."
 
 
 class PartConflict(ValueError):
@@ -271,8 +257,9 @@ def core_contradiction(core: str | None, verdict: str) -> str | None:
     """A message when the attach `verdict` (`ram_run` vocabulary, or the bare AP verdict)
     contradicts the claimed `--core`; `None` when it agrees or says nothing."""
     if core == "m55_he" and verdict == "conflict":
-        return f"--core m55_he, but the attach verdict is contradictory ({verdict})"
-    if core == "m55_he" and verdict in ("hp", "conflict-hp"):
+        return (f"--core m55_he, but another core answers ({verdict}). Check the board and the "
+                "part in the project")
+    if core == "m55_he" and verdict == "hp":
         return f"--core m55_he, but the probe attached to the M55-HP ({verdict})"
     if core == "m55_hp" and verdict in ("he", "conflict"):
         return f"--core m55_hp, but the probe attached to the M55-HE ({verdict})"
@@ -315,11 +302,6 @@ def identity_script(pre: Sequence[str]) -> str:
     connect, exit`. `connect` attaches a CPU, and J-Link may fall back to
     connect-under-reset when that fails."""
     return "\n".join([*pre, "exit"]) + "\n"
-
-
-def core_script(pre: Sequence[str]) -> str:
-    """The --ram attach check, verbatim (`connect` + two read-only `mem32`)."""
-    return core_check_script(pre)
 
 
 def read_script(pre: Sequence[str], address: int, words: int) -> str:

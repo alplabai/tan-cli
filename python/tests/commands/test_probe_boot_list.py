@@ -268,6 +268,16 @@ def test_a_list_that_cannot_be_read(board):
     assert board.saved() == []
 
 
+@pytest.mark.parametrize("session", ["trailer", "list"])
+@pytest.mark.parametrize("rc", [0, 1])
+def test_a_failed_read_of_an_attached_core_names_the_possible_reset(board, session, rc):
+    """tan-cli#1749."""
+    text = (RECORDED / "connect.txt").read_text(encoding="utf-8")
+    board.tricks[session] = Spawned(
+        text.replace(DONE, f"Could not read memory.\n\n{DONE}"), returncode=rc)
+    assert pp.PORT_MAY_BE_STUCK in refused(board.run(), "probe.read-failed")
+
+
 def bad_entry(board, state="damaged"):
     """A bad list whose own checksum is right: `(message, entries)`."""
     rc, data, issues, lines = board.run()

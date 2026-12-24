@@ -123,6 +123,32 @@ def touched_no_target(stdout: str, stderr: str = "") -> bool:
             and all(_EMULATOR_OPEN_RE.match(cmd) for cmd in echoed))
 
 
+#: What every start of J-Link prints first, also right behind the cut line of a start that died.
+_START_RE = re.compile(r"(?:SEGGER\s+)?J-Link Commander\s+V\d+\.\d", re.I)
+
+
+def count_starts(text: str) -> int:
+    """How often J-Link was started, at least 1. Target output in front of the first start line
+    belongs to one more start, whose own first line is lost (tan-cli#1749)."""
+    at = [m.start() for m in _START_RE.finditer(text)]
+    if not at:
+        return 1
+    head = text[:at[0]]
+    lost = _TARGET_RE.search(head) or not all(map(_EMULATOR_OPEN_RE.match, _ECHO_RE.findall(head)))
+    return len(at) + bool(lost)
+
+
+def last_start(stdout: str, stderr: str = "") -> str:
+    """What the last start of J-Link printed, when a wrapper started it more than once and every
+    earlier start is proven to have ended before the target (`touched_no_target`). Otherwise the
+    whole `stdout`, which then still shows several starts: that proves nothing (tan-cli#1749)."""
+    at = [m.start() for m in _START_RE.finditer(stdout)]
+    if len(at) < 2:
+        return stdout
+    earlier = [stdout[begin:end] for begin, end in zip([0, *at[1:]], at[1:])]
+    return stdout[at[-1]:] if all(touched_no_target(p, stderr) for p in earlier) else stdout
+
+
 def no_sign_of_the_target(stdout: str, stderr: str = "") -> bool:
     """Whether a J-Link that still runs has printed something, and nothing that belongs to the
     target. Weaker than `touched_no_target`: good enough to end a session that may be ended
