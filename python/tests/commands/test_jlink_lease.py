@@ -324,7 +324,7 @@ def test_the_write_of_a_killed_tan(
     assert res.refused is refused and bool(started) is not refused
     if refused:
         assert "eep the board" in res.message()
-        assert ("asks whether" in res.message()) is (runs is not jd.Runs.YES)
+        assert ("--jlink-ended" in res.message()) is (runs is not jd.Runs.YES and not listed)
     # Only `tan flash` changes a record.
     (now,) = backup.read_store(_store())[0]
     assert now == record
@@ -356,7 +356,7 @@ def test_another_board_has_a_way_out(tmp_path, monkeypatch, started, runs, over)
     assert "serial number 7. With `--probe-serial`, tan can tell them apart" in res.message()
     assert _runner(tmp_path, path=None, seen=False).run(READ).ok and started
     res = _runner(tmp_path, serial="7", path=None, seen=False).run(READ)
-    assert res.refused and "--probe-serial" not in res.message()
+    assert res.refused and "With `--probe-serial`" not in res.message()
 
 
 def _no_lock(monkeypatch):

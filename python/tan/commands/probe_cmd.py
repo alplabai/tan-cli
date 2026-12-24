@@ -28,6 +28,7 @@ import typer
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_ram as fr
+from tan.commands import jlink_ended
 from tan.commands.build_output import resolve_metadata_sdk_root
 from tan.commands.jlink_runner import (
     LISTING,
@@ -728,6 +729,7 @@ def probe(
         None, "--jlink", metavar="PATH",
         help=f"The J-Link Commander binary (otherwise {JLINK_ENV}, PATH, then a SEGGER install root; "
         "never the project .venv)."),
+    ended: list[str] = jlink_ended.OPTION,
     output_format: OutputFormat = typer.Option(None, "--format", help=FORMAT_HELP),
 ) -> None:
     """J-Link probe: `identify` (the SW-DP ID, read at DP level with no CPU attach
@@ -763,12 +765,11 @@ def probe(
     if isinstance(build_root, str) and not root.startswith("/"):
         root = fc._abs_join(cwd, root)
     try:
-        exit_code, data, issues, lines = _run(
+        exit_code, data, issues, lines = jlink_ended.before(ended, verb, jlink, cwd, lambda: _run(
             verb, address, count, core if isinstance(core, str) else None, root,
             probe_serial, probe_usb_path, jlink if isinstance(jlink, str) else None, cwd,
             attach=attach is True, sdk_root=sdk_root if isinstance(sdk_root, str) else None,
-            out=out if isinstance(out, str) else None, force=force is True,
-        )
+            out=out if isinstance(out, str) else None, force=force is True))
     except Exception as err:  # noqa: BLE001 -- a tan bug is reported as one, with an envelope
         exit_code = ExitCode.INTERNAL_FAILURE
         data = {"schemaVersion": _SCHEMA_VERSION, "verb": verb}

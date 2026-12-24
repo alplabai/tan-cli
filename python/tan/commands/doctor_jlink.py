@@ -80,7 +80,7 @@ def jlink_banner(jlink_exe: str, timeout: int = PROBE_TIMEOUT_S) -> str | None:
     Commander only: `JLinkGDBServerCL` runs no script and would hold its port until the
     timeout. One try: an editor stops `tan doctor` after 60 s."""
     banner = _Banner()
-    banner.skipped = jlink_lease.write_runs()
+    banner.skipped = jlink_lease.write_runs(jlink_exe)
     if banner.skipped:  # this start opens no probe, but nothing may start beside a write
         return banner
     res = _runner(jlink_exe, "doctor-version").run(
