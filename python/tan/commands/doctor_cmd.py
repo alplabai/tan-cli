@@ -1906,7 +1906,7 @@ def jlink_check(
     known = known_problem(version)
     if known is not None:  # tan still uses it: a warning, never a refusal
         return Check(
-            "jlink", "warn", f"J-Link V{_fmt(version)} ({found}) {known}.",
+            "jlink", "warn", f"J-Link V{_fmt(version)} ({found}) {known}. {note or ''}".strip(),
             f"Install a SEGGER J-Link pack newer than V{_fmt(version)}, then run `tan doctor` "
             "again.", scope="host",
         )

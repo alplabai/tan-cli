@@ -308,6 +308,9 @@ def test_a_version_known_to_crash_is_a_warning_with_the_reason_and_the_next_step
     assert check.detail == (
         "J-Link V9.74 (/usr/bin/JLinkExe) crashes now and then when it opens the probe.")
     assert "newer than V9.74" in check.fix
+    # Says when a newer J-Link is installed but not used.
+    noted = doctor_cmd.jlink_check(found="/usr/bin/JLinkExe", version=(9, 74), note="Passed over X.")
+    assert noted.detail == f"{check.detail} Passed over X."
 
 
 @pytest.mark.parametrize("version", [(9, 50), (9, 75), (10, 16), (12, 0)])
