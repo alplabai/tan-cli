@@ -138,8 +138,8 @@ class Bench:
             block = guard.boot_list._report["bootList"]
             if self.flashes + 1 == self.refuses:
                 raise Refused(None, "no room for the record")
-            if self.stopping and self.obeys and block["decision"]["verdict"] == "ask" or (
-                    self.flashes + 1 == self.needless):
+            asks = self.stopping and self.obeys and block["decision"]["verdict"] == "ask"
+            if asks and not ASKS or self.flashes + 1 == self.needless:
                 self.stopped = True
                 raise Refused(None, "stopped")
             return save(guard, *args, **kwargs)
@@ -291,6 +291,7 @@ class Bench:
             self.flashes += 1
             self.after_crash += self.crashed
             self.hp_crashes += self.hp_crashed
+            by_bench = self.stopped
             self.stopped |= f'"{blj.STOP_CODE}"' in text
             if "--no-reset" in args:
                 self.hp_crashed |= self.runs_hp and self.board.read(HP_AT, SECTOR) != hp_slot
@@ -299,7 +300,7 @@ class Bench:
                 assert "--core" not in args  # else the reset must come after the last read-back
                 self._start()
             envelope = json.loads(text)
-            if self.stopped:  # the code of a tan that asks
+            if by_bench:  # the code of a tan that asks
                 envelope["issues"] = [
                     {**i, "code": blj.STOP_CODE if i["severity"] == "error" else i["code"]}
                     for i in envelope["issues"]]
