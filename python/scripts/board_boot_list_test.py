@@ -28,6 +28,7 @@ import re
 import shutil
 import struct
 import sys
+import zlib
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -36,10 +37,10 @@ from typing import Any
 import yaml
 
 import board_repeat_test as brt
-from board_boot_list_end import EXIT_OPEN, HE, HP, LEAVE, End
+from board_boot_list_end import EXIT_OPEN, HE, HP, LEAVE, End, NotStarted, manifest_hash
 from board_boot_list_judge import (
     MEASURED, METHOD, SECTOR, Expect, Memory, area_problem, flash_retries, judge, judge_dump,
-    linux_in, list_problem, names_in, raw_names, shape_problem, table_of, with_state)
+    judge_reset, linux_in, list_problem, names_in, raw_names, shape_problem, table_of, with_state)
 from board_repeat_judge import (
     FAILED, OK, Image, _dict, _rows, hidden_retries, issue_codes, parse_envelope, read_image,
     transcript_paths)
@@ -70,8 +71,9 @@ CHIP_ARGS = ("jlink_flash_device", "jlink_device", "expect_dpidr")
 DUMP_BYTES = 0x100000
 
 
-def bad_lists(row: bytes, region: AtocRegion, unknown: bytes) -> list[tuple[str, bytes, str]]:
-    """`(name, 32 KiB with the list, the state tan must report)` for B5. `row` is a good list."""
+def bad_lists(row: bytes, region: AtocRegion, unknown: bytes) -> list[tuple[str, bytes, str, str]]:
+    """`(name, 32 KiB with the list, the state and the reason tan must report)` for B5. `row` is a
+    good list. Each of the five is for another check of tan, so no two have the same reason."""
     end = len(row)
     header = struct.unpack_from("<I", row, end - 12)[0] - region.atoc_start
     program = struct.unpack_from("<I", row, header + 0x40)[0] - region.atoc_start
@@ -80,11 +82,20 @@ def bad_lists(row: bytes, region: AtocRegion, unknown: bytes) -> list[tuple[str,
         return row[:at] + value + row[at + len(value) :]
 
     checksum = bytes(b ^ 0xFF for b in row[end - 16 : end - 12])
-    return [("checksum", changed(end - 16, checksum), "damaged"),
-            ("entry", changed(header + 0x40, bytes(4)), "damaged"),
-            ("certificate", changed(program + 0x1D0, bytes(4)), "damaged"),
-            ("last 16 bytes blank", changed(end - 16, bytes(16)), "damaged"),
-            ("unknown format", unknown, "unknown-format")]
+    # With the right checksum again, or tan would stop at that and never look at the address.
+    entry = changed(header + 0x40, bytes(4))[: end - 16]
+    entry += struct.pack("<I", zlib.crc32(entry[header:])) + row[end - 12 :]
+    return [("checksum", changed(end - 16, checksum), "damaged",
+             "the checksum of the list is wrong"),
+            ("address in an entry", entry, "damaged",
+             f"{HE}: the entry does not lead to a certificate"),
+            ("certificate", changed(program + 0x1D0, bytes(4)), "damaged",
+             f"{HE}: the signature of a certificate is not valid"),
+            ("last 16 bytes blank", changed(end - 16, bytes(16)), "damaged",
+             "the last 16 bytes of its memory, which say where the list is, are blank, but there "
+             "are other bytes before them"),
+            ("unknown format", unknown, "unknown-format",
+             "the list has a signature other than OEMTOC01")]
 
 
 class Test(End):
@@ -96,7 +107,8 @@ class Test(End):
         for name in RUNS:
             setattr(args, name, self.counts[name])
         args.stage, args.ram_project, args.flash_project = args.group, [], args.project
-        args.flash_limit, args.dump_limit = brt.LIMITS["flash"], brt.LIMITS["connections"]
+        args.flash_limit = brt.LIMITS["flash"]
+        args.dump_limit = args.reset_limit = brt.LIMITS["connections"]
         super().__init__(args, tan, output, stop)
         self.failures: list[str] = []  # public text
         self.checked: list[str] = []  # the groups whose flash memory was compared after them
@@ -104,7 +116,10 @@ class Test(End):
         self.writes = {"real": 0, "area": 0}
         self.next: list[str] = []  # the arguments of the next tan
         self.want: Expect | None = None
-        self.resets, self.wrong, self.dumped = False, None, (0, 0, Path())
+        self.own_reset, self.wrong, self.dumped = False, None, (0, 0, Path())
+        self.state = "ok"  # of the list that the next flash finds on the board
+        self.hp_written = False
+        self.manifests: dict[str, str | None] = {}  # project -> SHA-256 when it had its preview
         self.note: Path | None = None  # set before the first write
         self.is_back = False  # the way back is complete, and nothing was written after it
         self.closed: tuple[int, list[str], bool, str] | None = None  # the run --compare has closed
@@ -128,12 +143,14 @@ class Test(End):
               image: Any) -> tuple[str, str, dict[int, str]]:
         if kind == "dump":
             return judge_dump(code, envelope, *self.dumped)
+        if kind == "reset":
+            return judge_reset(code, envelope)
         self.wrong = list_problem(envelope, self.want) if self.want else None
-        return judge(code, envelope, image, self.want, self.resets)
+        return judge(code, envelope, image, self.want, self.own_reset)
 
     def retries(self, kind: str, envelope: Any, by_wrapper: int) -> int | None:
         if kind == "flash":
-            return flash_retries(envelope, self.want, by_wrapper)
+            return flash_retries(envelope, self.state, by_wrapper)
         return hidden_retries(kind, envelope, by_wrapper)
 
     def _keep_transcripts(self, envelope: Any, stem: Path,
@@ -311,6 +328,7 @@ class Test(End):
     def _image(self, project: Path | str, sdk: Path, low: int, high: int,
                core: str | None = HE) -> Image:
         """What tan will write, all of it in `[low, high)`."""
+        self.manifests.setdefault(str(project), manifest_hash(str(project)))
         self.next = [*self._flash(project, sdk, core), *FLAGS["both"], "--dry-run"]
         self.count += 1
         out = self.output / "runs" / f"preview-{self.count:03d}.json"
@@ -378,7 +396,7 @@ class Test(End):
         row = bytes(2 * SECTOR - len(package)) + package
         other = atoc_bytes.package(atoc_bytes.DEVICE, program, signature=b"OEMTOC02")[0]
         self.lists = bad_lists(row, self.area, bytes(2 * SECTOR - len(other)) + other)
-        for name, bad, state in self.lists:
+        for name, bad, state, _reason in self.lists:
             whole = bytes(self.area.atoc_start - self.area.mram_start) + bad
             if table_of(whole, self.area).state != state:
                 raise CannotRun(f"the made-up list \"{name}\" is not {state}")
@@ -390,15 +408,18 @@ class Test(End):
             "good", [(self.low, program.image)], self.high - len(package), package, text)
         self.good_image = self._image(build, self.copy, self.low, self.high)
 
-    def _project(self, name: str, program: list[tuple[int, bytes]], at: int, data: bytes,
+    def _project(self, name: str, program: list[tuple[int, bytes]], at: int = 0, data: bytes = b"",
                  said: str = "") -> Path:
         """A build folder for one flash: `data` as the boot package, and at most one program. tan
-        writes both in one session, so this can also put back any two parts of the memory."""
+        writes both in one session, so this can also put back any two parts of the memory. Without
+        `data` tan makes the boot package itself."""
         project = self.output / "builds" / name
         build = project / "build"
         build.mkdir(parents=True)
-        (build / "package.bin").write_bytes(data)
-        args = {**self.flash_args, "atoc": "package.bin", "atoc_address": f"0x{at:08x}"}
+        args = dict(self.flash_args)
+        if data:
+            (build / "package.bin").write_bytes(data)
+            args.update(atoc="package.bin", atoc_address=f"0x{at:08x}")
         for address, image in program:
             (build / "app.bin").write_bytes(image)
             args["slot0_load_address"] = f"0x{address:08x}"
@@ -418,12 +439,20 @@ class Test(End):
                    core: str | None = HE, want: Expect | None = None, flags: str = "both",
                    resets: bool = False) -> dict[str, Any]:
         """One write, or one flash that must stop. Raises `CannotRun` when it failed. A wrong
-        decision is a failure too, but then the old content can go back."""
+        decision is a failure too, but then the old content can go back. `resets`: with `tan reset`
+        after a write that was read back. Only a flash of both programs has tan's own reset, before
+        that read-back: tan refuses `--no-reset` for a project with a helper MCU without --core."""
+        self.check_unchanged(image)
         if self.note is None:
             self.open_note()
+        self.own_reset = resets and core is None
         self.next = [*self._flash(image.project, sdk, core), *FLAGS[flags],
-                     *([] if resets else ["--no-reset"])]
-        self.want, self.resets, self.wrong, self.is_back = want, resets, None, False
+                     *([] if self.own_reset else ["--no-reset"])]
+        region = self.region if sdk == self.sdk else self.area
+        self.state = table_of(bytes(self.memory.data[: region.end - region.mram_start]),
+                              region).state
+        self.want, self.wrong, self.is_back = want, None, False
+        self.hp_written |= sdk == self.sdk and core is None
         run = self.tan_run(stage, number, image.project, kind="flash", image=image)
         if run["result"] != OK:
             raise CannotRun(
@@ -434,6 +463,8 @@ class Test(End):
             run.update(result=FAILED, reason=self.wrong)
             self.save()
         say(f"{stage} {number}: {run['result']} {run['reason']}")
+        if resets and not self.own_reset and run["held"]:
+            self.reset(stage, number)
         if want is not None and want.stops:
             # tan says that it wrote nothing. The next flash would hide a write, so look now.
             self.compare(stage, image)
@@ -518,6 +549,8 @@ class Test(End):
             if problem := area_problem(self.low, self.high, self.before, self.region, content):
                 raise CannotRun(problem)
         self.plan_way_back()
+        if self.area:
+            self.plan_area()
         say("This test cannot see data that no boot list names, such as files that a program has "
             "saved. Before a write it only knows what the board's list says. The whole old content "
             f"is in {self.old_file}")
@@ -573,48 +606,68 @@ class Test(End):
                             flags=only, resets=True)
             alone = want is asks and not stops
 
+    def plan_area(self) -> None:
+        """Every flash of B4 and B5 before the first write, as its preview can fail: the good list,
+        and `(flash, state, reason)` for each bad one."""
+        start = self.region.mram_start
+        good = self.with_good = (
+            self.before[: self.low - start] + self.good + self.before[self.high - start :])
+        self.area_good = self.flashes_of("area", good, self.area_parts, self.copy)
+        self.area_bad: dict[str, list[tuple[Image, str, str | None]]] = {}
+        empty = [("", byte * 2 * SECTOR, "empty", None) for byte in (b"\0", b"\xff")]
+        at = self.area.atoc_start - start
+        for name, lists in (("B4", empty), ("B5", self.lists)):
+            if name in self.args.group:
+                self.area_bad[name] = [
+                    (image, state, why) for n, (_name, row, state, why) in enumerate(lists, 1)
+                    for image in self.flashes_of(f"{name}-{n}", good[:at] + row + good[
+                        at + len(row) :], self.area_parts[1:], self.copy)]
+
     def control(self) -> None:
         """With the good list tan must find nothing to ask. So a question in B4 and B5 comes from
         the list."""
-        start = self.region.mram_start
-        self.with_good = (
-            self.before[: self.low - start] + self.good + self.before[self.high - start :])
-        for image in self.flashes_of("area", self.with_good, self.area_parts, self.copy):
+        for image in self.area_good:
             self.flash_once("area preparation", 1, image, self.copy)
         self.flash_once("good list", 1, self.good_image, self.copy, flags=self.args.flags,
-                        want=with_state(Expect(self.area), self.with_good[: self.high - start]))
+                        want=with_state(Expect(self.area), self.with_good[
+                            : self.high - self.region.mram_start]))
 
     def group_area(self, name: str) -> None:
         only, stops = self.args.flags, self.args.flags != "both"
-        lists = self.lists if name == "B5" else [
-            ("0x00", bytes(2 * SECTOR), "empty"), ("0xFF", b"\xff" * 2 * SECTOR, "empty")]
-        good, at = self.with_good, self.area.atoc_start - self.region.mram_start
         for n in self.runs(name):
             if self.over():
                 return
-            _name, row, state = lists[(n - 1) % len(lists)]
-            for image in self.flashes_of(f"{name}-{n}", good[:at] + row + good[at + len(row) :],
-                                         self.area_parts[1:], self.copy):
-                self.flash_once(f"{name} preparation", n, image, self.copy)
-            want = Expect(self.area, state, ASK, NOT_READABLE, stops=stops)
+            image, state, why = self.area_bad[name][(n - 1) % len(self.area_bad[name])]
+            self.flash_once(f"{name} preparation", n, image, self.copy)
+            want = Expect(self.area, state, ASK, NOT_READABLE, stops=stops, list_reason=why)
             self.flash_once(name, n, self.good_image, self.copy, flags=only, want=with_state(
                 want, bytes(self.memory.data[: self.high - self.region.mram_start])))
 
     def over(self) -> bool:
         """No more counted runs. The old content still goes back."""
-        return bool(self.stop.count) or self.late() or any(
+        return bool(self.stop.count or self.failures) or self.late() or any(
             r["result"] != OK for r in self.report.counted())
 
     def _groups(self, names: list[str], sdk: Path) -> None:
-        for name in names:
-            if self.over():
-                break
-            {"B1": self.group_real, "B2": self.group_real, "B3": self.group_linux}.get(
-                name, self.group_area)(name)
-            self.compare(name)
-            self.checked.append(name)
-            if name == "B3":
-                self.compare_names()
+        try:
+            if sdk != self.sdk:
+                self.control()
+            for name in names:
+                if self.over():
+                    break
+                {"B1": self.group_real, "B2": self.group_real, "B3": self.group_linux}.get(
+                    name, self.group_area)(name)
+                self.compare(name)
+                self.checked.append(name)
+                if name == "B3":
+                    self.compare_names()
+        except NotStarted as err:
+            if self.note is None:
+                raise
+            self.failures.append(str(err))
+            say(f"{err}: {err.detail}")
+            if self.is_back:  # after the area, and before the first flash of the real list
+                return
         self.way_back(sdk)
 
     def _go(self) -> None:
@@ -625,7 +678,6 @@ class Test(End):
             return
         self.begin()
         if (area := [g for g in self.args.group if g not in REAL]) and not self.over():
-            self.control()
             self._groups(area, self.copy)
         if (real := [g for g in REAL if g in self.args.group]) and not self.over():
             self._groups(real, self.sdk)

@@ -111,15 +111,18 @@ class Bench:
     """`fault(n, envelope)` changes the JSON of flash `n`, counted over all flashes; `after(n)` runs
     after it. `memory(n, data)` changes what read-back `n` gives. `stops`: a later tan, which stops
     by itself; with `obeys` False it says nothing and writes. `refuses`: the flash that fails before
-    it writes. When the program that the HE core runs is replaced without a reset, the core crashes,
-    and every dump has wrong words until the power cycle, as measured. `after_crash`: how many
-    flashes came then. `hp_crashes`: how often the program of m55_hp was replaced while it ran."""
+    it writes. `reset_fault(envelope)` is `fault` for `tan reset`. When the program that the HE core
+    runs is replaced, the core crashes, and every dump has wrong words until a reset that starts a
+    program from that place, or the power cycle, as measured. `after_crash`: how many flashes came
+    then. `hp_crashes`: how many came after the program of m55_hp was replaced while it ran."""
 
     def __init__(self, tmp_path, monkeypatch):
         self.tmp, self.board = tmp_path, Board()
         self.content = _whole(*LINUX)
         self.refuses, self.runs_slot, self.crashed, self.after_crash = 0, False, False, 0
-        self.runs_hp, self.hp_crashes = False, 0
+        self.runs_hp, self.hp_crashed, self.hp_crashes = False, False, 0
+        self.reset_fault = lambda _envelope: None
+        monkeypatch.setattr(ble, "START_S", 0)
         for at in range(0, len(self.content), SECTOR):
             self.board.sectors[START + at] = bytearray(self.content[at : at + SECTOR])
         self.fault = self.after = self.memory = lambda *_a: None
@@ -249,13 +252,16 @@ class Bench:
         dp = f"Read DP register 0 = {CHIP}\n" if "SWDReadDP" in script else ""
         return Spawned(f"{READ_BANNER}{dp}Script processing completed.\n", returncode=0)
 
-    def _tan(self, argv, out, err, _limit, _stop, *, writes=False, on_start=lambda _pid: None):
+    def _tan(self, argv, out, err, _limit, stop, *, writes=False, on_start=lambda _pid: None):
         on_start(1)
         args = argv[1:]
         self.commands.append(args)
         if args == ["--version"]:
             out.write_text("tan 0.9.0\n")
             return brt.Ended(0.1, 0)
+        if not writes and stop.count >= 2:  # as `run_program` does it
+            out.write_text("")
+            return brt.Ended(0.1, stopped=True)
         flash = writes and args[0] == "flash"
         if flash and self.stops:  # a later tan: it stops by itself, before it saves a record
             self.stopping = "--atoc-unqueryable" not in args
@@ -265,18 +271,21 @@ class Bench:
         result = CliRunner().invoke(app, args)
         self.stopping = False
         text, code = result.stdout, result.exit_code
+        if args[0] == "reset":
+            envelope = json.loads(text)
+            self._start()
+            code = self.reset_fault(envelope) or code
+            text = json.dumps(envelope)
         if flash:
             self.flashes += 1
             self.after_crash += self.crashed
-            if "--no-reset" not in args:
-                self.runs_slot = self.runs_slot or not self.stopped
-                if not self.stopped:
-                    self.runs_hp = "m55_hp" in blj.raw_names(self.holds(), REGION)
-            else:
-                self.hp_crashes += self.runs_hp and self.board.read(HP_AT, SECTOR) != hp_slot
-            if "--no-reset" in args and (
-                    self.runs_slot and self.board.read(HE_AT, SECTOR) != slot):
-                self.crashed = True
+            self.hp_crashes += self.hp_crashed
+            if "--no-reset" in args:
+                self.hp_crashed |= self.runs_hp and self.board.read(HP_AT, SECTOR) != hp_slot
+                self.crashed |= self.runs_slot and self.board.read(HE_AT, SECTOR) != slot
+            elif not self.stopped:
+                assert "--core" not in args  # else the reset must come after the last read-back
+                self._start()
             envelope = json.loads(text)
             if self.stopped:  # the code that a later tan uses for this
                 envelope["issues"] = [
@@ -289,10 +298,16 @@ class Bench:
         err.write_text(f"{result.exception!r}")
         return brt.Ended(0.1, code)
 
+    def _start(self):
+        """After a reset the programs in the list run."""
+        names = blj.raw_names(self.holds(), REGION)
+        self.runs_slot, self.runs_hp = "m55_he" in names, "m55_hp" in names
+        self.crashed, self.hp_crashed = self.crashed and not self.runs_slot, False
+
     # -- the script, and the person at the bench --
 
     def power_cycle(self):
-        self.runs_slot = self.crashed = self.runs_hp = False
+        self.runs_slot = self.crashed = self.runs_hp = self.hp_crashed = False
 
     def run(self, *args, name="out"):
         out = self.tmp / name

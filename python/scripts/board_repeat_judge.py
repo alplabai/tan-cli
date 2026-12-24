@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 #: The J-Link sessions a run needs, as `kind` in `data.connection.attempts`, in this order.
 NEEDED_SESSIONS = {"connections": ("identify",), "ram": ("ram-load", "read"),
-                   "flash": ("mram-write", "read"), "dump": ("read",)}
+                   "flash": ("mram-write", "read"), "dump": ("read",), "reset": ("reset",)}
 #: How the name of a session begins that only looks which probe is there.
 PROBE_CHECK = "probe check before "
 #: What a wrapper around JLinkExe prints once per call: how often it started J-Link in it.
@@ -143,7 +143,7 @@ def chip_id(value: Any) -> str | None:
 def board_ids(kind: str, envelope: Any) -> dict[str, str | None]:
     """Which chip and probe answered: `{chip, serial, usbPath}`, `None` where tan does not say."""
     data = _dict(_dict(envelope).get("data"))
-    if kind in ("connections", "dump"):
+    if kind in ("connections", "dump", "reset"):  # `tan reset` reads no chip ID
         seen = _dict(data.get("identity" if kind == "connections" else "attached"))
         rows = [(seen.get("dpidr"), _dict(data.get("probe")))]
     else:

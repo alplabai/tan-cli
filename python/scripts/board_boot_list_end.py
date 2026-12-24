@@ -18,12 +18,14 @@ from typing import Any
 
 import board_repeat_test as brt
 from board_boot_list_judge import Memory
-from board_repeat_judge import Image
+from board_repeat_judge import FAILED, OK, Image, file_sha256
 from board_repeat_test import CannotRun, say
 from tan.core.flash_backup import StoreError, default_store
 from tan.core.flash_boot_list import ranges_of, sectors_in
 
 HE, HP = "m55_he", "m55_hp"
+#: How long the programs get to start after a reset, before the next J-Link session.
+START_S = 5.0
 #: Every write was good and the old content is back, but the last compare is missing.
 EXIT_OPEN = 4
 LEAVE = "Leave the board switched on, do not reset it, and start no other flash."
@@ -31,6 +33,10 @@ LEAVE = "Leave the board switched on, do not reset it, and start no other flash.
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def manifest_hash(project: str) -> str | None:
+    return file_sha256(Path(project, "build", "system-manifest.yaml"))
 
 
 def notes() -> list[tuple[Path, dict[str, Any]]]:
@@ -53,8 +59,52 @@ def notes_folder() -> Path:
         raise CannotRun("tan has no folder for its state", str(err)) from None
 
 
+class NotStarted(CannotRun):
+    """A flash was not started. Every write before it was good, so the way back can still run."""
+
+
+class OneStop:
+    """The Ctrl-C count for a program that only reads while a run is open: the second Ctrl-C would
+    stop it, and after a read that failed there is no way back. Its time limit stays."""
+
+    def __init__(self, stop: brt.StopRequests) -> None:
+        self.stop = stop
+
+    @property
+    def count(self) -> int:
+        return min(self.stop.count, 1)
+
+
 class End(brt.Test):
     """The fields are those of `Test` in board_boot_list_test.py."""
+
+    def tan_run(self, *args: Any, kind: str, **kwargs: Any) -> dict[str, Any]:
+        stop = self.stop
+        if kind != "flash" and self.note is not None:
+            self.stop = OneStop(stop)
+        try:
+            return super().tan_run(*args, kind=kind, **kwargs)
+        finally:
+            self.stop = stop
+
+    def reset(self, stage: str, number: int, must: bool = False) -> None:
+        """`tan reset`, after tan has read the last write back in a new session. tan's own reset
+        would come before that. When it fails, the way back can still run, but not after `must`."""
+        self.next = ["reset", "--project", self.args.project[0]]
+        run = self.tan_run(f"{stage}, reset", number, self.args.project[0], kind="reset")
+        if run["result"] != OK and (must or run["result"] != FAILED or self.hands_off):
+            raise CannotRun(
+                f"the reset after a good flash failed. {LEAVE}", f"see {run['output']}")
+        time.sleep(START_S)
+
+    def check_unchanged(self, image: Image) -> None:
+        """The flash writes what the preview named: a build after it could write other memory."""
+        now = {int(r["address"], 16): file_sha256(r.get("path")) for r in image.rows}
+        if (self.manifests[image.project] != manifest_hash(image.project)
+                or any(now.get(at) != digest for at, digest in image.hashes.items())):
+            raise NotStarted(
+                "a project was changed after its preview, so its flash was not started",
+                image.project)
 
     def _known_probe(self) -> dict[str, str | None]:
         serial = self.serial or (self.args.probe_serial or "").strip().lstrip("0")
@@ -109,6 +159,11 @@ class End(brt.Test):
             programs.sort(key=lambda p: self.he_at is not None and p[0] <= self.he_at < sum(p))
             self.back[self.sdk] = self.flashes_of(
                 "back", self.before, [*programs, *ranges_of(lists)], self.sdk)
+        if (0, None) in self.real:  # a copy, because the project can change until then
+            at, path = next((int(r["address"], 16), r["path"]) for r in self.real[0, HE].rows
+                            if not r["signed"])
+            self.off = self._image(self._project("hp-off", [(at, Path(path).read_bytes())]),
+                                   self.sdk, self.region.mram_start, self.region.end)
 
     def flashes_of(self, name: str, content: bytes, parts: list[tuple[int, int]],
                    sdk: Path) -> list[Image]:
@@ -121,30 +176,55 @@ class End(brt.Test):
                 for n, step in enumerate([*([b] for b in blobs[:-2]), blobs[-2:]], 1)]
 
     def way_back(self, sdk: Path) -> None:
-        """tan reads each write back with the core halted. After B2 m55_he comes first, alone and
-        with a reset, so that nothing runs from the memory of m55_hp when that is written. After
-        that there is no reset: it could start Linux before the last write."""
-        if sdk == self.sdk and "B2" in self.args.group:
-            self.flash_once("way back, m55_hp off", 1, self.real[0, HE], sdk, resets=True)
+        """tan reads each write back with the core halted. After a flash of m55_hp, m55_he comes
+        first, alone and with a reset, so that nothing runs from the memory of m55_hp when that is
+        written. After that there is no reset: it could start Linux before the last write."""
+        if sdk == self.sdk and self.hp_written:
+            self.flash_once("way back, m55_hp off", 1, self.off, sdk)
+            self.reset("way back, m55_hp off", 1, must=True)
         for n, image in enumerate(self.back[sdk], 1):
             self.flash_once("way back", n, image, sdk)
         self.is_back = True
 
     def run(self) -> int:
-        code = super().run()
-        if self.args.compare or self.note is None:
+        """What the user has to do now is always said, also when the results cannot be saved."""
+        try:
+            code = super().run()
+        except BaseException as err:
+            if self.note is None:
+                raise
+            say(f"The results are not complete: {type(err).__name__}: {err}")
+            code = brt.EXIT_INCOMPLETE
+        if self.note is None:
             return code
         if self.is_back:
-            say("The old content is written back, and tan has read every write back." + (
+            self.tell("The old content is written back, and tan has read every write back." + (
                 " Its programs may have crashed when they were replaced. Switch the board off, "
                 "wait 10 seconds and switch it on again. Use Linux on the board only after that."
                 if self.real else "")
                 + " Then compare the whole flash memory; this only reads:\n  "
                 + self.compare_command())
         else:
-            say(f"THE TEST STOPPED, AND THE OLD CONTENT IS NOT BACK. {LEAVE} This script writes "
-                f"nothing more. The old content is in {self.old_file}")
+            self.tell(f"THE TEST STOPPED, AND THE OLD CONTENT IS NOT BACK. {LEAVE} This script "
+                      f"writes nothing more. The old content is in {self.old_file}")
         return code
+
+    def tell(self, text: str) -> None:
+        """On the terminal, or as an error message when that is closed, and always in the note."""
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                print(text, file=stream, flush=True)
+                if stream is not None:
+                    break
+            except (OSError, ValueError):
+                pass
+        new = self.note.with_suffix(".tmp")  # a full disk must not damage the note
+        try:
+            note = json.loads(self.note.read_text(encoding="utf-8"))
+            new.write_text(json.dumps({**note, "end": text}, indent=1) + "\n", encoding="utf-8")
+            os.replace(new, self.note)
+        except (OSError, ValueError):
+            pass
 
     def compare_command(self) -> str:
         args = self.args

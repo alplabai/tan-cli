@@ -1,0 +1,312 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A board boot list test (tan-cli#1712) that cannot go on as planned: a full disk, a closed
+terminal, Ctrl-C, a changed project, a failed reset. The simulated bench is that of
+`test_board_boot_list_test.py`."""
+from __future__ import annotations
+
+import errno
+import json
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.scripts.test_board_boot_list_test import (  # noqa: F401 -- fixtures
+    BY_PROBE, SPOT, _area, _compare, _no_visible_jlinks, _own_flash_backup_store, _real,
+    _write_session_of_a_test_double, bench, ble, blj, blt, brt, pytestmark)
+
+NOT_BACK, NO_SPACE = "THE OLD CONTENT IS NOT BACK.", OSError(errno.ENOSPC, "No space left")
+
+
+def _given(bench, group):
+    return _real(bench, group) if group in blt.REAL else _area(group)
+
+
+# ── what the user must know is always said ──────────────────────────────────
+
+
+def _full_disk(monkeypatch, when):
+    real = brt.Test._replace
+
+    def replace(test, name, text):
+        if when(name):
+            raise NO_SPACE
+        real(test, name, text)
+
+    monkeypatch.setattr(brt.Test, "_replace", replace)
+
+
+@pytest.mark.parametrize("group", ["B1", "B5"])
+def test_a_full_disk_does_not_hide_that_the_old_content_is_not_back(
+        bench, monkeypatch, capsys, group):
+    _full_disk(monkeypatch, lambda _name: bench.flashes >= 3)
+    with pytest.raises(FileNotFoundError):  # there is no summary to read
+        bench.run(*_given(bench, group))
+    said = capsys.readouterr().out
+    assert bench.flashes == 3 and NOT_BACK in said and blt.LEAVE in said
+    assert str(bench.tmp / "out" / "before.bin") in said and "--compare" not in said
+    assert [NOT_BACK in note["end"] for _path, note in ble.notes()] == [True]
+
+
+def test_a_full_disk_after_the_way_back_still_gives_the_compare(bench, monkeypatch, capsys):
+    _full_disk(monkeypatch, lambda name: name == "summary.md")
+    with pytest.raises(FileNotFoundError):
+        bench.run(*_area("B4"))
+    said = capsys.readouterr().out
+    assert NOT_BACK not in said and bench.holds() == bench.content
+    monkeypatch.undo()  # also the simulated bench, so only the command is checked here
+    assert " --compare " in said
+
+
+class _Closed:
+    encoding = "utf-8"
+
+    def write(self, _text):
+        raise OSError(errno.EIO, "Input/output error")
+
+    flush = isatty = lambda self: None
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_a_closed_terminal_does_not_hide_it(bench, monkeypatch, capsys, both):
+    bench.fault = lambda n, e: e.update(ok=False) if n == 2 else None
+    monkeypatch.setattr(sys, "stdout", _Closed())
+    if both:
+        monkeypatch.setattr(sys, "stderr", _Closed())
+    assert bench.run(*_area("B4"))[0] == 1
+    [(_path, note)] = ble.notes()
+    assert NOT_BACK in note["end"] and blt.LEAVE in note["end"]
+    assert note["oldContent"] == ble.sha256(bench.content)
+    assert both or NOT_BACK in capsys.readouterr().err
+
+
+def test_a_full_disk_does_not_damage_the_note(bench, monkeypatch):
+    write = Path.write_text
+
+    def full(path, text, **kwargs):
+        if '"end"' in text and '"oldContent"' in text:
+            write(path, text[:9], **kwargs)
+            raise NO_SPACE
+        return write(path, text, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full)
+    assert bench.run(*_area("B4"))[0] == 4
+    [(_path, note)] = ble.notes()
+    assert note["results"] == str(bench.tmp / "out")
+
+
+# ── more than one Ctrl-C ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("count", [1, 3, 5])
+@pytest.mark.parametrize("group", ["B2", "B5"])
+def test_two_stops_do_not_end_the_reads_of_an_open_run(bench, monkeypatch, capsys, group, count):
+    """SIGHUP and SIGTERM are two. All writes were good, so the old content must come back."""
+    stops, init = [], brt.StopRequests.__init__
+    monkeypatch.setattr(
+        brt.StopRequests, "__init__", lambda self: (init(self), stops.append(self))[0])
+    bench.after = lambda n: n == count and setattr(stops[0], "count", 2)
+    code, record, _text = bench.run(*_given(bench, group))
+    assert code == 2 and bench.holds() == bench.content
+    assert not [r for r in record["runs"] if r["result"] != "ok"]
+    assert " --compare " in capsys.readouterr().out
+
+
+def test_two_stops_end_a_read_when_nothing_was_written(bench, monkeypatch):
+    stops, init = [], brt.StopRequests.__init__
+    monkeypatch.setattr(
+        brt.StopRequests, "__init__", lambda self: (init(self), stops.append(self))[0])
+    bench.memory = lambda _n, _data: setattr(stops[0], "count", 2)
+    assert bench.run(*_area("B4"))[0] == 2
+    assert bench.reads == 1 and bench.flashes == 0
+
+
+def test_the_time_limit_of_a_read_stays(tmp_path):
+    stop = brt.StopRequests()
+    stop.count = 5
+    for seconds, limit in ((0.4, 30), (30, 0.4)):
+        ended = brt.run_program(
+            [sys.executable, "-c", f"import time; time.sleep({seconds})"], tmp_path / "o",
+            tmp_path / "e", limit, ble.OneStop(stop))
+        assert (ended.returncode, ended.timed_out) == ((0, False) if seconds < 1 else (None, True))
+
+
+# ── previews and projects ───────────────────────────────────────────────────
+
+
+def test_every_preview_comes_before_the_first_write(bench):
+    """A preview that fails later would end the run without the way back."""
+    assert bench.run(*_real(bench), *SPOT)[0] == 4
+    flashes = ["--dry-run" in c for c in bench.commands if c[0] == "flash"]
+    assert flashes == sorted(flashes, reverse=True)
+
+
+@pytest.mark.parametrize("what", ["zephyr.bin", "system-manifest.yaml"])
+@pytest.mark.parametrize("group", ["B1", "B2"])
+def test_a_project_built_again_during_the_run_is_not_written(bench, monkeypatch, group, what):
+    """The new build can go to other places than those of the way back."""
+    flash = blt.Test.flash_once
+
+    def build(test, *args, **kwargs):
+        if bench.flashes == 2:
+            files = [f for project in bench.projects for f in Path(project).rglob(what)]
+            assert files
+            for path in files:
+                path.write_bytes(path.read_bytes() + b"\n")
+        return flash(test, *args, **kwargs)
+
+    monkeypatch.setattr(blt.Test, "flash_once", build)
+    code, record, text = bench.run(*_real(bench, group))
+    assert code == 1 and "a project was changed after its preview" in text
+    stages = [r["stage"] for r in record["runs"] if r["kind"] == "flash"]
+    assert len([s for s in stages if not s.startswith("way back")]) == 2
+    assert bench.holds() == bench.content and bench.hp_crashes == 0
+
+
+def test_a_project_built_again_after_the_area_leaves_the_real_list_alone(bench, monkeypatch):
+    way_back = blt.Test.way_back
+
+    def changed(test, sdk):
+        way_back(test, sdk)
+        for project in bench.projects:
+            path = Path(project, "build", "system-manifest.yaml")
+            path.write_text(path.read_text() + "\n")
+
+    monkeypatch.setattr(blt.Test, "way_back", changed)
+    code, record, _text = bench.run(*_real(bench), *SPOT)
+    assert code == 1 and bench.holds() == bench.content
+    stages = [r["stage"] for r in record["runs"] if r["kind"] == "flash"]
+    assert stages.index("way back") == len(stages) - 1 and stages[-2] == "B5"
+
+
+def test_a_project_built_again_before_the_first_write_ends_the_run(bench, monkeypatch, capsys):
+    plan = blt.Test.plan_way_back
+
+    def changed(test):
+        plan(test)
+        path = Path(bench.projects[0], "build", "system-manifest.yaml")
+        path.write_text(path.read_text() + "\n")
+
+    monkeypatch.setattr(blt.Test, "plan_way_back", changed)
+    assert bench.run(*_real(bench, "B1"))[0] == 2 and bench.flashes == 0 and ble.notes() == []
+    assert NOT_BACK not in capsys.readouterr().out
+
+
+def test_a_second_read_of_a_good_list_in_the_way_back_is_a_hidden_retry(bench):
+    def again(n, envelope):
+        if n == 7:
+            envelope["data"]["entries"][0]["jlink"].setdefault("sessionRetries", []).append(
+                {"session": "x", "reason": blj.SECOND_READ})
+
+    bench.fault = again
+    code, record, text = bench.run(*_area("B4"))
+    assert [r["stage"] for r in record["runs"] if r["kind"] == "flash"].index("way back") == 6
+    assert code == 1 and "hidden retries: 1, none is allowed" in text
+
+
+# ── what B5 tests ───────────────────────────────────────────────────────────
+
+
+def test_each_bad_list_is_refused_by_another_check_of_tan(bench, monkeypatch):
+    monkeypatch.setitem(blt.SHORT, "B5", 5)
+    _code, record, _text = bench.run(*_area("B5"))
+    reasons = [json.loads(Path(r["output"]).read_text())["data"]["entries"][0]["bootList"]["reason"]
+               for r in record["runs"] if r["stage"] == "B5"]
+    assert len(set(reasons)) == len(reasons) == 5
+    assert reasons[1] == "m55_he: the entry does not lead to a certificate"
+
+
+def test_another_reason_for_a_bad_list_is_a_failure(bench):
+    def other(n, envelope):
+        if n == 6:
+            envelope["data"]["entries"][0]["bootList"]["reason"] = (
+                "the checksum of the list is wrong")
+
+    bench.fault = other
+    code, record, text = bench.run(*_area("B5"))
+    assert [r["result"] for r in record["runs"] if r["stage"] == "B5"] == ["ok", "failed"]
+    assert code == 1 and "tan does not say about the list" in text
+    assert bench.holds() == bench.content
+
+
+# ── the reset after a flash ─────────────────────────────────────────────────
+
+
+def _failed(envelope):
+    envelope.update(ok=False, exitCode=1)
+    return 1
+
+
+def test_a_failed_reset_after_a_good_flash_still_brings_the_old_content_back(bench, capsys):
+    bench.reset_fault = _failed
+    code, record, text = bench.run(*_real(bench, "B1"))
+    assert code == 1 and "tan could not reset the board" in text
+    assert bench.holds() == bench.content and " --compare " in capsys.readouterr().out
+    assert not [r for r in record["runs"] if r["stage"] == "B1"]
+
+
+@pytest.mark.parametrize("group, change", [
+    ("B2", _failed),  # m55_hp may still run, so its memory must not be written
+    ("B1", lambda e: e["data"].update(connection={"cause": "jlink-not-stopped"}))])
+def test_no_write_after_a_reset_that_must_not_fail(bench, capsys, group, change):
+    bench.reset_fault = change
+    code, record, _text = bench.run(*_real(bench, group))
+    assert code == 1 and record["runs"][-1]["kind"] == "reset"
+    assert NOT_BACK in capsys.readouterr().out
+
+
+# ── the way back by hand ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("stop", range(1, 25))  # 1-11 in the area, 22-24 in the way back
+def test_the_prepared_flashes_bring_the_old_content_back_by_hand(bench, monkeypatch, stop):
+    """The run ends after good write `stop`. Then a person flashes `builds/back-area-N` when it was
+    in B4 or B5, else `builds/back-N`, in the order of their numbers, and compares."""
+    flash, done, command = blt.Test.flash_once, [], []
+
+    def once(test, *args, **kwargs):
+        run = flash(test, *args, **kwargs)
+        done.append(args[3] != test.sdk)
+        command[:] = [test.compare_command()]
+        if len(done) == stop:
+            raise brt.CannotRun("stopped here")
+        return run
+
+    monkeypatch.setattr(blt.Test, "flash_once", once)
+    code, _record, _text = bench.run(*_real(bench), *SPOT)
+    assert code == 2 and len(done) == stop
+    by_hand(bench, area=done[-1])
+    assert bench.holds() == bench.content
+    bench.power_cycle()
+    code, text = _compare(bench, command[0])
+    assert code == 2 and "PASS" not in text and ble.notes() == []
+
+
+def test_after_a_full_disk_the_way_by_hand_and_the_compare_work_too(bench, monkeypatch):
+    """`results.json` is then the one of the last save that worked."""
+    command, tell = [], blt.Test.tell
+    monkeypatch.setattr(blt.Test, "tell", lambda test, text: (
+        command.append(test.compare_command()), tell(test, text))[1])
+    with monkeypatch.context() as full:
+        _full_disk(full, lambda _name: bench.flashes >= 3)
+        with pytest.raises(FileNotFoundError):
+            bench.run(*_area("B5"))
+    by_hand(bench, area=True)
+    assert bench.holds() == bench.content
+    code, text = _compare(bench, command[0])
+    assert code == 2 and "PASS" not in text and ble.notes() == []
+
+
+def by_hand(bench, area):
+    out = bench.tmp / "out"
+    name, sdk = ("back-area", out / "alp-sdk") if area else ("back", bench.tmp / "sdk")
+    folders = sorted((out / "builds").glob(f"{name}-[0-9]"))
+    assert folders
+    for n, folder in enumerate(folders):
+        said = bench.tmp / f"hand-{n}.json"
+        ended = bench._tan(
+            ["tan", *shlex.split(f"flash {folder} --sdk-root {sdk} --core m55_he --readback "
+                                 "--confirm --atoc-unqueryable --no-reset --format json"),
+             *BY_PROBE], said, bench.tmp / "hand.err", 300, brt.StopRequests(), writes=True)
+        assert ended.returncode == 0 and json.loads(said.read_text())["ok"] is True

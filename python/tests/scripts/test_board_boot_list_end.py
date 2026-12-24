@@ -50,10 +50,10 @@ def test_the_way_back_is_fixed_and_written_completely(bench, monkeypatch, wrong_
     code, record, _text = bench.run(*_real(bench, "B2"))
     assert code == 4 and bench.holds() == bench.content and bench.hp_crashes == 0
     back = [r for r in record["runs"] if r["stage"].startswith("way back")]
-    assert [r["stage"] for r in back] == ["way back, m55_hp off", "way back", "way back"]
+    assert [r["stage"] for r in back] == [
+        "way back, m55_hp off", "way back, m55_hp off, reset", "way back", "way back"]
     assert planned == [[[HP_AT], [HE_AT, LIST_AT]]]
-    assert ["--no-reset" in c for c in bench.commands if c[0] == "flash"][-3:] == [
-        False, True, True]
+    assert [c[0] for c in bench.commands][-4:] == ["flash", "reset", "flash", "flash"]
     order = [int(at, 16) for at in re.findall(r"loadbin .* 0x(\w+),", "".join(
         bench.link.scripts))][-5:]
     assert order[2:] == [HP_AT, HE_AT, LIST_AT] and set(order[:2]) == {HE_AT, LIST_AT}

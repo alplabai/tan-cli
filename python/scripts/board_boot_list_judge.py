@@ -46,6 +46,7 @@ class Expect:
     programs: frozenset[str] | None = None  # the names of the programs in the list
     entries: tuple[dict[str, Any], ...] | None = None  # the whole list, as tan reports it
     stops: bool = False  # tan must stop before the write
+    list_reason: str | None = None  # why the list is not good, in tan's words
 
 
 def table_of(whole: bytes, region: AtocRegion) -> AtocTable:
@@ -111,6 +112,8 @@ def list_problem(envelope: Any, want: Expect) -> str | None:
         return "tan did not read the list at the place that this test uses"
     if state != want.state:
         return f"the state of the list is `{_word(state)}`, not `{want.state}`"
+    if want.list_reason is not None and block.get("reason") != want.list_reason:
+        return f"tan does not say about the list: {want.list_reason}"
     if verdict != want.verdict:
         return f"the decision is `{_word(verdict)}`, not `{want.verdict}`"
     if "because" not in decision or decision["because"] != want.because:
@@ -179,11 +182,20 @@ def judge_dump(
     return OK, "", {}
 
 
-def flash_retries(envelope: Any, want: Expect | None, by_wrapper: int = 0) -> int | None:
+def judge_reset(code: int, envelope: Any) -> tuple[str, str, dict[int, str]]:
+    """The same for `tan reset`."""
+    if (code != 0 or _dict(envelope).get("ok") is not True or envelope.get("command") != "reset"
+            or issue_problem(envelope) or jlink_left_running(envelope)):
+        return FAILED, "tan could not reset the board", {}
+    return OK, "", {}
+
+
+def flash_retries(envelope: Any, state: str, by_wrapper: int = 0) -> int | None:
     """How often a J-Link session was repeated in one flash, or `None` when that is not known.
 
-    A flash has no `data.connection.attempts` yet, so only what tan itself counts is known. The
-    second read of a list that is not good is no hidden retry: tan must do it."""
+    A flash has no `data.connection.attempts` yet, so only what tan itself counts is known. `state`:
+    that of the list on the board. The second read of a list that is not good is no hidden retry:
+    tan must do it."""
     count, read_again = by_wrapper, False
     blocks = [
         _dict(e.get("jlink")) for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
@@ -193,7 +205,7 @@ def flash_retries(envelope: Any, want: Expect | None, by_wrapper: int = 0) -> in
             if rows is None:
                 return None
             count += len(rows)
-            if not read_again and (want is None or want.state != "ok") and any(
+            if not read_again and state != "ok" and any(
                     r.get("reason") == SECOND_READ for r in rows):
                 count, read_again = count - 1, True
         tries = _count(_dict(block.get("haltCheck")).get("tries"))
