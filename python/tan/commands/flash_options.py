@@ -140,8 +140,8 @@ class OldDataAnswer:
 
     def ask(self, text: str) -> str | None:
         """What the user typed, in small letters. `None`: no answer in time."""
-        print(text, end="", file=sys.stderr, flush=True)
         try:
+            print(text, end="", file=sys.stderr, flush=True)
             line = read_line(WAIT_S)
         except KeyboardInterrupt:
             with contextlib.suppress(OSError, ValueError):  # the terminal can be gone

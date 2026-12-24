@@ -3,6 +3,7 @@
 whole command in its own process, with `fake_board_jlink.py` as J-Link."""
 from __future__ import annotations
 
+import io
 import os
 import re
 import select
@@ -10,6 +11,7 @@ import time
 
 import pytest
 
+from tan.commands import flash_options
 from tests.commands.detached_jlink import WAIT_S, posix
 from tests.commands.test_flash_detached import _codes, write  # noqa: F401 -- a fixture
 
@@ -78,3 +80,15 @@ def test_the_question_at_a_real_terminal(write, typed, code):  # noqa: F811
     assert again == 0 and "flash.probe-busy" not in _codes(envelope), envelope
     assert len(write.kinds()) > len(before)
     write.complete()
+
+
+def test_a_ctrl_c_before_tan_waits_for_the_answer_also_ends_the_line(monkeypatch):
+    class Screen(io.StringIO):
+        def flush(self):  # the question is on the screen, and the wait has not started
+            raise KeyboardInterrupt
+
+    screen = Screen()
+    monkeypatch.setattr(flash_options.sys, "stderr", screen)
+    with pytest.raises(KeyboardInterrupt):
+        flash_options.OldDataAnswer((), True, terminal=True).ask("Continue? ")
+    assert screen.getvalue() == "Continue? \n"
