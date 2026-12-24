@@ -23,6 +23,7 @@ from tan.commands.jlink_process import Spawned
 from tan.core import atoc_table
 from tan.core.atoc_region import AtocRegion
 from tan.core.jlink_binary import JlinkBinary
+from tan.core.jlink_probe import JLinkProbe
 from tan.core.setools import SignedSlot0
 from tests.commands.conftest import (  # noqa: F401 -- fixtures
     _no_visible_jlinks, _own_flash_backup_store, _write_session_of_a_test_double)
@@ -44,11 +45,13 @@ sys.modules["board_boot_list_test"] = blt
 _spec.loader.exec_module(blt)
 sys.path.remove(str(_SCRIPTS))
 blj, brt = sys.modules["board_boot_list_judge"], blt.brt
+blr = sys.modules["board_boot_list_restore"]
 
 CHIP, START, END = "0x4C013477", 0x80000000, 0x80080000
 REGION = AtocRegion(START, 0x80078000, END)
 HE_AT, HP_AT, LINUX_AT = 0x80010000, 0x80020000, 0x80030000
 AREA, AREA_END = 0x80050000, 0x80060000
+CYCLE = "power-cycle.exe"
 #: The programs on the board. Linux's device tree is at the place of m55_he, as on a real board. The
 #: programs of the other cores are inside the package and are copied to RAM.
 LINUX = (replace(DEVICE, image=b"an older configuration " * 9),
@@ -84,12 +87,15 @@ class Bench:
     after it. `memory(n, data)` changes what read-back `n` gives. `stops`: a later tan, which stops
     by itself; with `obeys` False it says nothing and writes. `refuses`: the flash that fails before
     it writes. When the program that the HE core runs is replaced without a reset, the core crashes,
-    and every dump has wrong words until a reset."""
+    and every dump has wrong words until the power cycle, as measured; `tan reset` does not help.
+    `hp_crashes`: how often the program of m55_hp was replaced while it ran. `cycles`: the exit
+    codes of the power cycle command, the last one again and again; `cycled` counts them."""
 
     def __init__(self, tmp_path, monkeypatch):
         self.tmp, self.board = tmp_path, Board()
         self.content = _whole(*LINUX)
         self.refuses, self.runs_slot, self.crashed, self.after_crash = 0, False, False, 0
+        self.runs_hp, self.hp_crashes, self.cycles, self.cycled = False, 0, [0], 0
         for at in range(0, len(self.content), SECTOR):
             self.board.sectors[START + at] = bytearray(self.content[at : at + SECTOR])
         self.fault = self.after = self.memory = lambda *_a: None
@@ -107,15 +113,18 @@ class Bench:
             return save(guard, *args, **kwargs)
 
         monkeypatch.setattr(flash_sector_guard.SectorGuard, "_save", stop_or_save)
-        self.link = JLink(monkeypatch, board=self.board, after=self._banner)
+        self.link = JLink(monkeypatch, board=self.board, after=self._banner,
+                          emulators=("600000042",))
         monkeypatch.setattr(jlink_runner, "spawn", self._probe)
         monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
         monkeypatch.setattr(jlink_notes, "_sleep", lambda _s: None)
         monkeypatch.setattr(probe_cmd, "find_jlink", lambda *_a: JlinkBinary(str(self.exe), "path"))
+        monkeypatch.setattr(flash_cmd, "enumerate_jlinks", lambda: [JLinkProbe("1-2", "600000042")])
         monkeypatch.setattr(flash_cmd, "sign_slot0", self._sign)
         monkeypatch.setattr(flash_cmd, "venv_bin_dir", lambda *_a, **_k: None)
         monkeypatch.setattr(brt, "run_program", self._tan)
-        monkeypatch.setattr(blt, "BOOT_S", 0)
+        monkeypatch.setattr(blr, "BOOT_S", 0)
+        monkeypatch.setattr(blr, "AGAIN_S", 0)
         # tan keeps the 10 newest transcripts by name, and `-10` sorts before `-2`. Only here are
         # there more than 10 flashes in one second, so that tan would remove the newest one.
         monkeypatch.setattr(flash_cmd, "_LOG_KEEP", 1000)
@@ -128,7 +137,7 @@ class Bench:
         monkeypatch.delenv("ALP_FLASH_FORCE", raising=False)
         tools = self._folder("tools")
         self.exe = tools / ("JLinkExe.exe" if os.name == "nt" else "JLinkExe")
-        for name in (self.exe.name, "app-gen-toc", "app-gen-toc.exe"):
+        for name in (self.exe.name, "app-gen-toc", "app-gen-toc.exe", CYCLE):
             (tools / name).write_text("\x7fELF", encoding="utf-8")
             (tools / name).chmod(0o755)
         monkeypatch.setenv("PATH", str(tools))
@@ -198,8 +207,6 @@ class Bench:
         if "ShowEmuList" in script:
             return Spawned("J-Link[0]: Connection: USB, Serial number: 600000042, "
                            "ProductName: J-Link\n", returncode=0)
-        if re.search(r"^r0$", script, re.M):
-            self.runs_slot = self.crashed = False
         for path, at, size in re.findall(r'^savebin "?(.+?)"? 0x(\w+),? 0x(\w+)', script, re.M):
             self.reads += 1
             data = self.board.read(int(at, 16), int(size, 16))
@@ -212,6 +219,11 @@ class Bench:
     def _tan(self, argv, out, err, _limit, _stop, *, writes=False, on_start=lambda _pid: None):
         on_start(1)
         args = argv[1:]
+        if argv[0] == CYCLE:
+            self.commands.append(argv)
+            self.runs_slot = self.crashed = self.runs_hp = False
+            self.cycled += 1
+            return brt.Ended(0.1, self.cycles.pop(0) if len(self.cycles) > 1 else self.cycles[0])
         self.commands.append(args)
         if args == ["--version"]:
             out.write_text("tan 0.9.0\n")
@@ -221,6 +233,7 @@ class Bench:
             self.stopping = "--atoc-unqueryable" not in args
             args = [*args, "--confirm", "--atoc-unqueryable"]
         self.stopped, slot = False, self.board.read(HE_AT, SECTOR)
+        hp_slot = self.board.read(HP_AT, SECTOR)
         result = CliRunner().invoke(app, args)
         self.stopping = False
         text, code = result.stdout, result.exit_code
@@ -229,7 +242,12 @@ class Bench:
             self.after_crash += self.crashed
             if "--no-reset" not in args:
                 self.runs_slot = self.runs_slot or not self.stopped
-            elif self.runs_slot and self.board.read(HE_AT, SECTOR) != slot:
+                if not self.stopped:
+                    self.runs_hp = "m55_hp" in blj.raw_names(self.holds(), REGION)
+            else:
+                self.hp_crashes += self.runs_hp and self.board.read(HP_AT, SECTOR) != hp_slot
+            if "--no-reset" in args and (
+                    self.runs_slot and self.board.read(HE_AT, SECTOR) != slot):
                 self.crashed = True
             envelope = json.loads(text)
             if self.stopped:  # the code that a later tan uses for this
@@ -257,7 +275,8 @@ class Bench:
         return self.board.read(START, END - START)
 
 
-REAL = ("--replace-programs", "--reference")
+BY_PROBE = ("--probe-serial", "600000042")
+REAL = (*BY_PROBE, "--power-cycle-command", CYCLE, "--replace-programs", "--reference")
 SPOT = ("--area", "0x80050000-0x80060000")
 #: The first flashes of B5 (and B4) alone: a good list, a flash over it, a bad list, the first run.
 FIRST_BAD = 4
@@ -311,10 +330,10 @@ def test_all_groups_on_a_good_board(bench, capsys, flags):
     assert any("--atoc-unqueryable" not in c for c in counted) == (flags == "none")
     assert not any("--ram" in c or "--raw" in c for c in bench.commands)
     assert _written(bench)[1] == len(counted) - (0 if flags == "both" else 1 + 2 + 2 + 5)
-    # One reset, after the last write, and no flash had to stop a core that had crashed.
+    # One power cycle, after the last write, and no flash had to stop a core that had crashed.
     order = [c[0] for c in bench.commands]
-    assert order.count("reset") == 1 and "flash" not in order[order.index("reset") :]
-    assert bench.after_crash == 0
+    assert bench.cycled == 1 and "flash" not in order[order.index(CYCLE) :]
+    assert "reset" not in order and bench.after_crash == bench.hp_crashes == 0
     assert "cannot see data that no boot list names" in capsys.readouterr().out
 
 
@@ -420,7 +439,22 @@ def test_a_name_that_tan_decodes_wrong_fails(bench, monkeypatch):
     monkeypatch.setattr(atoc_table, "AtocEntry", lambda **k: entry(
         **{**k, "name": k["name"].replace("A32_APP", "A32_XPP")}))
     code, _record, text = bench.run(*_real(bench, "B3"))
-    assert code == 1 and "the entries are not those of the list on the board" in text
+    assert code == 1 and "tan reads the boot list wrong" in text and bench.flashes == 0
+
+
+@pytest.mark.parametrize("given", [(*SPOT, "--group", "B4"), (*REAL, "reference.bin")])
+def test_a_program_that_tan_does_not_see_stops_before_a_write(bench, monkeypatch, given):
+    """It could be in the area."""
+    decode = blj.core.decode
+
+    def fewer(*args):
+        table = decode(*args)
+        return replace(table, entries=tuple(e for e in table.entries if e.name != "A32_APP"))
+
+    monkeypatch.setattr(blj.core, "decode", fewer)
+    monkeypatch.chdir(bench.tmp)
+    code, _record, text = bench.run(*given, *(SPOT if given[0] != SPOT[0] else ()))
+    assert code == 1 and "tan reads the boot list wrong" in text and bench.flashes == 0
 
 
 def test_a_list_that_tan_read_wrong_fails(bench):
@@ -497,7 +531,22 @@ def test_a_write_that_may_have_started_ends_the_run(bench, capsys, group, change
     assert record["runs"][-1]["kind"] == "flash"  # also no read-back
     said = capsys.readouterr().out
     assert "THE BOARD DOES NOT HOLD ITS OLD CONTENT." in said and blt.LEAVE in said
-    assert "--restore" not in said and "reset" not in [c[0] for c in bench.commands]
+    assert "--restore" not in said and bench.cycled == 0
+    # Typed by hand it does not run either, and nothing else does, until a person says so.
+    bench.fault, told = lambda *_a: None, ("--restore", *_real(bench), *SPOT)
+    for args in (told, _area("B4")):
+        (bench.tmp / "out").rename(bench.tmp / f"out-{len(args)}")
+        code, record, text = bench.run(*args)
+        assert code == 2 and "nobody knows what the board holds" in text and not record["runs"]
+    saved = json.loads(blr.marker().read_text())
+    assert saved["time"] and saved["probe"] == "600000042"
+    assert "may have written" in saved["unclear"]
+    with pytest.raises(SystemExit) as end:
+        blt.main([blr.FORGET])
+    assert end.value.code == 0 and not blr.marker().exists()
+    brt.FlashRecord().release()  # a flash that may still run has its own file, as in the other test
+    (bench.tmp / "out").rename(bench.tmp / "out-again")
+    assert bench.run(*told)[0] == 0 and bench.holds() == bench.content
 
 
 @pytest.mark.parametrize("row, code, nothing", [
@@ -517,20 +566,14 @@ def test_only_a_proof_counts_as_nothing_written(row, code, nothing):
 
 def _restore(bench, said):
     """Run the command that the script printed."""
-    line = said.split("This command writes the old content back:\n  ")[1].splitlines()[0]
-    given = line.split()[2:]  # these paths have no spaces
-    assert blt.main([*given, "--output", str(bench.tmp / "back")]) == 0
-    assert "the board holds the reference file" in (bench.tmp / "back" / "summary.md").read_text()
-    assert bench.holds() == bench.content and not bench.crashed
-    assert [c[0] for c in bench.commands].count("reset") == 1
-
-
-def test_a_stop_before_a_write_offers_the_way_back(bench, capsys):
-    bench.refuses = 3
-    code, _record, text = bench.run(*_real(bench, "B1"))
-    assert code == 1 and "a flash failed before it wrote anything" in text
-    assert bench.holds() != bench.content and "reset" not in [c[0] for c in bench.commands]
-    _restore(bench, capsys.readouterr().out)
+    line = next(t for t in said.splitlines() if " --restore " in t)
+    given, before = line.split()[2:], bench.cycled  # these paths have no spaces
+    code = blt.main([*given, "--output", str(bench.tmp / "back")])
+    text = (bench.tmp / "back" / "summary.md").read_text()
+    if code == 0:
+        assert "the board holds the reference file" in text and bench.holds() == bench.content
+        assert bench.cycled == before + 1 and not bench.crashed and not bench.hp_crashes
+    return code, text
 
 
 def test_a_session_over_the_limit_stops_the_run(bench, capsys, monkeypatch):
@@ -544,7 +587,7 @@ def test_a_session_over_the_limit_stops_the_run(bench, capsys, monkeypatch):
     code, _record, text = bench.run(*_real(bench, "B1"), "--session-limit", "25")
     assert code == 2 and bench.flashes == 3
     assert "a J-Link session took longer than --session-limit (25 s): up to 26 s" in text
-    _restore(bench, capsys.readouterr().out)
+    assert _restore(bench, capsys.readouterr().out)[0] == 0
 
 
 def test_the_time_without_a_new_transcript_limits_a_session(bench, tmp_path, monkeypatch):
@@ -557,21 +600,6 @@ def test_the_time_without_a_new_transcript_limits_a_session(bench, tmp_path, mon
     monkeypatch.setattr(blt.time, "time", lambda: 150)
     test._keep_transcripts({"data": [{"transcript": str(p)} for p in paths]}, tmp_path / "x", 100)
     assert test.session == test.longest == 30
-
-
-def test_the_way_back_never_resets_after_a_write_that_is_not_good(bench, capsys):
-    bench.fault = _at(5, lambda e: e.update(ok=False))  # the way back of B1
-    code, _record, _text = bench.run(*_real(bench, "B1"))
-    said = capsys.readouterr().out
-    assert code == 1 and bench.flashes == 5 and blt.LEAVE in said and "--restore" not in said
-    assert "reset" not in [c[0] for c in bench.commands]
-
-
-def test_a_restore_needs_the_reference_and_no_group(bench, capsys):
-    for args in ([], ["--reference", "x", "--group", "B4"], ["--reference", "x", *SPOT]):
-        with pytest.raises(SystemExit):
-            bench.run("--restore", *args)
-    assert bench.commands == []
 
 
 def test_another_jlink_version_fails(bench):

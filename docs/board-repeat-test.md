@@ -281,9 +281,9 @@ it. It is not part of the test before a release. It needs a tan-cli checkout wit
 from it (`pip install -e ./python`), and runs on Linux and Windows. It refuses a chip on which the
 size of a flash sector was not measured; that is every chip except the Ensemble E8.
 
-**Only a run with `--flags none` and all five groups is the gate, and only it can end with "PASS"
-and exit code 0.** With other options, or with some of the groups, the best result is "PARTIAL" and
-exit code 3.
+**Only a run with `--flags none` and all five groups is the gate, and only it can end with "PASS".**
+Its exit code is then 0. With other options, or with some of the groups, the best result is
+"PARTIAL" and exit code 3. A good `--restore` (below) also ends with exit code 0, but it is no test.
 
 | Group | Runs | With `both` | The list on the board | tan must say |
 |---|---|---|---|---|
@@ -307,12 +307,13 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a \
 **B1, B2 and B3 replace the programs and the boot list on the board.** They run only with
 `--replace-programs` and with `--reference`, a copy of the whole flash memory that the board must
 hold at the start (`tan probe dump` makes one). They need SETOOLS and two projects that differ, for
-example `flash-a` and `flash-b` from above, each built for both cores. Shut Linux down before you
-start:
+example `flash-a` and `flash-b` from above, each built for both cores. The projects must not start a
+watchdog: it could reset the board in the middle of a write. You must also name the probe, with
+`--probe-serial` or `--probe-usb-path`. Shut Linux down before you start:
 
 ```sh
 python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a --project flash-b \
-  --area 0xSTART-0xEND --replace-programs --reference FILE
+  --area 0xSTART-0xEND --replace-programs --reference FILE --probe-serial NUMBER
 ```
 
 * `--group B4` runs one group alone.
@@ -324,22 +325,30 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
 * `--session-limit 25` stops the test when a J-Link session can have taken longer than 25 seconds.
   tan does not report that time, so the script takes the longest time in which no session ended.
   tan's own work counts too, so this can stop too early, but never too late.
+* `--power-cycle-command CMD` switches the board off for 10 seconds and on again, and ends with
+  exit code 0. Without it the script asks you to do that and to press Enter, so it needs a terminal.
 * `--tan`, `--probe-serial`, `--probe-usb-path` and `--output` work as above.
 
 The script saves the whole flash memory as `before.bin` in the output folder. It compares the whole
 memory after each group. A read of a running board can have wrong words, so sectors that differ are
 read once more; the summary has their number. The old content goes back once after B4 and B5 and
-once after the other groups. **After B1, B2 and B3 the script then resets the board**, so Linux
-starts again, and compares the memory a last time.
+once after the other groups. **After B1, B2 and B3 the board must then be switched off and on.** A
+core whose program was replaced has crashed, `tan reset` does not always bring it back, and a read
+of such a core has wrong words. After the power cycle Linux starts again, and the script compares
+the memory a last time.
 
 **When the script stops early and prints a command with `--restore`, that command writes the old
 content back.** It checks the chip ID, writes only what differs from the file, the boot list last,
-resets the board and compares. The script prints it only when every write so far was good.
+asks for the power cycle and compares. It writes only where the test itself writes: when other
+memory differs from the file, it names that memory and writes nothing. The script prints the command
+only when every write so far was good.
 
 **When the script says "Leave the board switched on, do not reset it", do that.** A write may be
 incomplete, and with a damaged boot list the board may not start again, so that J-Link cannot reach
 it. The script writes nothing more then, not even the old content, and does not offer `--restore`.
-Look at the last run in `results.json` first; `before.bin` holds what was there.
+It also leaves a marker in tan's state folder, and no later run starts while that exists. Read the
+whole flash memory with `tan probe dump` and compare it with `before.bin` of that run. When both are
+equal, or when you decide to go on without that, remove the marker with `--forget-unclear-write`.
 
 The gate needs no hidden retry, the same J-Link version, probe firmware, chip and probe in all
 runs, and an equal memory after each group. The second read of a list that is not good is no hidden
