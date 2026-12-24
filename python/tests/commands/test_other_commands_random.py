@@ -5,6 +5,7 @@ while the probe can restart. The moments come from the seed of `test_flash_rando
 from __future__ import annotations
 
 import json
+import os
 import random
 import signal
 import subprocess
@@ -96,3 +97,38 @@ def test_other_commands_at_any_moment(tmp_path, n):
     order = _order(flash)
     assert _alone(order) and flash.lines("gap") == flash.lines("beside") == [], (case, order)
     assert not list(flash.state.glob("tan/jlink-notes/*.json")), case
+
+
+@posix
+def test_a_helper_of_the_wrapper_outlives_the_write(tmp_path):
+    """For example a shared ssh connection. The write is over then, and the message must say so."""
+    flash = Flash(tmp_path)
+    (tmp_path / "usb").touch()
+    wrapper = tmp_path / "JLinkExe"
+    first, rest = wrapper.read_text(encoding="utf-8").split("\n", 1)
+    wrapper.write_text(
+        f'{first}\nfor s; do :; done\nif grep -q loadbin "$s"; then sleep 300 & echo $! > '
+        f'"{tmp_path}/helper"; fi\n{rest}', encoding="utf-8")
+    flash.start(start_new_session=True).half()
+    helper = int((tmp_path / "helper").read_text())
+    try:
+        flash.tan.kill()
+        flash.tan.wait(WAIT_S)
+        said = _error(_command(flash, "probe", "during", 0))
+        assert "It may be writing" in said and "do not end it" in said
+        flash.go()
+        until((tmp_path / "done").exists, "the end of the write")
+        until(lambda: "The write is over" in _error(_command(flash, "probe", "after", 0)), "the end")
+        said = _error(_command(flash, "probe", "after", 0))
+        assert "do not end it" not in said and str(helper) in said
+    finally:
+        os.kill(helper, signal.SIGKILL)
+    until(lambda: _command(flash, "probe", "last", 0).wait(WAIT_S) == 0, "a probe that works")
+    assert flash.lines("beside") == []
+
+
+def _error(proc: subprocess.Popen) -> str:
+    out, _err = proc.communicate(timeout=WAIT_S)
+    issues = json.loads(out)["issues"]
+    (said,) = [i["message"] for i in issues if i["code"] == "flash.jlink-still-running"]
+    return said

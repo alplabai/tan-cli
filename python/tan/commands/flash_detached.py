@@ -144,6 +144,11 @@ def delete_ended(store: Path, named: Iterable[str | None]) -> None:
                 _remove(folder)
 
 
+def folders(store: Path) -> list[str]:
+    """Every session folder."""
+    return sorted(str(folder) for folder in (store.parent / _FOLDER).glob("jlink-*"))
+
+
 def output_of(folder: str | Path) -> tuple[str, str]:
     """J-Link's stdout and stderr in the session `folder`."""
     return jd._text(Path(folder), "stdout.log"), jd._text(Path(folder), "stderr.log")

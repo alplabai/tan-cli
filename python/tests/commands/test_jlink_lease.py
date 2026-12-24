@@ -308,6 +308,109 @@ def test_the_write_of_a_killed_tan(
     assert now == record
 
 
+@pytest.mark.parametrize("programs, end", [
+    (["ssh (PID 12)"], "end that program if no other work needs it"),
+    (["JLinkExe (PID 12)"], "you may end that program")])
+def test_a_write_that_is_over_is_not_called_running(tmp_path, monkeypatch, started, programs, end):
+    """The wrapper has left a helper that keeps the session, perhaps for hours."""
+    _record(tmp_path, monkeypatch, jd.Runs.YES)
+    monkeypatch.setattr(jd, "left_by", lambda _folder: (programs, "/x/stdout.log", True))
+    res = _runner(tmp_path).run(READ)
+    assert res.refused and started == []
+    said = res.message()
+    assert "The write is over" in said and end in said and programs[0] in said
+    assert "do not end it" not in said and "may be writing" not in said
+    assert "tan started no J-Link" in said and "wrote nothing" not in said
+
+
+@pytest.mark.parametrize("runs, over", [
+    (jd.Runs.YES, False), (jd.Runs.YES, True), (jd.Runs.UNKNOWN, False)])
+def test_another_board_has_a_way_out(tmp_path, monkeypatch, started, runs, over):
+    """As on Windows and macOS: tan does not see the probes."""
+    _record(tmp_path, monkeypatch, runs, probe_serial="7", usb_path=None)
+    monkeypatch.setattr(jd, "left_by", lambda _folder: ([], "x.log", over))
+    res = _runner(tmp_path, **UNSEEN).run(READ)
+    assert res.refused and started == []
+    assert "serial number 7. With `--probe-serial`, tan can tell them apart" in res.message()
+    assert _runner(tmp_path, path=None, seen=False).run(READ).ok and started
+    res = _runner(tmp_path, serial="7", path=None, seen=False).run(READ)
+    assert res.refused and "--probe-serial" not in res.message()
+
+
+def _no_lock(monkeypatch):
+    def no_lock(*_a, **_k):
+        raise backup.StoreError("the folder is read-only")
+
+    monkeypatch.setattr(backup, "probe_lock", no_lock)
+
+
+@pytest.mark.parametrize("runs, refused", [
+    (jd.Runs.YES, True), (jd.Runs.UNKNOWN, True), (jd.Runs.NO, False)])
+def test_a_write_that_tan_sees_counts_without_the_lock(
+        tmp_path, monkeypatch, started, capsys, runs, refused):
+    _record(tmp_path, monkeypatch, runs)
+    _no_lock(monkeypatch)
+    res = _runner(tmp_path).run(READ)
+    assert res.refused is refused and bool(started) is not refused
+    assert ("the folder is read-only" in capsys.readouterr().err) is not refused
+
+
+@pytest.mark.parametrize("serial, path, refused", [
+    (SERIAL, PORT, True), (SERIAL, None, True), (None, None, True), ("7", None, False)])
+def test_a_flash_that_works_counts_without_the_lock(
+        tmp_path, monkeypatch, started, serial, path, refused):
+    with _other("tan flash", serial, path):
+        _no_lock(monkeypatch)
+        res = _runner(tmp_path).run(READ)
+    assert res.refused is refused and bool(started) is not refused
+    assert not refused or f"`tan flash` (PID {os.getpid()})" in res.message()
+
+
+@posix
+def test_a_state_folder_that_is_read_only(tmp_path, monkeypatch, started):
+    """The lock file of the probe cannot be made, and the orphan is there to see."""
+    _record(tmp_path, monkeypatch, jd.Runs.YES)
+    monkeypatch.setattr(backup, "exclusive_lock", lambda path: (_ for _ in ()).throw(
+        PermissionError(13, "Permission denied", str(path))))
+    assert _runner(tmp_path).run(READ).refused and started == []
+
+
+def _damage(record, how):
+    path = record.path / backup.MANIFEST
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if how == "newer":
+        raw["formatVersion"] = 99
+    elif how == "checksum":
+        raw["entry"] = "x"
+    path.write_text("{" if how == "cut off" else json.dumps(raw), encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["newer", "checksum", "cut off"])
+@pytest.mark.parametrize("runs", [jd.Runs.YES, jd.Runs.UNKNOWN, jd.Runs.NO])
+def test_a_record_that_tan_cannot_read(tmp_path, monkeypatch, started, capsys, how, runs):
+    record = _record(tmp_path, monkeypatch, runs, session=False)
+    session = _store().parent / "jlink-sessions" / "jlink-1"
+    session.mkdir(parents=True)
+    _damage(backup.set_session(record, str(session)), how)
+    skipped = jlink_lease.write_runs()
+    assert (skipped == messages.EARLIER_RUNS) is (runs is jd.Runs.YES)
+    runner = _runner(tmp_path)
+    res = runner.run(READ)
+    assert res.refused is (runs is jd.Runs.YES) and bool(started) is not res.refused
+    if not res.refused:
+        assert runner.run(READ).ok
+    assert capsys.readouterr().err.count(str(record.path)) == (0 if res.refused else 1)
+
+
+@pytest.mark.parametrize("how, refused", [("newer", False), ("cut off", True)])
+def test_a_record_of_another_probe_that_tan_cannot_read(tmp_path, monkeypatch, started, how, refused):
+    record = _record(tmp_path, monkeypatch, jd.Runs.YES, session=False, probe_serial="7")
+    session = _store().parent / "jlink-sessions" / "jlink-1"
+    session.mkdir(parents=True)
+    _damage(backup.set_session(record, str(session)), how)
+    assert _runner(tmp_path).run(READ).refused is refused
+
+
 def test_a_session_whose_tan_was_killed_leaves_its_note(tmp_path, monkeypatch, started):
     """SIGKILL: nothing of tan runs after it."""
     kept = []
@@ -386,14 +489,17 @@ def no_wait(clock, monkeypatch):
 
 
 @pytest.mark.parametrize("who, skipped", [
-    ("tan flash", True), ("tan probe dump", False), ("orphan", True), (None, False)])
+    ("tan flash", True), ("tan probe dump", False), ("orphan", True), ("unknown", True), ("over", False),
+    (None, False)])
 def test_doctor_reads_no_version_during_a_write(
         tmp_path, monkeypatch, started, no_wait, who, skipped):
     """Any probe counts, and the lock itself is not touched: that could stop a `tan flash`."""
     monkeypatch.setattr(backup, "exclusive_lock", backup.exclusive_lock)
     with contextlib.ExitStack() as other:
-        if who == "orphan":
-            _record(tmp_path, monkeypatch, jd.Runs.YES, probe_serial="7", usb_path=None)
+        if who in ("orphan", "unknown", "over"):
+            _record(tmp_path, monkeypatch, jd.Runs.UNKNOWN if who == "unknown" else jd.Runs.YES,
+                    probe_serial="7", usb_path=None)
+            monkeypatch.setattr(jd, "left_by", lambda _folder: ([], "x.log", who == "over"))
         elif who:
             other.enter_context(_other(who, "7", None))
         monkeypatch.setattr(backup, "exclusive_lock", lambda *_a: pytest.fail("a lock"))
@@ -411,5 +517,5 @@ def test_doctor_reads_no_version_during_a_write(
 
 def test_nobody_else_has_the_name_of_a_lock_that_is_free():
     with _other("tan flash"):
-        assert jlink_lease.write_runs() == f"`tan flash` (PID {os.getpid()})"
+        assert jlink_lease.write_runs() == f"`tan flash` (PID {os.getpid()}) works now"
     assert jlink_lease.write_runs() is None

@@ -3462,7 +3462,7 @@
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/doctor_jlink.py",
-      "note": "Added by tan-cli#1731 (`doctor_jlink.skipped_check`). EMISSION CONDITION: tan found J-Link Commander, but a `tan flash` of the same user writes on this PC now, or its J-Link goes on without it, so doctor did not start Commander to read its version. doctor looks one time and does not wait. The check `jlink` is `unknown`, which does not change the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1731 (`doctor_jlink.skipped_check`). EMISSION CONDITION: tan found J-Link Commander, but a `tan flash` of the same user writes on this PC now, or its J-Link goes on without it, or tan cannot know whether that J-Link has ended, so doctor did not start Commander to read its version. doctor looks one time and does not wait. The check `jlink` is `unknown`, which does not change the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "doctor.jlink",

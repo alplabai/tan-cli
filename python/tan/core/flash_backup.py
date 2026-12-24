@@ -408,6 +408,15 @@ def load_record(path: Path) -> Record | Damaged:
         return Damaged(path, f"the manifest is not valid: {err}")
 
 
+def raw_manifest(path: Path) -> dict[str, Any]:
+    """What a `Damaged` record says, unchecked; empty when nobody can read it."""
+    try:
+        raw = {} if is_link(str(path)) else json.loads(_read(path / MANIFEST))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return raw if type(raw) is dict else {}
+
+
 def _parse(path: Path, raw: Any) -> Record:
     if type(raw) is not dict:
         raise ValueError("it is not an object")
@@ -616,15 +625,8 @@ def other_run_can_be_it(store: Path, serial: str | None, usb_path: str | None) -
 
 
 def _other_lock_that_is_held(store: Path, serial: str | None, usb_path: str | None) -> Path | None:
-    own, unnamed = lock_path(store, serial, usb_path), lock_path(store, None, None)
-    if own == unnamed:
-        others = [*lock_files(store)]
-    elif own == lock_path(store, serial, None):
-        others = [unnamed, *sorted(own.parent.glob(f"{own.name.partition('-')[0]}-*.lock"))]
-    else:
-        others = [unnamed, lock_path(store, serial, None)]
-    for path in others:
-        if path != own and path.exists():
+    for path in locks_that_can_be_it(store, serial, usb_path)[1:]:
+        if path.exists():
             try:
                 with exclusive_lock(path) as free:
                     if not free:
@@ -632,6 +634,18 @@ def _other_lock_that_is_held(store: Path, serial: str | None, usb_path: str | No
             except OSError as err:
                 raise StoreError(f"cannot open the probe lock {path}: {err}") from err
     return None
+
+
+def locks_that_can_be_it(store: Path, serial: str | None, usb_path: str | None) -> list[Path]:
+    """The own lock first, then the others that can mean the same probe."""
+    own, unnamed = lock_path(store, serial, usb_path), lock_path(store, None, None)
+    if own == unnamed:
+        others = lock_files(store)
+    elif own == lock_path(store, serial, None):
+        others = [unnamed, *sorted(own.parent.glob(f"{own.name.partition('-')[0]}-*.lock"))]
+    else:
+        others = [unnamed, lock_path(store, serial, None)]
+    return [own, *(path for path in others if path != own)]
 
 
 def lock_files(store: Path) -> list[Path]:

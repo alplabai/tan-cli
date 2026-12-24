@@ -118,7 +118,6 @@ def stopped_line(banner: str | None) -> str | None:
 _Verdict = tuple[str, str, "str | None"]
 
 
-
 NOT_ASKED_FOR: _Verdict = (
     "unknown",
     "Not tested. Run `tan doctor --connection` when no other program uses the probe.", None)

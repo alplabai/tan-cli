@@ -16,16 +16,17 @@ import contextlib
 import os
 import random
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_old_records as old_records
-from tan.commands import jlink_detached, jlink_notes, jlink_program, jlink_running
+from tan.commands import flash_detached, jlink_detached, jlink_notes, jlink_program, jlink_running
 from tan.commands.jlink_runner import STILL_RUNNING
 from tan.core import flash_backup as backup
 from tan.core import jlink_lease_messages as messages
-from tan.core.jlink_probe import CODE_VERIFY_FAILED
+from tan.core.jlink_probe import CODE_VERIFY_FAILED, canon_serial
 
 #: So long tan waits for another command, and after so long it says that.
 WAIT_S, SAY_AFTER_S = 10.0, 1.0
@@ -104,25 +105,33 @@ class Lease:
         self._locks = contextlib.ExitStack()
         self._key: tuple[str, str] | None = None
         self._paths: list[Path] = []
-        self._no_store = False
+        #: why tan cannot see everything, and what it has said
+        self._blind, self._said = "", set[str]()
 
     def take(self, names: jlink_notes.Names) -> Refusal | None:
         """Before each J-Link; it costs only something when tan has learned the name of the probe."""
-        key, first = old_records.probe_key(*names), self._key is None
-        if key == self._key or self._no_store:
+        key, look = old_records.probe_key(*names), self._key is None
+        if key == self._key:
             return None
-        locks = contextlib.ExitStack()
+        locks, paths = contextlib.ExitStack(), []
         try:
             store = backup.default_store(os.environ)
-            lock(locks, store, names, self.holder, first)
-            refused = self._look(store, names) if first else None
+            try:
+                lock(locks, store, names, self.holder, look)
+                paths = [backup.lock_path(store, *names)]
+            except backup.StoreError as err:
+                # Reading must stay possible, also with a home folder that is full or read-only. A
+                # write that tan can see without the lock stops it all the same.
+                if (path := _writer(store, names)) is not None:
+                    raise Busy(_works(path), _how(store, path, backup.lock_path(store, *names))) from err
+                self._blind = str(err)
+                look = True
+            refused = self._look(store, names) if look else None
         except Busy as busy:
             return Refusal(CODE_BUSY, messages.busy(busy.holder, busy.how))
-        except backup.StoreError as err:
-            # Reading must stay possible, also with a home folder that is full or read-only.
-            self._no_store = True
-            jlink_notes._say(messages.no_lock(str(err)))
-            return None
+        except backup.StoreError as err:  # there is no folder at all
+            self._blind = str(err)
+            refused = None
         except BaseException:
             locks.close()
             raise
@@ -130,18 +139,58 @@ class Lease:
             locks.close()
             return refused
         self._locks.close()
-        self._locks, self._key, self._paths = locks, key, [backup.lock_path(store, *names)]
+        self._locks, self._key, self._paths = locks, key, paths
+        if self._blind:
+            self._say_once("no lock", messages.no_lock(self._blind))
         return None
+
+    def _say_once(self, about: str, text: str) -> None:
+        if about not in self._said:
+            self._said.add(about)
+            jlink_notes._say(text)
 
     def _look(self, store: Path, names: jlink_notes.Names) -> Refusal | None:
         """What an earlier tan left. After that, wait for a probe that can restart."""
-        if (write := earlier_write(store, names, self.guard, self.jlink_exe)) is not None:
+        try:
+            write = self._earlier_write(store, names)
+        except backup.StoreError as err:
+            self._blind = str(err)
+            write = None
+        if write is not None:
             return Refusal(CODE_STILL_RUNNING, write)
         if (text := jlink_notes.still_run(self.guard, self.jlink_exe)) is not None:
             return Refusal(CODE_STILL_RUNNING, messages.for_a_reader(text))
         if not jlink_notes.rest(self.guard, self.jlink_exe):
             return Refusal(CODE_VERIFY_FAILED, messages.for_a_reader(
                 jlink_notes.messages.probe_not_stable()))
+        return None
+
+    def _earlier_write(self, store: Path, names: jlink_notes.Names) -> str | None:
+        """The refusal while the J-Link of a write whose tan has gone runs, or can run."""
+        records, damaged = backup.read_store(store)
+        ours = old_records.probe_key(*names)
+        attached = getattr(self.guard, "snapshot", None) or ()
+        for record in reversed(records):
+            if not record.jlink_may_run or not old_records.can_be(record, ours) or (
+                    old_records.writes_to_another(record, ours, attached)):
+                continue
+            runs = record.session and jlink_detached.session_runs(record.session)
+            theirs = record.probe_serial if not ours[0] else None
+            if runs is jlink_detached.Runs.YES:
+                return _runs_text(record.path, record.session or "", theirs)
+            if runs is jlink_detached.Runs.NO or record.write_ended and not record.session:
+                continue
+            listed = jlink_running.running(self.jlink_exe)
+            if listed is False and record.wrapper is False and not record.session:
+                continue
+            return messages.write_unknown(str(record.path), theirs)
+        for found, serial, sessions in _damaged_ones(store, records, damaged):
+            if ours[0] and serial and serial != ours[0]:
+                continue
+            for session in sessions:
+                if jlink_detached.session_runs(session) is jlink_detached.Runs.YES:
+                    return _runs_text(found.path, session, None if ours[0] else serial)
+            self._say_once(str(found.path), messages.damaged(str(found.path), found.reason))
         return None
 
     def only_reads(self) -> None:
@@ -155,41 +204,56 @@ class Lease:
         self._key, self._paths = None, []
 
 
-def earlier_write(
-    store: Path, names: jlink_notes.Names, guard: Any, jlink_exe: str | None,
-) -> str | None:
-    """The refusal while the J-Link of a write whose tan has gone runs, or can run."""
-    records, _damaged = backup.read_store(store)
-    ours = old_records.probe_key(*names)
-    attached = getattr(guard, "snapshot", None) or ()
-    for record in reversed(records):
-        if not record.jlink_may_run or not old_records.can_be(record, ours) or (
-                old_records.writes_to_another(record, ours, attached)):
-            continue
-        runs = record.session and jlink_detached.session_runs(record.session)
-        if runs is jlink_detached.Runs.YES:
-            return messages.write_runs(record.session or str(record.path))
-        if runs is jlink_detached.Runs.NO or record.write_ended and not record.session:
-            continue
-        listed = jlink_running.running(jlink_exe)
-        if listed is False and record.wrapper is False and not record.session:
-            continue
-        return messages.write_unknown(str(record.path))
+def _writer(store: Path, names: jlink_notes.Names) -> Path | None:
+    """The lock of a `tan flash` that works now and can mean this probe, without taking a lock."""
+    for path in backup.locks_that_can_be_it(store, *names):
+        if (holder := _works(path)) is not None and holder.command == backup.FLASH:
+            return path
     return None
 
 
+def _runs_text(record: Path, session: str, serial: str | None) -> str:
+    programs, log, over = jlink_detached.left_by(session)
+    return messages.write_runs(str(record), programs, log, over, serial)
+
+
+def _damaged_ones(
+    store: Path, records: list[backup.Record], damaged: list[backup.Damaged],
+) -> Iterator[tuple[backup.Damaged, str | None, list[str]]]:
+    """Each with the serial number of its probe and its session, as far as they can be read, also from
+    the format of a newer tan. Without its session, every session that no good record names counts."""
+    for found in damaged:
+        raw = backup.raw_manifest(found.path)
+        serial, session = raw.get("probeSerial"), raw.get("session")
+        if isinstance(session, str) and session:
+            sessions = [session]
+        elif "session" in raw or not raw:
+            known = {os.path.normcase(r.session) for r in records if r.session}
+            sessions = [f for f in flash_detached.folders(store) if os.path.normcase(f) not in known]
+        else:
+            sessions = []
+        yield found, canon_serial(serial) if isinstance(serial, str) and serial else None, sessions
+
+
 def write_runs() -> str | None:
-    """Who writes the flash through any probe of this PC now, for a command that must not wait. One
-    look, which takes no lock."""
+    """Why J-Link can write the flash through any probe of this PC now, for a command that must not
+    wait. One look, which takes no lock."""
     try:
         store = backup.default_store(os.environ)
         for path in backup.lock_files(store):
             if (holder := _works(path)) is not None and holder.command == backup.FLASH:
-                return f"`{holder.command}` (PID {holder.pid})"
-        for record in backup.read_store(store)[0]:
-            if record.jlink_may_run and record.session and (
-                    jlink_detached.session_runs(record.session) is jlink_detached.Runs.YES):
-                return "the J-Link of an earlier `tan flash`"
+                return messages.works_now(holder)
+        records, damaged = backup.read_store(store)
+        sessions = [r.session for r in records if r.jlink_may_run and r.session]
+        sure = len(sessions)
+        for *_, more in _damaged_ones(store, records, damaged):
+            sessions += more
+        for n, session in enumerate(sessions):
+            runs = jlink_detached.session_runs(session)
+            if runs is jlink_detached.Runs.YES and not jlink_detached.left_by(session)[2]:
+                return messages.EARLIER_RUNS
+            if runs is jlink_detached.Runs.UNKNOWN and n < sure:
+                return messages.EARLIER_UNKNOWN
     except (backup.StoreError, OSError):
         pass  # then nobody can have written its name there either
     return None

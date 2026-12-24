@@ -610,26 +610,40 @@ connection test of `tan doctor`.
 
 - **The probe is in use:** tan waits up to 10 s for the other command and says so after 1 s. Then it stops
   with `flash.probe-busy`. The message names the other command and its process number; wait until that
-  command has ended. A second `tan flash` that writes does not wait for the first one: it would replace the
-  new program without a word.
+  command has ended. With the waits for an earlier J-Link and for a probe that restarts, the start can
+  take about 36 s in the worst case.
+- **Two flashes:** a second `tan flash` that writes to MRAM (Flow D or `--raw`) does not wait for the first
+  one but stops at once: it would replace the new program without a word. A second `tan flash --ram` waits
+  like the other commands, and then replaces the program that the first one has loaded.
 - **A `tan flash --ram` that shows the output of your program** keeps the probe until it ends. When its
   load is over, the message says that you can also end it with Ctrl-C.
-- **A write without its tan still runs:** the command stops with `flash.jlink-still-running`. When tan cannot
-  know whether that write has ended, only `tan flash` asks about it; the other commands stop until a
-  `tan flash` with this probe has the answer.
+- **A write without its tan still runs:** the command stops with `flash.jlink-still-running`. When only a
+  program that was started with J-Link is left, the message says that the write is over, names that program,
+  and says when you may end it. When tan cannot know whether that write has ended, only `tan flash` asks
+  about it; the other commands stop until a `tan flash` with this probe has the answer.
 - **Which probe:** probes with other serial numbers do not stop each other. With the same serial number,
   tan needs the USB port of both. On Windows and macOS tan does not see the USB devices, so give
   `--probe-serial` to both commands. Without it tan stops, because it cannot know which probe it would get.
-- **`tan doctor`** does not read the version of J-Link while a write runs on this PC, with any probe. The
-  check is `unknown` then, with the info `doctor.jlink-version-skipped`, and the exit code stays the same.
-  With `--format json` doctor never waits, unless you ask for the connection test.
+  This is also so for a write that was interrupted: when it was on another board, the message names the
+  serial number of that probe, and `--probe-serial` with your own one lets the command go on.
+- **`tan doctor`** does not read the version of J-Link while a write runs on this PC, with any probe, or when
+  tan cannot know whether an interrupted write has ended. The check is `unknown` then, with the info
+  `doctor.jlink-version-skipped`, and the exit code stays the same. With `--format json` doctor never waits,
+  unless you ask for the connection test.
 
-**This works only between tan commands of the same user with the same state folder on the same PC.**
-Another user, `sudo tan ...`, another `XDG_STATE_HOME`, `HOME` or `LOCALAPPDATA`, and a container with its
-own files are **not** covered: tan does not see them, and they do not see the write. The same is true for
-every program that is not tan, such as SEGGER's own tools, `west flash`, a debugger or OpenOCD. Do not use
-them with this probe before the write has ended. When the state folder cannot be used, a command that does
-not write says so and goes on without this protection.
+**This works only between tan commands of the same user with the same state folder on the same PC.** tan
+does **not** see these, and they do not see the write:
+
+- another user, `sudo tan ...`, another `XDG_STATE_HOME`, `HOME` or `LOCALAPPDATA`, and a container with its
+  own files;
+- an older tan on the same PC: v0.9.0-rc4 has no lock for the probe;
+- a `west flash` or a CMake target that `tan flash` itself starts for other flash methods;
+- every program that is not tan, such as SEGGER's own tools, a `west flash` of your own, a debugger or
+  OpenOCD.
+
+Do not use them with this probe before the write has ended. When the state folder cannot be used, a command
+that does not write to MRAM still stops for a write that it can see there. Otherwise it says so and goes on
+without this protection.
 
 ### Interrupted runs and Windows
 
