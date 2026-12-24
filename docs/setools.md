@@ -635,7 +635,8 @@ connection test of `tan doctor`.
 - **`tan doctor`** does not read the version of J-Link while a write runs on this PC, with any probe, or when
   tan cannot know whether an interrupted write has ended. The check is `unknown` then, with the info
   `doctor.jlink-version-skipped`, and the exit code stays the same. With `--format json` doctor never waits,
-  unless you ask for the connection test.
+  unless you ask for the connection test. Without a write, the version check runs beside other commands:
+  J-Link does not open a probe for it, but a J-Link wrapper that asks the probe for its firmware does.
 
 **This works only between tan commands of the same user with the same state folder on the same PC.** tan
 does **not** see these, and they do not see the write:
