@@ -11,8 +11,9 @@ An entry of the board's list is kept in two cases:
 * **Written again:** same name, core, start flags, keys and place, and this run writes it as it
   was signed. Only for the names tan knows.
 
-tan does not verify signatures. It compares what two lists say and the hashes of the bytes. It
-does not look at memory that no entry names.
+tan compares what two lists say and the hashes of the bytes. It verifies the signatures of the new
+package only, and it cannot see which key the board accepts. It never reads memory that no entry
+names; it only says when a write covers such memory.
 """
 from __future__ import annotations
 
