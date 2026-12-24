@@ -7,6 +7,7 @@ import contextlib
 import errno
 import json
 import os
+import select
 import signal
 import subprocess
 import threading
@@ -36,20 +37,33 @@ def test_a_write_without_a_disturbance(write):
     assert write.lines("starts")[0].endswith(" 1")  # and the wrapper must not repeat it
 
 
+def _read_all(fd: int, stop: threading.Event) -> None:
+    with contextlib.suppress(OSError):  # the other side is closed
+        while not stop.is_set():
+            if select.select([fd], [], [], 0.05)[0] and not os.read(fd, 1000):
+                return
+
+
 @contextlib.contextmanager
 def _terminal(write, *how: str, stderr_too: bool = False, half=None):
-    """tan as the foreground program of a real terminal; yields the other side of it."""
+    """tan as the foreground program of a real terminal; yields the other side of it. As a real
+    terminal does, it reads all that is shown there, also the `^C` of a Ctrl-C."""
     ours, theirs = os.openpty()
+    stop = threading.Event()
+    reader = threading.Thread(target=_read_all, args=(ours, stop), daemon=True)
     try:
         more = {"stderr": theirs} if stderr_too else {}
         write.start("tty", *how, stdin=theirs, start_new_session=True, **more)
         os.close(theirs)
+        reader.start()
         (half or write.half)()
-        with open(ours, "wb", buffering=0) as terminal:
+        with open(ours, "wb", buffering=0, closefd=False) as terminal:
             yield terminal
     finally:
-        with contextlib.suppress(OSError):
-            os.close(ours)
+        stop.set()
+        if reader.ident is not None:
+            reader.join()
+        os.close(ours)
 
 
 @posix

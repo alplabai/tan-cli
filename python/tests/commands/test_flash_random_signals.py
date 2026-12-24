@@ -9,6 +9,7 @@ import os
 import random
 import re
 import signal
+import sys
 import time
 
 import pytest
@@ -31,6 +32,11 @@ def _send(flash, number: int, group: bool) -> None:
         (os.killpg if group else os.kill)(flash.tan.pid, number)
     except ProcessLookupError:
         pass  # tan has ended already
+    except PermissionError:
+        if sys.platform != "darwin":
+            raise
+        # macOS says this, and not "no such process", for a group whose programs have all ended.
+        flash.tan.wait(WAIT_S)
 
 
 def _disturb(flash, how: str, dice: random.Random) -> None:
