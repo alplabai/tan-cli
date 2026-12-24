@@ -71,7 +71,8 @@ def test_all_sectors_of_the_list_are_compared(tmp_path, monkeypatch, now, then, 
     fake = JLink(monkeypatch, board=_board(*now))
     old = {at: bytes(fake.board.sectors[at]) for at in {*ROW, *([LOW] if now is LONG else [])}}
     out = _run(tmp_path, monkeypatch, then)
-    assert out[0] == 0 and _kinds(fake) == kinds and _codes(out) == []
+    assert out[0] == 0 and _kinds(fake) == kinds
+    assert _codes(out) == (["flash.programs-delisted"] if now is LONG else [])  # its m55_he moves
     (script,) = _writes(fake)
     assert _checked(script) == checked  # those that the write keeps, then the others
     # The record has the old list in a field of its own, and nothing of it is offered as old data.

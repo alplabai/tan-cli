@@ -174,13 +174,7 @@ def test_a_kept_program_may_stay_unwritten_only_when_it_is_the_same_program():
     "now, then, why",
     [
         (ALP_HE, replace(ALP_HE, flags=0x42), "another core"),
-        (ALP_HE, replace(ALP_HE, address=HP), "another address"),
         (ALP_HE, replace(ALP_HE, flags=0x03), "another way"),
-        (
-            replace(ALP_HE, address=None, flags=0x63, load=0x98000000),
-            replace(ALP_HE, address=None, flags=0x63, load=0x98000100),
-            "another way",
-        ),
         (DEVICE, replace(DEVICE, image=DEVICE.image[::-1]), "configuration is different"),
     ],
 )

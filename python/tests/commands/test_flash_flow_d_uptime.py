@@ -6,10 +6,14 @@ from __future__ import annotations
 
 import json
 import struct
+import time
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_detached
+from tan.commands import jlink_detached as jd
 from tan.core import flow_d_uptime
 from tan.core.flow_d_uptime import UptimeProbe
 from tan.core.ram_run import parse_elf
@@ -102,6 +106,39 @@ def test_an_uptime_longer_than_the_time_since_the_write_is_not_this_boot(tmp_pat
     assert jl["reset"] == "unconfirmed" and "resetConfirmedBy" not in jl
     assert "flash.jlink-reset-unconfirmed" in _codes(issues)
     assert jl["bootProbe"]["uptime"]["ticks"][-1] == "0x7530"
+
+
+def test_the_pause_after_the_write_is_part_of_the_time_since_the_write(tmp_path, monkeypatch):
+    """Two flashes on a board (tan-cli#1712): J-Link ran behind a wrapper, so tan waited
+    `CLOSING_S` after its end. The program had run 5.73 s, 5.75 s after that end."""
+    clock, run_write = [0.0], jd.run_write
+
+    def behind_a_wrapper(*args):
+        return replace(run_write(*args), by_output=True)
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    fake_out = {"write_out": _HALT_FAIL,
+                "probe_out": DHCSR + reads(*(int(s * HZ) for s in (3.92, 4.52, 5.13, 5.73)))}
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "a.elf").write_bytes(make_elf(GOOD))
+    confirm = flash_cmd._flow_d_confirm_boot
+
+    def later(*args, **kw):
+        clock[0] += 3.75
+        return confirm(*args, **kw)
+
+    monkeypatch.setattr(flash_cmd, "_now", lambda: clock[0])
+    monkeypatch.setattr(flash_cmd, "_flow_d_confirm_boot", later)
+    monkeypatch.setattr(jd, "run_write", behind_a_wrapper)
+    monkeypatch.setattr(flash_detached, "CLOSING_S", 2.0)
+    monkeypatch.setattr(flash_detached, "time", SimpleNamespace(
+        sleep=sleep, time=time.time))
+    _f, out = _run(tmp_path, monkeypatch, fake_out)
+    jl, issues, _d = _jl(out)
+    assert jl["resetConfirmedBy"] == "uptime", issues
+    assert jl["bootProbe"]["uptime"]["elapsedSinceWriteSeconds"] == 5.75
 
 
 def test_a_large_counter_is_the_old_image_up_a_long_time(tmp_path, monkeypatch):

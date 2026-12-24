@@ -109,8 +109,10 @@ def _entries_in_file(flash_args: Any) -> tuple[atoc_table.AtocEntry, ...] | None
 
 def detail(
     ctx: Any, flash_args: Any, report: dict[str, Any], entry_id: str, co_ids: Sequence[str],
+    read_first: bool = False,
 ) -> str:
-    """What the write does to the boot list, for the refusal and the preview."""
+    """What the write does to the boot list, for the refusal and the preview. `read_first`: the real
+    run reads the list of the board before it writes."""
     device_config = not ctx.no_device_config
     return replacement_detail(
         names(flash_args, report, entry_id, co_ids, device_config),
@@ -118,4 +120,5 @@ def detail(
         device_config=device_config,
         left_out=ctx.left_out_slices,
         supplied=supplied(flash_args, report),
+        read_first=read_first,
     )

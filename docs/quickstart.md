@@ -164,8 +164,10 @@ What those commands do:
    the manifest -- the same three-way gate `tan flash --confirm` already has.
    This is deliberate, not a bug: a fresh checkout must not silently
    reprogram an attached module. On an Alif Flow D slice (`alif_mram_jlink`,
-   the AEN MRAM path) the write also needs `--atoc-unqueryable`, a separate
-   acknowledgement that it replaces the board's entire ATOC. A Flow A slice
+   the AEN MRAM path) tan asks before a write that can stop another program on
+   the board from starting. `--atoc-unqueryable` says yes in advance: a run
+   without a terminal needs it then, and every chip other than the Ensemble E8
+   always does. A Flow A slice
    (`zephyr_west_flash` on the `alif_flash` runner, over the SE-UART) is
    checked by the runner itself, which refuses to delist a resident entry;
    `--replace-atoc` overrides that check, and is never the same flag -- see

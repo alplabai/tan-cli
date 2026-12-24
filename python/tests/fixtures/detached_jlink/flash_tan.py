@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """`tan flash`, or another command, with `fake_board_jlink.py`, as a program that a test can interrupt from
-outside (tan-cli#1731). Usage: flash_tan.py <folder> <write|raw|probe|reset> [json] [tty [shell]]
+outside (tan-cli#1731). Usage: flash_tan.py <folder> <write|ask|raw|probe|reset> [json] [tty [shell]]
+`ask` is `write` without `--atoc-unqueryable`, so tan asks (tan-cli#1712).
 With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper.
 With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
 and macOS."""
@@ -75,7 +76,8 @@ flash_detached.CLOSING_S = 0.1
 if (root / "direct").exists():
     jlink_detached.is_jlink_itself = lambda _exe: True
 jlink = str(root / ("JLink.exe" if os.name == "nt" else "JLinkExe"))
-args = ["--raw", f"{root / 'raw.bin'}@0x80010000"] if what == "raw" else ["--atoc-unqueryable"]
+args = (["--raw", f"{root / 'raw.bin'}@0x80010000"] if what == "raw"
+        else [] if what == "ask" else ["--atoc-unqueryable"])
 os.chdir(root)
 SERIAL = ["--probe-serial", "000999000001"] if (root / "usb").exists() else []
 JSON = ["--format", "json"] if "json" in how else []
