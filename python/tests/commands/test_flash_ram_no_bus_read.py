@@ -560,3 +560,21 @@ def test_a_harmless_start_does_not_make_a_failed_halt_look_halted(tmp_path, monk
         tmp_path, monkeypatch, halt=[(HARMLESS + START + PROBE + out, status)])
     assert rc == 1 and "load" not in _kinds(jl) and "release" not in _kinds(jl)
     assert not entry["message"].endswith(STILL)
+
+
+@pytest.mark.parametrize("at", ["check", "halt", "load"])
+def test_a_start_whose_first_line_is_lost_counts_too(tmp_path, monkeypatch, at):
+    """What it proved is no proof for the next start, which found no core or did not halt."""
+    lost = GOOD_AT[at][0].partition("Script processing")[0]
+    jl, rc, entry, _i, _d = _go(
+        tmp_path, monkeypatch, **{at: [(lost + START + GOOD_AT[at][0], 0)]})
+    assert rc == 1 and "J-Link was started 2 times" in entry["message"]
+    assert ("load" in _kinds(jl)) == (at == "load")
+    rc, _e, _i, _d = _again(tmp_path, monkeypatch, at, lost + START + PROBE + DONE)
+    assert rc == 1
+
+
+def _again(tmp_path, monkeypatch, at, text):
+    ScriptedJlink(monkeypatch, **{at: [(text, 0)]})
+    rc, data, issues, _l, _s = _run(tmp_path)
+    return rc, data["entries"][0], issues, data

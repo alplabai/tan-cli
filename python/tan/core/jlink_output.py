@@ -25,6 +25,7 @@ from functools import cached_property
 from typing import Any
 
 from tan.core.dp_id import _dp_id_value
+from tan.core.jlink_crash import count_starts
 from tan.core.jlink_probe import HANDSHAKE_PREFIX
 
 PROMPT = "J-Link>"
@@ -52,7 +53,6 @@ _COMPLETED = re.compile(r"Script processing completed", re.I)
 #: Commander's first two lines: `SEGGER J-Link Commander V9.50 (Compiled ...)` and
 #: `DLL version V9.50, compiled ...`.
 _VERSION = re.compile(r"(?:J-Link Commander|DLL version)\s+V(\d+)\.(\d+)([a-z]?)", re.I)
-_STARTED = re.compile(r"J-Link Commander\s+V\d+\.\d", re.I)
 _FIRMWARE = re.compile(r"^Firmware:\s*(\S.*?)\s*$", re.M)
 _SERIAL = re.compile(r"^S/N:\s*(\d+)\s*$", re.M)
 _OPENED = re.compile(r"^Connecting to J-Link\b.*O\.K\.", re.M)
@@ -353,7 +353,7 @@ def read(text: str) -> JlinkFacts:
         version=printed_version(text),
         firmware=firmware[1] if firmware else None,
         serials=serials,
-        starts=max(1, len(_STARTED.findall(text))),
+        starts=count_starts(text),
         firmware_block_error=block_error,
         firmware_block_doubt=block_doubt,
         probe_opened=opened,

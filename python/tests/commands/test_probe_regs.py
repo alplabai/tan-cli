@@ -17,7 +17,8 @@ from tan.commands.jlink_runner import Spawned
 from tan.core import jlink_output
 from tan.core import probe_regs as pr
 from tests.commands.test_probe_command import (
-    PROBE, _banner, _manifest, assert_inhibit_order, codes, dp_transcript,
+    AT_TARGET, LOST_LINE, OPEN_CRASH, PROBE, _banner, _manifest, assert_inhibit_order, codes,
+    dp_transcript, start_again,
     env,  # noqa: F401 -- `env` fixture
 )
 from tests.core.jlink_pin import ACCEPTED
@@ -559,3 +560,22 @@ def test_resume_problem_rule():
 def test_exception_names():
     assert pr.exception_name(0) == "Thread" and pr.exception_name(3) == "HardFault"
     assert pr.exception_name(16) == "IRQ0" and pr.exception_name(8) == "reserved(8)"
+
+
+def test_regs_after_a_start_that_never_reached_the_target(env, monkeypatch):
+    """A wrapper started J-Link again (tan-cli#1749)."""
+    jl = RegsJlink(monkeypatch)
+    start_again(monkeypatch, jl, OPEN_CRASH)
+    rc, data, issues, _ = _regs(env)
+    assert rc == 0 and set(codes(issues)) == {"probe.jlink-retried"}, issues
+    assert len(jl.halted()) == 1 and data["regs"]["core"]["PC"] == "0x8001A60E"
+
+
+@pytest.mark.parametrize("first", [AT_TARGET, LOST_LINE])
+def test_regs_after_a_start_that_reached_the_target_halts_nothing(env, monkeypatch, first):
+    jl = RegsJlink(monkeypatch)
+    start_again(monkeypatch, jl, first)
+    rc, _d, issues, _ = _regs(env)
+    assert rc == 1 and jl.halted() == []
+    [error] = [i for i in issues if i.code == "probe.core-mismatch"]
+    assert "J-Link was started 2 times" in error.message

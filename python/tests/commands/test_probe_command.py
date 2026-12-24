@@ -806,3 +806,50 @@ def test_identify_attach_needs_the_whole_banner_of_the_e8(env, monkeypatch, chan
     assert code is None or code in codes(issues)
     assert "not identified" in [i for i in issues if i.code == "probe.itcm-not-checked"][0].message
     assert sum("connect" in s.splitlines() for s in jl.scripts) == 1
+
+
+# ── a wrapper that starts J-Link again (tan-cli#1749) ───────────────────────
+
+
+def start_again(monkeypatch, jl, first):
+    """Every session with `connect` has the output of an earlier start in front."""
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        out = real(argv, script, *a, **kw)
+        if "connect" in script.splitlines():
+            out.stdout = f"{first}{SECOND_START}{out.stdout}"
+        return out
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+
+
+SECOND_START = "SEGGER J-Link Commander V9.74 (Compiled Sep  2 2026 12:35:07)\n"
+#: the first start died while it opened the probe
+OPEN_CRASH = SECOND_START + (
+    "J-Link Command File read successfully.\nProcessing script file...\n"
+    "J-Link>exec DisableAutoUpdateFW\nJ-Link>SelectEmuBySN 000999000001\n"
+    "Connecting to J-Link ...O.K.\nFirmware: J-Link V13 compiled Aug 26 2026 13:07:02\n"
+    "Hardware version: V13.00\nS/N: 999000001\n")
+#: it died after it had named the core; and the same without its first line
+AT_TARGET = OPEN_CRASH + "J-Link>si SWD\n" + _banner(
+    script="exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000")
+LOST_LINE = AT_TARGET.partition("\n")[2]
+
+
+def test_identify_after_a_start_that_never_reached_the_target(env, monkeypatch):
+    start_again(monkeypatch, FakeJlink(monkeypatch), OPEN_CRASH)
+    rc, data, issues, _ = _run(env, "identify", core="m55_he", attach=True)
+    assert rc == 0 and data["identity"]["core"] == "he", issues
+    [note] = [i for i in issues if i.code == "probe.jlink-retried"]
+    assert "started J-Link 2 times" in note.message
+    assert "probe.core-mismatch" not in codes(issues)
+
+
+@pytest.mark.parametrize("first", [AT_TARGET, LOST_LINE])
+def test_identify_after_a_start_that_reached_the_target_names_no_core(env, monkeypatch, first):
+    start_again(monkeypatch, FakeJlink(monkeypatch), first)
+    rc, data, issues, _ = _run(env, "identify", core="m55_he", attach=True)
+    assert rc == 0 and data["identity"]["core"] == "unidentified"  # it reports, it does not refuse
+    [note] = [i for i in issues if i.code == "probe.itcm-not-checked"]
+    assert "J-Link was started 2 times" in note.message

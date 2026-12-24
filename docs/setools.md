@@ -1130,7 +1130,9 @@ session with `connect` and nothing else (no halt, no read, no write), and J-Link
 When a wrapper started J-Link more than once in one session, the last start is judged alone, provided
 that every earlier one provably ended before it reached the target, as in a crash while J-Link opens
 the probe. After any other earlier start the session proves no core: the banner can be from the start
-that failed. The halt check and the load session are judged by the same
+that failed. That includes a first start that could not open the probe (`Connecting to J-Link
+...FAILED`), because J-Link goes on with the script then, and one whose first line is lost. The halt
+check, the load session, `tan probe identify --attach` and `tan probe regs` are judged by the same
 rules. After the load tan can only report it: the run fails with `flash.ram-core-unconfirmed`, or with
 `flash.ram-core-mismatch` for another CPUID, and `ram.loaded` is `true`.
 

@@ -43,6 +43,7 @@ from tan.commands.jlink_runner import (
 from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
 from tan.core import probe_regs as pr
+from tan.core.jlink_crash import last_start
 from tan.core.jlink_output import JlinkFacts, session_problem
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.probe_dump import CODE_OUT_EXISTS, DumpRequest, memory_target
@@ -342,10 +343,12 @@ def _pin_source(run: _Run) -> str | None:
     return (run.report.get("apPin") or {}).get("source")
 
 
-def _checked_core(run: _Run, facts: JlinkFacts) -> tuple[str, dict[str, Any]]:
-    """`core_check` of one session, with the full proof when tan gave J-Link the port of the HE."""
+def _checked_core(run: _Run, res: js.SessionResult) -> tuple[str, dict[str, Any]]:
+    """`core_check` of one session that ended well, with the full proof when tan gave J-Link the
+    port of the HE. An earlier start that never reached the target does not count (`last_start`)."""
     given = (run.report.get("apPin") or {}).get("address")
-    return core_check(facts.text, given == f"0x{HE_AP_ADDR:08X}")
+    out = res.outputs[-1]
+    return core_check(last_start(out.stdout, out.stderr), given == f"0x{HE_AP_ADDR:08X}")
 
 
 def _core_issue(run: _Run, message: str) -> Issue:
@@ -408,7 +411,7 @@ def _identify(run: _Run) -> _Result:
     res = session(run, "attach", pp.identity_script(run.pre), kind=Kind.ATTACH)
     if not res.ok:
         return session_failed(run, res, "the CPU attach failed")
-    return _attached_result(run, ident, res.facts)
+    return _attached_result(run, ident, res)
 
 
 def _manifest_note(run: _Run) -> list[Issue]:
@@ -432,9 +435,9 @@ def _dp_only_result(run: _Run, ident: dict[str, Any]) -> _Result:
     return _finish(run, ExitCode.SUCCESS, [line], note, *_manifest_note(run))
 
 
-def _attached_result(run: _Run, ident: dict[str, Any], facts: JlinkFacts) -> _Result:
-    att = facts.attached
-    verdict, evidence = _checked_core(run, facts)
+def _attached_result(run: _Run, ident: dict[str, Any], res: js.SessionResult) -> _Result:
+    att = res.facts.attached
+    verdict, evidence = _checked_core(run, res)
     problem = evidence.get("problem")
     ident.update(apAddr=(att or {}).get("apAddr"), cpuid=(att or {}).get("cpuid"), core=verdict,
                  apVerdict=evidence["apVerdict"], attached=att)
@@ -489,9 +492,10 @@ def _read(run: _Run, addr: int, words: int) -> _Result:
     return _finish(run, ExitCode.SUCCESS, lines)
 
 
-def _halt_gate(run: _Run, facts: JlinkFacts, label: str) -> Issue | None:
+def _halt_gate(run: _Run, res: js.SessionResult, label: str) -> Issue | None:
     """The `regs` identity check on one session's banner (`data.attached.<label>`): the
     SW-DP ID, CPUID `M55_CPUID` and an attach CONFIRMED on the claimed core (`core_check`)."""
+    facts = res.facts
     dpidr, att = facts.dpidr, facts.attached
     entry = run.report.setdefault("attached", {})[label] = {"dpidr": dpidr, "ap": att}
     want = _gate_dpidr(run)
@@ -501,7 +505,7 @@ def _halt_gate(run: _Run, facts: JlinkFacts, label: str) -> Issue | None:
     why = pr.cpuid_refusal((att or {}).get("cpuid"), M55_CPUID)
     if why:
         return _core_issue(run, why)
-    verdict, evidence = _checked_core(run, facts)
+    verdict, evidence = _checked_core(run, res)
     if label == "state":
         entry["itcmVerdict"] = evidence["itcmVerdict"]
     if evidence.get("problem"):
@@ -551,7 +555,7 @@ def _regs_state(run: _Run) -> bool | _Result:
     res = session(run, "state", pr.state_script(run.pre))
     if not res.ok:
         return session_failed(run, res, "the state read failed", read=True)
-    bad = _halt_gate(run, res.facts, "state")
+    bad = _halt_gate(run, res, "state")
     if bad:
         return _stop(run, bad)
     before = pr.dhcsr_samples(res.facts.text)
@@ -596,7 +600,7 @@ def _regs(run: _Run) -> _Result:
     if not res.ok:  # the halt may have run: say whether the core was resumed
         issue = session_issue(run, res, "the halt session failed", True)
         return _stop(run, issue, *_resume_issues(res, resume))
-    bad = _halt_gate(run, res.facts, "regs")
+    bad = _halt_gate(run, res, "regs")
     if bad:  # the dump may be another core's: not returned
         return _stop(run, bad, *_resume_issues(res, resume))
     return _regs_report(run, res.facts, resume)

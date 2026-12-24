@@ -3,6 +3,8 @@
 the bench's own transcripts (tan-cli#1639)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tan.core import jlink_crash as jc
@@ -214,3 +216,42 @@ def test_a_wrapper_refusal_and_another_boards_id_still_stop():
     outcome, identity = js.classify(other, ERR, 139), js.identity_in(js.read(other), "0x4C013477")
     assert identity is js.Identity.WRONG_CHIP
     assert js.next_step(js.Kind.IDENTIFY, outcome, 1, identity=identity) is js.Step.STOP
+
+
+# -- several starts in one output ------------------------------------------
+
+
+SECOND = "SEGGER J-Link Commander V9.74 (Compiled Sep  2 2026 12:35:07)\n"
+
+
+@pytest.mark.parametrize("head,starts", [
+    ("", 1),
+    ("wrapper: using V9.74\n", 1),  # a wrapper's own words
+    ("J-Link>exec DisableAutoUpdateFW\nS/N: 600000000\n", 1),  # nothing of the target
+    ("AP[0]: Core found\n", 2),
+    ("CPUID register: 0x411FD220\n", 2),
+    ("J-Link>halt\n", 2),
+])
+def test_target_output_before_the_first_start_line_is_a_start_of_its_own(head, starts):
+    assert js.read(head + SECOND).starts == starts
+    assert js.read(head + SECOND + SECOND).starts == starts + 1
+    assert js.read(head).starts == 1
+
+
+def test_no_recorded_session_has_target_output_before_its_first_line():
+    recorded = [p for p in Path(__file__).resolve().parents[1].joinpath("fixtures").rglob("*.txt")
+                if "jlink" in str(p) and "PROVENANCE" not in p.name]
+    texts = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in recorded}
+    whole = {n: t for n, t in texts.items() if "J-Link Commander V" in t}
+    assert len(whole) > 20
+    assert {n: js.read(t).starts for n, t in whole.items()} == dict.fromkeys(whole, 1)
+
+
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
+def test_a_first_start_that_could_not_open_the_probe_is_not_dropped(version):
+    """J-Link goes on with the script then (docs/setools.md)."""
+    recorded = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts" / version
+    busy = (recorded / "probe-busy.txt").read_text(encoding="utf-8")
+    good = (recorded / "connect.txt").read_text(encoding="utf-8")
+    assert "Connecting to J-Link ...FAILED" in busy
+    assert jc.last_start(busy + good) == busy + good and js.read(busy + good).starts == 2
