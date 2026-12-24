@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from board_repeat_judge import (
-    FAILED, OK, RETRY_CODES, RETRY_LISTS, Image, _address, _count, _dict, _rows, _sha256, board_ids,
-    chip_id, entries_of, file_sha256, issue_codes, issue_problem, jlink_left_running)
+    FAIL_CODES, FAILED, OK, RETRY_CODES, RETRY_LISTS, Image, _address, _count, _dict, _rows,
+    _sha256, board_ids, chip_id, entries_of, file_sha256, issue_codes, issue_problem,
+    jlink_left_running)
 from board_repeat_judge import judge as judge_flash
 from tan.core import dhcsr
 from tan.core import flash_boot_list as core
@@ -30,6 +31,8 @@ MEASURED = ("alif:ensemble:e8",)
 METHOD = "alif_mram_jlink"
 #: The error of a flash that stops because of the boot list.
 STOP_CODE = "flash.atoc-replacement-unacknowledged"
+#: tan wrote and compared everything, but cannot prove that the board was reset after it.
+RESET_UNCONFIRMED = "flash.jlink-reset-unconfirmed"
 #: A reason for a repeat that is right when the list is not good: tan must read such a list twice.
 SECOND_READ = core.NO_GOOD_LIST
 #: M55-HE after tan has stopped. No recording shows that J-Link's `exit` lets it run again.
@@ -146,11 +149,33 @@ def _word(value: Any) -> str:
     return value if isinstance(value, str) and value in known else "missing or unknown"
 
 
+def reset_problem(envelope: Any) -> str | None:
+    """The fault of a flash whose own reset tan could not confirm. The bytes can still be proven."""
+    unsure = RESET_UNCONFIRMED in issue_codes(envelope) or any(
+        _dict(e.get("jlink")).get("reset") == "unconfirmed" for e in entries_of(envelope) or [])
+    return FAIL_CODES[RESET_UNCONFIRMED] if unsure else None
+
+
+def may_have_written(envelope: Any) -> bool:
+    """For a flash that is not good: only what tan says in its result can rule out a write."""
+    entries = entries_of(envelope)
+    if entries is None:
+        return True
+    halts = [(_dict(e.get("jlink")), _dict(_dict(e.get("jlink")).get("haltBeforeWrite")))
+             for e in entries]
+    return any(halt.get("written", "" if "backup" in block or halt else "nothing") != "nothing"
+               for block, halt in halts)
+
+
 def judge(code: int, envelope: Any, image: Image, want: Expect | None,
           resets: bool) -> tuple[str, str, dict[int, str]]:
     """`(result, reason, what the flash now holds)`: did this flash write what it had to, or stop
     before the write? Not good means that nobody knows what the board holds. A stop or a write that
-    was not `want`ed is good here, as the memory is known: `list_problem` finds that fault."""
+    was not `want`ed is good here, as the memory is known: `list_problem` finds that fault. So is a
+    good write after which tan's own reset was not confirmed: see `reset_problem`."""
+    if resets and reset_problem(envelope) and _rows(envelope.get("issues")) is not None:
+        envelope = {**envelope, "issues": [
+            i for i in envelope["issues"] if i.get("code") != RESET_UNCONFIRMED]}
     entries = entries_of(envelope) or []
     blocks = [_dict(e.get("jlink")) for e in entries if e.get("status") != "skipped"]
     if want is not None and STOP_CODE in issue_codes(envelope, "error"):
@@ -163,7 +188,7 @@ def judge(code: int, envelope: Any, image: Image, want: Expect | None,
             return FAILED, "tan stopped, but not before the write", {}
         return OK, "", {}
     found = judge_flash("flash", code, envelope, image, {}, "",
-                        ("pin-reset", "booted") if resets else ("not-sent",))
+                        ("pin-reset", "booted", "unconfirmed") if resets else ("not-sent",))
     if found[0] == OK and any(
             chip_id(_dict(b.get("idCheck")).get("dpidr")) is None for b in blocks):
         return FAILED, "tan did not check the chip ID before the write", found[2]

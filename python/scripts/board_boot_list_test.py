@@ -40,8 +40,8 @@ import board_repeat_test as brt
 from board_boot_list_end import EXIT_OPEN, HE, HP, LEAVE, End, NotStarted, manifest_hash
 from board_boot_list_judge import (
     CORE_STATES, MEASURED, METHOD, SECTOR, Expect, Memory, area_problem, flash_retries, judge,
-    judge_core, judge_dump, judge_reset, linux_in, list_problem, names_in, raw_names,
-    shape_problem, table_of, with_state)
+    judge_core, judge_dump, judge_reset, linux_in, list_problem, may_have_written, names_in,
+    raw_names, reset_problem, shape_problem, table_of, with_state)
 from board_repeat_judge import (
     FAILED, OK, Image, _dict, _rows, hidden_retries, issue_codes, parse_envelope, read_image,
     transcript_paths)
@@ -149,7 +149,9 @@ class Test(End):
         if kind == "reset":
             return judge_reset(code, envelope)
         found = judge(code, envelope, image, self.want, self.own_reset)
-        self.wrong = list_problem(envelope, self.want, bool(found[2])) if self.want else None
+        if self.want:
+            self.wrong = list_problem(envelope, self.want, bool(found[2])) or (
+                reset_problem(envelope) if self.own_reset else None)
         return found
 
     def retries(self, kind: str, envelope: Any, by_wrapper: int) -> int | None:
@@ -231,7 +233,7 @@ class Test(End):
             f"| Operating system | {brt.public('system', report.system)} |",
             f"| SoM type | {brt.public('som', report.som)} |",
             f"| Options of a counted flash | --confirm; {YES} only after tan had stopped |",
-            f"| Flashes that wrote | {self.writes['real']} with the real list, "
+            f"| Flashes that wrote or may have written | {self.writes['real']} with the real list, "
             f"{self.writes['area']} in the area |",
             "| M55-HE after a stop of tan in B2, B4 and B5 | "
             + ", ".join(f"{s}: {self.cores.count(s)}" for s in CORE_STATES) + " |",
@@ -459,11 +461,13 @@ class Test(End):
         self.want, self.wrong, self.is_back = want, None, False
         self.hp_on |= sdk == self.sdk and core is None
         run = self.tan_run(stage, number, image.project, kind="flash", image=image)
+        self.writes["real" if sdk == self.sdk else "area"] += bool(
+            run["held"] or run["result"] != OK and may_have_written(parse_envelope(
+                Path(run["output"]).read_text(encoding="utf-8", errors="replace"))))
         if run["result"] != OK:
             raise CannotRun(
                 f"a flash is not good, and it may have written. {LEAVE}", f"see {run['output']}")
         self.memory.wrote(image, {int(at, 16): digest for at, digest in run["held"].items()})
-        self.writes["real" if sdk == self.sdk else "area"] += bool(run["held"])
         if not run["held"] and stage != "B3":  # and before a dump, which attaches to the core too
             self.wrong = self.check_core(stage, number) or self.wrong
         if self.wrong:

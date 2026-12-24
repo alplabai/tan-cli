@@ -103,14 +103,17 @@ class End(brt.Test):
 
     def check_core(self, stage: str, number: int) -> str | None:
         """After tan has stopped, M55-HE must run again. Why it does not, or `None`. Before the
-        first reset of this test the programs of the old list run, later always one for M55-HE."""
+        first reset of this test the programs of the old list run, later always one for M55-HE.
+        With the real list, the old content can go back after a plain failed read."""
         self.dumped = None
         self.next = ["probe", "read", dhcsr.ADDRESS, "1", "--core", HE, "--project",
                      self.args.project[0], "--sdk-root", str(self.sdk)]
         run = self.tan_run(f"{stage}, core", number, self.args.project[0], kind="dump")
         if run["result"] != OK:
-            raise CannotRun(f"the state of the core could not be read. {LEAVE}",
-                            f"see {run['output']}")
+            text = "the state of the core could not be read"
+            if stage in ("B4", "B5") or run["result"] != FAILED or self.hands_off:
+                raise CannotRun(f"{text}. {LEAVE}", f"see {run['output']}")
+            return text
         word = int(next(iter(run["held"].values())), 16)
         has_program = self.he_runs or any(
             e.core == "M55_HE" for e in table_of(self.before, self.region).entries)

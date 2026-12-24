@@ -394,7 +394,7 @@ def test_all_groups_on_a_good_board(bench, capsys):
     assert all("--confirm" in c for c in counted)
     assert not any("--ram" in c or "--raw" in c for c in bench.commands)
     assert _written(bench)[1] == 10 + 7 == len(counted) - (1 + 1 + 2 + 5)
-    assert "| Flashes that wrote | 7 with the real list, 10 in the area |" in text
+    assert "or may have written | 7 with the real list, 10 in the area |" in text
     assert "in B2, B4 and B5 | runs: 8, halted: 0, not judged: 0 |" in text
     assert re.fullmatch(r"20\d\d-.*Z", record["startedAt"])
     # No flash had to stop a core that had crashed, and nothing touches the board after the last.

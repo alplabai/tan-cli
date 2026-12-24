@@ -286,6 +286,84 @@ def test_no_write_after_a_reset_that_must_not_fail(bench, capsys, group, change)
     assert NOT_BACK in capsys.readouterr().out
 
 
+# ── a good write, and tan could not confirm its own reset ───────────────────
+
+
+def _unconfirmed(envelope):
+    """The result of the first flash of B2 on the board, in what differs from a confirmed reset."""
+    block = envelope["data"]["entries"][0]["jlink"]
+    block.update(reset="unconfirmed", restarted=False, coreRunning=True, runningProgram="new",
+                 resetFailures=["Failed to halt CPU", "Reset: Failed"])
+    block["bootProbe"].update(dhcsr="0x01110001", dhcsrEnd="0x01110001", crashed=False)
+    envelope["issues"].append({
+        "code": blj.RESET_UNCONFIRMED, "severity": "info", "message": "core running, reset not "
+        "proven: a read-only DHCSR/PCSR check shows a running core but not a reset"})
+
+
+def _at_flash(bench, number, *changes):
+    bench.fault = lambda n, e: [change(e) for change in changes if n == number] and None
+
+
+@pytest.mark.parametrize("number", [2, 3])  # after the preparation: the two flashes of both
+def test_the_old_content_comes_back_after_a_reset_that_was_not_confirmed(bench, capsys, number):
+    _at_flash(bench, number, _unconfirmed)
+    code, record, text = bench.run(*_real(bench, "B2"))
+    assert code == 1 and "the reset after the flash was not confirmed" in text
+    assert f"B2: {number - 1} of 4 runs were done" in text
+    after = [r["stage"] for r in record["runs"]][-11:]
+    after = after[len(after) - after[::-1].index("B2") :]
+    assert after == ["read-back", "way back, m55_hp off", "way back, m55_hp off, reset",
+                     "way back", "way back"]  # the script looks itself before it writes
+    assert bench.holds() == bench.content and bench.hp_crashes == bench.after_crash == 0
+    assert f"| {number + 3} with the real list, 0 in the area |" in text
+    said = capsys.readouterr().out
+    assert NOT_BACK not in said
+    bench.power_cycle()
+    code, text = _compare(bench, said)
+    assert code == 1 and "The run that this compare has closed" in text and ble.notes() == []
+
+
+def _fresh(state):
+    return lambda e: e["data"]["entries"][0]["jlink"]["freshReadback"].update(state=state)
+
+
+@pytest.mark.parametrize("more", [
+    _fresh("differs"), _fresh("not-performed"), lambda e: e.update(ok=False),
+    lambda e: e["issues"].append({"code": "flash.program-crashed", "severity": "error"}),
+    lambda e: e["issues"].append({"code": "flash.jlink-not-stopped", "severity": "warning"}),
+    lambda e: e["data"]["entries"][0]["jlink"]["readback"]["regions"].pop()])
+def test_an_unconfirmed_reset_does_not_excuse_another_fault(bench, capsys, more):
+    _at_flash(bench, 2, _unconfirmed, more)
+    code, record, text = bench.run(*_real(bench, "B2"))
+    assert code == 1 and record["runs"][-1]["stage"] == "B2" and bench.flashes == 2
+    assert "| 2 with the real list, 0 in the area |" in text
+    assert NOT_BACK in capsys.readouterr().out
+
+
+def test_a_read_that_differs_after_an_unconfirmed_reset_stops(bench, capsys):
+    _at_flash(bench, 2, _unconfirmed)
+    bench.memory = lambda _n, data: b"wrong" + data[5:] if bench.flashes == 2 else None
+    assert bench.run(*_real(bench, "B2"))[0] == 1 and bench.flashes == 2
+    assert NOT_BACK in capsys.readouterr().out
+
+
+def test_no_write_when_the_reset_after_m55_hp_off_is_not_confirmed_either(bench, capsys):
+    _at_flash(bench, 2, _unconfirmed)
+    bench.reset_fault = lambda e: _failed(e) if bench.flashes == 3 else None
+    code, record, _text = bench.run(*_real(bench, "B2"))
+    assert code == 1 and record["runs"][-1]["stage"] == "way back, m55_hp off, reset"
+    assert NOT_BACK in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("block, wrote", [
+    ({}, False), ({"backup": {}}, True), ({"haltBeforeWrite": {"halted": True}}, True),
+    ({"backup": {}, "haltBeforeWrite": {"written": "nothing"}}, False),
+    ({"backup": {}, "haltBeforeWrite": {"written": "unknown"}}, True)])
+def test_which_failed_flash_may_have_written(block, wrote):
+    assert blj.may_have_written({"data": {"entries": [{"id": "x", "jlink": block}]}}) == wrote
+    assert blj.may_have_written(None)
+
+
 # ── M55-HE after a stop of tan ──────────────────────────────────────────────
 
 
@@ -326,6 +404,36 @@ def test_a_core_that_cannot_be_read_ends_the_run(bench, capsys, monkeypatch):
     assert code != 4 and record["runs"][-1]["stage"] == "B4, core"
     assert "| Reads of the memory that failed | 1 |" in text
     assert "the state of the core could not be read" in text
+    assert NOT_BACK in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("result, back", [
+    ("FAILED", True), ("TIMEOUT", False), ("CHANGED", False), ("STOPPED", False)])
+def test_with_the_real_list_a_core_that_cannot_be_read_lets_the_old_content_back(
+        bench, capsys, monkeypatch, result, back):
+    result = getattr(brt, result)
+    monkeypatch.setattr(blt, "judge_core", lambda *_a: (result, "not read", {}))
+    code, record, text = bench.run(*_real(bench, "B2"))
+    assert code == (1 if back or result != brt.STOPPED else 2)
+    assert "the state of the core could not be read" in text
+    assert "| Reads of the memory that failed | 1 |" in text
+    assert (NOT_BACK in capsys.readouterr().out) != back
+    assert (bench.holds() == bench.content) == back and bench.hp_crashes == 0
+    assert record["runs"][-1]["stage"] == ("way back" if back else "B2, core")
+
+
+def test_with_the_real_list_a_j_link_that_still_runs_after_the_core_read_stops(
+        bench, capsys, monkeypatch):
+    read = blt.Test.tan_run
+
+    def tan_run(test, stage, *args, **kwargs):
+        run = read(test, stage, *args, **kwargs)
+        if stage == "B2, core":
+            run["result"], test.hands_off = brt.FAILED, True
+        return run
+
+    monkeypatch.setattr(blt.Test, "tan_run", tan_run)
+    assert bench.run(*_real(bench, "B2"))[0] == 1
     assert NOT_BACK in capsys.readouterr().out
 
 
