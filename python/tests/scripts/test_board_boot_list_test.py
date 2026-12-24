@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from tan.cli import app
 from tan.commands import flash_cmd, flash_sector_guard, jlink_notes, jlink_runner, probe_cmd
 from tan.commands.flash_old_records import Refused
 from tan.commands.jlink_process import Spawned
+from tan.core import atoc_table
 from tan.core.atoc_region import AtocRegion
 from tan.core.jlink_binary import JlinkBinary
 from tan.core.setools import SignedSlot0
@@ -47,9 +49,13 @@ CHIP, START, END = "0x4C013477", 0x80000000, 0x80080000
 REGION = AtocRegion(START, 0x80078000, END)
 HE_AT, HP_AT, LINUX_AT = 0x80010000, 0x80020000, 0x80030000
 AREA, AREA_END = 0x80050000, 0x80060000
-#: The programs on the board. Linux's device tree is at the place of m55_he, as on a real board.
-LINUX = (Prog(b"A32_DTB", 0x00, b"device tree " * 99, address=HE_AT),
-         Prog(b"A32_APP", 0x40, b"linux " * 5000, address=LINUX_AT))
+#: The programs on the board. Linux's device tree is at the place of m55_he, as on a real board. The
+#: programs of the other cores are inside the package and are copied to RAM.
+LINUX = (replace(DEVICE, image=b"an older configuration " * 9),
+         Prog(b"A32_DTB", 0x00, b"device tree " * 99, address=HE_AT),
+         Prog(b"A32_APP", 0x40, b"linux " * 5000, address=LINUX_AT),
+         Prog(b"HP_APP", 0x62, b"hp program " * 90, load=0x50000000),
+         Prog(b"HE_APP", 0x63, b"he program " * 90, load=0x58000000))
 PROBE = "V10.16 (Compiled)\nFirmware: J-Link V13 compiled Aug 26 2026 13:07:02\nS/N: 600000042\n"
 READ_BANNER = (f"SEGGER J-Link Commander {PROBE}VTref=1.780V\nFound SW-DP with ID {CHIP}\n"
                "AP[3] (APAddr 0x00300000): AHB-AP\nAP[3]: Core found\nCPUID register: 0x411FD220\n")
@@ -76,11 +82,14 @@ def _whole(*progs):
 class Bench:
     """`fault(n, envelope)` changes the JSON of flash `n`, counted over all flashes; `after(n)` runs
     after it. `memory(n, data)` changes what read-back `n` gives. `stops`: a later tan, which stops
-    by itself; with `obeys` False it says nothing and writes."""
+    by itself; with `obeys` False it says nothing and writes. `refuses`: the flash that fails before
+    it writes. When the program that the HE core runs is replaced without a reset, the core crashes,
+    and every dump has wrong words until a reset."""
 
     def __init__(self, tmp_path, monkeypatch):
         self.tmp, self.board = tmp_path, Board()
-        self.content = _whole(DEVICE, *LINUX)
+        self.content = _whole(*LINUX)
+        self.refuses, self.runs_slot, self.crashed, self.after_crash = 0, False, False, 0
         for at in range(0, len(self.content), SECTOR):
             self.board.sectors[START + at] = bytearray(self.content[at : at + SECTOR])
         self.fault = self.after = self.memory = lambda *_a: None
@@ -90,6 +99,8 @@ class Bench:
 
         def stop_or_save(guard, *args, **kwargs):
             block = guard.boot_list._report["bootList"]
+            if self.flashes + 1 == self.refuses:
+                raise Refused(None, "no room for the record")
             if self.stopping and self.obeys and block["decision"]["verdict"] == "ask":
                 self.stopped = True
                 raise Refused(None, "stopped")
@@ -104,6 +115,10 @@ class Bench:
         monkeypatch.setattr(flash_cmd, "sign_slot0", self._sign)
         monkeypatch.setattr(flash_cmd, "venv_bin_dir", lambda *_a, **_k: None)
         monkeypatch.setattr(brt, "run_program", self._tan)
+        monkeypatch.setattr(blt, "BOOT_S", 0)
+        # tan keeps the 10 newest transcripts by name, and `-10` sorts before `-2`. Only here are
+        # there more than 10 flashes in one second, so that tan would remove the newest one.
+        monkeypatch.setattr(flash_cmd, "_LOG_KEEP", 1000)
         monkeypatch.setattr(brt.StopRequests, "install", lambda _self: None)
         monkeypatch.setattr(tempfile, "tempdir", str(self._folder("temp")))
         monkeypatch.setattr(atoc_bytes, "REGION", atoc_bytes.REGION)
@@ -183,9 +198,13 @@ class Bench:
         if "ShowEmuList" in script:
             return Spawned("J-Link[0]: Connection: USB, Serial number: 600000042, "
                            "ProductName: J-Link\n", returncode=0)
+        if re.search(r"^r0$", script, re.M):
+            self.runs_slot = self.crashed = False
         for path, at, size in re.findall(r'^savebin "?(.+?)"? 0x(\w+),? 0x(\w+)', script, re.M):
             self.reads += 1
             data = self.board.read(int(at, 16), int(size, 16))
+            if self.crashed:
+                data = b"\xEF\xBE\xAD\xDE" + data[4:]
             Path(path).write_bytes(self.memory(self.reads, data) or data)
         dp = f"Read DP register 0 = {CHIP}\n" if "SWDReadDP" in script else ""
         return Spawned(f"{READ_BANNER}{dp}Script processing completed.\n", returncode=0)
@@ -197,15 +216,21 @@ class Bench:
         if args == ["--version"]:
             out.write_text("tan 0.9.0\n")
             return brt.Ended(0.1, 0)
-        if writes and self.stops:  # a later tan: it stops by itself, before it saves a record
+        flash = writes and args[0] == "flash"
+        if flash and self.stops:  # a later tan: it stops by itself, before it saves a record
             self.stopping = "--atoc-unqueryable" not in args
             args = [*args, "--confirm", "--atoc-unqueryable"]
-        self.stopped = False
+        self.stopped, slot = False, self.board.read(HE_AT, SECTOR)
         result = CliRunner().invoke(app, args)
         self.stopping = False
         text, code = result.stdout, result.exit_code
-        if writes:
+        if flash:
             self.flashes += 1
+            self.after_crash += self.crashed
+            if "--no-reset" not in args:
+                self.runs_slot = self.runs_slot or not self.stopped
+            elif self.runs_slot and self.board.read(HE_AT, SECTOR) != slot:
+                self.crashed = True
             envelope = json.loads(text)
             if self.stopped:  # the code that a later tan uses for this
                 envelope["issues"] = [
@@ -236,12 +261,15 @@ REAL = ("--replace-programs", "--reference")
 SPOT = ("--area", "0x80050000-0x80060000")
 #: The first flashes of B5 (and B4) alone: a good list, a flash over it, a bad list, the first run.
 FIRST_BAD = 4
+#: The first flash of B2 with one program alone: after the preparation and a flash of both.
+ALONE = 3
 
 
 @pytest.fixture
 def bench(tmp_path, monkeypatch):
     # The real counts are in `test_the_counts_are_those_of_the_design`.
     monkeypatch.setattr(blt, "RUNS", {"B1": 3, "B2": 4, "B3": 2, "B4": 2, "B5": 2})
+    monkeypatch.setattr(blt, "SHORT", {**blt.RUNS, "B3": 1})
     return Bench(tmp_path, monkeypatch)
 
 
@@ -265,20 +293,41 @@ def _written(bench):
 
 def test_the_counts_are_those_of_the_design():
     assert blt.RUNS == {"B1": 20, "B2": 20, "B3": 5, "B4": 10, "B5": 15}
+    assert blt.SHORT == {"B1": 4, "B2": 4, "B3": 1, "B4": 2, "B5": 5}
 
 
 @pytest.mark.parametrize("flags", ["both", "none"])
-def test_all_groups_pass_on_a_good_board(bench, flags):
-    bench.stops, blt.RUNS["B5"] = flags == "none", 5
+def test_all_groups_on_a_good_board(bench, capsys, flags):
+    """Only `none` with all groups is the gate. The way back works although the core has crashed."""
+    bench.stops, counts = flags == "none", blt.RUNS if flags == "none" else blt.SHORT
+    counts["B5"] = 5
     code, record, text = bench.run(*_real(bench), *SPOT, "--flags", flags)
-    assert code == 0 and "Board boot list test: PASS" in text, text
+    assert (code, "Board boot list test: PASS" in text, blt.GATE in text) == (
+        (0, True, False) if flags == "none" else (3, False, True)), text
     assert bench.holds() == bench.content
     stages = [r["stage"] for r in record["runs"]]
-    assert {name: stages.count(name) for name in blt.RUNS} == blt.RUNS
+    assert {name: stages.count(name) for name in counts} == counts
     counted = [c for c in bench.commands if c[0] == "flash" and "--dry-run" not in c]
     assert any("--atoc-unqueryable" not in c for c in counted) == (flags == "none")
     assert not any("--ram" in c or "--raw" in c for c in bench.commands)
-    assert _written(bench)[1] == len(counted) - (0 if flags == "both" else 2 + 2 + 2 + 5)
+    assert _written(bench)[1] == len(counted) - (0 if flags == "both" else 1 + 2 + 2 + 5)
+    # One reset, after the last write, and no flash had to stop a core that had crashed.
+    order = [c[0] for c in bench.commands]
+    assert order.count("reset") == 1 and "flash" not in order[order.index("reset") :]
+    assert bench.after_crash == 0
+    assert "cannot see data that no boot list names" in capsys.readouterr().out
+
+
+def test_both_programs_are_flashed_two_times_in_a_row(bench):
+    """Two programs on the board, and both again: only that shows a false question about them."""
+    _code, record, _text = bench.run(*_real(bench, "B2"))
+    seen = []
+    for run in (r for r in record["runs"] if r["stage"] == "B2"):
+        block = json.loads(Path(run["output"]).read_text())["data"]["entries"][0]["bootList"]
+        seen.append((sum(e["kind"] == "program" for e in block["entries"]),
+                     block["decision"]["verdict"], run["output"]))
+    assert [s[:2] for s in seen] == [
+        (2, "nothing-lost"), (2, "ask"), (1, "nothing-lost"), (2, "nothing-lost")]
 
 
 def test_some_groups_alone_are_no_pass(bench):
@@ -289,7 +338,8 @@ def test_some_groups_alone_are_no_pass(bench):
 
 def test_one_wrong_word_in_a_read_back_is_read_again(bench):
     bench.memory = lambda n, data: b"wrong" + data[5:] if n == 3 else None
-    assert bench.run(*_area("B4"))[0] == 3
+    code, _record, text = bench.run(*_area("B4"))
+    assert code == 3 and "| Sectors that a second read showed to be right | 1 |" in text
     assert bench.reads == 5
 
 
@@ -315,13 +365,14 @@ def _at(number, change):
 
 
 @pytest.mark.parametrize("group, number", [
-    ("B2", 2), ("B3", 1), ("B4", FIRST_BAD), ("B5", FIRST_BAD)])
+    ("B2", ALONE), ("B3", 1), ("B4", FIRST_BAD), ("B5", FIRST_BAD)])
 def test_one_wrong_nothing_lost_fails_the_test(bench, group, number):
     bench.fault = _at(number, _set("bootList/decision/verdict", "nothing-lost"))
     given = _real(bench, group) if group in blt.REAL else _area(group)
     code, record, text = bench.run(*given)
     assert code == 1 and "FAIL" in text and "WRONG `nothing-lost`" in text
-    assert len([r for r in record["runs"] if r["stage"] == group]) == 1  # no more runs
+    last = [r["result"] for r in record["runs"] if r["stage"] == group]
+    assert last == ["ok"] * (group == "B2") + ["failed"]  # no more runs
     assert bench.holds() == bench.content  # the write itself was good, so the old content is back
 
 
@@ -347,16 +398,29 @@ def test_a_missing_or_unknown_value_is_never_a_pass(bench, path, value, code):
     ("bootList/decision/lost", ["m55_hp", "x"]),
     ("bootList/decision/overwritten", ["m55_he"]), ("bootList/decision/notJudged", ["m55_he"])])
 def test_the_lost_program_must_be_named_exactly(bench, path, value):
-    bench.fault = _at(2, _set(path, value))
+    bench.fault = _at(ALONE, _set(path, value))
     assert bench.run(*_real(bench, "B2"))[0] == 1
 
 
-def test_linux_must_be_named_and_the_whole_list_compared(bench):
-    def fewer(envelope):
-        envelope["data"]["entries"][0]["bootList"]["decision"]["lost"].remove("A32_APP")
+@pytest.mark.parametrize("change", [
+    lambda d: d.update(lost=["A32_DTB", "A32_APP"], overwritten=[]),
+    lambda d: d["lost"].remove("A32_APP"), lambda d: d["lost"].remove("HE_APP"),
+    lambda d: d["lost"].remove("DEVICE"), lambda d: d["lost"].append("m55_he"),
+    lambda d: d.update(overwritten=[]), lambda d: d.update(notJudged=["m55_he"])])
+def test_every_lost_program_of_the_reference_must_be_named(bench, change):
+    bench.fault = _at(1, lambda e: change(e["data"]["entries"][0]["bootList"]["decision"]))
+    code, _record, text = bench.run(*_real(bench, "B3"))
+    assert code == 1 and "tan did not name exactly the programs that are lost" in text
+    assert bench.holds() == bench.content
 
-    bench.fault = _at(1, fewer)
-    assert bench.run(*_real(bench, "B3"))[0] == 1
+
+def test_a_name_that_tan_decodes_wrong_fails(bench, monkeypatch):
+    """The names of the expectation do not come from tan, which has the same fault in both."""
+    entry = atoc_table.AtocEntry
+    monkeypatch.setattr(atoc_table, "AtocEntry", lambda **k: entry(
+        **{**k, "name": k["name"].replace("A32_APP", "A32_XPP")}))
+    code, _record, text = bench.run(*_real(bench, "B3"))
+    assert code == 1 and "the entries are not those of the list on the board" in text
 
 
 def test_a_list_that_tan_read_wrong_fails(bench):
@@ -432,7 +496,82 @@ def test_a_write_that_may_have_started_ends_the_run(bench, capsys, group, change
     assert code == 1 and bench.flashes == 2, text
     assert record["runs"][-1]["kind"] == "flash"  # also no read-back
     said = capsys.readouterr().out
-    assert f"THE BOARD DOES NOT HOLD ITS OLD CONTENT. {blt.LEAVE}" in said
+    assert "THE BOARD DOES NOT HOLD ITS OLD CONTENT." in said and blt.LEAVE in said
+    assert "--restore" not in said and "reset" not in [c[0] for c in bench.commands]
+
+
+@pytest.mark.parametrize("row, code, nothing", [
+    ({"jlink": {}}, "flash.failed", True),
+    ({"jlink": {"backup": {}, "haltBeforeWrite": {"written": "nothing"}}}, "flash.failed", True),
+    ({}, "flash.probe-not-found", True),
+    ({"jlink": {"backup": {}}}, "flash.failed", False),
+    ({"jlink": {"haltBeforeWrite": {"written": "unknown"}}}, "flash.failed", False),
+    ({"jlink": {"haltBeforeWrite": {}}}, "flash.failed", False), ({"jlink": None}, "x", False),
+    ({}, "flash.failed", False), ({}, None, False)])
+def test_only_a_proof_counts_as_nothing_written(row, code, nothing):
+    issues = [{"code": code, "severity": "error"}] if code else []
+    envelope = {"ok": False, "data": {"entries": [{"status": "failed", **row}]}, "issues": issues}
+    assert blj.wrote_nothing(envelope) is nothing
+    assert blj.wrote_nothing({**envelope, "ok": True}) is False
+
+
+def _restore(bench, said):
+    """Run the command that the script printed."""
+    line = said.split("This command writes the old content back:\n  ")[1].splitlines()[0]
+    given = line.split()[2:]  # these paths have no spaces
+    assert blt.main([*given, "--output", str(bench.tmp / "back")]) == 0
+    assert "the board holds the reference file" in (bench.tmp / "back" / "summary.md").read_text()
+    assert bench.holds() == bench.content and not bench.crashed
+    assert [c[0] for c in bench.commands].count("reset") == 1
+
+
+def test_a_stop_before_a_write_offers_the_way_back(bench, capsys):
+    bench.refuses = 3
+    code, _record, text = bench.run(*_real(bench, "B1"))
+    assert code == 1 and "a flash failed before it wrote anything" in text
+    assert bench.holds() != bench.content and "reset" not in [c[0] for c in bench.commands]
+    _restore(bench, capsys.readouterr().out)
+
+
+def test_a_session_over_the_limit_stops_the_run(bench, capsys, monkeypatch):
+    slow = blt.Test._in_time
+
+    def late(test):
+        test.session = 26 if bench.flashes == 3 else 24
+        slow(test)
+
+    monkeypatch.setattr(blt.Test, "_in_time", late)
+    code, _record, text = bench.run(*_real(bench, "B1"), "--session-limit", "25")
+    assert code == 2 and bench.flashes == 3
+    assert "a J-Link session took longer than --session-limit (25 s): up to 26 s" in text
+    _restore(bench, capsys.readouterr().out)
+
+
+def test_the_time_without_a_new_transcript_limits_a_session(bench, tmp_path, monkeypatch):
+    test = object.__new__(blt.Test)
+    test.longest, paths = 0, []
+    for ended in (110, 140, 145):
+        paths.append(tmp_path / f"{ended}.log")
+        paths[-1].write_text("")
+        os.utime(paths[-1], (ended, ended))
+    monkeypatch.setattr(blt.time, "time", lambda: 150)
+    test._keep_transcripts({"data": [{"transcript": str(p)} for p in paths]}, tmp_path / "x", 100)
+    assert test.session == test.longest == 30
+
+
+def test_the_way_back_never_resets_after_a_write_that_is_not_good(bench, capsys):
+    bench.fault = _at(5, lambda e: e.update(ok=False))  # the way back of B1
+    code, _record, _text = bench.run(*_real(bench, "B1"))
+    said = capsys.readouterr().out
+    assert code == 1 and bench.flashes == 5 and blt.LEAVE in said and "--restore" not in said
+    assert "reset" not in [c[0] for c in bench.commands]
+
+
+def test_a_restore_needs_the_reference_and_no_group(bench, capsys):
+    for args in ([], ["--reference", "x", "--group", "B4"], ["--reference", "x", *SPOT]):
+        with pytest.raises(SystemExit):
+            bench.run("--restore", *args)
+    assert bench.commands == []
 
 
 def test_another_jlink_version_fails(bench):
@@ -518,6 +657,14 @@ def test_a_project_that_does_not_fit_is_refused(bench, change, why):
     change(manifest["slices"][0]["flash_args"])
     path.write_text(json.dumps(manifest))
     assert why in _refused(bench, *SPOT, "--flags", "none")
+
+
+@pytest.mark.parametrize("where", ["build", "metadata"])
+def test_a_chip_whose_sector_size_was_not_measured_is_refused(bench, where):
+    path = (Path(bench.projects[0], "build", "system-manifest.yaml") if where == "build"
+            else bench.tmp / "sdk" / "metadata" / "e1m_modules" / "E1M-AEN803.yaml")
+    path.write_text(path.read_text().replace("alif:ensemble:e8", "alif:ensemble:e7"))
+    assert "the size of a flash sector was not measured" in _refused(bench, *SPOT)
 
 
 def test_two_projects_with_the_same_program_are_refused(bench):

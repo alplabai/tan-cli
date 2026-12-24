@@ -7,6 +7,7 @@ this module does not know, is a problem: a wrong "good" is the worst fault of th
 from __future__ import annotations
 
 import hashlib
+import struct
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -15,13 +16,17 @@ from board_repeat_judge import (
     FAILED, OK, RETRY_CODES, RETRY_LISTS, Image, _address, _count, _dict, _rows, _sha256, board_ids,
     chip_id, entries_of, file_sha256, issue_codes, issue_problem, jlink_left_running)
 from board_repeat_judge import judge as judge_flash
+from board_repeat_test import SETUP_CODES
 from tan.core import flash_boot_list as core
 from tan.core.atoc_decision import ASK, NOTHING_LOST
 from tan.core.atoc_region import AtocRegion
-from tan.core.atoc_table import AtocTable
+from tan.core.atoc_table import TYPE_APP, AtocTable
 from tan.core.boot_list_report import list_data
 
 SECTOR = 0x4000
+#: The chips on which it was measured that J-Link rewrites 16 KiB. On another chip a write to the
+#: area could erase memory beside it.
+MEASURED = ("alif:ensemble:e8",)
 METHOD = "alif_mram_jlink"
 #: The error of a flash that stops because of the boot list.
 STOP_CODE = "flash.atoc-replacement-unacknowledged"
@@ -37,8 +42,8 @@ class Expect:
     state: str = "ok"
     verdict: str = NOTHING_LOST
     because: str | None = None
-    lost: frozenset[str] = frozenset()
-    more_lost: bool = False  # other programs than `lost` may be named too
+    #: The names in `lost`, `overwritten` and `notJudged`. `None`: compared later (`names_in`).
+    names: tuple[list[str], list[str], list[str]] | None = ([], [], [])
     programs: frozenset[str] | None = None  # the names of the programs in the list
     entries: tuple[dict[str, Any], ...] | None = None  # the whole list, as tan reports it
     stops: bool = False  # tan must stop before the write
@@ -57,8 +62,39 @@ def table_of(whole: bytes, region: AtocRegion) -> AtocTable:
     return table
 
 
-def entries_in(table: AtocTable, region: AtocRegion) -> tuple[dict[str, Any], ...]:
-    return tuple(list_data(table, region)["entries"])
+def raw_names(whole: bytes, region: AtocRegion) -> list[str]:
+    """The names in a good list, from its 32-byte rows and not through tan's decoder."""
+    header = struct.unpack_from("<I", whole, region.end - region.mram_start - 12)[0]
+    at = header - region.mram_start
+    count = struct.unpack_from("<H", whole, at + 10)[0]
+    return [whole[at + 0x20 * n + 20 :][:8].rstrip(b"\0").decode("ascii")
+            for n in range(1, count + 1)]
+
+
+def linux_in(whole: bytes, region: AtocRegion) -> list[str]:
+    """The programs for the Linux cores (A32_0 and A32_1) in a good list."""
+    return [name for name, e in zip(raw_names(whole, region), table_of(whole, region).entries,
+                                    strict=True) if e.type == TYPE_APP and e.flags & 0xF < 2]
+
+
+def names_in(before: bytes, after: bytes, image: Image,
+             region: AtocRegion) -> tuple[list[str], list[str], list[str]]:
+    """The names that tan must report as lost, overwritten and not judged when `image` replaces the
+    list in `before` with the one in `after`. The two lists have only DEVICE in common, so every
+    program is lost. DEVICE is lost when its content changed, not judged when only its keys did."""
+    old, new = table_of(before, region), table_of(after, region)
+    kept = {n: e for n, e in zip(raw_names(after, region), new.entries, strict=True)}
+    lost, overwritten, not_judged = [], [], []
+    for name, entry in zip(raw_names(before, region), old.entries, strict=True):
+        then = kept.get(name)
+        if then is None or (entry.signed_hash, entry.size) != (then.signed_hash, then.size):
+            lost.append(name)
+            if any(at < entry.image_end and entry.image_address < at + size
+                   for at, size in image.sizes.items()):
+                overwritten.append(name)
+        elif entry.key_chain_hash != then.key_chain_hash:
+            not_judged.append(name)
+    return lost, overwritten, not_judged
 
 
 def list_problem(envelope: Any, want: Expect) -> str | None:
@@ -81,19 +117,17 @@ def list_problem(envelope: Any, want: Expect) -> str | None:
     if "because" not in decision or decision["because"] != want.because:
         return f"the reason is `{_word(decision.get('because'))}`, not `{want.because}`"
     entries = _rows(block.get("entries"))
-    names = {key: decision.get(key) for key in ("lost", "overwritten", "notJudged")}
+    names = [decision.get(key) for key in ("lost", "overwritten", "notJudged")]
     if entries is None or not all(
-            isinstance(v, list) and all(isinstance(n, str) for n in v) for v in names.values()):
+            isinstance(v, list) and all(isinstance(n, str) for n in v) for v in names):
         return "the entries of the list or the names of the lost programs are missing"
     if want.entries is not None and entries != list(want.entries):
         return "the entries are not those of the list on the board"
     if want.programs is not None and sorted(want.programs) != sorted(
             str(e.get("name")) for e in entries if e.get("kind") == "program"):
         return "the programs in the list are not those that the flash before wrote"
-    lost = set(names["lost"])
-    if not want.lost <= lost or (not want.more_lost and any(
-            set(names[key]) - want.lost for key in names)):
-        return "tan did not name exactly the programs that are lost"
+    if want.names is not None and [*map(sorted, names)] != [*map(sorted, want.names)]:
+        return "tan did not name exactly the programs that are lost, overwritten or not judged"
     return None
 
 
@@ -125,6 +159,20 @@ def judge(code: int, envelope: Any, image: Image, want: Expect | None,
             chip_id(_dict(b.get("idCheck")).get("dpidr")) is None for b in blocks):
         return FAILED, "tan did not check the chip ID before the write", found[2]
     return found
+
+
+def wrote_nothing(envelope: Any) -> bool:
+    """Whether a flash that failed certainly wrote nothing: tan gave up before it saved a record,
+    which it does before every write, or it proved that J-Link stopped before the write."""
+    entries = entries_of(envelope)
+    if not entries or _dict(envelope).get("ok") is not False or jlink_left_running(envelope):
+        return False
+    blocks, errors = [e["jlink"] for e in entries if "jlink" in e], issue_codes(envelope, "error")
+    if not blocks:
+        return bool(errors) and set(errors) <= SETUP_CODES
+    return all(isinstance(b, dict) and (
+        _dict(b["haltBeforeWrite"]).get("written") == "nothing" if "haltBeforeWrite" in b
+        else "backup" not in b) for b in blocks)
 
 
 def judge_dump(
@@ -180,13 +228,11 @@ def flash_retries(envelope: Any, want: Expect | None, by_wrapper: int = 0) -> in
 @dataclass
 class Memory:
     """The flash memory as it must be now. `signed`: `(address, bytes, SHA-256)` of the boot lists
-    that tan signed itself: only their hashes are known until they are read back. `gap`: a part of
-    an earlier and longer list was still there, and nothing says what it had to be."""
+    that tan signed itself: only their hashes are known until they are read back."""
 
     start: int
     data: bytearray
     signed: list[tuple[int, int, str]]
-    gap: bool = False
 
     def wrote(self, image: Image, held: dict[int, str]) -> None:
         paths = {int(r["address"], 16): r.get("path") for r in image.rows}
@@ -202,23 +248,24 @@ class Memory:
         self.data[address - self.start : end - self.start] = data
         self.signed = [s for s in self.signed if not (address <= s[0] and s[0] + s[1] <= end)]
 
-    def problem(self, read: bytes) -> str | None:
-        """Why the memory that was read is not the expected one, or `None`; then it is known."""
-        want = bytearray(self.data)
+    def differing(self, read: bytes) -> list[int]:
+        """The sectors in which the memory that was read is not the expected one."""
+        want, wrong = bytearray(self.data), []
         if self.signed:
             address, size, digest = self.signed[-1]
             low = min(s[0] for s in self.signed)
-            self.gap |= low < address
-            old = slice(low - self.start, address - self.start)
-            want[old] = read[old]
-            at = slice(address - self.start, address - self.start + size)
-            if hashlib.sha256(read[at]).hexdigest() != digest:
-                return "the boot list on the board is not the one that tan wrote"
+            at = slice(low - self.start, address - self.start + size)
             want[at] = read[at]
-        if len(read) != len(want) or read != want:
-            return "the flash memory is not what this test wrote"
+            if hashlib.sha256(read[address - self.start :][:size]).hexdigest() != digest:
+                wrong = core.sectors_in([(address, address + size)])
+        return sorted({*wrong, *(self.start + at for at in range(0, len(want), SECTOR)
+                                 if want[at : at + SECTOR] != read[at : at + SECTOR])})
+
+    def accept(self, read: bytes) -> bool:
+        """`read` had no differing sector, so every byte is known. `False`: except an old list."""
+        whole = not self.signed or min(s[0] for s in self.signed) == self.signed[-1][0]
         self.data, self.signed = bytearray(read), []
-        return None
+        return whole
 
     def sectors_to_write(self, target: bytes) -> list[int]:
         """The sectors that differ from `target`, and those of a list whose bytes are not known."""
@@ -256,5 +303,9 @@ def area_problem(
 
 
 def with_state(want: Expect, whole: bytes) -> Expect:
-    """`want` with the entries that the list in `whole` has, decoded offline."""
-    return replace(want, entries=entries_in(table_of(whole, want.region), want.region))
+    """`want` with the entries that the list in `whole` has. Their names do not come from tan."""
+    entries = list_data(table_of(whole, want.region), want.region)["entries"]
+    if want.state == "ok":
+        entries = [{**e, "name": name} for e, name in zip(
+            entries, raw_names(whole, want.region), strict=True)]
+    return replace(want, entries=tuple(entries))

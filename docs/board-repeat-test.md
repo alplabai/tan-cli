@@ -278,15 +278,20 @@ the same way; there is no file then.
 list on the board right. It decides whether tan can do without `--confirm` and `--atoc-unqueryable`
 ([tan-cli#1712](https://github.com/alplabai/tan-cli/issues/1712)). One wrong `nothing-lost` fails
 it. It is not part of the test before a release. It needs a tan-cli checkout with tan installed
-from it (`pip install -e ./python`), and runs on Linux and Windows.
+from it (`pip install -e ./python`), and runs on Linux and Windows. It refuses a chip on which the
+size of a flash sector was not measured; that is every chip except the Ensemble E8.
 
-| Group | Runs | The list on the board | tan must say |
-|---|---|---|---|
-| B1 | 20 | the program that is flashed again, or its new version | nothing is lost |
-| B2 | 20 | two programs; in every other run only one of them is flashed | exactly the other one is lost, or nothing is lost |
-| B3 | 5 | the reference with Linux; the new list has no Linux | every Linux program is lost |
-| B4 | 10 | made up: empty | the list cannot be read |
-| B5 | 15 | made up: damaged in four ways, or an unknown format | the list cannot be read |
+**Only a run with `--flags none` and all five groups is the gate, and only it can end with "PASS"
+and exit code 0.** With other options, or with some of the groups, the best result is "PARTIAL" and
+exit code 3.
+
+| Group | Runs | With `both` | The list on the board | tan must say |
+|---|---|---|---|---|
+| B1 | 20 | 4 | the program that is flashed again, or its old version | nothing is lost |
+| B2 | 20 | 4 | two programs; one of them alone, then both two times | the other one is lost; nothing |
+| B3 | 5 | 1 | the reference with Linux; the new list has no Linux | exactly what is lost |
+| B4 | 10 | 2 | made up: empty | the list cannot be read |
+| B5 | 15 | 5 | made up: damaged in four ways, or an unknown format | the list cannot be read |
 
 **B4 and B5** write only to `--area`, a free part of the flash memory of at least three 16 KiB
 sectors. tan looks there because it gets a changed copy of the alp-sdk metadata. Before the first
@@ -301,34 +306,44 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a \
 
 **B1, B2 and B3 replace the programs and the boot list on the board.** They run only with
 `--replace-programs` and with `--reference`, a copy of the whole flash memory that the board must
-hold at the start (`tan probe dump` makes one). They need SETOOLS and two projects that differ, for example `flash-a` and
-`flash-b` from above, each built for both cores. Shut Linux down before you start:
+hold at the start (`tan probe dump` makes one). They need SETOOLS and two projects that differ, for
+example `flash-a` and `flash-b` from above, each built for both cores. Shut Linux down before you
+start:
 
 ```sh
 python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a --project flash-b \
   --area 0xSTART-0xEND --replace-programs --reference FILE
 ```
 
-* `--group B4` runs one group alone; the best result is then exit code 3.
+* `--group B4` runs one group alone.
 * `--flags` chooses the options of the counted flashes. With `both` (the default) tan writes in
-  every run, and the script judges only what tan says about the list. With `confirm` or `none` tan must
-  stop by itself where something is lost, and the script reads the board to see that nothing
-  changed. Use these with a tan that no longer needs the options; an older tan fails.
+  every run, and the script judges only what tan says about the list, one run for each case. With
+  `none` tan must stop by itself where something is lost, and the script reads the board to see
+  that nothing changed. Use it with a tan that no longer needs the options; an older tan fails.
+  `confirm` is the step between.
+* `--session-limit 25` stops the test when a J-Link session can have taken longer than 25 seconds.
+  tan does not report that time, so the script takes the longest time in which no session ended.
+  tan's own work counts too, so this can stop too early, but never too late.
 * `--tan`, `--probe-serial`, `--probe-usb-path` and `--output` work as above.
 
-The script saves the whole flash memory as `before.bin` in the output folder. After each group it
-compares the whole memory, writes the old content back and compares again. Only when it says that
-the board holds its old content, switch the power off and on.
+The script saves the whole flash memory as `before.bin` in the output folder. It compares the whole
+memory after each group. A read of a running board can have wrong words, so sectors that differ are
+read once more; the summary has their number. The old content goes back once after B4 and B5 and
+once after the other groups. **After B1, B2 and B3 the script then resets the board**, so Linux
+starts again, and compares the memory a last time.
+
+**When the script stops early and prints a command with `--restore`, that command writes the old
+content back.** It checks the chip ID, writes only what differs from the file, the boot list last,
+resets the board and compares. The script prints it only when every write so far was good.
 
 **When the script says "Leave the board switched on, do not reset it", do that.** A write may be
 incomplete, and with a damaged boot list the board may not start again, so that J-Link cannot reach
-it. The script writes nothing more then, not even the old content. Look at the last run in
-`results.json` first; `before.bin` holds what was there.
+it. The script writes nothing more then, not even the old content, and does not offer `--restore`.
+Look at the last run in `results.json` first; `before.bin` holds what was there.
 
-The exit codes are those of the board repeat test. A pass needs all five groups, no hidden retry,
-the same J-Link version, probe firmware, chip and probe in all runs, and an equal memory after each
-group. The second read of a list that is not good is no hidden retry: tan has to do it. A value that
-is missing or unknown is never a pass.
+The gate needs no hidden retry, the same J-Link version, probe firmware, chip and probe in all
+runs, and an equal memory after each group. The second read of a list that is not good is no hidden
+retry: tan has to do it. A value that is missing or unknown is never a pass.
 
 What a pass does not show:
 
