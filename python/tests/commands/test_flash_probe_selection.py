@@ -8,14 +8,15 @@ select, that the selection is verified against the JLinkExe that will write,
 and that it is echoed."""
 from __future__ import annotations
 
-from pathlib import Path
+import sys
 
 import pytest
 from typer.testing import CliRunner
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_jlink
 from tan.core import jlink_probe
 from tan.core.jlink_probe import JLinkProbe
+from tests.commands import jlink_double
 from tests.commands.fake_board import Board
 from tests.commands.flow_d_transcripts import DONE, HALTED
 from tests.commands.test_flash_command import _flow_d_run
@@ -35,6 +36,7 @@ _NO_SERIAL_ARGS = _BASE + "}"
 _SERIAL_ARGS = _BASE + f", jlink_serial: '{SHARED}'}}"
 #: Unquoted, exactly as an operator writes it: PyYAML makes it the int 603000869.
 _INT_SERIAL_ARGS = _BASE + ", jlink_serial: 000603000869}"
+CODE = "import sys; print(open(sys.argv[-1]).read() + f'stdin: {sys.stdin.read()!r}')"
 
 
 def _probes(*probes):
@@ -54,7 +56,7 @@ class _Jlink:
         self.listings = 0
         self.envs: list[dict | None] = []
         self.board = Board()
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        jlink_double.put(monkeypatch, self._spawn)
 
     def _spawn(self, argv, script, *args, **kwargs):
         self.envs.append(kwargs.get("extra_env"))
@@ -509,37 +511,22 @@ def test_an_unpinned_run_on_a_host_that_cannot_enumerate_wants_one_emulator(
     assert data["entries"][0]["probe"]["isolation"] == "verified-single-emulator"
 
 
-def test_every_jlink_script_disables_the_firmware_updater_and_listing_closes_stdin(
-    tmp_path, monkeypatch
-):
-    seen: list[tuple[str, dict]] = []
+@pytest.mark.parametrize("listing", [True, False])
+def test_every_jlink_script_disables_the_firmware_updater_and_nothing_can_be_typed(
+        monkeypatch, listing):
+    """A real program, which prints its script and what it can read from stdin."""
+    seen = []
+    real = jlink_double.now()
 
-    def fake_spawn(argv, *args, **kwargs):
-        seen.append((Path(argv[-1]).read_text(encoding="utf-8"), kwargs))
-        return flash_cmd._Outcome(success=True, returncode=0)
+    def with_python(argv, *a, **k):
+        out = real(["python", "-c", CODE], *a, **k)
+        seen.append(out.stdout)
+        return out
 
-    monkeypatch.setattr(flash_cmd, "_spawn", fake_spawn)
-    flash_cmd._spawn_jlink(["JLinkExe"], "ShowEmuList\nexit\n", True, 5, no_stdin=True)
-    flash_cmd._spawn_jlink(["JLinkExe"], "SelectEmuBySN 1\nexit\n", True, 5)
-    assert all(text.startswith("exec DisableAutoUpdateFW\n") for text, _ in seen)
-    assert seen[0][1] == {"no_stdin": True} and seen[1][1] == {}
-
-
-def test_the_stdin_of_the_listing_spawn_is_devnull(monkeypatch):
-    import subprocess
-
-    captured = {}
-
-    def fake_run(argv, **kwargs):
-        captured.update(kwargs)
-        return subprocess.CompletedProcess(argv, 0, "", "")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    flash_cmd._spawn(["x"], True, 5, no_stdin=True)
-    assert captured["stdin"] is subprocess.DEVNULL
-    captured.clear()
-    flash_cmd._spawn(["x"], True, 5)
-    assert captured["stdin"] is None
+    jlink_double.put(monkeypatch, with_python)
+    script = "ShowEmuList\nexit\n" if listing else "connect\nexit\n"
+    assert flash_jlink.run([], script, 20, sys.executable, listing=listing).success
+    assert seen == [f"exec DisableAutoUpdateFW\n{script}stdin: ''\n"]
 
 
 def test_dry_run_on_a_shared_serial_warns_that_a_real_run_needs_isolation(
@@ -578,7 +565,7 @@ def test_the_preflight_reuses_a_verification_nothing_ran_since():
     import pytest as _pytest
 
     mp = _pytest.MonkeyPatch()
-    mp.setattr(flash_cmd, "_spawn_jlink", fake)
+    jlink_double.put(mp, fake)
     mp.setattr(flash_cmd, "resolve_program_positions", lambda spawned, env, *a: (spawned, None))
     try:
         sel = jlink_probe.resolve_probe_selection(
@@ -613,7 +600,7 @@ def test_ambiguous_with_a_usb_path_names_the_resolved_binary_and_what_it_needs()
         )
 
     mp = _pytest.MonkeyPatch()
-    mp.setattr(flash_cmd, "_spawn_jlink", fake)
+    jlink_double.put(mp, fake)
     mp.setattr(flash_cmd, "resolve_program_positions", lambda spawned, env, *a: (spawned, None))
     try:
         sel = jlink_probe.resolve_probe_selection(

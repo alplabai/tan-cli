@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1712: the halt check before a Flow D write, and what tan does and says when a write
-may have started. No hardware: `_spawn_jlink` is a fake."""
+may have started. No hardware: J-Link is a fake (`jlink_double`)."""
 from __future__ import annotations
 
 import re
@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tan.commands import flash_cmd
+from tests.commands import jlink_double
 from tests.commands.fake_board import Board
 from tests.commands.flow_d_transcripts import (
     DONE, HALTED, LOADED, NOT_HALTED, RESET, STOPPED_AT_HALT, is_halt_check,
@@ -94,7 +95,7 @@ def _sessions(tmp_path, monkeypatch, *, id_check=_O(success=True, stdout=DP + DO
         return board.answer(script, outcome)
 
     board = Board()
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    jlink_double.put(monkeypatch, spawn)
     return seen, _flow_d_run(tmp_path, monkeypatch, **kw)
 
 

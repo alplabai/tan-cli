@@ -27,12 +27,13 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_captured_spawn, flash_cmd
+from tan.commands import flash_cmd
 from tan.core import flash_plan
 #: The REAL process environment, captured at COLLECTION time -- see
 #: `tests/conftest.py`'s own note, and `_driver_env` below, which is this
 #: module's one consumer (tan-cli#541).
 from tests.conftest import REAL_ENVIRON
+from tests.commands import jlink_double
 from tests.commands.fake_board import Board, parse
 from tests.commands.flow_d_transcripts import DONE, HALTED, is_board_read, is_halt_check
 from tan.core.bootstrap import venv_layout
@@ -1281,9 +1282,8 @@ def test_execute_message_surfaces_a_tan_authored_diagnosis_in_text_mode():
     """`_execute_message` used to gate on `outcome.captured`, true ONLY in
     JSON mode -- so in text mode (the default human invocation of the one
     command that writes hardware) a TAN-AUTHORED diagnosis (`_spawn`'s
-    timeout/spawn-fail messages, `_spawn_pipeline`'s `_timed_out_stderr`,
-    `_spawn_jlink`'s could-not-write message -- all four populate `outcome.
-    stderr` regardless of mode) was composed and then discarded, reported as
+    timeout/spawn-fail messages, `_spawn_pipeline`'s `_timed_out_stderr`
+    -- all populate `outcome.stderr` regardless of mode) was composed and then discarded, reported as
     a bare `flash command failed`. Fails against the pre-fix source
     (measured: the message is the bare fallback, `outcome.stderr` unused)."""
     from tan.commands.flash_cmd import _Outcome, _execute_message
@@ -1736,13 +1736,12 @@ boot_order: []
 
     board = Board()
 
-    def _fake_spawn(*args, **kwargs):
+    def _fake_jlink(*args, **kwargs):
         calls.append((args, kwargs))
-        script = Path(args[0][-1]).read_text(encoding="utf-8")
         return board.answer(
-            script, flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr=""))
+            args[1], flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr=""))
 
-    monkeypatch.setattr(flash_cmd, "_spawn", _fake_spawn)
+    jlink_double.put_if_none(monkeypatch, _fake_jlink)
     return flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(tmp_path / "sdk"),
         board_yaml=None, core=None, helper=None, dry_run=dry_run,
@@ -1831,7 +1830,7 @@ def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatc
         return board.answer(script, flash_cmd._Outcome(
             success=True, stdout=f"Found SW-DP with ID 0x4C013477\n{HALTED}O.K.\n{DONE}", returncode=0))
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn_jlink)
+    jlink_double.put(monkeypatch, spawn_jlink)
     armed = (
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
         'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, '
@@ -3360,7 +3359,7 @@ def _preflight(inputs, **kwargs):
 def _stub_flow_d_probe(monkeypatch, tmp_path, stdout: str, stderr: str = "", success: bool = True):
     """Make `_flow_d_preflight` reach a fake connect banner without touching a
     real probe: a resolvable but INERT `JLinkExe` as the only thing on PATH,
-    and `_spawn_jlink` replaced so the file is never executed. Every test
+    and its start replaced so the file is never executed. Every test
     below is about the message the banner produces, nothing else.
 
     **The stub is a real file on PATH, not a monkeypatched `_tool_available`
@@ -3397,9 +3396,8 @@ def _stub_flow_d_probe(monkeypatch, tmp_path, stdout: str, stderr: str = "", suc
     if os.name != "nt":
         os.chmod(jlink_path, 0o755)
     monkeypatch.setenv("PATH", str(tools))
-    monkeypatch.setattr(
-        flash_cmd,
-        "_spawn_jlink",
+    jlink_double.put(
+        monkeypatch,
         lambda *_a, **_k: flash_cmd._Outcome(success=success, stdout=stdout, stderr=stderr),
     )
 
@@ -4257,8 +4255,7 @@ def test_flow_d_wrong_board_refuses_before_any_setools_write(tmp_path, monkeypat
     pre-fix ordering (sign runs before the preflight) fails LOUDLY here,
     mirroring `test_flow_d_end_to_end_does_not_sign_via_setools_when_
     unconfirmed`'s own technique for the sibling (unconfirmed) case.
-    `flash_cmd._spawn_jlink` -- the one spawn site the preflight probe and
-    the eventual real write share -- is stubbed to a canned "a different
+    J-Link -- of the preflight probe and of the eventual real write -- is stubbed to a canned "a different
     board answered" banner; nothing here can reach a real J-Link either way.
 
     Verified to fail against the pre-fix code (preflight after the sign):
@@ -4307,9 +4304,8 @@ boot_order: []
     monkeypatch.delenv("ZEPHYR_BASE", raising=False)
     monkeypatch.setattr(flash_cmd, "venv_bin_dir", lambda *_a, **_k: None)
 
-    monkeypatch.setattr(
-        flash_cmd,
-        "_spawn_jlink",
+    jlink_double.put(
+        monkeypatch,
         lambda *_a, **_k: flash_cmd._Outcome(
             success=False,
             stdout="Connecting to target via SWD\nFound SW-DP with ID 0x4C013477\n",
@@ -5594,12 +5590,10 @@ def test_flash_tool_gate_still_fails_when_neither_path_nor_the_venv_has_west(
 # ── Flow D atoc resolution is cwd-independent (tan-cli#289 follow-up) ───────
 
 
-def _stub_captured(monkeypatch, fake_run):
-    """Every captured program, also a write session, which `subprocess.run` does not start
-    (tan-cli#1712)."""
-    monkeypatch.setattr(flash_cmd.subprocess, "run", fake_run)
-    monkeypatch.setattr(
-        flash_captured_spawn, "run", lambda argv, _timeout, **kw: fake_run(argv, **kw))
+def _stub_jlink(monkeypatch, says):
+    """Every J-Link, also a write session, prints `says(script)`."""
+    jlink_double.put(monkeypatch, lambda _argv, script, *_a, **_k: flash_cmd._Outcome(
+        success=True, returncode=0, stdout=says(script)))
 
 
 def test_flow_d_atoc_is_resolved_against_build_root_not_the_spawn_cwd(tmp_path, monkeypatch):
@@ -5670,12 +5664,11 @@ boot_order: []
     scripts: list[str] = []
     board = Board()
 
-    def _fake_run(argv, **kwargs):
-        scripts.append(Path(argv[-1]).read_text(encoding="utf-8"))
-        return subprocess.CompletedProcess(
-            list(argv), 0, stdout=board.text(scripts[-1], HALTED + DONE), stderr="")
+    def _says(script):
+        scripts.append(script)
+        return board.text(script, HALTED + DONE)
 
-    _stub_captured(monkeypatch, _fake_run)
+    _stub_jlink(monkeypatch, _says)
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,
@@ -5784,12 +5777,7 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
 
     board = Board()
 
-    def _fake_run(argv, **kwargs):
-        script = Path(argv[-1]).read_text(encoding="utf-8")
-        return subprocess.CompletedProcess(
-            list(argv), 0, stdout=board.text(script, transcript), stderr="")
-
-    _stub_captured(monkeypatch, _fake_run)
+    _stub_jlink(monkeypatch, lambda script: board.text(script, transcript))
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,
@@ -5816,12 +5804,7 @@ def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_t
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
     board = Board()
 
-    def _fake_run(argv, **kwargs):
-        script = Path(argv[-1]).read_text(encoding="utf-8")
-        return subprocess.CompletedProcess(
-            list(argv), 0, stdout=board.text(script, HALTED + DONE), stderr="")
-
-    _stub_captured(monkeypatch, _fake_run)
+    _stub_jlink(monkeypatch, lambda script: board.text(script, HALTED + DONE))
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,

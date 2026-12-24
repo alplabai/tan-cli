@@ -13,6 +13,7 @@ from tan.commands import jlink_notes as notes
 from tan.commands import jlink_proc_tree as pt
 from tan.core import flow_d_messages as messages
 from tan.core.flash_plan import FlashPlan
+from tests.commands import jlink_double
 from tests.commands.test_flash_sector_guard import JLink, _codes, _flash
 from tests.commands.test_flash_write_guard import ARMED, _flow_d_run
 from tests.commands.test_flash_write_session import _Guard, _result
@@ -75,7 +76,7 @@ def test_the_chip_id_check_has_a_marker_and_a_note_too(tmp_path, monkeypatch, wa
         seen.append((script, extra_env))
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    jlink_double.put(monkeypatch, spawn)
     with pytest.raises(KeyboardInterrupt):
         _flow_d_run(tmp_path, monkeypatch, flash_args=ARMED, real_preflight=True)
     ((script, env),) = seen

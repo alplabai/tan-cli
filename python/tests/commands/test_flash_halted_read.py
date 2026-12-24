@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from tan.commands import flash_cmd, flash_sector_guard
+from tests.commands import jlink_double
 from tests.commands import test_flash_raw as raw
 from tests.commands.fake_board import parse
 from tests.commands.flow_d_transcripts import DONE, LOADED, STOPPED_AT_HALT, is_halted_read
@@ -483,7 +484,7 @@ def test_a_repeated_read_after_a_failed_raw_write_is_reported(tmp_path, monkeypa
         return dataclasses.replace(out, stdout=out.stdout.replace(HALTED_WORD, "03110001")) if (
             is_halted_read(script)) else out
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", no_halt)
+    jlink_double.put(monkeypatch, no_halt)
     rc, data, issues, _lines, _sdk = raw._run(tmp_path, raw._specs(paths))
     assert rc == 1 and len(data["entries"][0]["jlink"]["sessionRetries"]) == 2
     assert "flash.session-retried" in [i.code for i in issues]
@@ -509,7 +510,7 @@ def test_raw_readback(tmp_path, monkeypatch, first, second, ok):
                   "not ended": (DONE.strip(), "")}.get(state)
         return dataclasses.replace(out, stdout=out.stdout.replace(*change)) if change else out
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    jlink_double.put(monkeypatch, spawn)
     rc, data, issues, _lines, _sdk = raw._run(tmp_path, raw._specs(paths), readback=True)
     tries = 0 if second is None else 3 if second == "not halted" else 1
     assert (rc == 0) == ok and states == [first] + [second] * tries

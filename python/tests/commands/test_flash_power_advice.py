@@ -12,6 +12,7 @@ from tan.core.flow_d_messages import (
     FLOW_D, RAW, START_RAW, data_is_there, not_started, previous_program_runs,
 )
 from tan.core.flow_d_power_advice import check, may_advise, without_advice
+from tests.commands import jlink_double
 from tests.commands.test_flash_sector_guard import JLink, _codes, _flash, _issue, _kind, _message
 from tests.commands.test_flash_write_guard import END, _two_slices
 
@@ -37,7 +38,7 @@ def _run(tmp_path, monkeypatch, stop_at=None, before=None, **options):
         fake.stop_at = stop_at and (lambda line: stop_at(address, line))
         return spawn(argv, script, *a, **k)
 
-    monkeypatch.setattr("tan.commands.flash_cmd._spawn_jlink", stopping)
+    jlink_double.put(monkeypatch, stopping)
     return fake, _flash(tmp_path, monkeypatch, probe_kwargs=options)
 
 

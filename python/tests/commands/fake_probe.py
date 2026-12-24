@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from tan.commands import flash_cmd, jlink_notes, jlink_runner
 from tan.core.jlink_probe import JLinkProbe
+from tests.commands import jlink_double
 
 LEAVES_S, AWAY_S = 3.0, 1.2
 #: When it leaves, and for how long. Measured: about 3 s, and back after 5.5 s at the latest; but only
@@ -56,13 +57,12 @@ class Probe:
         return [b for b in self.bad if b[0] != "list"]
 
     def watches(self, monkeypatch) -> None:
-        """Every session that `flash_cmd._spawn_jlink` starts now, also the write and the list of
-        the probes."""
-        real = flash_cmd._spawn_jlink
+        """Every session of the double of now, also the write and the list of the probes."""
+        real = jlink_double.now()
 
         def spawn(argv, script, *a, **k):
             self.starts_one("list" if "ShowEmuList" in script else
                             "write" if "loadbin" in script else "read")
             return real(argv, script, *a, **k)
 
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+        jlink_double.put(monkeypatch, spawn)

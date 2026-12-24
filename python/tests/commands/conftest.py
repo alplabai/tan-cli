@@ -17,7 +17,8 @@ import uuid
 import pytest
 
 from tan.commands import (
-    flash_cmd, flash_detached, flash_raw, flash_sector_guard, jlink_running,
+    flash_cmd, flash_detached, flash_jlink, flash_raw, flash_sector_guard, flash_stopped,
+    jlink_running,
 )
 from tan.commands import jlink_detached as jd
 from tan.commands import jlink_notes, jlink_runner
@@ -30,6 +31,13 @@ from tan.core.jlink_crash import crashed
 @pytest.fixture(autouse=True)
 def _no_visible_jlinks(monkeypatch):
     monkeypatch.setattr(flash_cmd, "enumerate_jlinks", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_write_of_another_test(monkeypatch):
+    """As at the start of `flash_stopped.run`: a test can call what is below it."""
+    monkeypatch.setattr(flash_stopped, "_write", None)
+    monkeypatch.setattr(flash_stopped, "_heard", [])
 
 
 class _FakeProcess:
@@ -47,29 +55,31 @@ class _FakeProcess:
 
 @pytest.fixture(autouse=True)
 def _write_session_of_a_test_double(request, monkeypatch):
-    """tan-cli#1731: the write session starts detached. When a test replaced `flash_cmd._spawn_jlink`
-    or another start of `flash_cmd`, that double also does the write here, and everything around the
-    start is the real code. The double is a wrapper, but J-Link itself when it says that it
-    crashed."""
+    """tan-cli#1731: the write session starts detached, and so does a read session after a write that is
+    not proven good. When a test replaced J-Link (`jlink_double`) or another start of `flash_cmd`, that
+    double also does these sessions here, and everything around the start is the real code. The double is
+    a wrapper, but J-Link itself when it says that it crashed."""
     if request.module.__name__.rpartition(".")[2].startswith("test_jlink_"):
         return  # these replace parts of the start itself
 
     def starts():
-        return (flash_cmd._spawn_jlink, flash_cmd._execute, flash_cmd._spawn, subprocess.run,
+        return (flash_jlink.start, flash_cmd._execute, flash_cmd._spawn, subprocess.run,
                 subprocess.Popen)
 
-    real, doubles, execute = jd.run_write, starts(), flash_cmd._execute
+    real, doubles, execute = jd._run, starts(), flash_cmd._execute
 
     def start(plan, ticket, exe):
-        if flash_cmd._execute is not execute:
-            return flash_cmd._execute(plan, True, None, ticket.cwd, None, jlink_exe=exe)
+        if flash_cmd._execute is not execute and ticket.limit_s is None:
+            with monkeypatch.context() as patch:  # the double can call the real one, which only reads
+                patch.setattr(flash_jlink, "run", lambda argv, script, timeout, exe, _guard, cwd: (
+                    flash_jlink.start(argv, script, timeout, exe, cwd)))
+                return flash_cmd._execute(plan, True, None, ticket.cwd, None, jlink_exe=exe)
         env = {"extra_env": ticket.env} if ticket.env else {}
-        return flash_cmd._spawn_jlink(
-            list(plan.argv), plan.jlink_script, True, 5.0, None, ticket.cwd, exe, **env)
+        return flash_jlink.start(list(plan.argv), plan.jlink_script, 5.0, exe, ticket.cwd, **env)
 
-    def run_write(ticket, exe, show=None):
+    def run(ticket, exe, show=None, before=()):
         if starts() == doubles:
-            return real(ticket, exe, show)
+            return real(ticket, exe, show, before)
         script = (ticket.folder / "session.jlink").read_text(encoding="utf-8")
         plan = FlashPlan(argv=tuple(ticket.argv[:-1]), ok_message="",
                          jlink_script=script.removeprefix(js.SCRIPT_PREAMBLE))
@@ -77,6 +87,7 @@ def _write_session_of_a_test_double(request, monkeypatch):
         monkeypatch.setattr(jd, "_DOUBT_S", 0)
         made[str(ticket.folder)] = flash_sector_guard.is_wrapper(exe) is False
         with jd._Signals() as signals:
+            signals.got += before
             ticket.use(exe)
             try:
                 outcome = start(plan, ticket, exe)
@@ -91,10 +102,12 @@ def _write_session_of_a_test_double(request, monkeypatch):
                 (ticket.folder / f"{name}.part").replace(ticket.folder / name)
             if not outcome.started:
                 return jd.WriteResult(jd.End.NOT_STARTED, ticket.folder, error=outcome.stderr)
-            if outcome.timed_out:
+            code = 0 if outcome.success else outcome.returncode or 1
+            if outcome.timed_out and ticket.limit_s is not None:
+                code, ticket.limit_s = None, 0.0  # it runs on, and tan does not wait
+            elif outcome.timed_out:
                 (ticket.folder / "stdout.log").unlink()  # tan cannot tell
-            return jd.Running(ticket, _FakeProcess(
-                0 if outcome.success else outcome.returncode or 1), True).wait(
+            return jd.Running(ticket, _FakeProcess(code), True).wait(
                 signals.got, show)
 
     made: dict[str, bool] = {}  # folder: J-Link was started without a wrapper
@@ -111,7 +124,7 @@ def _write_session_of_a_test_double(request, monkeypatch):
         return jd.Runs.NO if runs is False and made[str(folder)] else jd.Runs.UNKNOWN
 
     monkeypatch.setattr(jd, "session_runs", session_runs)
-    monkeypatch.setattr(jd, "run_write", run_write)
+    monkeypatch.setattr(jd, "_run", run)
     monkeypatch.setattr(flash_detached, "CLOSING_S", 0)
 
 

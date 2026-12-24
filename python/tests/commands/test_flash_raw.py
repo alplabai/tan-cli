@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1446: `tan flash --raw <file>@<addr>` -- a byte-exact MRAM sector write.
 
-No hardware: `_spawn_jlink` is a stub JLinkExe that records every Commander script."""
+No hardware: `jlink_double` puts in a stub JLinkExe that records every Commander script."""
 from __future__ import annotations
 
 import hashlib
@@ -20,6 +20,7 @@ from tan.commands import build_output
 from tan.core import raw_write
 from tan.core.jlink_probe import JLinkProbe
 from tan.core.raw_write import RawError, RawSpec
+from tests.commands import jlink_double
 from tests.commands.fake_board import with_new_checks
 from tests.commands.flow_d_transcripts import (
     DONE, HALTED, LOADED, NOT_HALTED, is_halt_check, is_halted_read,
@@ -120,7 +121,7 @@ class FakeJlink:
         self.halt_out = halt_out
         self.read_back, self.write_rc, self.write_out = read_back or {}, write_rc, write_out
         self.blobs: list[bytes] = []
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        jlink_double.put(monkeypatch, self._spawn)
 
     def _spawn(self, argv, script, *a, **k):
         if is_halt_check(script):
@@ -322,7 +323,7 @@ def test_a_raw_write_that_reads_other_data_and_cannot_halt_is_not_good(tmp_path,
         return flash_cmd._Outcome(
             success=True, returncode=0, stdout=out.stdout.replace("00130003", "01010001"))
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", no_halt)
+    jlink_double.put(monkeypatch, no_halt)
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
     entry = data["entries"][0]
     assert rc == 1 and _codes(issues) == ["flash.readback-failed", "flash.session-retried"]
@@ -342,7 +343,7 @@ def test_a_crashed_raw_read_back_runs_once_more_and_the_write_never(tmp_path, mo
             return flash_cmd._Outcome(success=False, returncode=139, stdout="S/N: 1\n")
         return spawn(argv, script, *a, **k)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", crash)
+    jlink_double.put(monkeypatch, crash)
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
     assert rc == 0 and jl.kinds() == ["write", "read", "read"]
     assert "flash.session-retried" in _codes(issues)
@@ -813,7 +814,7 @@ def test_readback_compares_against_the_recorded_hash_not_a_rehash(tmp_path, monk
                 p.write_bytes(b"\x00" * len(p.read_bytes()))
         return out
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", _tamper)
+    jlink_double.put(monkeypatch, _tamper)
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
     assert rc == 0, (data, issues)
     regions = data["entries"][0]["jlink"]["readback"]["regions"]

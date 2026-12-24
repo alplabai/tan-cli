@@ -11,11 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd, jlink_running
+from tan.commands import jlink_running
 from tan.commands import jlink_detached as jd
 from tan.commands.flash_old_records import OldRecords, writes_to_another
 from tan.core import flash_backup as backup
 from tan.core.jlink_probe import HANDSHAKE_PREFIX
+from tests.commands import jlink_double
 from tests.commands import test_flash_raw as raw
 from tests.commands.test_flash_old_records import _interrupted, _rerun
 from tests.commands.test_flash_probe_selection import A, B, C, SHARED, _probes
@@ -45,14 +46,14 @@ def lists(monkeypatch):
     seen = []
 
     def watch():
-        real = flash_cmd._spawn_jlink
+        real = jlink_double.now()
 
         def spawn(argv, script, *a, **k):
             if "ShowEmuList" in script:
                 seen.append(script)
             return real(argv, script, *a, **k)
 
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+        jlink_double.put(monkeypatch, spawn)
         return seen
 
     return watch
@@ -225,7 +226,7 @@ def test_the_hint_of_a_raw_write(tmp_path, monkeypatch, writing):
 def _only(monkeypatch, probe):
     """A wrapper shows J-Link only this probe, and says so."""
     fake = JLink(monkeypatch, emulators=(SHARED,))
-    real = flash_cmd._spawn_jlink
+    real = jlink_double.now()
 
     def spawn(argv, script, *a, **k):
         out = real(argv, script, *a, **k)
@@ -233,7 +234,7 @@ def _only(monkeypatch, probe):
             out.stdout += f"\n{HANDSHAKE_PREFIX}{probe.usb_path}\n"
         return out
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    jlink_double.put(monkeypatch, spawn)
     return fake
 
 

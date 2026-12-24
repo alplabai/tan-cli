@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tan.commands import flash_cmd, flash_read_session
+from tests.commands import jlink_double
 from tests.commands.flow_d_transcripts import DONE
 from tests.commands.test_flash_sector_guard import (
     JLink, _codes, _flash, _issue, _jlink, _kind, _message, _records,
@@ -32,7 +33,7 @@ def _crash(monkeypatch, kind, times, *, outcome=CRASHED, **kw):
             return left.pop()
         return spawn(argv, script, *a, **k)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", crash)
+    jlink_double.put(monkeypatch, crash)
     return fake
 
 
@@ -120,7 +121,7 @@ def test_a_crashed_write_is_never_repeated(tmp_path, monkeypatch):
 @pytest.mark.parametrize("line", ["loadbin a.bin 0x80010000, noreset", "  LoadFile a.hex"])
 def test_a_script_that_writes_is_refused_before_it_runs(line):
     ran = []
-    with pytest.raises(ValueError, match="the read-back must not write the flash"):
+    with pytest.raises(ValueError, match="the read-back only reads, so tan does not send J-Link"):
         flash_read_session.once_more(
             lambda: ran.append(1), flash_read_session.READ_BACK, f"connect\n{line}\nexit\n",
             None, "m55_hp", {})
