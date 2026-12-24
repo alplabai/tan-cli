@@ -118,6 +118,7 @@ def test_without_a_proven_end_the_folder_stays_and_the_reason_is_said(
     _result(monkeypatch, End.UNPROVEN, look_error="PermissionError: no")
     guard = _Guard(tmp_path)
     outcome = flash_detached.execute(PLAN, guard, None)
+    assert outcome.ended_at is None
     assert outcome.ended is False and guard.calls == ["note"] and len(guard.folders) == 1
     assert "tan could not check whether J-Link has ended (PermissionError: no)" in (
         capsys.readouterr().err)
