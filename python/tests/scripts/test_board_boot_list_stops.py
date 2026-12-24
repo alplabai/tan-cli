@@ -315,7 +315,7 @@ def test_the_old_content_comes_back_after_a_reset_that_was_not_confirmed(bench, 
     assert after == ["read-back", "way back, m55_hp off", "way back, m55_hp off, reset",
                      "way back", "way back"]  # the script looks itself before it writes
     assert bench.holds() == bench.content and bench.hp_crashes == bench.after_crash == 0
-    assert f"| {number + 3} with the real list, 0 in the area |" in text
+    assert f"| {number + 3} in the real places, 0 in the area |" in text
     said = capsys.readouterr().out
     assert NOT_BACK not in said
     bench.power_cycle()
@@ -360,7 +360,7 @@ def test_an_unconfirmed_reset_does_not_excuse_another_fault(bench, capsys, more)
     _at_flash(bench, 2, _unconfirmed, more)
     code, record, text = bench.run(*_real(bench, "B2"))
     assert code == 1 and record["runs"][-1]["stage"] == "B2" and bench.flashes == 2
-    assert "| 2 with the real list, 0 in the area |" in text
+    assert "| 2 in the real places, 0 in the area |" in text
     assert NOT_BACK in capsys.readouterr().out
 
 

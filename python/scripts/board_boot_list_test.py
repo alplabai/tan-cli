@@ -233,7 +233,7 @@ class Test(End):
             f"| Operating system | {brt.public('system', report.system)} |",
             f"| SoM type | {brt.public('som', report.som)} |",
             f"| Options of a counted flash | --confirm; {YES} only after tan had stopped |",
-            f"| Flashes that wrote or may have written | {self.writes['real']} with the real list, "
+            f"| Flashes that wrote or may have written | {self.writes['real']} in the real places, "
             f"{self.writes['area']} in the area |",
             "| M55-HE after a stop of tan in B2, B4 and B5 | "
             + ", ".join(f"{s}: {self.cores.count(s)}" for s in CORE_STATES) + " |",
