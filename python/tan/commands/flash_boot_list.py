@@ -90,6 +90,7 @@ class BootList:
         self._region, self._slots, self._why = _place(ctx)
         self._extra: list[tuple[int, str]] = []
         self._left, self._sessions, self._second = core.READ_LIMIT_S, 0, False
+        self._judged: Sectors = {}  # what the last list was decoded from
         self._guard: Any = None
         self._plan: FlashPlan | None = None
         self._folder = ""
@@ -115,7 +116,7 @@ class BootList:
         `SectorGuard`. `second`: its second round, which starts no session here. True when a
         session was started, which took time. Raises only `Refused`, when no J-Link may start now."""
         self._guard, self._plan, self._folder = guard, plan, folder
-        self._second, self._sessions = second, 0
+        self._second, self._sessions, self._judged = second, 0, {}
         try:
             self._show(*self._judge(images, edges))
         except Refused:
@@ -125,6 +126,13 @@ class BootList:
             self._show(AtocTable(UNREADABLE, why), core.not_readable(why))
         return self._sessions > 0
 
+    def compare(self, edges: Mapping[int, bytes]) -> None:
+        """`edges`: read again after the sessions of `look`. The write session compares the chip with
+        these bytes, so it does not notice that the list is no longer the one that was judged."""
+        if any(self._judged.get(at, data) != data for at, data in edges.items()):
+            why = "it changed after tan had read it"
+            self._show(AtocTable(UNREADABLE, why), core.not_readable(why))
+
     def _judge(
         self, images: Sequence[Image], edges: Mapping[int, bytes],
     ) -> tuple[AtocTable, AtocDecision]:
@@ -132,6 +140,7 @@ class BootList:
             why = f"tan does not know where this board keeps its boot list: {self._why}"
             return AtocTable(UNREADABLE, why), core.not_readable(why)
         table, data, sure = self._list(self._region, edges)
+        self._judged = data
         decision = self._decide(self._region, table, images)
         if decision.unnamed:
             # After a bad first read, the other sectors of that session prove nothing either.

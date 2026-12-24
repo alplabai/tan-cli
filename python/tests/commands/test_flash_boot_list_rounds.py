@@ -137,7 +137,32 @@ def test_a_program_that_writes_beside_the_new_one_during_the_extra_session(tmp_p
     assert fake.board.read(BESIDE, 3) == b"log"
 
 
-def _no_halt(text):
+@pytest.mark.parametrize("now, then", [(NOW_2, THEN_2), (LONG, (DEVICE, INSIDE, NEW_HP))])
+@pytest.mark.parametrize("changes", [False, True])
+def test_a_list_that_changes_during_the_extra_session_is_not_known(
+        tmp_path, monkeypatch, now, then, changes):
+    """A fourth program is added after the list was judged. The halt check after that reads a part of
+    the list for the write, so the write session finds nothing wrong."""
+    four = _board(*now, Prog(b"fourth", 0x63, b"one more " * 20, load=0x98000000))
+
+    def before(n, _script, board):
+        if n == 2 and changes:
+            for base in [b for b in four.sectors if b >= HP + SECTOR]:
+                board.sectors[base] = bytearray(four.sectors[base])
+
+    fake = JLink(monkeypatch, board=_board(*now), before=before,
+                 after=_change(CRC, ZERO, 0) if now is NOW_2 else None)
+    out = _run(tmp_path, monkeypatch, then)
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
+    if changes:
+        _is_unknown(out)
+        assert _block(out)["reason"] == "it changed after tan had read it"
+    else:
+        assert _decision(out)["verdict"] == "nothing-lost" and len(_block(out)["entries"]) == 3
+
+
+def _no_halt(text, version="V10.16"):
+    text = f"SEGGER J-Link Commander {version}\n{text}" if version else text
     return flash_cmd._Outcome(success="ERROR" not in text, stdout=text, returncode=int("ERROR" in text))
 
 
@@ -167,8 +192,9 @@ def test_only_a_failed_halt_after_an_extra_session_does_not_stop_the_flash(
 @pytest.mark.parametrize("answer, said", [
     (CRASHED, "J-Link crashed"),
     (flash_cmd._Outcome(success=False, stdout="S/N: 1\n", returncode=255), "did not finish"),
-    # This version writes after a failed halt, so nothing but this check can stop it.
-    (_no_halt("SEGGER J-Link Commander V9.74\n" + NOT_HALTED + DONE), "did not halt in 3 tries"),
+    # V9.74 writes after a failed halt, and it is not known what others do.
+    *((_no_halt(NOT_HALTED + DONE, version), "did not halt in 3 tries")
+      for version in ("V9.74", "V10.18", "V11.16", None)),
 ])
 def test_other_failures_there_still_stop_the_flash(tmp_path, monkeypatch, answer, said):
     fake = JLink(monkeypatch, board=_board(*NOW_2), after=_change(CRC, ZERO, 0))

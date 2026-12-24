@@ -252,6 +252,7 @@ class SectorGuard:
             # That took time. The old data is read again, so that a program has no more time to
             # change it before the write than without the boot list.
             old = self._read_old(plan, None, old_files, known=old)
+            self.boot_list.compare(old)
             self.found = [build_sector_image(region, data, old) for region, data in images]
         filled = self.old.fill(old, [r for r, _ in images])
         self.planned = [

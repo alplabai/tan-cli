@@ -42,6 +42,7 @@ _HALT_TROUBLE = re.compile(r"could not be halted|failed to halt|not halted|could
 _STOPPED_AT_HALT = re.compile(r"ERROR: Failed to halt core", re.I)
 #: V9.74, see the module text. Other versions were not measured.
 _IGNORES_FAILED_HALT = (9, 74)
+_STOPS_AT_FAILED_HALT = (10, 16)
 #: No connection to the probe or to the target.
 _NO_CONNECTION = re.compile(
     r"(?:cannot|could not) connect to (?:the )?(?:target|core|CPU|probe|J-Link)\b|"
@@ -89,6 +90,12 @@ def ignores_failed_halt(transcript: str) -> dict[str, str]:
     if version is None or version[:2] != _IGNORES_FAILED_HALT:
         return {}
     return {"ignoresFailedHalt": "V{}.{}{}".format(*version)}
+
+
+def stops_at_failed_halt(transcript: str) -> bool:
+    """This J-Link is known (measured) to end the script at a failed `h`."""
+    version = printed_version(transcript)
+    return version is not None and version[:2] == _STOPS_AT_FAILED_HALT
 
 
 def halt_proof(transcript: str, reads: int = 1) -> tuple[dict[str, Any], str | None]:

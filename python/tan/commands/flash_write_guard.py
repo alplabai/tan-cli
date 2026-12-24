@@ -20,7 +20,9 @@ from tan.core import flow_d_messages as messages
 from tan.core.dhcsr import HALT_LINES
 from tan.core.flash_boot_list import READ_FAILED
 from tan.core.flash_plan import FlashInputs, FlashPlan
-from tan.core.flow_d_halt import Verdict, halt_proof, ignores_failed_halt, judge, through_reads
+from tan.core.flow_d_halt import (
+    Verdict, halt_proof, ignores_failed_halt, judge, stops_at_failed_halt, through_reads,
+)
 from tan.core.flow_d_report import NOT_VERIFIED, SECTOR_BYTES, hex_addr, transcript_tail
 from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, savebin_line
 from tan.core.jlink_crash import status_text
@@ -229,9 +231,9 @@ def _only_the_halt_failed(outcome: Any, ctx: Any, block: dict[str, Any], needed:
 
 
 def _first_counts(outcome: Any, ctx: Any, block: dict[str, Any], needed: int) -> bool:
-    """After a good halt check, only the halt failed in this one. Not with a J-Link that writes after
-    a failed halt: with that one nothing but this check stops the write."""
-    return _only_the_halt_failed(outcome, ctx, block, needed) and not ignores_failed_halt(
+    """After a good halt check, only the halt failed in this one. Only with a J-Link that is known to
+    stop at a failed halt: with any other, nothing but this check stops the write."""
+    return _only_the_halt_failed(outcome, ctx, block, needed) and stops_at_failed_halt(
         f"{outcome.stdout}\n{outcome.stderr}")
 
 

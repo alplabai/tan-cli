@@ -1051,7 +1051,9 @@ lose a program (`tan/core/atoc_decision.py`).
   it between this read and the write. When now only the halt fails, three times, the flash goes on
   with the data of the first check, and `jlink.haltCheck.failedAgain` has `tries` and
   `transcriptPath`. The write session halts the core itself and compares that data before it writes.
-  J-Link V9.74 does not stop there after a failed halt, so with V9.74 tan writes nothing.
+  Only J-Link V10.16 is known to stop there after a failed halt, so with any other version tan
+  writes nothing. When the data read again is part of the list and is not the same as before, the
+  list is `unreadable`, and tan asks.
 - **No extra session in the second round.** When the old data had changed all the same, tan reads it
   again (`jlink.oldDataRetry`), and the sectors of the list with it. Only this read counts, and
   nothing of the first result stays. So tan asks when the list is not good there, when its package
