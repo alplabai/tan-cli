@@ -1127,8 +1127,10 @@ session with `connect` and nothing else (no halt, no read, no write), and J-Link
   usage.`, then `ap.apAddrSource` is `pinned`) and CPUID `0x411FD220`. These show that the output
   belongs to a core behind that port. They do not tell the HE from the HP.
 
-A session in which J-Link was started more than once, for example by a wrapper, proves no core: the
-banner can be from the start that failed. The halt check and the load session are judged by the same
+When a wrapper started J-Link more than once in one session, the last start is judged alone, provided
+that every earlier one provably ended before it reached the target, as in a crash while J-Link opens
+the probe. After any other earlier start the session proves no core: the banner can be from the start
+that failed. The halt check and the load session are judged by the same
 rules. After the load tan can only report it: the run fails with `flash.ram-core-unconfirmed`, or with
 `flash.ram-core-mismatch` for another CPUID, and `ram.loaded` is `true`.
 
@@ -1170,10 +1172,11 @@ Two fields in `data.entries[].ram` say whether the image reached the board:
   started but must not be trusted. `tan model run --device` keeps its `flash` block in both cases.
 
 `jlink.resetFailures` is also set when the run fails (tan-cli#1610). When J-Link falls back on
-its own to the reset pin (`Using fallback: Reset pin`) or to connect-under-reset, either of
-which resets the board, `jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
+its own to the reset pin (`Using fallback: Reset pin`), which may reset the board, or to
+connect-under-reset, which does,
+`jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
 and the `sessions` they happened in: `preflight`, `coreCheck`, `trailer`, `bootList`, `load`, `consoleRead`) and the
-`flash.ram-reset-fallback` warning reports them, on success and on failure. Linux restarted then too, and
+`flash.ram-reset-fallback` warning reports them, on success and on failure. A reset restarts Linux too, and
 the board needs no power cycle: run the command again if the run failed. In the load
 session any reset fails the run, because nothing in it may reset the target: either fallback,
 a `Reset: ` line, an implicit reset, `AIRCR.SYSRESETREQ`, `VECTRESET` or the halt/reset

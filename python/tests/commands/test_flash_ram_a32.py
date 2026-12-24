@@ -201,13 +201,15 @@ FAILED = "ram_run[m55_he]: Nothing was loaded: the session that reads the boot l
 RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board while it connected ({}) to "
          f"read the boot list, so tan no longer knows what the board runs. {js.BOARD_WAS_RESET} "
          "Run the command again.")
+MAY_RESET = RESET.format("reset pin x1").replace("J-Link reset", "J-Link may have reset").replace(
+    js.BOARD_WAS_RESET, js.BOARD_MAY_BE_RESET)
 
 
 @pytest.mark.parametrize("session", ["trailer", "bootList"])
 @pytest.mark.parametrize("ending,said", [
     (Spawned(f"S/N: {SERIAL.lstrip('0')}\nCould not find core in Coresight setup\n{DONE}", returncode=0),
      f"{FAILED}: J-Link found no core. Check the debug cable"),
-    (Spawned(f"{ATTACHED}Using fallback: Reset pin\n{DONE}", returncode=0), RESET.format("reset pin x1")),
+    (Spawned(f"{ATTACHED}Using fallback: Reset pin\n{DONE}", returncode=0), MAY_RESET),
     (Spawned(f"{ATTACHED}Attach to CPU failed. Executing connect under reset.\n{DONE}", returncode=0),
      RESET.format("connect under reset x1")),
     (Spawned(ATTACHED, returncode=139), f"{FAILED}. The J-Link program crashed (exit 139). Run the command "
@@ -438,3 +440,23 @@ def test_a_j_link_crash_does_not_blame_the_a32(tmp_path, monkeypatch):
     board.tricks["load"] = Spawned(stdout=_connect_banner(), returncode=139)
     rc, entry, _i, _l, _d = run(tmp_path)
     assert rc == 1 and "crashed" in entry["message"] and "A32" not in entry["message"]
+
+
+@pytest.mark.parametrize("line,said", [
+    ("Attach to CPU failed. Executing connect under reset.\n",
+     " J-Link reset the board in the core check, so Linux may just be starting."),
+    ("Using fallback: Reset pin\n",
+     " J-Link may have reset the board in the core check, so Linux may just be starting."),
+    ("", ""),
+])
+def test_after_a_reset_in_the_core_check_linux_may_just_be_starting(
+        tmp_path, monkeypatch, line, said):
+    setup(tmp_path, monkeypatch)
+    board = Board(monkeypatch, bytes(len(GOOD)))
+    pin = "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000"
+    board.tricks["check"] = Spawned(
+        f"{honour_pin(pin, ATTACHED)}{line}{DONE}", returncode=0)
+    rc, _e, issues, _l, _d = run(tmp_path)
+    assert rc == 0 and warning(issues) == WARNED.format(
+        OUTSIDE, "the boot list of the board reads as empty, and a failed read can look the same"
+    ) + said

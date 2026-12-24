@@ -509,6 +509,9 @@ def _unproven_write(result: SessionResult) -> str:
 
 #: J-Link's connect under reset, measured on the E1M-AEN803: it restarts the whole chip.
 BOARD_WAS_RESET = "The board was reset, so Linux restarted too. The board needs no power cycle."
+#: For the reset pin fallback alone.
+BOARD_MAY_BE_RESET = ("The board may have been reset, and Linux with it. The board needs no power "
+                      "cycle.")
 
 
 #: Beside a session that succeeded: the user must not repeat it.

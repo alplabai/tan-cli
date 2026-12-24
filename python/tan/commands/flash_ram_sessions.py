@@ -25,6 +25,7 @@ from tan.core.jlink_crash import (
     crash_refusal,
     crash_stage,
     last_attempt_crashed,
+    last_start,
     touched_no_target,
 )
 from tan.core.jlink_output import (
@@ -87,6 +88,12 @@ def unproven_core(facts: JlinkFacts) -> str | None:
     return "J-Link attached to the M55-HP core" if ap_verdict(facts.attached) == "hp" else None
 
 
+def judged(out: Any) -> Any:
+    """`out` with only the part of J-Link's own output that proves something (`last_start`). The
+    core check, the halt check and the load session are all judged on it."""
+    return replace(out, stdout=last_start(out.stdout, out.stderr))
+
+
 def _never_at_the_target(out: Any) -> bool:
     """It is proven that nothing reached the target. By the rule of `js.classify` the output is no
     proof when tan ended J-Link while the probe was in use: J-Link can go on until the stop."""
@@ -106,7 +113,7 @@ def _may_stay_halted(out: Any) -> bool:
     first one did."""
     if _never_at_the_target(out):
         return False
-    facts = read(out.text)
+    facts = read(judged(out).text)
     return not facts.completed or facts.starts > 1 or "halt" in commands(out.text)[:-1]
 
 
@@ -328,11 +335,12 @@ class RamSessions:
     def unproven(self, res: js.SessionResult) -> str | None:
         """Why the halt check or the load session does not prove the core, or `None`: by the same
         rule as the core check, on J-Link's own output (a wrapper can print an old log to stderr).
-        `--assume-he` covers here what it covered there, but not a second start of J-Link."""
+        `--assume-he` covers here what it covered there, but not a second start of J-Link, unless
+        the first one never reached the target (`judged`)."""
         why = unproven_core(res.facts)
         if why is not None or not res.outputs:
             return why
-        out = res.outputs[-1].stdout
+        out = judged(res.outputs[-1]).stdout
         verdict, evidence = core_check(out, self.pinned)
         if self.assumed and verdict != "conflict" and read(out).starts == 1:
             return None
@@ -406,6 +414,7 @@ class RamSessions:
         return res
 
     def _halt_problem(self, out: Any) -> str | None:
+        out = judged(out)
         facts = read(out.text)
         return (self._read_problem(facts) or halt_problem(facts.text)
                 or keep_halted_problem(out.stdout))
@@ -450,7 +459,8 @@ class RamSessions:
         """Load and start the image. Never cut short, and run again only after a crash proven
         to have ended before the target. The output must name the probe and the SW-DP ID."""
         res = self._run("load", jr.Job(
-            Kind.RAM_LOAD, "ram-load", script, self.options, check_output=problem,
+            Kind.RAM_LOAD, "ram-load", script, self.options,
+            check_output=lambda out: problem(judged(out)),
             expected_dpidr=self.expected, timeout_s=timeout_s, identify=lambda: self._board_ok))
         if res.script is not None:  # the runner may have put the probe's serial in front
             self.report["plan"]["jlinkScript"] = res.script.splitlines()
@@ -567,7 +577,7 @@ def check_summary(
         text = out.text
         bad = None if out.success else _own_words(out)
         bad = bad or check_session(text, loadbin=False)
-        verdict, evidence = ("unreadable", {}) if bad else core_check(out.stdout, pinned)
+        verdict, evidence = ("unreadable", {}) if bad else core_check(judged(out).stdout, pinned)
         rows.append((verdict, evidence, bad, text))
         attempts.append({"attempt": n, "rc": out.returncode, "verdict": verdict,
                          "apAddr": (attached_core(text) or {}).get("apAddr"), "sessionError": bad,

@@ -66,6 +66,7 @@ from tan.commands.flash_ram_sessions import (
     RamSessions,
     Refusal,
     check_summary,
+    judged,
     probe_wording,
     retried_warning,
     retry_note,
@@ -96,6 +97,7 @@ from tan.core.ram_run import (
 )
 from tan.core.ram_shared_memory import SharedMemory, with_cause
 from tan.core.ram_start import CORE_WORDS, read_start
+from tan.core.jlink_output import read
 from tan.core.ram_load_check import (
     cache_state,
     describe_fallbacks,
@@ -103,6 +105,7 @@ from tan.core.ram_load_check import (
     load_problem,
     loadbin_sent,
     reset_fallbacks,
+    reset_words,
     split_load_failure,
     takeover_problem,
     target_state,
@@ -226,7 +229,8 @@ def _load_failure(res: js.SessionResult, image: Any) -> str:
     message = "the load session failed: " + " | ".join([*explaining, *tail])
     resets = describe_fallbacks(reset_fallbacks(out.text))
     if resets:
-        message += f"; the target was reset by J-Link's fallback ({resets})"
+        did = "was" if "under reset" in resets else "may have been"
+        message += f"; the target {did} reset by J-Link's fallback ({resets})"
     state = target_state(out.stdout, image)
     message = f"{message}; {state}" if state else message
     # For an unreachable core J-Link's own lines above say more than the common sentence.
@@ -300,9 +304,9 @@ def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     resets = describe_fallbacks(fallbacks)
     if resets:
         message = (
-            f"{entry.id}: J-Link reset the board on its own during --ram: {resets} (session: "
-            f"{', '.join(fallbacks['sessions'])}). {js.BOARD_WAS_RESET} Run the command again if "
-            "this run failed."
+            f"{entry.id}: J-Link {reset_words(fallbacks)[0]} the board on its own during --ram: "
+            f"{resets} (session: {', '.join(fallbacks['sessions'])}). {reset_words(fallbacks)[1]} "
+            "Run the command again if this run failed."
         )
         lines.append(message)
         issues.append(Issue("flash.ram-reset-fallback", "warning", message))
@@ -533,19 +537,17 @@ def _run_ram_entry(
                 sessions, load, image, _load_limit_s(watches, watch_ms, hold_ms), shared)
             spawn_ms = int(round((time.monotonic() - started) * 1000))
         words = flash_ram_halt.let_run(sessions, refusal) if refusal is not None else ""
-    if refusal is not None:
-        return fail(words, refusal.code, probe_refusal=refusal.probe)
-
-    # tan-cli#1436: the watch samples
-    watch_note = None
-    if watches:
+    missed = None
+    if watches and report["ram"].get("loaded"):  # tan-cli#1436; also when the core is not proven
         report["watch"] = ram_watch.parse_samples(ram_watch.after_go(transcript), watches, watch_ms)
         report["ram"]["watch"]["spawnMs"] = spawn_ms
-        watch_note = _watch_note(entry_id, report["watch"])
+        missed = _watch_note(entry_id, report["watch"])
+    if refusal is not None:
+        return fail(words, refusal.code, probe_refusal=refusal.probe, ram_watch_incomplete=missed)
 
     trouble = report["ram"]["coreCheck"]["resetFailures"]
     notes = {"preflight_unarmed": unarmed, "reset_unconfirmed": bool(trouble), "trcena_note": True,
-             "trcena_hold": hold, "ram_watch_incomplete": watch_note, **warn_missing}
+             "trcena_hold": hold, "ram_watch_incomplete": missed, **warn_missing}
     if (stopped := _stopped(sessions, console)) is not None:
         return fail(with_cause(shared, stopped), **notes)
     message = f"{METHOD}[{entry_id}]: loaded {size_at}, {start}; {after_start(report)}"
@@ -618,42 +620,44 @@ def _core_refusal(sessions: RamSessions, assume_he: bool) -> Refusal | None:
     failed = not res.ok or bad is not None
     if verdict == "he" and not failed:
         return None
-    again = res.facts.starts > 1
+    again = bool(res.outputs) and read(judged(res.outputs[-1]).stdout).starts > 1
     unknown = verdict in OVERRIDABLE_VERDICTS and not (
         failed or res.facts.core_error or not res.stopped or again)
     if assume_he and unknown:
         report["ram"]["coreCheck"]["assumed"] = sessions.assumed = True
         return None
     why = res.message() or bad or res.problem or evidence.get("problem")
-    return Refusal(_unconfirmed(res, verdict, why, note, unknown, "problem" in evidence),
+    named = again if "problem" in evidence else None
+    return Refusal(_unconfirmed(res, verdict, why, note, unknown, named),
                    CODE_CORE_UNCONFIRMED)
 
 
 def _unconfirmed(
-    res: js.SessionResult, verdict: str, bad: str | None, note: str, overridable: bool, named: bool
+    res: js.SessionResult, verdict: str, bad: str | None, note: str, overridable: bool,
+    again: bool | None,
 ) -> str:
+    """`again`: J-Link named a core, and it was started more than once; `None`: it named none."""
     still_runs = not res.stopped and "End the J-Link process" not in (bad or "")
     return (
-        f"cannot confirm the attached core is the M55-HE ({verdict}"
+        f"Refusing to load. tan cannot confirm that the attached core is the M55-HE ({verdict}"
         + (f": {bad}" if bad else "")
-        + "): "
+        + ")."
         + (
-            "another core answers than the M55-HE, which is not overridable. Check the board and "
-            "the part in the project. "
+            " Another core answers than the M55-HE, which is not overridable. Check the board and "
+            "the part in the project."
             if verdict == "conflict"
-            else "the check session failed, so what it named is no proof. "
+            else " The check session failed, so what it named is no proof."
             if verdict == "he"
-            else "Run the command again. "
-            if named and res.facts.starts > 1
-            else "J-Link found a core, but tan cannot read which one. Another J-Link version can "
-            "help. "
-            if named
-            else "J-Link named no Core-found access port tan can place "
-            "(HE 0x00300000), or the check session could not be read. "
+            else " Run the command again."
+            if again
+            else " J-Link found a core, but tan cannot read which one. Another J-Link version can "
+            "help."
+            if again is not None
+            else " J-Link named no Core-found access port tan can place "
+            "(HE 0x00300000), or the check session could not be read."
             if ap_verdict(res.facts.attached) != "he"
             else ""
         )
-        + "Refusing to load."
         + note
         + (
             " --assume-he overrides this at your own risk (the bench has seen the "
@@ -699,7 +703,7 @@ def _unproven_load(sessions: RamSessions, res: js.SessionResult) -> Refusal | No
     why = sessions.unproven(res)
     if why is None:
         return None
-    conflict = core_check(res.outputs[-1].stdout, sessions.pinned)[0] == "conflict"
+    conflict = core_check(judged(res.outputs[-1]).stdout, sessions.pinned)[0] == "conflict"
     return Refusal(
         "the image was loaded and started, but the output of the load session does not prove that "
         f"this was the M55-HE: {why}. Run `tan reset`, then run the command again."

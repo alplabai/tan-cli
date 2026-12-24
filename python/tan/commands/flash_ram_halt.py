@@ -24,7 +24,7 @@ from tan.commands.jlink_process import _Signals
 from tan.core import dhcsr
 from tan.core import jlink_session as js
 from tan.core.flow_d_sectors import halt_failed
-from tan.core.ram_load_check import PREVIOUS_HALTED, reset_fallbacks
+from tan.core.ram_load_check import PREVIOUS_HALTED, reset_fallbacks, reset_words
 from tan.core.ram_run import CODE_FAILED
 
 #: Added to a refusal when tan could not show that the core runs again.
@@ -77,8 +77,9 @@ def halt_core(sessions: RamSessions) -> Refusal | None:
 
 def _unusable(sessions: RamSessions, res: js.SessionResult) -> Refusal:
     if _reset(res):
-        return Refusal("nothing was loaded, because J-Link reset the board while it connected to "
-                       f"halt the core. {js.BOARD_WAS_RESET} Run the command again.", CODE_FAILED)
+        did, told = reset_words(reset_fallbacks("\n".join(out.text for out in res.outputs)))
+        return Refusal(f"nothing was loaded, because J-Link {did} the board while it connected to "
+                       f"halt the core. {told} Run the command again.", CODE_FAILED)
     said = res.message()
     if said is not None:
         return Refusal("nothing was loaded, because the session that halts the core failed. "
