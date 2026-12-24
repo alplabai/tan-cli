@@ -470,10 +470,11 @@ def exit_text(returncode: int | None) -> str:
 def _tries(result: SessionResult) -> str:
     """` on each of 2 tries` only when they all ended the same way."""
     last = result.attempts[-1] if result.attempts else None
-    if last is None or last.attempt < 2:
+    # Counted, because `attempt` goes on when the caller repeats a session (`Job.first_try`).
+    ends = [_how(a) for a in result.attempts if last is not None and a.session == last.session]
+    if len(ends) < 2:
         return ""
-    ends = {_how(a) for a in result.attempts if a.session == last.session}
-    return f" {'on each' if len(ends) == 1 else 'in the last'} of {last.attempt} tries"
+    return f" {'on each' if len(set(ends)) == 1 else 'in the last'} of {len(ends)} tries"
 
 
 def _after_change(result: SessionResult) -> str | None:

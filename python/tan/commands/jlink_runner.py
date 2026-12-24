@@ -148,6 +148,8 @@ class Job:
     read_back: Callable[[], bool] | None = None
     #: `False`: one try, also where the kind allows more
     repeat: bool = True
+    #: the number of the first try in `data.connection`, when the caller repeats the session
+    first_try: int = 1
 
     @property
     def limit_s(self) -> float:
@@ -258,7 +260,8 @@ class JlinkRunner:
             if job.prepare is not None:
                 job.prepare()
             # Every try has its own label: two probe checks with one name look like a repeated one.
-            again = {1: "", 2: " (retry)"}.get(tries, f" (retry {tries - 1})")
+            number = job.first_try + tries - 1
+            again = {1: "", 2: " (retry)"}.get(number, f" (retry {number - 1})")
             label = f"{job.label}{again}"
             stop = self._verify(label)
             if stop is not None and stop.late and result is not None:
@@ -295,7 +298,7 @@ class JlinkRunner:
             outcome, words = self._where_is_it(outcome)
         if job.kind not in js.NEVER_CUT:  # there the state of the board matters more
             words = words or self._stopped_early(outcome, out)
-        self._row(job.label, job.kind, n, outcome, out)
+        self._row(job.label, job.kind, job.first_try + n - 1, outcome, out)
         tally.outcomes.append(outcome)
         if out.started:
             tally.seen.append(facts)

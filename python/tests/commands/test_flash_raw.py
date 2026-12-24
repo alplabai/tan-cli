@@ -944,3 +944,68 @@ def test_a_relative_blob_path_is_the_file_hashed_and_the_file_written(
     assert len(loads) == 4 and all(os.path.isabs(path) for path in loads)
     assert [(w["path"], w["sha256"]) for w in data["entries"][0]["raw"]["writes"]] == [
         (str(bench / name), _sha(b)) for name, b in zip(("a.bin", "b.bin"), blobs)]
+
+
+def _ram_only(tmp_path, monkeypatch, debug, args="{expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}"):
+    """A project linked for RAM: its manifest names no MRAM device, the SDK metadata does."""
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    _soc(tmp_path, monkeypatch, [{"order_code": "ORDER", "mram_mb": 5.5, "debug": debug}])
+    (tmp_path / "build" / "system-manifest.yaml").write_text(
+        "schema_version: 1\nhw_info: {sku: S}\nslices:\n"
+        "- {core_id: m55_he, os: zephyr, output_artefact: a.bin, status: ok,\n"
+        f"   flash_method: ram_run_only, flash_args: {args}}}\n"
+        "- {core_id: m55_hp, os: zephyr, output_artefact: b.bin, status: ok,\n"
+        "   flash_method: alif_mram_jlink, flash_args: {jlink_flash_device: OTHER}}\n"
+        "helper_mcus: []\nboot_order: []\n",
+        encoding="utf-8", newline="",
+    )
+    return paths
+
+
+def test_a_raw_write_works_with_a_project_linked_for_ram(tmp_path, monkeypatch):
+    """tan-cli#1719: --raw uses the board data of the project, never its image."""
+    paths = _ram_only(tmp_path, monkeypatch, {"jlink_flash_device": "PART"})
+    jl = FakeJlink(monkeypatch)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), dry_run=True)
+    assert rc == 0 and jl.scripts == []
+    assert not {c for c in _codes(issues) if c.startswith(("flash.ram", "flash.raw"))}
+    script = data["entries"][0]["plan"]["jlinkScript"]
+    assert "device PART" in script and not any("a.bin" in line for line in script)
+
+
+@pytest.mark.parametrize("debug, args", [
+    ({}, "{}"),
+    ({"jlink_flash_device": None}, "{}"),
+    ({"jlink_flash_device": "PART"}, "{jlink_flash_device: null}"),
+])
+def test_a_ram_only_project_without_an_mram_device_is_refused(tmp_path, monkeypatch, debug, args):
+    paths = _ram_only(tmp_path, monkeypatch, debug, args)
+    jl = FakeJlink(monkeypatch)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    assert rc == 1 and _codes(issues) == ["flash.raw-invalid"] and jl.scripts == []
+    assert "jlink_flash_device" in data["entries"][0]["message"]
+
+
+def test_a_raw_write_with_two_slices_still_asks_for_the_core(tmp_path, monkeypatch):
+    paths = _ram_only(tmp_path, monkeypatch, {"jlink_flash_device": "PART"})
+    rc, _d, issues, _l, _s = flash_cmd._run(
+        app_path=".", build_root_arg=None, sdk_root_arg=str(tmp_path / "sdk"), board_yaml=None,
+        core=None, helper=None, dry_run=True, skip_missing_tools=False, capture=True,
+        cwd=str(tmp_path), raw=tuple(_specs(paths)),
+    )
+    assert rc == 1 and _codes(issues) == ["flash.raw-invalid"] and "--core" in issues[0].message
+
+
+@pytest.mark.parametrize("chip, written", [("0x4C013477", True), ("0x0BE12477", False)])
+def test_a_raw_write_with_a_ram_only_project_checks_the_chip_first(
+    tmp_path, monkeypatch, chip, written,
+):
+    paths = _ram_only(tmp_path, monkeypatch, {"jlink_flash_device": "PART"})
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", _real_preflight)
+    jl = FakeJlink(monkeypatch, halt_out=f"Found SW-DP with ID {chip}\n" + HALTED + DONE,
+                   write_out=f"Found SW-DP with ID {chip}\n" + HALTED + LOADED + DONE)
+    jl.blobs = [p.read_bytes() for p in paths]
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    assert data["entries"][0]["jlink"]["idCheck"]["dpidr"] == chip
+    assert any("loadbin" in s for s in jl.scripts) is written
+    assert (rc == 0) is written, issues

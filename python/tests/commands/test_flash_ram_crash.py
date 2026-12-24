@@ -53,7 +53,7 @@ def test_a_program_in_a_fault_fails_the_run(tmp_path, monkeypatch):
     assert "flash.ram-debugger-detach-clears-trcena" in _codes(issues)
     assert data["connection"]["cause"] is None  # J-Link did its work
     # No further J-Link session.
-    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "load", "read"]
+    assert [jl.kind(s) for s in jl.scripts] == ["preflight", "check", "halt", "load", "read"]
 
 
 @pytest.mark.parametrize("console", [b"", b"hello\r\n", b"RESULT PASS\r\n", b"RESULT FAIL: 1\r\n"])

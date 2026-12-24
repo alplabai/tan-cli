@@ -92,6 +92,12 @@ python3 -m pip install ./python
 tan --version
 ```
 
+Two development builds can have the same version. When you work on tan, install it
+with `python3 -m pip install -e ./python`: `tan doctor` and
+`tan --version --format json` then also show the commit. Name it in a bug report,
+and say if you changed files, because tan does not check that. An install from a
+`git+https` address shows its commit too; a copy made by the command above does not.
+
 For serial monitoring, install the optional dependency from the checkout:
 
 ```sh

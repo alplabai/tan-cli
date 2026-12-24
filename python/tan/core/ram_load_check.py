@@ -7,11 +7,13 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from tan.core import ram_cache
+from tan.core import dhcsr, ram_cache
 from tan.core.flow_d_report import SKIPPED_RESET
 from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
-from tan.core.jlink_output import commands
+from tan.core.jlink_output import commands, exec_error
 from tan.core.ram_run import (
+    DHCSR_LINE,
+    KEEP_HALTED,
     WRITE_FAILED,
     XPSR_LINE,
     RamImage,
@@ -49,6 +51,8 @@ _RESET_SIGNS = (
     "performing implicit reset", "aircr.sysresetreq", "vectreset", "s_reset_st never gets set",
 )
 _GO_ECHO = re.compile(r"^J-Link>go\s*$", re.MULTILINE)
+#: `target_state` says it together with the advice to run `tan reset`.
+PREVIOUS_HALTED = "the previous firmware was halted"
 
 
 def reset_fallbacks(transcript: str) -> dict[str, int]:
@@ -122,6 +126,27 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
     return ram_cache.problem(ram_cache.readings(answers), missing_is_problem=missing_is_problem)
 
 
+def halt_problem(transcript: str) -> str | None:
+    """Why DHCSR, read right after the `halt` of a load or halt session, does not prove that the
+    core is halted, or `None`. It comes before the first write (tan-cli#1743)."""
+    answers = _answers(transcript)
+    at = next((i for i, (command, _) in enumerate(answers) if command == "halt"), len(answers))
+    command, lines = answers[at + 1] if at + 1 < len(answers) else ("", [])
+    words = dhcsr.samples("\n".join(lines)) if command == DHCSR_LINE else []
+    value = words[0] if words else None
+    return None if dhcsr.proves_halt(value) else (
+        f"the core was not proven halted after `halt` ({dhcsr.describe(value)})")
+
+
+def keep_halted_problem(transcript: str) -> str | None:
+    """Why the core may run again when the halt session ends, or `None`: J-Link refused the
+    setting. V10.16 answers `OK (returned: 1)` and V9.74 nothing, and both keep the core halted
+    (recorded: `fixtures/jlink_transcripts/*/halt-check.txt`). `transcript` is J-Link's own output.
+    DHCSR proves the halt, here and again in the load session (tan-cli#1743)."""
+    error = exec_error(transcript, KEEP_HALTED)
+    return None if error is None else f"J-Link answered `{error}` to `{KEEP_HALTED}`"
+
+
 def exception_problem(transcript: str, *, unread_is_problem: bool = True) -> str | None:
     """Why the halted core cannot take a new image: an exception was active (IPSR not 0)
     before `loadbin`, or, with `unread_is_problem`, no IPSR was printed."""
@@ -176,7 +201,7 @@ def target_state(transcript: str, image: RamImage) -> str:
         return "`go` was sent, so the core may be running in an untrusted state"
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
     changed = (  # "may": the first write can itself be the one J-Link rejected
-        "; the previous firmware was halted and its registers may have been changed, `tan reset` "
+        f"; {PREVIOUS_HALTED} and its registers may have been changed, `tan reset` "
         "restores the board" if f"J-Link>{takeover_lines(image)[0]}" in transcript else ""
     )
     if "Script processing completed." not in transcript:
@@ -199,7 +224,7 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
     everything = f"{transcript}\n{stderr}"
     problem = (
         check_session(everything, loadbin=False) or start_problem(transcript)
-        or takeover_problem(transcript, image) or unchecked(transcript)
+        or halt_problem(transcript) or takeover_problem(transcript, image) or unchecked(transcript)
     )
     if problem:
         return problem

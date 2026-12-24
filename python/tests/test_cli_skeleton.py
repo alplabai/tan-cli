@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import json, os, subprocess, sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.main import get_command
@@ -51,6 +52,22 @@ def test_version_under_format_json_is_an_envelope_not_a_bare_line():
         env = json.loads(p.stdout)
         assert env["command"] == "cli" and env["issues"] == []
         assert env["data"]["message"].startswith("tan ")
+
+
+@pytest.mark.parametrize("version, shown", [("0.9.0-rc5.dev0", True), ("0.9.0", False)])
+def test_only_a_development_build_adds_its_commit(monkeypatch, capsys, version, shown):
+    """tan-cli#1735."""
+    from tan import cli
+    from tan.core import doctor_stale
+
+    monkeypatch.setattr(cli, "TAN_VERSION", version)
+    monkeypatch.setattr(doctor_stale, "development_commit", lambda _v: "a" * 40)
+    monkeypatch.setattr(sys, "argv", ["tan", "--version", "--format", "json"])
+    with pytest.raises(cli.typer.Exit):
+        cli._version_callback(SimpleNamespace(resilient_parsing=False), True)
+    extra = {"commit": "a" * 40} if shown else {}
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data == {"message": f"tan {version}", **extra}
 
 
 def test_version_does_not_execute_a_following_subcommand(tmp_path):

@@ -10,17 +10,16 @@ import os
 from typing import Any
 
 from tan.commands.boot_list_reader import NotRead, read_boot_list, som_preset
-from tan.commands.flash_ram_sessions import RamSessions, Refusal, transcript_note
+from tan.commands.flash_ram_sessions import RamSessions, Refusal, transcript_note, unproven_core
 from tan.core import jlink_session as js
 from tan.core import ram_shared_memory as sm
 from tan.core.atoc_region import AtocRegion, AtocRegionError
 from tan.core.atoc_table import UNREADABLE, AtocTable
 from tan.core.boot_list_read import board_region
 from tan.core.boot_list_report import CHECK_AND_REPEAT
-from tan.core.jlink_output import JlinkFacts, session_problem
 from tan.core.ram_load_check import describe_fallbacks, reset_fallbacks
 from tan.core.ram_run import (
-    CODE_CORE_UNCONFIRMED, Apertures, RamImage, ap_verdict, parse_elf,
+    CODE_CORE_UNCONFIRMED, Apertures, RamImage, parse_elf,
 )
 from tan.envelope import Issue
 
@@ -71,17 +70,6 @@ class _Stopped(Exception):
     def __init__(self, refusal: Refusal) -> None:
         super().__init__(refusal.text)
         self.refusal = refusal
-
-
-def unproven_core(facts: JlinkFacts) -> str | None:
-    """Why the output does not prove that J-Link was attached to the right core to the end, or
-    `None`. An exit status of 0 proves nothing: J-Link also gives it without a probe or a core."""
-    problem = session_problem(facts)
-    if problem is not None:
-        return problem
-    if facts.core_error or facts.attached is None:
-        return "J-Link found no core"
-    return "J-Link attached to the M55-HP core" if ap_verdict(facts.attached) == "hp" else None
 
 
 def _session_refusal(sessions: RamSessions, label: str, res: js.SessionResult) -> Refusal | None:
