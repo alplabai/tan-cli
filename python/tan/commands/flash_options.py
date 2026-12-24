@@ -144,7 +144,8 @@ class OldDataAnswer:
         try:
             line = read_line(WAIT_S)
         except KeyboardInterrupt:
-            print(file=sys.stderr)  # the terminal has put `^C` on this line
+            with contextlib.suppress(OSError, ValueError):  # the terminal can be gone
+                print(file=sys.stderr)  # it has put `^C` on this line
             raise
         if line is None:  # that read still waits, so there can be no second one
             self.may_ask = self.terminal = False

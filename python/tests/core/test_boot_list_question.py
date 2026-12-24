@@ -89,3 +89,9 @@ def test_why_no_other_entry_started(why, said):
     assert not_started("m55_he", "m55_hp", why) == (
         f"m55_he: not started, nothing was written for it, because {said} First do what the message "
         "for m55_hp says.")
+
+
+def test_after_the_write_the_sentence_speaks_of_the_past():
+    assert words.since(_lost("x", overwritten=("x",))) == (
+        "Since this flash the board no longer starts x, and it must be flashed again, because this "
+        "flash overwrote it.")

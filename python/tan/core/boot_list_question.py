@@ -102,7 +102,8 @@ def refusal(
 
 def since(what: str) -> str:
     """`what` after the write."""
-    return what.replace("After this flash", "Since this flash", 1)
+    return what.replace("After this flash", "Since this flash", 1).replace(
+        "because this flash overwrites", "because this flash overwrote")
 
 
 NOT_YES = f"the answer was not {YES}"
