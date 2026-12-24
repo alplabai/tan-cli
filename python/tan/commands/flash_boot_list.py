@@ -55,8 +55,6 @@ Sectors = dict[int, bytes]
 Image = tuple[str, int, bytes]
 _SPEED = re.compile(r"^speed (\d+)$", re.M)
 _MAP = "app-package-map.txt"
-#: For `flash.confirm-required` of a Flow D entry: scripts must not rely on the preview.
-LATER_NOTE = " A later version of tan writes without `--confirm`; use `--dry-run` for a preview."
 
 
 def _refuse_another_chip(outcome: Any, block: dict[str, Any], ctx: Any, entry_id: str) -> None:

@@ -4226,7 +4226,7 @@ boot_order: []
     entry = data["entries"][0]
     assert entry["status"] == "planned"
     assert "signed" in entry["message"] and "0x8057ea50" in entry["message"]
-    assert "flash_args.confirm is false" in entry["message"]
+    assert "the project has no flash_args.expect_dpidr" in entry["message"]
     assert any(i.code == "flash.confirm-required" for i in issues)
     assert any(i.code == "flash.nothing-flashed" for i in issues)
     block = entry["setools"]

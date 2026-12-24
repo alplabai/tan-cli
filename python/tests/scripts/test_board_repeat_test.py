@@ -237,6 +237,7 @@ def test_the_full_release_test_passes(tmp_path, monkeypatch, capsys):
     tan = _bench(tmp_path)
     code, record, text = _run(tan, "--write-flash", "--confirm")
     assert code == 0, record["reasons"]
+    assert ["--ram" in c for c in _calls(tan, "--confirm")] == [True] * 4  # no flash (tan-cli#1712)
     assert "## Board repeat test: PASS\n" in text
     assert [r["stage"] for r in record["runs"]] == [
         "before", *["connections"] * 3, "ram-warm-up", *["ram"] * 3, "warm-up", *["flash"] * 3, "after"]

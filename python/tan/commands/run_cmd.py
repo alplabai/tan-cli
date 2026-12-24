@@ -337,15 +337,11 @@ def _run(
         skip_missing_tools=False,
         capture=json_mode,
         cwd=build_root,
-        # tan-cli#809: `run` had no way to arm the flash confirm gate, so a
-        # hardware target (e.g. E1M-AEN801's Flow D) always landed every
-        # slice as `planned` and exited 1 with `flash.nothing-flashed` --
-        # whose own remedy names `--confirm`, a flag `run` rejected. The gate
-        # itself stays deliberate (see flash_plan.py); this only gives `run`
-        # the same opt-in `tan flash --confirm` already has.
+        # tan-cli#809: the remedy of `flash.nothing-flashed` names `--confirm`, so `run` has it
+        # too. Flow D writes without it (tan-cli#1712).
         confirm_flag=confirm,
         # tan-cli#1252: forwarded for a sharper reason than `--confirm` above.
-        # `dry_run=False` is HARDCODED on this call, so `run --flash --confirm`
+        # `dry_run=False` is HARDCODED on this call, so `run --flash`
         # on an AEN Flow D slice can never take a preview path -- it goes
         # straight to the whole-ATOC guard. Without this line that command
         # would hit a refusal naming a flag `run` does not accept.
@@ -405,10 +401,9 @@ def run(
         "--flash",
         help="Program the board after building (hardware targets only). Required "
         "opt-in: without it, `run` on a hardware project builds and reports but "
-        "never flashes. Arming the write also needs --confirm (or "
-        "ALP_FLASH_FORCE=1, or flash_args.confirm: true in the manifest); "
-        "without it every slice comes back `planned` and the run exits "
-        "non-zero. Before an Alif Flow D write (alif_mram_jlink) that can stop another "
+        "never flashes. An Alif Flow D slice (alif_mram_jlink) is then written without another "
+        "option; the dry-run option of `tan flash` shows a preview. Some other methods also need "
+        "--confirm. Before a Flow D write that can stop another "
         "program on the board from starting, tan asks; a run that cannot ask comes back "
         "`failed` unless you add --atoc-unqueryable (tan-cli#1712). "
         "Ignored for a native_sim/host target, which always runs "
@@ -424,14 +419,13 @@ def run(
     confirm: bool = typer.Option(
         False,
         "--confirm",
-        help="With --flash, arm the confirm gate and actually write the device. "
-        "Without it (and without ALP_FLASH_FORCE=1 or flash_args.confirm: true "
-        "in the manifest) a hardware target is only previewed -- every slice "
-        "comes back `planned`, nothing reaches the device, and the run exits "
-        "non-zero (tan-cli#809). On an Alif Flow D slice (alif_mram_jlink) this "
-        "arms the write but does not acknowledge that other programs may no longer "
-        "start: without a yes such a slice comes back `failed`, see "
-        "--atoc-unqueryable (tan-cli#1712). Ignored without --flash.",
+        help="With --flash, needed to write with the methods yocto_wic, xspi_flashwriter and "
+        "linux_mtd. Without it (and without ALP_FLASH_FORCE=1) such a slice comes back `planned`, "
+        "is not written, and the run exits non-zero (tan-cli#809). An Alif Flow D slice "
+        "(alif_mram_jlink) does not need it (tan-cli#1712), except when the project has no "
+        "flash_args.expect_dpidr to check the chip with. It does not acknowledge that other "
+        "programs may no longer start: without a yes such a slice comes back `failed`, see "
+        "--atoc-unqueryable. Ignored without --flash.",
     ),
     atoc_unqueryable: bool = typer.Option(
         False,
@@ -449,8 +443,8 @@ def run(
         "such a slice always needs it. Use the flag here rather than "
         "flash_args.atoc_unqueryable: true -- that manifest spelling works for `tan flash`, which reads the manifest as "
         "it stands, but every `run --flash` regenerates build/system-manifest.yaml "
-        "first and a hand-added key does not survive it. Arming the write itself still "
-        "needs --confirm (tan-cli#1252, #1712).",
+        "first and a hand-added key does not survive it "
+        "(tan-cli#1252, #1712).",
     ),
     replace_atoc: bool = typer.Option(
         False,
