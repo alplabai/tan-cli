@@ -3,13 +3,16 @@
 and `--compare`. The simulated bench is that of `test_board_boot_list_test.py`."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tests.scripts.test_board_boot_list_test import (  # noqa: F401 -- fixtures
-    AREA, AREA_END, BY_PROBE, HE_AT, HP_AT, REGION, SECTOR, SPOT, START, _area, _compare,
+    AREA, AREA_END, BY_PROBE, END, HE_AT, HP_AT, SECTOR, SPOT, START, _area, _compare,
     _no_visible_jlinks, _own_flash_backup_store, _real, _written, _write_session_of_a_test_double,
     bench, ble, blj, blt, brt, pytestmark)
 
+LIST_AT = END - SECTOR  # the only sector of the list that these small packages reach
 OPEN = "an earlier run on this probe is not closed by a good --compare"
 
 
@@ -47,10 +50,13 @@ def test_the_way_back_is_fixed_and_written_completely(bench, monkeypatch, wrong_
     code, record, _text = bench.run(*_real(bench, "B2"))
     assert code == 4 and bench.holds() == bench.content and bench.hp_crashes == 0
     back = [r for r in record["runs"] if r["stage"].startswith("way back")]
-    assert [r["stage"] for r in back] == ["way back, m55_hp off", "way back"]
-    assert planned == [[[HE_AT, HP_AT, REGION.atoc_start]]] or planned == [
-        [[HP_AT], [HE_AT, REGION.atoc_start]]]
-    assert ["--no-reset" in c for c in bench.commands if c[0] == "flash"][-2:] == [False, True]
+    assert [r["stage"] for r in back] == ["way back, m55_hp off", "way back", "way back"]
+    assert planned == [[[HP_AT], [HE_AT, LIST_AT]]]
+    assert ["--no-reset" in c for c in bench.commands if c[0] == "flash"][-3:] == [
+        False, True, True]
+    order = [int(at, 16) for at in re.findall(r"loadbin .* 0x(\w+),", "".join(
+        bench.link.scripts))][-5:]
+    assert order[2:] == [HP_AT, HE_AT, LIST_AT] and set(order[:2]) == {HE_AT, LIST_AT}
 
 
 def test_nothing_is_left_out_when_the_board_is_equal_already(bench, monkeypatch):
@@ -140,7 +146,7 @@ def test_the_next_run_waits_for_a_good_compare(bench, capsys):
     bench.run(*_area("B4"))
     brt.FlashRecord().release()  # the older guard of a flash that may still run
     bench.fault = lambda *_a: None
-    for name, given in (("b", ()), ("c", BY_PROBE)):  # without a probe it is known after a read
+    for name, given in (("b", ()), ("c", BY_PROBE)):
         code, _record, text = bench.run(*_area("B4"), *given, name=name)
         assert code == 2 and OPEN in text and bench.flashes == 2
     for at in range(0, len(bench.content), SECTOR):
@@ -160,7 +166,16 @@ def test_a_note_that_cannot_be_read_counts_and_another_probe_does_not(bench):
     note.write_text("{")
     assert OPEN in bench.run(*_area("B4"))[2] and bench.flashes == 0
     note.write_text('{"serial": "7"}')
-    assert bench.run(*_area("B4"), name="again")[0] == 4
+    assert OPEN in bench.run(*_area("B4"), name="not named")[2] and bench.reads == 0
+    assert bench.run(*_area("B4"), *BY_PROBE, name="again")[0] == 4
+
+
+def test_the_same_probe_at_another_usb_port_counts(bench):
+    """The option names only the port. The serial number is known after the first read."""
+    ble.notes_folder().mkdir(parents=True)
+    (ble.notes_folder() / "x.json").write_text('{"serial": "600000042", "usbPath": "9-9"}')
+    code, _record, text = bench.run(*_area("B4"), "--probe-usb-path", "1-2")
+    assert code == 2 and OPEN in text and bench.flashes == 0 and bench.reads == 1
 
 
 def test_no_note_no_write(bench, monkeypatch):

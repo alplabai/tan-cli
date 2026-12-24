@@ -500,7 +500,7 @@ class Test(End):
     def begin(self) -> None:
         """The content of the board, read two times or equal to the reference."""
         whole = self.read_all()
-        self.check_open()  # now the probe is known, also without an option
+        self.check_open()  # now the serial number is known: the probe can be at another USB port
         self.before = self.reference or whole
         self.memory = Memory(self.region.mram_start, bytearray(self.before), [])
         if self.reference is None:

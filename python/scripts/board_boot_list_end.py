@@ -63,7 +63,7 @@ class End(brt.Test):
 
     def check_open(self) -> None:
         """Refuse while a run on this probe is open. Only a probe that is certainly another one
-        does not count."""
+        does not count, so without a probe option every open run counts."""
         mine = self._known_probe()
         for path, note in notes():
             key = "serial" if mine["serial"] and note.get("serial") else "usbPath"
@@ -71,6 +71,8 @@ class End(brt.Test):
                 continue
             text = "an earlier run on this probe is not closed by a good --compare"
             where = f"its results: {note.get('results', 'not known')}, the note: {path}"
+            if not any(mine.values()):
+                where += ". If your probe is another one, name it with --probe-serial"
             if not self.args.despite_open_run:
                 raise CannotRun(text, where)
             say(f"You start although {text}, so nobody knows whether the board holds its old "
@@ -82,7 +84,7 @@ class End(brt.Test):
         folder.mkdir(parents=True, exist_ok=True)
         note = {**self._known_probe(), "results": str(self.output), "time": self.started,
                 "oldContent": sha256(self.before), "gate": self.is_gate()}
-        path = folder / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{os.getpid()}.json"
+        path = folder / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{time.time_ns()}.json"
         with path.open("x", encoding="utf-8") as handle:
             handle.write(json.dumps(note, indent=1) + "\n")
         self.note = path
@@ -177,8 +179,9 @@ class End(brt.Test):
         if wrong:
             named = ", ".join(f"0x{at:08X}-0x{at + size:08X}" for at, size in ranges_of(wrong))
             self.failures.append(
-                f"{len(wrong)} sectors differ from the reference file in two reads: {named}. A "
-                "read can be wrong while a program starts again: wait a minute and compare once more")
+                f"{len(wrong)} sectors differ from the reference file in two reads: {named}. "
+                "A read can be wrong while a program starts again: wait a minute and compare once "
+                "more")
             return
         path.unlink()
         say("The whole flash memory is equal to the reference file.")

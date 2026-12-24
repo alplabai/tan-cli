@@ -8,10 +8,12 @@ import importlib.util
 import json
 import os
 import re
+import struct
 import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -56,8 +58,8 @@ REGION = AtocRegion(START, 0x80078000, END)
 HE_AT, HP_AT, LINUX_AT = 0x80010000, 0x80020000, 0x80030000
 AREA, AREA_END = 0x80050000, 0x80060000
 #: What tan's planner wrote for a project with both M55 cores; the parity tests keep it true.
-PLANNED = (Path(__file__).resolve().parents[1] / "fixtures" / "planner_oracle" / "emits" / "examples"
-           / "aen" / "aen-analog-validate" / "system-manifest.yaml")
+PLANNED = (Path(__file__).resolve().parents[1] / "fixtures" / "planner_oracle" / "emits"
+           / "examples" / "aen" / "aen-analog-validate" / "system-manifest.yaml")
 MODULE = "E1M-AEN801.yaml"
 #: The programs on the board. Linux's device tree is at the place of m55_he, as on a real board. The
 #: programs of the other cores are inside the package and are copied to RAM.
@@ -91,6 +93,18 @@ def _whole(*progs):
 
 def _slice(manifest, core="m55_he"):
     return next(s for s in manifest["slices"] if s["core_id"] == core)
+
+
+def _program(at, code):
+    """The ELF and the `.bin` of a program at `at`, with the LOAD segments of a real Zephyr build:
+    memory without content first, then the code, then data that runs in the DTCM."""
+    data = b"initial data" * 8
+    rows = [(0, 0x20000100, 0x20000100, 0, 0x6034), (0x118, at, at, len(code), len(code)),
+            (0x118 + len(code), 0x20000000, at + len(code), len(data), len(data))]
+    head = b"\x7fELF\x01\x01\x01" + bytes(9) + struct.pack(
+        "<HHIIIIIHHHHHH", 2, 40, 1, at + 0x101, 52, 0, 0x5000400, 52, 32, len(rows), 40, 0, 0)
+    head += b"".join(struct.pack("<8I", 1, *row, 7, 8) for row in rows)
+    return head.ljust(0x118, b"\0") + code + data, code + data
 
 
 class Bench:
@@ -180,14 +194,19 @@ class Bench:
 
     def _project(self, name):
         """What `tan build` leaves: the manifest of the planner, with the results that tan adds and
-        in tan's own format. Only the place of m55_hp differs, because this memory is small."""
-        build, results = self.tmp / name / "build", []
+        in tan's own format. Only the place of m55_hp differs, because this memory is small. A real
+        board.yaml without the Linux core gives that core as a `yocto` slice which was skipped."""
+        build = self.tmp / name / "build"
+        results = [SliceRunResult("a32_cluster", "skipped", reason="slice has no command")]
         manifest = parse_system_manifest_raw(PLANNED.read_text(encoding="utf-8"))
+        _slice(manifest, "a32_cluster").update(
+            os="yocto", flash_method="yocto_wic_to_sd_or_emmc", flash_args={"target": "x-a32"})
         for core, at in (("m55_he", HE_AT), ("m55_hp", HP_AT)):
             folder = build / f"{core}-zephyr" / "build"
             (folder / "zephyr").mkdir(parents=True)
-            (folder / "zephyr" / "zephyr.elf").write_bytes(b"\x7fELF")
-            (folder / "zephyr" / "zephyr.bin").write_bytes(f"{name} {core} ".encode() * 200)
+            elf, data = _program(at, f"{name} {core} ".encode() * 2000)  # more than one sector
+            (folder / "zephyr" / "zephyr.elf").write_bytes(elf)  # first, as the linker does
+            (folder / "zephyr" / "zephyr.bin").write_bytes(data)
             results.append(SliceRunResult(
                 core, "ok", str(folder / "zephyr" / "zephyr.elf"), str(folder)))
             _slice(manifest, core)["flash_args"]["slot0_load_address"] = f"0x{at:08x}"
@@ -350,7 +369,7 @@ def test_all_groups_on_a_good_board(bench, capsys, flags):
     assert any("--atoc-unqueryable" not in c for c in counted) == (flags == "none")
     assert not any("--ram" in c or "--raw" in c for c in bench.commands)
     assert _written(bench)[1] == len(counted) - (0 if flags == "both" else 1 + 2 + 2 + 5)
-    # No flash had to stop a core that had crashed, and nothing touches the board after the last one.
+    # No flash had to stop a core that had crashed, and nothing touches the board after the last.
     assert bench.crashed and bench.after_crash == bench.hp_crashes == 0
     assert bench.commands[-1][0] == "flash" and "--no-reset" in bench.commands[-1]
     said = capsys.readouterr().out
@@ -686,6 +705,29 @@ def test_a_chip_whose_sector_size_was_not_measured_is_refused(bench, where):
             else bench.tmp / "sdk" / "metadata" / "e1m_modules" / MODULE)
     path.write_text(path.read_text().replace("alif:ensemble:e8", "alif:ensemble:e7"))
     assert "the size of a flash sector was not measured" in _refused(bench, *SPOT)
+
+
+@pytest.mark.parametrize("group, at, size", [
+    ("B4", AREA - 1, 1), ("B4", AREA_END - 1, 2), ("B1", START - 1, 1), ("B1", END - 1, 2)])
+def test_a_write_outside_the_allowed_memory_is_refused(bench, monkeypatch, group, at, size):
+    """The script looks at the addresses itself, also when tan has nothing against them."""
+    real = blt.read_image
+
+    def outside(*args):
+        image = real(*args)
+        return replace(image, sizes={**image.sizes, at: size})
+
+    monkeypatch.setattr(blt, "read_image", outside)
+    given = _real(bench, group) if group in blt.REAL else _area(group)
+    assert "outside the memory that this test may use" in _refused(bench, *given)
+
+
+def test_only_all_groups_without_an_option_are_the_gate():
+    test = object.__new__(blt.Test)
+    for flags, left_out in ((f, g) for f in blt.FLAGS for g in (None, *blt.RUNS)):
+        planned = {g: n for g, n in blt.RUNS.items() if g != left_out}
+        test.args, test.report = SimpleNamespace(flags=flags), SimpleNamespace(planned=planned)
+        assert test.is_gate() == (flags == "none" and left_out is None)
 
 
 def test_two_projects_with_the_same_program_are_refused(bench):

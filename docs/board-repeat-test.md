@@ -274,106 +274,30 @@ the same way; there is no file then.
 
 ## The board boot list test
 
-`python/scripts/board_boot_list_test.py` checks another thing: whether `tan flash` judges the boot
-list on the board right. It decides whether tan can do without `--confirm` and `--atoc-unqueryable`
-([tan-cli#1712](https://github.com/alplabai/tan-cli/issues/1712)). One wrong `nothing-lost` fails
-it. It is not part of the test before a release. It needs a tan-cli checkout with tan installed
-from it (`pip install -e ./python`), and runs on Linux and Windows. It refuses a chip on which the
-size of a flash sector was not measured; that is every chip except the Ensemble E8.
-
-**The test has two steps: the run, which writes, and `--compare`, which only reads.** Only a good
-`--compare` of a run with `--flags none` and all five groups says "PASS".
-
-| Exit code | Meaning |
-|---|---|
-| 0 | `--compare`: PASS |
-| 1 | a failure |
-| 2 | the script could not run, or the run is incomplete |
-| 3 | `--compare`: the run was good, but it had other options or not all groups |
-| 4 | the run was good and the old content is written back; the compare is still open |
-
-| Group | Runs | With `both` | The list on the board | tan must say |
-|---|---|---|---|---|
-| B1 | 20 | 4 | the program that is flashed again, or its old version | nothing is lost |
-| B2 | 20 | 4 | two programs; one of them alone, then both two times | the other one is lost; nothing |
-| B3 | 5 | 1 | the reference with Linux; the new list has no Linux | exactly what is lost |
-| B4 | 10 | 2 | made up: empty | the list cannot be read |
-| B5 | 15 | 5 | made up: damaged in four ways, or an unknown format | the list cannot be read |
-
-**B4 and B5** write only to `--area`, a free part of the flash memory of at least three 16 KiB
-sectors. tan looks there because it gets a changed copy of the alp-sdk metadata. Before the first
-write the script checks that the board's own list names nothing in the area, and that the area is
-blank or equals the file given with `--area-content`. It cannot see data that no list names, so
-choose an area that you know:
-
-```sh
-python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a \
-  --area 0xSTART-0xEND
-```
-
-**B1, B2 and B3 replace the programs and the boot list on the board.** They run only with
-`--replace-programs` and with `--reference`, a copy of the whole flash memory that the board must
-hold at the start (`tan probe dump` makes one). They need SETOOLS and two projects that differ, for
-example `flash-a` and `flash-b` from above, each built for both cores. The projects must not start a
-watchdog: it could reset the board in the middle of a write. You must also name the probe, with
-`--probe-serial` or `--probe-usb-path`. Shut Linux down before you start:
+`python/scripts/board_boot_list_test.py` checks whether `tan flash` judges the board's boot list
+right ([tan-cli#1712](https://github.com/alplabai/tan-cli/issues/1712)). It is not part of the
+release test, needs tan installed from this checkout, and runs only for the Ensemble E8. `--help`
+lists all options and exit codes. Its two steps are the run, which writes, and `--compare`, which
+only reads. Only a good `--compare` of all five groups with `--flags none` says "PASS".
 
 ```sh
 python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a --project flash-b \
   --area 0xSTART-0xEND --replace-programs --reference FILE --probe-serial NUMBER
 ```
 
-* `--group B4` runs one group alone.
-* `--flags` chooses the options of the counted flashes. With `both` (the default) tan writes in
-  every run, and the script judges only what tan says about the list, one run for each case. With
-  `none` tan must stop by itself where something is lost, and the script reads the board to see
-  that nothing changed. Use it with a tan that no longer needs the options; an older tan fails.
-  `confirm` is the step between.
-* `--session-limit 25` stops the test when a J-Link session can have taken longer than 25 seconds.
-  tan does not report that time, so the script takes the longest time in which no session ended.
-  tan's own work counts too, so this can stop too early, but never too late.
-* `--tan`, `--probe-serial`, `--probe-usb-path` and `--output` work as above.
-
-The script saves the whole flash memory as `before.bin` in the output folder. It compares the whole
-memory after each group. A read of a running board can have wrong words, so sectors that differ are
-read once more; the summary has their number, and the number of failed reads.
-
-**The way back is part of the run.** The script writes the old content back once after B4 and B5 and
-once after the other groups: always all the memory that these groups may write, the boot list last.
-It also does that when you stop it with Ctrl-C, when a session took too long, or when tan judged a
-list wrong. Then it prints the command of the second step. **After B1, B2 or B3, first switch the
-board off, wait 10 seconds and switch it on again.** A core whose program was replaced has crashed,
-`tan reset` does not always bring it back, and a read of such a core has wrong words. Use Linux on
-the board only after that. The second step looks like this:
-
-```sh
-python python/scripts/board_boot_list_test.py --compare --reference FILE --results DIR \
-  --sdk-root SDK --project flash-a --probe-serial NUMBER
-```
-
-`DIR` is the output folder of the run, and `FILE` its `before.bin`. The script reads the whole flash
-memory and names the sectors that differ in two reads. A read can also be wrong while a program
-starts again: then wait a minute and compare once more.
-
-**When the script says that the old content is not back, leave the board switched on and do not
-reset it.** A write failed, or the memory could not be read or is not what the test wrote. With a
-damaged boot list the board may not start again, so that J-Link cannot reach it. The script writes
-nothing more then and offers no command. The old content is in `before.bin`.
-
-The next run on this probe starts only after a good `--compare` of the last one. The notes about
-open runs are in the folder `board-boot-list-tests` in tan's state folder. `--despite-open-run`
-starts anyway. Use it only when you have made sure yourself that the flash memory is right.
-
-The gate needs no hidden retry, the same J-Link version, probe firmware, chip and probe in all
-runs, and an equal memory after each group. The second read of a list that is not good is no hidden
-retry: tan has to do it. A value that is missing or unknown is never a pass.
-
-What a pass does not show:
-
-* that a program started after a flash in B3, B4 or B5: these do not reset the board;
-* how the board starts with a damaged list, because the damaged lists are never the real one;
-* that `tan flash` made no other J-Link starts: it reports only its own repeats, and a wrapper
-  script those of the wrapper.
-
-`summary.md` is for a public issue. Do not publish the rest of the folder: it holds the content of
-the board.
+* **B4 and B5** (an empty and a damaged list) write only to `--area`: at least three free 16 KiB
+  sectors. The script cannot see data that no boot list names, so choose an area that you know.
+  Without `--replace-programs` only these two groups run.
+* **B1, B2 and B3 replace the programs and the boot list on the board.** They need SETOOLS, two
+  different projects built for both cores and without a watchdog, and `--reference`, a copy of the
+  whole flash memory from `tan probe dump`. Shut Linux down before you start.
+* Each run ends with the way back: it writes the old content again, the boot list last. Exit code 4
+  means that this is done and the script has printed the `--compare` command. **After B1, B2 or B3,
+  first switch the board off, wait 10 seconds and switch it on again.** If the compare finds other
+  data, wait a minute and compare once more: a read can be wrong while a program starts again.
+* **When the script says that the old content is not back, leave the board switched on and do not
+  reset it.** With a damaged boot list J-Link may not reach it again. The script then writes nothing
+  more. The old content is in `before.bin` in the output folder.
+* The next run on this probe starts only after a good `--compare`. Use `--despite-open-run` only
+  when you have made sure yourself that the flash memory is right.
+* `summary.md` is for a public issue. Do not publish the rest: it holds the content of the board.
