@@ -53,10 +53,13 @@ class Stub:
         self.waits: list[float] = []
         self.clock = 1000.0
         monkeypatch.setattr(jr, "spawn", self._spawn)
+        # A test can have two runners; `test_jlink_lease.py` is about the lock.
+        monkeypatch.setattr(jr.JlinkRunner, "_leased", lambda *_a: None)
         monkeypatch.setattr(jr, "_sleep", self.waits.append)
         monkeypatch.setattr(jr, "_clock", lambda: self.clock)
 
-    def _spawn(self, argv, script, timeout, exe, *, extra_env=None, script_prefix="", watch=None):
+    def _spawn(self, argv, script, timeout, exe, *, extra_env=None, script_prefix="", watch=None,
+               listener=None):
         self.sent.append(SimpleNamespace(argv=argv, script=script, timeout=timeout, env=extra_env,
                                          watch=watch))
         self.clock += min(self.takes, timeout)
@@ -72,7 +75,7 @@ class Stub:
 
 def _guard(enumerate_probes=lambda: [PROBE], serial=SERIAL, usb_path="3-4.2", visible=1, **kw):
     selection = ProbeSelection(serial=serial, usb_path=usb_path, source="flag", visible=visible, **kw)
-    return SimpleNamespace(
+    return SimpleNamespace(serial_seen=None,
         selection=selection, snapshot=probe_set(enumerate_probes()) if visible is None else
         probe_set([PROBE]), enumerate_probes=enumerate_probes, echo={},
         env=lambda: {"TAN_PROBE_USB_PATH": usb_path} if usb_path else None, tripped=None,
@@ -563,7 +566,7 @@ def test_the_probe_is_checked_before_every_attempt(tmp_path, monkeypatch):
     guard = _guard()
     assert _runner(tmp_path, guard).run(jr.Job(Kind.READ, "x", "x\n")).ok
     assert [s.script == jr.LISTING for s in stub.sent] == [True, False, True, False]
-    assert all(s.env == {"TAN_PROBE_USB_PATH": "3-4.2"} for s in stub.sent)
+    assert all(s.env["TAN_PROBE_USB_PATH"] == "3-4.2" for s in stub.sent)
     assert guard.tripped is None
 
 

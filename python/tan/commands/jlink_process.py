@@ -109,6 +109,16 @@ class HangWatch:
             silent_s >= limit_s and no_sign_of_the_target(*texts)) else None
 
 
+@dataclass(frozen=True)
+class Listener:
+    """Learns what happens while J-Link runs. Nothing here may raise."""
+
+    #: gets the number of the program right after its start
+    started: Callable[[int], None]
+    #: gets all of stdout so far each time there is more, until it says `True`
+    heard: Callable[[str], bool] | None = None
+
+
 def _not_started(reason: str) -> Spawned:
     return Spawned(stderr=f"could not spawn: {reason}", started=False, error=reason)
 
@@ -116,7 +126,7 @@ def _not_started(reason: str) -> Spawned:
 def spawn(
     argv: Sequence[str], script: str, timeout: float, exe: str, *,
     extra_env: Mapping[str, str] | None = None, script_prefix: str = "tan-jlink-",
-    watch: HangWatch | None = None,
+    watch: HangWatch | None = None, listener: Listener | None = None,
 ) -> Spawned:
     """Start `exe` once on `script` (behind the fixed preamble; `argv` is `session_argv`'s)
     and wait at most `timeout` seconds."""
@@ -129,7 +139,7 @@ def spawn(
                 fh.write(js.full_script(script))
         except OSError as err:
             return _not_started(f"cannot write its script file: {err}")
-        return run_process([*argv, path], exe, timeout, extra_env, watch)
+        return run_process([*argv, path], exe, timeout, extra_env, watch, listener)
     finally:
         if path is not None:
             _unlink(path)
@@ -186,16 +196,18 @@ class _Signals:
 
 def run_process(
     argv: list[str], exe: str, timeout: float, extra_env: Mapping[str, str] | None = None,
-    watch: HangWatch | None = None,
+    watch: HangWatch | None = None, listener: Listener | None = None,
 ) -> Spawned:
     """Run `exe`. An exception that ends the wait carries the output so far, and whether
     J-Link was stopped, as `jlink_output`."""
     with _Signals() as signals:
         try:
-            run = _start(*_command(argv, exe), extra_env)
+            run = _start(*_command(argv, exe), extra_env, listener)
         except (OSError, ValueError) as err:
             return _not_started(getattr(err, "strerror", None) or str(err))
         try:
+            if listener is not None:
+                listener.started(run.proc.pid)
             signals.ready()
             return run.wait(timeout, watch)
         except BaseException as err:
@@ -237,8 +249,12 @@ def _quoted(text: str) -> str:
     return f'"{text}{chr(92) * (len(text) - len(text.rstrip(chr(92))))}"'
 
 
-def _start(argv: list[str] | str, exe: str, extra_env: Mapping[str, str] | None) -> _Run:
-    marker, job = pt.new_marker(), None
+def _start(
+    argv: list[str] | str, exe: str, extra_env: Mapping[str, str] | None,
+    listener: Listener | None = None,
+) -> _Run:
+    job, given = None, (extra_env or {}).get(pt.MARKER)
+    marker = {pt.MARKER: given} if given else pt.new_marker()
     where: dict[str, Any] = {"start_new_session": True}  # its own process group, for `Tree`
     if os.name == "nt":
         from tan.commands.jlink_win_job import (  # noqa: PLC0415 -- Windows only
@@ -251,7 +267,7 @@ def _start(argv: list[str] | str, exe: str, extra_env: Mapping[str, str] | None)
         stderr=subprocess.PIPE, env=spawn_env({**(extra_env or {}), **marker}), **where)
     if os.name == "nt":
         job = start_in_job(proc)
-    return _Run(proc, job, pt.Tree(proc, marker[pt.MARKER]))
+    return _Run(proc, job, pt.Tree(proc, marker[pt.MARKER]), listener.heard if listener else None)
 
 
 def start_detached(exe: str, ticket: Ticket) -> subprocess.Popen:
@@ -294,10 +310,11 @@ class _Output:
     """Reads both pipes in threads, so that waiting for the process and for the end of its
     output are two things: a program that runs on can hold the pipes open."""
 
-    def __init__(self, proc: subprocess.Popen) -> None:
+    def __init__(self, proc: subprocess.Popen, heard: Callable[[str], bool] | None = None) -> None:
         #: when the last output came, on either pipe; until then the start
         self.changed = _clock()
         self._parts: tuple[list[bytes], list[bytes]] = ([], [])
+        self._heard = heard
         self._threads = [
             threading.Thread(target=self._read, args=(pipe, parts), daemon=True)
             for pipe, parts in zip((proc.stdout, proc.stderr), self._parts)]
@@ -310,6 +327,9 @@ class _Output:
                 while chunk := os.read(pipe.fileno(), 65536):
                     self.changed = _clock()  # first, so no text is there without its time
                     parts.append(chunk)
+                    if self._heard is not None and parts is self._parts[0] and self._heard(
+                            self.texts()[0]):
+                        self._heard = None
         except (OSError, ValueError):
             pass
 
@@ -327,9 +347,9 @@ class _Output:
 class _Run:
     """One running J-Link with everything it started."""
 
-    def __init__(self, proc: subprocess.Popen, job: Any, tree: pt.Tree) -> None:
+    def __init__(self, proc: subprocess.Popen, job: Any, tree: pt.Tree, heard: Any = None) -> None:
         self.proc, self.job, self.tree = proc, job, tree
-        self.output = _Output(proc)
+        self.output = _Output(proc, heard)
         self.certain = pt.SEES_ALL if os.name != "nt" else job is not None
         self.killed = False
 

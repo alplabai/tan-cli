@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached, flash_stopped, jlink_notes
+from tan.commands import flash_detached, flash_stopped, jlink_lease, jlink_notes
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
@@ -44,6 +44,7 @@ from tan.commands.flash_ram import silicon_for
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
 from tan.core import flow_d_running as running
+from tan.core import jlink_lease_messages as lease_messages
 from tan.core.flash_plan import FlashPlan, FlashPlanError
 from tan.core.flash_rerun import changed_ranges
 from tan.core.flow_d_halt import Verdict
@@ -202,10 +203,11 @@ class SectorGuard:
         first, names = self.old is None, jlink_notes.probe_names(self.probe)
         locks = contextlib.ExitStack()
         self.stack.callback(locks.close)
-        if not locks.enter_context(backup.probe_lock(self.store, *names)):
-            raise Refused(PROBE_BUSY, messages.probe_busy())
-        if first and backup.other_run_can_be_it(self.store, *names):
-            raise Refused(PROBE_BUSY, messages.probe_busy(messages.UNNAMED_PROBE))
+        try:
+            jlink_lease.lock(locks, self.store, names, jlink_lease.me(backup.FLASH), first)
+        except jlink_lease.Busy as busy:
+            raise Refused(PROBE_BUSY, lease_messages.busy(
+                busy.holder, busy.how, messages.FLOW_D.wrote_nothing)) from None
         self._locks.close()
         self._locks, (self.serial, self.usb_path) = locks, names
         self.old = OldRecords(

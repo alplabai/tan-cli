@@ -12,6 +12,7 @@ from typing import Any, NamedTuple, Sequence
 import typer
 
 from tan.commands import flash_cmd as fc
+from tan.commands import jlink_lease
 from tan.commands import jlink_runner as jr
 from tan.commands import probe_cmd as pc
 from tan.core import jlink_session as js
@@ -24,9 +25,14 @@ from tan.core.jlink_binary import (
     resolve_jlink,
     skipped_note,
 )
+from tan.core.jlink_lease_messages import version_skipped
 from tan.core.jlink_output import printed_version, session_problem
 from tan.core.probe import PROBE_TIMEOUT_S
 from tan.core.ram_run import RamRunError
+
+
+#: The issue code of `skipped_check`.
+VERSION_SKIPPED = "doctor.jlink-version-skipped"
 
 
 class Commander(NamedTuple):
@@ -59,6 +65,8 @@ class _Banner(str):
     J-Link's."""
 
     stopped: str | None = None
+    #: who writes the flash now: then the program was not started
+    skipped: str | None = None
 
 
 def jlink_banner(jlink_exe: str, timeout: int = PROBE_TIMEOUT_S) -> str | None:
@@ -71,6 +79,10 @@ def jlink_banner(jlink_exe: str, timeout: int = PROBE_TIMEOUT_S) -> str | None:
 
     Commander only: `JLinkGDBServerCL` runs no script and would hold its port until the
     timeout. One try: an editor stops `tan doctor` after 60 s."""
+    banner = _Banner()
+    banner.skipped = jlink_lease.write_runs()
+    if banner.skipped:  # this start opens no probe, but nothing may start beside a write
+        return banner
     res = _runner(jlink_exe, "doctor-version").run(
         jr.Job(js.Kind.IDENTIFY, "version", "exit\n", timeout_s=timeout, repeat=False))
     banner = _Banner(res.facts.text.strip())
@@ -83,6 +95,16 @@ def banner_version(banner: str | None) -> tuple[int, int] | None:
     """The J-Link version a banner states, `(9, 50)` for V9.50."""
     version = printed_version(banner or "")
     return version[:2] if version else None
+
+
+def skipped_check(jlink_exe: str | None, banner: str | None) -> Any:
+    """The `jlink` check during a write, else `None`. It is `unknown`: nothing is wrong."""
+    from tan.commands.doctor_cmd import Check  # noqa: PLC0415 -- it imports this module
+
+    who = getattr(banner, "skipped", None)
+    return Check(
+        "jlink", "unknown", f"J-Link tools found at {jlink_exe}. {version_skipped(who)}",
+        code=VERSION_SKIPPED, scope="host") if who else None
 
 
 def stopped_line(banner: str | None) -> str | None:
@@ -156,6 +178,7 @@ def _test(
     runner = _runner(jlink_exe, "doctor", fc._ProbeGuard(selection, snapshot, None, None))
     res = runner.run(jr.Job(js.Kind.IDENTIFY, "connection", pp.dp_script(pre),
                             check=session_problem, expected_dpidr=expected))
+    runner.close()
     problem = _why_not(res, expected)
     notes = [js.retries(res), None if res.stopped else js.MAY_STILL_RUN,
              js.firmware_doubt_words(res.firmware_doubt) if res.firmware_doubt else None]

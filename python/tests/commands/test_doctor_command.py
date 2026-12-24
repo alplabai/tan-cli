@@ -2252,7 +2252,7 @@ def test_jlink_banner_reads_the_version_from_a_real_invocation(monkeypatch):
     first, opens no probe and exits; stdin is closed."""
     seen_argv, scripts = [], []
 
-    def _fake_run(argv, exe, timeout, extra_env=None, watch=None):
+    def _fake_run(argv, exe, timeout, extra_env=None, watch=None, listener=None):
         seen_argv.append(argv)
         scripts.append(Path(argv[-1]).read_bytes())
         assert exe == "/usr/bin/JLinkExe" and timeout == doctor_cmd.PROBE_TIMEOUT_S

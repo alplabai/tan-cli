@@ -36,7 +36,7 @@ import stat
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -408,6 +408,15 @@ def load_record(path: Path) -> Record | Damaged:
         return Damaged(path, f"the manifest is not valid: {err}")
 
 
+def raw_manifest(path: Path) -> dict[str, Any]:
+    """What a `Damaged` record says, unchecked; empty when nobody can read it."""
+    try:
+        raw = {} if is_link(str(path)) else json.loads(_read(path / MANIFEST))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return raw if type(raw) is dict else {}
+
+
 def _parse(path: Path, raw: Any) -> Record:
     if type(raw) is not dict:
         raise ValueError("it is not an object")
@@ -532,13 +541,32 @@ def _manifest_sha256(manifest: dict[str, Any]) -> str:
 # ── the lock ────────────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class Holder:
+    """The tan that has a lock, for the message of another one."""
+
+    #: for example `tan probe dump`
+    command: str
+    pid: int
+    #: of that process; the number alone can be a later one
+    start: str
+    #: it has done all that changes the board
+    only_reads: bool = False
+
+
+#: The command that writes the flash.
+FLASH = "tan flash"
+
+
 @contextlib.contextmanager
-def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterator[bool]:
-    """Hold the lock of one probe, from the read of the old sectors to the compare. Yields
-    `False` when another tan holds it. Give everything that is known about the probe: a run that
-    knows only the serial and one that knows both do not exclude each other. All runs that know
-    neither, as is usual on Windows and macOS, share one lock."""
-    path = _lock_path(store, serial, usb_path)
+def probe_lock(
+    store: Path, serial: str | None, usb_path: str | None, holder: Holder | None = None,
+) -> Iterator[bool]:
+    """Hold the lock of one probe, from before the first J-Link to after the last one. Yields
+    `False` when another tan holds it. Give everything that is known about the probe: see
+    `other_run_can_be_it` for those that know more or less. All runs that know nothing, as is usual
+    on Windows and macOS, share one lock."""
+    path = lock_path(store, serial, usb_path)
     try:
         _make_private_dirs(path.parent)
         lock = exclusive_lock(path)
@@ -546,41 +574,88 @@ def probe_lock(store: Path, serial: str | None, usb_path: str | None) -> Iterato
     except OSError as err:
         raise StoreError(f"cannot open the probe lock {path}: {err}") from err
     try:
+        if held:
+            set_holder(path, holder)
         yield held
     finally:
+        if held:
+            set_holder(path, None)
         lock.__exit__(None, None, None)
 
 
-def other_run_can_be_it(store: Path, serial: str | None, usb_path: str | None) -> bool:
-    """Another tan works now, and this run or that one does not know its probe, so both can mean the
-    same one. Ask with the own lock held: of two runs that start together, one or both see it. A look
-    at a lock takes it for a moment, also the look of another run, so only a lock that stays taken
-    counts."""
+def set_holder(path: Path, holder: Holder | None) -> None:
+    """Only with the lock held. The first byte is left alone: Windows locks that one, and then nobody
+    else can read it. Without a name the lock is as good, so an error is no reason to stop."""
+    text = json.dumps(asdict(holder)) if holder is not None else ""
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+        try:
+            os.lseek(fd, 1, os.SEEK_SET)
+            os.write(fd, f"{text}\n".encode("ascii"))
+        finally:
+            os.close(fd)
+
+
+def holder_of(path: Path) -> Holder | None:
+    """What the last tan that had this lock said. It can have ended: compare `start`."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        try:
+            os.lseek(fd, 1, os.SEEK_SET)
+            raw = json.loads(os.read(fd, 4096).partition(b"\n")[0])
+        finally:
+            os.close(fd)
+        return Holder(str(raw["command"]), int(raw["pid"]), str(raw["start"]),
+                      raw["only_reads"] is True)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def other_run_can_be_it(store: Path, serial: str | None, usb_path: str | None) -> Path | None:
+    """The lock of another tan that works now and can mean the same probe, because one of the two does
+    not know its probe, or only its serial number. Ask with the own lock held: of two runs that start
+    together, one or both see it. A look at a lock takes it for a moment, also the look of another
+    run, so only a lock that stays taken counts."""
     until = time.monotonic() + _LOOK_S
-    while _other_lock_is_held(store, serial, usb_path):
+    while (taken := _other_lock_that_is_held(store, serial, usb_path)) is not None:
         if time.monotonic() >= until:
-            return True
+            return taken
         time.sleep(random.uniform(0.02, 0.08))  # not in step with the other run
-    return False
+    return None
 
 
-def _other_lock_is_held(store: Path, serial: str | None, usb_path: str | None) -> bool:
-    own = _lock_path(store, serial, usb_path)
-    unnamed = _lock_path(store, None, None)
-    for path in sorted(own.parent.glob("*.lock")) if own == unnamed else [unnamed]:
-        if path != own and path.exists():
+def _other_lock_that_is_held(store: Path, serial: str | None, usb_path: str | None) -> Path | None:
+    for path in locks_that_can_be_it(store, serial, usb_path)[1:]:
+        if path.exists():
             try:
                 with exclusive_lock(path) as free:
                     if not free:
-                        return True
+                        return path
             except OSError as err:
                 raise StoreError(f"cannot open the probe lock {path}: {err}") from err
-    return False
+    return None
 
 
-def _lock_path(store: Path, serial: str | None, usb_path: str | None) -> Path:
-    key = [canon_serial(serial or ""), (usb_path or "").strip()]
-    return store / _LOCKS / f"{_sha256(json.dumps(key).encode('ascii'))[:32]}.lock"
+def locks_that_can_be_it(store: Path, serial: str | None, usb_path: str | None) -> list[Path]:
+    """The own lock first, then the others that can mean the same probe."""
+    own, unnamed = lock_path(store, serial, usb_path), lock_path(store, None, None)
+    if own == unnamed:
+        others = lock_files(store)
+    elif own == lock_path(store, serial, None):
+        others = [unnamed, *sorted(own.parent.glob(f"{own.name.partition('-')[0]}-*.lock"))]
+    else:
+        others = [unnamed, lock_path(store, serial, None)]
+    return [own, *(path for path in others if path != own)]
+
+
+def lock_files(store: Path) -> list[Path]:
+    return sorted((store / _LOCKS).glob("*.lock"))
+
+
+def lock_path(store: Path, serial: str | None, usb_path: str | None) -> Path:
+    """The first part of the name is the same for all USB paths of a serial number."""
+    parts = [canon_serial(serial or ""), (usb_path or "").strip()]
+    return store / _LOCKS / f"{'-'.join(_sha256(p.encode('utf-8'))[:16] for p in parts)}.lock"
 
 
 # ── files ───────────────────────────────────────────────────────────────────

@@ -1,19 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What the next `tan flash` must know about a J-Link that did not end cleanly (tan-cli#1731).
+"""What the next command must know about a J-Link that did not end cleanly (tan-cli#1731).
 
 A J-Link that was stopped or crashed makes the probe leave USB about 3 s later, for 1 to 2 s, and
 the chip can restart then. A write in that moment would be cut off. And when tan is killed, its
 J-Link goes on. The write has its own record (`flash_detached`); this is for every other session.
 
-A session of `tan flash` has a note in the state folder from its start, which goes when it ends
-normally. The other commands (`jlink_runner`) leave one only after a bad end. A note without the end
-of its session always makes the next flash wait one time. The marker (Linux), or the number and the
-start time of the program that tan started, tie a program to its note.
+Every session has a note in the state folder from its start, which goes when it ends normally. A
+note without the end of its session always makes the next command wait one time. The marker (Linux),
+or the number and the start time of the program that tan started, tie a program to its note.
 
 Behind a wrapper, J-Link can run on another PC, where tan cannot list it. tan goes on then, after
 the wait for the probe: a refusal would never end, because nothing on this PC could ever answer it.
 That J-Link can still hold the probe during the write, or make it restart when somebody stops it
-later. Nothing here protects against that; it belongs to the lease of the probe (part 3 of #1731)."""
+later. Nothing here protects against that."""
 from __future__ import annotations
 
 import contextlib
@@ -35,7 +34,6 @@ from tan.commands import jlink_proc_tree as pt
 from tan.commands.jlink_detached import is_jlink_itself
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
-from tan.core.atomic_write import atomic_write_bytes
 from tan.core.jlink_crash import crashed
 from tan.core.jlink_ending import ended_cleanly, session_end
 from tan.core.jlink_probe import canon_serial
@@ -124,7 +122,10 @@ def _write(note: Note) -> None:
         if _store() is None:
             raise OSError("there is no folder for it")
         os.makedirs(note.path.parent, mode=0o700, exist_ok=True)
-        atomic_write_bytes(str(note.path), json.dumps(note.data()).encode())
+        # Not flushed to the disk: when the power goes, the J-Link of the note goes too.
+        part = note.path.with_name(f"{uuid.uuid4().hex}.tan-tmp")
+        part.write_text(json.dumps(note.data()), encoding="ascii")
+        os.replace(part, note.path)
     except OSError as err:
         if not _told:
             _told = True
@@ -181,6 +182,10 @@ def left_early(names: Names, ended: bool = True, reads: bool = True, run_id: str
     """The J-Link of this probe was stopped or crashed, or tan did not see its clean end. `ended`:
     it does not run any more."""
     _write(_new(run_id or uuid.uuid4().hex, names, ended, reads))
+    _remove_old()
+
+
+def _remove_old() -> None:
     for note in _all():  # so that they do not pile up where nobody runs `tan flash`
         if note.ended and not note.fresh:
             _remove(note.path)
@@ -200,10 +205,7 @@ def noted(
 
     def started(pid: int) -> None:
         nonlocal note
-        if start_time := jlink_program.started_at(pid):
-            note = replace(note, pid=pid, start=start_time,
-                           direct=jlink_exe is not None and is_jlink_itself(jlink_exe))
-            _write(note)
+        note = _with_program(note, pid, jlink_exe)
 
     normal = last_line = False
     try:
@@ -314,18 +316,42 @@ def _say(text: str) -> None:
 # ── for `jlink_runner` ──────────────────────────────────────────────────────
 
 
-def after(out: Any, names: Names, script: str) -> str | None:
-    """A session of another command has ended (`jlink_process.Spawned`): the note that it leaves, or
-    `None` after a normal end. A healthy one costs no file and no time."""
-    if not out.started:
-        return None
-    silent = out.returncode == 0 and not out.stdout.strip() and not out.stderr.strip()
-    if out.stopped and not (out.timed_out or out.killed or crashed(out.returncode)) and (
-            silent or ended_cleanly(out.stdout, out.stderr, out.returncode)):
-        return None
-    run_id = out.run_id or uuid.uuid4().hex
-    left_early(names, out.stopped, not WRITES.search(script), run_id)
-    return run_id
+class Session:
+    """The note of one J-Link session of another command. It is there before the start, so also when
+    tan is killed. A normal end removes it."""
+
+    def __init__(self, names: Names, script: str, jlink_exe: str, opens_probe: bool = True) -> None:
+        self.marker = pt.new_marker()
+        (run_id,) = self.marker.values()
+        self._exe, self._opens_probe = jlink_exe, opens_probe
+        self.note = _new(run_id, names, False, not WRITES.search(script))
+        if opens_probe:
+            _write(self.note)
+
+    def started(self, pid: int) -> None:
+        if self._opens_probe:
+            self.note = _with_program(self.note, pid, self._exe)
+
+    def ended(self, out: Any) -> str | None:
+        """`out`: `jlink_process.Spawned`. The ID of the note when it stays."""
+        silent = out.returncode == 0 and not out.stdout.strip() and not out.stderr.strip()
+        if not out.started or out.stopped and not (
+                out.timed_out or out.killed or crashed(out.returncode)) and (
+                silent or ended_cleanly(out.stdout, out.stderr, out.returncode)):
+            _remove(self.note.path)
+            return None
+        _write(replace(self.note, ended=out.stopped, at=time.time()))
+        _remove_old()
+        return self.note.run_id
+
+
+def _with_program(note: Note, pid: int, jlink_exe: str | None) -> Note:
+    """`note` with the program that tan has just started, also in its file."""
+    if start := jlink_program.started_at(pid):
+        note = replace(note, pid=pid, start=start,
+                       direct=jlink_exe is not None and is_jlink_itself(jlink_exe))
+        _write(note)
+    return note
 
 
 def forget(run_ids: Iterable[str]) -> None:

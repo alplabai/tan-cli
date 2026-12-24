@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd, flash_ram, jlink_runner
+from tan.commands import flash_cmd, flash_ram, jlink_program, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import jlink_output, ram_load_check, ram_run, ram_start
 from tan.core.jlink_probe import JLinkProbe
@@ -1202,11 +1202,19 @@ def test_no_data_at_all_has_its_own_message_and_spawn_ms(tmp_path, monkeypatch):
     assert isinstance(data["entries"][0]["ram"]["watch"]["spawnMs"], int)
 
 
+def _sleeps(monkeypatch):
+    """The waits of tan. On macOS tan asks `ps` for its own start time, and Python sleeps while it
+    waits for `ps`; that is not a wait of tan."""
+    monkeypatch.setattr(jlink_program, "started_at", lambda _pid: "now")
+    sleeps = []
+    monkeypatch.setattr(flash_cmd.time, "sleep", sleeps.append)
+    return sleeps
+
+
 def test_watch_with_ram_console_skips_the_pre_sleep_but_still_reads(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch, load_out=CLEAN_LOAD + WATCH_DUMP)
-    slept = []
-    monkeypatch.setattr(flash_ram.time, "sleep", lambda s: slept.append(s))
+    slept = _sleeps(monkeypatch)
     rc, data, issues, _l, _s = _run(
         tmp_path, ram_console=True, ram_wait=0.1, ram_watch=("0x42002000@100",)
     )
@@ -1236,8 +1244,7 @@ def _load_lines(jl):
 def test_the_default_load_script_has_no_sleep_and_waits_before_the_read(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     monkeypatch.delenv("TAN_FLASH_RAM_HOLD", raising=False)
-    sleeps = []
-    monkeypatch.setattr(flash_cmd.time, "sleep", sleeps.append)
+    sleeps = _sleeps(monkeypatch)
     jl = FakeJlink(monkeypatch)
     rc, data, _i, _l, _s = _run(tmp_path, ram_console=True, ram_wait=2.5)
     assert rc == 0
@@ -1251,8 +1258,7 @@ def test_the_default_load_script_has_no_sleep_and_waits_before_the_read(tmp_path
 def test_the_hold_load_script_sleeps_after_go_and_the_read_does_not_wait(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     monkeypatch.setenv("TAN_FLASH_RAM_HOLD", "1")
-    sleeps = []
-    monkeypatch.setattr(flash_cmd.time, "sleep", sleeps.append)
+    sleeps = _sleeps(monkeypatch)
     jl = FakeJlink(monkeypatch)
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True, ram_wait=2.5)
     assert rc == 0, (data, issues)

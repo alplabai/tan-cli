@@ -200,7 +200,7 @@ def _literal_name(call: ast.Call) -> str | None:
 
 def test_the_walk_finds_the_call_sites_it_is_meant_to_guard():
     """A gate that silently matches nothing passes forever. `Check` is
-    constructed in exactly two shipping modules today; if a refactor renames
+    constructed in exactly three shipping modules today; if a refactor renames
     the class or moves every construction behind a factory, this fails rather
     than going quietly green."""
     calls = _check_calls()
@@ -208,6 +208,7 @@ def test_the_walk_finds_the_call_sites_it_is_meant_to_guard():
     files = {rel for rel, _ in calls}
     assert files == {
         "tan/commands/doctor_cmd.py",
+        "tan/commands/doctor_jlink.py",
         "tan/commands/support_bundle_cmd.py",
     }, f"Check(...) is now constructed in {sorted(files)} -- confirm the new site declares scopes"
 

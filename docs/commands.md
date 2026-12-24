@@ -371,6 +371,8 @@ such as a debug session, so it does not always run: text output tests the connec
 `--format json`, `--ci` and `--non-interactive` do not and report `unknown`. Choose with `--connection` or
 `--no-connection`. The test has not been tried beside another open debugger on the same
 probe, so it is better to close that program first.
+While a `tan flash` writes on this PC, doctor does not start Commander for the version and reports the info
+`doctor.jlink-version-skipped`.
 
 The test opens the probe and reads the target voltage and the chip's SW-DP ID, as
 `tan probe identify` does: no connect to a core, no halt, no reset, no write. When the

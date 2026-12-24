@@ -78,7 +78,8 @@ if "ShowEmuList" in script:
           "Script processing completed.")
     sys.exit(0)
 kind = ("write" if "loadbin" in script else "read" if is_halt_check(script)
-        else "compare" if is_board_read(script) else "boot")
+        else "compare" if is_board_read(script) else "identify" if "SWDReadDP" in script
+        else "reset" if "\nr0\n" in script else "boot")
 for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK"):
     if hasattr(signal, name):
         signal.signal(getattr(signal, name), stopped)
@@ -94,6 +95,10 @@ while (folder / "hold").exists() and not (folder / "go").exists():  # before any
     time.sleep(0.01)
 text, status = board.run(script, stop_at=half_way if kind == "write" else None)
 save()
+if kind in ("identify", "reset"):  # `tan probe identify` and `tan reset`
+    time.sleep(float(os.environ.get("TAN_TEST_SESSION_S", "0")))
+    text = text.replace("J-Link>SWDReadDP 0\n", "J-Link>SWDReadDP 0\nRead DP register 0 = 0x4C013477\n").replace(
+        "V10.16\n", "V10.16\nS/N: 999000001\n", 1)
 if kind == "write":
     log("writes", "end")
     log("done", "")

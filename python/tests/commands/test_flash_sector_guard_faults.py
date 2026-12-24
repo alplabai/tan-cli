@@ -340,7 +340,7 @@ def test_a_run_with_the_same_serial_number_that_is_alive_is_called_so(tmp_path, 
         assert held
         out = _flash(tmp_path, monkeypatch, probe_kwargs=_on("3-4.5"))
     assert _codes(out) == ["flash.probe-busy"] and fake.scripts == [] and _records() == [record]
-    assert "Another tan is flashing with a J-Link probe that has the same serial number, so tan " \
+    assert "Another tan command uses a J-Link probe with the same serial number, so tan " \
            "wrote nothing" in _message(out)
     assert "did not end properly" not in _message(out)
 

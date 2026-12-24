@@ -15,10 +15,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
-from tan.commands.jlink_process import HangWatch, Spawned, spawn
+from tan.commands.jlink_process import HangWatch, Listener, Spawned, spawn
 from tan.core import jlink_session as js
 from tan.core.jlink_binary import JlinkBinary, named_refusal, resolve_jlink
-from tan.core.jlink_output import JlinkFacts, read
+from tan.core.jlink_output import JlinkFacts, commands, read
 from tan.core.jlink_probe import (
     CODE_AMBIGUOUS,
     CODE_CONFLICT,
@@ -212,6 +212,8 @@ class JlinkRunner:
     #: when that was, and the notes of such sessions for the next `tan flash` (`jlink_notes`)
     stopped_at: float = 0.0
     notes: list[str] = field(default_factory=list)
+    #: the lock of the probe, from the first session to `close` (`jlink_lease.Lease`)
+    lease: Any = None
     #: tan stopped a J-Link of this run at some time
     killed: bool = False
     #: the first answer to `exec DisableAutoUpdateFW` in this run that tan does not know
@@ -247,9 +249,11 @@ class JlinkRunner:
             check=job.check is not None or job.check_output is not None)
         if missing:
             raise ValueError(f"a {job.kind} session needs {', '.join(missing)}")
+        tally = _Tally(len(self.attempts))
+        if (stop := self._leased(job.label)) is not None:
+            return self._refused(job, stop, tally)
         self.started = _clock() if self.started is None else self.started
         self.limit_s = max(self.limit_s, js.command_limit_s(job.limit_s))
-        tally = _Tally(len(self.attempts))
         if job.identify is not None and not job.identify():
             return self._result(job, Outcome.NOT_IDENTIFIED, Cause.NOT_IDENTIFIED, tally,
                                 refused=True)
@@ -263,7 +267,7 @@ class JlinkRunner:
             number = job.first_try + tries - 1
             again = {1: "", 2: " (retry)"}.get(number, f" (retry {number - 1})")
             label = f"{job.label}{again}"
-            stop = self._verify(label)
+            stop = self._verify(label) or self._leased(label)
             if stop is not None and stop.late and result is not None:
                 # No time for the repeat: what went wrong is how the attempt before it ended.
                 if self.guard is not None:
@@ -330,15 +334,18 @@ class JlinkRunner:
         watch = None
         if kind is Kind.IDENTIFY or kind in js.ENDED_WHEN_HUNG:
             watch = HangWatch(js.HANG_LIMIT_S, self._traffic, kind not in js.ENDED_WHEN_HUNG)
+        note = _notes().Session(self._names(), script, self.binary.path, self.guard is not None)
         try:
             out = spawn(argv, script, limit_s, self.binary.path,
-                        extra_env=self.guard.env() if self.guard is not None else None,
+                        extra_env={**(self.guard and self.guard.env() or {}), **note.marker},
+                        listener=Listener(
+                            note.started, self._heard if kind is Kind.RAM_LOAD else None),
                         script_prefix=self.script_prefix, watch=watch)
         except BaseException as err:
             cut = getattr(err, "jlink_output", None) or Spawned(
                 stderr="tan was interrupted", stopped=False)
             self.survivor = not cut.stopped
-            self._note(script, cut)
+            self._ended(note, cut)
             said = js.interrupted(kind, cut.stopped, cut.certain)
             self._log(f"{label} (interrupted)", script, cut, f"## result\n{said}\n")
             _tell(f"{self.title}: {said}")
@@ -349,18 +356,50 @@ class JlinkRunner:
         self.unsettled = out.timed_out or out.killed
         if self.unsettled:
             self.stopped_at = _clock()
-        self._note(script, out)
+        self._ended(note, out)
         self.killed = self.killed or self.unsettled
         self._log(label, script, out)
         return out
 
-    def _note(self, script: str, out: Spawned) -> None:
-        """After a session without a normal end, the next `tan flash` must wait too."""
-        chosen = self.guard.selection if self.guard is not None else None
-        names = (chosen.serial or self.serial, chosen.usb_path or self.usb_path) if chosen else (
-            None, None)
-        if (run_id := _notes().after(out, names, script)) is not None:
+    def _ended(self, note: Any, out: Spawned) -> None:
+        """After a session without a normal end, the next command must wait too."""
+        if (run_id := note.ended(out)) is not None:
             self.notes.append(run_id)
+
+    def _names(self) -> tuple[str | None, str | None]:
+        """The serial number and the USB path of the probe, as far as they are known now."""
+        if self.guard is None:
+            return None, None
+        chosen = self.guard.selection
+        return chosen.serial or self.serial, chosen.usb_path or self.usb_path
+
+    def _heard(self, stdout: str) -> bool:
+        """The RAM load has started the program: from here on, that session only reads."""
+        started = "go" in commands(stdout)
+        if started and self.lease is not None:
+            self.lease.only_reads()
+        return started
+
+    def _leased(self, label: str) -> _Check | None:
+        """The refusal while another command, or the J-Link of an earlier one, has the probe."""
+        if self.guard is None:  # this session opens no probe
+            return None
+        from tan.commands import jlink_lease as jl  # noqa: PLC0415 -- it imports this module
+
+        self.lease = self.lease or jl.Lease(self.title, self.guard, self.binary.path)
+        refused = self.lease.take(self._names())
+        if refused is None:
+            return None
+        self.guard.tripped, self.guard.tripped_code = refused.message, refused.code
+        outcome = {jl.CODE_BUSY: Outcome.PROBE_BUSY, jl.CODE_STILL_RUNNING:
+                   Outcome.JLINK_NOT_STOPPED}.get(refused.code, Outcome.PROBE_LOST)
+        self._row(f"{js.CHECK_BEFORE}{label}", Kind.IDENTIFY, 1, outcome)
+        return _Check(outcome, refused.code, refused.message)
+
+    def close(self) -> None:
+        """The command starts no J-Link any more: others may use the probe."""
+        if self.lease is not None:
+            self.lease.close()
 
     def _judge(self, out: Spawned, problem: str | None, no_core: bool = False) -> Outcome:
         if no_core and problem is None:
@@ -615,9 +654,13 @@ def _notes() -> Any:
 
 
 def refusal(guard: Any) -> str:
-    """The end of the `flash.probe-*` code when tan refused to start a session. Only the probe
-    check sets `tripped_code`; other refusals count as "not verified"."""
+    """The end of the `flash.probe-*` code when tan refused to start a session. Only the probe check
+    and the lease set `tripped_code`; other refusals count as "not verified"."""
     return (guard.tripped_code if guard is not None else None) or CODE_VERIFY_FAILED
+
+
+#: The end while the J-Link of an earlier command runs: the code is `flash.jlink-still-running`.
+STILL_RUNNING = "still-running"
 
 
 def _tell(text: str) -> None:

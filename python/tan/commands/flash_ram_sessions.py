@@ -245,7 +245,12 @@ class RamSessions:
     def probe_refusal(self, res: js.SessionResult) -> Refusal | None:
         """The refusal when tan did not start the session, or another probe answered."""
         if res.refused:
-            return Refusal(res.message() or res.problem or "", probe=jr.refusal(self.runner.guard))
+            words, end = res.message() or res.problem or "", jr.refusal(self.runner.guard)
+            if end == jr.STILL_RUNNING:
+                return Refusal(words, "flash.jlink-still-running")
+            if end == "busy":  # nothing is wrong with the probe
+                return Refusal(words, "flash.probe-busy")
+            return Refusal(words, probe=end)
         if res.outcome is Outcome.PROBE_CHANGED:
             return Refusal(res.message() or "", probe="verify-failed")
         return None
