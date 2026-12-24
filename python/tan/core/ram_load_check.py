@@ -10,7 +10,8 @@ from collections.abc import Sequence
 from tan.core import dhcsr, ram_cache
 from tan.core.flow_d_report import SKIPPED_RESET
 from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
-from tan.core.jlink_output import commands, exec_error
+from tan.core.jlink_output import commands, exec_error, parse_mem32
+from tan.core.jlink_session import BOARD_MAY_BE_RESET, BOARD_WAS_RESET
 from tan.core.ram_run import (
     DHCSR_LINE,
     KEEP_HALTED,
@@ -18,7 +19,6 @@ from tan.core.ram_run import (
     XPSR_LINE,
     RamImage,
     _window,
-    parse_mem32,
     takeover_lines,
     trouble_markers,
 )
@@ -70,6 +70,14 @@ def describe_fallbacks(counts: dict) -> str:
     """`reset pin x4, connect under reset x6`; empty when neither happened."""
     named = (("reset pin", "resetPin"), ("connect under reset", "connectUnderReset"))
     return ", ".join(f"{label} x{counts[key]}" for label, key in named if counts.get(key))
+
+
+def reset_words(counts: dict) -> tuple[str, str]:
+    """`(verb, sentence)` for the resets in `counts`. Only connect under reset is measured to reset
+    the whole board; J-Link can also announce the reset pin and not pulse it."""
+    if counts.get("connectUnderReset"):
+        return "reset", BOARD_WAS_RESET
+    return "may have reset", BOARD_MAY_BE_RESET
 
 
 def loadbin_sent(transcript: str) -> bool:
