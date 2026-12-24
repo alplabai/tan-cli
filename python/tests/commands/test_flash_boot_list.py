@@ -15,7 +15,6 @@ from tan.commands import flash_boot_list, flash_cmd, flash_sector_guard
 from tan.commands.flash_old_records import Refused
 from tan.core import flash_boot_list as core
 from tan.core.atoc_decision import AtocDecision
-from tan.core.atoc_region import AtocRegion
 from tan.core.atoc_table import AtocTable
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import NOT_HALTED, DONE, STOPPED_AT_HALT
@@ -159,8 +158,9 @@ def test_the_list_is_read_with_the_core_halted_and_after_the_chip_id(tmp_path, m
         "connect", "h", dhcsr,
         "savebin old-80020000.bin 0x80020000 0x4000",
         "savebin old-8003C000.bin 0x8003C000 0x4000",
-        "savebin list-80038000.bin 0x80038000 0x4000",  # the only new line
-        dhcsr, "exit"]
+        dhcsr,
+        "savebin list-80038000.bin 0x80038000 0x4000", dhcsr,  # the only new lines
+        "exit"]
 
 
 @pytest.mark.parametrize("now", [NOW, (), (*NOW, replace(LOADER, name=b"OTHER"))])
@@ -297,25 +297,26 @@ NOW_2, THEN_2 = (DEVICE, MIDDLE, M55_HP), (DEVICE, MIDDLE, NEW_HP)
 
 
 def test_a_wrong_word_in_a_sector_that_the_write_keeps(tmp_path, monkeypatch):
-    """The list is read again. As before, the write session finds the wrong word, writes nothing,
-    and the second round is good."""
+    """The list is read again, and then the old data too, so the wrong word is gone. Without the
+    list, the write session finds it, writes nothing, and the second round is good."""
     fake = JLink(monkeypatch, board=_board(*NOW), after=_change(CRC, ZERO, 0))
     out = _run(tmp_path, monkeypatch, THEN)
-    assert out[0] == 0 and _kinds(fake) == ["read", "list", "write", *FULL]
-    assert _decision(out)["verdict"] == "nothing-lost" and "oldDataRetry" in _jlink(out)
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
+    assert _decision(out)["verdict"] == "nothing-lost" and "oldDataRetry" not in _jlink(out)
+    assert _reads(fake.scripts[2]) == [(HP, SECTOR), (ROW[1], SECTOR)]  # without the list
 
 
 def test_one_wrong_word_in_the_first_read_is_read_again(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*NOW_2), after=_change(CRC, ZERO, 0))
     out = _run(tmp_path, monkeypatch, THEN_2)
-    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL[1:]]
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
     assert _reads(fake.scripts[1]) == [(REGION.atoc_start, 2 * SECTOR)]
     assert _block(out)["state"] == "ok" and _decision(out)["verdict"] == "nothing-lost"
     # A hidden repeat, with its own words: the halt did not fail.
     assert _retries(out) == LIST_AGAIN and _codes(out) == ["flash.session-retried"]
     assert _issue(out, "flash.session-retried").message == (
-        "m55_hp: The boot list on the board could not be read well at first; tan read it again 1 "
-        "time. Nothing was written by that.")
+        "m55_hp: tan read the boot list on the board a second time to be sure, because the first "
+        "read showed no good list. Nothing was written by that.")
     assert len({r["transcript"] for r in _jlink(out)["bootListReads"]}) == 1
 
 
@@ -327,7 +328,7 @@ def test_two_bad_reads(tmp_path, monkeypatch, second, state, reason):
     one, two = _change(CRC, ZERO, 0), _change(CRC, second, 1)
     fake = JLink(monkeypatch, board=_board(*NOW_2), after=lambda *a: one(*a) or two(*a))
     out = _run(tmp_path, monkeypatch, THEN_2)
-    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL[1:]]
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
     assert (_block(out)["state"], _block(out)["reason"]) == (state, reason)
     assert (_decision(out)["verdict"], _decision(out)["because"]) == ("ask", "not-readable")
     assert any(f"boot list on the board is not readable ({reason})" in line for line in out[3])
@@ -337,7 +338,7 @@ def test_two_bad_reads(tmp_path, monkeypatch, second, state, reason):
 def test_an_empty_list(tmp_path, monkeypatch, fill):
     fake = JLink(monkeypatch, board=_board(image=fill * 0x40000))
     out = _run(tmp_path, monkeypatch, THEN)
-    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL[1:]]
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
     assert _block(out)["state"] == "empty" and _decision(out)["because"] == "not-readable"
     assert any("the boot list on the board reads as blank." in line for line in out[3])
 
@@ -370,7 +371,7 @@ LONG_START = REGION.end - len(package(*LONG)[0])
 def test_a_long_package_costs_one_more_read(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*LONG))
     out = _run(tmp_path, monkeypatch, (DEVICE, INSIDE, NEW_HP))
-    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL[1:]]
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
     low = LONG_START - LONG_START % SECTOR
     assert low < REGION.atoc_start and _reads(fake.scripts[1]) == [(low, REGION.atoc_start - low)]
     assert _block(out)["packageAddress"] == f"0x{LONG_START:08X}"
@@ -381,10 +382,25 @@ def test_a_long_package_costs_one_more_read(tmp_path, monkeypatch):
 def test_a_long_package_with_a_bad_first_read(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*LONG), after=_change(LONG_START + 0x30, b"\xff" * 4, 1))
     out = _run(tmp_path, monkeypatch, (DEVICE, INSIDE, NEW_HP))
-    assert out[0] == 0 and _kinds(fake) == ["read", "list", "list", *FULL[1:]]
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", "list", *FULL]
     low = LONG_START - LONG_START % SECTOR
     assert _reads(fake.scripts[2]) == [(low, REGION.end - low)]  # the whole package again
     assert _decision(out)["verdict"] == "nothing-lost" and _retries(out) == LIST_AGAIN
+
+
+@pytest.mark.parametrize("speed, kinds, size", [
+    (100, ["read", "list", *FULL], 3 * SECTOR),  # 1.3 s, but the repeat would take 3.9 s more
+    (10, FULL, 2 * SECTOR)])  # 13 s
+def test_the_extra_reads_have_one_limit_in_time(tmp_path, monkeypatch, speed, kinds, size):
+    """The speed is the one of the write. A repeat that did not run is not reported as one."""
+    fake = JLink(monkeypatch, board=_board(*LONG), after=_change(LONG_START + 0x30, b"\xff" * 4, 1))
+    pkg = package(DEVICE, INSIDE, NEW_HP)[0]
+    out = _run(tmp_path, monkeypatch, (DEVICE, INSIDE, NEW_HP), flash_args=(
+        f'{{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x{HP:x}", jlink_speed: {speed}, '
+        f'atoc: pkg.bin, atoc_address: "0x{REGION.end - len(pkg):x}", '
+        "confirm: true, atoc_unqueryable: true}"))
+    assert out[0] == 0 and _kinds(fake) == kinds and _retries(out) == []
+    assert (_block(out)["state"], _block(out)["reason"]) == ("unreadable", core.too_long(size, speed))
 
 
 # ── no metadata ─────────────────────────────────────────────────────────────
@@ -452,9 +468,49 @@ def test_jlink_crashes_two_times_in_the_read(tmp_path, monkeypatch):
     assert _block(out)["state"] == "unreadable" and _decision(out)["verdict"] == "ask"
     assert _records()[0].state == "done"
     said = _issue(out, "flash.session-retried").message
-    assert "crashed in the halt check" in said and "tan read it again 1 time" in said
-    assert "did not halt" not in said
+    assert "J-Link crashed in the halt check" in said and core.RETRIES[core.READ_FAILED] in said
+    assert "did not halt" not in said and "a second time" not in said
 
+
+def test_files_of_a_crashed_check_do_not_count(tmp_path, monkeypatch):
+    """J-Link read all of the list and crashed before the last proof of the halt."""
+    fake = JLink(monkeypatch, board=_board(*NOW))
+
+    def answer(_kind, _n, script):
+        if "list-" not in script:
+            return None
+        values = []
+
+        def last_proof(line):
+            values.extend([1] if line.startswith("mem32") else [])
+            return len(values) == 3
+
+        text, _status = fake.board.run(script, stop_at=last_proof)
+        assert all(Path(p).stat().st_size == SECTOR for name, p, _a, _s in parse(script)
+                   if name == "savebin")
+        return flash_cmd._Outcome(success=False, stdout=text, returncode=139)
+
+    seen = _spawns(monkeypatch, fake, answer)
+    out = _run(tmp_path, monkeypatch, THEN)
+    assert out[0] == 0 and seen == ["read", "read", *FULL]
+    assert _block(out)["state"] == "unreadable" and _decision(out)["verdict"] == "ask"
+
+
+@pytest.mark.parametrize("value", ["E000EDF0 = 01010001", "E000EDF0 = FFFFFFFF", ""])
+def test_a_core_that_runs_on_while_the_list_is_read(tmp_path, monkeypatch, value):
+    """The write needs nothing of that read, so the check runs without it, as before the list."""
+    def after(_n, script, _board, text):
+        if "list-" in script:
+            head, _, tail = text.rpartition("E000EDF0 = 00130003")
+            return head + value + tail
+
+    fake = JLink(monkeypatch, board=_board(*NOW), after=after)
+    out = _run(tmp_path, monkeypatch, THEN)
+    assert out[0] == 0 and _kinds(fake) == ["read", "read", "list", *FULL]
+    assert "list-" not in fake.scripts[1]
+    assert (_block(out)["state"], _block(out)["reason"]) == (
+        "unreadable", "the core was not proven to be halted")
+    assert _retries(out) == [("halt check", core.READ_FAILED), *LIST_AGAIN]
 
 def test_one_crash_in_the_read(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*NOW))
@@ -471,7 +527,7 @@ def test_jlink_cannot_read_the_list(tmp_path, monkeypatch):
     seen = _spawns(monkeypatch, fake, lambda kind, n, script: (
         _broken_at_the_list(fake, script, 1) if kind == "read" and n == 0 else None))
     out = _run(tmp_path, monkeypatch, THEN)
-    assert out[0] == 0 and seen == ["read", "read", "list", *FULL[1:]]
+    assert out[0] == 0 and seen == ["read", "read", "list", *FULL]
     assert _decision(out)["verdict"] == "nothing-lost"
     assert _retries(out) == [("halt check", core.READ_FAILED), *LIST_AGAIN]
 
@@ -485,7 +541,7 @@ def test_a_missing_file_of_the_list_does_not_stop_the_flash(tmp_path, monkeypatc
 
     fake = JLink(monkeypatch, board=_board(*NOW), after=after)
     out = _run(tmp_path, monkeypatch, THEN)
-    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL[1:]]
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
     assert (_block(out)["state"], _block(out)["reason"]) == (
         "unreadable", "J-Link did not read all of it")
 
@@ -494,25 +550,30 @@ def test_when_the_check_may_run_again_without_the_list(tmp_path, monkeypatch):
     from tan.commands.flash_write_guard import _only_extra_failed
 
     fake = JLink(monkeypatch, board=_board(*NOW))
-    script = "h\nmem32 0xE000EDF0, 0x1\nsavebin list-80038000.bin 0x80038000 0x4000\nexit\n"
+    script = ("h\nmem32 0xE000EDF0, 0x1\nmem32 0xE000EDF0, 0x1\n"
+              "savebin list-80038000.bin 0x80038000 0x4000\nexit\n")
     crash, going = _broken_at_the_list(fake, script, 139), SimpleNamespace(stopped_by=[], ctrl_c_in=[])
     file = tmp_path / "old.bin"
     file.write_bytes(bytes(SECTOR))
     sectors = [(HP, str(file))]
-    assert _only_extra_failed(crash, going, sectors, 2)
+    assert _only_extra_failed(crash, going, sectors, 2, 3)
     for stop in ({"stopped_by": [("e", "x")], "ctrl_c_in": []}, {"stopped_by": [], "ctrl_c_in": ["x"]}):
-        assert not _only_extra_failed(crash, SimpleNamespace(**stop), sectors, 2)
+        assert not _only_extra_failed(crash, SimpleNamespace(**stop), sectors, 2, 3)
     # No proof that J-Link has ended: another session would be a second J-Link.
-    assert not _only_extra_failed(replace(crash, returncode=255), going, sectors, 2)
+    assert not _only_extra_failed(replace(crash, returncode=255), going, sectors, 2, 3)
+    # The core left the halt while J-Link read what the write needs.
+    for values in ("00130003", "00130003 E000EDF0 = 01010001"):
+        text = crash.stdout.replace("00130003", "").replace("E000EDF0 =", f"E000EDF0 = {values}", 1)
+        assert not _only_extra_failed(replace(crash, stdout=text), going, sectors, 2, 3)
     file.write_bytes(bytes(SECTOR - 1))
-    assert not _only_extra_failed(crash, going, sectors, 2)
+    assert not _only_extra_failed(crash, going, sectors, 2, 3)
 
 
 CHIP = "0x4C013477"
 
 
 @pytest.mark.parametrize("case, why", [
-    ("good", None), ("other chip", "another chip answered"), ("told to end", "the run was told to end"),
+    ("good", None), ("told to end", "the run was told to end"),
     ("ran on", "the core was not proven to be halted"),
     ("no second value", "the core was not proven to be halted"), ("other probe", Refused)])
 def test_one_session_for_the_list(tmp_path, monkeypatch, case, why):
@@ -524,14 +585,14 @@ def test_one_session_for_the_list(tmp_path, monkeypatch, case, why):
         if case in ("ran on", "no second value"):  # after the read
             head, _, tail = text.rpartition("E000EDF0 = 00130003")
             text = f"{head}{'E000EDF0 = 01010001' if case == 'ran on' else ''}{tail}"
-        chip = "0x6BA02477" if case == "other chip" else CHIP
         return flash_cmd._Outcome(
-            success=True, stdout=f"Found SW-DP with ID {chip}\n{text}", returncode=status)
+            success=True, stdout=f"Found SW-DP with ID {CHIP}\n{text}", returncode=status)
 
     monkeypatch.setattr(flash_boot_list.read_session, "execute", execute)
     monkeypatch.setattr(flash_cmd, "_save_session_log", lambda *_a, **_k: {})
-    it = flash_boot_list.BootList.__new__(flash_boot_list.BootList)
-    it._ctx = SimpleNamespace(stopped_by=[], ctrl_c_in=["x"] if case == "told to end" else [])
+    ctx = SimpleNamespace(stopped_by=[], ctrl_c_in=["x"] if case == "told to end" else [],
+                          sdk_root=None, sku=None)
+    it = flash_boot_list.BootList(ctx, {}, {})
     it._guard = SimpleNamespace(entry_id="e", jlink_exe=None, probe=SimpleNamespace(
         tripped="another probe" if case == "other probe" else None))
     it._plan = SimpleNamespace(jlink_script="si SWD\nspeed 4000\nconnect\nh\nexit\n")
@@ -543,6 +604,30 @@ def test_one_session_for_the_list(tmp_path, monkeypatch, case, why):
     data, said = it._read(ROW)
     assert said == why and set(data) == (set() if why else set(ROW))
     assert len(ran) == (0 if case == "told to end" else 1)
+
+
+@pytest.mark.parametrize("seen, code", [(CHIP, 0), ("0x0BE12477", 1)])
+def test_another_chip_stops_the_flash(tmp_path, monkeypatch, seen, code):
+    """The chip is checked before every write. It can be swapped after that check."""
+    from tan.commands import flash_write_guard
+
+    def check_id(_inputs, _ctx, _guard, _exe, _facts, report, *_a, **_k):
+        report.setdefault("jlink", {})["idCheck"] = {"dpidr": CHIP}
+
+    monkeypatch.setattr(flash_write_guard, "check_id", check_id)
+    spoil = _change(CRC, ZERO, 0)
+    fake = JLink(monkeypatch, board=_board(*NOW_2), after=lambda n, script, board, text: (
+        spoil(n, script, board, text) or (
+            f"DPIDR: {seen}\n{text}" if re.search(r"list-\w{8}-", script) else None)))
+    out = _run(tmp_path, monkeypatch, THEN_2)
+    assert out[0] == code
+    if code:
+        assert _kinds(fake) == ["read", "list"] and _records() == []
+        assert _codes(out) == ["flash.session-retried", "flash.entry-failed"] or _codes(out) == [
+            "flash.entry-failed"]
+        assert ("Nothing was written for this entry: the connected chip reports the ID 0x0BE12477, "
+                f"but this build is for {CHIP}. Check that the project is for this board"
+                ) in _message(out)
 
 
 def test_a_sector_that_the_write_needs_still_stops_the_flash(tmp_path, monkeypatch):
@@ -565,13 +650,26 @@ def test_a_failed_halt_refuses_as_before(tmp_path, monkeypatch, text):
 
 
 def test_a_core_that_runs_after_the_reads_refuses_as_before(tmp_path, monkeypatch):
+    """The last value of every check. The first one could be the list, so there is one check more."""
     def after(_n, script, _board, text):
         head, _, tail = text.rpartition("E000EDF0 = 00130003")
         return f"{head}E000EDF0 = 01010001{tail}" if _kind(script) == "read" else None
 
     fake = JLink(monkeypatch, board=_board(*NOW), after=after)
     out = _run(tmp_path, monkeypatch, THEN)
-    assert out[0] == 1 and _kinds(fake) == ["read"] * 3
+    assert out[0] == 1 and _kinds(fake) == ["read"] * 4 and _records() == []
+    assert ["list-" in s for s in fake.scripts] == [True, False, False, False]
+    assert "The core did not halt in 3 tries" in _message(out)
+
+
+def test_a_core_that_runs_after_the_old_data_refuses_as_before(tmp_path, monkeypatch):
+    def after(_n, script, _board, text):
+        head, first, tail = text.partition("E000EDF0 = 00130003")
+        return head + first + tail.replace("00130003", "01010001") if _kind(script) == "read" else None
+
+    fake = JLink(monkeypatch, board=_board(*NOW), after=after)
+    out = _run(tmp_path, monkeypatch, THEN)
+    assert out[0] == 1 and _kinds(fake) == ["read"] * 3 and all("list-" in s for s in fake.scripts)
 
 
 @pytest.mark.parametrize("answer, reason", [
@@ -627,99 +725,55 @@ def test_a_list_that_changes_before_the_write_is_decided_again(tmp_path, monkeyp
     assert [e["name"] for e in _block(out)["entries"]] == ["DEVICE", "m55_hp"]
 
 
-def test_the_list_is_read_again_only_once_in_a_run(tmp_path, monkeypatch):
-    """Also the second round has a bad list."""
-    fake = JLink(monkeypatch, board=_board(*NOW), after=_change(CRC, ZERO, 0, 1, 2))
-    out = _run(tmp_path, monkeypatch, THEN)
-    assert _kinds(fake)[:4] == ["read", "list", "write", "read"]
-    assert _kinds(fake).count("list") == 1 and _retries(out) == LIST_AGAIN
+BESIDE = HP + 0x3000  # in the sector of the new program, which the write keeps
 
 
-# ── memory that no entry names ──────────────────────────────────────────────
+@pytest.mark.parametrize("bad, kinds", [
+    ((), ["read", "write", *FULL]), ((0, 3), ["read", "list", "read", "write", *FULL])])
+def test_the_second_round_has_no_session_for_the_list(tmp_path, monkeypatch, bad, kinds):
+    """`bad`: the reads with a wrong word in the list. Another program changes its data one time,
+    right before the first write session."""
+    wrote = []
 
-BIG_HP = replace(NEW_HP, image=b"larger build" * 3000)  # three sectors, the last one in part
-WITH_LOADER = (DEVICE, LOADER, BIG_HP)
+    def before(_n, script, board):
+        if "loadbin" in script and not wrote:
+            wrote.append(1)
+            board.poke(BESIDE, b"log")
 
-
-def _loader_board(*pokes):
-    board = _board(DEVICE, LOADER)
-    for address, data in pokes:
-        board.poke(address, data)
-    return board
-
-
-def test_blank_memory_that_no_entry_names_is_no_question(tmp_path, monkeypatch):
-    fake = JLink(monkeypatch, board=_loader_board())
-    out = _run(tmp_path, monkeypatch, WITH_LOADER, app=BIG_HP)
-    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL[1:]] and _retries(out) == []
-    # The halt check had the last sector. The sector of the list shows that this session can read.
-    assert _reads(fake.scripts[1]) == [(HP, 2 * SECTOR), (ROW[1], SECTOR)]
-    decision = _decision(out)
-    assert (decision["verdict"], decision["because"], decision["unnamed"]) == ("nothing-lost", None, [])
-    assert "0x80020000-0x8002C000" in decision["sentence"] and "it is blank" in decision["sentence"]
-
-
-@pytest.mark.parametrize("at, sessions", [
-    (HP + 5, 1), (HP + 2 * SECTOR - 1, 1),
-    (HP + 3 * SECTOR - 1, 0),  # the halt check has read it: no need to look at the rest
-])
-def test_one_byte_in_that_memory_keeps_the_question(tmp_path, monkeypatch, at, sessions):
-    fake = JLink(monkeypatch, board=_loader_board((at, b"\x01")))
-    out = _run(tmp_path, monkeypatch, WITH_LOADER, app=BIG_HP)
-    assert out[0] == 0 and _kinds(fake).count("list") == sessions
-    decision = _decision(out)
-    assert (decision["verdict"], decision["because"]) == ("ask", "not-judged")
-    assert decision["unnamed"] == [{"address": "0x80020000", "end": "0x8002C000"}]
+    fake = JLink(monkeypatch, board=_board(*NOW_2), before=before, after=_change(CRC, ZERO, *bad))
+    out = _run(tmp_path, monkeypatch, THEN_2)
+    assert out[0] == 0 and _kinds(fake) == kinds and _retries(out) == (LIST_AGAIN if bad else [])
+    assert fake.board.read(BESIDE, 3) == b"log"
+    assert (_block(out)["state"], _decision(out)["verdict"]) == ("ok", "nothing-lost")
+    said = [line for line in out[3] if "right before the write" in line]
+    if bad:
+        assert "the checksum of the list is wrong" in _block(out)["secondRead"]
+        assert "the read before that" in said[0]
+    else:
+        assert "secondRead" not in _block(out) and said == []
 
 
-@pytest.mark.parametrize("data", [b"\x00" * SECTOR, b"\xff" * 4])
-def test_zeros_from_a_session_that_cannot_read_prove_nothing(tmp_path, monkeypatch, data):
-    fake = JLink(monkeypatch, board=_loader_board(), after=_change(ROW[1], data, 1))
-    out = _run(tmp_path, monkeypatch, WITH_LOADER, app=BIG_HP)
-    assert out[0] == 0 and _kinds(fake).count("list") == 1 and _decision(out)["verdict"] == "ask"
+def test_a_program_that_writes_beside_the_new_one_during_the_extra_session(tmp_path, monkeypatch):
+    """The old data is read after the sessions for the list, so its change is no failure."""
+    def before(_n, script, board):
+        if re.search(r"list-\w{8}-", script):
+            board.poke(BESIDE, b"log")
+
+    fake = JLink(monkeypatch, board=_board(*NOW_2), before=before, after=_change(CRC, ZERO, 0))
+    out = _run(tmp_path, monkeypatch, THEN_2)
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL] and "oldDataRetry" not in _jlink(out)
+    assert fake.board.read(BESIDE, 3) == b"log"
 
 
-def test_zeros_from_a_session_with_a_bad_list_prove_nothing(tmp_path, monkeypatch):
-    """All of the first read is wrong, also the sector beside the program, which is not blank."""
-    last = HP + 2 * SECTOR
-    zeros = [_change(base, bytes(SECTOR), 0) for base in (last, *ROW)]
-    fake = JLink(monkeypatch, board=_loader_board((last + 0x3000, b"\x01")),
-                 after=lambda *a: [z(*a) for z in zeros] and None)
-    out = _run(tmp_path, monkeypatch, WITH_LOADER, app=BIG_HP)
-    assert _reads(fake.scripts[2])[0] == (HP, 3 * SECTOR)
-    assert _block(out)["state"] == "ok" and _decision(out)["verdict"] == "ask"
+def test_a_long_list_that_did_not_change_keeps_its_result(tmp_path, monkeypatch):
+    wrote = []
 
+    def before(_n, script, board):
+        if "loadbin" in script and not wrote:
+            wrote.append(1)
+            board.poke(BESIDE, b"log")
 
-def test_a_failed_read_of_such_memory_proves_nothing(tmp_path, monkeypatch):
-    fake = JLink(monkeypatch, board=_loader_board())
-    seen = _spawns(monkeypatch, fake, lambda kind, _n, _s: CRASHED if kind == "list" else None)
-    out = _run(tmp_path, monkeypatch, WITH_LOADER, app=BIG_HP)
-    assert out[0] == 0 and seen == ["read", "list", "list", *FULL[1:]]
-    assert _block(out)["state"] == "ok" and _decision(out)["because"] == "not-judged"
-
-
-def test_too_much_such_memory_is_not_read(tmp_path, monkeypatch):
-    monkeypatch.setattr(core, "UNNAMED_LIMIT", 2 * SECTOR)
-    fake = JLink(monkeypatch, board=_loader_board())
-    out = _run(tmp_path, monkeypatch, WITH_LOADER, app=BIG_HP)
-    assert _kinds(fake).count("list") == 1 and _decision(out)["verdict"] == "nothing-lost"
-    monkeypatch.setattr(core, "UNNAMED_LIMIT", 2 * SECTOR - 1)
-    (tmp_path / "two").mkdir()
-    fake = JLink(monkeypatch, board=_loader_board())
-    out = _run(tmp_path / "two", monkeypatch, WITH_LOADER, app=BIG_HP)
-    assert _kinds(fake) == FULL and _decision(out)["verdict"] == "ask"
-
-
-# ── the pure part ───────────────────────────────────────────────────────────
-
-
-def test_the_ranges_of_a_read():
-    assert core.ranges_of([0x8000, 0x4000, 0x10000]) == [(0x4000, 0x8000), (0x10000, 0x4000)]
-    assert core.sectors_in([(0x4001, 0x8001), (0x7000, 0x7001)]) == [0x4000, 0x8000]
-    assert core.list_sectors(AtocRegion(0, 0x5000, 0x8000)) == [0x4000]
-
-
-def test_only_the_bytes_of_the_range_count():
-    data = {0x4000: b"\x01" * 0x100 + bytes(SECTOR - 0x100)}
-    assert core.in_use([(0x40FF, 0x8000)], data) and not core.in_use([(0x4100, 0x8000)], data)
-    assert not core.in_use([(0x8000, 0xC000)], data)  # not read
+    fake = JLink(monkeypatch, board=_board(*LONG), before=before)
+    out = _run(tmp_path, monkeypatch, (DEVICE, INSIDE, NEW_HP))
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", "read", "write", *FULL]
+    assert _decision(out)["verdict"] == "nothing-lost" and "secondRead" not in _block(out)

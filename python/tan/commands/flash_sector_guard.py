@@ -241,25 +241,18 @@ class SectorGuard:
         folder = self.scratch()
         edges = edge_sectors([r for r, _ in images])
         old_files = [(base, _file(folder, "old", base)) for base in edges]
-        refusal = write_guard.check_halt(
-            plan, self.ctx, self.probe, self.jlink_exe, self.entry_id, self.report,
-            messages.FLOW_D, old_files, self.boot_list.extra(folder, old_files))
-        check = self._block().get("haltCheck", {})
-        if refusal is not None:
-            tripped = self.probe is not None and self.probe.tripped
-            if first is not None and not tripped:
-                self._may_be_incomplete(first)
-                refusal = messages.second_read_failed(
-                    check["reason"], str(write_guard.kept_in(self._block())),
-                    jlink_may_run(self.ctx))
-            raise Refused(UNREAD if check.get("unreadSectors") else None, refusal)
-        old = {base: Path(path).read_bytes() for base, path in old_files}
-        before = self.found
+        old, before = self._read_old(
+            plan, first, old_files, self.boot_list.extra(folder, old_files)), self.found
         self.found = [build_sector_image(region, data, old) for region, data in images]
         if first is not None:
             self._check_second_read(first, before)
-        self.boot_list.look(
-            self, plan, [(r.name, r.address, data) for r, data in images], old, folder)
+        if self.boot_list.look(
+                self, plan, [(r.name, r.address, data) for r, data in images], old, folder,
+                second=first is not None) and old_files:
+            # That took time. The old data is read again, so that a program has no more time to
+            # change it before the write than without the boot list.
+            old = self._read_old(plan, None, old_files)
+            self.found = [build_sector_image(region, data, old) for region, data in images]
         filled = self.old.fill(old, [r for r, _ in images])
         self.planned = [
             (build_sector_image(r, data, filled), w) for (r, data), w in zip(images, writes)]
@@ -273,6 +266,25 @@ class SectorGuard:
             padded = replace(padded, jlink_script=inline.script)
         self._save(images, filled)
         return padded, inline
+
+    def _read_old(
+        self, plan: FlashPlan, first: Attempt | None, files: list[tuple[int, str]],
+        extra: Sequence[tuple[int, str]] = (),
+    ) -> dict[int, bytes]:
+        """The halt check, which reads the partly covered sectors into `files`."""
+        refusal = write_guard.check_halt(
+            plan, self.ctx, self.probe, self.jlink_exe, self.entry_id, self.report,
+            messages.FLOW_D, files, extra)
+        check = self._block().get("haltCheck", {})
+        if refusal is not None:
+            tripped = self.probe is not None and self.probe.tripped
+            if first is not None and not tripped:
+                self._may_be_incomplete(first)
+                refusal = messages.second_read_failed(
+                    check["reason"], str(write_guard.kept_in(self._block())),
+                    jlink_may_run(self.ctx))
+            raise Refused(UNREAD if check.get("unreadSectors") else None, refusal)
+        return {base: Path(path).read_bytes() for base, path in files}
 
     def _save(self, images: list[tuple[Region, bytes]], beside: dict[int, bytes]) -> None:
         """`beside`: the whole edge sectors that are written around the images. So this record has
@@ -658,12 +670,12 @@ def text_notes(entry: Any) -> list[str]:
 def _retried(rows: Sequence[dict[str, Any]]) -> str:
     """`jlink.sessionRetries` in words: a crash has no `reason`, and each reason has its own."""
     crashed = [(r["session"], r["exitStatus"]) for r in rows if "reason" not in r]
-    lists = sum(r.get("reason") in boot_list.RETRIES for r in rows)
-    halts = len(rows) - len(crashed) - lists
+    halts = sum(r.get("reason") == read_session.NO_HALT for r in rows)
     return " ".join([
         *([messages.session_retried(crashed)] if crashed else []),
         *([messages.halt_retried(halts)] if halts else []),
-        *([boot_list.read_again(lists)] if lists else [])])
+        *(said for why, said in boot_list.RETRIES.items() if any(
+            r.get("reason") == why for r in rows))])
 
 
 def _probe_in_use(entry_id: str, session: str, jlink: dict[str, Any]) -> Issue:

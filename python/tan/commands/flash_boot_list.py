@@ -3,17 +3,21 @@
 would lose a program, and reports it in `entries[].bootList` (tan-cli#1696). It changes no result.
 
 The halt check of the write reads the sectors of the `atoc` row while the core is halted, so the
-normal case has no session of its own. These cost one more halted session each, at most once in a
-round of `SectorGuard.write`:
+normal case has no session of its own. These cost one more halted session each:
 
 * The package starts below that row: the sectors in between.
-* The list is not good: the whole list again, once in an entry. It must be a new J-Link process,
-  because J-Link answers a second read in the same one from its cache.
-* The only reason to ask is memory that no entry names (`AtocDecision.unnamed`), it is at most
-  `UNNAMED_LIMIT`, and the halt check has not read all of it.
+* The list is not good: the whole list again, once. It must be a new J-Link process, because J-Link
+  answers a second read in the same one from its cache.
+* The only reason to ask is memory that no entry names (`AtocDecision.unnamed`), and the halt check
+  has not read all of it.
+
+Together they take at most `READ_LIMIT_S`. They come before the old data of the write is read:
+`SectorGuard` reads that again after them. In its second round, after the old data had changed,
+there is none of them: the list of the halt check counts when it is good, else the first result.
 
 A read that fails, or shows nothing useful, never stops the flash: the state says so, and tan asks.
-Only a J-Link that may still run stops it, or another probe, as after every other session."""
+What stops it is no failed read, but what stops it after every other session too: a J-Link that may
+still run, another probe, or another chip."""
 from __future__ import annotations
 
 import hashlib
@@ -85,7 +89,8 @@ class BootList:
         self._ctx, self._args, self._report = ctx, flash_args, report
         self._region, self._slots, self._why = _place(ctx)
         self._extra: list[tuple[int, str]] = []
-        self._repeated = False
+        self._left, self._sessions, self._second = core.READ_LIMIT_S, 0, False
+        self._seen: Sectors = {}  # what the last result was decoded from
         self._guard: Any = None
         self._plan: FlashPlan | None = None
         self._folder = ""
@@ -105,18 +110,37 @@ class BootList:
 
     def look(
         self, guard: Any, plan: FlashPlan, images: Sequence[Image], edges: Mapping[int, bytes],
-        folder: str,
-    ) -> None:
+        folder: str, second: bool = False,
+    ) -> bool:
         """After the halt check. `edges`: the sectors that it read for the write. `guard` is the
-        `SectorGuard`. Raises only `Refused`, when no J-Link may start now."""
+        `SectorGuard`. `second`: its second round, which starts no session here. True when a
+        session was started, which took time. Raises only `Refused`, when no J-Link may start now."""
         self._guard, self._plan, self._folder = guard, plan, folder
+        self._second, self._sessions = second, 0
         try:
-            self._show(*self._judge(images, edges))
+            if second and self._region is not None:
+                self._look_again(self._region, images, edges)
+            else:
+                self._show(*self._judge(images, edges))
         except Refused:
             raise
         except Exception as err:  # noqa: BLE001 -- reading must not stop a flash
             why = f"tan could not use what it read ({type(err).__name__}: {err})"
             self._show(AtocTable(UNREADABLE, why), core.not_readable(why))
+        return self._sessions > 0
+
+    def _look_again(
+        self, region: AtocRegion, images: Sequence[Image], edges: Mapping[int, bytes],
+    ) -> None:
+        now = self._from_the_check(region, edges)
+        if len(now) == len(core.list_sectors(region)) and all(
+                self._seen.get(at) == data for at, data in now.items()):
+            return  # the same list as before
+        table, decision = self._judge(images, edges)
+        if table.state == OK:
+            self._show(table, decision)
+        else:
+            self._report["bootList"]["secondRead"] = core.second_read(table.reason)
 
     def _judge(
         self, images: Sequence[Image], edges: Mapping[int, bytes],
@@ -125,6 +149,7 @@ class BootList:
             why = f"tan does not know where this board keeps its boot list: {self._why}"
             return AtocTable(UNREADABLE, why), core.not_readable(why)
         table, data, sure = self._list(self._region, edges)
+        self._seen = data
         decision = self._decide(self._region, table, images)
         if decision.unnamed:
             # After a bad first read, the other sectors of that session prove nothing either.
@@ -133,27 +158,32 @@ class BootList:
 
     # ── the list ────────────────────────────────────────────────────────────
 
+    def _from_the_check(self, region: AtocRegion, edges: Mapping[int, bytes]) -> Sectors:
+        """The sectors of the list that the halt check read completely."""
+        files, out = dict(self._extra), {}
+        for base in core.list_sectors(region):
+            part = _whole(files[base]) if base in files else edges.get(base)
+            if part is not None:
+                out[base] = part
+        return out
+
     def _list(
         self, region: AtocRegion, edges: Mapping[int, bytes],
     ) -> tuple[AtocTable, Sectors, bool]:
         """The list, the sectors that it was decoded from, and whether the first read was good."""
-        files, first = dict(self._extra), {}
-        for base in core.list_sectors(region):
-            part = _whole(files[base]) if base in files else edges.get(base)
-            if part is not None:
-                first[base] = part
+        first = self._from_the_check(region, edges)
         if len(first) < len(core.list_sectors(region)):
             table, data = AtocTable(UNREADABLE, "J-Link did not read all of it"), {}
         else:
             table, data = self._down(core.decode(first, region), first, region)
-        if table.state == OK or self._repeated or self._crashed():
+        if table.state == OK or self._second or self._crashed():
             return table, data, table.state == OK
-        self._repeated = True
-        block = self._report["jlink"]
-        read_session.again(
-            block, read_session.BOOT_LIST, core.NO_GOOD_LIST,
-            block.get("haltCheck", {}).get("transcriptPath"))
+        block, sessions = self._report["jlink"], self._sessions
         again, why = self._read(core.sectors_in([(min(data, default=region.atoc_start), region.end)]))
+        if self._sessions > sessions:
+            read_session.again(
+                block, read_session.BOOT_LIST, core.NO_GOOD_LIST,
+                block.get("haltCheck", {}).get("transcriptPath"))
         if why is not None:
             return AtocTable(UNREADABLE, why), {}, False
         second, again = self._down(core.decode(again, region), again, region)
@@ -224,7 +254,7 @@ class BootList:
         nothing."""
         have: Sectors = {**edges, **data}
         missing = [base for base in core.sectors_in(decision.unnamed) if base not in have]
-        if len(missing) * SECTOR_BYTES > core.UNNAMED_LIMIT or core.in_use(decision.unnamed, have):
+        if core.in_use(decision.unnamed, have):
             return decision
         if missing:
             last = max(data)
@@ -243,16 +273,23 @@ class BootList:
         guard, ctx, plan = self._guard, self._ctx, self._plan
         if ctx.stopped_by or ctx.ctrl_c_in:
             return {}, "the run was told to end"
+        if self._second:
+            return {}, "tan starts no session for the rest of it now"
         reads = [
             (address, size, os.path.join(self._folder, f"list-{address:08X}-{size:X}.bin"))
             for address, size in core.ranges_of(sectors)]
         script, total = write_guard.halted_script(plan, reads), sum(size for _a, size, _p in reads)
-        speed = _SPEED.search(script)
+        found = _SPEED.search(script)
+        speed = int(found[1]) if found else 1000
+        if (seconds := core.read_seconds(total, speed)) > self._left:
+            return {}, core.too_long(total, speed)
+        self._left -= seconds
+        self._sessions += 1
         block = self._report["jlink"]
         outcome = read_session.execute(
             plan, script, read_session.BOOT_LIST, ctx, guard.probe, guard.jlink_exe, guard.entry_id,
             block, files=[path for _a, _s, path in reads], timeout_s=dump_timeout_s(
-                total, int(speed[1]) if speed else 1000, fc._PREFLIGHT_TIMEOUT_S))
+                total, speed, fc._PREFLIGHT_TIMEOUT_S))
         if guard.probe is not None and guard.probe.tripped:
             raise Refused(None, guard.probe.tripped)
         log = fc._save_session_log(ctx, guard.entry_id, "boot-list", script, outcome)
@@ -264,8 +301,9 @@ class BootList:
                 messages.FLOW_D, read_session.BOOT_LIST, log.get("transcriptPath"), halts=True))
         text = f"{outcome.stdout}\n{outcome.stderr}"
         known, seen = block.get("idCheck", {}).get("dpidr"), parse_dp_read(text)
-        if known and seen and known != seen:
-            return {}, "another chip answered"
+        if known and seen and known.lower() != seen.lower():
+            # The chip is checked before every write, and this one was swapped after the check.
+            raise Refused(None, f"{messages.FLOW_D.nothing}: {messages.wrong_chip(known, seen)}")
         if read_session.crashed(outcome):
             return {}, "J-Link crashed two times"
         if halt_proof(text, 2)[1] is not None:

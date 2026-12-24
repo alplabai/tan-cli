@@ -189,13 +189,13 @@ exit
   `S_HALT` (bit 17) must be set, for example `00130003`. `0xFFFFFFFF` is no answer and no proof.
   Every `loadbin` needs a proof after the last `connect` or `h` before it.
 - **Checked twice:** before the write session, tan runs a short session with the same device:
-  `connect`, `h`, `mem32 0xE000EDF0, 0x1`, one `savebin` for each partly covered sector and for each
-  other sector of the boot list (see "The boot list in memory" below), the `mem32` again, `exit`.
-  Every value must prove the halt. It runs after the wrong-board check (`expect_dpidr`), which only
-  reads the chip ID, so a wrong board is never halted. Without the proof tan starts no
-  write session. Neither does it when J-Link failed, or when it is not proven that J-Link has ended
-  (see "Has J-Link ended?" below). The write session checks again, because J-Link's `exit` lets the
-  core run in between.
+  `connect`, `h`, `mem32 0xE000EDF0, 0x1`, one `savebin` for each partly covered sector, the `mem32`
+  again, one `savebin` for each other sector of the boot list (see "The boot list in memory" below),
+  the `mem32` again, `exit`. Every value must prove the halt; for the last one see that section. It
+  runs after the wrong-board check (`expect_dpidr`), which only reads the chip ID, so a wrong board
+  is never halted. Without the proof tan starts no write session. Neither does it when J-Link
+  failed, or when it is not proven that J-Link has ended (see "Has J-Link ended?" below). The
+  write session checks again, because J-Link's `exit` lets the core run in between.
 - **In the JSON output:** `jlink.idCheck` is the wrong-board check: `ended`, `dpidr` (the chip ID
   that J-Link read, or `null` when no chip answered) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
@@ -1025,7 +1025,8 @@ lose a program (`tan/core/atoc_decision.py`).
 
 - **In the halt check before the write,** while the core is halted, after the chip ID and the
   signing. The check reads the sectors of the `atoc` row besides the ones that the write needs:
-  normally one more `savebin` of 16 KiB and no more session.
+  normally one more `savebin` of 16 KiB and no more session. These sectors come last, and DHCSR is
+  read before and after them.
 - **One more halted session** reads the rest of a package that starts below that row. One more reads
   the whole list again when the first read gave no good list, also a blank one. It is a new J-Link
   process, because a second read in the same one is answered from J-Link's cache. The repeat is in
@@ -1033,21 +1034,46 @@ lose a program (`tan/core/atoc_decision.py`).
   says so. `jlink.bootListReads` has the ranges and the transcript of every such session.
 - **Two bad reads:** with the same bytes, the state is what they say, for example `damaged`. With
   different bytes it is `unreadable`.
-- **Memory that no entry names** (`unnamed`, below) is read when it is the only reason to ask, up to
-  1 MiB: about 2.1 s at 4000 kHz, less than the write of the same bytes. When all of it is `0x00`,
-  the reason is dropped. The same session reads one sector of the list again; if that differs, its
-  zeros prove nothing. Above 1 MiB the reason stays.
-- **A read that fails never stops the flash.** If J-Link fails while it reads the list, the halt
-  check runs once more without it, and only that result counts. A core that does not halt still
-  stops the flash, and so does a J-Link that may still be running.
+- **Memory that no entry names** (`unnamed`, below) is read when it is the only reason to ask. When
+  all of it is `0x00`, the reason is dropped. The same session reads one sector of the list again;
+  if that differs, its zeros prove nothing.
+- **At most 4 s:** all these extra sessions of a flash together read no more than fits into 4 s at
+  `jlink_speed`, about 1.9 MiB at 4000 kHz. What does not fit is not read: a list is then
+  `unreadable`, and the reason to ask about unnamed memory stays.
+- **The old data comes after them.** After an extra session tan runs the halt check once more and
+  reads the data beside the images again. So another program has no more time than before to change
+  it between this read and the write.
+- **No extra session in the second round.** When the old data had changed all the same, tan reads it
+  again (`jlink.oldDataRetry`), and the list with it. If the list is good there, that result counts.
+  If not, the first result stays, and `bootList.secondRead` says so.
+
+**A read of the list that fails does not stop the flash.** When it fails in the halt check, or the
+core leaves the halt during it, the halt check runs once more without the list, and only that one
+counts. `jlink.sessionRetries` says `the read of the boot list failed`. These can stop a flash,
+each before anything is written:
+
+- The halt check itself, with the same rules as before: the core does not halt, or J-Link does not
+  read the data beside the images.
+- It is not proven that the J-Link of a session has ended. A write would be a second J-Link.
+- The probe is gone or does not come back after a J-Link that crashed, or another probe answers.
+- Another chip answers in an extra session than in the wrong-board check (`flash.entry-failed`). This
+  needs `expect_dpidr`, as that check does.
+- A program that a crashed J-Link of this run has left still runs (`flash.jlink-still-running`).
+
+More sessions mean more chances for the last four. The core also stays halted a little longer, so a
+watchdog of the program on the board can reset it in that time.
+
+**The list is not compared again right before the write.** Between the read and the write, tan checks
+again only the data beside the images. A list that another program changes in between is not noticed
+when it does not lie there.
 
 `entries[].bootList` has the fields of `data.bootList` of `tan probe boot-list`, and `decision`:
 `verdict` (`nothing-lost` or `ask`), `because` (`lost`, `not-readable`, `not-judged` or `null`),
 `lost`, `overwritten`, `notJudged`, `replaced` (`old`, `new`), `unnamed` (`address`, `end`) and
 `sentence`. `region` is `null` when the metadata does not say where the list is. The state
 `not-read`, with `decision: null`, means that the run stopped before the read. A dry run starts no
-J-Link, so it always has it. In text mode tan prints one line when a program would be lost or tan
-cannot tell, and nothing otherwise.
+J-Link, so it always has it. In text mode tan prints one line when a program would be lost, when tan
+cannot tell, or when only `secondRead` was not good, and nothing otherwise.
 
 For a package that you supply, tan compares its content with its `app-package-map.txt`:
 `flash_args.atoc_map`, or the file with that name beside the package. Without one the result is

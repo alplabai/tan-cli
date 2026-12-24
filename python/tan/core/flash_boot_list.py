@@ -20,13 +20,19 @@ from tan.core.setools_scratch import AtocReport, parse_atoc_report
 NOT_READ = "not-read"
 NOT_READ_WHY = "tan reads the boot list only right before a write, and this run did not get that far"
 #: `jlink.sessionRetries[].reason`: why a session that reads the list ran again.
-READ_FAILED = "J-Link failed while it read the boot list"
+READ_FAILED = "the read of the boot list failed"
 NO_GOOD_LIST = "the first read gave no good boot list"
-RETRIES = frozenset({READ_FAILED, NO_GOOD_LIST})
-#: tan reads at most this much memory that no entry names, to see if it is blank. 1 MiB takes about
-#: 2.1 s at 4000 kHz. That is less than the write of the same bytes, and more than most M55 programs
-#: need. Above it the reason to ask stays.
-UNNAMED_LIMIT = 0x100000
+#: The same for `flash.session-retried`.
+RETRIES = {
+    READ_FAILED: "The read of the boot list on the board failed, so tan ran the halt check again "
+    "without it. Nothing was written by that.",
+    NO_GOOD_LIST: "tan read the boot list on the board a second time to be sure, because the first "
+    "read showed no good list. Nothing was written by that."}
+#: The sessions of an entry that only read for the boot list take at most this long together, by the
+#: bits on the wire. It is enough for 1.9 MiB at 4000 kHz: a long package two times, or memory that
+#: no entry names, which a program of that size writes slower than tan reads it. A wrong word in the
+#: list can name a package as large as the MRAM.
+READ_LIMIT_S = 4.0
 _MAP_END = "END of APP Package"
 
 
@@ -53,6 +59,16 @@ def ranges_of(sectors: Collection[int]) -> list[tuple[int, int]]:
         else:
             out.append((base, SECTOR_BYTES))
     return out
+
+
+def read_seconds(size: int, speed_khz: int) -> float:
+    return size * 8 / (speed_khz * 1000)
+
+
+def too_long(size: int, speed_khz: int) -> str:
+    return (
+        f"it would take too long to read {size} bytes at {speed_khz} kHz; tan spends at most "
+        f"{READ_LIMIT_S:g} s on extra reads of a flash")
 
 
 # ── what the reads say ──────────────────────────────────────────────────────
@@ -145,11 +161,21 @@ def report(
     }}
 
 
+def second_read(reason: str | None) -> str:
+    """`bootList.secondRead`: tan read the old data again after it had changed, and the list with
+    it, but starts no more sessions then."""
+    return (
+        f"tan read the boot list again right before the write, and it was not good ({reason}). This "
+        "result is from the read before that.")
+
+
 def text_line(entry_id: str, block: Mapping[str, Any] | None) -> list[str]:
-    """One line for a person when the flash can cost a program, else nothing."""
+    """One line for a person when the flash can cost a program or tan cannot tell, else nothing."""
     decision = (block or {}).get("decision")
-    if not block or not decision or decision["verdict"] == NOTHING_LOST:
+    if not block or not decision:
         return []
+    if decision["verdict"] == NOTHING_LOST:
+        return [f"{entry_id}: {block['secondRead']}"] if "secondRead" in block else []
     lost, gone = decision["lost"], decision["overwritten"]
     if lost or gone:
         said = [
@@ -165,10 +191,3 @@ def text_line(entry_id: str, block: Mapping[str, Any] | None) -> list[str]:
         said = ["tan cannot tell if another program no longer starts after this flash. The reason "
                 "is in `bootList.decision` with `--format json`."]
     return [f"{entry_id}: {' '.join(said)}"]
-
-
-def read_again(count: int) -> str:
-    """For `flash.session-retried`."""
-    return (
-        f"The boot list on the board could not be read well at first; tan read it again {count} "
-        f"{'time' if count == 1 else 'times'}. Nothing was written by that.")

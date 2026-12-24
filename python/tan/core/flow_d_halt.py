@@ -112,6 +112,20 @@ def halt_proof(transcript: str, reads: int = 1) -> tuple[dict[str, Any], str | N
     return facts, _why(value, transcript)
 
 
+def through_reads(transcript: str, reads: int) -> str | None:
+    """The start of such a session, through the first `reads` DHCSR values after its halt. `None`
+    when it does not have that many. What comes after them says nothing about this part."""
+    count = 0
+    for event in _EVENT.finditer(transcript):
+        if (event["cmd"] or "").lower() in _ENDS_A_HALT:
+            count = 0
+        elif event["word"]:
+            count += 1
+            if count == reads:
+                return transcript[: event.end()]
+    return None
+
+
 def judge(
     script: str, stdout: str, stderr: str, success: bool, *,
     returncode: int = 1, started: bool = True, timed_out: bool = False, ended: bool | None = None,
