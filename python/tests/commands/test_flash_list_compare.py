@@ -12,9 +12,11 @@ import pytest
 
 from tan.commands import flash_boot_list, flash_cmd
 from tan.core import flash_backup as backup
-from tan.core.flash_list_compare import WHAT, erased, what_changed
+from tan.core.atoc_region import AtocRegion
+from tan.core.flash_list_compare import WHAT, erased, what_changed, written
+from tan.core.sector_pad import Region, SectorImage
 from tests.commands import test_flash_combined_atoc as combined
-from tests.commands.fake_board import SECTOR, parse
+from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import DONE, NOT_HALTED
 from tests.commands.test_flash_boot_list import (
     CRC, FULL, LONG, LONG_START, M55_HP, MIDDLE, NOW, NOW_2, ROW, THEN, THEN_2, ZERO, _block,
@@ -23,6 +25,7 @@ from tests.commands.test_flash_boot_list import (
 from tests.commands.test_flash_boot_list_rounds import BESIDE, TWO_ROUNDS, _log_once
 from tests.commands.test_flash_read_session import CRASHED
 from tests.commands.test_flash_sector_guard import JLink, _codes, _jlink, _message, _records
+from tests.core import atoc_bytes
 from tests.core.atoc_bytes import DEVICE, HE, HP
 
 LOW = LONG_START - LONG_START % SECTOR
@@ -177,7 +180,163 @@ def test_a_list_that_became_0xff_stops_the_flash(tmp_path, monkeypatch):
     said = _stopped(_run(tmp_path, monkeypatch, THEN_2), fake, ["read"])
     assert f"32 bytes of the boot list became 0xFF after tan had read it, the first at 0x{at:08X}" \
         in said
-    assert f"atoc-{ROW[1]:08X}.bin" in said and "Keep the board switched on" in said
+    assert "Keep the board switched on" in said
+
+
+# ── the first write session may have written ────────────────────────────────
+
+
+def _hidden_write(*sectors, new):
+    """The first write session finds other data, and these sectors have the new data after it, as when
+    a wrapper started J-Link two times and shows only the second one."""
+    wrote = []
+
+    def before(_n, script, board):
+        if "loadbin" in script and not wrote:
+            wrote.append(1)
+            for at in sectors:
+                board.sectors[at] = bytearray(new[at])
+
+    return before
+
+
+def _planned(tmp_path, monkeypatch, now, then):
+    """What a good flash leaves on this board."""
+    fake = JLink(monkeypatch, board=_board(*now))
+    folder = tmp_path / "good"
+    folder.mkdir()
+    assert _run(folder, monkeypatch, then)[0] == 0
+    for record in _records():
+        backup.shutil.rmtree(record.path)
+    return {at: bytes(fake.board.sectors[at]) for at in (HP, *ROW)}
+
+
+@pytest.mark.parametrize("sectors", [(HP,), (ROW[0],), (ROW[1],), tuple(ROW), (HP, *ROW)])
+@pytest.mark.parametrize("now, then", [(NOW, THEN), (NOW_2, THEN_2)])
+def test_new_data_after_the_first_round_stops_the_flash(tmp_path, monkeypatch, sectors, now, then):
+    """No 0xFF is left to see, but a write that may have started is never repeated."""
+    new, old = _planned(tmp_path, monkeypatch, now, then), _board(*now)
+    changed = [at for at in sectors if new[at] != bytes(old.sectors[at])]
+    fake = JLink(monkeypatch, board=old, before=_hidden_write(*sectors, new=new))
+    out = _run(tmp_path, monkeypatch, then)
+    if not changed:  # this sector of the package did not get new data
+        assert out[0] == 0 and _kinds(fake) == FULL
+        return
+    said = _stopped(out, fake, ["read"])
+    where = ", ".join(f"0x{at:08X}" for at in changed)
+    assert f"The board now holds at {where} what this run was going to write there" in said
+
+
+@pytest.mark.parametrize("now", [NOW, NOW_2])
+def test_the_same_program_again_goes_on_after_a_change(tmp_path, monkeypatch, now):
+    """The list sectors hold the new data already before the first round, so they prove nothing."""
+    fake = JLink(monkeypatch, board=_board(*now), before=_log_once())
+    out = _run(tmp_path, monkeypatch, now, app=M55_HP)
+    assert out[0] == 0 and _kinds(fake) == TWO_ROUNDS
+
+
+def test_new_data_is_seen_when_another_sector_of_the_list_is_missing(tmp_path, monkeypatch):
+    new = _planned(tmp_path, monkeypatch, LONG, THEN_2)
+    hidden, log = _hidden_write(ROW[1], new=new), _log_once()
+
+    def before(*a):
+        hidden(*a)
+        log(*a)
+
+    def after(n, script, _board, _text):
+        for name, path, address, _size in parse(script):
+            if n == 4 and name == "savebin" and address == LOW:
+                flash_boot_list.Path(path).unlink()
+
+    fake = JLink(monkeypatch, board=_board(*LONG), before=before, after=after)
+    said = _stopped(_run(tmp_path, monkeypatch, THEN_2), fake, ["read", "list", "read"])
+    assert f"holds at 0x{ROW[1]:08X} what" in said
+
+
+def test_a_list_that_was_never_read_is_not_the_reason(tmp_path, monkeypatch):
+    """The data beside the program changes and changes back. Without bytes of the list the write
+    session did not check it, so a list that is missing again proves nothing."""
+    old = _board(*NOW_2).read(BESIDE, 3)
+
+    def after(_n, script, board, _text):
+        if "loadbin" in script:
+            board.poke(BESIDE, old)
+        for name, path, _address, _size in parse(script):
+            if name == "savebin" and "list-" in path:
+                flash_boot_list.Path(path).unlink()
+
+    fake = JLink(monkeypatch, board=_board(*NOW_2), before=_log_once(), after=after)
+    out = _run(tmp_path, monkeypatch, THEN_2)
+    assert out[0] == 0 and len(_writes(fake)) == 2
+
+
+# ── two reads that are not the same ─────────────────────────────────────────
+
+
+def test_the_same_program_again_after_one_right_and_one_wrong_read(tmp_path, monkeypatch):
+    """The last sector was read right, then wrong, and in the second round right again. It has the
+    new data all the time, so nothing shows that a write started."""
+    low, last = _change(LONG_START + 0x30, FF[:4], 1), _change(CRC, ZERO, 2)
+    fake = JLink(monkeypatch, board=_board(*LONG), before=_log_once(),
+                 after=lambda *a: low(*a) or last(*a))
+    out = _run(tmp_path, monkeypatch, LONG, app=M55_HP)
+    assert out[0] == 0 and _block(out)["state"] == "ok", _message(out)
+    assert [ROW[1] in _checked(s) for s in _writes(fake)] == [False, True]
+
+
+def _each_read_is_wrong(address):
+    """Another wrong word in every read. The board has the right one."""
+    count = []
+
+    def after(n, script, board, text):
+        count.append(1)
+        return _change(address, bytes([len(count), 0, 0, 0]), 0)(n, script, board, text)
+
+    return after
+
+
+@pytest.mark.parametrize("log", [False, True])
+def test_reads_that_are_all_wrong_do_not_stop_the_flash(tmp_path, monkeypatch, log):
+    """The board stays unchanged. tan asks, and compares only what the write keeps. `log`: with a
+    second round, because the data beside the program changes."""
+    fake = JLink(monkeypatch, board=_board(*NOW_2), after=_each_read_is_wrong(CRC),
+                 before=_log_once() if log else None)
+    out = _run(tmp_path, monkeypatch, THEN_2)
+    assert out[0] == 0 and _block(out)["state"] in ("damaged", "unreadable")
+    assert _kinds(fake) == ["read", "list", *(["read", "write"] if log else []), *FULL]
+    assert all(_checked(s) == [HP, ROW[0]] for s in _writes(fake))
+    assert _records()[0].boot_list and ROW[1] not in dict(_records()[0].boot_list)
+
+
+def test_a_log_in_the_start_of_a_damaged_long_package(tmp_path, monkeypatch):
+    """The program on the board writes there all the time."""
+    count = []
+
+    def before(_n, _script, board):
+        count.append(1)
+        board.poke(LONG_START + 0x40, bytes([len(count)]))
+
+    fake = JLink(monkeypatch, board=_board(*LONG), before=before)
+    out = _run(tmp_path, monkeypatch, THEN)
+    assert out[0] == 0 and _block(out)["state"] != "ok" and len(_writes(fake)) == 1
+    assert _checked(_writes(fake)[0]) == [HP, ROW[1]]
+
+
+def test_a_hidden_write_is_seen_after_two_different_reads(tmp_path, monkeypatch):
+    """The sector is not compared, but tan knows both reads of it, and neither was the new data."""
+    new = _planned(tmp_path, monkeypatch, NOW_2, THEN_2)
+    hidden, log = _hidden_write(ROW[1], new=new), _log_once()
+
+    def before(*a):
+        hidden(*a)
+        log(*a)
+
+    fake = JLink(
+        monkeypatch, board=_board(*NOW_2), before=before, after=_each_read_is_wrong(CRC))
+    # The third read of the list is right.
+    fake.after = lambda n, *a, wrong=fake.after: wrong(n, *a) if n < 2 else None
+    said = _stopped(_run(tmp_path, monkeypatch, THEN_2), fake, ["read", "list", "read"])
+    assert f"holds at 0x{ROW[1]:08X} what" in said
 
 
 def test_a_good_new_list_may_have_0xff(tmp_path, monkeypatch):
@@ -234,6 +393,37 @@ def test_a_program_at_a_new_place_is_written_first(tmp_path, monkeypatch, used, 
     assert written[:2] == [int(a, 16) for a in order] and written[2] == 0x8057C000
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the fake app-gen-toc is a python shebang")
+@pytest.mark.parametrize("listed, first", [
+    (combined.HE, combined.HP), (combined.HP, combined.HE), (None, combined.HE)])
+def test_the_order_of_two_programs_comes_from_the_list_on_the_board(
+        tmp_path, monkeypatch, listed, first):
+    """The real list, decoded: it names a program at `listed`, or (`None`) it is damaged."""
+    region = AtocRegion(0x80000000, 0x80578000, 0x80580000)
+    monkeypatch.setattr(atoc_bytes, "REGION", region)
+    at = int(listed or combined.HP, 16)
+    old = atoc_bytes.Prog(b"old", 0x43, address=at)
+    image = atoc_bytes.memory(atoc_bytes.package(DEVICE, old)[0], old)
+    board = Board()
+    for base in range(0, len(image), SECTOR):
+        board.sectors[region.mram_start + base] = bytearray(image[base : base + SECTOR])
+    if listed is None:
+        board.poke(region.end - 16, ZERO)
+    monkeypatch.setattr(combined, "Board", lambda: board)
+    rows = tmp_path / "sdk" / "metadata" / "e1m_modules"
+    rows.mkdir(parents=True)
+    (rows / "S.yaml").write_text(
+        "schema_version: 2\nsilicon: alif:ensemble:e8\nmemory_map:\n"
+        "  - { name: atoc, base: 0x80578000, size_kib: 32 }\n"
+        "  - { name: mram_main, base: 0x80000000, size_kib: 5632 }\n", encoding="utf-8")
+    out, _order, scripts = combined._confirmed(tmp_path, monkeypatch, atoc_unqueryable=True)
+    assert out[0] == 0, out
+    assert _block(out)["state"] == ("ok" if listed else "damaged")
+    written_at = [c[2] for c in parse(scripts[0]) if c[0] == "loadbin"]
+    second = combined.HP if first == combined.HE else combined.HE
+    assert written_at == [int(first, 16), int(second, 16), 0x8057C000]
+
+
 @pytest.mark.parametrize("damaged", [False, True])
 def test_the_order_comes_from_a_good_list_only(tmp_path, monkeypatch, damaged):
     seen, real = [], flash_boot_list.BootList.used
@@ -272,4 +462,15 @@ def test_only_whole_blocks_that_were_not_0xff_before_count():
     now = bytearray(was)
     now[16:32] = now[64:80] = FF
     now[100:112] = FF[:12]
-    assert erased({HP: bytes(was)}, {HP: bytes(now), HE: FF * 1024}) == [HP + 16, HP + 64]
+    now, blank = bytes(now), FF * 1024
+    assert erased({HP: [bytes(was)]}, {HP: now, HE: blank}) == [HP + 16, HP + 64]
+    assert erased({HP: [bytes(was), now]}, {HP: now}) == []  # one read had it already
+
+
+def test_what_a_read_had_already_was_not_written():
+    image = SectorImage(Region("app", HP, 2 * SECTOR), HP, b"a" * SECTOR + b"b" * SECTOR)
+    a, b, c = (x * SECTOR for x in (b"a", b"b", b"c"))
+    before = {HP: [c], HP + SECTOR: [c]}
+    assert written(before, {HP: a, HP + SECTOR: b, HE: a}, [image]) == [HP, HP + SECTOR]
+    assert written(before, {HP: b, HP + SECTOR: a}, [image]) == []
+    assert written({HP: [a], HP + SECTOR: [c, b]}, {HP: a, HP + SECTOR: b}, [image]) == []

@@ -126,7 +126,7 @@ _ASKS = "asks whether to put the old data back"
 _THEN_ASKS = f": tan then {_ASKS}"
 
 
-def _again(what: str | None, wait: bool = False, then: str = "") -> str:
+def again(what: str | None, wait: bool = False, then: str = "") -> str:
     """The next step when the board may hold an incomplete program. `what`: the folder with the data
     from before this flash, or a transcript. `wait`: J-Link may still run. `then`: what follows
     in that run."""
@@ -227,7 +227,7 @@ def check_unfinished(
     holds = " and may hold the core" if halts else ""
     return (
         f"The {check} did not finish, so {words.wrote_nothing}. J-Link may still be "
-        f"running{holds}. {_again(transcript, wait=True)}")
+        f"running{holds}. {again(transcript, wait=True)}")
 
 
 def jlink_not_started(words: Wording, tail: str) -> str:
@@ -247,7 +247,7 @@ def nothing_written(words: Wording, transcript: str | None) -> str:
 def still_writing(what: str | None) -> str:
     return (
         "J-Link may still be writing, so the board may hold an incomplete program. "
-        f"{_again(what, wait=True)}")
+        f"{again(what, wait=True)}")
 
 
 def look_failed(error: str) -> str:
@@ -257,7 +257,7 @@ def look_failed(error: str) -> str:
 def write_failed_unread(what: str | None) -> str:
     return (
         "The write failed, and tan was told to end before it could read the board, so the board may "
-        f"hold an incomplete program. {_again(what)}")
+        f"hold an incomplete program. {again(what)}")
 
 
 class State(Enum):
@@ -292,13 +292,13 @@ def _danger(write: Write) -> str:
     if not runs:
         return (
             "the write is not known to be good, so the board may hold an incomplete program."
-            f"{old} {_again(what)}")
+            f"{old} {again(what)}")
     jlink = (
         f" tan started J-Link as PID {write.pid}; its output is in {write.log}." if write.pid else
         f" The output of J-Link is in {write.log}." if write.log else "")
     return (
         "J-Link may still be writing, so the board may hold an incomplete program."
-        f"{old}{jlink} {_again(what, wait=True)}")
+        f"{old}{jlink} {again(what, wait=True)}")
 
 
 def told_to_end(name: str, write: Write) -> str:
@@ -405,14 +405,14 @@ def data_is_there(words: Wording) -> str:
 def data_differs(differ: Sequence[str], what: str | None) -> str:
     return (
         f"The write failed and tan read other data at {', '.join(differ)}, so the board may hold "
-        f"an incomplete program. {_again(what)}")
+        f"an incomplete program. {again(what)}")
 
 
 def data_unknown(may_run: bool, what: str | None) -> str:
     runs = " J-Link may still be running." if may_run else ""
     return (
         "The write failed and tan could not read the board, so it may hold an incomplete program."
-        f"{runs} {_again(what, may_run)}")
+        f"{runs} {again(what, may_run)}")
 
 
 #: Never "the write was good": only a compare with the chip shows that.
@@ -450,7 +450,7 @@ def write_differs(differ: Sequence[str], folder: str | None) -> str:
     """`--readback` read other data although J-Link reported a good write."""
     return (
         f"J-Link reported a good write, but the read-back read other data at {', '.join(differ)}, "
-        f"so the board may hold an incomplete program. {_again(folder)}")
+        f"so the board may hold an incomplete program. {again(folder)}")
 
 
 def new_session_differs(differ: Sequence[str], no_reset: bool, folder: str | None) -> str:
@@ -462,7 +462,7 @@ def new_session_differs(differ: Sequence[str], no_reset: bool, folder: str | Non
     return (
         "J-Link reported a good write, but a new J-Link session read other data at "
         f"{', '.join(differ)}, so the board may hold an incomplete program.{cause} "
-        f"{_again(folder)}")
+        f"{again(folder)}")
 
 
 def difference_unconfirmed(
@@ -475,7 +475,7 @@ def difference_unconfirmed(
     return (
         f"J-Link reported a good write, but tan read other data at {', '.join(where)} and could not "
         "halt the core to read again, so the board may hold an incomplete program."
-        f"{halted}{runs} {_again(folder, may_run)}")
+        f"{halted}{runs} {again(folder, may_run)}")
 
 
 def crashed_unconfirmed(read_all: bool, may_run: bool, left_halted: bool) -> str:
@@ -561,7 +561,7 @@ def backup_damaged(folder: str, why: str) -> str:
 def jlink_still_running(folder: str) -> str:
     return _nothing(
         "An earlier flash did not end properly, and a J-Link still runs on this PC") + (
-        f" It may still be writing. {_again(folder, wait=True)}")
+        f" It may still be writing. {again(folder, wait=True)}")
 
 
 #: tan's own choice, no measured limit: a write shows its progress much more often.
@@ -615,12 +615,12 @@ def old_data_changed(
             f"{changed}, and tan did not read the board again, because {why}. Keep the board "
             "switched on and run the same command again.")
     return (
-        f"{changed}, also when tan tried again. Keep the board switched on. A program on the module "
-        "is probably writing there: the one that is on the board now, which runs between the J-Link "
-        "sessions, or Linux on the Cortex-A32 cores. Stop Linux, or stop the program on the board "
-        "by starting a small program in RAM with `tan flash --ram`, and then run the same command "
-        "again at once. If it fails again, contact Alp Lab support with "
-        f"{transcript or 'the output of this run'}.")
+        f"{changed}, also when tan tried again. Keep the board switched on. Probably a program on the "
+        "module writes there: the one that is on the board now, which runs between the J-Link "
+        "sessions, or Linux on the Cortex-A32 cores. A wrong read by J-Link can also cause this. Stop "
+        "Linux, or stop the program on the board by starting a small program in RAM with `tan flash "
+        "--ram`, and then run the same command again at once. If it fails again, "
+        f"{_contact(transcript)}.")
 
 
 def old_data_unchecked(error: str, transcript: str | None, what: str = BESIDE) -> str:
@@ -637,7 +637,7 @@ def old_data_erased(count: int, first: str, folder: str) -> str:
         f"{count} bytes of the data beside the new program became 0xFF after tan had read them, "
         f"the first at {first}. J-Link may have started a write that its output does not show, so "
         "tan stopped, and the board may hold an incomplete program. The data from before is in "
-        f"{folder}. {_again('that folder', then=_THEN_ASKS)}")
+        f"{folder}. {again('that folder', then=_THEN_ASKS)}")
 
 
 def second_read_failed(why: str, folder: str, may_run: bool, what: str = BESIDE) -> str:
@@ -645,7 +645,7 @@ def second_read_failed(why: str, folder: str, may_run: bool, what: str = BESIDE)
     nothing shows that the write session before really wrote nothing."""
     return (
         f"{what} changed after tan had read it, and tan could not read it again: {why}. "
-        f"The board may hold an incomplete program. {_again(folder, wait=may_run)}")
+        f"The board may hold an incomplete program. {again(folder, wait=may_run)}")
 
 
 def cannot_prepare(why: str) -> str:
@@ -660,7 +660,7 @@ def neighbours_erased(
     J-Link reported a good write."""
     old = f"The old data is in {folder or 'no backup'}"
     beside = f"{count} bytes beside the new program are 0xFF, the first at {first}"
-    next_step = f"{old}. {_again('that folder', then=_THEN_ASKS)}"
+    next_step = f"{old}. {again('that folder', then=_THEN_ASKS)}"
     if good_write and not differ:
         return (
             f"After the write, {beside}. J-Link may have erased them, or a program on the chip "

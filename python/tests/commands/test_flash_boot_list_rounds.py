@@ -78,15 +78,19 @@ def test_the_second_round_has_no_session_for_the_list(tmp_path, monkeypatch, bad
     assert (_block(out)["state"], _decision(out)["verdict"]) == ("ok", "nothing-lost")
 
 
-def test_a_wrong_word_in_the_second_round_stops_the_flash(tmp_path, monkeypatch):
-    """The write session finds other bytes than that read, and there is no third round."""
+@pytest.mark.parametrize("bad, stops", [((0, 3), False), ((1,), True)])
+def test_a_wrong_word_in_the_second_round(tmp_path, monkeypatch, bad, stops):
+    """Two different reads in the first round show that such reads happen, so this one is not
+    compared. Without that, the write session finds other bytes, and there is no third round."""
     fake = JLink(
-        monkeypatch, board=_board(*NOW_2), before=_log_once(), after=_change(CRC, ZERO, 0, 3))
+        monkeypatch, board=_board(*NOW_2), before=_log_once(), after=_change(CRC, ZERO, *bad))
     out = _run(tmp_path, monkeypatch, THEN_2)
-    assert out[0] == 1 and _kinds(fake) == ["read", "list", "read", "write", "read", "write"]
     _is_unknown(out)
     assert "the checksum of the list is wrong" in _block(out)["reason"]
-    assert "flash.old-data-changed" in _codes(out)
+    assert out[0] == stops and ("flash.old-data-changed" in _codes(out)) == stops
+    assert _kinds(fake) == (
+        TWO_ROUNDS[:2] * 2 if stops else ["read", "list", "read", "write", *FULL])
+    assert ("A wrong read by J-Link can also cause this." in _message(out)) == stops
 
 
 def test_a_list_that_is_damaged_before_the_write_is_no_longer_good(tmp_path, monkeypatch):
@@ -114,7 +118,7 @@ def test_a_list_that_gets_long_is_not_known_in_the_second_round(tmp_path, monkey
     """Its start was not read in the first round, and the second one starts no session for it."""
     changed = [(at, bytes(data)) for at, data in _board(*LONG).sectors.items() if at >= HP + SECTOR]
     fake = JLink(monkeypatch, board=_board(*NOW_2), before=_log_once(*changed))
-    out = _run(tmp_path, monkeypatch, (DEVICE, INSIDE, NEW_HP))
+    out = _run(tmp_path, monkeypatch, THEN_2)
     assert out[0] == 0 and _kinds(fake) == TWO_ROUNDS
     _is_unknown(out)
     assert "did not read all of it again right before the write" in _block(out)["reason"]

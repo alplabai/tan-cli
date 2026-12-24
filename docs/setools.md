@@ -183,9 +183,8 @@ exit
 
 - **Old data:** one `verifybin <old data>` line for each sector that an image covers only partly,
   then one for each other sector of the boot list that tan has read; see "The data beside the images"
-  below. J-Link has to stop at the first one that differs, before any `loadbin`; that V9.74 does so
-  was not measured. A dry run cannot know the lines for the boot list, so its `jlinkScript` does not
-  have them.
+  below. J-Link stops at the first one that differs, before any `loadbin` (measured with V10.16 and
+  V9.74). A dry run cannot know the lines for the boot list, so its `jlinkScript` does not have them.
 - **More applications:** one `loadbin` and one `verifybin` line each; the ATOC is always last.
   Applications whose sectors hold nothing that the boot list on the board uses are written first, so
   that a power cut there leaves everything that the board starts as it was. The others follow in the
@@ -285,9 +284,11 @@ One write has these steps:
    (`jlink.oldDataRetry`). The second time the run stops: `flash.old-data-changed`. Only J-Link says
    then that nothing was written, so the copy of the old data stays open. The run also stops
    when the second read finds 0xFF where data was: J-Link may have started a write that its output
-   does not show. For the boot list this counts only when the new list is not good. It stops too when
-   the list cannot be read again and nothing else had changed. If the check fails for another reason,
-   the message has J-Link's own words.
+   does not show. For the boot list this counts only when the new list is not good. For the same
+   reason it stops when a sector that was read again has changed and is now exactly what this run was
+   going to write there. When you flash the same program again, a wrong first read can cause this too.
+   It also stops when the list cannot be read again and nothing else had changed.
+   If the check fails for another reason, the message has J-Link's own words.
 4. **Write:** whole sectors, which are the old data with the image on top. J-Link must confirm
    every file with `Verify successful.` in the answer to that check, also when it exits with 0
    (`haltBeforeWrite.newDataChecks`). A `Verify failed` after the write started is always a failure.
@@ -319,8 +320,9 @@ variable itself names stays as it is.
   `tan probe dump`.
 - **The old boot list** is in `atoc-<ADDRESS>.bin`, one file for each sector, exactly as the board had
   it. `bootList` in `manifest.json` has the addresses and checksums, and `jlink.backup.bootList` the
-  addresses. tan only stores it: it does not offer it and never writes it back. A folder has none when
-  tan could not read the list, and folders of older versions never have one.
+  addresses. tan only stores it: it does not offer it and never writes it back. Only the
+  sectors that the write session compares are there, so there is none when tan could not read the
+  list. Folders of older versions never have one.
 - **An `open` folder from an earlier run** does not stop the next flash. The warning
   `flash.backup-open` says that data on the board may already be erased, and names every such folder
   that has more than 0xFF in it, the newest first. `jlink.openBackups` lists all of them. A folder
@@ -1110,10 +1112,13 @@ more J-Link sessions.
 
 - **All sectors that tan read are compared,** also those of a package that starts below the `atoc`
   row. For a sector that was read more than one time, the last read counts.
-- **It does not matter what the bytes mean.** A damaged or blank list, or one that two reads gave
-  differently, is compared too: when the board has other bytes, tan decided about something else. So
-  a wrong read of the list now costs a second round, and when it happens in both rounds the flash
-  stops with `flash.old-data-changed`.
+- **It does not matter what the bytes mean.** A damaged or blank list is compared too: when the board
+  has other bytes, tan decided about something else. So one wrong read that tan does not notice costs
+  a second round, and when it happens in both rounds the flash stops with `flash.old-data-changed`.
+- **Two reads with different bytes are not compared,** when the second one gave no good list either.
+  Nobody knows then what the board has, and the check could stop the flash of a board that did not
+  change. tan asks in that case. Sectors that the write also keeps data from are compared as always. If
+  there is a second round, its only read of the list is compared only when the list is good.
 - **Without bytes there is nothing to compare:** the metadata does not say where the list is, or J-Link
   did not read all of it. Then the flash goes on without this check, and only the data beside the
   images is compared.

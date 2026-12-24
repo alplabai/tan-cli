@@ -46,6 +46,8 @@ def _order(script):
     ([(A, A + 0x100), (B, B + 0x100), (C, C + 1)], ["a", "b", "c", "atoc"]),
     ([(B + S - 1, B + S)], ["a", "c", "b", "atoc"]),  # another byte of the same sector
     ([(B + S, B + S + 1)], ["a", "b", "c", "atoc"]),
+    ([(A, A + 1), (B + S, B + S + 1)], ["b", "a", "c", "atoc"]),  # b ends where the old one starts
+    ([(A, A + 1), (B - 1, B)], ["b", "c", "a", "atoc"]),  # b starts where the old one ends
     ([], ["a", "b", "c", "atoc"]),
     (None, ["a", "b", "c", "atoc"]),
 ])

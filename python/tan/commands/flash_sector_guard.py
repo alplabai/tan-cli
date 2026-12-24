@@ -49,7 +49,7 @@ from tan.core import flow_d_messages as messages
 from tan.core import flow_d_running as running
 from tan.core import jlink_lease_messages as lease_messages
 from tan.core.flash_plan import FlashPlan, FlashPlanError
-from tan.core.flash_list_compare import second_read_trouble
+from tan.core.flash_list_compare import second_read_trouble, written, written_message
 from tan.core.flash_rerun import changed_ranges
 from tan.core.flow_d_halt import Verdict
 from tan.core.flow_d_order import new_places_first
@@ -190,6 +190,8 @@ class SectorGuard:
         self.found: list[SectorImage] = []
         #: The sectors of the boot list that the last write session compared.
         self.listed: dict[int, bytes] = {}
+        #: What the last round read before its write, of the sectors that a second one reads again.
+        self.seen: dict[int, list[bytes]] = {}
         self.good = False
         #: The compare inside the write session found other data, so nothing closes a record.
         self.inline_failed = False
@@ -265,6 +267,7 @@ class SectorGuard:
         for image, _w in self.planned:
             Path(_file(folder, "new", image.address)).write_bytes(image.data)
         self.listed = self.boot_list.compared(old)
+        self.seen = {**self.boot_list.reads(), **{base: [data] for base, data in old.items()}}
         # One check for each sector. The write keeps some sectors of the list, and has a check there.
         for base in sorted(self.listed.keys() - old.keys()):
             old_files.append((base, os.path.join(folder, backup.list_file(base))))
@@ -373,15 +376,20 @@ class SectorGuard:
         self, first: Attempt, before: list[SectorImage], old: dict[int, bytes],
     ) -> None:
         """The data was read again (`old`) after the first check had failed. Data that became 0xFF is
-        no change by a program: J-Link may have started a write that its output does not show."""
+        no change by a program: J-Link may have started a write that its output does not show. The
+        same for data that became what this run writes."""
         erased = Difference()
         for was, now in zip(before, self.found):
             erased += compare_sectors(was, now.data).erased
-        listed = None if self.record is None or erased.first is not None else second_read_trouble(
-            self.listed, *self.boot_list.again(old), before != self.found, str(self.record.path))
-        if listed is not None:
+        trouble = None
+        if erased.first is None and self.record is not None:
+            folder, (listed, state) = str(self.record.path), self.boot_list.again(old)
+            same = written(self.seen, {**listed, **old}, [image for image, _w in self.planned])
+            trouble = written_message(same, folder) if same else second_read_trouble(
+                self.seen, listed, state, before != self.found or not self.listed, folder)
+        if trouble is not None:
             self._may_be_incomplete(first)
-            raise Refused(CHANGED, listed)
+            raise Refused(CHANGED, trouble)
         if erased.first is None or self.record is None:
             self.good = True
             flash_stopped.wrote_nothing()

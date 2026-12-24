@@ -106,6 +106,8 @@ class BootList:
         self._wanted: list[int] = []  # the sectors that the halt check reads for the list
         self._left, self._sessions, self._second = core.READ_LIMIT_S, 0, False
         self._judged: Sectors = {}  # what the last list was decoded from
+        self._other: Sectors = {}  # an earlier read of it in the same flash that gave other bytes
+        self._doubt = False  # there is one, and the last read gave no good list
         self._guard: Any = None
         self._plan: FlashPlan | None = None
         self._folder = ""
@@ -127,14 +129,14 @@ class BootList:
             for base in self._wanted if base not in have]
         return self._extra
 
-    def again(self, edges: Mapping[int, bytes]) -> tuple[Sectors, str]:
+    def again(self, edges: Mapping[int, bytes]) -> tuple[Sectors, str | None]:
         """What the halt check of the second round read, before `look` judges it: the sectors, and
-        the state of the list in them. No sectors when one is missing."""
+        the state of the list in them, `None` when one is missing."""
         if self._region is None:
             return {}, UNREADABLE
         now = self._from_the_check(self._region, edges)
         if len(now) < len(self._wanted):
-            return {}, UNREADABLE
+            return now, None
         try:
             return now, core.decode(now, self._region).state
         except Exception:  # noqa: BLE001 -- as in `look`, which also says it
@@ -143,8 +145,15 @@ class BootList:
     def compared(self, edges: Mapping[int, bytes]) -> Sectors:
         """The bytes of the list that the write session must find: those that tan read last, whatever
         they mean. `edges`: the sectors that the write keeps, as they were read last. Empty when tan
-        read none."""
-        return {at: edges.get(at, data) for at, data in sorted(self._judged.items())}
+        read none. When two reads gave different bytes and no good list, only those in `edges`: the
+        others could stop a flash of a board that did not change."""
+        return {at: edges.get(at, data) for at, data in sorted(self._judged.items())
+                if at in edges or not self._doubt}
+
+    def reads(self) -> dict[int, list[bytes]]:
+        """What this round read of the list, also when it is not compared."""
+        return {at: [data, *([self._other[at]] if at in self._other else [])]
+                for at, data in self._judged.items()}
 
     def used(self) -> list[Span] | None:
         """What the list uses, for the order of the write; `None` when tan does not know it."""
@@ -185,6 +194,7 @@ class BootList:
             return AtocTable(UNREADABLE, why), core.not_readable(why)
         table, data, sure = self._list(self._region, edges)
         self._judged = core.of_the_list(table, data, self._region)
+        self._doubt = bool(self._other) and table.state != OK
         decision = self._decide(self._region, table, images)
         if decision.unnamed:
             # After a bad first read, the other sectors of that session prove nothing either.
@@ -222,6 +232,8 @@ class BootList:
         if why is not None:
             return AtocTable(UNREADABLE, why), data, False  # the write session still compares these
         second, again = self._down(core.decode(again, region), again, region)
+        if any(again.get(at) != sector for at, sector in data.items()):
+            self._other = data  # stays for the second round, which has only one read
         return core.two_reads(data, second, again), again, False
 
     def _down(
