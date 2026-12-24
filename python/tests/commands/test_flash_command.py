@@ -4317,7 +4317,11 @@ boot_order: []
         ),
     )
 
-    def _fail_if_spawned(*_a, **_k):
+    real_run = setools_module.subprocess.run
+
+    def _fail_if_spawned(argv, *args, **kwargs):
+        if argv[0] == "/bin/ps":  # macOS: the start time of tan itself, for the lock of the probe
+            return real_run(argv, *args, **kwargs)
         raise AssertionError(
             "app-gen-toc was spawned before the DPIDR preflight refused a wrong board"
         )
