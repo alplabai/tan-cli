@@ -9,6 +9,7 @@ import os
 import random
 import signal
 import subprocess
+import sys
 import time
 
 import pytest
@@ -120,7 +121,9 @@ def test_a_helper_of_the_wrapper_outlives_the_write(tmp_path):
         until((tmp_path / "done").exists, "the end of the write")
         until(lambda: "The write is over" in _error(_command(flash, "probe", "after", 0)), "the end")
         said = _error(_command(flash, "probe", "after", 0))
-        assert "do not end it" not in said and str(helper) in said
+        assert "do not end it" not in said
+        # Only Linux shows which program it is. The message names the open file everywhere.
+        assert "stdout.log" in said and (str(helper) in said or sys.platform != "linux")
     finally:
         os.kill(helper, signal.SIGKILL)
     until(lambda: _command(flash, "probe", "last", 0).wait(WAIT_S) == 0, "a probe that works")
