@@ -312,9 +312,10 @@ jobs:
       # is one of the two `tests/gates` legs in CI (the other is parity.yml's
       # `seam1-plan-shape`), and before this line neither installed xdist, so
       # that test SKIPPED in every CI leg while reading as covered (#916
-      # review, Major 2). Installing it here does not turn `-n`/parallelism
-      # on for the rest of this job's `pytest` step below -- xdist only
-      # activates under `-n`/`--dist`, neither of which this job passes.
+      # review, Major 2). The `pytest` step below also uses it: it runs the
+      # whole suite with `-n 4`, one worker per core of the hosted runner.
+      # One test at a time took 26m49s of this job's 30 minutes on a PR, and
+      # the audit step after it was cancelled by the timeout (#1731).
       #
       # `coverage` alongside them, for the `audit_vacuous_gate_shapes.py`
       # step at the end of this job: that audit is the only thing in any
@@ -717,7 +718,7 @@ jobs:
           # exactly when that gate's own fallback -- no PR/merge-queue base
           # applies to this run -- is the correct answer.
           TAN_MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -n 4
       # tan-cli#1145. A gate whose loop never iterates cannot fail, and no
       # static walk can tell: the loop looks fine, its assertions look
       # thorough, and the collection it iterates is empty every time. This
@@ -1028,7 +1029,7 @@ jobs:
           # `merge_group` does not populate `GITHUB_BASE_REF` -- same binding
           # the `python` job makes, same gate depending on it.
           TAN_MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -n 4
   # `build-system.requires` is a promise to anyone building the sdist/wheel
   # themselves -- a downstream packager, a distro, an offline mirror -- and
   # until this job existed NOTHING in CI stood behind it. Every other Python

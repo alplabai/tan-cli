@@ -234,4 +234,4 @@ jobs:
           # same binding ci.yml's `python`/`python-newest` jobs make, same
           # gate depending on it (test_module_size_budget_log_append_only.py).
           TAN_MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -n 4
