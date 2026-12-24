@@ -317,9 +317,10 @@ and the period to 100 ms (10..60000). The samples land in `data.watch[]` as
 latency). A watched run does not sleep again before `--ram-console`. Refused before
 any spawn, `--dry-run` included: an unaligned address, zero or more than 64 words, a
 period outside 10..60000 ms, more than 8 watches or 2000 samples
-(`flash.ram-watch-invalid`), and the HP TCM windows `0x50000000..0x57FFFFFF` (ITCM + DTCM),
-whose read from an HE attach leaves the core unhaltable until a PIN reset
-(`flash.ram-watch-unsafe-address`). Samples missing from the transcript come back
+(`flash.ram-watch-invalid`), and `0x50000000..0x5FFFFFFF`, the global addresses of the TCMs
+(`flash.ram-watch-unsafe-address`): a live read there can leave the debug port stuck, or the core
+unhaltable until a PIN reset. Use the local addresses of the M55-HE: its ITCM is at `0x0` and its DTCM at
+`0x20000000`. Samples missing from the transcript come back
 with `values: null` and a `flash.ram-watch-incomplete` warning (a distinct message when NO sample returned data). `ram.watch.spawnMs` is the wall-clock of the whole load J-Link spawn, including connect/halt/loadbin and any `--jlink` wrapper overhead (the board-farm shim adds about 45 s): an upper bound on the watch span, NOT a drift measure (J-Link prints no timestamps).
 
 For Alif Ensemble MRAM flashing with SETOOLS, see

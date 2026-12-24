@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from tan.commands.jlink_process import Spawned
-from tests.commands.test_flash_ram import CLEAN_LOAD, SERIAL, _codes, core_check_out
+from tests.commands.test_flash_ram import CLEAN_LOAD, HALT_OUT, SERIAL, _codes, core_check_out
 from tests.commands.test_flash_ram_a32 import GOOD, Board, run, setup
 from tests.core.ram_cache_transcripts import CCR_ON, GEOMETRY, WRITES, ccr
 from tests.core.ram_elf import elf
@@ -46,6 +46,8 @@ def test_another_cache_loads_as_before_and_warns(tmp_path, monkeypatch, line, wh
     setup(tmp_path, monkeypatch, elf())
     board = Board(monkeypatch, GOOD, load_out=without(CLEAN_LOAD),
                   check_out=core_check_out().replace(GEOMETRY, line))
+    board.tricks["halt"] = Spawned(
+        f"S/N: {SERIAL.lstrip('0')}\n{HALT_OUT.replace(GEOMETRY, line)}", returncode=0)
     rc, entry, issues, _l, _d = run(tmp_path)
     assert rc == 0 and entry["ram"]["loaded"] and entry["ram"]["caches"] == NONE
     assert "0xE000E" in board.scripts[-1] and "0xE000EF" not in board.scripts[-1]
@@ -54,6 +56,23 @@ def test_another_cache_loads_as_before_and_warns(tmp_path, monkeypatch, line, wh
     assert found.severity == "warning" and found.message == (
         f"tan did not reset the caches before the load, because {why}, so the image starts with the "
         f"caches as the previous program left them. {todo}")
+
+
+@pytest.mark.parametrize("check,halt,known", [
+    (GEOMETRY, GEOMETRY, True), ("", GEOMETRY, True), (GEOMETRY, "", True), ("", "", False)])
+def test_one_right_answer_about_the_caches_is_enough(tmp_path, monkeypatch, check, halt, known):
+    """J-Link misread the sizes of a core whose program crashes all the time (tan-cli#1749)."""
+    setup(tmp_path, monkeypatch, elf())
+    board = Board(monkeypatch, GOOD, check_out=core_check_out().replace(GEOMETRY, check),
+                  load_out=CLEAN_LOAD if known else without(CLEAN_LOAD))
+    text = HALT_OUT.replace(GEOMETRY, halt)
+    assert GEOMETRY in HALT_OUT
+    board.tricks["halt"] = Spawned(f"S/N: {SERIAL.lstrip('0')}\n{text}", returncode=0)
+    rc, entry, issues, _l, _d = run(tmp_path)
+    assert rc == 0, entry["message"]
+    assert (CODE not in _codes(issues)) == known == (CLEAN in board.scripts[-1])
+    assert _codes(issues).count(CODE) == (not known)
+    assert (CLEAN in entry["plan"]["jlinkScript"]) == known
 
 
 def test_a_wrong_ccr_fails_the_run(tmp_path, monkeypatch):

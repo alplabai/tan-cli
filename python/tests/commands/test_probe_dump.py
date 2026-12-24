@@ -116,6 +116,7 @@ def test_a_failed_read_leaves_no_partial_file(env, monkeypatch, jlink, text, exi
     rc, data, issues, _ = _dump(env, force=existing)
     assert rc == 1 and codes(issues) == ["probe.read-failed"] and "dump" not in data
     assert text in issues[0].message and "was not written" in issues[0].message
+    assert issues[0].message.endswith(pp.PORT_MAY_BE_STUCK)  # the core was attached (tan-cli#1749)
     assert _files(env) == (["slot0.bin"] if existing else [])
     if existing:
         assert (env / "slot0.bin").read_bytes() == b"backup"

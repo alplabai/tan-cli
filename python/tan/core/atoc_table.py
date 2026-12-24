@@ -76,7 +76,8 @@ class AtocEntry:
     (outside the window, compressed or encrypted). `key_chain_hash` is the SHA-256 of the
     entry's key certificates, `""` when it has none. It says whether two lists carry the
     same keys, not whether a signature is valid. `signature` stays `not-checked` here; only
-    `boot_list_report.judge` sets it."""
+    `boot_list_report.judge` sets it. `stored_sha256` is the SHA-256 of the bytes as stored,
+    also for a compressed or encrypted program, `None` when they are outside the window."""
 
     name: str
     object_address: int
@@ -92,6 +93,7 @@ class AtocEntry:
     image_matches: bool | None
     key_chain_hash: str
     signature: str = "not-checked"
+    stored_sha256: str | None = None
 
     @property
     def image_end(self) -> int:
@@ -216,15 +218,15 @@ class _Parser:
     def with_hashes(self, entry: AtocEntry, content_cert: int) -> AtocEntry:
         """`entry` with its key certificates hashed and its stored bytes checked."""
         chain = self.at(entry.object_address, content_cert - entry.object_address)
-        matches = None
-        if entry.image_address >= self.base and not entry.flags & (
-            FLAG_COMPRESSED | FLAG_ENCRYPTED
-        ):
-            image = self.at(entry.image_address, entry.size)
-            matches = hashlib.sha256(image).hexdigest() == entry.signed_hash
+        stored = matches = None
+        if entry.image_address >= self.base:
+            stored = hashlib.sha256(self.at(entry.image_address, entry.size)).hexdigest()
+            if not entry.flags & (FLAG_COMPRESSED | FLAG_ENCRYPTED):
+                matches = stored == entry.signed_hash
         return replace(
             entry,
             image_matches=matches,
+            stored_sha256=stored,
             key_chain_hash=hashlib.sha256(chain).hexdigest() if chain else "",
         )
 
