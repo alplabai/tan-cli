@@ -43,6 +43,7 @@ from tan.commands.jlink_runner import (
 from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
 from tan.core import probe_regs as pr
+from tan.core.jlink_crash import last_start
 from tan.core.jlink_output import JlinkFacts, session_problem
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.probe_dump import CODE_OUT_EXISTS, DumpRequest, memory_target
@@ -58,7 +59,7 @@ from tan.core.flash_plan import (
 )
 from tan.core.global_flags import accept_global_flags
 from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV
-from tan.core.ram_run import RamRunError, ap_verdict, core_check
+from tan.core.ram_run import HE_AP_ADDR, M55_CPUID, RamRunError, ap_verdict, core_check
 from tan.envelope import Envelope, Issue
 from tan.exit_codes import ExitCode
 from tan.output_format import FORMAT_HELP, OutputFormat, resolve_format
@@ -282,9 +283,17 @@ def _finish(run: _Run, rc: ExitCode, lines: list[str], *more: Issue) -> _Result:
     return rc, _body(run.verb, run.report), run.issues, lines
 
 
-def fail(run: _Run, message: str) -> _Result:
-    """J-Link ran to its end, but what was read is not usable."""
-    return _stop(run, Issue("probe.read-failed", "error", message))
+def fail(run: _Run, message: str, attached: dict | None = None) -> _Result:
+    """J-Link ran to its end, but what was read is not usable. `attached`: the core whose memory
+    could not be read."""
+    return _stop(run, Issue("probe.read-failed", "error", with_stuck_port(message, attached)))
+
+
+def with_stuck_port(message: str, attached: dict | None) -> str:
+    """`message` of a read that failed; with an attached core it can have left the port stuck."""
+    if attached is None:
+        return message
+    return f"{message.rstrip('.')}. {pp.PORT_MAY_BE_STUCK}"
 
 
 def session_failed(run: _Run, res: js.SessionResult, what: str, *, read: bool = False) -> _Result:
@@ -302,6 +311,8 @@ def session_issue(run: _Run, res: js.SessionResult, what: str, read: bool) -> Is
     text = res.message() or f"{what}: {res.problem}"
     if no_target_output(res):
         return Issue("probe.jlink-crashed", "error", text)
+    if read and run.verb != "regs":  # `regs` reads registers of the core, not the bus
+        text = with_stuck_port(text, res.facts.attached)
     return (Issue("probe.read-failed", "error", text) if read
             else Issue("probe.failed", "error", text))
 
@@ -330,6 +341,14 @@ def _dpidr_issue(run: _Run, state: str, expected: str | None, facts: JlinkFacts,
 
 def _pin_source(run: _Run) -> str | None:
     return (run.report.get("apPin") or {}).get("source")
+
+
+def _checked_core(run: _Run, res: js.SessionResult) -> tuple[str, dict[str, Any]]:
+    """`core_check` of one session that ended well, with the full proof when tan gave J-Link the
+    port of the HE. An earlier start that never reached the target does not count (`last_start`)."""
+    given = (run.report.get("apPin") or {}).get("address")
+    out = res.outputs[-1]
+    return core_check(last_start(out.stdout, out.stderr), given == f"0x{HE_AP_ADDR:08X}")
 
 
 def _core_issue(run: _Run, message: str) -> Issue:
@@ -370,7 +389,7 @@ def _dp_gate(run: _Run) -> Issue | None:
 
 def _identify(run: _Run) -> _Result:
     """Session 1 reads the DPIDR at DP level, attaching no CPU. Only `--attach` goes on to
-    `connect` (and, for an HE attach, the ITCM corroboration), which can reset the target."""
+    `connect`, once, which can reset the target."""
     res = session(run, "dpidr", pp.dp_script(run.pre), kind=Kind.IDENTIFY, attach=False)
     if not res.ok:
         return session_failed(run, res, "the DPIDR read failed")
@@ -392,7 +411,7 @@ def _identify(run: _Run) -> _Result:
     res = session(run, "attach", pp.identity_script(run.pre), kind=Kind.ATTACH)
     if not res.ok:
         return session_failed(run, res, "the CPU attach failed")
-    return _attached_result(run, ident, res.facts.attached)
+    return _attached_result(run, ident, res)
 
 
 def _manifest_note(run: _Run) -> list[Issue]:
@@ -416,27 +435,16 @@ def _dp_only_result(run: _Run, ident: dict[str, Any]) -> _Result:
     return _finish(run, ExitCode.SUCCESS, [line], note, *_manifest_note(run))
 
 
-def _attached_result(run: _Run, ident: dict[str, Any], att: dict | None) -> _Result:
-    verdict = ap_verdict(att)
+def _attached_result(run: _Run, ident: dict[str, Any], res: js.SessionResult) -> _Result:
+    att = res.facts.attached
+    verdict, evidence = _checked_core(run, res)
+    problem = evidence.get("problem")
     ident.update(apAddr=(att or {}).get("apAddr"), cpuid=(att or {}).get("cpuid"), core=verdict,
-                 apVerdict=verdict, attached=att)
-    if pp.itcm_check_allowed(pp.is_he_target(run.core, run.selected_id), verdict):
-        res = session(run, "coreCheck", pp.core_script(run.pre))
-        if not res.ok:
-            return session_failed(run, res, "the core check failed")
-        verdict, evidence = core_check(res.facts.text)
-        ident.update(core=verdict, itcmVerdict=evidence["itcmVerdict"],
-                     apVerdict=evidence["apVerdict"], attached=evidence.get("ap") or att)
-        ident["apAddr"] = (evidence.get("ap") or att or {}).get("apAddr")
-        ident["cpuid"] = (evidence.get("ap") or att or {}).get("cpuid")
-    extra: list[Issue] = []
-    if ident["itcmVerdict"] == "not-checked":
-        extra.append(Issue("probe.itcm-not-checked", "info",
-                           "ITCM corroboration skipped: "
-                           + pp.itcm_skip_reason(run.core, run.selected_id, verdict)))
+                 apVerdict=evidence["apVerdict"], attached=att)
+    extra = [Issue("probe.itcm-not-checked", "info", pp.itcm_note(verdict, problem))]
     clash = pp.core_contradiction(pp.claimed_core(run.core, run.selected_id), verdict)
     if clash:
-        extra.append(_core_issue(run, clash))
+        extra.append(_core_issue(run, (f"{problem}. " if problem else "") + clash))
     extra.extend(_manifest_note(run))
     rc = ExitCode.RUNTIME_FAILURE if clash else ExitCode.SUCCESS
     line = (f"probe identify: dpidr={ident['dpidr']} core={verdict} ap={ident['apAddr']} "
@@ -474,7 +482,8 @@ def _read(run: _Run, addr: int, words: int) -> _Result:
         return _stop(run, bad)
     got = res.facts.words(addr, words)
     if got is None:
-        return fail(run, f"J-Link returned no complete dump for {words} words at 0x{addr:08X}")
+        return fail(run, f"J-Link returned no complete dump for {words} words at 0x{addr:08X}",
+                    res.facts.attached)
     run.report["read"] = {
         "address": f"0x{addr:08X}", "words": words, "bytes": 4 * words,
         "data": [f"0x{w:08X}" for w in got], "attached": run.report["attached"]["ap"],
@@ -483,26 +492,24 @@ def _read(run: _Run, addr: int, words: int) -> _Result:
     return _finish(run, ExitCode.SUCCESS, lines)
 
 
-def _halt_gate(run: _Run, facts: JlinkFacts, label: str, itcm: bool) -> Issue | None:
+def _halt_gate(run: _Run, res: js.SessionResult, label: str) -> Issue | None:
     """The `regs` identity check on one session's banner (`data.attached.<label>`): the
-    SW-DP ID, CPUID `pp.M55_CPUID` and an attach CONFIRMED on the claimed core -- for the
-    HE with `itcm` (session 1) the AP AND matching ITCM words (`core_check`), since a pinned
-    AP's address is tan's own and cannot confirm the core by itself."""
+    SW-DP ID, CPUID `M55_CPUID` and an attach CONFIRMED on the claimed core (`core_check`)."""
+    facts = res.facts
     dpidr, att = facts.dpidr, facts.attached
     entry = run.report.setdefault("attached", {})[label] = {"dpidr": dpidr, "ap": att}
     want = _gate_dpidr(run)
     state = pp.dpidr_state(want, dpidr) or ("unread" if dpidr is None else None)
     if state:
         return _dpidr_issue(run, state, want, facts, _gate_why(run))
-    why = pr.cpuid_refusal((att or {}).get("cpuid"), pp.M55_CPUID)
+    why = pr.cpuid_refusal((att or {}).get("cpuid"), M55_CPUID)
     if why:
         return _core_issue(run, why)
-    verdict = ap_verdict(att)
-    if itcm:
-        _combined, evidence = core_check(facts.text)
+    verdict, evidence = _checked_core(run, res)
+    if label == "state":
         entry["itcmVerdict"] = evidence["itcmVerdict"]
-        if evidence["itcmVerdict"] != "match":
-            verdict = f"{verdict}, ITCM {evidence['itcmVerdict']}"
+    if evidence.get("problem"):
+        verdict = f"{verdict}: {evidence['problem']}"
     why = pr.halt_refusal(pp.claimed_core(run.core, run.selected_id), verdict)
     return _core_issue(run, why) if why else None
 
@@ -545,11 +552,10 @@ def _regs_precheck(run: _Run) -> _Result | None:
 def _regs_state(run: _Run) -> bool | _Result:
     """Session 1 (no halt): the identity gate, DHCSR twice and the reset checks. Returns
     whether session 2 resumes the core, or the refusal (nothing halted)."""
-    he = pp.claimed_core(run.core, run.selected_id) == "m55_he"
-    res = session(run, "state", pr.state_script(run.pre, he))
+    res = session(run, "state", pr.state_script(run.pre))
     if not res.ok:
         return session_failed(run, res, "the state read failed", read=True)
-    bad = _halt_gate(run, res.facts, "state", itcm=he)
+    bad = _halt_gate(run, res, "state")
     if bad:
         return _stop(run, bad)
     before = pr.dhcsr_samples(res.facts.text)
@@ -594,7 +600,7 @@ def _regs(run: _Run) -> _Result:
     if not res.ok:  # the halt may have run: say whether the core was resumed
         issue = session_issue(run, res, "the halt session failed", True)
         return _stop(run, issue, *_resume_issues(res, resume))
-    bad = _halt_gate(run, res.facts, "regs", itcm=False)
+    bad = _halt_gate(run, res, "regs")
     if bad:  # the dump may be another core's: not returned
         return _stop(run, bad, *_resume_issues(res, resume))
     return _regs_report(run, res.facts, resume)
@@ -691,7 +697,7 @@ def probe(
         "access port (HE 0x00300000, HP 0x00200000) when the manifest's part is the E8, or when "
         "there is no manifest -- then only after a DP-level SW-DP read shows 0x4C013477. "
         "identify --attach checks "
-        "the attach against it (probe.core-mismatch) and reads the ITCM windows only for m55_he. "
+        "the attach against it (probe.core-mismatch) by the access port. "
         "read and dump refuse 0x50000000-0x5FFFFFFF on EVERY core (probe.read-unsafe-region). "
         "regs needs it (or a one-slice manifest)."),
     sdk_root: str = typer.Option(

@@ -14,6 +14,7 @@ import pytest
 
 from tan.commands import flash_cmd, flash_ram, flash_ram_memory, jlink_runner
 from tan.commands.jlink_process import Spawned
+from tan.core import jlink_session as js
 from tan.core import ram_run
 from tan.core.jlink_binary import JlinkBinary
 from tan.core.jlink_output import read
@@ -23,6 +24,7 @@ from tests.commands.test_flash_ram import (
 from tests.commands.test_model_device_live import invoke
 from tests.core.atoc_bytes import ALP_HE, DEVICE, REGION, Prog, memory, package
 from tests.core.jlink_crash_transcripts import PRE_TARGET_CRASH
+from tests.core.jlink_pin import honour_pin
 from tests.core.ram_elf import BANKS, elf
 from tests.core.ram_fault_answers import USAGE_FAULT
 
@@ -69,7 +71,7 @@ class Board(FakeJlink):
         if kind not in ("trailer", "bootList"):
             return super()._spawn(argv, script, timeout, exe, **kw)
         self._record(argv, script, exe)
-        out = f"S/N: {SERIAL.lstrip('0')}\n{_connect_banner()}"
+        out = f"S/N: {SERIAL.lstrip('0')}\n{honour_pin(script, _connect_banner())}"
         for line in script.splitlines():
             if line.startswith("savebin"):
                 path, at, size = re.fullmatch(r'savebin "?(.+?)"? 0x(\w+) 0x(\w+)', line).groups()
@@ -196,16 +198,18 @@ def test_a_list_that_cannot_be_read_in_a_good_session_is_a_warning(tmp_path, mon
 
 ATTACHED = f"S/N: {SERIAL.lstrip('0')}\n{_connect_banner()}"
 FAILED = "ram_run[m55_he]: Nothing was loaded: the session that reads the boot list of the board failed"
-RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board on its own ({}) while tan read the "
-         "boot list, so tan no longer knows what the board runs. Switch the board off and on and run the "
-         "command again.")
+RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board while it connected ({}) to "
+         f"read the boot list, so tan no longer knows what the board runs. {js.BOARD_WAS_RESET} "
+         "Run the command again.")
+MAY_RESET = RESET.format("reset pin x1").replace("J-Link reset", "J-Link may have reset").replace(
+    js.BOARD_WAS_RESET, js.BOARD_MAY_BE_RESET)
 
 
 @pytest.mark.parametrize("session", ["trailer", "bootList"])
 @pytest.mark.parametrize("ending,said", [
     (Spawned(f"S/N: {SERIAL.lstrip('0')}\nCould not find core in Coresight setup\n{DONE}", returncode=0),
      f"{FAILED}: J-Link found no core. Check the debug cable"),
-    (Spawned(f"{ATTACHED}Using fallback: Reset pin\n{DONE}", returncode=0), RESET.format("reset pin x1")),
+    (Spawned(f"{ATTACHED}Using fallback: Reset pin\n{DONE}", returncode=0), MAY_RESET),
     (Spawned(f"{ATTACHED}Attach to CPU failed. Executing connect under reset.\n{DONE}", returncode=0),
      RESET.format("connect under reset x1")),
     (Spawned(ATTACHED, returncode=139), f"{FAILED}. The J-Link program crashed (exit 139). Run the command "
@@ -215,8 +219,8 @@ RESET = ("ram_run[m55_he]: Nothing was loaded: J-Link reset the board on its own
     (Spawned(f"{ATTACHED}Could not read memory.\n", returncode=1), f"{FAILED}: "),
     (Spawned("Cannot connect to target.\nAttach to CPU failed. Executing connect under reset.\n",
              returncode=1),
-     RESET.format("connect under reset x1").replace("Switch the board off and on", (
-         "The probe also could not connect to the core. Check the debug cable, switch the board off and on"))),
+     RESET.format("connect under reset x1").replace("Run the", (
+         "J-Link could not connect to the core either. Run the"))),
     # The endings below have exit status 0 and `Script processing completed.`
     (Spawned(f"Connecting to J-Link ...FAILED\n{DONE}", returncode=0),
      f"{FAILED}: J-Link reported `Connecting to J-Link ...FAILED`. "),
@@ -436,3 +440,23 @@ def test_a_j_link_crash_does_not_blame_the_a32(tmp_path, monkeypatch):
     board.tricks["load"] = Spawned(stdout=_connect_banner(), returncode=139)
     rc, entry, _i, _l, _d = run(tmp_path)
     assert rc == 1 and "crashed" in entry["message"] and "A32" not in entry["message"]
+
+
+@pytest.mark.parametrize("line,said", [
+    ("Attach to CPU failed. Executing connect under reset.\n",
+     " J-Link reset the board in the core check, so Linux may just be starting."),
+    ("Using fallback: Reset pin\n",
+     " J-Link may have reset the board in the core check, so Linux may just be starting."),
+    ("", ""),
+])
+def test_after_a_reset_in_the_core_check_linux_may_just_be_starting(
+        tmp_path, monkeypatch, line, said):
+    setup(tmp_path, monkeypatch)
+    board = Board(monkeypatch, bytes(len(GOOD)))
+    pin = "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000"
+    board.tricks["check"] = Spawned(
+        f"{honour_pin(pin, ATTACHED)}{line}{DONE}", returncode=0)
+    rc, _e, issues, _l, _d = run(tmp_path)
+    assert rc == 0 and warning(issues) == WARNED.format(
+        OUTSIDE, "the boot list of the board reads as empty, and a failed read can look the same"
+    ) + said

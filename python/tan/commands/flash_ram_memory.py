@@ -17,7 +17,7 @@ from tan.core.atoc_region import AtocRegion, AtocRegionError
 from tan.core.atoc_table import UNREADABLE, AtocTable
 from tan.core.boot_list_read import board_region
 from tan.core.boot_list_report import CHECK_AND_REPEAT
-from tan.core.ram_load_check import describe_fallbacks, reset_fallbacks
+from tan.core.ram_load_check import describe_fallbacks, reset_fallbacks, reset_words
 from tan.core.ram_run import (
     CODE_CORE_UNCONFIRMED, Apertures, RamImage, parse_elf,
 )
@@ -89,11 +89,11 @@ def _session_refusal(sessions: RamSessions, label: str, res: js.SessionResult) -
     said = res.message()
     if resets:
         if res.cause is js.Cause.CORE_UNREACHABLE:  # its sentence tells the reset once more
-            said = ("The probe also could not connect to the core. Check the debug cable, switch the "
-                    "board off and on and run the command again.")
-        why = (f"J-Link reset the board on its own ({', '.join(resets)}) while tan read the boot list, "
-               "so tan no longer knows what the board runs.")
-        after = said or "Switch the board off and on and run the command again."
+            said = "J-Link could not connect to the core either. Run the command again."
+        did, told = reset_words(reset_fallbacks("\n".join(o.text for o in res.outputs)))
+        why = (f"J-Link {did} the board while it connected ({', '.join(resets)}) to read the boot "
+               f"list, so tan no longer knows what the board runs. {told}")
+        after = said or "Run the command again."
     else:
         why = "the session that reads the boot list of the board failed"
         found = res.problem or unproven or res.outcome.value
@@ -136,5 +136,15 @@ def check(sessions: RamSessions, ctx: Any, shared: sm.SharedMemory) -> Refusal |
         return Refusal(sm.stop_words(found), CODE_USED_BY_A32)
     if found.a32 == sm.UNKNOWN:
         sessions.load_notes.append(
-            Issue("flash.ram-a32-unknown", "warning", sm.unknown_words(found)))
+            Issue("flash.ram-a32-unknown", "warning",
+                  sm.unknown_words(found) + _linux_may_start(sessions)))
     return None
+
+
+def _linux_may_start(sessions: RamSessions) -> str:
+    """After a reset in the core check a Linux on the board starts again while tan works."""
+    resets = sessions.report["jlink"].get("resetFallbacks") or {}
+    if "coreCheck" not in resets.get("sessions", ()):
+        return ""
+    return (f" J-Link {reset_words(resets)[0]} the board in the core check, so Linux may just be "
+            "starting.")

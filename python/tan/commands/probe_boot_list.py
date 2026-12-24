@@ -92,7 +92,9 @@ def boot_list(run: pc._Run) -> pc._Result:
     except _Refused as err:
         return _unreadable(run, region, err.issue)
     except NotRead as err:
-        return _unreadable(run, region, Issue("probe.read-failed", "error", str(err)))
+        attached = None if str(err) == report.CHANGED else run.report["attached"]["ap"]
+        return _unreadable(run, region, Issue(
+            "probe.read-failed", "error", pc.with_stuck_port(str(err), attached)))
     return _show(run, region, table)
 
 

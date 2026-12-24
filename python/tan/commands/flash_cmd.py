@@ -2289,7 +2289,7 @@ class _Context:
     #: `--raw <file>@<addr>` specs (tan-cli#1446), raw; parsed and refused in `flash_raw`.
     raw: tuple[str, ...] = ()
     #: `--assume-he` (tan-cli#1354): proceed when the attached-core check cannot confirm
-    #: the M55-HE (ambiguous/unreadable ITCM). A documented risk, never the default.
+    #: the M55-HE (evidence missing). A documented risk, never the default.
     assume_he: bool = False
     #: `--readback` (tan-cli#1321): after a Flow D write, re-read every written
     #: region in a FRESH J-Link session and compare sha256.
@@ -5427,8 +5427,8 @@ def flash(
         "expires. The samples are data.watch[] (address, words, index, elapsedMs, values); "
         "elapsedMs is the SCHEDULED offset after `go`, not a measurement. Refused before any "
         "spawn: an unaligned address, a zero or excessive word count, an out-of-range "
-        "period, and the HP TCM windows 0x50000000..0x57FFFFFF (ITCM + DTCM), whose read from an "
-        "HE attach leaves the core unhaltable (flash.ram-watch-invalid / "
+        "period, and 0x50000000..0x5FFFFFFF, the global addresses of the TCMs: a live read there "
+        "can leave the debug port stuck, so use 0x0 and 0x20000000 (flash.ram-watch-invalid / "
         "flash.ram-watch-unsafe-address).",
     ),
     raw: list[str] = typer.Option(
@@ -5457,14 +5457,14 @@ def flash(
         "--assume-he",
         help="With --ram: proceed when the attached-core check has NO evidence either way "
         "(tan-cli#1354). Before loading, tan decides from the access port J-Link reports "
-        "`Core found` on (HE APAddr 0x00300000, HP 0x00200000) and reads 4 words at the local "
-        "ITCM 0x0 and at the HE global window 0x58000000 as corroboration (the HP window is "
-        "never read). Only an HE access port proceeds. HP evidence refuses "
-        "(flash.ram-core-mismatch) and a contradiction on an HE attach refuses "
+        "`Core found` on (HE APAddr 0x00300000, HP 0x00200000). On the Ensemble E8 tan gives "
+        "J-Link that port, and J-Link must confirm it and report the chip ID and the CPUID. tan "
+        "reads no memory for this. Only an HE access port proceeds. HP evidence refuses "
+        "(flash.ram-core-mismatch) and another core behind the HE port refuses "
         "(flash.ram-core-unconfirmed), and --assume-he NEVER overrides either. It overrides "
-        "only a missing or unplaceable access port, never a failed check, AT YOUR OWN RISK -- "
-        "a generic Cortex-M55 attach picks whichever M55 access port it finds and the bench "
-        "has seen HE 6 of 6 times, which is not proof.",
+        "only missing evidence or an unplaceable access port, never a failed check, AT YOUR "
+        "OWN RISK -- a generic Cortex-M55 attach picks whichever M55 access port it finds and the "
+        "bench has seen HE 6 of 6 times, which is not proof.",
     ),
     wait: float = typer.Option(
         1.5,

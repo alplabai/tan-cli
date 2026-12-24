@@ -17,29 +17,31 @@ from collections.abc import Iterator
 
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_ram_sessions import (
-    CHECKED, HP_CORE, OTHER_BOARD, RamSessions, Refusal, unproven_core,
+    CHECKED, HP_CORE, OTHER_BOARD, OTHER_CORE, RamSessions, Refusal,
 )
 from tan.commands.flash_read_session import HALT, HALT_TRIES, NO_HALT
 from tan.commands.jlink_process import _Signals
 from tan.core import dhcsr
 from tan.core import jlink_session as js
 from tan.core.flow_d_sectors import halt_failed
-from tan.core.ram_load_check import PREVIOUS_HALTED, reset_fallbacks
+from tan.core.ram_load_check import PREVIOUS_HALTED, reset_fallbacks, reset_words
 from tan.core.ram_run import CODE_FAILED
 
 #: Added to a refusal when tan could not show that the core runs again.
 STILL_HALTED = " The program on {} may still be halted, and `tan reset` starts it again."
+#: Measured with a crashing program: it runs on after these halts (E1M-AEN803, 6 of 6).
+NEVER_HALTED = f"the core did not halt in {HALT_TRIES} tries"
 
 
 def _reset(res: js.SessionResult) -> bool:
     return any(any(reset_fallbacks(out.text).values()) for out in res.outputs)
 
 
-def _only_the_halt_failed(res: js.SessionResult) -> bool:
+def _only_the_halt_failed(sessions: RamSessions, res: js.SessionResult) -> bool:
     """J-Link ended, was attached to the right core, reset nothing, and shows that this core did
     not halt. After anything else the checks before it may no longer hold."""
     return (res.outcome in (js.Outcome.OK, js.Outcome.FAILED) and res.cause is None and res.stopped
-            and not _reset(res) and unproven_core(res.facts) is None
+            and not _reset(res) and sessions.unproven(res) is None
             and halt_failed(res.facts.text))
 
 
@@ -50,41 +52,47 @@ def halt_core(sessions: RamSessions) -> Refusal | None:
     for tries in range(1, HALT_TRIES + 1):
         res = sessions.check_halt()
         words = dhcsr.samples(res.facts.text)
-        proven = (res.ok and res.stopped and not _reset(res) and unproven_core(res.facts) is None)
+        proven = (res.ok and res.stopped and not sessions.astray and not _reset(res)
+                  and sessions.unproven(res) is None)
         sessions.report["ram"]["haltCheck"] = {
             "halted": proven, "dhcsr": f"0x{words[-1]:08X}" if words else None, "tries": tries}
         if proven:
             if tries > 1:
-                jlink["retriedSessions"] = list(dict.fromkeys(
-                    [*jlink.get("retriedSessions", ()), "haltCheck"]))
+                sessions.retried("haltCheck")
             return None
         refusal = sessions.probe_refusal(res)
         if refusal is not None:
             return refusal
-        if not _only_the_halt_failed(res):
-            return _unusable(res)
+        if sessions.astray or not _only_the_halt_failed(sessions, res):
+            return _unusable(sessions, res)
         if tries < HALT_TRIES:
             jlink.setdefault("sessionRetries", []).append({
                 "session": HALT, "exitStatus": None, "reason": NO_HALT,
                 "transcript": sessions.runner.transcript_path})
     return Refusal(
-        f"nothing was loaded, because the core did not halt in {HALT_TRIES} tries, which happens "
+        f"nothing was loaded, because {NEVER_HALTED}, which happens "
         "when its program crashes and restarts all the time. Write a working program to the board "
         "with `tan flash`, then run this command again.", CODE_FAILED)
 
 
-def _unusable(res: js.SessionResult) -> Refusal:
+def _unusable(sessions: RamSessions, res: js.SessionResult) -> Refusal:
     if _reset(res):
-        return Refusal("nothing was loaded, because J-Link reset the board on its own while tan "
-                       "halted the core. Switch the board off and on and run the command again.",
-                       CODE_FAILED)
+        did, told = reset_words(reset_fallbacks("\n".join(out.text for out in res.outputs)))
+        return Refusal(f"nothing was loaded, because J-Link {did} the board while it connected to "
+                       f"halt the core. {told} Run the command again.", CODE_FAILED)
     said = res.message()
     if said is not None:
         return Refusal("nothing was loaded, because the session that halts the core failed. "
                        f"{said}", CODE_FAILED)
-    why = (unproven_core(res.facts) or res.problem or res.outcome.value).rstrip(".")
+    other = sessions.astray and "J-Link did not name the core that tan checked"
+    why = (sessions.unproven(res) or other or res.problem or "").rstrip(".")
+    if not res.stopped:
+        return Refusal("nothing was loaded, because tan could not check that the core stays halted"
+                       f"{why and f': {why}'}. {js.MAY_STILL_RUN} Then run the command again.",
+                       CODE_FAILED)
     return Refusal("nothing was loaded, because tan could not check that the core stays halted: "
-                   f"{why}. Run `tan reset`, then run the command again.", CODE_FAILED)
+                   f"{why or res.outcome.value}. Run `tan reset`, then run the command again.",
+                   CODE_FAILED)
 
 
 def _still_halted(sessions: RamSessions, said: str = "") -> str:
@@ -95,6 +103,7 @@ def _still_halted(sessions: RamSessions, said: str = "") -> str:
         CHECKED: STILL_HALTED.format(
             "the core that tan checked" if sessions.astray else "the board"),
         HP_CORE: STILL_HALTED.format("the M55-HP core"),
+        OTHER_CORE: STILL_HALTED.format("the core that J-Link attached to"),
         OTHER_BOARD: " The program on the other board may still be halted. Switch that board off "
                      "and on to start it again.",
     }[place] for place in places)
@@ -104,6 +113,8 @@ def let_run(sessions: RamSessions, refusal: Refusal) -> str:
     """The text of `refusal`, after tan started a core that it may have left halted."""
     sessions.release()
     more = _still_halted(sessions, refusal.text)
+    if not more and NEVER_HALTED in refusal.text:
+        more = " The program on the board runs on."
     return refusal.text + ("." if more and not refusal.text.endswith(".") else "") + more
 
 

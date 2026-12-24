@@ -72,7 +72,8 @@ def _dump_into(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
     problem = ("J-Link could not read the memory" if res.facts.memory_error or res.facts.core_error
                else pd.size_problem(req.length, _size(staged)))
     if problem:
-        return pc.fail(run, f"the dump failed: {problem}; {req.out} was not written")
+        return pc.fail(run, f"the dump failed: {problem}; {req.out} was not written",
+                       res.facts.attached)
     bad = pc.attach_issue(run, res.facts)
     if bad:  # the bytes may belong to another board or core
         return pc._stop(run, bad)
