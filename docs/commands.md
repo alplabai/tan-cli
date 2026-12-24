@@ -241,19 +241,21 @@ usual cause is an image that prints to the UART. A `board.yaml` project uses the
 console unless `diagnostics.console: ram` is set; when the build's `.config` has
 `CONFIG_UART_CONSOLE=y`, the warning names that setting.
 
-A `--ram` run has up to four J-Link sessions: the DPIDR preflight, the core check, the load
-and, with `--ram-console`, the console read. For an image outside the ITCM and DTCM two short reads of
-the boot list come before the load. They follow the rules of `tan probe` and
-`tan reset` (see "Retries, time limits and `data.connection`" in
+A `--ram` run that needs no repeat has up to five J-Link sessions: the DPIDR preflight, the core
+check, the halt check, the load and, with `--ram-console`, the console read. For an image outside
+the ITCM and DTCM two short reads of the boot list come before the halt check. When nothing
+was loaded, one more session can let the program on the board run on. They follow the rules
+of `tan probe` and `tan reset` (see "Retries, time limits and `data.connection`" in
 [`docs/setools.md`](setools.md)):
 
 * The preflight always runs. It reads the chip's SW-DP ID without `connect`, so it cannot
   reset the board, and it is tried up to 3 times after a crash and twice after a time limit
   or a probe that J-Link lost. `jlink.preflightAttempts` counts these tries.
-* The core check, the load and the console read send `connect`, which can reset the board. They
-  are repeated only after a crash that is proven to have ended before the target (below), up to
-  3 tries, and never after a time limit. So the image is never loaded twice.
-* When J-Link shows no sign of the target and prints nothing for 75 s, tan ends one of these three
+* All other sessions send `connect`, which can reset the board. They are repeated only after a crash
+  that is proven to have ended before the target (below), up to 3 tries, and never after a time
+  limit. So the image is never loaded twice. The halt check is also repeated when the core did not
+  halt (see "The core is halted before the load session" in [`docs/setools.md`](setools.md)).
+* When J-Link shows no sign of the target and prints nothing for 75 s, tan ends one of these
   sessions (after 180 s while J-Link still uses the probe on USB). The message names the J-Link version. Run `tan reset`, then run the command again. On Linux tan can prove
   that the hang was before the target; then it runs the session once more, also the load, and lists it in
   `jlink.preTargetHangRetries[]` (`session`, `attempt`, `jlinkVersion`).
@@ -268,8 +270,10 @@ the boot list come before the load. They follow the rules of `tan probe` and
   without them tan cannot tell which board was loaded.
 
 `data.connection` has the cause of a failure and every attempt. Its session names are `preflight`,
-`coreCheck`, `trailer` and `bootList` (the boot list), `ram-load` and `read`. `ram.coreCheck.attempts[]` reports every core check (rc,
-verdict, access port, session error, crash stage). `jlink.wrapperInUse` says that
+`coreCheck`, `trailer` and `bootList` (the boot list), `haltCheck`, `ram-load`, `read` and, when
+nothing was loaded, `release` (docs/setools.md, tan-cli#1743).
+`ram.coreCheck.attempts[]` reports every core check (rc, verdict, access port, session error,
+crash stage). `jlink.wrapperInUse` says that
 `TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE` is set; tan makes the same retries with or without such a
 wrapper (`jlink.crashRetriesBy: tan`).
 

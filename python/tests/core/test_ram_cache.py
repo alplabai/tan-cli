@@ -9,7 +9,7 @@ import pytest
 
 from tan.core import ram_cache, ram_load_check, ram_run, ram_start
 from tests.core.ram_cache_transcripts import GEOMETRY, WRITES, ccr, with_caches
-from tests.core.ram_start_transcripts import with_checks
+from tests.core.ram_start_transcripts import with_checks, with_halt
 
 RECORDED = Path(__file__).parents[1] / "fixtures" / "jlink_transcripts"
 IMAGE = ram_run.RamImage(0x0, 0x6ED8, 0x20009320, 0x6ED9, 64, None, reset_caches=True)
@@ -140,14 +140,15 @@ def test_the_transcript_is_split_once(monkeypatch):
 
 @pytest.mark.parametrize("version", ["V9.74", "V10.16"])
 def test_a_recorded_load_with_the_cache_reset(version):
-    out = recorded(version, "ram-start-caches")
+    out = with_halt(recorded(version, "ram-start-caches"))
     image = ram_run.RamImage(0x0, 0x1A2C, 0x20006718, 0x1A2D, 58372, None, reset_caches=True)
     assert ram_cache.known(out)
     assert ram_load_check.load_problem(out, image) is None
     assert ram_start.read_start(out) == ram_start.Start(None, "running")
     assert ram_load_check.cache_state(out) == {
         "ccrBefore": "0x00030611", "ccrBeforeLoad": "0x00000201", "ccrBeforeStart": "0x00000201"}
-    # What was tested on the board is what tan sends today, and what the made-up sessions show.
+    # What was tested on the board is what tan sends today, but for the read of DHCSR after `halt`
+    # (tan-cli#1743), and what the made-up sessions show.
     sent = re.findall(r"^J-Link>(.*?)\s*$", out, re.M)
     wanted = ram_run.load_script(["connect"], "image.bin", image).splitlines()
     assert sent[sent.index("connect"):] == wanted

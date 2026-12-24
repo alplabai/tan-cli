@@ -40,7 +40,7 @@ WARNED = (
     "This image uses {}, and tan cannot tell whether a program on the A32 cores, normally Linux, uses "
     "it too, because {}. If this board can run Linux, do not trust this run: restart the board and "
     "build the image for ITCM and DTCM only.")
-SESSIONS = ["preflight", "check", "trailer", "bootList", "load"]
+SESSIONS = ["preflight", "check", "trailer", "bootList", "halt", "load"]
 SRAM0_ELF = elf(sections=((0x02010000, 0x80000),))
 
 
@@ -132,7 +132,7 @@ def test_a_board_that_starts_an_a32_program_is_not_loaded(tmp_path, monkeypatch)
     rc, entry, issues, lines, _d = run(tmp_path)
     assert rc == 1 and entry["status"] == "failed" and entry["message"] == STOPPED
     assert [i.code for i in issues if i.severity == "error"] == [STOP]
-    assert board.sessions() == SESSIONS[:-1]  # no load
+    assert board.sessions() == SESSIONS[:-2]  # no halt and no load
     assert "loaded" not in entry["ram"] and any(STOPPED in line for line in lines)
     assert entry["ram"]["sharedMemory"] == {
         "ranges": [{"address": "0x02010000", "size": 0x80000}], "a32": "in-list",
@@ -149,7 +149,7 @@ def test_a_board_without_an_a32_program_is_loaded(tmp_path, monkeypatch):
     shared = entry["ram"]["sharedMemory"]
     assert (shared["a32"], shared["bootListState"], shared["programs"]) == ("not-in-list", "ok", [])
     own = [a["session"] for a in data["connection"]["attempts"] if "before" not in a["session"]]
-    assert own == ["preflight", "coreCheck", "trailer", "bootList", "ram-load"]
+    assert own == ["preflight", "coreCheck", "trailer", "bootList", "haltCheck", "ram-load"]
 
 
 def _broken(data):
@@ -250,7 +250,7 @@ def test_a_refused_list_that_shows_an_a32_program_stops_the_run(tmp_path, monkey
     setup(tmp_path, monkeypatch)
     board = Board(monkeypatch, content)
     rc, entry, issues, _l, _d = run(tmp_path)
-    assert rc == 1 and board.sessions() == SESSIONS[:-1]
+    assert rc == 1 and board.sessions() == SESSIONS[:-2]
     assert [i.code for i in issues if i.severity == "error"] == [STOP]
     assert f"({', '.join(names)}, normally Linux)" in entry["message"]
     shared = entry["ram"]["sharedMemory"]
@@ -282,7 +282,9 @@ def test_the_warning_is_left_out_only_when_nothing_was_loaded(tmp_path, monkeypa
     board = Board(monkeypatch, GOOD)
     board.tricks["load"] = Spawned(text, returncode=139)
     rc, entry, issues, _l, _d = run(tmp_path)
-    assert rc == 1 and board.sessions()[-1] == "load" and (UNKNOWN in _codes(issues)) == warned
+    # The halt check left the core halted, so tan lets it run when the load never reached it.
+    assert rc == 1 and board.sessions()[-1] == ("load" if warned else "release")
+    assert (UNKNOWN in _codes(issues)) == warned
     assert "A32" not in entry["message"]
 
 
@@ -293,7 +295,7 @@ def test_the_a32_is_a_cause_only_after_loadbin(tmp_path, monkeypatch, sent):
     load = 'J-Link>loadbin "x" 0x0, noreset\n' if sent else ""
     board.tricks["load"] = Spawned(f"{ATTACHED}{load}Something new.\n", returncode=1)
     rc, entry, _i, _l, _d = run(tmp_path)
-    assert rc == 1 and entry["message"].endswith(CAUSE) == sent
+    assert rc == 1 and (CAUSE in entry["message"]) == sent
     assert ("A32" in entry["message"]) == sent
 
 
@@ -304,7 +306,7 @@ def test_an_elf_without_a_section_table_is_a_warning(tmp_path, monkeypatch):
     setup(tmp_path, monkeypatch, bytes(data))
     board = Board(monkeypatch, GOOD)
     rc, entry, issues, _l, _d = run(tmp_path)
-    assert rc == 0 and board.sessions() == ["preflight", "check", "load"]
+    assert rc == 0 and board.sessions() == ["preflight", "check", "halt", "load"]
     assert warning(issues) == (
         "tan cannot tell which memory this image uses, because its ELF file has no section table. If "
         "this board can run Linux, do not trust this run: restart the board and build the image again "
@@ -330,7 +332,7 @@ def test_without_the_metadata_nothing_is_read(tmp_path, monkeypatch):
     setup(tmp_path, monkeypatch, preset=False)
     board = Board(monkeypatch, GOOD)
     rc, entry, issues, _l, _d = run(tmp_path)
-    assert rc == 0 and board.sessions() == ["preflight", "check", "load"]
+    assert rc == 0 and board.sessions() == ["preflight", "check", "halt", "load"]
     assert warning(issues) == WARNED.format(
         OUTSIDE, "the alp-sdk metadata does not say where the board keeps its boot list")
     shared = entry["ram"]["sharedMemory"]
@@ -357,7 +359,7 @@ def test_an_image_in_the_tcm_reads_no_boot_list(tmp_path, monkeypatch):
     setup(tmp_path, monkeypatch, elf(sections=((0x20000000, 0x40000), (0x58800000, 0x40000))))
     board = Board(monkeypatch, mram(BOOTLOAD))
     rc, entry, issues, _l, _d = run(tmp_path)
-    assert rc == 0 and board.sessions() == ["preflight", "check", "load"]
+    assert rc == 0 and board.sessions() == ["preflight", "check", "halt", "load"]
     assert not {STOP, UNKNOWN} & set(_codes(issues))
     assert entry["ram"]["sharedMemory"] == {
         "ranges": [], "a32": "not-read", "bootListState": None, "programs": [], "reason": None}

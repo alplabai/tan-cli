@@ -600,7 +600,8 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     far."""
     jlink, setools = entry.extra.get("jlink", {}), entry.extra.get("setools", {})
     out = []
-    retries = jlink.get("sessionRetries", ())
+    # `flash_ram_sessions.retried_warning` tells those of a RAM run, which has no read-back.
+    retries = jlink.get("sessionRetries", ()) if entry.method != "ram_run" else ()
     crashed = [(r["session"], r["exitStatus"]) for r in retries if "reason" not in r]
     again = len(retries) - len(crashed)
     if retries:

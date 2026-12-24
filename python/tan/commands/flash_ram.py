@@ -15,8 +15,9 @@ lives behind `tan flash`. A `run --ram` would re-expose a third copy of it.
    ITCM/SRAM (`tan.core.ram_run.plan_ram_image`) -- an MRAM-linked image would just
    re-enter the resident MRAM image;
 2. run the J-Link sessions of `tan.commands.flash_ram_sessions`, each behind a probe check:
-   read the SW-DP ID without `connect` and compare it, check that the core is the M55-HE, then
-   ONE load session: `connect; halt; Regs; <stack limits, MSP, NVIC, SysTick, MPU, caches>; loadbin
+   read the SW-DP ID without `connect` and compare it, check that the core is the M55-HE, halt it
+   (`tan.commands.flash_ram_halt`, up to 3 tries), then ONE load session: `connect; halt; mem32
+   <DHCSR>; Regs; <stack limits, MSP, NVIC, SysTick, MPU, caches>; loadbin
    zephyr.bin <base>, noreset; mem32 <base>; setpc <reset handler>; WReg XPSR; Regs; mem32
    <DHCSR>; go; mem32 <DHCSR>` (`tan.core.ram_run.load_script`; the last three reads prove the
    start, `tan.core.ram_start`). NOTHING is reset, so peripherals keep the state the
@@ -45,7 +46,7 @@ from dataclasses import replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_ram_memory
+from tan.commands import flash_ram_halt, flash_ram_memory
 from tan.commands import jlink_runner as jr
 from tan.core.flash_plan import (
     FlashPlanError,
@@ -85,6 +86,7 @@ from tan.core.ram_run import (
     CODE_FAILED,
     CONSOLE_SYMBOL,
     RamRunError,
+    halt_script,
     load_script,
     parse_elf,
     plan_ram_image,
@@ -469,6 +471,7 @@ def _run_ram_entry(
         "preflightScript": js.full_script(probe_plan.dp_script(pre)).splitlines(),
         "jlinkScript": js.full_script(load).splitlines(),
         "coreCheckScript": js.full_script(core_check_script(pre)).splitlines(),
+        "haltCheckScript": js.full_script(halt_script(pre)).splitlines(),
         "consoleReadScript": (
             js.full_script(read_script(pre, *console)).splitlines()
             if console and ctx.ram_console else None
@@ -519,16 +522,19 @@ def _run_ram_entry(
     unarmed = expected is None
     refusal = (sessions.check_board() or _core_refusal(sessions, ctx.assume_he)
                or flash_ram_memory.check(sessions, ctx, shared))
-    if refusal is None:
-        if not sessions.resets_caches:
-            image = replace(image, reset_caches=False)
-            load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)
-        started = time.monotonic()
-        refusal, transcript = _load(
-            sessions, load, image, _load_limit_s(watches, watch_ms, hold_ms), shared)
-        spawn_ms = int(round((time.monotonic() - started) * 1000))
+    if refusal is None and not sessions.resets_caches:
+        image = replace(image, reset_caches=False)
+        load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)
+    with flash_ram_halt.state_told(sessions):
+        refusal = refusal or flash_ram_halt.halt_core(sessions)  # last: the core stays halted
+        if refusal is None:
+            started = time.monotonic()
+            refusal, transcript = _load(
+                sessions, load, image, _load_limit_s(watches, watch_ms, hold_ms), shared)
+            spawn_ms = int(round((time.monotonic() - started) * 1000))
+        words = flash_ram_halt.let_run(sessions, refusal) if refusal is not None else ""
     if refusal is not None:
-        return fail(refusal.text, refusal.code, probe_refusal=refusal.probe)
+        return fail(words, refusal.code, probe_refusal=refusal.probe)
 
     # tan-cli#1436: the watch samples
     watch_note = None

@@ -33,11 +33,11 @@ def with_caches(
     start: int | None = CCR_OFF,
 ) -> str:
     """`transcript` as a session with the cache lines would have printed it."""
-    out = transcript
+    out, done = transcript, ""
     for marker, text in (
             ("J-Link>WReg MSPLIM_S ", ccr(before)), ("J-Link>loadbin ", WRITES + ccr(load)),
             ("J-Link>mem32 0xE000EDF0, 0x1\n", ccr(start))):
-        head, found, tail = out.partition(marker)
+        head, found, out = out.partition(marker)
         assert found, f"the transcript has no `{marker}`"
-        out = f"{head}{text}{found}{tail}"
-    return out
+        done += f"{head}{text}{found}"
+    return done + out
