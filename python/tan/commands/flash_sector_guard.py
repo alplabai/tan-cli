@@ -251,7 +251,7 @@ class SectorGuard:
                 second=first is not None) and old_files:
             # That took time. The old data is read again, so that a program has no more time to
             # change it before the write than without the boot list.
-            old = self._read_old(plan, None, old_files)
+            old = self._read_old(plan, None, old_files, known=old)
             self.found = [build_sector_image(region, data, old) for region, data in images]
         filled = self.old.fill(old, [r for r, _ in images])
         self.planned = [
@@ -269,12 +269,14 @@ class SectorGuard:
 
     def _read_old(
         self, plan: FlashPlan, first: Attempt | None, files: list[tuple[int, str]],
-        extra: Sequence[tuple[int, str]] = (),
+        extra: Sequence[tuple[int, str]] = (), known: dict[int, bytes] | None = None,
     ) -> dict[int, bytes]:
-        """The halt check, which reads the partly covered sectors into `files`."""
+        """The halt check, which reads the partly covered sectors into `files`. `known`: the same
+        data from the check before. It counts when now only the halt fails: the write session
+        halts the core itself and compares the data before it writes."""
         refusal = write_guard.check_halt(
             plan, self.ctx, self.probe, self.jlink_exe, self.entry_id, self.report,
-            messages.FLOW_D, files, extra)
+            messages.FLOW_D, files, extra, was_good=known is not None)
         check = self._block().get("haltCheck", {})
         if refusal is not None:
             tripped = self.probe is not None and self.probe.tripped
@@ -284,6 +286,9 @@ class SectorGuard:
                     check["reason"], str(write_guard.kept_in(self._block())),
                     jlink_may_run(self.ctx))
             raise Refused(UNREAD if check.get("unreadSectors") else None, refusal)
+        if known is not None and "failedAgain" in check:
+            for base, path in files:  # the write session compares the chip with these files
+                Path(path).write_bytes(known[base])
         return {base: Path(path).read_bytes() for base, path in files}
 
     def _save(self, images: list[tuple[Region, bytes]], beside: dict[int, bytes]) -> None:

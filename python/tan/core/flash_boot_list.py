@@ -161,21 +161,11 @@ def report(
     }}
 
 
-def second_read(reason: str | None) -> str:
-    """`bootList.secondRead`: tan read the old data again after it had changed, and the list with
-    it, but starts no more sessions then."""
-    return (
-        f"tan read the boot list again right before the write, and it was not good ({reason}). This "
-        "result is from the read before that.")
-
-
 def text_line(entry_id: str, block: Mapping[str, Any] | None) -> list[str]:
     """One line for a person when the flash can cost a program or tan cannot tell, else nothing."""
     decision = (block or {}).get("decision")
-    if not block or not decision:
+    if not block or not decision or decision["verdict"] == NOTHING_LOST:
         return []
-    if decision["verdict"] == NOTHING_LOST:
-        return [f"{entry_id}: {block['secondRead']}"] if "secondRead" in block else []
     lost, gone = decision["lost"], decision["overwritten"]
     if lost or gone:
         said = [

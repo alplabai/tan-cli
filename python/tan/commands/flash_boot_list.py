@@ -13,7 +13,7 @@ normal case has no session of its own. These cost one more halted session each:
 
 Together they take at most `READ_LIMIT_S`. They come before the old data of the write is read:
 `SectorGuard` reads that again after them. In its second round, after the old data had changed,
-there is none of them: the list of the halt check counts when it is good, else the first result.
+there is none of them: only what that halt check read counts, and nothing of the first result stays.
 
 A read that fails, or shows nothing useful, never stops the flash: the state says so, and tan asks.
 What stops it is no failed read, but what stops it after every other session too: a J-Link that may
@@ -90,7 +90,6 @@ class BootList:
         self._region, self._slots, self._why = _place(ctx)
         self._extra: list[tuple[int, str]] = []
         self._left, self._sessions, self._second = core.READ_LIMIT_S, 0, False
-        self._seen: Sectors = {}  # what the last result was decoded from
         self._guard: Any = None
         self._plan: FlashPlan | None = None
         self._folder = ""
@@ -118,29 +117,13 @@ class BootList:
         self._guard, self._plan, self._folder = guard, plan, folder
         self._second, self._sessions = second, 0
         try:
-            if second and self._region is not None:
-                self._look_again(self._region, images, edges)
-            else:
-                self._show(*self._judge(images, edges))
+            self._show(*self._judge(images, edges))
         except Refused:
             raise
         except Exception as err:  # noqa: BLE001 -- reading must not stop a flash
             why = f"tan could not use what it read ({type(err).__name__}: {err})"
             self._show(AtocTable(UNREADABLE, why), core.not_readable(why))
         return self._sessions > 0
-
-    def _look_again(
-        self, region: AtocRegion, images: Sequence[Image], edges: Mapping[int, bytes],
-    ) -> None:
-        now = self._from_the_check(region, edges)
-        if len(now) == len(core.list_sectors(region)) and all(
-                self._seen.get(at) == data for at, data in now.items()):
-            return  # the same list as before
-        table, decision = self._judge(images, edges)
-        if table.state == OK:
-            self._show(table, decision)
-        else:
-            self._report["bootList"]["secondRead"] = core.second_read(table.reason)
 
     def _judge(
         self, images: Sequence[Image], edges: Mapping[int, bytes],
@@ -149,7 +132,6 @@ class BootList:
             why = f"tan does not know where this board keeps its boot list: {self._why}"
             return AtocTable(UNREADABLE, why), core.not_readable(why)
         table, data, sure = self._list(self._region, edges)
-        self._seen = data
         decision = self._decide(self._region, table, images)
         if decision.unnamed:
             # After a bad first read, the other sectors of that session prove nothing either.
@@ -274,7 +256,7 @@ class BootList:
         if ctx.stopped_by or ctx.ctrl_c_in:
             return {}, "the run was told to end"
         if self._second:
-            return {}, "tan starts no session for the rest of it now"
+            return {}, "tan did not read all of it again right before the write"
         reads = [
             (address, size, os.path.join(self._folder, f"list-{address:08X}-{size:X}.bin"))
             for address, size in core.ranges_of(sectors)]

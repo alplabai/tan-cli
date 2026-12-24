@@ -1042,10 +1042,15 @@ lose a program (`tan/core/atoc_decision.py`).
   `unreadable`, and the reason to ask about unnamed memory stays.
 - **The old data comes after them.** After an extra session tan runs the halt check once more and
   reads the data beside the images again. So another program has no more time than before to change
-  it between this read and the write.
+  it between this read and the write. When now only the halt fails, three times, the flash goes on
+  with the data of the first check, and `jlink.haltCheck.failedAgain` has `tries` and
+  `transcriptPath`. The write session halts the core itself and compares that data before it writes.
+  J-Link V9.74 does not stop there after a failed halt, so with V9.74 tan writes nothing.
 - **No extra session in the second round.** When the old data had changed all the same, tan reads it
-  again (`jlink.oldDataRetry`), and the list with it. If the list is good there, that result counts.
-  If not, the first result stays, and `bootList.secondRead` says so.
+  again (`jlink.oldDataRetry`), and the sectors of the list with it. Only this read counts, and
+  nothing of the first result stays. So tan asks when the list is not good there, when its package
+  starts below the `atoc` row, or when tan would have to read more to know that memory that no
+  entry names is blank.
 
 **A read of the list that fails does not stop the flash.** When it fails in the halt check, or the
 core leaves the halt during it, the halt check runs once more without the list, and only that one
@@ -1053,7 +1058,8 @@ counts. `jlink.sessionRetries` says `the read of the boot list failed`. These ca
 each before anything is written:
 
 - The halt check itself, with the same rules as before: the core does not halt, or J-Link does not
-  read the data beside the images.
+  read the data beside the images. For the check after an extra session, see "The old data comes after
+  them" above.
 - It is not proven that the J-Link of a session has ended. A write would be a second J-Link.
 - The probe is gone or does not come back after a J-Link that crashed, or another probe answers.
 - Another chip answers in an extra session than in the wrong-board check (`flash.entry-failed`). This
@@ -1072,8 +1078,8 @@ when it does not lie there.
 `lost`, `overwritten`, `notJudged`, `replaced` (`old`, `new`), `unnamed` (`address`, `end`) and
 `sentence`. `region` is `null` when the metadata does not say where the list is. The state
 `not-read`, with `decision: null`, means that the run stopped before the read. A dry run starts no
-J-Link, so it always has it. In text mode tan prints one line when a program would be lost, when tan
-cannot tell, or when only `secondRead` was not good, and nothing otherwise.
+J-Link, so it always has it. In text mode tan prints one line when a program would be lost or tan
+cannot tell, and nothing otherwise.
 
 For a package that you supply, tan compares its content with its `app-package-map.txt`:
 `flash_args.atoc_map`, or the file with that name beside the package. Without one the result is

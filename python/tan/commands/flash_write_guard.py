@@ -141,6 +141,7 @@ def check_halt(
     plan: FlashPlan, ctx: Any, guard: Any, jlink_exe: str | None, entry_id: str,
     report: dict[str, Any], words: messages.Wording,
     sectors: Sequence[tuple[int, str]] = (), extra: Sequence[tuple[int, str]] = (),
+    was_good: bool = False,
 ) -> str | None:
     """`None` when the core is proven to halt, else the refusal. One short session on the write's
     own connection, after the wrong-board check: the device of that check can attach to another
@@ -149,7 +150,9 @@ def check_halt(
     halt must be proven before and after the reads, and every file must be complete.
     `extra` is the same for sectors that the write does not need (the boot list, tan-cli#1696).
     They are read last, with a proof of the halt of their own, and may stay incomplete. When only
-    they can be the reason for a failure, the check runs again without them, and that one counts."""
+    they can be the reason for a failure, the check runs again without them, and that one counts.
+    `was_good`: the same check was good in this round. When now only the halt fails, that one still
+    counts (`_first_counts`), and the files hold nothing of use."""
     block = report.setdefault("jlink", {})
     script = halted_script(
         plan, *([(address, SECTOR_BYTES, path) for address, path in part]
@@ -175,11 +178,22 @@ def check_halt(
             break
         read_session.again(
             block, read_session.HALT, read_session.NO_HALT, log.get("transcriptPath"))
+    tried = {"tries": tries, **log}
+    if was_good and _first_counts(outcome, ctx, block, needed):
+        block["haltCheck"]["failedAgain"] = tried
+        return None
+    return _halt_result(outcome, ctx, entry_id, words, block, sectors, needed, tried)
+
+
+def _halt_result(
+    outcome: Any, ctx: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
+    sectors: Sequence[tuple[int, str]], needed: int, tried: dict[str, Any],
+) -> str | None:
+    """What the last session of `check_halt` proves."""
     text = f"{outcome.stdout}\n{outcome.stderr}"
     halt, why = halt_proof(text, needed)
     done = ended(outcome, ctx, entry_id)
-    block["haltCheck"] = {
-        **halt, "ended": done, "tries": tries, **ignores_failed_halt(text), **log}
+    block["haltCheck"] = {**halt, "ended": done, **ignores_failed_halt(text), **tried}
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
     if done and why is None and outcome.success and not unread:
@@ -212,6 +226,13 @@ def _only_the_halt_failed(outcome: Any, ctx: Any, block: dict[str, Any], needed:
         and not ctx.stopped_by and not ctx.ctrl_c_in
         and (known is None or seen is None or seen == known)
         and halt_failed(text) and halt_proof(text, needed)[1] is not None)
+
+
+def _first_counts(outcome: Any, ctx: Any, block: dict[str, Any], needed: int) -> bool:
+    """After a good halt check, only the halt failed in this one. Not with a J-Link that writes after
+    a failed halt: with that one nothing but this check stops the write."""
+    return _only_the_halt_failed(outcome, ctx, block, needed) and not ignores_failed_halt(
+        f"{outcome.stdout}\n{outcome.stderr}")
 
 
 def _halt_refusal(
