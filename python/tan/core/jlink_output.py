@@ -531,6 +531,11 @@ def may_hang(version: tuple[int, int, str] | None) -> bool:
     return version is not None and version[:2] <= LAST_HANG
 
 
+def known_problem(version: tuple[int, int]) -> str | None:
+    """What a known-bad version does, for example `crashes now and then when ...`, or `None`."""
+    return next((why for first, end, why, _ in KNOWN_BAD_VERSIONS if first <= version < end), None)
+
+
 def version_advice(version: tuple[int, int, str] | None) -> str | None:
     """`J-Link V9.40 has no ... loader, so install V9.46 or newer`, or `None`."""
     for first, end, why, install in KNOWN_BAD_VERSIONS:
