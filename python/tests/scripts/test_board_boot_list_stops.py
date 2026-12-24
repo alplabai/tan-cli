@@ -325,6 +325,7 @@ def test_a_core_that_cannot_be_read_ends_the_run(bench, capsys, monkeypatch):
     code, record, text = bench.run(*_area("B4"))
     assert code != 4 and record["runs"][-1]["stage"] == "B4, core"
     assert "| Reads of the memory that failed | 1 |" in text
+    assert "the state of the core could not be read" in text
     assert NOT_BACK in capsys.readouterr().out
 
 
