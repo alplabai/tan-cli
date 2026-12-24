@@ -19,6 +19,7 @@ from tan.commands import flash_read_session as read_session
 from tan.core import flow_d_messages as messages
 from tan.core.dhcsr import HALT_LINES
 from tan.core.flash_boot_list import READ_FAILED
+from tan.core.flash_list_compare import what_changed
 from tan.core.flash_plan import FlashInputs, FlashPlan
 from tan.core.flow_d_halt import (
     Verdict, halt_proof, ignores_failed_halt, judge, stops_at_failed_halt, through_reads,
@@ -429,13 +430,14 @@ def _explain_nothing(
     if verdict.halt_failed:
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         return messages.halt_refused(words, log, earlier=_earlier_open(block))
+    what = what_changed(f"{outcome.stdout}\n{outcome.stderr}")
     if verdict.old_data_changed:
         verdict.facts["written"] = "unknown"  # only J-Link says that it stopped before that
         told_to_end = (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by
         ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))  # no later boot step
-        return messages.old_data_changed(log, "oldDataRetry" in block, told_to_end)
+        return messages.old_data_changed(log, "oldDataRetry" in block, told_to_end, what)
     if verdict.check_error is not None:
-        return messages.old_data_unchecked(verdict.check_error, log)
+        return messages.old_data_unchecked(verdict.check_error, log, what)
     return messages.nothing_written(words, log)
 
 

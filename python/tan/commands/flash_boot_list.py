@@ -15,6 +15,9 @@ Together they take at most `READ_LIMIT_S`. They come before the old data of the 
 `SectorGuard` reads that again after them. In its second round, after the old data had changed,
 there is none of them: only what that halt check read counts, and nothing of the first result stays.
 
+The write session compares the bytes that were read last with the board before it writes
+(`compared`, tan-cli#1712).
+
 A read that fails, or shows nothing useful, never stops the flash: the state says so, and tan asks.
 What stops it is no failed read, but what stops it after every other session too: a J-Link that may
 still run, another probe, or another chip."""
@@ -40,6 +43,7 @@ from tan.core.atoc_table import OK, UNREADABLE, AtocTable, parse_package
 from tan.core.boot_list_read import board_region
 from tan.core.flash_plan import FlashPlan, fa_str, resolve_artefact_path
 from tan.core.flow_d_halt import halt_proof
+from tan.core.flow_d_order import used_spans
 from tan.core.flow_d_report import SECTOR_BYTES
 from tan.core.jlink_output import same_id, seen_chip
 from tan.core.probe_dump import dump_timeout_s
@@ -99,6 +103,7 @@ class BootList:
         self._ctx, self._args, self._report = ctx, flash_args, report
         self._region, self._slots, self._why = _place(ctx)
         self._extra: list[tuple[int, str]] = []
+        self._wanted: list[int] = []  # the sectors that the halt check reads for the list
         self._left, self._sessions, self._second = core.READ_LIMIT_S, 0, False
         self._judged: Sectors = {}  # what the last list was decoded from
         self._guard: Any = None
@@ -107,16 +112,43 @@ class BootList:
         self._show(AtocTable(core.NOT_READ, core.NOT_READ_WHY), None)
 
     def _show(self, table: AtocTable, decision: AtocDecision | None) -> None:
+        self._table = table
         self._report["bootList"] = core.report(table, self._region, decision)
 
     def extra(self, folder: str, edges: Sequence[tuple[int, str]]) -> list[tuple[int, str]]:
         """`(address, file)` of the sectors of the list that the halt check does not read for the
         write anyway."""
         have = {address for address, _path in edges}
-        self._extra = [] if self._region is None else [
+        # In the second round also the start of a long package, which had a session of its own.
+        self._wanted = [] if self._region is None else sorted(
+            {*core.list_sectors(self._region), *self._judged})
+        self._extra = [
             (base, os.path.join(folder, f"list-{base:08X}.bin"))
-            for base in core.list_sectors(self._region) if base not in have]
+            for base in self._wanted if base not in have]
         return self._extra
+
+    def again(self, edges: Mapping[int, bytes]) -> tuple[Sectors, str]:
+        """What the halt check of the second round read, before `look` judges it: the sectors, and
+        the state of the list in them. No sectors when one is missing."""
+        if self._region is None:
+            return {}, UNREADABLE
+        now = self._from_the_check(self._region, edges)
+        if len(now) < len(self._wanted):
+            return {}, UNREADABLE
+        try:
+            return now, core.decode(now, self._region).state
+        except Exception:  # noqa: BLE001 -- as in `look`, which also says it
+            return now, UNREADABLE
+
+    def compared(self, edges: Mapping[int, bytes]) -> Sectors:
+        """The bytes of the list that the write session must find: those that tan read last, whatever
+        they mean. `edges`: the sectors that the write keeps, as they were read last. Empty when tan
+        read none."""
+        return {at: edges.get(at, data) for at, data in sorted(self._judged.items())}
+
+    def used(self) -> list[Span] | None:
+        """What the list uses, for the order of the write; `None` when tan does not know it."""
+        return used_spans(self._table)
 
     def look(
         self, guard: Any, plan: FlashPlan, images: Sequence[Image], edges: Mapping[int, bytes],
@@ -137,9 +169,11 @@ class BootList:
         return self._sessions > 0
 
     def compare(self, edges: Mapping[int, bytes]) -> None:
-        """`edges`: read again after the sessions of `look`. The write session compares the chip with
-        these bytes, so it does not notice that the list is no longer the one that was judged."""
-        if any(self._judged.get(at, data) != data for at, data in edges.items()):
+        """`edges`: read again after the sessions of `look`. For these sectors the write session
+        compares the chip with these bytes, so it does not notice that the list is no longer the one
+        that was judged."""
+        if self._table.state != UNREADABLE and any(
+                self._judged.get(at, data) != data for at, data in edges.items()):
             why = "it changed after tan had read it"
             self._show(AtocTable(UNREADABLE, why), core.not_readable(why))
 
@@ -150,7 +184,7 @@ class BootList:
             why = f"tan does not know where this board keeps its boot list: {self._why}"
             return AtocTable(UNREADABLE, why), core.not_readable(why)
         table, data, sure = self._list(self._region, edges)
-        self._judged = data
+        self._judged = core.of_the_list(table, data, self._region)
         decision = self._decide(self._region, table, images)
         if decision.unnamed:
             # After a bad first read, the other sectors of that session prove nothing either.
@@ -162,7 +196,7 @@ class BootList:
     def _from_the_check(self, region: AtocRegion, edges: Mapping[int, bytes]) -> Sectors:
         """The sectors of the list that the halt check read completely."""
         files, out = dict(self._extra), {}
-        for base in core.list_sectors(region):
+        for base in self._wanted:
             part = _whole(files[base]) if base in files else edges.get(base)
             if part is not None:
                 out[base] = part
@@ -173,7 +207,7 @@ class BootList:
     ) -> tuple[AtocTable, Sectors, bool]:
         """The list, the sectors that it was decoded from, and whether the first read was good."""
         first = self._from_the_check(region, edges)
-        if len(first) < len(core.list_sectors(region)):
+        if len(first) < len(self._wanted):
             table, data = AtocTable(UNREADABLE, "J-Link did not read all of it"), {}
         else:
             table, data = self._down(core.decode(first, region), first, region)
@@ -186,7 +220,7 @@ class BootList:
                 block, read_session.BOOT_LIST, core.NO_GOOD_LIST,
                 block.get("haltCheck", {}).get("transcriptPath"))
         if why is not None:
-            return AtocTable(UNREADABLE, why), {}, False
+            return AtocTable(UNREADABLE, why), data, False  # the write session still compares these
         second, again = self._down(core.decode(again, region), again, region)
         return core.two_reads(data, second, again), again, False
 

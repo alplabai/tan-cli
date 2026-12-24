@@ -600,12 +600,15 @@ def sector_unread(addresses: Sequence[str]) -> str:
         "of this run.")
 
 
+BESIDE = "The data beside the new program"  # or the boot list: `flash_list_compare.WHAT`
+
+
 def old_data_changed(
-    transcript: str | None, tried_again: bool, told_to_end: bool = False,
+    transcript: str | None, tried_again: bool, told_to_end: bool = False, what: str = BESIDE,
 ) -> str:
     """The check before the write failed two times, or one time and then the user pressed Ctrl-C, or
     tan was `told_to_end`. That nothing was written is only what J-Link says."""
-    changed = "The data beside the new program changed before the write"
+    changed = f"{what} changed before the write"
     if not tried_again:
         why = TOLD_TO_END if told_to_end else "you pressed Ctrl-C"
         return (
@@ -620,10 +623,10 @@ def old_data_changed(
         f"{transcript or 'the output of this run'}.")
 
 
-def old_data_unchecked(error: str, transcript: str | None) -> str:
+def old_data_unchecked(error: str, transcript: str | None, what: str = BESIDE) -> str:
     """The check of the old data failed, but not because the data differs."""
     said = f"J-Link: {error}" if error else "J-Link gave no answer"
-    return _nothing(f"J-Link could not check the data beside the new program ({said})") + (
+    return _nothing(f"J-Link could not check t{what[1:]} ({said})") + (
         " Run the same command again. If it fails again, contact Alp Lab support with "
         f"{transcript or 'the output of this run'}.")
 
@@ -637,12 +640,12 @@ def old_data_erased(count: int, first: str, folder: str) -> str:
         f"{folder}. {_again('that folder', then=_THEN_ASKS)}")
 
 
-def second_read_failed(why: str, folder: str, may_run: bool) -> str:
+def second_read_failed(why: str, folder: str, may_run: bool, what: str = BESIDE) -> str:
     """The old data had changed after tan had read it, and then tan could not read it again. So
     nothing shows that the write session before really wrote nothing."""
     return (
-        "The data beside the new program changed after tan had read it, and tan could not read it "
-        f"again: {why}. The board may hold an incomplete program. {_again(folder, wait=may_run)}")
+        f"{what} changed after tan had read it, and tan could not read it again: {why}. "
+        f"The board may hold an incomplete program. {_again(folder, wait=may_run)}")
 
 
 def cannot_prepare(why: str) -> str:
