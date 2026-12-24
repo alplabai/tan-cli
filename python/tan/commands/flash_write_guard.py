@@ -100,7 +100,7 @@ def check_id(
         return refusal
     log = fc._save_session_log(ctx, entry_id, "id-check", script, outcome)
     done = ended(outcome, ctx, entry_id)
-    read = seen_chip(f"{outcome.stdout}\n{outcome.stderr}", expected)
+    read = seen_chip(outcome.stdout, outcome.stderr, expected)
     report.setdefault("jlink", {})["idCheck"] = {"ended": done, "dpidr": read, **log}
     if done and refusal is None:
         return None
@@ -212,7 +212,7 @@ def _halt_result(
 def _chip(outcome: Any, block: dict[str, Any]) -> tuple[str | None, str | None]:
     """The chip ID of the chip ID check, and that of this session."""
     known = block.get("idCheck", {}).get("dpidr")
-    return known, seen_chip(f"{outcome.stdout}\n{outcome.stderr}", known)
+    return known, seen_chip(outcome.stdout, outcome.stderr, known)
 
 
 def _another_chip(outcome: Any, block: dict[str, Any]) -> bool:

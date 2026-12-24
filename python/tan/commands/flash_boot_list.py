@@ -54,11 +54,11 @@ _MAP = "app-package-map.txt"
 LATER_NOTE = " A later version of tan writes without `--confirm`; use `--dry-run` for a preview."
 
 
-def _refuse_another_chip(text: str, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
+def _refuse_another_chip(outcome: Any, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
     """The chip is checked before every write. This one was swapped after that check, so no later
     entry starts either: it may have no `expect_dpidr` that would find the wrong board."""
     known = block.get("idCheck", {}).get("dpidr")
-    seen = seen_chip(text, known)
+    seen = seen_chip(outcome.stdout, outcome.stderr, known)
     if known and seen and not same_id(known, seen):
         ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
         raise Refused(None, f"{messages.FLOW_D.nothing}: {messages.wrong_chip(known, seen)}")
@@ -301,7 +301,7 @@ class BootList:
             raise Refused(None, messages.check_unfinished(
                 messages.FLOW_D, read_session.BOOT_LIST, log.get("transcriptPath"), halts=True))
         text = f"{outcome.stdout}\n{outcome.stderr}"
-        _refuse_another_chip(text, block, ctx, guard.entry_id)
+        _refuse_another_chip(outcome, block, ctx, guard.entry_id)
         if read_session.crashed(outcome):
             return {}, "J-Link crashed two times"
         if halt_proof(text, 2)[1] is not None:

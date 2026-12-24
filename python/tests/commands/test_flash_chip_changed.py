@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 
 from tan.commands import flash_write_guard
+from tan.core.jlink_output import seen_chip
 from tests.commands import test_flash_raw as raw
 from tests.commands import test_flash_write_guard as guard
 from tests.commands.flow_d_transcripts import DONE, HALTED, STOPPED_AT_HALT, starts
@@ -190,6 +191,50 @@ def test_every_start_of_the_chip_id_check_must_see_the_chip(tmp_path, monkeypatc
         assert said[0 if counts else 1 + bool(ids[-1])] in _message(out)
 
 
+CONNECT = f"SEGGER J-Link Commander V10.16\nJ-Link>connect\nFound SW-DP with ID {CHIP}\n{HALTED}{DONE}"
+#: Without its own first line and without an ID.
+CUT = f"{HALTED}{DONE}"
+NAMED = "jlink-run: using J-Link Commander V9.74\n"
+#: stdout and stderr of one session, and the ID that counts.
+OUTPUTS = [
+    # Only the lines of an SW-DP count.
+    (CONNECT.replace("SW-DP", "device"), "", None),
+    (CONNECT.replace("Found", "Found device with ID 0x12345678\nFound"), "", CHIP),
+    # A wrapper names J-Link on stderr: that is no start.
+    (CONNECT, NAMED, CHIP), (CONNECT, NAMED * 2, CHIP),
+    (CONNECT, f"Found SW-DP with ID {OTHER}\n", OTHER),
+    ("", NAMED + CONNECT, CHIP), ("", CONNECT + CONNECT.replace(CHIP, "0xFFFFFFFF"), None),
+    # A second start is noticed, with and without its first line, also behind one that died.
+    (CONNECT + CONNECT.replace(f"Found SW-DP with ID {CHIP}\n", ""), NAMED, None),
+    (CONNECT + CUT, "", None), (CONNECT + "J-Link>connect\n" + CUT, NAMED, None),
+    (CONNECT.replace(DONE, "") + "J-Link>connect\n" + CUT, "", None),
+    (CONNECT + CUT.replace(HALTED, f"J-Link>connect\nDPIDR: {CHIP}\n{HALTED}"), "", CHIP),
+    (CONNECT + "jlink-run: done\n", "", CHIP)]
+
+
+@pytest.mark.parametrize("stdout, stderr, counts", OUTPUTS)
+def test_the_id_that_counts(stdout, stderr, counts):
+    assert seen_chip(stdout, stderr, CHIP) == counts
+
+
+@pytest.mark.parametrize("name", ["halt", "id"])
+@pytest.mark.parametrize("stdout, stderr, good", [
+    (CONNECT.replace("SW-DP", "device"), "", False),
+    (CONNECT.replace("Found", "Found device with ID 0x12345678\nFound"), "", True),
+    (CONNECT, NAMED + "TAN_JLINK_STARTS=1\n", True),
+    (CONNECT + CUT, "TAN_JLINK_STARTS=2\n", False)])
+def test_the_same_rule_in_both_checks(tmp_path, monkeypatch, name, stdout, stderr, good):
+    out = guard._O(success=True, stdout=stdout, stderr=stderr, returncode=0)
+    seen, said = guard._sessions(tmp_path, monkeypatch, flash_args=guard.ARMED, real_preflight=True,
+                                 **{"halt" if name == "halt" else "id_check": out})
+    assert ("write" in guard._kinds(seen)) is good, _message(said)
+
+
+@pytest.mark.parametrize("path", sorted(guard.FIXTURES.glob("jlink_*_v*[0-9].txt")), ids=lambda p: p.stem)
+def test_every_recorded_connect_shows_the_id(path):
+    assert seen_chip(path.read_text(encoding="utf-8"), NAMED, CHIP) == CHIP
+
+
 def test_ids_are_compared_as_numbers(tmp_path, monkeypatch):
     _known(monkeypatch, OTHER)
     fake = JLink(monkeypatch, after=_seen("0xBE12477"))
@@ -219,6 +264,17 @@ def test_raw(tmp_path, monkeypatch, ids, counts):
         # Another chip: the code of the chip ID check. No ID: the code that `--raw` always had.
         assert [i.code for i in issues if i.severity == "error"] == [
             "flash.entry-failed" if counts else "flash.raw-failed"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
+@pytest.mark.parametrize("stdout, good", [
+    (CONNECT, True), (CONNECT.replace("SW-DP", "device"), False), (CONNECT + CUT, False)])
+def test_raw_has_the_same_rule(tmp_path, monkeypatch, stdout, good):
+    _known(monkeypatch)
+    _blobs, paths = raw._setup(tmp_path, monkeypatch)
+    fake = raw.FakeJlink(monkeypatch, halt_out=stdout)
+    rc, *_rest = raw._run(tmp_path, raw._specs(paths))
+    assert ("write" in fake.kinds()) is good is (rc == 0)
 
 
 def test_no_second_session_on_another_board_for_the_list(tmp_path, monkeypatch):

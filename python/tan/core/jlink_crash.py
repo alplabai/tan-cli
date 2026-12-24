@@ -138,9 +138,15 @@ def count_starts(text: str) -> int:
     return len(at) + bool(lost)
 
 
-def from_last_banner(text: str) -> str:
-    """`text` from the first line of the last J-Link start on, whatever the earlier ones did."""
-    at = [m.start() for m in _START_RE.finditer(text)]
+#: Where a start begins: at J-Link's first line, or, when that is lost, behind the last line of the
+#: session before it, if a command follows.
+_BEGIN_RE = re.compile(
+    rf"{_START_RE.pattern}|(?<=Script processing completed\.)(?=(?s:.*?)^J-Link>)", re.I | re.M)
+
+
+def from_last_start(text: str) -> str:
+    """`text` from the last start of J-Link on, whatever the earlier ones did."""
+    at = [m.start() for m in _BEGIN_RE.finditer(text)]
     return text[at[-1]:] if at else text
 
 

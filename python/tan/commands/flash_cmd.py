@@ -4389,8 +4389,8 @@ def _flow_d_preflight(
         on_path_bin, workspace, resolved[0], extra_env={**(extra_env or {}), **marker}), binary)
     if outcome_out is not None:
         outcome_out.append(outcome)
-    banner = f"{outcome.stdout}\n{outcome.stderr}"
-    actual = seen_chip(banner, expected)
+    # A wrapper can start J-Link more than once: every start must see the chip (tan-cli#1761).
+    actual = seen_chip(outcome.stdout, outcome.stderr, expected)
     if actual is not None and _dp_id_matches(expected, f"DPIDR: {actual}"):
         if facts is not None:
             # tan-cli#1321: the SW-DP ID this run ACTUALLY read, for the envelope.
@@ -4401,7 +4401,7 @@ def _flow_d_preflight(
     # answer (tan-cli#312, #373). `docs/setools.md` explains cloned serials (tan-cli#369).
     if actual is not None:
         return wrong_chip(expected, actual)
-    return ID_UNREAD[no_id_from(banner)]
+    return ID_UNREAD[no_id_from(outcome.stdout, outcome.stderr)]
 
 
 def _yocto_wic_block_device_refusal(
