@@ -41,13 +41,19 @@ def erased(before: Reads, now: Sectors) -> list[int]:
 
 def written(before: Reads, now: Sectors, planned: Sequence[SectorImage]) -> list[int]:
     """The sectors that hold now what the first round was going to write there, and did not in any
-    read before. The same program again does not count: its sectors were like that already."""
-    new = {
-        image.address + at: image.data[at : at + SECTOR_BYTES]
-        for image in planned for at in range(0, len(image.data), SECTOR_BYTES)}
-    return [
-        base for base in sorted(before.keys() & now.keys() & new.keys())
-        if now[base] == new[base] and new[base] not in before[base]]
+    read before. The same program again does not count: its sectors were like that already. Only the
+    bytes of the image itself count: a program can change its data beside them at any time."""
+    out = []
+    for image in planned:
+        for base in range(image.address, image.address + len(image.data), SECTOR_BYTES):
+            if base not in before or base not in now:
+                continue
+            low, high = max(image.region.address, base), min(image.region.end, base + SECTOR_BYTES)
+            new, part = image.data[low - image.address : high - image.address], slice(
+                low - base, high - base)
+            if now[base][part] == new and all(read[part] != new for read in before[base]):
+                out.append(base)
+    return sorted(out)
 
 
 def written_message(sectors: Sequence[int], folder: str) -> str:

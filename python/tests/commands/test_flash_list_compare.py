@@ -19,7 +19,7 @@ from tests.commands import test_flash_combined_atoc as combined
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import DONE, NOT_HALTED
 from tests.commands.test_flash_boot_list import (
-    CRC, FULL, LONG, LONG_START, M55_HP, MIDDLE, NOW, NOW_2, ROW, THEN, THEN_2, ZERO, _block,
+    CRC, FULL, LONG, LONG_START, M55_HP, MIDDLE, NEW_HP, NOW, NOW_2, ROW, THEN, THEN_2, ZERO, _block,
     _board, _change, _kinds, _run, _spawns,
 )
 from tests.commands.test_flash_boot_list_rounds import BESIDE, TWO_ROUNDS, _log_once
@@ -225,6 +225,34 @@ def test_new_data_after_the_first_round_stops_the_flash(tmp_path, monkeypatch, s
     said = _stopped(out, fake, ["read"])
     where = ", ".join(f"0x{at:08X}" for at in changed)
     assert f"The board now holds at {where} what this run was going to write there" in said
+
+
+@pytest.mark.parametrize("sectors", [(HP,), (HP, ROW[0])])
+@pytest.mark.parametrize("unread", [False, True])
+def test_a_change_beside_the_new_program_does_not_hide_it(tmp_path, monkeypatch, sectors, unread):
+    """A program writes 3 bytes beside the image in the same moment. `unread`: J-Link gave nothing of
+    the list in the first round. The image covers only a small part of its sector."""
+    assert len(NEW_HP.image) < 0x400
+    new = _planned(tmp_path, monkeypatch, NOW_2, THEN_2)
+    hidden, log = _hidden_write(*sectors, new=new), _log_once()
+
+    def before(*a):
+        hidden(*a)
+        log(*a)
+
+    def after(n, script, _board, _text):
+        for name, path, _address, _size in parse(script):
+            if unread and n == 0 and name == "savebin" and "list-" in path:
+                flash_boot_list.Path(path).unlink()
+
+    after = after if unread else None
+    fake = JLink(monkeypatch, board=_board(*NOW_2), before=before, after=after)
+    if unread:  # nor in the repeat of that read
+        _spawns(monkeypatch, fake, lambda kind, _n, _s: CRASHED if kind == "list" else None)
+    out = _run(tmp_path, monkeypatch, THEN_2)
+    assert out[0] == 1 and len(_writes(fake)) == 1 and _records()[0].state == backup.OPEN
+    assert f"holds at 0x{HP:08X}" in _message(out) and "going to write there" in _message(out)
+    assert fake.board.read(BESIDE, 3) == b"log"
 
 
 @pytest.mark.parametrize("now", [NOW, NOW_2])
@@ -474,3 +502,34 @@ def test_what_a_read_had_already_was_not_written():
     assert written(before, {HP: a, HP + SECTOR: b, HE: a}, [image]) == [HP, HP + SECTOR]
     assert written(before, {HP: b, HP + SECTOR: a}, [image]) == []
     assert written({HP: [a], HP + SECTOR: [c, b]}, {HP: a, HP + SECTOR: b}, [image]) == []
+
+
+@pytest.mark.parametrize("start, end", [
+    (0x10, 0x20), (0, 0x10), (SECTOR - 0x10, SECTOR), (0x10, SECTOR + 0x10)])
+def test_only_the_bytes_of_the_image_count(start, end):
+    """`start` and `end`: the image in its sectors. Everything beside it changes too."""
+    size = SECTOR * (2 if end > SECTOR else 1)
+    data = bytearray(b"o" * size)
+    data[start:end] = b"n" * (end - start)
+    image = SectorImage(Region("app", HP + start, end - start), HP, bytes(data))
+    bases = range(0, size, SECTOR)
+
+    def board(inside, beside, but=None):
+        out = bytearray(beside * size)
+        out[start:end] = inside * (end - start)
+        if but is not None:
+            out[but] = 0
+        return {HP + at: bytes(out[at : at + SECTOR]) for at in bases}
+
+    def reads(now):
+        return {at: [part] for at, part in now.items()}
+
+    every = [HP + at for at in bases]
+    assert written(reads(board(b"o", b"o")), board(b"n", b"x"), [image]) == every
+    assert written(reads(board(b"n", b"o")), board(b"n", b"x"), [image]) == []  # it was there before
+    for edge in (start, end - 1):  # one byte of the image is not the new one
+        hit = HP + edge - edge % SECTOR
+        old, now = reads(board(b"o", b"o")), board(b"n", b"x", but=edge)
+        assert written(old, now, [image]) == [at for at in every if at != hit]
+        old, now = reads(board(b"n", b"o", but=edge)), board(b"n", b"x")
+        assert written(old, now, [image]) == [hit]
