@@ -1232,11 +1232,11 @@ An entry of the board's list is kept in two cases:
 - **This run writes it again** as it was signed, with the same name, core and key certificates.
   Its address and start flags may change: tan asks only about other programs, not about the one
   that you flash. It still asks when the board's list has a second entry with that name or on that
-  core. It also asks when a program that runs in place gets another address with the same signed
-  hash: it was not built again for that address, so tan cannot tell whether it runs there. tan
-  does this only for the names that tan or the alp-sdk bench scripts give to a single program (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), not for
-  names such as `MCUBOOT-` or `BOOTLOAD`, and not for a compressed, encrypted or deferred
-  program. `ALP-HE` may become `m55_he`, and `ALP-HP` `m55_hp`, at the start of that core's slot.
+  core. It also asks when a program with the same signed hash is to run at another address, in MRAM
+  or in RAM: it was not built again for that address, so tan cannot tell whether it runs there.
+  tan does this only for the names that tan or the alp-sdk bench scripts give to a single program
+  (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), not for names such as `MCUBOOT-` or
+  `BOOTLOAD`, and not for a compressed, encrypted or deferred program. `ALP-HE` may become `m55_he`, and `ALP-HP` `m55_hp`, at the start of that core's slot.
 
 A program in the package that is copied to RAM before it starts may move inside the package,
 because its address in RAM stays the same. `DEVICE` may move there too, but its content must

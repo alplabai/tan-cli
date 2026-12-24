@@ -577,7 +577,7 @@ def test_a_program_that_moves_is_asked_about_only_when_it_is_the_same_build(
         return
     _nothing_happened(fake, out, before)
     assert _codes(out) == [NO_ANSWER] and _decision(out)["because"] == "not-judged"
-    assert "gets another address but was not built again for it" in _message(out)
+    assert "is to run at another address but was not built again for it" in _message(out)
 
 
 def test_core_leaves_the_other_core_out_and_tan_says_how_to_keep_it(tmp_path, monkeypatch):

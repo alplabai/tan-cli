@@ -106,9 +106,14 @@ FAR_HE = replace(updated(M55_HE), address=HE + 0x8000)
 @pytest.mark.parametrize("measured", [True, False])
 @pytest.mark.parametrize("now, then", [
     ((DEVICE, M55_HE, M55_HP), (DEVICE, FAR_HE, M55_HP)),
-    ((DEVICE, M55_HE), (DEVICE, RAM_HE)),  # from MRAM to RAM, inside the package
+    ((DEVICE, M55_HE), (DEVICE, updated(RAM_HE))),  # from MRAM to RAM, inside the package
     ((DEVICE, RAM_HE), (DEVICE, updated(M55_HE))),
-    ((RAM_HE,), (replace(RAM_HE, load=0x98000100),)),
+    ((RAM_HE,), (replace(updated(RAM_HE), load=0x98000100),)),
+    # The same build at the same address in RAM: only the place where it is stored moves.
+    ((DEVICE, RAM_HE, RAM_HP), (DEVICE, replace(RAM_HE, version=0x02000000),
+                                replace(RAM_HP, image=b"larger" * 400))),
+    ((DEVICE, RAM_HE), (DEVICE, replace(RAM_HE, address=HE))),
+    ((DEVICE, replace(RAM_HE, address=HE)), (DEVICE, RAM_HE)),
     # Its old place gets the other program, which this run writes too.
     ((DEVICE, M55_HE, M55_HP), (DEVICE, FAR_HE, replace(updated(M55_HP), address=HE))),
 ])
@@ -122,9 +127,11 @@ IN_PLACE = replace(RAM_HE, flags=0x43, load=0xFFFFFFFF)  # inside the package
 @pytest.mark.parametrize("now, then", [
     ((DEVICE, M55_HE), (DEVICE, replace(M55_HE, address=HE + 0x8000))),
     ((DEVICE, RAM_HE), (DEVICE, M55_HE)),
+    ((DEVICE, M55_HE), (DEVICE, RAM_HE)),
+    ((RAM_HE,), (replace(RAM_HE, load=0x98000100),)),
     ((IN_PLACE, RAM_HP), (IN_PLACE, replace(RAM_HP, image=b"larger" * 400))),
 ])
-def test_the_same_build_that_runs_in_place_at_another_address_is_not_judged(now, then):
+def test_the_same_build_that_is_to_run_at_another_address_is_not_judged(now, then):
     """It was linked for the old address."""
     result = judged(now, then)
     assert (result.verdict, result.because, result.lost, result.not_judged) == (
@@ -594,10 +601,9 @@ def test_one_zero_word_never_gives_a_wrong_nothing_lost():
     assert right.state == "ok"
 
     def facts(table):
-        # m55_he is written again as it is signed, so its old hash and RAM address do not matter.
+        # m55_he is written again as it is signed, so its old hash does not matter.
         boot, he = table.entries
-        return boot, replace(
-            he, signed_hash="", stored_sha256="", image_matches=None, load_address_raw=0)
+        return boot, replace(he, signed_hash="", stored_sha256="", image_matches=None)
 
     good = inside = 0
     for at in range(first, len(area), 4):
