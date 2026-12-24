@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Who may start J-Link now (tan-cli#1731)? Two J-Links on one probe can cut off a write, and a list of
-the probes opens every probe too. So each command takes the lock of its probe before its first
-J-Link and keeps it to its last one: `tan flash` in `SectorGuard`, all others with a `Lease`, which
+"""Who may start J-Link now (tan-cli#1731)? Two J-Links on one probe can cut off a write. J-Link's list
+of the probes opens each probe that it sees; whether that disturbs a write was not measured. So each
+command takes the lock of its probe before its first J-Link and keeps it to its last one: `tan flash` in `SectorGuard`, all others with a `Lease`, which
 `jlink_runner` holds. When another command has the lock, tan waits a moment and then refuses.
 
 A `Lease` also looks for the J-Link of an earlier tan that was killed: a write has a record
