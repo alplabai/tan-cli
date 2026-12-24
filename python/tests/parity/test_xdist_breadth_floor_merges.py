@@ -26,10 +26,9 @@ finishes in single-digit-to-low-teens seconds (measured 5-17s locally).
 RUNS for real (both `pytest-xdist` present and `ALP_SDK_ROOT` bound) in
 `ci.yml`'s `python` job: it installs `pytest pytest-xdist coverage`
 alongside the runner (for an unrelated `tests/gates` case) and binds
-`ALP_SDK_ROOT` for the same `python -m pytest tests -q` invocation that
-collects this file. That outer invocation passes no `-n`/`--dist` itself,
-so the NESTED `-n 2` subprocess this test spawns is not itself running
-inside a worker -- nesting is safe.
+`ALP_SDK_ROOT` for the same `python -m pytest tests -q -n 4` invocation
+that collects this file. This test then runs inside a worker, and so does
+the NESTED `-n 2` subprocess it spawns, as in the `parity.yml` leg below.
 
 ALSO RUNS in `parity.yml`'s `python-tests-shard` legs (they install
 `pytest-xdist` now; the "parity, whole" leg runs `tests/parity` under
