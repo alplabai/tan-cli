@@ -961,18 +961,24 @@ Where the 16 KiB sector size is measured (Ensemble E8), an entry counts as erase
 write covers one of its bytes, because `tan flash` keeps the data beside a new program. That
 is proven on the E8 only. On other chips J-Link may erase more. There, every entry in a 16 KiB
 sector that the write touches counts as erased, and tan asks about every other kept program
-outside the package that the run does not write again.
+outside the package that the run does not write again. It also always asks when the board's
+list has a name that tan does not know, such as `MCUBOOT-` or Linux.
 
 **A boot loader can start a program that no list entry names.** When an entry stays that tan
 does not know (`MCUBOOT-`, Linux, any unknown name), tan asks if the write covers memory that
 the board's list does not name. The bytes of each old entry up to the end of its last 16 KiB
-sector, the old package and the `atoc` row count as named. The result gives the ranges
-(`unnamed`) when they are the only reason to ask: if they are blank, nothing is lost.
+sector, the old package from the start of its first sector, and the `atoc` row count as named.
+On the E8, when this is the only reason to ask, the result gives the ranges (`unnamed`): the
+whole 16 KiB sectors around these bytes, without the named parts. If ALL of these ranges are
+blank, no program was found there. That is no proof that none is there.
 
-tan does not see these two losses:
+tan does not see these losses:
 
+- A program that no entry names has a blank area of a whole sector, and the write covers only
+  that area.
 - A program that no entry names starts in the last sector of a named program, and that program
-  grows over it.
+  grows over it. Or it starts in the first sector of the old package, below the package, and
+  the package grows over it.
 - A program with a known name, such as `m55_he`, itself starts a program that no entry names,
   for example on the other core, and the write covers that one. tan never asks about memory
   that no entry names when all kept entries have known names.

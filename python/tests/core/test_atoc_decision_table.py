@@ -234,13 +234,15 @@ LOADER_A32 = replace(BOOT, address=0x80004000)  # at the start of a sector
 
 
 @pytest.mark.parametrize("now, then, unnamed", [
-    ((LOADER,), (LOADER, M55_HP), (HP, HP + 600)),
-    ((LOADER,), (LOADER, replace(M55_HP, address=HE)), (HE, HE + 600)),
+    ((LOADER,), (LOADER, M55_HP), (HP, HP + 0x4000)),
+    ((LOADER,), (LOADER, replace(M55_HP, address=HE)), (HE, HE + 0x4000)),
     ((BOOT,), (BOOT, replace(M55_HP, address=KERNEL.address)),
-     (KERNEL.address, KERNEL.address + 600)),
+     (KERNEL.address, KERNEL.address + 0x4000)),
     # The listed program grows past its last sector, here into the next slot.
     ((LOADER, replace(M55_HP, address=HE)),
-     (LOADER, replace(M55_HP, address=HE, image=b"n" * 0x10010)), (HE + 0x4000, HP + 0x10)),
+     (LOADER, replace(M55_HP, address=HE, image=b"n" * 0x10010)), (HE + 0x4000, HP + 0x4000)),
+    # The write starts inside a sector.
+    ((LOADER,), (LOADER, replace(M55_HP, address=HP + 0x100)), (HP, HP + 0x4000)),
 ])
 def test_a_kept_boot_loader_could_start_what_no_entry_names(now, then, unnamed):
     result = judged((DEVICE, *now), (DEVICE, *then))
@@ -258,10 +260,18 @@ def test_a_kept_boot_loader_could_start_what_no_entry_names(now, then, unnamed):
     assert result.not_judged == ("DEVICE",) and result.unnamed == ()
 
 
+def test_a_named_program_in_the_same_sector_is_not_part_of_the_range():
+    guest = replace(M55_HE, address=HP + 0x3000)
+    now, then = (LOADER, guest), (LOADER, guest, M55_HP)
+    writes = [write(HP, M55_HP.image), *_package_only(*then)]
+    assert judged(now, then, writes).unnamed == ((HP, HP + 0x3000),)
+
+
 def test_a_program_that_fills_its_last_sector_may_not_grow_next_to_a_boot_loader():
     full = replace(M55_HP, image=b"n" * 0x4000)
     result = judged((LOADER, full), (LOADER, replace(full, image=b"n" * 0x4001)))
-    assert result.unnamed == ((HP + 0x4000, HP + 0x4001),)
+    # One new byte, but a program there can start with 0x00: the whole sector must be blank.
+    assert result.unnamed == ((HP + 0x4000, HP + 0x8000),)
 
 
 def test_the_parts_of_a_range_that_nothing_names():
@@ -270,19 +280,12 @@ def test_the_parts_of_a_range_that_nothing_names():
     assert _outside((2, 5), named) == [] and _outside((4, 6), named) == [(5, 6)]
 
 
-@pytest.mark.parametrize("measured", [True, False])
-def test_a_program_may_grow_inside_its_last_sector_next_to_linux(measured):
-    linux = (LOADER_A32,replace(DTB, address=0x80028000), KERNEL)
-    for size, asks in ((0x4000, False), (0x4001, True)):
+def test_a_program_may_grow_inside_its_last_sector_next_to_linux():
+    linux = (BOOT, replace(DTB, address=0x80028000), KERNEL)
+    for size, unnamed in ((0x4000, ()), (0x4001, ((HE + 0x4000, HE + 0x8000),))):
         grown = replace(M55_HE, image=b"n" * size)
-        result = judged((DEVICE, *linux, M55_HE), (DEVICE, *linux, grown), measured=measured)
-        assert (result.verdict == ASK) is asks
-    assert result.unnamed == ((HE + 0x4000, HE + (0x4001 if measured else 0x8000)),)
-
-
-def test_whole_sectors_also_count_below_a_program_that_is_written_again():
-    assert _kept(judged((BOOT,), (BOOT,)))
-    assert judged((BOOT,), (BOOT,), measured=False).unnamed == ((BASE, BOOT.address),)
+        result = judged((DEVICE, *linux, M55_HE), (DEVICE, *linux, grown))
+        assert (result.verdict == ASK) is bool(unnamed) and result.unnamed == unnamed
 
 
 def test_the_package_may_grow_inside_the_list_area_but_not_below_it():
@@ -290,26 +293,43 @@ def test_the_package_may_grow_inside_the_list_area_but_not_below_it():
         big = replace(RAM_HE, image=b"n" * size)
         result = judged((DEVICE, BOOT, RAM_HE), (DEVICE, BOOT, big))
         start = REGION.end - len(package(DEVICE, BOOT, big)[0])
-        assert result.unnamed == (((start, REGION.atoc_start),) if unnamed else ())
+        low = start - start % 0x4000
+        assert result.unnamed == (((low, REGION.atoc_start),) if unnamed else ())
         assert (result.verdict == ASK) is unnamed
-    # The board's package already reaches below the area.
-    assert _kept(judged((DEVICE, BOOT, big), (DEVICE, BOOT, replace(big, image=b"m" * size))))
+    # The board's package already reaches below the area, and this one a little further.
+    for more in (0, 16, 32):
+        then = (DEVICE, BOOT, replace(big, image=b"m" * (size + more)))
+        assert _kept(judged((DEVICE, BOOT, big), then))
+    # The first byte of the next sector is not named any more.
+    result = judged((DEVICE, BOOT, big), (DEVICE, BOOT, replace(big, image=b"m" * 0xD000)))
+    assert result.unnamed == ((low - 0x4000, low),)
 
 
 # ── a chip whose sector size is not measured ────────────────────────────────
 
 
-@pytest.mark.parametrize("stays", [LOADER_A32, M55_HP], ids=["unknown name", "known name"])
-def test_without_a_measured_sector_size_every_kept_program_must_be_written(stays):
-    now, then = (DEVICE, stays, M55_HE, RAM_HP), (DEVICE, stays, updated(M55_HE), RAM_HP)
-    if stays is M55_HP:
-        now, then = now[:3], then[:3]
-    pack = _package_only(*then)
-    some = [write(HE, updated(M55_HE).image), *pack]
+def test_without_a_measured_sector_size_every_kept_program_must_be_written():
+    now, then = (DEVICE, M55_HP, M55_HE), (DEVICE, M55_HP, updated(M55_HE))
+    some = [write(HE, updated(M55_HE).image), *_package_only(*then)]
     assert _kept(judged(now, then, some)) and _kept(judged(now, then, measured=False))
     result = judged(now, then, some, measured=False)
-    assert (result.because, result.not_judged) == (NOT_JUDGED, (stays.name.decode(),))
+    assert (result.because, result.not_judged) == (NOT_JUDGED, ("m55_hp",))
     assert "was not measured" in result.sentence
+
+
+@pytest.mark.parametrize("loader", [LOADER, BOOT, LOADER_A32, replace(BOOT, address=None)])
+def test_without_a_measured_sector_size_an_unknown_name_is_always_asked_about(loader):
+    """It can start a program in the next sectors, also when it is written again itself."""
+    progs, name = (DEVICE, loader), loader.name.decode()
+    assert _kept(judged(progs, progs))
+    for writes in (None, _package_only(*progs)):  # written again, or left as it is
+        result = judged(progs, progs, writes, measured=False)
+        assert (result.because, result.not_judged, result.unnamed) == (NOT_JUDGED, (name,), ())
+        assert "was not measured" in result.sentence and name in result.sentence
+    # Also with a new program: the ranges would promise too much.
+    result = judged(progs, (*progs, M55_HP), measured=False)
+    assert (result.verdict, result.unnamed) == (ASK, ())
+    assert "does not name (" not in result.sentence
 
 
 def test_what_the_package_holds_is_written_again_also_when_its_old_place_is_not():

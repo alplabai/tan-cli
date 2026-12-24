@@ -89,9 +89,11 @@ class AtocDecision:
     the write, the new package or the order of the list. `replaced`: `(old name, new name)` of a
     normal re-flash that changes the name. `sentence` says all of it in plain words.
 
-    `unnamed`: `(start, end)` of memory that this run writes, that no entry names, and from which
-    a kept boot loader could start a program (`_unnamed`). Only filled when this is the ONLY
-    reason to ask: if all these bytes are read and are 0x00, nothing is lost."""
+    `unnamed`: `(start, end)` of the 16 KiB sectors in which this run writes memory that no entry
+    names, without the named parts: a kept boot loader could start a program from there
+    (`_unnamed`). Only filled when this is the ONLY reason to ask. When ALL of these bytes are
+    read and are 0x00, no program was found there, and the question can be dropped. That is no
+    proof: a program can have a blank area of a whole sector."""
 
     verdict: str
     sentence: str
@@ -133,7 +135,8 @@ def decide(
     from `atoc_region()` and `app_slots()`. `sector_size_measured`: the 16 KiB sector size was
     measured on this chip, so the write keeps the bytes beside each file. Otherwise J-Link may
     erase more than tan knows: an entry in a touched 16 KiB sector counts as erased, and tan asks
-    about every other kept entry outside the package that this run does not write again.
+    about every other kept entry outside the package that this run does not write again, and
+    always when the board's list has a name that tan does not know.
 
     The caller must make sure of these; tan cannot see them from the arguments:
 
@@ -205,8 +208,8 @@ def _result(found: _Found, doubt: str | None) -> AtocDecision:
     only_unnamed = not said and not doubts
     if found.unnamed:
         parts = ", ".join(f"{hex_addr(low)}-{hex_addr(high)}" for low, high in found.unnamed)
-        doubts.append(f"this write covers memory that the board's list does not name ({parts}), "
-                      "and a program that tan does not know could use it")
+        doubts.append("this write covers memory that the board's list does not name (in the "
+                      f"sectors at {parts}), and a program that tan does not know could use it")
     if doubts:
         more = "nothing else" if said else "nothing"
         said.append(f"tan cannot prove that {more} is lost: {'; '.join(doubts)}.")
@@ -380,10 +383,17 @@ def _order_doubt(kept: Sequence[tuple[AtocEntry, AtocEntry]], case: _Case) -> st
 def _sector_doubts(
     kept: Sequence[tuple[AtocEntry, AtocEntry]], case: _Case
 ) -> list[tuple[str, str]]:
-    """The kept entries that this run does not write again. One that it touches is written again,
-    or it is already in `overwritten`."""
+    """Every entry that tan does not know, because it can start a program in a sector that is
+    erased unseen. And the kept entries that this run does not write again: one that it touches
+    is written again, or it is already in `overwritten`."""
     if case.exact:
         return []
+    unknown = [e.name for e in case.resident.entries if not _known(e)]
+    if unknown:
+        why = ("the flash sector size of this chip was not measured, so this write could also "
+               "erase a program that the list does not name and that one of these starts: "
+               f"{', '.join(unknown)}")
+        return [(name, why) for name in unknown]
     names = [
         old.name
         for old, new in kept
@@ -395,19 +405,31 @@ def _sector_doubts(
 
 
 def _unnamed(identical: Sequence[AtocEntry], case: _Case) -> tuple[Span, ...]:
-    """What this run writes outside everything the board's list names, when an entry stays that
-    tan does not know: it can be a boot loader that starts a program from there.
+    """Where this run writes outside everything the board's list names, when an entry stays that
+    tan does not know: it can be a boot loader that starts a program from there. Each range is
+    whole sectors without the named parts, because a few blank bytes say nothing. Only for a
+    measured sector size; `_sector_doubts` has the other chips.
 
-    Two cases stay unseen: such a program that starts in the last sector of a named one, and a
-    program with a known name, such as m55_he, that itself starts a program no entry names."""
-    if all(e.name == DEVICE_ENTRY or e.name in _KNOWN_APPS for e in identical):
+    Three cases stay unseen: such a program that starts in the last sector of a named one, or in
+    the first sector of the old package below it, and a program with a known name, such as
+    m55_he, that itself starts a program no entry names."""
+    if not case.exact or all(map(_known, identical)):
         return ()
     old = case.resident
     named = [(e.image_address, _sector_end(e.image_end)) for e in old.entries]
     named += [(case.region.atoc_start, case.region.end)]
     if old.package_start is not None:
-        named.append((old.package_start, case.region.end))
-    return tuple(part for span in sorted(_spans(case)) for part in _outside(span, named))
+        named.append((_sector_start(old.package_start), case.region.end))
+    return tuple(
+        part
+        for span in sorted(_spans(case))
+        for low, high in _outside(span, named)
+        for part in _outside((_sector_start(low), _sector_end(high)), named)
+    )
+
+
+def _known(entry: AtocEntry) -> bool:
+    return entry.name == DEVICE_ENTRY or entry.name in _KNOWN_APPS
 
 
 def _new_doubts(
@@ -601,8 +623,12 @@ def _sector_end(address: int) -> int:
     return -(-address // SECTOR_BYTES) * SECTOR_BYTES
 
 
+def _sector_start(address: int) -> int:
+    return address - address % SECTOR_BYTES
+
+
 def _sectors(w: PlannedWrite) -> Span:
-    return w.address - w.address % SECTOR_BYTES, _sector_end(w.address + w.size)
+    return _sector_start(w.address), _sector_end(w.address + w.size)
 
 
 def _spans(case: _Case) -> list[Span]:
