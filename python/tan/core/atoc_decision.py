@@ -8,8 +8,9 @@ An entry of the board's list is kept in two cases:
 
 * **Identical:** the new list has the same entry, and its stored bytes stay the same. Then tan
   does not need to know what it is for.
-* **Written again:** same name, core, start flags, keys and place, and this run writes it as it
-  was signed. Only for the names tan knows.
+* **Written again:** same name, core and keys, and this run writes it as it was signed. Only for
+  the names tan knows. Its place and start flags may change (`_replaces`): the user flashes this
+  very program, and the question is only about other ones.
 
 tan compares what two lists say and the hashes of the bytes. It verifies the signatures of the new
 package only, and it cannot see which key the board accepts. It never reads memory that no entry
@@ -389,8 +390,8 @@ def _sector_doubts(
     kept: Sequence[tuple[AtocEntry, AtocEntry]], case: _Case
 ) -> list[tuple[str, str]]:
     """Every entry that tan does not know, because it can start a program in a sector that is
-    erased unseen. And the kept entries that this run does not write again: one that it touches
-    is written again, or it is already in `overwritten`."""
+    erased unseen. And the kept entries that this run does not write again, here or at another
+    place: one that it touches is written again, or it is already in `overwritten`."""
     if case.exact:
         return []
     unknown = [e.name for e in case.resident.entries if not _known(e)]
@@ -402,7 +403,7 @@ def _sector_doubts(
     names = [
         old.name
         for old, new in kept
-        if not _in_package(new, case.new) and not _touched(old, case)
+        if not _in_package(new, case.new) and not _touched(old, case) and not _written(new, case)
     ]
     why = ("the flash sector size of this chip was not measured, so this write could also erase "
            f"programs that it does not write again ({', '.join(names)})")
@@ -497,6 +498,8 @@ def _loss(old: AtocEntry, new: AtocEntry, case: _Case) -> str | None:
     """Why `old` does not survive as `new`, or `None` when it does."""
     if (old.type, old.core, old.flags & CORE_MASK) != (new.type, new.core, new.flags & CORE_MASK):
         return "the new list starts it on another core"
+    if _replaces(old, new, case):
+        return None
     if old.image_address != new.image_address and not _may_move(old, new, case):
         return "the new list has it at another address"
     if (old.flags, old.load_address_raw) != (new.flags, new.load_address_raw):
@@ -504,6 +507,19 @@ def _loss(old: AtocEntry, new: AtocEntry, case: _Case) -> str | None:
     if old.name == DEVICE_ENTRY and old.signed_hash != new.signed_hash:
         return "the new device configuration is different"
     return None
+
+
+def _replaces(old: AtocEntry, new: AtocEntry, case: _Case) -> bool:
+    """Whether this run writes `new` as the next version of `old`, wherever it lies and however it
+    starts: tan knows both, and `old` is the only entry with its name and the only one on its core.
+    Another entry that lies where one of them was or will be is judged on its own."""
+    alike = [e for e in case.resident.entries if e.name == old.name or e.core == old.core]
+    return (
+        old.name == new.name != DEVICE_ENTRY
+        and len(alike) == 1
+        and _written(new, case)
+        and not (_entry_doubt(old) or _entry_doubt(new))
+    )
 
 
 def _may_move(old: AtocEntry, new: AtocEntry, case: _Case) -> bool:

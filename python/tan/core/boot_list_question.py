@@ -94,8 +94,10 @@ def refusal(
     what: str, decision: AtocDecision, left_out: Collection[str], why: str = "",
 ) -> str:
     """`why`: what happened at the terminal; empty when tan could not ask."""
+    # After a power cycle with a bad list the cores stay off, and tan cannot reach the board.
+    to = ("Keep the board switched on, and to" if decision.because == NOT_READABLE else "To")
     return (f"{what} {FLOW_D.nothing}{f', because {why}' if why else ''}. {_keep(decision, left_out)}"
-            f"To flash anyway, {f'type {YES} next time, or ' if why else ''}add `{ATOC_ACK_FLAG}`.")
+            f"{to} flash anyway, {f'type {YES} next time, or ' if why else ''}add `{ATOC_ACK_FLAG}`.")
 
 
 NOT_YES = f"the answer was not {YES}"

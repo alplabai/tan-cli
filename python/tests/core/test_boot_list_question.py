@@ -8,7 +8,7 @@ from tan.core import boot_list_question as words
 from tan.core.atoc_decision import ASK, LOST, NOT_JUDGED, NOT_READABLE, AtocDecision
 from tan.core.atoc_table import DAMAGED, EMPTY, UNKNOWN_FORMAT, UNREADABLE, AtocTable
 from tan.core.flow_d_messages import (
-    STOP_CHIP, STOP_PROGRAMS, STOP_QUESTION, STOP_SIGNAL, TOLD_TO_END, not_started,
+    STOP_CHIP, STOP_LIST, STOP_PROGRAMS, STOP_QUESTION, STOP_SIGNAL, TOLD_TO_END, not_started,
 )
 
 
@@ -64,8 +64,23 @@ def test_only_a_program_of_this_project_can_be_kept_without_core():
     assert "--core" not in words.refusal("X.", decision, ()) + words.ask("X.", decision, (), 120)
 
 
+@pytest.mark.parametrize("because, on", [
+    (NOT_READABLE, True), (LOST, False), (NOT_JUDGED, False)])
+def test_a_board_with_a_bad_list_must_stay_on(because, on):
+    """After a power cycle its cores stay off, and tan cannot reach it."""
+    decision = AtocDecision(ASK, "", because=because)
+    to = "Keep the board switched on, and to" if on else "To"
+    assert words.refusal("X.", decision, ()) == (
+        f"X. Nothing was written for this entry. {to} flash anyway, add `--atoc-unqueryable`.")
+    for why in (words.NOT_YES, words.no_answer(120)):
+        assert words.refusal("X.", decision, (), why) == (
+            f"X. Nothing was written for this entry, because {why}. {to} flash anyway, type yes next "
+            "time, or add `--atoc-unqueryable`.")
+
+
 @pytest.mark.parametrize("why, said", [
-    (STOP_PROGRAMS, "tan needs an answer about the programs on the board for m55_hp."),
+    (STOP_LIST, "the boot list on the board changed after your answer for m55_hp."),
+    (STOP_PROGRAMS,"tan needs an answer about the programs on the board for m55_hp."),
     (STOP_QUESTION, "tan needs an answer about the saved data for m55_hp."),
     (STOP_CHIP, "the connected chip was not the same any more for m55_hp."),
     (STOP_SIGNAL, f"{TOLD_TO_END} during the write of m55_hp."),

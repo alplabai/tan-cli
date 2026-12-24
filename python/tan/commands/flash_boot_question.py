@@ -98,11 +98,12 @@ class BootQuestion:
                 words.TERMINAL)
             why = words.no_answer(seconds) if said is None else words.NOT_YES
         if said != words.YES:
-            raise self._stop(UNACKNOWLEDGED, words.refusal(what, boot.decision, left_out, why))
+            raise self._stop(messages.STOP_PROGRAMS, UNACKNOWLEDGED, words.refusal(
+                what, boot.decision, left_out, why))
 
-    def _stop(self, code: str, message: str) -> Refused:
+    def _stop(self, why: str, code: str, message: str) -> Refused:
         """No later entry starts: it would write to the same board, and could ask again."""
-        self._ctx.stopped_by.append((self._guard.entry_id, messages.STOP_PROGRAMS))
+        self._ctx.stopped_by.append((self._guard.entry_id, why))
         return Refused(code, message)
 
     def _after_the_wait(
@@ -125,7 +126,7 @@ class BootQuestion:
             self._ctx.stopped_by.append((guard.entry_id, messages.STOP_CHIP))
             raise Refused(None, words.another_chip(chip, seen))
         if guard.boot_list.differs(self._typed[1], now):
-            raise self._stop(CHANGED, words.CHANGED)
+            raise self._stop(messages.STOP_LIST, CHANGED, words.CHANGED)
         return now
 
     def _still_counts(self, old: dict[int, bytes]) -> None:
@@ -137,7 +138,8 @@ class BootQuestion:
         same = all(now.get(at) == data for at, data in known.items())
         if not same or boot.decision.verdict != NOTHING_LOST and what != words.sentence(
                 boot.table, boot.decision, boot.new_names):
-            raise self._stop(CHANGED, words.CHANGED)
+            boot.note_answer(what, words.YES, words.TERMINAL)  # what the user said yes to
+            raise self._stop(messages.STOP_LIST, CHANGED, words.CHANGED)
 
 
 def delisted(entry: Any) -> list[Issue]:

@@ -25,6 +25,7 @@ from tests.commands.test_flash_sector_guard import (
     JLink, Killed, Says, _codes, _issue, _jlink, _message, _records,
 )
 from tests.commands.test_flash_write_guard import _two_slices
+from tests.commands.test_run_command import _stub_build
 from tests.core.atoc_bytes import DEVICE, HE, HP, REGION, Prog, package, updated
 
 NO_ANSWER = "flash.atoc-replacement-unacknowledged"
@@ -251,11 +252,14 @@ def test_the_question_names_what_the_flash_can_cost(tmp_path, monkeypatch, board
     out, _screen = _ask(tmp_path, monkeypatch, then)
     _nothing_happened(fake, out, before, kinds)
     assert _decision(out)["question"] == said, _decision(out)
+    bad = "tan cannot read" in said  # after a power cycle, tan could not reach this board
     assert _message(out) == (
-        f"alif_mram_jlink[m55_hp]: {said} Nothing was written for this entry. {NEXT}")
+        f"alif_mram_jlink[m55_hp]: {said} Nothing was written for this entry. "
+        f"{NEXT.replace('To', 'Keep the board switched on, and to') if bad else NEXT}")
     # And at a terminal, a no.
     out, _screen = _ask(tmp_path, monkeypatch, then, typed="no\n")
     assert out[0] == 1 and "write" not in _kinds(fake) and _bytes(fake.board) == before
+    assert ("Keep the board switched on, and to flash anyway, type yes" in _message(out)) == bad
 
 
 def test_an_unknown_program_that_stays_is_asked_about_only_when_memory_is_in_use(
@@ -337,6 +341,29 @@ def test_the_chip_id_is_checked_again_after_the_answer(tmp_path, monkeypatch):
     assert _message(out) == "alif_mram_jlink[m55_hp]: another board"
 
 
+def _other_chip(monkeypatch, _fake):
+    checks = []
+    monkeypatch.setattr(flash_write_guard, "check_id", lambda *_a, **_kw: (
+        checks.append(1) or "another board" if len(checks) == 1 else checks.append(1)))
+
+
+def _other_list(_monkeypatch, fake):
+    _while_waiting(fake, lambda board: board.poke(CRC, b"new!"))
+
+
+@pytest.mark.parametrize("change, why", [
+    (_other_chip, "the connected chip was not the same any more for"),
+    (_other_list, "the boot list on the board changed after your answer for")])
+def test_after_a_yes_that_does_not_count_no_other_entry_starts(tmp_path, monkeypatch, change, why):
+    _two_slices(monkeypatch)
+    fake = JLink(monkeypatch, board=_board(*NOW))
+    change(monkeypatch, fake)
+    out, screen = _ask(tmp_path, monkeypatch, typed="yes\nyes\n")
+    assert screen.count("Continue?") == 1 and set(_kinds(fake)) == {"read"} and _records() == []
+    assert [e["status"] for e in out[1]["entries"]] == ["failed", "skipped"]
+    assert f"because {why} m55_h" in _message(out, 1)
+
+
 def test_another_chip_is_found_without_an_expected_id(tmp_path, monkeypatch):
     """The two halt checks are compared with each other."""
     seen = []
@@ -361,16 +388,62 @@ def test_the_second_round_does_not_ask_again(tmp_path, monkeypatch):
     assert _codes(out) == [DELISTED] and _decision(out)["answerFrom"] == "terminal"
 
 
-def test_the_second_round_refuses_a_list_that_the_answer_was_not_about(tmp_path, monkeypatch):
-    asked, other = [], _board(DEVICE, M55_HP, LOADER)
+def _second_round_refuses(tmp_path, monkeypatch, *now, first, after=None):
+    """The board gets the list of `now` right before the first write session."""
+    asked, other = [], _board(*now)
     monkeypatch.setattr(flash_options, "read_line", lambda _s: asked.append(1) or "yes\n")
     changed = [(at, bytes(other.sectors[at])) for at in ROW]
-    fake = JLink(monkeypatch, board=_board(*NOW), before=_log_once(*changed))
+    fake = JLink(monkeypatch, board=_board(*NOW), before=_log_once(*changed), after=after)
     out, _screen = _ask(tmp_path, monkeypatch, given=OldDataAnswer(terminal=True))
-    assert out[0] == 1 and _kinds(fake) == ["read", "read", "write", "read"] and asked == [1]
-    assert _codes(out) == ["flash.old-data-changed"]
+    assert out[0] == 1 and _kinds(fake) == [*first, "read", "write", "read"] and asked == [1]
     assert fake.board.read(HP, len(M55_HP.image)) == M55_HP.image
     assert [r.state for r in _records()] == ["done"]
+    # Only the message: no warning about lost programs, because nothing was written.
+    assert [c for c in _codes(out) if c != "flash.session-retried"] == ["flash.old-data-changed"]
+    assert "so your answer does not count for it. Nothing was written" in _message(out)
+    assert _jlink(out)["haltBeforeWrite"]["written"] == "nothing"
+    assert not any("programs as before" in line or "no longer" in line for line in out[3])
+    assert (_decision(out)["answer"], _decision(out)["answerFrom"]) == ("yes", "terminal")
+    return out
+
+
+@pytest.mark.parametrize("now", [
+    (DEVICE, M55_HP, LOADER), (DEVICE, updated(M55_HE), M55_HP)], ids=["question", "bytes"])
+def test_the_second_round_refuses_a_list_that_the_answer_was_not_about(tmp_path, monkeypatch, now):
+    """Also when tan would ask the same question again, but the list has other bytes."""
+    out = _second_round_refuses(tmp_path, monkeypatch, *now, first=["read"])
+    assert _decision(out)["question"] == SAID and _decision(out)["verdict"] == "ask"
+
+
+def test_the_second_round_refuses_a_question_that_nobody_answered(tmp_path, monkeypatch):
+    """The yes was about a list that two reads could not settle, so there are no bytes to compare.
+    Now the list is good, and tan knows which program it costs."""
+    one, two = _change(CRC, ZERO, 0), _change(CRC, b"\x01\x02\x03\x04", 1)
+
+    def after(*args):
+        one(*args)
+        two(*args)
+
+    # The third read, after the bad ones, gives the bytes beside the program.
+    out = _second_round_refuses(
+        tmp_path, monkeypatch, *NOW, first=["read", "list", "read"], after=after)
+    assert "tan cannot read which programs this board starts" in _decision(out)["question"]
+    assert _decision(out)["lost"] == ["m55_he"]
+
+
+def test_a_failed_write_that_may_have_written_names_the_lost_programs(tmp_path, monkeypatch):
+    loads = []
+
+    def crash(line):
+        if line.startswith("loadbin"):
+            loads.append(line)
+        return len(loads) == 2
+
+    fake = JLink(monkeypatch, board=_board(*NOW), stop_at=crash)
+    out, _screen = _ask(tmp_path, monkeypatch, atoc_unqueryable=True)
+    assert out[0] == 1 and fake.board.read(HP, len(NEW_HP.image)) == NEW_HP.image
+    assert _jlink(out)["haltBeforeWrite"]["written"] != "nothing"
+    assert _issue(out, DELISTED).message == f"m55_hp: {SAID}"
 
 
 def test_a_question_that_only_the_second_round_has_is_asked_there(tmp_path, monkeypatch):
@@ -511,8 +584,10 @@ def test_a_chip_that_was_not_measured_still_needs_the_flag(tmp_path, monkeypatch
     assert _decision(out)["question"] is None
 
 
-@pytest.mark.parametrize("flag, may", [(None, True), ("--ci", False), ("--non-interactive", False)])
-def test_tan_run_asks_the_same_question(tmp_path, monkeypatch, flag, may):
+@pytest.mark.parametrize("flags, may", [
+    ((), True), (("--ci",), False), (("--non-interactive",), False), (("--format", "json"), False)])
+def test_tan_run_asks_the_same_question(tmp_path, monkeypatch, flags, may):
+    """What it gives to `tan flash`."""
     from typer.testing import CliRunner
 
     from tan.cli import app
@@ -520,6 +595,9 @@ def test_tan_run_asks_the_same_question(tmp_path, monkeypatch, flag, may):
     seen = []
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("tan.commands.flash_options.can_prompt", lambda **kw: not any(kw.values()))
-    monkeypatch.setattr(run_cmd, "_run", lambda **kw: seen.append(kw["answers"]) or (0, None, [], []))
-    CliRunner().invoke(app, ["run", "--flash", *([flag] if flag else [])])
-    assert [a.terminal for a in seen] == [may]
+    monkeypatch.setattr(run_cmd, "_build", _stub_build)
+    monkeypatch.setattr(run_cmd, "decide_run_action", lambda *_a, **_k: run_cmd.RunAction.FLASH)
+    monkeypatch.setattr(
+        flash_cmd, "_run", lambda **kw: seen.append(kw.get("old_data")) or (0, {}, [], [], None))
+    CliRunner().invoke(app, ["run", "--flash", *flags])
+    assert [a and a.terminal for a in seen] == [may]

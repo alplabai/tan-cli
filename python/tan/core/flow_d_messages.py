@@ -48,8 +48,9 @@ CHECK_THE_CHIP = (
 STOP_JLINK, STOP_CHECK, STOP_INCOMPLETE, STOP_NO_HALT = "j-link", "check", "incomplete", "no-halt"
 #: J-Link wrote without the check of the old data.
 STOP_UNCHECKED = "unchecked"
-#: Nobody said what to do with lost data that tan saved, or yes to the end of a program.
-STOP_QUESTION, STOP_PROGRAMS = "question", "programs"
+#: Nobody said what to do with lost data that tan saved, or yes to the end of a program; or the yes
+#: was about a boot list that changed after it.
+STOP_QUESTION, STOP_PROGRAMS, STOP_LIST = "question", "programs", "list"
 #: The user pressed Ctrl-C during the write of an entry, and tan went on to check that entry.
 STOP_CTRL_C = "ctrl-c"
 #: The same for SIGTERM and SIGHUP, but tan starts no check either.
@@ -790,6 +791,7 @@ def not_started(entry_id: str, after: str, why: str) -> str:
         STOP_SIGNAL: f"{TOLD_TO_END} during the write of",
         STOP_QUESTION: "tan needs an answer about the saved data for",
         STOP_PROGRAMS: "tan needs an answer about the programs on the board for",
+        STOP_LIST: "the boot list on the board changed after your answer for",
         STOP_INCOMPLETE: "the board may hold an incomplete program after",
         STOP_NO_HALT: "the core was not proven to halt for",
         STOP_CHIP: "the connected chip was not the same any more for",

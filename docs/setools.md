@@ -1015,7 +1015,7 @@ the signing it reads the list from the board and compares it with the new one
 
 | What tan finds | At a terminal | Without one, or with `--format json`, `--ci` or `--non-interactive` |
 |---|---|---|
-| Every other program still starts | the flash goes on, without a question | the same |
+| Every other program still starts, also when the program that you flash gets another address or other start flags | the flash goes on, without a question | the same |
 | A program would no longer start, or this flash overwrites it | one question | stops, exit code 1, nothing written |
 | The list is damaged, blank, unreadable, or tan cannot judge an entry | one question | the same |
 
@@ -1028,6 +1028,8 @@ Continue? Type yes. Anything else, or no answer in 120 seconds, stops:
 
 - **Only `yes` goes on.** Everything else, no answer in 120 seconds, and Ctrl-C write nothing. A stop is
   `flash.atoc-replacement-unacknowledged`, and no other entry of the run starts.
+- **Keep the board switched on when tan cannot read its list.** With a damaged or empty list, the M55
+  cores normally stay off after a power cycle, and tan cannot reach the board.
 - **After a typed `yes`** tan checks the chip ID again, and halts the core once more to read the list
   and the data beside the programs. If the list is not the same any more, tan writes nothing and stops
   with `flash.old-data-changed`. The answer counts for that list and for one flash. When the write
@@ -1227,8 +1229,10 @@ An entry of the board's list is kept in two cases:
 - **It is identical in the new list**, and its stored bytes stay the same: name, core, flags,
   version, address, load address, signed hash and key certificates. Then it can have any name,
   and it can be compressed or encrypted. One more rule for a boot loader is below.
-- **This run writes it again** as it was signed, with the same name, core, start flags, key
-  certificates and address. tan does this only for the names that tan or the alp-sdk bench
+- **This run writes it again** as it was signed, with the same name, core and key certificates.
+  Its address and start flags may change: tan asks only about other programs, not about the one
+  that you flash. It still asks when the board's list has a second entry with that name or on that
+  core. tan does this only for the names that tan or the alp-sdk bench
   scripts give to a single program (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), not for
   names such as `MCUBOOT-` or `BOOTLOAD`, and not for a compressed, encrypted or deferred
   program. `ALP-HE` may become `m55_he`, and `ALP-HP` `m55_hp`, at the start of that core's slot.
