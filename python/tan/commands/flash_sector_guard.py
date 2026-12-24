@@ -7,10 +7,11 @@ The order of one write, each step in its own J-Link process:
    probes (`open_guard`, and
    `flash_old_records` for everything about older records).
 2. Halt the core and read the partly covered sectors, and the boot list for `flash_boot_list`. Save
-   the sectors as an `open` record. When the board has lost data that an older record has, the user
+   both as an `open` record. When the board has lost data that an older record has, the user
    says whether it goes into the write.
-3. Check that they are still the same, then write whole sectors. If they are not the same,
-   nothing was written: steps 2 and 3 run once more, unless data became 0xFF in between.
+3. Check that they are still the same, then write whole sectors, first those at a place that
+   nothing on the board uses (`flow_d_order`). If they are not the same, nothing was written:
+   steps 2 and 3 run once more, unless data became 0xFF in between.
 4. Compare all written sectors in a new session. Only a good compare closes the record. After every
    write that J-Link calls good, the older records of this probe do not count any more there.
 
@@ -48,8 +49,10 @@ from tan.core import flow_d_messages as messages
 from tan.core import flow_d_running as running
 from tan.core import jlink_lease_messages as lease_messages
 from tan.core.flash_plan import FlashPlan, FlashPlanError
+from tan.core.flash_list_compare import second_read_trouble, written, written_message
 from tan.core.flash_rerun import changed_ranges
 from tan.core.flow_d_halt import Verdict
+from tan.core.flow_d_order import new_places_first
 from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
 from tan.core.flow_d_sectors import (
     Swap, compare_script, debug_access_answered, whole_sector_script,
@@ -185,6 +188,10 @@ class SectorGuard:
         self.planned: list[tuple[SectorImage, dict[str, Any]]] = []
         #: As `planned`, but with only what the board had beside the images.
         self.found: list[SectorImage] = []
+        #: The sectors of the boot list that the last write session compared.
+        self.listed: dict[int, bytes] = {}
+        #: What the last round read before its write, of the sectors that a second one reads again.
+        self.seen: dict[int, list[bytes]] = {}
         self.good = False
         #: The compare inside the write session found other data, so nothing closes a record.
         self.inline_failed = False
@@ -245,7 +252,7 @@ class SectorGuard:
             plan, first, old_files, self.boot_list.extra(folder, old_files)), self.found
         self.found = [build_sector_image(region, data, old) for region, data in images]
         if first is not None:
-            self._check_second_read(first, before)
+            self._check_second_read(first, before, old)
         if self.boot_list.look(
                 self, plan, [(r.name, r.address, data) for r, data in images], old, folder,
                 second=first is not None) and old_files:
@@ -259,8 +266,15 @@ class SectorGuard:
             (build_sector_image(r, data, filled), w) for (r, data), w in zip(images, writes)]
         for image, _w in self.planned:
             Path(_file(folder, "new", image.address)).write_bytes(image.data)
-        padded = replace(plan, jlink_script=whole_sector_script(
-            plan.jlink_script or "", _swaps(writes, folder), old_files))
+        self.listed = self.boot_list.compared(old)
+        self.seen = {**self.boot_list.reads(), **{base: [data] for base, data in old.items()}}
+        # One check for each sector. The write keeps some sectors of the list, and has a check there.
+        for base in sorted(self.listed.keys() - old.keys()):
+            old_files.append((base, os.path.join(folder, backup.list_file(base))))
+            Path(old_files[-1][1]).write_bytes(self.listed[base])
+        swaps = _swaps(writes, folder)
+        padded = replace(plan, jlink_script=whole_sector_script(new_places_first(
+            plan.jlink_script or "", swaps, self.boot_list.used()), swaps, old_files))
         inline = inline_for(padded)
         if inline is not None:
             self.stack.callback(self._remove, inline.tmp)
@@ -302,7 +316,7 @@ class SectorGuard:
         self.record = backup.save_record(
             self.store, self.entry_id, images, beside,
             chip_id=self._block().get("dpidr"), probe_serial=self.serial, usb_path=self.usb_path,
-            wrapper=is_wrapper(self.jlink_exe), jlink_may_run=False)
+            wrapper=is_wrapper(self.jlink_exe), jlink_may_run=False, boot_list=self.listed)
         self._show_record()
 
     def note_session(self, folder: str | None) -> None:
@@ -358,12 +372,24 @@ class SectorGuard:
         self.good = verdict.facts.get("written") == "nothing" and not verdict.old_data_changed
         return Attempt(padded, outcome, verdict, inline)
 
-    def _check_second_read(self, first: Attempt, before: list[SectorImage]) -> None:
-        """The data was read again after the first check had failed. Data that became 0xFF is no
-        change by a program: J-Link may have started a write that its output does not show."""
+    def _check_second_read(
+        self, first: Attempt, before: list[SectorImage], old: dict[int, bytes],
+    ) -> None:
+        """The data was read again (`old`) after the first check had failed. Data that became 0xFF is
+        no change by a program: J-Link may have started a write that its output does not show. The
+        same for data that became what this run writes."""
         erased = Difference()
         for was, now in zip(before, self.found):
             erased += compare_sectors(was, now.data).erased
+        trouble = None
+        if erased.first is None and self.record is not None:
+            folder, (listed, state) = str(self.record.path), self.boot_list.again(old)
+            same = written(self.seen, {**listed, **old}, [image for image, _w in self.planned])
+            trouble = written_message(same, folder) if same else second_read_trouble(
+                self.seen, listed, state, before != self.found or not self.listed, folder)
+        if trouble is not None:
+            self._may_be_incomplete(first)
+            raise Refused(CHANGED, trouble)
         if erased.first is None or self.record is None:
             self.good = True
             flash_stopped.wrote_nothing()
@@ -634,7 +660,9 @@ class SectorGuard:
             self._block().setdefault("backup", {}).update(
                 path=str(record.path), state=record.state, jlinkMayRun=record.jlink_may_run,
                 writeGood=record.write_good,
-                sectors=[hex_addr(s.address) for s in record.sectors])
+                sectors=[hex_addr(s.address) for s in record.sectors],
+                **({"bootList": [hex_addr(address) for address, _hash in record.boot_list]}
+                   if record.boot_list else {}))
 
     def _block(self) -> dict[str, Any]:
         return self.report.setdefault("jlink", {})

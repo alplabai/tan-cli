@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,7 +26,8 @@ TIMED_OUT = " | ".join([
 @pytest.fixture
 def waits(monkeypatch):
     seen: list[int] = []
-    monkeypatch.setattr(bootstrap_west_update.time, "sleep", seen.append)
+    # Not `time.sleep` itself: Python also sleeps while it waits for a child process to end.
+    monkeypatch.setattr(bootstrap_west_update, "time", SimpleNamespace(sleep=seen.append))
     return seen
 
 
@@ -100,13 +102,14 @@ def test_a_real_child_process_is_run_again_by_the_runner(waits, tmp_path):
     marker = tmp_path / "tried"
     child = tmp_path / "west.py"
     child.write_text(
-        "import pathlib, sys\n"
+        "import os, pathlib, sys, time\n"
         "marker = pathlib.Path(sys.argv[1])\n"
         "if marker.exists(): sys.exit(0)\n"
         "marker.touch()\n"
         "print('fatal: Connection timed out', file=sys.stderr)\n"
         "[print('HEAD is now at', n, file=sys.stderr) for n in range(50)]\n"
-        "sys.exit(1)\n", encoding="utf-8")
+        "sys.stderr.flush(); os.close(1); os.close(2)\n"  # its output ends before the process does
+        "time.sleep(0.3); os._exit(1)\n", encoding="utf-8")
     runner = bootstrap_cmd.Runner(json=True)
     argv = [sys.executable, str(child), str(marker)]
     assert run_west_update(lambda tail: runner.run(argv, tail_lines=tail), lambda _l: None) is None

@@ -79,6 +79,42 @@ def test_a_record_reads_back_as_it_was_saved(store):
     )
 
 
+LISTED = {BASE + 9 * S: TAIL, BASE + S: OLD}
+
+
+def test_the_old_boot_list_has_a_field_and_files_of_its_own(store):
+    """`BASE + S` is also a sector with old data, here with other bytes: an older record can put data
+    back there. The list keeps what the board had."""
+    saved = _save(store, boot_list=LISTED)
+    assert saved.boot_list == ((BASE + S, fb._sha256(OLD)), (BASE + 9 * S, fb._sha256(TAIL)))
+    assert _names(saved.path) == [
+        "80000000.bin", "80004000.bin", "atoc-80004000.bin", "atoc-80024000.bin", "manifest.json"]
+    assert (saved.path / "atoc-80004000.bin").read_bytes() == OLD
+    assert (saved.path / "80004000.bin").read_bytes() == TAIL
+    assert fb.read_store(store) == ([saved], [])
+    assert [s.address for s in saved.sectors] == [BASE, BASE + S]  # what tan offers and writes back
+    changed = fb.set_session(fb.set_jlink_may_run(saved, False), "folder")
+    assert changed.boot_list == saved.boot_list and fb.read_store(store) == ([changed], [])
+
+
+def test_a_record_of_an_older_tan_has_no_list_and_an_older_tan_ignores_the_field(store):
+    """Its reader takes the keys that it knows from the manifest and never lists the folder."""
+    plain, listed = _save(store), _save(store, number=1, boot_list=LISTED)
+    keys = [set(json.loads((r.path / fb.MANIFEST).read_text())) for r in (plain, listed)]
+    assert keys[1] - keys[0] == {"bootList"} and plain.boot_list == ()
+    raw = json.loads((listed.path / fb.MANIFEST).read_text())
+    assert raw["formatVersion"] == 1 and len(raw["sectors"]) == 2
+
+
+@pytest.mark.parametrize("damage", [
+    lambda p: p.unlink(), lambda p: p.write_bytes(b""), lambda p: p.write_bytes(OLD[1:] + b"x")])
+def test_a_damaged_list_file_does_not_damage_the_record(store, damage):
+    """Nothing needs it for a later flash, and a damaged record would stop that one."""
+    saved = _save(store, boot_list=LISTED)
+    damage(saved.path / "atoc-80004000.bin")
+    assert fb.read_store(store) == ([saved], [])
+
+
 def test_a_write_without_edge_sectors_has_a_record_with_the_jlink_mark(store):
     record = fb.save_record(store, "app", [(Region("app", BASE, S), b"\1" * S)], {})
     assert record.sectors == () and record.jlink_may_run is True
@@ -249,14 +285,15 @@ def _free(monkeypatch, free):
     monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(0, 0, free))
 
 
-def test_not_enough_disk_space_is_refused_before_anything_is_saved(store, monkeypatch):
-    needed = 2 * S + (1 << 20)
+@pytest.mark.parametrize("listed", [{}, LISTED])
+def test_not_enough_disk_space_is_refused_before_anything_is_saved(store, monkeypatch, listed):
+    needed = (2 + len(listed)) * S + (1 << 20)
     _free(monkeypatch, needed - 1)
     with pytest.raises(fb.StoreError, match=f"{needed} bytes are needed, {needed - 1} are free"):
-        _save(store)
+        _save(store, boot_list=listed)
     assert _names(store) == []
     _free(monkeypatch, needed)
-    assert _save(store).state == fb.OPEN
+    assert _save(store, boot_list=listed).state == fb.OPEN
 
 
 def test_no_right_to_write_is_a_clear_error(tmp_path):
@@ -473,6 +510,8 @@ DAMAGE = {
     "image moved": (_set("images", 0, "address", value="0x80000000"), "do not belong"),
     "empty image": (_set("images", 0, "size", value=0), "empty"),
     "sectors is null": (_set("sectors", value=None), "sectors"),
+    "list is text": (_set("bootList", value="x"), "bootList"),
+    "list without a checksum": (_set("bootList", value=[{"address": "0x80000000"}]), "sha256"),
     "image is null": (_set("images", 0, value=None), "not valid"),
 }
 

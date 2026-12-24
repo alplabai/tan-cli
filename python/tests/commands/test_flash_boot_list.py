@@ -164,8 +164,9 @@ def test_the_list_is_read_with_the_core_halted_and_after_the_chip_id(tmp_path, m
 
 
 @pytest.mark.parametrize("now", [NOW, (), (*NOW, replace(LOADER, name=b"OTHER"))])
-def test_the_write_session_is_the_same_as_without_the_list(tmp_path, monkeypatch, now):
-    """Good, empty and with a loss: the scripts from the write on, the data and the result."""
+def test_the_write_only_has_one_more_check(tmp_path, monkeypatch, now):
+    """Good, empty and with a loss: the scripts from the write on, the data and the result are those
+    without the list, but for one `verifybin` of the sector that the write itself does not keep."""
     seen = []
     for metadata in (True, False):
         folder = tmp_path / str(metadata)
@@ -177,7 +178,10 @@ def test_the_write_session_is_the_same_as_without_the_list(tmp_path, monkeypatch
             [re.sub(r"\S*tan-sectors-\w+[\\/]", "", s) for s in fake.scripts[first:]],
             fake.board.sectors, out[0], out[1]["entries"][0]["status"],
             [c for c in _codes(out) if c not in ("flash.session-retried", "flash.backup-open")]))
-    assert seen[0] == seen[1] and seen[0][2:4] == (0, "ok")
+    line = "verifybin atoc-80038000.bin 0x80038000\n"
+    assert [s.count(line) for s in seen[0][0]] == [1, 0, 0]
+    assert ([s.replace(line, "") for s in seen[0][0]], *seen[0][1:]) == seen[1]
+    assert seen[0][2:4] == (0, "ok")
 
 
 def test_a_dry_run_and_an_unconfirmed_run_start_nothing(tmp_path, monkeypatch):
@@ -325,8 +329,10 @@ def test_one_wrong_word_in_the_first_read_is_read_again(tmp_path, monkeypatch):
     (b"\x01\0\0\0", "unreadable", "two reads of it gave different bytes"),
 ])
 def test_two_bad_reads(tmp_path, monkeypatch, second, state, reason):
-    one, two = _change(CRC, ZERO, 0), _change(CRC, second, 1)
-    fake = JLink(monkeypatch, board=_board(*NOW_2), after=lambda *a: one(*a) or two(*a))
+    """The board has the bytes of the second read, so the write session finds what tan read."""
+    board = _board(*NOW_2)
+    board.poke(CRC, second)
+    fake = JLink(monkeypatch, board=board, after=_change(CRC, ZERO, 0))
     out = _run(tmp_path, monkeypatch, THEN_2)
     assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
     assert (_block(out)["state"], _block(out)["reason"]) == (state, reason)
@@ -681,10 +687,13 @@ def test_a_core_that_runs_after_the_old_data_refuses_as_before(tmp_path, monkeyp
      "the core was not proven to be halted"),
 ])
 def test_a_second_read_that_fails_does_not_stop_the_flash(tmp_path, monkeypatch, answer, reason):
-    fake = JLink(monkeypatch, board=_board(*NOW_2), after=_change(CRC, ZERO, 0))
+    board = _board(*NOW_2)
+    board.poke(CRC, ZERO)
+    fake = JLink(monkeypatch, board=board)
     seen = _spawns(monkeypatch, fake, lambda kind, _n, _s: answer if kind == "list" else None)
     out = _run(tmp_path, monkeypatch, THEN_2)
-    assert out[0] == 0 and seen[-3:] == FULL[1:] and _records()[0].state == "done"
+    assert out[0] == 0 and seen[-3:] == FULL[1:] and seen.count("write") == 1
+    assert _records()[0].state == "done"
     assert (_block(out)["state"], _block(out)["reason"]) == ("unreadable", reason)
 
 
