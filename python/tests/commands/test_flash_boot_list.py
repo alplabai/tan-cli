@@ -17,7 +17,7 @@ from tan.core import flash_boot_list as core
 from tan.core.atoc_decision import AtocDecision
 from tan.core.atoc_table import AtocTable
 from tests.commands.fake_board import SECTOR, Board, parse
-from tests.commands.flow_d_transcripts import NOT_HALTED, DONE, STOPPED_AT_HALT
+from tests.commands.flow_d_transcripts import NOT_HALTED, DONE, STOPPED_AT_HALT, starts
 from tests.commands.test_flash_read_session import CRASHED
 from tests.commands.test_flash_sector_guard import (
     JLink, _codes, _flash, _issue, _jlink, _kind, _message, _records,
@@ -575,7 +575,8 @@ CHIP = "0x4C013477"
 @pytest.mark.parametrize("case, why", [
     ("good", None), ("told to end", "the run was told to end"),
     ("ran on", "the core was not proven to be halted"),
-    ("no second value", "the core was not proven to be halted"), ("other probe", Refused)])
+    ("no second value", "the core was not proven to be halted"), ("other probe", Refused),
+    ("other chip", Refused), ("other chip in the first of two starts", Refused)])
 def test_one_session_for_the_list(tmp_path, monkeypatch, case, why):
     board, ran = _board(*NOW), []
 
@@ -585,8 +586,8 @@ def test_one_session_for_the_list(tmp_path, monkeypatch, case, why):
         if case in ("ran on", "no second value"):  # after the read
             head, _, tail = text.rpartition("E000EDF0 = 00130003")
             text = f"{head}{'E000EDF0 = 01010001' if case == 'ran on' else ''}{tail}"
-        return flash_cmd._Outcome(
-            success=True, stdout=f"Found SW-DP with ID {CHIP}\n{text}", returncode=status)
+        shown = [("0x0BE12477",)] * case.startswith("other chip") + [(CHIP,)] * (case != "other chip")
+        return flash_cmd._Outcome(success=True, returncode=status, stdout=starts(text, *shown))
 
     monkeypatch.setattr(flash_boot_list.read_session, "execute", execute)
     monkeypatch.setattr(flash_cmd, "_save_session_log", lambda *_a, **_k: {})
@@ -598,8 +599,10 @@ def test_one_session_for_the_list(tmp_path, monkeypatch, case, why):
     it._plan = SimpleNamespace(jlink_script="si SWD\nspeed 4000\nconnect\nh\nexit\n")
     it._folder, it._report = str(tmp_path), {"jlink": {"idCheck": {"dpidr": CHIP}}}
     if why is Refused:
-        with pytest.raises(Refused, match="another probe"):
+        with pytest.raises(Refused, match="another probe|the ID 0x0BE12477"):
             it._read(ROW)
+        # tan-cli#1761: with another chip no later entry may start.
+        assert ctx.stopped_by == ([("e", "chip")] if "chip" in case else [])
         return
     data, said = it._read(ROW)
     assert said == why and set(data) == (set() if why else set(ROW))
@@ -618,7 +621,7 @@ def test_another_chip_stops_the_flash(tmp_path, monkeypatch, seen, code):
     spoil = _change(CRC, ZERO, 0)
     fake = JLink(monkeypatch, board=_board(*NOW_2), after=lambda n, script, board, text: (
         spoil(n, script, board, text) or (
-            f"DPIDR: {seen if re.search(r'list-[0-9A-F]{8}-', script) else CHIP}\n{text}")))
+            starts(text, (seen if re.search(r"list-[0-9A-F]{8}-", script) else CHIP,)))))
     out = _run(tmp_path, monkeypatch, THEN_2)
     assert out[0] == code
     if code:

@@ -138,6 +138,12 @@ def count_starts(text: str) -> int:
     return len(at) + bool(lost)
 
 
+def from_last_banner(text: str) -> str:
+    """`text` from the first line of the last J-Link start on, whatever the earlier ones did."""
+    at = [m.start() for m in _START_RE.finditer(text)]
+    return text[at[-1]:] if at else text
+
+
 def last_start(stdout: str, stderr: str = "") -> str:
     """What the last start of J-Link printed, when a wrapper started it more than once and every
     earlier start is proven to have ended before the target (`touched_no_target`). Otherwise the

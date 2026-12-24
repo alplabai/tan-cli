@@ -25,7 +25,7 @@ from functools import cached_property
 from typing import Any
 
 from tan.core.dp_id import _dp_id_value
-from tan.core.jlink_crash import count_starts
+from tan.core.jlink_crash import count_starts, from_last_banner
 from tan.core.jlink_probe import HANDSHAKE_PREFIX
 
 PROMPT = "J-Link>"
@@ -374,11 +374,26 @@ def read(text: str) -> JlinkFacts:
 def no_id_from(text: str) -> str | None:
     """Why the output has no SW-DP ID: `"target"` (the board did not answer), `"probe"`, or
     `None` when the output does not say. The target wins: its remedy is power and cable, and
-    advice to wait would never fix an unplugged cable (tan-cli#312)."""
+    advice to wait would never fix an unplugged cable (tan-cli#312). Only the last start of J-Link
+    counts, as in `seen_chip`."""
+    text = from_last_banner(text)
     facts = read(text)
     if facts.dp_read_failed or _dp_id_value(text) is not None:  # an ID in `_NO_DP`
         return "target"
     return "probe" if facts.probe_refusal else None
+
+
+def same_id(one: str, other: str) -> bool:
+    """Compared as numbers: `0x0BE12477` and `0xBE12477` are the same."""
+    return int(one, 16) == int(other, 16)
+
+
+def seen_chip(text: str, known: str | None) -> str | None:
+    """The chip ID of an output for the comparison with `known`. A wrapper can start J-Link more
+    than once, and each start can meet another board (tan-cli#1761). So any other ID in the output
+    counts first, then the ID of the last start. `None`: the last start read none."""
+    other = (i for i in read(text).dp_ids if known and not same_id(i, known))
+    return next(other, None) or parse_dp_read(from_last_banner(text))
 
 
 def session_problem(facts: JlinkFacts) -> str | None:

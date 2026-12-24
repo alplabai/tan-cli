@@ -116,8 +116,8 @@ from tan.core.sdk_discovery import (
     sdk_search_summary,
 )
 from tan.core.system_manifest import manifest_candidates
-from tan.core.dp_id import _dp_id_matches, _dp_id_value
-from tan.core.jlink_output import no_id_from, parse_dp_read
+from tan.core.dp_id import _dp_id_matches
+from tan.core.jlink_output import no_id_from, seen_chip
 from tan.core.raw_write import option_as_value
 from tan.core.flash_plan import (
     ATOC_REPLACEMENT_PREVIEW_NOTE,
@@ -4390,15 +4390,15 @@ def _flow_d_preflight(
     if outcome_out is not None:
         outcome_out.append(outcome)
     banner = f"{outcome.stdout}\n{outcome.stderr}"
-    if _dp_id_matches(expected, banner):
+    actual = seen_chip(banner, expected)
+    if actual is not None and _dp_id_matches(expected, f"DPIDR: {actual}"):
         if facts is not None:
             # tan-cli#1321: the SW-DP ID this run ACTUALLY read, for the envelope.
-            facts["dpidr"] = _dp_id_value(banner)
+            facts["dpidr"] = actual
             facts["expectedDpidr"] = expected
         return None
     # Another ID is another board; no ID has another cause: the board or the probe did not
     # answer (tan-cli#312, #373). `docs/setools.md` explains cloned serials (tan-cli#369).
-    actual = parse_dp_read(banner)
     if actual is not None:
         return wrong_chip(expected, actual)
     return ID_UNREAD[no_id_from(banner)]

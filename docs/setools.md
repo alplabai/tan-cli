@@ -197,9 +197,11 @@ exit
   failed, or when it is not proven that J-Link has ended (see "Has J-Link ended?" below). The
   write session checks again, because J-Link's `exit` lets the core run in between.
 - **The halt check also compares the chip ID** with the one that the wrong-board check read
-  (tan-cli#1761), so with `expect_dpidr` only. If it reads another ID or none, tan stops with the
-  same code as that check (`flash.entry-failed`), names what both checks read, and writes nothing.
-  No later entry starts. Two things stay unseen:
+  (tan-cli#1761), so with `expect_dpidr` only. If it reads another ID or none, tan stops, names what
+  both checks read, and writes nothing. No later entry starts. The code is `flash.entry-failed`, as
+  for the wrong-board check; for `--raw` without an ID it is `flash.raw-failed`. A wrapper can start
+  J-Link more than once: in both checks every ID must be the right one, and the last start must read
+  one. Two things stay unseen:
   - All chips of one type have the same ID, so another board of the same type is not noticed.
   - A board that changes between the halt check and the write. SEGGER documents no Commander command
     that ends a session because of the chip ID, so the write session only prints it. What stops that

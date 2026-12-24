@@ -10,7 +10,8 @@ import pytest
 
 from tan.commands import flash_write_guard
 from tests.commands import test_flash_raw as raw
-from tests.commands.flow_d_transcripts import DONE, HALTED, STOPPED_AT_HALT
+from tests.commands import test_flash_write_guard as guard
+from tests.commands.flow_d_transcripts import DONE, HALTED, STOPPED_AT_HALT, starts
 from tests.commands.test_flash_boot_list import (
     CRC, NOW_2, THEN_2, ZERO, _board, _broken_at_the_list, _change, _kinds, _run, _spawns,
 )
@@ -38,7 +39,7 @@ def _seen(value, only=None):
             return None
         count.append(1)
         shown = CHIP if only is not None and len(count) - 1 != only else value
-        return f"Found SW-DP with ID {shown}\nDPIDR: {shown}\n{text}" if shown else None
+        return starts(text, (shown,)) if shown else None
 
     return after
 
@@ -159,18 +160,65 @@ def test_with_an_open_flash_the_board_must_stay_on(monkeypatch):
             {"tries": 1})
 
 
+#: The IDs of each start of J-Link in one session, and the one that counts.
+STARTS = [
+    ([[CHIP], [OTHER]], OTHER), ([[CHIP], []], None), ([[CHIP, OTHER]], OTHER),
+    ([[OTHER], [CHIP]], OTHER), ([[CHIP], ["0xFFFFFFFF"]], None),
+    ([[], [CHIP]], CHIP), ([[CHIP], [CHIP]], CHIP)]
+
+
+@pytest.mark.parametrize("ids, counts", STARTS)
+def test_every_start_of_the_halt_check_must_see_the_chip(tmp_path, monkeypatch, ids, counts):
+    _known(monkeypatch)
+    fake = JLink(monkeypatch, after=lambda _n, script, _b, text: (
+        starts(text, *ids) if _kind(script) == "read" else None))
+    out = _flash(tmp_path, monkeypatch)
+    assert ("write" in fake.kinds) == (counts == CHIP) == (out[0] == 0)
+    assert _jlink(out)["haltCheck"]["dpidr"] == counts
+
+
+@pytest.mark.parametrize("ids, counts", STARTS)
+def test_every_start_of_the_chip_id_check_must_see_the_chip(tmp_path, monkeypatch, ids, counts):
+    good = guard._O(success=True, stdout=starts(DONE, *ids), returncode=0)
+    seen, out = guard._sessions(
+        tmp_path, monkeypatch, id_check=good, flash_args=guard.ARMED, real_preflight=True)
+    assert ("write" in guard._kinds(seen)) == (counts == CHIP) == (out[0] == 0)
+    assert guard._entry(out)["jlink"]["idCheck"]["dpidr"] == counts
+    if counts != CHIP:
+        assert guard._kinds(seen) == ["id"] and _codes(out)[0] == "flash.entry-failed"
+        said = "the ID 0x0BE12477, but", "reported no chip ID", "could not read the ID"
+        assert said[0 if counts else 1 + bool(ids[-1])] in _message(out)
+
+
+def test_ids_are_compared_as_numbers(tmp_path, monkeypatch):
+    _known(monkeypatch, OTHER)
+    fake = JLink(monkeypatch, after=_seen("0xBE12477"))
+    assert _flash(tmp_path, monkeypatch)[0] == 0 and "write" in fake.kinds
+
+
+def test_the_next_entry_is_not_started(tmp_path, monkeypatch):
+    guard._two_slices(monkeypatch)
+    halt = guard._O(success=True, stdout=guard.OTHER + HALTED + DONE, returncode=0)
+    seen, out = guard._sessions(
+        tmp_path, monkeypatch, halt=halt, flash_args=guard.ARMED, real_preflight=True)
+    assert guard._kinds(seen) == ["id", "halt"]
+    assert [e["status"] for e in out[1]["entries"]] == ["failed", "skipped"]
+    assert "the connected chip was not the same any more for m55_he." in guard._entry(out, 1)["message"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
-@pytest.mark.parametrize("seen, rc", [(CHIP, 0), (OTHER, 1), (None, 1)])
-def test_raw(tmp_path, monkeypatch, seen, rc):
+@pytest.mark.parametrize("ids, counts", STARTS)
+def test_raw(tmp_path, monkeypatch, ids, counts):
     _known(monkeypatch)
     _blobs, paths = raw._setup(tmp_path, monkeypatch)
-    fake = raw.FakeJlink(
-        monkeypatch, halt_out=(f"DPIDR: {seen}\n" if seen else "") + HALTED + DONE)
-    got, data, issues, _lines, _sdk = raw._run(tmp_path, raw._specs(paths))
-    assert got == rc and ("write" in fake.kinds()) == (rc == 0)
+    fake = raw.FakeJlink(monkeypatch, halt_out=starts(HALTED + DONE, *ids))
+    rc, data, issues, _lines, _sdk = raw._run(tmp_path, raw._specs(paths))
+    assert ("write" in fake.kinds()) == (counts == CHIP) == (rc == 0)
     if rc:
         assert "No --raw region was written: the chip ID check read" in data["entries"][0]["message"]
-        assert "flash.entry-failed" in [i.code for i in issues]
+        # Another chip: the code of the chip ID check. No ID: the code that `--raw` always had.
+        assert [i.code for i in issues if i.severity == "error"] == [
+            "flash.entry-failed" if counts else "flash.raw-failed"]
 
 
 def test_no_second_session_on_another_board_for_the_list(tmp_path, monkeypatch):

@@ -41,7 +41,7 @@ HALT_CHECK = [
     "si SWD", "speed 4000", "device PART_PROFILE", "connect", "h", "mem32 0xE000EDF0, 0x1",
     "savebin 0x80010000 0x4000", "savebin 0x8057C000 0x4000", "mem32 0xE000EDF0, 0x1", "exit"]
 _O = flash_cmd._Outcome
-GOOD_CHECK = _O(success=True, stdout=HALTED + DONE, returncode=0)
+GOOD_CHECK = _O(success=True, stdout=DP + HALTED + DONE, returncode=0)  # `connect` prints the ID
 GOOD_WRITE = _O(success=True, stdout=HALTED + LOADED + RESET + DONE, returncode=0)
 #: Only the boot check reads the program counter.
 PC_SAMPLES = "mem32 0xE000101C"
@@ -112,7 +112,7 @@ def test_the_halt_check_is_a_session_of_its_own_on_the_device_of_the_write(tmp_p
     jlink = _entry(out)["jlink"]
     assert jlink["haltCheck"].pop("transcriptPath")
     assert jlink["haltCheck"] == {
-        "halted": True, "dhcsr": "0x00130003", "ended": True, "tries": 1}
+        "halted": True, "dhcsr": "0x00130003", "ended": True, "dpidr": None, "tries": 1}
     assert jlink["haltBeforeWrite"]["halted"] is True and "failedWrite" not in jlink
 
 

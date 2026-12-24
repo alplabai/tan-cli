@@ -27,7 +27,7 @@ from tan.core.flow_d_report import NOT_VERIFIED, SECTOR_BYTES, hex_addr, transcr
 from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, savebin_line
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import SessionEnd, session_end
-from tan.core.jlink_output import parse_dp_read
+from tan.core.jlink_output import same_id, seen_chip
 
 
 def _end(outcome: Any) -> SessionEnd:
@@ -91,7 +91,7 @@ def check_id(
             jlink_exe=jlink_exe, outcome_out=spawned))
         return spawned[-1] if spawned else None
 
-    script, _expected = fc.flow_d_preflight_script(inputs, fc.FLOW_D_METHOD) or ("", "")
+    script, expected = fc.flow_d_preflight_script(inputs, fc.FLOW_D_METHOD) or ("", "")
     outcome = read_session.once_more(
         check, read_session.CHIP_ID, script, ctx, entry_id, report.setdefault("jlink", {}),
         guard)
@@ -100,7 +100,7 @@ def check_id(
         return refusal
     log = fc._save_session_log(ctx, entry_id, "id-check", script, outcome)
     done = ended(outcome, ctx, entry_id)
-    read = parse_dp_read(f"{outcome.stdout}\n{outcome.stderr}")
+    read = seen_chip(f"{outcome.stdout}\n{outcome.stderr}", expected)
     report.setdefault("jlink", {})["idCheck"] = {"ended": done, "dpidr": read, **log}
     if done and refusal is None:
         return None
@@ -198,7 +198,8 @@ def _halt_result(
     halt, why = halt_proof(text, needed)
     done = ended(outcome, ctx, entry_id)
     block["haltCheck"] = {
-        **halt, "ended": done, "dpidr": parse_dp_read(text), **ignores_failed_halt(text), **tried}
+        **halt, "ended": done, "dpidr": _chip(outcome, block)[1], **ignores_failed_halt(text),
+        **tried}
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
     if done and _chip_changed(outcome, block):
@@ -208,22 +209,25 @@ def _halt_result(
     return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block)
 
 
+def _chip(outcome: Any, block: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The chip ID of the chip ID check, and that of this session."""
+    known = block.get("idCheck", {}).get("dpidr")
+    return known, seen_chip(f"{outcome.stdout}\n{outcome.stderr}", known)
+
+
 def _another_chip(outcome: Any, block: dict[str, Any]) -> bool:
     """This session read another chip ID than the chip ID check."""
-    known = block.get("idCheck", {}).get("dpidr")
-    seen = parse_dp_read(f"{outcome.stdout}\n{outcome.stderr}")
-    return bool(known and seen and seen.lower() != known.lower())
+    known, seen = _chip(outcome, block)
+    return bool(known and seen and not same_id(known, seen))
 
 
 def _chip_changed(outcome: Any, block: dict[str, Any]) -> bool:
-    """The same, or it read none, although J-Link ran to its end. Without a known ID (no
-    `expect_dpidr`) there is nothing to compare."""
-    if _another_chip(outcome, block):
-        return True
-    return bool(
-        block.get("idCheck", {}).get("dpidr") and _end(outcome).started
-        and not read_session.crashed(outcome)
-        and parse_dp_read(f"{outcome.stdout}\n{outcome.stderr}") is None)
+    """The same, or its last J-Link start read none, although J-Link ran to its end. Without a
+    known ID (no `expect_dpidr`) there is nothing to compare."""
+    known, seen = _chip(outcome, block)
+    if seen is not None:
+        return _another_chip(outcome, block)
+    return bool(known and _end(outcome).started and not read_session.crashed(outcome))
 
 
 def _chip_refusal(
@@ -261,11 +265,10 @@ def _only_the_halt_failed(outcome: Any, ctx: Any, block: dict[str, Any], needed:
     """The halt check may run again: J-Link reached the right board and has ended, and the core did
     not halt. `needed`: the DHCSR values that must prove the halt."""
     text, end = f"{outcome.stdout}\n{outcome.stderr}", _end(outcome)
-    known, seen = block.get("idCheck", {}).get("dpidr"), parse_dp_read(text)
     return (
         end.ended and end.started and not end.no_target and not read_session.crashed(outcome)
         and not ctx.stopped_by and not ctx.ctrl_c_in
-        and (known is None or seen is None or seen == known)
+        and not _another_chip(outcome, block)
         and halt_failed(text) and halt_proof(text, needed)[1] is not None)
 
 
