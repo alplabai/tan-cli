@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_jlink
 from tan.commands import jlink_notes as notes
 from tan.commands import jlink_proc_tree as pt
 from tan.commands import jlink_program, jlink_runner, jlink_running
@@ -56,9 +56,9 @@ def _files():
     return sorted(notes._store().glob("*.json")) if notes._store().exists() else []
 
 
-def _session(guard, *, script=READS, **outcome):
+def _session(guard, **outcome):
     given = {"success": True, "stdout": GOOD, "returncode": 0, **outcome}
-    return notes.noted(guard, script, lambda _marker: flash_cmd._Outcome(**given))
+    return notes.noted(guard, lambda _marker, _started: flash_cmd._Outcome(**given))
 
 
 def _change(**values):
@@ -82,12 +82,12 @@ def test_only_a_session_with_a_normal_end_leaves_nothing(waits, outcome, left):
 
 
 def test_the_note_is_there_while_the_session_runs():
-    def start(marker):
+    def start(marker, _started):
         (path,) = _files()
         assert marker == {pt.MARKER: path.stem} and not notes._read(path).ended
         return flash_cmd._Outcome(True, GOOD, "", 0)
 
-    notes.noted(_guard(), READS, start)
+    notes.noted(_guard(), start)
     assert _files() == []
 
 
@@ -96,8 +96,8 @@ def test_the_note_is_there_while_the_session_runs():
 @pytest.mark.parametrize("how", ["ctrl-c", "time limit"])
 def test_a_stop_leaves_its_time(waits, monkeypatch, platform, direct, ended, how):
     """Behind a script, tan stops only the script, so J-Link can still run."""
-    def start(_marker):
-        notes.flash_captured_spawn._started(5)
+    def start(_marker, started):
+        started(5)
         monkeypatch.setattr(notes.time, "time", lambda: 5000.0)
         if how == "ctrl-c":
             raise KeyboardInterrupt
@@ -109,7 +109,7 @@ def test_a_stop_leaves_its_time(waits, monkeypatch, platform, direct, ended, how
     monkeypatch.setattr(notes, "is_jlink_itself", lambda _exe: direct)
     monkeypatch.setattr(notes.time, "time", lambda: 1000.0)
     with contextlib.suppress(KeyboardInterrupt):
-        notes.noted(_guard(), READS, start, "x")
+        notes.noted(_guard(), start, "x")
     monkeypatch.setattr(notes.jlink_program, "started_at", lambda _pid: None)
     (note,) = notes._all()
     assert (note.at, note.since, note.ended) == (5000.0, 1000.0, ended)
@@ -300,16 +300,80 @@ def test_the_note_has_the_program(monkeypatch):
     seen = []
     code = "import sys; print('J-Link>exit\\nScript processing completed.')"
 
-    def start(marker):
-        done = flash_cmd._spawn([sys.executable, "-c", code], True, 30, extra_env=marker)
+    def start(marker, started):
+        done = flash_jlink.start(
+            ["python", "-c", code], READS, 30, sys.executable, extra_env=marker, started=started)
         seen.extend(notes._all())
         return done
 
     monkeypatch.setattr(notes, "is_jlink_itself", lambda exe: exe == "x")
-    assert notes.noted(_guard(), READS, start, "x").success and _files() == []
+    assert notes.noted(_guard(), start, "x").success and _files() == []
     (note,) = seen
     assert note.pid and note.start and note.direct
     assert jlink_program.started_at(note.pid) is None  # it has ended
+
+
+# ── a read session that tan must not stop ───────────────────────────────────
+
+
+def _apart(monkeypatch, runs):
+    """Its note, as after the end of its tan. `runs`: what its folder shows."""
+    monkeypatch.setattr(notes.jd, "session_runs", lambda _folder: runs)
+    monkeypatch.setattr(notes.jd, "programs", lambda _folder: ["PID 7 (JLinkExe)"])
+    ticket = notes.jd.open_session(notes.reads_folder(), READS)
+    ticket.close()
+    return notes.apart(_guard(), ticket), ticket.folder
+
+
+def _outcome(**values):
+    return SimpleNamespace(**{
+        "stdout": GOOD, "stderr": "", "returncode": 0, "started": True, "timed_out": False,
+        "ended": True, **values})
+
+
+@pytest.mark.parametrize("values, folder, note", [
+    ({}, False, None), ({"returncode": CRASH, "stdout": ""}, False, True),
+    ({"ended": False, "timed_out": True}, True, False)])
+def test_only_a_proven_end_removes_its_files(monkeypatch, values, folder, note):
+    """`note`: whether the one that stays says that J-Link has ended."""
+    made, path = _apart(monkeypatch, notes.jd.Runs.YES)
+    notes.apart_ended(made, _outcome(**values))
+    assert path.is_dir() is folder
+    assert [n.ended for n in notes._all()] == ([] if note is None else [note])
+
+
+def test_it_is_called_a_read_and_nobody_may_end_it(monkeypatch, waits):
+    made, path = _apart(monkeypatch, notes.jd.Runs.YES)
+    said = notes.still_run(_guard(), None)
+    assert "PID 7 (JLinkExe)" in said and "It only reads, but the write before it" in said
+    assert "do not end it" in said and "end it yourself, then" not in said
+    assert str(path / "stdout.log") in said
+    # `--jlink-ended` does not hide it, however old it is.
+    (note,) = notes._all()
+    assert notes.set_ended(note, None) == said and not notes._all()[0].ended
+    _change(at=1.0, since=1.0)
+    assert notes.still_run(_guard(), None) is not None and notes.rest(_guard()) and path.is_dir()
+    monkeypatch.setattr(notes.jd, "session_runs", lambda _folder: notes.jd.Runs.NO)
+    assert notes.still_run(_guard(), None) is None and notes.rest(_guard())
+    assert _files() == [] and not path.exists()
+
+
+def test_when_nobody_can_tell_the_user_can_say_that_it_has_ended(monkeypatch, waits):
+    made, path = _apart(monkeypatch, notes.jd.Runs.UNKNOWN)
+    monkeypatch.setattr(pt.sys, "platform", "darwin")
+    monkeypatch.setattr(jlink_running, "running", lambda _exe=None: True)
+    assert "--jlink-ended" in notes.still_run(_guard(), None)
+    (note,) = notes._all()
+    assert notes.of_id(notes.lease_messages.ended_id(note.run_id)) == note  # a session, not a write
+    assert notes.set_ended(note, None) is None and notes.still_run(_guard(), None) is None
+    assert notes.rest(_guard()) and _files() == [] and not path.exists()
+
+
+def test_a_note_never_removes_another_folder(tmp_path):
+    other = tmp_path / "work"
+    other.mkdir()
+    _left_open(session=str(other), ended=True)
+    assert notes.rest(_guard()) and _files() == [] and other.is_dir()
 
 
 def test_the_start_time_names_one_program():
@@ -321,12 +385,6 @@ def test_the_start_time_names_one_program():
     finally:
         proc.communicate(b"\n")
     assert jlink_program.started_at(proc.pid) is None
-
-
-def test_a_write_without_a_sector_guard_waits_too(waits):
-    notes.left_early(_names())
-    _session(_guard(), script=WRITES_TOO)
-    assert len(waits) == 1
 
 
 # ── the wait itself, shared with `jlink_runner` ─────────────────────────────
@@ -392,10 +450,10 @@ def test_a_script_that_ends_without_the_last_line_proves_no_end(
     monkeypatch.setattr(notes.jlink_program, "started_at", lambda _pid: "monday")
     monkeypatch.setattr(notes, "is_jlink_itself", lambda _exe: direct)
 
-    def start(_marker):
-        notes.flash_captured_spawn._started(5)
+    def start(_marker, started):
+        started(5)
         return flash_cmd._Outcome(False, stdout, "", 137)
 
-    notes.noted(_guard(), READS, start, "x")
+    notes.noted(_guard(), start, "x")
     (note,) = notes._all()
     assert note.ended is ended

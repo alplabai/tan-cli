@@ -14,12 +14,13 @@ from types import SimpleNamespace
 import pytest
 
 from tan.cli import _INTERRUPTED_MESSAGE, _interrupted_envelope
-from tan.commands import flash_detached, flash_stopped
+from tan.commands import flash_detached, flash_stopped, jlink_notes
 from tan.commands import flash_write_guard as write_guard
 from tan.commands.jlink_detached import End
 from tan.core import flow_d_messages as messages
 from tan.core import interrupt_note
 from tan.core.flow_d_messages import State, Write
+from tests.commands import jlink_double
 from tests.commands import test_flash_atoc_guard as atoc_guard
 from tests.commands import test_flash_raw as raw
 from tests.commands.test_flash_sector_guard import JLink, _flash, _records
@@ -118,7 +119,7 @@ def test_a_raw_write(tmp_path, monkeypatch, capsys, times):
     _blobs, paths = raw._setup(tmp_path, monkeypatch)
     fake, before = raw.FakeJlink(monkeypatch), _press(times)
     real = fake._spawn
-    monkeypatch.setattr(raw.flash_cmd, "_spawn_jlink", lambda argv, script, *a, **k: (
+    jlink_double.put(monkeypatch, lambda argv, script, *a, **k: (
         before(0, script, None), real(argv, script, *a, **k))[1])
     if times == 1:
         assert raw._run(tmp_path, raw._specs(paths))[0] == 0
@@ -208,7 +209,7 @@ def test_after_sigterm_a_raw_write_is_not_read_back(tmp_path, monkeypatch):
         before(0, script, None)
         return real(argv, script, *args, **kw)
 
-    monkeypatch.setattr(raw.flash_cmd, "_spawn_jlink", spawn)
+    jlink_double.put(monkeypatch, spawn)
     assert raw._run(tmp_path, raw._specs(paths), readback=True)[0] == 1
     assert "loadbin" in scripts[-1]
 
@@ -326,17 +327,27 @@ def test_a_signal_and_an_end_that_nobody_can_prove(tmp_path, monkeypatch):
     assert "It waited until J-Link had ended" not in text
 
 
-@pytest.mark.parametrize("when", ["now-8057C000"])
+@pytest.mark.parametrize("times", [1, 2])
 def test_ctrl_c_while_tan_reads_the_board_after_a_failed_write(
-        tmp_path, monkeypatch, capsys, when):
-    before = _press(1, when)
-    JLink(monkeypatch, before=lambda n, s, b: "loadbin" not in s and before(n, s, b),
-          stop_at=lambda line: line.startswith("RSetType"))
+        tmp_path, monkeypatch, capsys, times):
+    """The end of that J-Link could reset the board, so the first one waits (tan-cli#1693)."""
+    before = _press(times, "now-8057C000")
+    fake = JLink(monkeypatch, before=lambda n, s, b: "loadbin" not in s and before(n, s, b),
+                 stop_at=lambda line: line.startswith("RSetType"))
+    if times == 1:
+        assert flash_stopped.run(lambda: _flash(tmp_path, monkeypatch))[0] == 1
+        assert fake.kinds == ["read", "write", "compare"]
+        assert "tan waits for it. Press Ctrl-C again" in capsys.readouterr().err
+        return
     with pytest.raises(KeyboardInterrupt):
         flash_stopped.run(lambda: _flash(tmp_path, monkeypatch))
     (record,) = _records()
     err = capsys.readouterr().err
     assert UNKNOWN in err and f"The data from before this flash is in {record.path}." in err
+    assert "tan ends, J-Link goes on (started as PID 4242)." in err
+    assert record.write_ended and record.session is None  # a read is no write
+    (note,) = jlink_notes._all()
+    assert note.reads and not note.ended and note.session
 
 
 def test_a_note_of_the_write_session_is_not_replaced(capsys):

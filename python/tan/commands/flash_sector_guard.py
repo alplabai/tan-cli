@@ -574,6 +574,8 @@ class SectorGuard:
                     else "the boot check did not finish"}
             return inline
         self.inline_failed = inline is not None
+        if inline is not None:
+            flash_stopped.board_differs()
         if inline is None or inline[0] == MISMATCH:
             return self._compare(plan) or inline
         return inline
@@ -615,7 +617,7 @@ class SectorGuard:
             return failure[0], found["message"]
         if failure[0] != MISMATCH:
             self.old.written(False)
-            stopped = bool(self.ctx.stopped_by)
+            stopped = write_guard.no_proven_end(self.ctx)
             self.ctx.stopped_by.append((self.entry_id, messages.STOP_UNREAD))
             info.update(
                 state="unreachable", reason=found["reason"],

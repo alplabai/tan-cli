@@ -280,6 +280,8 @@ class Write:
     folder: str | None = None
     pid: int | None = None
     log: str | None = None
+    #: a J-Link that reads the board after this write may still run
+    read_runs: bool = False
 
 
 def _danger(write: Write) -> str:
@@ -290,9 +292,10 @@ def _danger(write: Write) -> str:
     old = f" The data from before this flash is in {write.folder}." if write.folder else ""
     runs, what = write.state is State.MAY_WRITE, write.folder and "that folder"
     if not runs:
+        reads = " J-Link may still be reading the board." if write.read_runs else ""
         return (
             "the write is not known to be good, so the board may hold an incomplete program."
-            f"{old} {again(what)}")
+            f"{reads}{old} {again(what, wait=write.read_runs)}")
     jlink = (
         f" tan started J-Link as PID {write.pid}; its output is in {write.log}." if write.pid else
         f" The output of J-Link is in {write.log}." if write.log else "")
@@ -302,8 +305,9 @@ def _danger(write: Write) -> str:
 
 
 def told_to_end(name: str, write: Write) -> str:
-    """tan got the signal `name` during the write, and ended the run itself."""
-    if write.state is State.MAY_WRITE:
+    """tan got the signal `name` while it waited for a J-Link that it must not stop, and ended the run
+    itself."""
+    if write.state is State.MAY_WRITE or write.read_runs:
         return (
             f"tan was told to end ({name}), and it cannot tell whether J-Link has ended: "
             f"{_danger(write)}")
@@ -331,27 +335,6 @@ def stopped(write: Write) -> str:
 WAITS_FOR_PROBE = (
     "An earlier J-Link was stopped or crashed, which can make the probe restart. tan waits a few "
     "seconds until the probe is stable.")
-
-
-def waits_for_earlier(programs: Sequence[str]) -> str:
-    """`programs`: none when tan cannot tie the J-Link that runs to the earlier session."""
-    what = (f"The J-Link of an earlier session still runs: {', '.join(programs)}." if programs else
-            "A J-Link still runs on this PC, perhaps the one of an earlier tan.")
-    return f"{what} tan waits a few seconds for its end."
-
-
-def earlier_runs(programs: Sequence[str], reads: bool, may_end: bool = True) -> str:
-    """`programs`: of that very session. `reads`: it does not write the flash. `may_end`: they are
-    J-Link itself or what tan started, and not something else that J-Link's script left."""
-    who = "The J-Link of an earlier session" if may_end else (
-        "A program that was started with the J-Link of an earlier session")
-    return _nothing(f"{who} still runs: {', '.join(programs)}") + (
-        " It may be writing, so do not end it. Run the same command again when it has ended."
-        if not reads else
-        " It only reads, so wait for its end or end it yourself, then run the same command again."
-        if may_end else
-        " It may still use the probe. If no other work needs it, you may end it. Run the same command "
-        "again when it has ended.")
 
 
 def some_jlink_runs(minutes: int) -> str:

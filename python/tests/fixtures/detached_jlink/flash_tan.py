@@ -2,6 +2,7 @@
 """`tan flash`, or another command, with `fake_board_jlink.py`, as a program that a test can interrupt from
 outside (tan-cli#1731). Usage: flash_tan.py <folder> <write|raw|probe|reset> [json] [tty [shell]]
 With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper.
+TAN_TEST_LIMIT_S is the time limit of a session that only reads.
 With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
 and macOS."""
 import os
@@ -72,6 +73,7 @@ jlink_notes.time = SimpleNamespace(time=lambda: CLOCK() * FASTER)
 flash_raw._mram_window = flash_placement.mram_window = lambda _ctx: (0x80000000, 0x80580000)
 flash_raw._reservation_refusal = lambda _place, exe, _usb: (None, exe)
 flash_detached.CLOSING_S = 0.1
+flash_cmd._FLASH_TIMEOUT_S = float(os.environ.get("TAN_TEST_LIMIT_S", flash_cmd._FLASH_TIMEOUT_S))
 if (root / "direct").exists():
     jlink_detached.is_jlink_itself = lambda _exe: True
 jlink = str(root / ("JLink.exe" if os.name == "nt" else "JLinkExe"))

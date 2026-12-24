@@ -5,6 +5,10 @@ Stopping a write half way can leave the board unable to start. So nothing here s
 there is no time limit, no repeat and no kill. `jlink_process.start_detached` starts it, with its
 output in files instead of pipes, because a pipe breaks when tan ends.
 
+A read session after a write that is not proven good runs here too (`run_read`): the end of its J-Link
+could reset a chip with an incomplete program. It has a time limit, but at that limit only tan stops
+waiting (tan-cli#1693).
+
 Each write has its own session folder. Nothing here deletes it: J-Link may still use it.
 
     session.json   the ID of this session, and the system it runs on (`system_identity`)
@@ -82,7 +86,7 @@ class End(StrEnum):
     NOT_STARTED = "not-started"
     #: J-Link has ended, also when it crashed. Whether the write is good is another question.
     ENDED = "ended"
-    #: a second Ctrl-C ended the waiting; J-Link goes on
+    #: a second Ctrl-C, or the time limit of a read session, ended the waiting; J-Link goes on
     STILL_RUNNING = "still-running"
     #: the process that tan started has ended, but nothing proves that J-Link has: it may go on
     #: behind ssh, in a container or behind a wrapper, and may still write
@@ -113,6 +117,8 @@ class Ticket:
         #: for the start: more environment variables, and the folder to run in
         self.env: dict[str, str] = {}
         self.cwd: str | None = None
+        #: a session that only reads: how long tan waits for it. `None`: it writes.
+        self.limit_s: float | None = None
 
     def use(self, exe: str) -> None:
         """For the start of `exe`, which must follow at once."""
@@ -279,6 +285,13 @@ def program(folder: str | os.PathLike[str]) -> str | None:
     return name if isinstance(name, str) and name.isprintable() else None
 
 
+def programs(folder: str | os.PathLike[str]) -> list[str]:
+    """For a message about a session that still runs: its programs, or the one that tan started."""
+    names, *_ = left_by(folder)
+    pid, name = _read(Path(folder) / "process.json").get("pid"), program(folder)
+    return names or [f"PID {pid} ({name})" if name else f"PID {pid}"] if pid else names
+
+
 def left_by(folder: str | os.PathLike[str]) -> tuple[list[str], str, bool]:
     """For a message about a session that still runs: its programs (Linux), the file with its
     output, and whether the write is provably over, as for the tan that waits (`_only_held`)."""
@@ -319,8 +332,8 @@ class _Looks:
     """tan's looks at the J-Link of one session. J-Link may be writing, and an error of tan must
     not end the waiting for it: it means "cannot tell"."""
 
-    def __init__(self, folder: Path, run_id: str) -> None:
-        self.folder, self._run_id = folder, run_id
+    def __init__(self, folder: Path, run_id: str, reads: bool = False) -> None:
+        self.folder, self._run_id, self.reads = folder, run_id, reads
         #: the first error, for the user
         self.error: str | None = None
         self._seen: dict[int, str] = {}
@@ -360,10 +373,12 @@ class _Looks:
     def proves_the_end(self, returncode: int | None) -> bool:
         """`returncode` of a wrapper. J-Link's last line is a proof only when the wrapper saw it end:
         it counted its starts, or it ended with a code of J-Link itself. A broken connection (255),
-        a signal, or no code at all is not that. Any code will do when J-Link never ran."""
+        a signal, or no code at all is not that. Any code will do when J-Link never ran. For a session
+        that only reads, the code of a crash is enough, as for every other read session."""
         out, err = _text(self.folder, "stdout.log"), _text(self.folder, "stderr.log")
-        knows = counted(f"{out}\n{err}")
-        code = 0 if returncode is None or crashed(returncode) else returncode
+        crash = returncode is not None and crashed(returncode)
+        knows = counted(f"{out}\n{err}") or crash and self.reads
+        code = 0 if returncode is None or crash and not self.reads else returncode
         end = self.safely(None, session_end, out, err, code)
         return end is not None and end.ended and (
             knows or returncode in _JLINK_CODES or not end.started)
@@ -428,7 +443,21 @@ class _Signals:
 def run_write(ticket: Ticket, exe: str, show: Callable[[], None] | None = None) -> WriteResult:
     """Start `exe` once and wait until J-Link has ended, however long that takes. Only a second
     Ctrl-C ends the waiting earlier. `show` is called again and again meanwhile, and at the end."""
+    return _run(ticket, exe, show)
+
+
+def run_read(ticket: Ticket, exe: str, limit_s: float, ctrl_c: bool = False) -> WriteResult:
+    """The same for a session that only reads, after a write that is not proven good. tan waits at most
+    `limit_s`. `ctrl_c`: the user has pressed Ctrl-C in this run before, so the next one is the second."""
+    ticket.limit_s = limit_s
+    return _run(ticket, exe, before=(signal.SIGINT,) if ctrl_c else ())
+
+
+def _run(
+    ticket: Ticket, exe: str, show: Callable[[], None] | None = None, before: Sequence[int] = (),
+) -> WriteResult:
     with _Signals() as signals:
+        signals.got += before
         try:
             running = start(ticket, exe)
         except NotStarted as err:
@@ -461,13 +490,34 @@ def start(ticket: Ticket, exe: str) -> Running:
     return Running(ticket, proc, survives)
 
 
+@dataclass(frozen=True)
+class _Words:
+    """What tan says while it waits."""
+
+    session: str
+    #: why tan does not stop J-Link
+    why: str
+    #: the same when Windows can end J-Link together with tan
+    tied: str
+
+
+_WRITE = _Words(
+    "write", "stopping a write half way can leave the board unable to start",
+    "that would stop the write half way")
+_READ = _Words(
+    "read", "the write before it is not known to be good, and the end of J-Link can reset the board",
+    "that can reset a board with an incomplete program")
+
+
 class Running:
     """A J-Link that was started detached."""
 
     def __init__(self, ticket: Ticket, proc: subprocess.Popen, survives: bool) -> None:
         self.folder, self.proc, self.survives = ticket.folder, proc, survives
+        self._limit_s, self._words = ticket.limit_s, _WRITE if ticket.limit_s is None else _READ
         self._direct, self._exit_seen = ticket.direct, False
-        self._looks, self._next_look = _Looks(ticket.folder, ticket.run_id), 0.0
+        self._looks = _Looks(ticket.folder, ticket.run_id, ticket.limit_s is not None)
+        self._next_look = 0.0
 
     def runs(self) -> Runs:
         code = self.proc.poll()
@@ -497,8 +547,7 @@ class Running:
         return result
 
     def _wait(self, got: list[int], show: Callable[[], None]) -> WriteResult:
-        end = time.monotonic() + NOTE_AFTER_S
-        size, grew = self._size(), time.monotonic()
+        words, size, grew = self._words, self._size(), (start := time.monotonic())
         told: set[str] = set()
 
         def tell(what: str, text: str) -> None:
@@ -507,8 +556,8 @@ class Running:
                 _say(text)
 
         if not self.survives:
-            tell("tied", "Windows may end J-Link together with tan here, and that would stop the "
-                 "write half way. Do not close this window and do not end tan until the write is over.")
+            tell("tied", f"Windows may end J-Link together with tan here, and {words.tied}. Do not close "
+                 f"this window and do not end tan until the {words.session} is over.")
         doubt = held = None  # since when tan cannot tell, and since when only the file is held
         while (runs := self.runs()) is not Runs.NO:
             show()
@@ -518,34 +567,39 @@ class Running:
                 return self._result(End.UNPROVEN, got)
             ctrl_c = got.count(signal.SIGINT)
             if ctrl_c:
-                tell("ctrl-c", "J-Link goes on: stopping a write half way can leave the board "
-                     "unable to start. tan waits for it. " + (
+                tell("ctrl-c", f"J-Link goes on: {words.why}. tan waits for it. " + (
                          "Press Ctrl-C again to end only tan." if self.survives else
                          "tan cannot end alone here, so another Ctrl-C does nothing."))
             if ctrl_c > 1 and self.survives:
-                tell("leaving", f"tan ends, J-Link goes on (started as PID {self.proc.pid}). Keep "
-                     "the board and the probe powered and connected until it has ended. Its "
-                     f"output: {self.folder / 'stdout.log'}")
+                tell("leaving", f"tan ends, {self._goes_on()}")
                 return self._result(End.STILL_RUNNING, got)
             if len(got) > ctrl_c:
                 tell("signal", "tan was told to end. It does so when J-Link has ended, because "
-                     "stopping a write half way can leave the board unable to start.")
-            if now >= end:
+                     f"{words.why}.")
+            if self._limit_s is not None and now - start >= self._limit_s:
+                tell("limit", f"J-Link did not end within {self._limit_s:.0f}s. tan waits no longer and "
+                     f"does not stop it, because {words.why}. {self._goes_on()}")
+                return self._result(End.STILL_RUNNING, got)
+            if now - start >= NOTE_AFTER_S and self._limit_s is None:
                 tell("long", self._long())
             if (new := self._size()) != size:
                 size, grew = new, now
-            if now - grew >= SILENT_S and "held" not in told:
+            if now - grew >= SILENT_S and "held" not in told and self._limit_s is None:
                 tell("silent", self._silent())
             if "held" not in told:
                 held = held or now if runs is Runs.YES and self._only_held() else None
                 if held is not None and now - held >= _DOUBT_S:
                     tell("held", "J-Link itself has ended, but a program that was started "
                          f"with it still runs{self._who()} or has {self.folder / 'stdout.log'} "
-                         "open. tan waits until that is over. The write is over, so you may "
-                         "end that program.")
+                         f"open. tan waits until that is over. The {words.session} is over, so you "
+                         "may end that program.")
             time.sleep(_STEP_S)
         self._note("ended.json", {"returncode": self.proc.poll()})
         return self._result(End.ENDED, got)
+
+    def _goes_on(self) -> str:
+        return (f"J-Link goes on (started as PID {self.proc.pid}). Keep the board and the probe powered "
+                f"and connected until it has ended. Its output: {self.folder / 'stdout.log'}")
 
     def _only_held(self) -> bool:
         code = self.proc.poll()

@@ -119,10 +119,10 @@ def read_board(
             second["leftHalted"])
     elif where:
         message = messages.difference_unconfirmed(
-            where, kept, bool(ctx.stopped_by), second.get("leftHalted", False))
+            where, kept, write_guard.no_proven_end(ctx), second.get("leftHalted", False))
     else:
         message = messages.crashed_unconfirmed(
-            any(r is None for r, _out in reads), bool(ctx.stopped_by),
+            any(r is None for r, _out in reads), write_guard.no_proven_end(ctx),
             second.get("leftHalted", False))
     second["readback"] = {"performed": False, "reason": reason, "message": message}
     return _use(second, block, ("flash.readback-failed", message))

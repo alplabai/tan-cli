@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """What `tan flash` says when a signal ends it (tan-cli#1731).
 
-During the write session, `flash_detached` handles the signals. This is for the time before and
-after it: tan ends at once, as without this module, and says in a few words what happened to the
-flash. It says so only for the ways to flash that tell it about their write: Flow D and `--raw`. An
-entry of any other kind calls `cannot_tell`."""
+During the write session, `flash_detached` handles the signals, and `flash_jlink` during a read session
+after a write that is not proven good: tan waits for the end of J-Link (`heard`). This is for the rest of
+the time: tan ends at once, as without this module, and says in a few words what happened to the flash.
+It says so only for the ways to flash that tell it about their write: Flow D and `--raw`. An entry of any
+other kind calls `cannot_tell`."""
 from __future__ import annotations
 
 import contextlib
@@ -27,6 +28,8 @@ from tan.envelope import Issue
 _write: Write | None = None
 #: The same before the entry that writes now.
 _before: Write | None = None
+#: The signals of this run that did not end tan at once.
+_heard: list[int] = []
 
 
 def write_starts(folder: str | None = None, log: str | None = None) -> None:
@@ -69,10 +72,29 @@ def write_is_there() -> None:
 
 
 def board_differs() -> None:
-    """tan read other data on the board after a write that J-Link calls good."""
+    """A write that J-Link calls good is not proven good after all: tan read other data on the board, or
+    another check of it failed."""
     global _write
     if _write is not None and _write.state is State.WRITTEN:
         _write = replace(_write, state=State.NOT_GOOD)
+
+
+def in_doubt() -> bool:
+    """This run has written, and nothing shows that the write is good."""
+    return _write is not None and _write.state in (State.MAY_WRITE, State.NOT_GOOD)
+
+
+def heard(signals: Iterable[int], ended: bool = True) -> None:
+    """The signals that tan got while it waited for a J-Link that it must not stop. `ended`: `False`
+    when a J-Link that only reads may still run."""
+    global _write
+    _heard.extend(signals)
+    if _write is not None:
+        _write = replace(_write, read_runs=not ended)
+
+
+def had_ctrl_c() -> bool:
+    return signal.SIGINT in _heard
 
 
 def cannot_tell() -> None:
@@ -86,6 +108,7 @@ def run(what: Callable[..., Any], **options: Any) -> Any:
     Ctrl-C also in the JSON output."""
     global _write
     _write = None if options.get("ram") or options.get("dry_run") else Write(State.NOTHING)
+    _heard.clear()
     try:
         with _told():
             return what(**options)
@@ -100,7 +123,7 @@ def leave_note() -> None:
     """Ctrl-C ends tan: the text on stderr and for the JSON output, once."""
     if not interrupt_note.is_left() and (note := _note()):
         interrupt_note.leave(note)
-        _say(note)
+        say(note)
 
 
 def _note() -> str | None:
@@ -109,8 +132,8 @@ def _note() -> str | None:
 
 @contextlib.contextmanager
 def _told() -> Iterator[None]:
-    """SIGTERM and SIGHUP still end tan at once and do not stop a J-Link that only reads. An
-    ignored one stays ignored."""
+    """SIGTERM and SIGHUP end tan at once. While a J-Link runs that ends with tan, `jlink_process` has
+    them, and `end_by` follows. An ignored one stays ignored."""
     old: dict[int, Any] = {}
     if threading.current_thread() is threading.main_thread():
         for number in (getattr(signal, n, None) for n in ("SIGTERM", "SIGHUP")):
@@ -125,12 +148,20 @@ def _told() -> Iterator[None]:
 
 def _end(number: int, _frame: Any) -> None:
     if note := _note():
-        _say(note)
+        say(note)
     signal.signal(number, signal.SIG_DFL)
     os.kill(os.getpid(), number)
 
 
-def _say(text: str) -> None:
+def end_by(err: SystemExit) -> None:
+    """`err`: from `jlink_process`, which has stopped J-Link after a signal. tan ends by that signal, as
+    when no J-Link runs."""
+    for name in ("SIGTERM", "SIGHUP"):
+        if (number := getattr(signal, name, None)) is not None and err.code == 128 + number:
+            _end(number, None)
+
+
+def say(text: str) -> None:
     # The terminal may be closed.
     with contextlib.suppress(OSError, ValueError, RuntimeError):
         print(text, file=sys.stderr, flush=True)
@@ -147,6 +178,8 @@ def end_of_run(
     name = next((
         s["signal"] for e in entries
         if "signal" in (s := (e.get("jlink") or {}).get("session") or {})), None)
+    if name is None:  # not during the write, but perhaps during a read session after it
+        name = next((signal.Signals(n).name for n in _heard if n != signal.SIGINT), None)
     if name is None:
         return False
     data["interrupted"] = name

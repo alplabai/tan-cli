@@ -47,6 +47,11 @@ def ended(outcome: Any, ctx: Any, entry_id: str, why: str = messages.STOP_JLINK)
     return False
 
 
+def no_proven_end(ctx: Any) -> bool:
+    """Right after a session: it stopped the run, and not because tan was told to end."""
+    return any(why != messages.STOP_SIGNAL for _entry, why in ctx.stopped_by)
+
+
 def no_end(outcome: Any, session: str) -> str:
     """The reason in the JSON output for a session that is not known to have ended."""
     if getattr(outcome, "look_error", None):
@@ -363,6 +368,7 @@ def explain_failure(
         return _explain_nothing(words, outcome, verdict, ctx, entry_id, block)
     if verdict.may_run or (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by:
         return _explain_unread(outcome, verdict, ctx, entry_id, block)
+    flash_stopped.board_differs()  # J-Link can call a write good that failed another check
     scratch: dict[str, Any] = {}
     try:
         failure = read(scratch) if read is not None else fc._flow_d_readback(
@@ -383,7 +389,7 @@ def explain_failure(
     if failure is None:
         flash_stopped.write_is_there()
         return _explain_match(words, verdict, ctx, entry_id, bool(readback.get("beside")))
-    may_run = bool(ctx.stopped_by)
+    may_run = no_proven_end(ctx)
     ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))
     if failure[0] == "flash.readback-mismatch":
         failed["state"] = "differs"

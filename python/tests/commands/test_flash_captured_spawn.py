@@ -77,11 +77,10 @@ def test_the_program_gets_exactly_the_environment_of_the_flash(
         seen.append(env)
         raise _Seen
 
-    extra = {"TAN_TEST": "1"}
-    expected = {**flash_cmd._child_env(tmp_path), **extra}
+    expected = flash_cmd._child_env(tmp_path)
     monkeypatch.setattr(flash_captured_spawn.subprocess, "run", start)
     with pytest.raises(_Seen):
-        flash_cmd._spawn(["JLinkExe"], True, 5, venv_bin=tmp_path, extra_env=extra)
+        flash_cmd._spawn(["west"], True, 5, venv_bin=tmp_path)
     assert seen == [expected]
     packaged_only = None if frozen else "/tan/_internal"
     assert seen[0].get("LD_LIBRARY_PATH") == {None: packaged_only, "": None}.get(orig, orig)

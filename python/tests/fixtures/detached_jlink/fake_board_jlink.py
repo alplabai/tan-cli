@@ -5,7 +5,8 @@ first image, until the test makes the file `go`, and then the seconds that this 
 its sessions, the lists of the probes (`lists`), the signals with the kind of the session, and its ends. `order` has the start and the end
 of each session with the name of the tan that started it. After a session that was stopped, the probe
 is away for a moment (`stops`, `flash_tan.py`); `gap` has each session that starts before it is back,
-and `beside` each list of the probes during a write.
+and `beside` each list of the probes during a write. With the file `bad`, one write ends with a failed
+compare, and with `hold-compare` the session that reads the board after the write waits.
 Usage: fake_board_jlink.py <folder> <J-Link options> <script>"""
 import os
 import pickle
@@ -93,8 +94,15 @@ log("order", f"{RUN} {kind} start")
 log("sessions", f"{kind} {os.environ.get('JLINK_RUN_MAX_ATTEMPTS')}")
 while (folder / "hold").exists() and not (folder / "go").exists():  # before anything else
     time.sleep(0.01)
+while kind == "compare" and (folder / "hold-compare").exists():
+    time.sleep(0.01)
 text, status = board.run(script, stop_at=half_way if kind == "write" else None)
 save()
+if kind == "write" and (folder / "bad").exists():
+    (folder / "bad").unlink()
+    good, _, _rest = text.rpartition("Verify successful.")
+    text = f"{good}ERROR: Verify failed.\n\nScript processing completed.\n"
+    status = 1
 if kind in ("identify", "reset"):  # `tan probe identify` and `tan reset`
     time.sleep(float(os.environ.get("TAN_TEST_SESSION_S", "0")))
     text = text.replace("J-Link>SWDReadDP 0\n", "J-Link>SWDReadDP 0\nRead DP register 0 = 0x4C013477\n").replace(

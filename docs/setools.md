@@ -573,8 +573,21 @@ that. What this does to a running write is not measured.
 only end it yourself. The board may hold an incomplete program after that: keep it switched on and run
 the same command again. tan first waits until the probe is ready.
 
-**A signal before or after the write session** ends tan at once. tan then says what it knows: that it
-wrote nothing, that the write was good but not all checks were done, or that the board may hold an
+**A read-back after a write that is not proven good** (it failed, its end is not proven, or a check of it
+found other data) is treated like a write: when J-Link ends, the probe can reset the board, and the chip may
+hold an incomplete program. So the first Ctrl-C, SIGTERM and SIGHUP wait for J-Link, and the second Ctrl-C
+ends only tan. When J-Link does not end within the time limit (15 minutes), tan stops waiting and does not stop
+J-Link. The next tan command then says that a J-Link still reads the board, and starts none beside it. The
+script and the output of such a session are in `~/.local/state/tan/jlink-reads/` (Windows:
+`%LOCALAPPDATA%\tan\jlink-reads\`). tan deletes them when that J-Link has ended.
+
+**Every other session that only reads** ends with tan: at Ctrl-C, SIGTERM, SIGHUP and at its time limit,
+tan stops J-Link and every program that J-Link or its wrapper started on this PC, because a J-Link that is
+left behind would block the probe. tan says so. Do not let a wrapper start something there that other work
+needs, for example a shared ssh connection.
+
+**A signal before the write session, or after it when the write is good,** ends tan at once. tan then says
+what it knows: that it wrote nothing, that the write was good but not all checks were done, or that the board may hold an
 incomplete program, with the folder of the old data. The program on the board may stand still after
 that, so run the same command again. After such a SIGTERM or SIGHUP there is no JSON output, only the
 text on stderr; Ctrl-C gives both.

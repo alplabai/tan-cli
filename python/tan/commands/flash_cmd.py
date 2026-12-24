@@ -788,8 +788,6 @@ def _spawn(
     venv_bin: Path | None = None,
     workspace: str | None = None,
     executable: str | None = None,
-    extra_env: dict[str, str] | None = None,
-    no_stdin: bool = False,
 ) -> _Outcome:
     """One process. Captured in JSON
     mode (its output is never re-spawned), TEED to stderr in text mode -- streamed live
@@ -852,16 +850,11 @@ def _spawn(
     """
     from tan.commands import flash_captured_spawn
 
-    env = {**_child_env(venv_bin), **(extra_env or {})}
+    env = _child_env(venv_bin)
     common: dict[str, Any] = {"executable": executable, "env": env, "cwd": workspace}
     try:
         if capture:
-            proc = flash_captured_spawn.run(
-                list(argv), timeout, **common,
-                # tan-cli#1312: a read-only probe listing must never wait on,
-                # or be steered by, tan's own stdin.
-                stdin=subprocess.DEVNULL if no_stdin else None,
-            )
+            proc = flash_captured_spawn.run(list(argv), timeout, **common)
             return _Outcome(
                 success=proc.returncode == 0,
                 stdout=proc.stdout or "",
@@ -1452,58 +1445,6 @@ def _text(raw: Any) -> str:
     return str(raw)
 
 
-def _spawn_jlink(
-    argv,
-    script: str,
-    capture: bool,
-    timeout: float,
-    venv_bin: Path | None = None,
-    workspace: str | None = None,
-    executable: str | None = None,
-    extra_env: dict[str, str] | None = None,
-    no_stdin: bool = False,
-    script_prefix: str = "tan-flash-",
-) -> _Outcome:
-    """Materialise the Commander script to a temp file, append its path as the
-    final `-CommanderScript` argument, spawn, and remove the temp file.
-
-    `newline=""` on the write: `Path.write_text`/a text-mode handle translates
-    every `\\n` to `os.linesep`, so on Windows this file would silently become
-    CRLF (**I-27**). A J-Link Commander script is line-oriented and a stray `\\r`
-    lands inside the `loadbin <path>, <addr>` argument.
-
-    The temp file is removed in a `finally` even on a timeout or a spawn error --
-    it carries the flash addresses, and a leaked one in the system temp dir is
-    both a mess and a small information leak.
-    """
-    path = None  # stays None when a full disk or no temp folder stops `mkstemp`
-    try:
-        handle, path = tempfile.mkstemp(prefix=script_prefix, suffix=".jlink")
-        with os.fdopen(handle, "w", encoding="utf-8", newline="") as fh:
-            # tan-cli#1312: these probes are clones, and a SEGGER firmware
-            # update written to a clone is unrecoverable. `exec
-            # DisableAutoUpdateFW` opens no emulator, so it is safe as line 1
-            # of every script tan hands JLinkExe (listing, preflight, write).
-            fh.write(_DISABLE_FW_UPDATE + script)
-    except OSError as err:
-        if path is not None:
-            _unlink(path)
-        return _Outcome(
-            success=False,
-            stderr=f"could not write the J-Link Commander script: {err}",
-            captured=capture,
-            started=False,
-        )
-    try:
-        # `extra_env` only when given: every pre-#1312 call (and the test
-        # doubles that stand in for `_spawn`) keeps the exact old call shape.
-        extra: dict[str, Any] = {"extra_env": extra_env} if extra_env else {}
-        extra.update({"no_stdin": True} if no_stdin else {})
-        return _spawn([*argv, path], capture, timeout, venv_bin, workspace, executable, **extra)
-    finally:
-        _unlink(path)
-
-
 def _unlink(path: str) -> None:
     try:
         os.unlink(path)
@@ -1701,17 +1642,16 @@ def _execute(
             # refusal (tan-cli#1348 review).
             return _Outcome(
                 success=False, stderr=_NO_TRUSTED_JLINK, captured=capture, started=False)
-        extra_env = None
         if probe_guard is not None:
             refusal = _probe_guard_refusal(probe_guard, exe, None, workspace)
             if refusal is not None:
                 return _Outcome(success=False, stderr=refusal, captured=capture)
-            extra_env = probe_guard.env()
+        from tan.commands import flash_jlink
+
         extra = {"script_prefix": script_prefix} if script_prefix else {}
-        return jlink_notes.noted(probe_guard, plan.jlink_script, lambda marker: _spawn_jlink(
-            argv, plan.jlink_script, capture, timeout_s or _FLASH_TIMEOUT_S, None, workspace, exe,
-            extra_env={**(extra_env or {}), **marker}, **extra,
-        ), exe)
+        return flash_jlink.run(
+            argv, plan.jlink_script, timeout_s or _FLASH_TIMEOUT_S, exe, probe_guard, workspace,
+            **extra)
     # `spawned` is what the child's own `argv` will be -- the oracle's argv,
     # venv rewrite included. `resolved` is the same list with each PROGRAM
     # position replaced by its absolute location; only its program entries are
@@ -1891,8 +1831,7 @@ def _execute_message(outcome: _Outcome, method: str, entry_id: str) -> str:
     `outcome.captured` alone used to gate this: true only in JSON mode, so in
     text mode -- the default human invocation of the one command that writes
     hardware -- `_spawn`'s `timed out ... and was killed`/`could not spawn:
-    <err>`, `_spawn_pipeline`'s `_timed_out_stderr`, and `_spawn_jlink`'s
-    `could not write the J-Link Commander script: <err>` were all composed
+    <err>` and `_spawn_pipeline`'s `_timed_out_stderr` were all composed
     and then discarded, reported as a bare `flash command failed` even though
     every one of them populates `outcome.stderr` regardless of mode.
 
@@ -2447,7 +2386,7 @@ def _guard_verdict(
         return CODE_VERIFY_FAILED, drift, None
     if is_rust_absolute(program):
         # tan-cli#1336: the run's trusted J-Link, used verbatim -- no venv rewrite.
-        spawned, on_path_bin, resolved, unresolved = [program], None, [program], None
+        spawned, resolved, unresolved = [program], [program], None
     else:
         spawned = _programs_resolved_in_venv([program], venv_bin)
         on_path_bin = venv_bin if spawned != [program] else None
@@ -2459,13 +2398,12 @@ def _guard_verdict(
             "selected probe; refusing to write.",
             None,
         )
-    extra = {"extra_env": guard.env()} if guard.env() else {}
-    if guard.script_prefix:
-        extra["script_prefix"] = guard.script_prefix
-    outcome = _spawn_jlink(
-        [spawned[0], "-NoGui", "1", "-CommanderScript"], "ShowEmuList\nexit\n", True,
-        _PREFLIGHT_TIMEOUT_S, on_path_bin, workspace, resolved[0], no_stdin=True, **extra,
-    )
+    from tan.commands import flash_jlink
+
+    extra = {"script_prefix": guard.script_prefix} if guard.script_prefix else {}
+    outcome = flash_jlink.run(
+        [spawned[0], "-NoGui", "1", "-CommanderScript"], "ShowEmuList\nexit\n",
+        _PREFLIGHT_TIMEOUT_S, resolved[0], guard, workspace, listing=True, **extra)
     if guard.listings is not None:
         guard.listings.append(("ShowEmuList\nexit\n", outcome))
     if outcome.timed_out and guard.on_time_limit is not None:
@@ -4359,23 +4297,17 @@ def _flow_d_preflight(
         return f"{method}: {_NO_TRUSTED_JLINK} (needed for the DPIDR preflight)"
     # The child keeps its IDENTITY as argv[0] (what its own banner prints); the trusted
     # absolute path is pinned through `executable=` below.
-    spawned, on_path_bin = [os.path.basename(binary)], None
+    program = os.path.basename(binary)
     # tan-cli#567: and the program is then PINNED to an absolute location via
     # `executable=`, exactly as `_execute` does for the write itself -- this
     # probe is the step that decides WHICH BOARD is about to be written, so a
     # project-supplied `JLinkExe.exe` here would answer the identity question
     # with a value of its own choosing and then hand tan a green light. The
-    # child's own `argv[0]` is left as `spawned[0]` for the same reason as in
+    # child's own `argv[0]` is left as `program` for the same reason as in
     # `_execute`: it is what the tool prints in its own banner, which this
-    # function then READS. `unresolved` is not reachable via `_flash_entry`
-    # (the `binary is None` gate above already required PATH-or-venv
-    # availability through the same lookup) but is answered rather than
-    # asserted: an `assert` is stripped by `-O`, and the fallback must never be
-    # "spawn it bare anyway".
-    resolved = [binary]
+    # function then READS.
     # No `-ExitOnError`: a failed connect is the SIGNAL being read here, not an
     # error to abort the probe on.
-    extra_env = None
     if probe_guard is not None:
         # tan-cli#1312: the preflight is a JLinkExe spawn too -- verified first.
         guard_refusal = _probe_guard_refusal(
@@ -4383,10 +4315,11 @@ def _flow_d_preflight(
         )
         if guard_refusal is not None:
             return guard_refusal
-        extra_env = probe_guard.env()
-    outcome = jlink_notes.noted(probe_guard, script, lambda marker: _spawn_jlink(
-        [spawned[0], "-NoGui", "1", "-CommanderScript"], script, True, _PREFLIGHT_TIMEOUT_S,
-        on_path_bin, workspace, resolved[0], extra_env={**(extra_env or {}), **marker}), binary)
+    from tan.commands import flash_jlink
+
+    outcome = flash_jlink.run(
+        [program, "-NoGui", "1", "-CommanderScript"], script, _PREFLIGHT_TIMEOUT_S, binary,
+        probe_guard, workspace)
     if outcome_out is not None:
         outcome_out.append(outcome)
     # A wrapper can start J-Link more than once: every start must see the chip (tan-cli#1761).

@@ -20,6 +20,7 @@ from tan.commands import jlink_detached as jd
 from tan.commands import jlink_proc_tree as pt
 from tan.core import flash_backup as backup
 from tan.core.flash_plan import FlashPlan
+from tests.commands import jlink_double
 from tests.commands.test_flash_old_records import ON_C, _codes, _interrupted, _message, _rerun
 from tests.commands.test_flash_sector_guard import JLink, _flash, _records
 
@@ -202,7 +203,7 @@ def test_a_write_that_ran_twice_is_not_good(tmp_path, monkeypatch):
 
 def test_a_busy_probe_after_the_write_is_explained(tmp_path, monkeypatch):
     fake = JLink(monkeypatch)
-    real = flash_cmd._spawn_jlink
+    real = jlink_double.now()
 
     def spawn(argv, script, *a, **k):
         outcome = real(argv, script, *a, **k)
@@ -212,7 +213,7 @@ def test_a_busy_probe_after_the_write_is_explained(tmp_path, monkeypatch):
             "SEGGER J-Link Commander V9.99\nConnecting to J-Link via USB...FAILED: Cannot connect "
             f"to the probe/programmer.\n{WHOLE}"), "", 1)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    jlink_double.put(monkeypatch, spawn)
     out = _flash(tmp_path, monkeypatch)
     (issue,) = [i for i in out[2] if i.code == "flash.probe-busy"]
     assert "The J-Link of this flash may still be closing." in issue.message
@@ -225,8 +226,7 @@ BUSY = ("SEGGER J-Link Commander V9.99\nConnecting to J-Link via USB...FAILED: C
 
 def test_a_busy_probe_before_the_write_has_another_reason(tmp_path, monkeypatch):
     fake = JLink(monkeypatch)
-    monkeypatch.setattr(
-        flash_cmd, "_spawn_jlink", lambda *_a, **_k: flash_cmd._Outcome(False, BUSY, "", 1))
+    jlink_double.put(monkeypatch, lambda *_a, **_k: flash_cmd._Outcome(False, BUSY, "", 1))
     out = _flash(tmp_path, monkeypatch)
     (issue,) = [i for i in out[2] if i.code == "flash.probe-busy"]
     assert "another program uses the J-Link probe" in issue.message and fake.kinds == []
@@ -390,6 +390,16 @@ def test_a_program_that_lost_its_marker_still_counts(tmp_path, monkeypatch):
     assert looks.marked() == [41]
     del alive[41]
     assert looks.marked() is None and looks.judge(False, True, 0) is Runs.UNKNOWN
+
+
+@pytest.mark.parametrize("reads", [True, False])
+def test_the_code_of_a_crash_behind_a_script_proves_only_the_end_of_a_read(tmp_path, reads):
+    """So a crashed read-back is still repeated once, also after a write that failed."""
+    (tmp_path / "stdout.log").write_text("SEGGER J-Link Commander V10.16\nJ-Link>connect\n")
+    looks = jd._Looks(tmp_path, "run", reads)
+    assert looks.proves_the_end(139) is reads
+    for code in (255, 137, None):  # a broken connection, SIGKILL, and nobody saw it
+        assert not looks.proves_the_end(code)
 
 
 @pytest.mark.skipif(not pt.SEES_ALL, reason="needs /proc")
