@@ -2,6 +2,9 @@
 """What tan says when another command or an earlier J-Link uses the probe (tan-cli#1731)."""
 from __future__ import annotations
 
+import hashlib
+import os
+import re
 from collections.abc import Sequence
 
 from tan.core.flash_backup import Holder
@@ -63,12 +66,67 @@ def write_runs(
             f"Run the same command again when it has ended. Its folder is {folder}.{_probe_of(serial)}")
 
 
-def write_unknown(folder: str, serial: str | None = None) -> str:
+def ended_id(name: str) -> str:
+    """The ID of one session for `--jlink-ended`. `name`: of its folder, or its run ID."""
+    return hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+
+
+def ended_command(
+    names: tuple[str | None, str | None], sessions: Sequence[str], jlink: str | None = None,
+) -> str:
+    """`names`: the serial number and the USB path of the probe of this command. `jlink`: its J-Link
+    program, when tan does not take that one by itself."""
+    options = [
+        *([f"--jlink {_quoted(jlink)}"] if jlink else []),
+        *([f"--probe-serial {names[0]}"] if names[0] else []),
+        *([f"--probe-usb-path {names[1]}"] if names[1] else []),
+        *(f"--jlink-ended {ended_id(name)}" for name in sessions)]
+    return f"`tan probe identify {' '.join(options)}`"
+
+
+def _quoted(path: str) -> str:
+    """In double quotes. On Windows PowerShell still replaces `$name` and cmd `%name%` in it: no quoting
+    suits both."""
+    return f'"{path}"' if os.name == "nt" else '"' + re.sub(r'([\\"$`])', r"\\\1", path) + '"'
+
+
+def write_unknown(folder: str, command: str, serial: str | None = None) -> str:
     """tan was killed during a write, and nothing on this PC shows whether its J-Link has ended."""
     return (f"An earlier `tan flash` did not end properly, and tan cannot see whether its J-Link still "
-            f"writes, so {STARTED_NOTHING}. Keep the board switched on, and run that `tan flash` "
-            f"again: it asks whether J-Link has ended. The folder of that write is {folder}."
-            f"{_probe_of(serial)}")
+            f"writes, so {STARTED_NOTHING}. Keep the board switched on, check that no J-Link runs on this PC "
+            "and on the PC with the probe, then run "
+            f"{command} and after it the same command again. "
+            f"The folder of that write is {folder}.{_probe_of(serial)}")
+
+
+def write_perhaps_runs(folder: str, serial: str | None = None) -> str:
+    """As before, but a J-Link runs on this PC."""
+    return (f"An earlier `tan flash` did not end properly, and a J-Link runs on this PC that can be the one "
+            f"of it, so {STARTED_NOTHING}. Do not end it, because it may be writing: keep the board switched "
+            "on and run the same command again when it has ended. The folder of that write is "
+            f"{folder}.{_probe_of(serial)}")
+
+
+def if_another(command: str, read: bool) -> str:
+    """After `some_jlink_runs`. `read`: all these sessions only read; nobody may guess about a write."""
+    return (f" If you know that it is another one, run {command} and then the same "
+            "command again.") if read else ""
+
+
+def cleared(wanted: str, kind: str, folder: str) -> str:
+    what = ("the interrupted flash in" if kind == "write" else "the session of")
+    kept = (" That flash stays open: the next `tan flash` still compares the board with the saved data."
+            if kind == "write" else "")
+    return f"tan notes that the J-Link of {what} {folder} has ended, as you say (ID {wanted}).{kept}"
+
+
+def not_found(wanted: str) -> str:
+    return f"No session with the ID {wanted} waits for `--jlink-ended`, so tan changed nothing for it."
+
+
+def not_cleared(why: str) -> str:
+    return (f"tan cannot note that this J-Link has ended ({why}), so {STARTED_NOTHING}. Correct that and run "
+            "the same command again.")
 
 
 def damaged(records: Sequence[tuple[str, str]]) -> str:
@@ -87,8 +145,12 @@ def no_lock(why: str) -> str:
 
 #: Why doctor does not start J-Link, for `version_skipped`.
 EARLIER_RUNS = "the J-Link of an earlier `tan flash` still runs"
-EARLIER_UNKNOWN = ("an earlier `tan flash` did not end properly and tan cannot see whether its J-Link "
-                   "still writes")
+
+
+def earlier_unknown(command: str) -> str:
+    """`command`: `ended_command`."""
+    return ("an earlier `tan flash` did not end properly and tan cannot see whether its J-Link still writes "
+            f"(when you have checked that it has ended, run {command})")
 
 
 def works_now(holder: Holder) -> str:
@@ -96,6 +158,5 @@ def works_now(holder: Holder) -> str:
 
 
 def version_skipped(why: str) -> str:
-    end = (" Run that `tan flash` again: it asks whether J-Link has ended." if why == EARLIER_UNKNOWN
-           else " Run `tan doctor` again when it has ended.")
-    return f"The J-Link version was not read, because {why}, and tan starts no J-Link beside a write.{end}"
+    return (f"The J-Link version was not read, because {why}, and tan starts no J-Link beside a write. Run "
+            "`tan doctor` again when it has ended.")
