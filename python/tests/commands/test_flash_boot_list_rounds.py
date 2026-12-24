@@ -12,13 +12,13 @@ from tan.commands import flash_cmd
 from tests.commands.fake_board import SECTOR, parse
 from tests.commands.flow_d_transcripts import DONE, NOT_HALTED, STOPPED_AT_HALT
 from tests.commands.test_flash_boot_list import (
-    CRC, FULL, INSIDE, LIST_AGAIN, LOADER, LONG, M55_HE, M55_HP, NEW_HP, NOW, NOW_2, ROW, THEN_2,
-    ZERO, _block, _board, _change, _decision, _kinds, _retries, _run, _spawns,
+    CRC, FULL, INSIDE, LIST_AGAIN, LOADER, LONG, M55_HE, M55_HP, NEW_HP, NOW, NOW_2,
+    ROW, THEN_2, ZERO, _block, _board, _change, _decision, _kinds, _retries, _run, _spawns,
 )
 from tests.commands.test_flash_boot_list_unnamed import BIG_HP
 from tests.commands.test_flash_read_session import CRASHED
 from tests.commands.test_flash_sector_guard import JLink, _codes, _jlink, _message, _records
-from tests.core.atoc_bytes import DEVICE, HP, Prog
+from tests.core.atoc_bytes import DEVICE, HE, HP, Prog
 
 BESIDE = HP + 0x3000  # in the sector of the new program, which the write keeps
 TWO_ROUNDS = ["read", "write", *FULL]
@@ -67,8 +67,7 @@ def test_a_list_that_changes_before_the_write_is_decided_again(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("bad, kinds", [
-    ((), TWO_ROUNDS), ((0,), ["read", "list", "read", "write", *FULL]),
-    ((0, 3), ["read", "list", "read", "write", *FULL])])
+    ((), TWO_ROUNDS), ((0,), ["read", "list", "read", "write", *FULL])])
 def test_the_second_round_has_no_session_for_the_list(tmp_path, monkeypatch, bad, kinds):
     """`bad`: the reads with a wrong word in the list. Only the last one counts."""
     fake = JLink(
@@ -76,11 +75,22 @@ def test_the_second_round_has_no_session_for_the_list(tmp_path, monkeypatch, bad
     out = _run(tmp_path, monkeypatch, THEN_2)
     assert out[0] == 0 and _kinds(fake) == kinds and _retries(out) == (LIST_AGAIN if bad else [])
     assert fake.board.read(BESIDE, 3) == b"log"
-    if 3 in bad:
-        _is_unknown(out)
-        assert "the checksum of the list is wrong" in _block(out)["reason"]
-    else:
-        assert (_block(out)["state"], _decision(out)["verdict"]) == ("ok", "nothing-lost")
+    assert (_block(out)["state"], _decision(out)["verdict"]) == ("ok", "nothing-lost")
+
+
+@pytest.mark.parametrize("bad, stops", [((0, 3), False), ((1,), True)])
+def test_a_wrong_word_in_the_second_round(tmp_path, monkeypatch, bad, stops):
+    """Two different reads in the first round show that such reads happen, so this one is not
+    compared. Without that, the write session finds other bytes, and there is no third round."""
+    fake = JLink(
+        monkeypatch, board=_board(*NOW_2), before=_log_once(), after=_change(CRC, ZERO, *bad))
+    out = _run(tmp_path, monkeypatch, THEN_2)
+    _is_unknown(out)
+    assert "the checksum of the list is wrong" in _block(out)["reason"]
+    assert out[0] == stops and ("flash.old-data-changed" in _codes(out)) == stops
+    assert _kinds(fake) == (
+        TWO_ROUNDS[:2] * 2 if stops else ["read", "list", "read", "write", *FULL])
+    assert ("A wrong read by J-Link can also cause this." in _message(out)) == stops
 
 
 def test_a_list_that_is_damaged_before_the_write_is_no_longer_good(tmp_path, monkeypatch):
@@ -90,15 +100,26 @@ def test_a_list_that_is_damaged_before_the_write_is_no_longer_good(tmp_path, mon
     _is_unknown(out)
 
 
-@pytest.mark.parametrize("now", [LONG, (DEVICE, OTHER, M55_HP)])
-def test_a_long_list_is_not_known_in_the_second_round(tmp_path, monkeypatch, now):
-    """The halt check reads only its end again, so also the same list (the first case) is not proven
-    to be the same. The second case has another program."""
+@pytest.mark.parametrize("now, lost", [
+    (LONG, []), ((DEVICE, OTHER, M55_HP), ["other"]), ((DEVICE, M55_HP), [])])
+def test_a_long_list_is_read_again_in_the_second_round(tmp_path, monkeypatch, now, lost):
+    """The halt check reads all of it, without a session more: the same list, one with another
+    program, and one that is short now."""
     new = _board(*now)
     changed = [(at, bytes(data)) for at, data in new.sectors.items() if at >= HP + SECTOR]
     fake = JLink(monkeypatch, board=_board(*LONG), before=_log_once(*changed))
     out = _run(tmp_path, monkeypatch, (DEVICE, INSIDE, NEW_HP))
     assert out[0] == 0 and _kinds(fake) == ["read", "list", "read", "write", *FULL]
+    assert _block(out)["state"] == "ok" and _decision(out)["lost"] == lost
+    assert [e["name"] for e in _block(out)["entries"]] == [p.name.decode() for p in now]
+
+
+def test_a_list_that_gets_long_is_not_known_in_the_second_round(tmp_path, monkeypatch):
+    """Its start was not read in the first round, and the second one starts no session for it."""
+    changed = [(at, bytes(data)) for at, data in _board(*LONG).sectors.items() if at >= HP + SECTOR]
+    fake = JLink(monkeypatch, board=_board(*NOW_2), before=_log_once(*changed))
+    out = _run(tmp_path, monkeypatch, THEN_2)
+    assert out[0] == 0 and _kinds(fake) == TWO_ROUNDS
     _is_unknown(out)
     assert "did not read all of it again right before the write" in _block(out)["reason"]
 
@@ -139,10 +160,10 @@ def test_a_program_that_writes_beside_the_new_one_during_the_extra_session(tmp_p
 
 @pytest.mark.parametrize("now, then", [(NOW_2, THEN_2), (LONG, (DEVICE, INSIDE, NEW_HP))])
 @pytest.mark.parametrize("changes", [False, True])
-def test_a_list_that_changes_during_the_extra_session_is_not_known(
+def test_a_list_that_changes_during_the_extra_session_is_decided_again(
         tmp_path, monkeypatch, now, then, changes):
-    """A fourth program is added after the list was judged. The halt check after that reads a part of
-    the list for the write, so the write session finds nothing wrong."""
+    """A fourth program is added after the list was judged. The halt check after that reads only a
+    part of the list, but the write session compares all of it."""
     four = _board(*now, Prog(b"fourth", 0x63, b"one more " * 20, load=0x98000000))
 
     def before(n, _script, board):
@@ -153,12 +174,28 @@ def test_a_list_that_changes_during_the_extra_session_is_not_known(
     fake = JLink(monkeypatch, board=_board(*now), before=before,
                  after=_change(CRC, ZERO, 0) if now is NOW_2 else None)
     out = _run(tmp_path, monkeypatch, then)
-    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
+    assert out[0] == 0
+    assert _kinds(fake) == ["read", "list", *(["read", "write"] if changes else []), *FULL]
     if changes:
-        _is_unknown(out)
-        assert _block(out)["reason"] == "it changed after tan had read it"
+        assert _decision(out)["lost"] == ["fourth"] and len(_block(out)["entries"]) == 4
     else:
         assert _decision(out)["verdict"] == "nothing-lost" and len(_block(out)["entries"]) == 3
+
+
+def test_a_change_only_in_the_part_that_was_read_again_is_not_known(tmp_path, monkeypatch):
+    """The write session compares that part with the new bytes, so it finds nothing wrong, but tan
+    did not decide about them."""
+    def before(n, _script, board):
+        if n == 2:
+            board.poke(CRC, ZERO)
+
+    fake = JLink(monkeypatch, board=_board(*LONG), before=before)
+    out = _run(tmp_path, monkeypatch, (DEVICE, Prog(b"m55_he", 0x43, address=HE), NEW_HP))
+    assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
+    _is_unknown(out)
+    assert _block(out)["reason"] == "it changed after tan had read it"
+    saved = (_records()[0].path / f"atoc-{ROW[1]:08X}.bin").read_bytes()
+    assert saved[CRC - ROW[1]:][:4] == ZERO  # the record has the last read too
 
 
 def _no_halt(text, version="V10.16"):

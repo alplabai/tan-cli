@@ -82,6 +82,17 @@ def decode(sectors: Mapping[int, bytes], region: AtocRegion) -> AtocTable:
     return judge(parse_atoc(data, base, region), data, base)
 
 
+def of_the_list(
+    table: AtocTable, sectors: Mapping[int, bytes], region: AtocRegion,
+) -> dict[int, bytes]:
+    """The sectors that the list was decoded from, without any below its package and its row: there
+    was no need to read those for this list."""
+    low = region.atoc_start
+    if table.state == OK and table.package_start is not None:
+        low = min(low, table.package_start)
+    return {at: data for at, data in sectors.items() if table.state != OK or at + SECTOR_BYTES > low}
+
+
 def two_reads(
     first: Mapping[int, bytes], second: AtocTable, again: Mapping[int, bytes],
 ) -> AtocTable:

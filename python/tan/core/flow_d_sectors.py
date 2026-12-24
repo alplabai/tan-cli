@@ -232,8 +232,8 @@ def judge_prechecks(script: str, transcript: str) -> PreChecks:
 
 def new_data_checks(script: str, checks: PreChecks) -> NewChecks:
     """Match each `verifybin` after the write with its own answer after the last `loadbin`:
-    `loadbin` can print `Verify successful.` itself, and J-Link V9.74 can go on after a failed
-    check and exit with 0."""
+    `loadbin` can print `Verify successful.` itself. V10.16 and V9.74 stop at a failed `verifybin`
+    (measured), but the exit code alone is no proof."""
     _before, wanted = _wanted(script)
     loads = list(_LOAD.finditer(checks.rest))
     answers: dict[Any, bool] = {}

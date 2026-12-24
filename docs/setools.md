@@ -181,9 +181,14 @@ g
 exit
 ```
 
-- **Old data:** one `verifybin <old data>` line for each sector that an image covers only partly;
-  see "The data beside the images" below.
+- **Old data:** one `verifybin <old data>` line for each sector that an image covers only partly,
+  then one for each other sector of the boot list that tan has read; see "The data beside the images"
+  below. J-Link stops at the first one that differs, before any `loadbin` (measured with V10.16 and
+  V9.74). A dry run cannot know the lines for the boot list, so its `jlinkScript` does not have them.
 - **More applications:** one `loadbin` and one `verifybin` line each; the ATOC is always last.
+  Applications whose sectors hold nothing that the boot list on the board uses are written first, so
+  that a power cut there leaves everything that the board starts as it was. The others follow in the
+  order of the plan. When that list is not good, all of them keep that order, which a dry run shows.
   Without `slot0_load_address` the application is inside the ATOC, and only the ATOC is written.
 - **Proof of the halt:** the `mem32` line reads DHCSR. `C_DEBUGEN` (bit 0), `C_HALT` (bit 1) and
   `S_HALT` (bit 17) must be set, for example `00130003`. `0xFFFFFFFF` is no answer and no proof.
@@ -271,14 +276,20 @@ One write has these steps:
 
 1. **Read:** the session of the halt check also reads every partly covered sector. A sector that
    cannot be read completely stops the run: `flash.sector-read-failed`.
-2. **Save:** tan saves these sectors on the PC before the write.
-3. **Check:** the write session first compares them with the board (`verifybin`). This is a new
+2. **Save:** tan saves these sectors on the PC before the write, and the sectors of the boot list that
+   it has read.
+3. **Check:** the write session first compares all of them with the board (`verifybin`). This is a new
    J-Link process, because after a `savebin` J-Link would only check its own copy. If the data has
    changed, nothing is written; tan reads it again and tries once more
    (`jlink.oldDataRetry`). The second time the run stops: `flash.old-data-changed`. Only J-Link says
    then that nothing was written, so the copy of the old data stays open. The run also stops
    when the second read finds 0xFF where data was: J-Link may have started a write that its output
-   does not show. If the check fails for another reason, the message has J-Link's own words.
+   does not show. For the boot list this counts only when the new list is not good. For the same
+   reason it stops when a sector that was read again holds the new image now and did not before. When
+   you flash the same program again, a wrong first read can cause this too. tan reads only the partly
+   covered sectors and the boot list again, so it cannot see such a write in a sector that an image
+   covers completely and that is not part of the list. It also stops when the list cannot
+   be read again and nothing else had changed. If the check fails for another reason, the message has J-Link's own words.
 4. **Write:** whole sectors, which are the old data with the image on top. J-Link must confirm
    every file with `Verify successful.` in the answer to that check, also when it exits with 0
    (`haltBeforeWrite.newDataChecks`). A `Verify failed` after the write started is always a failure.
@@ -304,9 +315,15 @@ the PC can change which one it is. If a part of
 the path is a link or a junction, tan uses and names the real folder; a link that the environment
 variable itself names stays as it is.
 
-- **tan saves only the sectors that the images cover partly.** Data in a sector that the new images cover
-  completely is replaced, and tan keeps no copy of it. That can be the old program, or an old boot list
-  (ATOC). To be able to go back to them, make your own copy first, for example with `tan probe dump`.
+- **tan saves only the sectors that the images cover partly, and the old boot list.** Other data in a
+  sector that the new images cover completely is replaced, and tan keeps no copy of it. That can be the
+  old program. To be able to go back to it, make your own copy first, for example with
+  `tan probe dump`.
+- **The old boot list** is in `atoc-<ADDRESS>.bin`, one file for each sector, exactly as the board had
+  it. `bootList` in `manifest.json` has the addresses and checksums, and `jlink.backup.bootList` the
+  addresses. tan only stores it: it does not offer it and never writes it back. Only the
+  sectors that the write session compares are there, so there is none when tan could not read the
+  list. Folders of older versions never have one.
 - **An `open` folder from an earlier run** does not stop the next flash. The warning
   `flash.backup-open` says that data on the board may already be erased, and names every such folder
   that has more than 0xFF in it, the newest first. `jlink.openBackups` lists all of them. A folder
@@ -1078,11 +1095,11 @@ lose a program (`tan/core/atoc_decision.py`).
   Only J-Link V10.16 is known to stop there after a failed halt, so with any other version tan
   writes nothing. When the data read again is part of the list and is not the same as before, the
   list is `unreadable`, and tan asks.
-- **No extra session in the second round.** When the old data had changed all the same, tan reads it
-  again (`jlink.oldDataRetry`), and the sectors of the list with it. Only this read counts, and
-  nothing of the first result stays. So tan asks when the list is not good there, when its package
-  starts below the `atoc` row, or when tan would have to read more to know that memory that no
-  entry names is blank.
+- **No extra session in the second round.** When the old data or the list had changed all the same,
+  tan reads both again (`jlink.oldDataRetry`), with all sectors of the list from the first round. Only
+  this read counts, and nothing of the first result stays. So tan asks when the list is not good
+  there, when its package starts below these sectors, or when tan would have to read more to know that
+  memory that no entry names is blank.
 
 **A read of the list that fails does not stop the flash.** When it fails in the halt check, or the
 core leaves the halt during it, the halt check runs once more without the list, and only that one
@@ -1101,9 +1118,22 @@ each before anything is written:
 More sessions mean more chances for the last four. The core also stays halted a little longer, so a
 watchdog of the program on the board can reset it in that time.
 
-**The list is not compared again right before the write.** Between the read and the write, tan checks
-again only the data beside the images. A list that another program changes in between is not noticed
-when it does not lie there.
+**The write session compares the list again before it writes** (tan-cli#1712), as it does with the data
+beside the images; "The data beside the images" above says what follows when it differs. This needs no
+more J-Link sessions.
+
+- **All sectors that tan read are compared,** also those of a package that starts below the `atoc`
+  row. For a sector that was read more than one time, the last read counts.
+- **It does not matter what the bytes mean.** A damaged or blank list is compared too: when the board
+  has other bytes, tan decided about something else. So one wrong read that tan does not notice costs
+  a second round, and when it happens in both rounds the flash stops with `flash.old-data-changed`.
+- **Two reads with different bytes are not compared,** when the second one gave no good list either.
+  Nobody knows then what the board has, and the check could stop the flash of a board that did not
+  change. tan asks in that case. Sectors that the write also keeps data from are compared as always. If
+  there is a second round, its only read of the list is compared only when the list is good.
+- **Without bytes there is nothing to compare:** the metadata does not say where the list is, or J-Link
+  did not read all of it. Then the flash goes on without this check, and only the data beside the
+  images is compared.
 
 `entries[].bootList` has the fields of `data.bootList` of `tan probe boot-list`, and `decision`:
 `verdict` (`nothing-lost` or `ask`), `because` (`lost`, `not-readable`, `not-judged` or `null`),

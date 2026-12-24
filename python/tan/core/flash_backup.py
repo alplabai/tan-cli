@@ -2,10 +2,10 @@
 """The store for the old bytes of partly covered flash sectors, and the lock per probe
 (tan-cli#1712). Used by `tan.commands.flash_sector_guard`.
 
-One folder per write, `<UTC time>-<entry>-<random>/`, holds `<ADDRESS>.bin` per edge sector and
-`manifest.json`. It is written under a hidden temporary name, flushed to disk and renamed, so a
-crash leaves no record or a complete `open` one. Hidden names (`.tmp-*`, `.del-*`, `.locks`) are
-never records.
+One folder per write, `<UTC time>-<entry>-<random>/`, holds `<ADDRESS>.bin` per edge sector,
+`atoc-<ADDRESS>.bin` per sector of the old boot list, and `manifest.json`. It is written under a
+hidden temporary name, flushed to disk and renamed, so a crash leaves no record or a complete `open`
+one. Hidden names (`.tmp-*`, `.del-*`, `.locks`) are never records.
 
 The order of one write, for the caller:
 
@@ -95,7 +95,11 @@ class Record:
     `changed`: `(address, data)` of the other data that a failed write left beside the images.
     `session`: the folder of the J-Link session that writes (`tan.commands.jlink_detached`), until
     that J-Link has provably ended. `write_ended`: it has. The mark can stay for the sessions after it,
-    which only read (`tan.commands.jlink_notes`)."""
+    which only read (`tan.commands.jlink_notes`).
+    `boot_list`: `(address, SHA-256)` of each saved sector of the boot list, as the board had it
+    before the write (`atoc-<ADDRESS>.bin`). Not a part of `sectors`: nothing offers or writes it
+    back, and its files are not checked here, so a missing one does not damage the record. A tan
+    before this field ignores it."""
 
     path: Path
     entry: str
@@ -112,6 +116,7 @@ class Record:
     changed: tuple[tuple[int, bytes], ...] = ()
     session: str | None = None
     write_ended: bool = False
+    boot_list: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -183,12 +188,14 @@ def save_record(
     wrapper: bool | None = None,
     jlink_may_run: bool = True,
     now: datetime | None = None,
+    boot_list: Mapping[int, bytes] | None = None,
 ) -> Record:
     """Save the `old` edge sectors (by base address) of a write as an `open` record, with the mark
-    "J-Link may still run" when `jlink_may_run`. They are what is written around the images, so they have the data of an
-    earlier record that this write puts back. When this returns, the record is on disk."""
-    sectors = _planned_sectors(images, old)
-    prepare_store(store, len(sectors) * SECTOR_BYTES)
+    "J-Link may still run" when `jlink_may_run`. They are what is written around the images, so they
+    have the data of an earlier record that this write puts back. `boot_list`: the sectors of the
+    boot list, exactly as the board has them. When this returns, the record is on disk."""
+    sectors, listed = _planned_sectors(images, old), sorted((boot_list or {}).items())
+    prepare_store(store, (len(sectors) + len(listed)) * SECTOR_BYTES)
     record = Record(
         path=store,
         entry=entry,
@@ -201,12 +208,15 @@ def save_record(
         images=tuple(region for region, _ in images),
         sectors=sectors,
         wrapper=wrapper,
+        boot_list=tuple((address, _sha256(data)) for address, data in listed),
     )
     tmp = store / f"{_TMP}{uuid.uuid4().hex}"
     try:
         os.mkdir(tmp, 0o700)
         for sector in record.sectors:
             _write_file(tmp / _sector_file(sector.address), sector.old)
+        for address, data in listed:
+            _write_file(tmp / list_file(address), data)
         _write_file(tmp / MANIFEST, _manifest_bytes(record))
         _sync_dir(tmp)
         return _name_record(store, replace(record, path=tmp))
@@ -452,6 +462,9 @@ def _parse(path: Path, raw: Any) -> Record:
             for c in _typed(raw, "changed", list)),
         session=_typed(raw, "session", str) if "session" in raw else None,
         write_ended=_typed(raw, "writeEnded", bool) if "writeEnded" in raw else False,
+        boot_list=tuple(
+            (_address(s), _digest(s, "sha256")) for s in _typed(raw, "bootList", list))
+        if "bootList" in raw else (),
     )
 
 
@@ -527,6 +540,8 @@ def _manifest_bytes(record: Record) -> bytes:
             {"address": hex_addr(a), "data": data.hex()} for a, data in record.changed],
         **({"session": record.session} if record.session is not None else {}),
         **({"writeEnded": True} if record.write_ended else {}),
+        **({"bootList": [{"address": hex_addr(a), "sha256": h} for a, h in record.boot_list]}
+           if record.boot_list else {}),
     }
     manifest[_CHECKSUM] = _manifest_sha256(manifest)
     return (json.dumps(manifest, indent=2) + "\n").encode("ascii")
@@ -667,6 +682,11 @@ def _sha256(data: bytes) -> str:
 
 def _sector_file(address: int) -> str:
     return f"{address:08X}.bin"
+
+
+def list_file(address: int) -> str:
+    """Of one sector of the boot list, here and in the folder of the run."""
+    return f"atoc-{address:08X}.bin"
 
 
 def _safe_name(entry: str) -> str:
