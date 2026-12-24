@@ -15,9 +15,9 @@ from typer.testing import CliRunner
 from tan.cli import app
 from tan.commands import jlink_detached as jd
 from tan.commands import jlink_ended, jlink_lease, jlink_notes, jlink_running
+from tan.commands.jlink_runner import find_jlink
 from tan.core import flash_backup as backup
 from tan.core import jlink_lease_messages as messages
-from tan.core.jlink_binary import JlinkBinary
 from tests.commands.detached_jlink import WAIT_S, until
 from tests.commands.test_flash_detached import COUNT, Flash
 from tests.commands.test_flash_sector_guard import _store
@@ -70,24 +70,34 @@ def _program(path):
 
 
 @pytest.mark.parametrize("which", ["write", "session"])
-@pytest.mark.parametrize("usual", [False, True])
-def test_the_command_has_the_same_j_link(tmp_path, monkeypatch, started, usual, which):  # noqa: F811
-    """A wrapper of `--jlink` must not be left out. The one that tan takes by itself is not named."""
-    wrapper = _program(tmp_path / "my tools" / "farm-jlink")
-    monkeypatch.setenv("TAN_JLINK", wrapper if usual else _program(tmp_path / "other" / "JLinkExe"))
+@pytest.mark.parametrize("how", ["search", "option", "TAN_JLINK", "venv"])
+def test_the_command_has_the_same_j_link(tmp_path, monkeypatch, started, how, which):  # noqa: F811
+    """It is copied into another terminal. Only a program that tan finds there by itself is not named."""
+    name = "JLinkExe.cmd" if os.name == "nt" else "JLinkExe"
+    program = _program(tmp_path / "my tools" / name)
+    monkeypatch.delenv("TAN_JLINK", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / ("other" if how == "option" else "my tools")))
+    if how == "option":
+        _program(tmp_path / "other" / name)
+    elif how == "TAN_JLINK":
+        monkeypatch.setenv("TAN_JLINK", program)
+    elif how == "venv":  # as in `.venv/bin`
+        (tmp_path / "pyvenv.cfg").write_text("", encoding="utf-8")
     if which == "write":
         _record(tmp_path, monkeypatch, jd.Runs.UNKNOWN)
     else:
         _sees(monkeypatch, jlink_notes.Runs.SOME)
         _note()
     runner = _runner(tmp_path)
-    runner.binary = JlinkBinary(wrapper, "test")
+    named = {"option": program, "venv": find_jlink(None, None).path}.get(how)  # the same spelling as in PATH
+    runner.binary = find_jlink(named, None)
+    path = runner.binary.path
     said = runner.run(READ).message()
     (command,) = re.findall(r"`(tan probe identify [^`]*)`", said)
-    assert started == [] and (f'--jlink "{wrapper}" ' in command) is not usual
-    assert ("--jlink " in command) is not usual
-    if os.name != "nt" and not usual:
-        assert shlex.split(command)[3:5] == ["--jlink", wrapper]
+    assert started == [] and os.path.samefile(path, program)
+    assert (f'--jlink "{path}" ' in command) is ("--jlink " in command) is (how != "search")
+    if os.name != "nt" and how != "search":
+        assert shlex.split(command)[3:5] == ["--jlink", path]
 
 
 @posix

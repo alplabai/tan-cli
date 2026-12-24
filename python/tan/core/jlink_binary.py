@@ -183,12 +183,14 @@ def _inside(path: str, root: str) -> bool:
         return False
 
 
+def is_venv_bin(folder: str) -> bool:
+    return os.path.isfile(os.path.join(os.path.dirname(os.path.realpath(folder)), "pyvenv.cfg"))
+
+
 def _is_project_venv_bin(entry: str, project_dir: str) -> bool:
     """A PATH entry that is a virtualenv `bin`/`Scripts` directory (its parent holds
     `pyvenv.cfg`) living INSIDE the project directory."""
-    return _inside(entry, project_dir) and os.path.isfile(
-        os.path.join(os.path.dirname(os.path.realpath(entry)), "pyvenv.cfg")
-    )
+    return _inside(entry, project_dir) and is_venv_bin(entry)
 
 
 def _path_without_project(env: Mapping[str, str], project_dir: str | None) -> dict[str, str]:

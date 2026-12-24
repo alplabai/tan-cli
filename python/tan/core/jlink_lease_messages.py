@@ -85,7 +85,8 @@ def ended_command(
 
 
 def _quoted(path: str) -> str:
-    """In double quotes, which every shell knows. A Windows path has nothing to escape."""
+    """In double quotes. On Windows PowerShell still replaces `$name` and cmd `%name%` in it: no quoting
+    suits both."""
     return f'"{path}"' if os.name == "nt" else '"' + re.sub(r'([\\"$`])', r"\\\1", path) + '"'
 
 

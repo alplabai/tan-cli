@@ -35,6 +35,7 @@ from tan.commands.jlink_detached import is_jlink_itself
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
 from tan.core import jlink_lease_messages as lease_messages
+from tan.core.jlink_binary import ENV_OVERRIDE, is_venv_bin
 from tan.core.jlink_crash import crashed
 from tan.core.jlink_ending import ended_cleanly, session_end
 from tan.core.jlink_probe import canon_serial
@@ -288,9 +289,16 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
 
 def way_out(names: Names, sessions: list[str], jlink_exe: str | None) -> str:
     """`ended_command`, which must use the same J-Link program, for example a wrapper of `--jlink`."""
+    return lease_messages.ended_command(names, sessions, None if _found_again(jlink_exe) else jlink_exe)
+
+
+def _found_again(jlink_exe: str | None) -> bool:
+    """tan finds this program by its own search, also in another terminal: `TAN_JLINK` can be missing
+    there, and a virtualenv of the project is skipped."""
+    if not jlink_exe or os.environ.get(ENV_OVERRIDE) or is_venv_bin(os.path.dirname(jlink_exe)):
+        return False
     usual = jlink_runner.find_jlink(None, None)
-    return lease_messages.ended_command(
-        names, sessions, None if usual is not None and usual.path == jlink_exe else jlink_exe)
+    return usual is not None and usual.path == jlink_exe
 
 
 def of_id(wanted: str) -> Note | None:
