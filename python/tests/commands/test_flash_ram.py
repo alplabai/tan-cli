@@ -1502,7 +1502,8 @@ def test_a_failed_load_reports_the_jlink_lines_with_counts_then_the_stderr_tail(
     assert "loaded" not in entry["ram"] and "started" not in entry["ram"]
     warn = issues[1]
     assert warn.severity == "warning" and warn.message.endswith(
-        "The board was reset, so Linux restarted too. The board needs no power cycle. Run the "
+        "The board was reset, so Linux, if it was running, restarted too. "
+        "The board needs no power cycle. Run the "
         "command again if this run failed.")
     assert "reset pin x5, connect under reset x6 (session: load)" in warn.message
     assert warn.message in lines

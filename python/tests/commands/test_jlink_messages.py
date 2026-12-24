@@ -355,7 +355,8 @@ def test_a_recorded_failed_connect_runs_once(bench, command, version):
     [note] = [i for i in issues if i.code == "probe.connect-under-reset"]
     assert "resets the board" in note.message and error(issues).message == (
         "J-Link reset the board while it connected, and could not connect to the core. The board "
-        "was reset, so Linux restarted too. The board needs no power cycle. Run the "
+        "was reset, so Linux, if it was running, restarted too. "
+        "The board needs no power cycle. Run the "
         "command again. If the result is the same, check the selected core.")
 
 

@@ -232,7 +232,8 @@ def test_a_reset_during_the_halt_ends_the_run(tmp_path, monkeypatch, halt):
     jl, rc, entry, issues, _d = _go(tmp_path, monkeypatch, halt=[(PROBE + answer, 0)])
     assert rc == 1 and entry["message"] == (
         "ram_run[m55_he]: nothing was loaded, because J-Link reset the board while it connected to "
-        "halt the core. The board was reset, so Linux restarted too. The board needs no power "
+        "halt the core. The board was reset, so Linux, if it was running, restarted too. "
+        "The board needs no power "
         "cycle. Run the command again.")
     assert _kinds(jl) == [*BEFORE, "halt", "release"]
     assert "flash.ram-reset-fallback" in _codes(issues)

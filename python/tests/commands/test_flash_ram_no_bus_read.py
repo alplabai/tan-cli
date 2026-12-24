@@ -199,7 +199,8 @@ def test_a_failed_attach_tells_the_reset_and_no_wrong_advice(tmp_path, monkeypat
     assert rc == 1 and _kinds(jl) == BEFORE and "flash.ram-core-unconfirmed" in _codes(issues)
     assert message.startswith(
         "ram_run[m55_he]: J-Link reset the board while it connected, and could not connect to the "
-        "core. The board was reset, so Linux restarted too. The board needs no power cycle. Run "
+        "core. The board was reset, so Linux, if it was running, restarted too. "
+        "The board needs no power cycle. Run "
         "the command again.")
     assert "Nothing was loaded." in message
     assert "cable" not in message and "off and on" not in message and "assume-he" not in message
@@ -542,7 +543,7 @@ def test_only_connect_under_reset_is_a_sure_reset(tmp_path, monkeypatch, line, s
     [note] = [i for i in issues if i.code == "flash.ram-reset-fallback"]
     said = [note.message] + ([entry["message"]] if at == "halt" else [])
     for text in said:
-        assert ("The board was reset, so Linux restarted too." in text) == sure
+        assert ("The board was reset, so Linux, if it was running, restarted too." in text) == sure
         assert ("may have reset the board" in text) == (not sure)
         assert ("The board may have been reset, and Linux with it." in text) == (not sure)
         assert "The board needs no power cycle." in text
