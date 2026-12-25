@@ -3,6 +3,7 @@
 them. The answers are recorded (`fixtures/jlink_transcripts`), up to the write that follows them."""
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -25,7 +26,8 @@ STOP = [
     "mem32 0x40100008, 0x1", "w4 0x40100C00 0x1ACCE551", "w4 0x40100008 0x0", "w4 0x4010000C 0x1",
     "w4 0xE000ED04 0x40000000", "w4 0x40100000 0xF15A3C2D", "Sleep 1000"]
 GATES = [
-    "verifybin /t/watchdog-ctrl.bin 0x40100008", "verifybin /t/watchdog-load.bin 0x40100000",
+    f"verifybin {os.path.join('/t', 'watchdog-ctrl.bin')} 0x40100008",
+    f"verifybin {os.path.join('/t', 'watchdog-load.bin')} 0x40100000",
     "mem32 0xE000ED04, 0x1", "mem32 0xE000EDF0, 0x1"]
 AFTER = ["mem32 0x40100000, 0x3", "mem32 0xE000EDF0, 0x1"]
 PLAIN = whole_sector_script(SCRIPT, SWAPS, OLD)
