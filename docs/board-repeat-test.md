@@ -161,7 +161,10 @@ To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unque
   version that you test.
 
 The summary names every option and changed limit, because such a run does not show that one board
-works without options. `--confirm` alone names no board, and the summary says that.
+works without options. When `--confirm` is the only option passed to tan, the summary says so. It adds
+that nothing named a probe only when tan started J-Link itself in every run, and when `--tan`,
+`--stage`, the numbers of runs and the time limits are the defaults. Otherwise it names what was
+changed, or says that a wrapper script on `PATH` may have chosen the probe.
 
 **How long it takes.** On an E1M-AEN803 and a busy Linux computer, 300 connections took about 12.5
 minutes and 50 RAM runs about 9.5 minutes. The flash stage has not been measured yet. Try

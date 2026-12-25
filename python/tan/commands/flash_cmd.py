@@ -4642,6 +4642,8 @@ def _run(
         return _error(build_root, "flash.raw-invalid", "--raw writes MRAM; it cannot be combined with --ram.", sdk)
     if raw and (refusal := one_slice.raw_refusal(plan, helper)) is not None:
         return _error(build_root, "flash.raw-invalid", refusal, sdk)
+    if ram and (refusal := one_slice.unsupported(plan, core, helper)) is not None:
+        return _error(build_root, "flash.ram-core-unsupported", refusal, sdk)
     if ram and (refusal := one_slice.ram_refusal(manifest, plan, core, helper)) is not None:
         return _error(build_root, "flash.ram-failed", refusal, sdk)
     # tan-cli#1445 review: refused BEFORE anything is flashed, so a multi-entry run cannot

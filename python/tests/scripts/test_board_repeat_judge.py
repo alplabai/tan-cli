@@ -150,8 +150,27 @@ def test_the_summary_says_when_second_reads_are_not_known(tmp_path, found, shown
     ([], True), (["--ram-arg=--sdk-root=x"], False), (["--core", "m55_he"], False)])
 def test_confirm_alone_is_no_choice_of_a_board(tmp_path, extra, alone):
     _code, _record, text = _run(_bench(tmp_path), "--stage", "connections", "--confirm", *extra)
-    assert ("The only option given was `--confirm`, which allows the RAM runs." in text) == alone
+    said = "The only option passed to tan was `--confirm`, which allows the RAM runs."
+    assert (said in text) == alone
     assert ("Options were given, so this run does not show" in text) == (not alone)
+    # `_run` gives these three, so the test was not run as a customer types it.
+    assert ("changed with: `--tan`, `--stage`, `--connections`." in text) == alone
+
+
+@pytest.mark.parametrize("native, change, said", [
+    ([True, True], {}, "Nothing named a probe, a serial number, a USB path, a core or a port."),
+    ([True, False], {}, "a wrapper script on PATH may have chosen the probe."),
+    ([True, None], {}, "a wrapper script on PATH may have chosen the probe."),
+    ([], {}, "a wrapper script on PATH may have chosen the probe."),
+    ([True], {"changed_limits": ["`--ram-limit` 9 s"]}, "changed with: `--ram-limit` 9 s."),
+    ([True], {"test_options": ["--tan", "--ram"]}, "changed with: `--tan`, `--ram`."),
+    ([False], {"test_options": ["--tan"]}, "may have chosen the probe."),
+])
+def test_nothing_named_a_probe_only_when_that_is_known(native, change, said):
+    report = brt.Report(planned={}, runs=[{"native": n} for n in native], **change)
+    text = brt._given_text(report, ["`--confirm`"])
+    assert text.startswith("The only option passed to tan was `--confirm`,") and text.endswith(said)
+    assert ("Nothing named a probe" in text) == (native == [True, True])
 
 
 def test_a_confirm_for_the_flash_stage_is_not_taken_for_that_of_the_ram_stage(tmp_path):

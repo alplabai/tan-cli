@@ -412,6 +412,7 @@ class Report:
     som: str | None = None
     options: list[str] = field(default_factory=list)
     other_arguments: int = 0
+    test_options: list[str] = field(default_factory=list)  # those that change the test, not tan's
     changed_limits: list[str] = field(default_factory=list)
     environment: list[str] = field(default_factory=list)
     will_write: list[dict[str, Any]] = field(default_factory=list)
@@ -554,12 +555,21 @@ def _retries_text(runs: list[dict[str, Any]], key: str = "retries") -> str:
     return str(known) if not blind else f"at least {known} (not known in {blind} runs)"
 
 
-def _given_text(given: list[str]) -> str:
+def _given_text(report: Report, given: list[str]) -> str:
     """What the options mean for the result. `--confirm` picks no board: it only allows the RAM runs."""
-    if given == [f"`{CONFIRM}`"]:
-        return (f"The only option given was `{CONFIRM}`, which allows the RAM runs. Nothing named a probe, "
-                "a serial number, a USB path, a core or a port.")
-    return "Options were given, so this run does not show that one board works with none."
+    if given != [f"`{CONFIRM}`"]:
+        return "Options were given, so this run does not show that one board works with none."
+    said = f"The only option passed to tan was `{CONFIRM}`, which allows the RAM runs."
+    own = [*(f"`{o}`" for o in report.test_options), *report.changed_limits]
+    native = bool(report.runs) and all(r.get("native") is True for r in report.runs)
+    if native and not own:
+        return f"{said} Nothing named a probe, a serial number, a USB path, a core or a port."
+    if own:
+        said += f" The test itself was changed with: {', '.join(own)}."
+    if not native:
+        said += (" It is not known in every run that tan started J-Link itself: a wrapper script on PATH "
+                 "may have chosen the probe.")
+    return said
 
 
 def summary(report: Report) -> str:
@@ -609,7 +619,7 @@ def summary(report: Report) -> str:
     if reasons:
         lines += ["", "Why it is not a pass:", "", *(f"- {r}" for r in reasons)]
     if given:
-        lines += ["", _given_text(given)]
+        lines += ["", _given_text(report, given)]
     bad = [r for r in report.runs if r["result"] != OK]
     if bad:
         lines += ["", "| Run | Result | Issue codes |", "|---|---|---|"]
@@ -678,6 +688,11 @@ class Test:
                 self.report.changed_limits.append(f"`--{kind}-limit` {limit:g} s" + (
                     f" (shorter than tan's own limit, {own:g} s)" if limit <= own else ""))
         self.report.options = list(dict.fromkeys(given))
+        planned = self.report.planned
+        self.report.test_options = [
+            *["--tan"] * (args.tan != "tan"),
+            *["--stage"] * any(a.split("=")[0] == "--stage" for a in args.given),
+            *(f"--{stage}" for stage, runs in planned.items() if runs != RELEASE_RUNS[stage])]
 
     # -- what board_boot_list_test.py decides in another way --
 
@@ -820,8 +835,8 @@ class Test:
             "issueCodes": issue_codes(envelope), "errorCodes": issue_codes(envelope, "error"),
             "warningCodes": issue_codes(envelope, "warning"),
             "retries": None if by_wrapper is None else self.retries(kind, envelope, by_wrapper),
-            "wrapperRepeats": by_wrapper, "secondReads": second_reads(envelope), "board": board,
-            "held": {f"0x{a:08X}": h for a, h in held.items()},
+            "native": native, "wrapperRepeats": by_wrapper, "secondReads": second_reads(envelope),
+            "board": board, "held": {f"0x{a:08X}": h for a, h in held.items()},
             "transcripts": copies, "jlink": sorted(versions), "firmware": sorted(firmware),
             "output": str(out),
         }

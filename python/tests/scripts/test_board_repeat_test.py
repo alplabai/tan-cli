@@ -247,7 +247,7 @@ def test_the_full_release_test_passes(tmp_path, monkeypatch, capsys):
     assert "| Warnings from tan | none |" in text and "| not counted: first and last | 4 of 4 |" in text
     assert "| SoM type | E1M-AEN803 |" in text and "| tan | 0.9.0-rc4 |" in text
     assert "| flash | 3 of 3 | 0 | 0 |" in text
-    assert "The only option given was `--confirm`," in text and "Options were given" not in text
+    assert "option passed to tan was `--confirm`," in text and "changed with: `--tan`.\n" in text
     printed = capsys.readouterr().out
     assert "FLASH MEMORY 4 times" in printed and "app: 64 bytes at 0x80010000" in printed
     # tan keeps only its newest transcripts, so each run's is copied

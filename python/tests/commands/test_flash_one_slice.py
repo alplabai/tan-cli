@@ -114,7 +114,21 @@ def test_a_program_that_was_not_built_is_named(tmp_path, monkeypatch, core, stat
     rc, _d, issues, _l, _s = _run(tmp_path, core=core)
     assert rc == 1 and jl.scripts == [] and _codes(issues) == ["flash.ram-failed"]
     assert issues[0].message.startswith(f"m55_he has the build status '{status}'")
-    assert "Build it first" in issues[0].message and "pick it" not in issues[0].message
+    # The same build here skips it again, and the planner's text says that.
+    assert ("Build it first" in issues[0].message) == (status != "skipped")
+    assert ("will skip it again" in issues[0].message) == (status == "skipped")
+    assert "pick it" not in issues[0].message
+
+
+@pytest.mark.parametrize("core", [None, "m55_he"])
+def test_a_core_that_the_boot_order_does_not_name_is_said(tmp_path, monkeypatch, core):
+    jl = _project(tmp_path, monkeypatch, _slice("m55_hp"))
+    path = tmp_path / "build" / "system-manifest.yaml"
+    path.write_text(path.read_text().replace("boot_order: []", "boot_order: [{core: m55_hp}]"))
+    rc, _d, issues, _l, _s = _run(tmp_path, core=core)
+    assert rc == 1 and jl.scripts == [] and _codes(issues) == ["flash.ram-failed"]
+    assert issues[0].message.startswith("The `boot_order` of this build does not name m55_he")
+    assert "metadata/e1m_modules/S.yaml" in issues[0].message and "pick it" not in issues[0].message
 
 
 @pytest.mark.parametrize("core, change, said", [
@@ -131,10 +145,14 @@ def test_a_core_without_a_program_is_named(tmp_path, monkeypatch, core, change, 
     assert issues[0].message.startswith(said) and "build it first" in issues[0].message
 
 
-def test_a_core_that_cannot_do_it_is_not_sent_to_a_build(tmp_path, monkeypatch):
-    jl = _project(tmp_path, monkeypatch, _slice("m55_hp", "failed"))
-    rc, _d, issues, _l, _s = _run(tmp_path, core="m55_hp")
-    assert rc == 1 and jl.scripts == [] and _codes(issues) == ["flash.ram-failed"]
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("hp", [
+    _slice("m55_hp"), _slice("m55_hp", "failed"), _slice("m55_hp", "skipped"),
+    '- {core_id: m55_hp, os: "off", status: pending}\n', ""], ids=["ok", "failed", "skipped", "off", "none"])
+def test_a_core_that_cannot_do_it_is_not_sent_to_a_build(tmp_path, monkeypatch, hp, dry_run):
+    jl = _project(tmp_path, monkeypatch, hp)
+    rc, _d, issues, _l, _s = _run(tmp_path, core="m55_hp", dry_run=dry_run)
+    assert rc == 1 and jl.scripts == [] and _codes(issues) == ["flash.ram-core-unsupported"]
     assert "supports only the M55 HE core" in issues[0].message and "uild it" not in issues[0].message
 
 

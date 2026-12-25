@@ -78,8 +78,6 @@ def ram_refusal(
         return None
     if helper is not None or (core is not None and plan.targets):
         return _pick_one([t.id for t in plan.targets])
-    if core is not None and (refusal := core_refusal(core)):
-        return refusal
     row = next((s for s in manifest.slices if s.core_id == core), None) if core else None
     if row is None:  # `pick` found no slice for a core that tan can RAM-run
         there = ", ".join(s.core_id for s in manifest.slices if s.core_id and s.os != "off") or "none"
@@ -90,9 +88,19 @@ def ram_refusal(
         return (f"{core} is switched off in board.yaml (`os: \"off\"`), so it has no program. Remove that "
                 "line and build it first (`tan build`).")
     if why := " ".join((*plan.refused, *plan.refused_skipped)):
+        # The planner's text for a skipped slice says that the same build here skips it again.
+        first = "" if plan.refused_skipped else "Build it first (`tan build`). "
         return (f"{core} has the build status '{row.status}', so there is no program that tan can load. "
-                f"Build it first (`tan build`). {why}")
-    return _pick_one([])
+                f"{first}{why}")
+    return (f"The `boot_order` of this build does not name {core}, so tan does not load its program. Add "
+            f"{core} to `boot_order` in alp-sdk's metadata/e1m_modules/{manifest.sku or '<SKU>'}.yaml and "
+            "build again (`tan build`).")
+
+
+def unsupported(plan: TargetPlan, core: str | None, helper: str | None) -> str | None:
+    """`--ram --core` with a core that tan cannot RAM-run and that has no built program: no build of it
+    can help. With a built one, `flash_ram` says the same."""
+    return core_refusal(core) if core is not None and helper is None and not plan.targets else None
 
 
 def raw_refusal(plan: TargetPlan, helper: str | None) -> str | None:
