@@ -65,16 +65,17 @@ def earlier_runs(
 ) -> str:
     """`programs`: of that very session. `reads`: it does not write the flash. `may_end`: they are
     J-Link itself or what tan started, and not something else that J-Link's script left. `log`: the
-    output of a session that reads after a write that is not proven good."""
+    output of a session that reads after a write that is not proven good, or of a `west flash`."""
     who = "The J-Link of an earlier session" if may_end else (
         "A program that was started with the J-Link of an earlier session")
-    if log:
+    if log and reads:
         return _nothing(f"{who} still runs: {', '.join(programs)}") + (
             " It only reads, but the write before it is not known to be good, and its end can reset the "
             "board. So keep the board switched on, do not end it, and run the same command again when it "
             f"has ended. Its output: {log}. {end_a_hanging_one('')}")
     return _nothing(f"{who} still runs: {', '.join(programs)}") + (
         " It may be writing, so do not end it. Run the same command again when it has ended."
+        + (f" Its output: {log}." if log else "")
         if not reads else
         " It only reads, so wait for its end or end it yourself, then run the same command again."
         if may_end else
@@ -128,11 +129,12 @@ def write_unknown(folder: str, command: str, serial: str | None = None) -> str:
             f"The folder of that write is {folder}.{_probe_of(serial)}")
 
 
-def read_unknown(command: str, folders: Sequence[str]) -> str:
+def read_unknown(command: str, folders: Sequence[str], reads: bool = True) -> str:
     """Nothing on this PC shows whether the J-Link of a read after a write that is not proven good has
-    ended, for example behind a wrapper with ssh."""
+    ended, for example behind a wrapper with ssh. `reads`: `False` for a `west flash`."""
     return _nothing("tan cannot see whether the J-Link of an earlier session has ended") + (
         " It only reads, but the write before it is not known to be good, and its end can reset the board. "
+        if reads else " It may still be writing. ") + (
         "So keep the board switched on and check that no J-Link runs on this PC and on the PC with the probe. "
         "If one runs there, do not end it, and wait for its end. Then run "
         f"{command} and after it the same command again. Files of that session: {', '.join(folders)}.")

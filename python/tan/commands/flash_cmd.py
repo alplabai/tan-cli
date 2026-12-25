@@ -3101,6 +3101,11 @@ def _flash_entry_body(
     guard, guard_build_dir = plan_atoc_guard(
         method, entry_id, entry_flash_args, artefact_path, ctx.sdk_root, ctx.replace_atoc
     )
+    from tan.commands import flash_west
+
+    if refusal := flash_west.refusal(ctx, method, entry_flash_args, artefact_path, report):
+        lines += [_entry_head(kind, entry_id, method, target.flash_method), f"  FAIL: {refusal}"]
+        return 1, entry(method, "failed", 1, refusal), lines
 
     # tan-cli#289/#59: widen the required-tool gate (and every plan-builder's
     # own tool probe, below) with the resolved workspace venv -- a tool
@@ -3111,11 +3116,8 @@ def _flash_entry_body(
     # This governs only the go/no-go GATE. Which binary actually SPAWNS is a
     # separate, venv-preferring decision made later by
     # `_programs_resolved_in_venv`: a PATH tool IS rewritten to the venv's own
-    # copy there whenever the venv provides one, PATH or no PATH -- matching
-    # Rust's split between `tool_available` (PATH-or-venv) and
-    # `programs_resolved_in_venv` (venv-preferring) at
-    # `crates/tan-cli/src/commands/flash/mod.rs:521-546`. The port matches the
-    # oracle; do not read the gate's PATH-or-venv rule as also governing argv[0].
+    # copy there whenever the venv provides one, PATH or no PATH. So do not read
+    # the gate's PATH-or-venv rule as also governing argv[0].
     jlink_exe: str | None = None
     if method == FLOW_D_METHOD:
         # tan-cli#1336: resolved ONCE, from trusted locations only, and used by the
@@ -3580,9 +3582,7 @@ def _flash_entry_body(
                 probe_refusal=probe_guard.tripped_code if tripped else None), lines
         exec_plan, outcome, inline = attempt.plan, attempt.outcome, attempt.inline
     else:
-        flash_stopped.cannot_tell()
-        outcome = _execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, probe_guard,
-                           jlink_exe=jlink_exe)
+        outcome = flash_west.run(plan, ctx, entry_id, report)
     # tan-cli#1539: the clock the uptime witness is bounded by. tan may have waited since that end.
     write_ended = getattr(outcome, "ended_at", None)
     if write_ended is None:
@@ -3703,8 +3703,8 @@ def _flash_entry_body(
     return 1, entry(
         method, "failed", 1, msg, atoc_guard_refused=refused,
         runner_setup_noise=tuple(noise) if refused else (),
-        issue_code="flash.old-data-changed"
-        if method == FLOW_D_METHOD and verdict.old_data_changed else None,
+        issue_code="flash.old-data-changed" if method == FLOW_D_METHOD and verdict.old_data_changed
+        else getattr(outcome, "issue_code", None),
     ), lines
 
 
@@ -4057,10 +4057,10 @@ def _sector_refusal(entry: _Entry) -> Issue | None:
 
 
 def _add_sector_notes(entry: _Entry, text_lines: list[str], issues: list[Issue]) -> None:
-    from tan.commands.flash_sector_guard import notes, text_notes
+    from tan.commands import flash_sector_guard, flash_west
 
-    text_lines.extend(text_notes(entry))
-    for note in notes(entry, issues):
+    text_lines.extend(flash_sector_guard.text_notes(entry))
+    for note in (*flash_sector_guard.notes(entry, issues), *flash_west.notes(entry)):
         text_lines.append(note.message)
         issues.append(note)
 

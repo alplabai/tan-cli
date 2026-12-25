@@ -82,7 +82,8 @@ class Note:
     start: str = ""
     #: that program is J-Link itself and no wrapper
     direct: bool = False
-    #: the folder of a read session after a write that is not proven good
+    #: the folder of a read session after a write that is not proven good, or (`reads` is `False`) of a
+    #: `west flash` that starts J-Link by itself (`flash_west`)
     session: str = ""
 
     @property
@@ -98,7 +99,7 @@ class Note:
 
     @property
     def unproven(self) -> bool:
-        """A read session that tan must not stop, without a proof of its end: its J-Link can still run
+        """A session that tan must not stop, without a proof of its end: its J-Link can still run
         where tan sees nothing, for example on another PC. No age changes that, only the user does."""
         return bool(self.session) and not self.ended and (
             jd.session_runs(self.session) is jd.Runs.UNKNOWN)
@@ -271,8 +272,10 @@ def _normal(outcome: Any) -> bool:
 
 
 def apart(guard: Any, ticket: jd.Ticket) -> Note:
-    """The note of a read session that tan must not stop. It must be there before the start."""
-    note = replace(_new(ticket.run_id, probe_names(guard), False, True), session=str(ticket.folder))
+    """The note of a read session, or of a `west flash`, that tan must not stop. It must be there before
+    the start."""
+    note = replace(_new(ticket.run_id, probe_names(guard), False, not ticket.west),
+                   session=str(ticket.folder))
     _write(note)
     return note
 
@@ -281,7 +284,7 @@ def apart_ended(note: Note, outcome: Any) -> None:
     """tan does not wait for it any more. Without a proven end, the folder and the note stay."""
     if not outcome.ended:
         _write(replace(note, at=time.time()))
-    elif _normal(outcome):
+    elif _normal(outcome) if note.reads else outcome.success:
         _drop(note)
     else:
         _write(replace(note, ended=True, at=time.time(), session=""))
@@ -346,7 +349,7 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
         if not ours and unproven:  # waiting shows nothing new
             return lease_messages.read_unknown(
                 way_out(probe_names(guard), [n.run_id for n in unproven], jlink_exe),
-                [n.session for n in unproven])
+                [n.session for n in unproven], all(n.reads for n in unproven))
         if not ours and not some:
             return None
         if n == 0:
@@ -362,7 +365,7 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
 
 
 def _log(note: Note) -> str | None:
-    """The output of a J-Link that nobody may stop, because the write before it is not proven good."""
+    """The output of a J-Link that nobody may stop."""
     return str(Path(note.session) / "stdout.log") if note.session else None
 
 
@@ -380,9 +383,15 @@ def _found_again(jlink_exe: str | None) -> bool:
     return usual is not None and usual.path == jlink_exe
 
 
+def west_runs() -> Note | None:
+    """The note of a `west flash` whose J-Link runs, or can run, through any probe."""
+    return next((n for n in _all() if n.session and not n.reads and not n.ended
+                 and jd.session_runs(n.session) is not jd.Runs.NO), None)
+
+
 def of_id(wanted: str) -> Note | None:
-    """The note that `still_run` offered under this ID. Never one of a write."""
-    return next((n for n in _all() if n.reads and lease_messages.ended_id(n.run_id) == wanted
+    """The note that `still_run` offered under this ID. One that writes only when it is of a `west flash`."""
+    return next((n for n in _all() if (n.reads or n.session) and lease_messages.ended_id(n.run_id) == wanted
                  and (n.refuses or n.unproven)), None)
 
 
@@ -393,6 +402,8 @@ def set_ended(note: Note, jlink_exe: str | None) -> str | None:
     if runs is Runs.YES:
         return lease_messages.earlier_runs(
             programs, note.reads, all(_is_jlink(p, note) for p in programs), _log(note))
+    if not note.reads and jlink_running.running(jlink_exe):
+        return lease_messages.write_perhaps_runs(note.session)
     _write(replace(note, ended=True, at=time.time()))
     if (now := _read(note.path)) is None or not now.ended:
         raise backup.StoreError(f"cannot write {note.path}")

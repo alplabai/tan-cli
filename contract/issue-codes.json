@@ -2351,6 +2351,14 @@
       "note": "Added by tan-cli#1712. EMISSION CONDITION: `tan flash --old-data` in a run in which no entry is a Flow D (alif_mram_jlink) slice and that is no `--raw` write, so the answer would mean nothing. Refused before anything is flashed. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.west-jlink-unchecked",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_west.py",
+      "note": "Added by tan-cli#1693. EMISSION CONDITION: a zephyr_west_flash entry (in a dry run too) for a board without an Alif Ensemble chip whose west runner is `jlink`: west starts J-Link by itself, so tan's checks of the probe, the board and the written data do not apply. It has severity `warning` when tan cannot read which runner west uses; the message has the reason. data.entries[].west has `runner` (`null` when it is not known, then with `reason`), `refused`, and after a start `session` (`folder`, `pid`, `end`, `survivesParent`). On an Alif Ensemble chip the entry is refused instead with flash.entry-failed and `refused` is true. Every other runner has neither this code nor `west`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.write-outside-mram",
       "status": "reserved",
       "severity": "error",
