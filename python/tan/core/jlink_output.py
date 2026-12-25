@@ -479,10 +479,12 @@ def only_memory_failed(facts: JlinkFacts, command: str) -> bool:
 
 
 def last_read_failed(stdout: str, stderr: str, command: str, address: int) -> bool:
-    """`command`, the last one of the script, is a read of `address`; J-Link reached it, and it alone
-    failed. The proof: one start of J-Link with its end, no error word before the command, no value of
-    `address` behind it, and there either J-Link's known words, or other words and no command after
-    them: `-ExitOnError 1` ended the script at this read."""
+    """`command`, the last one of the script, is a read of `address`, and nothing shows that anything
+    else failed. What is checked: one start of J-Link with its end, no error word before the command, no
+    value of `address` behind it, and there either J-Link's known words, or other words and no command
+    after them (`-ExitOnError 1` ended the script there). This is no proof: a probe that was lost at this
+    read passes when J-Link says so in words that tan does not know. So the next session must connect
+    and prove the halt again before it writes, as the write and the load session do."""
     facts = read(f"{stdout}\n{stderr}")
     if facts.starts != 1 or starts(facts.text) != 1 or facts.probe_refusal or not reached(facts, command):
         return False

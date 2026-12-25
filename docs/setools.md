@@ -293,10 +293,13 @@ exit
   `--ram` and `tan probe regs` refuse only `other-core`; `not-proven` changes nothing. Before an MRAM
   write (Flow D and `--raw`) `expectedCore` is the core in the name of the J-Link flash device
   (`..._HE`, `..._HP`), not the core of the slice. There `other-core` does not stop the write, but tan
-  warns (`flash.other-core-halted`): a program on the core that the device names may run during it.
+  warns (`flash.other-core-halted`): a program on the core that the device names may run during it. When
+  tan wrote nothing, it does not warn.
 
-  When J-Link ends with an error, tan excuses it only if the output proves that nothing but this read
-  failed. Every other error counts as before.
+  When J-Link ends with an error, tan excuses it only if J-Link ended at this read, printed no value for
+  it, and its output shows no other failure. tan does not know every text of J-Link, so this is no proof
+  that the probe still works. The session that writes or loads connects again and proves the halt again.
+  Every other error counts as before.
 - **A halt that fails now and then:** a core in lockup can restart while J-Link tries to halt it.
   Measured on an E1M-AEN803: 1 of 4 flashes stopped at the halt check. This check writes nothing, so
   when only the halt failed and J-Link has ended, tan runs it again, up to 3 times in total

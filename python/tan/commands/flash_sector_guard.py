@@ -764,8 +764,8 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
             "flash.sector-size-unmeasured", "warning", messages.sector_size_unmeasured()))
     if jlink.get("mramWindowKnown") is False and all(i.code != NO_WINDOW for i in before):
         out.append(Issue("flash.mram-window-unknown", "warning", messages.mram_window_unknown()))
-    halt = jlink.get("haltCheck") or {}
-    version, other = halt.get("ignoresFailedHalt"), other_core_warning(halt.get("coreProof"))
+    halt, written = jlink.get("haltCheck") or {}, (jlink.get("haltBeforeWrite") or {}).get("written")
+    version, other = halt.get("ignoresFailedHalt"), other_core_warning(halt.get("coreProof"), written)
     out += [Issue("flash.other-core-halted", "warning", f"{entry.id}: {other}")] if other else []
     if version and all(i.code != IGNORES_HALT for i in before):
         out.append(Issue(
