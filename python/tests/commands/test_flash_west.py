@@ -14,6 +14,7 @@ import pytest
 
 from tan.commands import flash_cmd, flash_raw, flash_west, jlink_lease, jlink_notes
 from tan.commands import jlink_detached as jd
+from tan.commands import jlink_proc_tree as pt
 from tan.core import jlink_lease_messages as lease_messages
 from tan.core import west_jlink_messages as words
 from tests.commands.detached_jlink import PROGRAMS, PYTHON, posix, sees_all, until
@@ -273,6 +274,13 @@ def test_a_west_without_its_tan_stops_the_next_command(west, how, monkeypatch):
     assert jlink_lease.write_runs() == lease_messages.EARLIER_RUNS  # `tan doctor` stays away too
     west.go()
     west.done()
+    if not pt.SEES_ALL:
+        # macOS: nobody saw how `west` ended, and tan cannot see its programs, so it asks the user and never
+        # guesses. `test_a_west_that_died_where_tan_cannot_see_its_jlink` runs that command.
+        until(lambda: "tan cannot see whether its J-Link still writes" in (jlink_lease.write_runs() or ""),
+              "the question to the user")
+        assert "--jlink-ended" in jlink_lease.write_runs()
+        return
     until(lambda: jlink_lease.write_runs() is None, "the end of the J-Link of west")
     until(lambda: west.again("last")[0] == 0, "a flash after the end of the first one")
     assert len(west.lines("starts")) == 2 and west.sessions == [] and west.notes() == []

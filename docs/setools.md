@@ -817,6 +817,8 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
   be that program: only then end it yourself. After a failed build tan does not wait.
 - **macOS:** tan cannot see these programs. When `west` ends with an error, tan takes its J-Link as ended. With a
   J-Link wrapper of your own that can end before J-Link does, look yourself before the next command.
+  When tan itself was killed, nobody saw how `west` ended: the next command asks you, and names the command for
+  your answer (`tan probe identify --jlink-ended <ID>`).
 - **A J-Link wrapper of your own** (`--commander`) that opens its own session (`setsid`) and has another name than
   J-Link: when `west` fails, or `west` or tan is killed, tan cannot see that it still runs. Look yourself before
   the next command.
