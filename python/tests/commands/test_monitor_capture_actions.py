@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from tan.commands import monitor_cmd
 from tan.core import serial_actions
+from tan.core.serial_ports import CHECK_PORT
 from tan.commands.monitor_cmd import monitor
 
 app = typer.Typer(add_completion=False)
@@ -125,7 +126,15 @@ def test_a_failed_reopen_is_coded(monkeypatch):
     monkeypatch.setattr(serial_actions, "REOPEN_RETRY_S", 0)
     r = run(["--duration", "0.3", "--reopen-at", "23040", "--on", "STOP"])
     assert r.exit_code == 1
-    assert data(r)["issues"][0]["code"] == "monitor.capture-reopen-failed"
+    issue = data(r)["issues"][0]
+    assert issue["code"] == "monitor.capture-reopen-failed"
+    assert issue["message"].count(CHECK_PORT) == 1  # `open_port` has said it
+
+
+def test_a_failed_send_says_what_to_do(monkeypatch):
+    _fake_serial(monkeypatch, [[b"x\n"]], write_raises=True)
+    message = data(run(["--duration", "0.3", "--send", "v"]))["issues"][0]["message"]
+    assert message.endswith(f"(port 'rfc2217://gw:4000'). {CHECK_PORT}")
 
 
 @pytest.mark.parametrize(

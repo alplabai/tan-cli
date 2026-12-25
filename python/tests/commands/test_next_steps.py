@@ -11,7 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd, flash_jlink, jlink_notes, jlink_runner
+from tan.commands import (
+    flash_cmd, flash_detached, flash_jlink, jlink_detached, jlink_notes, jlink_runner,
+)
 from tan.commands import jlink_process as jp
 from tan.commands import jlink_proc_tree as pt
 from tan.commands.flash_ram_sessions import _own_words
@@ -35,6 +37,7 @@ from tests.commands.test_flash_ram import _setup as ram_setup
 from tests.commands.test_flash_ram_session_retry import ScriptedJlink
 from tests.commands.test_flash_sector_guard import ARGS, _codes, _flash, _message
 from tests.commands.test_flash_sessions import O, _lists, _seen
+from tests.commands.test_flash_write_guard import _sessions
 from tests.commands.test_jlink_messages import LISTING, RESET_OK, Bench, error, recorded
 from tests.commands.test_jlink_notes import CRASH, GOOD, _files, _guard, _left_open, _names, _session
 
@@ -190,6 +193,27 @@ def test_a_program_that_the_ended_one_left_behind_is_still_stopped(monkeypatch):
     assert out.cut is Cut.SILENT and out.killed and out.stopped
 
 
+@posix
+@pytest.mark.skipif(not pt.SEES_ALL, reason="needs /proc")
+def test_a_program_left_behind_without_an_output_is_still_stopped(monkeypatch):
+    """Both outputs are closed here, so only the look at the programs shows that one still runs."""
+    child = ("import subprocess, sys; none = subprocess.DEVNULL; subprocess.Popen([sys.executable, '-c', "
+             "'import time; time.sleep(60)'], stdin=none, stdout=none, stderr=none)")
+    monkeypatch.setattr(jp, "_SETTLE_S", 0.2)
+
+    def wait(run, *_a):
+        while not run._exited(0.1):
+            pass
+        assert run.output.closed(20)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(jp._Run, "wait", wait)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        jp.run_process([sys.executable, "-c", child], sys.executable, 60)
+    out = caught.value.jlink_output
+    assert out.cut is Cut.SILENT and out.killed and out.stopped
+
+
 @pytest.mark.parametrize("cut,said", [
     (Cut.ENDED, "tan was interrupted after the J-Link program had ended.\n"),
     (Cut.RUNNING, "tan was interrupted and stopped J-Link. The board may have been reset.\n")])
@@ -292,6 +316,57 @@ def test_a_j_link_that_may_write_is_never_to_be_ended(quiet, monkeypatch):
     text = jlink_notes.still_run(_guard(), None)
     assert "The J-Link of an earlier session" in text and "do not end it" in text
     assert "yourself" not in text
+
+
+@pytest.mark.parametrize("programs,who", [
+    (["PID 5 (wrap)", "PID 7 (JLinkExe)"], "The J-Link"),
+    (["PID 8 (ssh)"], "A program that was started with the J-Link")])
+def test_jlink_ended_names_the_same_program(quiet, monkeypatch, programs, who):
+    _left_open()
+    monkeypatch.setattr(jlink_notes, "_runs", lambda *_a: (jlink_notes.Runs.YES, programs))
+    (note,) = jlink_notes._all()
+    assert f"{who} of an earlier session still runs" in jlink_notes.set_ended(note, None)
+
+
+def test_a_program_that_still_runs_has_not_crashed(quiet, monkeypatch, capsys):
+    """tan stopped its wrapper, but J-Link itself runs on: nobody knows how that one will end."""
+    jlink_notes.left_early(_names(), broken=True)
+    monkeypatch.setattr(
+        jlink_notes, "_runs", lambda *_a: (jlink_notes.Runs.YES, ["PID 7 (JLinkExe)"]))
+    assert jlink_notes.still_run(_guard(), None) is not None
+    (note,) = jlink_notes._all()
+    assert (note.broken, note.ended) == (False, False)
+
+
+@pytest.mark.parametrize("reads,broken", [(True, True), (False, False)])
+def test_the_exit_status_of_west_is_not_that_of_its_j_link(quiet, reads, broken):
+    _left_open(script="connect\nexit\n" if reads else "loadbin x.bin, 0x0\nexit\n")
+    (note,) = jlink_notes._all()
+    assert note.reads is reads
+    jlink_notes.apart_ended(note, SimpleNamespace(
+        ended=True, success=False, stdout="", stderr="", returncode=CRASH, started=True, timed_out=False))
+    (note,) = jlink_notes._all()
+    assert note.ended and note.broken is broken
+
+
+@pytest.mark.parametrize("code,broken", [(CRASH, True), (1, False), (None, False)])
+def test_a_write_session_is_called_crashed_only_after_a_crash(tmp_path, code, broken):
+    sectors = SimpleNamespace(
+        ctx=SimpleNamespace(capture=True, stopped_by=[], ctrl_c_in=[]), entry_id="e", report={},
+        probe=_guard(), forget_session=lambda _folder: None)
+    flash_detached._finished(jlink_detached.WriteResult(
+        jlink_detached.End.ENDED, tmp_path, stdout="J-Link>connect\n", returncode=code), sectors)
+    (note,) = jlink_notes._all()
+    assert note.ended and note.broken is broken
+
+
+@pytest.mark.parametrize("session", ["halt", "write"])
+def test_the_reason_of_a_wrapper_is_quoted_without_its_count(tmp_path, monkeypatch, session):
+    refused = O(success=False, stderr="wrap: place is taken\n" + NONE, returncode=3)
+    _seen_sessions, out = _sessions(tmp_path, monkeypatch, **{session: refused})
+    assert out[0] == 1 and _message(out).endswith(
+        f"J-Link did not start (wrap: place is taken), so {messages.FLOW_D.wrote_nothing}. Correct that "
+        "and run the same command again.")
 
 
 # ── one exact sentence and code for each case ───────────────────────────────
@@ -490,3 +565,18 @@ def test_a_refused_list_says_what_to_do(listing, path, step):
         "J-Link[0]: Connection: USB, Serial number: 000999000001, ProductName: J-Link\n")
     code, said, _how = jlink_probe.verify_listing("000999000001", path, (), listing + one)
     assert code is not None and step in said
+
+
+@pytest.mark.parametrize("serial,number", [("000999000001", " and its serial number"), (None, "")])
+def test_an_empty_list_names_the_serial_number_only_when_one_was_selected(serial, number):
+    _code, said, _how = jlink_probe.verify_listing(serial, None, (), "")
+    assert said.endswith(
+        f"Check the USB cable of the probe{number}, then run the same command again.")
+
+
+def test_a_j_link_that_is_not_on_path_has_a_next_step(monkeypatch):
+    monkeypatch.setattr(flash_cmd, "resolve_program_positions", lambda *_a: ([], "JLinkExe"))
+    code, said, _how = flash_cmd._guard_verdict(_guard(), "JLinkExe", None, None)
+    assert code == "verify-failed" and said == (
+        "the J-Link binary `JLinkExe` could not be resolved to verify the selected probe; refusing to "
+        "write. Install SEGGER J-Link or name it with --jlink, then run the same command again.")
