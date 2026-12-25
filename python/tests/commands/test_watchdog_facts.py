@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_ram, flash_stopped, flash_watchdog
+from tan.commands import flash_ram, flash_ram_halt, flash_stopped, flash_watchdog
 from tan.commands import flash_ram_sessions as ram_sessions
 from tan.commands.flash_old_records import Refused
 from tan.core import flash_backup as backup
@@ -354,6 +354,44 @@ def test_a_record_that_tan_cannot_read_counts_like_an_open_flash(unreadable):
         assert "so the board may hold an incomplete program: keep it switched on." in said
         assert "off and on" not in said and "tan reset" not in said
     assert stopped.endswith(" Run the same command again.")
+
+
+def _halted(*places, astray=False):
+    """The sessions of a run whose `release` is not shown to work."""
+    return SimpleNamespace(halted=list(places), astray=astray, release=lambda: None,
+                           runner=SimpleNamespace(guard=OURS))
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+@pytest.mark.parametrize("line", ["gate", "Regs", "WReg MSPLIM_S 0x00000000"])
+def test_no_restart_is_advised_for_a_halted_core_while_an_earlier_flash_is_open(line, damaged):
+    image = replace(IMAGE, watchdog=HE)
+    stop = lambda: (flash_watchdog.ram_stop(image, recorded("ctrl-set"), OURS)  # noqa: E731
+                    if line == "gate" else _fails(line))
+    advice = "`tan reset` restores the board" if "WReg" in line else "`tan reset` starts it again."
+    assert advice in flash_ram_halt.let_run(_halted("checked"), flash_ram_halt.Refusal(stop()))
+    folder = _open_flash("000999000001")
+    if damaged:
+        (folder / backup.MANIFEST).write_bytes(b"{")
+    said = flash_ram_halt.let_run(_halted("checked"), flash_ram_halt.Refusal(stop()))
+    assert "tan reset" not in said and "off and on" not in said
+    assert said.count("keep it switched on.") == said.count(str(folder)) == 1
+    assert "halted" in said and ".." not in said
+
+
+@pytest.mark.parametrize("place", ["checked", "hp-core", "other-core", "other-board"])
+def test_a_signal_with_a_halted_core_and_an_open_flash_advises_no_restart(capsys, place):
+    def ends():
+        with pytest.raises(KeyboardInterrupt), flash_ram_halt.state_told(_halted(place)):
+            raise KeyboardInterrupt
+        return capsys.readouterr().err
+
+    said = ends()
+    assert "tan reset" in said or "off and on" in said
+    folder = _open_flash("000999000001")
+    said = ends()
+    assert "tan reset" not in said and "off and on" not in said
+    assert "may still be halted. An earlier flash with this probe" in said and str(folder) in said
 
 
 @pytest.mark.parametrize("name, off", [

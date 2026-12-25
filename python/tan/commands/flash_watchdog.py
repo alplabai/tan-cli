@@ -216,7 +216,7 @@ def ram_judged(block: dict[str, Any], image: RamImage, stdout: str) -> None:
         block.update(core.found_in(stdout, image.watchdog.base).data())
 
 
-def _earlier(probe: Any) -> str:
+def earlier_flash(probe: Any) -> str:
     """The sentence about an earlier MRAM flash of this board that may be incomplete, or `""`: the board
     must stay switched on then. `probe`: the probe guard of the run."""
     return may_be_open(*probe_names(probe))
@@ -230,7 +230,7 @@ def ram_left_off(image: RamImage, stdout: str, probe: Any) -> str:
         return ""
     if f"J-Link>{core.WAIT_LINE}" not in stdout:  # it ended at one of the writes
         return core.MAY_BE_OFF
-    return f"{core.LEFT_OFF_ONLY}{earlier}" if (earlier := _earlier(probe)) else core.LEFT_OFF
+    return f"{core.LEFT_OFF_ONLY}{earlier}" if (earlier := earlier_flash(probe)) else core.LEFT_OFF
 
 
 def ram_stop(image: RamImage, stdout: str, probe: Any) -> str | None:
@@ -242,6 +242,6 @@ def ram_stop(image: RamImage, stdout: str, probe: Any) -> str | None:
     off = core.LEFT_OFF_ONLY if seen.gates else core.MAY_BE_OFF if seen.switched_off else ""
     if seen.was_running is False:
         off = ""
-    earlier = _earlier(probe)
+    earlier = earlier_flash(probe)
     then = f"{earlier} Run the same command again." if earlier else f" {core.SWITCH_OFF}"
     return f"{seen.why}, so nothing was loaded, and the old program was not changed.{off}{then}"
