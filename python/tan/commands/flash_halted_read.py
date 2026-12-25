@@ -177,8 +177,9 @@ def read_regions(
         if not read.success and not block["halted"]:
             tail = read_session.tail(read)
             if read_session.crashed(read):
-                return failed("J-Link crashed two times",
-                              messages.new_session_unreadable(False, True))
+                count = ctx.sessions.crashes()
+                return failed(f"J-Link crashed{messages.times(count)}",
+                              messages.new_session_unreadable(False, count))
             if fc.target_unreachable(text):
                 return fc._flow_d_readback_unreachable(block, "the session could not read memory")
             return failed(

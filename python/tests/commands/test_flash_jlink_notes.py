@@ -15,6 +15,7 @@ from tan.commands.flash_sessions import Sessions
 from tan.core import flow_d_messages as messages
 from tan.core.flash_plan import FlashPlan
 from tests.commands import jlink_double
+from tests.commands.test_flash_read_session import OPENING
 from tests.commands.test_flash_sector_guard import JLink, _codes, _flash
 from tests.commands.test_flash_write_guard import ARMED, _flow_d_run
 from tests.commands.test_flash_write_session import _Guard, _result
@@ -29,7 +30,8 @@ def test_a_repeat_after_a_crash_waits_first(waits, monkeypatch):
 
     def run():
         order.append(len(waits))
-        return session(guard(), returncode=codes.pop(0))
+        code = codes.pop(0)
+        return session(guard(), returncode=code, **({"stdout": OPENING} if code else {}))
 
     ctx, block, probe = SimpleNamespace(sessions=Sessions(), build_root=None), {}, guard()
     probe.tripped = None

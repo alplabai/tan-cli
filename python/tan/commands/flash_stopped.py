@@ -93,6 +93,11 @@ def in_doubt() -> bool:
     return _write is not None and _write.state in (State.MAY_WRITE, State.NOT_GOOD, State.UNCLEAR)
 
 
+def wrote_well() -> bool:
+    """J-Link reported a good write, or tan read all of it, and nothing speaks against that."""
+    return _write is not None and _write.state is State.WRITTEN
+
+
 def heard(signals: Iterable[int], ended: bool = True) -> None:
     """The signals that tan got while it waited for a J-Link that it must not stop. `ended`: `False`
     when a J-Link that only reads may still run."""

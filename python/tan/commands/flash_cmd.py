@@ -286,10 +286,6 @@ _DATA_SCHEMA_VERSION = "1"
 #: PLUS up to `2 * _DRAIN_JOIN_S`, not this value alone.
 _FLASH_TIMEOUT_S = 900.0
 
-#: The read-only DPIDR preflight is a connect-and-quit; it must not inherit the
-#: write timeout.
-_PREFLIGHT_TIMEOUT_S = 60.0
-
 #: First line of every J-Link Commander script tan writes (tan-cli#1312).
 _DISABLE_FW_UPDATE = "exec DisableAutoUpdateFW\n"
 
@@ -3935,7 +3931,7 @@ def _save_session_log(
         return {"transcriptPath": _write_transcript(
             _flow_d_log_path(ctx.build_root, f"{entry_id}-{label}"),
             f"# tan flash {FLOW_D_METHOD}[{entry_id}] {label} session rc={outcome.returncode}\n"
-            f"## J-Link Commander script\n{_DISABLE_FW_UPDATE}{script}\n"
+            f"## J-Link Commander script\n{_DISABLE_FW_UPDATE}{getattr(outcome, 'script', 0) or script}\n"
             f"## stdout\n{outcome.stdout}\n## stderr\n{outcome.stderr}\n",
         )}
     except OSError as err:
@@ -3994,8 +3990,8 @@ def _flow_d_confirm_boot(
     trouble = probe_trouble(text)
     block["bootProbe"] = {
         "performed": True, "dhcsr": None if value is None else f"0x{value:08X}",
-        "ended": done, "crashed": read_session.crashed(probe), "trouble": list(trouble), **saved,
-    }
+        "ended": done, "crashed": read_session.crashed(probe), "trouble": list(trouble),
+        "crashes": ctx.sessions.crashes(), **saved}
     if trouble or not done:
         return False  # reset or halted by the probe itself, or no proven end: DHCSR says nothing
     block["coreRunning"] = dhcsr_core_running(value)

@@ -19,7 +19,7 @@ from tan.core.atoc_table import AtocTable
 from tests.commands import jlink_double
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import NOT_HALTED, DONE, STOPPED_AT_HALT, starts
-from tests.commands.test_flash_read_session import CRASHED
+from tests.commands.test_flash_read_session import BEFORE, CRASHED
 from tests.commands.test_flash_sector_guard import (
     JLink, _codes, _flash, _issue, _jlink, _kind, _message, _records,
 )
@@ -466,24 +466,18 @@ def _broken_at_the_list(fake, script, returncode):
     return flash_cmd._Outcome(success=False, stdout=text + end, returncode=returncode)
 
 
-def test_jlink_crashes_two_times_in_the_read(tmp_path, monkeypatch):
-    """Without the list, the same check is good, so the flash goes on. No third try at the list."""
+def test_a_crash_in_the_read_stops_before_the_write(tmp_path, monkeypatch):
+    """J-Link had reached the board, and that crash can reset it. The same command can run again."""
     fake = JLink(monkeypatch, board=_board(*NOW))
     seen = _spawns(monkeypatch, fake, lambda _kind, _n, script: (
         _broken_at_the_list(fake, script, 139) if "list-" in script else None))
     out = _run(tmp_path, monkeypatch, THEN)
-    assert out[0] == 0 and seen == ["read", "read", *FULL]
-    assert "list-" in fake.scripts[1] and "list-" not in fake.scripts[2]
-    assert _retries(out) == [("halt check", None), ("halt check", core.READ_FAILED)]
-    assert _jlink(out)["sessionRetries"][1]["exitStatus"] == "139"
-    assert _block(out)["state"] == "unreadable" and _decision(out)["verdict"] == "ask"
-    assert _records()[0].state == "done"
-    said = _issue(out, "flash.session-retried").message
-    assert "J-Link crashed in the halt check" in said and core.RETRIES[core.READ_FAILED] in said
-    assert "did not halt" not in said and "a second time" not in said
+    assert out[0] == 1 and seen == ["read"] and "sessionRetries" not in _jlink(out)
+    assert "J-Link crashed in the halt check (exit status 139), so tan wrote nothing" in _message(out)
+    assert _message(out).endswith("Run the same command again.") and _records() == []
 
 
-def test_files_of_a_crashed_check_do_not_count(tmp_path, monkeypatch):
+def test_a_crash_at_the_end_of_the_check_stops_too(tmp_path, monkeypatch):
     """J-Link read all of the list and crashed before the last proof of the halt."""
     fake = JLink(monkeypatch, board=_board(*NOW))
 
@@ -503,8 +497,7 @@ def test_files_of_a_crashed_check_do_not_count(tmp_path, monkeypatch):
 
     seen = _spawns(monkeypatch, fake, answer)
     out = _run(tmp_path, monkeypatch, THEN)
-    assert out[0] == 0 and seen == ["read", "read", *FULL]
-    assert _block(out)["state"] == "unreadable" and _decision(out)["verdict"] == "ask"
+    assert out[0] == 1 and seen == ["read"] and _records() == []
 
 
 @pytest.mark.parametrize("value", ["E000EDF0 = 01010001", "E000EDF0 = FFFFFFFF", ""])
@@ -523,10 +516,11 @@ def test_a_core_that_runs_on_while_the_list_is_read(tmp_path, monkeypatch, value
         "unreadable", "the core was not proven to be halted")
     assert _retries(out) == [("halt check", core.READ_FAILED), *LIST_AGAIN]
 
-def test_one_crash_in_the_read(tmp_path, monkeypatch):
+
+def test_a_crash_before_the_board(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*NOW))
-    seen = _spawns(monkeypatch, fake, lambda kind, n, script: (
-        _broken_at_the_list(fake, script, 139) if kind == "read" and n == 0 else None))
+    seen = _spawns(monkeypatch, fake, lambda kind, n, _script: (
+        BEFORE if kind == "read" and n == 0 else None))
     out = _run(tmp_path, monkeypatch, THEN)
     assert out[0] == 0 and seen == ["read", *FULL] and _decision(out)["verdict"] == "nothing-lost"
     assert _retries(out) == [("halt check", None)]
@@ -563,21 +557,24 @@ def test_when_the_check_may_run_again_without_the_list(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*NOW))
     script = ("h\nmem32 0xE000EDF0, 0x1\nmem32 0xE000EDF0, 0x1\n"
               "savebin list-80038000.bin 0x80038000 0x4000\nexit\n")
-    crash, going = _broken_at_the_list(fake, script, 139), SimpleNamespace(stopped_by=[], ctrl_c_in=[])
+    failed, going = _broken_at_the_list(fake, script, 1), SimpleNamespace(stopped_by=[], ctrl_c_in=[])
     file = tmp_path / "old.bin"
     file.write_bytes(bytes(SECTOR))
     sectors = [(HP, str(file))]
-    assert _only_extra_failed(crash, going, sectors, 2, 3)
+    assert _only_extra_failed(failed, going, sectors, 2, 3)
     for stop in ({"stopped_by": [("e", "x")], "ctrl_c_in": []}, {"stopped_by": [], "ctrl_c_in": ["x"]}):
-        assert not _only_extra_failed(crash, SimpleNamespace(**stop), sectors, 2, 3)
+        assert not _only_extra_failed(failed, SimpleNamespace(**stop), sectors, 2, 3)
+    # A crash there may have reset the board (tan-cli#1693).
+    assert not _only_extra_failed(_broken_at_the_list(fake, script, 139), going, sectors, 2, 3)
     # No proof that J-Link has ended: another session would be a second J-Link.
-    assert not _only_extra_failed(replace(crash, returncode=255), going, sectors, 2, 3)
+    cut = failed.stdout.replace("Script processing completed.\n", "")
+    assert not _only_extra_failed(replace(failed, stdout=cut, returncode=255), going, sectors, 2, 3)
     # The core left the halt while J-Link read what the write needs.
     for values in ("00130003", "00130003 E000EDF0 = 01010001"):
-        text = crash.stdout.replace("00130003", "").replace("E000EDF0 =", f"E000EDF0 = {values}", 1)
-        assert not _only_extra_failed(replace(crash, stdout=text), going, sectors, 2, 3)
+        text = failed.stdout.replace("00130003", "").replace("E000EDF0 =", f"E000EDF0 = {values}", 1)
+        assert not _only_extra_failed(replace(failed, stdout=text), going, sectors, 2, 3)
     file.write_bytes(bytes(SECTOR - 1))
-    assert not _only_extra_failed(crash, going, sectors, 2, 3)
+    assert not _only_extra_failed(failed, going, sectors, 2, 3)
 
 
 CHIP = "0x4C013477"
@@ -687,7 +684,7 @@ def test_a_core_that_runs_after_the_old_data_refuses_as_before(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("answer, reason", [
-    (CRASHED, "J-Link crashed two times"),
+    (CRASHED, "J-Link crashed"), (BEFORE, "J-Link crashed three times"),
     (flash_cmd._Outcome(success=True, stdout=NOT_HALTED + DONE, returncode=0),
      "the core was not proven to be halted"),
 ])

@@ -18,6 +18,7 @@ from tan.core.jlink_binary import JlinkBinary
 from tan.core.jlink_session import Kind
 from tests.commands.fake_probe import AWAY_S, LEAVES_S, SERIAL, TIMES, Probe
 from tests.commands.test_flash_old_records import _interrupted, _rerun
+from tests.commands.test_flash_read_session import OPENING
 from tests.commands.test_flash_sector_guard import JLink, _flash, _records
 from tests.commands.test_flash_write_session import WHOLE, _ran
 
@@ -235,7 +236,7 @@ def stays(monkeypatch, probe):
             crash.append((path.stem, probe.now))
             probe.stopped()
             fake.stop_at = None
-            return CUT
+            return OPENING  # before the board, so tan runs the session again
         return None
 
     monkeypatch.setattr(notes.sys, "platform", "linux")

@@ -513,14 +513,21 @@ written ranges in a new J-Link session that writes nothing.
   first step here. Run the same command again. If the core does not answer any more, that fails too,
   and tan cannot repair the board: do not switch it off, and contact Alp Lab support with the folder
   that tan names. It has the data from before this flash.
-- **When J-Link crashes in a session that writes nothing** (chip ID check, halt check, read-back or
-  boot check), tan runs that session once more, and the chip ID check up to 3 times in total: it sends no
-  `connect`, so it cannot reset the board. Measured with J-Link V9.74: exit status 139 right
-  after the `S/N:` line of a read-back, and the write was good. `jlink.sessionRetries` has the
-  `session`, `exitStatus` and `transcript` of each crash, and the warning `flash.session-retried`
-  names them. (A repeat with a `reason` is no crash; see "A second read with the core halted" below.)
-  If J-Link crashes again, tan says so. After a good write tan could not compare the board then, so
-  keep it switched on and run the same command again. tan never repeats a write session.
+- **When J-Link crashes in a session that writes nothing** (halt check, read of the boot list, read-back
+  or boot check), tan runs that session again, up to 3 times in total, but only when the output proves
+  that J-Link had not reached the board. Measured with J-Link V9.74: exit status 139 right
+  after the `S/N:` line of a read-back, and the write was good. A crash after that can reset the board, so
+  the halt check then stops the flash: nothing was written, and the same command can be run again.
+  - **One exception:** a read-back after a write that J-Link reported as good, and that nothing speaks
+    against, runs once more after any crash. The program is complete then, so a reset does no harm, and
+    without the read-back you would have to write again. After a write that is not proven good there is
+    no exception.
+  - The chip ID check sends no `connect`, so it cannot reset the board: up to 3 times after any crash.
+  - `jlink.sessionRetries` has the `session`, `exitStatus` and `transcript` of each crash, and the
+    warning `flash.session-retried` names them. (A repeat with a `reason` is no crash; see "A second
+    read with the core halted" below.)
+  - When the last try crashes too, tan says so. After a good write tan could not compare the board then,
+    so keep it switched on and run the same command again. tan never repeats a write session.
 - **Has J-Link ended?** The program that tan starts can be a script, and it can end while J-Link still
   runs, for example on another PC when an ssh connection is lost. For the write, tan also looks at
   the program itself and at everything it started: when that is SEGGER's own J-Link, its end is the
@@ -1197,8 +1204,9 @@ lose a program (`tan/core/atoc_decision.py`).
 
 **A read of the list that fails is a reason to ask, and no failure of its own.** When it fails in the
 halt check, or the core leaves the halt during it, the halt check runs once more without the list,
-and only that one counts. `jlink.sessionRetries` says `the read of the boot list failed`. These can stop a flash,
-each before anything is written:
+and only that one counts. This is not so when J-Link itself crashes there: that can reset the board, so
+the flash stops before the write, and the same command can be run again. `jlink.sessionRetries` says
+`the read of the boot list failed`. These can stop a flash, each before anything is written:
 
 - The halt check itself, with the same rules as before: the core does not halt, or J-Link does not
   read the data beside the images. For the check after an extra session, see "The old data comes after
@@ -2328,8 +2336,19 @@ These start J-Link in the same way, but their write must never be cut off. So no
   tries again it says so on standard error. A repeat is also in `jlink.sessionRetries`.
 * **The chip ID check** has 75 s, and runs again only after a crash of J-Link, up to 3 times in total. A wrong chip, no
   ID, the time limit, or an end that is not proven stops the flash at once.
+* **The halt check, the read of the boot list, the boot check and the read-backs** follow the rules of `read`
+  above: 3 tries after a crash and 2 after a hang, each only when it is proven to be before the board, and
+  300 s. A read-back has 900 s, because it can read all of the MRAM. A long read of the boot list at a low
+  `jlink_speed` has more than 300 s. J-Link that prints nothing for 75 s and shows no sign of the board
+  counts as hung (180 s while it still uses the probe on USB). "When J-Link crashes in a session that
+  writes nothing" in [After a failed write](#after-a-failed-write) has the one exception.
+* **The serial number is pinned:** where tan cannot see the USB devices, it takes the one that the list of
+  the probes showed and sends `SelectEmuBySN` in the sessions that read. The script of the write stays as it is.
 * **After a write that is not proven good** tan stops no J-Link, also none that only lists the probes. It
   starts the next one only when the end of the one before is proven. Otherwise it stops, and the next tan
   command says `flash.jlink-still-running`.
 * **A write session is never repeated and has no time limit.** The flash as a whole has no limit
-  either, only each session has.
+  either, only each session has. Before the write, a normal run needs some seconds. The longest wait there:
+  about 3 minutes for each list of the probes, 75 s for the chip ID check, and 5 minutes for the halt check.
+  With the lists before them that is about 15 minutes. A halt that fails can take three checks, and a boot
+  list that is not good up to two more reads and a second halt check, each with its own list.

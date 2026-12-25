@@ -496,9 +496,11 @@ class SectorGuard:
             return unread(write_guard.no_end(outcome, "read-back"))
         if not scratch["halted"]:
             if read_session.crashed(outcome):
+                count = self.ctx.sessions.crashes()
                 return unread(
-                    f"J-Link crashed two times (exit status {status_text(outcome.returncode)})",
-                    messages.new_session_unreadable(self.ctx.readback, True))
+                    f"J-Link crashed{messages.times(count)} "
+                    f"(exit status {status_text(outcome.returncode)})",
+                    messages.new_session_unreadable(self.ctx.readback, count))
             if not outcome.success:
                 return unread(read_session.tail(outcome) or "session failed")
             if not debug_access_answered(text):
@@ -629,7 +631,7 @@ class SectorGuard:
                 state="unreachable", reason=found["reason"],
                 message=found.get("message") or (
                     messages.readback_unfinished() if stopped
-                    else messages.new_session_unreadable(self.ctx.readback, False)))
+                    else messages.new_session_unreadable(self.ctx.readback, 0)))
             return None
         info["state"] = "differs"
         return failure[0], found.get("message") or messages.new_session_differs(
@@ -717,6 +719,8 @@ def _retried(rows: Sequence[dict[str, Any]]) -> str:
         *([messages.session_retried(crashed)] if crashed else []),
         *([messages.halt_retried(halts)] if halts else []),
         *flash_listing.retried(rows),
+        *([f"{read_session.HUNG}, so tan stopped it and ran that session again. Nothing was written "
+           "by that."] if any(r.get("reason") == read_session.HUNG for r in rows) else []),
         *(said for why, said in boot_list.RETRIES.items() if any(
             r.get("reason") == why for r in rows))])
 

@@ -170,7 +170,7 @@ def check_halt(
     for tries in range(1, read_session.HALT_TRIES + 1):
         outcome = read_session.execute(
             plan, script, read_session.HALT, ctx, guard, jlink_exe, entry_id, block,
-            files=[path for _a, path in (*sectors, *extra)], timeout_s=fc._PREFLIGHT_TIMEOUT_S)
+            files=[path for _a, path in (*sectors, *extra)])
         if guard is not None and guard.tripped:
             return guard.tripped
         log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
@@ -180,9 +180,7 @@ def check_halt(
             ctx.sessions.failed()
             for _address, path in extra:  # read without a proven halt
                 Path(path).unlink(missing_ok=True)
-            crash = status_text(outcome.returncode) if read_session.crashed(outcome) else None
-            read_session.again(
-                block, read_session.HALT, READ_FAILED, log.get("transcriptPath"), crash)
+            read_session.again(block, read_session.HALT, READ_FAILED, log.get("transcriptPath"))
             return check_halt(plan, ctx, guard, jlink_exe, entry_id, report, words, sectors)
         if tries == read_session.HALT_TRIES or not _only_the_halt_failed(
                 outcome, ctx, block, needed):
@@ -262,12 +260,14 @@ def _only_extra_failed(
 ) -> bool:
     """The check failed, but everything that the write needs was read behind a proven halt: the
     first `before` of the `needed` DHCSR values show it. So only the read of the boot list can be
-    the reason, also when the core left the halt during it."""
+    the reason, also when the core left the halt during it. After a crash no session follows: J-Link
+    had reached the board (`flash_read_session`)."""
     text, end = f"{outcome.stdout}\n{outcome.stderr}", _end(outcome)
     good = outcome.success and halt_proof(text, needed)[1] is None
     start = through_reads(text, before)
     return (
-        not good and end.ended and end.started and not ctx.stopped_by and not ctx.ctrl_c_in
+        not good and end.ended and end.started and not read_session.crashed(outcome)
+        and not ctx.stopped_by and not ctx.ctrl_c_in
         and start is not None and halt_proof(start, before)[1] is None and not halt_failed(start)
         and all(_whole_sector(path) for _a, path in sectors))
 

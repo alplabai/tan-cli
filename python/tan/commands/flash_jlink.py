@@ -21,6 +21,7 @@ from tan.commands import flash_cmd as fc
 from tan.commands import flash_detached, flash_stopped, jlink_notes, jlink_process
 from tan.commands import jlink_detached as jd
 from tan.core import jlink_session as js
+from tan.core.jlink_probe import urb_count
 from tan.core.jlink_read_script import refuse_others
 
 
@@ -36,6 +37,32 @@ class ReadOutcome(fc._Outcome):
     signals: tuple[int, ...] = ()
     #: `stopped` rests on a complete look at the programs on this PC
     certain: bool = True
+    #: tan stopped it because it showed no sign of the board (`HangWatch`). Then `timed_out` too.
+    hung: bool = False
+    #: and nothing used the probe on USB just before that
+    idle: bool = False
+    #: what J-Link got: `_pinned` can add a line
+    script: str | None = None
+
+
+def sent(outcome: Any, script: str) -> Any:
+    outcome.script = script
+    return outcome
+
+
+def _pinned(script: str, guard: Any) -> str:
+    """`script`, with the serial number of the probe that the list before it showed, when nothing chose
+    one: the system may not show tan the USB devices. Only then does J-Link's output prove that a
+    crash came before the board (`jlink_crash`). `verify_listing` has seen that it names one probe."""
+    seen = getattr(guard, "serial_seen", None)
+    return f"SelectEmuBySN {seen}\n{script}" if seen and "SelectEmuBySN " not in script else script
+
+
+def _watch(script: str, guard: Any) -> jlink_process.HangWatch | None:
+    """For a session that opens the board, as in `jlink_runner`."""
+    path = getattr(getattr(guard, "selection", None), "usb_path", None)
+    return jlink_process.HangWatch(
+        js.HANG_LIMIT_S, lambda: urb_count(path) if path else None) if js.connects(script) else None
 
 
 def run(
@@ -44,17 +71,18 @@ def run(
 ) -> ReadOutcome:
     """One session. `ValueError`: `script` has a command that a read session does not need. `listing`:
     it does not touch the board, and leaves no note unless tan must not stop it."""
+    script = script if listing else _pinned(script, guard)
     refuse_others(script)
     env = dict(guard.env() or {}) if guard is not None else {}
     if flash_stopped.in_doubt():
-        return _apart(argv, script, timeout, exe, guard, cwd, env)
+        return sent(_apart(argv, script, timeout, exe, guard, cwd, env), script)
 
     def one(marker: dict[str, str], started: Callable[[int], None] | None = None) -> ReadOutcome:
         return start(argv, script, timeout, exe, cwd, extra_env={**env, **marker},
-                     script_prefix=script_prefix, started=started)
+                     script_prefix=script_prefix, started=started, watch=_watch(script, guard))
 
     try:
-        return one({}) if listing else jlink_notes.noted(guard, one, exe)
+        return sent(one({}) if listing else jlink_notes.noted(guard, one, exe), script)
     except (KeyboardInterrupt, SystemExit) as err:
         if (cut := getattr(err, "jlink_output", None)) is not None:
             flash_stopped.say(js.interrupted(js.Kind.READ, cut.stopped, cut.certain))
@@ -66,20 +94,23 @@ def run(
 def start(
     argv: Sequence[str], script: str, timeout: float, exe: str, cwd: str | None = None, *,
     extra_env: dict[str, str] | None = None, script_prefix: str = "tan-flash-",
-    started: Callable[[int], None] | None = None,
+    started: Callable[[int], None] | None = None, watch: jlink_process.HangWatch | None = None,
 ) -> ReadOutcome:
     """The one start of a J-Link that ends with tan."""
     out = jlink_process.spawn(
         argv, script, timeout, exe, extra_env=extra_env, script_prefix=script_prefix, cwd=cwd,
-        listener=jlink_process.Listener(started) if started is not None else None)
-    if out.timed_out:
-        flash_stopped.say(f"J-Link did not end within {timeout:.0f}s, so " + (
+        listener=jlink_process.Listener(started) if started is not None else None, watch=watch)
+    if out.timed_out or out.hung:
+        why = (f"J-Link printed nothing for {out.limit_s:.0f}s and showed no sign of the board" if (
+            out.hung) else f"J-Link did not end within {timeout:.0f}s")
+        flash_stopped.say(f"{why}, so " + (
             f"tan stopped it and every program that it had started on this PC. {js.MAY_BE_RESET}"
             if out.stopped and out.certain else
             "tan tried to stop it, but a part of it may still run and hold the probe."))
     return ReadOutcome(
         out.success, out.stdout, out.stderr, out.returncode, captured=True, started=out.started,
-        timed_out=out.timed_out, stopped=out.stopped, certain=out.certain)
+        timed_out=out.timed_out or out.hung, stopped=out.stopped, certain=out.certain, hung=out.hung,
+        idle=out.idle)
 
 
 def _apart(
