@@ -17,6 +17,7 @@ from tan.core.flash_plan import commander_path, validate_commander_path
 from tan.core.flow_d_report import hex_addr
 from tan.core.jlink_output import HALT_FAILURES
 from tan.core.sector_pad import Region, SectorPadError, whole_sectors
+from tan.core.watchdog import is_gate
 
 READ_DHCSR = dhcsr.HALT_LINES[1]
 _PASSED = "Verify successful."
@@ -48,7 +49,7 @@ class PreChecks:
     first `loadbin`. `differs`: J-Link read other data. `error`: what it said when a check failed
     for another reason (`""` for no answer). `stopped`: the last command in the whole transcript is
     a check, and its answer has the words of a failed check (`_CHECK_FAILED`). `rest` is the
-    transcript without the pre-checks."""
+    transcript without the pre-checks and without the gates of the watchdog (tan-cli#1754)."""
 
     expected: int
     passed: int
@@ -175,7 +176,7 @@ def _wanted(script: str) -> tuple[list[Any], list[Any]]:
     for line in script.splitlines():
         if _is(line, "loadbin"):
             after = after or []
-        elif _is(line, "verifybin"):
+        elif _is(line, "verifybin") and not is_gate(line):
             (before if after is None else after).append(_verify_key(line))
     return ([], []) if after is None else (before, after)
 
@@ -215,7 +216,9 @@ def judge_prechecks(script: str, transcript: str) -> PreChecks:
     stopped = False
     for start, end, key, answer in parts:
         if key is None or key not in wanted:
-            rest.append(transcript[start:end])
+            # A gate of the watchdog has a judge of its own (`watchdog.judge`), and is no sign of a write.
+            if not is_gate(transcript[start:end].removeprefix("J-Link>").partition("\n")[0].strip()):
+                rest.append(transcript[start:end])
             continue
         good = _good(answer)
         answers[key] = answers.get(key, True) and good

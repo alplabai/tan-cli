@@ -25,6 +25,9 @@ Recorded on an E1M-AEN803 (M55-HE) with a J-Link V13. Older V9.74 recordings are
 | `halt-check` | the halt check of `tan flash --ram` (tan-cli#1743); a new session 5 s and 60 s later found the core still halted | yes | yes |
 | `halt-release` | the session that lets that core run again, recorded with `-ExitOnError 1`, which tan leaves out | yes | yes |
 | `core-size-he`, `core-size-hp` | `connect` to one core and `mem32 0xE001E014, 1` (DTCMCR, tan-cli#1756), without a halt | to do | yes |
+| `watchdog-off` | the lines of tan-cli#1754 over a watchdog that ran, without a write; the two files have the names that tan uses | to do | yes |
+| `watchdog-ctrl-set` | the same with the registers locked: J-Link ends the script at the check of CTRL, exit code not 0 | to do | yes |
+| `watchdog-load-other` | the same with another value in LOAD: J-Link ends the script at the check of LOAD, exit code not 0 | to do | yes |
 | `hang-flash-ram` | `ram-start`, hung after `S/N:` until SIGTERM ended it after 524 s | yes | never seen |
 | `crash-open` | the `open` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |
 | `crash-flash-ram` | a `tan flash --ram` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |

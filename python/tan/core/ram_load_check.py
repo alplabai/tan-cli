@@ -22,6 +22,7 @@ from tan.core.ram_run import (
     takeover_lines,
     trouble_markers,
 )
+from tan.core.watchdog import found_in
 from tan.core.ram_start import (
     CORE_WORDS,
     _answers,
@@ -233,6 +234,7 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
     problem = (
         check_session(everything, loadbin=False) or start_problem(transcript)
         or halt_problem(transcript) or takeover_problem(transcript, image) or unchecked(transcript)
+        or (image.watchdog and found_in(transcript, image.watchdog.base).problem)
     )
     if problem:
         return problem

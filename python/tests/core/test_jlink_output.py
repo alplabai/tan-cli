@@ -74,7 +74,8 @@ SCENARIOS = {
     **{name: {**_POWERED, "dpidr": "0x4C013477", "reached_target": True} for name in (
         "flash-ram", "ram-start", "ram-start-caches", "ram-start-core-pc", "ram-start-halted",
         "ram-start-locked-up", "ram-go-while-running", "ram-setpc-refused", "halt-check",
-        "halt-release", "core-size-he", "core-size-hp")},
+        "halt-release", "core-size-he", "core-size-hp", "watchdog-off", "watchdog-ctrl-set",
+        "watchdog-load-other")},
     "hang-flash-ram": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
     "crash-open": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
     "crash-flash-ram": {**_OPENED, "volts": None, "completed": False, "reached_target": False},

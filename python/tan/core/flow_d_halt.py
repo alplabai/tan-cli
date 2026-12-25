@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any
 
-from tan.core import dhcsr
+from tan.core import dhcsr, watchdog
 from tan.core.flow_d_report import SKIPPED_RESET, write_failures
 from tan.core.flow_d_reset import RESET_COMMAND, RESET_TAIL
 from tan.core.flow_d_sectors import PreChecks, judge_prechecks, last_step, new_data_checks
@@ -77,6 +77,8 @@ class Verdict:
     overwrote: bool = False
     #: Another chip answered in the write session: the ID that the check before it read, and this one.
     other_chip: tuple[str, str] | None = None
+    #: What the session shows about the watchdog of the old program. `None`: it did not touch one.
+    watchdog: watchdog.Found | None = None
 
     @property
     def jlink_reset(self) -> str:
@@ -171,8 +173,10 @@ def judge(
         problems.append("J-Link reported a failed write: " + ", ".join(f"`{f}`" for f in failures))
     problems += _end_problems(success, shown_end.ended, end.ended, starts(text))
     problems += _missing_checks(script, checks, facts, success, bool(loads))
+    dog = watchdog.judge(script, text)
+    problems += [dog.problem] if dog and dog.problem and (success or loads) else []
     if not success or problems:
-        stopped = end.no_target or checks.stopped or _stopped_before_the_write(script, text)
+        stopped = end.no_target or checks.stopped or _stopped_before_the_write(script, text, dog)
         nothing = whole and not loads and stopped and starts(text) < 2
         facts["written"] = "nothing" if nothing else "unknown"
     checked = facts.get("written") == "nothing" and not halt_failed
@@ -181,9 +185,8 @@ def judge(
     return Verdict(
         facts, "; ".join(problems) or None, halt_failed, _reset_state(script, text, whole),
         not end.ended,
-        old_data_changed=checked and checks.differs,
-        check_error=checks.error if checked else None,
-        unchecked_write=unchecked, overwrote=unchecked and checks.differs)
+        old_data_changed=checked and checks.differs, check_error=checks.error if checked else None,
+        unchecked_write=unchecked, overwrote=unchecked and checks.differs, watchdog=dog)
 
 
 def on_another_chip(verdict: Verdict, known: str, seen: str) -> Verdict:
@@ -207,11 +210,13 @@ def _end_problems(success: bool, shown: bool, seen: bool, count: int) -> list[st
     return [f"J-Link was started {count} times"] if count > 1 else []
 
 
-def _stopped_before_the_write(script: str, text: str) -> bool:
+def _stopped_before_the_write(script: str, text: str, dog: watchdog.Found | None) -> bool:
     """The last command that J-Link echoed is a step before the write, and J-Link shows that this
-    step failed: the halt, or the connection. When J-Link went on after a failure, or when a part
-    of the output is lost, a later command can have written. `PreChecks.stopped` is the same rule
-    for the checks of the old data."""
+    step failed: the halt, the connection, or a line of the watchdog (`dog`, tan-cli#1754). When
+    J-Link went on after a failure, or when a part of the output is lost, a later command can have
+    written. `PreChecks.stopped` is the same rule for the checks of the old data."""
+    if dog is not None and dog.stopped is not None:
+        return True
     command, answer = last_step(text)
     word = command.partition(" ")[0].lower()
     if word in _HALTS:

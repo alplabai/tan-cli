@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """What tan tells the user when J-Link met another board in the write session, or could not connect to
-the core before it (tan-cli#1693). Pure. `flow_d_messages` has the rest."""
+the core before it (tan-cli#1693), or to its watchdog. Pure. `flow_d_messages` has the rest."""
 from __future__ import annotations
 
+from tan.core import watchdog
 from tan.core.flow_d_messages import (
     FLOW_D, NO_JLINK_RUNS, _MAY_BE_INCOMPLETE, _contact, _fails_too, Wording,
 )
@@ -30,6 +31,15 @@ def written_to_another_chip(
         said += (f" The data in {folder} is from the board with the ID {known}: do not write it to "
                  "another one.")
     return said
+
+
+def watchdog_refused(words: Wording, said: str, earlier: str | None = None) -> str:
+    """The write session stopped at the watchdog of the old program (tan-cli#1754). `said`: J-Link's
+    words. `earlier`: as in `core_unreachable`; that board must stay switched on."""
+    why = f"{watchdog.cannot(said)}, so {words.wrote_nothing}."
+    if earlier:
+        return f"{_MAY_BE_INCOMPLETE} {why} Run the same command again. {_fails_too(earlier)}"
+    return f"{why} {watchdog.SWITCH_OFF}"
 
 
 #: How tan tells two boards apart.
