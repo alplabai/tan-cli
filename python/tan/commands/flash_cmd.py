@@ -146,7 +146,6 @@ from tan.core.flash_plan import (
     display_argv,
     dpidr_preflight_possible,
     dpidr_preflight_unarmed,
-    fa_bool_checked,
     fa_str,
     fa_str_checked,
     flash_args_has_tbd,
@@ -1568,7 +1567,6 @@ def _execute(
     workspace: str | None = None,
     probe_guard: "_ProbeGuard | None" = None,
     jlink_exe: str | None = None,
-    script_prefix: str | None = None,
     timeout_s: float | None = None,
 ) -> _Outcome:
     """Spawn the plan: a pipeline (a `"|"` token), a J-Link plan (temp Commander
@@ -1641,10 +1639,8 @@ def _execute(
                 return _Outcome(success=False, stderr=refusal, captured=capture)
         from tan.commands import flash_jlink
 
-        extra = {"script_prefix": script_prefix} if script_prefix else {}
         return flash_jlink.run(
-            argv, plan.jlink_script, timeout_s or _FLASH_TIMEOUT_S, exe, probe_guard, workspace,
-            **extra)
+            argv, plan.jlink_script, timeout_s or _FLASH_TIMEOUT_S, exe, probe_guard, workspace)
     # `spawned` is what the child's own `argv` will be -- the oracle's argv,
     # venv rewrite included. `resolved` is the same list with each PROGRAM
     # position replaced by its absolute location; only its program entries are
