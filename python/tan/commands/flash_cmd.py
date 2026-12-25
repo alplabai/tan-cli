@@ -2376,8 +2376,8 @@ def _guard_verdict(
     if unresolved is not None:
         return (
             CODE_VERIFY_FAILED,
-            f"the J-Link binary `{unresolved}` could not be resolved to verify the "
-            "selected probe; refusing to write.",
+            f"the J-Link binary `{unresolved}` could not be resolved to verify the selected probe; refusing "
+            "to write. Install SEGGER J-Link or name it with --jlink, then run the same command again.",
             None,
         )
     from tan.commands import flash_listing

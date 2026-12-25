@@ -137,9 +137,11 @@ def reset_seen(samples: Sequence[int]) -> bool:
     return any(_bit(s, S_RESET_ST) for s in samples)
 
 
-#: The next step after a reset (tan-cli#1759): a core that resets again and again keeps no state.
-AFTER_A_RESET = ("Run a program that is known to be good with `tan flash --ram`, or flash the board "
-                 "again, then run `tan probe regs` again.")
+#: The next step after a reset (tan-cli#1759). S_RESET_ST stays set until it is read, so the first read
+#: after a power-on shows it too. A new program comes last: it replaces the state the user asked about.
+AFTER_A_RESET = ("Run `tan probe regs` again first: one earlier reset or power-on can be the whole cause. "
+                 "Only if this message comes again, run a program that is known to be good with `tan "
+                 "flash --ram`, or flash the board again. Both destroy the state that you want to see.")
 SESSION_ONE_RESET = (
     "the no-halt session shows a reset (J-Link's connect-under-reset fallback, or S_RESET_ST in "
     f"DHCSR): the core's state is not the one asked about, so nothing was halted. {AFTER_A_RESET}")

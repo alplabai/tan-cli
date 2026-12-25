@@ -337,6 +337,33 @@ def test_an_explicit_port_is_used_as_given(host):
     }
 
 
+@pytest.mark.parametrize("args,code", [
+    ([], "monitor.failed"),
+    (["--capture", "--duration", "0.1"], "monitor.capture-open-failed"),
+    (["--break-uboot", "--non-interactive"], "monitor.break-open-failed")])
+@pytest.mark.parametrize("group,step", [
+    ("dialout", "Run `sudo usermod -aG dialout $USER`, then log out and in again."),
+    (None, "Get read and write permission for /dev/ttyUSB0, then run the command again.")])
+def test_an_explicit_port_without_access_names_the_group(host, monkeypatch, args, code, group, step):
+    """A look at the cable or at other programs does not help there."""
+    real = monitor_session.open_port
+    host(BOARD)
+
+    def refused(*_a, **_k):
+        raise PermissionError(13, "Permission denied")
+
+    sys.modules["serial"].serial_for_url = refused
+    monkeypatch.setattr(monitor_session, "open_port", real)
+    monkeypatch.setattr(
+        monitor_cmd.subprocess, "run", lambda *_a, **_k: types.SimpleNamespace(returncode=1))
+    monkeypatch.setattr(monitor_cmd, "_can_open", lambda device: False)
+    monkeypatch.setattr(monitor_cmd, "_access_group", lambda device: group)
+    result = runner.invoke(app, ["--port", "/dev/ttyUSB0", "--format", "json", *args])
+    (issue,) = json.loads(result.stdout)["issues"]
+    assert issue["code"] == code and issue["message"].endswith(f". {step}")
+    assert monitor_cmd.CHECK_PORT not in issue["message"]
+
+
 def test_an_explicit_missing_port_lists_the_others(host):
     host(BOARD)
     doc = refusal(runner.invoke(app, ["--port", "/dev/nope", "--format", "json"]))

@@ -21,10 +21,11 @@ import stat
 import sys
 import threading
 
-from tan.commands.monitor_cmd import DATA_SCHEMA_VERSION, MonitorError, _pyserial_missing
+from tan.commands.monitor_cmd import (
+    DATA_SCHEMA_VERSION, MonitorError, _pyserial_missing, port_step,
+)
 from tan.core import console_filter as console_filter_mod
 from tan.core import serial_actions, serial_capture, uboot_breakin
-from tan.core.serial_ports import CHECK_PORT
 from tan.envelope import Issue
 from tan.exit_codes import ExitCode
 
@@ -155,13 +156,13 @@ def open_port(port: str, baud: int, capture: bool = False):
         if capture:
             raise MonitorError(
                 "monitor.capture-open-failed",
-                f"could not open '{port}' for --capture: {err}. {CHECK_PORT}",
+                f"could not open '{port}' for --capture: {err}. {port_step(port)}",
                 ExitCode.RUNTIME_FAILURE,
                 data,
             ) from err
         raise MonitorError(
             "monitor.break-open-failed",
-            f"could not open '{port}' for --break-uboot: {err}. {CHECK_PORT}",
+            f"could not open '{port}' for --break-uboot: {err}. {port_step(port)}",
             ExitCode.RUNTIME_FAILURE,
             data,
         ) from err
@@ -178,7 +179,7 @@ def break_in(ser, port: str, baud: int, opts: BreakOpts) -> tuple[dict, bytes]:
     except OSError as err:  # includes pyserial's write/read timeouts
         raise MonitorError(
             "monitor.break-io-failed",
-            f"serial I/O failed on '{port}' during --break-uboot: {err}. {CHECK_PORT}",
+            f"serial I/O failed on '{port}' during --break-uboot: {err}. {port_step(port)}",
             ExitCode.RUNTIME_FAILURE,
             {"schemaVersion": DATA_SCHEMA_VERSION, "port": port, "baud": baud},
         ) from err
@@ -485,7 +486,7 @@ def run_capture(
         except OSError as err:
             raise MonitorError(
                 "monitor.capture-io-failed",
-                f"serial I/O failed on '{port}' during --capture: {err}. {CHECK_PORT}",
+                f"serial I/O failed on '{port}' during --capture: {err}. {port_step(port)}",
                 ExitCode.RUNTIME_FAILURE,
                 data,
             ) from err

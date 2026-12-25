@@ -228,7 +228,10 @@ def parse_handshakes(text: str) -> list[str]:
     return sorted(set(_HANDSHAKE_RE.findall(text)))
 
 
-_CHECK_CABLE = "Check the USB cable of the probe and its serial number, then run the same command again."
+def _check_cable(serial: str | None) -> str:
+    """`serial`: the selected one, `None` when there is none to check."""
+    number = " and its serial number" if serial else ""
+    return f"Check the USB cable of the probe{number}, then run the same command again."
 
 
 def verify_listing(
@@ -251,7 +254,7 @@ def verify_listing(
         return (CODE_VERIFY_FAILED,
                 f"J-Link's own ShowEmuList shows no emulator"
                 f"{' with serial ' + serial if serial else ''} "
-                f"(saw: {', '.join(emus) or 'none'}); refusing to write. {_CHECK_CABLE}", None)
+                f"(saw: {', '.join(emus) or 'none'}); refusing to write. {_check_cable(serial)}", None)
     if len(matching) > 1:
         return (CODE_AMBIGUOUS, _several_emulators(len(matching), serial), None)
     return _bind_to_path(usb_path, candidates, parse_handshakes(listing))
@@ -437,7 +440,7 @@ def _by_serial(
             f"serial {serial} ({source}): no visible J-Link carries that serial. "
             "Visible J-Links: "
             + (", ".join(f"{p.usb_path} ({p.serial})" for p in probes) or "none")
-            + f". {_CHECK_CABLE}",
+            + f". {_check_cable(serial)}",
             serial=serial, usb_path=None, source=source, visible=len(probes),
             candidates=_paths(probes),
         )

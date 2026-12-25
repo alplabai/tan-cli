@@ -12,9 +12,8 @@ from __future__ import annotations
 
 import re
 
-from tan.commands.monitor_cmd import DATA_SCHEMA_VERSION, MonitorError
+from tan.commands.monitor_cmd import DATA_SCHEMA_VERSION, MonitorError, port_step
 from tan.core import serial_actions, uboot_breakin
-from tan.core.serial_ports import CHECK_PORT
 from tan.exit_codes import ExitCode
 
 
@@ -108,10 +107,10 @@ def build(spec: serial_actions.ActionSpec, ser, port: str):
 
 def action_error(err: serial_actions.ActionError, port: str, data: dict) -> MonitorError:
     code = "monitor.capture-send-failed" if err.kind == "send" else "monitor.capture-reopen-failed"
-    step = "" if CHECK_PORT in str(err) else f". {CHECK_PORT}"
+    step = port_step(port)  # `open_port` has said it already
     return MonitorError(
         code,
-        f"{err} (port '{port}'){step}",
+        f"{err} (port '{port}')" + ("" if step in str(err) else f". {step}"),
         ExitCode.RUNTIME_FAILURE,
         data,
     )

@@ -111,15 +111,18 @@ def choose_port(ports: list[SerialPort]) -> Choice:
     )
 
 
-def no_access_message(port: SerialPort, group: str | None) -> str:
-    """The chosen node exists but this user cannot open it. `group` is the Linux
+def access_step(device: str, group: str | None) -> str:
+    """The next step when `device` exists but this user cannot open it. `group` is the Linux
     group whose membership gives access, or `None` when joining one would not."""
-    step = (
-        f"Run `sudo usermod -aG {group} $USER`, then log out and in again."
-        if group
-        else f"Get read and write permission for {port.device}, then run the command again."
-    )
-    return f"no --port given, and you have no permission to open {port.label()}.\n{step}"
+    if group:
+        return f"Run `sudo usermod -aG {group} $USER`, then log out and in again."
+    return f"Get read and write permission for {device}, then run the command again."
+
+
+def no_access_message(port: SerialPort, group: str | None) -> str:
+    """For a port that tan chose. `group` as in `access_step`."""
+    return (f"no --port given, and you have no permission to open {port.label()}.\n"
+            f"{access_step(port.device, group)}")
 
 
 def list_only_message(port: SerialPort) -> str:

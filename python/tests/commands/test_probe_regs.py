@@ -232,8 +232,9 @@ def test_without_a_manifest_a_wrong_sw_dp_stops_regs_before_any_connect(env, mon
 
 # ── review item 2: a reset is never reported as the state "as found" ────────
 
-NEXT_STEP = ("Run a program that is known to be good with `tan flash --ram`, or flash the board again, "
-             "then run `tan probe regs` again.")
+NEXT_STEP = ("Run `tan probe regs` again first: one earlier reset or power-on can be the whole cause. Only "
+             "if this message comes again, run a program that is known to be good with `tan flash --ram`, "
+             "or flash the board again. Both destroy the state that you want to see.")
 
 @pytest.mark.parametrize("kw", [{"reset_in": "state"}, {"before": (RUNNING, RESET_ST)},
                                 {"before": (HALTED, RESET_ST)}])
