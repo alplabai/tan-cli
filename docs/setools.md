@@ -291,8 +291,12 @@ exit
   - `core` and `expectedCore`: `m55_he`, `m55_hp` or `null`. `dtcmcr` is the word, `dtcmKb` its size.
 
   `--ram` and `tan probe regs` refuse only `other-core`; `not-proven` changes nothing. Before an MRAM
-  write (Flow D and `--raw`) tan only reports the result, and `expectedCore` is the core in the name of
-  the J-Link flash device (`..._HE`, `..._HP`), not the core of the slice.
+  write (Flow D and `--raw`) `expectedCore` is the core in the name of the J-Link flash device
+  (`..._HE`, `..._HP`), not the core of the slice. There `other-core` does not stop the write, but tan
+  warns (`flash.other-core-halted`): a program on the core that the device names may run during it.
+
+  When J-Link ends with an error, tan excuses it only if the output proves that nothing but this read
+  failed. Every other error counts as before.
 - **A halt that fails now and then:** a core in lockup can restart while J-Link tries to halt it.
   Measured on an E1M-AEN803: 1 of 4 flashes stopped at the halt check. This check writes nothing, so
   when only the halt failed and J-Link has ended, tan runs it again, up to 3 times in total
@@ -2214,9 +2218,9 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
    core that was already halted is left halted (`probe.left-halted`, info). This session's banner is checked
    again (SW-DP ID, CPUID, AP); a refusal returns no registers. The size of the DTCM is compared too
    (tan-cli#1756): with the size of the other core, tan returns no registers
-   (`probe.core-mismatch`), and the core runs again. The sizes come from the SDK metadata of the
-   manifest's SKU, and without a manifest from the values that were measured on an E8. A size that
-   cannot be read or fits no core changes nothing.
+   (`probe.core-mismatch`), and the core runs again only if it ran before. The sizes
+   come from the SDK metadata of the manifest's SKU, and without a manifest from the values that were
+   measured on an E8. A size that cannot be read or fits no core changes nothing.
 
 `data.attached` is `{state: {dpidr, ap, itcmVerdict}, regs: {dpidr, ap, coreProof}}`: the banner of
 each attaching session (`ap` is `attached_core`'s shape, as `read.attached`; `itcmVerdict` is

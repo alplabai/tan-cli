@@ -112,8 +112,18 @@ def test_a_failed_last_read_does_not_hide_a_halt_that_is_not_proven(tmp_path, mo
     assert rc == 1 and "load" not in _kinds(jl)
 
 
+@pytest.mark.parametrize("word", [HE_WORD, HP_WORD])
+def test_ram_loads_nothing_when_the_value_was_read_and_j_link_still_failed(
+        tmp_path, monkeypatch, word):
+    """Something else failed, and nothing says what."""
+    jl, rc, entry, _i, _d = _go(tmp_path, monkeypatch, halt=[_halt(word, 1)])
+    assert rc == 1 and "load" not in _kinds(jl) and "loaded" not in entry["ram"]
+    assert entry["ram"]["haltCheck"]["halted"] is False
+
+
 # ── the halt check before an MRAM write ─────────────────────────────────────
 
+WARNED = "flash.other-core-halted"
 DEVICE = "AE822FA0E5597LS0_M55_HE"
 ARGS = (f'{{jlink_flash_device: {DEVICE}, slot0_load_address: "0x80010000", atoc: atoc.bin, '
         'atoc_address: "0x8057F5B0", confirm: true, atoc_unqueryable: true}')
@@ -143,6 +153,19 @@ def test_flow_d_only_reports_the_core(tmp_path, monkeypatch, answer, status, pro
     halt, write = seen[0][1].splitlines(), seen[1][1]
     assert halt[-3:] == ["mem32 0xE000EDF0, 0x1", core_proof.READ_LINE, "exit"]
     assert core_proof.READ_LINE not in write
+    warned = [i.message for i in out[2] if i.code == WARNED]
+    assert len(warned) == (proof["state"] == "other-core")
+    assert all("a program on the M55-HE may run while J-Link writes" in text for text in warned)
+
+
+@pytest.mark.parametrize("word", [HE_WORD, HP_WORD])
+def test_flow_d_writes_nothing_when_the_value_was_read_and_j_link_still_failed(
+        tmp_path, monkeypatch, word):
+    monkeypatch.setattr(core_sizes, "from_sdk", lambda _root, _sku: SIZES)
+    seen, out = _sessions(tmp_path, monkeypatch, flash_args=ARGS, halt=_check(word, 1))
+    assert out[0] == 1 and "write" not in flow_d_kinds(seen)
+    halts = [r for r in out[1]["connection"]["attempts"] if r["session"] == HALT]
+    assert halts and all(r["outcome"] != "ok" for r in halts)
 
 
 def test_flow_d_still_refuses_a_failed_halt_with_a_failed_last_read(tmp_path, monkeypatch):
@@ -165,16 +188,41 @@ def test_a_device_without_a_core_in_its_name_proves_nothing(tmp_path, monkeypatc
     assert (proof["state"], proof["core"], proof["expectedCore"]) == ("not-proven", "m55_he", None)
 
 
-@pytest.mark.parametrize("word, state", [(HE_WORD, "proven"), (HP_WORD, "other-core")])
-def test_raw_only_reports_the_core(tmp_path, monkeypatch, word, state):
+class RawJlink(raw.FakeJlink):
+    """`answer` and `status`: how the halt check ends."""
+
+    def __init__(self, monkeypatch, answer, status=0):
+        super().__init__(monkeypatch)
+        self.checked = _check(answer, status)
+
+    def _spawn(self, argv, script, *a, **k):
+        out = super()._spawn(argv, script, *a, **k)
+        return self.checked if raw.is_halt_check(script) else out
+
+
+def _raw(tmp_path, monkeypatch, answer, status=0):
     _blobs, paths = raw._setup(tmp_path, monkeypatch)
     manifest = tmp_path / "build" / "system-manifest.yaml"
     manifest.write_text(manifest.read_text(encoding="utf-8").replace("PART", DEVICE), encoding="utf-8")
     monkeypatch.setattr(core_sizes, "from_sdk", lambda _root, _sku: SIZES)
-    jl = raw.FakeJlink(monkeypatch, halt_out=HALTED + word + DONE)
-    rc, data, _issues, _l, _s = raw._run(tmp_path, raw._specs(paths))
+    jl = RawJlink(monkeypatch, answer, status)
+    return jl, *raw._run(tmp_path, raw._specs(paths))
+
+
+@pytest.mark.parametrize("word, status, state", [
+    (HE_WORD, 0, "proven"), (HP_WORD, 0, "other-core"), (UNREAD, 1, "not-proven")])
+def test_raw_only_reports_the_core(tmp_path, monkeypatch, word, status, state):
+    jl, rc, data, issues, _l, _s = _raw(tmp_path, monkeypatch, word, status)
     assert rc == 0 and jl.kinds() == ["write"] and len(jl.halt_checks) == 1
     assert data["entries"][0]["jlink"]["haltCheck"]["coreProof"]["state"] == state
+    assert (WARNED in _codes(issues)) is (state == "other-core")
+
+
+@pytest.mark.parametrize("word", [HE_WORD, HP_WORD])
+def test_raw_writes_nothing_when_the_value_was_read_and_j_link_still_failed(
+        tmp_path, monkeypatch, word):
+    jl, rc, _data, _issues, _l, _s = _raw(tmp_path, monkeypatch, word, 1)
+    assert rc == 1 and "write" not in jl.kinds()
 
 
 # ── the sizes ───────────────────────────────────────────────────────────────
