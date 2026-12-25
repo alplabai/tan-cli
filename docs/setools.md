@@ -2389,8 +2389,9 @@ tan refuses one thing: an ordinary `tan flash` or `--raw` to an Alif E4, E6 or E
 V8.84. SEGGER's release notes name V8.84 as the first with internal flash programming for these chips.
 tan reads the version from its first list of the probes, before any write, and stops with
 `flash.probe-verify-failed`. A newer version, or one that tan cannot read, is never refused. For the other
-Ensemble chips the release notes name no first version, so tan refuses none there. V9.46 is the oldest
-version that Alp Lab tested, so that is the one to install. `--ram`, `tan probe` and `tan reset` write no
+Ensemble chips the release notes name no first version, so tan refuses none there. Install V9.46 or newer:
+it is the oldest version that worked on an Alif E8 at Alp Lab. Whether a version between V8.84 and V9.46 can
+write the MRAM was not measured, so `tan doctor` only warns about it. `--ram`, `tan probe` and `tan reset` write no
 MRAM and have no such limit.
 
 ### An ordinary flash and `--raw`

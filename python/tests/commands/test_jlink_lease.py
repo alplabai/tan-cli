@@ -208,7 +208,9 @@ def test_after_ten_seconds_tan_refuses(tmp_path, started, clock):
     with _other("tan probe dump"):
         res = runner.run(READ)
     assert res.refused and started == [] and 10 <= clock.now < 11
-    assert "`tan probe dump` (PID" in res.message()
+    assert res.message() == (
+        f"Another tan command, `tan probe dump` (PID {os.getpid()}), uses the same J-Link probe, so tan "
+        "started no J-Link. Wait until it has ended and run the same command again.")
     assert runner.run(READ).ok  # and the next session of this command may try again
 
 

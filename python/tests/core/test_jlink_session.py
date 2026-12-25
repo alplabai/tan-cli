@@ -299,7 +299,8 @@ def test_a_windows_crash_is_named_in_hex():
 
 
 @pytest.mark.parametrize("version,advice", [
-    ("V9.40", "J-Link V9.40 has no Alif MRAM flash loader, so install V9.46 or newer."),
+    ("V9.40", "J-Link V9.40 is older than the versions that Alp Lab recommends, so install V9.46 or "
+              "newer."),
     ("V9.74", "J-Link V9.74 crashes now and then when it opens the probe, so install a newer one."),
 ])
 def test_a_crash_of_a_known_bad_version_says_what_to_install(version, advice):

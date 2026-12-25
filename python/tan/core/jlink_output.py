@@ -512,9 +512,10 @@ def parse_dump(transcript: str) -> Dump:
 
 #: `(first bad, first not bad, what it does, what to install)`: versions from `first bad` up
 #: to, not including, `first not bad`. Only advice in an error message, never a refusal:
-#: V9.46 is the oldest version that Alp Lab tested, not the first with a loader.
+#: Alp Lab's notes recommend V9.46, because it is the oldest version that worked on an Alif E8 there.
+#: Nobody measured whether an older one can write the MRAM.
 KNOWN_BAD_VERSIONS: tuple[tuple[tuple[int, int], tuple[int, int], str, str], ...] = (
-    ((0, 0), (9, 46), "has no Alif MRAM flash loader", "V9.46 or newer"),
+    ((0, 0), (9, 46), "is older than the versions that Alp Lab recommends", "V9.46 or newer"),
     ((9, 74), (9, 75), "crashes now and then when it opens the probe", "a newer one"),
 )
 
@@ -553,7 +554,7 @@ def known_problem(version: tuple[int, int]) -> str | None:
 
 
 def version_advice(version: tuple[int, int, str] | None) -> str | None:
-    """`J-Link V9.40 has no ... loader, so install V9.46 or newer`, or `None`."""
+    """`J-Link V9.40 is older than ..., so install V9.46 or newer`, or `None`."""
     for first, end, why, install in KNOWN_BAD_VERSIONS:
         if version is not None and first <= version[:2] < end:
             return f"J-Link {version_text(version)} {why}, so install {install}"

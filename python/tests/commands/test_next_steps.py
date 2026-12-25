@@ -341,8 +341,11 @@ def test_another_board_than_the_expected_one(tmp_path, monkeypatch):
     _rc, data, issues, _lines, _s = ram_run(tmp_path)
     said = data["entries"][0]["message"]
     assert [i.code for i in issues] == ["flash.entry-failed"]
-    assert "expected SW-DP IDR 0x4C013477 was not reported -- the probe reported 0x0BE12477" in said
-    assert "check the wiring" in said
+    assert (
+        "expected SW-DP IDR 0x4C013477 was not reported -- the probe reported 0x0BE12477 instead. Refusing "
+        "to load the image into the RAM of an unidentified board. No probe was selected, so tan used the "
+        "only J-Link it found, and that one reached a board without the expected ID: check which board it "
+        "is wired to, or select another probe with --probe-usb-path or --probe-serial.") in said
 
 
 NO_PORT = "no --port given, and "

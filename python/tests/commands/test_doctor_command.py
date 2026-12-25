@@ -2214,10 +2214,19 @@ def test_jlink_asserts_no_probe_firmware_floor(tmp_path):
         assert "firmware" not in blob.lower(), f"{found}/{version}: {blob}"
 
 
-def test_jlink_below_v9_46_warns_because_flow_d_has_no_mram_loader():
-    check = doctor_cmd.jlink_check(found="/usr/bin/JLinkExe", version=(9, 40))
-    assert check.status == "warn"
-    assert "9.46" in check.detail and check.fix == "Upgrade the SEGGER J-Link pack to V9.46+."
+@pytest.mark.parametrize("version,device,said", [
+    ((9, 40), "AE822FA0E5597LS0_M55_HE", "J-Link V9.40 (/x) is older than the versions that Alp Lab "
+     "recommends; tan does not know whether it can write the MRAM. Flow D needs"),
+    ((8, 82), "AE722F80F55D5_HE", "J-Link V8.82 (/x) is older than the versions that Alp Lab "
+     "recommends; tan does not know whether it can write the MRAM. Flow D needs"),
+    ((8, 82), "AE822FA0E5597LS0_M55_HE", "J-Link V8.82 (/x) cannot write the MRAM of "
+     "`AE822FA0E5597LS0_M55_HE`: SEGGER's release notes name V8.84 as the first with internal flash "
+     "programming for this chip family. Flow D needs")])
+def test_jlink_below_v9_46_warns_and_says_only_what_is_known(version, device, said):
+    check = doctor_cmd.jlink_check(found="/x", version=version, device=device)
+    assert check.status == "warn" and check.detail.startswith(said)
+    assert check.detail.endswith("Alp Lab recommends J-Link V9.46 or newer.")
+    assert check.fix == "Upgrade the SEGGER J-Link pack to V9.46+."
 
 
 def test_jlink_absent_is_a_warning_not_a_failure():

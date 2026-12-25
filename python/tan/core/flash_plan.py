@@ -2093,10 +2093,8 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
     )
     if jlink is None:
         raise FlashPlanError(
-            f"{FLOW_D_METHOD}: needs SEGGER J-Link on PATH (JLinkExe/JLink), on a "
-            "V9.46+ DLL with the probe on matched firmware -- the built-in Alif MRAM "
-            "loader ships with the DLL and older ones cannot connect with the "
-            "part-number device profile."
+            f"{FLOW_D_METHOD}: needs SEGGER J-Link on PATH (JLinkExe/JLink). Install the SEGGER "
+            "J-Link software (Alp Lab recommends V9.46 or newer), then run the command again."
         )
 
     # Two-blob mramxip shape only when `slot0_load_address` armed it; otherwise the
