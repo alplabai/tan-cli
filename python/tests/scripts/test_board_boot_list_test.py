@@ -476,8 +476,10 @@ def test_one_wrong_nothing_lost_fails_the_test(bench, group, number):
     ("bootList/region", None, 1), ("bootList/region/end", "0x80080000", 1),
     ("bootList/entries", "del", 1),
     ("jlink/idCheck", "del", 1), ("jlink/freshReadback", "del", 1), ("jlink/readback", "del", 1),
-    ("jlink/reset", "del", 1), ("jlink/haltCheck/tries", "del", 2), ("jlink/haltCheck/tries", 2, 1),
-    ("jlink/oldDataRetry", {}, 1), ("jlink/preTargetCrashRetries", [{}], 1)])
+    ("jlink/reset", "del", 1), ("jlink/haltCheck/tries", "del", 2),
+    # A repeat that the list of the sessions does not show: how many there were is not known.
+    ("jlink/haltCheck/tries", 2, 2), ("jlink/oldDataRetry", {}, 2),
+    ("jlink/preTargetCrashRetries", [{}], 2)])
 def test_a_missing_or_unknown_value_is_never_a_pass(bench, path, value, code):
     # Flash 2 writes, over the good list.
     bench.fault = _at(2 if path.startswith("jlink") else FIRST_BAD, _set(path, value))

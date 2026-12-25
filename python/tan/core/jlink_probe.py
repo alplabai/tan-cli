@@ -33,9 +33,9 @@ THE DESIGN (the honest one), in three layers:
    wrapper on PATH passes; plain `JLinkExe` with cloned serials refuses.
    `TAN_PROBE_USB_PATH=<resolved path>` is exported in that spawn's environment
    so a wrapper can cross-check its own mask against it.
-3. TOCTOU (`snapshot_drift`). The enumeration is repeated before each spawn
-   and the run refuses if the set of (path, canonical serial) changed since
-   selection.
+3. TOCTOU (`tan.commands.jlink_runner._usb_change`). The enumeration is repeated
+   before each spawn and the run refuses if the selected probe has left its USB
+   port or another probe with the same serial appeared since selection.
 
 Enumeration is strictly read-only (directory listing + reading two sysfs
 attributes). It never opens a probe.
@@ -216,28 +216,6 @@ def probe_set(probes: list[JLinkProbe] | None) -> frozenset[tuple[str, str]] | N
     if probes is None:
         return None
     return frozenset((p.usb_path, canon_serial(p.serial)) for p in probes)
-
-
-def snapshot_drift(
-    snapshot: frozenset[tuple[str, str]] | None, now: list[JLinkProbe] | None
-) -> str | None:
-    """A refusal when the visible probes changed between selection and spawn."""
-    if snapshot is None:
-        return None
-    current = probe_set(now)
-    if current == snapshot:
-        return None
-    return (
-        "the visible J-Links changed between probe selection and the spawn "
-        f"(was {_fmt_set(snapshot)}, now {_fmt_set(current)}); refusing rather than "
-        "writing through a probe set that was not the one selected."
-    )
-
-
-def _fmt_set(items: frozenset[tuple[str, str]] | None) -> str:
-    if items is None:
-        return "unenumerable"
-    return ", ".join(f"{p} ({s})" for p, s in sorted(items)) or "none"
 
 
 def parse_show_emu_list(text: str) -> list[str]:

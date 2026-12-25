@@ -11,10 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from tan.commands import jlink_proc_tree as pt
 from tests.commands.detached_jlink import WAIT_S, posix, until
 from tests.commands.test_flash_detached import (  # noqa: F401 -- `write` is a fixture
     COUNT, Flash, _codes, _ends, write,
 )
+from tests.commands.test_flash_read_session import OPENING
 from tests.commands.test_jlink_detached import _terminal
 
 
@@ -134,21 +136,30 @@ def test_a_killed_tan(after_a_bad_write):
 
 
 @posix
-def test_a_read_back_that_crashes_behind_a_wrapper_runs_once_more(after_a_bad_write):
+@pytest.mark.parametrize("before", [True, False])
+def test_a_read_back_that_crashes_behind_a_wrapper(after_a_bad_write, before):
     """The wrapper does not count its starts, so only its exit code shows that J-Link has crashed. For a
-    write that would be no proof of the end; for a read it is."""
+    write that would be no proof of the end; for a read it is. The write is not proven good, so tan reads
+    again only when the output shows that J-Link had not reached the board."""
     compare, run = after_a_bad_write, after_a_bad_write.run
     compare.goes_on()
     jlink, crashed = run.folder / "JLinkExe", run.folder / "crashed"
+    (run.folder / "opening").write_text(
+        OPENING + ("" if before else "J-Link>connect\n"), encoding="utf-8")
     fake = jlink.read_text(encoding="utf-8").replace(COUNT, "")
     jlink.write_text(fake.replace("#!/bin/sh\n", (
         '#!/bin/sh\nfor script in "$@"; do :; done\n'
         f'if grep -q now- "$script" && [ ! -e "{crashed}" ]; then\n'
-        f'  touch "{crashed}"; exit 139\nfi\n')), encoding="utf-8")
+        f'  touch "{crashed}"; cat "{run.folder / "opening"}"; exit 139\nfi\n')), encoding="utf-8")
     run.start("json")
     _ends(run, 1)
     entry = json.loads(run.said().splitlines()[-1])["data"]["entries"][0]
-    assert crashed.exists() and run.kinds() == ["id", "read", "write", "compare"]
+    assert crashed.exists()
+    assert run.kinds() == ["id", "read", "write"] + ["compare"] * before
+    if not before:
+        assert "sessionRetries" not in entry["jlink"] and compare.folders == []
+        assert "tan could not read the board, so it may hold an incomplete program" in entry["message"]
+        return
     (again,) = entry["jlink"]["sessionRetries"]
     assert (again["session"], again["exitStatus"]) == ("read-back", "139")
     assert "holds all the new data" in entry["message"]
@@ -189,8 +200,11 @@ def test_the_time_limit_stops_the_read_back_of_a_good_write(compare):
     run.start("json")
     _ends(run, 0)
     del run.env["TAN_TEST_LIMIT_S"]
-    assert ("J-Link did not end within 4s, so tan stopped it and every program that it had started on "
-            "this PC.") in run.said()
+    # macOS does not show a program that has left the process group, so tan can prove no complete end there
+    # (`jlink_proc_tree`), however long it waits.
+    assert "J-Link did not end within 4s, so " + (
+        "tan stopped it and every program that it had started on this PC." if os.name == "nt" or pt.SEES_ALL
+        else "tan tried to stop it, but a part of it may still run and hold the probe.") in run.said()
     envelope = json.loads(run.said().splitlines()[-1])
     assert envelope["data"]["entries"][0]["jlink"]["freshReadback"]["state"] == "unreachable"
     if os.name != "nt":  # Windows ends a program without a signal

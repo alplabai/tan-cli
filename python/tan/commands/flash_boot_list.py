@@ -38,6 +38,7 @@ from tan.commands.boot_list_reader import som_preset
 from tan.commands.flash_old_records import Refused
 from tan.core import flash_boot_list as core
 from tan.core import flow_d_messages as messages
+from tan.core import jlink_session as js
 from tan.core.atoc_decision import AtocDecision, PlannedWrite, Span, decide
 from tan.core.atoc_region import AtocRegion, AtocRegionError, app_slots
 from tan.core.atoc_table import OK, UNREADABLE, AtocTable, parse_package
@@ -60,11 +61,13 @@ _MAP = "app-package-map.txt"
 def _refuse_another_chip(outcome: Any, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
     """The chip is checked before every write. This one was swapped after that check, so no later
     entry starts either: it may have no `expect_dpidr` that would find the wrong board."""
-    known = block.get("idCheck", {}).get("dpidr")
+    known = ctx.sessions.chip(block)
     seen = seen_chip(outcome.stdout, outcome.stderr, known)
     if known and seen and not same_id(known, seen):
         ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
-        raise Refused(None, f"{messages.FLOW_D.nothing}: {messages.wrong_chip(known, seen)}")
+        said = messages.wrong_chip(known, seen) if "idCheck" in block else messages.chip_changed(
+            known, seen, False, read_session.BOOT_LIST)
+        raise Refused(None, f"{messages.FLOW_D.nothing}: {said}")
 
 
 def _place(ctx: Any) -> tuple[AtocRegion | None, dict[str, Span], str]:
@@ -233,7 +236,7 @@ class BootList:
             table, data = AtocTable(UNREADABLE, "J-Link did not read all of it"), {}
         else:
             table, data = self._down(core.decode(first, region), first, region)
-        if table.state == OK or self._second or self._crashed():
+        if table.state == OK or self._second:
             return table, data, table.state == OK
         block, sessions = self._report["jlink"], self._sessions
         again, why = self._read(core.sectors_in([(min(data, default=region.atoc_start), region.end)]))
@@ -260,12 +263,6 @@ class BootList:
             return AtocTable(UNREADABLE, why), data
         data = {**data, **more}
         return core.decode(data, region), data
-
-    def _crashed(self) -> bool:
-        """J-Link crashed two times when it read the list. A third crash helps nobody."""
-        return any(
-            row.get("reason") == core.READ_FAILED and row["exitStatus"]
-            for row in self._report["jlink"].get("sessionRetries", ()))
 
     # ── the decision ────────────────────────────────────────────────────────
 
@@ -349,7 +346,7 @@ class BootList:
         outcome = read_session.execute(
             plan, script, read_session.BOOT_LIST, ctx, guard.probe, guard.jlink_exe, guard.entry_id,
             block, files=[path for _a, _s, path in reads], timeout_s=dump_timeout_s(
-                total, speed, fc._PREFLIGHT_TIMEOUT_S))
+                total, speed, js.time_limit_s(js.Kind.READ)))
         if guard.probe is not None and guard.probe.tripped:
             raise Refused(None, guard.probe.tripped)
         log = fc._save_session_log(ctx, guard.entry_id, "boot-list", script, outcome)
@@ -362,7 +359,7 @@ class BootList:
         text = f"{outcome.stdout}\n{outcome.stderr}"
         _refuse_another_chip(outcome, block, ctx, guard.entry_id)
         if read_session.crashed(outcome):
-            return {}, "J-Link crashed two times"
+            return {}, f"J-Link crashed{messages.times(ctx.sessions.crashes())}"
         if halt_proof(text, 2)[1] is not None:
             return {}, "the core was not proven to be halted"
         out: Sectors = {}

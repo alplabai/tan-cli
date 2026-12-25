@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Every J-Link session of one `tan flash` run, for `data.connection` and one transcript of the whole
+run (tan-cli#1693): the lists of the probes, the sessions that read, and the write. `--ram` has its own
+list (`jlink_runner`), of the same shape."""
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from tan.commands import jlink_runner as jr
+from tan.core import jlink_session as js
+from tan.core.jlink_ending import session_end
+from tan.core.jlink_output import read, seen_chip
+
+
+@dataclass(frozen=True)
+class Judged:
+    """How one session ended."""
+
+    outcome: js.Outcome
+    cause: js.Cause | None
+    #: another chip than the expected one answered
+    identity: js.Identity | None
+    #: no J-Link of this session can still run
+    ended: bool
+
+
+def known_chip(block: Mapping[str, Any]) -> str | None:
+    """The chip ID that the last check before a write read. `block`: `report["jlink"]`. Without
+    `expect_dpidr`, only the halt check reads one."""
+    return (block.get("idCheck") or {}).get("dpidr") or (block.get("haltCheck") or {}).get("dpidr")
+
+
+def judge(
+    outcome: Any, expected: str | None = None, *, direct: bool = False, on_usb: bool = True,
+) -> Judged:
+    """`expected`: the chip ID that the board must have. `direct`: tan started J-Link itself and no
+    wrapper, for a list of the probes: the end of that program is the proof, whatever it printed.
+    `on_usb`: tan has seen the probe on USB."""
+    facts = read(f"{outcome.stdout}\n{outcome.stderr}")
+    found = js.classify(
+        outcome.stdout, outcome.stderr, outcome.returncode, started=outcome.started,
+        timed_out=outcome.timed_out, hung=getattr(outcome, "hung", False),
+        idle=getattr(outcome, "idle", False), probe_seen=on_usb,
+        problem=None if outcome.success else "J-Link failed")
+    identity = js.identity_in(facts, expected)
+    identity = identity if identity is js.Identity.WRONG_CHIP else None
+    if identity is not None and found is js.Outcome.OK:
+        found = js.Outcome.FAILED
+    # `ended`: known from a session that tan never stops. Else tan has waited for or stopped every
+    # program of it on this PC, and J-Link's output must show its end unless tan stopped it.
+    ended = getattr(outcome, "ended", None)
+    if ended is None:
+        ended = getattr(outcome, "stopped", True) and (
+            direct or outcome.timed_out or session_end(
+                outcome.stdout, outcome.stderr, outcome.returncode, started=outcome.started).ended)
+    return Judged(found, js.cause_of(found, identity), identity, ended)
+
+
+@dataclass
+class Sessions:
+    attempts: list[js.Attempt] = field(default_factory=list)
+    cause: js.Cause | None = None
+    transcript_path: str | None = None
+    #: the serial number of the only probe in the lists, when nothing selected one. An empty one counts.
+    serial: str | None = None
+    #: the serial number of the probe in the last good list, and the first chip ID that J-Link read
+    #: through each probe in this run. A probe does not change its board during a run.
+    probe: str = ""
+    chips: dict[str, str] = field(default_factory=dict)
+    #: another probe was there in this entry: the serial numbers before and now
+    swapped: tuple[str, str] | None = None
+    #: the transcript cannot be written, so it would not be complete
+    _broken: bool = False
+    #: the first row of the entry that runs now: tries and crashes count for one entry
+    _first: int = 0
+
+    def new_entry(self) -> None:
+        self._first, self.swapped = len(self.attempts), None
+
+    def chip(self, block: Mapping[str, Any]) -> str | None:
+        """The chip ID that a session must read: that of the chip ID check of the entry (`block`:
+        `report["jlink"]`), else the first one of the run through this probe."""
+        return (block.get("idCheck") or {}).get("dpidr") or self.chips.get(self.probe)
+
+    def add(
+        self, name: str, kind: js.Kind, outcome: Any, judged: Judged, script: str,
+        build_root: str | None,
+    ) -> js.Attempt:
+        """One start of J-Link, or one that failed."""
+        found, cause = judged.outcome, judged.cause
+        if not judged.ended:
+            found = js.Outcome.FAILED if found is js.Outcome.OK else found
+            cause = js.Cause.JLINK_NOT_STOPPED
+        ran = outcome.started
+        row = self.look(name, kind, found, cause, outcome.returncode if ran else None, read(
+            f"{outcome.stdout}\n{outcome.stderr}").starts if ran else 0)
+        if ran:
+            if judged.identity is None and (chip := seen_chip(outcome.stdout, outcome.stderr, None)):
+                self.chips.setdefault(self.probe, chip)
+            self._log(row, script, outcome, build_root)
+        return row
+
+    def look(
+        self, name: str, kind: js.Kind, found: js.Outcome, cause: js.Cause | None,
+        returncode: int | None = None, starts: int = 0,
+    ) -> js.Attempt:
+        """One row. Without `starts` it is a look at the USB devices alone. A row after one of the same
+        session and entry that did not end well is its next try."""
+        last = next((a for a in reversed(self.attempts[self._first:]) if a.session == name), None)
+        number = last.attempt + 1 if last is not None and last.outcome is not js.Outcome.OK else 1
+        row = js.Attempt(name, kind, number, found, returncode, starts)
+        self.attempts.append(row)
+        self.cause = cause
+        return row
+
+    def failed(self, cause: js.Cause | None = None) -> None:
+        """The last session ended well for J-Link, but it did not do what tan needs."""
+        if self.attempts and self.attempts[-1].outcome is js.Outcome.OK:
+            self.attempts[-1] = replace(self.attempts[-1], outcome=js.Outcome.FAILED)
+            self.cause = cause
+
+    def crashes(self) -> int:
+        """How often the last session crashed in a row."""
+        name = self.attempts[-1].session if self.attempts else ""
+        rows = [a.outcome in js._CRASHES for a in self.attempts[self._first:] if a.session == name]
+        return next((n for n, crashed in enumerate(reversed(rows)) if not crashed), len(rows))
+
+    def connection(self) -> dict[str, Any] | None:
+        """`data.connection`, or `None` when this run started no J-Link."""
+        return jr.connection_data(self.cause, self.attempts, self.transcript_path) if (
+            self.attempts) else None
+
+    def _log(self, row: js.Attempt, script: str, outcome: Any, build_root: str | None) -> None:
+        """At once, so that it is there whatever comes next."""
+        if self._broken:
+            return
+        again = f" (try {row.attempt})" if row.attempt > 1 else ""
+        chunk = (f"## {row.session}{again} script (exactly as sent)\n{js.full_script(script)}\n"
+                 f"## stdout\n{outcome.stdout}\n## stderr\n{outcome.stderr}\n")
+        try:
+            if self.transcript_path is None:
+                self.transcript_path = jr._create(
+                    jr.transcript_file("flash-sessions", build_root), f"# tan flash\n{chunk}")
+            else:
+                jr._write(self.transcript_path, os.O_APPEND, chunk)
+        except OSError:
+            self._broken, self.transcript_path = True, None

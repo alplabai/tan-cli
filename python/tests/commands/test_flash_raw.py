@@ -252,7 +252,7 @@ def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
     assert rc == 0, (data, issues)
     preflight, write = [s for s in jl.scripts if "ShowEmuList" not in s]
     head = [f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000"]
-    assert preflight.splitlines() == [*head, "device Cortex-M55", "connect", "exit"]
+    assert preflight.splitlines() == [*head, "SWDSelect", "SWDReadDP 0", "exit"]
     # tan-cli#1712: the halt check runs on the device of the write.
     assert [s.splitlines() for s in jl.halt_checks] == [
         [*head, "device PART", "connect", "h", "mem32 0xE000EDF0, 0x1", "exit"]]

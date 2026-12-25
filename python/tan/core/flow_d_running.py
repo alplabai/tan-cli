@@ -19,6 +19,7 @@ from typing import Any
 
 from tan.core import dhcsr
 from tan.core.dhcsr import samples as dhcsr_words
+from tan.core.flow_d_messages import times
 from tan.core.flow_d_report import (
     DHCSR_S_HALT, DHCSR_S_LOCKUP, PCSR_NO_SAMPLES, dhcsr_confirms_reset, pcsr_in_ranges,
 )
@@ -244,7 +245,8 @@ def unseen(jlink: Mapping[str, Any]) -> str:
     if check.get("performed") is False:
         return f"the boot check did not run: {check['reason']} "
     if check.get("crashed"):
-        return "J-Link crashed two times in the boot check; this is no reason to flash again. "
+        return (f"J-Link crashed{times(check.get('crashes', 1))} in the boot check; this is no reason "
+                "to flash again. ")
     if jlink.get("coreState") == "locked-up":
         return "the core is in lockup, so the program that runs has crashed. "
     if jlink.get("coreState") == "reset-again":

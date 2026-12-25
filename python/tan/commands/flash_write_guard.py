@@ -8,6 +8,7 @@ its J-Link may still run, the board may hold an incomplete program, or the core 
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -16,19 +17,24 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_stopped
 from tan.commands import flash_read_session as read_session
+from tan.commands.flash_sessions import known_chip
+from tan.core import flow_d_board_messages as board_messages
 from tan.core import flow_d_messages as messages
+from tan.core import jlink_session as js
 from tan.core.dhcsr import HALT_LINES
 from tan.core.flash_boot_list import READ_FAILED
 from tan.core.flash_list_compare import what_changed
 from tan.core.flash_plan import FlashInputs, FlashPlan
+from tan.core.flow_d_board_messages import core_unreachable, written_to_another_chip
 from tan.core.flow_d_halt import (
-    Verdict, halt_proof, ignores_failed_halt, judge, stops_at_failed_halt, through_reads,
+    Verdict, halt_proof, ignores_failed_halt, judge, on_another_chip, stops_at_failed_halt,
+    through_reads,
 )
 from tan.core.flow_d_report import NOT_VERIFIED, SECTOR_BYTES, hex_addr, transcript_tail
 from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, savebin_line
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import SessionEnd, session_end
-from tan.core.jlink_output import same_id, seen_chip
+from tan.core.jlink_output import read, same_id, seen_chip
 
 
 def _end(outcome: Any) -> SessionEnd:
@@ -48,8 +54,10 @@ def ended(outcome: Any, ctx: Any, entry_id: str, why: str = messages.STOP_JLINK)
 
 
 def no_proven_end(ctx: Any) -> bool:
-    """Right after a session: it stopped the run, and not because tan was told to end."""
-    return any(why != messages.STOP_SIGNAL for _entry, why in ctx.stopped_by)
+    """Right after a session: it stopped the run, and not because tan was told to end or met another
+    board."""
+    return any(
+        why not in (messages.STOP_SIGNAL, messages.STOP_CHIP) for _entry, why in ctx.stopped_by)
 
 
 def no_end(outcome: Any, session: str) -> str:
@@ -87,8 +95,7 @@ def check_id(
     """The wrong-board check, which halts nothing. A session without a proven end is refused even
     if it read the right ID. `jlink.idCheck` has the ID and the transcript of the session. `head`
     goes in front of a refusal after that session."""
-    entry_id, spawned = inputs.core_id, []
-    refusals = []
+    entry_id, spawned, refusals = inputs.core_id, [], []
 
     def check() -> Any:
         spawned.clear()
@@ -98,24 +105,25 @@ def check_id(
         return spawned[-1] if spawned else None
 
     script, expected = fc.flow_d_preflight_script(inputs, fc.FLOW_D_METHOD) or ("", "")
-    outcome = read_session.once_more(
+    outcome = read_session.repeated(
         check, read_session.CHIP_ID, script, ctx, entry_id, report.setdefault("jlink", {}),
-        guard)
+        guard, expected)
     refusal = refusals[-1]
     if outcome is None:  # not armed, or refused before J-Link started
         return refusal
+    if refusal is not None:
+        ctx.sessions.failed(js.no_id(read(f"{outcome.stdout}\n{outcome.stderr}"))[0])
     log = fc._save_session_log(ctx, entry_id, "id-check", script, outcome)
-    done = ended(outcome, ctx, entry_id)
-    read = seen_chip(outcome.stdout, outcome.stderr, expected)
-    report.setdefault("jlink", {})["idCheck"] = {"ended": done, "dpidr": read, **log}
+    done, seen = ended(outcome, ctx, entry_id), seen_chip(outcome.stdout, outcome.stderr, expected)
+    report.setdefault("jlink", {})["idCheck"] = {"ended": done, "dpidr": seen, **log}
     if done and refusal is None:
         return None
     if done and not _end(outcome).started:
         return head + messages.jlink_not_started(words, _start_error(outcome))
-    if read is None and read_session.crashed(outcome):
+    if seen is None and read_session.crashed(outcome):
         return head + messages.check_crashed(
-            words, read_session.CHIP_ID, status_text(outcome.returncode))
-    unknown = refusal == messages.ID_UNREAD[None] or (outcome.timed_out and read is None)
+            words, read_session.CHIP_ID, status_text(outcome.returncode), ctx.sessions.crashes())
+    unknown = refusal == messages.ID_UNREAD[None] or (outcome.timed_out and seen is None)
     if not done and (refusal is None or unknown):
         return head + messages.check_unfinished(
             words, read_session.CHIP_ID, log.get("transcriptPath"))
@@ -165,74 +173,103 @@ def check_halt(
     script = halted_script(
         plan, *([(address, SECTOR_BYTES, path) for address, path in part]
                 for part in (sectors, extra)))
-    before_extra = 2 if sectors else 1
-    needed = before_extra + bool(extra)
+    needed = (before_extra := 2 if sectors else 1) + bool(extra)
     for tries in range(1, read_session.HALT_TRIES + 1):
         outcome = read_session.execute(
             plan, script, read_session.HALT, ctx, guard, jlink_exe, entry_id, block,
-            files=[path for _a, path in (*sectors, *extra)], timeout_s=fc._PREFLIGHT_TIMEOUT_S)
+            files=[path for _a, path in (*sectors, *extra)])
         if guard is not None and guard.tripped:
             return guard.tripped
         log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
-        if _another_chip(outcome, block):  # no more session on that board
+        if _another_chip(outcome, ctx, block):  # no more session on that board
             break
         if extra and _only_extra_failed(outcome, ctx, sectors, before_extra, needed):
+            ctx.sessions.failed()
             for _address, path in extra:  # read without a proven halt
                 Path(path).unlink(missing_ok=True)
-            crash = status_text(outcome.returncode) if read_session.crashed(outcome) else None
-            read_session.again(
-                block, read_session.HALT, READ_FAILED, log.get("transcriptPath"), crash)
+            read_session.again(block, read_session.HALT, READ_FAILED, log.get("transcriptPath"))
             return check_halt(plan, ctx, guard, jlink_exe, entry_id, report, words, sectors)
         if tries == read_session.HALT_TRIES or not _only_the_halt_failed(
                 outcome, ctx, block, needed):
             break
+        ctx.sessions.failed()
         read_session.again(
             block, read_session.HALT, read_session.NO_HALT, log.get("transcriptPath"))
     tried = {"tries": tries, **log}
     if was_good and _first_counts(outcome, ctx, block, needed):
+        ctx.sessions.failed()
         block["haltCheck"]["failedAgain"] = tried
         return None
-    return _halt_result(outcome, ctx, entry_id, words, block, sectors, needed, tried)
+    return _halt_result(
+        outcome, ctx, entry_id, words, block, sectors, needed, tried, _device(plan))
 
 
 def _halt_result(
     outcome: Any, ctx: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
-    sectors: Sequence[tuple[int, str]], needed: int, tried: dict[str, Any],
+    sectors: Sequence[tuple[int, str]], needed: int, tried: dict[str, Any], device: str | None = None,
 ) -> str | None:
-    """What the last session of `check_halt` proves."""
+    """What the last session of `check_halt` proves. `device`: `jlink_flash_device`."""
     text = f"{outcome.stdout}\n{outcome.stderr}"
+    if _chip_changed(outcome, ctx, block):
+        ctx.sessions.failed(js.Cause.WRONG_CHIP if _another_chip(outcome, ctx, block) else None)
     halt, why = halt_proof(text, needed)
     done = ended(outcome, ctx, entry_id)
     block["haltCheck"] = {
-        **halt, "ended": done, "dpidr": _chip(outcome, block)[1], **ignores_failed_halt(text),
-        **tried}
+        **halt, "ended": done, "dpidr": _chip(outcome, ctx, block)[1],
+        **ignores_failed_halt(text), **tried}
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
-    if done and _chip_changed(outcome, block):
+    if done and _chip_changed(outcome, ctx, block):
         return _chip_refusal(outcome, ctx, entry_id, words, block)
     if done and why is None and outcome.success and not unread:
         return None
-    return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block)
+    return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block, device)
 
 
-def _chip(outcome: Any, block: dict[str, Any]) -> tuple[str | None, str | None]:
-    """The chip ID of the chip ID check, and that of this session."""
-    known = block.get("idCheck", {}).get("dpidr")
+def _chip(outcome: Any, ctx: Any, block: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The chip ID that this session must read (`Sessions.chip`), and the one that it read."""
+    known = ctx.sessions.chip(block)
     return known, seen_chip(outcome.stdout, outcome.stderr, known)
 
 
-def _another_chip(outcome: Any, block: dict[str, Any]) -> bool:
-    """This session read another chip ID than the chip ID check."""
-    known, seen = _chip(outcome, block)
+def _another_chip(outcome: Any, ctx: Any, block: dict[str, Any]) -> bool:
+    """This session read another chip ID than the first check."""
+    known, seen = _chip(outcome, ctx, block)
     return bool(known and seen and not same_id(known, seen))
 
 
-def _chip_changed(outcome: Any, block: dict[str, Any]) -> bool:
-    """The same, or its last J-Link start read none, although J-Link ran to its end. Without a
-    known ID (no `expect_dpidr`) there is nothing to compare."""
-    known, seen = _chip(outcome, block)
+def elsewhere(
+    outcome: Any, ctx: Any, entry_id: str, block: dict[str, Any], good: bool, start: bool = False,
+) -> str | None:
+    """The message when a check after a write met another board than the write, and no later entry starts.
+    `outcome`: `None` when the list of the probes before the check stopped it. `good`: J-Link reported a
+    good write. `start`: it is the check of the start."""
+    if outcome is None:
+        what, (before, now) = board_messages.PROBE, ctx.sessions.swapped or ("", "")
+    else:
+        what, (before, now) = board_messages.CHIP, (
+            _chip(outcome, ctx, block) if _another_chip(outcome, ctx, block) else ("", ""))
+    if not (before and now):
+        return None
+    ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
+    if outcome is not None:  # else the list has told its own cause
+        ctx.sessions.failed(js.Cause.WRONG_CHIP)
+    return board_messages.another_board_after(what, before, now, good=good, start=start)
+
+
+def boot_elsewhere(outcome: Any, ctx: Any, entry_id: str, block: dict[str, Any]) -> bool:
+    """The same for the boot check, whose `bootProbe` gets the message."""
+    if said := elsewhere(outcome, ctx, entry_id, block, True, True):
+        block["bootProbe"]["message"] = said
+    return said is not None
+
+
+def _chip_changed(outcome: Any, ctx: Any, block: dict[str, Any]) -> bool:
+    """Another chip, or its last J-Link start read none, although J-Link ran to its end. Without a
+    known ID there is nothing to compare."""
+    known, seen = _chip(outcome, ctx, block)
     if seen is not None:
-        return _another_chip(outcome, block)
+        return _another_chip(outcome, ctx, block)
     return bool(known and _end(outcome).started and not read_session.crashed(outcome))
 
 
@@ -243,7 +280,8 @@ def _chip_refusal(
     starts: it may have no `expect_dpidr` that would find the wrong board."""
     check, earlier = block["haltCheck"], _earlier_open(block)
     ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
-    why = messages.chip_changed(block["idCheck"]["dpidr"], check["dpidr"])
+    why = messages.chip_changed(
+        str(ctx.sessions.chip(block)), check["dpidr"], bool((block.get("idCheck") or {}).get("dpidr")))
     check.update(
         chipChanged=True, reason=why,
         transcriptTail=transcript_tail(f"{outcome.stdout}\n{outcome.stderr}"))
@@ -257,12 +295,14 @@ def _only_extra_failed(
 ) -> bool:
     """The check failed, but everything that the write needs was read behind a proven halt: the
     first `before` of the `needed` DHCSR values show it. So only the read of the boot list can be
-    the reason, also when the core left the halt during it."""
+    the reason, also when the core left the halt during it. After a crash no session follows: J-Link
+    had reached the board (`flash_read_session`)."""
     text, end = f"{outcome.stdout}\n{outcome.stderr}", _end(outcome)
     good = outcome.success and halt_proof(text, needed)[1] is None
     start = through_reads(text, before)
     return (
-        not good and end.ended and end.started and not ctx.stopped_by and not ctx.ctrl_c_in
+        not good and end.ended and end.started and not read_session.crashed(outcome)
+        and not ctx.stopped_by and not ctx.ctrl_c_in
         and start is not None and halt_proof(start, before)[1] is None and not halt_failed(start)
         and all(_whole_sector(path) for _a, path in sectors))
 
@@ -274,24 +314,25 @@ def _only_the_halt_failed(outcome: Any, ctx: Any, block: dict[str, Any], needed:
     return (
         end.ended and end.started and not end.no_target and not read_session.crashed(outcome)
         and not ctx.stopped_by and not ctx.ctrl_c_in
-        and not _another_chip(outcome, block)
+        and not _another_chip(outcome, ctx, block)
         and halt_failed(text) and halt_proof(text, needed)[1] is not None)
 
 
 def _first_counts(outcome: Any, ctx: Any, block: dict[str, Any], needed: int) -> bool:
     """After a good halt check, only the halt failed in this one. Only with a J-Link that is known to
     stop at a failed halt: with any other, nothing but this check stops the write."""
-    return not _chip_changed(outcome, block) and _only_the_halt_failed(
+    return not _chip_changed(outcome, ctx, block) and _only_the_halt_failed(
         outcome, ctx, block, needed) and stops_at_failed_halt(
         f"{outcome.stdout}\n{outcome.stderr}")
 
 
 def _halt_refusal(
     outcome: Any, done: bool, why: str | None, unread: list[str], ctx: Any, entry_id: str,
-    words: messages.Wording, block: dict[str, Any],
+    words: messages.Wording, block: dict[str, Any], device: str | None,
 ) -> str:
     """The message when `check_halt` refuses. Fills `block["haltCheck"]`."""
     check = block["haltCheck"]
+    ctx.sessions.failed()  # also when J-Link itself reported no error
     text, path = f"{outcome.stdout}\n{outcome.stderr}", check.get("transcriptPath")
     if not done:
         why = no_end(outcome, read_session.HALT)
@@ -300,14 +341,20 @@ def _halt_refusal(
         why = f"J-Link did not start: {_start_error(outcome)}"
         message = messages.jlink_not_started(words, _start_error(outcome))
     elif read_session.crashed(outcome):
-        why = f"J-Link crashed two times (exit status {status_text(outcome.returncode)})"
+        why = (f"J-Link crashed{messages.times(ctx.sessions.crashes())} "
+               f"(exit status {status_text(outcome.returncode)})")
         message = messages.check_crashed(
-            words, read_session.HALT, status_text(outcome.returncode), halts=True)
+            words, read_session.HALT, status_text(outcome.returncode), ctx.sessions.crashes(),
+            halts=True)
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
     elif unread and halt_proof(text)[1] is None:  # the core halted, only the read failed
         why = f"J-Link did not read the sector(s) {', '.join(unread)} completely"
         check["unreadSectors"] = unread
         message = messages.sector_unread(unread)
+    elif _no_core(text):
+        ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
+        why = "J-Link could not connect to the core"
+        message = core_unreachable(words, device, path, _earlier_open(block))
     else:
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         what = "The core did not halt"
@@ -320,6 +367,18 @@ def _halt_refusal(
     return message
 
 
+def _device(plan: FlashPlan) -> str | None:
+    """`jlink_flash_device`, as J-Link got it: in the script, or as an option for `--raw`."""
+    if found := re.search(r"^device (\S+)", plan.jlink_script or "", re.M):
+        return found[1]
+    return next((b for a, b in zip(plan.argv, plan.argv[1:]) if a == "-device"), None)
+
+
+def _no_core(text: str) -> bool:
+    facts = read(text)
+    return facts.attached is None and (facts.core_error or facts.connect_error is not None)
+
+
 def _whole_sector(path: str) -> bool:
     try:
         return os.path.getsize(path) == SECTOR_BYTES
@@ -327,12 +386,22 @@ def _whole_sector(path: str) -> bool:
         return False
 
 
-def judge_write(plan: FlashPlan, outcome: Any) -> Verdict:
+def judge_write(
+    plan: FlashPlan, outcome: Any, ctx: Any, entry_id: str, block: dict[str, Any],
+) -> Verdict:
     verdict = judge(
         plan.jlink_script or "", outcome.stdout, outcome.stderr, outcome.success,
         returncode=outcome.returncode, started=outcome.started, timed_out=outcome.timed_out,
         ended=getattr(outcome, "ended", None))
+    known = ctx.sessions.chip(block) or known_chip(block)
+    seen = seen_chip(outcome.stdout, outcome.stderr, known)
+    if known and seen and not same_id(known, seen):
+        # Never good, and nothing follows: no second round, no read-back and no later entry.
+        ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
+        verdict = on_another_chip(verdict, known, seen)
     flash_stopped.judged(outcome, verdict)
+    if verdict.problem is not None:
+        ctx.sessions.failed()
     return verdict
 
 
@@ -359,11 +428,12 @@ def explain_failure(
     ranges in a new, read-only session, unless nothing was written or J-Link may still run.
     `read` replaces that read: it fills the given dict like `_flow_d_readback`."""
     block = report.setdefault("jlink", {})
-    log = block.get("transcriptPath")
-    what = kept_in(block) or log
+    what = kept_in(block) or block.get("transcriptPath")
     outcome = replace(outcome, success=False)
     if verdict.problem:
         verdict.facts["reason"] = verdict.problem
+    if verdict.other_chip is not None:
+        return _explain_other_chip(words, verdict, ctx, entry_id, block)
     if verdict.facts["written"] == "nothing":
         return _explain_nothing(words, outcome, verdict, ctx, entry_id, block)
     if verdict.may_run or (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by:
@@ -389,7 +459,7 @@ def explain_failure(
     if failure is None:
         flash_stopped.write_is_there()
         return _explain_match(words, verdict, ctx, entry_id, bool(readback.get("beside")))
-    may_run = no_proven_end(ctx)
+    may_run, other = no_proven_end(ctx), (entry_id, messages.STOP_CHIP) in ctx.stopped_by
     ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))
     if failure[0] == "flash.readback-mismatch":
         failed["state"] = "differs"
@@ -397,7 +467,7 @@ def explain_failure(
             return readback["message"]
         return messages.data_differs(fc._other_data_at(failed["regions"]), what)
     failed.update(state="unreadable", reason=readback.get("reason") or failure[1])
-    return messages.data_unknown(may_run, what)
+    return (other and readback.get("message")) or messages.data_unknown(may_run, what)
 
 
 def doubt(code: str, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
@@ -424,6 +494,22 @@ def _explain_match(
         ctx.stopped_by.append((entry_id, messages.STOP_UNCHECKED))
         said += messages.unchecked_write(verdict.overwrote and not beside_changed)
     return said
+
+
+def _explain_other_chip(
+    words: messages.Wording, verdict: Verdict, ctx: Any, entry_id: str, block: dict[str, Any],
+) -> str:
+    """tan does not read that board: a new access can reset it, and it may be incomplete."""
+    known, seen = verdict.other_chip or ("", "")
+    nothing = verdict.facts["written"] == "nothing"
+    if verdict.may_run:
+        ctx.stopped_by.append((entry_id, messages.STOP_JLINK))
+    if not nothing:
+        block["failedWrite"] = {
+            "state": "not-read", "reset": verdict.reset, "reason": verdict.problem}
+    return written_to_another_chip(
+        known, seen, nothing=nothing, may_run=verdict.may_run, words=words,
+        folder=None if nothing else kept_in(block), log=block.get("transcriptPath"))
 
 
 def _explain_nothing(

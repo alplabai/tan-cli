@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached, flash_stopped, jlink_lease, jlink_notes
+from tan.commands import flash_detached, flash_listing, flash_stopped, jlink_lease, jlink_notes
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
@@ -45,6 +45,7 @@ from tan.commands.flash_old_records import (
 )
 from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
+from tan.commands.flash_sessions import known_chip
 from tan.core import flash_backup as backup
 from tan.core import flash_boot_list as boot_list
 from tan.core import flow_d_messages as messages
@@ -149,6 +150,7 @@ def open_guard(
     text of the probe guard when that one refused. `images`: how many can have data beside them; 0
     for `--raw`, which writes whole sectors."""
     guard = SectorGuard(ctx, entry_id, probe, jlink_exe, report, stack)
+    ctx.sessions.new_entry()
     try:
         backup.prepare_store(guard.store, 2 * images * SECTOR_BYTES)
         guard.take_probe()
@@ -157,6 +159,7 @@ def open_guard(
         if not jlink_notes.rest(probe, jlink_exe):
             raise Refused(None, messages.probe_not_stable())
         if probe is not None:
+            probe.block = guard._block()
             refusal = fc._probe_guard_refusal(probe, fc._jlink_program(None, jlink_exe), None,
                                               ctx.workspace)
             if refusal is not None:
@@ -320,7 +323,7 @@ class SectorGuard:
             raise Refused(STILL_RUNNING, refusal)
         self.record = backup.save_record(
             self.store, self.entry_id, images, beside,
-            chip_id=self._block().get("dpidr"), probe_serial=self.serial, usb_path=self.usb_path,
+            chip_id=known_chip(self._block()), probe_serial=self.serial, usb_path=self.usb_path,
             wrapper=is_wrapper(self.jlink_exe), jlink_may_run=False, boot_list=self.listed)
         self._show_record()
 
@@ -371,7 +374,7 @@ class SectorGuard:
             self.good = True  # the write session was never started
             self.settle()
             raise Refused(None, self.probe.tripped)
-        verdict = write_guard.judge_write(padded, outcome)
+        verdict = write_guard.judge_write(padded, outcome, self.ctx, self.entry_id, self._block())
         # Nothing was written, so there is nothing that the record must bring back. After a failed
         # check of the old data only J-Link says so: a second read decides, or the record stays open.
         self.good = verdict.facts.get("written") == "nothing" and not verdict.old_data_changed
@@ -483,7 +486,7 @@ class SectorGuard:
             return "flash.readback-failed", why
 
         if self.probe is not None and self.probe.tripped:
-            return unread(self.probe.tripped)
+            return unread(self.probe.tripped, self._elsewhere(None, after_good_write))
         done = write_guard.ended(
             outcome, self.ctx, self.entry_id,
             messages.STOP_CHECK if after_good_write else messages.STOP_JLINK)
@@ -493,16 +496,23 @@ class SectorGuard:
         scratch.update(session_facts(text, halted, done))
         if not done:
             return unread(write_guard.no_end(outcome, "read-back"))
+        if said := self._elsewhere(outcome, after_good_write):
+            return unread(said, said)
         if not scratch["halted"]:
             if read_session.crashed(outcome):
+                count = self.ctx.sessions.crashes()
                 return unread(
-                    f"J-Link crashed two times (exit status {status_text(outcome.returncode)})",
-                    messages.new_session_unreadable(self.ctx.readback, True))
+                    f"J-Link crashed{messages.times(count)} "
+                    f"(exit status {status_text(outcome.returncode)})",
+                    messages.new_session_unreadable(self.ctx.readback, count))
             if not outcome.success:
                 return unread(read_session.tail(outcome) or "session failed")
             if not debug_access_answered(text):
                 return unread("debug access did not answer")
         return self._judge_reads(reads, scratch, unread, after_good_write)
+
+    def _elsewhere(self, outcome: Any, good: bool) -> str | None:
+        return write_guard.elsewhere(outcome, self.ctx, self.entry_id, self._block(), good)
 
     def _judge_reads(
         self, reads: list[tuple[int, int, str]], scratch: dict[str, Any],
@@ -576,7 +586,8 @@ class SectorGuard:
                 self._block()["freshReadback"] = {
                     "transcript": None, "state": "not-read",
                     "reason": messages.TOLD_TO_END if self._told_to_end()
-                    else "the boot check did not finish"}
+                    else self._block().get("bootProbe", {}).get("message")
+                    or "the boot check did not finish"}
             return inline
         self.inline_failed = inline is not None
         if inline is not None:
@@ -628,7 +639,7 @@ class SectorGuard:
                 state="unreachable", reason=found["reason"],
                 message=found.get("message") or (
                     messages.readback_unfinished() if stopped
-                    else messages.new_session_unreadable(self.ctx.readback, False)))
+                    else messages.new_session_unreadable(self.ctx.readback, 0)))
             return None
         info["state"] = "differs"
         return failure[0], found.get("message") or messages.new_session_differs(
@@ -715,6 +726,9 @@ def _retried(rows: Sequence[dict[str, Any]]) -> str:
     return " ".join([
         *([messages.session_retried(crashed)] if crashed else []),
         *([messages.halt_retried(halts)] if halts else []),
+        *flash_listing.retried(rows),
+        *([f"{read_session.HUNG}, so tan stopped it and ran that session again. Nothing was written "
+           "by that."] if any(r.get("reason") == read_session.HUNG for r in rows) else []),
         *(said for why, said in boot_list.RETRIES.items() if any(
             r.get("reason") == why for r in rows))])
 

@@ -16,9 +16,15 @@ from typing import Any, Iterator
 
 #: The J-Link sessions a run needs, as `kind` in `data.connection.attempts`, in this order.
 NEEDED_SESSIONS = {"connections": ("identify",), "ram": ("ram-load", "read"),
-                   "flash": ("mram-write", "read"), "dump": ("read",), "reset": ("reset",)}
+                   "flash": ("mram-write", "read"), "stopped flash": ("read",), "dump": ("read",),
+                   "reset": ("reset",)}
 #: How the name of a session begins that only looks which probe is there.
 PROBE_CHECK = "probe check before "
+#: The session that halts the core before a write.
+HALT_CHECK = "halt check"
+#: The sessions that a flash needs, by name and in this order: several of them have the same kind, so a
+#: missing one would not show in `NEEDED_SESSIONS`.
+NEEDED_NAMES = {"flash": (HALT_CHECK, "MRAM write", "read-back"), "stopped flash": (HALT_CHECK,)}
 #: What a wrapper around JLinkExe prints once per call: how often it started J-Link in it.
 WRAPPER_STARTS = "TAN_JLINK_STARTS="
 #: How a compiled program begins: ELF, Windows, and macOS (thin and universal, 32 and 64 bits, both
@@ -200,13 +206,16 @@ def wrapper_repeats(texts: list[str], envelope: Any) -> int | None:
     return repeats
 
 
-def hidden_retries(kind: str, envelope: Any, by_wrapper: int = 0) -> int | None:
+def hidden_retries(
+    kind: str, envelope: Any, by_wrapper: int = 0, needed_again: int = 0,
+) -> int | None:
     """How often a J-Link session was repeated in this run, by tan or by a wrapper, or `None` when
     that is not known.
 
     Only a complete `data.connection.attempts` counts: its rows must be numbered without a gap,
     every session this kind of run needs must have ended well, and nothing else in the result
-    may name more repeats than the list shows."""
+    may name more repeats than the list shows. `needed_again`: how many of those that tan names are
+    sessions that ended well and that tan had to follow with another one."""
     connection = _dict(_dict(_dict(envelope).get("data")).get("connection"))
     attempts = _rows(connection.get("attempts"))
     if not attempts or connection.get("cause", "missing") is not None:
@@ -226,14 +235,21 @@ def hidden_retries(kind: str, envelope: Any, by_wrapper: int = 0) -> int | None:
     needed = NEEDED_SESSIONS[kind]
     last = [rows[-1] for name, rows in sessions.items()
             if not name.startswith(PROBE_CHECK) and rows[-1]["kind"] in needed]
-    if not all(_good(row) for row in last):
+    # Right before a write tan can check the halt once more, and when only that one fails, the good
+    # check before it counts. The failed one is a retry below.
+    kept = [e for e in entries_of(envelope) or []
+            if "failedAgain" in _dict(_dict(e.get("jlink")).get("haltCheck"))]
+    if not all(_good(row) or (kept and row["session"] == HALT_CHECK) for row in last):
         return None
-    kinds = iter(row["kind"] for row in attempts if any(row is good for good in last))
-    if not all(wanted in kinds for wanted in needed):  # `in` moves `kinds` on
+    names = NEEDED_NAMES.get(kind)
+    found = iter(row["session" if names else "kind"]
+                 for row in attempts if any(row is good for good in last))
+    if not all(wanted in found for wanted in names or needed):  # `in` moves `found` on
         return None
     by_tan = sum(max(sum(1 for r in rows if not _good(r)), sum(1 for r in rows if r["attempt"] > 1))
                  for rows in sessions.values())
-    return None if _more_retries_than(by_tan, by_wrapper, envelope) else by_tan + by_wrapper
+    known = by_tan + needed_again
+    return None if _more_retries_than(known, by_wrapper, envelope) else by_tan + by_wrapper
 
 
 def _good(row: dict[str, Any]) -> bool:
@@ -270,6 +286,14 @@ def transcript_paths(value: Any) -> Iterator[str]:
     elif isinstance(value, list):
         for item in value:
             yield from transcript_paths(item)
+
+
+def session_transcripts(envelope: Any) -> set[str]:
+    """The transcripts that hold each J-Link start of the run once. A flash also has a file for each
+    session, for the user."""
+    data = _dict(_dict(envelope).get("data"))
+    whole = _dict(data.get("connection")).get("transcriptPath")
+    return {whole} if isinstance(whole, str) else set(transcript_paths(data))
 
 
 def jlink_facts(text: str) -> tuple[set[str], set[str], set[str]]:

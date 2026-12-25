@@ -24,6 +24,7 @@ from typing import Any
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_detached, jlink_detached, jlink_notes, jlink_running
+from tan.commands.flash_sessions import known_chip
 from tan.core import flash_backup as backup
 from tan.core import flash_rerun as rerun
 from tan.core import flow_d_messages as messages
@@ -31,6 +32,7 @@ from tan.core import jlink_lease_messages as lease_messages
 from tan.core import old_data_question as questions
 from tan.core.flash_plan import FlashPlanError
 from tan.core.flow_d_report import hex_addr
+from tan.core.jlink_output import same_id
 from tan.core.jlink_probe import canon_serial
 from tan.core.old_data_question import KEEP, OTHER_BOARD, RESTORE, Question, Saved
 from tan.core.sector_pad import Region
@@ -278,8 +280,8 @@ class OldRecords:
     def _usable(self) -> list[backup.Record]:
         """Without the records of another chip. The ID is not the ID of a board: the same one
         proves nothing."""
-        chip = (self.block.get("dpidr") or "").lower()
-        return [r for r in self.open if not (chip and r.chip_id and r.chip_id.lower() != chip)]
+        chip = known_chip(self.block) or self.block.get("dpidr")
+        return [r for r in self.open if not (chip and r.chip_id and not same_id(r.chip_id, chip))]
 
     def fill(self, old: Mapping[int, bytes], regions: Sequence[Region]) -> dict[int, bytes]:
         """`old` is what the board has in the partly covered sectors. Returns what to write around

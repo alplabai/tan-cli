@@ -42,8 +42,8 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPOSITORY / "python")
 from board_repeat_judge import (  # noqa: E402
     FAILED, OK, WRAPPER_STARTS, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections,
     ended_properly, file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_is_native,
-    jlink_left_running, judge, parse_envelope, read_image, read_ram_image, transcript_paths,
-    without_serials, wrapper_repeats)
+    jlink_left_running, judge, parse_envelope, read_image, read_ram_image, session_transcripts,
+    transcript_paths, without_serials, wrapper_repeats)
 from tan.core.jlink_session import Kind, command_limit_s, time_limit_s  # noqa: E402
 from tan.core.ram_run import apertures_for  # noqa: E402
 from tan.core.size import resolve_variant, sram_banks  # noqa: E402
@@ -869,7 +869,8 @@ class Test:
                 # The clock of a file system can be a few milliseconds behind.
                 usable &= os.stat(source).st_mtime >= since - 0.1
                 shutil.copyfile(source, target)
-                texts.append(target.read_text(encoding="utf-8", errors="replace"))
+                if source in session_transcripts(envelope):
+                    texts.append(target.read_text(encoding="utf-8", errors="replace"))
             except (OSError, ValueError):
                 usable = False
                 continue

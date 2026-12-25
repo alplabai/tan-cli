@@ -1,8 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A J-Link session of `tan flash` that writes nothing: tan runs it once more when J-Link crashes
-(tan-cli#1712). Measured with J-Link V9.74: exit status 139 right after the `S/N:` line of a
-read-back, and the write before it was good. When only the halt failed, the halt check and the halted
-read run up to `HALT_TRIES` times. A write session is never repeated."""
+"""A J-Link session of `tan flash` that writes nothing, and when tan repeats it (tan-cli#1712,
+tan-cli#1693). A write session is never repeated.
+
+The rules are those of `jlink_runner` (`jlink_session.next_step`): a session that sends `connect` runs
+again only when its output proves that J-Link crashed (3 tries) or hung (2 tries) before it reached the
+board, and has ended. Measured with J-Link V9.74: exit status 139 right after the `S/N:` line of a
+read-back, and the write before it was good. The chip ID check sends no `connect`, so it cannot reset the
+board, and runs up to `CRASH_TRIES` times after any crash.
+
+One exception: a read-back after a write that J-Link reported as good, and that nothing speaks against,
+runs once more also when the crash came after J-Link had reached the board. The program is complete then,
+so a reset does no harm, and without the read-back the user would have to write again. After a write that
+is in doubt there is no exception (`flash_stopped.in_doubt`).
+
+When only the halt failed, the halt check and the halted read run up to `HALT_TRIES` times."""
 from __future__ import annotations
 
 import signal
@@ -12,8 +23,11 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import jlink_notes
+from tan.commands import flash_stopped, jlink_notes
+from tan.commands import jlink_runner as jr
+from tan.commands.flash_sessions import Judged, judge
 from tan.core import flow_d_messages, jlink_crash, jlink_output
+from tan.core import jlink_session as js
 from tan.core.flash_plan import FlashPlan
 from tan.core.jlink_ending import session_end, without_starts
 from tan.core.jlink_read_script import refuse_others
@@ -23,19 +37,19 @@ BOOT_LIST = "boot list read"
 #: The `reason` of a repeat because the halt failed. A repeat after a crash has none.
 #: `tan.core.flash_boot_list.RETRIES` has the others.
 NO_HALT = "the core could not be halted"
+HUNG = "J-Link hung before it reached the board"
 #: A session that halts the core and writes nothing, in total. A program that locks up right after
 #: every reset cannot always be halted (DHCSR changes between 0x03190001 and 0x03110001), but often
 #: enough.
 HALT_TRIES = 3
+#: The chip ID check in total, when J-Link crashes: as in `jlink_session`.
+CRASH_TRIES = 3
 
 
-def again(
-    block: dict[str, Any], session: str, reason: str, transcript: str | None,
-    exit_status: str | None = None,
-) -> None:
+def again(block: dict[str, Any], session: str, reason: str, transcript: str | None) -> None:
     """`block["sessionRetries"]`: tan runs `session` again, for another reason than a crash."""
     block.setdefault("sessionRetries", []).append({
-        "session": session, "exitStatus": exit_status, "reason": reason, "transcript": transcript})
+        "session": session, "exitStatus": None, "reason": reason, "transcript": transcript})
 
 
 def crashed(outcome: Any) -> bool:
@@ -53,15 +67,35 @@ def tail(outcome: Any) -> str | None:
         outcome, stdout=without_starts(outcome.stdout), stderr=without_starts(outcome.stderr)))
 
 
-def once_more(
+def _repeats(session: str, outcome: Any, found: Judged, tries: int) -> bool:
+    """Whether `session` runs again after its try number `tries`."""
+    if found.identity is not None or not found.ended or told_to_end(outcome):
+        return False
+    if session == CHIP_ID:  # it sends no `connect`, so it cannot reset the board
+        return crashed(outcome) and tries < CRASH_TRIES and not flash_stopped.in_doubt()
+    facts = jlink_output.read(f"{outcome.stdout}\n{outcome.stderr}")
+    if js.next_step(
+            js.Kind.READ, found.outcome, tries, connects=True,
+            reset_seen=facts.reset_fallback is not None) is js.Step.RETRY:
+        return True
+    return session == READ_BACK and flash_stopped.wrote_well() and crashed(outcome) and tries < 2
+
+
+def repeated(
     run: Callable[[], Any], session: str, script: str, ctx: Any, entry_id: str,
-    block: dict[str, Any], guard: Any = None,
+    block: dict[str, Any], guard: Any = None, expected: str | None = None,
 ) -> Any:
-    """The outcome of `run()`, or of a second `run()` when J-Link crashed in the first. Each one
-    waits until the probe is stable when the J-Link before it was stopped or crashed.
-    `block["sessionRetries"]` has the first. `None` from `run()`: no J-Link was started. Raises
-    `ValueError` before the first one when `script` has a command that a read session does not need."""
+    """The outcome of `run()`, or of the last `run()` when J-Link crashed in the ones before
+    (`_repeats`). Each one waits until the probe is stable when the J-Link before it was stopped or
+    crashed. `ctx.sessions` has all of them, and `block["sessionRetries"]` those before the last.
+    `None` from `run()`: no J-Link was started. `expected`: the chip ID, when `block` does not have the
+    result of the chip ID check yet. Raises `ValueError` before the first one when `script` has a command
+    that a read session does not need."""
     refuse_others(script, session)
+    # `block` can be the empty one of a read after a failed write.
+    checked = next((b for b in (block, getattr(guard, "block", None) or {}) if "idCheck" in b), {})
+    if guard is not None:
+        guard.before = session
 
     def rested() -> Any:
         jlink_notes.rest(guard)  # when the probe does not come back, the session says so itself
@@ -74,15 +108,39 @@ def once_more(
             block["probeBusy"] = session  # the user gets a warning (`flash_sector_guard.notes`)
         return outcome
 
-    outcome = rested()
-    if outcome is None or not crashed(outcome) or told_to_end(outcome):
-        return outcome
+    tries = 0
+    while True:
+        tries += 1
+        outcome = rested()
+        if outcome is None or (guard is not None and guard.tripped):  # no J-Link was started
+            return outcome
+        # The list of the probes in `run` knows the probe, and so the chip ID of this run.
+        found = judge(outcome, expected or ctx.sessions.chip(checked))
+        ctx.sessions.add(
+            session, js.Kind.IDENTIFY if session == CHIP_ID else js.Kind.READ, outcome, found,
+            getattr(outcome, "script", None) or script, ctx.build_root)
+        if not _repeats(session, outcome, found, tries):
+            return outcome
+        _runs_again(session, script, outcome, found.outcome in js._HANGS, ctx, entry_id, block)
+        jr._sleep(js.RETRY_DELAY_S)
+
+
+def _runs_again(
+    session: str, script: str, outcome: Any, hung: bool, ctx: Any, entry_id: str,
+    block: dict[str, Any],
+) -> None:
+    """The row in `block["sessionRetries"]`, the transcript and the line on standard error."""
     log = fc._save_session_log(
-        ctx, entry_id, f"{session.lower().replace(' ', '-')}-crashed", script, outcome)
+        ctx, entry_id, f"{session.lower().replace(' ', '-')}-{'hung' if hung else 'crashed'}",
+        script, outcome).get("transcriptPath")
+    if hung:
+        again(block, session, HUNG, log)
+        flash_stopped.say(f"{HUNG}, in the {session}. tan runs it again.")
+        return
+    status = jlink_crash.status_text(outcome.returncode)
     block.setdefault("sessionRetries", []).append({
-        "session": session, "exitStatus": jlink_crash.status_text(outcome.returncode),
-        "transcript": log.get("transcriptPath")})
-    return rested()
+        "session": session, "exitStatus": status, "transcript": log})
+    flash_stopped.say(f"J-Link crashed in the {session} (exit status {status}). tan runs it again.")
 
 
 def told_to_end(outcome: Any) -> bool:
@@ -100,7 +158,8 @@ def _note_signals(outcome: Any, ctx: Any, entry_id: str) -> None:
 
 def execute(
     plan: FlashPlan, script: str, session: str, ctx: Any, guard: Any, jlink_exe: str | None,
-    entry_id: str, block: dict[str, Any], files: Sequence[str] = (), **kw: Any,
+    entry_id: str, block: dict[str, Any], files: Sequence[str] = (),
+    timeout_s: float = js.time_limit_s(js.Kind.READ),
 ) -> Any:
     """`flash_cmd._execute` for such a session. `files`: what it reads into; a file of the run
     before must not count for the next one."""
@@ -109,6 +168,7 @@ def execute(
             Path(path).unlink(missing_ok=True)
         return fc._execute(
             replace(plan, jlink_script=script), True, ctx.venv_bin, ctx.workspace, guard,
-            jlink_exe=jlink_exe, **kw)
+            # A read-back can read all of the MRAM, at a low speed.
+            jlink_exe=jlink_exe, timeout_s=None if session == READ_BACK else timeout_s)
 
-    return once_more(run, session, script, ctx, entry_id, block, guard)
+    return repeated(run, session, script, ctx, entry_id, block, guard)

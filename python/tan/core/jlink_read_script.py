@@ -12,7 +12,7 @@ _NUMBER = r"(?:0x[0-9A-Fa-f]+|\d+)"
 _PATH = r'(?:"[^"\r\n]+"|\S+)'
 _ALLOWED = re.compile(
     r"ShowEmuList|SelectEmuBySN [A-Za-z0-9_/-]+|si SWD|speed \w+|device \S+|connect|h|g|exit"
-    rf"|sleep \d+|mem32 {_NUMBER}(?:, ?| ){_NUMBER}|savebin {_PATH} {_NUMBER} {_NUMBER}", re.I)
+    rf"|SWDSelect|SWDReadDP 0|sleep \d+|mem32 {_NUMBER}(?:, ?| ){_NUMBER}|savebin {_PATH} {_NUMBER} {_NUMBER}", re.I)
 
 
 def refuse_others(script: str, session: str = "session") -> None:

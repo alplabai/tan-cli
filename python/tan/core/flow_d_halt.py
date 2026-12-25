@@ -11,7 +11,7 @@ exits 0 (`tests/fixtures/jlink_halt_failed_m55_*.txt`)."""
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from tan.core import dhcsr
@@ -75,6 +75,8 @@ class Verdict:
     #: `unchecked_write`, and J-Link found other data there: the write can have put the older copy
     #: back. Only a compare that finds no changed data beside the program shows it.
     overwrote: bool = False
+    #: Another chip answered in the write session: the ID that the check before it read, and this one.
+    other_chip: tuple[str, str] | None = None
 
     @property
     def jlink_reset(self) -> str:
@@ -182,6 +184,17 @@ def judge(
         old_data_changed=checked and checks.differs,
         check_error=checks.error if checked else None,
         unchecked_write=unchecked, overwrote=unchecked and checks.differs)
+
+
+def on_another_chip(verdict: Verdict, known: str, seen: str) -> Verdict:
+    """`verdict` for a write session that read the chip ID `seen` and not `known`. The old data is not
+    that of this board, so a check of it that failed says nothing about a change."""
+    nothing = verdict.facts.get("written") == "nothing" and not verdict.old_data_changed
+    why = f"the write session read the chip ID {seen}, but the check before it read {known}"
+    return replace(
+        verdict, facts={**verdict.facts, "written": "nothing" if nothing else "unknown", "dpidr": seen},
+        problem="; ".join(p for p in (why, verdict.problem) if p),
+        old_data_changed=False, other_chip=(known, seen))
 
 
 def _end_problems(success: bool, shown: bool, seen: bool, count: int) -> list[str]:

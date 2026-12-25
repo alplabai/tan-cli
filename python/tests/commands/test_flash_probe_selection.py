@@ -232,20 +232,29 @@ def test_verification_refuses_when_jlinkexe_does_not_list_the_selected_serial(
     assert rc == 1 and jl.writes == [] and _codes(issues) == ["flash.probe-verify-failed"]
 
 
-def test_a_probe_set_that_changes_between_selection_and_spawn_refuses(tmp_path, monkeypatch):
+@pytest.mark.parametrize("now, goes_on", [
+    ([A, C, B], True), ([C], True),  # another probe comes or goes (tan-cli#1693)
+    ([A, JLinkProbe("3-4.3", "000999000002")], False),  # another one in its place
+    ([A, C, JLinkProbe("3-4.4", "000999000001")], False),  # a second one with its serial number
+    ([A], False), (None, False)])
+def test_only_a_change_of_the_selected_probe_refuses(tmp_path, monkeypatch, now, goes_on):
     jl = _Jlink(monkeypatch, ["000999000001"])
-    answers = [[A, C], [A, C, B]]  # a probe appears after selection
+    answers = [[A, C], now]
 
     def enumerate_probes():
-        return list(answers.pop(0)) if len(answers) > 1 else list(answers[0])
+        return answers.pop(0) if len(answers) > 1 else answers[0]
 
     rc, data, issues, _l, _s = _flow_d_run(
         tmp_path, monkeypatch,
         probe_kwargs={"enumerate_probes": enumerate_probes, "probe_usb_path": "3-4.3"},
     )
-    assert rc == 1 and jl.writes == []
-    assert _codes(issues) == ["flash.probe-verify-failed"]
-    assert "changed between probe selection and the spawn" in data["entries"][0]["message"]
+    assert (rc == 0) == goes_on == bool(jl.writes)
+    if not goes_on:
+        assert _codes(issues)[0] == "flash.probe-verify-failed"
+        said = data["entries"][0]["message"]
+        assert "J-Link session that needs this list was not started" in said
+        assert ("changed after tan selected one" in said) == (now != [A])
+        assert data["connection"]["cause"] == ("probe-lost" if now == [A] else "probe-changed")
 
 
 def test_several_probes_and_no_selector_refuses(tmp_path, monkeypatch):
@@ -489,10 +498,11 @@ def test_an_incomplete_listing_run_refuses_with_verify_failed(tmp_path, monkeypa
     jl = _Jlink(monkeypatch, [], outcome=outcome)
     rc, data, issues, _l, _s = _usb_path_run(tmp_path, monkeypatch, A, C, path="3-4.3")
     assert rc == 1 and jl.writes == []
-    assert _codes(issues) == ["flash.probe-verify-failed"]
+    assert _codes(issues) == ["flash.probe-verify-failed"] + (
+        ["flash.session-retried"] if outcome.returncode == 139 else [])
     if outcome.returncode != 0:  # words that also fit a session that only reads
         assert data["entries"][0]["message"].endswith(
-            "nothing about which probe would be opened. This J-Link session was not started.")
+            "The J-Link session that needs this list was not started.")
 
 
 def test_an_unpinned_run_on_a_host_that_cannot_enumerate_wants_one_emulator(

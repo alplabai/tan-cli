@@ -13,9 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from board_repeat_judge import (
-    FAIL_CODES, FAILED, OK, RETRY_CODES, RETRY_LISTS, Image, _address, _count, _dict, _rows,
-    _sha256, board_ids, chip_id, entries_of, file_sha256, issue_codes, issue_problem,
-    jlink_left_running)
+    FAIL_CODES, FAILED, OK, Image, _address, _count, _dict, _rows, _sha256, board_ids, chip_id,
+    entries_of, file_sha256, hidden_retries, issue_codes, issue_problem, jlink_left_running)
 from board_repeat_judge import judge as judge_flash
 from tan.core import dhcsr
 from tan.core import flash_boot_list as core
@@ -247,30 +246,26 @@ def judge_reset(code: int, envelope: Any) -> tuple[str, str, dict[int, str]]:
 def flash_retries(envelope: Any, state: str, by_wrapper: int = 0) -> int | None:
     """How often a J-Link session was repeated in one flash, or `None` when that is not known.
 
-    A flash has no `data.connection.attempts` yet, so only what tan itself counts is known. `state`:
-    that of the list on the board. The second read of a list that is not good is no hidden retry:
-    tan must do it."""
-    count, read_again = by_wrapper, False
-    blocks = [
-        _dict(e.get("jlink")) for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
-    for block in blocks:
-        for key in RETRY_LISTS:
-            rows = _rows(block.get(key, []))
-            if rows is None:
-                return None
-            count += len(rows)
-            if not read_again and state != "ok" and any(
-                    r.get("reason") == SECOND_READ for r in rows):
-                count, read_again = count - 1, True
+    `data.connection.attempts` lists the sessions. `state`: that of the list on the board. The second
+    read of a list that is not good is no hidden retry: tan must do it. Both reads ended well, so only
+    `sessionRetries` shows it. What tan says about an entry must fit to the list."""
+    again = named = 0
+    for entry in entries_of(envelope) or []:
+        if entry.get("status") == "skipped":
+            continue
+        block = _dict(entry.get("jlink"))
+        rows = _rows(block.get("sessionRetries", []))
         tries = _count(_dict(block.get("haltCheck")).get("tries"))
-        starts = block.get("preflightAttempts", 1)
-        if tries is None or _count(starts) is None:
+        if rows is None or tries is None:
             return None
-        count = max(count, tries - 1) + starts - 1
-        count += ("oldDataRetry" in block) + ("failedAgain" in block["haltCheck"])
-    # tan warns about a repeat, and nothing above says which one it was.
-    unnamed = not count and not read_again and RETRY_CODES & set(issue_codes(envelope))
-    return None if not blocks or unnamed else count
+        again += sum(r.get("reason") == SECOND_READ for r in rows)
+        named += max(tries - 1, "oldDataRetry" in block)
+    connection = _dict(_dict(_dict(envelope).get("data")).get("connection"))
+    wrote = any(r.get("kind") == "mram-write" for r in _rows(connection.get("attempts")) or [])
+    count = hidden_retries("flash" if wrote else "stopped flash", envelope, by_wrapper, again)
+    if count is None or count < named:
+        return None
+    return count + again - (again > 0 and state != "ok")
 
 
 # ── what a flash must have left on the board ────────────────────────────────

@@ -30,7 +30,6 @@ from tan.core.atoc_decision import NOTHING_LOST
 from tan.core.flash_plan import (
     ATOC_REPLACEMENT_PREVIEW_NOTE, FlashPlan, atoc_replacement_acknowledged,
 )
-from tan.core.jlink_output import same_id
 from tan.envelope import Issue
 
 UNACKNOWLEDGED = "flash.atoc-replacement-unacknowledged"
@@ -124,8 +123,7 @@ class BootQuestion:
     ) -> dict[int, bytes]:
         from tan.commands.flash_sector_guard import CHANGED
 
-        guard, block = self._guard, self._guard.report["jlink"]
-        chip = block["haltCheck"].get("dpidr")
+        guard = self._guard
         # First the check that halts nothing: another board can be on the probe now.
         if (refusal := self._check_chip()) is not None:
             if not self._ctx.stopped_by and not (guard.probe is not None and guard.probe.tripped):
@@ -133,11 +131,6 @@ class BootQuestion:
             raise Refused(None, refusal)
         now = guard.read_old(
             plan, None, files, guard.boot_list.extra(folder, files), known=old)
-        # Without `expect_dpidr`, the check above did not run, and neither did the one in this session.
-        seen = block["haltCheck"].get("dpidr")
-        if chip and seen and not same_id(chip, seen):
-            self._ctx.stopped_by.append((guard.entry_id, messages.STOP_CHIP))
-            raise Refused(None, words.another_chip(chip, seen))
         if guard.boot_list.differs(self._typed[1], now):
             raise self._stop(messages.STOP_LIST, CHANGED, words.CHANGED)
         return now

@@ -2316,10 +2316,12 @@ def flow_d_preflight_script(
     J-Link arm was the one caller that passed a `read_device` until tan-cli
     #732 removed the backend; the parameter stays for the next one.
 
-    Run BEFORE any write, with a live-core attach profile (which the part-number one is
-    not), so the caller can abort on the wrong board while the session is still read-only.
-    The expected ID always comes from `flash_args.expect_dpidr`; the device name from
-    `flash_args.jlink_device` (Flow D shape) or `read_device`, whichever was armed."""
+    Run BEFORE any write, so the caller can abort on the wrong board while the session is
+    still read-only. The expected ID always comes from `flash_args.expect_dpidr`. The script
+    has no `connect` (tan-cli#1693): `connect` can reset the board, and the ID needs none. So
+    the device name (`flash_args.jlink_device` or `read_device`) only arms the check and is
+    not sent. That the write's own device can attach is the business of the halt check
+    (`flash_write_guard.check_halt`), which also reads the ID again."""
     expected, paired_device = validate_flow_d_preflight_args(
         inp.flash_args, method, require_device_key=read_device is None
     )
@@ -2328,26 +2330,7 @@ def flow_d_preflight_script(
     read_device = read_device if read_device is not None else paired_device
     if read_device is None:
         return None
-    # tan-cli#520 REVIEW, BLOCKER 1: `read_device` -- whichever source it came
-    # from -- is charset-validated HERE, unconditionally, before it reaches
-    # the script line below. A CALLER-supplied `read_device` (`swd_probe`'s
-    # `FlashPlan.preflight_device`, i.e. `_resolve_jlink_device`'s return
-    # value) was NEVER validated anywhere: `_resolve_jlink_device` returns
-    # `flash_args.jlink_device` verbatim, which was safe while it only ever
-    # reached ARGV (a list element, newline-inert) via the write -- this
-    # preflight instead interpolates it into a Commander script LINE
-    # (`device {read_device}`, a few lines down), the exact injection surface
-    # `validate_identifier` already closes for Flow D's own PAIRED
-    # `jlink_device` inside `validate_flow_d_preflight_args`'s
-    # `require_device_key=True` branch. Without this, an embedded newline in
-    # `flash_args.jlink_device` could splice EXTRA Commander lines (a
-    # `loadfile`/`r`/`g` ahead of `connect`) into this READ-ONLY preflight,
-    # running BEFORE the mismatch abort this function exists to run first --
-    # the same class of hole #486 closed for `jlink_serial` on Flow D, now
-    # closed here for the device name on both callers (re-validating Flow
-    # D's own already-checked `paired_device` here too is redundant but
-    # harmless -- `validate_identifier` is pure).
-    validate_identifier(read_device, "jlink_device")
+    validate_identifier(read_device, "jlink_device")  # a bad name in the manifest is still refused
     fa = inp.flash_args
     speed = jlink_speed(fa)
     lines = []
@@ -2363,7 +2346,7 @@ def flow_d_preflight_script(
     if serial is not None:
         validate_identifier(serial, "jlink_serial", destination=_JLINK_SERIAL_DESTINATION)
         lines.append(f"SelectEmuBySN {serial}")
-    lines += ["si SWD", f"speed {speed}", f"device {read_device}", "connect", "exit"]
+    lines += ["si SWD", f"speed {speed}", "SWDSelect", "SWDReadDP 0", "exit"]
     return "\n".join(lines) + "\n", expected
 
 

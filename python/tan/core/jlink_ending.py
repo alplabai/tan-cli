@@ -9,7 +9,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
-from tan.core.jlink_crash import WINDOWS_COULD_NOT_START, crashed, touched_no_target
+from tan.core.jlink_crash import (
+    WINDOWS_COULD_NOT_START, count_starts, crashed, shows_target, touched_no_target,
+)
 
 #: The last line of every J-Link Commander session, also of one that stopped at an error.
 COMPLETED = "Script processing completed."
@@ -41,6 +43,21 @@ def without_starts(text: str) -> str:
 def counted(text: str) -> bool:
     """A wrapper counted its J-Link starts, so it saw the end of each."""
     return _STARTS.search(text) is not None
+
+
+def reported_end(stdout: str, stderr: str) -> bool:
+    """The wrapper itself reported the end: it counts its starts after the last one, also when that one
+    crashed (`docs/reset.md`). The output may not show more starts than that."""
+    text = f"{stdout}\n{stderr}"
+    return len(_STARTS.findall(text)) == 1 and count_starts(text) <= max(1, starts(text))
+
+
+def died_before_target(stdout: str, stderr: str) -> bool:
+    """For a session with a `reported_end`, whatever its exit status: one start of J-Link shows no end,
+    and nothing shows the target. So J-Link crashed before that."""
+    text = f"{stdout}\n{stderr}"
+    return (_BANNER in text and text.count(COMPLETED) < text.count(_BANNER)
+            and not shows_target(text))
 
 
 def session_end(

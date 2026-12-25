@@ -274,7 +274,7 @@ def test_the_schema_version_is_the_string_every_other_command_uses(env, monkeypa
     assert data["schemaVersion"] == "1" == flash_cmd._data(".")["schemaVersion"]
 
 
-def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
+def test_identify_runs_these_two_scripts_exactly(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
     _run(env, "identify", build_root=_manifest(env), attach=True)
     from tan.core.flash_plan import FlashInputs, flow_d_preflight_script
@@ -284,11 +284,14 @@ def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
         FlashInputs(artefact="x.elf", flash_args=flash_args, core_id="m55_he", sku="S",
                     dry_run=False, force_confirm=False),
     )
-    # The --attach session (after the DP-level read) is the Flow D preflight and the line that
-    # inhibits the connect retries (tan-cli#1661). No access-port pin: tan cannot resolve the
-    # manifest's SKU (tan-cli#1641).
-    inhibit = f"{ram_run.INHIBIT_CONNECT_RETRIES}\nconnect\n"
-    assert jl.probe_scripts()[1] == shared.replace("connect\n", inhibit)
+    # The DP-level read is the chip ID check of `tan flash` (tan-cli#1693).
+    first, second = jl.probe_scripts()[:2]
+    assert first == shared
+    # The --attach session after it inhibits the connect retries (tan-cli#1661). No access-port pin:
+    # tan cannot resolve the manifest's SKU (tan-cli#1641).
+    assert second.splitlines() == [
+        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
+        ram_run.INHIBIT_CONNECT_RETRIES, "connect", "exit"]
 
 
 @pytest.mark.parametrize("attach", [False, True])

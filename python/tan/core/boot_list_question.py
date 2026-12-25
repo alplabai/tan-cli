@@ -118,13 +118,6 @@ CHANGED = (
     f"count for it. {FLOW_D.nothing}. Keep the board switched on, and run the same command again.")
 
 
-def another_chip(before: str, now: str) -> str:
-    return (
-        f"{FLOW_D.nothing}: the connected chip had the ID {before} when tan asked, and has {now} now. "
-        "Check that the right board is connected and that its cable sits firmly, and run the same "
-        "command again.")
-
-
 #: For a preview: a dry run starts no J-Link.
 PREVIEW = (
     "NOTE: a real write REPLACES the ENTIRE ATOC (boot list) of the board. The real run first reads "

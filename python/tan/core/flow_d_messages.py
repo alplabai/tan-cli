@@ -7,6 +7,7 @@ step that is still open to the user. One sentence for what is wrong, one for wha
 last lines, the reset at the end) are in the JSON output and in `docs/setools.md`."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -109,14 +110,14 @@ def wrong_chip(expected: str, actual: str) -> str:
         f"{_CHOOSE_PROBE}.")
 
 
-def chip_changed(known: str, seen: str | None) -> str:
-    """The halt check does not see the chip that the wrong-board check read right before it."""
-    found = f"read {seen}" if seen else "read no chip ID"
+def chip_changed(known: str, seen: str | None, id_check: bool = True, now: str = "halt check") -> str:
+    """A session before the write does not see the chip that the wrong-board check read, or, when that
+    check did not run (`id_check`), the first chip of the run."""
+    before = "the chip ID check" if id_check else "the first check of this run"
     return (
-        f"the chip ID check read {known}, but the halt check after it {found}. The board or its "
-        "connection changed in between. Check that the right board is connected and that its cable "
-        "sits firmly, and run the same command again; if several boards are connected, "
-        f"{_CHOOSE_PROBE}.")
+        f"{before} read {known}, but the {now} after it read {seen or 'no chip ID'}. The board or its "
+        "connection changed in between. Check that the right board is connected and that its cable sits "
+        f"firmly, and run the same command again; if several boards are connected, {_CHOOSE_PROBE}.")
 
 
 def _contact(what: str | None) -> str:
@@ -199,19 +200,28 @@ def halt_refused(
         f"help, keep the board switched on and {_contact(transcript)}.")
 
 
-def check_crashed(words: Wording, check: str, status: str, halts: bool = False) -> str:
-    """A check before the write; tan has run it two times. `halts`: the check halts the core."""
+def times(count: int) -> str:
+    """How often tan has tried a session: nothing for one time."""
+    return {0: "", 1: "", 2: " two times", 3: " three times"}.get(count, f" {count} times")
+
+
+def check_crashed(
+    words: Wording, check: str, status: str, count: int, halts: bool = False,
+) -> str:
+    """A check before the write; J-Link crashed `count` times. `halts`: the check halts the core."""
     holds = " The core may still be halted, so that no program runs." if halts else ""
     return (
-        f"J-Link crashed two times in the {check} (exit status {status}), so "
+        f"J-Link crashed{times(count)} in the {check} (exit status {status}), so "
         f"{words.wrote_nothing}.{holds} Run the same command again.")
 
 
 def session_retried(sessions: Sequence[tuple[str, str]]) -> str:
     """`sessions`: `(session, exit status)` of each J-Link that crashed."""
-    which = ", ".join(f"{name} (exit status {status})" for name, status in sessions)
+    which = ", ".join(
+        f"{name}{times(n)} (exit status {status})" for (name, status), n in Counter(sessions).items())
+    more = "once more" if len(sessions) == 1 else "again each time"
     return (
-        f"J-Link crashed in the {which}, and tan ran that session once more. These sessions write "
+        f"J-Link crashed in the {which}, and tan ran that session {more}. These sessions write "
         "nothing. If it happens often, use another J-Link version.")
 
 
@@ -506,12 +516,12 @@ def program_crashed() -> str:
         "runs has crashed. This is no reason to flash the same program again.")
 
 
-def new_session_unreadable(read_before: bool, crashed: bool) -> str:
-    """`read_before`: `--readback` read the data in the write session. `crashed`: two times."""
+def new_session_unreadable(read_before: bool, crashed: int) -> str:
+    """`read_before`: `--readback` read the data in the write session. `crashed`: how often."""
     if crashed:
         return (
             "J-Link reported a good write, but tan could not compare the board with the new data, "
-            "because J-Link crashed two times. Keep the board switched on and run the same command "
+            f"because J-Link crashed{times(crashed)}. Keep the board switched on and run the same command "
             "again. If J-Link crashes again, use another J-Link version.")
     known = (
         " The read-back in the write session was good, but J-Link may have read its own copy "

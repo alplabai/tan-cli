@@ -75,7 +75,7 @@ def test_a_failed_read_of_such_memory_proves_nothing(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_loader_board())
     seen = _spawns(monkeypatch, fake, lambda kind, _n, _s: CRASHED if kind == "list" else None)
     out = _run(tmp_path, monkeypatch, WITH_LOADER, app=BIG_HP)
-    assert out[0] == 0 and seen == ["read", "list", "list", *FULL]
+    assert out[0] == 0 and seen == ["read", "list", *FULL]
     assert _block(out)["state"] == "ok" and _decision(out)["because"] == "not-judged"
 
 

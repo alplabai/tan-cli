@@ -105,6 +105,7 @@ from tan.commands import flash_options as options
 from tan.commands import flash_stopped, jlink_notes
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
+from tan.commands.flash_sessions import Sessions
 from tan.core.block_busy import HostFs, unused_device_refusal
 from tan.core.mram_link import CODE_NOT_MRAM_LINKED
 from tan.core.link_refusal import RAM_RUN_ONLY_METHOD, ram_run_only_project_refusal
@@ -201,9 +202,6 @@ from tan.core.jlink_probe import (
     is_valid_usb_path,
     probe_set,
     resolve_probe_selection,
-    parse_show_emu_list,
-    snapshot_drift,
-    verify_listing,
 )
 from tan.core.subprocess_env import spawn_env
 from tan.core.setools import (
@@ -223,10 +221,12 @@ from tan.core.jlink_binary import (
     resolve_jlink,
     skipped_note,
 )
-from tan.core.jlink_session import SENTENCES as JLINK_SENTENCES, Cause as JlinkCause
+from tan.core.jlink_session import (
+    SENTENCES as JLINK_SENTENCES, Cause as JlinkCause, Kind as JlinkKind, time_limit_s,
+)
 from tan.core.flow_d_messages import (
     FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET, NO_RESET_UNUSED, OTHER_RUNS, POWER_CYCLE,
-    RESET_NOT_SEEN, STOP_CHECK, STOP_JLINK, boot_check_unfinished, no_reset_note,
+    RESET_NOT_SEEN, STOP_CHECK, boot_check_unfinished, no_reset_note,
     previous_program_runs, write_differs, wrong_chip,
 )
 from tan.core import flow_d_confirm, flow_d_power_advice as power_advice, flow_d_running as running
@@ -285,10 +285,6 @@ _DATA_SCHEMA_VERSION = "1"
 #: own comment -- so the real ceiling on a single flash entry is this value
 #: PLUS up to `2 * _DRAIN_JOIN_S`, not this value alone.
 _FLASH_TIMEOUT_S = 900.0
-
-#: The read-only DPIDR preflight is a connect-and-quit; it must not inherit the
-#: write timeout.
-_PREFLIGHT_TIMEOUT_S = 60.0
 
 #: First line of every J-Link Commander script tan writes (tan-cli#1312).
 _DISABLE_FW_UPDATE = "exec DisableAutoUpdateFW\n"
@@ -2238,6 +2234,8 @@ class _Context:
     stopped_by: list[tuple[str, str]] = field(default_factory=list)
     #: The entries in whose write the user pressed Ctrl-C: no further entry starts.
     ctrl_c_in: list[str] = field(default_factory=list)
+    #: tan-cli#1693: every J-Link start of the run but those of `--ram`, for `data.connection`.
+    sessions: Sessions = field(default_factory=Sessions)
     old_data: options.OldDataAnswer = field(default_factory=options.OldDataAnswer)
 
 
@@ -2324,18 +2322,17 @@ class _ProbeGuard:
     #: A verification just passed and nothing has run since -- the DPIDR
     #: preflight may reuse it instead of listing the emulators a second time.
     fresh: bool = False
-    #: Temp-file prefix for the guard's own `ShowEmuList` script (`tan probe`: `tan-probe-`).
-    script_prefix: str | None = None
     #: How the J-Link binary was found (`resolve_jlink().source`), for the
     #: `--probe-usb-path` hint in an ambiguous verdict. `None` where unknown.
     jlink_source: str | None = None
-    #: When a list, each `ShowEmuList` spawn's `(script, outcome)` is appended for the
-    #: caller's transcript (`tan probe`, tan-cli#1606). `None`: not recorded.
-    listings: list | None = None
-    #: Called when a listing runs into the time limit (tan-cli#1712).
-    on_time_limit: Callable[[], None] | None = None
     #: The one serial number that the last good listing matched (tan-cli#1712).
     serial_seen: str | None = None
+    #: The entry of `tan flash` that this guard is for, the session that it checks next, and
+    #: `report["jlink"]` of the entry (`flash_listing`, tan-cli#1693).
+    ctx: "_Context | None" = None
+    entry_id: str = ""
+    before: str = "flash"
+    block: dict[str, Any] | None = None
 
     def env(self) -> dict[str, str] | None:
         """`TAN_PROBE_USB_PATH`, for a wrapper to cross-check its mask."""
@@ -2374,12 +2371,6 @@ def _probe_guard_refusal(
 def _guard_verdict(
     guard: _ProbeGuard, program: str, venv_bin: Path | None, workspace: str | None
 ) -> tuple[str | None, str | None, str | None]:
-    try:
-        drift = snapshot_drift(guard.snapshot, (guard.enumerate_probes or enumerate_jlinks)())
-    except ProbeEnumerationError as err:
-        return CODE_VERIFY_FAILED, f"cannot read the USB device tree reliably ({err}); refusing to write.", None
-    if drift is not None:
-        return CODE_VERIFY_FAILED, drift, None
     if is_rust_absolute(program):
         # tan-cli#1336: the run's trusted J-Link, used verbatim -- no venv rewrite.
         spawned, resolved, unresolved = [program], [program], None
@@ -2394,32 +2385,9 @@ def _guard_verdict(
             "selected probe; refusing to write.",
             None,
         )
-    from tan.commands import flash_jlink
+    from tan.commands import flash_listing
 
-    extra = {"script_prefix": guard.script_prefix} if guard.script_prefix else {}
-    outcome = flash_jlink.run(
-        [spawned[0], "-NoGui", "1", "-CommanderScript"], "ShowEmuList\nexit\n",
-        _PREFLIGHT_TIMEOUT_S, resolved[0], guard, workspace, listing=True, **extra)
-    if guard.listings is not None:
-        guard.listings.append(("ShowEmuList\nexit\n", outcome))
-    if outcome.timed_out and guard.on_time_limit is not None:
-        guard.on_time_limit()
-    if not outcome.success or outcome.returncode != 0:
-        tail = (outcome.stderr.strip() or outcome.stdout.strip())[-300:]
-        return (
-            CODE_VERIFY_FAILED,
-            f"the read-only J-Link listing did not complete cleanly (rc "
-            f"{outcome.returncode}: {tail or 'no output'}); a partial listing proves "
-            "nothing about which probe would be opened. This J-Link session was not started.",
-            None,
-        )
-    listing = f"{outcome.stdout}\n{outcome.stderr}"
-    code, msg, isolation = verify_listing(
-        guard.selection.serial, guard.selection.usb_path, guard.selection.candidates, listing,
-    )
-    if code is None:  # without a selected serial, there is exactly one emulator
-        guard.serial_seen = guard.selection.serial or parse_show_emu_list(listing)[0]
-    return code, _usb_path_hint(code, msg, guard, program), isolation
+    return flash_listing.check(guard, spawned[0], resolved[0], workspace)
 
 
 def _usb_path_hint(code: str | None, msg: str | None, guard: _ProbeGuard, program: str) -> str | None:
@@ -3249,7 +3217,7 @@ def _flash_entry_body(
                 probe_guard = _ProbeGuard(
                     selection, snapshot, ctx.enumerate_probes, probe_echo,
                     jlink_source=found.source if found else None,
-                    on_time_limit=lambda: ctx.stopped_by.append((entry_id, STOP_JLINK)),
+                    ctx=ctx, entry_id=entry_id,
                 )
         if selection is not None and selection.refusal_code is not None:
             from tan.commands.flash_old_records import with_open
@@ -3963,7 +3931,7 @@ def _save_session_log(
         return {"transcriptPath": _write_transcript(
             _flow_d_log_path(ctx.build_root, f"{entry_id}-{label}"),
             f"# tan flash {FLOW_D_METHOD}[{entry_id}] {label} session rc={outcome.returncode}\n"
-            f"## J-Link Commander script\n{_DISABLE_FW_UPDATE}{script}\n"
+            f"## J-Link Commander script\n{_DISABLE_FW_UPDATE}{getattr(outcome, 'script', 0) or script}\n"
             f"## stdout\n{outcome.stdout}\n## stderr\n{outcome.stderr}\n",
         )}
     except OSError as err:
@@ -4004,16 +3972,16 @@ def _flow_d_confirm_boot(
     except ValueError:
         return False
     from tan.commands import flash_read_session as read_session
-    from tan.commands.flash_write_guard import ended
+    from tan.commands.flash_write_guard import boot_elsewhere, ended
 
     probe = read_session.execute(
         plan, script, read_session.BOOT, ctx, probe_guard, jlink_exe, entry_id, block)
     probe_ended = _now()
-
     if probe_guard is not None and probe_guard.tripped:  # the session was not started
         block["bootProbe"] = {  # `ended`: false when the listing ran into the time limit
             "performed": False, "dhcsr": None, "ended": not ctx.stopped_by, "trouble": [],
             "reason": probe_guard.tripped}
+        boot_elsewhere(None, ctx, entry_id, block)
         return False
     done = ended(probe, ctx, entry_id, STOP_CHECK)
     text = f"{probe.stdout}\n{probe.stderr}"
@@ -4022,10 +3990,10 @@ def _flow_d_confirm_boot(
     trouble = probe_trouble(text)
     block["bootProbe"] = {
         "performed": True, "dhcsr": None if value is None else f"0x{value:08X}",
-        "ended": done, "crashed": read_session.crashed(probe), "trouble": list(trouble), **saved,
-    }
-    if trouble or not done:
-        return False  # reset or halted by the probe itself, or no proven end: DHCSR says nothing
+        "ended": done, "crashed": read_session.crashed(probe), "trouble": list(trouble),
+        "crashes": ctx.sessions.crashes(), **saved}
+    if not done or boot_elsewhere(probe, ctx, entry_id, block) or trouble:
+        return False  # reset or halted by the probe itself, no proven end, or another board
     block["coreRunning"] = dhcsr_core_running(value)
     samples = pcsr_samples(text)
     block["bootProbe"]["pcsr"] = [f"0x{x:08X}" for x in samples]
@@ -4216,9 +4184,8 @@ def _flow_d_preflight(
     jlink_exe: str | None = None,
     outcome_out: list[_Outcome] | None = None,
 ) -> str | None:
-    """Connect read-only with the manifest's ATTACH device profile and confirm
-    the SW-DP IDR before any write. Returns a refusal message, or `None`
-    to proceed.
+    """Read the SW-DP IDR without `connect`, which cannot reset the board (tan-cli#1693),
+    and confirm it before any write. Returns a refusal message, or `None` to proceed.
 
     Written to be shared by more than one backend, not one copy per backend
     (tan-cli#520): `method` selects which backend a refusal names, and both
@@ -4291,7 +4258,7 @@ def _flow_d_preflight(
     # child's own `argv[0]` is left as `program` for the same reason as in
     # `_execute`: it is what the tool prints in its own banner, which this
     # function then READS.
-    # No `-ExitOnError`: a failed connect is the SIGNAL being read here, not an
+    # No `-ExitOnError`: a failed read is the SIGNAL being read here, not an
     # error to abort the probe on.
     if probe_guard is not None:
         # tan-cli#1312: the preflight is a JLinkExe spawn too -- verified first.
@@ -4303,8 +4270,8 @@ def _flow_d_preflight(
     from tan.commands import flash_jlink
 
     outcome = flash_jlink.run(
-        [program, "-NoGui", "1", "-CommanderScript"], script, _PREFLIGHT_TIMEOUT_S, binary,
-        probe_guard, workspace)
+        [program, "-NoGui", "1", "-CommanderScript"], script, time_limit_s(JlinkKind.IDENTIFY),
+        binary, probe_guard, workspace)
     if outcome_out is not None:
         outcome_out.append(outcome)
     # A wrapper can start J-Link more than once: every start must see the chip (tan-cli#1761).
@@ -4973,8 +4940,8 @@ def _run(
                 + f" ({', '.join(jlink.get('resetFailures', ()))}); " + running.unseen(jlink)
                 + running.next_step(entry.extra, entry.method == FLOW_D_METHOD)
             )
-            if check.get("ended") is False:
-                message = f"{entry.id}: {boot_check_unfinished()}"
+            if check.get("message") or check.get("ended") is False:
+                message = f"{entry.id}: {check.get('message') or boot_check_unfinished()}"
             text_lines.append(message)
             issues.append(Issue(
                 "flash.jlink-reset-unconfirmed",
@@ -5143,6 +5110,8 @@ def _run(
     if co_rows:
         entries = [row for i, e in enumerate(entries) for row in [e, *co_rows.get(i, ())]]
     power_advice.check(entries, text_lines, issues, ctx.stopped_by)
+    if (connection := ctx.sessions.connection()) is not None:
+        run_data["connection"] = connection
     data = {**_data(build_root, entries), **run_data}
     return exit_code, data, issues, text_lines, sdk
 

@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 
 from tan.commands import flash_write_guard
+from tan.commands.flash_sessions import Sessions
 from tan.core.jlink_output import seen_chip
 from tests.commands import jlink_double
 from tests.commands import test_flash_raw as raw
@@ -134,7 +135,7 @@ def test_no_later_entry_starts_on_that_board():
     from tan.commands.flash_cmd import _Outcome
     from tan.core import flow_d_messages as messages
 
-    ctx = SimpleNamespace(stopped_by=[], ctrl_c_in=[])
+    ctx = SimpleNamespace(stopped_by=[], ctrl_c_in=[], sessions=Sessions())
     block = {"idCheck": {"dpidr": CHIP}}
     outcome = _Outcome(success=True, stdout=f"DPIDR: {OTHER}\n{HALTED}{DONE}", returncode=0)
     text = flash_write_guard._halt_result(
@@ -158,8 +159,8 @@ def test_with_an_open_flash_the_board_must_stay_on(monkeypatch):
         text = f"DPIDR: {seen}\n" if seen else ""
         assert said in flash_write_guard._halt_result(
             _Outcome(success=True, stdout=f"{text}{HALTED}{DONE}", returncode=0),
-            SimpleNamespace(stopped_by=[], ctrl_c_in=[]), "e", messages.FLOW_D, block, (), 1,
-            {"tries": 1})
+            SimpleNamespace(stopped_by=[], ctrl_c_in=[], sessions=Sessions()), "e", messages.FLOW_D,
+            block, (), 1, {"tries": 1})
 
 
 #: The IDs of each start of J-Link in one session, and the one that counts.
