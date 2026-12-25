@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from tan.core.jlink_crash import last_attempt_crashed
-from tan.core.jlink_output import commands, mem32_reads, reached, read
+from tan.core.jlink_output import last_read_failed, mem32_reads
 
 DTCMCR = 0xE001E014
 #: The last read of a halt session: `-ExitOnError 1` can end the script there.
@@ -72,14 +72,22 @@ def other_core(found: Mapping[str, Any], dtcm: Mapping[str, float]) -> str | Non
             f"{found['dtcmKb']} KB, and that of the {NAMES[wanted]} has {dtcm[wanted]:g} KB)")
 
 
+def other_core_warning(found: Mapping[str, Any] | None) -> str | None:
+    """For an MRAM write, which goes on. `found`: `coreProof` of its halt check."""
+    if not found or found["state"] != OTHER_CORE:
+        return None
+    core, wanted = NAMES[found["core"]], NAMES[found["expectedCore"]]
+    return (
+        f"In the halt check before the write, J-Link halted the {core} and not the {wanted}, which the "
+        f"flash device names (the halted core has {found['dtcmKb']} KB of DTCM), so a program on the "
+        f"{wanted} may run while J-Link writes. Check that `som.sku` in board.yaml is the connected "
+        "module; if it is not, correct it, then build and flash again.")
+
+
 def only_this_failed(out: Any) -> bool:
-    """`out` (stdout, stderr, returncode, started, timed_out): J-Link did everything before `READ_LINE`,
-    the last read of the script, and ended with an error at it, whatever the words of that error are.
+    """`out` (stdout, stderr, returncode, started, timed_out): the output proves that `READ_LINE`, the
+    last read of the script, failed and nothing else (`last_read_failed`). Every other bad end counts.
     128 and more, and below 0, is a signal or a Windows status. The caller must have its other proofs."""
-    if not out.started or out.timed_out or not 0 < out.returncode < 128 or last_attempt_crashed(
-            out.returncode):
-        return False
-    facts = read(f"{out.stdout}\n{out.stderr}")
-    sent = [line for line in commands(facts.text) if line != "exit"]
-    return (facts.completed and sent[-1:] == [READ_LINE] and reached(facts, READ_LINE)
-            and facts.probe_refusal is None)
+    return (out.started and not out.timed_out and 0 < out.returncode < 128
+            and not last_attempt_crashed(out.returncode)
+            and last_read_failed(out.stdout, out.stderr, READ_LINE, DTCMCR))
