@@ -21,6 +21,7 @@ from tan.core.flash_plan import (
     fa_bool_checked, fa_str_checked, flash_args_has_tbd, select_flash_method,
 )
 from tan.core.jlink_output import same_id
+from tan.core.jlink_probe import canon_serial
 from tan.core.probe_plan import AEN_DPIDR, DEFAULT_DEVICE
 
 E8_ID = f"0x{AEN_DPIDR:08X}"
@@ -30,6 +31,8 @@ NO_CHIP_ID = (
     "connected board)")
 #: A slice with one of these brings its own boot list.
 _OWN_PACKAGE = ("atoc", "atoc_map", "atoc_address")
+#: For two boards and a probe from the command line.
+_ONE_OF_TWO = "Choose one of them with `--core`, or leave out `--probe-serial` and `--probe-usb-path`."
 
 
 def with_known_id(target: FlashTarget) -> FlashTarget:
@@ -68,8 +71,15 @@ def _pairs(targets: Sequence[FlashTarget], one_probe: bool) -> list[tuple[FlashT
     `jlink_serial` mean two boards, and not when the command line chose the probe."""
     ours = [t for t in targets if t.kind == SLICE and select_flash_method(t) == FLOW_D_METHOD
             and isinstance(t.flash_args, dict) and not flash_args_has_tbd(t.flash_args)]
-    return [(a, b) for a, b in combinations(ours, 2) if one_probe or len(
-        {str(t.flash_args.get("jlink_serial") or "") for t in (a, b)} - {""}) < 2]
+    return [(a, b) for a, b in combinations(ours, 2) if one_probe or not _two_serials(a, b)]
+
+
+def _serial(target: FlashTarget) -> str:
+    return canon_serial(str(target.flash_args.get("jlink_serial") or ""))
+
+
+def _two_serials(a: FlashTarget, b: FlashTarget) -> bool:
+    return len({_serial(a), _serial(b)} - {""}) == 2
 
 
 def split_lists(targets: Sequence[FlashTarget], one_probe: bool) -> dict[str, str]:
@@ -81,15 +91,20 @@ def split_lists(targets: Sequence[FlashTarget], one_probe: bool) -> dict[str, st
         a, b = (t.flash_args for t in pair)
         own = sorted({k for t in (a, b) for k in _OWN_PACKAGE if t.get(k) is not None})
         differ = [f"flash_args.{k} ({' vs '.join(repr(t[k]) if k in t else 'not set' for t in (a, b))})"
-                  for k in _BOARD_KEYS if a.get(k) != b.get(k)]
+                  for k in _BOARD_KEYS if a.get(k) != b.get(k)
+                  and (k != "jlink_serial" or _serial(pair[0]) != _serial(pair[1]))]
         if all(any(t.get(k) is not None for k in _OWN_PACKAGE) for t in (a, b)) or not (own or differ):
             continue
         todo = [f"Make this the same in both: {', '.join(differ)}."] if differ else []
         todo += [f"Remove flash_args.{', '.join(own)}, so that tan signs both."] if own else []
+        names = f"{pair[0].id} and {pair[1].id}"
+        text = (f"{names} are for one board, but tan cannot put them into one boot list, and the later "
+                f"list would replace the earlier one. {' '.join(todo)}")
+        if _two_serials(*pair):
+            text = (f"{names} have different flash_args.jlink_serial, but this run writes both to one "
+                    f"board, and the later boot list would replace the earlier one. {_ONE_OF_TWO}")
         for one in pair:
-            said.setdefault(one.id, (
-                f"{pair[0].id} and {pair[1].id} are for one board, but tan cannot put them into one "
-                f"boot list, and the later list would replace the earlier one. {' '.join(todo)}"))
+            said.setdefault(one.id, text)
     return said
 
 
@@ -107,17 +122,19 @@ def not_all_written(rows: Sequence[Mapping[str, Any]], targets: Sequence[FlashTa
     for a, b in _pairs(targets, one_probe):
         for one, other in ((a, b), (b, a)):
             if one.id in planned and other.id in tried:
-                held[one.id] = other.id
-    said = [f"tan did not write {one}. Do not add `--confirm` for it: {one} and {other} must go into one "
-            "boot list, or the later one replaces the earlier. Give both the same "
-            "flash_args.expect_dpidr, jlink_device and confirm, and no package of their own "
-            "(flash_args.atoc)." for one, other in held.items()]
+                held[one.id] = (
+                    f"{one.id} and {other.id} have different flash_args.jlink_serial, but this run "
+                    f"writes to one board. {_ONE_OF_TWO}" if _two_serials(a, b) else
+                    f"{one.id} and {other.id} must go into one boot list, or the later one replaces the "
+                    "earlier. Give both the same flash_args.expect_dpidr, jlink_device and confirm, and "
+                    "no package of their own (flash_args.atoc).")
+    said = [f"tan did not write {one}. Do not add `--confirm` for it: {why}" for one, why in held.items()]
     rest = [one for one in planned if one not in held]
     if rest:
         said.append(f"tan did not write {', '.join(rest)}, because "
                     f"{'they need' if len(rest) > 1 else 'it needs'} `--confirm`.")
     if any(r["status"] == "failed" for r in rows):
-        said.append("First solve the failure of the other entry.")
+        said.insert(0 if held else len(said), "First solve the failure of the other entry.")
     elif not held:
         said.append("Run the same command again with `--confirm` to write every entry.")
     return " ".join(said)

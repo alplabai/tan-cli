@@ -42,6 +42,7 @@ from typing import Any, Callable
 
 from tan.core.dhcsr import PRE_WRITE_LINES
 from tan.core.flow_d_reset import RESET_TAIL
+from tan.core.jlink_probe import canon_serial
 from tan.core.pending import PENDING_PLACEHOLDER as PENDING_SENTINEL, is_pending_placeholder
 
 #: The system-manifest schema major this command consumes. A different value is
@@ -311,10 +312,8 @@ def merge_flow_d_targets(targets: Sequence[FlashTarget]) -> tuple[FlashTarget, .
         if _signable_flow_d(t):
             try:
                 # One board = one device profile, one probe, one expected SW-DP ID.
-                key = tuple(
-                    fa_str_checked(t.flash_args, k, k == "expect_dpidr")
-                    for k in _BOARD_KEYS
-                )
+                key = tuple(fa_str_checked(t.flash_args, k, k == "expect_dpidr") for k in _BOARD_KEYS)
+                key = (key[0], canon_serial(key[1] or ""), *key[2:])  # `0009` and `9` are one probe
             except FlashPlanError:
                 continue
             groups.setdefault(key, []).append(t)
