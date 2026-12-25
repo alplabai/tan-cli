@@ -1681,9 +1681,11 @@ def _flow_d_run(
     probe_kwargs: dict | None = None,
     output_artefact: str = "a.bin",
     real_preflight: bool = False,
+    silicon: str = "alif:ensemble:e8",
 ):
     """A confirmed, real Flow D write with every spawn stubbed. `real_preflight` keeps the
-    DPIDR preflight itself unstubbed.
+    DPIDR preflight itself unstubbed. On a `silicon` that was not measured, the write needs the
+    acknowledgement before anything starts (tan-cli#1712).
 
     `flash_args` is spliced verbatim so a test can add or withhold
     `expect_dpidr`/`jlink_device`. `require` sets `ALP_FLASH_REQUIRE_DPIDR`
@@ -1691,12 +1693,9 @@ def _flow_d_run(
     collects `_spawn` calls, so a test can prove a refusal landed before
     anything ran. `atoc_unqueryable` passes the CLI flag of the same name.
 
-    The default `flash_args` carries `atoc_unqueryable: true` since
-    tan-cli#1252: a confirmed Flow D write REPLACES the whole ATOC and now
-    refuses without that acknowledgement, and every case in this block is
-    about something else (the DPIDR advisory, the strict switch, the reset
-    report). A test that is about the acknowledgement itself withholds the key
-    by passing its own `flash_args`."""
+    The default `flash_args` carries `atoc_unqueryable: true` (tan-cli#1252): every case
+    in this block is about something else. A test that is about the acknowledgement itself
+    withholds the key by passing its own `flash_args`."""
     (tmp_path / "build").mkdir(exist_ok=True)
     (tmp_path / "build" / "a.bin").write_bytes(b"\x00")
     (tmp_path / "build" / "atoc.bin").write_bytes(b"\x00")
@@ -1713,7 +1712,7 @@ helper_mcus: []
 boot_order: []
 """.replace("FLASH_ARGS", flash_args).replace("OUTPUT_ARTEFACT", output_artefact)
     (tmp_path / "build" / "system-manifest.yaml").write_text(
-        manifest, encoding="utf-8", newline=""
+        manifest.replace("alif:ensemble:e8", silicon), encoding="utf-8", newline=""
     )
 
     fake_tools = tmp_path / "faketools"
@@ -1994,6 +1993,7 @@ _UNACKNOWLEDGED_FLOW_D_ARGS = (
     '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
     'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true}'
 )
+_UNMEASURED = "alif:ensemble:e7"  # here the write still needs it before anything starts
 
 #: The same entry, acknowledged by the MANIFEST rather than by the flag.
 _MANIFEST_ACKNOWLEDGED_FLOW_D_ARGS = (
@@ -2029,8 +2029,8 @@ def test_a_confirmed_flow_d_write_refuses_until_the_atoc_replacement_is_acknowle
     documented flag answers it."""
     spawned: list = []
     exit_code, data, issues, lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, spawned=spawned
-    )
+        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, spawned=spawned,
+        silicon=_UNMEASURED)
 
     assert exit_code == 1
     entry = data["entries"][0]
@@ -2121,7 +2121,7 @@ def test_alp_flash_force_arms_the_write_but_does_not_acknowledge_the_replacement
         'atoc: atoc.bin, atoc_address: "0x8057F5B0"}'
     )
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=forced_not_acknowledged
+        tmp_path, monkeypatch, flash_args=forced_not_acknowledged, silicon=_UNMEASURED
     )
 
     assert exit_code == 1
@@ -2167,7 +2167,7 @@ def test_the_atoc_refusal_fires_before_the_setools_sign(tmp_path, monkeypatch):
             '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
             "confirm: true}"
         ),
-        spawned=spawned,
+        spawned=spawned, silicon=_UNMEASURED,
     )
 
     assert exit_code == 1
@@ -7185,7 +7185,7 @@ def test_no_environment_variable_acknowledges_the_atoc_replacement(
         monkeypatch.setenv(spelling, "1")
 
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS
+        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, silicon=_UNMEASURED
     )
 
     assert exit_code == 1

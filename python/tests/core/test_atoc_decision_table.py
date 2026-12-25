@@ -98,23 +98,92 @@ def test_a_program_that_is_copied_to_ram_may_move_inside_the_package():
     assert (result.because, result.not_judged) == (NOT_JUDGED, ("HP_APP",))
 
 
+# ── the program that is flashed itself ──────────────────────────────────────
+
+FAR_HE = replace(updated(M55_HE), address=HE + 0x8000)
+
+
+@pytest.mark.parametrize("measured", [True, False])
 @pytest.mark.parametrize("now, then", [
-    # It runs in place, so it is linked to its address.
-    ((replace(RAM_HE, flags=0x43, load=0xFFFFFFFF), RAM_HP),
-     (replace(RAM_HE, flags=0x43, load=0xFFFFFFFF), replace(RAM_HP, image=b"larger" * 400))),
-    ((replace(RAM_HE, address=HE),), (RAM_HE,)),
-    ((RAM_HE,), (replace(RAM_HE, address=HE),)),
-    ((replace(RAM_HE, address=HE),), (replace(RAM_HE, address=HE + 0x4000),)),
+    ((DEVICE, M55_HE, M55_HP), (DEVICE, FAR_HE, M55_HP)),
+    ((DEVICE, M55_HE), (DEVICE, updated(RAM_HE))),  # from MRAM to RAM, inside the package
+    ((DEVICE, RAM_HE), (DEVICE, updated(M55_HE))),
+    ((RAM_HE,), (replace(updated(RAM_HE), load=0x98000100),)),
+    # The same build at the same address in RAM: only the place where it is stored moves.
+    ((DEVICE, RAM_HE, RAM_HP), (DEVICE, replace(RAM_HE, version=0x02000000),
+                                replace(RAM_HP, image=b"larger" * 400))),
+    ((DEVICE, RAM_HE), (DEVICE, replace(RAM_HE, address=HE))),
+    ((DEVICE, replace(RAM_HE, address=HE)), (DEVICE, RAM_HE)),
+    # Its old place gets the other program, which this run writes too.
+    ((DEVICE, M55_HE, M55_HP), (DEVICE, FAR_HE, replace(updated(M55_HP), address=HE))),
 ])
-def test_any_other_program_may_not_move(now, then):
+def test_a_program_that_is_flashed_itself_may_move_and_start_in_another_way(now, then, measured):
+    assert _kept(judged(now, then, measured=measured))
+
+
+IN_PLACE = replace(RAM_HE, flags=0x43, load=0xFFFFFFFF)  # inside the package
+
+
+@pytest.mark.parametrize("now, then", [
+    ((DEVICE, M55_HE), (DEVICE, replace(M55_HE, address=HE + 0x8000))),
+    ((DEVICE, RAM_HE), (DEVICE, M55_HE)),
+    ((DEVICE, M55_HE), (DEVICE, RAM_HE)),
+    ((RAM_HE,), (replace(RAM_HE, load=0x98000100),)),
+    ((IN_PLACE, RAM_HP), (IN_PLACE, replace(RAM_HP, image=b"larger" * 400))),
+])
+def test_the_same_build_that_is_to_run_at_another_address_is_not_judged(now, then):
+    """It was linked for the old address."""
     result = judged(now, then)
-    assert (result.verdict, result.because, result.lost) == (ASK, LOST, ("m55_he",))
+    assert (result.verdict, result.because, result.lost, result.not_judged) == (
+        ASK, NOT_JUDGED, (), ("m55_he",))
+    assert "was not built again for it" in result.sentence
+    built = tuple(updated(p) if p.name == b"m55_he" else p for p in then)
+    assert _kept(judged(now, built))
+
+
+def test_a_program_that_moves_but_is_not_written_is_lost():
+    result = judged((DEVICE, M55_HE), (DEVICE, FAR_HE), _package_only(DEVICE, FAR_HE))
+    assert (result.because, result.lost) == (LOST, ("m55_he",))
     assert "another address" in result.sentence
 
 
-def test_another_load_address_is_a_loss():
-    result = judged((RAM_HE,), (replace(RAM_HE, load=0x98000100),))
-    assert result.lost == ("m55_he",) and "in another way" in result.sentence
+@pytest.mark.parametrize("change, why", [
+    ({"key": b"other"}, "signed with other keys"),
+    ({"key_certs": 0}, "another address"),
+    ({"flags": 0x03}, "another address"),  # the new one is not started at boot
+    ({"flags": 0x143}, "another address"),
+])
+def test_a_program_that_moves_and_cannot_be_judged_is_asked_about(change, why):
+    result = judged((DEVICE, M55_HE), (DEVICE, replace(FAR_HE, **change)))
+    assert result.verdict == ASK and why in result.sentence
+
+
+@pytest.mark.parametrize("other", [
+    replace(M55_HE, address=HP), replace(M55_HP, name=b"m55_he"),  # the same name
+    replace(M55_HE, name=b"MCUBOOT-", address=0x80008000),  # the same core
+    replace(ALP_HE, address=0x80008000),
+], ids=["name and core", "name", "boot loader", "core"])
+def test_a_second_entry_with_the_name_or_the_core_is_asked_about(other):
+    for now in ((M55_HE, other), (other, M55_HE)):
+        for then in ((FAR_HE,), (FAR_HE, other), (other, FAR_HE)):
+            result = judged((DEVICE, *now), (DEVICE, *then))
+            assert result.verdict == ASK and "m55_he" in result.lost
+
+
+def test_a_program_that_moves_over_another_one_names_that_one():
+    over = replace(FAR_HE, address=DTB.address)
+    result = judged((DEVICE, M55_HE, DTB), (DEVICE, over))
+    assert (result.because, result.lost, result.overwritten) == (LOST, ("A32_DTB",), ("A32_DTB",))
+    # And one that a boot loader could start there, when no entry names it.
+    result = judged((DEVICE, BOOT, M55_HE), (DEVICE, BOOT, FAR_HE))
+    assert result.unnamed == ((FAR_HE.address, FAR_HE.address + 0x4000),)
+
+
+def test_an_unknown_program_may_not_move():
+    guest = replace(M55_HP, name=b"HP_APP")
+    result = judged((DEVICE, guest), (DEVICE, replace(guest, address=HP + 0x4000)))
+    assert (result.because, result.lost) == (LOST, ("HP_APP",))
+    assert "another address" in result.sentence
 
 
 def test_a_new_program_may_not_be_copied_over_another_one():

@@ -8,8 +8,10 @@ An entry of the board's list is kept in two cases:
 
 * **Identical:** the new list has the same entry, and its stored bytes stay the same. Then tan
   does not need to know what it is for.
-* **Written again:** same name, core, start flags, keys and place, and this run writes it as it
-  was signed. Only for the names tan knows.
+* **Written again:** same name, core and keys, and this run writes it as it was signed. Only for
+  the names tan knows. Its place and start flags may change (`_replaces`): the user flashes this
+  very program, and the question is only about other ones. But the same build that is to run
+  at another address is not judged.
 
 tan compares what two lists say and the hashes of the bytes. It verifies the signatures of the new
 package only, and it cannot see which key the board accepts. It never reads memory that no entry
@@ -94,7 +96,9 @@ class AtocDecision:
     names, without the named parts: a kept boot loader could start a program from there
     (`_unnamed`). Only filled when this is the ONLY reason to ask. When ALL of these bytes are
     read and are 0x00, no program was found there, and the question can be dropped. That is no
-    proof: a program can have a blank area of a whole sector."""
+    proof: a program can have a blank area of a whole sector.
+
+    `doubts`: what tan could not judge, each in its own words, without what `lost` says."""
 
     verdict: str
     sentence: str
@@ -104,6 +108,7 @@ class AtocDecision:
     because: str | None = None
     not_judged: tuple[str, ...] = ()
     unnamed: tuple[Span, ...] = ()
+    doubts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -224,6 +229,7 @@ def _result(found: _Found, doubt: str | None) -> AtocDecision:
             LOST if found.lost or found.overwritten else NOT_JUDGED,
             tuple(dict.fromkeys(name for name, _ in found.not_judged)),
             found.unnamed if only_unnamed else (),
+            tuple(doubts),
         )
     sentence = "Every program the board starts now is also in the new boot list."
     if found.replaced:
@@ -385,8 +391,8 @@ def _sector_doubts(
     kept: Sequence[tuple[AtocEntry, AtocEntry]], case: _Case
 ) -> list[tuple[str, str]]:
     """Every entry that tan does not know, because it can start a program in a sector that is
-    erased unseen. And the kept entries that this run does not write again: one that it touches
-    is written again, or it is already in `overwritten`."""
+    erased unseen. And the kept entries that this run does not write again, here or at another
+    place: one that it touches is written again, or it is already in `overwritten`."""
     if case.exact:
         return []
     unknown = [e.name for e in case.resident.entries if not _known(e)]
@@ -398,7 +404,7 @@ def _sector_doubts(
     names = [
         old.name
         for old, new in kept
-        if not _in_package(new, case.new) and not _touched(old, case)
+        if not _in_package(new, case.new) and not _touched(old, case) and not _written(new, case)
     ]
     why = ("the flash sector size of this chip was not measured, so this write could also erase "
            f"programs that it does not write again ({', '.join(names)})")
@@ -493,6 +499,8 @@ def _loss(old: AtocEntry, new: AtocEntry, case: _Case) -> str | None:
     """Why `old` does not survive as `new`, or `None` when it does."""
     if (old.type, old.core, old.flags & CORE_MASK) != (new.type, new.core, new.flags & CORE_MASK):
         return "the new list starts it on another core"
+    if _replaces(old, new, case):
+        return None
     if old.image_address != new.image_address and not _may_move(old, new, case):
         return "the new list has it at another address"
     if (old.flags, old.load_address_raw) != (new.flags, new.load_address_raw):
@@ -500,6 +508,19 @@ def _loss(old: AtocEntry, new: AtocEntry, case: _Case) -> str | None:
     if old.name == DEVICE_ENTRY and old.signed_hash != new.signed_hash:
         return "the new device configuration is different"
     return None
+
+
+def _replaces(old: AtocEntry, new: AtocEntry, case: _Case) -> bool:
+    """Whether this run writes `new` as the next version of `old`, wherever it lies and however it
+    starts: tan knows both, and `old` is the only entry with its name and the only one on its core.
+    Another entry that lies where one of them was or will be is judged on its own."""
+    alike = [e for e in case.resident.entries if e.name == old.name or e.core == old.core]
+    return (
+        old.name == new.name != DEVICE_ENTRY
+        and len(alike) == 1
+        and _written(new, case)
+        and not (_entry_doubt(old) or _entry_doubt(new))
+    )
 
 
 def _may_move(old: AtocEntry, new: AtocEntry, case: _Case) -> bool:
@@ -554,6 +575,10 @@ def _entry_doubt(entry: AtocEntry) -> str | None:
 def _pair_doubt(old: AtocEntry, new: AtocEntry, case: _Case) -> str | None:
     if old.key_chain_hash != new.key_chain_hash:
         return f"{old.name} is signed with other keys than before"
+    if (old.name != DEVICE_ENTRY and old.signed_hash == new.signed_hash
+            and _runs_at(old) != _runs_at(new)):
+        return (f"{old.name} is to run at another address but was not built again for it, so it "
+                "may not run there")
     if old.name == DEVICE_ENTRY:
         if not _in_package(new, case.new):
             return "the new DEVICE configuration is not inside the package"
@@ -588,6 +613,11 @@ def _plain(entry: AtocEntry) -> bool:
 
 def _place(entry: AtocEntry) -> Span:
     return entry.image_address, entry.size
+
+
+def _runs_at(entry: AtocEntry) -> int | None:
+    """The address that the program is built for: in RAM when it is copied there."""
+    return entry.load_address_raw if entry.flags & FLAG_LOAD else entry.image_address
 
 
 def _in_package(entry: AtocEntry, table: AtocTable) -> bool:
