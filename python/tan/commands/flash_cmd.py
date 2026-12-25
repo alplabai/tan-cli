@@ -2293,8 +2293,8 @@ class _Context:
     #: Read-only J-Link enumeration, injectable so tests never touch real USB.
     #: `None` resolves to the module's `enumerate_jlinks` at call time.
     enumerate_probes: Callable[[], Any] | None = None
-    #: tan-cli#1509: manifest `alif_mram_jlink` slices a lone ATOC write leaves out.
-    left_out_slices: tuple[str, ...] = ()
+    left_out_slices: tuple[str, ...] = ()  #: Flow D slices a lone ATOC write leaves out (#1509)
+    split_lists: dict[str, str] = field(default_factory=dict)  #: `flow_d_confirm.split_lists`
     #: tan-cli#1712: `(entry, why)` for each entry that stops the run (`flash_write_guard`).
     stopped_by: list[tuple[str, str]] = field(default_factory=list)
     #: The entries in whose write the user pressed Ctrl-C: no further entry starts.
@@ -3297,10 +3297,9 @@ def _flash_entry_body(
                 entry(method, "failed", 1, unlinked, issue_code=CODE_NOT_MRAM_LINKED),
                 lines,
             )
-        # tan-cli#1312: probe selection is the FIRST decision about a Flow D
-        # entry -- ahead of the SETOOLS sign, the preflight and the write, and
-        # it applies under `--dry-run` too (a preview that would refuse is not
-        # reported ok). Enumeration is read-only.
+        # tan-cli#1312: probe selection is the FIRST decision about a Flow D entry -- ahead of
+        # the SETOOLS sign, the preflight and the write, and it applies under `--dry-run` too
+        # (a preview that would refuse is not reported ok). Enumeration is read-only.
         flash_args, selection, snapshot = _flow_d_probe_selection(flash_args, ctx)
         probe_echo = _probe_echo(selection, ctx)
         if probe_echo is not None and selection is not None:
@@ -3358,6 +3357,7 @@ def _flash_entry_body(
         from tan.commands import flash_boot_list, flash_boot_question as boot_question
 
         try:
+            flow_d_confirm.refuse_split(ctx.split_lists, entry_id)
             flash_args = _resolve_flow_d_atoc_address(flash_args, ctx.build_root, ctx.sdk_root)
             flash_args = _resolve_flow_d_atoc_path(flash_args, ctx.build_root, ctx.sdk_root)
             shape = validate_flow_d_shape(flash_args, artefact_path, _is_file)
@@ -4628,6 +4628,7 @@ def _run(
 
     targets = plan.targets if (raw or ram) else merge_flow_d_targets(
         known_ids(plan.targets, manifest, sdk_root_abs))
+    one_probe = probe_serial is not None or probe_usb_path is not None
     left_out = () if (raw or ram) else left_out_flow_d(manifest, targets)
 
     # tan-cli#289/#59/#61: resolved ONCE for the whole run, keyed on the SAME
@@ -4732,7 +4733,7 @@ def _run(
         ram_wait=ram_wait, ram_result_gate=ram_result_gate, ram_watch=ram_watch,
         raw=raw,
         assume_he=assume_he,
-        left_out_slices=left_out,
+        left_out_slices=left_out, split_lists=flow_d_confirm.split_lists(targets, one_probe),
         old_data=(old_data or options.OldDataAnswer()).of_run(targets),
         **({"enumerate_probes": enumerate_probes} if enumerate_probes is not None else {}),
     )
@@ -5179,14 +5180,13 @@ def _run(
     # tan-cli#719: a run with an entry that was only `planned` fails, so `tan flash &&
     # echo flashed` says nothing false. `--dry-run` asked for a preview and exits 0.
     # `flash.nothing-flashed` only when no entry is `ok` and none failed: a failed write can
-    # have reached the board. Since Flow D writes without `--confirm` (tan-cli#1712), a
-    # plain run can write one entry and only plan another.
+    # have reached the board. A run can write one entry and only plan another (tan-cli#1712).
     states = {e.get("status") for e in entries}
     unconfirmed = [] if dry_run else [e for e in entries if e.get("status") == "planned"]
     real_failures = failed
     failed += len(unconfirmed)
     if unconfirmed and states & {"ok", "failed"}:
-        message = flow_d_confirm.not_all_written([e["id"] for e in unconfirmed], "failed" in states)
+        message = flow_d_confirm.not_all_written(entries, targets, one_probe)
         issues[:] = [replace(i, message=f"{i.message} In this run {message}")
                      if i.code == "flash.confirm-required" else i for i in issues]
         text_lines.append(f"flash: {message}")

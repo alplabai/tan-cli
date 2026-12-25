@@ -288,8 +288,14 @@ def test_a_project_with_an_entry_that_needs_confirm_says_so(tmp_path, monkeypatc
 
 
 def test_the_last_line_for_two_entries():
-    assert flow_d_confirm.not_all_written(["a", "b"]).startswith(
+    rows = [{"id": "a", "status": "planned"}, {"id": "b", "status": "planned"}]
+    assert flow_d_confirm.not_all_written(rows).startswith(
         "tan did not write a, b, because they need `--confirm`.")
+
+
+def test_without_a_chip_id_the_safe_step_comes_first():
+    said = flow_d_confirm.why_not({})
+    assert said.index("Set flash_args.expect_dpidr and flash_args.jlink_device") < said.index("--confirm")
 
 
 # ── tan run --flash ─────────────────────────────────────────────────────────

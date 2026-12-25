@@ -41,7 +41,7 @@ tan bootstrap --sdk-root ./alp-sdk   # one-time: west, Zephyr, toolchain
 tan init --name my-app               # scaffold a project
 cd my-app
 tan build                            # build every core
-tan run --flash                      # flash the board (some modules also need --confirm)
+tan run --flash                      # flash the board (some flash methods also need --confirm)
 tan monitor                          # open the serial console
 ```
 

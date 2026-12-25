@@ -4,7 +4,8 @@
 both. Without this, a `tan reset` or `tan doctor` that a test starts finds `/opt/SEGGER` (or the
 folder of macOS or Windows) and starts the real J-Link.
 
-A child that Python starts with `-E`, `-I` or `-S`, or a frozen tan, is not covered."""
+Not covered: a child that Python starts with `-E`, `-I` or `-S`; a frozen tan; and a child that gets its
+own `env` without `PYTHONPATH` and whose program is not `sys.executable`."""
 from __future__ import annotations
 
 import os

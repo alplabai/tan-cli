@@ -155,7 +155,8 @@ Two cases still only preview and exit 1 with `flash.confirm-required`, until you
   `tan run --flash` writes the file new, without it, and then tan writes the board.** Use
   `tan flash --dry-run` for a preview.
 - **tan has no chip ID to compare the board with**: the project has no `flash_args.expect_dpidr`, and
-  the chip is not an Ensemble E8. `tan probe identify` shows the ID of a connected board.
+  the chip is not an Ensemble E8. Set `expect_dpidr` and `jlink_device`: that is safer than
+  `--confirm`. `tan probe identify` shows the ID of a connected board.
 
 On an Ensemble E8 tan always checks the chip ID before it writes, also with `--confirm`. When the
 project has no `expect_dpidr`, tan uses the known ID `0x4C013477`. A project with another ID is refused
@@ -165,6 +166,12 @@ chip or board is connected: other chips can have the same ID, and two boards wit
 `--raw`, `--ram`, `yocto_wic`, `xspi_flashwriter` and `linux_mtd` still need `--confirm`. When a run
 writes the Flow D slices and only previews another one, it exits 1, and its last line names what tan
 did not write.
+
+**Flow D slices of one board must go into one boot list**, because each write replaces the whole list.
+tan refuses all of them before J-Link starts when it cannot do that: when they differ in
+`jlink_flash_device`, `jlink_serial`, `jlink_device` or `expect_dpidr`, or when only some of them bring
+their own package (`atoc`, `atoc_map`, `atoc_address`). Two different `jlink_serial` are two boards,
+and tan writes both. When every slice brings its own package, tan does not check this.
 
 ## Reviewing a Flow D write before it runs (tan-cli#1318)
 

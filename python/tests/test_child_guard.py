@@ -54,3 +54,28 @@ def test_the_same_child_without_the_guard_finds_it(host):
     found, probes = _child(host, "-E")
     assert found and Path(found) == host
     assert probes == "tan.core.jlink_probe"
+
+
+BOTH = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from tan.core import jlink_binary, jlink_probe
+real = sys.platform
+said = []
+for sys.platform in ("linux", "darwin", "win32"):
+    said.append(jlink_probe.enumerate_jlinks() if sys.argv[2] == "guarded" else 0)
+sys.platform = real
+print(json.dumps([jlink_binary._install_roots.__module__, jlink_probe.enumerate_jlinks.__module__, said]))
+"""
+
+
+def test_a_child_sees_both_replaced_functions():
+    """The child without the guard shows that tan still has both names: after a rename the guard
+    would only add the old name, and protect nothing."""
+    def child(*options, word):
+        done = subprocess.run([sys.executable, *options, "-c", BOTH, str(PACKAGE_ROOT), word],
+                              capture_output=True, text=True, check=True, timeout=60)
+        return json.loads(done.stdout)
+
+    assert child(word="guarded") == ["sitecustomize", "sitecustomize", [[], None, None]]
+    assert child("-E", word="real")[:2] == ["tan.core.jlink_binary", "tan.core.jlink_probe"]

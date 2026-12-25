@@ -7,9 +7,15 @@ has no switch for this. Nothing is imported here: most children are not tan."""
 import importlib.util
 import sys
 
+
+def _no_probes(root=None):
+    # The real one says None ("cannot enumerate") on macOS and Windows.
+    return [] if root or sys.platform.startswith("linux") else None
+
+
 _CHANGES = {
     "tan.core.jlink_binary": {"_install_roots": lambda env, platform: []},
-    "tan.core.jlink_probe": {"enumerate_jlinks": lambda root=None: []},
+    "tan.core.jlink_probe": {"enumerate_jlinks": _no_probes},
 }
 
 

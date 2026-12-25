@@ -11,21 +11,25 @@
   tan knows the ID (`with_known_id`), so this is only about other chips."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from itertools import combinations
 from typing import Any
 
 from tan.core.flash_plan import (
-    FLOW_D_METHOD, FlashPlanError, FlashTarget, confirm_gate_note, fa_bool_checked, fa_str_checked,
-    select_flash_method,
+    _BOARD_KEYS, FLOW_D_METHOD, SLICE, FlashPlanError, FlashTarget, confirm_gate_note, confirm_remedy,
+    fa_bool_checked, fa_str_checked, flash_args_has_tbd, select_flash_method,
 )
 from tan.core.jlink_output import same_id
 from tan.core.probe_plan import AEN_DPIDR, DEFAULT_DEVICE
 
 E8_ID = f"0x{AEN_DPIDR:08X}"
 NO_CHIP_ID = (
-    "the project has no flash_args.expect_dpidr, so tan cannot check which chip is connected "
-    "(`tan probe identify` shows the ID of a connected board)")
+    "the project has no flash_args.expect_dpidr, so tan cannot check which chip is connected. Set "
+    "flash_args.expect_dpidr and flash_args.jlink_device (`tan probe identify` shows the ID of a "
+    "connected board)")
+#: A slice with one of these brings its own boot list.
+_OWN_PACKAGE = ("atoc", "atoc_map", "atoc_address")
 
 
 def with_known_id(target: FlashTarget) -> FlashTarget:
@@ -59,16 +63,68 @@ def writes(flash_args: Any, forced: bool) -> bool:
     return "confirm" not in keys and "expect_dpidr" in keys
 
 
-def not_all_written(ids: Sequence[str], failed: bool = False) -> str:
-    """For a run that only planned the entries in `ids` and wrote, or tried to write, others."""
-    said = (f"tan did not write {', '.join(ids)}, because "
-            f"{'they need' if len(ids) > 1 else 'it needs'} `--confirm`.")
-    if failed:
-        return f"{said} First solve the failure of the other entry."
-    return f"{said} Run the same command again with `--confirm` to write every entry."
+def _pairs(targets: Sequence[FlashTarget], one_probe: bool) -> list[tuple[FlashTarget, FlashTarget]]:
+    """The Flow D slices that go to one board in more than one write. Only two different
+    `jlink_serial` mean two boards, and not when the command line chose the probe."""
+    ours = [t for t in targets if t.kind == SLICE and select_flash_method(t) == FLOW_D_METHOD
+            and isinstance(t.flash_args, dict) and not flash_args_has_tbd(t.flash_args)]
+    return [(a, b) for a, b in combinations(ours, 2) if one_probe or len(
+        {str(t.flash_args.get("jlink_serial") or "") for t in (a, b)} - {""}) < 2]
+
+
+def split_lists(targets: Sequence[FlashTarget], one_probe: bool) -> dict[str, str]:
+    """`{slice: refusal}` for slices of one board that tan cannot put into one boot list. Each write
+    replaces the whole list, so the later one would drop the program of the earlier one. Slices that
+    all bring a package of their own are left alone: tan does not know what is meant to be in it."""
+    said: dict[str, str] = {}
+    for pair in _pairs(targets, one_probe):
+        a, b = (t.flash_args for t in pair)
+        own = sorted({k for t in (a, b) for k in _OWN_PACKAGE if t.get(k) is not None})
+        differ = [f"flash_args.{k} ({' vs '.join(repr(t[k]) if k in t else 'not set' for t in (a, b))})"
+                  for k in _BOARD_KEYS if a.get(k) != b.get(k)]
+        if all(any(t.get(k) is not None for k in _OWN_PACKAGE) for t in (a, b)) or not (own or differ):
+            continue
+        todo = [f"Make this the same in both: {', '.join(differ)}."] if differ else []
+        todo += [f"Remove flash_args.{', '.join(own)}, so that tan signs both."] if own else []
+        for one in pair:
+            said.setdefault(one.id, (
+                f"{pair[0].id} and {pair[1].id} are for one board, but tan cannot put them into one "
+                f"boot list, and the later list would replace the earlier one. {' '.join(todo)}"))
+    return said
+
+
+def refuse_split(said: Mapping[str, str], entry_id: str) -> None:
+    if entry_id in said:
+        raise FlashPlanError(said[entry_id])
+
+
+def not_all_written(rows: Sequence[Mapping[str, Any]], targets: Sequence[FlashTarget] = (),
+                    one_probe: bool = False) -> str:
+    """For a run that only planned some of its entries (`rows`) and wrote, or tried to write, others."""
+    planned = [r["id"] for r in rows if r["status"] == "planned"]
+    tried = {r["id"] for r in rows if r["status"] in ("ok", "failed")}
+    held = {}  # `--confirm` would replace the boot list that this run wrote
+    for a, b in _pairs(targets, one_probe):
+        for one, other in ((a, b), (b, a)):
+            if one.id in planned and other.id in tried:
+                held[one.id] = other.id
+    said = [f"tan did not write {one}. Do not add `--confirm` for it: {one} and {other} must go into one "
+            "boot list, or the later one replaces the earlier. Give both the same "
+            "flash_args.expect_dpidr, jlink_device and confirm, and no package of their own "
+            "(flash_args.atoc)." for one, other in held.items()]
+    rest = [one for one in planned if one not in held]
+    if rest:
+        said.append(f"tan did not write {', '.join(rest)}, because "
+                    f"{'they need' if len(rest) > 1 else 'it needs'} `--confirm`.")
+    if any(r["status"] == "failed" for r in rows):
+        said.append("First solve the failure of the other entry.")
+    elif not held:
+        said.append("Run the same command again with `--confirm` to write every entry.")
+    return " ".join(said)
 
 
 def why_not(flash_args: Any) -> str:
     """For the message of an entry that `writes` holds back."""
-    keys = flash_args if isinstance(flash_args, dict) else {}
-    return confirm_gate_note("flash_args.confirm is false" if "confirm" in keys else NO_CHIP_ID)
+    if isinstance(flash_args, dict) and "confirm" in flash_args:
+        return confirm_gate_note("flash_args.confirm is false")
+    return f"{NO_CHIP_ID}. Or, {confirm_remedy('write without this check')}"
