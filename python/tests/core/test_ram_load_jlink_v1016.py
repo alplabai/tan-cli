@@ -16,7 +16,8 @@ TRANSCRIPT = (
     Path(__file__).resolve().parents[1] / "fixtures" / "jlink_ram_load_m55_he_v1016.txt"
 ).read_text(encoding="utf-8")
 #: The recorded image: vector table at ITCM 0x0, from the transcript's `mem32` answer.
-IMAGE = SimpleNamespace(base=0x0, initial_sp=0x20009320, reset_vector=0x6ED9, reset_caches=False)
+IMAGE = SimpleNamespace(base=0x0, initial_sp=0x20009320, reset_vector=0x6ED9, reset_caches=False,
+                        watchdog=None)
 GO = "J-Link>go\nMemory map 'after startup completion point' is active\nOK\n"
 SETPC = "J-Link>setpc 0x6ED8\n"
 

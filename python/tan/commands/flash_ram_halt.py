@@ -23,15 +23,22 @@ from tan.commands.flash_ram_sessions import (
     CHECKED, HP_CORE, OTHER_BOARD, OTHER_CORE, RamSessions, Refusal, judged,
 )
 from tan.commands.flash_read_session import HALT, HALT_TRIES, NO_HALT
+from tan.commands.flash_watchdog import earlier_flash
 from tan.commands.jlink_process import _Signals
 from tan.core import core_proof, dhcsr
 from tan.core import jlink_session as js
 from tan.core.flow_d_sectors import halt_failed
-from tan.core.ram_load_check import PREVIOUS_HALTED, reset_fallbacks, reset_words
+from tan.core.ram_load_check import PREVIOUS_HALTED, RESET_RESTORES, reset_fallbacks, reset_words
 from tan.core.ram_run import CODE_CORE_MISMATCH, CODE_FAILED
 
 #: Added to a refusal when tan could not show that the core runs again.
 STILL_HALTED = " The program on {} may still be halted, and `tan reset` starts it again."
+#: The advice in these texts that is wrong while an earlier flash of the board may be incomplete, and
+#: what stays: a restart can then leave the board unable to start.
+_RESTARTS = (
+    (RESET_RESTORES, ""), (", and `tan reset` starts it again", ""),
+    (" Switch that board off and on to start it again.", ""),
+    ("Run `tan reset`, then run the command again.", "Run the command again."))
 #: Measured with a crashing program: it runs on after these halts (E1M-AEN803, 6 of 6).
 NEVER_HALTED = f"the core did not halt in {HALT_TRIES} tries"
 
@@ -128,7 +135,21 @@ def let_run(sessions: RamSessions, refusal: Refusal) -> str:
     more = _still_halted(sessions, refusal.text)
     if not more and NEVER_HALTED in refusal.text:
         more = " The program on the board runs on."
-    return refusal.text + ("." if more and not refusal.text.endswith(".") else "") + more
+    return _without_restart(
+        sessions, refusal.text + ("." if more and not refusal.text.endswith(".") else "") + more)
+
+
+def _without_restart(sessions: RamSessions, text: str) -> str:
+    """`text` without the advice of `_RESTARTS`, and with the reason, when an earlier flash of the board
+    is open or tan cannot read its record."""
+    plain = text
+    for advice, instead in _RESTARTS:
+        plain = plain.replace(advice, instead)
+    if plain == text or not (earlier := earlier_flash(sessions.runner.guard)):
+        return text
+    if earlier in plain:
+        return plain
+    return plain + ("" if plain.endswith(".") else ".") + earlier
 
 
 @contextlib.contextmanager
@@ -141,5 +162,5 @@ def state_told(sessions: RamSessions) -> Iterator[None]:
             yield
         except BaseException:
             if sessions.halted:
-                jr._tell(_still_halted(sessions).strip())
+                jr._tell(_without_restart(sessions, _still_halted(sessions)).strip())
             raise

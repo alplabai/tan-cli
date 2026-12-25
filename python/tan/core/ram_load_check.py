@@ -22,6 +22,7 @@ from tan.core.ram_run import (
     takeover_lines,
     trouble_markers,
 )
+from tan.core.watchdog import found_in
 from tan.core.ram_start import (
     CORE_WORDS,
     _answers,
@@ -53,6 +54,8 @@ _RESET_SIGNS = (
 _GO_ECHO = re.compile(r"^J-Link>go\s*$", re.MULTILINE)
 #: `target_state` says it together with the advice to run `tan reset`.
 PREVIOUS_HALTED = "the previous firmware was halted"
+#: That advice. `flash_ram_halt.let_run` takes it out when an earlier flash may be incomplete.
+RESET_RESTORES = ", `tan reset` restores the board"
 
 
 def reset_fallbacks(transcript: str) -> dict[str, int]:
@@ -209,8 +212,8 @@ def target_state(transcript: str, image: RamImage) -> str:
         return "`go` was sent, so the core may be running in an untrusted state"
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
     changed = (  # "may": the first write can itself be the one J-Link rejected
-        f"; {PREVIOUS_HALTED} and its registers may have been changed, `tan reset` "
-        "restores the board" if f"J-Link>{takeover_lines(image)[0]}" in transcript else ""
+        f"; {PREVIOUS_HALTED} and its registers may have been changed{RESET_RESTORES}"
+        if f"J-Link>{takeover_lines(image)[0]}" in transcript else ""
     )
     if "Script processing completed." not in transcript:
         return f"the transcript stops before the start{partly}{changed}"
@@ -233,6 +236,7 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
     problem = (
         check_session(everything, loadbin=False) or start_problem(transcript)
         or halt_problem(transcript) or takeover_problem(transcript, image) or unchecked(transcript)
+        or (image.watchdog and found_in(transcript, image.watchdog.base).problem)
     )
     if problem:
         return problem

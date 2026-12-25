@@ -51,13 +51,33 @@ def with_new_checks(script, text):
 
 
 class Board:
-    def __init__(self):
+    """`stuck`: the registers that a `w4` does not change. J-Link does not say so (tan-cli#1754)."""
+
+    def __init__(self, stuck=()):
         self.sectors: dict[int, bytearray] = {}
+        self.stuck = set(stuck)
+
+    def _register(self, line):
+        """The answer to `w4`, and to a `mem32` of the watchdog; `""` for any other line. A write to LOAD
+        also sets VALUE, which follows it."""
+        words = line.replace(",", " ").split()
+        if words[:1] == ["w4"]:
+            address, value = int(words[1], 16), int(words[2], 16)
+            if address not in self.stuck:
+                self.poke(address, value.to_bytes(4, "little") * (2 if address == 0x40100000 else 1))
+            return f"Writing {value:08X} -> {address:08X}\n"
+        if words[:2] in (["mem32", "0x40100000"], ["mem32", "0x40100008"]):
+            data = self.read(int(words[1], 16), 4 * int(words[2], 16))
+            shown = " ".join(data[i : i + 4][::-1].hex().upper() for i in range(0, len(data), 4))
+            return f"{words[1][2:]} = {shown} \n"
+        return ""
 
     def _sector(self, base):
         if base not in self.sectors:  # never 0xFF, and other data in every sector
             seed = base // SECTOR
             self.sectors[base] = bytearray((i * 7 + (i >> 8) + seed) & 0x7F for i in range(SECTOR))
+            if base == 0x40100000:  # the watchdog of the old program runs
+                self.sectors[base][8:12] = b"\x03\x00\x00\x00"
         return self.sectors[base]
 
     def read(self, address, size):
@@ -136,6 +156,7 @@ class Board:
             if stop_at is not None and stop_at(line):
                 return "".join(out), 139
             out.append(f"J-Link>{line}\n")
+            out.append(self._register(line))
             if line.startswith("mem32 0xE000EDF0"):
                 halted = any(o == "J-Link>h\n" for o in out)
                 out.append(f"E000EDF0 = {HALTED if halted else RUNNING} \n")
@@ -165,5 +186,6 @@ class Board:
             return False
         else:
             out.append("Verify successful.\n")
-        touched |= bases
+        if address >= 0x80000000:  # the cache is that of the flash memory
+            touched |= bases
         return True

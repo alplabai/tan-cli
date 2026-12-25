@@ -26,8 +26,10 @@ def _read(name, version="V10.16"):
 
 
 def halted(version, core):
-    """The recorded halt check of `version` with the recorded answer of `core` to the new read. No
-    halt check with this read is recorded yet."""
+    """The recorded halt check of `tan flash --ram`. Recorded with this read only for the HE and V10.16;
+    the others are the older recording with the recorded answer of `core`."""
+    if (version, core) == ("V10.16", "he"):
+        return _read("core-proof-ram")
     answer = _read(f"core-size-{core}").splitlines()
     word = next(line for line in answer if line.startswith("E001E014 = "))
     return _read("halt-check", version).replace(
@@ -43,6 +45,14 @@ def test_the_recorded_words_are_the_two_measured_ones():
         found = cp.proof(_read(f"core-size-{name}"), core, SIZES)
         assert found["dtcmcr"] == f"0x{pp.AEN_DTCMCR[core]:08X}" and found["state"] == "proven"
         assert cp.size_kb(pp.AEN_DTCMCR[core]) == SIZES[core]
+
+
+@pytest.mark.parametrize("name", ["core-proof-flash", "core-proof-ram", "halt"])
+def test_the_recorded_halts_with_the_read_prove_the_core(name):
+    text = _read(name)
+    assert "E000EDF0 = 00130003" in text
+    found = cp.proof(text, HE, SIZES)
+    assert (found["state"], found["core"], found["dtcmcr"]) == ("proven", HE, "0x00000049")
 
 
 @pytest.mark.parametrize("version", ["V9.74", "V10.16"])

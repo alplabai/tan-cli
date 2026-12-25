@@ -34,7 +34,8 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached, flash_listing, flash_stopped, jlink_lease, jlink_notes
+from tan.commands import flash_detached, flash_listing, flash_stopped, flash_watchdog
+from tan.commands import jlink_lease, jlink_notes
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
@@ -51,7 +52,6 @@ from tan.core import flash_boot_list as boot_list
 from tan.core import flow_d_messages as messages
 from tan.core import flow_d_running as running
 from tan.core import jlink_lease_messages as lease_messages
-from tan.core.core_proof import other_core_warning
 from tan.core.flash_plan import FlashPlan, FlashPlanError
 from tan.core.flash_list_compare import second_read_trouble, written, written_message
 from tan.core.flash_rerun import changed_ranges
@@ -110,7 +110,7 @@ def _arrived(path: str) -> bytes:
         return b""
 
 
-def preview(script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+def preview(ctx: Any, script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
     """The write script and the whole sectors for `plan`, without any file or J-Link. The file
     names are placeholders. Unchanged when an image cannot be read yet."""
     if not writes or not all(w.get("size") for w in writes):
@@ -126,7 +126,7 @@ def preview(script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[s
         sectors.append({
             "name": region.name, "first": hex_addr(low), "end": hex_addr(high),
             "keptBytes": high - low - region.size})
-    return padded, sectors
+    return flash_watchdog.previewed(ctx, padded, "tan-sectors"), sectors
 
 
 def size_measured(ctx: Any) -> bool:
@@ -243,7 +243,9 @@ class SectorGuard:
         attempt = self._attempt(plan, writes, inline_for)
         if attempt.verdict.old_data_changed and not (self.ctx.ctrl_c_in or self.ctx.stopped_by):
             self._first_failed(attempt)
-            attempt = self._attempt(plan, writes, inline_for, attempt)
+            with flash_watchdog.refusal_told(
+                    self._block(), self.probe, write_guard._earlier_open(self._block())):
+                attempt = self._attempt(plan, writes, inline_for, attempt)
         return attempt
 
     def _prepare(
@@ -284,6 +286,8 @@ class SectorGuard:
         swaps = _swaps(writes, folder)
         padded = replace(plan, jlink_script=whole_sector_script(new_places_first(
             plan.jlink_script or "", swaps, self.boot_list.used()), swaps, old_files))
+        padded = flash_watchdog.armed(padded, self.ctx, self._block(), folder)
+        flash_watchdog.note_hp(self._block(), self.boot_list.table, _regions(writes))
         inline = inline_for(padded)
         if inline is not None:
             self.stack.callback(self._remove, inline.tmp)
@@ -764,9 +768,8 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
             "flash.sector-size-unmeasured", "warning", messages.sector_size_unmeasured()))
     if jlink.get("mramWindowKnown") is False and all(i.code != NO_WINDOW for i in before):
         out.append(Issue("flash.mram-window-unknown", "warning", messages.mram_window_unknown()))
-    halt, written = jlink.get("haltCheck") or {}, (jlink.get("haltBeforeWrite") or {}).get("written")
-    version, other = halt.get("ignoresFailedHalt"), other_core_warning(halt.get("coreProof"), written)
-    out += [Issue("flash.other-core-halted", "warning", f"{entry.id}: {other}")] if other else []
+    out += flash_watchdog.notes(entry)
+    version = (jlink.get("haltCheck") or {}).get("ignoresFailedHalt")
     if version and all(i.code != IGNORES_HALT for i in before):
         out.append(Issue(
             "flash.jlink-ignores-failed-halt", "warning", messages.ignores_failed_halt(version)))

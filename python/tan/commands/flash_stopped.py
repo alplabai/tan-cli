@@ -21,6 +21,7 @@ from tan.commands.jlink_detached import End
 from tan.core import flow_d_messages as messages
 from tan.core import interrupt_note
 from tan.core.flow_d_messages import State, Write
+from tan.core.watchdog import LEFT_OFF, MAY_BE_OFF, STAYS_OFF
 from tan.envelope import Issue
 
 #: What the write of this run has done; `None` when this module does not know it. This is the only
@@ -30,6 +31,10 @@ _write: Write | None = None
 _before: Write | None = None
 #: The signals of this run that did not end tan at once.
 _heard: list[int] = []
+#: This run switched the watchdog of the old program off, and the core has not restarted since.
+_watchdog_off = False
+#: A gate has proven that (`tan.core.watchdog`).
+_off_is_proven = False
 
 
 def write_starts(folder: str | None = None, log: str | None = None) -> None:
@@ -46,6 +51,14 @@ def write_session(end: End, pid: int | None) -> None:
     elif _write is not None:
         _write = replace(
             _write, pid=pid, state=State.NOT_GOOD if end is End.ENDED else State.MAY_WRITE)
+
+
+def watchdog(off: bool | None, earlier_open: bool, proven: bool) -> None:
+    """`off`: `flash_watchdog.is_off` of the write session that has just ended. `earlier_open`: an earlier
+    flash of this board is open, so no text may speak of a restart. `proven`: a gate showed CTRL = 0."""
+    global _watchdog_off, _off_is_proven
+    if off is not None:
+        _watchdog_off, _off_is_proven = off and not earlier_open, proven
 
 
 def judged(outcome: Any, verdict: Any) -> None:
@@ -129,8 +142,9 @@ def cannot_tell() -> None:
 def run(what: Callable[..., Any], **options: Any) -> Any:
     """`what(**options)`, the whole run. A signal that ends it leaves its text on stderr, and
     Ctrl-C also in the JSON output."""
-    global _write
+    global _write, _watchdog_off
     _write = None if options.get("ram") or options.get("dry_run") else Write(State.NOTHING)
+    _watchdog_off = False
     _heard.clear()
     try:
         with _told():
@@ -150,7 +164,12 @@ def leave_note() -> None:
 
 
 def _note() -> str | None:
-    return None if _write is None else messages.stopped(_write)
+    if _write is None:
+        return None
+    off = {State.NOTHING: LEFT_OFF, State.WRITTEN: f" {STAYS_OFF}"} if _watchdog_off else {}
+    if not _off_is_proven:
+        off = dict.fromkeys(off, MAY_BE_OFF)
+    return messages.stopped(_write) + off.get(_write.state, "")
 
 
 @contextlib.contextmanager

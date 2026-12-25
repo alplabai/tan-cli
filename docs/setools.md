@@ -300,6 +300,57 @@ exit
   it, and its output shows no other failure. tan does not know every text of J-Link, so this is no proof
   that the probe still works. The session that writes or loads connects again and proves the halt again.
   Every other error counts as before.
+- **The watchdog of the old program** (tan-cli#1754) stands still while the core is halted, but counts
+  while J-Link programs the MRAM, so it can restart the chip in the middle of a write. Measured on an
+  E1M-AEN803 with J-Link V10.16: 464.5 to 471.3 ms for a write of 96 KiB, 6 of 6. So the write session of
+  Flow D and `--raw`, and the load session of `--ram`, switch it off right behind their halt. The
+  address comes from the alp-sdk metadata of the halted core (`cores[].watchdog`, only with `type`
+  `arm-cmsdk-apb`). For the address `0x40100000`, the lines are:
+
+  ```text
+  mem32 0x40100008, 0x1         CTRL: was it running?
+  w4 0x40100C00 0x1ACCE551      LOCK: unlock the registers
+  w4 0x40100008 0x0             CTRL: off
+  w4 0x4010000C 0x1             INTCLR: clear its interrupt
+  w4 0xE000ED04 0x40000000      ICSR: clear a waiting NMI
+  w4 0x40100000 0xF15A3C2D      LOAD: a value that only tan writes
+  Sleep 1000                    a restart that was already requested comes in this time
+  ```
+
+  - Directly before the first `loadbin`, two `verifybin` check that CTRL is 0 and LOAD has that value.
+    If not, J-Link ends the script, nothing is written, and tan says to switch the power of the board
+    off and on and to run the same command again. When an earlier flash of the board may be
+    incomplete, tan does not advise that, and only says to run the command again.
+  - `--ram` has these two checks before it changes the core for the new program. When they stop the
+    session, only the watchdog of the old program is changed, and tan lets that program run again.
+    When an earlier flash of the board may be incomplete, or tan cannot read the record of one, tan
+    does not advise to switch the power off or to run `tan reset`.
+    After the load, tan writes `0xFFFFFFFF` to LOAD, the value after a restart. CTRL stays 0.
+  - After the write tan reads LOAD, VALUE and CTRL. Another value shows that the core was reset or that
+    the watchdog ran during the write, so the write counts as failed. tan says so, and also whether the
+    board holds the new data. A value that J-Link did not print proves nothing.
+  - When the session stops for another reason before it writes, the watchdog stays off until the next
+    restart. tan says so: run `tan reset` if the program needs its watchdog. When the old data has
+    changed and tan does not write again, tan only says that the watchdog may be off, and does not
+    advise a restart: only J-Link says that nothing was written.
+  - After a good `--raw` or `--no-reset`, tan also says that it stays off (`flash.watchdog-off`). After a
+    Ctrl-C when no restart followed, a sentence in the message says it, without that code; it says only
+    "may be off" when the check of CTRL before the write was not reached or not good. tan names
+    `tan reset` only when it has compared the new data with the chip, or when it wrote nothing, and
+    never while a write of the board may be incomplete. tan says nothing about it when
+    the first read showed that the watchdog was not running (bit 0 of CTRL). When that read fails, tan
+    stops there: nothing is written, and nothing is switched off.
+  - `jlink.watchdog` (`ram.watchdog` for `--ram`) has `state`, `core`, `type` and `base`, and after the
+    session `wasRunning` (`null`: not known), `switchedOff`, `nmiPending` (bit 31 of ICSR directly
+    before the write; `true` does not stop it) and `afterWrite` (`load`, `value` and `ctrl`). `reason`
+    has J-Link's words when it stopped at one of these lines: with `refused`, and with `off` when both
+    checks were good and a read behind them failed. `state` is
+    `off`, `refused` (J-Link stopped at one of these lines), `not-reached` (it stopped earlier),
+    `not-proven`, `planned` (the session was not started) or `not-known`: the alp-sdk has no address
+    for this core, or tan does not use it and `reason` says why (another type, or a block that does not
+    lie in `0x40000000` to `0x4FFFFFFF`). Then the write goes on as before, without these lines. The
+    plan in the output of `tan flash`, also with `--dry-run`, has the lines for the core that the
+    J-Link flash device names.
 - **A halt that fails now and then:** a core in lockup can restart while J-Link tries to halt it.
   Measured on an E1M-AEN803: 1 of 4 flashes stopped at the halt check. This check writes nothing, so
   when only the halt failed and J-Link has ended, tan runs it again, up to 3 times in total
@@ -615,8 +666,12 @@ error.
   system on the Cortex-A32 cores, or a program on the other Cortex-M55, runs on while the MRAM is
   rewritten. Stop them first if they use the MRAM that you write, or data in the same 16 KiB
   sectors: what they write there between tan's check of the old data and the write is lost.
-- **A watchdog may keep counting** while the core is halted, and may reset the chip during the
-  write.
+- **A watchdog can reset the chip during the write** when tan does not know its address (see "The
+  watchdog of the old program" above), or when it belongs to a core that J-Link does not halt. When the
+  boot list on the board has a program that the M55-HP runs in place from the sectors of the write,
+  tan warns (`flash.hp-runs-from-write`; `jlink.runsFromTheWrite` has the names). A program on the
+  M55-HP that feeds its watchdog only after a message from the M55-HE can miss its deadline, because
+  the M55-HE is halted during the write. Stop such a program first.
 - **Some things still end J-Link in the middle of a write**; see "[When tan is stopped during a
   write](#when-tan-is-stopped-during-a-write)".
 - **J-Link V9.74 goes on after a failed halt.** When `h` fails, V10.16 ends the script there, but
@@ -1308,8 +1363,8 @@ the flash stops before the write, and the same command can be run again. `jlink.
   through this probe counts.
 - A program that a crashed J-Link of this run has left still runs (`flash.jlink-still-running`).
 
-More sessions mean more chances for the last four. The core also stays halted a little longer, so a
-watchdog of the program on the board can reset it in that time.
+More sessions mean more chances for the last four. Between two sessions the program on the board, and
+so its watchdog, can run again for a short time.
 
 **The write session compares the list again before it writes** (tan-cli#1712), as it does with the data
 beside the images; "The data beside the images" above says what follows when it differs. This needs no

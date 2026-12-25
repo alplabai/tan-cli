@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached
+from tan.commands import flash_detached, flash_watchdog
 from tan.commands import flash_write_guard as write_guard
 from tan.core.flash_plan import (
     COMPARED,
@@ -219,7 +219,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         "JLinkExe", "-device", device, "-if", "SWD", "-speed", str(speed),
         "-ExitOnError", "1", "-NoGui", "1", "-CommanderScript",
     )
-    report["plan"] = {"argv": list(argv), "jlinkScript": (fc._DISABLE_FW_UPDATE + script).splitlines()}
+    report["plan"] = {"argv": list(argv), "jlinkScript": _shown(ctx, script)}
     summary = ", ".join(
         f"{w['size']} B at {w['address']} ({w['sectorSpan']['count']} sector(s))" for w in report["raw"]["writes"]
     )
@@ -269,6 +269,11 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         ctx, guard, exe, entry_id, report, plan, inputs, summary, fail, entry, lines, preamble), sized)
 
 
+def _shown(ctx: Any, script: str) -> list[str]:
+    """The script for `plan`, with the lines of the watchdog."""
+    return (fc._DISABLE_FW_UPDATE + flash_watchdog.previewed(ctx, script, "tan-sectors")).splitlines()
+
+
 @dataclass(frozen=True)
 class _Raw:
     """What the write of one entry needs."""
@@ -316,15 +321,16 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
                 other = check.get("chipChanged") and check["dpidr"]  # the code of the ID check
                 return refused(
                     refusal, None if other else CODE_FAILED, write_guard.probe_code(check))
-            copies = _own_copies(
-                sized, [w["sha256"] for w in raw.report["raw"]["writes"]], sectors.scratch())
-            raw = replace(raw, plan=replace(
-                raw.plan, jlink_script=raw_script(raw.preamble, copies)))
+            folder = sectors.scratch()
+            copies = _own_copies(sized, [w["sha256"] for w in raw.report["raw"]["writes"]], folder)
+            raw = replace(raw, plan=flash_watchdog.armed(
+                replace(raw.plan, jlink_script=raw_script(raw.preamble, copies)), raw.ctx,
+                raw.report["jlink"], folder))
             sectors.save_mark(
                 [(Region("raw", s.address, s.size), Path(s.path).read_bytes()) for s in copies])
         except sector_guard.Refused as err:
             return refused(str(err), err.code or CODE_FAILED)
-        except RawError as err:
+        except (RawError, FlashPlanError) as err:
             return raw.fail(str(err), CODE_INVALID)
         except OSError as err:
             return raw.fail(f"cannot copy a --raw file ({err})", CODE_INVALID)

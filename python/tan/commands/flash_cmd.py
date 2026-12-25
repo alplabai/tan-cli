@@ -3452,7 +3452,7 @@ def _flash_entry_body(
         )
 
     if method == FLOW_D_METHOD:
-        report["plan"] = _flow_d_plan_block(plan, flow_d_writes, report)
+        report["plan"] = _flow_d_plan_block(plan, flow_d_writes, report, ctx)
 
     if plan.planning_only or ctx.dry_run:
         shown = display_argv(plan)
@@ -3753,7 +3753,7 @@ def _flow_d_writes(
 
 
 def _flow_d_plan_block(
-    plan: FlashPlan, writes: list[dict[str, Any]], report: dict[str, Any]
+    plan: FlashPlan, writes: list[dict[str, Any]], report: dict[str, Any], ctx: _Context
 ) -> dict[str, Any]:
     """tan-cli#1318: what this Flow D entry will do, reviewable BEFORE it is
     armed -- the J-Link Commander script (line 1 is the `exec
@@ -3766,8 +3766,8 @@ def _flow_d_plan_block(
     The ATOC placement is exact when tan signed it (the report comes from
     `app-gen-toc` run in the scratch overlay, tan-cli#1325 -- which is why a dry
     run can show it without touching the SETOOLS install); for a blob the manifest
-    supplied, `entries` is `None` because tan cannot see inside it. Pure over its
-    arguments; spawns nothing."""
+    supplied, `entries` is `None` because tan cannot see inside it. Reads the
+    SDK metadata for the lines of the watchdog (tan-cli#1754); spawns nothing."""
     signed = report.get("atoc")
     atoc_write = next((w for w in writes if w["name"] == "atoc"), None)
     atoc: dict[str, Any] | None = None
@@ -3780,7 +3780,7 @@ def _flow_d_plan_block(
         }
     from tan.commands.flash_sector_guard import preview
 
-    script, whole_sectors = preview(plan.jlink_script or "", writes)
+    script, whole_sectors = preview(ctx, plan.jlink_script or "", writes)
     return {
         "argv": list(plan.argv),
         "jlinkScript": (_DISABLE_FW_UPDATE + script).splitlines(),

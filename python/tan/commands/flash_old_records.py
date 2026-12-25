@@ -121,6 +121,12 @@ def _script(records: Sequence[backup.Record]) -> str | None:
 def with_open(message: str, serial: str | None, usb_path: str | None) -> str:
     """The message when tan cannot open the probe. An earlier flash of this board can have left an
     incomplete program there, and tan could not look at it."""
+    return message + earlier_open(serial, usb_path)
+
+
+def earlier_open(serial: str | None, usb_path: str | None) -> str:
+    """The sentence about the newest flash that did not end well and can be of the board on this probe,
+    or `""`."""
     with contextlib.suppress(backup.StoreError, OSError):
         records, _damaged = backup.read_store(backup.default_store(os.environ))
         ours = probe_key(serial, usb_path)
@@ -128,8 +134,25 @@ def with_open(message: str, serial: str | None, usb_path: str | None) -> str:
             if (record.state == backup.OPEN and not record.write_good
                     and can_be(record, ours)):
                 same = bool(ours[0]) and _key(record)[0] == ours[0]
-                return message + messages.earlier_open(str(record.path), same)
-    return message
+                return messages.earlier_open(str(record.path), same)
+    return ""
+
+
+def may_be_open(serial: str | None, usb_path: str | None) -> str:
+    """`earlier_open`, and also a sentence when tan cannot read a record: it can be of a flash of this
+    board that did not end well."""
+    if said := earlier_open(serial, usb_path):
+        return said
+    try:
+        damaged = backup.read_store(backup.default_store(os.environ))[1]
+    except (backup.StoreError, OSError) as err:
+        why = str(err)
+    else:
+        if not damaged:
+            return ""
+        why = f"{damaged[-1].path}: {damaged[-1].reason}"
+    return (f" tan cannot read the record of an earlier flash ({why}), so the board may hold an incomplete "
+            "program: keep it switched on.")
 
 
 class OldRecords:
