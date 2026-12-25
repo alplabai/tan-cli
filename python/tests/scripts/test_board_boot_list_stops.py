@@ -532,7 +532,8 @@ def test_after_a_full_disk_the_way_by_hand_and_the_compare_work_too(bench, monke
 
 
 def by_hand(bench, *names):
-    """`hp-off`, `back-area` or `back`: the commands of the board plan."""
+    """`hp-off`, `back-area` or `back`: the commands of the board plan. `as_posix`: `shlex` would
+    drop the backslashes of a Windows path."""
     out = bench.tmp / "out"
 
     def tan(command):
@@ -546,7 +547,7 @@ def by_hand(bench, *names):
         folders = sorted((out / "builds").glob(name if name == "hp-off" else f"{name}-[0-9]"))
         assert folders
         for folder in folders:
-            tan(f"flash {folder} --sdk-root {sdk} --core m55_he --readback --confirm "
-                "--atoc-unqueryable --no-reset")
+            tan(f"flash {folder.as_posix()} --sdk-root {sdk.as_posix()} --core m55_he "
+                "--readback --confirm --atoc-unqueryable --no-reset")
         if name == "hp-off":
-            tan(f"reset --project {bench.projects[0]}")
+            tan(f"reset --project {Path(bench.projects[0]).as_posix()}")
