@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tan.commands import jlink_proc_tree as pt
 from tests.commands.detached_jlink import WAIT_S, posix, until
 from tests.commands.test_flash_detached import (  # noqa: F401 -- `write` is a fixture
     COUNT, Flash, _codes, _ends, write,
@@ -199,8 +200,11 @@ def test_the_time_limit_stops_the_read_back_of_a_good_write(compare):
     run.start("json")
     _ends(run, 0)
     del run.env["TAN_TEST_LIMIT_S"]
-    assert ("J-Link did not end within 4s, so tan stopped it and every program that it had started on "
-            "this PC.") in run.said()
+    # macOS does not show a program that has left the process group, so tan can prove no complete end there
+    # (`jlink_proc_tree`), however long it waits.
+    assert "J-Link did not end within 4s, so " + (
+        "tan stopped it and every program that it had started on this PC." if os.name == "nt" or pt.SEES_ALL
+        else "tan tried to stop it, but a part of it may still run and hold the probe.") in run.said()
     envelope = json.loads(run.said().splitlines()[-1])
     assert envelope["data"]["entries"][0]["jlink"]["freshReadback"]["state"] == "unreachable"
     if os.name != "nt":  # Windows ends a program without a signal

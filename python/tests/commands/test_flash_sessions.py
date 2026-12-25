@@ -3,6 +3,7 @@
 probes and the chip ID check by the rules of `jlink_runner`. The board and J-Link are simulated."""
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from pathlib import Path
@@ -72,6 +73,7 @@ def test_a_good_flash_lists_every_start_once(tmp_path, monkeypatch):
     assert repeat_judge.hidden_retries("flash", {"data": out[1]}) == 0
 
 
+@pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
 def test_a_raw_write_lists_its_sessions_too(tmp_path, monkeypatch):
     _blobs, paths = raw._setup(tmp_path, monkeypatch)
     raw.FakeJlink(monkeypatch)
