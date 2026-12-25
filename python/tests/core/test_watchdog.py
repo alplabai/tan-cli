@@ -22,7 +22,7 @@ RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts
 HE = watchdog.Watchdog("m55_he", 0x40100000, "/t")
 STOP = [
     "w4 0x40100C00 0x1ACCE551", "w4 0x40100008 0x0", "w4 0x4010000C 0x1",
-    "w4 0xE000ED04 0x40000000", "w4 0x40100000 0xF15A3C2D", "Sleep 500"]
+    "w4 0xE000ED04 0x40000000", "w4 0x40100000 0xF15A3C2D", "Sleep 1000"]
 GATES = [
     "verifybin /t/watchdog-ctrl.bin 0x40100008", "verifybin /t/watchdog-load.bin 0x40100000",
     "mem32 0xE000ED04, 0x1", "mem32 0xE000EDF0, 0x1"]
@@ -83,9 +83,13 @@ def test_the_lines_of_a_ram_load():
     plain = ram_run.load_script(["connect"], "i.bin", image).splitlines()
     armed = ram_run.load_script(["connect"], "i.bin", replace(image, watchdog=HE)).splitlines()
     halt, load = plain.index("halt") + 2, plain.index("loadbin i.bin 0x0, noreset")
+    take = plain.index(ram_run.takeover_lines(image)[0])
+    # Up to the gates, only the registers of the watchdog and the pending NMI are written.
+    assert not [line for line in plain[halt:take] if line.startswith(("w", "W"))]
     assert armed == [
-        *plain[:halt], *STOP, *plain[halt:load], *GATES, *plain[load:load + 2], AFTER[0],
-        *plain[load + 2:]]
+        *plain[:halt], *STOP, *plain[halt:take], *GATES, *plain[take:load + 2], AFTER[0],
+        "w4 0x40100000 0xFFFFFFFF", *plain[load + 2:]]
+    assert plain[load + 2].startswith("setpc ")
 
 
 @pytest.mark.parametrize("script", [
@@ -132,9 +136,24 @@ def test_the_block_of_the_right_core_counts():
     {**BLOCK, "base": 0x40100000}, {**BLOCK, "base": "x"}, {**BLOCK, "base": "0x40100002"},
     {**BLOCK, "base": "0x0"}, {**BLOCK, "size": "0x400"}, {**BLOCK, "base": "0xFFFFF800"},
     {**BLOCK, "base": "0x50000000"}, {**BLOCK, "base": "0x4FFFF800"},
-    {"type": BLOCK["type"], "base": BLOCK["base"]}])
+    {"type": BLOCK["type"], "base": BLOCK["base"]},
+    # Well-formed, but no peripheral: the MRAM, a system register, and the RAMs.
+    *({**BLOCK, "base": base} for base in (
+        "0x80010000", "0x80000000", "0xE000E000", "0x20000000", "0x00000004")),
+    {**BLOCK, "base": "0x3FFFF000"}, {**BLOCK, "base": "0x40100800"}, {**BLOCK, "size": "0xC03"},
+    {**BLOCK, "base": "0x4FFFF000", "size": "0x1001"}, {**BLOCK, "base": "-0x40100000"}])
 def test_anything_else_is_not_known(block):
-    assert watchdog.from_cores([{"id": "m55_he", "watchdog": block}], "m55_he") is None
+    cores = [{"id": "m55_he", "watchdog": block}]
+    assert watchdog.from_cores(cores, "m55_he") is None
+    assert bool(watchdog.block_problem(cores, "m55_he")) is (block is not None)
+
+
+@pytest.mark.parametrize("base, size", [
+    ("0x40000000", "0x1000"), ("0x4FFFF000", "0x1000"), ("0x40100000", "0xC04")])
+def test_the_edges_of_a_good_block(base, size):
+    cores = [{"id": "m55_he", "watchdog": {**BLOCK, "base": base, "size": size}}]
+    assert watchdog.from_cores(cores, "m55_he").base == int(base, 16)
+    assert watchdog.block_problem(cores, "m55_he") is watchdog.block_problem(cores, "m55_hp") is None
 
 
 @pytest.mark.parametrize("cores", [None, {}, "x", [None, 1, "m55_he"]])
@@ -151,8 +170,8 @@ def test_a_good_write_with_the_watchdog_off():
     assert verdict.facts["newDataChecks"] == {"passed": 2, "expected": 2}
     assert verdict.facts["oldDataChecks"] == {"passed": 2, "expected": 2}
     assert verdict.watchdog.data() == {
-        "state": "off", "switchedOff": True,
-        "afterWrite": {"load": "0xF15A3C2D", "ctrl": "0x00000000"}}
+        "state": "off", "switchedOff": True, "nmiPending": False,
+        "afterWrite": {"load": "0xF15A3C2D", "value": "0xF15A3C2D", "ctrl": "0x00000000"}}
 
 
 @pytest.mark.parametrize("values", [
@@ -162,6 +181,23 @@ def test_a_reset_during_the_write_is_no_good_write(values):
     verdict = judge(ARMED, written(after), "", True)
     assert "the core was reset while J-Link wrote" in verdict.problem
     assert verdict.facts["written"] == "unknown"
+
+
+def test_a_value_that_counted_is_no_good_write():
+    verdict = judge(ARMED, written(KEPT.replace("F15A3C2D 00000000", "F15A3C2C 00000000")), "", True)
+    assert verdict.problem == (
+        "the watchdog ran while J-Link wrote: after the write, LOAD = 0xF15A3C2D, VALUE = 0xF15A3C2C "
+        "and CTRL = 0x00000000 in the registers of the watchdog")
+
+
+def test_a_waiting_nmi_is_only_reported():
+    head, sent, rest = written().partition("J-Link>w4 0x40100000")
+    waits = rest.replace("E000ED04 = 00400000", "E000ED04 = 80400000")
+    assert waits != rest
+    verdict = judge(ARMED, head + sent + waits, "", True)
+    assert verdict.problem is None and verdict.watchdog.data()["nmiPending"] is True
+    unread = judge(ARMED, head + sent + rest.replace("E000ED04 = 00400000", ""), "", True)
+    assert unread.problem is None and unread.watchdog.data()["nmiPending"] is None
 
 
 def test_a_missing_value_after_the_write_proves_nothing():
@@ -260,7 +296,7 @@ def test_a_session_without_the_lines_is_judged_as_before():
 
 
 def test_a_ram_load_needs_the_gates():
-    """The recorded load, with the recorded gates before its `loadbin`."""
+    """The recorded load, with the recorded lines before its first change of the core."""
     text = with_halt((RECORDED / "ram-start-caches.txt").read_text(encoding="utf-8"))
     plain = ram_run.RamImage(0x0, 0x1A2C, 0x20006718, 0x1A2D, 58372, None, reset_caches=True)
     image = replace(plain, watchdog=HE)
@@ -268,7 +304,9 @@ def test_a_ram_load_needs_the_gates():
     assert "did not show before the write that the watchdog was off" in load_problem(text, image)
     off = recorded("off")
     lines = off[off.index("J-Link>w4 0x40100C00"):off.index("J-Link>exit")]
-    text = text.replace("J-Link>loadbin ", f"{lines}J-Link>loadbin ", 1)
+    first = f"J-Link>{ram_run.takeover_lines(image)[0]}\n"
+    assert text.count(first) == 1
+    text = text.replace(first, lines + first)
     assert load_problem(text, image) is None
     reset = "J-Link>mem32 0x40100000, 0x3\n40100000 = FFFFFFFF FFFFFFFF 00000000 \n"
     assert "the core was reset" in load_problem(
@@ -284,6 +322,18 @@ def test_the_text_of_a_refusal():
         "tan could not switch off the watchdog of the old program, which can restart the chip during "
         "the write (J-Link: ERROR: Verify failed), so tan wrote nothing for this entry. Switch the "
         "power of the board off and on, then run the same command again.")
+
+
+def test_a_failed_read_behind_good_gates_does_not_blame_the_watchdog():
+    said = flow_d_board_messages.watchdog_refused(
+        flow_d_messages.FLOW_D, "Could not read memory.", off=True)
+    assert said.startswith(
+        "tan switched off the watchdog of the old program, but could not read the core after that and "
+        "before the write (J-Link: Could not read memory), so tan wrote nothing for this entry. ")
+    text = session().rpartition(f"J-Link>{GATES[3]}")[0] + (
+        f"J-Link>{GATES[3]}\nCould not read memory.\n\nScript processing completed.\n")
+    found = judge(ARMED, text, "", False).watchdog
+    assert (found.state, found.stopped) == ("off", "Could not read memory.")
 
 
 def test_a_board_with_an_open_flash_stays_switched_on():

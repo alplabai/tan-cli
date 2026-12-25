@@ -219,7 +219,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         "JLinkExe", "-device", device, "-if", "SWD", "-speed", str(speed),
         "-ExitOnError", "1", "-NoGui", "1", "-CommanderScript",
     )
-    report["plan"] = {"argv": list(argv), "jlinkScript": (fc._DISABLE_FW_UPDATE + script).splitlines()}
+    report["plan"] = {"argv": list(argv), "jlinkScript": _shown(ctx, script)}
     summary = ", ".join(
         f"{w['size']} B at {w['address']} ({w['sectorSpan']['count']} sector(s))" for w in report["raw"]["writes"]
     )
@@ -267,6 +267,11 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     plan = FlashPlan(argv=argv, ok_message="", jlink_script=script)
     return _locked_write(_Raw(
         ctx, guard, exe, entry_id, report, plan, inputs, summary, fail, entry, lines, preamble), sized)
+
+
+def _shown(ctx: Any, script: str) -> list[str]:
+    """The script for `plan`, with the lines of the watchdog."""
+    return (fc._DISABLE_FW_UPDATE + flash_watchdog.previewed(ctx, script, "tan-sectors")).splitlines()
 
 
 @dataclass(frozen=True)

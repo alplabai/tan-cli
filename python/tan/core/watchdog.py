@@ -22,8 +22,10 @@ from tan.core import dhcsr
 from tan.core.flash_plan import FlashPlanError, commander_path, validate_commander_path
 from tan.core.jlink_output import mem32_reads
 
-#: An access here from the M55-HE can leave the debug port stuck (`probe_plan`, tan-cli#1749).
-_NEVER = (0x50000000, 0x60000000)
+#: The peripherals of Arm's memory map, without the Secure alias above them: an access there from the
+#: M55-HE can leave the debug port stuck (`probe_plan`, tan-cli#1749). J-Link may program a `w4` to an
+#: MRAM address into the flash, so no wrong address may come through.
+_PERIPHERALS, _ALIGNED = (0x40000000, 0x50000000), 0x1000
 TYPE = "arm-cmsdk-apb"
 _LOAD, _CTRL, _INTCLR, _LOCK = 0x0, 0x8, 0xC, 0xC00
 _UNLOCK = 0x1ACCE551
@@ -31,7 +33,14 @@ _UNLOCK = 0x1ACCE551
 MARKER = 0xF15A3C2D
 #: PENDNMICLR: an interrupt of the watchdog may be waiting.
 _ICSR, _CLEAR_NMI = 0xE000ED04, 0x40000000
-WAIT_LINE = "Sleep 500"
+#: An earlier watchdog interrupt can have asked for a restart of the chip, which nothing takes back. It
+#: came 160 to 205 ms after the interrupt in 62 runs. In one more run, 686 ms passed between the last
+#: line of the program and the boot text. The wait lets it come before the first `loadbin`.
+WAIT_LINE = "Sleep 1000"
+#: LOAD after a restart of the chip (measured on both M55 of an E1M-AEN803).
+_LOAD_AT_RESET = 0xFFFFFFFF
+#: NMIPENDSET in ICSR: an interrupt of the watchdog still waits.
+_NMI_PENDS = 1 << 31
 #: The files of the gates. `is_gate` knows them by these names.
 FILES = {"watchdog-ctrl.bin": bytes(4), "watchdog-load.bin": MARKER.to_bytes(4, "little")}
 _CTRL_FILE, _LOAD_FILE = FILES
@@ -75,6 +84,12 @@ class Watchdog:
         """After the write: LOAD, VALUE and CTRL, and the state of the core."""
         return f"mem32 0x{self.base:08X}, 0x3", dhcsr.HALT_LINES[1]
 
+    @property
+    def ram_after_lines(self) -> tuple[str, ...]:
+        """After the load of `--ram`, where no reset follows: the read, and then LOAD as the new program
+        would find it after a restart. CTRL stays 0."""
+        return self.after_lines[0], f"w4 0x{self.base + _LOAD:08X} 0x{_LOAD_AT_RESET:08X}"
+
     def _verify(self, name: str, register: int) -> str:
         path = os.path.join(self.folder, name)
         validate_commander_path(path, "the path of a watchdog file")
@@ -82,20 +97,36 @@ class Watchdog:
 
 
 def from_cores(cores: Any, core: str | None) -> Watchdog | None:
-    """The block of `core` in the SoC metadata. `None`: not known. A block without `type`, or with
-    another one, belongs to a chip whose registers tan does not know."""
-    for row in cores if isinstance(cores, list) else ():
-        block = row.get("watchdog") if isinstance(row, Mapping) and row.get("id") == core else None
-        if not core or not isinstance(block, Mapping) or block.get("type") != TYPE:
-            continue
-        try:
-            base, size = int(block["base"], 16), int(block["size"], 16)
-        except (KeyError, TypeError, ValueError):
-            return None
-        if base % 4 or base <= 0 or size <= _LOCK or base + size > 1 << 32 or (
-                base < _NEVER[1] and _NEVER[0] < base + size):
-            return None
-        return Watchdog(core, base)
+    """The block of `core` in the SoC metadata. `None`: not known."""
+    block = _block(cores, core)
+    if block is None or block_problem(cores, core) is not None:
+        return None
+    return Watchdog(core or "", int(block["base"], 16))
+
+
+def _block(cores: Any, core: str | None) -> Any:
+    rows = cores if core and isinstance(cores, list) else ()
+    return next((row["watchdog"] for row in rows if isinstance(row, Mapping) and row.get("id") == core
+                 and row.get("watchdog") is not None), None)
+
+
+def block_problem(cores: Any, core: str | None) -> str | None:
+    """Why tan does not use the block of `core`. `None`: it does, or there is no block. One without
+    `type`, or with another one, belongs to a chip whose registers tan does not know."""
+    block = _block(cores, core)
+    if block is None:
+        return None
+    if not isinstance(block, Mapping) or block.get("type") != TYPE:
+        return f"tan does not know this type of watchdog, only {TYPE}"
+    try:
+        base, size = int(block["base"], 16), int(block["size"], 16)
+    except (KeyError, TypeError, ValueError):
+        return "the alp-sdk has no address or no size that tan can read"
+    low, high = _PERIPHERALS
+    if base % _ALIGNED or size < _LOCK + 4 or base < low or base + size > high:
+        return (f"the block of the alp-sdk (base {block['base']}, size {block['size']}) cannot be a "
+                f"watchdog: it must start at a multiple of 0x{_ALIGNED:X}, lie in 0x{low:08X} to "
+                f"0x{high - 1:08X} and cover the register at 0x{_LOCK:X}")
     return None
 
 
@@ -127,13 +158,15 @@ def is_gate(command: str) -> bool:
 class Found:
     """What a write session with the lines of a watchdog shows. `gates`: how many of the two were
     good. `stopped`: J-Link's words when one of the lines before the write failed and nothing came
-    after it. `switched_off`: 0 was sent to CTRL. `after`: LOAD and CTRL after the write."""
+    after it. `switched_off`: 0 was sent to CTRL. `after`: LOAD, VALUE and CTRL after the write.
+    `nmi_pending`: an NMI still waited before the write; only a read, so the write went on."""
 
     gates: int
     stopped: str | None
     switched_off: bool
-    after: tuple[int, int] | None
+    after: tuple[int, int, int] | None
     base: int
+    nmi_pending: bool | None = None
 
     @property
     def state(self) -> str:
@@ -143,19 +176,28 @@ class Found:
             NOT_PROVEN if self.switched_off else NOT_REACHED)
 
     @property
+    def reset(self) -> str | None:
+        """The registers show that the core was reset during the write, or that the watchdog ran.
+        Missing values show nothing."""
+        if self.after is None or self.after == (MARKER, MARKER, 0):
+            return None
+        load, value, ctrl = self.after
+        what = "the watchdog ran" if (load, ctrl) == (MARKER, 0) else "the core was reset"
+        return (f"{what} while J-Link wrote: after the write, LOAD = 0x{load:08X}, VALUE = "
+                f"0x{value:08X} and CTRL = 0x{ctrl:08X} in the registers of the watchdog")
+
+    @property
     def problem(self) -> str | None:
         """For a session that wrote."""
         if self.gates < len(FILES):
             return "J-Link did not show before the write that the watchdog was off"
-        if self.after is not None and self.after != (MARKER, 0):
-            load, ctrl = self.after
-            return ("the core was reset while J-Link wrote: its watchdog has LOAD = "
-                    f"0x{load:08X} and CTRL = 0x{ctrl:08X} after the write")
-        return None
+        return self.reset
 
     def data(self) -> dict[str, Any]:
-        after = self.after and {"load": f"0x{self.after[0]:08X}", "ctrl": f"0x{self.after[1]:08X}"}
-        return {"state": self.state, "switchedOff": self.switched_off, "afterWrite": after,
+        after = self.after and {
+            name: f"0x{word:08X}" for name, word in zip(("load", "value", "ctrl"), self.after)}
+        return {"state": self.state, "switchedOff": self.switched_off,
+                "nmiPending": self.nmi_pending, "afterWrite": after,
                 **({"reason": self.stopped} if self.stopped is not None else {})}
 
 
@@ -179,12 +221,19 @@ def found_in(transcript: str, base: int) -> Found:
     if begun and load is None and _same(before[-1][0]) in ours:
         said = _END.split(before[-1][1])[0].splitlines()
         stopped = next((ln.strip() for ln in reversed(said) if _ERROR.search(ln)), None)
-    read = known.after_lines[0]
-    values = [words for cmd, said in after if cmd == read
-              for at, words in mem32_reads(said) if at == base and len(words) == 3]
+    values = _words(after, known.after_lines[0], base, 3)
+    icsr = _words(before, known.gate_lines[2], _ICSR, 1)
     return Found(
         len(good), stopped, any(cmd == known.stop_lines[1] for cmd, _said in before),
-        (values[-1][0], values[-1][2]) if values else None, base)
+        (values[0], values[1], values[2]) if values else None, base,
+        bool(icsr[0] & _NMI_PENDS) if icsr else None)
+
+
+def _words(steps: list[tuple[str, str]], read: str, address: int, count: int) -> list[int] | None:
+    """What the last `read` line gave."""
+    found = [words for cmd, said in steps if cmd == read
+             for at, words in mem32_reads(said) if at == address and len(words) == count]
+    return list(found[-1]) if found else None
 
 
 def _same(command: str) -> str:
@@ -210,13 +259,23 @@ def _steps(transcript: str) -> list[tuple[str, str]]:
 
 CANNOT = ("tan could not switch off the watchdog of the old program, which can restart the chip during the "
           "write")
+UNREAD = ("tan switched off the watchdog of the old program, but could not read the core after that and "
+          "before the write")
 #: Not for a board with an incomplete program (`flow_d_board_messages.watchdog_refused`).
 SWITCH_OFF = "Switch the power of the board off and on, then run the same command again."
 #: After a session that wrote nothing.
-LEFT_OFF = (" The watchdog of the old program is off until the next restart; if the program needs it, run "
-            "`tan reset`.")
+_IS_OFF = " The watchdog of the old program is off until the next restart"
+LEFT_OFF = f"{_IS_OFF}; if the program needs it, run `tan reset`."
+#: The same when another write of the run may be incomplete (`flow_d_power_advice`).
+LEFT_OFF_ONLY = f"{_IS_OFF}."
+#: When it is not proven that nothing was written: no advice to restart.
+MAY_BE_OFF = " The watchdog of the old program may be off until the next restart."
+#: After a write without a reset.
+STAYS_OFF = "The watchdog of the program on the board stays off until the next restart."
+#: Only when tan compared the new data with the chip.
+RESTART = " To restart the board, run `tan reset`."
 
 
-def cannot(said: str) -> str:
-    """`said`: J-Link's words."""
-    return f"{CANNOT} (J-Link: {said.rstrip('.')})"
+def cannot(said: str, off: bool = False) -> str:
+    """`said`: J-Link's words. `off`: both gates were good, so only a read behind them failed."""
+    return f"{UNREAD if off else CANNOT} (J-Link: {said.rstrip('.')})"

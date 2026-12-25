@@ -446,7 +446,9 @@ def load_script(
     port (bench 2026-12-18, tan-cli#1610). `Regs` gives the IPSR and `mem32` the vector table
     that `ram_load_check.load_problem` checks. With `image.reset_caches` the CCR is read after the
     halt, before `loadbin` and before `go` (`ram_cache`). The lines of `image.watchdog` stand behind
-    the first DHCSR, before `loadbin` and after it (tan-cli#1754). No MRAM address appears anywhere.
+    the first DHCSR, before `takeover_lines` and after `loadbin` (tan-cli#1754): J-Link lets the core run
+    when it stops at one of the gates, so the old program must be unchanged there except for its
+    watchdog. No MRAM address appears anywhere.
     `after_go` are extra read-only lines run in the same session once the image is going
     (`tan.core.ram_watch`).
 
@@ -457,9 +459,9 @@ def load_script(
     if any(c in binary_path for c in "\r\n\0"):
         raise RamRunError("the image path carries a control character")
     ccr, dog = [ram_cache.CCR_LINE] if image.reset_caches else [], image.watchdog
-    stop, gates, after = (dog.stop_lines, dog.gate_lines, dog.after_lines[:1]) if dog else ((),) * 3
+    stop, gates, after = (dog.stop_lines, dog.gate_lines, dog.ram_after_lines) if dog else ((),) * 3
     return "\n".join(
-        [*pre, "halt", DHCSR_LINE, *stop, "Regs", *ccr, *takeover_lines(image), *ccr, *gates,
+        [*pre, "halt", DHCSR_LINE, *stop, "Regs", *ccr, *gates, *takeover_lines(image), *ccr,
          f"loadbin {binary_path} 0x{image.base:X}, noreset",
          f"mem32 0x{image.base:X}, 0x2", *after, f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs", *ccr,
          DHCSR_LINE, "go", DHCSR_LINE, *after_go,

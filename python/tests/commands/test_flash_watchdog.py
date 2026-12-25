@@ -8,16 +8,18 @@ import re
 
 import pytest
 
-from tan.commands import flash_watchdog
+from tan.commands import flash_stopped, flash_watchdog
 from tan.core.watchdog import Watchdog
 from tests.commands import test_flash_raw as raw
 from tests.commands.fake_board import Board
 from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED
+from tests.commands.test_flash_interrupt import _press, default_sigint  # noqa: F401 (autouse)
 from tests.commands.test_flash_ram import CLEAN_LOAD
 from tests.commands import test_flash_ram_no_bus_read as no_bus_read
 from tests.commands.test_flash_ram_no_bus_read import ScriptedJlink, _go
 from tests.commands.test_flash_sector_guard import (
-    APP, APP_AT, ARGS, ATOC, ATOC_AT, SPAN, JLink, _expected, _flash, _jlink, _message, _records,
+    APP, APP_AT, ARGS, ATOC, ATOC_AT, SPAN, JLink, _codes, _expected, _flash, _issue, _jlink, _message,
+    _records,
 )
 from tests.core.test_watchdog import AFTER, GATES, STOP, recorded
 
@@ -29,6 +31,8 @@ REFUSED = (
     "tan could not switch off the watchdog of the old program, which can restart the chip during the "
     "write (J-Link: ERROR: Verify failed), so ")
 POWER = "Switch the power of the board off and on, then run the same command again."
+STAYS_OFF = "The watchdog of the program on the board stays off until the next restart."
+RESTART = " To restart the board, run `tan reset`."
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +68,62 @@ def test_a_flow_d_write_switches_it_off_first(tmp_path, monkeypatch):
     assert lines[-6:] == [*AFTER, "RSetType 2", "r", "g", "exit"]
     assert _jlink(out)["watchdog"] == {
         "state": "off", "core": "m55_he", "type": "arm-cmsdk-apb", "base": "0x40100000",
-        "switchedOff": True, "afterWrite": {"load": "0xF15A3C2D", "ctrl": "0x00000000"}}
+        "switchedOff": True, "nmiPending": None,  # the simulated J-Link does not answer that read
+        "afterWrite": {"load": "0xF15A3C2D", "value": "0xF15A3C2D", "ctrl": "0x00000000"}}
+    plan = [line.replace("tan-sectors/", "/t/") for line in out[1]["entries"][0]["plan"]["jlinkScript"]]
+    assert [ln for ln in plan if ln in lines] == [ln for ln in lines if ln in plan]
+    assert {*STOP, *GATES, *AFTER} <= set(plan)
+    assert "flash.watchdog-off" not in _codes(out)  # the board was reset
+
+
+def test_a_dry_run_shows_the_lines(tmp_path, monkeypatch):
+    fake = JLink(monkeypatch)
+    out = _he(tmp_path, monkeypatch, dry_run=True)
+    script = out[1]["entries"][0]["plan"]["jlinkScript"]
+    first = next(n for n, line in enumerate(script) if line.startswith("loadbin"))
+    gates = [line.replace("/t/", "tan-sectors/") for line in GATES]
+    assert script[first - len(GATES) : first] == gates and set(STOP) < set(script)
+    assert fake.kinds == []
+
+
+@pytest.mark.parametrize("readback", [False, True])
+def test_after_no_reset_the_user_hears_that_it_stays_off(tmp_path, monkeypatch, readback):
+    JLink(monkeypatch)
+    out = _he(tmp_path, monkeypatch, probe_kwargs={"no_reset": True, "readback": readback})
+    assert out[0] == 0, _message(out)
+    compared = _jlink(out)["verification"] == "readback-verified"
+    assert _issue(out, "flash.watchdog-off").message == f"m55_hp: {STAYS_OFF}" + RESTART * compared
+
+
+@pytest.mark.parametrize("when, reset, more", [
+    ("old-8057C000", True, ""), ("now-8057C000", True, ""), ("now-8057C000", False, f" {STAYS_OFF}")])
+def test_ctrl_c_outside_the_write(tmp_path, monkeypatch, capsys, when, reset, more):
+    press = _press(1, when)
+    JLink(monkeypatch, before=lambda n, s, b: "loadbin" not in s and press(n, s, b))
+    options = {} if reset else {"no_reset": True, "readback": True}
+    with pytest.raises(KeyboardInterrupt):
+        flash_stopped.run(lambda: _he(tmp_path, monkeypatch, probe_kwargs=options))
+    said = capsys.readouterr().err
+    assert "tan was stopped" in said and said.count("watchdog") == bool(more)
+    assert said.rstrip("\n").endswith(more)
+
+
+def test_ctrl_c_after_a_write_session_that_wrote_nothing(tmp_path, monkeypatch, capsys):
+    """The old data changed, and Ctrl-C came during the second read."""
+    press = _press(1, "")
+
+    def before(n, script, board):
+        if n == 1:
+            board.poke(0x80017000, bytes([n]))
+        if n == 2:
+            press(n, script, board)
+
+    fake = JLink(monkeypatch, before=before)
+    with pytest.raises(KeyboardInterrupt):
+        flash_stopped.run(lambda: _he(tmp_path, monkeypatch))
+    assert fake.kinds == ["read", "write", "read"]
+    said = capsys.readouterr().err.rstrip("\n")
+    assert "wrote nothing to the board" in said and said.endswith(flash_watchdog.core.LEFT_OFF)
 
 
 def test_the_read_back_in_the_write_session_still_works(tmp_path, monkeypatch):
@@ -125,13 +184,17 @@ def test_old_data_that_changes_twice_does_not_promise_that_nothing_was_written(t
     fake = JLink(monkeypatch, before=_changes(1, 3))
     out = _he(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.kinds.count("write") == 2
-    assert flash_watchdog.core.LEFT_OFF not in _message(out)
+    assert " The watchdog of the old program may be off until the next restart." in _message(out)
+    assert "tan reset" not in _message(out) and "wrote nothing" not in _message(out)
     assert _jlink(out)["watchdog"]["switchedOff"] is True
 
 
-def test_a_reset_during_the_write_is_a_failed_write(tmp_path, monkeypatch):
-    def after(_n, script, _board, text):
+@pytest.mark.parametrize("equal", [True, False])
+def test_a_reset_during_the_write_is_a_failed_write(tmp_path, monkeypatch, equal):
+    def after(_n, script, board, text):
         if "loadbin" in script:
+            if not equal:
+                board.poke(APP_AT, bytes([APP[0] ^ 1]))
             head, line, rest = text.rpartition("40100000 = F15A3C2D")
             assert line
             return f"{head}40100000 = FFFFFFFF{rest}"
@@ -139,8 +202,17 @@ def test_a_reset_during_the_write_is_a_failed_write(tmp_path, monkeypatch):
 
     fake = JLink(monkeypatch, after=after)
     out = _he(tmp_path, monkeypatch)
-    assert out[0] == 1 and fake.kinds == ["read", "write", "compare"]
+    assert out[0] == 1 and fake.kinds == ["read", "write", "compare", *([] if equal else ["halted compare"])]
     assert "the core was reset while J-Link wrote" in _jlink(out)["haltBeforeWrite"]["reason"]
+    head, said, seen = _message(out).partition(
+        "The core was reset while J-Link wrote: after the write, LOAD = 0xFFFFFFFF, VALUE = 0xF15A3C2D "
+        "and CTRL = 0x00000000 in the registers of the watchdog. The write failed")
+    assert said and head == "alif_mram_jlink[m55_hp]: "
+    if equal:
+        assert "it holds all the new data" in seen and "no second flash is needed" in seen
+        assert "run the same command again" not in seen
+    else:
+        assert seen.startswith(" and tan read other data at 0x") and "Keep the board switched on" in seen
 
 
 # ── --raw ───────────────────────────────────────────────────────────────────
@@ -150,14 +222,16 @@ _OFF = recorded("off")
 OFF = _OFF[_OFF.index("J-Link>w4 "):_OFF.index("J-Link>exit")]
 
 
-def _raw(tmp_path, monkeypatch, write_out, rc=0):
+def _raw(tmp_path, monkeypatch, write_out, rc=0, **options):
     _blobs, paths = raw._setup(tmp_path, monkeypatch)
     manifest = tmp_path / "build" / "system-manifest.yaml"
     text = manifest.read_text(encoding="utf-8").replace("PART}", "PART_HE}")
     manifest.write_text(text, encoding="utf-8")
     jl = raw.FakeJlink(monkeypatch, write_out=write_out, write_rc=rc)
-    code, data, _issues, _lines, _sdk = raw._run(tmp_path, raw._specs(paths))
-    return jl, code, data["entries"][0]
+    code, data, issues, _lines, _sdk = raw._run(tmp_path, raw._specs(paths), **options)
+    entry = data["entries"][0]
+    entry["issues"] = [i.message for i in issues if i.code == "flash.watchdog-off"]
+    return jl, code, entry
 
 
 def test_a_raw_write_switches_it_off_first(tmp_path, monkeypatch):
@@ -168,6 +242,16 @@ def test_a_raw_write_switches_it_off_first(tmp_path, monkeypatch):
     assert lines[first - len(STOP) - len(GATES) : first] == [*STOP, *GATES]
     assert lines[-3:] == [*AFTER, "exit"] and jl.kinds() == ["write"]
     assert entry["jlink"]["watchdog"]["state"] == "off"
+    assert entry["issues"] == [f"m55_he: {STAYS_OFF}"]  # no read-back, so no advice to restart
+
+
+def test_a_dry_run_of_a_raw_write_shows_the_lines(tmp_path, monkeypatch):
+    jl, rc, entry = _raw(tmp_path, monkeypatch, "", dry_run=True)
+    script = entry["plan"]["jlinkScript"]
+    first = next(n for n, line in enumerate(script) if line.startswith("loadbin"))
+    assert rc == 0 and jl.kinds() == [] and entry["issues"] == []
+    assert script[first - len(STOP) - len(GATES) : first] == [
+        *STOP, *(line.replace("/t/", "tan-sectors/") for line in GATES)]
 
 
 def test_a_raw_write_stops_at_the_gate(tmp_path, monkeypatch):
@@ -180,16 +264,21 @@ def test_a_raw_write_stops_at_the_gate(tmp_path, monkeypatch):
 
 # ── --ram ───────────────────────────────────────────────────────────────────
 
+#: The first line that changes the core for the new program.
+TAKEOVER = "J-Link>WReg MSPLIM_S 0x00000000\n"
+
 
 def test_a_ram_load_switches_it_off_first(tmp_path, monkeypatch):
-    out = CLEAN_LOAD.replace("J-Link>loadbin ", f"{OFF}J-Link>loadbin ", 1)
+    assert CLEAN_LOAD.count(TAKEOVER) == 1
+    out = CLEAN_LOAD.replace(TAKEOVER, OFF + TAKEOVER)
     jl, rc, entry, _issues, _data = _go(tmp_path, monkeypatch, load_out=out)
     assert rc == 0, entry["message"]
     (script,) = [s for s in jl.scripts if "loadbin" in s]
     lines = _short(script)
-    halt, load = lines.index("halt") + 2, next(
-        n for n, line in enumerate(lines) if line.startswith("loadbin"))
-    assert lines[halt : halt + len(STOP)] == STOP and lines[load - len(GATES) : load] == GATES
+    halt, take = lines.index("halt") + 2, lines.index("WReg MSPLIM_S 0x00000000")
+    assert lines[halt : halt + len(STOP)] == STOP and lines[take - len(GATES) : take] == GATES
+    start = next(n for n, line in enumerate(lines) if line.startswith("setpc"))
+    assert lines[start - 2 : start] == [AFTER[0], "w4 0x40100000 0xFFFFFFFF"]
     assert entry["ram"]["watchdog"]["state"] == "off"
 
 
@@ -198,7 +287,7 @@ class _StopsAtTheGate(ScriptedJlink):
         out = super()._spawn(argv, script, *args, **kw)
         if self.kind(script) == "load":
             stop = recorded("ctrl-set")
-            out.stdout = out.stdout.partition("J-Link>loadbin ")[0] + stop[stop.index("J-Link>w4 "):]
+            out.stdout = out.stdout.partition(TAKEOVER)[0] + stop[stop.index("J-Link>w4 "):]
             out.returncode = 1
         return out
 
@@ -208,7 +297,10 @@ def test_a_ram_load_stops_at_the_gate_and_is_not_repeated(tmp_path, monkeypatch)
     jl, rc, entry, _issues, _data = _go(tmp_path, monkeypatch)
     assert rc == 1 and sum("loadbin" in s for s in jl.scripts) == 1
     assert entry["message"] == (
-        f"ram_run[m55_he]: {REFUSED}nothing was loaded, and the previous firmware was halted. {POWER}")
+        f"ram_run[m55_he]: {REFUSED}nothing was loaded, and the old program was not changed. The "
+        f"watchdog of the old program may be off until the next restart. {POWER}")
+    last = jl.scripts[-1].splitlines()  # tan lets the old program run again
+    assert last[last.index("connect"):] == ["connect", "go", "mem32 0xE000EDF0, 0x1", "exit"]
     assert "loaded" not in entry["ram"] and entry["ram"]["watchdog"]["state"] == "refused"
 
 

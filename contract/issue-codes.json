@@ -2391,6 +2391,14 @@
       "note": "Added by tan-cli#1754. EMISSION CONDITION: a Flow D write that halts another core than the M55-HP, and the boot list that tan read from the board has a program that the M55-HP runs in place (no load address) from a 16 KiB sector of this write (data.entries[].jlink.runsFromTheWrite has the names). tan does not halt that core. It does not stop the write, and is not there when tan wrote nothing. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.watchdog-off",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_watchdog.py",
+      "note": "Added by tan-cli#1754. EMISSION CONDITION: a good `tan flash --raw`, or a good Flow D write with `--no-reset`, that switched off the watchdog of the halted core (data.entries[].jlink.watchdog.state is `off`): it stays off until the next restart. The message names `tan reset` only when tan compared the new data with the chip and no entry of the run failed. Not there when an earlier flash of the board is still open. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.other-core-halted",
       "status": "reserved",
       "severity": "warning",

@@ -110,7 +110,7 @@ def _arrived(path: str) -> bytes:
         return b""
 
 
-def preview(script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+def preview(ctx: Any, script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
     """The write script and the whole sectors for `plan`, without any file or J-Link. The file
     names are placeholders. Unchanged when an image cannot be read yet."""
     if not writes or not all(w.get("size") for w in writes):
@@ -126,7 +126,7 @@ def preview(script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[s
         sectors.append({
             "name": region.name, "first": hex_addr(low), "end": hex_addr(high),
             "keptBytes": high - low - region.size})
-    return padded, sectors
+    return flash_watchdog.previewed(ctx, padded, "tan-sectors"), sectors
 
 
 def size_measured(ctx: Any) -> bool:

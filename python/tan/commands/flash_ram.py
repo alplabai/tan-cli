@@ -459,7 +459,7 @@ def _run_ram_entry(
         "size": image.size, "entry": f"0x{image.entry:08X}",
         "initialSp": f"0x{image.initial_sp:08X}",
         "spNote": "from the vector table; written to MSP_S by tan before the start, no reset",
-        "wait": ctx.ram_wait, "writesMram": False, "watchdog": flash_watchdog.of_ram(image),
+        "wait": ctx.ram_wait, "writesMram": False, "watchdog": flash_watchdog.of_ram(ctx, image),
         "holdSession": hold, "sharedMemory": shared.data(), "caches": cache_state(""),
     }
     if watches:
@@ -683,7 +683,7 @@ def _load(
     if text:
         report["jlink"]["transcriptTail"] = fc.transcript_tail(text)
         _report_start(report, res.outputs[-1].stdout)
-        report["ram"]["watchdog"] = flash_watchdog.of_ram(image, res.outputs[-1].stdout)
+        flash_watchdog.ram_judged(report["ram"]["watchdog"], image, res.outputs[-1].stdout)
     refusal = sessions.probe_refusal(res)
     if refusal is not None:
         state = target_state(res.outputs[-1].stdout, image) if res.outputs else ""

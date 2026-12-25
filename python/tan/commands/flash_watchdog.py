@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -15,10 +16,10 @@ from typing import Any
 from tan.commands.flash_old_records import Refused
 from tan.core import watchdog as core
 from tan.core.atoc_table import FLAG_BOOT, OK, AtocTable
-from tan.core.core_proof import NAMES, other_core_warning
-from tan.core.flash_plan import FlashPlan
-from tan.core.flow_d_report import SECTOR_BYTES
-from tan.core.ram_load_check import PREVIOUS_HALTED
+from tan.core.core_proof import NAMES, of_device, other_core_warning
+from tan.core.flash_plan import FlashPlan, FlashPlanError
+from tan.core.flow_d_halt import RESET_NOT_PLANNED, RESET_NOT_SENT, Verdict
+from tan.core.flow_d_report import SECTOR_BYTES, VERIFICATION_READBACK
 from tan.core.ram_run import SUPPORTED_CORE, RamImage
 from tan.core.sector_pad import Region, whole_sectors
 from tan.envelope import Issue
@@ -28,9 +29,13 @@ HP = "m55_hp"
 
 def of_core(ctx: Any, core_id: str | None) -> core.Watchdog | None:
     """The watchdog of `core_id` in the SoC metadata of the SDK in use."""
+    return core.from_cores(_cores(ctx), core_id) if core_id else None
+
+
+def _cores(ctx: Any) -> Any:
     from tan.commands.flash_ram import silicon_for
 
-    parts = (silicon_for(ctx.sdk_root, ctx.sku) or "").split(":") if core_id else []
+    parts = (silicon_for(ctx.sdk_root, ctx.sku) or "").split(":")
     if len(parts) != 3:
         return None
     path = os.path.join(ctx.sdk_root, "metadata", "socs", *parts[:2], f"{parts[2]}.json")
@@ -38,7 +43,13 @@ def of_core(ctx: Any, core_id: str | None) -> core.Watchdog | None:
         document = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return None
-    return core.from_cores(document.get("cores") if isinstance(document, dict) else None, core_id)
+    return document.get("cores") if isinstance(document, dict) else None
+
+
+def _not_known(ctx: Any, core_id: str | None) -> dict[str, Any]:
+    """`reason`: the alp-sdk has a block for this core, but tan does not use it."""
+    why = core.block_problem(_cores(ctx), core_id) if core_id else None
+    return {"state": core.NOT_KNOWN, "core": core_id, **({"reason": why} if why else {})}
 
 
 def put_files(found: core.Watchdog, folder: str) -> core.Watchdog:
@@ -59,7 +70,7 @@ def armed(plan: FlashPlan, ctx: Any, block: dict[str, Any], folder: str) -> Flas
     """`plan` with the lines of the watchdog, after a good halt check. `block`: `report["jlink"]`."""
     found = of_core(ctx, _halted_core(block))
     if found is None:
-        block["watchdog"] = {"state": core.NOT_KNOWN, "core": _halted_core(block)}
+        block["watchdog"] = _not_known(ctx, _halted_core(block))
         return plan
     script = core.add_to(plan.jlink_script or "", put_files(found, folder))
     # A second write session: the first one can have switched the watchdog off.
@@ -68,6 +79,25 @@ def armed(plan: FlashPlan, ctx: Any, block: dict[str, Any], folder: str) -> Flas
         "state": core.PLANNED, "core": found.core, "type": core.TYPE, "base": f"0x{found.base:08X}",
         "switchedOff": before}
     return replace(plan, jlink_script=script)
+
+
+def previewed(ctx: Any, script: str, folder: str) -> str:
+    """The write script of the plan with the lines of the watchdog, before any session: of the core that
+    the flash device names. `folder`: a placeholder."""
+    device = re.search(r"^device (\S+)", script, re.M)
+    found = of_core(ctx, of_device(device and device[1]))
+    try:
+        return script if found is None else core.add_to(script, replace(found, folder=folder))
+    except FlashPlanError:  # the real run refuses it
+        return script
+
+
+def is_off(verdict: Verdict) -> bool | None:
+    """Does the watchdog stay off after this session? `None`: the session did not change it."""
+    found = verdict.watchdog
+    if verdict.reset not in (RESET_NOT_SENT, RESET_NOT_PLANNED) or (found and found.reset):
+        return False
+    return True if found and found.switched_off else None
 
 
 def judged(block: dict[str, Any], found: core.Found | None) -> None:
@@ -85,6 +115,11 @@ def left_off(block: dict[str, Any], earlier_open: str | None) -> str:
     nothing = (block.get("haltBeforeWrite") or {}).get("written") == "nothing"
     off = (block.get("watchdog") or {}).get("switchedOff")
     return core.LEFT_OFF if nothing and off and not earlier_open else ""
+
+
+def may_be_off(block: dict[str, Any]) -> str:
+    """Behind the message that the old data changed: only J-Link says that nothing was written."""
+    return core.MAY_BE_OFF if (block.get("watchdog") or {}).get("switchedOff") else ""
 
 
 @contextlib.contextmanager
@@ -121,10 +156,21 @@ def _up(address: int) -> int:
     return -(-address // SECTOR_BYTES) * SECTOR_BYTES
 
 
+def _stays_off(entry: Any, jlink: dict[str, Any]) -> list[Issue]:
+    """After a good write without a reset. Not when an earlier flash is open: no restart then."""
+    if (jlink.get("reset") != "not-sent" or entry.status != "ok"
+            or (jlink.get("watchdog") or {}).get("state") != core.OFF
+            or any(not r["writeGood"] for r in (jlink.get("openBackups") or {}).get("records", ()))):
+        return []
+    restart = core.RESTART if jlink.get("verification") == VERIFICATION_READBACK else ""
+    return [Issue("flash.watchdog-off", "info", f"{entry.id}: {core.STAYS_OFF}{restart}")]
+
+
 def notes(entry: Any) -> list[Issue]:
-    """What a user must know about the cores during a write that went on (`flash_sector_guard.notes`)."""
+    """What a user must know about the cores during a write that went on, and about the watchdog after it
+    (`flash_sector_guard.notes`)."""
     jlink = entry.extra.get("jlink", {})
-    out, written = [], (jlink.get("haltBeforeWrite") or {}).get("written")
+    out, written = _stays_off(entry, jlink), (jlink.get("haltBeforeWrite") or {}).get("written")
     if said := other_core_warning((jlink.get("haltCheck") or {}).get("coreProof"), written):
         out.append(Issue("flash.other-core-halted", "warning", f"{entry.id}: {said}"))
     if (names := jlink.get("runsFromTheWrite")) and written != "nothing":
@@ -147,14 +193,19 @@ def for_ram(ctx: Any, staged: str) -> core.Watchdog | None:
     return found and put_files(found, os.path.dirname(staged))
 
 
-def of_ram(image: RamImage, stdout: str = "") -> dict[str, Any]:
-    """`ram.watchdog`. `stdout`: of the load session."""
+def of_ram(ctx: Any, image: RamImage) -> dict[str, Any]:
+    """`ram.watchdog` before the load session."""
     found = image.watchdog
     if found is None:
-        return {"state": core.NOT_KNOWN, "core": SUPPORTED_CORE.lower()}
+        return _not_known(ctx, SUPPORTED_CORE.lower())
     return {"state": core.PLANNED, "core": found.core, "type": core.TYPE,
-            "base": f"0x{found.base:08X}", "switchedOff": False,
-            **(core.found_in(stdout, found.base).data() if stdout else {})}
+            "base": f"0x{found.base:08X}", "switchedOff": False}
+
+
+def ram_judged(block: dict[str, Any], image: RamImage, stdout: str) -> None:
+    """`block`: `ram.watchdog`. `stdout`: of the load session."""
+    if image.watchdog is not None and stdout:
+        block.update(core.found_in(stdout, image.watchdog.base).data())
 
 
 def ram_stop(image: RamImage, stdout: str) -> str | None:
@@ -162,5 +213,7 @@ def ram_stop(image: RamImage, stdout: str) -> str | None:
     seen = core.found_in(stdout, image.watchdog.base) if image.watchdog else None
     if seen is None or seen.stopped is None:
         return None
-    return (f"{core.cannot(seen.stopped)}, so nothing was loaded, and {PREVIOUS_HALTED}. "
-            f"{core.SWITCH_OFF}")
+    # Not `PREVIOUS_HALTED`: tan lets the core run again (`RamSessions.release`), or says that it may not.
+    off = core.LEFT_OFF_ONLY if seen.gates else core.MAY_BE_OFF if seen.switched_off else ""
+    return (f"{core.cannot(seen.stopped, seen.state == core.OFF)}, so nothing was loaded, and the old "
+            f"program was not changed.{off} {core.SWITCH_OFF}")

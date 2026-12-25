@@ -58,12 +58,13 @@ class Board:
         self.stuck = set(stuck)
 
     def _register(self, line):
-        """The answer to `w4`, and to a `mem32` of the watchdog; `""` for any other line."""
+        """The answer to `w4`, and to a `mem32` of the watchdog; `""` for any other line. A write to LOAD
+        also sets VALUE, which follows it."""
         words = line.replace(",", " ").split()
         if words[:1] == ["w4"]:
             address, value = int(words[1], 16), int(words[2], 16)
             if address not in self.stuck:
-                self.poke(address, value.to_bytes(4, "little"))
+                self.poke(address, value.to_bytes(4, "little") * (2 if address == 0x40100000 else 1))
             return f"Writing {value:08X} -> {address:08X}\n"
         if words[:2] == ["mem32", "0x40100000"]:
             data = self.read(0x40100000, 4 * int(words[2], 16))

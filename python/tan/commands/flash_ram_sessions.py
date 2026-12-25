@@ -125,12 +125,17 @@ def _added(places: list[str], place: str) -> list[str]:
     return [*(p for p in places if p != place), place]
 
 
-def _changed_nothing(out: Any) -> bool:
-    """For the load session: it is proven that J-Link ended before the first write."""
+def _changed_nothing(out: Any, script: str) -> bool:
+    """For the load session with `script`: it is proven that J-Link ended before the first write to the
+    core or the memory. Before it, tan only switches off the watchdog (`ram_run.load_script`), and the
+    old program can go on without that (tan-cli#1754)."""
     if not out.started or _never_at_the_target(out):
         return True
+    lines = script.splitlines()
+    first = next((n for n, line in enumerate(lines) if line.startswith("WReg ")), 0)
     return read(out.text).completed and not any(
-        c.split()[:1] in (["WReg"], ["w4"], ["loadbin"]) for c in commands(out.text))
+        c.split()[:1] in (["WReg"], ["w4"], ["loadbin"]) and c not in lines[:first]
+        for c in commands(out.text))
 
 
 @dataclass(frozen=True)
@@ -481,7 +486,8 @@ class RamSessions:
             self.notes += self.load_notes
         # A load that came to `go` started the core. One that was cut off before leaves it halted,
         # also when nothing was written yet.
-        place, self.changed = self._place(res), not all(map(_changed_nothing, res.outputs))
+        place, self.changed = self._place(res), not all(
+            _changed_nothing(out, script) for out in res.outputs)
         if any("go" in commands(o.text) for o in res.outputs):
             self.halted = [p for p in self.halted if p != place]
         elif self.changed:

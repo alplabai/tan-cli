@@ -43,6 +43,7 @@ from tan.core.jlink_output import (
     cannot_write, loader_version, read, same_id, seen_chip, version_text,
 )
 from tan.core.jlink_probe import CODE_VERIFY_FAILED
+from tan.core.watchdog import OFF
 
 
 def _end(outcome: Any) -> SessionEnd:
@@ -443,6 +444,7 @@ def judge_write(
         ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
         verdict = on_another_chip(verdict, known, seen)
     flash_watchdog.judged(block, verdict.watchdog)
+    flash_stopped.watchdog(flash_watchdog.is_off(verdict), _earlier_open(block) is not None)
     flash_stopped.judged(outcome, verdict)
     if verdict.problem is not None:
         ctx.sessions.failed()
@@ -462,7 +464,15 @@ def _explain_unread(
     return messages.still_writing(what)
 
 
-def explain_failure(
+def explain_failure(plan: FlashPlan, outcome: Any, verdict: Verdict, *args: Any, **kwargs: Any) -> str:
+    """`_explain`. After a reset during the write, that comes first: the write counts as failed also when
+    the board holds all the new data."""
+    reset = verdict.watchdog and verdict.other_chip is None and verdict.watchdog.reset
+    said = _explain(plan, outcome, verdict, *args, **kwargs)
+    return f"{reset[0].upper()}{reset[1:]}. {said}" if reset else said
+
+
+def _explain(
     plan: FlashPlan, outcome: Any, verdict: Verdict, ctx: Any, writes: list[dict[str, Any]],
     report: dict[str, Any], guard: Any, jlink_exe: str | None, entry_id: str,
     words: messages.Wording,
@@ -567,14 +577,16 @@ def _explain_nothing(
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         return messages.halt_refused(words, log, earlier=_earlier_open(block))
     if verdict.watchdog is not None and verdict.watchdog.stopped is not None:
-        return watchdog_refused(words, verdict.watchdog.stopped, _earlier_open(block))
+        return watchdog_refused(words, verdict.watchdog.stopped, _earlier_open(block),
+                                off=verdict.watchdog.state == OFF)
     off = flash_watchdog.left_off(block, _earlier_open(block))
     what = what_changed(f"{outcome.stdout}\n{outcome.stderr}")
     if verdict.old_data_changed:
         verdict.facts["written"] = "unknown"  # only J-Link says that it stopped before that
         told_to_end = (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by
         ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))  # no later boot step
-        return messages.old_data_changed(log, "oldDataRetry" in block, told_to_end, what)
+        return messages.old_data_changed(log, "oldDataRetry" in block, told_to_end, what) + (
+            flash_watchdog.may_be_off(block))
     if verdict.check_error is not None:
         return messages.old_data_unchecked(verdict.check_error, log, what) + off
     return messages.nothing_written(words, log) + off

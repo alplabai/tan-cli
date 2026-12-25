@@ -10,7 +10,9 @@ from types import SimpleNamespace
 import pytest
 
 from tan.commands import flash_ram, flash_watchdog
+from tan.commands import flash_ram_sessions as ram_sessions
 from tan.commands.flash_old_records import Refused
+from tan.core import flow_d_power_advice as power_advice
 from tan.core import ram_run, watchdog
 from tan.core.atoc_table import EMPTY, FLAG_BOOT, OK, AtocEntry, AtocTable
 from tan.core.flash_plan import FlashPlan
@@ -112,6 +114,67 @@ def test_a_refusal_of_the_second_round_says_it_too():
             raise Refused(None, "No.")
 
 
+STAYS_OFF = "x: The watchdog of the program on the board stays off until the next restart."
+RESTART = " To restart the board, run `tan reset`."
+
+
+def _good(status="ok", **jlink):
+    block = {"reset": "not-sent", "watchdog": {"state": "off"}, "verification": "readback-verified"}
+    return SimpleNamespace(id="x", status=status, extra={"jlink": {**block, **jlink}})
+
+
+def _open(good):
+    return {"records": [{"path": "/store/x", "writeGood": good, "onlyErased": False}]}
+
+
+@pytest.mark.parametrize("entry, said", [
+    (_good(), STAYS_OFF + RESTART),
+    (_good(verification="cache-verified"), STAYS_OFF),  # not compared: no restart is advised
+    (_good(openBackups=_open(True)), STAYS_OFF + RESTART),
+    (_good(openBackups=_open(False)), None), (_good("failed"), None), (_good(reset="sent"), None),
+    (_good(watchdog={"state": "not-known"}), None), (_good(watchdog={"state": "planned"}), None)])
+def test_after_a_write_without_a_reset_the_user_hears_that_it_stays_off(entry, said):
+    found = flash_watchdog.notes(entry)
+    assert [(i.code, i.severity, i.message) for i in found] == (
+        [("flash.watchdog-off", "info", said)] if said else [])
+
+
+def test_no_restart_is_advised_beside_a_write_that_may_be_incomplete():
+    first = {"status": "failed", "message": "No." + LEFT_OFF,
+             "jlink": {"haltBeforeWrite": {"written": "nothing"}}}
+    second = {"status": "failed", "message": "y", "jlink": {"haltBeforeWrite": {"written": "unknown"}}}
+    for entries, message in (([first], "No." + LEFT_OFF), (
+            [first, second], "No. The watchdog of the old program is off until the next restart.")):
+        issues = flash_watchdog.notes(_good())
+        entries = [dict(e) for e in entries]
+        power_advice.check(entries, [], issues, [])
+        assert entries[0]["message"] == message and issues[0].message == STAYS_OFF
+    entries = [{**first, "message": f"No. {watchdog.SWITCH_OFF}"}, second]
+    power_advice.check(entries, [], [], [])
+    assert entries[0]["message"] == "No. Run the same command again."
+
+
+@pytest.mark.parametrize("name, reset, off", [
+    ("off", "not-planned", True), ("off", "not-sent", True), ("off", "sent", False),
+    ("off", "unknown", False), (None, "not-sent", None), (None, "sent", False)])
+def test_when_the_watchdog_stays_off(name, reset, off):
+    found = name and watchdog.found_in(recorded(name), HE.base)
+    assert flash_watchdog.is_off(SimpleNamespace(watchdog=found, reset=reset)) is off
+
+
+def test_a_core_that_was_reset_has_its_watchdog_again():
+    found = replace(watchdog.found_in(recorded("off"), HE.base), after=(0xFFFFFFFF, 0xFFFFFFFF, 0))
+    assert flash_watchdog.is_off(SimpleNamespace(watchdog=found, reset="not-sent")) is False
+
+
+def test_the_plan_shows_the_lines_of_the_core_of_the_flash_device(ctx):
+    for device, shown in (("AE822_HE", True), ("AE822", False)):
+        script = f"device {device}\n{PLAIN}"
+        wanted = watchdog.add_to(script, replace(HE, folder="tan-sectors")) if shown else script
+        assert flash_watchdog.previewed(ctx, script, "tan-sectors") == wanted
+    assert flash_watchdog.previewed(ctx, "device A_HE\nexit\n", "x") == "device A_HE\nexit\n"
+
+
 # ── the M55-HP ──────────────────────────────────────────────────────────────
 
 
@@ -162,15 +225,56 @@ def test_the_ram_load_gets_the_watchdog_of_the_he(ctx, tmp_path):
     assert flash_watchdog.for_ram(ctx, str(tmp_path / "image.bin")) is None
 
 
-def test_what_the_ram_run_reports():
+def test_what_the_ram_run_reports(ctx):
     image = replace(IMAGE, watchdog=HE)
-    assert flash_watchdog.of_ram(IMAGE) == {"state": "not-known", "core": "m55_he"}
-    assert flash_watchdog.of_ram(image)["state"] == "planned"
-    seen = flash_watchdog.of_ram(image, recorded("ctrl-set"))
+    ctx.sku = "e4"
+    seen = flash_watchdog.of_ram(ctx, IMAGE)
+    assert seen == {"state": "not-known", "core": "m55_he"}
+    flash_watchdog.ram_judged(seen, IMAGE, recorded("ctrl-set"))
+    assert seen["state"] == "not-known"
+    seen = flash_watchdog.of_ram(ctx, image)
+    assert (seen["state"], seen["switchedOff"]) == ("planned", False)
+    flash_watchdog.ram_judged(seen, image, recorded("ctrl-set"))
     assert (seen["state"], seen["reason"]) == ("refused", "ERROR: Verify failed.")
+
+
+@pytest.mark.parametrize("name, off", [("ctrl-set", "may be"), ("load-other", "is")])
+def test_the_text_of_a_ram_load_that_stopped_at_a_gate(name, off):
+    image = replace(IMAGE, watchdog=HE)
     assert flash_watchdog.ram_stop(image, recorded("off")) is None
-    assert flash_watchdog.ram_stop(IMAGE, recorded("ctrl-set")) is None
-    assert flash_watchdog.ram_stop(image, recorded("ctrl-set")) == (
+    assert flash_watchdog.ram_stop(IMAGE, recorded(name)) is None
+    assert flash_watchdog.ram_stop(image, recorded(name)) == (
         "tan could not switch off the watchdog of the old program, which can restart the chip during "
-        "the write (J-Link: ERROR: Verify failed), so nothing was loaded, and the previous firmware "
-        "was halted. Switch the power of the board off and on, then run the same command again.")
+        "the write (J-Link: ERROR: Verify failed), so nothing was loaded, and the old program was not "
+        f"changed. The watchdog of the old program {off} off until the next restart. Switch the power of "
+        "the board off and on, then run the same command again.")
+
+
+def _load_session(*commands):
+    text = "".join(f"J-Link>{c}\n" for c in commands) + "\nScript processing completed.\n"
+    return SimpleNamespace(started=True, stdout=text, stderr="", text=text, hung=False, idle=False,
+                           timed_out=False)
+
+
+def test_only_after_the_first_change_of_the_core_the_old_program_cannot_go_on():
+    script = ram_run.load_script(["connect"], "i.bin", replace(IMAGE, watchdog=HE))
+    lines = script.splitlines()
+    take = lines.index("WReg MSPLIM_S 0x00000000")
+    for n in range(take + 1):
+        assert ram_sessions._changed_nothing(_load_session(*lines[:n]), script), n
+    for n in range(take + 1, len(lines)):
+        assert not ram_sessions._changed_nothing(_load_session(*lines[:n]), script), n
+    cut = _load_session(*lines[:take])
+    cut.text = cut.stdout = cut.stdout.partition("\nScript")[0]
+    assert not ram_sessions._changed_nothing(cut, script)
+
+
+def test_a_block_that_cannot_be_right_is_named(ctx, tmp_path):
+    path = tmp_path / "metadata" / "socs" / "alif" / "ensemble" / "e8.json"
+    cores = [{"id": "m55_he", "watchdog": {**BLOCK, "base": "0x80010000"}}]
+    path.write_text(json.dumps({"cores": cores}), encoding="utf-8")
+    block = _block(expectedCore="m55_he")
+    assert flash_watchdog.armed(PLAN, ctx, block, str(tmp_path)) is PLAN
+    assert block["watchdog"] == flash_watchdog.of_ram(ctx, IMAGE) == {
+        "state": "not-known", "core": "m55_he", "reason": watchdog.block_problem(cores, "m55_he")}
+    assert "base 0x80010000, size 0x1000" in block["watchdog"]["reason"]
