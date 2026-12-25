@@ -50,7 +50,7 @@ def test_every_script_of_a_read_session_is_allowed(plan):
 
 
 def test_every_serial_number_that_a_manifest_can_have_is_allowed():
-    for serial in ("000603000869", "OB-12_a", "a/b"):
+    for serial in ("000123456789", "OB-12_a", "a/b"):
         validate_identifier(serial, "jlink_serial")
         refuse_others(f"SelectEmuBySN {serial}\nconnect\nexit\n")
 
