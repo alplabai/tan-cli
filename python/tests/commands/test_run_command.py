@@ -374,8 +374,10 @@ def test_run_flash_and_confirm_help_do_not_claim_to_be_the_whole_gate(tmp_path):
         assert "alif_mram_jlink" in text, text
     assert "`failed`" in flash_help, flash_help
     assert "`failed`" in confirm_help, confirm_help
-    # The new flag must still disclaim arming the write itself.
-    assert "still needs --confirm" in atoc_help, atoc_help
+    # tan-cli#1712: such a slice is written without `--confirm`.
+    assert "written without another option" in flash_help, flash_help
+    assert "(alif_mram_jlink) does not need it" in confirm_help, confirm_help
+    assert "--confirm" not in atoc_help, atoc_help
     # `run` regenerates the manifest every invocation, so the manifest
     # spelling cannot be offered here as an equal alternative.
     assert "regenerates build/system-manifest.yaml" in atoc_help, atoc_help

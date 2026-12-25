@@ -42,9 +42,9 @@ one resolves:
    precedence, **never executed** (tan-cli#1343/#1344), and **not durable**: the
    manifest is project-controlled, and tan will not run an `app-gen-toc` a
    checkout picked for a write to a board. A manifest-only source is still
-   *found* (so the messages can name it), but a confirmed `tan flash` refuses it
-   as `flash.setools-untrusted-source` before any spawn, and `--dry-run` / an
-   unconfirmed run skip the sign (`setools.signSkipped: true`, issue
+   *found* (so the messages can name it), but a `tan flash` that writes refuses it
+   as `flash.setools-untrusted-source` before any spawn, and `--dry-run` / a
+   run that only previews skip the sign (`setools.signSkipped: true`, issue
    `flash.preview-sign-skipped`) instead of reporting the ATOC placement. Name
    the install yourself with the flag or the environment variable. `tan build`
    also regenerates this file on every run
@@ -90,7 +90,7 @@ A successful sign names which SETOOLS install did it (`--setools-dir` or
 failed one. A manifest-only `flash_args.setools_dir` never signs (see source 3
 above).
 
-Because the sign is side-effect-free, `--dry-run` (and an unconfirmed run) run
+Because the sign is side-effect-free, `--dry-run` (and a run that only previews) run
 `app-gen-toc` too, in the scratch tree, so the preview reports the real ATOC
 placement, **when the install came from `--setools-dir` or `SETOOLS_DIR`**. With a
 manifest-only source the preview skips the sign and says so. They still never
@@ -119,14 +119,15 @@ resident `DEVICE` entry is deleted. The stock file carries firewall regions
 opened to `any_master`, HFXO trims and `SE_BOOT_INFO`; a CPU-only Zephyr app
 boots without it (proven), bus masters writing to SRAM0 are not.
 
-The whole-ATOC acknowledgement (`--atoc-unqueryable`) names the entries the new
-ATOC carries (`This ATOC names: DEVICE, m55_he.`). For a package that you supply
-(`flash_args.atoc`), tan reads the names from the file (`DEVICE, ALP-HE`); if it
-cannot read them, it says so and names none. Flow D cannot enumerate what
-is resident, so the resident entries that will not be rewritten are listed only
-when you supply them as `flash_args.resident_atoc_entries: [DEVICE, ALP-HE, ...]`
-(read them off the SE-UART first with `maintenance -opt gettoc`); otherwise the
-text says the resident table is unknown.
+A preview names the entries the new ATOC carries (`This ATOC names: DEVICE,
+m55_he.`). For a package that you supply (`flash_args.atoc`), tan reads the names
+from the file (`DEVICE, ALP-HE`); if it cannot read them, it says so and names
+none. A preview starts no J-Link, so it lists the resident entries that will not
+be rewritten only when you supply them as
+`flash_args.resident_atoc_entries: [DEVICE, ALP-HE, ...]`. The real run reads them
+from the board (see [`--atoc-unqueryable`](#--atoc-unqueryable--a-flow-d-write-replaces-the-whole-atoc)).
+On a chip other than the Ensemble E8 the refusal without `--atoc-unqueryable` has
+the same names, and says that the resident table is unknown.
 
 Write an entry as `ALP-HP@0x80020000+0x4000` to protect that program: tan refuses a
 write that touches its sectors (`flash.write-sector-overlap`). The refusal does not
@@ -140,7 +141,39 @@ If you already resolved a signature yourself — an explicit `flash_args.atoc`
 `app-package-map.txt` — none of the above runs; `tan` uses what you gave it
 verbatim.
 
-## Reviewing a Flow D write before arming it (tan-cli#1318)
+## When a Flow D write needs `--confirm` (tan-cli#1712)
+
+**`tan flash` writes a Flow D slice (`alif_mram_jlink`) without `--confirm`.** For a preview, use
+`tan flash --dry-run`. The chip ID check, the read-back and the questions stay as they are, and
+`--confirm`, `ALP_FLASH_FORCE=1` and `flash_args.confirm: true` answer none of them.
+
+Two cases still only preview and exit 1 with `flash.confirm-required`, until you add one of those three:
+
+- **`build/system-manifest.yaml` has `flash_args.confirm: false`** (or the key with an empty value).
+  Slices that go into one ATOC must agree on it. `--confirm` and `ALP_FLASH_FORCE=1` still write: the
+  command line is the later word. **This key does not protect a board for long: every `tan build` and
+  `tan run --flash` writes the file new, without it, and then tan writes the board.** Use
+  `tan flash --dry-run` for a preview.
+- **tan has no chip ID to compare the board with**: the project has no `flash_args.expect_dpidr`, and
+  the chip is not an Ensemble E8. Set `expect_dpidr` and `jlink_device`: that is safer than
+  `--confirm`. `tan probe identify` shows the ID of a connected board.
+
+On an Ensemble E8 tan always checks the chip ID before it writes, also with `--confirm`. When the
+project has no `expect_dpidr`, tan uses the known ID `0x4C013477`. A project with another ID is refused
+before J-Link starts. The ID stops a write to a board that shows another one. It does not prove which
+chip or board is connected: other chips can have the same ID, and two boards with an E8 have it.
+
+`--raw`, `--ram`, `yocto_wic`, `xspi_flashwriter` and `linux_mtd` still need `--confirm`. When a run
+writes the Flow D slices and only previews another one, it exits 1, and its last line names what tan
+did not write.
+
+**Flow D slices of one board must go into one boot list**, because each write replaces the whole list.
+tan refuses all of them before J-Link starts when it cannot do that: when they differ in
+`jlink_flash_device`, `jlink_serial`, `jlink_device` or `expect_dpidr`, or when only some of them bring
+their own package (`atoc`, `atoc_map`, `atoc_address`). Two different `jlink_serial` are two boards,
+and tan writes both. When every slice brings its own package, tan does not check this.
+
+## Reviewing a Flow D write before it runs (tan-cli#1318)
 
 `tan flash --dry-run --format json` puts a `plan` block on every Flow D entry:
 `jlinkScript` (the exact Commander script, `exec DisableAutoUpdateFW` first),
@@ -927,8 +960,9 @@ probes ship with a **cloned serial number shared across more than one
 physical unit**, in which case `jlink_serial` alone cannot tell two probes
 apart, even when set: a wrong-board write is now possible even with a serial
 pinned. `flash_args.expect_dpidr` (paired with `flash_args.jlink_device`) is
-the real per-silicon discriminator for this case — `tan` reads it back on
-connect, before ever writing MRAM, and refuses when it doesn't match. Set
+the check for this case — `tan` reads it back on
+connect, before ever writing MRAM, and refuses when it doesn't match. It cannot
+tell two boards with the same ID apart. Set
 both when your bench has more than one probe, or when a shared/cloned serial
 is a possibility; do not rely on `jlink_serial` alone to disambiguate.
 `--probe-serial` chooses the probe for one run. On Linux, `--probe-usb-path` chooses it by its USB
@@ -955,8 +989,8 @@ than one board and silently disarm the wrong-board guard (tan-cli#795).
 
 ### The unarmed-guard advisory, and which methods it covers
 
-`flash_args.expect_dpidr` is **optional**, so a write with none set proceeds
-unguarded. Since tan-cli#609 the `flash.dpidr-preflight-unarmed` warning covers
+`flash_args.expect_dpidr` is **optional**. On an Ensemble E8 tan then uses the known ID. On another
+chip a write with none set needs `--confirm` and proceeds unguarded. Since tan-cli#609 the `flash.dpidr-preflight-unarmed` warning covers
 **every method `tan` itself composes a J-Link Commander session for** — today
 Flow D (`alif_mram_jlink`) alone. The coverage is a table
 (`DPIDR_GUARD_COVERAGE`) pinned to the backend registry by a gate, so a new
@@ -1009,26 +1043,59 @@ be blocked by a metadata field alp-sdk has not populated yet. It is read as the
 exact string `1`, the same as `ALP_FLASH_FORCE`.
 
 Two things it does **not** do: it does not apply to `--dry-run` (a preview
-writes nothing), and it does not make `expect_dpidr` mandatory in metadata. No
-shipped alp-sdk preset carries a SW-DP ID today, and `tan` is forbidden from
-deriving one — until metadata populates the field, exporting this variable
+writes nothing), and it does not make `expect_dpidr` mandatory in metadata.
+alp-sdk gives a SW-DP ID for the Ensemble E8 only, and `tan` is forbidden from
+deriving one — for a chip without it, exporting this variable
 refuses these writes rather than guarding them.
 
 ## `--atoc-unqueryable` — a Flow D write replaces the *whole* ATOC
 
-A Flow D write does not add an entry to the ATOC. It `loadbin`s a new ATOC over
-the old one, **replacing the entire table** — and, unlike Flow A over the
-SE-UART, there is no channel to ask the part what is resident first. So every
-boot entry already in MRAM that your new ATOC does not name (an A32 boot chain,
-an HP-core app, a diagnostic image) is **silently delisted** by the write. The
-Secure Enclave then reports `[SES] ATOC ok`, because from its point of view the
-table it was handed is perfectly valid — nothing in the transcript says
-anything was lost.
+A Flow D write does not add an entry to the ATOC (the boot list). It `loadbin`s a new ATOC over
+the old one, **replacing the entire table**. So every boot entry already in MRAM that your new
+ATOC does not name (Linux on the A32 cores, an HP-core app, a boot loader) no longer starts. The
+Secure Enclave still reports `[SES] ATOC ok`, because the table it was handed is valid.
 
-Because `tan` cannot enumerate what it is about to replace, it asks *you* to
-say you accept it. A confirmed Flow D write refuses
-(`flash.atoc-replacement-unacknowledged`, exit 1) unless one of **exactly two**
-spellings acknowledges the replacement:
+**On the Ensemble E8 (E1M-AEN80x), tan asks only when something can be lost** (tan-cli#1712). After
+the signing it reads the list from the board and compares it with the new one
+([how](#the-boot-list-in-memory-tan-cli1696)):
+
+| What tan finds | At a terminal | Without one, or with `--format json`, `--ci` or `--non-interactive` |
+|---|---|---|
+| Every other program still starts, also when a new build of the program that you flash gets another address or other start flags | the flash goes on, without a question | the same |
+| A program would no longer start, or this flash overwrites it | one question | stops, exit code 1, nothing written |
+| The list is damaged, blank, unreadable, or tan cannot judge an entry | one question | the same |
+
+The question names what is lost:
+
+```text
+m55_hp: After this flash the board no longer starts m55_he.
+Nothing was written for this entry yet. Continue? Type yes. Anything else, or no answer in 120 seconds, stops:
+```
+
+- **Only `yes` goes on.** Everything else, no answer in 120 seconds, and Ctrl-C write nothing. A stop is
+  `flash.atoc-replacement-unacknowledged`, and no other entry of the run starts.
+- **Keep the board switched on when tan cannot read its list.** With a damaged or empty list, the M55
+  cores normally stay off after a power cycle, and tan cannot reach the board.
+- **After a typed `yes`** tan checks the chip ID again, and halts the core once more to read the list
+  and the data beside the programs. If the list is not the same any more, tan writes nothing and stops
+  with `flash.old-data-changed`. The answer counts for that list and for one flash. When the write
+  finds changed data and tan tries a second time, it does not ask again: it goes on when the list is
+  still the same, and stops otherwise.
+- **`--confirm` is not needed, and does not answer the question.** See
+  [When a Flow D write needs `--confirm`](#when-a-flow-d-write-needs---confirm-tan-cli1712).
+- **`--dry-run` starts no J-Link,** so it cannot say what would be lost. It says that the real run reads
+  the list first.
+- **After an interrupted flash there can be two questions.** This one is about programs that no longer
+  start, and `--old-data` is about lost data that tan can put back. No answer covers the other one.
+  This question comes first, and a "no" stops the run before the other.
+
+**On every other chip,** tan has not measured the sector size and the halted read. There a real
+write still needs the flag, whatever the list says, and tan refuses without it before it signs or
+starts J-Link. tan takes the chip from `hw_info.silicon` in the manifest or from the alp-sdk metadata
+of the module; one that it does not know counts as not measured.
+
+**Exactly two spellings** say yes in advance. They never skip the read: tan goes on, and names the lost
+programs in the warning `flash.programs-delisted`.
 
 - **`--atoc-unqueryable`** on `tan flash` (and on `tan run --flash`);
 - **`flash_args.atoc_unqueryable: true`** in `build/system-manifest.yaml` — for
@@ -1045,9 +1112,8 @@ This is the same guard alp-sdk#2025 put on the bench scripts themselves —
 Three properties worth knowing:
 
 - **It is not `--confirm`, and never an alias for it.** `--confirm` means "yes,
-  write"; this means "yes, I accept that the entire ATOC is replaced". A
-  confirmed run still refuses without it — including an `ALP_FLASH_FORCE=1`
-  bench, deliberately.
+  write"; this means "yes, I accept that other programs may no longer start".
+  That includes an `ALP_FLASH_FORCE=1` bench, deliberately.
 - **There is no environment variable, on purpose.** Unlike `ALP_FLASH_FORCE`
   and `ALP_FLASH_REQUIRE_DPIDR`, which are properties of the *host*, this is a
   statement about *this* write's ATOC. An env var would be exported once into a
@@ -1056,28 +1122,26 @@ Three properties worth knowing:
   against when it says the Flow D flag must never be merged or aliased with
   Flow A's `--replace-atoc`.
 - **Previews still preview.** The refusal fires only where the write would
-  really proceed (confirm gate armed *and* not `--dry-run`). `tan flash
-  --dry-run` and an unconfirmed run both still report what they would do — and
-  their message now states the whole-ATOC replacement, so you read it *before*
-  arming the write rather than after.
+  really proceed. `tan flash --dry-run` reports what it would do, and its message
+  states the whole-ATOC replacement.
 
 A present-but-null or non-boolean `flash_args.atoc_unqueryable` is refused at
 plan time — under `--dry-run`, and before any SETOOLS spawn — rather than read
 as an absent key, so a mistyped acknowledgement is never quietly the same as no
 acknowledgement.
 
-On Flow D the refusal fires ahead of the SETOOLS auto-sign (same placement, and
-same reason, as the wrong-board refusal above: `app-gen-toc` writes into your
-SETOOLS install, and a refusal that fires after it has already run is a refusal
-that did not prevent the mutation), and after the `ALP_FLASH_REQUIRE_DPIDR`
-gate — writing the right table to the wrong board is the worse of the two
-failures.
+On a chip that was not measured, the refusal fires ahead of the SETOOLS auto-sign
+(same placement, and same reason, as the wrong-board refusal above: `app-gen-toc`
+writes into your SETOOLS install), and after the `ALP_FLASH_REQUIRE_DPIDR` gate —
+writing the right table to the wrong board is the worse of the two failures. On the
+Ensemble E8 the question comes after the signing, because tan compares the list on
+the board with the new package.
 
 ### The boot list in memory (tan-cli#1696)
 
 [`tan probe boot-list`](#tan-probe-boot-list-which-programs-a-board-starts-tan-cli1696)
-reads the list from a board and shows it. **`tan flash` (Flow D) reads it too and reports the
-result, but the result changes nothing yet:** the acknowledgement above is still needed. The code
+reads the list from a board and shows it. **`tan flash` (Flow D) reads it too,** and on the Ensemble
+E8 it asks when the write can cost a program (above). On other chips it only reports the result. The code
 decodes the list from memory bytes (`tan/core/atoc_table.py`) and decides whether a write would
 lose a program (`tan/core/atoc_decision.py`).
 
@@ -1114,9 +1178,9 @@ lose a program (`tan/core/atoc_decision.py`).
   there, when its package starts below these sectors, or when tan would have to read more to know that
   memory that no entry names is blank.
 
-**A read of the list that fails does not stop the flash.** When it fails in the halt check, or the
-core leaves the halt during it, the halt check runs once more without the list, and only that one
-counts. `jlink.sessionRetries` says `the read of the boot list failed`. These can stop a flash,
+**A read of the list that fails is a reason to ask, and no failure of its own.** When it fails in the
+halt check, or the core leaves the halt during it, the halt check runs once more without the list,
+and only that one counts. `jlink.sessionRetries` says `the read of the boot list failed`. These can stop a flash,
 each before anything is written:
 
 - The halt check itself, with the same rules as before: the core does not halt, or J-Link does not
@@ -1150,11 +1214,13 @@ more J-Link sessions.
 
 `entries[].bootList` has the fields of `data.bootList` of `tan probe boot-list`, and `decision`:
 `verdict` (`nothing-lost` or `ask`), `because` (`lost`, `not-readable`, `not-judged` or `null`),
-`lost`, `overwritten`, `notJudged`, `replaced` (`old`, `new`), `unnamed` (`address`, `end`) and
-`sentence`. `region` is `null` when the metadata does not say where the list is. The state
+`lost`, `overwritten`, `notJudged`, `replaced` (`old`, `new`), `unnamed` (`address`, `end`),
+`sentence`, and for the question `question` (what tan asked, or would ask), `answer` (`yes`, `no` or
+`null`) and `answerFrom` (`flag`, `manifest`, `terminal` or `null`). These three are `null` when there
+was no question. `region` is `null` when the metadata does not say where the list is. The state
 `not-read`, with `decision: null`, means that the run stopped before the read. A dry run starts no
-J-Link, so it always has it. In text mode tan prints one line when a program would be lost or tan
-cannot tell, and nothing otherwise.
+J-Link, so it always has it. In text mode tan says one time what is or can be lost: in the question,
+in the refusal, or in a line at the end. With nothing lost it prints nothing.
 
 For a package that you supply, tan compares its content with its `app-package-map.txt`:
 `flash_args.atoc_map`, or the file with that name beside the package. Without one the result is
@@ -1208,11 +1274,14 @@ An entry of the board's list is kept in two cases:
 - **It is identical in the new list**, and its stored bytes stay the same: name, core, flags,
   version, address, load address, signed hash and key certificates. Then it can have any name,
   and it can be compressed or encrypted. One more rule for a boot loader is below.
-- **This run writes it again** as it was signed, with the same name, core, start flags, key
-  certificates and address. tan does this only for the names that tan or the alp-sdk bench
-  scripts give to a single program (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), not for
-  names such as `MCUBOOT-` or `BOOTLOAD`, and not for a compressed, encrypted or deferred
-  program. `ALP-HE` may become `m55_he`, and `ALP-HP` `m55_hp`, at the start of that core's slot.
+- **This run writes it again** as it was signed, with the same name, core and key certificates.
+  Its address and start flags may change: tan asks only about other programs, not about the one
+  that you flash. It still asks when the board's list has a second entry with that name or on that
+  core. It also asks when a program with the same signed hash is to run at another address, in MRAM
+  or in RAM: it was not built again for that address, so tan cannot tell whether it runs there.
+  tan does this only for the names that tan or the alp-sdk bench scripts give to a single program
+  (`m55_he`, `m55_hp`, `ALP-HE`, `ALP-HP`, `HP-APP`), not for names such as `MCUBOOT-` or
+  `BOOTLOAD`, and not for a compressed, encrypted or deferred program. `ALP-HE` may become `m55_he`, and `ALP-HP` `m55_hp`, at the start of that core's slot.
 
 A program in the package that is copied to RAM before it starts may move inside the package,
 because its address in RAM stays the same. `DEVICE` may move there too, but its content must
@@ -1382,11 +1451,12 @@ Where it applies, and what tan says when it does not:
   `--atoc-unqueryable`: both only act on a write.
 
 There is **no manifest spelling and no environment variable**, unlike Flow
-D's `flash_args.atoc_unqueryable`. That key exists because Flow D can never
-query, so a manifest can record the acknowledgement once. Flow A's guard does
-query, and a persisted override would switch a working check off for every
-later run, including the one where the board carries something new. (`tan
-run --flash` regenerates the manifest before flashing anyway.)
+D's `flash_args.atoc_unqueryable`. That key comes from the time when Flow D could
+not read the list, so a manifest could record the acknowledgement once; tan still
+names the lost programs with it. Flow A's guard reads the list too, and a
+persisted override would switch a working check off for every later run, including
+the one where the board carries something new. (`tan run --flash` regenerates the
+manifest before flashing anyway.)
 
 ## Removed: the `swd_probe` flash backend
 
@@ -1407,10 +1477,10 @@ manifest that still declares `flash_method: swd_probe` is refused by name.
 - tan-cli#520, #589, #609 — the wrong-board SW-DP ID guard: the preflight
   itself, the opt-in strict switch, and making both method-independent.
 - tan-cli#732 — removed the `swd_probe` flash backend.
-- tan-cli#1252 — `--atoc-unqueryable`: a Flow D write replaces the whole ATOC
-  and cannot enumerate what is resident first, so the replacement must be
-  acknowledged. Ports alp-sdk#2025 (PR alp-sdk#2029), which put the same
-  refusal on the AEN bench scripts.
+- tan-cli#1252 — `--atoc-unqueryable`: a Flow D write replaces the whole ATOC,
+  so the loss of other programs must be acknowledged. Since tan-cli#1712 tan
+  reads the list first and, on the Ensemble E8, asks only when it has to. Ports
+  alp-sdk#2025 (PR alp-sdk#2029), which put the same refusal on the AEN bench scripts.
 - tan-cli#1267 — `--replace-atoc`: Flow A's half, reading the `alif_flash`
   runner's own pre-burn verdict (alp-sdk#2262, PR alp-sdk#2275).
 
@@ -2218,3 +2288,4 @@ command again."
 V9.88 and later print after `exec`. A line it needs and does not find counts as "not proven",
 never as a success. tan refuses no J-Link version; when J-Link crashes and its version is known
 to be bad, the message says what to install (V9.74 crashes now and then when it opens the probe).
+`tan doctor` warns about such a version before that happens.

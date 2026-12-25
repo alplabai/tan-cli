@@ -94,8 +94,6 @@ def run_flash(work: Path, *argv, env=None, manifest=OK_SLICE, write_manifest=Tru
         "USERPROFILE": str(work),
         "PYTHONPATH": os.pathsep.join(
             [
-                # tan-cli#1312: hides the host's real J-Links from the child.
-                str(Path(__file__).parent / "_no_usb"),
                 str(PACKAGE_ROOT),
                 *([inherited] if inherited else []),
             ]
@@ -1681,9 +1679,11 @@ def _flow_d_run(
     probe_kwargs: dict | None = None,
     output_artefact: str = "a.bin",
     real_preflight: bool = False,
+    silicon: str = "alif:ensemble:e8",
 ):
     """A confirmed, real Flow D write with every spawn stubbed. `real_preflight` keeps the
-    DPIDR preflight itself unstubbed.
+    DPIDR preflight itself unstubbed. On a `silicon` that was not measured, the write needs the
+    acknowledgement before anything starts (tan-cli#1712).
 
     `flash_args` is spliced verbatim so a test can add or withhold
     `expect_dpidr`/`jlink_device`. `require` sets `ALP_FLASH_REQUIRE_DPIDR`
@@ -1691,12 +1691,9 @@ def _flow_d_run(
     collects `_spawn` calls, so a test can prove a refusal landed before
     anything ran. `atoc_unqueryable` passes the CLI flag of the same name.
 
-    The default `flash_args` carries `atoc_unqueryable: true` since
-    tan-cli#1252: a confirmed Flow D write REPLACES the whole ATOC and now
-    refuses without that acknowledgement, and every case in this block is
-    about something else (the DPIDR advisory, the strict switch, the reset
-    report). A test that is about the acknowledgement itself withholds the key
-    by passing its own `flash_args`."""
+    The default `flash_args` carries `atoc_unqueryable: true` (tan-cli#1252): every case
+    in this block is about something else. A test that is about the acknowledgement itself
+    withholds the key by passing its own `flash_args`."""
     (tmp_path / "build").mkdir(exist_ok=True)
     (tmp_path / "build" / "a.bin").write_bytes(b"\x00")
     (tmp_path / "build" / "atoc.bin").write_bytes(b"\x00")
@@ -1713,7 +1710,7 @@ helper_mcus: []
 boot_order: []
 """.replace("FLASH_ARGS", flash_args).replace("OUTPUT_ARTEFACT", output_artefact)
     (tmp_path / "build" / "system-manifest.yaml").write_text(
-        manifest, encoding="utf-8", newline=""
+        manifest.replace("alif:ensemble:e8", silicon), encoding="utf-8", newline=""
     )
 
     fake_tools = tmp_path / "faketools"
@@ -1786,7 +1783,7 @@ def test_flow_d_advisory_names_flow_d_not_swd_probe(tmp_path, monkeypatch):
     Fails against a fix that widens the gate but leaves the message literal:
     the message would read `m55_hp: swd_probe wrote ...` for an
     `alif_mram_jlink` entry."""
-    _exit_code, _data, issues, _lines, _sdk = _flow_d_run(tmp_path, monkeypatch)
+    _exit_code, _data, issues, _lines, _sdk = _flow_d_run(tmp_path, monkeypatch, silicon=_UNMEASURED)
 
     message = [i for i in issues if i.code == "flash.dpidr-preflight-unarmed"][0].message
     assert "alif_mram_jlink wrote" in message, message
@@ -1801,15 +1798,12 @@ def test_flow_d_advisory_names_flow_d_not_swd_probe(tmp_path, monkeypatch):
 def test_flow_d_write_with_expect_dpidr_armed_does_not_warn(tmp_path, monkeypatch):
     """The complement, so the advisory is a statement about THIS write rather
     than about the backend: an armed Flow D entry (both paired keys present)
-    flashes clean, with no `flash.dpidr-preflight-unarmed`.
-
-    The ID here is a placeholder. What is under test is whether the guard is
-    armed, never what it compares against."""
+    flashes clean, with no `flash.dpidr-preflight-unarmed`."""
     armed = (
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
         'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, '
         "atoc_unqueryable: true, "
-        'expect_dpidr: "0x00000000", jlink_device: Cortex-M55}'
+        'expect_dpidr: "0x4C013477", jlink_device: Cortex-M55}'
     )
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
         tmp_path, monkeypatch, flash_args=armed
@@ -1872,7 +1866,7 @@ def test_require_dpidr_now_refuses_an_unarmed_flow_d_write(tmp_path, monkeypatch
     same manifest and env returned exit 0 / `status: ok`, because the gate
     read `method == SWD_PROBE_METHOD`)."""
     exit_code, data, issues, lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, require="1"
+        tmp_path, monkeypatch, require="1", silicon=_UNMEASURED
     )
 
     assert exit_code == 1
@@ -1930,6 +1924,7 @@ def test_require_dpidr_refuses_flow_d_before_the_setools_sign(tmp_path, monkeypa
         ),
         require="1",
         spawned=spawned,
+        silicon=_UNMEASURED,
     )
 
     assert exit_code == 1
@@ -1944,7 +1939,7 @@ def test_require_dpidr_lets_an_armed_flow_d_write_through(tmp_path, monkeypatch)
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
         'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, '
         "atoc_unqueryable: true, "
-        'expect_dpidr: "0x00000000", jlink_device: Cortex-M55}'
+        'expect_dpidr: "0x4C013477", jlink_device: Cortex-M55}'
     )
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
         tmp_path, monkeypatch, flash_args=armed, require="1"
@@ -1993,6 +1988,7 @@ _UNACKNOWLEDGED_FLOW_D_ARGS = (
     '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
     'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true}'
 )
+_UNMEASURED = "alif:ensemble:e7"  # here the write still needs it before anything starts
 
 #: The same entry, acknowledged by the MANIFEST rather than by the flag.
 _MANIFEST_ACKNOWLEDGED_FLOW_D_ARGS = (
@@ -2028,8 +2024,8 @@ def test_a_confirmed_flow_d_write_refuses_until_the_atoc_replacement_is_acknowle
     documented flag answers it."""
     spawned: list = []
     exit_code, data, issues, lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, spawned=spawned
-    )
+        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, spawned=spawned,
+        silicon=_UNMEASURED)
 
     assert exit_code == 1
     entry = data["entries"][0]
@@ -2120,7 +2116,7 @@ def test_alp_flash_force_arms_the_write_but_does_not_acknowledge_the_replacement
         'atoc: atoc.bin, atoc_address: "0x8057F5B0"}'
     )
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=forced_not_acknowledged
+        tmp_path, monkeypatch, flash_args=forced_not_acknowledged, silicon=_UNMEASURED
     )
 
     assert exit_code == 1
@@ -2166,7 +2162,7 @@ def test_the_atoc_refusal_fires_before_the_setools_sign(tmp_path, monkeypatch):
             '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
             "confirm: true}"
         ),
-        spawned=spawned,
+        spawned=spawned, silicon=_UNMEASURED,
     )
 
     assert exit_code == 1
@@ -2186,7 +2182,7 @@ def test_an_unconfirmed_flow_d_run_still_previews_and_names_the_replacement(
         'atoc: atoc.bin, atoc_address: "0x8057F5B0"}'
     )
     _exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=unconfirmed
+        tmp_path, monkeypatch, flash_args=unconfirmed, silicon=_UNMEASURED
     )
 
     entry = data["entries"][0]
@@ -2225,7 +2221,8 @@ def test_the_wrong_board_refusal_still_wins_when_neither_gate_is_answered(
     right table to the wrong board is the worse of the two failures, and
     delisting is moot if the probe is on someone else's silicon."""
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, require="1"
+        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, require="1",
+        silicon=_UNMEASURED,
     )
 
     assert exit_code == 1
@@ -4224,7 +4221,7 @@ boot_order: []
     entry = data["entries"][0]
     assert entry["status"] == "planned"
     assert "signed" in entry["message"] and "0x8057ea50" in entry["message"]
-    assert "flash_args.confirm is false" in entry["message"]
+    assert "the project has no flash_args.expect_dpidr" in entry["message"]
     assert any(i.code == "flash.confirm-required" for i in issues)
     assert any(i.code == "flash.nothing-flashed" for i in issues)
     block = entry["setools"]
@@ -7168,7 +7165,7 @@ def test_no_environment_variable_acknowledges_the_atoc_replacement(
         monkeypatch.setenv(spelling, "1")
 
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS
+        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, silicon=_UNMEASURED
     )
 
     assert exit_code == 1

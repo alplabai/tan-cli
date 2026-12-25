@@ -29,6 +29,8 @@ from tan.core.build_plan import parse_build_plan
 from tan.commands.build.execute import execute_slices
 from tan.core import toolchain_provision as tp
 
+from tests import child_guard
+
 PYTHON = json.dumps(sys.executable)
 SEP = os.pathsep
 
@@ -187,7 +189,9 @@ def test_an_inherited_pythonpath_is_still_extended_not_replaced(tmp_path, monkey
 
     assert out[0].status == "succeeded", out[0].message
     seen = json.loads(out_file.read_text(encoding="utf-8"))
-    assert seen["PYTHONPATH"] == f"/inherited/scripts{SEP}/plan/scripts"
+    # `tests/child_guard.py` puts its own folder in front for every child process.
+    value = seen["PYTHONPATH"].removeprefix(f"{child_guard.FOLDER}{SEP}")
+    assert value == f"/inherited/scripts{SEP}/plan/scripts"
 
 
 # --------------------------------------------------------------------------

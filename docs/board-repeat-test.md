@@ -121,7 +121,6 @@ Linux:
 
 ```sh
 python3 python/scripts/board_repeat_test.py --core m55_he --confirm --write-flash \
-  --flash-arg=--atoc-unqueryable \
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
@@ -129,12 +128,14 @@ Windows (PowerShell):
 
 ```powershell
 py -3.12 python\scripts\board_repeat_test.py --core m55_he --confirm --write-flash `
-  --flash-arg=--atoc-unqueryable `
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
-tan 0.9.0-rc4 needs `--confirm` and `--atoc-unqueryable`. The second one accepts that the boot list
-is replaced.
+`--confirm` is only for the RAM stage. **The flash stage runs without `--confirm` and without
+`--atoc-unqueryable`,** and tan must not have a question in any of its runs. A run with a question
+stops with `flash.atoc-replacement-unacknowledged`, and the test does not pass. That happens when the
+board starts another program, such as Linux or a program for the other core. Use a board without one.
+To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unqueryable`.
 
 `tan flash` must also find alp-sdk. After `tan bootstrap` it does. If it reports
 `flash.sdk-root-not-found`, add `--ram-arg=--sdk-root=SDK --flash-arg=--sdk-root=SDK`.
@@ -271,3 +272,34 @@ programs and wait until no `tan` and no `JLinkExe` (`JLink.exe` on Windows) is l
 the file. If J-Link has not ended after more than an hour, treat the board as half written and flash
 it again by hand. If a connection or RAM run reports a J-Link that may still use the board, wait in
 the same way; there is no file then.
+
+## The board boot list test
+
+`python/scripts/board_boot_list_test.py` checks whether `tan flash` judges the board's boot list
+right ([tan-cli#1712](https://github.com/alplabai/tan-cli/issues/1712)). It is not part of the
+release test, needs tan installed from this checkout, and runs only for the Ensemble E8. `--help`
+lists all options and exit codes. Its two steps are the run, which writes, and `--compare`, which
+only reads. Only a good `--compare` of all five groups says "PASS". It needs a tan that asks by
+itself: each case first runs without `--atoc-unqueryable`, and tan must stop only when it has to.
+
+```sh
+python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a --project flash-b \
+  --area 0xSTART-0xEND --replace-programs --reference FILE --probe-serial NUMBER
+```
+
+* **B4 and B5** (an empty and a damaged list) write only to `--area`: at least three free 16 KiB
+  sectors. The script cannot see data that no boot list names, so choose an area that you know.
+  Without `--replace-programs` only these two groups run.
+* **B1, B2 and B3 replace the programs and the boot list on the board.** They need SETOOLS, two
+  different projects built for both cores and without a watchdog, and `--reference`, a copy of the
+  whole flash memory from `tan probe dump`. Shut Linux down before you start.
+* Each run ends with the way back: it writes the old content again, the boot list last. Exit code 4
+  means that this is done and the script has printed the `--compare` command. **After B1, B2 or B3,
+  first switch the board off, wait 10 seconds and switch it on again.** If the compare finds other
+  data, wait a minute and compare once more: a read can be wrong while a program starts again.
+* **When the script says that the old content is not back, leave the board switched on and do not
+  reset it.** With a damaged boot list J-Link may not reach it again. The script then writes nothing
+  more. The old content is in `before.bin` in the output folder.
+* The next run on this probe starts only after a good `--compare`. Use `--despite-open-run` only
+  when you have made sure yourself that the flash memory is right.
+* `summary.md` is for a public issue. Do not publish the rest: it holds the content of the board.

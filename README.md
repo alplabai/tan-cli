@@ -41,7 +41,7 @@ tan bootstrap --sdk-root ./alp-sdk   # one-time: west, Zephyr, toolchain
 tan init --name my-app               # scaffold a project
 cd my-app
 tan build                            # build every core
-tan run --flash --confirm            # flash the board (--confirm arms the write)
+tan run --flash                      # flash the board (some flash methods also need --confirm)
 tan monitor                          # open the serial console
 ```
 
@@ -56,8 +56,8 @@ in [docs/quickstart.md](docs/quickstart.md).
 | `tan init` | Scaffold a project from a template or an SDK example |
 | `tan validate` | Check `board.yaml` |
 | `tan build` | Build every core of the project |
-| `tan run --flash --confirm` | Build, then flash (or run a `native_sim` build) |
-| `tan flash --confirm` | Flash an existing build |
+| `tan run --flash` | Build, then flash (or run a `native_sim` build) |
+| `tan flash` | Flash an existing build; `--dry-run` only shows what it would write |
 | `tan monitor` | Serial console to the board |
 | `tan size` | Firmware size against the module memory budget |
 | `tan image` | Assemble a flashable image bundle |

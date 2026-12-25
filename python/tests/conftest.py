@@ -40,6 +40,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.child_guard import children_do_not_find_the_host_jlink  # noqa: F401 -- a fixture
+
 # Typer renders every `--help` through Rich, and BOTH of Rich's inputs are
 # ambient rather than code under test:
 #

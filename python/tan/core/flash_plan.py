@@ -42,6 +42,7 @@ from typing import Any, Callable
 
 from tan.core.dhcsr import PRE_WRITE_LINES
 from tan.core.flow_d_reset import RESET_TAIL
+from tan.core.jlink_probe import canon_serial
 from tan.core.pending import PENDING_PLACEHOLDER as PENDING_SENTINEL, is_pending_placeholder
 
 #: The system-manifest schema major this command consumes. A different value is
@@ -283,15 +284,19 @@ def check_co_slice_args(lead_id: str, lead_args: Any, co_id: str, co_args: Any) 
     """tan-cli#1509: refuse a co-slice whose `_LEAD_ONLY_KEYS` differ from the lead's."""
 
     def _get(fa: Any, key: str) -> Any:
+        if key == "confirm":  # tan-cli#1712: a missing key is no `false`
+            from tan.core.flow_d_confirm import writes
+
+            return writes(fa, False)
         value = fa.get(key) if hasattr(fa, "get") else None
-        return bool(value) if key in ("confirm", "atoc_unqueryable") else value
+        return bool(value) if key == "atoc_unqueryable" else value
 
     for key in _LEAD_ONLY_KEYS:
         if _get(lead_args, key) != _get(co_args, key):
+            lead, co = (repr(a[key]) if _fa_has_key(a, key) else "not set" for a in (lead_args, co_args))
             raise FlashPlanError(
                 f"{FLOW_D_METHOD}: slices '{lead_id}' and '{co_id}' are written in ONE "
-                f"ATOC, but flash_args.{key} differs between them "
-                f"({_get(lead_args, key)!r} vs {_get(co_args, key)!r}); only '{lead_id}''s "
+                f"ATOC, but flash_args.{key} differs between them ({lead} vs {co}); only '{lead_id}''s "
                 f"would be honoured. Set flash_args.{key} identically on both."
             )
 
@@ -307,10 +312,8 @@ def merge_flow_d_targets(targets: Sequence[FlashTarget]) -> tuple[FlashTarget, .
         if _signable_flow_d(t):
             try:
                 # One board = one device profile, one probe, one expected SW-DP ID.
-                key = tuple(
-                    fa_str_checked(t.flash_args, k, k == "expect_dpidr")
-                    for k in _BOARD_KEYS
-                )
+                key = tuple(fa_str_checked(t.flash_args, k, k == "expect_dpidr") for k in _BOARD_KEYS)
+                key = (key[0], canon_serial(key[1] or ""), *key[2:])  # `0009` and `9` are one probe
             except FlashPlanError:
                 continue
             groups.setdefault(key, []).append(t)
@@ -1790,8 +1793,8 @@ def atoc_replacement_refusal(method: str, entry_id: str) -> str:
 ATOC_REPLACEMENT_PREVIEW_NOTE = (
     "NOTE: a real write REPLACES the ENTIRE ATOC -- Flow D cannot enumerate what is "
     "resident, so any boot entry this ATOC does not name is silently delisted and the SES "
-    f"still reports \"[SES] ATOC ok\". Arming the write therefore also needs {ATOC_ACK_FLAG} "
-    f"(or flash_args.{ATOC_ACK_KEY}: true) alongside the confirm gate "
+    f"still reports \"[SES] ATOC ok\". A real write therefore needs {ATOC_ACK_FLAG} "
+    f"(or flash_args.{ATOC_ACK_KEY}: true) "
     "(alp-sdk#2025, tan-cli#1252)."
 )
 
@@ -2149,14 +2152,8 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
     return FlashPlan(
         argv=argv,
         ok_message=ok_message,
-        # `planning_only` -- and therefore the `planned` status + the
-        # `flash.confirm-required` warning -- for an UNCONFIRMED run, matching
-        # `yocto_wic`/`xspi_flashwriter`. This is a NEW backend, so nothing in
-        # the oracle is being diverged from, and it is the only backend in the
-        # registry that persistently programs on-die MRAM: a `tan flash` in a
-        # fresh customer's checkout must not silently reprogram an attached
-        # module. A backend targeting an external helper MCU's own flash
-        # rather than persistent on-die storage would not need this gate.
+        # `planning_only` means the `planned` status and `flash.confirm-required`.
+        # `flow_d_confirm.writes` decides it for a real run (tan-cli#1712).
         planning_only=inp.dry_run or not confirm,
         jlink_script="\n".join(lines) + "\n",
     )

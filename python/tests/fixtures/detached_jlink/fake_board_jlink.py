@@ -80,7 +80,7 @@ if "ShowEmuList" in script:
     sys.exit(0)
 kind = ("write" if "loadbin" in script else "read" if is_halt_check(script)
         else "compare" if is_board_read(script) else "identify" if "SWDReadDP" in script
-        else "reset" if "\nr0\n" in script else "boot")
+        else "reset" if "\nr0\n" in script else "boot" if "mem32" in script else "id")
 for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK"):
     if hasattr(signal, name):
         signal.signal(getattr(signal, name), stopped)
@@ -92,7 +92,7 @@ if kind == "write":
 looks_at_the_probe(kind)
 log("order", f"{RUN} {kind} start")
 log("sessions", f"{kind} {os.environ.get('JLINK_RUN_MAX_ATTEMPTS')}")
-while (folder / "hold").exists() and not (folder / "go").exists():  # before anything else
+while kind != "id" and (folder / "hold").exists() and not (folder / "go").exists():
     time.sleep(0.01)
 while kind == "compare" and (folder / "hold-compare").exists():
     time.sleep(0.01)
@@ -107,6 +107,8 @@ if kind in ("identify", "reset"):  # `tan probe identify` and `tan reset`
     time.sleep(float(os.environ.get("TAN_TEST_SESSION_S", "0")))
     text = text.replace("J-Link>SWDReadDP 0\n", "J-Link>SWDReadDP 0\nRead DP register 0 = 0x4C013477\n").replace(
         "V10.16\n", "V10.16\nS/N: 999000001\n", 1)
+else:  # each `connect` shows the chip ID (tan-cli#1712)
+    text = text.replace("J-Link>connect\n", "J-Link>connect\nFound SW-DP with ID 0x4C013477\n")
 if kind == "write":
     log("writes", "end")
     log("done", "")

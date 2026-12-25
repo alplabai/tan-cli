@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """`tan flash` reads the board's boot list (ATOC) before a Flow D write, decides whether the write
-would lose a program, and reports it in `entries[].bootList` (tan-cli#1696). It changes no result.
+would lose a program, and reports it in `entries[].bootList` (tan-cli#1696). `flash_boot_question`
+asks the user about it.
 
 The halt check of the write reads the sectors of the `atoc` row while the core is halted, so the
 normal case has no session of its own. These cost one more halted session each:
@@ -54,8 +55,6 @@ Sectors = dict[int, bytes]
 Image = tuple[str, int, bytes]
 _SPEED = re.compile(r"^speed (\d+)$", re.M)
 _MAP = "app-package-map.txt"
-#: For `flash.confirm-required` of a Flow D entry: scripts must not rely on the preview.
-LATER_NOTE = " A later version of tan writes without `--confirm`; use `--dry-run` for a preview."
 
 
 def _refuse_another_chip(outcome: Any, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
@@ -111,11 +110,16 @@ class BootList:
         self._guard: Any = None
         self._plan: FlashPlan | None = None
         self._folder = ""
+        self.new_names: tuple[str, ...] = ()  # the programs in the new list
         self._show(AtocTable(core.NOT_READ, core.NOT_READ_WHY), None)
 
     def _show(self, table: AtocTable, decision: AtocDecision | None) -> None:
-        self._table = table
+        self.table, self.decision = table, decision
         self._report["bootList"] = core.report(table, self._region, decision)
+
+    def note_answer(self, question: str, answer: str | None, source: str | None) -> None:
+        self._report["bootList"]["decision"].update(
+            question=question, answer=answer, answerFrom=source)
 
     def extra(self, folder: str, edges: Sequence[tuple[int, str]]) -> list[tuple[int, str]]:
         """`(address, file)` of the sectors of the list that the halt check does not read for the
@@ -157,7 +161,15 @@ class BootList:
 
     def used(self) -> list[Span] | None:
         """What the list uses, for the order of the write; `None` when tan does not know it."""
-        return used_spans(self._table)
+        return used_spans(self.table)
+
+    def differs(self, known: Mapping[int, bytes], edges: Mapping[int, bytes]) -> bool:
+        """After one more halt check: it read other bytes than `known`, what `compared` gave. A
+        sector that it did not read says nothing: the write session compares that one too."""
+        if self._region is None:
+            return False
+        now = self._from_the_check(self._region, edges)
+        return any(now.get(at, data) != data for at, data in known.items())
 
     def look(
         self, guard: Any, plan: FlashPlan, images: Sequence[Image], edges: Mapping[int, bytes],
@@ -181,7 +193,7 @@ class BootList:
         """`edges`: read again after the sessions of `look`. For these sectors the write session
         compares the chip with these bytes, so it does not notice that the list is no longer the one
         that was judged."""
-        if self._table.state != UNREADABLE and any(
+        if self.table.state != UNREADABLE and any(
                 self._judged.get(at, data) != data for at, data in edges.items()):
             why = "it changed after tan had read it"
             self._show(AtocTable(UNREADABLE, why), core.not_readable(why))
@@ -264,6 +276,7 @@ class BootList:
 
         package = next((data for name, _address, data in images if name == "atoc"), b"")
         new = parse_package(package, region)
+        self.new_names = tuple(e.name for e in new.entries)
         said = self._map()
         report = said or AtocReport(
             tuple((e.name, hex(e.object_address)) for e in new.entries), new.package_size)

@@ -6,9 +6,10 @@ The order of one write, each step in its own J-Link process:
 1. The probe lock, the backup store, and the older records of this probe; only then J-Link lists the
    probes (`open_guard`, and
    `flash_old_records` for everything about older records).
-2. Halt the core and read the partly covered sectors, and the boot list for `flash_boot_list`. Save
-   both as an `open` record. When the board has lost data that an older record has, the user
-   says whether it goes into the write.
+2. Halt the core and read the partly covered sectors, and the boot list for `flash_boot_list`. When
+   the write can cost a program, the user must say yes (`flash_boot_question`). When the board has
+   lost data that an older record has, the user says whether it goes into the write. Save both as
+   an `open` record.
 3. Check that they are still the same, then write whole sectors, first those at a place that
    nothing on the board uses (`flow_d_order`). If they are not the same, nothing was written:
    steps 2 and 3 run once more, unless data became 0xFF in between.
@@ -37,6 +38,7 @@ from tan.commands import flash_detached, flash_stopped, jlink_lease, jlink_notes
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
+from tan.commands.flash_boot_question import delisted
 from tan.commands.flash_halted_read import MISMATCH, read_board, session_facts
 from tan.commands.flash_old_records import (
     DAMAGED, MISSING, PROBE_BUSY, STILL_RUNNING, OldRecords, Refused, is_wrapper,
@@ -184,6 +186,7 @@ class SectorGuard:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
         self.old: Any = None  # `OldRecords`, from `take_probe`
         self.boot_list: Any = None  # `BootList`, set for Flow D
+        self.question: Any = None  # `BootQuestion`, the same
         self.record: backup.Record | None = None
         self.planned: list[tuple[SectorImage, dict[str, Any]]] = []
         #: As `planned`, but with only what the board had beside the images.
@@ -248,7 +251,7 @@ class SectorGuard:
         folder = self.scratch()
         edges = edge_sectors([r for r, _ in images])
         old_files = [(base, _file(folder, "old", base)) for base in edges]
-        old, before = self._read_old(
+        old, before = self.read_old(
             plan, first, old_files, self.boot_list.extra(folder, old_files)), self.found
         self.found = [build_sector_image(region, data, old) for region, data in images]
         if first is not None:
@@ -258,9 +261,10 @@ class SectorGuard:
                 second=first is not None) and old_files:
             # That took time. The old data is read again, so that a program has no more time to
             # change it before the write than without the boot list.
-            old = self._read_old(plan, None, old_files, known=old)
+            old = self.read_old(plan, None, old_files, known=old)
             self.boot_list.compare(old)
-            self.found = [build_sector_image(region, data, old) for region, data in images]
+        old = self.question.settle(plan, old, old_files, folder)
+        self.found = [build_sector_image(region, data, old) for region, data in images]
         filled = self.old.fill(old, [r for r, _ in images])
         self.planned = [
             (build_sector_image(r, data, filled), w) for (r, data), w in zip(images, writes)]
@@ -282,7 +286,7 @@ class SectorGuard:
         self._save(images, filled)
         return padded, inline
 
-    def _read_old(
+    def read_old(
         self, plan: FlashPlan, first: Attempt | None, files: list[tuple[int, str]],
         extra: Sequence[tuple[int, str]] = (), known: dict[int, bytes] | None = None,
     ) -> dict[int, bytes]:
@@ -757,6 +761,7 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
     out += [
         Issue("flash.backup-closed", "warning", f"{entry.id}: {text}")
         for text in old_records.closed_warnings(jlink)]
+    out += delisted(entry)
     changed = next((
         found["beside"]["changed"]
         for found in (jlink.get("freshReadback") or {}, jlink.get("failedWrite") or {})

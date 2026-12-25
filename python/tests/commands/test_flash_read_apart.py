@@ -13,7 +13,7 @@ import pytest
 
 from tests.commands.detached_jlink import WAIT_S, posix, until
 from tests.commands.test_flash_detached import (  # noqa: F401 -- `write` is a fixture
-    Flash, _codes, _ends, write,
+    COUNT, Flash, _codes, _ends, write,
 )
 from tests.commands.test_jlink_detached import _terminal
 
@@ -88,7 +88,7 @@ def test_the_first_ctrl_c_waits(after_a_bad_write):
         compare.goes_on()
         _ends(run, 1)
     assert run.lines("signals") == [] and compare.folders == [] and compare.notes == []
-    assert run.kinds() == ["read", "write", "compare"]
+    assert run.kinds() == ["id", "read", "write", "compare"]
     run.next_is_good()
 
 
@@ -131,6 +131,28 @@ def test_a_killed_tan(after_a_bad_write):
     os.killpg(run.tan.pid, signal.SIGKILL)
     run.tan.wait(WAIT_S)
     compare.goes_on_after_tan()
+
+
+@posix
+def test_a_read_back_that_crashes_behind_a_wrapper_runs_once_more(after_a_bad_write):
+    """The wrapper does not count its starts, so only its exit code shows that J-Link has crashed. For a
+    write that would be no proof of the end; for a read it is."""
+    compare, run = after_a_bad_write, after_a_bad_write.run
+    compare.goes_on()
+    jlink, crashed = run.folder / "JLinkExe", run.folder / "crashed"
+    fake = jlink.read_text(encoding="utf-8").replace(COUNT, "")
+    jlink.write_text(fake.replace("#!/bin/sh\n", (
+        '#!/bin/sh\nfor script in "$@"; do :; done\n'
+        f'if grep -q now- "$script" && [ ! -e "{crashed}" ]; then\n'
+        f'  touch "{crashed}"; exit 139\nfi\n')), encoding="utf-8")
+    run.start("json")
+    _ends(run, 1)
+    entry = json.loads(run.said().splitlines()[-1])["data"]["entries"][0]
+    assert crashed.exists() and run.kinds() == ["id", "read", "write", "compare"]
+    (again,) = entry["jlink"]["sessionRetries"]
+    assert (again["session"], again["exitStatus"]) == ("read-back", "139")
+    assert "holds all the new data" in entry["message"]
+    assert compare.folders == [] and run.lines("signals") == []
 
 
 def test_at_the_time_limit_only_tan_stops_waiting(after_a_bad_write):

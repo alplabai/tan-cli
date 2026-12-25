@@ -6,7 +6,7 @@ import dataclasses
 
 import pytest
 
-from tan.commands import flash_package_names, flash_raw
+from tan.commands import flash_package_names, flash_raw, flash_sector_guard
 from tests.commands.test_flash_sector_guard import JLink, _codes, _flash, _message
 from tests.core.atoc_bytes import ALP_HE, ALP_HP, DEVICE, HP, REGION, package
 
@@ -30,6 +30,7 @@ def _run(tmp_path, monkeypatch, *more, atoc=PACKAGE, dry_run=True, app=b"\xa5" *
 
 @pytest.mark.parametrize("dry_run", [True, False])  # the preview, and the refusal
 def test_the_names_come_from_the_supplied_package(tmp_path, monkeypatch, dry_run):
+    monkeypatch.setattr(flash_sector_guard, "E8_SILICON", "another chip")  # refuses before a read
     out = _run(tmp_path, monkeypatch, dry_run=dry_run)
     assert (out[0] == 0) == dry_run
     assert "This ATOC names: DEVICE, ALP-HE." in _message(out)

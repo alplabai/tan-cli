@@ -86,15 +86,18 @@ def replacement_detail(
     device_config: bool,
     left_out: Sequence[str] = (),
     supplied: bool = False,
+    read_first: bool = False,
 ) -> str:
     """The sentence appended to the whole-ATOC refusal and preview note.
     `left_out` (tan-cli#1509) names the manifest's other `alif_mram_jlink` slices
     this run does not flash: they are in the manifest, so tan KNOWS they are
     delisted whatever `resident_atoc_entries` says.
     `supplied` (tan-cli#1712): the manifest supplies the package, so its names are its own and
-    can differ from the slice ids; `writes` is `None` when tan could not read them."""
+    can differ from the slice ids; `writes` is `None` when tan could not read them.
+    `read_first`: the real run reads the list of the board, so an unknown one is no news here."""
+    unknown = [] if read_first and resident is None else [_resident_detail(writes or (), resident)]
     if supplied:
-        return " ".join(_supplied_detail(writes, resident, left_out))
+        return " ".join(_supplied_detail(writes, resident, left_out, unknown))
     writes = writes or ()
     parts = [f"This ATOC names: {', '.join(writes)}."]
     if left_out:
@@ -107,8 +110,7 @@ def replacement_detail(
             "It carries NO DEVICE entry (--no-device-config), so the resident DEVICE "
             "entry -- firewall regions, HFXO trims, SE_BOOT_INFO -- is deleted."
         )
-    parts.append(_resident_detail(writes, resident))
-    return " ".join(parts)
+    return " ".join([*parts, *unknown])
 
 
 def _resident_detail(writes: Sequence[str], resident: Sequence[str] | None) -> str:
@@ -125,6 +127,7 @@ def _resident_detail(writes: Sequence[str], resident: Sequence[str] | None) -> s
 
 def _supplied_detail(
     writes: Sequence[str] | None, resident: Sequence[str] | None, left_out: Sequence[str],
+    unknown: Sequence[str],
 ) -> list[str]:
     other = [
         f"The manifest's other alif_mram_jlink slice(s) ({', '.join(left_out)}) are not flashed in "
@@ -138,6 +141,4 @@ def _supplied_detail(
     device = [] if DEVICE_ENTRY in writes else [
         "It carries NO DEVICE entry, so the resident DEVICE entry -- firewall regions, HFXO "
         "trims, SE_BOOT_INFO -- is deleted."]
-    return [
-        f"This ATOC names: {', '.join(writes)}.", *other, *device,
-        _resident_detail(writes, resident)]
+    return [f"This ATOC names: {', '.join(writes)}.", *other, *device, *unknown]

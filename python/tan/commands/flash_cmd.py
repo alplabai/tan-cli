@@ -120,7 +120,6 @@ from tan.core.dp_id import _dp_id_matches
 from tan.core.jlink_output import no_id_from, seen_chip
 from tan.core.raw_write import option_as_value
 from tan.core.flash_plan import (
-    ATOC_REPLACEMENT_PREVIEW_NOTE,
     DPIDR_GUARD_COVERAGE,
     FAIL,
     FLASH_POLICY_RECOVERY_ONLY,
@@ -140,7 +139,6 @@ from tan.core.flash_plan import (
     COMPARED,
     CONFIRM_REMEDY,
     RAW_CONFIRM_REMEDY,
-    atoc_replacement_acknowledged,
     atoc_replacement_refusal,
     backend_for,
     confirm_gate_note,
@@ -231,7 +229,7 @@ from tan.core.flow_d_messages import (
     RESET_NOT_SEEN, STOP_CHECK, STOP_JLINK, boot_check_unfinished, no_reset_note,
     previous_program_runs, write_differs, wrong_chip,
 )
-from tan.core import flow_d_power_advice as power_advice, flow_d_running as running
+from tan.core import flow_d_confirm, flow_d_power_advice as power_advice, flow_d_running as running
 from tan.core.flow_d_uptime import (
     load_elf,
     uptime_script_lines,
@@ -2185,9 +2183,7 @@ class _Context:
     helper_filter: str | None = None
     #: `--atoc-unqueryable` (tan-cli#1252) -- the CLI half of the whole-ATOC
     #: acknowledgement, OR-ed with `flash_args.atoc_unqueryable` at the one
-    #: Flow D site that decides. Default `False`, so every existing invocation
-    #: behaves as before EXCEPT a confirmed Flow D write, which now refuses
-    #: until one of the two spellings acknowledges it. Deliberately has no
+    #: Flow D site that decides (`flash_boot_question`). Deliberately has no
     #: environment-variable half, unlike `force_confirm`/`require_dpidr` --
     #: see `flash_plan.atoc_replacement_acknowledged` for why.
     atoc_unqueryable: bool = False
@@ -2236,8 +2232,8 @@ class _Context:
     #: Read-only J-Link enumeration, injectable so tests never touch real USB.
     #: `None` resolves to the module's `enumerate_jlinks` at call time.
     enumerate_probes: Callable[[], Any] | None = None
-    #: tan-cli#1509: manifest `alif_mram_jlink` slices a lone ATOC write leaves out.
-    left_out_slices: tuple[str, ...] = ()
+    left_out_slices: tuple[str, ...] = ()  #: Flow D slices a lone ATOC write leaves out (#1509)
+    split_lists: dict[str, str] = field(default_factory=dict)  #: `flow_d_confirm.split_lists`
     #: tan-cli#1712: `(entry, why)` for each entry that stops the run (`flash_write_guard`).
     stopped_by: list[tuple[str, str]] = field(default_factory=list)
     #: The entries in whose write the user pressed Ctrl-C: no further entry starts.
@@ -2828,7 +2824,7 @@ def _untrusted_setools_refusal(flash_args: Any, ctx: _Context) -> str | None:
             or fa_str_checked(flash_args, "atoc_address", True) is not None
         ):
             return None  # nothing to sign
-        confirm = ctx.force_confirm or bool(fa_bool_checked(flash_args, "confirm"))
+        confirm = flow_d_confirm.writes(flash_args, ctx.force_confirm)
     except FlashPlanError:
         return None  # a malformed value is reported by the shape checks
     if ctx.dry_run or not confirm:
@@ -3239,10 +3235,9 @@ def _flash_entry_body(
                 entry(method, "failed", 1, unlinked, issue_code=CODE_NOT_MRAM_LINKED),
                 lines,
             )
-        # tan-cli#1312: probe selection is the FIRST decision about a Flow D
-        # entry -- ahead of the SETOOLS sign, the preflight and the write, and
-        # it applies under `--dry-run` too (a preview that would refuse is not
-        # reported ok). Enumeration is read-only.
+        # tan-cli#1312: probe selection is the FIRST decision about a Flow D entry -- ahead of
+        # the SETOOLS sign, the preflight and the write, and it applies under `--dry-run` too
+        # (a preview that would refuse is not reported ok). Enumeration is read-only.
         flash_args, selection, snapshot = _flow_d_probe_selection(flash_args, ctx)
         probe_echo = _probe_echo(selection, ctx)
         if probe_echo is not None and selection is not None:
@@ -3297,22 +3292,20 @@ def _flash_entry_body(
         # (or SETOOLS-less) run outright. Validating first means that early
         # return can only ever fire for an entry that has already passed
         # everything checkable without `atoc`/`atoc_address`.
-        from tan.commands import flash_boot_list
+        from tan.commands import flash_boot_list, flash_boot_question as boot_question
 
         try:
+            flow_d_confirm.refuse_split(ctx.split_lists, entry_id)
             flash_args = _resolve_flow_d_atoc_address(flash_args, ctx.build_root, ctx.sdk_root)
             flash_args = _resolve_flow_d_atoc_path(flash_args, ctx.build_root, ctx.sdk_root)
             shape = validate_flow_d_shape(flash_args, artefact_path, _is_file)
             extras.extend(_co_slice_shapes(target, ctx))
             validate_flow_d_preflight_args(flash_args)
+            boot_question.check_known_id(ctx, flash_args)
             boot_list = flash_boot_list.BootList(ctx, flash_args, report)  # tan-cli#1696
             resident_entries(flash_args)  # tan-cli#1322: a malformed list refuses now
-            # tan-cli#487, defect 5: the SAME confirm gate `plan_alif_mram_
-            # jlink` itself applies to the real MRAM write must ALSO cover
-            # the SETOOLS auto-sign below -- see `_resolve_flow_d_atoc_via_
-            # setools`'s own docstring for why an unconfirmed real run must
-            # not sign for real just because it is not ALSO `--dry-run`.
-            confirm = ctx.force_confirm or bool(fa_bool_checked(flash_args, "confirm"))
+            # tan-cli#487, #1712: one decision for the MRAM write and the SETOOLS auto-sign below.
+            confirm = flow_d_confirm.writes(flash_args, ctx.force_confirm)
             # tan-cli#512: the read-only DPIDR preflight must run BEFORE the
             # SETOOLS auto-sign, not after -- `_resolve_flow_d_atoc_via_
             # setools` is itself a real write into the customer's SETOOLS
@@ -3364,32 +3357,16 @@ def _flash_entry_body(
                         lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                         lines.append(f"  FAIL: {refusal}")
                         return 1, entry(method, "failed", 1, refusal), lines
-                # tan-cli#1252 (porting alp-sdk#2025). A Flow D `loadbin` of
-                # the ATOC REPLACES the whole table, and Flow D has no
-                # SE-UART channel to enumerate what is resident first -- so
-                # every resident boot entry this ATOC does not name is
-                # delisted, and the SES's own "[SES] ATOC ok" says nothing
-                # about it. Upstream made the three bench scripts refuse
-                # (exit 8) without `--atoc-unqueryable` for exactly this;
-                # tan's equivalent lives HERE, with the same placement
-                # argument tan-cli#512 made for the preflight above: the
-                # SETOOLS auto-sign a few lines down is itself a real write
-                # into the customer's SETOOLS install, so a refusal that
-                # fires after it is a refusal that did not prevent the
-                # mutation. It is also why this cannot live in
-                # `plan_alif_mram_jlink`, which only runs after that sign.
-                #
-                # ORDER: after the `ALP_FLASH_REQUIRE_DPIDR` gate above, so a
-                # run with neither answered reports the WRONG-BOARD refusal
-                # first -- writing the right table to the wrong board is the
-                # worse of the two, and delisting is moot if the probe is on
-                # someone else's silicon. Both fire before anything spawns.
-                #
-                # Reached only under `not ctx.dry_run and confirm`, the
-                # enclosing condition: a preview stays a preview and instead
-                # carries `ATOC_REPLACEMENT_PREVIEW_NOTE`, so the operator
-                # reads what arming means before they arm it.
-                if not atoc_replacement_acknowledged(flash_args, ctx.atoc_unqueryable):
+                # tan-cli#1252 (porting alp-sdk#2025): the write replaces the
+                # whole boot list, so other programs can stop starting.
+                # tan-cli#1712: on a measured chip tan reads that list and asks
+                # later, right before the write (`flash_boot_question`). On any
+                # other chip the flag stays a condition, and this refusal comes
+                # after the `ALP_FLASH_REQUIRE_DPIDR` gate above (a wrong board
+                # is the worse of the two) and before the SETOOLS sign below,
+                # which writes into the customer's install. A preview carries
+                # `boot_question.preview_note` instead.
+                if boot_question.needs_flag(ctx, flash_args):
                     refusal = (
                         f"{atoc_replacement_refusal(method, entry_id)} "
                         + package_names.detail(ctx, flash_args, report, entry_id, co_ids)
@@ -3407,12 +3384,18 @@ def _flash_entry_body(
                     core_id=entry_id,
                     sku=ctx.sku,
                     dry_run=ctx.dry_run,
-                    force_confirm=ctx.force_confirm,
+                    force_confirm=confirm,
                 )
                 sector_guard.show_limits()
-                refusal = write_guard.check_id(
-                    preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report,
-                    FLOW_D_WORDING, head=f"{method}[{entry_id}]: ")
+
+                def check_chip(head: str = "") -> str | None:
+                    return write_guard.check_id(
+                        preflight_inputs, ctx, probe_guard, jlink_exe, preflight_facts, report,
+                        FLOW_D_WORDING, head=head)
+
+                sector_guard.question = boot_question.BootQuestion(
+                    sector_guard, flash_args, check_chip)
+                refusal = check_chip(f"{method}[{entry_id}]: ")
                 if refusal is not None:
                     lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                     lines.append(f"  FAIL: {refusal}")
@@ -3433,8 +3416,8 @@ def _flash_entry_body(
                 stack=scratch_stack, report=report, extras=extras,
             )
             if report.get("setools", {}).get("signSkipped"):
-                later = "" if ctx.dry_run else flash_boot_list.LATER_NOTE
-                note = f"{setools_note}. {ATOC_REPLACEMENT_PREVIEW_NOTE}{probe_note}{later}"
+                later = "" if ctx.dry_run else f" NOT written: {flow_d_confirm.why_not(flash_args)}"
+                note = f"{setools_note}. {boot_question.preview_note(ctx)}{probe_note}{later}"
                 lines.append(_entry_head(kind, entry_id, method, target.flash_method))
                 lines.append(f"  {note}")
                 return (
@@ -3478,7 +3461,7 @@ def _flash_entry_body(
         core_id=entry_id,
         sku=ctx.sku,
         dry_run=ctx.dry_run,
-        force_confirm=ctx.force_confirm,
+        force_confirm=confirm if method == FLOW_D_METHOD else ctx.force_confirm,
         extra_apps=tuple((i, sh.artefact, sh.app_address) for i, sh in extras),
     )
     try:
@@ -3517,9 +3500,9 @@ def _flash_entry_body(
         atoc_note = ""
         if method == FLOW_D_METHOD:
             atoc_note = (
-                f" {ATOC_REPLACEMENT_PREVIEW_NOTE} "
-                + package_names.detail(ctx, flash_args, report, entry_id, co_ids)
-            )
+                f" {boot_question.preview_note(ctx)} " + package_names.detail(
+                    ctx, flash_args, report, entry_id, co_ids,
+                    read_first=boot_question.has_question(ctx)))
         signed = f"{setools_note}; " if setools_note else ""
         if ctx.dry_run:
             # The user explicitly asked for a preview -- nothing was ever going
@@ -3532,11 +3515,9 @@ def _flash_entry_body(
         # distinct status, and `flash` turns it into a warning Issue. Collapsing
         # it back into "ok" is I-30's exact regression: a JSON consumer then
         # cannot tell "nothing was written" from "programmed the device".
-        msg = (
-            f"{signed}would run {shown} -- NOT written: "
-            f"{confirm_gate_note('flash_args.confirm is false')}{atoc_note}"
-            f"{flash_boot_list.LATER_NOTE if method == FLOW_D_METHOD else ''}"
-        )
+        why = (flow_d_confirm.why_not(flash_args) if method == FLOW_D_METHOD
+               else confirm_gate_note("flash_args.confirm is false"))
+        msg = f"{signed}would run {shown} -- NOT written: {why}{atoc_note}"
         lines.append(f"  {msg}")
         return 0, entry(method, "planned", 0, msg), lines
 
@@ -3628,13 +3609,17 @@ def _flash_entry_body(
             lines.append(f"  FAIL: {msg}")
             return 1, entry(
                 method, "failed", 1, msg, issue_code=err.code,
+                atoc_unacknowledged=err.code == boot_question.UNACKNOWLEDGED,
                 probe_refusal=probe_guard.tripped_code if tripped else None), lines
         exec_plan, outcome, inline = attempt.plan, attempt.outcome, attempt.inline
     else:
         flash_stopped.cannot_tell()
         outcome = _execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, probe_guard,
                            jlink_exe=jlink_exe)
-    write_ended = _now()  # tan-cli#1539: the clock the uptime witness is bounded by
+    # tan-cli#1539: the clock the uptime witness is bounded by. tan may have waited since that end.
+    write_ended = getattr(outcome, "ended_at", None)
+    if write_ended is None:
+        write_ended = _now()
     reset_unconfirmed = False
     readback_failure: tuple[str, str] | None = None
     if method == FLOW_D_METHOD:
@@ -4572,7 +4557,11 @@ def _run(
     plan = plan_flash_targets(manifest, core, helper)
     # tan-cli#1509: several signable alif_mram_jlink slices share ONE ATOC, else the
     # last write delists the others. Not for --raw/--ram, which never sign.
-    targets = plan.targets if (raw or ram) else merge_flow_d_targets(plan.targets)
+    from tan.commands.flash_boot_question import known_ids
+
+    targets = plan.targets if (raw or ram) else merge_flow_d_targets(
+        known_ids(plan.targets, manifest, sdk_root_abs))
+    one_probe = probe_serial is not None or probe_usb_path is not None
     left_out = () if (raw or ram) else left_out_flow_d(manifest, targets)
 
     # tan-cli#289/#59/#61: resolved ONCE for the whole run, keyed on the SAME
@@ -4677,7 +4666,7 @@ def _run(
         ram_wait=ram_wait, ram_result_gate=ram_result_gate, ram_watch=ram_watch,
         raw=raw,
         assume_he=assume_he,
-        left_out_slices=left_out,
+        left_out_slices=left_out, split_lists=flow_d_confirm.split_lists(targets, one_probe),
         old_data=(old_data or options.OldDataAnswer()).of_run(targets),
         **({"enumerate_probes": enumerate_probes} if enumerate_probes is not None else {}),
     )
@@ -5121,28 +5110,20 @@ def _run(
         text_lines.append(message)
         issues.append(Issue("flash.nothing-flashed", "error", message))
 
-    # tan-cli#719: the confirm gate's own silent-success hole. Every OTHER
-    # "nothing was written" shape above already bumps `failed`; a run whose
-    # slices all came back `planned` because the gate was not armed did not,
-    # so `tan flash && echo flashed` printed `flashed` over an untouched
-    # device. `--dry-run` is excluded: that IS an explicit preview request and
-    # keeps exiting 0. `flash.confirm-required` is already appended per entry
-    # above; this is the run-level verdict those warnings could not reach,
-    # because a caller checking `$?` or `ok` never sees `issues[]`.
-    #
-    # NOT keyed on `flashed_anything`: that flag is set for every entry that
-    # reached a backend, INCLUDING a `planned` one (see its `continue` above --
-    # only a silent skip leaves it False), so a condition using it could never
-    # fire here. Keyed on the absence of any `ok` entry instead: at least one
-    # target was planned and none was written. A MIXED run -- one slice written,
-    # one planned -- keeps today's exit code and its per-entry
-    # `flash.confirm-required` warning; the hole this closes is the run that
-    # wrote nothing at all.
-    unconfirmed = [e for e in entries if e.get("status") == "planned"]
-    wrote_something = any(e.get("status") == "ok" for e in entries)
+    # tan-cli#719: a run with an entry that was only `planned` fails, so `tan flash &&
+    # echo flashed` says nothing false. `--dry-run` asked for a preview and exits 0.
+    # `flash.nothing-flashed` only when no entry is `ok` and none failed: a failed write can
+    # have reached the board. A run can write one entry and only plan another (tan-cli#1712).
+    states = {e.get("status") for e in entries}
+    unconfirmed = [] if dry_run else [e for e in entries if e.get("status") == "planned"]
     real_failures = failed
-    if unconfirmed and not wrote_something and not dry_run:
-        failed += len(unconfirmed)
+    failed += len(unconfirmed)
+    if unconfirmed and states & {"ok", "failed"}:
+        message = flow_d_confirm.not_all_written(entries, targets, one_probe)
+        issues[:] = [replace(i, message=f"{i.message} In this run {message}")
+                     if i.code == "flash.confirm-required" else i for i in issues]
+        text_lines.append(f"flash: {message}")
+    elif unconfirmed:
         message = (
             f"flash: {len(unconfirmed)} target(s) were planned but not written -- "
             f"the confirm gate is not armed; nothing reached the device. "
@@ -5152,7 +5133,8 @@ def _run(
         issues.append(Issue("flash.nothing-flashed", "error", message))
 
     if failed and not real_failures:  # tan-cli#1712: a run that only planned did not fail
-        text_lines.append("flash: nothing was written, because the run was not confirmed.")
+        if "ok" not in states:
+            text_lines.append("flash: nothing was written, because the run was not confirmed.")
     else:
         text_lines.append(f"flash: {real_failures} failure(s).")
 
@@ -5249,8 +5231,7 @@ def flash(
     confirm: bool = typer.Option(
         False,
         "--confirm",
-        # tan-cli#796: this gate covers only yocto_wic, xspi_flashwriter, and
-        # Flow D MRAM (alif_mram_jlink) -- zephyr_west_flash and
+        # tan-cli#796: this gate does not cover every backend -- zephyr_west_flash and
         # baremetal_cmake_flash write the attached device UNCONDITIONALLY,
         # with or without --confirm. An earlier, unqualified "every slice is
         # previewed" claim here read as covering every backend; --dry-run is
@@ -5258,20 +5239,15 @@ def flash(
         # the fifth backend this help text used to name (swd_probe, also
         # unconditional).
         #
-        # tan-cli#1252 applies the SAME #796 rule to a new gap: this is the
-        # one help entry a Flow D operator reads before arming a write, so
-        # leaving it as the whole story would again describe a gate that no
-        # longer arms what it claims -- on alif_mram_jlink a confirmed write
-        # now ALSO needs --atoc-unqueryable and refuses without it. Worded so
-        # neither flag reads as sufficient on its own.
-        help="Arm the confirm gate on the backends that have one -- yocto_wic, "
-        "xspi_flashwriter, and Flow D MRAM (alif_mram_jlink). Without it (and "
-        "without ALP_FLASH_FORCE=1 or flash_args.confirm: true) those three preview "
-        "only and the run exits non-zero (tan-cli#719). On alif_mram_jlink it arms "
-        "the write but does NOT acknowledge that the write replaces the entire ATOC: "
-        "a confirmed Flow D write also needs --atoc-unqueryable (or "
-        "flash_args.atoc_unqueryable: true) and is refused without it, reporting "
-        "flash.atoc-replacement-unacknowledged (tan-cli#1252). zephyr_west_flash and "
+        # tan-cli#1252: the one help entry a Flow D operator reads before
+        # arming a write, so it also names the question that follows.
+        help="Needed to write with yocto_wic, xspi_flashwriter and linux_mtd, and for --raw and "
+        "--ram. Without it (and without ALP_FLASH_FORCE=1 or flash_args.confirm: true, which "
+        "--raw does not accept) those only preview "
+        "and the run exits non-zero (tan-cli#719). Flow D MRAM (alif_mram_jlink) writes "
+        "without it (tan-cli#1712), except when the project has flash_args.confirm: false, or tan has "
+        "no chip ID to check (no flash_args.expect_dpidr, and no Ensemble E8). It does NOT acknowledge that other "
+        "programs may no longer start: see --atoc-unqueryable. zephyr_west_flash and "
         "baremetal_cmake_flash have no confirm gate and write the attached device "
         "regardless of this flag. Use --dry-run for a preview that works on every "
         "backend.",
@@ -5284,14 +5260,15 @@ def flash(
         # this says "yes, I accept that the entire ATOC is replaced". There is
         # deliberately no environment variable for it -- see
         # `flash_plan.atoc_replacement_acknowledged`.
-        help="Acknowledge that a Flow D MRAM write (alif_mram_jlink) REPLACES the "
-        "entire ATOC. Flow D has no SE-UART channel to enumerate what is resident, "
-        "so any boot entry the new ATOC does not name is silently delisted -- and the "
-        "SES still reports \"[SES] ATOC ok\". Without this (or "
-        "flash_args.atoc_unqueryable: true) a confirmed Flow D write refuses; a "
-        "preview still previews. Separate from --confirm, which only arms the write "
-        "itself, and it has no effect on any other backend. Not the same as "
-        "--replace-atoc, and never accepted in its place.",
+        help="Say yes in advance to losing programs from the board's boot list: a Flow D "
+        "MRAM write (alif_mram_jlink) replaces the entire ATOC. tan reads the list first in "
+        "any case. When a program would no longer start, or tan cannot tell, "
+        "tan asks at a terminal and stops without one (flash.atoc-replacement-unacknowledged); "
+        "with this flag (or flash_args.atoc_unqueryable: true) it goes on and names the "
+        "programs. On a chip other than the Ensemble E8, tan always needs it for such a "
+        "write. Separate from --confirm, which never answers this question, and it has no "
+        "effect on any other backend. Not the same as --replace-atoc, and never accepted in "
+        "its place.",
     ),
     replace_atoc: bool = typer.Option(
         False,

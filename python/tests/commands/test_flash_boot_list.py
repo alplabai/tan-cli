@@ -130,7 +130,8 @@ def test_a_good_list_costs_no_session_and_says_nothing(tmp_path, monkeypatch):
     assert _decision(out) == {
         "verdict": "nothing-lost", "because": None, "lost": [], "overwritten": [], "replaced": [],
         "notJudged": [], "unnamed": [],
-        "sentence": "Every program the board starts now is also in the new boot list."}
+        "sentence": "Every program the board starts now is also in the new boot list.",
+        "question": None, "answer": None, "answerFrom": None}
     assert not any("boot list" in line or "another program" in line for line in out[3])
 
 
@@ -178,7 +179,8 @@ def test_the_write_only_has_one_more_check(tmp_path, monkeypatch, now):
         seen.append((
             [re.sub(r"\S*tan-sectors-\w+[\\/]", "", s) for s in fake.scripts[first:]],
             fake.board.sectors, out[0], out[1]["entries"][0]["status"],
-            [c for c in _codes(out) if c not in ("flash.session-retried", "flash.backup-open")]))
+            [c for c in _codes(out) if c not in (
+                "flash.session-retried", "flash.backup-open", "flash.programs-delisted")]))
     line = "verifybin atoc-80038000.bin 0x80038000\n"
     assert [s.count(line) for s in seen[0][0]] == [1, 0, 0]
     assert ([s.replace(line, "") for s in seen[0][0]], *seen[0][1:]) == seen[1]
@@ -188,17 +190,16 @@ def test_the_write_only_has_one_more_check(tmp_path, monkeypatch, now):
 def test_a_dry_run_and_an_unconfirmed_run_start_nothing(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*NOW))
     out = _run(tmp_path, monkeypatch, THEN, dry_run=True)
-    assert out[0] == 0 and fake.scripts == [] and "A later version" not in _message(out)
+    assert out[0] == 0 and fake.scripts == []
     block = _block(out)
     assert (block["state"], block["decision"], block["entries"]) == ("not-read", None, [])
     assert block["reason"] == core.NOT_READ_WHY and block["region"]["address"] == "0x80038000"
     size = len(package(*THEN)[0])
     out = _run(tmp_path, monkeypatch, THEN, flash_args=(
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80020000", atoc: pkg.bin, '
-        f'atoc_address: "0x{REGION.end - size:x}"}}'))
+        f'atoc_address: "0x{REGION.end - size:x}", confirm: false}}'))
     assert out[0] == 1 and fake.scripts == [] and _block(out)["state"] == "not-read"
-    assert _issue(out, "flash.confirm-required").message.endswith(
-        " A later version of tan writes without `--confirm`; use `--dry-run` for a preview.")
+    assert "flash_args.confirm is false" in _issue(out, "flash.confirm-required").message
 
 
 # ── something is lost ───────────────────────────────────────────────────────
@@ -207,11 +208,12 @@ def test_a_dry_run_and_an_unconfirmed_run_start_nothing(tmp_path, monkeypatch):
 def test_a_lost_program_is_named_and_the_flash_goes_on(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*NOW))
     out = _run(tmp_path, monkeypatch, (DEVICE, NEW_HP))
-    assert out[0] == 0 and _kinds(fake) == FULL and _codes(out) == []
+    assert out[0] == 0 and _kinds(fake) == FULL and _codes(out) == ["flash.programs-delisted"]
     decision = _decision(out)
     assert (decision["verdict"], decision["because"], decision["lost"]) == ("ask", "lost", ["m55_he"])
-    assert [line for line in out[3] if "boot list" in line] == [
-        "m55_hp: The new boot list does not start these programs as before: m55_he."]
+    said = "m55_hp: Since this flash the board no longer starts m55_he."
+    assert _issue(out, "flash.programs-delisted").message == said
+    assert [line for line in out[3] if "m55_he" in line] == [said]
 
 
 def test_an_overwritten_program_is_named(tmp_path, monkeypatch):
@@ -220,8 +222,8 @@ def test_an_overwritten_program_is_named(tmp_path, monkeypatch):
     out = _run(tmp_path, monkeypatch, (DEVICE, NEW_HP))
     assert out[0] == 0 and _kinds(fake) == FULL
     assert _decision(out)["overwritten"] == ["A32_DTB"]
-    assert any("covers the stored program of A32_DTB, which must then be flashed again." in line
-               for line in out[3])
+    assert "it must be flashed again, because this flash overwrote it." in _issue(
+        out, "flash.programs-delisted").message
 
 
 def test_a_program_that_stays_in_the_list_but_is_overwritten_is_named():
@@ -244,8 +246,8 @@ def test_without_the_map_of_a_supplied_package_nothing_is_proven(tmp_path, monke
     decision = _decision(out)
     assert (decision["verdict"], decision["because"]) == ("ask", "not-judged")
     assert "flash_args.atoc_map" in decision["sentence"]
-    assert any("tan cannot tell if another program" in line and "bootList.decision" in line
-               for line in out[3])
+    assert any("tan cannot tell whether every program of the board still starts" in line
+               and "flash_args.atoc_map" in line for line in out[3])
 
 
 def test_the_map_is_the_last_block_of_the_file_that_the_manifest_names(tmp_path, monkeypatch):
@@ -338,7 +340,8 @@ def test_two_bad_reads(tmp_path, monkeypatch, second, state, reason):
     assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
     assert (_block(out)["state"], _block(out)["reason"]) == (state, reason)
     assert (_decision(out)["verdict"], _decision(out)["because"]) == ("ask", "not-readable")
-    assert any(f"boot list on the board is not readable ({reason})" in line for line in out[3])
+    said = "is damaged" if state == "damaged" else f"could not be read: {reason}"
+    assert any(f"this board starts (its boot list {said})" in line for line in out[3])
 
 
 @pytest.mark.parametrize("fill", [b"\x00", b"\xff"])
@@ -347,7 +350,8 @@ def test_an_empty_list(tmp_path, monkeypatch, fill):
     out = _run(tmp_path, monkeypatch, THEN)
     assert out[0] == 0 and _kinds(fake) == ["read", "list", *FULL]
     assert _block(out)["state"] == "empty" and _decision(out)["because"] == "not-readable"
-    assert any("the boot list on the board reads as blank." in line for line in out[3])
+    assert any("its boot list reads as empty, and a failed read can look the same" in line
+               for line in out[3])
 
 
 def test_a_damaged_list(tmp_path, monkeypatch):
