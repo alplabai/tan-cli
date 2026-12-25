@@ -165,6 +165,10 @@ also one that crashed and one whose output the wrapper does not pass on. Print t
 last start. Use stderr: a J-Link that crashed can leave an unfinished line on stdout, and then the
 number would not stand alone on its line.
 
+When the wrapper refuses, let it also print the reason, on a line of its own: tan shows that line. With
+`0` and no other line, tan can only say that the wrapper refused and gave no reason, and points to the
+wrapper's own log or its reservation.
+
 The board repeat test reads the line in tan's J-Link transcripts. `tan probe` and `tan flash --ram`
 save both streams of every call there. A `tan flash` that writes flash memory does not do so for
 every call yet; where a call is missing, the

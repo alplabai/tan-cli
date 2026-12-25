@@ -241,12 +241,6 @@ def check_unfinished(
         f"running{holds}. {again(transcript, wait=True)}")
 
 
-def jlink_not_started(words: Wording, tail: str) -> str:
-    return (
-        f"J-Link did not start ({tail}), so {words.wrote_nothing}. Correct that and run "
-        "the same command again.")
-
-
 def nothing_written(words: Wording, transcript: str | None) -> str:
     """The write session failed for another reason than the halt, before any `loadbin`."""
     return (
@@ -352,6 +346,9 @@ def stopped(write: Write) -> str:
 WAITS_FOR_PROBE = (
     "An earlier J-Link was stopped or crashed, which can make the probe restart. tan waits a few "
     "seconds until the probe is stable.")
+WAITS_AFTER_UNSEEN = (
+    "tan did not see how an earlier J-Link ended, and the probe can restart after one that was stopped "
+    "or crashed. tan waits a few seconds until the probe is stable.")
 
 
 def some_jlink_runs(minutes: int) -> str:
@@ -370,8 +367,8 @@ def no_notes(folder: str, why: str) -> str:
 
 def probe_not_stable() -> str:
     return _nothing(
-        "An earlier J-Link was stopped or crashed, and the J-Link probe did not come back to USB or "
-        "did not stay there") + (
+        "After an earlier J-Link session, the J-Link probe did not come back to USB or did not stay "
+        "there") + (
         " Check the USB cable of the probe, wait a few seconds, and run the same command again.")
 
 

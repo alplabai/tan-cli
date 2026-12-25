@@ -337,9 +337,10 @@ def test_an_explicit_port_is_used_as_given(host):
     }
 
 
-def test_an_explicit_missing_port_keeps_its_message(host):
+def test_an_explicit_missing_port_lists_the_others(host):
     host(BOARD)
     doc = refusal(runner.invoke(app, ["--port", "/dev/nope", "--format", "json"]))
     assert doc["issues"][0]["message"] == (
-        "port '/dev/nope' not found -- available serial ports: /dev/ttyUSB0  USB UART"
+        "port '/dev/nope' not found -- available serial ports: /dev/ttyUSB0  USB UART. Run the "
+        "command again with `--port` and the name of your board's port."
     )

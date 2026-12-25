@@ -2271,7 +2271,7 @@ def _flow_d_probe_selection(
             refusal_code=CODE_NOT_FOUND,
             refusal=(
                 f"cannot read the USB device tree reliably ({err}); refusing rather than "
-                "guessing which J-Link is attached."
+                "guessing which J-Link is attached. Correct that, then run the command again."
             ),
         ), None
     selection = resolve_probe_selection(

@@ -15,6 +15,10 @@ from typing import NamedTuple
 #: its UART pins are wired, so it is listed but never chosen.
 SEGGER_VID = 0x1366
 
+#: The next step when a port could not be opened, or was lost (tan-cli#1759).
+CHECK_PORT = ("Check the cable or the network address, close other programs that use the port, then "
+              "run the command again.")
+
 
 class SerialPort(NamedTuple):
     """The `ListPortInfo` facts tan uses. `vid` is `None` for a port that is

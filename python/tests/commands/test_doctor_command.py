@@ -2217,7 +2217,7 @@ def test_jlink_asserts_no_probe_firmware_floor(tmp_path):
 def test_jlink_below_v9_46_warns_because_flow_d_has_no_mram_loader():
     check = doctor_cmd.jlink_check(found="/usr/bin/JLinkExe", version=(9, 40))
     assert check.status == "warn"
-    assert "9.46" in check.detail
+    assert "9.46" in check.detail and check.fix == "Upgrade the SEGGER J-Link pack to V9.46+."
 
 
 def test_jlink_absent_is_a_warning_not_a_failure():

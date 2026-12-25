@@ -69,11 +69,13 @@ def waits_for_earlier(programs: Sequence[str]) -> str:
 
 def earlier_runs(
     programs: Sequence[str], reads: bool, may_end: bool = True, log: str | None = None,
+    has_jlink: bool = False,
 ) -> str:
     """`programs`: of that very session. `reads`: it does not write the flash. `may_end`: they are
     J-Link itself or what tan started, and not something else that J-Link's script left. `log`: the
-    output of a session that reads after a write that is not proven good, or of a `west flash`."""
-    who = "The J-Link of an earlier session" if may_end else (
+    output of a session that reads after a write that is not proven good, or of a `west flash`.
+    `has_jlink`: J-Link itself is one of them."""
+    who = "The J-Link of an earlier session" if may_end or has_jlink else (
         "A program that was started with the J-Link of an earlier session")
     if log and reads:
         return _nothing(f"{who} still runs: {', '.join(programs)}") + (
@@ -87,6 +89,9 @@ def earlier_runs(
         if not reads else
         " It only reads, so wait for its end or end it yourself, then run the same command again."
         if may_end else
+        " It only reads, so wait for its end, then run the same command again. End a program of this list "
+        "yourself only if no other work needs it."
+        if has_jlink else
         " It may still use the probe. If no other work needs it, you may end it. Run the same command "
         "again when it has ended.")
 

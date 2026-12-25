@@ -21,6 +21,7 @@ from tan.commands.flash_sessions import known_chip
 from tan.core import flow_d_board_messages as board_messages
 from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
+from tan.core import jlink_stop_messages as stops
 from tan.core.dhcsr import HALT_LINES
 from tan.core.flash_boot_list import READ_FAILED
 from tan.core.flash_list_compare import what_changed
@@ -33,7 +34,7 @@ from tan.core.flow_d_halt import (
 from tan.core.flow_d_report import NOT_VERIFIED, SECTOR_BYTES, hex_addr, transcript_tail
 from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, savebin_line
 from tan.core.jlink_crash import status_text
-from tan.core.jlink_ending import SessionEnd, session_end
+from tan.core.jlink_ending import SessionEnd, refused_start, session_end
 from tan.core.jlink_output import read, same_id, seen_chip
 
 
@@ -84,8 +85,9 @@ def kept_in(block: dict[str, Any]) -> str | None:
     return own["path"] if own.get("sectors") else None
 
 
-def _start_error(outcome: Any) -> str:
-    return read_session.tail(outcome) or "no output"
+def _not_started(words: messages.Wording, outcome: Any) -> str:
+    return stops.not_started(words.wrote_nothing, read_session.tail(outcome),
+                             refused_start(outcome.stdout, outcome.stderr))
 
 
 def check_id(
@@ -119,7 +121,7 @@ def check_id(
     if done and refusal is None:
         return None
     if done and not _end(outcome).started:
-        return head + messages.jlink_not_started(words, _start_error(outcome))
+        return head + _not_started(words, outcome)
     if seen is None and read_session.crashed(outcome):
         return head + messages.check_crashed(
             words, read_session.CHIP_ID, status_text(outcome.returncode), ctx.sessions.crashes())
@@ -338,8 +340,8 @@ def _halt_refusal(
         why = no_end(outcome, read_session.HALT)
         message = messages.check_unfinished(words, read_session.HALT, path, halts=True)
     elif not _end(outcome).started:
-        why = f"J-Link did not start: {_start_error(outcome)}"
-        message = messages.jlink_not_started(words, _start_error(outcome))
+        why = f"J-Link did not start: {read_session.tail(outcome) or 'no output'}"
+        message = _not_started(words, outcome)
     elif read_session.crashed(outcome):
         why = (f"J-Link crashed{messages.times(ctx.sessions.crashes())} "
                f"(exit status {status_text(outcome.returncode)})")
@@ -518,7 +520,7 @@ def _explain_nothing(
 ) -> str:
     log = block.get("transcriptPath")
     if not _end(outcome).started:
-        return messages.jlink_not_started(words, _start_error(outcome))
+        return _not_started(words, outcome)
     if verdict.halt_failed:
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         return messages.halt_refused(words, log, earlier=_earlier_open(block))

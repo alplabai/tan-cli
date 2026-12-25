@@ -16,11 +16,13 @@ from typing import Any
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_jlink, flash_stopped, jlink_notes
+from tan.commands import flash_read_session as read_session
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_old_records import is_wrapper
 from tan.commands.flash_sessions import Judged, judge
 from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
+from tan.core import jlink_stop_messages as stops
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import died_before_target, reported_end
 from tan.core.jlink_output import read
@@ -177,7 +179,9 @@ def _why(guard: Any, name: str, exe: str, outcome: Any, found: Judged) -> str:
     if not found.ended:
         return ("J-Link did not finish the list of the probes and may still be running, so tan started "
                 f"no other J-Link. Wait until {messages.NO_JLINK_RUNS}, then run the same command again.")
-    tail = fc._capture_tail(outcome) or f"J-Link failed ({js.exit_text(outcome.returncode)})"
+    if stops.refused_without_reason(outcome.stdout, outcome.stderr):
+        return f"{stops.no_reason(exe, outcome.returncode)} {NOT_STARTED}"
+    tail = read_session.tail(outcome) or f"J-Link failed ({js.exit_text(outcome.returncode)})"
     facts = read(f"{outcome.stdout}\n{outcome.stderr}")
     rows = [] if guard.ctx is None else [a for a in guard.ctx.sessions.attempts if a.session == name]
     result = js.SessionResult(

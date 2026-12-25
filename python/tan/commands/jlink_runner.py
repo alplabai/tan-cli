@@ -15,9 +15,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
-from tan.commands.jlink_process import HangWatch, Listener, Spawned, spawn
+from tan.commands.jlink_process import HangWatch, Listener, Spawned, spawn, without_output
 from tan.core import jlink_session as js
+from tan.core import jlink_stop_messages as stops
 from tan.core.jlink_binary import JlinkBinary, named_refusal, resolve_jlink
+from tan.core.jlink_ending import refused_start
 from tan.core.jlink_output import JlinkFacts, commands, read
 from tan.core.jlink_probe import (
     CODE_AMBIGUOUS,
@@ -300,7 +302,8 @@ class JlinkRunner:
             outcome, problem = Outcome.OK, None
         if words is None:
             outcome, words = self._where_is_it(outcome)
-        if job.kind not in js.NEVER_CUT:  # there the state of the board matters more
+        # In a session that changes the board, its state matters more, unless J-Link never started.
+        if job.kind not in js.NEVER_CUT or refused_start(out.stdout, out.stderr):
             words = words or self._stopped_early(outcome, out)
         self._row(job.label, job.kind, job.first_try + n - 1, outcome, out)
         tally.outcomes.append(outcome)
@@ -342,11 +345,10 @@ class JlinkRunner:
                             note.started, self._heard if kind is Kind.RAM_LOAD else None),
                         script_prefix=self.script_prefix, watch=watch)
         except BaseException as err:
-            cut = getattr(err, "jlink_output", None) or Spawned(
-                stderr="tan was interrupted", stopped=False)
+            cut = getattr(err, "jlink_output", None) or without_output(err, note.begun)
             self.survivor = not cut.stopped
             self._ended(note, cut)
-            said = js.interrupted(kind, cut.stopped, cut.certain)
+            said = stops.interrupted(kind, cut.stopped, cut.certain, cut.cut)
             self._log(f"{label} (interrupted)", script, cut, f"## result\n{said}\n")
             _tell(f"{self.title}: {said}")
             raise
@@ -430,11 +432,15 @@ class JlinkRunner:
 
     def _stopped_early(self, outcome: Outcome, out: Spawned) -> str | None:
         """tan's words when the program failed before J-Link started, as a wrapper can."""
+        if outcome is not Outcome.FAILED:
+            return None
+        if stops.refused_without_reason(out.stdout, out.stderr):
+            return stops.no_reason(self.binary.path, out.returncode)
         line = read(out.text).foreign_line
-        if outcome is not Outcome.FAILED or out.success or line is None:
+        if out.success or line is None:
             return None
         on_usb = self.guard is not None and bool(self.guard.snapshot)
-        return js.stopped_early(self.binary.path, out.returncode, line, on_usb)
+        return stops.stopped_early(self.binary.path, out.returncode, line, on_usb)
 
     def _row(
         self, label: str, kind: Kind, n: int, outcome: Outcome, out: Spawned | None = None
@@ -635,9 +641,9 @@ def _problem(out: Spawned, job: Job | None, facts: JlinkFacts) -> str | None:
     if out.error is not None or facts.firmware_block_error:
         return out.error or facts.firmware_block_error
     if not out.success:
-        from tan.commands import flash_cmd as fc  # noqa: PLC0415 -- flash will import this module
+        from tan.commands import flash_read_session  # noqa: PLC0415 -- it imports this module
 
-        return fc._capture_tail(out) or f"J-Link failed ({js.exit_text(out.returncode)})"
+        return flash_read_session.tail(out) or f"J-Link failed ({js.exit_text(out.returncode)})"
     if job is None:
         return None
     if job.check_output is not None:

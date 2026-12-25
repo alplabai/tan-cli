@@ -232,6 +232,8 @@ def test_without_a_manifest_a_wrong_sw_dp_stops_regs_before_any_connect(env, mon
 
 # ── review item 2: a reset is never reported as the state "as found" ────────
 
+NEXT_STEP = ("Run a program that is known to be good with `tan flash --ram`, or flash the board again, "
+             "then run `tan probe regs` again.")
 
 @pytest.mark.parametrize("kw", [{"reset_in": "state"}, {"before": (RUNNING, RESET_ST)},
                                 {"before": (HALTED, RESET_ST)}])
@@ -240,6 +242,8 @@ def test_a_reset_in_session_one_halts_nothing(env, monkeypatch, kw):
     rc, data, issues, _ = _regs(env)
     assert rc == 1 and "probe.regs-reset-detected" in codes(issues) and "regs" not in data
     assert "probe.left-halted" not in codes(issues) and jl.halted() == []
+    said = next(i.message for i in issues if i.code == "probe.regs-reset-detected")
+    assert said.endswith("so nothing was halted. " + NEXT_STEP)
 
 
 def test_a_reset_between_the_sessions_marks_the_registers_untrusted(env, monkeypatch):
@@ -249,6 +253,7 @@ def test_a_reset_between_the_sessions_marks_the_registers_untrusted(env, monkeyp
     rc, data, issues, _ = _regs(env)
     assert rc == 1 and codes(issues)[0] == "probe.regs-reset-detected", issues
     assert "S_RESET_ST" in issues[0].message and data["regs"]["trusted"] is False
+    assert issues[0].message.endswith(NEXT_STEP)
 
 
 def test_regs_on_the_hp_needs_an_e8_manifest(env, monkeypatch):
@@ -275,6 +280,7 @@ def test_a_reset_in_the_halt_session_marks_the_registers_untrusted(env, monkeypa
     rc, data, issues, _ = _regs(env)
     assert rc == 1 and codes(issues) == ["probe.connect-under-reset", "probe.regs-reset-detected"]
     assert issues[1].severity == "error" and data["regs"]["trusted"] is False
+    assert issues[1].message.endswith(NEXT_STEP)
 
 
 # ── review item 3: a halt session that fails says the core may stay halted ──

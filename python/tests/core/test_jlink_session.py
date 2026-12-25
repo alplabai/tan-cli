@@ -9,6 +9,7 @@ import pytest
 from tan.core import jlink_output as jo
 from tan.core import jlink_session as js
 from tan.core.jlink_session import Cause, Identity, Kind, Outcome, Step
+from tan.core.jlink_stop_messages import Cut, interrupted
 from tests.core.jlink_crash_transcripts import (
     CONNECTED_BANNER, POST_TARGET_CRASH, PRE_TARGET_CRASH, PRE_TARGET_CRASH_STDERR,
 )
@@ -212,7 +213,7 @@ def test_a_pulse_that_may_not_have_ended_says_what_to_do():
     assert "held in reset" in js.MAYBE_IN_RESET and "run `tan reset` again" in js.MAYBE_IN_RESET
     cut = _result(Kind.RESET, Outcome.TIMED_OUT, stopped=False).message()
     assert "End the J-Link process" in cut and cut.endswith(js.MAYBE_IN_RESET)
-    assert js.interrupted(Kind.RESET, True, True) == (
+    assert interrupted(Kind.RESET, True, True) == (
         f"tan was interrupted and stopped J-Link. {js.MAYBE_IN_RESET}")
 
 
@@ -220,10 +221,24 @@ def test_only_a_proven_stop_is_called_one():
     assert "and tan stopped it." in _result(Kind.READ, Outcome.TIMED_OUT).message()
     unsure = _result(Kind.READ, Outcome.TIMED_OUT, certain=False).message()
     assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure
-    assert js.interrupted(Kind.READ, True, True) == (
+    assert interrupted(Kind.READ, True, True) == (
         "tan was interrupted and stopped J-Link. The board may have been reset.")
-    assert "whether a J-Link still runs" in js.interrupted(Kind.READ, True, False)
-    assert "could not stop all of it" in js.interrupted(Kind.READ, False, True)
+    assert "whether a J-Link still runs" in interrupted(Kind.READ, True, False)
+    assert "could not stop all of it" in interrupted(Kind.READ, False, True)
+
+
+@pytest.mark.parametrize("cut,read,pulse", [
+    (Cut.NOT_STARTED, "tan was interrupted before it started J-Link.", ""),
+    (Cut.ENDED, "tan was interrupted after the J-Link program had ended.", js.MAYBE_IN_RESET),
+    (Cut.DONE, "tan was interrupted after J-Link had finished its commands, and stopped the program "
+               "that still ran. The board may have been reset.", js.MAYBE_IN_RESET),
+    (Cut.SILENT, "tan was interrupted and stopped the J-Link program or its wrapper, which had "
+                 "printed nothing yet. The board may have been reset.", js.MAYBE_IN_RESET)])
+def test_an_interrupt_says_only_what_is_known(cut, read, pulse):
+    assert interrupted(Kind.READ, True, True, cut) == read
+    assert interrupted(Kind.RESET, True, True, cut).endswith(pulse)
+    if cut is not Cut.NOT_STARTED:  # a part that may still run counts more
+        assert "could not stop all of it" in interrupted(Kind.READ, False, True, cut)
 
 
 def test_a_stopped_j_link_may_have_reset_the_board():

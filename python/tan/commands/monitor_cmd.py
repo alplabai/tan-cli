@@ -81,6 +81,7 @@ from tan.core.sdk_discovery import _planner_python
 from tan.core import console_filter as console_filter_mod
 from tan.core import serial_url
 from tan.core.serial_ports import (
+    CHECK_PORT,
     SerialPort,
     choose_port,
     list_only_message,
@@ -361,9 +362,11 @@ def _refuse_listing_ports(reason: str) -> MonitorError:
     ports = _available_ports()
     if ports:
         listing = "; ".join(f"{p.device}  {p.description}".rstrip() for p in ports)
-        message = f"{reason} -- available serial ports: {listing}"
+        message = (f"{reason} -- available serial ports: {listing}. Run the command again with "
+                   "`--port` and the name of your board's port.")
     else:
-        message = f"{reason} -- no serial ports detected on this host."
+        message = (f"{reason} -- no serial ports detected on this host. Connect the board's USB "
+                   "console cable, then run the command again.")
     return _no_port(message, ports)
 
 
@@ -512,7 +515,7 @@ def _run_monitor(
                 Issue(
                     "monitor.failed",
                     "error",
-                    f"`tan monitor` exited with code {rc} (see log above).",
+                    f"`tan monitor` exited with code {rc} (see log above). {CHECK_PORT}",
                 )
             ],
             ExitCode.RUNTIME_FAILURE,

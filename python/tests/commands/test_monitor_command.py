@@ -217,6 +217,7 @@ def test_a_nonzero_miniterm_exit_maps_to_runtime_failure_not_the_raw_code(monkey
     assert doc["exitCode"] == 1
     assert doc["issues"][0]["code"] == "monitor.failed"
     assert "code 42" in doc["issues"][0]["message"]
+    assert doc["issues"][0]["message"].endswith(monitor_cmd.CHECK_PORT)
     assert captured["argv"][0] == sys.executable
 
 

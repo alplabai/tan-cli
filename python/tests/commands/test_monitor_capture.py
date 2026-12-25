@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from tan.commands import monitor_cmd
 from tan.commands.monitor_cmd import monitor
+from tan.core.serial_ports import CHECK_PORT
 
 app = typer.Typer(add_completion=False)
 app.command("monitor")(monitor)
@@ -127,6 +128,7 @@ def test_open_failure(monkeypatch):
     )
     assert r.exit_code == 1
     assert envelope(r)["issues"][0]["code"] == "monitor.capture-open-failed"
+    assert envelope(r)["issues"][0]["message"].endswith(CHECK_PORT)
 
 
 def test_unwritable_log(monkeypatch, tmp_path):
@@ -153,6 +155,7 @@ def test_io_error_while_reading_is_reported_and_closes(monkeypatch):
     r = run(["--capture", "--duration", "1"])
     assert r.exit_code == 1
     assert envelope(r)["issues"][0]["code"] == "monitor.capture-io-failed"
+    assert envelope(r)["issues"][0]["message"].endswith(CHECK_PORT)
     assert made[0].closed
 
 

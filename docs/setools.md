@@ -672,14 +672,16 @@ tan command with this probe first waits until the probe has come back and stayed
 not left it for 10 s after the stop, at most 16 s. Where tan cannot see the USB devices, it waits 10 s. Only sessions
 that read were measured, 9 stops; so 10 s has a margin. A stop that is
 more than 3 minutes old does not count. When tan was killed and nobody saw the end of its J-Link, the
-next command waits one time, however long ago that was. When the probe does not come back, no J-Link
+next command waits one time, however long ago that was. Then it says that tan did not see how that J-Link
+ended; it says "stopped or crashed" only when tan saw that. When the probe does not come back, no J-Link
 starts.
 
 **A J-Link that only reads** goes on when tan is killed. The next tan command with this probe waits up
 to 10 s for its end, and then stops with `flash.jlink-still-running`. So does a flash whose own J-Link
 crashed and left a program behind. On Linux, and elsewhere when tan started J-Link itself, the message
 names the program. You may end it when it is J-Link or the program that tan started. Another one, for
-example an ssh connection that a wrapper shares, you may end only if no other work needs it. If tan
+example an ssh connection that a wrapper shares, you may end only if no other work needs it. When both
+are in the list, the message calls it the J-Link of an earlier session and says to wait for its end. If tan
 cannot tell whether a J-Link on this PC is that one, it says so: do not end it, because it may be writing to
 another board. 16 minutes after the start of the earlier session, such a J-Link does not stop a flash
 any more.
@@ -2175,7 +2177,8 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
    `probe.core-mismatch` (or the DPIDR codes). A J-Link connect-under-reset fallback in
    this session, or S_RESET_ST (DHCSR bit 25) in either sample, is
    `probe.regs-reset-detected`: the core's state is no longer the one asked about, so
-   nothing is halted. DHCSR not read twice is `probe.read-failed`. `state.dhcsr` reports
+   nothing is halted. The message names the next step: run a program that is known to be good
+   with `tan flash --ram`, or flash the board again. DHCSR not read twice is `probe.read-failed`. `state.dhcsr` reports
    both samples decoded (`halted`, `sleeping`, `lockup`, `retiredSinceLastRead`,
    `resetSinceLastRead`, `debugEnabled`) and `state.resume`.
 2. **Halt, read, resume.** `connect`, `halt` (J-Link prints the register dump for it, so no
@@ -2281,7 +2284,8 @@ the result. An ordinary `tan flash` and `--raw` differ, see
   script left behind. When one of them stays, tan starts no other J-Link in that command, because
   the first may still hold the probe (cause `jlink-not-stopped`; beside a session that succeeded, and in `--ram` also beside a failed one,
   the warning `probe.jlink-not-stopped`). After an interrupt tan says on standard error whether it
-  stopped J-Link; the transcript has it too.
+  stopped J-Link, or that J-Link had not started or had already ended; the transcript has it too.
+  An ordinary `tan flash` that had started no J-Link at that moment says nothing about J-Link.
 * Stopping J-Link while it reads memory can restart the probe and reboot the board: in 3 of 4 trials
   the probe left USB for 1 to 2 s, and the slowest one could be used again after 5.5 s. SIGTERM was
   no better than SIGKILL. So after tan has stopped a J-Link, it starts the next one only when the

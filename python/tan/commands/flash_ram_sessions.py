@@ -20,6 +20,7 @@ from tan.commands import jlink_runner as jr
 from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
 from tan.core import dhcsr, ram_cache
+from tan.core import jlink_stop_messages as stops
 from tan.core.jlink_crash import (
     BEFORE_TARGET,
     crash_refusal,
@@ -28,6 +29,7 @@ from tan.core.jlink_crash import (
     last_start,
     touched_no_target,
 )
+from tan.core.jlink_ending import without_starts
 from tan.core.jlink_output import (
     JlinkFacts, commands, may_hang, only_memory_failed, printed_version, reached, read,
     session_problem, version_text,
@@ -562,8 +564,10 @@ def retried_warning(entry_id: str, report: dict[str, Any]) -> str | None:
 def _own_words(out: Any) -> str:
     """What J-Link said about a failure. It prints to stdout, and a wrapper adds its own lines to
     stderr, so stderr counts only when stdout is empty: then J-Link did not run."""
+    if stops.refused_without_reason(out.stdout, out.stderr):
+        return "the J-Link wrapper refused to start J-Link and gave no reason"
     if not out.stdout.strip():
-        return fc._capture_tail(out) or "J-Link failed"
+        return fc._capture_tail(replace(out, stderr=without_starts(out.stderr))) or "J-Link failed"
     return (session_problem(read(out.stdout)) or fc._capture_tail(replace(out, stderr=""))
             or "J-Link failed")
 

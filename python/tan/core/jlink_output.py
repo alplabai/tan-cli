@@ -26,6 +26,7 @@ from typing import Any
 
 from tan.core.dp_id import _dp_id_value
 from tan.core.jlink_crash import count_starts, from_last_start
+from tan.core.jlink_ending import without_starts
 from tan.core.jlink_probe import HANDSHAKE_PREFIX
 
 PROMPT = "J-Link>"
@@ -299,11 +300,12 @@ class JlinkFacts:
     @property
     def foreign_line(self) -> str | None:
         """The first line of an output in which nothing shows that J-Link started: a wrapper's,
-        or the system's. `None` when J-Link did start or nothing was printed."""
+        or the system's. `None` when J-Link did start or nothing was printed. The count of a wrapper
+        is no such line: it names nothing."""
         if (self.version is not None or self.probe_opened or self.completed or self.probe_refusal
                 or commands(self.text)):
             return None
-        lines = (ln.strip() for ln in self.text.splitlines())
+        lines = (ln.strip() for ln in without_starts(self.text).splitlines())
         return next((ln for ln in lines if ln and not ln.startswith(HANDSHAKE_PREFIX)), None)
 
     @cached_property

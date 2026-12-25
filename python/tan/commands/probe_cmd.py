@@ -567,11 +567,7 @@ def _regs_state(run: _Run) -> bool | _Result:
     run.report["state"] = {"dhcsr": [pr.decode_dhcsr(v) for v in before], "resume": resume}
     # A reset by an attempt that then crashed counts too.
     if any(f.reset_fallback for f in res.seen) or pr.reset_seen(before):
-        return _stop(run, Issue(
-            "probe.regs-reset-detected", "error",
-            "the no-halt session shows a reset (J-Link's connect-under-reset fallback, or "
-            "S_RESET_ST in DHCSR): the core's state is not the one asked about, so nothing "
-            "was halted"))
+        return _stop(run, Issue("probe.regs-reset-detected", "error", pr.SESSION_ONE_RESET))
     if resume is None:
         return fail(run, "DHCSR (0xE000EDF0) was not read twice; tan does not halt a core "
                     "whose run state is unknown")

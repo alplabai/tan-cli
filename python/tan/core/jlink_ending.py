@@ -45,6 +45,13 @@ def counted(text: str) -> bool:
     return _STARTS.search(text) is not None
 
 
+def refused_start(stdout: str, stderr: str) -> bool:
+    """A wrapper counted 0 starts, and nothing shows a J-Link."""
+    text = f"{stdout}\n{stderr}"
+    return [int(n) for n in _STARTS.findall(text)] == [0] and not (
+        COMPLETED in text or _BANNER in text or ECHO.search(text))
+
+
 def reported_end(stdout: str, stderr: str) -> bool:
     """The wrapper itself reported the end: it counts its starts after the last one, also when that one
     crashed (`docs/reset.md`). The output may not show more starts than that."""
