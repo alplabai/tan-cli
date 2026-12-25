@@ -75,13 +75,22 @@ def board_differs() -> None:
     """A write that J-Link calls good is not proven good after all: tan read other data on the board, or
     another check of it failed."""
     global _write
-    if _write is not None and _write.state is State.WRITTEN:
+    if _write is not None and _write.state in (State.WRITTEN, State.UNCLEAR):
         _write = replace(_write, state=State.NOT_GOOD)
+
+
+def read_again(answer: bool = False) -> None:
+    """After a write that J-Link calls good, only a read with a halted core can say whether the board
+    has the new data. `answer`: such a read found it."""
+    global _write
+    before, after = (State.UNCLEAR, State.WRITTEN) if answer else (State.WRITTEN, State.UNCLEAR)
+    if _write is not None and _write.state is before:
+        _write = replace(_write, state=after)
 
 
 def in_doubt() -> bool:
     """This run has written, and nothing shows that the write is good."""
-    return _write is not None and _write.state in (State.MAY_WRITE, State.NOT_GOOD)
+    return _write is not None and _write.state in (State.MAY_WRITE, State.NOT_GOOD, State.UNCLEAR)
 
 
 def heard(signals: Iterable[int], ended: bool = True) -> None:

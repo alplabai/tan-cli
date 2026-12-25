@@ -13,7 +13,8 @@ session that tan must not stop (`flash_jlink`) has a folder too, as a write has,
 Behind a wrapper, J-Link can run on another PC, where tan cannot list it. tan goes on then, after
 the wait for the probe: a refusal would never end, because nothing on this PC could ever answer it.
 That J-Link can still hold the probe during the write, or make it restart when somebody stops it
-later. Nothing here protects against that."""
+later. Nothing here protects against that. Only a read session that tan must not stop is a refusal
+until its end is proven or the user confirms it (`--jlink-ended`), like a write."""
 from __future__ import annotations
 
 import contextlib
@@ -94,6 +95,13 @@ class Note:
     def refuses(self) -> bool:
         """A J-Link that is not tied to this note may still be the one of it."""
         return not self.ended and 0 <= time.time() - self.since <= REFUSES_S
+
+    @property
+    def unproven(self) -> bool:
+        """A read session that tan must not stop, without a proof of its end: its J-Link can still run
+        where tan sees nothing, for example on another PC. No age changes that, only the user does."""
+        return bool(self.session) and not self.ended and (
+            jd.session_runs(self.session) is jd.Runs.UNKNOWN)
 
     def data(self) -> dict[str, Any]:
         return {"runId": self.run_id, "serial": self.serial, "usbPath": self.usb_path,
@@ -301,6 +309,8 @@ def _runs(note: Note, jlink_exe: str | None) -> tuple[Runs, list[str]]:
     pids = pt.marked_pids(note.run_id) if sys.platform.startswith("linux") else None
     if own or pids:
         return Runs.YES, pt.named(sorted({*(pids or ()), *([note.pid] if own else ())}))
+    if note.unproven:
+        return Runs.UNKNOWN, []
     # A note with an end: that J-Link has gone, so one in the list is another one.
     if pids is not None or note.ended or (note.direct and note.pid):
         return Runs.NO, []
@@ -316,10 +326,11 @@ def _is_jlink(name: str, note: Note) -> bool:
 
 
 def still_run(guard: Any, jlink_exe: str | None) -> str | None:
-    """The refusal when a program of an earlier session still runs after a short wait."""
+    """The refusal when a program of an earlier session still runs after a short wait, or when tan cannot
+    know whether a read session that it must not stop has ended."""
     notes, some = _of(probe_names(guard)), list[Note]()
     for n in range(LEFT_POLLS + 1):
-        ours, programs, some, may_end = [], [], [], True
+        ours, programs, some, unproven, may_end = [], [], [], [], True
         for note in notes:
             runs, names = _runs(note, jlink_exe)
             if runs is Runs.YES:
@@ -330,6 +341,12 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
                 may_end = may_end and all(_is_jlink(name, note) for name in names)
             if runs is Runs.SOME and note.refuses:
                 some.append(note)
+            if runs is Runs.UNKNOWN and note.unproven:
+                unproven.append(note)
+        if not ours and unproven:  # waiting shows nothing new
+            return lease_messages.read_unknown(
+                way_out(probe_names(guard), [n.run_id for n in unproven], jlink_exe),
+                [n.session for n in unproven])
         if not ours and not some:
             return None
         if n == 0:
@@ -365,8 +382,8 @@ def _found_again(jlink_exe: str | None) -> bool:
 
 def of_id(wanted: str) -> Note | None:
     """The note that `still_run` offered under this ID. Never one of a write."""
-    return next((n for n in _all() if n.refuses and n.reads and lease_messages.ended_id(
-        n.run_id) == wanted), None)
+    return next((n for n in _all() if n.reads and lease_messages.ended_id(n.run_id) == wanted
+                 and (n.refuses or n.unproven)), None)
 
 
 def set_ended(note: Note, jlink_exe: str | None) -> str | None:
@@ -399,7 +416,8 @@ def rest(guard: Any, jlink_exe: str | None = None) -> bool:
         if not jlink_runner.wait_until_stable(guard, since):
             return False
     for note, runs in notes:
-        if runs is not Runs.YES and (note.ended or runs is Runs.NO or not note.refuses):
+        if runs is not Runs.YES and (
+                note.ended or runs is Runs.NO or not (note.refuses or note.unproven)):
             _drop(note)
         else:  # its J-Link, or a program of it, may still run
             _waited.add((note.run_id, note.at))

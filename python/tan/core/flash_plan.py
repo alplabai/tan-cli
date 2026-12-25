@@ -853,7 +853,7 @@ def fa_bool_checked(value: Any, key: str) -> bool | None:
 
 
 def fa_int_checked(value: Any, key: str) -> int | None:
-    """Strict int accessor (`jlink_speed`, `baud`, `jobs`, `speed`).
+    """Strict int accessor (`baud`, `jobs`, `speed`; `jlink_speed` has its own function).
 
     `0`-means-absent semantics are preserved from the oracle: an explicit `0`
     yields `None`, i.e. "use the default". `bool` is checked BEFORE `int` --
@@ -867,6 +867,16 @@ def fa_int_checked(value: Any, key: str) -> int | None:
     if isinstance(raw, int):
         return raw if raw != 0 else None
     raise FlashPlanError(_int_refusal(key, raw))
+
+
+def jlink_speed(fa: Any) -> int:
+    """`flash_args.jlink_speed` in kHz, or the default when it is absent. J-Link also knows `auto` and
+    `adaptive`; tan has never taken them. A zero is no "absent" here: it is no speed (tan-cli#1693)."""
+    if type(raw := _fa_get(fa, "jlink_speed")) is int and raw <= 0:
+        raise FlashPlanError(
+            f"flash_args.jlink_speed must be a speed in kHz above 0 (got {raw}). Correct it, or remove "
+            f"it for the default of {_DEFAULT_JLINK_SPEED} kHz.")
+    return _default(fa_int_checked(fa, "jlink_speed"), _DEFAULT_JLINK_SPEED)
 
 
 def _int_refusal(key: str, raw: Any) -> str:
@@ -1923,7 +1933,7 @@ def validate_flow_d_shape(fa: Any, artefact: str, is_file: Callable[[str], bool]
     # Validating (and discarding the result -- `plan_alif_mram_jlink` still
     # applies its own default) here closes that gap regardless of which path
     # the entry takes afterward.
-    fa_int_checked(fa, "jlink_speed")
+    jlink_speed(fa)
     fa_bool_checked(fa, "confirm")
     # tan-cli#1252: the whole-ATOC acknowledgement is the same class of key as
     # the two above -- it does not depend on `atoc`/`atoc_address` either -- so
@@ -2048,7 +2058,7 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
         )
     validate_address(atoc_address, "atoc_address")
 
-    speed = _default(fa_int_checked(fa, "jlink_speed"), _DEFAULT_JLINK_SPEED)
+    speed = jlink_speed(fa)
     # Probe serial: the ONLY disambiguator when a bench carries more than one
     # J-Link. No default -- a bench-wide serial can be shared by two probes that
     # differ only by USB path, and a silent default can select the wrong board.
@@ -2339,7 +2349,7 @@ def flow_d_preflight_script(
     # harmless -- `validate_identifier` is pure).
     validate_identifier(read_device, "jlink_device")
     fa = inp.flash_args
-    speed = _default(fa_int_checked(fa, "jlink_speed"), _DEFAULT_JLINK_SPEED)
+    speed = jlink_speed(fa)
     lines = []
     # `fa_str_checked` + `validate_identifier`, not the tolerant `fa_str`
     # (tan-cli#486) -- same fix as `plan_alif_mram_jlink`'s write script, and

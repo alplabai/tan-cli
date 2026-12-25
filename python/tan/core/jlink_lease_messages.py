@@ -128,6 +128,16 @@ def write_unknown(folder: str, command: str, serial: str | None = None) -> str:
             f"The folder of that write is {folder}.{_probe_of(serial)}")
 
 
+def read_unknown(command: str, folders: Sequence[str]) -> str:
+    """Nothing on this PC shows whether the J-Link of a read after a write that is not proven good has
+    ended, for example behind a wrapper with ssh."""
+    return _nothing("tan cannot see whether the J-Link of an earlier session has ended") + (
+        " It only reads, but the write before it is not known to be good, and its end can reset the board. "
+        "So keep the board switched on and check that no J-Link runs on this PC and on the PC with the probe. "
+        "If one runs there, do not end it, and wait for its end. Then run "
+        f"{command} and after it the same command again. Files of that session: {', '.join(folders)}.")
+
+
 def write_perhaps_runs(folder: str, serial: str | None = None) -> str:
     """As before, but a J-Link runs on this PC."""
     return (f"An earlier `tan flash` did not end properly, and a J-Link runs on this PC that can be the one "

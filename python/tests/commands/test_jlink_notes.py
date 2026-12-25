@@ -369,6 +369,32 @@ def test_when_nobody_can_tell_the_user_can_say_that_it_has_ended(monkeypatch, wa
     assert notes.rest(_guard()) and _files() == [] and not path.exists()
 
 
+@pytest.mark.parametrize("age", [0.0, 30 * 86400.0])
+def test_a_read_without_a_proven_end_is_a_refusal_at_any_age(no_markers, monkeypatch, waits, age):
+    """Its wrapper has ended, for example ssh with 255, and no J-Link runs on this PC: it can still read
+    on the PC with the probe."""
+    made, path = _apart(monkeypatch, notes.jd.Runs.UNKNOWN)
+    notes.apart_ended(made, _outcome(ended=False, returncode=255, stdout=""))
+    _change(at=time.time() - age, since=time.time() - age)
+    said = notes.still_run(_guard(), None)
+    assert "tan cannot see whether the J-Link of an earlier session has ended" in said
+    assert "It only reads" in said and "keep the board switched on" in said and str(path) in said
+    (note,) = notes._all()
+    wanted = notes.lease_messages.ended_id(note.run_id)
+    assert f"--jlink-ended {wanted}`" in said
+    assert notes.rest(_guard()) and notes._all() and path.is_dir()  # it stays until somebody knows
+    assert notes.still_run(_guard(serial="2", path="3-4.2"), None) is None  # another probe
+    assert notes.set_ended(notes.of_id(wanted), None) is None
+    assert notes.still_run(_guard(), None) is None
+    assert notes.rest(_guard()) and _files() == [] and not path.exists()
+
+
+def test_a_read_with_a_proven_end_asks_nothing(monkeypatch):
+    made, path = _apart(monkeypatch, notes.jd.Runs.NO)
+    assert notes.still_run(_guard(), None) is None  # its tan was killed, but the session shows the end
+    assert notes.rest(_guard()) and _files() == [] and not path.exists()
+
+
 def test_a_note_never_removes_another_folder(tmp_path):
     other = tmp_path / "work"
     other.mkdir()

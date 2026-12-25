@@ -83,14 +83,14 @@ args = (["--raw", f"{root / 'raw.bin'}@0x80010000"] if what == "raw"
 os.chdir(root)
 SERIAL = ["--probe-serial", "000999000001"] if (root / "usb").exists() else []
 JSON = ["--format", "json"] if "json" in how else []
+more = os.environ.get("TAN_TEST_ARGS", "").split()
 if what in ("probe", "reset"):
     args = ["probe", "identify"] if what == "probe" else ["reset"]
-    more = os.environ.get("TAN_TEST_ARGS", "").split()
     sys.argv = ["tan", *args, "--jlink", jlink, *SERIAL, *more, *JSON]
 else:
     sys.argv = [
         "tan", "flash", ".", "--sdk-root", str(root / "sdk"), "--confirm", "--jlink", jlink, *args,
-        *SERIAL,
+        *SERIAL, *more,
         *(["--old-data", os.environ["TAN_TEST_OLD_DATA"]] if "TAN_TEST_OLD_DATA" in os.environ else []),
         *JSON]
 cli.main()
