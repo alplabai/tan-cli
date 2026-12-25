@@ -2,12 +2,12 @@
 """What `tan flash` says about a `west flash` that starts J-Link by itself (tan-cli#1693)."""
 from __future__ import annotations
 
-#: For an Alif Ensemble chip, which has a way to flash with all checks.
+#: For a chip that tan can flash itself, with all checks.
 REFUSED = (
-    "`west flash` would use its `jlink` runner here, which skips the signing and all the checks that an "
-    "Alif Ensemble chip needs, so tan started nothing. Build again with `tan build` and a current alp-sdk, "
-    "so that the build names the J-Link device of the chip (`jlink_flash_device`), then run `tan flash` "
-    "again.")
+    "`west flash` would use its `jlink` runner here, which skips the signing and all the checks that tan "
+    "does for this chip, so tan started nothing. This build folder was made for another way to flash: "
+    "build again with `tan build` and a current alp-sdk, then run `tan flash` again. That one signs with "
+    "Alif's SETOOLS, which you must have on this PC (`tan doctor` checks it).")
 
 #: For every other board.
 UNCHECKED = (
@@ -18,7 +18,8 @@ UNCHECKED = (
 def unknown_runner(reason: str) -> str:
     return (
         f"tan cannot see which runner `west flash` uses ({reason}). If it starts J-Link, tan's checks of "
-        "the probe, the board and the written data do not apply.")
+        "the probe, the board and the written data do not apply, and tan does not keep other commands away "
+        "from the probe. So do not start another tan command with this probe until `west` has ended.")
 
 
 def several(count: int) -> str:
@@ -30,3 +31,15 @@ def unproven(log: str) -> str:
     return (
         "tan cannot tell whether the J-Link that `west flash` started has ended. It may still be writing: "
         f"keep the board and the probe connected and switched on. The output is in {log}")
+
+
+def cannot_ask(probes: int | None, build_dir: str) -> str:
+    """After a failure. `probes`: how many tan sees on USB, `None` when it cannot see them."""
+    which = "If more than one J-Link probe is connected" if probes is None else (
+        f"{probes} J-Link probes are connected")
+    link = ", J-Link" if probes is None else ". J-Link"
+    return (
+        f"{which}{link} may have to ask which one to use, and it cannot ask here, because tan gives "
+        "`west flash` no input. When no other program uses a probe, connect only the one of this board and "
+        "run the same command again, or choose it yourself: "
+        f"west flash --build-dir \"{build_dir}\" --runner jlink --dev-id <serial number>")

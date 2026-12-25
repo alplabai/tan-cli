@@ -85,6 +85,8 @@ class Note:
     #: the folder of a read session after a write that is not proven good, or (`reads` is `False`) of a
     #: `west flash` that starts J-Link by itself (`flash_west`)
     session: str = ""
+    #: a `west flash`. When it has ended, a program with its marker is a helper of its rebuild
+    west: bool = False
 
     @property
     def fresh(self) -> bool:
@@ -108,7 +110,8 @@ class Note:
         return {"runId": self.run_id, "serial": self.serial, "usbPath": self.usb_path,
                 "ended": self.ended, "reads": self.reads, "at": self.at, "since": self.since,
                 "pid": self.pid, "start": self.start, "direct": self.direct,
-                **({"session": self.session} if self.session else {})}
+                **({"session": self.session} if self.session else {}),
+                **({"west": True} if self.west else {})}
 
 
 def probe_names(guard: Any) -> Names:
@@ -188,7 +191,7 @@ def _read(path: Path) -> Note | None:
         return Note(path, str(raw["runId"]), str(raw["serial"]), str(raw["usbPath"]),
                     raw["ended"] is True, raw["reads"] is True, at, float(raw.get("since", at)),
                     int(raw.get("pid", 0)), str(raw.get("start", "")), raw.get("direct") is True,
-                    str(raw.get("session", "")))
+                    str(raw.get("session", "")), raw.get("west") is True)
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         _remove(path)
         return None
@@ -275,7 +278,7 @@ def apart(guard: Any, ticket: jd.Ticket) -> Note:
     """The note of a read session, or of a `west flash`, that tan must not stop. It must be there before
     the start."""
     note = replace(_new(ticket.run_id, probe_names(guard), False, not ticket.west),
-                   session=str(ticket.folder))
+                   session=str(ticket.folder), west=ticket.west)
     _write(note)
     return note
 
@@ -306,6 +309,8 @@ class Runs(Enum):
 
 def _runs(note: Note, jlink_exe: str | None) -> tuple[Runs, list[str]]:
     """Whether a program of this session runs, and the names of those programs for a message."""
+    if note.west and note.ended:
+        return Runs.NO, []  # proven, or said by the user: only the probe can still restart (`rest`)
     if note.session and (runs := jd.session_runs(note.session)) is not jd.Runs.UNKNOWN:
         return (Runs.YES, jd.programs(note.session)) if runs is jd.Runs.YES else (Runs.NO, [])
     own = bool(note.pid and note.start and jlink_program.started_at(note.pid) == note.start)

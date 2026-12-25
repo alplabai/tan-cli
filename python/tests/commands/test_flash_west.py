@@ -3,6 +3,7 @@
 stand-in for `west` that writes until the test lets it end (`fake_jlink.py`)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -10,15 +11,17 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd, flash_west, jlink_lease
+from tan.commands import flash_cmd, flash_raw, flash_west, jlink_lease, jlink_notes
+from tan.commands import jlink_detached as jd
 from tan.core import jlink_lease_messages as lease_messages
 from tan.core import west_jlink_messages as words
-from tests.commands.detached_jlink import PROGRAMS, PYTHON, posix, until
+from tests.commands.detached_jlink import PROGRAMS, PYTHON, posix, sees_all, until
 from tests.commands.test_flash_atoc_guard import _codes, _flash, _project
 from tests.commands.test_flash_detached import Flash, _codes as _envelope_codes, _ends
 
 UNCHECKED = "flash.west-jlink-unchecked"
-ENSEMBLE, OTHER = "alif:ensemble:e8", "nordic:nrf52:nrf52840"
+ENSEMBLE, OTHER, DEVICE = "alif:ensemble:e8", "nordic:nrf52:nrf52840", "AE822FA0E5597LS0_M55_HE"
+HELPER = f'"{PYTHON}" -c "import time; time.sleep(60)"'  # with the marker of tan in its environment
 MANIFEST = f"""schema_version: 1
 hw_info: {{sku: S, silicon: "{OTHER}"}}
 slices:
@@ -29,11 +32,17 @@ boot_order: []
 """
 
 
-def _on(tmp_path, silicon: str | None) -> None:
-    path = tmp_path / "build" / "system-manifest.yaml"
-    more = f', silicon: "{silicon}"' if silicon else ""
-    path.write_text(path.read_text(encoding="utf-8").replace("{sku: S}", f"{{sku: S{more}}}"),
-                    encoding="utf-8", newline="\n")
+@pytest.fixture
+def on(tmp_path, monkeypatch):
+    """A board with this chip. `device`: the J-Link flash device that the SDK metadata names for it."""
+    def made(silicon: str | None, device: str | None = None) -> None:
+        path = tmp_path / "build" / "system-manifest.yaml"
+        more = f', silicon: "{silicon}"' if silicon else ""
+        path.write_text(path.read_text(encoding="utf-8").replace("{sku: S}", f"{{sku: S{more}}}"),
+                        encoding="utf-8", newline="\n")
+        found = silicon and ("metadata", silicon, {"debug": {"jlink_flash_device": device}})
+        monkeypatch.setattr(flash_raw, "_sku_variant", lambda _ctx: found)
+    return made
 
 
 # ── which runner on which board ─────────────────────────────────────────────
@@ -41,25 +50,28 @@ def _on(tmp_path, silicon: str | None) -> None:
 
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize("named", [False, True], ids=["runners.yaml", "flash_args"])
-def test_the_jlink_runner_on_an_alif_ensemble_chip_is_refused(tmp_path, monkeypatch, dry_run, named):
+def test_the_jlink_runner_is_refused_where_tan_has_its_own_way(tmp_path, monkeypatch, on, dry_run, named):
     if named:
         _project(tmp_path, flash_runner="alif_flash", flash_args="{runner: jlink}")
     else:
         _project(tmp_path, flash_runner="jlink")
-    _on(tmp_path, ENSEMBLE)
+    on(ENSEMBLE, DEVICE)
     spawned = []
     code, data, issues, text, _sdk = _flash(tmp_path, monkeypatch, spawned=spawned, dry_run=dry_run)
     assert code == 1 and spawned == []
     assert _codes(issues) == ["flash.entry-failed"], issues
     assert words.REFUSED in issues[0].message and any(words.REFUSED in line for line in text)
+    assert "build again" in words.REFUSED and "SETOOLS" in words.REFUSED
     (entry,) = data["entries"]
     assert entry["status"] == "failed" and entry["west"] == {"runner": "jlink", "refused": True}
 
 
-@pytest.mark.parametrize("silicon", [OTHER, "renesas:rzv2n:n44", None])
-def test_the_jlink_runner_on_any_other_board_goes_on(tmp_path, monkeypatch, silicon):
+@pytest.mark.parametrize("silicon", [OTHER, "renesas:rzv2n:n44", "alif:ensemble:e4", ENSEMBLE, None])
+def test_the_jlink_runner_on_any_other_board_goes_on(tmp_path, monkeypatch, on, silicon):
+    """Also on an Ensemble chip without a J-Link flash device (E4), and on a board that the SDK does not
+    know: tan has no way of its own there."""
     _project(tmp_path, flash_runner="jlink")
-    _on(tmp_path, silicon)
+    on(silicon)
     spawned = []
     code, data, issues, text, _sdk = _flash(tmp_path, monkeypatch, spawned=spawned)
     assert code == 0 and len(spawned) == 1
@@ -68,11 +80,11 @@ def test_the_jlink_runner_on_any_other_board_goes_on(tmp_path, monkeypatch, sili
     assert data["entries"][0]["west"]["runner"] == "jlink"
 
 
-@pytest.mark.parametrize("silicon", [ENSEMBLE, OTHER])
+@pytest.mark.parametrize("silicon, device", [(ENSEMBLE, DEVICE), (OTHER, None)])
 @pytest.mark.parametrize("runner", ["alif_flash", "rzv2n_mtd_flash", "openocd"])
-def test_every_other_runner_is_as_before(tmp_path, monkeypatch, runner, silicon):
+def test_every_other_runner_is_as_before(tmp_path, monkeypatch, on, runner, silicon, device):
     _project(tmp_path, flash_runner=runner)
-    _on(tmp_path, silicon)
+    on(silicon, device)
     monkeypatch.setattr(flash_west, "_detached", lambda *_a: pytest.fail("not as before"))
     monkeypatch.setattr(flash_west.jlink_lease, "Lease", lambda *_a: pytest.fail("not as before"))
     spawned = []
@@ -81,15 +93,16 @@ def test_every_other_runner_is_as_before(tmp_path, monkeypatch, runner, silicon)
     assert "west" not in data["entries"][0]
 
 
-@pytest.mark.parametrize("silicon", [ENSEMBLE, OTHER])
-def test_a_runner_that_tan_cannot_read_gives_one_warning(tmp_path, monkeypatch, silicon):
+@pytest.mark.parametrize("silicon, device", [(ENSEMBLE, DEVICE), (OTHER, None)])
+def test_a_runner_that_tan_cannot_read_gives_one_warning(tmp_path, monkeypatch, on, silicon, device):
     _project(tmp_path, flash_runner=None)
-    _on(tmp_path, silicon)
+    on(silicon, device)
     spawned = []
     code, data, issues, _text, _sdk = _flash(tmp_path, monkeypatch, spawned=spawned)
     assert code == 0 and len(spawned) == 1
     assert [(i.code, i.severity) for i in issues] == [(UNCHECKED, "warning")]
     assert "runners.yaml" in issues[0].message
+    assert "do not start another tan command with this probe until `west` has ended" in issues[0].message
     assert data["entries"][0]["west"]["runner"] is None
 
 
@@ -239,7 +252,9 @@ def test_a_west_without_its_tan_stops_the_next_command(west, how, monkeypatch):
     west.tan.wait(40)
     code, envelope = west.again()
     assert code == 1 and _envelope_codes(envelope)[-1] == "flash.jlink-still-running", envelope
-    assert "It may be writing, so do not end it" in json.dumps(envelope)
+    said = json.dumps(envelope)
+    assert "It may be writing, so do not end it while it works" in said
+    assert "it hangs. Then you can only end it yourself" in said and "--probe-serial" not in said
     assert jlink_lease.write_runs() == lease_messages.EARLIER_RUNS  # `tan doctor` stays away too
     west.go()
     west.done()
@@ -257,6 +272,99 @@ def test_a_failed_west_is_an_ended_one(west):
     assert _envelope_codes(envelope)[0] == "flash.entry-failed"
     assert "no such device" in envelope["issues"][0]["message"]
     assert west.sessions == [] and [n["ended"] for n in west.notes()] == [True]
+    assert "cannot ask here" not in west.said()  # tan sees one probe, so there is nothing to ask
+
+
+@pytest.fixture
+def helper(west):
+    """A server that a rebuild leaves, as sccache does: its own session, no output, tan's marker."""
+    pid = west.folder / "helper"
+    west.helper = f'setsid {HELPER} >/dev/null 2>&1 </dev/null &\necho $! > "{pid}"\n'
+    yield west
+    if pid.exists():
+        with contextlib.suppress(OSError):
+            os.kill(int(pid.read_text()), signal.SIGKILL)
+
+
+@sees_all
+def test_a_helper_of_a_failed_west_stops_nobody(helper):
+    helper.program(f"{helper.helper}sleep 0.3\nexit 1")
+    helper.start("json")
+    _ends(helper, 1)
+    os.kill(int((helper.folder / "helper").read_text()), 0)  # it still runs
+    helper.program("exit 0")
+    code, envelope = helper.again()
+    assert code == 0, envelope
+
+
+@sees_all
+def test_a_helper_of_a_west_without_its_tan_stops_nobody(helper):
+    write = f'"{PYTHON}" "{PROGRAMS / "fake_jlink.py"}" "{helper.folder}" uncounted'
+    helper.program(f"{helper.helper}{write}\nexit $?")
+    helper.start().half()
+    helper.tan.kill()
+    helper.tan.wait(40)
+    code, envelope = helper.again()
+    assert code == 1 and _envelope_codes(envelope)[-1] == "flash.jlink-still-running", envelope
+    helper.go()
+    helper.done()
+    helper.program("exit 0")
+    until(lambda: helper.again("last")[0] == 0, "a flash after the end of the first one")
+    os.kill(int((helper.folder / "helper").read_text()), 0)
+
+
+@posix
+def test_a_silent_west_can_hang(west):
+    west.env["TAN_TEST_SILENT_S"] = "0.2"
+    west.start().half()
+    west.hears("it hangs. Then you can only end it yourself")
+    west.go()
+    _ends(west, 0)
+    west.done()
+
+
+@posix
+def test_a_failed_west_that_could_not_ask_for_the_probe(west):
+    (west.folder / "unlisted").touch()  # as on Windows and macOS
+    west.program("echo 'FATAL ERROR: no such device' >&2\nexit 1")
+    west.start("json")
+    _ends(west, 1)
+    said = json.loads(west.said().splitlines()[-1])["issues"][0]["message"]
+    assert "no such device" in said and "If more than one J-Link probe is connected" in said
+    assert "--dev-id <serial number>" in said
+
+
+def test_the_number_of_probes_is_named():
+    assert words.cannot_ask(2, "b").startswith("2 J-Link probes are connected. J-Link may have to ask")
+
+
+def test_west_gets_no_advice_that_tan_flash_refuses():
+    said = lease_messages.for_west(f"The probe is busy.{lease_messages.CAN_TELL}")
+    assert "--probe-serial" not in said and "wait for that end" in said
+
+
+@pytest.mark.parametrize("code, held, listed, runs", [
+    (0, True, True, jd.Runs.NO), (1, False, False, jd.Runs.NO), (1, True, True, jd.Runs.YES),
+    (1, False, True, jd.Runs.UNKNOWN), (1, True, False, jd.Runs.UNKNOWN), (1, None, False, jd.Runs.UNKNOWN),
+    (1, False, None, jd.Runs.UNKNOWN), (3, False, True, jd.Runs.UNKNOWN)])
+def test_on_windows_a_failed_west_can_be_a_killed_one(tmp_path, monkeypatch, code, held, listed, runs):
+    """`taskkill` ends only `west`, with exit code 1. Its J-Link does not hold the output file."""
+    (tmp_path / "started").write_text('{"west": true}', encoding="ascii")
+    monkeypatch.setattr(jd, "_WINDOWS", True)
+    monkeypatch.setattr(jd.jlink_running, "running", lambda: listed)
+    looks = jd._Looks(tmp_path, "run")
+    assert looks.judge(held, False, code) is runs
+    assert looks.proves_the_end(code) is (code == 0)
+    monkeypatch.setattr(jd, "_WINDOWS", False)
+    assert looks.judge(held, False, code) is jd.Runs.NO
+
+
+@pytest.mark.parametrize("ended, counts", [(True, False), (False, True)])
+def test_only_the_note_of_an_open_west_asks_for_its_programs(monkeypatch, ended, counts):
+    note = jlink_notes.Note(Path("n"), "run", "", "", ended, False, 0.0, 0.0, session="s", west=True)
+    monkeypatch.setattr(jd, "session_runs", lambda _folder: jd.Runs.YES)
+    monkeypatch.setattr(jd, "programs", lambda _folder: ["PID 7 (sccache)"])
+    assert (jlink_notes._runs(note, None)[0] is jlink_notes.Runs.YES) is counts
 
 
 @posix

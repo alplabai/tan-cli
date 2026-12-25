@@ -78,6 +78,7 @@ flash_raw._reservation_refusal = lambda _place, exe, _usb: (None, exe)
 flash_detached.CLOSING_S = 0.1
 flash_cmd._FLASH_TIMEOUT_S = float(os.environ.get("TAN_TEST_LIMIT_S", flash_cmd._FLASH_TIMEOUT_S))
 jlink_detached.NOTE_AFTER_S = float(os.environ.get("TAN_TEST_NOTE_S", jlink_detached.NOTE_AFTER_S))
+jlink_detached.SILENT_S = float(os.environ.get("TAN_TEST_SILENT_S", jlink_detached.SILENT_S))
 if (root / "direct").exists():
     jlink_detached.is_jlink_itself = lambda _exe: True
 if (root / "blind").exists():

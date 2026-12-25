@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Which code starts J-Link (tan-cli#1693). It reads the syntax tree, so comments and docstrings do not
 count. It follows the path of J-Link from the name, the call or the string that has it, through variables,
-attributes, results and parameters, also from one file to another, to a start of a program.
+attributes, results and parameters, also from one file to another, to a start of a program. When a helper
+gets the program as an argument, the finding is the call that hands J-Link to it, not the helper.
 
-What it cannot see: a path that goes through a dictionary, a file or the environment, a call through a
-variable, and programs that start J-Link by themselves, such as `west` (`flash_west`)."""
+What it cannot see: a path that goes through a dictionary, a comprehension, a file or the environment, a
+call through a variable, a method whose name more than one class has, an argument by position of a
+dataclass, and programs that start J-Link by themselves, such as `west` (`flash_west`)."""
 from __future__ import annotations
 
 import ast
@@ -25,8 +27,10 @@ _SUBPROCESS = {"run", "Popen", "call", "check_call", "check_output", "getoutput"
 _OS = re.compile(r"(system|popen|startfile|posix_spawnp?|exec[lv]p?e?|spawn[lv]p?e?)$")
 _OTHER = {("pty", "spawn"), ("asyncio", "create_subprocess_exec"), ("asyncio", "create_subprocess_shell")}
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
+#: `flash_cmd._execute` gives a plan with a script to the J-Link code, and starts every other one.
+_PLAN, _SCRIPT = "FlashPlan", "jlink_script"
 
-#: Where a value has the path from: `OWN`, or the name of a parameter of its function.
+#: Where a value has the path from: `OWN`, or `(function, parameter)`.
 Origins = frozenset
 OWN = ""
 NONE: Origins = frozenset()
@@ -38,7 +42,8 @@ class Start:
     path: str
     function: str
     line: int
-    how: str
+    #: the call, as the code has it
+    call: str
 
 
 def _own(node: ast.AST) -> Iterable[ast.AST]:
@@ -60,19 +65,17 @@ class _Function:
     outer: _Function | None = None
     has: dict[str, Origins] = field(default_factory=dict)
     returns: Origins = NONE
-    #: parameters that get the path from a caller
-    given: set[str] = field(default_factory=set)
     params: list[str] = field(default_factory=list)
     nodes: list[ast.AST] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.nodes = [n for n in _own(self.node) if isinstance(
-            n, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Call, ast.Return))]
+        self.nodes = [n for n in _own(self.node) if isinstance(n, (
+            ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.Call, ast.Return, ast.For))]
         if isinstance(self.node, _FUNCTION):
             a = self.node.args
             names = [p.arg for p in (*a.posonlyargs, *a.args)]
             self.params = names[1:] if names[:1] in (["self"], ["cls"]) else names
-            self.has = {n: frozenset({n}) for n in (*self.params, *(p.arg for p in a.kwonlyargs))}
+            self.has = {n: frozenset({(self, n)}) for n in (*self.params, *(p.arg for p in a.kwonlyargs))}
 
 
 @dataclass(eq=False)
@@ -84,10 +87,12 @@ class _File:
     imports: dict[str, str] = field(default_factory=dict)
     functions: list[_Function] = field(default_factory=list)
     #: attributes, such as `self.exe`, that get J-Link's path
-    attributes: set[str] = field(default_factory=set)
+    attributes: dict[str, Origins] = field(default_factory=dict)
 
     def called(self, name: str) -> _Function | None:
-        return next((f for f in self.functions if f.name.rpartition(".")[2] == name), None)
+        """A function, or the `__init__` of a class."""
+        return next((f for f in self.functions if f.name.rpartition(".")[2] == name), None) or next(
+            (f for f in self.functions if f.name == f"{name}.__init__"), None)
 
 
 def _file(path: str, source: str) -> _File:
@@ -118,11 +123,18 @@ def _file(path: str, source: str) -> _File:
 
 
 class _Search:
-    def __init__(self, sources: Mapping[str, str]) -> None:
+    def __init__(self, sources: Mapping[str, str], trusted: str) -> None:
         self.files = [_file(path, text) for path, text in sources.items()]
+        self.trusted = trusted
         self.modules = {f.module: f for f in self.files}
+        self.functions = [f for file in self.files for f in file.functions]
+        #: the methods of all classes by name, for a call on an object of another file
+        self.methods: dict[str, list[_Function]] = {}
+        for f in self.functions:
+            if "." in f.name and isinstance(f.node, _FUNCTION) and f.outer is f.file.functions[0]:
+                self.methods.setdefault(f.name.rpartition(".")[2], []).append(f)
         #: the fields that an object gets J-Link's path in when it is made
-        self.fields: set[str] = set()
+        self.fields: dict[str, Origins] = {}
         self.changed = True
 
     # ── names ──
@@ -139,7 +151,14 @@ class _Search:
         module, _, name = self.full_name(file, node).rpartition(".")
         if module in self.modules:
             return self.modules[module].called(name)
-        return file.called(name) if module in ("", "self", "cls") else None
+        if isinstance(node, ast.Name) or module in ("self", "cls"):
+            found = file.called(name) if module in ("", "self", "cls") else None
+            if found is not None or isinstance(node, ast.Name):
+                return found
+        if not isinstance(node, ast.Attribute) or module.partition(".")[0] in file.imports.values():
+            return None  # of the standard library
+        same = self.methods.get(node.attr, [])
+        return same[0] if len(same) == 1 else None
 
     # ── where has it J-Link's path from? ──
 
@@ -153,9 +172,10 @@ class _Search:
         if isinstance(node, ast.Attribute):
             if isinstance(node.value, ast.Name) and node.value.id == "sys":
                 return NONE  # `sys.executable` is no field of tan
-            if _NAME.match(node.attr) or node.attr in f.file.attributes or node.attr in self.fields:
+            if _NAME.match(node.attr):
                 return ITSELF
-            return self.origins(f, node.value)
+            known = f.file.attributes.get(node.attr, NONE) | self.fields.get(node.attr, NONE)
+            return known or self.origins(f, node.value)
         if isinstance(node, ast.Call):
             return self._result(f, node)
         if isinstance(node, (ast.List, ast.Tuple)):  # an argv: the program comes first
@@ -181,15 +201,14 @@ class _Search:
         return (found or ITSELF) if _PROGRAM.search(text) else NONE
 
     def _name(self, f: _Function, name: str) -> Origins:
+        if _NAME.match(name):
+            return ITSELF
         scope: _Function | None = f
         while scope is not None:
             if name in scope.has:
-                own = scope.has[name]
-                if scope is not f:  # a parameter of the function around this one
-                    own = ITSELF if OWN in own or own & scope.given else NONE
-                return own | (ITSELF if _NAME.match(name) else NONE)
+                return scope.has[name]
             scope = scope.outer
-        return ITSELF if _NAME.match(name) else NONE
+        return NONE
 
     def _arguments(self, target: _Function, node: ast.Call) -> dict[str, ast.AST]:
         return {**dict(zip(target.params, node.args)),
@@ -201,12 +220,12 @@ class _Search:
         if _FINDER.match(name):
             return ITSELF
         if self._makes_an_object(name):
-            return NONE  # one field of it has the path, see `_fields`
+            return NONE  # one field of it has the path, see `_call`
         target = self.function(f.file, node.func)
         if target is not None:
             found = target.returns & ITSELF
             for param, value in self._arguments(target, node).items():
-                if param in target.returns:
+                if (target, param) in target.returns:
                     found |= self.origins(f, value)
             return found
         if module == "subprocess":
@@ -219,87 +238,110 @@ class _Search:
 
     # ── where does it go? ──
 
+    def _add(self, to: dict[str, Origins], name: str, origins: Origins) -> None:
+        if not origins <= to.get(name, NONE):
+            to[name] = to.get(name, NONE) | origins
+            self.changed = True
+
     def _assign(self, f: _Function, target: ast.AST, origins: Origins) -> None:
-        if isinstance(target, ast.Name) and not origins <= f.has.get(target.id, NONE):
-            f.has[target.id] = f.has.get(target.id, NONE) | origins
-            self.changed = True
-        elif isinstance(target, ast.Attribute) and self._is_given(f, origins) and (
-                target.attr not in f.file.attributes):
-            f.file.attributes.add(target.attr)
-            self.changed = True
+        if isinstance(target, ast.Name):
+            self._add(f.has, target.id, origins)
+        elif isinstance(target, ast.Attribute):
+            self._add(f.file.attributes, target.attr, origins)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for one in target.elts:
                 self._assign(f, one, origins)
 
     @staticmethod
-    def _is_given(f: _Function, origins: Origins) -> bool:
-        return OWN in origins or bool(origins & f.given)
-
-    @staticmethod
     def _makes_an_object(name: str) -> bool:
         return name.lstrip("_")[:1].isupper() or name == "replace"
 
-    def _fields(self, f: _Function, node: ast.Call) -> None:
-        """`FlashPlan(argv=[exe])`: from here on, `.argv` has the path in every file."""
-        for keyword in node.keywords:
-            if keyword.arg and keyword.arg not in self.fields and (
-                    self._is_given(f, self.origins(f, keyword.value))):
-                self.fields.add(keyword.arg)
-                self.changed = True
-
-    def _pass_on(self, f: _Function, node: ast.Call) -> None:
+    def _call(self, f: _Function, node: ast.Call) -> None:
         if self._makes_an_object(self.full_name(f.file, node.func).rpartition(".")[2]):
-            self._fields(f, node)
-        target = self.function(f.file, node.func)
-        if target is None:
-            return
-        for param, value in self._arguments(target, node).items():
-            if param not in target.given and self._is_given(f, self.origins(f, value)):
-                target.given.add(param)
-                self.changed = True
+            for keyword in node.keywords:  # `FlashPlan(argv=[exe])`: `.argv` has it in every file
+                if keyword.arg:
+                    self._add(self.fields, keyword.arg, self.origins(f, keyword.value))
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "extend", "insert"):
+            for value in node.args:
+                self._assign(f, node.func.value, self.origins(f, value))
 
-    def follow(self) -> None:
+    def _follow(self) -> None:
         while self.changed:
             self.changed = False
-            for f in (f for file in self.files for f in file.functions):
+            for f in self.functions:
                 for node in f.nodes:
                     if isinstance(node, ast.Call):
-                        self._pass_on(f, node)
-                        continue
-                    origins = self.origins(f, node.value)
-                    if isinstance(node, ast.Return):
-                        if not origins <= f.returns:
+                        self._call(f, node)
+                    elif isinstance(node, ast.For):
+                        several = node.iter.elts if isinstance(node.iter, (ast.List, ast.Tuple)) else [
+                            node.iter]
+                        for one in several:
+                            self._assign(f, node.target, self.origins(f, one))
+                    elif isinstance(node, ast.Return):
+                        if not (origins := self.origins(f, node.value)) <= f.returns:
                             f.returns |= origins
                             self.changed = True
-                    elif origins:
+                    elif origins := self.origins(f, node.value):
                         for target in getattr(node, "targets", None) or [node.target]:
                             self._assign(f, target, origins)
 
     # ── the starts ──
 
     def starts(self) -> list[Start]:
-        self.follow()
-        return sorted(
-            Start(f.file.path, f.name, node.lineno, how)
-            for file in self.files for f in file.functions for node in f.nodes
-            if isinstance(node, ast.Call) and (how := self._starts(f, node)))
+        """The calls that hand J-Link to a start. From there back through the parameters."""
+        self._follow()
+        found: set[Start] = set()
+        reach: set[tuple[_Function, str]] = set()  # these parameters come to a start
+        calls = [(f, n) for f in self.functions if f.file.path != self.trusted
+                 for n in f.nodes if isinstance(n, ast.Call)]
+        while True:
+            before = len(reach)
+            for f, node in calls:
+                for value in self._programs(f, node, reach):
+                    origins = self.origins(f, value)
+                    reach |= origins - ITSELF
+                    if OWN in origins:
+                        found.add(Start(f.file.path, f.name, node.lineno, ast.unparse(node)))
+            if len(reach) == before:
+                return sorted(found)
 
-    def _starts(self, f: _Function, node: ast.Call) -> str:
-        """The name of the call when it starts a program that is J-Link."""
-        full = self.full_name(f.file, node.func)
-        module, _, name = full.rpartition(".")
+    def _programs(
+        self, f: _Function, node: ast.Call, reach: set[tuple[_Function, str]],
+    ) -> list[ast.AST | None]:
+        """What this call starts, by itself or through the function that it calls."""
+        module, _, name = self.full_name(f.file, node.func).rpartition(".")
         named = {k.arg: k.value for k in node.keywords}
         if module == "subprocess" and name in _SUBPROCESS:
             programs = [*node.args[:1], named.get("args"), named.get("executable")]
         elif module == "os" and _OS.match(name) or (module, name) in _OTHER:
             programs = [*node.args, *named.values()]
+        elif name in (_PLAN, "replace"):
+            return self._plan(name, node, named)
         else:
-            return ""
+            target = self.function(f.file, node.func)
+            programs = [] if target is None else [
+                value for param, value in self._arguments(target, node).items() if (target, param) in reach]
         for argv in [p for p in programs if isinstance(p, (ast.List, ast.Tuple))]:
             programs += argv.elts  # `["sudo", exe]`, `["sh", "-c", f"{exe} ..."]`
-        return full if any(self._is_given(f, self.origins(f, p)) for p in programs) else ""
+        return programs
+
+    @staticmethod
+    def _plan(name: str, node: ast.Call, named: Mapping[str | None, ast.AST]) -> list[ast.AST | None]:
+        """A plan without a J-Link script is a start of its program."""
+        script = named.get(_SCRIPT)
+        without = isinstance(script, ast.Constant) and script.value is None
+        if script is not None and not without:
+            return []
+        if name == "replace" and without:
+            return [ast.Constant("JLinkExe")]  # a J-Link plan loses its script
+        argv = named.get("argv") or (node.args[0] if name == _PLAN and node.args else None)
+        if name == "replace" and isinstance(argv, ast.Tuple) and argv.elts and isinstance(
+                argv.elts[0], ast.Starred):
+            return []  # `(*plan.argv, "--more")` keeps the program of its plan
+        return [argv]
 
 
-def jlink_starts(sources: Mapping[str, str]) -> list[Start]:
-    """`sources`: path with `/` -> text. The module name of a file is its path."""
-    return _Search(sources).starts()
+def jlink_starts(sources: Mapping[str, str], trusted: str = "") -> list[Start]:
+    """`sources`: path with `/` -> text. The module name of a file is its path. `trusted`: the file that may
+    start J-Link; handing J-Link to it is no finding."""
+    return _Search(sources, trusted).starts()

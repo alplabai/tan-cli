@@ -56,7 +56,7 @@ from typing import Any, Callable, Sequence
 
 from tan.commands import jlink_proc_tree as pt
 from tan.commands import jlink_process as jp
-from tan.commands import jlink_token, system_identity
+from tan.commands import jlink_running, jlink_token, system_identity
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import crashed, no_sign_of_the_target
 from tan.core.flow_d_messages import HANGS_AFTER_MIN, end_a_hanging_one
@@ -74,6 +74,7 @@ _STEP_S = 0.1
 _REMEMBER_S = 1.0
 #: "Cannot tell" must stay the answer this long. A virus scanner can block a file for a moment.
 _DOUBT_S = 2.0
+_WINDOWS = os.name == "nt"
 
 
 class Runs(StrEnum):
@@ -359,16 +360,32 @@ class _Looks:
 
     def _marked(self) -> list[int] | None:
         pids = pt.marked_pids(self._run_id)
+        if pids and self._is_west():
+            pids = [pid for pid in pids if self._works_for_west(pid)]
         for pid in pids or ():
             if (start := pt.start_time(pid)) is not None:
                 self._seen[pid] = start
         left = {pid for pid, start in self._seen.items() if pt.start_time(pid) == start}
         return sorted({*(pids or ()), *left}) if pids is not None or left else None
 
+    def _works_for_west(self, pid: int) -> bool:
+        """`False` for a helper that a rebuild of `west` left, for example the server of sccache or of git
+        fsmonitor: it opens its own session (`setsid`), and what `west` waits for does not."""
+        first = _read(self.folder / "process.json").get("pid")
+        try:
+            return first is None or os.getsid(pid) == first or any(
+                f"({name})" in text for text in pt.named([pid]) for name in jlink_running.NAMES)
+        except ProcessLookupError:
+            return False  # gone
+        except OSError:
+            return True
+
     def judge(self, held: bool | None, direct: bool, returncode: int | None) -> Runs:
         """`returncode` of the first process, `None` when nobody was there to see it."""
         if self._west_ended(returncode):
-            return Runs.NO  # a rebuild of `west` can leave a helper, for example of git or ccache
+            return Runs.NO  # also when a helper of its rebuild runs on
+        if _WINDOWS and returncode is not None and self._is_west():
+            return self._west_on_windows(held)
         marked = self.marked()
         if held or marked:
             return Runs.YES  # also for `direct`: J-Link can start helpers that might use the probe
@@ -380,8 +397,18 @@ class _Looks:
         return _read(self.folder / "started").get("west") is True
 
     def _west_ended(self, returncode: int | None) -> bool:
-        """`west` ended by itself, so its J-Link had ended before. Not when a signal ended `west`."""
-        return returncode is not None and returncode >= 0 and not crashed(returncode) and self._is_west()
+        """`west` ended by itself, so its J-Link had ended before. Not when a signal ended `west`. On
+        Windows any code but 0 can also mean that somebody ended only `west` (`taskkill`: 1)."""
+        return returncode is not None and returncode >= 0 and not crashed(returncode) and (
+            returncode == 0 or not _WINDOWS) and self._is_west()
+
+    def _west_on_windows(self, held: bool | None) -> Runs:
+        """After another code than 0. The output file alone proves nothing: `west` hides the output of
+        J-Link, which then does not hold it."""
+        listed = self.safely(None, jlink_running.running)
+        if held and listed:
+            return Runs.YES
+        return Runs.NO if held is False and listed is False else Runs.UNKNOWN
 
     def proves_the_end(self, returncode: int | None) -> bool:
         """`returncode` of a wrapper. J-Link's last line is a proof only when the wrapper saw it end:
@@ -603,7 +630,7 @@ class Running:
                 tell("long", self._long())
             if (new := self._size()) != size:
                 size, grew = new, now
-            if now - grew >= SILENT_S and "held" not in told and words is _WRITE:
+            if now - grew >= SILENT_S and "held" not in told and words is not _READ:
                 tell("silent", self._silent())
             if "held" not in told:
                 held = held or now if runs is Runs.YES and self._only_held() else None

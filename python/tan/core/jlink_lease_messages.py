@@ -48,6 +48,13 @@ def for_a_reader(text: str) -> str:
 CAN_TELL = " With `--probe-serial`, tan can tell them apart."
 
 
+def for_west(text: str) -> str:
+    """The same for a `west flash`, which takes no `--probe-serial` from tan."""
+    return text.replace(CAN_TELL, (
+        " `west` chooses the probe by itself, so tan cannot tell them apart: wait for that end also when it "
+        "is another board."))
+
+
 def _probe_of(serial: str | None) -> str:
     """`serial`: of the probe of the other write, when this command does not know its own."""
     return f" That write used the J-Link probe with the serial number {serial}.{CAN_TELL}" if serial else ""
@@ -74,8 +81,9 @@ def earlier_runs(
             "board. So keep the board switched on, do not end it, and run the same command again when it "
             f"has ended. Its output: {log}. {end_a_hanging_one('')}")
     return _nothing(f"{who} still runs: {', '.join(programs)}") + (
+        " It may be writing, so do not end it while it works. Run the same command again when it has ended. "
+        f"Its output: {log}. {end_a_hanging_one('')}" if log else
         " It may be writing, so do not end it. Run the same command again when it has ended."
-        + (f" Its output: {log}." if log else "")
         if not reads else
         " It only reads, so wait for its end or end it yourself, then run the same command again."
         if may_end else

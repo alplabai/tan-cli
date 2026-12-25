@@ -2,8 +2,9 @@
 """Only `commands/jlink_process.py` starts J-Link (tan-cli#1693), so that its rules hold for each start: the
 marker, the environment, no terminal, the end of all its programs, and a write that nobody stops.
 
-`_jlink_starts_core` finds the starts. A new start of J-Link belongs in `jlink_process`. When something else
-is really needed, name the function in `ALLOWED` with the reason."""
+`_jlink_starts_core` finds the calls that hand J-Link to any other start, and says what it cannot see. A new
+start of J-Link belongs in `jlink_process`. When something else is really needed, name that one call in
+`ALLOWED` with the reason."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -14,13 +15,15 @@ from tests.gates._jlink_starts_core import jlink_starts
 
 PYTHON = Path(__file__).resolve().parents[2]
 ONLY = "tan/commands/jlink_process.py"
-_PLAN = ("starts west, CMake and the other tools of `tan flash`. A plan with a J-Link script goes to "
-         "`flash_jlink` in `_execute`, before this one is called")
-#: (file, function): the reason. The search cannot tell the plans of `_execute` apart.
+FLASH, RESET = "tan/commands/flash_cmd.py", "tan/commands/reset_cmd.py"
+_PLAN = ("starts west, CMake and the other tools of `tan flash`. A plan with a J-Link script has gone to "
+         "`flash_jlink` some lines before, and a J-Link plan without a script is a finding where it is made")
+#: (file, function, call): the reason. The search cannot tell the plans of `_execute` apart.
 ALLOWED = {
-    ("tan/commands/flash_cmd.py", "_spawn"): _PLAN,
-    ("tan/commands/flash_cmd.py", "_spawn_pipeline"): _PLAN,
-    ("tan/commands/flash_captured_spawn.py", "run"): _PLAN,
+    (FLASH, "_execute", "_spawn(spawned, capture, _FLASH_TIMEOUT_S, on_path_bin, workspace, resolved[0])"):
+        _PLAN,
+    (FLASH, "_execute", "_spawn_pipeline(spawned[:cut], spawned[cut + 1:], capture, _FLASH_TIMEOUT_S, "
+                        "on_path_bin, workspace, resolved[0], resolved[cut + 1])"): _PLAN,
 }
 
 
@@ -31,24 +34,25 @@ def sources() -> dict[str, str]:
         for folder in ("tan", "scripts") for path in sorted((PYTHON / folder).rglob("*.py"))}
 
 
-@pytest.fixture(scope="module")
-def found(sources):
-    return jlink_starts(sources)
+def _others(sources):
+    return [s for s in jlink_starts(sources, ONLY) if (s.path, s.function, s.call) not in ALLOWED]
 
 
-def test_only_jlink_process_starts_jlink(found):
-    others = [s for s in found if s.path != ONLY and (s.path, s.function) not in ALLOWED]
-    assert not others, "these start J-Link outside of tan/commands/jlink_process.py:\n" + "\n".join(
-        f"  {s.path}:{s.line} {s.function}: {s.how}" for s in others)
+def test_only_jlink_process_starts_jlink(sources):
+    others = _others(sources)
+    assert not others, f"these start J-Link outside of {ONLY}:\n" + "\n".join(
+        f"  {s.path}:{s.line} {s.function}: {s.call}" for s in others)
 
 
-def test_the_search_finds_the_real_starts(found):
+def test_the_search_finds_the_real_starts(sources):
     """Else the test above proves nothing."""
-    assert {s.function for s in found if s.path == ONLY} >= {"_start", "start_detached.start"}
+    found = {(s.path, s.function) for s in jlink_starts(sources)}
+    assert found >= {(ONLY, "start_detached.start"), ("tan/commands/jlink_runner.py", "JlinkRunner._spawn"),
+                     ("tan/commands/flash_west.py", "_detached")}
 
 
-def test_each_exception_is_still_needed(found):
-    assert {(s.path, s.function) for s in found} >= set(ALLOWED)
+def test_each_exception_is_still_needed(sources):
+    assert {(s.path, s.function, s.call) for s in jlink_starts(sources, ONLY)} >= set(ALLOWED)
     assert all(len(reason) > 20 for reason in ALLOWED.values())
 
 
@@ -70,13 +74,20 @@ PLANTED = {
         "def go(jlink_exe):\n    helper(jlink_exe, [])\n",
     "a helper behind a helper": "def low(cmd):\n    subprocess.run(cmd)\ndef high(tool):\n"
         "    low([tool, '-x'])\ndef go():\n    high(tool=find_jlink(None, None).path)\n",
-    "a helper in a function": "def go(jlink_exe):\n    def start():\n        subprocess.Popen([jlink_exe])\n"
-        "    start()\n",
+    "a function in a function": "def go(jlink_exe):\n    def start():\n"
+        "        subprocess.Popen([jlink_exe])\n    start()\n",
     "an attribute": "class A:\n    def __init__(self, jlink_exe):\n        self.tool = jlink_exe\n"
         "    def go(self):\n        subprocess.run([self.tool])\n",
     "the result of a function": "def tool():\n    return find_jlink(None, None).path\n"
         "def go():\n    subprocess.run([tool()])\n",
     "a plan": "def go(jlink_exe):\n    plan = Plan(command=[jlink_exe])\n    subprocess.run(plan.command)\n",
+    "a for loop": "def go():\n    for tool in ['openocd', 'JLinkExe']:\n        subprocess.run([tool])\n",
+    "append": "def go(jlink_exe):\n    argv = []\n    argv.append(jlink_exe)\n    subprocess.run(argv)\n",
+    "+=": "def go(jlink_exe):\n    argv = []\n    argv += [jlink_exe]\n    subprocess.run(argv)\n",
+    "a method of another object": "class Tool:\n    def launch(self, program):\n"
+        "        subprocess.run([program])\ndef go(tool, jlink_exe):\n    tool.launch(jlink_exe)\n",
+    "the start of an object": "class Tool:\n    def __init__(self, program):\n"
+        "        subprocess.run([program])\ndef go(jlink_exe):\n    Tool(jlink_exe)\n",
     "os.execv": "def go(jlink_exe):\n    os.execv(jlink_exe, [jlink_exe])\n",
     "os.execvpe": "def go():\n    os.execvpe('JLinkExe', ['JLinkExe'], {})\n",
     "os.spawnv": "def go(jlink_exe):\n    os.spawnv(os.P_WAIT, jlink_exe, [])\n",
@@ -93,8 +104,8 @@ PLANTED = {
 
 @pytest.mark.parametrize("name", PLANTED)
 def test_a_planted_start_is_found(name):
-    planted = jlink_starts({"tan/commands/planted.py": FIND + PLANTED[name]})
-    assert len(planted) == 1, planted
+    (start,) = jlink_starts({"tan/commands/planted.py": FIND + PLANTED[name]})
+    assert start.function in ("go", "A.go", "go.start")  # the caller, not the helper
 
 
 def test_a_helper_in_another_file_is_found():
@@ -102,14 +113,47 @@ def test_a_helper_in_another_file_is_found():
     for call in ("from tan.core.helper import launch\ndef go(jlink_exe):\n    launch(jlink_exe)\n",
                  "from tan.core import helper as h\ndef go(jlink_exe):\n    h.launch(program=jlink_exe)\n"):
         (start,) = jlink_starts({"tan/core/helper.py": helper, "tan/commands/planted.py": call})
-        assert (start.path, start.function) == ("tan/core/helper.py", "launch")
+        assert (start.path, start.function) == ("tan/commands/planted.py", "go")
 
 
-def test_a_start_that_is_planted_in_the_real_code_is_found(sources):
-    path = "tan/commands/reset_cmd.py"
-    more = "\n\ndef _quick(jlink_exe):\n    import subprocess\n    return subprocess.run([jlink_exe, '-x'])\n"
-    planted = jlink_starts({**sources, path: sources[path] + more})
-    assert [s.function for s in planted if s.path == path] == ["_quick"]
+@pytest.mark.parametrize("call", [
+    "subprocess.run([jlink_exe, '-x'])",
+    "fc._spawn([jlink_exe, '-x'], True, 900.0, None, None, jlink_exe)",
+    "fc._spawn_pipeline([jlink_exe], ['x'], True, 900.0, None, None, jlink_exe, 'x')",
+    "flash_captured_spawn.run([jlink_exe, '-x'])",
+    "fc._execute(FlashPlan(argv=['JLinkExe', '-x']), True, None, None)",
+    "fc._execute(replace(plan, jlink_script=None), True, None, None)",
+    "fc._execute(replace(plan, argv=(jlink_exe,)), True, None, None)",
+])
+def test_a_call_that_is_planted_in_the_real_code_is_found(sources, call):
+    """Also one that goes through a function that the exceptions name."""
+    more = ("\n\ndef _quick(jlink_exe, plan):\n    import subprocess\n    from dataclasses import replace\n"
+            "    from tan.commands import flash_captured_spawn\n"
+            f"    from tan.core.flash_plan import FlashPlan\n    return {call}\n")
+    planted = _others({**sources, RESET: sources[RESET] + more})
+    assert planted and {(s.path, s.function) for s in planted} == {(RESET, "_quick")}, planted
+
+
+@pytest.mark.parametrize("function", ["_spawn", "_spawn_pipeline", "_execute"])
+def test_a_start_inside_an_excepted_function_is_found(sources, function):
+    head, name, rest = sources[FLASH].partition(f"\ndef {function}(")
+    before, end, body = rest.partition(") -> _Outcome:\n")
+    assert name and end
+    text = f"{head}{name}{before}{end}    subprocess.run(['JLinkExe'])\n{body}"
+    (start,) = _others({**sources, FLASH: text})
+    assert (start.path, start.function, start.call) == (FLASH, function, "subprocess.run(['JLinkExe'])")
+
+
+def test_our_own_old_form_is_found():
+    """v0.7.0 to v0.9.0-rc4: one helper with a time limit, and each command handed J-Link to it."""
+    flash = ("import subprocess\ndef _spawn_jlink(argv, script, capture, timeout_s, bin, cwd, exe):\n"
+             "    return _spawn([*argv, script], capture, timeout_s, bin, cwd, exe)\n"
+             "def _spawn(argv, capture, timeout_s, bin, cwd, exe):\n"
+             "    return subprocess.run(argv, executable=exe, timeout=timeout_s)\n")
+    reset = ("from tan.commands import flash_cmd as fc\ndef _reset(jlink_exe, script):\n"
+             "    return fc._spawn_jlink(['x'], script, True, 900.0, None, None, jlink_exe)\n")
+    (start,) = _others({FLASH: flash, RESET: reset})
+    assert (start.path, start.function) == (RESET, "_reset")
 
 
 @pytest.mark.parametrize("source", [
@@ -119,6 +163,8 @@ def test_a_start_that_is_planted_in_the_real_code_is_found(sources):
     "    print(jlink_exe)\n",
     "def go():\n    subprocess.run(['echo', 'connect the jlink probe'])\n",
     "def go(jlink_speed):\n    subprocess.run(['x', str(jlink_speed)])\n",
+    "from tan.core.flash_plan import FlashPlan\ndef go(jlink_exe):\n"
+    "    return FlashPlan(argv=[jlink_exe], jlink_script='x')\n",
 ])
 def test_what_does_not_start_jlink(source):
     assert jlink_starts({"tan/commands/planted.py": FIND + source}) == []

@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """A `west flash` that starts J-Link by itself (tan-cli#1693): the `jlink` runner of Zephyr.
 
-An Alif Ensemble chip has a better way, Flow D, so tan refuses there before anything starts. On every
-other board this is a normal way to flash. tan cannot check what that J-Link does, but it keeps the two
-rules that protect a write: no other J-Link of tan uses the probe meanwhile (`jlink_lease`), and tan
-never stops it (`jlink_detached`), so there is no time limit and the first Ctrl-C waits.
+Where the SDK names a J-Link flash device for the chip, tan has a better way, Flow D, so it refuses this
+runner before anything starts. On every other board, also an Alif Ensemble one without that device, this
+is a normal way to flash. tan cannot check what that J-Link does, but it keeps the two rules that protect
+a write: no other J-Link of tan uses the probe meanwhile (`jlink_lease`), and tan never stops it
+(`jlink_detached`), so there is no time limit and the first Ctrl-C waits.
 
 When tan cannot read the name of the runner, it says so and does not stop `west` either. Every other
 runner and every other method of `tan flash` runs as before (`flash_cmd._execute`)."""
@@ -16,18 +17,18 @@ import shutil
 import signal
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from tan.commands import flash_atoc_guard as atoc_guard
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached, flash_ram, flash_stopped, jlink_lease, jlink_notes
+from tan.commands import flash_detached, flash_raw, flash_stopped, jlink_lease, jlink_notes
 from tan.commands import jlink_detached as jd
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
+from tan.core import jlink_lease_messages as lease_messages
 from tan.core import west_jlink_messages as words
 from tan.core.atoc_guard import parse_domain_build_dirs, parse_flash_runner
-from tan.core.boot_list_read import ENSEMBLE
 from tan.core.flash_plan import PIPE, FlashPlan, fa_str, zephyr_west_build_dir
 from tan.core.jlink_probe import ProbeEnumerationError, ProbeSelection, probe_set
 from tan.core.tool_lookup import resolve_program_positions
@@ -62,8 +63,8 @@ def refusal(ctx: Any, method: str, flash_args: Any, artefact: str, report: dict[
         report["west"] = {"runner": None, "reason": reason}
     if runner != JLINK:
         return None
-    silicon = ctx.silicon or flash_ram.silicon_for(ctx.sdk_root, ctx.sku) or ""
-    refused = silicon.startswith(ENSEMBLE)
+    # Without this device tan has no way of its own to write the chip, for example an E4 today.
+    refused = bool(flash_raw._flash_device(ctx))
     report["west"] = {"runner": runner, "refused": refused}
     return words.REFUSED if refused else None
 
@@ -107,23 +108,28 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
     if west is None:
         flash_stopped.cannot_tell()
         return fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace)
-    guard = _guard(ctx, entry_id)
+    guard, probes = _guard(ctx, entry_id)
     if west["runner"] is None:  # tan does not know whether there will be a J-Link at all
         return _detached(plan, ctx, entry_id, west, guard)
     lease = jlink_lease.Lease(backup.FLASH, guard, None)
     try:
         if (refused := lease.take(jlink_notes.probe_names(guard))) is not None:
             return WestOutcome(
-                success=False, stderr=refused.message, captured=ctx.capture, started=False,
-                issue_code=_CODES.get(refused.code))
-        return _detached(plan, ctx, entry_id, west, guard)
+                success=False, stderr=lease_messages.for_west(refused.message), captured=ctx.capture,
+                started=False, issue_code=_CODES.get(refused.code))
+        outcome = _detached(plan, ctx, entry_id, west, guard)
     finally:
         lease.close()
+    if outcome.success or not outcome.started or not getattr(outcome, "ended", False) or probes in (0, 1):
+        return outcome
+    asks = words.cannot_ask(probes, plan.argv[plan.argv.index("--build-dir") + 1])
+    said = outcome.stderr if outcome.stderr.strip() else outcome.stdout
+    return replace(outcome, stderr=f"{said.rstrip()}\n{asks}")
 
 
-def _guard(ctx: Any, entry_id: str) -> Any:
+def _guard(ctx: Any, entry_id: str) -> tuple[Any, int | None]:
     """For the lease and the note: the only probe that tan sees, else one without a name. `west` chooses
-    the probe, and tan cannot know which one."""
+    the probe, and tan cannot know which one. And how many tan sees, `None` when it cannot see them."""
     try:
         probes = (ctx.enumerate_probes or fc.enumerate_jlinks)()
     except ProbeEnumerationError:
@@ -131,7 +137,8 @@ def _guard(ctx: Any, entry_id: str) -> Any:
     only = probes[0] if probes and len(probes) == 1 else None
     return fc._ProbeGuard(
         ProbeSelection(only and only.serial, only and only.usb_path, "west", only and 1),
-        probe_set(probes) if only else None, ctx.enumerate_probes, None, ctx=ctx, entry_id=entry_id)
+        probe_set(probes) if only else None, ctx.enumerate_probes, None, ctx=ctx, entry_id=entry_id), (
+        None if probes is None else len(probes))
 
 
 def _detached(plan: FlashPlan, ctx: Any, entry_id: str, west: dict[str, Any], guard: Any) -> fc._Outcome:
