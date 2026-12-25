@@ -92,7 +92,7 @@ NOTED_ENV = ("TAN_JLINK_WRAPPER", "JLINK_RUN_PLACE", "JLINK_RUN_MAX_ATTEMPTS", "
 
 #: tan refused because an option is missing: what to add.
 NEEDS_OPTION = {
-    "flash.confirm-required": "--confirm",
+    "flash.confirm-required": "--confirm (for the flash stage: --flash-arg=--confirm)",
     "flash.probe-ambiguous": "--probe-usb-path or --probe-serial",
     "flash.atoc-replacement-unacknowledged": "--flash-arg=--atoc-unqueryable",
 }
@@ -637,7 +637,7 @@ class Test:
         for flag in ("core", "probe_usb_path", "probe_serial"):
             if getattr(args, flag) is not None:
                 out += ["--" + flag.replace("_", "-"), getattr(args, flag)]
-        if kind in ("ram", "flash") and args.confirm:
+        if kind == "ram" and args.confirm:  # a flash of MRAM needs no option (tan-cli#1712)
             out.append("--confirm")
         return out + getattr(args, f"{kind}_arg")
 
@@ -1121,7 +1121,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--core", help="passed to tan")
     p.add_argument("--probe-usb-path", help="passed to tan, for a bench with several probes (Linux)")
     p.add_argument("--probe-serial", help="passed to tan, for a bench with several probes")
-    p.add_argument("--confirm", action="store_true", help="passed to `tan flash`")
+    p.add_argument("--confirm", action="store_true",
+                   help="passed to `tan flash --ram`, which needs it; the flash stage runs without it")
     p.add_argument("--output", metavar="DIR",
                    help="new folder for the results (default: board-repeat-test-<time>)")
     return p

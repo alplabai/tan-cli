@@ -19,11 +19,12 @@ flag as a condition of every write."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 from tan.commands import flash_options
 from tan.commands.flash_old_records import Refused
-from tan.core import boot_list_question as words
+from tan.core import boot_list_question as words, flow_d_confirm
 from tan.core import flow_d_messages as messages
 from tan.core.atoc_decision import NOTHING_LOST
 from tan.core.flash_plan import (
@@ -41,6 +42,18 @@ def has_question(ctx: Any) -> bool:
     from tan.commands.flash_sector_guard import size_measured
 
     return size_measured(ctx)
+
+
+def known_ids(targets: tuple[Any, ...], manifest: Any, sdk_root: str) -> tuple[Any, ...]:
+    """The Flow D targets of an Ensemble E8 get its chip ID when the project has none."""
+    chip = SimpleNamespace(silicon=manifest.silicon, sku=manifest.sku, sdk_root=sdk_root)
+    return tuple(map(flow_d_confirm.with_known_id, targets)) if has_question(chip) else targets
+
+
+def check_known_id(ctx: Any, flash_args: Any) -> None:
+    """Raises `FlashPlanError` when the project of an Ensemble E8 names another chip ID."""
+    if has_question(ctx):
+        flow_d_confirm.refuse_another_id(flash_args)
 
 
 def needs_flag(ctx: Any, flash_args: Any) -> bool:

@@ -15,7 +15,7 @@ cd my-app
 tan validate
 tan build
 tan size
-tan run --flash --confirm
+tan run --flash
 ```
 
 What those commands do:
@@ -155,19 +155,16 @@ What those commands do:
 4. `validate` checks `board.yaml` and related metadata.
 5. `build` plans, materialises, and builds every core slice.
 6. `size` reports firmware use against the SoM memory budget.
-7. `run --flash` builds and then runs or programs the selected target. On a
-   hardware target (a native_sim/host target always just runs), `--flash`
-   alone only *previews* the write: every slice comes back `planned`, nothing
-   reaches the device, and the run exits non-zero naming the remedy. Add
-   `--confirm` (as above) to actually arm the write, or set
-   `ALP_FLASH_FORCE=1` in the environment, or `flash_args.confirm: true` in
-   the manifest -- the same three-way gate `tan flash --confirm` already has.
-   This is deliberate, not a bug: a fresh checkout must not silently
-   reprogram an attached module. On an Alif Flow D slice (`alif_mram_jlink`,
-   the AEN MRAM path) tan asks before a write that can stop another program on
-   the board from starting. `--atoc-unqueryable` says yes in advance: a run
-   without a terminal needs it then, and every chip other than the Ensemble E8
-   always does. A Flow A slice
+7. `run --flash` builds and then runs or programs the selected target. A
+   native_sim/host target always just runs. **On an Alif Flow D slice
+   (`alif_mram_jlink`, the AEN MRAM path) `--flash` writes the board.** To see
+   first what it would write, run `tan flash --dry-run`. The methods
+   `yocto_wic`, `xspi_flashwriter` and `linux_mtd` also need `--confirm`:
+   without it such a slice comes back `planned`, is not written, and the run
+   exits non-zero and says what to do. On a Flow D slice tan asks before a
+   write that can stop another program on the board from starting.
+   `--atoc-unqueryable` says yes in advance: a run without a terminal needs it
+   then, and every chip other than the Ensemble E8 always does. A Flow A slice
    (`zephyr_west_flash` on the `alif_flash` runner, over the SE-UART) is
    checked by the runner itself, which refuses to delist a resident entry;
    `--replace-atoc` overrides that check, and is never the same flag -- see

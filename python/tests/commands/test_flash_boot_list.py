@@ -189,17 +189,16 @@ def test_the_write_only_has_one_more_check(tmp_path, monkeypatch, now):
 def test_a_dry_run_and_an_unconfirmed_run_start_nothing(tmp_path, monkeypatch):
     fake = JLink(monkeypatch, board=_board(*NOW))
     out = _run(tmp_path, monkeypatch, THEN, dry_run=True)
-    assert out[0] == 0 and fake.scripts == [] and "A later version" not in _message(out)
+    assert out[0] == 0 and fake.scripts == []
     block = _block(out)
     assert (block["state"], block["decision"], block["entries"]) == ("not-read", None, [])
     assert block["reason"] == core.NOT_READ_WHY and block["region"]["address"] == "0x80038000"
     size = len(package(*THEN)[0])
     out = _run(tmp_path, monkeypatch, THEN, flash_args=(
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80020000", atoc: pkg.bin, '
-        f'atoc_address: "0x{REGION.end - size:x}"}}'))
+        f'atoc_address: "0x{REGION.end - size:x}", confirm: false}}'))
     assert out[0] == 1 and fake.scripts == [] and _block(out)["state"] == "not-read"
-    assert _issue(out, "flash.confirm-required").message.endswith(
-        " A later version of tan writes without `--confirm`; use `--dry-run` for a preview.")
+    assert "flash_args.confirm is false" in _issue(out, "flash.confirm-required").message
 
 
 # ── something is lost ───────────────────────────────────────────────────────

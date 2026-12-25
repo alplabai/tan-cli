@@ -445,7 +445,9 @@ def test_the_order_of_two_programs_comes_from_the_list_on_the_board(
         "schema_version: 2\nsilicon: alif:ensemble:e8\nmemory_map:\n"
         "  - { name: atoc, base: 0x80578000, size_kib: 32 }\n"
         "  - { name: mram_main, base: 0x80000000, size_kib: 5632 }\n", encoding="utf-8")
-    out, _order, scripts = combined._confirmed(tmp_path, monkeypatch, atoc_unqueryable=True)
+    out, _order, scripts = combined._confirmed(
+        tmp_path, monkeypatch, combined.CONFIRMED.replace("0x6BA02477", "0x4C013477"),
+        atoc_unqueryable=True)
     assert out[0] == 0, out
     assert _block(out)["state"] == ("ok" if listed else "damaged")
     written_at = [c[2] for c in parse(scripts[0]) if c[0] == "loadbin"]

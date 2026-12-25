@@ -55,7 +55,7 @@ def test_the_question_at_a_real_terminal(write, typed, code):  # noqa: F811
         os.close(theirs)
         screen = _Screen(ours)
         screen.until(lambda: PROMPT in screen.text)
-        assert write.kinds() == ["read"] and write.records() == []
+        assert write.kinds() == ["id", "read"] and write.records() == []
         os.write(ours, typed)
         screen.until(lambda: write.tan.poll() is not None)
         while select.select([ours], [], [], 0)[0] and screen._more():
@@ -69,7 +69,7 @@ def test_the_question_at_a_real_terminal(write, typed, code):  # noqa: F811
     if code == 0:
         write.complete()
     else:
-        assert write.kinds() == ["read"] and write.records() == [] and write.sessions == []
+        assert write.kinds() == ["id", "read"] and write.records() == [] and write.sessions == []
         if code == 130:  # the message starts on its own line, also behind the `^C` of the terminal
             assert re.search(r"stops: (\^C)?\r?\n", screen.text.decode()), screen.text
         assert ("because the answer was not yes" if code == 1 else "wrote nothing") in said

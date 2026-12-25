@@ -121,7 +121,6 @@ Linux:
 
 ```sh
 python3 python/scripts/board_repeat_test.py --core m55_he --confirm --write-flash \
-  --flash-arg=--atoc-unqueryable \
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
@@ -129,12 +128,14 @@ Windows (PowerShell):
 
 ```powershell
 py -3.12 python\scripts\board_repeat_test.py --core m55_he --confirm --write-flash `
-  --flash-arg=--atoc-unqueryable `
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
-tan 0.9.0-rc4 needs `--confirm` and `--atoc-unqueryable`. The second one accepts that the boot list
-is replaced.
+`--confirm` is only for the RAM stage. **The flash stage runs without `--confirm` and without
+`--atoc-unqueryable`,** and tan must not have a question in any of its runs. A run with a question
+stops with `flash.atoc-replacement-unacknowledged`, and the test does not pass. That happens when the
+board starts another program, such as Linux or a program for the other core. Use a board without one.
+To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unqueryable`.
 
 `tan flash` must also find alp-sdk. After `tan bootstrap` it does. If it reports
 `flash.sdk-root-not-found`, add `--ram-arg=--sdk-root=SDK --flash-arg=--sdk-root=SDK`.

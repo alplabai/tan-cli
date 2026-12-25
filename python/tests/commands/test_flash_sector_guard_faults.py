@@ -454,11 +454,9 @@ def test_a_record_of_another_chip_is_not_of_this_board(tmp_path, monkeypatch):
     same = _save(b"\x22", 2, chip="0x0BE12477")
     fake = JLink(monkeypatch)
     fake.board.sectors[ATOC_SECTOR] = bytearray(FF)
-    execute = flash_cmd._flow_d_preflight
 
-    def preflight(*a, **k):
+    def preflight(*_a, **k):
         k["facts"]["dpidr"] = "0x0BE12477"
-        return execute(*a, **k)
 
     monkeypatch.setattr(flash_cmd, "_flow_d_preflight", preflight)
     out = _flash(tmp_path, monkeypatch, real_preflight=True, probe_kwargs=ON_C)

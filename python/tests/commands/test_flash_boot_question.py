@@ -545,6 +545,7 @@ def _two_cores(tmp_path, monkeypatch, core=None, **kw):
 
     monkeypatch.setattr(flash_cmd, "_resolve_flow_d_atoc_via_setools", sign)
     monkeypatch.setattr(flash_cmd, "venv_bin_dir", lambda *_a, **_k: None)
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", lambda *_a, **_k: None)  # as `_flow_d_run`
     monkeypatch.delenv("ALP_FLASH_REQUIRE_DPIDR", raising=False)
     tool = tmp_path / "tools" / ("JLinkExe.exe" if sys.platform == "win32" else "JLinkExe")
     tool.parent.mkdir()

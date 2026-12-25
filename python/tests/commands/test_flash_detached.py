@@ -99,7 +99,7 @@ class Flash(Write):
 
     def reads(self) -> None:
         """J-Link is in the check before the write."""
-        until(lambda: self.lines("sessions"), f"the first session; {self.said()}")
+        until(lambda: "read" in self.kinds(), f"the halt check; {self.said()}")
 
     def kinds(self) -> list[str]:
         return [line.rpartition(" ")[0] for line in self.lines("sessions")]
@@ -258,7 +258,7 @@ def test_ctrl_c_before_the_write_says_that_nothing_was_written(write):
         terminal.write(b"\x03")
         _ends(write, 130)
     assert "tan was stopped before the write, so it wrote nothing to the board." in write.said()
-    assert write.kinds() == ["read"]
+    assert write.kinds() == ["id", "read"]
 
 
 @posix

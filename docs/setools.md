@@ -42,9 +42,9 @@ one resolves:
    precedence, **never executed** (tan-cli#1343/#1344), and **not durable**: the
    manifest is project-controlled, and tan will not run an `app-gen-toc` a
    checkout picked for a write to a board. A manifest-only source is still
-   *found* (so the messages can name it), but a confirmed `tan flash` refuses it
-   as `flash.setools-untrusted-source` before any spawn, and `--dry-run` / an
-   unconfirmed run skip the sign (`setools.signSkipped: true`, issue
+   *found* (so the messages can name it), but a `tan flash` that writes refuses it
+   as `flash.setools-untrusted-source` before any spawn, and `--dry-run` / a
+   run that only previews skip the sign (`setools.signSkipped: true`, issue
    `flash.preview-sign-skipped`) instead of reporting the ATOC placement. Name
    the install yourself with the flag or the environment variable. `tan build`
    also regenerates this file on every run
@@ -90,7 +90,7 @@ A successful sign names which SETOOLS install did it (`--setools-dir` or
 failed one. A manifest-only `flash_args.setools_dir` never signs (see source 3
 above).
 
-Because the sign is side-effect-free, `--dry-run` (and an unconfirmed run) run
+Because the sign is side-effect-free, `--dry-run` (and a run that only previews) run
 `app-gen-toc` too, in the scratch tree, so the preview reports the real ATOC
 placement, **when the install came from `--setools-dir` or `SETOOLS_DIR`**. With a
 manifest-only source the preview skips the sign and says so. They still never
@@ -141,7 +141,39 @@ If you already resolved a signature yourself — an explicit `flash_args.atoc`
 `app-package-map.txt` — none of the above runs; `tan` uses what you gave it
 verbatim.
 
-## Reviewing a Flow D write before arming it (tan-cli#1318)
+## When a Flow D write needs `--confirm` (tan-cli#1712)
+
+**`tan flash` writes a Flow D slice (`alif_mram_jlink`) without `--confirm`.** For a preview, use
+`tan flash --dry-run`. The chip ID check, the read-back and the questions stay as they are, and
+`--confirm`, `ALP_FLASH_FORCE=1` and `flash_args.confirm: true` answer none of them.
+
+Two cases still only preview and exit 1 with `flash.confirm-required`, until you add one of those three:
+
+- **`build/system-manifest.yaml` has `flash_args.confirm: false`** (or the key with an empty value).
+  Slices that go into one ATOC must agree on it. `--confirm` and `ALP_FLASH_FORCE=1` still write: the
+  command line is the later word. **This key does not protect a board for long: every `tan build` and
+  `tan run --flash` writes the file new, without it, and then tan writes the board.** Use
+  `tan flash --dry-run` for a preview.
+- **tan has no chip ID to compare the board with**: the project has no `flash_args.expect_dpidr`, and
+  the chip is not an Ensemble E8. Set `expect_dpidr` and `jlink_device`: that is safer than
+  `--confirm`. `tan probe identify` shows the ID of a connected board.
+
+On an Ensemble E8 tan always checks the chip ID before it writes, also with `--confirm`. When the
+project has no `expect_dpidr`, tan uses the known ID `0x4C013477`. A project with another ID is refused
+before J-Link starts. The ID stops a write to a board that shows another one. It does not prove which
+chip or board is connected: other chips can have the same ID, and two boards with an E8 have it.
+
+`--raw`, `--ram`, `yocto_wic`, `xspi_flashwriter` and `linux_mtd` still need `--confirm`. When a run
+writes the Flow D slices and only previews another one, it exits 1, and its last line names what tan
+did not write.
+
+**Flow D slices of one board must go into one boot list**, because each write replaces the whole list.
+tan refuses all of them before J-Link starts when it cannot do that: when they differ in
+`jlink_flash_device`, `jlink_serial`, `jlink_device` or `expect_dpidr`, or when only some of them bring
+their own package (`atoc`, `atoc_map`, `atoc_address`). Two different `jlink_serial` are two boards,
+and tan writes both. When every slice brings its own package, tan does not check this.
+
+## Reviewing a Flow D write before it runs (tan-cli#1318)
 
 `tan flash --dry-run --format json` puts a `plan` block on every Flow D entry:
 `jlinkScript` (the exact Commander script, `exec DisableAutoUpdateFW` first),
@@ -915,8 +947,9 @@ probes ship with a **cloned serial number shared across more than one
 physical unit**, in which case `jlink_serial` alone cannot tell two probes
 apart, even when set: a wrong-board write is now possible even with a serial
 pinned. `flash_args.expect_dpidr` (paired with `flash_args.jlink_device`) is
-the real per-silicon discriminator for this case — `tan` reads it back on
-connect, before ever writing MRAM, and refuses when it doesn't match. Set
+the check for this case — `tan` reads it back on
+connect, before ever writing MRAM, and refuses when it doesn't match. It cannot
+tell two boards with the same ID apart. Set
 both when your bench has more than one probe, or when a shared/cloned serial
 is a possibility; do not rely on `jlink_serial` alone to disambiguate.
 `--probe-serial` chooses the probe for one run. On Linux, `--probe-usb-path` chooses it by its USB
@@ -943,8 +976,8 @@ than one board and silently disarm the wrong-board guard (tan-cli#795).
 
 ### The unarmed-guard advisory, and which methods it covers
 
-`flash_args.expect_dpidr` is **optional**, so a write with none set proceeds
-unguarded. Since tan-cli#609 the `flash.dpidr-preflight-unarmed` warning covers
+`flash_args.expect_dpidr` is **optional**. On an Ensemble E8 tan then uses the known ID. On another
+chip a write with none set needs `--confirm` and proceeds unguarded. Since tan-cli#609 the `flash.dpidr-preflight-unarmed` warning covers
 **every method `tan` itself composes a J-Link Commander session for** — today
 Flow D (`alif_mram_jlink`) alone. The coverage is a table
 (`DPIDR_GUARD_COVERAGE`) pinned to the backend registry by a gate, so a new
@@ -997,9 +1030,9 @@ be blocked by a metadata field alp-sdk has not populated yet. It is read as the
 exact string `1`, the same as `ALP_FLASH_FORCE`.
 
 Two things it does **not** do: it does not apply to `--dry-run` (a preview
-writes nothing), and it does not make `expect_dpidr` mandatory in metadata. No
-shipped alp-sdk preset carries a SW-DP ID today, and `tan` is forbidden from
-deriving one — until metadata populates the field, exporting this variable
+writes nothing), and it does not make `expect_dpidr` mandatory in metadata.
+alp-sdk gives a SW-DP ID for the Ensemble E8 only, and `tan` is forbidden from
+deriving one — for a chip without it, exporting this variable
 refuses these writes rather than guarding them.
 
 ## `--atoc-unqueryable` — a Flow D write replaces the *whole* ATOC
@@ -1035,14 +1068,15 @@ Nothing was written for this entry yet. Continue? Type yes. Anything else, or no
   with `flash.old-data-changed`. The answer counts for that list and for one flash. When the write
   finds changed data and tan tries a second time, it does not ask again: it goes on when the list is
   still the same, and stops otherwise.
-- **`--confirm` is still needed, and does not answer the question.**
+- **`--confirm` is not needed, and does not answer the question.** See
+  [When a Flow D write needs `--confirm`](#when-a-flow-d-write-needs---confirm-tan-cli1712).
 - **`--dry-run` starts no J-Link,** so it cannot say what would be lost. It says that the real run reads
   the list first.
 - **After an interrupted flash there can be two questions.** This one is about programs that no longer
   start, and `--old-data` is about lost data that tan can put back. No answer covers the other one.
   This question comes first, and a "no" stops the run before the other.
 
-**On every other chip,** tan has not measured the sector size and the halted read. There a confirmed
+**On every other chip,** tan has not measured the sector size and the halted read. There a real
 write still needs the flag, whatever the list says, and tan refuses without it before it signs or
 starts J-Link. tan takes the chip from `hw_info.silicon` in the manifest or from the alp-sdk metadata
 of the module; one that it does not know counts as not measured.
@@ -1075,10 +1109,8 @@ Three properties worth knowing:
   against when it says the Flow D flag must never be merged or aliased with
   Flow A's `--replace-atoc`.
 - **Previews still preview.** The refusal fires only where the write would
-  really proceed (confirm gate armed *and* not `--dry-run`). `tan flash
-  --dry-run` and an unconfirmed run both still report what they would do — and
-  their message now states the whole-ATOC replacement, so you read it *before*
-  arming the write rather than after.
+  really proceed. `tan flash --dry-run` reports what it would do, and its message
+  states the whole-ATOC replacement.
 
 A present-but-null or non-boolean `flash_args.atoc_unqueryable` is refused at
 plan time — under `--dry-run`, and before any SETOOLS spawn — rather than read
