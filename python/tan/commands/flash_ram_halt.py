@@ -9,6 +9,9 @@ again, and the halt of the load session can fail although this one worked. That 
 J-Link V9.74, which goes on after a failed halt and would load into a running core. A Commander
 script has no condition, so tan cannot stop it there: it can only not start the load.
 
+The same session reads the size of the DTCM behind the halt, and nothing is loaded into a core with
+the size of the other one (`core_proof`, tan-cli#1756).
+
 When the run ends without a load, `let_run` starts the core again."""
 from __future__ import annotations
 
@@ -17,15 +20,15 @@ from collections.abc import Iterator
 
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_ram_sessions import (
-    CHECKED, HP_CORE, OTHER_BOARD, OTHER_CORE, RamSessions, Refusal,
+    CHECKED, HP_CORE, OTHER_BOARD, OTHER_CORE, RamSessions, Refusal, judged,
 )
 from tan.commands.flash_read_session import HALT, HALT_TRIES, NO_HALT
 from tan.commands.jlink_process import _Signals
-from tan.core import dhcsr
+from tan.core import core_proof, dhcsr
 from tan.core import jlink_session as js
 from tan.core.flow_d_sectors import halt_failed
 from tan.core.ram_load_check import PREVIOUS_HALTED, reset_fallbacks, reset_words
-from tan.core.ram_run import CODE_FAILED
+from tan.core.ram_run import CODE_CORE_MISMATCH, CODE_FAILED
 
 #: Added to a refusal when tan could not show that the core runs again.
 STILL_HALTED = " The program on {} may still be halted, and `tan reset` starts it again."
@@ -55,11 +58,13 @@ def halt_core(sessions: RamSessions) -> Refusal | None:
         proven = (res.ok and res.stopped and not sessions.astray and not _reset(res)
                   and sessions.unproven(res) is None)
         sessions.report["ram"]["haltCheck"] = {
-            "halted": proven, "dhcsr": f"0x{words[-1]:08X}" if words else None, "tries": tries}
+            "halted": proven, "dhcsr": f"0x{words[-1]:08X}" if words else None, "tries": tries,
+            "coreProof": (core := core_proof.proof(
+                judged(res.outputs[-1]).stdout if proven else "", "m55_he", sessions.dtcm_kb))}
         if proven:
             if tries > 1:
                 sessions.retried("haltCheck")
-            return None
+            return _other_core(core_proof.other_core(core, sessions.dtcm_kb))
         refusal = sessions.probe_refusal(res)
         if refusal is not None:
             return refusal
@@ -73,6 +78,14 @@ def halt_core(sessions: RamSessions) -> Refusal | None:
         f"nothing was loaded, because {NEVER_HALTED}, which happens "
         "when its program crashes and restarts all the time. Write a working program to the board "
         "with `tan flash`, then run this command again.", CODE_FAILED)
+
+
+def _other_core(why: str | None) -> Refusal | None:
+    """Also with `--assume-he`: the size of the DTCM is evidence, and not a missing one."""
+    return None if why is None else Refusal(
+        f"nothing was loaded, because {why}. Check that the project is for the connected module; if "
+        "it is, tan cannot use `--ram` on it, so build the program for the flash memory and write it "
+        "with `tan flash`.", CODE_CORE_MISMATCH)
 
 
 def _unusable(sessions: RamSessions, res: js.SessionResult) -> Refusal:

@@ -40,7 +40,8 @@ DP = "Found SW-DP with ID 0x4C013477\n"
 END = "\nScript processing completed.\n"
 HALT_CHECK = [
     "si SWD", "speed 4000", "device PART_PROFILE", "connect", "h", "mem32 0xE000EDF0, 0x1",
-    "savebin 0x80010000 0x4000", "savebin 0x8057C000 0x4000", "mem32 0xE000EDF0, 0x1", "exit"]
+    "savebin 0x80010000 0x4000", "savebin 0x8057C000 0x4000", "mem32 0xE000EDF0, 0x1",
+    "mem32 0xE001E014, 0x1", "exit"]
 _O = flash_cmd._Outcome
 GOOD_CHECK = _O(success=True, stdout=DP + HALTED + DONE, returncode=0)  # `connect` prints the ID
 GOOD_WRITE = _O(success=True, stdout=HALTED + LOADED + RESET + DONE, returncode=0)
@@ -112,6 +113,7 @@ def test_the_halt_check_is_a_session_of_its_own_on_the_device_of_the_write(tmp_p
     assert [_without_files(s) for s in fake.halt_checks] == [HALT_CHECK]
     jlink = _entry(out)["jlink"]
     assert jlink["haltCheck"].pop("transcriptPath")
+    assert jlink["haltCheck"].pop("coreProof")  # `test_flash_core_proof.py`
     assert jlink["haltCheck"] == {
         "halted": True, "dhcsr": "0x00130003", "ended": True, "dpidr": None, "tries": 1}
     assert jlink["haltBeforeWrite"]["halted"] is True and "failedWrite" not in jlink

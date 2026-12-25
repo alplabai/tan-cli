@@ -11,6 +11,7 @@ from typing import Any
 
 from tan.commands import jlink_runner as jr
 from tan.core import jlink_session as js
+from tan.core.core_proof import only_this_failed
 from tan.core.jlink_ending import session_end
 from tan.core.jlink_output import read, seen_chip
 
@@ -38,10 +39,12 @@ def judge(
 ) -> Judged:
     """`expected`: the chip ID that the board must have. `direct`: tan started J-Link itself and no
     wrapper, for a list of the probes: the end of that program is the proof, whatever it printed.
-    `on_usb`: tan has seen the probe on USB."""
+    `on_usb`: tan has seen the probe on USB. The exit status does not count when only the last read of
+    a halt check failed and `flash_read_session.execute` accepted that (tan-cli#1756)."""
     facts = read(f"{outcome.stdout}\n{outcome.stderr}")
+    accepted = outcome.success and only_this_failed(outcome)
     found = js.classify(
-        outcome.stdout, outcome.stderr, outcome.returncode, started=outcome.started,
+        outcome.stdout, outcome.stderr, 0 if accepted else outcome.returncode, started=outcome.started,
         timed_out=outcome.timed_out, hung=getattr(outcome, "hung", False),
         idle=getattr(outcome, "idle", False), probe_seen=on_usb,
         problem=None if outcome.success else "J-Link failed")

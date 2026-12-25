@@ -28,6 +28,7 @@ from tan.commands import jlink_runner as jr
 from tan.commands.flash_sessions import Judged, judge
 from tan.core import flow_d_messages, jlink_crash, jlink_output
 from tan.core import jlink_session as js
+from tan.core.core_proof import only_this_failed
 from tan.core.flash_plan import FlashPlan
 from tan.core.jlink_ending import session_end, without_starts
 from tan.core.jlink_read_script import refuse_others
@@ -162,13 +163,15 @@ def execute(
     timeout_s: float = js.time_limit_s(js.Kind.READ),
 ) -> Any:
     """`flash_cmd._execute` for such a session. `files`: what it reads into; a file of the run
-    before must not count for the next one."""
+    before must not count for the next one. A halt check whose last read failed, the one for the proof
+    of the core, is a success (tan-cli#1756): the caller judges the halt and the files itself."""
     def run() -> Any:
         for path in files:
             Path(path).unlink(missing_ok=True)
-        return fc._execute(
+        out = fc._execute(
             replace(plan, jlink_script=script), True, ctx.venv_bin, ctx.workspace, guard,
             # A read-back can read all of the MRAM, at a low speed.
             jlink_exe=jlink_exe, timeout_s=None if session == READ_BACK else timeout_s)
+        return replace(out, success=True) if session == HALT and only_this_failed(out) else out
 
     return repeated(run, session, script, ctx, entry_id, block, guard)

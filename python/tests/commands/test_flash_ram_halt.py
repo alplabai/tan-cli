@@ -76,12 +76,14 @@ def test_the_halt_is_proven_and_kept_before_the_load(tmp_path, monkeypatch):
     halt, load = (s.splitlines() for s in jl.scripts[-2:])
     at = halt.index("connect")
     assert halt[at:] == [
-        "connect", "halt", "mem32 0xE000EDF0, 0x1", "exec SetRestartOnClose = 0", "exit"]
+        "connect", "halt", "mem32 0xE000EDF0, 0x1", "exec SetRestartOnClose = 0",
+        "mem32 0xE001E014, 0x1", "exit"]
     # The load proves it once more before the first write, and lets the core run at its end.
     at = load.index("halt")
     assert load[at + 1] == "mem32 0xE000EDF0, 0x1" and not any(
         ln.startswith(("w4", "WReg", "loadbin")) for ln in load[:at + 2])
     assert not any("SetRestartOnClose" in ln for ln in load)
+    assert entry["ram"]["haltCheck"].pop("coreProof")  # `test_flash_core_proof.py`
     assert entry["ram"]["haltCheck"] == {"halted": True, "dhcsr": "0x00130003", "tries": 1}
     assert "sessionRetries" not in entry["jlink"]
     assert _codes(issues) == USUAL
