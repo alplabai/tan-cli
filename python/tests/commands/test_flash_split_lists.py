@@ -3,6 +3,7 @@
 the whole list, so the later one would drop the program of the earlier one."""
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 
 import pytest
@@ -18,6 +19,7 @@ E7, E8 = "alif:ensemble:e7", "alif:ensemble:e8"
 ID = "expect_dpidr: '0x4C013477', jlink_device: CORE"
 OTHER = "expect_dpidr: '0x0BE12477', jlink_device: CORE"
 YES = {"atoc_unqueryable": True}
+fake_signing = pytest.mark.skipif(os.name == "nt", reason="the fake app-gen-toc is a python shebang")
 
 
 def _project(silicon, first, second):
@@ -27,6 +29,7 @@ def _project(silicon, first, second):
     return "- {core_id".join((head, he, hp))
 
 
+@fake_signing
 @pytest.mark.parametrize("silicon, first, second", [
     (E7, ID, ""), (E7, "", ID), (E7, ID, OTHER), (E7, ID, "expect_dpidr:"),    (E8, ID, OTHER), (E8, ID, "expect_dpidr:"),
     (E8, ID, f"{ID}, atoc_address: '0x8057E000'"),
@@ -44,6 +47,7 @@ def test_the_whole_group_is_refused_before_jlink_starts(tmp_path, monkeypatch, s
         assert "the later list would replace the earlier one" in entry["message"]
 
 
+@fake_signing
 def test_the_same_project_with_equal_keys_is_one_write(tmp_path, monkeypatch):
     (code, data, *_), order, scripts = _confirmed(tmp_path, monkeypatch, _project(E7, ID, ID), **YES)
     assert code == 0 and len(scripts) == 1 and order.count("sign") == 1
@@ -90,6 +94,7 @@ def test_a_serial_with_leading_zeros_is_the_same_board():
     assert "jlink_serial" not in said  # nothing to change there
 
 
+@fake_signing
 @pytest.mark.parametrize("silicon", [E7, E8])
 def test_two_spellings_of_one_serial_are_one_write(tmp_path, monkeypatch, silicon):
     one, two = (f"{ID}, jlink_serial: '{s}'" for s in ("000900000001", "900000001"))
