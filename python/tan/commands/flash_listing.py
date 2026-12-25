@@ -25,7 +25,7 @@ from tan.core import jlink_session as js
 from tan.core import jlink_stop_messages as stops
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import died_before_target, reported_end
-from tan.core.jlink_output import read
+from tan.core.jlink_output import cannot_write, printed_version, read, version_text
 from tan.core.jlink_probe import (
     CODE_VERIFY_FAILED, ProbeEnumerationError, canon_serial, parse_show_emu_list, verify_listing,
 )
@@ -88,6 +88,11 @@ def _once(
             _note_swap(guard, before, [serial])
             said = jr.another_serial(serial, before)
             return (CODE_VERIFY_FAILED, f"{said} {NOT_STARTED}", None), found, outcome
+        # Only in the first good list of an entry: later ones can follow its write.
+        version = printed_version(text) if guard.serial_seen is None else None
+        if cannot_write(version, guard.writes_to):
+            _add(guard, name, outcome, found)
+            return (CODE_VERIFY_FAILED, stops.too_old(version_text(version), exe), None), found, outcome
         guard.serial_seen = serial
         if guard.ctx is not None:
             guard.ctx.sessions.probe, guard.ctx.sessions.swapped = canon_serial(serial), None

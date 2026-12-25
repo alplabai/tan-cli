@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -19,17 +20,22 @@ from tan.core import flow_d_messages as messages
 from tan.core import jlink_probe
 from tan.core import jlink_stop_messages as stops
 from tan.core.jlink_ending import refused_start
+from tan.core.jlink_output import cannot_write
 from tan.core.jlink_probe import JLinkProbe
-from tan.core.jlink_session import Kind
+from tan.core.jlink_session import SENTENCES, Cause, Kind
 from tan.core.jlink_stop_messages import Cut
+from tan.core.serial_ports import SEGGER_VID, SerialPort, choose_port
+from tests.commands import jlink_double
+from tests.commands import test_flash_raw as raw
 from tests.commands.test_doctor_jlink_connection import Bench as DoctorBench
 from tests.commands.test_flash_other_board import _wrapped
+from tests.commands.test_flash_ram import FakeJlink, _manifest
 from tests.commands.test_flash_ram import _run as ram_run
 from tests.commands.test_flash_ram import _setup as ram_setup
 from tests.commands.test_flash_ram_session_retry import ScriptedJlink
-from tests.commands.test_flash_sector_guard import _flash, _message
+from tests.commands.test_flash_sector_guard import ARGS, _codes, _flash, _message
 from tests.commands.test_flash_sessions import O, _lists, _seen
-from tests.commands.test_jlink_messages import Bench, error
+from tests.commands.test_jlink_messages import LISTING, RESET_OK, Bench, error, recorded
 from tests.commands.test_jlink_notes import CRASH, GOOD, _files, _guard, _left_open, _names, _session
 
 posix = pytest.mark.skipif(os.name == "nt", reason="POSIX signals and executables")
@@ -286,6 +292,171 @@ def test_a_j_link_that_may_write_is_never_to_be_ended(quiet, monkeypatch):
     text = jlink_notes.still_run(_guard(), None)
     assert "The J-Link of an earlier session" in text and "do not end it" in text
     assert "yourself" not in text
+
+
+# ── one exact sentence and code for each case ───────────────────────────────
+
+FAILED = {"reset": "reset.failed", "identify": "probe.failed"}
+
+
+@posix
+@pytest.mark.parametrize("command", FAILED)
+def test_another_program_uses_the_probe(tmp_path, monkeypatch, command):
+    bench = Bench(tmp_path, monkeypatch)
+    bench.answers = [recorded("V10.16", "probe-busy")]
+    issue = error(bench.run(command)[2])
+    assert (issue.code, issue.message) == (
+        FAILED[command], "Another program seems to use the J-Link probe. Close it, for example OpenOCD "
+        "or another debugger, and run the command again.")
+
+
+@posix
+@pytest.mark.parametrize("command", FAILED)
+def test_a_named_j_link_that_is_not_there(tmp_path, monkeypatch, command):
+    bench, gone = Bench(tmp_path, monkeypatch), str(tmp_path / "gone")
+    issue = error(bench.run(command, jlink=gone)[2])
+    assert (issue.code, issue.message) == (
+        FAILED[command], f"--jlink names {gone}, which is no file. Point --jlink at SEGGER's JLinkExe "
+        "(JLink.exe on Windows) or at a wrapper for it.")
+
+
+def test_no_j_link_on_this_pc(monkeypatch):
+    monkeypatch.setattr(flash_cmd, "skipped_note", lambda *_a, **_k: "")
+    assert flash_cmd._no_jlink_message(None).endswith(
+        "Install the SEGGER J-Link software, or name the program with --jlink.")
+    assert flash_cmd._no_jlink_message(None).startswith("no J-Link binary found in a trusted location: ")
+
+
+def test_a_probe_that_was_lost():
+    assert SENTENCES[Cause.PROBE_LOST] == (
+        "The J-Link probe is no longer on USB. Check its cable and run the command again.")
+
+
+@posix
+def test_another_board_than_the_expected_one(tmp_path, monkeypatch):
+    """`tan flash --ram`: what is wrong, and what to check."""
+    ram_setup(tmp_path, monkeypatch, manifest=_manifest(
+        "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}"))
+    FakeJlink(monkeypatch, dpidr="0x0BE12477")
+    _rc, data, issues, _lines, _s = ram_run(tmp_path)
+    said = data["entries"][0]["message"]
+    assert [i.code for i in issues] == ["flash.entry-failed"]
+    assert "expected SW-DP IDR 0x4C013477 was not reported -- the probe reported 0x0BE12477" in said
+    assert "check the wiring" in said
+
+
+NO_PORT = "no --port given, and "
+
+
+@pytest.mark.parametrize("ports,said", [
+    ((), NO_PORT + "no serial ports detected on this host.\nConnect the board's USB console cable, switch "
+         "the board on, and check that the USB serial driver is installed."),
+    ((1, 2), NO_PORT + "tan found 2 USB serial ports and cannot tell which one is the board's console:"
+             "{list}\nRun the same command again with `--port` and the name of your board's port."),
+    ((SEGGER_VID,), NO_PORT + "every USB serial port found belongs to a SEGGER debug probe, which may not "
+                    "be wired to the board's console:{list}\nConnect the board's USB console cable, or, if "
+                    "the board's UART is wired to the probe, run the same command again with `--port` and "
+                    "the name of the probe's port.")])
+def test_monitor_without_a_port(ports, said):
+    found = [SerialPort(f"/dev/tty{n}", "UART", vid, 1) for n, vid in enumerate(ports)]
+    choice = choose_port(found)
+    assert choice.port is None
+    assert choice.message == said.format(list="".join(f"\n  {p.label()}" for p in found))
+
+
+# ── a J-Link that is too old to write ───────────────────────────────────────
+
+E8 = "AE822FA0E5597LS0_M55_HE"
+TOO_OLD = ("J-Link {} ({}) is too old to write the MRAM of this chip, so tan started no write. Install "
+           "J-Link V9.46 or newer, or name another J-Link with --jlink, then run the same command again.")
+
+
+@pytest.mark.parametrize("version,device,refused", [
+    ((8, 82, ""), E8, True), ((7, 98, "b"), "AE612FA0E5597LS0_M55_HE", True),
+    ((8, 84, ""), E8, False), ((9, 40, "a"), E8, False), ((9, 46, ""), E8, False),
+    ((10, 16, ""), E8, False), ((99, 0, ""), E8, False), (None, E8, False),
+    ((8, 82, ""), "AE722F80F55D5_HE", False), ((8, 82, ""), "AE302F80F5582_HE", False),
+    ((8, 82, ""), "Cortex-M55", False), ((8, 82, ""), None, False), ((8, 82, ""), 822, False)])
+def test_only_a_version_known_to_be_too_old_is_refused(version, device, refused):
+    assert cannot_write(version, device) is refused
+
+
+def _versions(monkeypatch, *banners):
+    """The lists of the probes start with these lines, the last one again and again."""
+    fake, left = _lists(monkeypatch, []), list(banners)
+    inner = jlink_double.now()
+
+    def start(argv, script, *a, **k):
+        out = inner(argv, script, *a, **k)
+        if "ShowEmuList" not in script:
+            return out
+        banner = left.pop(0) if len(left) > 1 else left[0]
+        return replace(out, stdout=f"{banner}\n{out.stdout}")
+
+    monkeypatch.setattr(flash_jlink, "start", start)
+    return fake
+
+
+def _banner(version):
+    return f"SEGGER J-Link Commander {version} (Compiled x)\nDLL version {version}, compiled x"
+
+
+def test_flash_starts_no_write_with_a_j_link_that_is_too_old(tmp_path, monkeypatch):
+    """One list, which every flash reads anyway, and no other session."""
+    fake = _versions(monkeypatch, _banner("V8.82"))
+    out = _flash(tmp_path, monkeypatch, flash_args=ARGS.replace("PART_PROFILE", E8), **_seen())
+    assert out[0] == 1 and len(fake.lists) == 1 and fake.scripts == []
+    assert _codes(out) == ["flash.probe-verify-failed"] and out[1]["connection"]["cause"] is None
+    said = _message(out)
+    assert TOO_OLD.format("V8.82", said.partition("V8.82 (")[2].partition(")")[0]) in said
+
+
+@pytest.mark.parametrize("banner", [
+    _banner("V8.84"), _banner("V9.40a"), _banner("V10.16"), _banner("V99.00"), "J-Link version unknown"])
+def test_flash_goes_on_with_every_other_version(tmp_path, monkeypatch, banner):
+    fake = _versions(monkeypatch, banner)
+    out = _flash(tmp_path, monkeypatch, flash_args=ARGS.replace("PART_PROFILE", E8), **_seen())
+    assert out[0] == 0 and "write" in fake.kinds
+
+
+def test_a_list_after_the_write_never_refuses_the_read_back(tmp_path, monkeypatch):
+    """A wrapper that changes to an old J-Link in the middle: the check of the write counts more."""
+    fake = _versions(monkeypatch, _banner("V10.16"), _banner("V8.82"))
+    out = _flash(tmp_path, monkeypatch, flash_args=ARGS.replace("PART_PROFILE", E8), **_seen())
+    assert out[0] == 0 and "write" in fake.kinds
+
+
+@posix
+@pytest.mark.parametrize("version,writes", [("V8.82", False), ("V8.84", True)])
+def test_raw_uses_the_same_loader_and_has_the_same_limit(tmp_path, monkeypatch, version, writes):
+    data, paths = raw._setup(tmp_path, monkeypatch)
+    manifest = tmp_path / "build" / "system-manifest.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "jlink_flash_device: PART", f"jlink_flash_device: {E8}"), encoding="utf-8")
+    fake = raw.FakeJlink(monkeypatch)
+    fake.blobs = data
+    inner = jlink_double.now()
+
+    def start(argv, script, *a, **k):
+        out = inner(argv, script, *a, **k)
+        return replace(out, stdout=f"{_banner(version)}\n{out.stdout}") if "ShowEmuList" in script else out
+
+    monkeypatch.setattr(flash_jlink, "start", start)
+    out = raw._run(tmp_path, [f"{paths[0]}@0x80010000", f"{paths[1]}@0x8057C000"])
+    assert ("write" in fake.kinds()) is writes and (out[0] == 0) is writes
+    if not writes:
+        assert _codes(out) == ["flash.probe-verify-failed"] and fake.halt_checks == []
+        assert "is too old to write the MRAM of this chip" in _message(out)
+
+
+@posix
+@pytest.mark.parametrize("command", ["reset", "identify"])
+def test_commands_that_write_no_mram_have_no_such_limit(tmp_path, monkeypatch, command):
+    bench = Bench(tmp_path, monkeypatch)
+    bench.listings = [replace(LISTING, stdout=f"{_banner('V8.82')}\n{LISTING.stdout}")]
+    if command == "reset":
+        bench.answers = [RESET_OK]
+    assert bench.run(command)[0] == 0
 
 
 # ── the choice of the probe in `tan flash` ──────────────────────────────────

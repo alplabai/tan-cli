@@ -511,12 +511,26 @@ def parse_dump(transcript: str) -> Dump:
 # ── known versions ──────────────────────────────────────────────────────────
 
 #: `(first bad, first not bad, what it does, what to install)`: versions from `first bad` up
-#: to, not including, `first not bad`. Only advice in an error message: tan refuses no
-#: version, and least of all an unknown newer one.
+#: to, not including, `first not bad`. Only advice in an error message, never a refusal:
+#: V9.46 is the oldest version that Alp Lab tested, not the first with a loader.
 KNOWN_BAD_VERSIONS: tuple[tuple[tuple[int, int], tuple[int, int], str, str], ...] = (
     ((0, 0), (9, 46), "has no Alif MRAM flash loader", "V9.46 or newer"),
     ((9, 74), (9, 75), "crashes now and then when it opens the probe", "a newer one"),
 )
+
+
+#: The first J-Link that can write the MRAM of these chips. SEGGER's release notes, V8.84 (2025-11-05):
+#: "Alif Semiconductor E4/E6/E8 device family: Added debug and internal flash programming support". They
+#: name no such version for E1/E3/E5/E7, so there tan refuses none.
+FIRST_WITH_MRAM = (8, 84)
+_MRAM_DEVICE = re.compile(r"AE[468]\d\d", re.I)
+
+
+def cannot_write(version: tuple[int, int, str] | None, device: Any) -> bool:
+    """This J-Link is known to be too old to write the MRAM of `device`, J-Link's name of the chip. An
+    unknown version or device is no reason to refuse, and a newer version never is."""
+    return (version is not None and version[:2] < FIRST_WITH_MRAM
+            and isinstance(device, str) and _MRAM_DEVICE.match(device) is not None)
 
 
 #: The newest version with a hang on record. There is none of V10.16.

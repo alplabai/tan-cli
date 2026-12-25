@@ -2381,9 +2381,17 @@ command again."
 
 **J-Link versions.** tan ignores lines of J-Link output it does not know, such as the result line that
 V9.88 and later print after `exec`. A line it needs and does not find counts as "not proven",
-never as a success. tan refuses no J-Link version; when J-Link crashes and its version is known
-to be bad, the message says what to install (V9.74 crashes now and then when it opens the probe).
-`tan doctor` warns about such a version before that happens.
+never as a success. When J-Link crashes and its version is known to be bad, the message says what to
+install (V9.74 crashes now and then when it opens the probe). `tan doctor` warns about such a version
+before that happens.
+
+tan refuses one thing: an ordinary `tan flash` or `--raw` to an Alif E4, E6 or E8 with a J-Link older than
+V8.84. SEGGER's release notes name V8.84 as the first with internal flash programming for these chips.
+tan reads the version from its first list of the probes, before any write, and stops with
+`flash.probe-verify-failed`. A newer version, or one that tan cannot read, is never refused. For the other
+Ensemble chips the release notes name no first version, so tan refuses none there. V9.46 is the oldest
+version that Alp Lab tested, so that is the one to install. `--ram`, `tan probe` and `tan reset` write no
+MRAM and have no such limit.
 
 ### An ordinary flash and `--raw`
 

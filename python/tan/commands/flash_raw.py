@@ -200,7 +200,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         if selection is not None and (selection.serial is not None or selection.visible is None):
             guard = fc._ProbeGuard(
                 selection, snapshot, ctx.enumerate_probes, probe_echo,
-                ctx=ctx, entry_id=entry_id)
+                ctx=ctx, entry_id=entry_id, writes_to=device)
         serial = fa_str_checked(flash_args, "jlink_serial", False)
         speed = jlink_speed(flash_args)
         if serial is not None:

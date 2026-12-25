@@ -2317,9 +2317,9 @@ class _ProbeGuard:
     #: A verification just passed and nothing has run since -- the DPIDR
     #: preflight may reuse it instead of listing the emulators a second time.
     fresh: bool = False
-    #: How the J-Link binary was found (`resolve_jlink().source`), for the
-    #: `--probe-usb-path` hint in an ambiguous verdict. `None` where unknown.
+    #: How the J-Link binary was found (`resolve_jlink().source`), for `_usb_path_hint`, if known.
     jlink_source: str | None = None
+    writes_to: Any = None  #: J-Link's name of the chip whose MRAM is written, `None` for no write
     #: The one serial number that the last good listing matched (tan-cli#1712).
     serial_seen: str | None = None
     #: The entry of `tan flash` that this guard is for, the session that it checks next, and
@@ -3214,7 +3214,7 @@ def _flash_entry_body(
                 probe_guard = _ProbeGuard(
                     selection, snapshot, ctx.enumerate_probes, probe_echo,
                     jlink_source=found.source if found else None,
-                    ctx=ctx, entry_id=entry_id,
+                    ctx=ctx, entry_id=entry_id, writes_to=flash_args.get("jlink_flash_device"),
                 )
         if selection is not None and selection.refusal_code is not None:
             from tan.commands.flash_old_records import with_open

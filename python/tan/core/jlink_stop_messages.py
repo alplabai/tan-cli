@@ -36,6 +36,13 @@ def stopped_early(program: str, returncode: int, line: str, on_usb: bool) -> str
             "then run the command again.")
 
 
+def too_old(version: str, program: str) -> str:
+    """`jlink_output.cannot_write`. The advice names the oldest version that Alp Lab tested."""
+    return (f"J-Link {version} ({program}) is too old to write the MRAM of this chip, so tan started no "
+            "write. Install J-Link V9.46 or newer, or name another J-Link with --jlink, then run the same "
+            "command again.")
+
+
 def not_started(wrote_nothing: str, reason: str | None, refused: bool) -> str:
     """For Flow D and `--raw`. `reason`: what the program printed. `refused`: a wrapper counted 0
     starts."""
