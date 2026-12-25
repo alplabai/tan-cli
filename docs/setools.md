@@ -2393,8 +2393,8 @@ before that happens.
 
 tan refuses one thing: an ordinary `tan flash` or `--raw` to an Alif E4, E6 or E8 with a J-Link older than
 V8.84. SEGGER's release notes name V8.84 as the first with internal flash programming for these chips.
-tan reads the version from its first list of the probes and from its first halt check, both before any
-write, and stops with `flash.probe-verify-failed`. The halt check matters when tan sees no J-Link on this PC
+tan reads the version from its first list of the probes and from every halt check before the first write
+session of an entry, and stops with `flash.probe-verify-failed`. The halt check matters when tan sees no J-Link on this PC
 and you select none, as with a wrapper to another PC: then there is no list. The flash loaders are in
 J-Link's DLL, so its version counts (`DLL version`), and Commander's only when J-Link prints none for the
 DLL. A newer version, or one that tan cannot read, is never refused. For the other
