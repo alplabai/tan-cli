@@ -4,6 +4,7 @@ No J-Link and no stand-in for one."""
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ import pytest
 from tan.commands import flash_ram, flash_watchdog
 from tan.commands import flash_ram_sessions as ram_sessions
 from tan.commands.flash_old_records import Refused
+from tan.core import flash_backup as backup
 from tan.core import flow_d_power_advice as power_advice
 from tan.core import ram_run, watchdog
 from tan.core.atoc_table import EMPTY, FLAG_BOOT, OK, AtocEntry, AtocTable
@@ -88,7 +90,7 @@ def _stopped(written="nothing", off=True, running=True):
 
 
 #: The first read of a session after one that switched the watchdog off.
-CTRL_0 = session().replace("40100000 = F0A5C3D2 D63142D0 00000003", "40100000 = F15A3C2D F15A3C2D 00000000")
+CTRL_0 = session().replace("40100008 = 00000003", "40100008 = 00000000")
 
 
 def test_a_second_session_does_not_forget_the_first(ctx, tmp_path):
@@ -259,9 +261,9 @@ def test_what_the_ram_run_reports(ctx):
 
 
 def test_the_text_of_a_ram_load_that_could_not_read_the_watchdog():
-    text = recorded("off").partition("J-Link>mem32 0x40100000")[0] + (
-        "J-Link>mem32 0x40100000, 0x3\nCould not read memory.\n\nScript processing completed.\n")
-    assert flash_watchdog.ram_stop(replace(IMAGE, watchdog=HE), text) == (
+    text = recorded("off").partition("J-Link>mem32 0x40100008")[0] + (
+        "J-Link>mem32 0x40100008, 0x1\nCould not read memory.\n\nScript processing completed.\n")
+    assert flash_watchdog.ram_stop(replace(IMAGE, watchdog=HE), text, None) == (
         "tan could not read the watchdog of the old program before the write (J-Link: Could not read "
         "memory), so nothing was loaded, and the old program was not changed. Switch the power of the "
         "board off and on, then run the same command again.")
@@ -275,14 +277,64 @@ def test_the_text_of_a_ram_load_that_could_not_read_the_watchdog():
 def test_the_text_of_a_ram_load_that_stopped_at_a_gate(name, off):
     text = recorded(name.replace("running", "other"))
     if name == "load-running":
-        text = text.replace("= F15A3C2D F15A3C2D 00000000", "= F0A5C3D2 D63142D0 00000003", 1)
+        text = text.replace("40100008 = 00000000", "40100008 = 00000003", 1)
     image = replace(IMAGE, watchdog=HE)
-    assert flash_watchdog.ram_stop(image, recorded("off")) is None
-    assert flash_watchdog.ram_stop(IMAGE, text) is None
-    assert flash_watchdog.ram_stop(image, text) == (
+    assert flash_watchdog.ram_stop(image, recorded("off"), None) is None
+    assert flash_watchdog.ram_stop(IMAGE, text, None) is None
+    why = (
         "tan could not switch off the watchdog of the old program, which can restart the chip during "
         "the write (J-Link: ERROR: Verify failed), so nothing was loaded, and the old program was not "
-        f"changed.{off} Switch the power of the board off and on, then run the same command again.")
+        f"changed.{off}")
+    assert flash_watchdog.ram_stop(image, text, OURS) == (
+        f"{why} Switch the power of the board off and on, then run the same command again.")
+    folder = _open_flash("000999000001")
+    assert flash_watchdog.ram_stop(image, text, OURS) == (
+        f"{why} An earlier flash with this probe did not end well ({folder}), so the board may hold an "
+        "incomplete program: keep it switched on. Run the same command again.")
+
+
+#: The probe guard of a run.
+OURS = SimpleNamespace(
+    serial_seen="000999000001", selection=SimpleNamespace(serial=None, usb_path=None))
+
+
+def _open_flash(serial):
+    region = Region("atoc", 0x80300A50, 16)
+    return backup.save_record(
+        backup.default_store(os.environ), "m55_he", [(region, b"\1" * 16)],
+        {0x80300000: b"\x33" * 0x4000}, probe_serial=serial).path
+
+
+def _fails(line, probe=OURS, first="00000003"):
+    """The text of a load session that J-Link ended with an error at `line`."""
+    text = recorded("off").partition("J-Link>verifybin")[0].replace("Sleep 500", "Sleep 1000")
+    text = text.replace("40100008 = 00000003", f"40100008 = {first}").partition(f"J-Link>{line}")[0] + (
+        f"J-Link>{line}\nCould not read memory.\n\nScript processing completed.\n")
+    out = SimpleNamespace(stdout=text, stderr="", text=text, success=False, returncode=1)
+    res = SimpleNamespace(outputs=[out], cause=None, problem="x", message=lambda: "x")
+    return flash_ram._load_failure(res, replace(IMAGE, watchdog=HE, reset_caches=True), probe)
+
+
+@pytest.mark.parametrize("line", ["Regs", ram_run.ram_cache.CCR_LINE])
+def test_a_ram_load_that_stops_behind_the_watchdog_says_that_it_is_off(line):
+    said = _fails(line)
+    assert "Could not read memory" in said and said.endswith(f"the image was not started.{LEFT_OFF}")
+    assert "watchdog" not in _fails(line, first="00000000")  # it was not running
+    _open_flash("000999000002")  # of another probe
+    assert _fails(line) == said
+    folder = _open_flash("000999000001")
+    assert _fails(line).endswith(
+        " The watchdog of the old program is off until the next restart. An earlier flash with this probe "
+        f"did not end well ({folder}), so the board may hold an incomplete program: keep it switched on.")
+
+
+def test_a_ram_load_that_changed_the_core_says_nothing_about_the_old_watchdog():
+    image, text = replace(IMAGE, watchdog=HE), recorded("off")
+    assert flash_watchdog.ram_left_off(image, text + "J-Link>WReg MSPLIM_S 0x00000000\n", OURS) == ""
+    assert flash_watchdog.ram_left_off(IMAGE, text, OURS) == ""
+    assert flash_watchdog.ram_left_off(image, text.partition("J-Link>Sleep")[0], OURS) == (
+        " The watchdog of the old program may be off until the next restart.")
+    assert flash_watchdog.ram_left_off(image, text.partition("J-Link>w4 0x40100008")[0], OURS) == ""
 
 
 def _load_session(*commands):

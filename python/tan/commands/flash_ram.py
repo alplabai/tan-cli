@@ -209,7 +209,7 @@ def _report_start(report: dict[str, Any], stdout: str) -> None:
             report["ram"]["unknownAfterGo"] = start.said
 
 
-def _load_failure(res: js.SessionResult, image: Any) -> str:
+def _load_failure(res: js.SessionResult, image: Any, probe: Any) -> str:
     """Why the load session failed: J-Link's explaining lines with counts, then the usual
     output tail (stderr first), then what is known about the target, then the cause and the
     next step when the cause has a name. The wrapper's stderr alone hid the J-Link error,
@@ -217,7 +217,7 @@ def _load_failure(res: js.SessionResult, image: Any) -> str:
     out = res.outputs[-1] if res.outputs else None
     if out is None or refused_start(out.stdout, out.stderr):  # J-Link did not start
         return f"the load session failed: {res.message() or res.problem}"
-    if res.cause is None and (stopped := flash_watchdog.ram_stop(image, out.stdout)):
+    if res.cause is None and (stopped := flash_watchdog.ram_stop(image, out.stdout, probe)):
         return stopped
     if out.success:
         tail = [_output_problem(out, image) or res.problem or ""]
@@ -237,7 +237,9 @@ def _load_failure(res: js.SessionResult, image: Any) -> str:
     message = f"{message}; {state}" if state else message
     # For an unreachable core J-Link's own lines above say more than the common sentence.
     named = res.cause not in (None, js.Cause.CORE_UNREACHABLE)
-    return f"{message}. {res.message()}" if named else message
+    message = f"{message}. {res.message()}" if named else message
+    off = flash_watchdog.ram_left_off(image, out.stdout, probe)
+    return f"{message.rstrip('.')}.{off}" if off else message
 
 
 _HALTED_ADVICE = ("If the program does not halt there itself, for example at a breakpoint, check "
@@ -690,7 +692,7 @@ def _load(
         return Refusal(refusal.text + (f" On that probe: {state}." if state else ""),
                        probe=refusal.probe), text
     if not res.ok:
-        why = _load_failure(res, image) + retry_note(report, "load")
+        why = _load_failure(res, image, sessions.runner.guard) + retry_note(report, "load")
         # A failure with a named cause (the cable, a J-Link crash) is not the image's.
         written = res.cause is None and loadbin_sent(text)
         return Refusal(with_cause(shared, why) if written else why, CODE_FAILED), text

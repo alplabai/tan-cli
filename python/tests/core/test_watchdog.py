@@ -3,6 +3,7 @@
 them. The answers are recorded (`fixtures/jlink_transcripts`), up to the write that follows them."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from tests.core.test_flow_d_sectors import FAILED, NEW, OLD, SCRIPT, SWAPS, _che
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts" / "V10.16"
 HE = watchdog.Watchdog("m55_he", 0x40100000, "/t")
 STOP = [
-    "mem32 0x40100000, 0x3", "w4 0x40100C00 0x1ACCE551", "w4 0x40100008 0x0", "w4 0x4010000C 0x1",
+    "mem32 0x40100008, 0x1", "w4 0x40100C00 0x1ACCE551", "w4 0x40100008 0x0", "w4 0x4010000C 0x1",
     "w4 0xE000ED04 0x40000000", "w4 0x40100000 0xF15A3C2D", "Sleep 1000"]
 GATES = [
     "verifybin /t/watchdog-ctrl.bin 0x40100008", "verifybin /t/watchdog-load.bin 0x40100000",
@@ -40,7 +41,10 @@ RESET = "J-Link>RSetType 2\nJ-Link>r\nJ-Link>g\n"
 
 
 def recorded(name):
-    return (RECORDED / f"watchdog-{name}.txt").read_text(encoding="utf-8")
+    """SYNTHETIC in one place: the recorded first read has all three registers, and tan reads only CTRL."""
+    text = (RECORDED / f"watchdog-{name}.txt").read_text(encoding="utf-8")
+    return re.sub(r"J-Link>mem32 0x40100000, 0x3\n40100000 = \w+ \w+ (\w+) \n",
+                  r"J-Link>mem32 0x40100008, 0x1\n40100008 = \1 \n", text, count=1)
 
 
 def session(name="off", old=(0, 1)):
@@ -75,8 +79,8 @@ def test_the_lines_of_a_raw_write():
 
 def test_the_read_back_in_the_write_session_comes_after_the_lines():
     script = combined_script(ARMED, [("0x80010000", 16, "/t/r.bin")]).splitlines()
-    assert script.count(AFTER[0]) == 2
-    assert script.index("savebin /t/r.bin 0x80010000 0x10") > script.index(AFTER[0], script.index(GATES[0]))
+    assert script.count(AFTER[0]) == script.count(STOP[0]) == 1
+    assert script.index("savebin /t/r.bin 0x80010000 0x10") > script.index(AFTER[0])
 
 
 def test_the_lines_of_a_ram_load():
@@ -184,7 +188,7 @@ def test_a_reset_during_the_write_is_no_good_write(values):
     assert verdict.facts["written"] == "unknown"
 
 
-FIRST = "J-Link>mem32 0x40100000, 0x3\n40100000 = F0A5C3D2 D63142D0 00000003 \n"
+FIRST = "J-Link>mem32 0x40100008, 0x1\n40100008 = 00000003 \n"
 
 
 @pytest.mark.parametrize("first, running", [
@@ -192,7 +196,7 @@ FIRST = "J-Link>mem32 0x40100000, 0x3\n40100000 = F0A5C3D2 D63142D0 00000003 \n"
     (FIRST.replace("00000003", "00000000"), False), (FIRST.replace("00000003", "00000002"), False),
     (FIRST.partition("\n")[0] + "\n", None), (FIRST.replace(" 00000003", ""), None), ("", None)])
 def test_only_the_first_read_shows_whether_it_was_running(first, running):
-    """The later reads of the same address have other values."""
+    """The read after the write has other values."""
     assert written().count(FIRST) == 1
     found = judge(ARMED, written().replace(FIRST, first), "", True).watchdog
     assert found.was_running is running and found.problem is None
@@ -207,7 +211,7 @@ def test_only_the_first_read_shows_whether_it_was_running(first, running):
 def test_a_failed_first_read_changed_nothing():
     """SYNTHETIC: no recording shows how it fails there."""
     text = written().partition(FIRST)[0] + (
-        "J-Link>mem32 0x40100000, 0x3\nCould not read memory.\n\nScript processing completed.\n")
+        "J-Link>mem32 0x40100008, 0x1\nCould not read memory.\n\nScript processing completed.\n")
     verdict = judge(ARMED, text, "", False)
     found = verdict.watchdog
     assert verdict.facts["written"] == "nothing" and not verdict.halt_failed
@@ -224,6 +228,18 @@ def test_a_failed_read_after_the_write_is_no_stop_before_it():
     for lost in (text, text.replace("J-Link>mem32 0x40100000", LOADED + "J-Link>mem32 0x40100000")):
         verdict = judge(ARMED, lost, "", False)
         assert verdict.watchdog.stopped is None and verdict.facts["written"] == "unknown"
+
+
+@pytest.mark.parametrize("values", [
+    "\n40100000 = F15A3C2D F15A3C2D 00000003 \n" + END,
+    "\nCould not read memory.\n\nScript processing completed.\n"])
+def test_the_read_after_the_write_is_never_taken_for_the_first_one(values):
+    """Everything between the proof of the halt and that read is lost."""
+    text = written().partition(FIRST)[0] + "J-Link>mem32 0x40100000, 0x3" + values
+    for success in (True, False):
+        verdict = judge(ARMED, text, "", success)
+        assert verdict.watchdog.was_running is verdict.watchdog.stopped is None
+        assert verdict.facts["written"] == "unknown"
 
 
 def test_a_value_that_counted_is_no_good_write():

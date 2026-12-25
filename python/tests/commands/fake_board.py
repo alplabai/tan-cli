@@ -66,10 +66,10 @@ class Board:
             if address not in self.stuck:
                 self.poke(address, value.to_bytes(4, "little") * (2 if address == 0x40100000 else 1))
             return f"Writing {value:08X} -> {address:08X}\n"
-        if words[:2] == ["mem32", "0x40100000"]:
-            data = self.read(0x40100000, 4 * int(words[2], 16))
+        if words[:2] in (["mem32", "0x40100000"], ["mem32", "0x40100008"]):
+            data = self.read(int(words[1], 16), 4 * int(words[2], 16))
             shown = " ".join(data[i : i + 4][::-1].hex().upper() for i in range(0, len(data), 4))
-            return f"40100000 = {shown} \n"
+            return f"{words[1][2:]} = {shown} \n"
         return ""
 
     def _sector(self, base):

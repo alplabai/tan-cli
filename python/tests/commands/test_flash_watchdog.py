@@ -21,6 +21,7 @@ from tests.commands.test_flash_sector_guard import (
     APP, APP_AT, ARGS, ATOC, ATOC_AT, SPAN, JLink, _codes, _expected, _flash, _issue, _jlink, _message,
     _records,
 )
+from tests.commands.test_flash_write_guard import _two_slices
 from tests.core.test_watchdog import AFTER, GATES, STOP, recorded
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -96,12 +97,45 @@ def test_after_no_reset_the_user_hears_that_it_stays_off(tmp_path, monkeypatch, 
     assert _issue(out, "flash.watchdog-off").message == f"m55_hp: {STAYS_OFF}" + RESTART * compared
 
 
-def test_a_watchdog_that_was_not_running_is_not_told(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ctrl", [0, 1])
+def test_only_a_watchdog_that_was_running_is_told(tmp_path, monkeypatch, ctrl):
     fake = JLink(monkeypatch)
-    fake.board.poke(CTRL, bytes(4))
+    fake.board.poke(CTRL, bytes([ctrl, 0, 0, 0]))
     out = _he(tmp_path, monkeypatch, probe_kwargs={"no_reset": True})
-    assert out[0] == 0 and _jlink(out)["watchdog"]["wasRunning"] is False
-    assert "flash.watchdog-off" not in _codes(out)
+    assert out[0] == 0 and _jlink(out)["watchdog"]["wasRunning"] is bool(ctrl)
+    assert _codes(out).count("flash.watchdog-off") == ctrl
+
+
+def test_ctrl_c_after_a_stop_at_a_gate(tmp_path, monkeypatch, capsys):
+    """LOAD keeps its value, so the check of CTRL was good. Ctrl-C comes when tan has judged the session."""
+    real = flash_stopped.judged
+
+    def judged(*args):
+        real(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(flash_stopped, "judged", judged)
+    fake = JLink(monkeypatch, board=Board([LOAD]))
+    with pytest.raises(KeyboardInterrupt):
+        flash_stopped.run(lambda: _he(tmp_path, monkeypatch))
+    said = capsys.readouterr().err.rstrip("\n")
+    assert fake.kinds == ["read", "write"]
+    assert "wrote nothing to the board" in said and said.endswith(flash_watchdog.core.LEFT_OFF)
+
+
+@pytest.mark.parametrize("bad, states", [(1, ["failed", "skipped"]), (2, ["ok", "failed"])])
+def test_no_restart_is_advised_in_a_run_with_an_incomplete_entry(tmp_path, monkeypatch, bad, states):
+    """J-Link crashes at the first `loadbin` of write session `bad`. The good entry before it would
+    advise `tan reset`, because its watchdog stays off."""
+    _two_slices(monkeypatch)
+    fake = JLink(monkeypatch, stop_at=lambda line: (
+        line.startswith("loadbin") and fake.kinds.count("write") == bad))
+    out = _he(tmp_path, monkeypatch, probe_kwargs={"no_reset": True, "readback": True})
+    assert out[0] == 1 and fake.kinds.count("write") == bad
+    assert [e["status"] for e in out[1]["entries"]] == states
+    texts = [*(e["message"] for e in out[1]["entries"]), *(i.message for i in out[2]), *out[3]]
+    assert sum(STAYS_OFF in text for text in texts) >= bad - 1
+    assert not [t for t in texts if RESTART in t or POWER in t or "needs it, run `tan reset`" in t]
 
 
 @pytest.mark.parametrize("when, reset, more", [
@@ -164,16 +198,10 @@ def test_a_register_that_does_not_change_stops_the_flash(tmp_path, monkeypatch, 
     assert [r.state for r in _records()] == ["done"]
 
 
-#: The read of the registers is there two times, before the first `w4` and after the write.
-@pytest.mark.parametrize("line, nth", [*((line, 1) for line in (*STOP, *GATES[:3])), (AFTER[0], 2)])
-def test_a_crash_at_a_line_of_the_watchdog_is_never_a_second_write(tmp_path, monkeypatch, line, nth):
-    wanted, seen = line.replace("/t/", ""), []
-
-    def stop_at(sent):
-        seen.extend([sent] * (re.sub(r" \S*/", " ", sent) == wanted))
-        return len(seen) == nth and seen.pop()
-
-    fake = JLink(monkeypatch, stop_at=stop_at)
+@pytest.mark.parametrize("line", [*STOP, *GATES[:3], AFTER[0]])
+def test_a_crash_at_a_line_of_the_watchdog_is_never_a_second_write(tmp_path, monkeypatch, line):
+    wanted = line.replace("/t/", "")
+    fake = JLink(monkeypatch, stop_at=lambda sent: re.sub(r" \S*/", " ", sent) == wanted)
     out = _he(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.kinds.count("write") == 1
     assert _jlink(out)["watchdog"]["state"] != "refused" and POWER not in _message(out)
@@ -260,6 +288,15 @@ def test_a_raw_write_switches_it_off_first(tmp_path, monkeypatch):
     assert entry["issues"] == [f"m55_he: {STAYS_OFF}"]  # no read-back, so no advice to restart
 
 
+@pytest.mark.parametrize("ctrl", [0, 1])
+def test_after_a_raw_write_only_a_watchdog_that_was_running_is_told(tmp_path, monkeypatch, ctrl):
+    first = f"J-Link>{STOP[0]}\n40100008 = 0000000{ctrl} \n"
+    _jl, rc, entry = _raw(tmp_path, monkeypatch, HALTED + first + OFF + LOADED + DONE)
+    assert rc == 0, entry["message"]
+    assert entry["jlink"]["watchdog"]["wasRunning"] is bool(ctrl)
+    assert entry["issues"] == [f"m55_he: {STAYS_OFF}"] * ctrl
+
+
 def test_a_dry_run_of_a_raw_write_shows_the_lines(tmp_path, monkeypatch):
     jl, rc, entry = _raw(tmp_path, monkeypatch, "", dry_run=True)
     script = entry["plan"]["jlinkScript"]
@@ -310,7 +347,9 @@ class _StopsAtTheGate(ScriptedJlink):
 def test_a_ram_load_stops_at_the_gate_and_is_not_repeated(tmp_path, monkeypatch):
     monkeypatch.setattr(no_bus_read, "ScriptedJlink", _StopsAtTheGate)
     jl, rc, entry, _issues, _data = _go(tmp_path, monkeypatch)
-    assert rc == 1 and sum("loadbin" in s for s in jl.scripts) == 1
+    kinds = [jl.kind(s) for s in jl.scripts]
+    assert rc == 1 and kinds[-2:] == ["load", "release"]
+    assert kinds.count("load") == kinds.count("release") == 1
     assert entry["message"] == (
         f"ram_run[m55_he]: {REFUSED}nothing was loaded, and the old program was not changed. The "
         f"watchdog of the old program may be off until the next restart. {POWER}")

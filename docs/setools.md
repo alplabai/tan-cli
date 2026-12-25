@@ -308,7 +308,7 @@ exit
   `arm-cmsdk-apb`). For the address `0x40100000`, the lines are:
 
   ```text
-  mem32 0x40100000, 0x3         LOAD, VALUE and CTRL: was it running?
+  mem32 0x40100008, 0x1         CTRL: was it running?
   w4 0x40100C00 0x1ACCE551      LOCK: unlock the registers
   w4 0x40100008 0x0             CTRL: off
   w4 0x4010000C 0x1             INTCLR: clear its interrupt
@@ -322,7 +322,8 @@ exit
     off and on and to run the same command again. When an earlier flash of the board may be
     incomplete, tan does not advise that, and only says to run the command again.
   - `--ram` has these two checks before it changes the core for the new program. When they stop the
-    session, only the watchdog of the old program is changed, and tan lets that program run again.
+    session, only the watchdog of the old program is changed, and tan lets that program run again. It
+    looks at the same records of earlier flashes as Flow D before it advises to switch the power off.
     After the load, tan writes `0xFFFFFFFF` to LOAD, the value after a restart. CTRL stays 0.
   - After the write tan reads LOAD, VALUE and CTRL. Another value shows that the core was reset or that
     the watchdog ran during the write, so the write counts as failed. tan says so, and also whether the
@@ -331,14 +332,17 @@ exit
     restart. tan says so: run `tan reset` if the program needs its watchdog. When the old data has
     changed and tan does not write again, tan only says that the watchdog may be off, and does not
     advise a restart: only J-Link says that nothing was written.
-  - After a good `--raw` or `--no-reset`, and after a Ctrl-C when no restart followed, tan also says that
-    it stays off (`flash.watchdog-off`). tan names `tan reset` only when it has compared the new data
-    with the chip, or when it wrote nothing, and never while a write of the board may be incomplete.
-    tan says nothing about it when the first read showed that the watchdog was not running (bit 0 of
-    CTRL). When that read fails, tan stops there: nothing is written, and nothing is switched off.
+  - After a good `--raw` or `--no-reset`, tan also says that it stays off (`flash.watchdog-off`). After a
+    Ctrl-C when no restart followed, a sentence in the message says it, without that code. tan names
+    `tan reset` only when it has compared the new data with the chip, or when it wrote nothing, and
+    never while a write of the board may be incomplete. tan says nothing about it when
+    the first read showed that the watchdog was not running (bit 0 of CTRL). When that read fails, tan
+    stops there: nothing is written, and nothing is switched off.
   - `jlink.watchdog` (`ram.watchdog` for `--ram`) has `state`, `core`, `type` and `base`, and after the
-    session `wasRunning` (`null`: not known), `switchedOff`, `nmiPending` (bit 31 of
-    ICSR directly before the write; `true` does not stop it), `afterWrite` (`load`, `value` and `ctrl`) and, for `refused`, `reason`. `state` is
+    session `wasRunning` (`null`: not known), `switchedOff`, `nmiPending` (bit 31 of ICSR directly
+    before the write; `true` does not stop it) and `afterWrite` (`load`, `value` and `ctrl`). `reason`
+    has J-Link's words when it stopped at one of these lines: with `refused`, and with `off` when both
+    checks were good and a read behind them failed. `state` is
     `off`, `refused` (J-Link stopped at one of these lines), `not-reached` (it stopped earlier),
     `not-proven`, `planned` (the session was not started) or `not-known`: the alp-sdk has no address
     for this core, or tan does not use it and `reason` says why (another type, or a block that does not

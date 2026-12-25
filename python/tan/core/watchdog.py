@@ -64,14 +64,19 @@ class Watchdog:
     folder: str = ""
 
     @property
+    def ctrl_line(self) -> str:
+        """Before the write. Another line than `read_line`, so lost output cannot mix up the two."""
+        return f"mem32 0x{self.base + _CTRL:08X}, 0x1"
+
+    @property
     def read_line(self) -> str:
-        """LOAD, VALUE and CTRL."""
+        """After the write: LOAD, VALUE and CTRL."""
         return f"mem32 0x{self.base:08X}, 0x3"
 
     @property
     def first_lines(self) -> tuple[str, ...]:
         """Behind the proof of the halt. The read shows whether the watchdog was running."""
-        return self.read_line, *self.stop_lines
+        return self.ctrl_line, *self.stop_lines
 
     @property
     def stop_lines(self) -> tuple[str, ...]:
@@ -237,11 +242,10 @@ def found_in(transcript: str, base: int) -> Found:
     good = {_same(cmd) for cmd, said in before
             if is_gate(cmd) and "Verify successful." in said and not _ERROR.search(said)}
     stopped = None
-    # The registers are read again after the write, so only what stands before the first `w4` counts here.
-    begun = next((n for n, (cmd, _said) in enumerate(before) if cmd.startswith("w4 ")), None)
-    first = _words(before[:begun], known.read_line, base, 3)
+    begun = any(cmd.startswith("w4 ") for cmd, _said in before)
+    first = _words(before, known.ctrl_line, base + _CTRL, 1)
     last = _same(before[-1][0]) if before else ""
-    if load is None and (last in ours if begun is not None else last == known.read_line):
+    if load is None and (last in ours if begun else last == known.ctrl_line):
         said = _END.split(before[-1][1])[0].splitlines()
         stopped = next((ln.strip() for ln in reversed(said) if _ERROR.search(ln)), None)
     values = _words(after, known.read_line, base, 3)
@@ -249,8 +253,7 @@ def found_in(transcript: str, base: int) -> Found:
     return Found(
         len(good), stopped, any(cmd == known.stop_lines[1] for cmd, _said in before),
         (values[0], values[1], values[2]) if values else None, base,
-        bool(icsr[0] & _NMI_PENDS) if icsr else None, bool(first[2] & 1) if first else None,
-        begun is not None)
+        bool(icsr[0] & _NMI_PENDS) if icsr else None, bool(first[0] & 1) if first else None, begun)
 
 
 def _words(steps: list[tuple[str, str]], read: str, address: int, count: int) -> list[int] | None:

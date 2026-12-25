@@ -13,7 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from tan.commands.flash_old_records import Refused
+from tan.commands.flash_old_records import Refused, earlier_open
+from tan.commands.jlink_notes import probe_names
 from tan.core import watchdog as core
 from tan.core.atoc_table import FLAG_BOOT, OK, AtocTable
 from tan.core.core_proof import NAMES, of_device, other_core_warning
@@ -215,7 +216,24 @@ def ram_judged(block: dict[str, Any], image: RamImage, stdout: str) -> None:
         block.update(core.found_in(stdout, image.watchdog.base).data())
 
 
-def ram_stop(image: RamImage, stdout: str) -> str | None:
+def _earlier(probe: Any) -> str:
+    """The sentence about an earlier MRAM flash of this board that may be incomplete, or `""`: the board
+    must stay switched on then. `probe`: the probe guard of the run."""
+    return earlier_open(*probe_names(probe))
+
+
+def ram_left_off(image: RamImage, stdout: str, probe: Any) -> str:
+    """Behind the message of a load session that failed between the lines of the watchdog and the first
+    change of the core: the old program goes on, without its watchdog."""
+    seen = core.found_in(stdout, image.watchdog.base) if image.watchdog else None
+    if seen is None or not seen.switched_off or seen.was_running is False or "J-Link>WReg " in stdout:
+        return ""
+    if f"J-Link>{core.WAIT_LINE}" not in stdout:  # it ended at one of the writes
+        return core.MAY_BE_OFF
+    return f"{core.LEFT_OFF_ONLY}{earlier}" if (earlier := _earlier(probe)) else core.LEFT_OFF
+
+
+def ram_stop(image: RamImage, stdout: str, probe: Any) -> str | None:
     """Why the load session loaded nothing, when it stopped at the watchdog."""
     seen = core.found_in(stdout, image.watchdog.base) if image.watchdog else None
     if seen is None or seen.stopped is None:
@@ -224,5 +242,6 @@ def ram_stop(image: RamImage, stdout: str) -> str | None:
     off = core.LEFT_OFF_ONLY if seen.gates else core.MAY_BE_OFF if seen.switched_off else ""
     if seen.was_running is False:
         off = ""
-    return (f"{seen.why}, so nothing was loaded, and the old program was not changed.{off} "
-            f"{core.SWITCH_OFF}")
+    earlier = _earlier(probe)
+    then = f"{earlier} Run the same command again." if earlier else f" {core.SWITCH_OFF}"
+    return f"{seen.why}, so nothing was loaded, and the old program was not changed.{off}{then}"
