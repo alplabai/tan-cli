@@ -342,7 +342,8 @@ class _StopsAtTheGate(ScriptedJlink):
     def _spawn(self, argv, script, *args, **kw):
         out = super()._spawn(argv, script, *args, **kw)
         if self.kind(script) == "load":
-            stop = recorded("ctrl-set")
+            # The recording locks the registers on purpose; tan's line has the value that unlocks.
+            stop = recorded("ctrl-set").replace("w4 0x40100C00 0x1\n", f"{STOP[1]}\n")
             out.stdout = out.stdout.partition(TAKEOVER)[0] + stop[stop.index("J-Link>w4 "):]
             out.returncode = 1
         return out

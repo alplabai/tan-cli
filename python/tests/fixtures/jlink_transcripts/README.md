@@ -25,6 +25,8 @@ Recorded on an E1M-AEN803 (M55-HE) with a J-Link V13. Older V9.74 recordings are
 | `halt-check` | the halt check of `tan flash --ram` (tan-cli#1743); a new session 5 s and 60 s later found the core still halted | yes | yes |
 | `halt-release` | the session that lets that core run again, recorded with `-ExitOnError 1`, which tan leaves out | yes | yes |
 | `core-size-he`, `core-size-hp` | `connect` to one core and `mem32 0xE001E014, 1` (DTCMCR, tan-cli#1756), without a halt | to do | yes |
+| `core-proof-flash` | the halt check of a Flow D write with `mem32 0xE001E014, 1` as its last read, halted M55-HE | to do | yes |
+| `core-proof-ram` | the same check of `tan flash --ram` | to do | yes |
 | `watchdog-off` | the lines of tan-cli#1754 over a watchdog that ran, without a write; the two files have the names that tan uses | to do | yes |
 | `watchdog-ctrl-set` | the same with the registers locked: J-Link ends the script at the check of CTRL, exit code not 0 | to do | yes |
 | `watchdog-load-other` | the same with another value in LOAD: J-Link ends the script at the check of LOAD, exit code not 0 | to do | yes |
@@ -33,7 +35,7 @@ Recorded on an E1M-AEN803 (M55-HE) with a J-Link V13. Older V9.74 recordings are
 | `crash-flash-ram` | a `tan flash --ram` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |
 | `identify` | `tan probe identify`: the `dpidr` session | to do | to do |
 | `attach` | `tan probe identify --attach --core m55_he`: the `attach` session | to do | to do |
-| `halt` | `tan probe regs --core m55_he`: the `regs` session | to do | to do |
+| `halt` | `tan probe regs --core m55_he`: the `regs` session, with the read of tan-cli#1756 | to do | yes |
 | `no-power` | `tan probe identify` with the board switched off | yes | yes |
 | `unknown-exec` | `exec` with an unknown command and with bad values | yes | yes |
 | `probe-busy` | DP-level read while OpenOCD holds the probe's USB interface | yes | yes |

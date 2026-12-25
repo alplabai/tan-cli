@@ -174,6 +174,14 @@ def test_no_restart_is_advised_beside_a_write_that_may_be_incomplete():
     assert entries[0]["message"] == "No. Run the same command again."
 
 
+@pytest.mark.parametrize("advice", [f" {watchdog.SWITCH_OFF}", LEFT_OFF])
+def test_the_advice_of_a_failed_ram_load_stays(advice):
+    """It never writes the MRAM, so its own failure leaves no incomplete program there."""
+    entries = [{"status": "failed", "message": f"No.{advice}", "ram": {}, "jlink": {}}]
+    power_advice.check(entries, [], [], [])
+    assert entries[0]["message"] == f"No.{advice}"
+
+
 @pytest.mark.parametrize("name, reset, off", [
     ("off", "not-planned", True), ("off", "not-sent", True), ("off", "sent", False),
     ("off", "unknown", False), (None, "not-sent", None), (None, "sent", False)])

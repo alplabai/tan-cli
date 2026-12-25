@@ -48,9 +48,10 @@ def without_advice(text: str) -> str:
 
 
 def _incomplete(entry: Mapping[str, Any]) -> bool:
-    """tan cannot say that this failed entry wrote nothing or everything."""
+    """tan cannot say that this failed entry wrote nothing or everything. `--ram` never writes the MRAM,
+    and looks at the records of earlier flashes itself (`flash_watchdog`)."""
     halt = (entry.get("jlink") or {}).get("haltBeforeWrite") or {}
-    return _failed(entry) and halt.get("written") != "nothing"
+    return _failed(entry) and "ram" not in entry and halt.get("written") != "nothing"
 
 
 def _without_reset(text: str) -> str:
