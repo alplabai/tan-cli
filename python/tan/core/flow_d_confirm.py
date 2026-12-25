@@ -11,6 +11,7 @@
   tan knows the ID (`with_known_id`), so this is only about other chips."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from itertools import combinations
@@ -19,6 +20,7 @@ from typing import Any
 from tan.core.flash_plan import (
     _BOARD_KEYS, FLOW_D_METHOD, SLICE, FlashPlanError, FlashTarget, confirm_gate_note, confirm_remedy,
     fa_bool_checked, fa_str_checked, flash_args_has_tbd, select_flash_method,
+    validate_flow_d_preflight_args,
 )
 from tan.core.jlink_output import same_id
 from tan.core.jlink_probe import canon_serial
@@ -54,6 +56,25 @@ def refuse_another_id(flash_args: Any) -> None:
         raise FlashPlanError(
             f"flash_args.expect_dpidr is {said}, but this project is for an Ensemble E8, which has "
             f"the ID {E8_ID}. Remove the key, or build the project for the right module.")
+
+
+def with_sdk_id(flash_args: dict[str, Any], known: Any, sku: Any) -> dict[str, Any]:
+    """`flash_args` of `--raw`, with the keys of the chip ID check. `known`: `debug.expect_dpidr` of
+    the SKU in the SDK. Without a readable one the project decides, as for a chip that tan does not
+    know. Raises `FlashPlanError` for a key without a usable value, and when the project names
+    another chip than the SDK."""
+    sure = isinstance(known, str) and re.fullmatch(r"0x[0-9A-Fa-f]{8}", known)
+    if sure:
+        flash_args = {"expect_dpidr": known, "jlink_device": DEFAULT_DEVICE, **flash_args}
+    validate_flow_d_preflight_args(flash_args)
+    said = fa_str_checked(flash_args, "expect_dpidr", True)
+    if not sure or said is None:
+        return flash_args
+    if not same_id(said, known):
+        raise FlashPlanError(
+            f"flash_args.expect_dpidr is {said}, but this project is for {sku}, whose chip has the ID "
+            f"{known} in the SDK. Remove the key, or use the project of the right module.")
+    return {**flash_args, "expect_dpidr": known}  # one spelling
 
 
 def writes(flash_args: Any, forced: bool) -> bool:

@@ -1973,7 +1973,7 @@ def _dpidr_unarmed_advisory(entry_id: str, method: str | None) -> str:
     remedy = (
         "Set flash_args.expect_dpidr AND flash_args.jlink_device (the live-core "
         "attach profile, not jlink_flash_device) to arm it."
-        if method == FLOW_D_METHOD
+        if method in (FLOW_D_METHOD, "mram_raw")
         else "Set flash_args.expect_dpidr to arm it."
     )
     return (

@@ -162,6 +162,9 @@ On an Ensemble E8 tan always checks the chip ID before it writes, also with `--c
 project has no `expect_dpidr`, tan uses the known ID `0x4C013477`. A project with another ID is refused
 before J-Link starts. The ID stops a write to a board that shows another one. It does not prove which
 chip or board is connected: other chips can have the same ID, and two boards with an E8 have it.
+`--raw` does the same with the ID that the SDK metadata has for the SKU (`debug.expect_dpidr`), and
+refuses a project with another ID with `flash.raw-invalid`. When the SDK has no ID for the SKU and the
+project has none, `--raw` checks nothing and the warning `flash.dpidr-preflight-unarmed` says so.
 
 `--raw`, `--ram`, `yocto_wic`, `xspi_flashwriter` and `linux_mtd` still need `--confirm`. When a run
 writes the Flow D slices and only previews another one, it exits 1, and its last line names what tan
