@@ -7,6 +7,7 @@ step that is still open to the user. One sentence for what is wrong, one for wha
 last lines, the reset at the end) are in the JSON output and in `docs/setools.md`."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -216,7 +217,8 @@ def check_crashed(
 
 def session_retried(sessions: Sequence[tuple[str, str]]) -> str:
     """`sessions`: `(session, exit status)` of each J-Link that crashed."""
-    which = ", ".join(f"{name} (exit status {status})" for name, status in sessions)
+    which = ", ".join(
+        f"{name}{times(n)} (exit status {status})" for (name, status), n in Counter(sessions).items())
     more = "once more" if len(sessions) == 1 else "again each time"
     return (
         f"J-Link crashed in the {which}, and tan ran that session {more}. These sessions write "

@@ -22,6 +22,9 @@ NEEDED_SESSIONS = {"connections": ("identify",), "ram": ("ram-load", "read"),
 PROBE_CHECK = "probe check before "
 #: The session that halts the core before a write.
 HALT_CHECK = "halt check"
+#: The sessions that a flash needs, by name and in this order: several of them have the same kind, so a
+#: missing one would not show in `NEEDED_SESSIONS`.
+NEEDED_NAMES = {"flash": (HALT_CHECK, "MRAM write", "read-back"), "stopped flash": (HALT_CHECK,)}
 #: What a wrapper around JLinkExe prints once per call: how often it started J-Link in it.
 WRAPPER_STARTS = "TAN_JLINK_STARTS="
 #: How a compiled program begins: ELF, Windows, and macOS (thin and universal, 32 and 64 bits, both
@@ -238,8 +241,10 @@ def hidden_retries(
             if "failedAgain" in _dict(_dict(e.get("jlink")).get("haltCheck"))]
     if not all(_good(row) or (kept and row["session"] == HALT_CHECK) for row in last):
         return None
-    kinds = iter(row["kind"] for row in attempts if any(row is good for good in last))
-    if not all(wanted in kinds for wanted in needed):  # `in` moves `kinds` on
+    names = NEEDED_NAMES.get(kind)
+    found = iter(row["session" if names else "kind"]
+                 for row in attempts if any(row is good for good in last))
+    if not all(wanted in found for wanted in names or needed):  # `in` moves `found` on
         return None
     by_tan = sum(max(sum(1 for r in rows if not _good(r)), sum(1 for r in rows if r["attempt"] > 1))
                  for rows in sessions.values())

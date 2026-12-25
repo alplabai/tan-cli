@@ -15,6 +15,9 @@ def _row(kind="identify", **change) -> dict:
 
 
 BAD = {"outcome": "crashed-before-target", "returncode": -11}
+#: The sessions of a flash, with the names that `tan flash` gives them.
+CHIP_ID, HALT, BACK = (_row("read", session=name) for name in ("chip ID check", "halt check", "read-back"))
+WRITE = _row("mram-write", session="MRAM write")
 
 
 @pytest.mark.parametrize("kind, attempts, expected", [
@@ -31,8 +34,8 @@ BAD = {"outcome": "crashed-before-target", "returncode": -11}
     ("connections", [_row(returncode=None)], None),
     ("connections", [_row(returncode=False)], None),
     ("connections", [_row(), _row(attempt=2, **BAD)], None),
-    ("flash", [_row("mram-write", **BAD), _row("read")], None),
-    ("flash", [_row("mram-write"), _row("read", **BAD)], None),
+    ("flash", [HALT, {**WRITE, **BAD}, BACK], None),
+    ("flash", [HALT, WRITE, {**BACK, **BAD}], None),
     ("ram", [_row("ram-load", **BAD), _row("read")], None),
     ("ram", [_row("ram-load")], None),
     # a probe check is not the session itself
@@ -55,9 +58,14 @@ BAD = {"outcome": "crashed-before-target", "returncode": -11}
     ("connections", [_row(kind=["identify"])], None),
     ("ram", [_row(), _row("read")], None),
     ("ram", [_row(), _row("ram-load"), _row("read")], 0),
-    ("flash", [_row(), _row("mram-write")], None),
-    ("flash", [_row("read"), _row("mram-write")], None),  # the read came before the write
-    ("flash", [_row("mram-write"), _row("read")], 0),
+    ("flash", [_row(), HALT, WRITE], None),
+    ("flash", [HALT, BACK, WRITE], None),  # the read came before the write
+    ("flash", [HALT, WRITE, BACK], 0),
+    # Another session of the same kind does not stand for the missing one.
+    ("flash", [CHIP_ID, WRITE, BACK], None),
+    ("flash", [HALT, WRITE, _row("read", session="boot check")], None),
+    ("stopped flash", [CHIP_ID, HALT], 0),
+    ("stopped flash", [CHIP_ID], None),
 ])
 def test_hidden_retries_are_known_only_from_a_complete_list(kind, attempts, expected):
     envelope = {"exitCode": 0, "issues": [], "data": {"connection": {"cause": None, "attempts": attempts}}}
@@ -205,8 +213,8 @@ def _ram_case() -> tuple[dict, "brt.RamImage"]:
 @pytest.mark.parametrize("kind", ["ram", "flash"])
 def test_no_wrong_type_anywhere_crashes_the_reading_or_makes_a_pass(tmp_path, kind):
     envelope, image = _flash_case(tmp_path)[:2] if kind == "flash" else _ram_case()
-    envelope["data"]["connection"] = {"cause": None, "attempts": [
-        _row("mram-write" if kind == "flash" else "ram-load"), _row("read")]}
+    envelope["data"]["connection"] = {"cause": None, "attempts": copy.deepcopy(
+        [HALT, WRITE, BACK] if kind == "flash" else [_row("ram-load"), _row("read")])}
     envelope["data"]["entries"][0]["probe"] = {"serial": "1", "usbPath": "3-4"}
     good = 0
     for path in list(_paths(envelope)):

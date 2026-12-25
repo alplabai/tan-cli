@@ -11,9 +11,11 @@ a read session then starts like a write (`jlink_detached`), and tan never stops 
 folder, so the next command finds it (`jlink_notes`). It has no record: it is no write."""
 from __future__ import annotations
 
+import contextlib
 import signal
+import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +26,8 @@ from tan.core import jlink_session as js
 from tan.core.jlink_probe import urb_count
 from tan.core.jlink_read_script import refuse_others
 
+#: After this time, tan says what it waits for. A good list took at most 3.6 s in 400 trials.
+SAYS_AFTER_S = 10.0
 
 @dataclass
 class ReadOutcome(fc._Outcome):
@@ -74,6 +78,27 @@ def run(
     script = script if listing else _pinned(script, guard)
     refuse_others(script)
     env = dict(guard.env() or {}) if guard is not None else {}
+    what = "which lists the probes. A try takes" if listing else (
+        f"in the {getattr(guard, 'before', None) or 'session that only reads'}. It takes")
+    with _says_after(f"tan waits for J-Link, {what} at most {timeout:.0f} s."):
+        return _run(argv, script, timeout, exe, guard, cwd, env, listing, script_prefix)
+
+
+@contextlib.contextmanager
+def _says_after(text: str) -> Iterator[None]:
+    timer = threading.Timer(SAYS_AFTER_S, flash_stopped.say, (text,))
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+
+
+def _run(
+    argv: Sequence[str], script: str, timeout: float, exe: str, guard: Any, cwd: str | None,
+    env: dict[str, str], listing: bool, script_prefix: str,
+) -> ReadOutcome:
     if flash_stopped.in_doubt():
         return sent(_apart(argv, script, timeout, exe, guard, cwd, env), script)
 

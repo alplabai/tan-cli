@@ -243,12 +243,21 @@ exit
   both checks read, and writes nothing. No later entry starts. The code is `flash.entry-failed`, as
   for the wrong-board check; for `--raw` without an ID it is `flash.raw-failed`. A wrapper can start
   J-Link more than once: in both checks every ID must be the right one, and the last start must read
-  one. Two things stay unseen:
+  one. Two limits remain:
   - All chips of one type have the same ID, so another board of the same type is not noticed.
-  - A board that changes between the halt check and the write. SEGGER documents no Commander command
-    that ends a session because of the chip ID, so the write session only prints it. What stops that
-    session is the comparison of the data beside the images, when that data differs. `--raw` and
-    images that fill whole sectors have no such comparison.
+  - A board that changes between the halt check and the write is noticed only after the write. SEGGER
+    documents no Commander command that ends a session because of the chip ID, so the write session
+    only prints it. What stops that session is the comparison of the data beside the images, when that
+    data differs. `--raw` and images that fill whole sectors have no such comparison.
+- **When the write session shows another chip ID** than the check before it (with or without
+  `expect_dpidr`), the flash failed, whatever J-Link reported (`flash.entry-failed`, tan-cli#1693). The
+  write may have gone to another board. tan names both IDs, reads nothing more from that board, and starts
+  no other entry. Do not run the command again yet: keep the board switched on and check which board is
+  connected. The folder with the old data stays `open`, and tan never offers that data for a chip
+  with another ID. `jlink.haltBeforeWrite.dpidr` is the ID that the write session read.
+- **When J-Link cannot connect to the core** in the halt check, tan names the device that J-Link used. It is
+  `flash_args.jlink_flash_device` in `build/system-manifest.yaml`, which `tan build` takes from the
+  alp-sdk metadata of the module in `board.yaml` (`som.sku`).
 - **In the JSON output:** `jlink.idCheck` is the wrong-board check: `ended`, `dpidr` (the chip ID
   that J-Link read, or `null` when no chip answered) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
@@ -504,7 +513,7 @@ written ranges in a new J-Link session that writes nothing.
 | `matches` | All the data is on the board; only the session failed. | Switch the board's power off and on to start the new program. A reset can start the previous one again. |
 | `differs` | tan read other data. The board may hold neither the old nor the new program completely. | Keep the board switched on and run the same command again. |
 | `unreadable` | It is unknown what was written; `reason` says why tan could not read. | Keep the board switched on and run the same command again. |
-| `not-read` | J-Link may still be writing: its output has no end, or tan could not see that it has ended (`reason`). This also fails a write with exit status 0. With the reason `tan was told to end`, J-Link has ended, but tan did not read the board any more. | Keep the board switched on until no JLinkExe or JLink.exe runs on the PC with the probe. Then run the same command again. |
+| `not-read` | J-Link may still be writing: its output has no end, or tan could not see that it has ended (`reason`). This also fails a write with exit status 0. With the reason `tan was told to end`, J-Link has ended, but tan did not read the board any more. When the write session read another chip ID, `reason` says so, and tan does not read that board. | Keep the board switched on until no JLinkExe or JLink.exe runs on the PC with the probe. Then run the same command again. |
 
 - **After a write that was cut off, any new access can reset the board.** Measured on an E1M-AEN803:
   J-Link was killed at 10 % of a write. On the next access, about 3 s later, the probe restarted by
@@ -2332,8 +2341,17 @@ These start J-Link in the same way, but their write must never be cut off. So no
   of them in one file; the other transcripts in `entries[].jlink` have one session each.
 * **The list of the probes** follows the rules above: 75 s, 3 tries after a crash, 2 after the time limit or when the
   probe is missing on USB or J-Link could not open it. Another probe may come or go meanwhile. When all
-  tries fail the code is `flash.probe-verify-failed`, and the message names the cause. While tan waits or
-  tries again it says so on standard error. A repeat is also in `jlink.sessionRetries`.
+  tries fail the code is `flash.probe-verify-failed`, and the message names the cause. When a session takes
+  longer than 10 s, or tan tries again, it says so on standard error. A repeat is also in
+  `jlink.sessionRetries`. Tries count for one entry.
+  - **Another probe than in the list before** stops the run before its next session, also between two
+    entries (`flash.probe-verify-failed`, cause `probe-changed`). Without a selected serial number, tan compares
+    the lists, so this works also where tan cannot see the USB devices. A probe that comes back is fine.
+  - **Behind a wrapper script** the list must show its end, as every other session. Without a proof (255 after a
+    lost connection, output that was cut off, the time limit) tan does not read the list again and starts no
+    other entry. After a crash it reads the list again when the wrapper ends with the status of a crash
+    (139), or when the wrapper prints `TAN_JLINK_STARTS=<n>` and J-Link's output breaks off before it
+    reached the board, whatever the exit status is.
 * **The chip ID check** has 75 s, and runs again only after a crash of J-Link, up to 3 times in total. A wrong chip, no
   ID, the time limit, or an end that is not proven stops the flash at once.
 * **The halt check, the read of the boot list, the boot check and the read-backs** follow the rules of `read`

@@ -157,7 +157,7 @@ board repeat test accepts none after `<n>`.
 | Line | When | Who reads it |
 |---|---|---|
 | `TAN_PROBE_ISOLATED_USB_PATH=<path>` | in every call that hides all probes but one | `tan reset`, `tan flash`, `tan probe` |
-| `TAN_JLINK_STARTS=<n>` | exactly once in every call, also when the wrapper gives up or refuses | [the board repeat test](board-repeat-test.md) |
+| `TAN_JLINK_STARTS=<n>` | exactly once in every call, also when the wrapper gives up or refuses | [the board repeat test](board-repeat-test.md); `tan flash`, as the proof that J-Link has ended |
 
 `<n>` is a plain decimal number: how often the wrapper started J-Link in this call. It is `1` when
 the wrapper repeats nothing, and `0` when it refused before it started J-Link. Count every start,

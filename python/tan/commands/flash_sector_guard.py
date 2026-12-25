@@ -45,6 +45,7 @@ from tan.commands.flash_old_records import (
 )
 from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
+from tan.commands.flash_sessions import known_chip
 from tan.core import flash_backup as backup
 from tan.core import flash_boot_list as boot_list
 from tan.core import flow_d_messages as messages
@@ -149,6 +150,7 @@ def open_guard(
     text of the probe guard when that one refused. `images`: how many can have data beside them; 0
     for `--raw`, which writes whole sectors."""
     guard = SectorGuard(ctx, entry_id, probe, jlink_exe, report, stack)
+    ctx.sessions.new_entry()
     try:
         backup.prepare_store(guard.store, 2 * images * SECTOR_BYTES)
         guard.take_probe()
@@ -321,7 +323,7 @@ class SectorGuard:
             raise Refused(STILL_RUNNING, refusal)
         self.record = backup.save_record(
             self.store, self.entry_id, images, beside,
-            chip_id=self._block().get("dpidr"), probe_serial=self.serial, usb_path=self.usb_path,
+            chip_id=known_chip(self._block()), probe_serial=self.serial, usb_path=self.usb_path,
             wrapper=is_wrapper(self.jlink_exe), jlink_may_run=False, boot_list=self.listed)
         self._show_record()
 
@@ -372,7 +374,7 @@ class SectorGuard:
             self.good = True  # the write session was never started
             self.settle()
             raise Refused(None, self.probe.tripped)
-        verdict = write_guard.judge_write(padded, outcome, self.ctx)
+        verdict = write_guard.judge_write(padded, outcome, self.ctx, self.entry_id, self._block())
         # Nothing was written, so there is nothing that the record must bring back. After a failed
         # check of the old data only J-Link says so: a second read decides, or the record stays open.
         self.good = verdict.facts.get("written") == "nothing" and not verdict.old_data_changed

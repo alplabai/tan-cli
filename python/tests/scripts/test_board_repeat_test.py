@@ -77,9 +77,9 @@ if case.get("oldLog"):
 issues = [{"code": c, "severity": "error", "message": "SN 000600000042 at 3-4.2"} for c in case.get("errors", [])]
 probe = {"serial": "000600000042", "usbPath": "3-4.2"}
 issues += [{"code": c, "severity": s, "message": ""} for c, s in case.get("notes", [])]
-kinds = {"connections": ["identify"], "ram": ["identify", "ram-load", "read"],
-         "flash": ["identify", "mram-write", "read"]}[stage]
-attempts = [{"session": k, "kind": k, "attempt": 1, "outcome": "ok", "returncode": 0} for k in kinds]
+real = {"halt check": "read", "MRAM write": "mram-write", "read-back": "read"}
+kinds = {"connections": ["identify"], "ram": ["identify", "ram-load", "read"], "flash": list(real)}[stage]
+attempts = [{"session": k, "kind": real.get(k, k), "attempt": 1, "outcome": "ok", "returncode": 0} for k in kinds]
 if case.get("retry"):
     attempts.insert(0, {**attempts[0], "outcome": "crashed-before-target", "returncode": -11})
     attempts[1]["attempt"] = 2

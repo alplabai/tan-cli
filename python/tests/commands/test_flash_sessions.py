@@ -4,11 +4,12 @@ probes and the chip ID check by the rules of `jlink_runner`. The board and J-Lin
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd, flash_listing, flash_stopped
+from tan.commands import flash_cmd, flash_jlink, flash_listing, flash_stopped
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_sessions import Sessions, judge
 from tan.core import jlink_session as js
@@ -188,20 +189,24 @@ def test_another_probe_can_come_during_a_flash(tmp_path, monkeypatch, other):
     assert _flash(tmp_path, monkeypatch, probe_kwargs={"enumerate_probes": probes})[0] == 0
 
 
-def test_a_slow_list_says_what_tan_waits_for(tmp_path, monkeypatch, capfd):
-    monkeypatch.setattr(flash_listing, "SAYS_AFTER_S", 0.0)
+@pytest.mark.parametrize("part, said", [
+    ("ShowEmuList", "which lists the probes. A try takes at most 75 s."),
+    ("mem32 0xE000EDF0", "in the halt check. It takes at most 300 s."),
+    ("savebin", "in the read-back. It takes at most 900 s."),
+])
+def test_a_slow_session_says_what_tan_waits_for(tmp_path, monkeypatch, capfd, part, said):
+    monkeypatch.setattr(flash_jlink, "SAYS_AFTER_S", 0.05)
     fake = JLink(monkeypatch)
     spawn = fake._spawn
 
     def slow(argv, script, *a, **k):
-        if "ShowEmuList" in script:
-            flash_listing.threading.Event().wait(0.2)
+        if part in script:
+            threading.Event().wait(0.3)
         return spawn(argv, script, *a, **k)
 
     jlink_double.put(monkeypatch, slow)
     assert _flash(tmp_path, monkeypatch, **_seen())[0] == 0
-    assert "tan waits for J-Link, which lists the probes. A try takes at most 75 s." in (
-        capfd.readouterr().err)
+    assert f"tan waits for J-Link, {said}" in capfd.readouterr().err
 
 
 @pytest.mark.parametrize("bad, lists", [

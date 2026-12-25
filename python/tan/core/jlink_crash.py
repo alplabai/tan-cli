@@ -107,6 +107,10 @@ def crashed(returncode: int) -> bool:
     )
 
 
+def shows_target(text: str) -> bool:
+    return _TARGET_RE.search(text) is not None
+
+
 def touched_no_target(stdout: str, stderr: str = "") -> bool:
     """Whether JLinkExe's stdout proves no target command ran (see the module
     docstring); `stderr` (the wrapper's own lines) may show no target access either."""

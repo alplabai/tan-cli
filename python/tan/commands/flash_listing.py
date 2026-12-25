@@ -8,24 +8,25 @@ probe may come or go meanwhile. After a write of this run that is not proven goo
 J-Link either, and starts another one only when it has provably ended (`flash_jlink`)."""
 from __future__ import annotations
 
-import contextlib
 import signal
-import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_jlink, flash_stopped
+from tan.commands import flash_jlink, flash_stopped, jlink_notes
 from tan.commands import jlink_runner as jr
+from tan.commands.flash_old_records import is_wrapper
 from tan.commands.flash_sessions import Judged, judge
 from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import status_text
+from tan.core.jlink_ending import died_before_target, reported_end
 from tan.core.jlink_output import read
-from tan.core.jlink_probe import CODE_VERIFY_FAILED, parse_show_emu_list, verify_listing
+from tan.core.jlink_probe import (
+    CODE_VERIFY_FAILED, canon_serial, parse_show_emu_list, verify_listing,
+)
 
-#: After this time, tan says what it waits for. A good list took at most 3.6 s in 400 trials.
-SAYS_AFTER_S = 10.0
 NOT_STARTED = "The J-Link session that needs this list was not started."
 #: The code of a refusal, its text, and how J-Link was kept from the other probes.
 Verdict = tuple[str | None, str | None, str | None]
@@ -60,11 +61,12 @@ def _once(
     if (change := jr._usb_change(guard)) is not None:
         return _usb(guard, name, change)
     limit_s = js.time_limit_s(js.Kind.IDENTIFY)
-    with _says_after(f"tan waits for J-Link, which lists the probes. A try takes at most {limit_s:.0f} s."):
-        outcome = flash_jlink.run(
-            [argv0, "-NoGui", "1", "-CommanderScript"], jr.LISTING, limit_s, exe, guard, workspace,
-            listing=True)
-    found = _judge(guard, outcome)
+    outcome = flash_jlink.run(
+        [argv0, "-NoGui", "1", "-CommanderScript"], jr.LISTING, limit_s, exe, guard, workspace,
+        listing=True)
+    found = _judge(guard, outcome, exe)
+    if not found.ended and getattr(outcome, "ended", None) is None:  # else it has its own note
+        jlink_notes.left_early(jlink_notes.probe_names(guard), ended=False)
     text = f"{outcome.stdout}\n{outcome.stderr}"
     if found.outcome is js.Outcome.OK and (change := jr._usb_change(guard)) is not None:
         found = Judged(change.outcome, js.cause_of(change.outcome), None, found.ended)
@@ -76,15 +78,43 @@ def _once(
     chosen = guard.selection
     code, said, isolation = verify_listing(chosen.serial, chosen.usb_path, chosen.candidates, text)
     if code is None:  # without a selected serial, there is exactly one emulator
-        guard.serial_seen = chosen.serial or parse_show_emu_list(text)[0]
+        serial = chosen.serial or parse_show_emu_list(text)[0]
+        if chosen.serial is None and (before := _swapped(guard, serial)) is not None:
+            found = Judged(js.Outcome.PROBE_CHANGED, js.Cause.PROBE_CHANGED, None, True)
+            _add(guard, name, outcome, found)
+            said = jr.another_serial(serial, before)
+            return (CODE_VERIFY_FAILED, f"{said} {NOT_STARTED}", None), found, outcome
+        guard.serial_seen = serial
     else:
         found = _another_probe(code, bool(guard.serial_seen), parse_show_emu_list(text))
     _add(guard, name, outcome, found)
     return (code, fc._usb_path_hint(code, said, guard, exe), isolation), found, outcome
 
 
-def _judge(guard: Any, outcome: Any) -> Judged:
-    found = judge(outcome, listing=True, on_usb=bool(guard.snapshot))
+def _swapped(guard: Any, serial: str) -> str | None:
+    """The serial number of the probe in the list before, when that was another one. It is the only sign
+    of a swap where tan cannot see the USB devices. Also for the next entry: `ctx` is that of the run."""
+    before = guard.serial_seen
+    if guard.ctx is not None:
+        before = guard.ctx.sessions.serial if before is None else before
+        guard.ctx.sessions.serial = serial if before is None else before
+    return None if before is None or canon_serial(before) == canon_serial(serial) else before
+
+
+def _judge(guard: Any, outcome: Any, exe: str) -> Judged:
+    """Behind a wrapper, J-Link can run on another PC: a lost connection or a stopped wrapper is no proof
+    of its end then. tan cannot see whether it is so, as for the other sessions. The wrapper's own
+    report of the end is a proof, whatever its exit status is, also after a crash."""
+    direct = is_wrapper(exe) is False
+    found = judge(outcome, direct=direct, on_usb=bool(guard.snapshot))
+    if not direct and getattr(outcome, "ended", None) is None:
+        if outcome.timed_out:
+            found = replace(found, ended=False)
+        elif not found.ended and reported_end(outcome.stdout, outcome.stderr):
+            found = replace(found, ended=getattr(outcome, "stopped", True))
+            if died_before_target(outcome.stdout, outcome.stderr):
+                crash = js.Outcome.CRASHED_BEFORE_TARGET
+                found = replace(found, outcome=crash, cause=js.cause_of(crash))
     if found.outcome is js.Outcome.PROBE_LOST and (change := jr._usb_change(guard)) is None:
         # J-Link does not find it, but it is there.
         return Judged(js.Outcome.FAILED, None, None, found.ended)
@@ -166,14 +196,3 @@ def retried(rows: Sequence[dict[str, Any]]) -> list[str]:
         r["reason"] for r in rows if "reason" in r and r["session"].startswith(js.CHECK_BEFORE)))
     return [f"When tan looked for the probes, {' and '.join(why)}, so tan looked again. Nothing was "
             "written by that."] if why else []
-
-
-@contextlib.contextmanager
-def _says_after(text: str) -> Iterator[None]:
-    timer = threading.Timer(SAYS_AFTER_S, flash_stopped.say, (text,))
-    timer.daemon = True
-    timer.start()
-    try:
-        yield
-    finally:
-        timer.cancel()

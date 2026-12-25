@@ -25,7 +25,7 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_stopped, jlink_notes
 from tan.commands import jlink_detached as jd
-from tan.commands.flash_sessions import judge
+from tan.commands.flash_sessions import judge, known_chip
 from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
 from tan.core.flash_backup import StoreError
@@ -85,10 +85,9 @@ def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
     outcome = _finished(result, sectors)
     # A write is never repeated. The next try of a flash whose old data had changed gets the next
     # number, because the session before it wrote nothing.
-    known = sectors.report["jlink"].get("idCheck", {}).get("dpidr")
     ctx.sessions.add(
-        SESSION, js.Kind.MRAM_WRITE, outcome, judge(outcome, known), plan.jlink_script or "",
-        ctx.build_root)
+        SESSION, js.Kind.MRAM_WRITE, outcome, judge(outcome, known_chip(sectors.report["jlink"])),
+        plan.jlink_script or "", ctx.build_root)
     return outcome
 
 

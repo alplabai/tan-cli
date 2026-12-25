@@ -5,6 +5,7 @@ list (`jlink_runner`), of the same shape."""
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -26,11 +27,18 @@ class Judged:
     ended: bool
 
 
+def known_chip(block: Mapping[str, Any]) -> str | None:
+    """The chip ID that the last check before a write read. `block`: `report["jlink"]`. Without
+    `expect_dpidr`, only the halt check reads one."""
+    return (block.get("idCheck") or {}).get("dpidr") or (block.get("haltCheck") or {}).get("dpidr")
+
+
 def judge(
-    outcome: Any, expected: str | None = None, *, listing: bool = False, on_usb: bool = True,
+    outcome: Any, expected: str | None = None, *, direct: bool = False, on_usb: bool = True,
 ) -> Judged:
-    """`expected`: the chip ID that the board must have. `listing`: the session opens no board, so the
-    end of its programs on this PC is enough. `on_usb`: tan has seen the probe on USB."""
+    """`expected`: the chip ID that the board must have. `direct`: tan started J-Link itself and no
+    wrapper, for a list of the probes: the end of that program is the proof, whatever it printed.
+    `on_usb`: tan has seen the probe on USB."""
     facts = read(f"{outcome.stdout}\n{outcome.stderr}")
     found = js.classify(
         outcome.stdout, outcome.stderr, outcome.returncode, started=outcome.started,
@@ -46,7 +54,7 @@ def judge(
     ended = getattr(outcome, "ended", None)
     if ended is None:
         ended = getattr(outcome, "stopped", True) and (
-            listing or outcome.timed_out or session_end(
+            direct or outcome.timed_out or session_end(
                 outcome.stdout, outcome.stderr, outcome.returncode, started=outcome.started).ended)
     return Judged(found, js.cause_of(found, identity), identity, ended)
 
@@ -56,8 +64,15 @@ class Sessions:
     attempts: list[js.Attempt] = field(default_factory=list)
     cause: js.Cause | None = None
     transcript_path: str | None = None
+    #: the serial number of the only probe in the lists, when nothing selected one. An empty one counts.
+    serial: str | None = None
     #: the transcript cannot be written, so it would not be complete
     _broken: bool = False
+    #: the first row of the entry that runs now: tries and crashes count for one entry
+    _first: int = 0
+
+    def new_entry(self) -> None:
+        self._first = len(self.attempts)
 
     def add(
         self, name: str, kind: js.Kind, outcome: Any, judged: Judged, script: str,
@@ -80,8 +95,8 @@ class Sessions:
         returncode: int | None = None, starts: int = 0,
     ) -> js.Attempt:
         """One row. Without `starts` it is a look at the USB devices alone. A row after one of the same
-        session that did not end well is its next try."""
-        last = next((a for a in reversed(self.attempts) if a.session == name), None)
+        session and entry that did not end well is its next try."""
+        last = next((a for a in reversed(self.attempts[self._first:]) if a.session == name), None)
         number = last.attempt + 1 if last is not None and last.outcome is not js.Outcome.OK else 1
         row = js.Attempt(name, kind, number, found, returncode, starts)
         self.attempts.append(row)
@@ -97,7 +112,7 @@ class Sessions:
     def crashes(self) -> int:
         """How often the last session crashed in a row."""
         name = self.attempts[-1].session if self.attempts else ""
-        rows = [a.outcome in js._CRASHES for a in self.attempts if a.session == name]
+        rows = [a.outcome in js._CRASHES for a in self.attempts[self._first:] if a.session == name]
         return next((n for n, crashed in enumerate(reversed(rows)) if not crashed), len(rows))
 
     def connection(self) -> dict[str, Any] | None:

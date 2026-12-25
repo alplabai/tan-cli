@@ -231,7 +231,7 @@ def _only(monkeypatch, probe):
     def spawn(argv, script, *a, **k):
         out = real(argv, script, *a, **k)
         if "ShowEmuList" in script:
-            out.stdout += f"\n{HANDSHAKE_PREFIX}{probe.usb_path}\n"
+            out.stdout = f"{HANDSHAKE_PREFIX}{probe.usb_path}\n{out.stdout}"
         return out
 
     jlink_double.put(monkeypatch, spawn)

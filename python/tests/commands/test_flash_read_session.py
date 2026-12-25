@@ -175,8 +175,11 @@ def test_a_halt_check_that_cannot_attach_stops_before_the_write(tmp_path, monkey
     assert out[0] == 1 and "write" not in _kinds(seen) and _kinds(seen)[0] == "id"
     assert "flash.entry-failed" in [i.code for i in out[2]]
     said = _entry(out)["message"]
-    assert "The core did not halt, so tan wrote nothing for this entry. If every" in said, said
-    assert "contact Alp Lab support with" in said and _kinds(seen) == ["id", "halt"], (said, seen)
+    assert ("J-Link could not connect to the core with the device PART_PROFILE, so tan wrote nothing for "
+            "this entry. Check that this is the part on your board: it is "
+            "flash_args.jlink_flash_device in build/system-manifest.yaml") in said, said
+    assert "tan reset" not in said and "contact Alp Lab support with" in said
+    assert _kinds(seen) == ["id", "halt"], seen
 
 
 def test_what_is_pinned():

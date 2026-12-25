@@ -345,14 +345,15 @@ def _write(raw: _Raw, facts: dict[str, Any], sectors: Any) -> tuple[int, Any, li
         return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
     keys = ("address", "size", "path", "sha256")
     writes = [{key: w[key] for key in keys} for w in report["raw"]["writes"]]
-    verdict = write_guard.judge_write(plan, outcome, ctx)
+    verdict = write_guard.judge_write(plan, outcome, ctx, entry_id, report["jlink"])
     report["jlink"]["haltBeforeWrite"] = verdict.facts
     # A write that must not reset fails on J-Link's own report of a halt or reset failure.
     report["jlink"]["resetFailures"] = list(reset_failures(transcript))
     if not outcome.success or verdict.problem is not None or report["jlink"]["resetFailures"]:
         verdict.facts.setdefault("written", "unknown")
         return fail(write_guard.explain_failure(
-            plan, outcome, verdict, ctx, writes, report, guard, exe, entry_id, RAW_WORDING))
+            plan, outcome, verdict, ctx, writes, report, guard, exe, entry_id, RAW_WORDING),
+            None if verdict.other_chip else CODE_FAILED)  # the code of the ID check
 
     report["jlink"].update(fc.CACHE_VERIFIED)
     message = f"{METHOD}[{entry_id}]: wrote {raw.summary}"

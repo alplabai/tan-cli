@@ -571,9 +571,7 @@ class JlinkRunner:
                 f"J-Link does not find the probe with serial {want}. Check {_option(chosen)} and "
                 f"the cable, then run the command again. Found: {', '.join(serials)}."))
         if serials and chosen.serial is None:
-            return _Check(Outcome.PROBE_CHANGED, code, (
-                f"J-Link now finds another probe (serial {serials[0]}) than the one tan checked "
-                f"first (serial {want}). Check which board is connected and run the command again."))
+            return _Check(Outcome.PROBE_CHANGED, code, another_serial(serials[0], want))
         return _Check(Outcome.PROBE_LOST if self.probe_seen else Outcome.NO_PROBE, code)
 
     def _several(self, serials: list[str], places: list[str]) -> str:
@@ -705,6 +703,11 @@ def wait_until_stable(guard: Any, since_s: float = 0.0) -> bool:
             return True
         _sleep(js.RECOVERY_POLL_S)
     return False
+
+
+def another_serial(now: str, before: str | None) -> str:
+    return (f"J-Link now finds another probe (serial {now}) than the one tan checked first "
+            f"(serial {before}). Check which board is connected and run the command again.")
 
 
 def _usb_change(guard: Any) -> _Check | None:

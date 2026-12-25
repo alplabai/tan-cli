@@ -216,7 +216,8 @@ def test_non_ascii_digits_are_not_canonicalised():
 
 
 def test_probe_set_does_not_depend_on_the_order_or_on_leading_zeros():
-    assert probe_set([A, C]) == probe_set([C, JLinkProbe("3-4.1", "603000869")])
+    assert probe_set([C, JLinkProbe("3-4.1", "000999000003")]) == probe_set(
+        [JLinkProbe("3-4.1", "999000003"), C])
     assert probe_set([A, C]) != probe_set([A])
     assert probe_set([]) == frozenset()
     assert probe_set(None) is None
