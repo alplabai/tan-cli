@@ -226,8 +226,8 @@ from tan.core.jlink_session import (
 )
 from tan.core.flow_d_messages import (
     FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET, NO_RESET_UNUSED, OTHER_RUNS, POWER_CYCLE,
-    RESET_NOT_SEEN, STOP_CHECK, boot_check_unfinished, no_reset_note,
-    previous_program_runs, write_differs, wrong_chip,
+    RESET_NOT_SEEN, STOP_CHECK, STOP_CHIP, boot_check_unfinished, no_reset_note, previous_program_runs,
+    write_differs, wrong_chip,
 )
 from tan.core import flow_d_confirm, flow_d_power_advice as power_advice, flow_d_running as running
 from tan.core.flow_d_uptime import (
@@ -1632,8 +1632,7 @@ def _execute(
         # see `tan.core.jlink_binary`. One resolution for the whole run.
         exe = jlink_exe
         if exe is None:
-            # Never re-resolve here: the caller resolved ONCE and a missing binary is a
-            # refusal (tan-cli#1348 review).
+            # Never resolved again here: a missing binary is a refusal (tan-cli#1348 review).
             return _Outcome(
                 success=False, stderr=_NO_TRUSTED_JLINK, captured=capture, started=False)
         if probe_guard is not None:
@@ -4921,6 +4920,7 @@ def _run(
                 issues.append(Issue("flash.device-config-mismatch", "info", mismatch))
             else:
                 issues.append(Issue("flash.device-config-mismatch", "warning", mismatch))
+        moved = (entry.id, STOP_CHIP) in ctx.stopped_by  # another board was there after the write
         if entry.status == "ok" and entry.extra.get("jlink", {}).get("runningProgram") == running.OTHER:
             message = f"{entry.id}: " + previous_program_runs(running.compared(entry.extra))
             text_lines.append(message)
@@ -4945,13 +4945,12 @@ def _run(
             text_lines.append(message)
             issues.append(Issue(
                 "flash.jlink-reset-unconfirmed",
-                "info" if entry.method == FLOW_D_METHOD else "warning", message))
+                "info" if entry.method == FLOW_D_METHOD and not moved else "warning", message))
         fresh = entry.extra.get("jlink", {}).get("freshReadback") or {}
-        if fresh.get("state") == "unreachable":
-            # No failure. Other data is one (tan-cli#1712: `flash.readback-mismatch`).
+        if fresh.get("state") == "unreachable":  # no failure; other data is one (tan-cli#1712)
             message = f"{entry.id}: {fresh['message']}"
             text_lines.append(message)
-            level = "warning" if running.in_lockup(fresh) else "info"
+            level = "warning" if running.in_lockup(fresh) or moved else "info"
             issues.append(Issue("flash.readback-fresh-unconfirmed", level, message))
         if entry.status == "planned":
             # `status` alone is prose no automated consumer parses.

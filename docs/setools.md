@@ -263,6 +263,8 @@ exit
   board: check the start of the program, or compare the data. This is no reason to flash again. After a
   failed write, the first board may hold an incomplete program: keep it switched on, connect the probe
   to it again, and run the same command again. `jlink.bootProbe.message` has the text for the boot check.
+  After a good write it is a warning: `flash.jlink-reset-unconfirmed` when the start was not checked, or
+  `flash.readback-fresh-unconfirmed` when the data was not compared.
 - **When J-Link cannot connect to the core** in the halt check, tan names the device that J-Link used. It is
   `flash_args.jlink_flash_device` in `build/system-manifest.yaml`, which `tan build` takes from the
   alp-sdk metadata of the module in `board.yaml` (`som.sku`).
