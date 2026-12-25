@@ -122,12 +122,12 @@ def _up(address: int) -> int:
 
 
 def notes(entry: Any) -> list[Issue]:
-    """What a user must know about the cores during the write (`flash_sector_guard.notes`)."""
+    """What a user must know about the cores during a write that went on (`flash_sector_guard.notes`)."""
     jlink = entry.extra.get("jlink", {})
-    out = []
-    if said := other_core_warning((jlink.get("haltCheck") or {}).get("coreProof")):
+    out, written = [], (jlink.get("haltBeforeWrite") or {}).get("written")
+    if said := other_core_warning((jlink.get("haltCheck") or {}).get("coreProof"), written):
         out.append(Issue("flash.other-core-halted", "warning", f"{entry.id}: {said}"))
-    if names := jlink.get("runsFromTheWrite"):
+    if (names := jlink.get("runsFromTheWrite")) and written != "nothing":
         one = len(names) == 1
         out.append(Issue(
             "flash.hp-runs-from-write", "warning",

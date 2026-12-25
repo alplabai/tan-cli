@@ -146,7 +146,8 @@ def test_the_warning_about_the_hp():
         "m55_he: The M55-HP runs the program HP_APP from the flash memory that this write changes, and "
         "tan does not halt that core, so it can crash or restart the chip during the write. If the flash "
         "fails, keep the board switched on and run the same command again.")
-    assert flash_watchdog.notes(SimpleNamespace(id="x", extra={})) == []
+    entry.extra["jlink"]["haltBeforeWrite"] = {"written": "nothing"}
+    assert flash_watchdog.notes(entry) == flash_watchdog.notes(SimpleNamespace(id="x", extra={})) == []
 
 
 # ── --ram ───────────────────────────────────────────────────────────────────

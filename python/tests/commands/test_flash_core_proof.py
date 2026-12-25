@@ -166,6 +166,18 @@ def test_flow_d_writes_nothing_when_the_value_was_read_and_j_link_still_failed(
     assert out[0] == 1 and "write" not in flow_d_kinds(seen)
     halts = [r for r in out[1]["connection"]["attempts"] if r["session"] == HALT]
     assert halts and all(r["outcome"] != "ok" for r in halts)
+    assert WARNED not in _codes(out[2])  # nothing was written
+
+
+@pytest.mark.parametrize("answer, at", [
+    (READ, " at its last read, `mem32 0xE001E014, 0x1`"),  # no word about it
+    (HE_WORD, " at its last read, `mem32 0xE001E014, 0x1`"),
+    (HE_WORD + "J-Link>exit\n", ""), ("", "")])
+def test_flow_d_names_the_read_at_which_j_link_stopped(tmp_path, monkeypatch, answer, at):
+    monkeypatch.setattr(core_sizes, "from_sdk", lambda _root, _sku: SIZES)
+    _seen, out = _sessions(tmp_path, monkeypatch, flash_args=ARGS, halt=_check(answer, 1))
+    assert out[0] == 1
+    assert f"The halt check failed{at}, so tan wrote nothing for this entry." in _entry(out)["message"]
 
 
 def test_flow_d_still_refuses_a_failed_halt_with_a_failed_last_read(tmp_path, monkeypatch):
@@ -221,8 +233,8 @@ def test_raw_only_reports_the_core(tmp_path, monkeypatch, word, status, state):
 @pytest.mark.parametrize("word", [HE_WORD, HP_WORD])
 def test_raw_writes_nothing_when_the_value_was_read_and_j_link_still_failed(
         tmp_path, monkeypatch, word):
-    jl, rc, _data, _issues, _l, _s = _raw(tmp_path, monkeypatch, word, 1)
-    assert rc == 1 and "write" not in jl.kinds()
+    jl, rc, _data, issues, _l, _s = _raw(tmp_path, monkeypatch, word, 1)
+    assert rc == 1 and "write" not in jl.kinds() and WARNED not in _codes(issues)
 
 
 # ── the sizes ───────────────────────────────────────────────────────────────

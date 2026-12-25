@@ -2388,7 +2388,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_watchdog.py",
-      "note": "Added by tan-cli#1754. EMISSION CONDITION: a Flow D write that halts another core than the M55-HP, and the boot list that tan read from the board has a program that the M55-HP runs in place (no load address) from a 16 KiB sector of this write (data.entries[].jlink.runsFromTheWrite has the names). tan does not halt that core. It does not stop the write. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1754. EMISSION CONDITION: a Flow D write that halts another core than the M55-HP, and the boot list that tan read from the board has a program that the M55-HP runs in place (no load address) from a 16 KiB sector of this write (data.entries[].jlink.runsFromTheWrite has the names). tan does not halt that core. It does not stop the write, and is not there when tan wrote nothing. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.other-core-halted",
@@ -2396,7 +2396,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_watchdog.py",
-      "note": "Added by tan-cli#1756. EMISSION CONDITION: in the halt check before a Flow D write or `tan flash --raw`, the halted core has the DTCM size of the other M55 than the one that the J-Link flash device names (data.entries[].jlink.haltCheck.coreProof.state is `other-core`), so a program on the named core may run while J-Link writes. It does not stop the write. A size that is not proven gives no warning. `tan flash --ram` refuses instead (`flash.ram-core-mismatch`). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added by tan-cli#1756. EMISSION CONDITION: in the halt check before a Flow D write or `tan flash --raw`, the halted core has the DTCM size of the other M55 than the one that the J-Link flash device names (data.entries[].jlink.haltCheck.coreProof.state is `other-core`), so a program on the named core may run while J-Link writes. It does not stop the write, and is not there when tan wrote nothing (data.entries[].jlink.haltBeforeWrite.written is `nothing`). A size that is not proven gives no warning. `tan flash --ram` refuses instead (`flash.ram-core-mismatch`). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.jlink-ignores-failed-halt",

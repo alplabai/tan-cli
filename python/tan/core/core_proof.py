@@ -72,9 +72,10 @@ def other_core(found: Mapping[str, Any], dtcm: Mapping[str, float]) -> str | Non
             f"{found['dtcmKb']} KB, and that of the {NAMES[wanted]} has {dtcm[wanted]:g} KB)")
 
 
-def other_core_warning(found: Mapping[str, Any] | None) -> str | None:
-    """For an MRAM write, which goes on. `found`: `coreProof` of its halt check."""
-    if not found or found["state"] != OTHER_CORE:
+def other_core_warning(found: Mapping[str, Any] | None, written: str | None = None) -> str | None:
+    """For an MRAM write that went on. `found`: `coreProof` of its halt check. `written`: that of
+    `jlink.haltBeforeWrite`; nothing to warn about when it is `nothing`."""
+    if not found or found["state"] != OTHER_CORE or written == "nothing":
         return None
     core, wanted = NAMES[found["core"]], NAMES[found["expectedCore"]]
     return (
@@ -85,8 +86,8 @@ def other_core_warning(found: Mapping[str, Any] | None) -> str | None:
 
 
 def only_this_failed(out: Any) -> bool:
-    """`out` (stdout, stderr, returncode, started, timed_out): the output proves that `READ_LINE`, the
-    last read of the script, failed and nothing else (`last_read_failed`). Every other bad end counts.
+    """`out` (stdout, stderr, returncode, started, timed_out): J-Link ended at `READ_LINE`, the last read
+    of the script, and nothing shows another failure (`last_read_failed`). Every other bad end counts.
     128 and more, and below 0, is a signal or a Windows status. The caller must have its other proofs."""
     return (out.started and not out.timed_out and 0 < out.returncode < 128
             and not last_attempt_crashed(out.returncode)

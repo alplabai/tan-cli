@@ -36,7 +36,7 @@ from tan.core.flow_d_halt import (
     through_reads,
 )
 from tan.core.flow_d_report import NOT_VERIFIED, SECTOR_BYTES, hex_addr, transcript_tail
-from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, savebin_line
+from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, last_step, savebin_line
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import SessionEnd, refused_start, session_end
 from tan.core.jlink_output import (
@@ -401,6 +401,8 @@ def _halt_refusal(
         what = "The core did not halt"
         if why is None:
             what = "The halt check failed"
+            if last_step(text)[0] == core_proof.READ_LINE:  # the core had halted before it
+                what += f" at its last read, `{core_proof.READ_LINE}`"
             why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
         message = messages.halt_refused(
             words, path, what, _earlier_open(block), check["tries"])
