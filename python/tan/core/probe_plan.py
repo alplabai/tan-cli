@@ -41,6 +41,8 @@ CORE_AP = {"m55_he": HE_AP_ADDR, "m55_hp": HP_AP_ADDR}
 #: probe that shares its serial answers 0x0BE12477). Required at DP level, before any
 #: `connect`, for a core-name or HP pin and for every `regs` (tan-cli#1642 review).
 AEN_DPIDR = 0x4C013477
+#: DTCMCR of the two cores of an E8 (bench, E1M-AEN803, 10 of 10 reads each, tan-cli#1756).
+AEN_DTCMCR = {"m55_he": 0x00000049, "m55_hp": 0x00000059}
 
 #: The window a session attached to the M55-HE must never touch: reading the HP
 #: ITCM global alias from an HE attach leaves the core unhaltable until a PIN reset
