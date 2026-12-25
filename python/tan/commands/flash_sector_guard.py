@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached, flash_stopped, jlink_lease, jlink_notes
+from tan.commands import flash_detached, flash_listing, flash_stopped, jlink_lease, jlink_notes
 from tan.commands import flash_old_records as old_records
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_write_guard as write_guard
@@ -157,6 +157,7 @@ def open_guard(
         if not jlink_notes.rest(probe, jlink_exe):
             raise Refused(None, messages.probe_not_stable())
         if probe is not None:
+            probe.block = guard._block()
             refusal = fc._probe_guard_refusal(probe, fc._jlink_program(None, jlink_exe), None,
                                               ctx.workspace)
             if refusal is not None:
@@ -371,7 +372,7 @@ class SectorGuard:
             self.good = True  # the write session was never started
             self.settle()
             raise Refused(None, self.probe.tripped)
-        verdict = write_guard.judge_write(padded, outcome)
+        verdict = write_guard.judge_write(padded, outcome, self.ctx)
         # Nothing was written, so there is nothing that the record must bring back. After a failed
         # check of the old data only J-Link says so: a second read decides, or the record stays open.
         self.good = verdict.facts.get("written") == "nothing" and not verdict.old_data_changed
@@ -715,6 +716,7 @@ def _retried(rows: Sequence[dict[str, Any]]) -> str:
     return " ".join([
         *([messages.session_retried(crashed)] if crashed else []),
         *([messages.halt_retried(halts)] if halts else []),
+        *flash_listing.retried(rows),
         *(said for why, said in boot_list.RETRIES.items() if any(
             r.get("reason") == why for r in rows))])
 

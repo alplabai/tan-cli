@@ -66,9 +66,9 @@ def test_a_script_of_a_write_is_refused(script):
 @pytest.mark.parametrize("line", [
     "loadbin a.bin 0x80010000, noreset", " LoadFile a.hex", "loadhex a.hex", "erase",
     "erase 0x80000000 0x80010000", "w1 0x20000000 1", "w2 0x20000000 1", "w4 0xE000ED0C 0x05FA0004",
-    "write4 0x20000000 1", "wreg PC 0x0", "SWDWriteDP 1 0", "SWDWriteAP 1 0", "SWDReadDP 0",
-    "r", "r0", "r1", "RSetType 2", "RNh", "unlock kinetis", "exec SetSkipProgOnCRCMatch = 0",
-    "exec EraseAllFlash", "verifybin a.bin 0x0", "flash download", "nonsense", " ", "\t", "// note",
+    "write4 0x20000000 1", "wreg PC 0x0", "SWDWriteDP 1 0", "SWDWriteAP 1 0", "SWDReadDP 1",
+    "SWDReadAP 3", "SWDSelect 1", "r", "r0", "r1", "RSetType 2", "RNh", "unlock kinetis",
+    "exec SetSkipProgOnCRCMatch = 0", "exec EraseAllFlash", "verifybin a.bin 0x0", "flash download", "nonsense", " ", "\t", "// note",
     # A second command or a second line hidden in an allowed one.
     "connect; erase", "h\rerase", "g\verase", "speed 4000 erase", "device X\u2028erase",
     "mem32 0xE000EDF0, 1 w4 0 0", "savebin a.bin 0x0 0x10 extra", "SelectEmuBySN 1 erase",

@@ -118,11 +118,11 @@ def test_the_halt_check_is_a_session_of_its_own_on_the_device_of_the_write(tmp_p
 
 
 def test_an_armed_run_reads_the_id_first_and_halts_nothing_there(tmp_path, monkeypatch):
-    """`jlink_device` (`Cortex-M55`) can attach to the HP while the write uses the HE."""
+    """It sends no `connect`, so it cannot reset the board, and J-Link needs no device for it."""
     seen, out = _sessions(tmp_path, monkeypatch, flash_args=ARMED, real_preflight=True)
     assert out[0] == 0 and _kinds(seen) == ["id", "halt", "write", "boot", "read"]
     assert seen[0][1].splitlines() == [
-        "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
+        "si SWD", "speed 4000", "SWDSelect", "SWDReadDP 0", "exit"]
     assert _without_files(seen[1][1]) == HALT_CHECK
     saved = _entry(out)["jlink"]["idCheck"]
     assert saved["ended"] is True and "-id-check-" in Path(saved["transcriptPath"]).name
@@ -285,7 +285,7 @@ def test_an_id_check_that_may_still_run_stops_everything(tmp_path, monkeypatch, 
     saved = _entry(out)["jlink"]["idCheck"]
     assert saved["ended"] is False
     log = Path(saved["transcriptPath"]).read_text(encoding="utf-8")
-    assert "device Cortex-M55\nconnect\nexit\n" in log and check.stderr in log
+    assert "SWDSelect\nSWDReadDP 0\nexit\n" in log and check.stderr in log
     # No "hold the core": this check halts nothing.
     assert _entry(out)["message"] == (
         "alif_mram_jlink[m55_he]: The chip ID check did not finish, so tan wrote nothing for this "
@@ -622,8 +622,8 @@ NO_HALT_AFTER = {"write_out": HALTED + LOADED + RESET + "****** Error: Failed to
 NO_LISTING = _O(success=False, stderr="no USB access", returncode=1)
 
 
-def _listing_fails(monkeypatch, nth, outcome):
-    """The `nth` probe listing after the first write gives `outcome`."""
+def _listing_fails(monkeypatch, nth, outcome, times=1):
+    """`times` probe listings after the first write give `outcome`, from the `nth` one on."""
     real, seen = FakeJlink._spawn, []
 
     def spawn(self, argv, script, *a, **k):
@@ -631,7 +631,7 @@ def _listing_fails(monkeypatch, nth, outcome):
         if "loadbin" in script or (listing and seen):
             seen.append(script)
         done = real(self, argv, script, *a, **k)
-        return outcome if listing and len(seen) == nth + 1 else done
+        return outcome if listing and nth < len(seen) <= nth + times else done
 
     monkeypatch.setattr(FakeJlink, "_spawn", spawn)
     return {**_probes(A, C), "probe_usb_path": "3-4.3"}
@@ -641,14 +641,17 @@ def _reset_note(out):
     return [i.message for i in out[2] if i.code == "flash.jlink-reset-unconfirmed"]
 
 
-def test_a_time_limit_in_the_listing_before_the_new_session(tmp_path, monkeypatch):
-    probes = _listing_fails(monkeypatch, 2, _timed_out(""))  # the first is that of the boot check
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_time_limit_in_the_listing_before_the_new_session(tmp_path, monkeypatch, times):
+    # the first is that of the boot check
+    probes = _listing_fails(monkeypatch, 2, _timed_out(""), times)
     jlink, out = _run(
         tmp_path, monkeypatch, {"emulators": ["000999000001"]}, readback=True, **probes)
     fresh = _entry(out)["jlink"]["freshReadback"]
-    assert not any("savebin" in s and "loadbin" not in s for s in jlink.scripts)
-    assert _fresh(out) == [("info", "m55_hp: " + GOOD_BUT.format("read-back"))]
-    assert fresh["state"] == "unreachable" and "listing did not complete" in fresh["reason"]
+    assert any("savebin" in s and "loadbin" not in s for s in jlink.scripts) == (times == 1)
+    if times == 2:
+        assert _fresh(out) == [("info", "m55_hp: " + GOOD_BUT.format("read-back"))]
+        assert fresh["state"] == "unreachable" and "within 75 s on each of 2 tries" in fresh["reason"]
 
 
 def test_no_power_cycle_while_the_new_session_may_still_run(tmp_path, monkeypatch):
@@ -672,7 +675,7 @@ def test_a_refused_boot_check_is_reported_and_does_not_stop_the_run(tmp_path, mo
     check = _entry(out)["jlink"]["bootProbe"]
     assert out[0] == 0 and [e["status"] for e in out[1]["entries"]] == ["ok", "ok"]
     assert check["performed"] is False and check["ended"] is True
-    assert "(rc 1: no USB access)" in check["reason"]
+    assert "(no USB access)" in check["reason"]
     note = _reset_note(out)[0]
     assert f"; the boot check did not run: {check['reason']} If the console shows" in note
     assert "may still be running" not in note and "no witness" not in note
@@ -681,7 +684,7 @@ def test_a_refused_boot_check_is_reported_and_does_not_stop_the_run(tmp_path, mo
 
 def test_a_time_limit_in_the_listing_before_the_boot_check_stops_the_run(tmp_path, monkeypatch):
     _two_slices(monkeypatch)
-    probes = _listing_fails(monkeypatch, 1, _timed_out(""))
+    probes = _listing_fails(monkeypatch, 1, _timed_out(""), 2)
     _jlink, out = _run(
         tmp_path, monkeypatch, {**NO_HALT_AFTER, "emulators": ["000999000001"]}, **probes)
     check = _entry(out)["jlink"]["bootProbe"]

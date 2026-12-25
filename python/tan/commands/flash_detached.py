@@ -25,7 +25,9 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_stopped, jlink_notes
 from tan.commands import jlink_detached as jd
+from tan.commands.flash_sessions import judge
 from tan.core import flow_d_messages as messages
+from tan.core import jlink_session as js
 from tan.core.flash_backup import StoreError
 from tan.core.flash_plan import FlashPlan
 from tan.core.jlink_ending import ended_cleanly
@@ -33,6 +35,8 @@ from tan.core.jlink_ending import ended_cleanly
 #: After an end that only J-Link's last line shows, J-Link may still be closing the probe.
 CLOSING_S = 2.0
 _FOLDER = "jlink-sessions"
+#: Its name in `data.connection`.
+SESSION = "MRAM write"
 #: No tan needs this long between the last change in a session folder and its use of it.
 MIN_AGE_S = 3600.0
 
@@ -59,6 +63,7 @@ def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
     if not jlink_notes.rest(guard, exe):
         return _not_started(ctx, messages.probe_not_stable())
     if guard is not None:
+        guard.before = SESSION
         refusal = fc._probe_guard_refusal(guard, exe, None, ctx.workspace)
         if refusal is not None:
             return WriteOutcome(success=False, stderr=refusal, captured=ctx.capture)
@@ -77,7 +82,14 @@ def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
         return _not_started(ctx, f"could not note the session in the flash backup: {err}")
     flash_stopped.write_starts(folder, str(ticket.folder / "stdout.log"))
     result = jd.run_write(ticket, exe, None if ctx.capture else Follow(ticket.folder).show)
-    return _finished(result, sectors)
+    outcome = _finished(result, sectors)
+    # A write is never repeated. The next try of a flash whose old data had changed gets the next
+    # number, because the session before it wrote nothing.
+    known = sectors.report["jlink"].get("idCheck", {}).get("dpidr")
+    ctx.sessions.add(
+        SESSION, js.Kind.MRAM_WRITE, outcome, judge(outcome, known), plan.jlink_script or "",
+        ctx.build_root)
+    return outcome
 
 
 def options(argv: Sequence[str]) -> list[str]:

@@ -96,18 +96,23 @@ def test_two_crashes_of_the_boot_check_keep_the_write_good(tmp_path, monkeypatch
     assert "low power" not in said
 
 
-@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize("times", [1, 2, 3])
 def test_a_crashed_chip_id_check(tmp_path, monkeypatch, times):
+    """It sends no `connect`, so it cannot reset the board: up to three times (tan-cli#1693)."""
     good = flash_cmd._Outcome(success=True, stdout=DP + DONE, returncode=0)
     seen, out = _sessions(
-        tmp_path, monkeypatch, id_check=[CRASHED] * times + [good] * (2 - times),
+        tmp_path, monkeypatch, id_check=[CRASHED] * times + [good],
         flash_args=ARMED, real_preflight=True)
-    assert _kinds(seen)[:2] == ["id", "id"] and (out[0] == 0) == (times == 1)
-    assert ("write" in _kinds(seen)) == (times == 1)
+    assert _kinds(seen).count("id") == min(times + 1, 3) and (out[0] == 0) == (times < 3)
+    assert ("write" in _kinds(seen)) == (times < 3)
     assert "flash.session-retried" in [i.code for i in out[2]]
-    if times == 2:
+    rows = [r for r in out[1]["connection"]["attempts"] if r["session"] == "chip ID check"]
+    assert [(r["attempt"], r["outcome"]) for r in rows] == [
+        (n, "ok" if n > times else rows[0]["outcome"]) for n in range(1, min(times + 1, 3) + 1)]
+    if times == 3:
+        assert out[1]["connection"]["cause"] == "jlink-crashed"
         assert _entry(out)["message"] == (
-            "alif_mram_jlink[m55_hp]: J-Link crashed two times in the chip ID check (exit status "
+            "alif_mram_jlink[m55_hp]: J-Link crashed three times in the chip ID check (exit status "
             "139), so tan wrote nothing for this entry. Run the same command again.")
 
 
@@ -122,7 +127,7 @@ def test_a_crashed_write_is_never_repeated(tmp_path, monkeypatch):
 def test_a_script_that_writes_is_refused_before_it_runs(line):
     ran = []
     with pytest.raises(ValueError, match="the read-back only reads, so tan does not send J-Link"):
-        flash_read_session.once_more(
+        flash_read_session.repeated(
             lambda: ran.append(1), flash_read_session.READ_BACK, f"connect\n{line}\nexit\n",
             None, "m55_hp", {})
     assert ran == []

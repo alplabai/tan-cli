@@ -67,6 +67,7 @@ def _write_session_of_a_test_double(request, monkeypatch):
                 subprocess.Popen)
 
     real, doubles, execute = jd._run, starts(), flash_cmd._execute
+    js_end = "Script processing completed."
 
     def start(plan, ticket, exe):
         if flash_cmd._execute is not execute and ticket.limit_s is None:
@@ -95,7 +96,10 @@ def _write_session_of_a_test_double(request, monkeypatch):
                 ticket.close()
                 raise
             ticket.direct = crashed(outcome.returncode)
-            for name, text in (("stdout.log", outcome.stdout), ("stderr.log", outcome.stderr)):
+            stdout = outcome.stdout
+            if "ShowEmuList" in script and outcome.success and js_end not in stdout:
+                stdout += f"\n{js_end}\n"  # most doubles only give the probes
+            for name, text in (("stdout.log", stdout), ("stderr.log", outcome.stderr)):
                 (ticket.folder / f"{name}.part").write_text(text, encoding="utf-8")
             ticket.close()
             for name in ("stdout.log", "stderr.log"):

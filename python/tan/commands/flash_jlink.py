@@ -34,6 +34,8 @@ class ReadOutcome(fc._Outcome):
     look_error: str | None = None
     #: the signals that tan got while it waited for a J-Link that it must not stop
     signals: tuple[int, ...] = ()
+    #: `stopped` rests on a complete look at the programs on this PC
+    certain: bool = True
 
 
 def run(
@@ -41,10 +43,10 @@ def run(
     cwd: str | None = None, *, listing: bool = False, script_prefix: str = "tan-flash-",
 ) -> ReadOutcome:
     """One session. `ValueError`: `script` has a command that a read session does not need. `listing`:
-    it does not touch the board, and leaves no note, as in `jlink_runner`."""
+    it does not touch the board, and leaves no note unless tan must not stop it."""
     refuse_others(script)
     env = dict(guard.env() or {}) if guard is not None else {}
-    if flash_stopped.in_doubt() and not listing:
+    if flash_stopped.in_doubt():
         return _apart(argv, script, timeout, exe, guard, cwd, env)
 
     def one(marker: dict[str, str], started: Callable[[int], None] | None = None) -> ReadOutcome:
@@ -77,7 +79,7 @@ def start(
             "tan tried to stop it, but a part of it may still run and hold the probe."))
     return ReadOutcome(
         out.success, out.stdout, out.stderr, out.returncode, captured=True, started=out.started,
-        timed_out=out.timed_out, stopped=out.stopped)
+        timed_out=out.timed_out, stopped=out.stopped, certain=out.certain)
 
 
 def _apart(

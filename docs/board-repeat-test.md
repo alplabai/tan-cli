@@ -206,7 +206,8 @@ A pass needs all of these:
   stayed the same.
 
 A value that is not known is not a pass. **tan up to 0.9.0-rc4 does not list its J-Link sessions
-in `data.connection.attempts`, so with those versions the best result is "incomplete".**
+in `data.connection.attempts`, so with those versions the best result is "incomplete".** Later versions
+list them for every way to flash.
 
 **With a wrapper script for JLinkExe** a pass also needs the line `TAN_JLINK_STARTS=<n>` from every
 call of the wrapper: how often it started J-Link. Starts after the first one of a call count as

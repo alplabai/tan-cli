@@ -1837,7 +1837,7 @@ def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatc
     )
     assert exit_code == 0, data
     assert scripts[0].splitlines() == [
-        "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
+        "si SWD", "speed 4000", "SWDSelect", "SWDReadDP 0", "exit"]
     assert len(scripts) == 5 and is_halt_check(scripts[1]) and "loadbin" in scripts[2]
     assert "mem32 0xE000101C" in scripts[3] and is_board_read(scripts[4])
     assert not any("InhibitConnectRetries" in s for s in scripts)
@@ -3256,10 +3256,9 @@ def test_flow_d_preflight_is_absent_unless_the_manifest_supplies_both_values():
         "SelectEmuBySN 7",
         "si SWD",
         "speed 4000",
-        # the ATTACH profile, not the part-number one: the part profile cannot
-        # connect to a live/running core.
-        "device Generic-Attach",
-        "connect",
+        # no `connect`, so no fallback of J-Link can reset the board (tan-cli#1693)
+        "SWDSelect",
+        "SWDReadDP 0",
         "exit",
     ]
 

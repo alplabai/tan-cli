@@ -18,6 +18,7 @@ import pytest
 from tan.commands import flash_cmd, flash_detached
 from tan.commands import jlink_detached as jd
 from tan.commands import jlink_proc_tree as pt
+from tan.commands.flash_sessions import Sessions
 from tan.core import flash_backup as backup
 from tan.core.flash_plan import FlashPlan
 from tests.commands import jlink_double
@@ -38,7 +39,8 @@ class _Guard:
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         self.ctx = SimpleNamespace(
-            capture=True, workspace=str(workspace), ctrl_c_in=[], stopped_by=[])
+            capture=True, workspace=str(workspace), ctrl_c_in=[], stopped_by=[], sessions=Sessions(),
+            build_root=None)
         self.store, self.entry_id, self.report = tmp_path / "state" / "store", "m55", {}
         self.jlink_exe, self.calls = sys.executable, []
         self.probe = SimpleNamespace(
@@ -249,7 +251,8 @@ def test_a_good_repeat_clears_the_warning_about_a_busy_probe():
     outcomes = [flash_cmd._Outcome(False, BUSY, "", 1), flash_cmd._Outcome(True, WHOLE, "", 0)]
     block: dict = {}
     for want in ({"probeBusy": reads.HALT}, {}):
-        reads.once_more(lambda: outcomes.pop(0), reads.HALT, "exit\n", None, "e", block)
+        reads.repeated(lambda: outcomes.pop(0), reads.HALT, "exit\n",
+                       SimpleNamespace(sessions=Sessions(), build_root=None), "e", block)
         assert block == want
 
 
@@ -257,8 +260,8 @@ def test_a_good_repeat_of_another_session_keeps_the_warning():
     from tan.commands import flash_read_session as reads
 
     block = {"probeBusy": reads.BOOT}
-    reads.once_more(lambda: flash_cmd._Outcome(True, WHOLE, "", 0), reads.READ_BACK, "exit\n",
-                    None, "e", block)
+    reads.repeated(lambda: flash_cmd._Outcome(True, WHOLE, "", 0), reads.READ_BACK, "exit\n",
+                   SimpleNamespace(sessions=Sessions(), build_root=None), "e", block)
     assert block == {"probeBusy": reads.BOOT}
 
 

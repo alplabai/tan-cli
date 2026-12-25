@@ -81,8 +81,9 @@ if "ShowEmuList" in script:
           "Script processing completed.")
     sys.exit(0)
 kind = ("write" if "loadbin" in script else "read" if is_halt_check(script)
-        else "halted" if is_halted_read(script) else "compare" if is_board_read(script) else "identify" if "SWDReadDP" in script
-        else "reset" if "\nr0\n" in script else "boot" if "mem32" in script else "id")
+        else "halted" if is_halted_read(script) else "compare" if is_board_read(script)
+        else "reset" if "\nr0\n" in script else "boot" if "mem32" in script
+        else "id" if Path(sys.argv[-1]).name.startswith(("tan-flash-", "session")) else "identify")
 for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK"):
     if hasattr(signal, name):
         signal.signal(getattr(signal, name), stopped)
@@ -113,6 +114,7 @@ if kind == "write" and (folder / "bad").exists():
     status = 1
 if kind in ("identify", "reset"):  # `tan probe identify` and `tan reset`
     time.sleep(float(os.environ.get("TAN_TEST_SESSION_S", "0")))
+if kind in ("identify", "reset", "id"):
     text = text.replace("J-Link>SWDReadDP 0\n", "J-Link>SWDReadDP 0\nRead DP register 0 = 0x4C013477\n").replace(
         "V10.16\n", "V10.16\nS/N: 999000001\n", 1)
 else:  # each `connect` shows the chip ID (tan-cli#1712)

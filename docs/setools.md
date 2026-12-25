@@ -234,6 +234,10 @@ exit
   is never halted. Without the proof tan starts no write session. Neither does it when J-Link
   failed, or when it is not proven that J-Link has ended (see "Has J-Link ended?" below). The
   write session checks again, because J-Link's `exit` lets the core run in between.
+- **The wrong-board check cannot reset the board** (tan-cli#1693). It reads the chip ID with `SWDSelect` and
+  `SWDReadDP 0`, as `tan flash --ram` does, and sends no `connect`. So `jlink_device` only switches the
+  check on, and J-Link does not get it. Whether J-Link can attach with the device of the write shows in the
+  halt check, which stops before the write when it cannot.
 - **The halt check also compares the chip ID** with the one that the wrong-board check read
   (tan-cli#1761), so with `expect_dpidr` only. If it reads another ID or none, tan stops, names what
   both checks read, and writes nothing. No later entry starts. The code is `flash.entry-failed`, as
@@ -510,7 +514,8 @@ written ranges in a new J-Link session that writes nothing.
   and tan cannot repair the board: do not switch it off, and contact Alp Lab support with the folder
   that tan names. It has the data from before this flash.
 - **When J-Link crashes in a session that writes nothing** (chip ID check, halt check, read-back or
-  boot check), tan runs that session once more. Measured with J-Link V9.74: exit status 139 right
+  boot check), tan runs that session once more, and the chip ID check up to 3 times in total: it sends no
+  `connect`, so it cannot reset the board. Measured with J-Link V9.74: exit status 139 right
   after the `S/N:` line of a read-back, and the write was good. `jlink.sessionRetries` has the
   `session`, `exitStatus` and `transcript` of each crash, and the warning `flash.session-retried`
   names them. (A repeat with a `reason` is no crash; see "A second read with the core halted" below.)
@@ -972,8 +977,8 @@ probes ship with a **cloned serial number shared across more than one
 physical unit**, in which case `jlink_serial` alone cannot tell two probes
 apart, even when set: a wrong-board write is now possible even with a serial
 pinned. `flash_args.expect_dpidr` (paired with `flash_args.jlink_device`) is
-the check for this case — `tan` reads it back on
-connect, before ever writing MRAM, and refuses when it doesn't match. It cannot
+the check for this case — `tan` reads the ID before ever writing MRAM, without `connect`, and refuses
+when it doesn't match. It cannot
 tell two boards with the same ID apart. Set
 both when your bench has more than one probe, or when a shared/cloned serial
 is a possibility; do not rely on `jlink_serial` alone to disambiguate.
@@ -2175,7 +2180,8 @@ board" above for what was measured (one E1M-AEN803, J-Link V9.74).
 
 `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram` run J-Link through one module, so they
 have one set of rules. `tan doctor` has no `data.connection`; its `jlinkConnection` check reports
-the result. The other ways of `tan flash` still have their own and move over later.
+the result. An ordinary `tan flash` and `--raw` differ, see
+"[An ordinary flash and `--raw`](#an-ordinary-flash-and---raw)" below.
 
 | Session | Used by | Repeated after | Tries | Time limit |
 |---|---|---|---|---|
@@ -2303,3 +2309,27 @@ V9.88 and later print after `exec`. A line it needs and does not find counts as 
 never as a success. tan refuses no J-Link version; when J-Link crashes and its version is known
 to be bad, the message says what to install (V9.74 crashes now and then when it opens the probe).
 `tan doctor` warns about such a version before that happens.
+
+### An ordinary flash and `--raw`
+
+These start J-Link in the same way, but their write must never be cut off. So not all of the rules above fit.
+
+* **`data.connection` lists every J-Link start** of the run, in the order they ran, also the lists of the probes
+  and the write. The names are `probe check before <session>` (the first one: `probe check before flash`),
+  `chip ID check`, `halt check`,
+  `boot list read`, `MRAM write` (kind `mram-write`), `boot check` and `read-back`. A session after one of the same
+  name that did not end well has the next number in `attempt`. That is also so when old data had
+  changed and tan writes a second time: the first write session wrote nothing. `cause` is about the last session. It
+  can also be there beside `ok: true`, when a check after a good write failed. `transcriptPath` has all
+  of them in one file; the other transcripts in `entries[].jlink` have one session each.
+* **The list of the probes** follows the rules above: 75 s, 3 tries after a crash, 2 after the time limit or when the
+  probe is missing on USB or J-Link could not open it. Another probe may come or go meanwhile. When all
+  tries fail the code is `flash.probe-verify-failed`, and the message names the cause. While tan waits or
+  tries again it says so on standard error. A repeat is also in `jlink.sessionRetries`.
+* **The chip ID check** has 75 s, and runs again only after a crash of J-Link, up to 3 times in total. A wrong chip, no
+  ID, the time limit, or an end that is not proven stops the flash at once.
+* **After a write that is not proven good** tan stops no J-Link, also none that only lists the probes. It
+  starts the next one only when the end of the one before is proven. Otherwise it stops, and the next tan
+  command says `flash.jlink-still-running`.
+* **A write session is never repeated and has no time limit.** The flash as a whole has no limit
+  either, only each session has.

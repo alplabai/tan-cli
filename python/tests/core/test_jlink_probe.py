@@ -16,7 +16,6 @@ from tan.core.jlink_probe import (
     parse_show_emu_list,
     probe_set,
     resolve_probe_selection,
-    snapshot_drift,
     parse_handshakes,
     urb_count,
     verify_listing,
@@ -216,13 +215,11 @@ def test_non_ascii_digits_are_not_canonicalised():
     assert canon_serial("\u0663\u0664") == "\u0663\u0664"
 
 
-def test_snapshot_drift_is_a_set_comparison_on_canonical_serials():
-    snap = probe_set([A, C])
-    assert snapshot_drift(snap, [C, JLinkProbe("3-4.1", "603000869")]) is None
-    assert "changed" in snapshot_drift(snap, [A])
-    assert "changed" in snapshot_drift(snap, [A, C, B])
-    assert "unenumerable" in snapshot_drift(snap, None)
-    assert snapshot_drift(None, [A]) is None
+def test_probe_set_does_not_depend_on_the_order_or_on_leading_zeros():
+    assert probe_set([A, C]) == probe_set([C, JLinkProbe("3-4.1", "603000869")])
+    assert probe_set([A, C]) != probe_set([A])
+    assert probe_set([]) == frozenset()
+    assert probe_set(None) is None
 
 
 # ── enumerator ──────────────────────────────────────────────────────────────

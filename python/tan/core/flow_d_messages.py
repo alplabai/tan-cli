@@ -199,19 +199,27 @@ def halt_refused(
         f"help, keep the board switched on and {_contact(transcript)}.")
 
 
-def check_crashed(words: Wording, check: str, status: str, halts: bool = False) -> str:
-    """A check before the write; tan has run it two times. `halts`: the check halts the core."""
+def times(count: int) -> str:
+    """How often tan has tried a session: nothing for one time."""
+    return {0: "", 1: "", 2: " two times", 3: " three times"}.get(count, f" {count} times")
+
+
+def check_crashed(
+    words: Wording, check: str, status: str, count: int, halts: bool = False,
+) -> str:
+    """A check before the write; J-Link crashed `count` times. `halts`: the check halts the core."""
     holds = " The core may still be halted, so that no program runs." if halts else ""
     return (
-        f"J-Link crashed two times in the {check} (exit status {status}), so "
+        f"J-Link crashed{times(count)} in the {check} (exit status {status}), so "
         f"{words.wrote_nothing}.{holds} Run the same command again.")
 
 
 def session_retried(sessions: Sequence[tuple[str, str]]) -> str:
     """`sessions`: `(session, exit status)` of each J-Link that crashed."""
     which = ", ".join(f"{name} (exit status {status})" for name, status in sessions)
+    more = "once more" if len(sessions) == 1 else "again each time"
     return (
-        f"J-Link crashed in the {which}, and tan ran that session once more. These sessions write "
+        f"J-Link crashed in the {which}, and tan ran that session {more}. These sessions write "
         "nothing. If it happens often, use another J-Link version.")
 
 
