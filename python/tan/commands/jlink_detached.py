@@ -14,7 +14,8 @@ Each write has its own session folder. Nothing here deletes it: J-Link may still
     session.json   the ID of this session, and the system it runs on (`system_identity`)
     session.jlink  the script
     started        created right before the start; the reason why a ticket works only once. It says
-                   whether the program is J-Link itself (`direct`, see `is_jlink_itself`)
+                   whether the program is J-Link itself (`direct`, see `is_jlink_itself`), or `west`,
+                   which starts its own J-Link (`flash_west`)
     stdout.log     J-Link's output; held as long as J-Link runs (`jlink_token`)
     stderr.log
     process.json   the process, written right after the start, or that there was none
@@ -48,18 +49,19 @@ import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from tan.commands import jlink_proc_tree as pt
 from tan.commands import jlink_process as jp
-from tan.commands import jlink_token, system_identity
+from tan.commands import jlink_running, jlink_token, system_identity
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import crashed, no_sign_of_the_target
 from tan.core.flow_d_messages import HANGS_AFTER_MIN, end_a_hanging_one
 from tan.core.jlink_ending import counted, ended_cleanly, session_end
+from tan.core.west_jlink_messages import build_failed
 
 #: After this many seconds tan says once that it still waits.
 NOTE_AFTER_S = js.HANG_LIMIT_S
@@ -73,6 +75,7 @@ _STEP_S = 0.1
 _REMEMBER_S = 1.0
 #: "Cannot tell" must stay the answer this long. A virus scanner can block a file for a moment.
 _DOUBT_S = 2.0
+_WINDOWS = os.name == "nt"
 
 
 class Runs(StrEnum):
@@ -119,6 +122,8 @@ class Ticket:
         self.cwd: str | None = None
         #: a session that only reads: how long tan waits for it. `None`: it writes.
         self.limit_s: float | None = None
+        #: the program is `west`, which starts J-Link by itself and waits for its end
+        self.west = False
 
     def use(self, exe: str) -> None:
         """For the start of `exe`, which must follow at once."""
@@ -132,7 +137,8 @@ class Ticket:
         self.direct = is_jlink_itself(exe)
         try:
             os.write(fd, json.dumps({
-                "direct": self.direct, "program": os.path.basename(exe)}).encode())
+                "direct": self.direct, "program": os.path.basename(exe),
+                **({"west": True} if self.west else {})}).encode())
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -333,7 +339,7 @@ class _Looks:
     not end the waiting for it: it means "cannot tell"."""
 
     def __init__(self, folder: Path, run_id: str, reads: bool = False) -> None:
-        self.folder, self._run_id, self.reads = folder, run_id, reads
+        self.folder, self.run_id, self.reads = folder, run_id, reads
         #: the first error, for the user
         self.error: str | None = None
         self._seen: dict[int, str] = {}
@@ -354,27 +360,72 @@ class _Looks:
         return self.safely(None, self._marked)
 
     def _marked(self) -> list[int] | None:
-        pids = pt.marked_pids(self._run_id)
+        pids = pt.marked_pids(self.run_id)
+        if pids and self._is_west():
+            pids = [pid for pid in pids if self._works_for_west(pid)]
         for pid in pids or ():
             if (start := pt.start_time(pid)) is not None:
                 self._seen[pid] = start
         left = {pid for pid, start in self._seen.items() if pt.start_time(pid) == start}
         return sorted({*(pids or ()), *left}) if pids is not None or left else None
 
+    def _works_for_west(self, pid: int) -> bool:
+        """`False` for a helper that a rebuild of `west` left, for example the server of sccache or of git
+        fsmonitor: it opens its own session (`setsid`), and what `west` waits for does not. A program whose
+        name cannot be read may be J-Link. One limit stays, when `west` or tan is killed: a wrapper of the
+        user (`--commander`) that opens its own session under another name counts as a helper."""
+        first = _read(self.folder / "process.json").get("pid")
+        try:
+            if first is None or os.getsid(pid) == first:
+                return True
+            (text,) = pt.named([pid])
+            return "(" not in text or any(f"({name})" in text for name in jlink_running.NAMES)
+        except ProcessLookupError:
+            return False  # gone
+        except OSError:
+            return True
+
     def judge(self, held: bool | None, direct: bool, returncode: int | None) -> Runs:
         """`returncode` of the first process, `None` when nobody was there to see it."""
+        if self._west_ended(returncode):
+            return Runs.NO  # also when a helper of its rebuild runs on
+        if _WINDOWS and returncode is not None and self._is_west():
+            return self._west_on_windows(held)
         marked = self.marked()
         if held or marked:
             return Runs.YES  # also for `direct`: J-Link can start helpers that might use the probe
-        if held is None or marked is None or not (direct or self.proves_the_end(returncode)):
-            return Runs.UNKNOWN
-        return Runs.NO
+        # What `west` starts are programs of this PC, and the look was complete.
+        gone = direct or pt.SEES_ALL and self._is_west() or self.proves_the_end(returncode)
+        return Runs.UNKNOWN if held is None or marked is None or not gone else Runs.NO
+
+    def _is_west(self) -> bool:
+        return _read(self.folder / "started").get("west") is True
+
+    def _west_ended(self, returncode: int | None) -> bool:
+        """`west` ended by itself, and its J-Link had ended before. An error does not prove that: a wrapper
+        (`--commander`) can end before its J-Link, and on Windows somebody can have ended only `west`
+        (`taskkill`: 1). Then the programs decide, but not on macOS, where tan cannot see them. When the
+        build failed, `west` never came to J-Link."""
+        if returncode is None or returncode < 0 or crashed(returncode) or not self._is_west():
+            return False
+        return returncode == 0 or not (_WINDOWS or pt.SEES_ALL) or build_failed(
+            _text(self.folder, "stderr.log"))
+
+    def _west_on_windows(self, held: bool | None) -> Runs:
+        """After another code than 0. The output file alone proves nothing: `west` hides the output of
+        J-Link, which then does not hold it."""
+        listed = self.safely(None, jlink_running.running)
+        if held and listed:
+            return Runs.YES
+        return Runs.NO if held is False and listed is False else Runs.UNKNOWN
 
     def proves_the_end(self, returncode: int | None) -> bool:
         """`returncode` of a wrapper. J-Link's last line is a proof only when the wrapper saw it end:
         it counted its starts, or it ended with a code of J-Link itself. A broken connection (255),
         a signal, or no code at all is not that. Any code will do when J-Link never ran. For a session
         that only reads, the code of a crash is enough, as for every other read session."""
+        if self._is_west():
+            return self._west_ended(returncode)  # `west` can hide J-Link's output
         out, err = _text(self.folder, "stdout.log"), _text(self.folder, "stderr.log")
         crash = returncode is not None and crashed(returncode)
         knows = counted(f"{out}\n{err}") or crash and self.reads
@@ -499,6 +550,8 @@ class _Words:
     why: str
     #: the same when Windows can end J-Link together with tan
     tied: str
+    #: what tan started
+    who: str = "J-Link"
 
 
 _WRITE = _Words(
@@ -507,6 +560,7 @@ _WRITE = _Words(
 _READ = _Words(
     "read", "the write before it is not known to be good, and the end of J-Link can reset the board",
     "that can reset a board with an incomplete program")
+_WEST = replace(_WRITE, who="`west flash`")
 
 
 class Running:
@@ -514,7 +568,8 @@ class Running:
 
     def __init__(self, ticket: Ticket, proc: subprocess.Popen, survives: bool) -> None:
         self.folder, self.proc, self.survives = ticket.folder, proc, survives
-        self._limit_s, self._words = ticket.limit_s, _WRITE if ticket.limit_s is None else _READ
+        self._limit_s, self._words = ticket.limit_s, _WEST if ticket.west else (
+            _WRITE if ticket.limit_s is None else _READ)
         self._direct, self._exit_seen = ticket.direct, False
         self._looks = _Looks(ticket.folder, ticket.run_id, ticket.limit_s is not None)
         self._next_look = 0.0
@@ -556,8 +611,8 @@ class Running:
                 _say(text)
 
         if not self.survives:
-            tell("tied", f"Windows may end J-Link together with tan here, and {words.tied}. Do not close "
-                 f"this window and do not end tan until the {words.session} is over.")
+            tell("tied", f"Windows may end {words.who} together with tan here, and {words.tied}. Do not "
+                 f"close this window and do not end tan until the {words.session} is over.")
         doubt = held = None  # since when tan cannot tell, and since when only the file is held
         while (runs := self.runs()) is not Runs.NO:
             show()
@@ -567,14 +622,14 @@ class Running:
                 return self._result(End.UNPROVEN, got)
             ctrl_c = got.count(signal.SIGINT)
             if ctrl_c:
-                tell("ctrl-c", f"J-Link goes on: {words.why}. tan waits for it. " + (
+                tell("ctrl-c", f"{words.who} goes on: {words.why}. tan waits for it. " + (
                          "Press Ctrl-C again to end only tan." if self.survives else
                          "tan cannot end alone here, so another Ctrl-C does nothing."))
             if ctrl_c > 1 and self.survives:
                 tell("leaving", f"tan ends, {self._goes_on()}")
                 return self._result(End.STILL_RUNNING, got)
             if len(got) > ctrl_c:
-                tell("signal", "tan was told to end. It does so when J-Link has ended, because "
+                tell("signal", f"tan was told to end. It does so when {words.who} has ended, because "
                      f"{words.why}.")
             if self._limit_s is not None and now - start >= self._limit_s:
                 tell("limit", f"J-Link did not end within {self._limit_s:.0f}s. tan waits no longer and "
@@ -584,26 +639,40 @@ class Running:
                 tell("long", self._long())
             if (new := self._size()) != size:
                 size, grew = new, now
-            if now - grew >= SILENT_S and "held" not in told and self._limit_s is None:
+            if now - grew >= SILENT_S and "held" not in told and words is not _READ:
                 tell("silent", self._silent())
-            if "held" not in told:
-                held = held or now if runs is Runs.YES and self._only_held() else None
+            if not told & {"held", "left"}:
+                over = self._only_held()
+                left = over or words is _WEST and self.proc.poll() is not None
+                held = held or now if runs is Runs.YES and left else None
                 if held is not None and now - held >= _DOUBT_S:
-                    tell("held", "J-Link itself has ended, but a program that was started "
-                         f"with it still runs{self._who()} or has {self.folder / 'stdout.log'} "
-                         f"open. tan waits until that is over. The {words.session} is over, so you "
-                         "may end that program.")
+                    tell(*(("held", self._held_text()) if over else ("left", self._left_text())))
             time.sleep(_STEP_S)
         self._note("ended.json", {"returncode": self.proc.poll()})
         return self._result(End.ENDED, got)
 
     def _goes_on(self) -> str:
-        return (f"J-Link goes on (started as PID {self.proc.pid}). Keep the board and the probe powered "
-                f"and connected until it has ended. Its output: {self.folder / 'stdout.log'}")
+        return (f"{self._words.who} goes on (started as PID {self.proc.pid}). Keep the board and the probe "
+                f"powered and connected until it has ended. Its output: {self.folder / 'stdout.log'}")
 
     def _only_held(self) -> bool:
         code = self.proc.poll()
         return code is not None and (self._direct or self._looks.proves_the_end(code))
+
+    def _held_text(self) -> str:
+        return (f"J-Link itself has ended, but a program that was started with it still runs{self._who()} or "
+                f"has {self.folder / 'stdout.log'} open. tan waits until that is over. The "
+                f"{self._words.session} is over, so you may end that program.")
+
+    def _left_text(self) -> str:
+        """`west` has ended with an error, and what it started runs on."""
+        looks = self._looks
+        names = pt.named(looks.marked() or looks.safely(None, pt.marked_pids, looks.run_id) or ())
+        what = f"{', '.join(names)} still runs" if names else (
+            f"a program still has {self.folder / 'stdout.log'} open")
+        return (f"`west` has ended with an error, but {what}. It may be a J-Link that writes to the board, "
+                "so tan waits for its end: leave it alone if it can be J-Link, and end it yourself only if you "
+                "know that it is just a helper of the build.")
 
     def _who(self) -> str:
         names = pt.named(self._looks.marked() or ())
@@ -625,11 +694,12 @@ class Running:
 
     def _long(self) -> str:
         where = f"Its output: {self.folder / 'stdout.log'}"
-        if self._looks.safely(False, no_sign_of_the_target, *self._texts()):
+        # `west` can build first, and it can hide J-Link's output.
+        if self._words is not _WEST and self._looks.safely(False, no_sign_of_the_target, *self._texts()):
             return (f"J-Link has not reached the board after {NOTE_AFTER_S:.0f}s. tan keeps "
                     "waiting, because stopping a write can harm the board. If this happens again, "
                     f"update J-Link. {where}")
-        return f"J-Link is still at work after {NOTE_AFTER_S:.0f}s. tan keeps waiting. {where}"
+        return f"{self._words.who} is still at work after {NOTE_AFTER_S:.0f}s. tan keeps waiting. {where}"
 
     def _texts(self) -> tuple[str, str]:
         return _text(self.folder, "stdout.log"), _text(self.folder, "stderr.log")

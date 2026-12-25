@@ -265,6 +265,9 @@ def write_runs(jlink_exe: str | None = None) -> str | None:
                 return messages.earlier_unknown(jlink_notes.way_out(
                     (marked[n].probe_serial, None if marked[n].probe_serial else marked[n].usb_path),
                     [marked[n].path.name], jlink_exe))
+        if (note := jlink_notes.west_runs()) is not None:
+            return messages.EARLIER_RUNS if not note.unproven else messages.earlier_unknown(
+                jlink_notes.way_out((note.serial, note.usb_path), [note.run_id], jlink_exe))
     except (backup.StoreError, OSError):
         pass  # then nobody can have written its name there either
     return None

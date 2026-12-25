@@ -263,6 +263,8 @@ exit
   board: check the start of the program, or compare the data. This is no reason to flash again. After a
   failed write, the first board may hold an incomplete program: keep it switched on, connect the probe
   to it again, and run the same command again. `jlink.bootProbe.message` has the text for the boot check.
+  After a good write it is a warning: `flash.jlink-reset-unconfirmed` when the start was not checked, or
+  `flash.readback-fresh-unconfirmed` when the data was not compared.
 - **When J-Link cannot connect to the core** in the halt check, tan names the device that J-Link used. It is
   `flash_args.jlink_flash_device` in `build/system-manifest.yaml`, which `tan build` takes from the
   alp-sdk metadata of the module in `board.yaml` (`som.sku`).
@@ -772,13 +774,57 @@ does **not** see these, and they do not see the write:
 - another user, `sudo tan ...`, another `XDG_STATE_HOME`, `HOME` or `LOCALAPPDATA`, and a container with its
   own files;
 - an older tan on the same PC: v0.9.0-rc4 has no lock for the probe;
-- a `west flash` or a CMake target that `tan flash` itself starts for other flash methods;
+- a CMake `flash` target that `tan flash` starts (`baremetal_cmake_flash`), and a `west flash` that it starts
+  with a runner other than `jlink`. tan cannot see inside a CMake target, so when that one uses J-Link, do not
+  run another tan command with the same probe. The target still ends at the first Ctrl-C and after 900 s;
 - every program that is not tan, such as SEGGER's own tools, a `west flash` of your own, a debugger or
   OpenOCD.
 
 Do not use them with this probe before the write has ended. When the state folder cannot be used, a command
 that does not write to MRAM still stops for a write that it can see there. Otherwise it says so and goes on
 without this protection.
+
+### `west flash` with the `jlink` runner (tan-cli#1693)
+
+Zephyr's `jlink` runner starts J-Link by itself. What `tan flash` does with a `zephyr_west_flash` entry depends
+on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/runners.yaml` of the build:
+
+| Runner | Board | What tan does |
+|---|---|---|
+| `jlink` | the SDK names a `jlink_flash_device` for its chip | Refuses before anything starts, also with `--dry-run`: this runner skips the signing and all checks of tan's own way. Remove `runner: jlink` if you set it in `flash_args`, build again with `tan build` and a current alp-sdk, then run `tan flash` again. That needs Alif's SETOOLS. |
+| `jlink` | any other, also an Alif Ensemble chip without that device (E4 today, or your own SoM data) | Runs `west flash`, with the info `flash.west-jlink-unchecked`: tan's checks of the probe, the board and the written data do not apply. It is a warning when tan cannot read the SDK's data of an Ensemble chip. |
+| tan cannot read it | any | Runs `west flash`, with the same code as a warning that has the reason. tan does not keep the probe for it, so start no other tan command with this probe until `west` has ended. |
+| `alif_flash`, `rzv2n_mtd_flash`, any other | any | No change. |
+
+- **One command at a time:** with the `jlink` runner tan holds the probe until `west` has ended, and does not
+  start `west` while another tan command or its J-Link uses the probe (`flash.probe-busy`,
+  `flash.jlink-still-running`). `west` chooses the probe, so with several probes tan assumes that it can be any
+  of them. `--probe-serial` does not help here.
+- **tan does not stop a write:** with the `jlink` runner, or one that tan cannot read, `west flash` has no time
+  limit. The first Ctrl-C and SIGTERM wait for its end, and a second Ctrl-C ends only tan. The next command then
+  waits for the end of that J-Link like after an interrupted Flow D write. After one Ctrl-C and a good
+  `west flash` the exit code is 0, because the write is there.
+- **When it hangs:** tan says after some minutes without new output that you can end it yourself, and what that
+  costs. It never does so by itself, so give a CI job its own time limit, longer than the longest build and write.
+- **Several probes:** `west` gets no input from the terminal here, so J-Link cannot ask which probe to use. When
+  no other program uses a probe, connect only the one of this board, or run
+  `west flash --build-dir <dir> --runner jlink --dev-id <serial number>` yourself.
+- Its output has no moving progress bar.
+- **Windows:** when `west` ends with an error while a J-Link runs on the PC, tan cannot tell whether it is the one
+  of `west`. It then says that the write may still run, and the next command asks you.
+- **Linux:** when `west` ends with an error, tan waits until every program that it started has ended, because a
+  J-Link can still write. After some seconds tan names the program it waits for. A helper that the build left can
+  be that program: only then end it yourself. After a failed build tan does not wait.
+- **macOS:** tan cannot see these programs. When `west` ends with an error, tan takes its J-Link as ended. With a
+  J-Link wrapper of your own that can end before J-Link does, look yourself before the next command.
+  When tan itself was killed, nobody saw how `west` ended: the next command asks you, and names the command for
+  your answer (`tan probe identify --jlink-ended <ID>`).
+- **A J-Link wrapper of your own** (`--commander`) that opens its own session (`setsid`) and has another name than
+  J-Link: when `west` fails, or `west` or tan is killed, tan cannot see that it still runs. Look yourself before
+  the next command.
+- Its session has a folder in `~/.local/state/tan/jlink-reads/` (Windows: `%LOCALAPPDATA%\tan\jlink-reads\`).
+  `data.entries[].west` in the JSON output has `runner`, `refused`, `chipDataUnread` (only with that warning), and
+  `session` with `folder`, `pid`, `end` and `survivesParent`.
 
 ### Interrupted runs and Windows
 
@@ -1056,7 +1102,8 @@ What each other path emits:
   `yocto_wic*`, `xspi_flashwriter`) — raises nothing, because `tan` composes no
   probe session there for `expect_dpidr` to arm. That is not a safety claim
   about those methods; `west flash`'s own runner, for one, may well drive a
-  J-Link, and `tan` has no view into how it selects a probe.
+  J-Link, and `tan` has no view into how it selects a probe. With the `jlink`
+  runner tan says so (`flash.west-jlink-unchecked`).
 
 ### `ALP_FLASH_REQUIRE_DPIDR=1` — making an unarmed write refuse
 

@@ -18,7 +18,7 @@ import pytest
 
 from tan.commands import (
     flash_cmd, flash_detached, flash_jlink, flash_raw, flash_sector_guard, flash_stopped,
-    jlink_running,
+    flash_west, jlink_running,
 )
 from tan.commands import jlink_detached as jd
 from tan.commands import jlink_notes, jlink_runner
@@ -127,6 +127,16 @@ def _write_session_of_a_test_double(request, monkeypatch):
             return jd.Runs.YES
         return jd.Runs.NO if runs is False and made[str(folder)] else jd.Runs.UNKNOWN
 
+    real_west = flash_west._detached
+
+    def west(plan, ctx, *rest):
+        """A `west flash` whose start is a test double."""
+        if starts() == doubles:
+            return real_west(plan, ctx, *rest)
+        flash_stopped.cannot_tell()
+        return flash_cmd._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace)
+
+    monkeypatch.setattr(flash_west, "_detached", west)
     monkeypatch.setattr(jd, "session_runs", session_runs)
     monkeypatch.setattr(jd, "_run", run)
     monkeypatch.setattr(flash_detached, "CLOSING_S", 0)

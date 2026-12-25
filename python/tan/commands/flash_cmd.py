@@ -146,7 +146,6 @@ from tan.core.flash_plan import (
     display_argv,
     dpidr_preflight_possible,
     dpidr_preflight_unarmed,
-    fa_bool_checked,
     fa_str,
     fa_str_checked,
     flash_args_has_tbd,
@@ -226,8 +225,8 @@ from tan.core.jlink_session import (
 )
 from tan.core.flow_d_messages import (
     FLOW_D as FLOW_D_WORDING, ID_UNREAD, NO_RESET, NO_RESET_UNUSED, OTHER_RUNS, POWER_CYCLE,
-    RESET_NOT_SEEN, STOP_CHECK, boot_check_unfinished, no_reset_note,
-    previous_program_runs, write_differs, wrong_chip,
+    RESET_NOT_SEEN, STOP_CHECK, STOP_CHIP, boot_check_unfinished, no_reset_note, previous_program_runs,
+    write_differs, wrong_chip,
 )
 from tan.core import flow_d_confirm, flow_d_power_advice as power_advice, flow_d_running as running
 from tan.core.flow_d_uptime import (
@@ -1568,7 +1567,6 @@ def _execute(
     workspace: str | None = None,
     probe_guard: "_ProbeGuard | None" = None,
     jlink_exe: str | None = None,
-    script_prefix: str | None = None,
     timeout_s: float | None = None,
 ) -> _Outcome:
     """Spawn the plan: a pipeline (a `"|"` token), a J-Link plan (temp Commander
@@ -1632,8 +1630,7 @@ def _execute(
         # see `tan.core.jlink_binary`. One resolution for the whole run.
         exe = jlink_exe
         if exe is None:
-            # Never re-resolve here: the caller resolved ONCE and a missing binary is a
-            # refusal (tan-cli#1348 review).
+            # Never resolved again here: a missing binary is a refusal (tan-cli#1348 review).
             return _Outcome(
                 success=False, stderr=_NO_TRUSTED_JLINK, captured=capture, started=False)
         if probe_guard is not None:
@@ -1642,10 +1639,8 @@ def _execute(
                 return _Outcome(success=False, stderr=refusal, captured=capture)
         from tan.commands import flash_jlink
 
-        extra = {"script_prefix": script_prefix} if script_prefix else {}
         return flash_jlink.run(
-            argv, plan.jlink_script, timeout_s or _FLASH_TIMEOUT_S, exe, probe_guard, workspace,
-            **extra)
+            argv, plan.jlink_script, timeout_s or _FLASH_TIMEOUT_S, exe, probe_guard, workspace)
     # `spawned` is what the child's own `argv` will be -- the oracle's argv,
     # venv rewrite included. `resolved` is the same list with each PROGRAM
     # position replaced by its absolute location; only its program entries are
@@ -3102,6 +3097,11 @@ def _flash_entry_body(
     guard, guard_build_dir = plan_atoc_guard(
         method, entry_id, entry_flash_args, artefact_path, ctx.sdk_root, ctx.replace_atoc
     )
+    from tan.commands import flash_west
+
+    if refusal := flash_west.refusal(ctx, method, entry_flash_args, artefact_path, report):
+        lines += [_entry_head(kind, entry_id, method, target.flash_method), f"  FAIL: {refusal}"]
+        return 1, entry(method, "failed", 1, refusal), lines
 
     # tan-cli#289/#59: widen the required-tool gate (and every plan-builder's
     # own tool probe, below) with the resolved workspace venv -- a tool
@@ -3112,11 +3112,8 @@ def _flash_entry_body(
     # This governs only the go/no-go GATE. Which binary actually SPAWNS is a
     # separate, venv-preferring decision made later by
     # `_programs_resolved_in_venv`: a PATH tool IS rewritten to the venv's own
-    # copy there whenever the venv provides one, PATH or no PATH -- matching
-    # Rust's split between `tool_available` (PATH-or-venv) and
-    # `programs_resolved_in_venv` (venv-preferring) at
-    # `crates/tan-cli/src/commands/flash/mod.rs:521-546`. The port matches the
-    # oracle; do not read the gate's PATH-or-venv rule as also governing argv[0].
+    # copy there whenever the venv provides one, PATH or no PATH. So do not read
+    # the gate's PATH-or-venv rule as also governing argv[0].
     jlink_exe: str | None = None
     if method == FLOW_D_METHOD:
         # tan-cli#1336: resolved ONCE, from trusted locations only, and used by the
@@ -3581,9 +3578,7 @@ def _flash_entry_body(
                 probe_refusal=probe_guard.tripped_code if tripped else None), lines
         exec_plan, outcome, inline = attempt.plan, attempt.outcome, attempt.inline
     else:
-        flash_stopped.cannot_tell()
-        outcome = _execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace, probe_guard,
-                           jlink_exe=jlink_exe)
+        outcome = flash_west.run(plan, ctx, entry_id, report)
     # tan-cli#1539: the clock the uptime witness is bounded by. tan may have waited since that end.
     write_ended = getattr(outcome, "ended_at", None)
     if write_ended is None:
@@ -3704,8 +3699,8 @@ def _flash_entry_body(
     return 1, entry(
         method, "failed", 1, msg, atoc_guard_refused=refused,
         runner_setup_noise=tuple(noise) if refused else (),
-        issue_code="flash.old-data-changed"
-        if method == FLOW_D_METHOD and verdict.old_data_changed else None,
+        issue_code="flash.old-data-changed" if method == FLOW_D_METHOD and verdict.old_data_changed
+        else getattr(outcome, "issue_code", None),
     ), lines
 
 
@@ -4058,10 +4053,10 @@ def _sector_refusal(entry: _Entry) -> Issue | None:
 
 
 def _add_sector_notes(entry: _Entry, text_lines: list[str], issues: list[Issue]) -> None:
-    from tan.commands.flash_sector_guard import notes, text_notes
+    from tan.commands import flash_sector_guard, flash_west
 
-    text_lines.extend(text_notes(entry))
-    for note in notes(entry, issues):
+    text_lines.extend(flash_sector_guard.text_notes(entry))
+    for note in (*flash_sector_guard.notes(entry, issues), *flash_west.notes(entry)):
         text_lines.append(note.message)
         issues.append(note)
 
@@ -4921,6 +4916,7 @@ def _run(
                 issues.append(Issue("flash.device-config-mismatch", "info", mismatch))
             else:
                 issues.append(Issue("flash.device-config-mismatch", "warning", mismatch))
+        moved = (entry.id, STOP_CHIP) in ctx.stopped_by  # another board was there after the write
         if entry.status == "ok" and entry.extra.get("jlink", {}).get("runningProgram") == running.OTHER:
             message = f"{entry.id}: " + previous_program_runs(running.compared(entry.extra))
             text_lines.append(message)
@@ -4945,13 +4941,12 @@ def _run(
             text_lines.append(message)
             issues.append(Issue(
                 "flash.jlink-reset-unconfirmed",
-                "info" if entry.method == FLOW_D_METHOD else "warning", message))
+                "info" if entry.method == FLOW_D_METHOD and not moved else "warning", message))
         fresh = entry.extra.get("jlink", {}).get("freshReadback") or {}
-        if fresh.get("state") == "unreachable":
-            # No failure. Other data is one (tan-cli#1712: `flash.readback-mismatch`).
+        if fresh.get("state") == "unreachable":  # no failure; other data is one (tan-cli#1712)
             message = f"{entry.id}: {fresh['message']}"
             text_lines.append(message)
-            level = "warning" if running.in_lockup(fresh) else "info"
+            level = "warning" if running.in_lockup(fresh) or moved else "info"
             issues.append(Issue("flash.readback-fresh-unconfirmed", level, message))
         if entry.status == "planned":
             # `status` alone is prose no automated consumer parses.

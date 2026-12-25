@@ -191,7 +191,7 @@ def test_another_board_after_a_good_write(tmp_path, monkeypatch, nth, kinds, lef
     fake = JLink(monkeypatch, after=_from(nth))
     out = _flash(tmp_path, monkeypatch, probe_kwargs={"readback": readback})
     assert out[0] == 0 and fake.kinds == kinds
-    said = [i.message for i in out[2] if left in i.message]
+    said = [i.message for i in out[2] if left in i.message and i.severity == "warning"]
     assert len(said) == 1 and CHIP in said[0] and OTHER in said[0]
     assert "no reason to flash the first one again" in said[0]
     assert _jlink(out)["freshReadback"]["state"] != "verified"
@@ -287,7 +287,7 @@ def test_a_probe_swapped_after_the_write(tmp_path, monkeypatch, nth, left, chose
     out = _flash(tmp_path, monkeypatch, probe_kwargs=kwargs)
     assert out[0] == 0 and "compare" not in fake.kinds
     assert out[1]["connection"]["cause"] in ("probe-changed", "probe-lost")
-    said = [i.message for i in out[2] if left in i.message]
+    said = [i.message for i in out[2] if left in i.message and i.severity == "warning"]
     assert len(said) == 1 and FIRST in said[0] and SECOND in said[0], out[2]
     assert not any("sleeps" in i.message for i in out[2])
 

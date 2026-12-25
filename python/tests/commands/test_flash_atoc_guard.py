@@ -377,10 +377,10 @@ def test_replace_atoc_on_a_non_alif_flash_runner_warns_and_is_not_passed(tmp_pat
     )
     assert exit_code == 0
     assert "--replace-atoc" not in spawned[0]
-    assert _codes(issues) == ["flash.replace-atoc-not-applicable"], issues
-    assert "its west runner is jlink, not alif_flash" in issues[0].message
-    assert issues[0].severity == "warning"
-    assert issues[0].message in text
+    assert _codes(issues) == ["flash.west-jlink-unchecked", "flash.replace-atoc-not-applicable"], issues
+    assert "its west runner is jlink, not alif_flash" in issues[1].message
+    assert issues[1].severity == "warning"
+    assert issues[1].message in text
 
 
 def test_replace_atoc_on_a_flow_d_slice_points_at_the_flow_d_flag(tmp_path, monkeypatch):
@@ -418,7 +418,7 @@ def test_an_unguarded_alif_flash_write_is_disclosed_without_the_flag_too(tmp_pat
 
 
 def test_a_plain_west_slice_without_the_flag_says_nothing_new(tmp_path, monkeypatch):
-    _project(tmp_path, flash_runner=None)
+    _project(tmp_path, flash_runner="openocd")
     _exit, _data, issues, _text, _sdk = _flash(tmp_path, monkeypatch)
     assert _codes(issues) == [], issues
 

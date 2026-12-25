@@ -48,6 +48,13 @@ def for_a_reader(text: str) -> str:
 CAN_TELL = " With `--probe-serial`, tan can tell them apart."
 
 
+def for_west(text: str) -> str:
+    """The same for a `west flash`, which takes no `--probe-serial` from tan."""
+    return text.replace(CAN_TELL, (
+        " `west` chooses the probe by itself, so tan cannot tell them apart: wait for that end also when it "
+        "is another board."))
+
+
 def _probe_of(serial: str | None) -> str:
     """`serial`: of the probe of the other write, when this command does not know its own."""
     return f" That write used the J-Link probe with the serial number {serial}.{CAN_TELL}" if serial else ""
@@ -65,15 +72,17 @@ def earlier_runs(
 ) -> str:
     """`programs`: of that very session. `reads`: it does not write the flash. `may_end`: they are
     J-Link itself or what tan started, and not something else that J-Link's script left. `log`: the
-    output of a session that reads after a write that is not proven good."""
+    output of a session that reads after a write that is not proven good, or of a `west flash`."""
     who = "The J-Link of an earlier session" if may_end else (
         "A program that was started with the J-Link of an earlier session")
-    if log:
+    if log and reads:
         return _nothing(f"{who} still runs: {', '.join(programs)}") + (
             " It only reads, but the write before it is not known to be good, and its end can reset the "
             "board. So keep the board switched on, do not end it, and run the same command again when it "
             f"has ended. Its output: {log}. {end_a_hanging_one('')}")
     return _nothing(f"{who} still runs: {', '.join(programs)}") + (
+        " It may be writing, so do not end it while it works. Run the same command again when it has ended. "
+        f"Its output: {log}. {end_a_hanging_one('')}" if log else
         " It may be writing, so do not end it. Run the same command again when it has ended."
         if not reads else
         " It only reads, so wait for its end or end it yourself, then run the same command again."
@@ -128,11 +137,12 @@ def write_unknown(folder: str, command: str, serial: str | None = None) -> str:
             f"The folder of that write is {folder}.{_probe_of(serial)}")
 
 
-def read_unknown(command: str, folders: Sequence[str]) -> str:
+def read_unknown(command: str, folders: Sequence[str], reads: bool = True) -> str:
     """Nothing on this PC shows whether the J-Link of a read after a write that is not proven good has
-    ended, for example behind a wrapper with ssh."""
+    ended, for example behind a wrapper with ssh. `reads`: `False` for a `west flash`."""
     return _nothing("tan cannot see whether the J-Link of an earlier session has ended") + (
         " It only reads, but the write before it is not known to be good, and its end can reset the board. "
+        if reads else " It may still be writing. ") + (
         "So keep the board switched on and check that no J-Link runs on this PC and on the PC with the probe. "
         "If one runs there, do not end it, and wait for its end. Then run "
         f"{command} and after it the same command again. Files of that session: {', '.join(folders)}.")

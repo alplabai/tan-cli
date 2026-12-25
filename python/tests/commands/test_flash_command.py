@@ -221,7 +221,7 @@ def test_a_build_skipped_slice_does_not_fail_flash(tmp_path):
 hw_info: {sku: S}
 slices:
 - {core_id: c1, os: zephyr, output_artefact: a.elf, status: ok,
-   flash_method: zephyr_west_flash, flash_args: {}}
+   flash_method: zephyr_west_flash, flash_args: {runner: openocd}}
 - {core_id: c2, os: yocto, output_artefact: b.wic, status: skipped,
    flash_method: yocto_wic_to_sd_or_emmc, flash_args: {}}
 helper_mcus: []
@@ -259,7 +259,7 @@ def test_an_off_core_does_not_fail_flash(tmp_path):
 hw_info: {sku: S}
 slices:
 - {core_id: c1, os: zephyr, output_artefact: a.elf, status: ok,
-   flash_method: zephyr_west_flash, flash_args: {}}
+   flash_method: zephyr_west_flash, flash_args: {runner: openocd}}
 - {core_id: c2, os: 'off', status: pending}
 helper_mcus: []
 boot_order: []
@@ -314,7 +314,7 @@ def test_a_genuinely_failed_slice_still_fails_flash(tmp_path):
 hw_info: {sku: S}
 slices:
 - {core_id: c1, os: zephyr, output_artefact: a.elf, status: ok,
-   flash_method: zephyr_west_flash, flash_args: {}}
+   flash_method: zephyr_west_flash, flash_args: {runner: openocd}}
 - {core_id: c2, os: yocto, output_artefact: b.wic, status: failed,
    flash_method: yocto_wic_to_sd_or_emmc, flash_args: {}}
 helper_mcus: []

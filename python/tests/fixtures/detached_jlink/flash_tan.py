@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """`tan flash`, or another command, with `fake_board_jlink.py`, as a program that a test can interrupt from
 outside (tan-cli#1731). Usage: flash_tan.py <folder> <write|ask|raw|probe|reset> [json] [tty [shell]]
-`ask` is `write` without `--atoc-unqueryable`, so tan asks (tan-cli#1712).
-With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper.
+`ask` is `write` without `--atoc-unqueryable`, so tan asks (tan-cli#1712). `west`: a `west flash`, which
+takes no `--probe-serial` (tan-cli#1693).
+With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper. With
+`blind`, tan cannot see all programs of this PC, and a J-Link is in its list only with the file `another`.
 TAN_TEST_LIMIT_S is the time limit of a session that only reads.
 With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
 and macOS."""
@@ -44,7 +46,7 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 from tan import cli  # noqa: E402 -- the terminal and the signals come first
 from tan.commands import (  # noqa: E402
     flash_cmd, flash_detached, flash_placement, flash_raw, jlink_detached, jlink_lease, jlink_notes,
-    jlink_runner,
+    jlink_proc_tree, jlink_runner, jlink_running,
 )
 from tan.core.jlink_probe import JLinkProbe  # noqa: E402
 
@@ -75,13 +77,19 @@ flash_raw._mram_window = flash_placement.mram_window = lambda _ctx: (0x80000000,
 flash_raw._reservation_refusal = lambda _place, exe, _usb: (None, exe)
 flash_detached.CLOSING_S = 0.1
 flash_cmd._FLASH_TIMEOUT_S = float(os.environ.get("TAN_TEST_LIMIT_S", flash_cmd._FLASH_TIMEOUT_S))
+jlink_detached.NOTE_AFTER_S = float(os.environ.get("TAN_TEST_NOTE_S", jlink_detached.NOTE_AFTER_S))
+jlink_detached.SILENT_S = float(os.environ.get("TAN_TEST_SILENT_S", jlink_detached.SILENT_S))
 if (root / "direct").exists():
     jlink_detached.is_jlink_itself = lambda _exe: True
+if (root / "blind").exists():
+    jlink_proc_tree.SEES_ALL = False
+    # Only what the test says: another test that runs now can have a J-Link too.
+    jlink_running.running = lambda _exe=None: (root / "another").exists()
 jlink = str(root / ("JLink.exe" if os.name == "nt" else "JLinkExe"))
 args = (["--raw", f"{root / 'raw.bin'}@0x80010000"] if what == "raw"
-        else [] if what == "ask" else ["--atoc-unqueryable"])
+        else [] if what in ("ask", "west") else ["--atoc-unqueryable"])
 os.chdir(root)
-SERIAL = ["--probe-serial", "000999000001"] if (root / "usb").exists() else []
+SERIAL = ["--probe-serial", "000999000001"] if (root / "usb").exists() and what != "west" else []
 JSON = ["--format", "json"] if "json" in how else []
 more = os.environ.get("TAN_TEST_ARGS", "").split()
 if what in ("probe", "reset"):

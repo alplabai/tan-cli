@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A `west flash` that starts J-Link by itself (tan-cli#1693): the `jlink` runner of Zephyr.
+
+Where the SDK names a J-Link flash device for the chip, tan has a better way, Flow D, so it refuses this
+runner before anything starts. On every other board, also an Alif Ensemble one without that device, this
+is a normal way to flash. tan cannot check what that J-Link does, but it keeps the two rules that protect
+a write: no other J-Link of tan uses the probe meanwhile (`jlink_lease`), and tan never stops it
+(`jlink_detached`), so there is no time limit and the first Ctrl-C waits.
+
+When tan cannot read the name of the runner, it says so and does not stop `west` either. Every other
+runner and every other method of `tan flash` runs as before (`flash_cmd._execute`)."""
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import signal
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from typing import Any
+
+from tan.commands import flash_atoc_guard as atoc_guard
+from tan.commands import flash_cmd as fc
+from tan.commands import flash_detached, flash_raw, flash_stopped, jlink_lease, jlink_notes
+from tan.commands import jlink_detached as jd
+from tan.core import flash_backup as backup
+from tan.core import flow_d_messages as messages
+from tan.core import jlink_lease_messages as lease_messages
+from tan.core import west_jlink_messages as words
+from tan.core.atoc_guard import parse_domain_build_dirs, parse_flash_runner
+from tan.core.boot_list_read import ENSEMBLE
+from tan.core.flash_plan import PIPE, FlashPlan, fa_str, zephyr_west_build_dir
+from tan.core.jlink_probe import ProbeEnumerationError, ProbeSelection, probe_set
+from tan.core.tool_lookup import resolve_program_positions
+from tan.envelope import Issue
+
+JLINK = "jlink"
+_TEMP = "tan-west-"
+#: The codes of a refused lease (`flash_sector_guard.refusal_issue`). Any other is `flash.entry-failed`.
+_CODES = {
+    jlink_lease.CODE_BUSY: "flash.probe-busy",
+    jlink_lease.CODE_STILL_RUNNING: "flash.jlink-still-running"}
+
+
+@dataclass
+class WestOutcome(fc._Outcome):
+    #: why `west` was not started, as an issue code
+    issue_code: str | None = None
+    #: whether `west` and its J-Link have ended
+    ended: bool = True
+
+
+# ── before anything starts ──────────────────────────────────────────────────
+
+
+def refusal(ctx: Any, method: str, flash_args: Any, artefact: str, report: dict[str, Any]) -> str | None:
+    """Why this entry must not start, else `None`. `report["west"]` is there when `west flash` starts
+    J-Link by itself, or can. `flash_args`: with the absolute `build_dir`."""
+    if method != atoc_guard.WEST_FLASH:
+        return None
+    runner, reason = _runner(flash_args, zephyr_west_build_dir(flash_args, artefact), ctx.sdk_root)
+    if runner is None:
+        report["west"] = {"runner": None, "reason": reason}
+    if runner != JLINK:
+        return None
+    # Without this device tan has no way of its own to write the chip, for example an E4 today.
+    refused = bool(flash_raw._flash_device(ctx))
+    report["west"] = {"runner": runner, "refused": refused}
+    if (ctx.silicon or "").startswith(ENSEMBLE) and flash_raw._sku_variant(ctx) is None:
+        report["west"]["chipDataUnread"] = True
+    return words.REFUSED if refused else None
+
+
+def _runner(flash_args: Any, build_dir: str, sdk_root: str) -> tuple[str | None, str]:
+    """The runner that `west flash` uses, or `None` and why tan does not know it."""
+    if (named := fa_str(flash_args, "runner")) is not None:
+        return named, ""
+    facts = atoc_guard.runner_facts(flash_args, build_dir, sdk_root)
+    if facts.runner is not None:
+        return facts.runner, ""
+    # Without `alif_flash`, a build with a boot loader is normal: `west` flashes each image.
+    images = parse_domain_build_dirs(atoc_guard._read_text(os.path.join(build_dir, "domains.yaml")) or "")
+    if not images or len(images) < 2:
+        return None, facts.unknown_reason or ""
+    runners = {
+        parse_flash_runner(atoc_guard._read_text(
+            os.path.join(build_dir, image, "zephyr", "runners.yaml")) or "")
+        for image in images}
+    if JLINK in runners:
+        return JLINK, ""  # it starts J-Link at least once
+    return (None, words.several(len(images))) if None in runners else ("/".join(sorted(runners)), "")
+
+
+def notes(entry: Any) -> list[Issue]:
+    west: Mapping[str, Any] = entry.extra.get("west") or {}
+    if not west or west.get("refused") or entry.issue_code or entry.status == "skipped":
+        return []  # tan did not start `west`
+    if west["runner"] is None:
+        return [Issue("flash.west-jlink-unchecked", "warning",
+                      f"{entry.id}: {words.unknown_runner(west['reason'])}")]
+    if west.get("chipDataUnread"):
+        return [Issue("flash.west-jlink-unchecked", "warning",
+                      f"{entry.id}: {words.UNCHECKED}{words.CHIP_UNREAD}")]
+    return [Issue("flash.west-jlink-unchecked", "info", f"{entry.id}: {words.UNCHECKED}")]
+
+
+# ── the start ───────────────────────────────────────────────────────────────
+
+
+def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc._Outcome:
+    """The start of every method without a J-Link of tan. A second Ctrl-C raises `KeyboardInterrupt`."""
+    west = report.get("west")
+    if west is None:
+        flash_stopped.cannot_tell()
+        return fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace)
+    guard, probes = _guard(ctx, entry_id)
+    if west["runner"] is None:  # tan does not know whether there will be a J-Link at all
+        return _detached(plan, ctx, entry_id, west, guard)
+    lease = jlink_lease.Lease(backup.FLASH, guard, None)
+    try:
+        if (refused := lease.take(jlink_notes.probe_names(guard))) is not None:
+            return WestOutcome(
+                success=False, stderr=lease_messages.for_west(refused.message), captured=ctx.capture,
+                started=False, issue_code=_CODES.get(refused.code))
+        outcome = _detached(plan, ctx, entry_id, west, guard)
+    finally:
+        lease.close()
+    if outcome.success or not outcome.started or not getattr(outcome, "ended", False) or probes in (0, 1):
+        return outcome
+    if words.build_failed(f"{outcome.stdout}\n{outcome.stderr}"):
+        return outcome  # J-Link was never started
+    asks = words.cannot_ask(probes, plan.argv[plan.argv.index("--build-dir") + 1])
+    said = outcome.stderr if outcome.stderr.strip() else outcome.stdout
+    return replace(outcome, stderr=f"{said.rstrip()}\n{asks}")
+
+
+def _guard(ctx: Any, entry_id: str) -> tuple[Any, int | None]:
+    """For the lease and the note: the only probe that tan sees, else one without a name. `west` chooses
+    the probe, and tan cannot know which one. And how many tan sees, `None` when it cannot see them."""
+    try:
+        probes = (ctx.enumerate_probes or fc.enumerate_jlinks)()
+    except ProbeEnumerationError:
+        probes = None
+    only = probes[0] if probes and len(probes) == 1 else None
+    return fc._ProbeGuard(
+        ProbeSelection(only and only.serial, only and only.usb_path, "west", only and 1),
+        probe_set(probes) if only else None, ctx.enumerate_probes, None, ctx=ctx, entry_id=entry_id), (
+        None if probes is None else len(probes))
+
+
+def _detached(plan: FlashPlan, ctx: Any, entry_id: str, west: dict[str, Any], guard: Any) -> fc._Outcome:
+    """`west flash` as a session that tan must not stop. The program is found as in `flash_cmd._execute`."""
+    argv = fc._programs_resolved_in_venv(list(plan.argv), ctx.venv_bin)
+    venv_bin = ctx.venv_bin if argv != list(plan.argv) else None
+    env = fc._resolution_env(venv_bin)
+    resolved, unresolved = resolve_program_positions(argv, env, PIPE)
+    if unresolved is not None:
+        return fc._unresolved_program_outcome(unresolved, venv_bin, ctx.capture)
+    try:
+        ticket = _ticket()
+    except (OSError, ValueError) as err:
+        return WestOutcome(success=False, captured=ctx.capture, started=False, stderr=(
+            f"could not make a folder for the output of `west flash`: {err}"))
+    ticket.argv, ticket.cwd, ticket.west = argv, ctx.workspace, True
+    # Its output goes to a file, and Python writes to a file in large blocks.
+    ticket.env = {**env, "PYTHONUNBUFFERED": "1"}
+    note = jlink_notes.apart(guard, ticket)
+    log = str(ticket.folder / "stdout.log")
+    flash_stopped.write_starts(None, log)
+    result = jd.run_write(
+        ticket, resolved[0], None if ctx.capture else flash_detached.Follow(ticket.folder).show)
+    outcome = _finished(result, ctx, entry_id, west, log)
+    jlink_notes.apart_ended(note, outcome)
+    if outcome.ended and ticket.folder.parent.name.startswith(_TEMP):
+        shutil.rmtree(ticket.folder.parent, ignore_errors=True)
+    if result.end is jd.End.STILL_RUNNING:
+        flash_stopped.leave_note()
+        raise KeyboardInterrupt
+    return outcome
+
+
+def _ticket() -> jd.Ticket:
+    """Below the temporary folder when the state folder cannot be used: `west flash` works without it."""
+    with contextlib.suppress(OSError):
+        return jd.open_session(jlink_notes.reads_folder(), "")
+    return jd.open_session(tempfile.mkdtemp(prefix=_TEMP), "")
+
+
+def _finished(
+    result: jd.WriteResult, ctx: Any, entry_id: str, west: dict[str, Any], log: str,
+) -> WestOutcome:
+    flash_stopped.write_session(result.end, result.pid)
+    flash_stopped.heard(result.signals)
+    west["session"] = {
+        "folder": str(result.folder), "pid": result.pid, "end": str(result.end),
+        "survivesParent": result.survives_parent}
+    if signal.SIGINT in result.signals:
+        ctx.ctrl_c_in.append(entry_id)
+    if any(n != signal.SIGINT for n in result.signals):
+        ctx.stopped_by.append((entry_id, messages.STOP_SIGNAL))
+    if result.end is jd.End.NOT_STARTED:
+        return WestOutcome(
+            success=False, stderr=f"could not spawn: {result.error}", captured=ctx.capture, started=False)
+    ended = result.end is jd.End.ENDED
+    good = ended and result.returncode == 0
+    if good:
+        flash_stopped.write_is_there()
+    if result.end is jd.End.UNPROVEN:
+        ctx.stopped_by.append((entry_id, messages.STOP_JLINK))
+    return WestOutcome(
+        success=good, stdout=result.stdout,
+        stderr=result.stderr if ended else f"{result.stderr}\n{words.unproven(log)}",
+        returncode=-1 if result.returncode is None else result.returncode, captured=ctx.capture, ended=ended)
