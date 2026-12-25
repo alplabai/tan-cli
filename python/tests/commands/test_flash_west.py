@@ -484,6 +484,11 @@ def test_a_west_that_died_where_tan_cannot_see_its_jlink(west):
     assert "It may still be writing" in said and "It only reads" not in said
     wanted = said.partition("--jlink-ended ")[2].split()[0].strip("`.,")
     west.what, west.env["TAN_TEST_ARGS"] = "probe", f"--jlink-ended {wanted}"
+    (west.folder / "another").touch()  # it can be the one of `west`, so the answer does not count yet
+    code, envelope = west.again()
+    assert code == 1 and _envelope_codes(envelope) == ["flash.jlink-still-running"], envelope
+    assert envelope["data"]["jlinkEnded"]["cleared"] == [] and west.notes() == [note]
+    (west.folder / "another").unlink()
     _code, envelope = west.again()
     assert envelope["data"]["jlinkEnded"]["cleared"], envelope
     assert west.sessions == [] and all(n["ended"] for n in west.notes())

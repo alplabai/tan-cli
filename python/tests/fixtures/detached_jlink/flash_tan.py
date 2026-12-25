@@ -4,7 +4,7 @@ outside (tan-cli#1731). Usage: flash_tan.py <folder> <write|ask|raw|probe|reset>
 `ask` is `write` without `--atoc-unqueryable`, so tan asks (tan-cli#1712). `west`: a `west flash`, which
 takes no `--probe-serial` (tan-cli#1693).
 With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper. With
-`blind`, tan cannot see all programs of this PC.
+`blind`, tan cannot see all programs of this PC, and a J-Link is in its list only with the file `another`.
 TAN_TEST_LIMIT_S is the time limit of a session that only reads.
 With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
 and macOS."""
@@ -46,7 +46,7 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 from tan import cli  # noqa: E402 -- the terminal and the signals come first
 from tan.commands import (  # noqa: E402
     flash_cmd, flash_detached, flash_placement, flash_raw, jlink_detached, jlink_lease, jlink_notes,
-    jlink_proc_tree, jlink_runner,
+    jlink_proc_tree, jlink_runner, jlink_running,
 )
 from tan.core.jlink_probe import JLinkProbe  # noqa: E402
 
@@ -83,6 +83,8 @@ if (root / "direct").exists():
     jlink_detached.is_jlink_itself = lambda _exe: True
 if (root / "blind").exists():
     jlink_proc_tree.SEES_ALL = False
+    # Only what the test says: another test that runs now can have a J-Link too.
+    jlink_running.running = lambda _exe=None: (root / "another").exists()
 jlink = str(root / ("JLink.exe" if os.name == "nt" else "JLinkExe"))
 args = (["--raw", f"{root / 'raw.bin'}@0x80010000"] if what == "raw"
         else [] if what in ("ask", "west") else ["--atoc-unqueryable"])
