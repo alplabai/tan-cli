@@ -355,7 +355,7 @@ def test_the_number_of_probes_is_named():
 
 @pytest.mark.parametrize("probes, output, asks", [
     (None, "", True), (2, "", True), (1, "", False), (0, "", False),
-    (2, "ninja: build stopped: subcommand failed.", False),
+    (2, "ninja: build stopped: subcommand failed.\nFATAL ERROR: re-build in /b failed", False),
     (None, "FATAL ERROR: re-build in /b failed", False)])
 def test_the_probe_question_is_named_only_where_it_can_be_the_cause(monkeypatch, probes, output, asks):
     failed = flash_west.WestOutcome(success=False, stderr=f"{output}\nend", captured=True)
@@ -397,7 +397,51 @@ def test_on_windows_a_failed_west_can_be_a_killed_one(tmp_path, monkeypatch, cod
     assert looks.judge(held, False, code) is runs
     assert looks.proves_the_end(code) is (code == 0)
     monkeypatch.setattr(jd, "_WINDOWS", False)
+    monkeypatch.setattr(jd.pt, "SEES_ALL", False)  # macOS: the gap that `docs/setools.md` names
     assert looks.judge(held, False, code) is jd.Runs.NO
+
+
+#: Three ways in which J-Link goes on after `west` has failed.
+LEFT = {"same session": ("python", ""), "named as J-Link": ("JLinkExe", ""),
+        "named as J-Link, own session": ("JLinkExe", "setsid ")}
+
+
+@sees_all
+@pytest.mark.parametrize("how", LEFT)
+@pytest.mark.parametrize("code", [1, 247])
+def test_a_west_that_fails_before_its_jlink_ends(west, how, code):
+    """A `--commander` wrapper that is killed: `west` ends with an error, and J-Link writes on."""
+    name, session = LEFT[how]
+    link = west.folder / "programs" / name
+    link.parent.mkdir()
+    link.symlink_to(PYTHON)
+    west.program(f'{session}"{link}" "{PROGRAMS / "fake_jlink.py"}" "{west.folder}" uncounted '
+                 f'>/dev/null 2>&1 &\nwhile [ ! -e "{west.folder / "half"}" ]; do sleep 0.05; done\n'
+                 f"exit {code}")
+    west.start("json").half()
+    west.hears("`west` has ended with an error, but PID ")
+    assert "leave it alone if it can be J-Link" in west.said()
+    again, envelope = west.again()
+    assert again == 1 and _envelope_codes(envelope)[-1] == "flash.probe-busy", envelope
+    west.go()
+    _ends(west, 1)
+    west.done()
+    assert west.sessions == [] and [n["ended"] for n in west.notes()] == [True]
+
+
+@sees_all
+def test_a_failed_build_waits_for_no_helper(west):
+    """The helper is in the session of `west` and has its output open."""
+    pid = west.folder / "helper"
+    west.program(f'{HELPER} &\necho $! > "{pid}"\necho "FATAL ERROR: re-build in /b failed" >&2\nexit 1')
+    try:
+        west.start("json")
+        _ends(west, 1)
+        os.kill(int(pid.read_text()), 0)  # it still runs
+        assert "still runs" not in west.said() and [n["ended"] for n in west.notes()] == [True]
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(int(pid.read_text()), signal.SIGKILL)
 
 
 @pytest.mark.parametrize("ended, counts", [(True, False), (False, True)])

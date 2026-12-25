@@ -19,11 +19,13 @@ UNCHECKED = (
 CHIP_UNREAD = (
     " tan could not read the data of this chip in the SDK metadata, so it cannot tell whether it could write "
     "the chip itself, with all checks.")
-#: What Zephyr's `rebuild` and Ninja print when the build before the write failed.
-_BUILD_FAILED = re.compile(r"\bre-build in .* failed|^ninja: build stopped", re.M)
+#: Zephyr's `rebuild` says this and ends `west`, before any runner starts. Ninja's own "build stopped" is no
+#: proof of that: a runner could use Ninja too.
+_BUILD_FAILED = re.compile(r"\bre-build in .* failed")
 
 
 def build_failed(output: str) -> bool:
+    """`west` never came to its flash step, so no J-Link was started."""
     return _BUILD_FAILED.search(output) is not None
 
 

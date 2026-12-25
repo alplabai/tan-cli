@@ -61,6 +61,7 @@ from tan.core import jlink_session as js
 from tan.core.jlink_crash import crashed, no_sign_of_the_target
 from tan.core.flow_d_messages import HANGS_AFTER_MIN, end_a_hanging_one
 from tan.core.jlink_ending import counted, ended_cleanly, session_end
+from tan.core.west_jlink_messages import build_failed
 
 #: After this many seconds tan says once that it still waits.
 NOTE_AFTER_S = js.HANG_LIMIT_S
@@ -338,7 +339,7 @@ class _Looks:
     not end the waiting for it: it means "cannot tell"."""
 
     def __init__(self, folder: Path, run_id: str, reads: bool = False) -> None:
-        self.folder, self._run_id, self.reads = folder, run_id, reads
+        self.folder, self.run_id, self.reads = folder, run_id, reads
         #: the first error, for the user
         self.error: str | None = None
         self._seen: dict[int, str] = {}
@@ -359,7 +360,7 @@ class _Looks:
         return self.safely(None, self._marked)
 
     def _marked(self) -> list[int] | None:
-        pids = pt.marked_pids(self._run_id)
+        pids = pt.marked_pids(self.run_id)
         if pids and self._is_west():
             pids = [pid for pid in pids if self._works_for_west(pid)]
         for pid in pids or ():
@@ -401,10 +402,14 @@ class _Looks:
         return _read(self.folder / "started").get("west") is True
 
     def _west_ended(self, returncode: int | None) -> bool:
-        """`west` ended by itself, so its J-Link had ended before. Not when a signal ended `west`. On
-        Windows any code but 0 can also mean that somebody ended only `west` (`taskkill`: 1)."""
-        return returncode is not None and returncode >= 0 and not crashed(returncode) and (
-            returncode == 0 or not _WINDOWS) and self._is_west()
+        """`west` ended by itself, and its J-Link had ended before. An error does not prove that: a wrapper
+        (`--commander`) can end before its J-Link, and on Windows somebody can have ended only `west`
+        (`taskkill`: 1). Then the programs decide, but not on macOS, where tan cannot see them. When the
+        build failed, `west` never came to J-Link."""
+        if returncode is None or returncode < 0 or crashed(returncode) or not self._is_west():
+            return False
+        return returncode == 0 or not (_WINDOWS or pt.SEES_ALL) or build_failed(
+            _text(self.folder, "stderr.log"))
 
     def _west_on_windows(self, held: bool | None) -> Runs:
         """After another code than 0. The output file alone proves nothing: `west` hides the output of
@@ -636,13 +641,12 @@ class Running:
                 size, grew = new, now
             if now - grew >= SILENT_S and "held" not in told and words is not _READ:
                 tell("silent", self._silent())
-            if "held" not in told:
-                held = held or now if runs is Runs.YES and self._only_held() else None
+            if not told & {"held", "left"}:
+                over = self._only_held()
+                left = over or words is _WEST and self.proc.poll() is not None
+                held = held or now if runs is Runs.YES and left else None
                 if held is not None and now - held >= _DOUBT_S:
-                    tell("held", "J-Link itself has ended, but a program that was started "
-                         f"with it still runs{self._who()} or has {self.folder / 'stdout.log'} "
-                         f"open. tan waits until that is over. The {words.session} is over, so you "
-                         "may end that program.")
+                    tell(*(("held", self._held_text()) if over else ("left", self._left_text())))
             time.sleep(_STEP_S)
         self._note("ended.json", {"returncode": self.proc.poll()})
         return self._result(End.ENDED, got)
@@ -654,6 +658,21 @@ class Running:
     def _only_held(self) -> bool:
         code = self.proc.poll()
         return code is not None and (self._direct or self._looks.proves_the_end(code))
+
+    def _held_text(self) -> str:
+        return (f"J-Link itself has ended, but a program that was started with it still runs{self._who()} or "
+                f"has {self.folder / 'stdout.log'} open. tan waits until that is over. The "
+                f"{self._words.session} is over, so you may end that program.")
+
+    def _left_text(self) -> str:
+        """`west` has ended with an error, and what it started runs on."""
+        looks = self._looks
+        names = pt.named(looks.marked() or looks.safely(None, pt.marked_pids, looks.run_id) or ())
+        what = f"{', '.join(names)} still runs" if names else (
+            f"a program still has {self.folder / 'stdout.log'} open")
+        return (f"`west` has ended with an error, but {what}. It may be a J-Link that writes to the board, "
+                "so tan waits for its end: leave it alone if it can be J-Link, and end it yourself only if you "
+                "know that it is just a helper of the build.")
 
     def _who(self) -> str:
         names = pt.named(self._looks.marked() or ())

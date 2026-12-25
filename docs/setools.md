@@ -812,8 +812,14 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
 - Its output has no moving progress bar.
 - **Windows:** when `west` ends with an error while a J-Link runs on the PC, tan cannot tell whether it is the one
   of `west`. It then says that the write may still run, and the next command asks you.
+- **Linux:** when `west` ends with an error, tan waits until every program that it started has ended, because a
+  J-Link can still write. After some seconds tan names the program it waits for. A helper that the build left can
+  be that program: only then end it yourself. After a failed build tan does not wait.
+- **macOS:** tan cannot see these programs. When `west` ends with an error, tan takes its J-Link as ended. With a
+  J-Link wrapper of your own that can end before J-Link does, look yourself before the next command.
 - **A J-Link wrapper of your own** (`--commander`) that opens its own session (`setsid`) and has another name than
-  J-Link: when `west` or tan is killed, tan cannot see that it still runs. Look yourself before the next command.
+  J-Link: when `west` fails, or `west` or tan is killed, tan cannot see that it still runs. Look yourself before
+  the next command.
 - Its session has a folder in `~/.local/state/tan/jlink-reads/` (Windows: `%LOCALAPPDATA%\tan\jlink-reads\`).
   `data.entries[].west` in the JSON output has `runner`, `refused`, `chipDataUnread` (only with that warning), and
   `session` with `folder`, `pid`, `end` and `survivesParent`.
