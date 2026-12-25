@@ -14,7 +14,8 @@ from typing import Any
 
 from board_repeat_judge import (
     FAIL_CODES, FAILED, OK, Image, _address, _count, _dict, _rows, _sha256, board_ids, chip_id,
-    entries_of, file_sha256, hidden_retries, issue_codes, issue_problem, jlink_left_running)
+    entries_of, file_sha256, hidden_retries, issue_codes, issue_problem, jlink_left_running,
+    second_reads)
 from board_repeat_judge import judge as judge_flash
 from tan.core import dhcsr
 from tan.core import flash_boot_list as core
@@ -263,7 +264,7 @@ def flash_retries(envelope: Any, state: str, by_wrapper: int = 0) -> int | None:
     connection = _dict(_dict(_dict(envelope).get("data")).get("connection"))
     wrote = any(r.get("kind") == "mram-write" for r in _rows(connection.get("attempts")) or [])
     count = hidden_retries("flash" if wrote else "stopped flash", envelope, by_wrapper, again)
-    if count is None or count < named:
+    if count is None or count - (second_reads(envelope) or 0) < named:
         return None
     return count + again - (again > 0 and state != "ok")
 

@@ -197,20 +197,30 @@ class Apertures:
     dtcm_kb: dict[str, float] = field(default_factory=dict)
 
 
+def runs_in_ram(core_id: str) -> bool:
+    """The one rule for `core_refusal` and for `--ram` without `--core`."""
+    return core_id.upper() == SUPPORTED_CORE
+
+
+def core_refusal(core_id: str) -> str | None:
+    """Why this core is refused with `flash.ram-core-unsupported`. Asked before anything about the
+    image: no rebuild of it can help (tan-cli#1693)."""
+    if runs_in_ram(core_id):
+        return None
+    return (f"tan flash --ram supports only the M55 HE core for now; '{core_id}' is not "
+            "it. The HP core's debug access port selection is not bench-proven through "
+            "tan, and loading the HE recipe into the wrong core is not recoverable by a "
+            "retry. Use the raw alp-sdk helper for the HP core.")
+
+
 def check_core(core_id: str, base: int) -> None:
     """Refuse a slice that is not the HE core (`flash.ram-core-unsupported`), and a
     base that is the OTHER core's ITCM alias (`flash.ram-core-mismatch`): an image
     linked for the HP core's 0x50000000 aperture on the HE slice would be loaded into
     whichever core the probe happens to be attached to."""
     core = core_id.upper()
-    if core != SUPPORTED_CORE:
-        raise RamRunError(
-            f"tan flash --ram supports only the M55 HE core for now; '{core_id}' is not "
-            "it. The HP core's debug access port selection is not bench-proven through "
-            "tan, and loading the HE recipe into the wrong core is not recoverable by a "
-            "retry. Use the raw alp-sdk helper for the HP core.",
-            CODE_CORE_UNSUPPORTED,
-        )
+    if refusal := core_refusal(core_id):
+        raise RamRunError(refusal, CODE_CORE_UNSUPPORTED)
     for other, alias in _ITCM_GLOBAL.items():
         if other != core and base == alias:
             raise RamRunError(

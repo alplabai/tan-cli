@@ -80,6 +80,7 @@ class Slice:
     output_artefact: str | None = None
     flash_method: str | None = None
     flash_args: Any = None
+    app: str | None = None
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,7 @@ def parse_system_manifest(text: str) -> Manifest:
                 output_artefact=_opt_str(raw.get("output_artefact")),
                 flash_method=_opt_str(raw.get("flash_method")),
                 flash_args=raw.get("flash_args"),
+                app=_opt_str(raw.get("app")),
             )
         )
 

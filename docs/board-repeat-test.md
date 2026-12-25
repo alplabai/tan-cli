@@ -78,9 +78,18 @@ cores:
   m55_he:
     os: zephyr
     app: .
+  m55_hp:
+    os: "off"
+  a32_cluster:
+    os: "off"
 diagnostics:
   link: itcm
 ```
+
+`os: "off"` switches a core off, so tan builds and writes no program for it. Without these lines the
+build also makes alp-sdk's stock program for the M55-HP. Each flash would then write that same data
+again, which proves no write, and the test fails. tan says in each flash that these cores are off
+(`flash.slice-skipped`); that is expected.
 
 `hw_rev` is the hardware revision of your module, `r1` or `r2`. It is the last part of Alp Lab's
 board number: `E1M-AEN-2626-R2` is `r2`. We have not checked whether this number is printed on every
@@ -112,29 +121,27 @@ tan build --project flash-a --sdk-root SDK
 tan build --project flash-b --sdk-root SDK
 ```
 
-The build also makes a program for the other core, which this test does not use. `--core m55_he`
-below leaves it out.
-
 ## Run it
 
 Linux:
 
 ```sh
-python3 python/scripts/board_repeat_test.py --core m55_he --confirm --write-flash \
+python3 python/scripts/board_repeat_test.py --confirm --write-flash \
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
 Windows (PowerShell):
 
 ```powershell
-py -3.12 python\scripts\board_repeat_test.py --core m55_he --confirm --write-flash `
+py -3.12 python\scripts\board_repeat_test.py --confirm --write-flash `
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
 `--confirm` is only for the RAM stage. **The flash stage runs without `--confirm` and without
 `--atoc-unqueryable`,** and tan must not have a question in any of its runs. A run with a question
 stops with `flash.atoc-replacement-unacknowledged`, and the test does not pass. That happens when the
-board starts another program, such as Linux or a program for the other core. Use a board without one.
+board starts another program, such as Linux or a program for the other core, also alp-sdk's stock one
+from an earlier flash. Use a board without one.
 To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unqueryable`.
 
 `tan flash` must also find alp-sdk. After `tan bootstrap` it does. If it reports
@@ -154,7 +161,10 @@ To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unque
   version that you test.
 
 The summary names every option and changed limit, because such a run does not show that one board
-works without options.
+works without options. When `--confirm` is the only option passed to tan, the summary says so. It adds
+that nothing named a probe only when tan started J-Link itself in every run, and when `--tan`,
+`--stage`, the numbers of runs and the time limits are the defaults. Otherwise it names what was
+changed, or says that a wrapper script on `PATH` may have chosen the probe.
 
 **How long it takes.** On an E1M-AEN803 and a busy Linux computer, 300 connections took about 12.5
 minutes and 50 RAM runs about 9.5 minutes. The flash stage has not been measured yet. Try
@@ -201,7 +211,8 @@ A pass needs all of these:
   the reset, matched the image, and differed from the flash before it. The reset was confirmed.
 * At most 3 hidden retries in all runs, at most 1 in the RAM stage and none in the flash stage. A
   hidden retry is a J-Link session that did not end well in a run that succeeded, or that tan or a
-  wrapper script repeated by itself.
+  wrapper script repeated by itself. A second read-back with the core halted is one too, also when it
+  is right (`haltedRead` in tan's result); the summary also shows these on a line of their own.
 * The chip ID, the probe's serial number or USB path, the J-Link version and the probe firmware
   stayed the same.
 

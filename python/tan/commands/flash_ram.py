@@ -72,7 +72,7 @@ from tan.commands.flash_ram_sessions import (
     transcript_note,
 )
 from tan.core import jlink_session as js
-from tan.core import probe_plan, ram_watch
+from tan.core import probe_plan, ram_run, ram_watch
 from tan.core.ram_preflight import expected_dpidr
 from tan.core.ram_run import (
     CODE_CORE_MISMATCH,
@@ -355,6 +355,8 @@ def _run_ram_entry(
 
     if kind != "slice":
         return fail("only a slice can be RAM-run, not a helper MCU")
+    if refusal := ram_run.core_refusal(entry_id):
+        return fail(refusal, ram_run.CODE_CORE_UNSUPPORTED)
     if not isinstance(target.flash_args, dict) and target.flash_args is not None:
         return fail("flash_args is not a mapping")
     # `--watch` is refused before anything is read or spawned, under --dry-run too.

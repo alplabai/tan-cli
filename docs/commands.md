@@ -12,7 +12,7 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Build and run or flash | `tan run --flash` (some flash methods also need `--confirm`; see the quickstart) |
 | Show what a flash would write | `tan flash --dry-run` |
 | Flash an existing build | `tan flash` (some flash methods also need `--confirm`; before an Alif Flow D write that can stop another program on the board from starting, tan asks; `--atoc-unqueryable` says yes in advance, for a run without a terminal and for every chip other than the Ensemble E8; a Flow A slice refused by the `alif_flash` runner's ATOC guard takes `--replace-atoc` instead — see [SETOOLS setup](setools.md)) |
-| RAM-run an AEN image over J-Link (no MRAM write) | `tan flash --ram --core m55_he --confirm` (see the note below on `DEMCR.TRCENA`) |
+| RAM-run an AEN image over J-Link (no MRAM write) | `tan flash --ram --confirm` (see the note below on `DEMCR.TRCENA`) |
 | Read the attached SW-DP / core, or a few words of memory (read-only J-Link) | `tan probe identify`, `tan probe read 0x80010000 4` (see [`tan probe`](setools.md#tan-probe-read-only-j-link-identity-and-memory-read-tan-cli1406)) |
 | Save a memory region to a file (read-only J-Link) | `tan probe dump 0x80010000 0x4000 --out he_slot0.bin` (the length is in bytes; `tan flash --raw he_slot0.bin@0x80010000` puts it back) |
 | Show which programs an E1M-AEN board starts (read-only J-Link) | `tan probe boot-list` (see [`tan probe boot-list`](setools.md#tan-probe-boot-list-which-programs-a-board-starts-tan-cli1696)) |
@@ -204,6 +204,11 @@ after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
 
+Without `--core`, `--ram` takes the program of the M55-HE, the only core that tan can RAM-run. One line
+on standard error, before J-Link starts, and `data.ramSlice` (`core`, `app`, `artefact`, `stockProgram`,
+`leftAlone`) name it, and the other cores and helper MCUs, which it leaves alone. When the M55-HE has
+only alp-sdk's stock program and your own program is on another core, tan loads nothing and names both.
+
 An image that needs memory outside the core's own ITCM and DTCM, for example a `.bss` in SRAM0, can
 overwrite the memory of a Linux that runs on the A32 cores. For such an image tan reads the boot list
 of the board before the load. When the list has a program for an A32 core, nothing is loaded and the
@@ -310,7 +315,7 @@ issue then says the clear happens at session close, after the wait.
 
 `--watch <addr>[:<words>][@<period-ms>]` (repeatable, `--ram` only) samples target
 memory in the same J-Link session that starts the image, for the `--wait` window,
-for example `tan flash --ram --core m55_he --confirm --wait 5 --watch 0x42002000@50`.
+for example `tan flash --ram --confirm --wait 5 --watch 0x42002000@50`.
 Reads are `mem32` only, spaced by J-Link `Sleep <ms>` (read-only on memory, but a register read -- FIFO, clear-on-read status, clock-gated block -- may have side effects); `words` defaults to 1 (max 64)
 and the period to 100 ms (10..60000). The samples land in `data.watch[]` as
 `{address, words, index, elapsedMs, values}`. J-Link prints no timestamps, so

@@ -34,7 +34,8 @@ NATIVE = (b"\x7fELF", b"MZ", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xe
           b"\xbf\xba\xfe\xca")
 #: tan's own words for "a J-Link session was repeated".
 RETRY_CODES = {"probe.jlink-retried", "flash.ram-session-retried", "flash.session-retried"}
-RETRY_LISTS = ("failedSessions", "retriedSessions", "preTargetCrashRetries", "sessionRetries")
+RETRY_LISTS = ("failedSessions", "retriedSessions", "preTargetCrashRetries",
+               "preTargetHangRetries", "sessionRetries")
 #: tan reports success beside these, but the board did not behave as it should.
 FAIL_CODES = {
     "flash.jlink-reset-unconfirmed": "the reset after the flash was not confirmed",
@@ -248,8 +249,26 @@ def hidden_retries(
         return None
     by_tan = sum(max(sum(1 for r in rows if not _good(r)), sum(1 for r in rows if r["attempt"] > 1))
                  for rows in sessions.values())
-    known = by_tan + needed_again
-    return None if _more_retries_than(known, by_wrapper, envelope) else by_tan + by_wrapper
+    known, second = by_tan + needed_again, second_reads(envelope)
+    if second is None or _more_retries_than(known, by_wrapper, envelope):
+        return None
+    return by_tan + second + by_wrapper
+
+
+def second_reads(envelope: Any) -> int | None:
+    """How often tan read the board a second time after a write, with the core halted, because the first
+    read showed other data or a core in lockup (`haltedRead`), or `None` when that is not known. The
+    first read ended well, so the list of attempts does not show that this is a repeat. `tries` over 1
+    are failed halts, which that list shows."""
+    if not isinstance(envelope, dict):
+        return None
+    found = [b["haltedRead"] for e in entries_of(envelope) or [] for jlink in [_dict(e.get("jlink"))]
+             for b in (jlink, *(_dict(jlink.get(key)) for key in ("freshReadback", "failedWrite")))
+             if "haltedRead" in b]
+    tries = [_dict(read).get("tries") for read in found]
+    if any(n != 0 and _count(n) is None for n in tries):
+        return None
+    return sum(n > 0 for n in tries)
 
 
 def _good(row: dict[str, Any]) -> bool:

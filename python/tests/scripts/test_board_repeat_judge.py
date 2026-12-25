@@ -7,7 +7,7 @@ import copy
 
 import pytest
 
-from tests.scripts.test_board_repeat_test import _flash_case, brt
+from tests.scripts.test_board_repeat_test import NOT_ON_MACOS, _bench, _clean, _flash_case, _run, brt  # noqa: F401
 
 
 def _row(kind="identify", **change) -> dict:
@@ -114,6 +114,72 @@ def test_repeats_by_a_wrapper_do_not_explain_those_of_tan(codes, jlink, expected
                 "data": {"connection": {"cause": None, "attempts": [_row("ram-load"), _row("read")]},
                          "entries": [{"jlink": jlink}]}}
     assert brt.hidden_retries("ram", envelope, 2) == expected
+
+
+@pytest.mark.parametrize("jlink, expected", [
+    ({"freshReadback": {"haltedRead": {"tries": 1}}}, 1),
+    ({"haltedRead": {"tries": 1}}, 1),  # `--raw --readback`
+    ({"freshReadback": {"haltedRead": {"tries": 0}}}, 0),  # tan was told to end before it
+    ({"freshReadback": {"haltedRead": {}}}, None),
+    ({"freshReadback": {"haltedRead": {"tries": True}}}, None),
+    ({"freshReadback": {"haltedRead": None}}, None),
+])
+def test_a_second_read_of_the_board_counts(jlink, expected):
+    envelope = {"exitCode": 0, "issues": [], "data": {
+        "connection": {"cause": None, "attempts": [HALT, WRITE, BACK, BACK]}, "entries": [{"jlink": jlink}]}}
+    assert brt.hidden_retries("flash", envelope) == expected
+
+
+@NOT_ON_MACOS
+def test_the_summary_shows_a_second_read_of_the_board(tmp_path):
+    again = {"set": {"data/entries/0/jlink/freshReadback/haltedRead": {"tries": 1}}}
+    code, record, text = _run(_bench(tmp_path, flash2=again), "--stage", "flash", "--write-flash")
+    assert code == 1 and [r["retries"] for r in record["runs"] if r["kind"] == "flash"] == [0, 1, 0, 0]
+    assert "| Flashes read back a second time (hidden retries) | 1 |" in text
+    assert "too many hidden retries in the flash runs: 1, at most 0 allowed" in text
+
+
+@pytest.mark.parametrize("found, shown", [
+    ({}, "not known"), ({"tries": 0}, "0")])
+@NOT_ON_MACOS
+def test_the_summary_says_when_second_reads_are_not_known(tmp_path, found, shown):
+    odd = {"set": {"data/entries/0/jlink/freshReadback/haltedRead": found}}
+    _code, _record, text = _run(_bench(tmp_path, flash=odd), "--stage", "flash", "--write-flash")
+    assert f"| Flashes read back a second time (hidden retries) | {shown} |" in text
+
+
+@pytest.mark.parametrize("extra, alone", [
+    ([], True), (["--ram-arg=--sdk-root=x"], False), (["--core", "m55_he"], False)])
+@NOT_ON_MACOS
+def test_confirm_alone_is_no_choice_of_a_board(tmp_path, extra, alone):
+    _code, _record, text = _run(_bench(tmp_path), "--stage", "connections", "--confirm", *extra)
+    said = "The only option passed to tan was `--confirm`, which allows the RAM runs."
+    assert (said in text) == alone
+    assert ("Options were given, so this run does not show" in text) == (not alone)
+    # `_run` gives these three, so the test was not run as a customer types it.
+    assert ("changed with: `--tan`, `--stage`, `--connections`." in text) == alone
+
+
+@pytest.mark.parametrize("native, change, said", [
+    ([True, True], {}, "Nothing named a probe, a serial number, a USB path, a core or a port."),
+    ([True, False], {}, "a wrapper script on PATH may have chosen the probe."),
+    ([True, None], {}, "a wrapper script on PATH may have chosen the probe."),
+    ([], {}, "a wrapper script on PATH may have chosen the probe."),
+    ([True], {"changed_limits": ["`--ram-limit` 9 s"]}, "changed with: `--ram-limit` 9 s."),
+    ([True], {"test_options": ["--tan", "--ram"]}, "changed with: `--tan`, `--ram`."),
+    ([False], {"test_options": ["--tan"]}, "may have chosen the probe."),
+])
+def test_nothing_named_a_probe_only_when_that_is_known(native, change, said):
+    report = brt.Report(planned={}, runs=[{"native": n} for n in native], **change)
+    text = brt._given_text(report, ["`--confirm`"])
+    assert text.startswith("The only option passed to tan was `--confirm`,") and text.endswith(said)
+    assert ("Nothing named a probe" in text) == (native == [True, True])
+
+
+@NOT_ON_MACOS
+def test_a_confirm_for_the_flash_stage_is_not_taken_for_that_of_the_ram_stage(tmp_path):
+    _code, _record, text = _run(_bench(tmp_path), "--stage", "connections", "--flash-arg=--confirm")
+    assert "| `--flash-arg=--confirm` |" in text and "The only option" not in text
 
 
 BANNER = "SEGGER J-Link Commander V9.74 (Compiled x)\n"

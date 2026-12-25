@@ -541,18 +541,6 @@ def test_a_failed_console_read_is_reported_with_the_image_running(tmp_path, monk
     assert "the image is running" in data["entries"][0]["message"]
 
 
-def test_exactly_one_slice_must_be_selected(tmp_path, monkeypatch):
-    extra = (
-        "- {core_id: m55_hp, os: zephyr, output_artefact: zephyr.elf, status: ok,\n"
-        "   flash_method: zephyr_west_flash, flash_args: {jlink_flash_device: PART}}\n"
-    )
-    _setup(tmp_path, monkeypatch, manifest=_manifest(extra_slices=extra))
-    jl = FakeJlink(monkeypatch)
-    rc, data, issues, _l, _s = _run(tmp_path, core=None)
-    assert rc == 1 and jl.scripts == [] and _codes(issues) == ["flash.ram-failed"]
-    assert "--core" in issues[0].message
-
-
 def test_no_trusted_jlink_refuses_a_real_run_but_not_a_dry_run(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch)
     (tmp_path / "tools" / "JLinkExe").unlink()

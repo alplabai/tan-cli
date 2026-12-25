@@ -63,7 +63,6 @@ from __future__ import annotations
 
 import codecs
 import contextlib
-import dataclasses
 import errno
 import functools
 import os
@@ -106,9 +105,10 @@ from tan.commands import flash_stopped, jlink_notes
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
 from tan.commands.flash_sessions import Sessions
+from tan.core import one_slice
 from tan.core.block_busy import HostFs, unused_device_refusal
 from tan.core.mram_link import CODE_NOT_MRAM_LINKED
-from tan.core.link_refusal import RAM_RUN_ONLY_METHOD, ram_run_only_project_refusal
+from tan.core.link_refusal import RAM_RUN_ONLY_METHOD, ram_advice, ram_run_only_project_refusal
 from tan.core.shapes import is_file as _is_file
 from tan.commands.sdk_cmd import NO_SDK_NEXT_STEPS
 from tan.core.sdk_discovery import (
@@ -3011,9 +3011,9 @@ def _flash_entry_body(
             # itcm`) is linked at 0x0; signing and writing it to MRAM slot0
             # would produce a broken image. Refuse, name the right command.
             msg = (
-                f"flash: {kind} '{entry_id}' is linked for the M55-HE ITCM "
+                f"flash: {kind} '{entry_id}' is linked for the ITCM of its core "
                 "(board.yaml `diagnostics.link: itcm`) and cannot be written to MRAM -- "
-                f"RAM-run it with `tan flash --ram --core {entry_id}`, or remove "
+                f"{ram_advice([entry_id])}, or remove "
                 "`diagnostics.link` and rebuild for a flash."
             )
         else:
@@ -4502,8 +4502,8 @@ def _run(
     # refused as a WHOLE plain `tan flash` run, before any write -- see
     # `ram_run_only_project_refusal`. A `--ram` run passes through this point
     # too (its branch is further down), so `ram` must be forwarded: without it
-    # the rule refused the very `tan flash --ram --core <id>` its own message
-    # recommends. `--raw` writes only the files it names, never the image (tan-cli#1719).
+    # the rule refused the very `tan flash --ram` its own message recommends.
+    # `--raw` writes only the files it names, never the image (tan-cli#1719).
     ram_only_message = ram_run_only_project_refusal(
         [(s.core_id, s.flash_method) for s in manifest.slices], core, helper,
         ram=ram or bool(raw),
@@ -4516,7 +4516,13 @@ def _run(
             [ram_only_message],
             sdk,
         )
+    picked = one_slice.pick(manifest, core, helper) if ram and not raw else one_slice.Picked(core)
+    if picked.refusal is not None:
+        return _error(build_root, "flash.ram-failed", picked.refusal, sdk)
+    core = picked.core
     plan = plan_flash_targets(manifest, core, helper)
+    if raw or ram:
+        plan = one_slice.narrow(plan)
     # tan-cli#1509: several signable alif_mram_jlink slices share ONE ATOC, else the
     # last write delists the others. Not for --raw/--ram, which never sign.
     from tan.commands.flash_boot_question import known_ids
@@ -4634,26 +4640,12 @@ def _run(
     )
     if ram and raw:
         return _error(build_root, "flash.raw-invalid", "--raw writes MRAM; it cannot be combined with --ram.", sdk)
-    if raw:
-        # tan-cli#1446: a raw sector write targets exactly ONE slice (its J-Link part profile).
-        slices = [t for t in plan.targets if t.kind == "slice"]
-        if helper is not None or len(slices) != 1:
-            return _error(
-                build_root, "flash.raw-invalid",
-                "tan flash --raw writes through exactly one slice's J-Link part profile: pick it "
-                f"with --core <id> (and no --helper); {len(slices)} slice(s) matched.", sdk,
-            )
-        plan = dataclasses.replace(plan, targets=tuple(slices))
-    if ram:
-        # tan-cli#1313: Flow C RAM-runs exactly ONE slice; helpers are never RAM-run.
-        slices = [t for t in plan.targets if t.kind == "slice"]
-        if helper is not None or len(slices) != 1:
-            return _error(
-                build_root, "flash.ram-failed",
-                "tan flash --ram RAM-runs exactly one slice: pick it with --core <id> "
-                f"(and no --helper); {len(slices)} slice(s) matched.", sdk,
-            )
-        plan = dataclasses.replace(plan, targets=tuple(slices))
+    if raw and (refusal := one_slice.raw_refusal(plan, helper)) is not None:
+        return _error(build_root, "flash.raw-invalid", refusal, sdk)
+    if ram and (refusal := one_slice.unsupported(plan, core, helper)) is not None:
+        return _error(build_root, "flash.ram-core-unsupported", refusal, sdk)
+    if ram and (refusal := one_slice.ram_refusal(manifest, plan, core, helper)) is not None:
+        return _error(build_root, "flash.ram-failed", refusal, sdk)
     # tan-cli#1445 review: refused BEFORE anything is flashed, so a multi-entry run cannot
     # flash a Flow D slice and only then reject a helper MCU or a west_flash slice.
     others = [
@@ -4707,7 +4699,9 @@ def _run(
     # ATOC section -> the entry of this run that wrote it (tan-cli#1267).
     written_by: dict[str, str] = {}
     co_rows: dict[int, list[dict[str, Any]]] = {}
-    run_data: dict[str, Any] = {}
+    run_data: dict[str, Any] = {"ramSlice": picked.data} if picked.data else {}
+    if picked.line is not None:  # now, before J-Link starts, and with `--format json` too
+        flash_stopped.say(picked.line)
     for target in targets:
         if ctx.stopped_by or ctx.ctrl_c_in:
             from tan.commands.flash_write_guard import not_started
@@ -5262,10 +5256,10 @@ def flash(
         "segments and the image is refused unless it is linked for ITCM/SRAM "
         "(flash.ram-image-not-ram-linked); PC is set from the vector table's reset "
         "handler. Uses the same probe-selection guard, DPIDR preflight, trusted J-Link "
-        "binary and --dry-run as a Flow D write. Needs exactly one slice (--core), which "
-        "must be the M55 HE core, and --confirm (or ALP_FLASH_FORCE=1 / flash_args.confirm): "
-        "it replaces the running image. Nothing is reset, so peripherals keep the state the "
-        "previous firmware left (tan reset first for a clean start). Detaching the debugger clears "
+        "binary and --dry-run as a Flow D write. Takes the slice of the M55 HE core, the only one "
+        "that tan can RAM-run, and says so. Needs --confirm (or ALP_FLASH_FORCE=1 / "
+        "flash_args.confirm): it replaces the running image. Nothing is reset, so peripherals keep "
+        "the state the previous firmware left (tan reset first for a clean start). Detaching the debugger clears "
         "DEMCR.TRCENA, which stops the DWT cycle counter (CYCCNT) and ITM trace in the "
         "running image: firmware using them must set TRCENA again after start "
         "(flash.ram-debugger-detach-clears-trcena, an info issue on every --ram envelope).",

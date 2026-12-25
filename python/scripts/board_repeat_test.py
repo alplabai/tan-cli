@@ -42,8 +42,8 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPOSITORY / "python")
 from board_repeat_judge import (  # noqa: E402
     FAILED, OK, WRAPPER_STARTS, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections,
     ended_properly, file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_is_native,
-    jlink_left_running, judge, parse_envelope, read_image, read_ram_image, session_transcripts,
-    transcript_paths, without_serials, wrapper_repeats)
+    jlink_left_running, judge, parse_envelope, read_image, read_ram_image, second_reads,
+    session_transcripts, transcript_paths, without_serials, wrapper_repeats)
 from tan.core.jlink_session import Kind, command_limit_s, time_limit_s  # noqa: E402
 from tan.core.ram_run import apertures_for  # noqa: E402
 from tan.core.size import resolve_variant, sram_banks  # noqa: E402
@@ -80,6 +80,7 @@ WAIT = ("Do not stop tan or J-Link, and do not unplug or reset the board. Look a
 FLASH_GRACE_S = 3600.0
 #: A connections or RAM stage ends after this many failures.
 MAX_FAILURES = 10
+CONFIRM = "--confirm"
 #: The most hidden retries allowed, in the whole test and in single stages.
 MAX_RETRIES = 3
 MAX_STAGE_RETRIES = {"ram": 1, "flash": 0}
@@ -411,6 +412,7 @@ class Report:
     som: str | None = None
     options: list[str] = field(default_factory=list)
     other_arguments: int = 0
+    test_options: list[str] = field(default_factory=list)  # those that change the test, not tan's
     changed_limits: list[str] = field(default_factory=list)
     environment: list[str] = field(default_factory=list)
     will_write: list[dict[str, Any]] = field(default_factory=list)
@@ -543,9 +545,9 @@ def _warnings_text(report: Report) -> str:
     return ", ".join(f"{name} ({n} runs)" for name, n in sorted(counts.items())) or "none"
 
 
-def _retries_text(runs: list[dict[str, Any]]) -> str:
-    blind = sum(1 for r in runs if r["retries"] is None)
-    known = sum(r["retries"] or 0 for r in runs)
+def _retries_text(runs: list[dict[str, Any]], key: str = "retries") -> str:
+    blind = sum(1 for r in runs if r[key] is None)
+    known = sum(r[key] or 0 for r in runs)
     if not runs:
         return "-"
     if blind == len(runs):
@@ -553,8 +555,26 @@ def _retries_text(runs: list[dict[str, Any]]) -> str:
     return str(known) if not blind else f"at least {known} (not known in {blind} runs)"
 
 
+def _given_text(report: Report, given: list[str]) -> str:
+    """What the options mean for the result. `--confirm` picks no board: it only allows the RAM runs."""
+    if given != [f"`{CONFIRM}`"]:
+        return "Options were given, so this run does not show that one board works with none."
+    said = f"The only option passed to tan was `{CONFIRM}`, which allows the RAM runs."
+    own = [*(f"`{o}`" for o in report.test_options), *report.changed_limits]
+    native = bool(report.runs) and all(r.get("native") is True for r in report.runs)
+    if native and not own:
+        return f"{said} Nothing named a probe, a serial number, a USB path, a core or a port."
+    if own:
+        said += f" The test itself was changed with: {', '.join(own)}."
+    if not native:
+        said += (" It is not known in every run that tan started J-Link itself: a wrapper script on PATH "
+                 "may have chosen the probe.")
+    return said
+
+
 def summary(report: Report) -> str:
     code, reasons = verdict(report)
+    flashes = [r for r in report.counted() if r["kind"] == "flash"]
     partial = "PARTIAL, not a release test"
     title = {EXIT_PASS: "PASS", EXIT_FAIL: "FAIL", EXIT_INCOMPLETE: "INCOMPLETE",
              EXIT_PARTIAL: partial}[code]
@@ -577,6 +597,7 @@ def summary(report: Report) -> str:
         f"| Extra options and settings | {', '.join(given) or 'none'} |",
         f"| Changed limits | {', '.join(report.changed_limits) or 'none'} |",
         f"| Warnings from tan | {_warnings_text(report)} |",
+        f"| Flashes read back a second time (hidden retries) | {_retries_text(flashes, 'secondReads')} |",
         "", "| Stage | Runs | Failures | Hidden retries | Median | Slowest |",
         "|---|---|---|---|---|---|",
     ]
@@ -598,7 +619,7 @@ def summary(report: Report) -> str:
     if reasons:
         lines += ["", "Why it is not a pass:", "", *(f"- {r}" for r in reasons)]
     if given:
-        lines += ["", "Options were given, so this run does not show that one board works with none."]
+        lines += ["", _given_text(report, given)]
     bad = [r for r in report.runs if r["result"] != OK]
     if bad:
         lines += ["", "| Run | Result | Issue codes |", "|---|---|---|"]
@@ -653,12 +674,13 @@ class Test:
         """The names of the options given, never their values: those can identify a bench."""
         args = self.args
         given = [f"--{flag.replace('_', '-')}" for flag in ("core", "probe_usb_path", "probe_serial")
-                 if getattr(args, flag) is not None] + ["--confirm"] * args.confirm
+                 if getattr(args, flag) is not None] + [CONFIRM] * args.confirm
         for kind in STAGES:
             for part in getattr(args, f"{kind}_arg"):
                 name, _, value = part.partition("=")
                 shown = _match(r"--[a-z][a-z\-]{1,40}", name)
-                given += [name] if shown else []
+                # `--confirm` alone means the one for the RAM stage.
+                given += [f"--{kind}-arg={name}" if name == CONFIRM else name] if shown else []
                 self.report.other_arguments += bool(value) if shown else 1
             limit = getattr(args, f"{kind}_limit")
             if limit != LIMITS[kind]:
@@ -666,6 +688,11 @@ class Test:
                 self.report.changed_limits.append(f"`--{kind}-limit` {limit:g} s" + (
                     f" (shorter than tan's own limit, {own:g} s)" if limit <= own else ""))
         self.report.options = list(dict.fromkeys(given))
+        planned = self.report.planned
+        self.report.test_options = [
+            *["--tan"] * (args.tan != "tan"),
+            *["--stage"] * any(a.split("=")[0] == "--stage" for a in args.given),
+            *(f"--{stage}" for stage, runs in planned.items() if runs != RELEASE_RUNS[stage])]
 
     # -- what board_boot_list_test.py decides in another way --
 
@@ -808,8 +835,8 @@ class Test:
             "issueCodes": issue_codes(envelope), "errorCodes": issue_codes(envelope, "error"),
             "warningCodes": issue_codes(envelope, "warning"),
             "retries": None if by_wrapper is None else self.retries(kind, envelope, by_wrapper),
-            "wrapperRepeats": by_wrapper, "board": board,
-            "held": {f"0x{a:08X}": h for a, h in held.items()},
+            "native": native, "wrapperRepeats": by_wrapper, "secondReads": second_reads(envelope),
+            "board": board, "held": {f"0x{a:08X}": h for a, h in held.items()},
             "transcripts": copies, "jlink": sorted(versions), "firmware": sorted(firmware),
             "output": str(out),
         }

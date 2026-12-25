@@ -16,9 +16,12 @@ from tan.commands.flash_sessions import Sessions, judge
 from tan.core import jlink_session as js
 from tests.commands import jlink_double
 from tests.commands import test_flash_raw as raw
+from tests.commands.test_flash_halted_read import _crash_loop
 from tests.commands.test_flash_probe_selection import A, C
 from tests.commands.test_flash_read_session import CRASHED, _crash
-from tests.commands.test_flash_sector_guard import JLink, _codes, _flash, _issue, _jlink, _message
+from tests.commands.test_flash_sector_guard import (
+    APP_AT, JLink, _change_before, _codes, _flash, _issue, _jlink, _message,
+)
 from tests.commands.test_flash_write_guard import ARMED, DP, NO_START, _sessions, _timed_out
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -95,6 +98,23 @@ def test_a_repeat_is_counted_as_a_hidden_retry(tmp_path, monkeypatch):
     first, second = [r for r in _rows(out) if r[0] == "read-back"]
     assert out[0] == 0 and first[1] == 1 and first[2].startswith("crashed")
     assert second == ("read-back", 2, "ok")
+    assert repeat_judge.hidden_retries("flash", {"data": out[1]}) == 1
+
+
+@pytest.mark.parametrize("failed_halts", [0, 1, 2])
+def test_a_second_read_back_is_a_hidden_retry(tmp_path, monkeypatch, failed_halts):
+    """The first read ended well but showed other data. Each failed halt is one more."""
+    _crash_loop(monkeypatch, failed_halts, wrong_at=APP_AT)
+    out = _flash(tmp_path, monkeypatch, **_seen())
+    assert out[0] == 0 and "haltedRead" in _jlink(out)["freshReadback"]
+    assert repeat_judge.hidden_retries("flash", {"data": out[1], "issues": []}) == 1 + failed_halts
+    assert repeat_judge.second_reads({"data": out[1]}) == 1
+
+
+def test_a_second_round_after_changed_old_data_is_a_hidden_retry(tmp_path, monkeypatch):
+    JLink(monkeypatch, before=_change_before(1))
+    out = _flash(tmp_path, monkeypatch, **_seen())
+    assert out[0] == 0 and "oldDataRetry" in _jlink(out)
     assert repeat_judge.hidden_retries("flash", {"data": out[1]}) == 1
 
 
