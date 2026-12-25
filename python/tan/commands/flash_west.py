@@ -29,6 +29,7 @@ from tan.core import flow_d_messages as messages
 from tan.core import jlink_lease_messages as lease_messages
 from tan.core import west_jlink_messages as words
 from tan.core.atoc_guard import parse_domain_build_dirs, parse_flash_runner
+from tan.core.boot_list_read import ENSEMBLE
 from tan.core.flash_plan import PIPE, FlashPlan, fa_str, zephyr_west_build_dir
 from tan.core.jlink_probe import ProbeEnumerationError, ProbeSelection, probe_set
 from tan.core.tool_lookup import resolve_program_positions
@@ -66,6 +67,8 @@ def refusal(ctx: Any, method: str, flash_args: Any, artefact: str, report: dict[
     # Without this device tan has no way of its own to write the chip, for example an E4 today.
     refused = bool(flash_raw._flash_device(ctx))
     report["west"] = {"runner": runner, "refused": refused}
+    if (ctx.silicon or "").startswith(ENSEMBLE) and flash_raw._sku_variant(ctx) is None:
+        report["west"]["chipDataUnread"] = True
     return words.REFUSED if refused else None
 
 
@@ -96,6 +99,9 @@ def notes(entry: Any) -> list[Issue]:
     if west["runner"] is None:
         return [Issue("flash.west-jlink-unchecked", "warning",
                       f"{entry.id}: {words.unknown_runner(west['reason'])}")]
+    if west.get("chipDataUnread"):
+        return [Issue("flash.west-jlink-unchecked", "warning",
+                      f"{entry.id}: {words.UNCHECKED}{words.CHIP_UNREAD}")]
     return [Issue("flash.west-jlink-unchecked", "info", f"{entry.id}: {words.UNCHECKED}")]
 
 
@@ -122,6 +128,8 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
         lease.close()
     if outcome.success or not outcome.started or not getattr(outcome, "ended", False) or probes in (0, 1):
         return outcome
+    if words.build_failed(f"{outcome.stdout}\n{outcome.stderr}"):
+        return outcome  # J-Link was never started
     asks = words.cannot_ask(probes, plan.argv[plan.argv.index("--build-dir") + 1])
     said = outcome.stderr if outcome.stderr.strip() else outcome.stdout
     return replace(outcome, stderr=f"{said.rstrip()}\n{asks}")

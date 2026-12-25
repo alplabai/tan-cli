@@ -2,17 +2,29 @@
 """What `tan flash` says about a `west flash` that starts J-Link by itself (tan-cli#1693)."""
 from __future__ import annotations
 
+import re
+
 #: For a chip that tan can flash itself, with all checks.
 REFUSED = (
     "`west flash` would use its `jlink` runner here, which skips the signing and all the checks that tan "
-    "does for this chip, so tan started nothing. This build folder was made for another way to flash: "
-    "build again with `tan build` and a current alp-sdk, then run `tan flash` again. That one signs with "
-    "Alif's SETOOLS, which you must have on this PC (`tan doctor` checks it).")
+    "does for this chip, so tan started nothing. Remove `runner: jlink` if you set it in `flash_args`, "
+    "build again with `tan build` and a current alp-sdk, and run `tan flash` again with Alif's SETOOLS on "
+    "this PC.")
 
 #: For every other board.
 UNCHECKED = (
     "west starts J-Link by itself here, so tan's checks of the probe, the board and the written data do "
     "not apply.")
+#: Added to it for an Alif Ensemble chip.
+CHIP_UNREAD = (
+    " tan could not read the data of this chip in the SDK metadata, so it cannot tell whether it could write "
+    "the chip itself, with all checks.")
+#: What Zephyr's `rebuild` and Ninja print when the build before the write failed.
+_BUILD_FAILED = re.compile(r"\bre-build in .* failed|^ninja: build stopped", re.M)
+
+
+def build_failed(output: str) -> bool:
+    return _BUILD_FAILED.search(output) is not None
 
 
 def unknown_runner(reason: str) -> str:

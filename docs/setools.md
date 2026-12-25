@@ -791,8 +791,8 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
 
 | Runner | Board | What tan does |
 |---|---|---|
-| `jlink` | the SDK names a `jlink_flash_device` for its chip | Refuses before anything starts, also with `--dry-run`: this runner skips the signing and all checks of tan's own way. The build folder is an old one: build again with `tan build` and a current alp-sdk, then run `tan flash` again. That needs Alif's SETOOLS. |
-| `jlink` | any other, also an Alif Ensemble chip without that device (E4 today, or your own SoM data) | Runs `west flash`, with the info `flash.west-jlink-unchecked`: tan's checks of the probe, the board and the written data do not apply. |
+| `jlink` | the SDK names a `jlink_flash_device` for its chip | Refuses before anything starts, also with `--dry-run`: this runner skips the signing and all checks of tan's own way. Remove `runner: jlink` if you set it in `flash_args`, build again with `tan build` and a current alp-sdk, then run `tan flash` again. That needs Alif's SETOOLS. |
+| `jlink` | any other, also an Alif Ensemble chip without that device (E4 today, or your own SoM data) | Runs `west flash`, with the info `flash.west-jlink-unchecked`: tan's checks of the probe, the board and the written data do not apply. It is a warning when tan cannot read the SDK's data of an Ensemble chip. |
 | tan cannot read it | any | Runs `west flash`, with the same code as a warning that has the reason. tan does not keep the probe for it, so start no other tan command with this probe until `west` has ended. |
 | `alif_flash`, `rzv2n_mtd_flash`, any other | any | No change. |
 
@@ -812,9 +812,11 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
 - Its output has no moving progress bar.
 - **Windows:** when `west` ends with an error while a J-Link runs on the PC, tan cannot tell whether it is the one
   of `west`. It then says that the write may still run, and the next command asks you.
+- **A J-Link wrapper of your own** (`--commander`) that opens its own session (`setsid`) and has another name than
+  J-Link: when `west` or tan is killed, tan cannot see that it still runs. Look yourself before the next command.
 - Its session has a folder in `~/.local/state/tan/jlink-reads/` (Windows: `%LOCALAPPDATA%\tan\jlink-reads\`).
-  `data.entries[].west` in the JSON output has `runner`, `refused`, and `session` with `folder`, `pid`, `end` and
-  `survivesParent`.
+  `data.entries[].west` in the JSON output has `runner`, `refused`, `chipDataUnread` (only with that warning), and
+  `session` with `folder`, `pid`, `end` and `survivesParent`.
 
 ### Interrupted runs and Windows
 

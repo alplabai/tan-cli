@@ -8,6 +8,7 @@ import json
 import os
 import signal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -62,8 +63,22 @@ def test_the_jlink_runner_is_refused_where_tan_has_its_own_way(tmp_path, monkeyp
     assert _codes(issues) == ["flash.entry-failed"], issues
     assert words.REFUSED in issues[0].message and any(words.REFUSED in line for line in text)
     assert "build again" in words.REFUSED and "SETOOLS" in words.REFUSED
+    assert "Remove `runner: jlink` if you set it" in words.REFUSED
     (entry,) = data["entries"]
     assert entry["status"] == "failed" and entry["west"] == {"runner": "jlink", "refused": True}
+
+
+def test_an_ensemble_chip_whose_data_tan_cannot_read_gives_a_warning(tmp_path, monkeypatch, on):
+    _project(tmp_path, flash_runner="jlink")
+    on(ENSEMBLE)
+    monkeypatch.setattr(flash_raw, "_sku_variant", lambda _ctx: None)
+    spawned = []
+    code, data, issues, _text, _sdk = _flash(tmp_path, monkeypatch, spawned=spawned)
+    assert code == 0 and len(spawned) == 1
+    assert [(i.code, i.severity) for i in issues] == [(UNCHECKED, "warning")]
+    assert "tan could not read the data of this chip" in issues[0].message
+    west = data["entries"][0]["west"]
+    assert west["refused"] is False and west["chipDataUnread"] is True
 
 
 @pytest.mark.parametrize("silicon", [OTHER, "renesas:rzv2n:n44", "alif:ensemble:e4", ENSEMBLE, None])
@@ -336,6 +351,32 @@ def test_a_failed_west_that_could_not_ask_for_the_probe(west):
 
 def test_the_number_of_probes_is_named():
     assert words.cannot_ask(2, "b").startswith("2 J-Link probes are connected. J-Link may have to ask")
+
+
+@pytest.mark.parametrize("probes, output, asks", [
+    (None, "", True), (2, "", True), (1, "", False), (0, "", False),
+    (2, "ninja: build stopped: subcommand failed.", False),
+    (None, "FATAL ERROR: re-build in /b failed", False)])
+def test_the_probe_question_is_named_only_where_it_can_be_the_cause(monkeypatch, probes, output, asks):
+    failed = flash_west.WestOutcome(success=False, stderr=f"{output}\nend", captured=True)
+    lease = SimpleNamespace(take=lambda _names: None, close=lambda: None)
+    monkeypatch.setattr(flash_west, "_guard", lambda *_a: (None, probes))
+    monkeypatch.setattr(flash_west, "_detached", lambda *_a: failed)
+    monkeypatch.setattr(flash_west.jlink_lease, "Lease", lambda *_a: lease)
+    monkeypatch.setattr(flash_west.jlink_notes, "probe_names", lambda _guard: None)
+    plan = SimpleNamespace(argv=["west", "flash", "--build-dir", "b"])
+    outcome = flash_west.run(plan, None, "id", {"west": {"runner": "jlink"}})
+    assert ("cannot ask here" in outcome.stderr) is asks
+
+
+@sees_all
+@pytest.mark.parametrize("name, counts", [
+    ("PID 7", True), ("PID 7 (JLinkExe)", True), ("PID 7 (sccache)", False)])
+def test_a_program_without_a_readable_name_may_be_jlink(tmp_path, monkeypatch, name, counts):
+    (tmp_path / "process.json").write_text('{"pid": 5}', encoding="ascii")
+    monkeypatch.setattr(jd.os, "getsid", lambda _pid: 7)
+    monkeypatch.setattr(jd.pt, "named", lambda _pids: [name])
+    assert jd._Looks(tmp_path, "run")._works_for_west(7) is counts
 
 
 def test_west_gets_no_advice_that_tan_flash_refuses():

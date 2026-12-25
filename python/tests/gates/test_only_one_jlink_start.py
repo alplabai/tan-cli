@@ -122,6 +122,7 @@ def test_a_helper_in_another_file_is_found():
     "fc._spawn_pipeline([jlink_exe], ['x'], True, 900.0, None, None, jlink_exe, 'x')",
     "flash_captured_spawn.run([jlink_exe, '-x'])",
     "fc._execute(FlashPlan(argv=['JLinkExe', '-x']), True, None, None)",
+    "fc._execute(FlashPlan(argv=[jlink_exe], jlink_script=''), True, None, None)",
     "fc._execute(replace(plan, jlink_script=None), True, None, None)",
     "fc._execute(replace(plan, argv=(jlink_exe,)), True, None, None)",
 ])

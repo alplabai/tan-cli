@@ -370,11 +370,15 @@ class _Looks:
 
     def _works_for_west(self, pid: int) -> bool:
         """`False` for a helper that a rebuild of `west` left, for example the server of sccache or of git
-        fsmonitor: it opens its own session (`setsid`), and what `west` waits for does not."""
+        fsmonitor: it opens its own session (`setsid`), and what `west` waits for does not. A program whose
+        name cannot be read may be J-Link. One limit stays, when `west` or tan is killed: a wrapper of the
+        user (`--commander`) that opens its own session under another name counts as a helper."""
         first = _read(self.folder / "process.json").get("pid")
         try:
-            return first is None or os.getsid(pid) == first or any(
-                f"({name})" in text for text in pt.named([pid]) for name in jlink_running.NAMES)
+            if first is None or os.getsid(pid) == first:
+                return True
+            (text,) = pt.named([pid])
+            return "(" not in text or any(f"({name})" in text for name in jlink_running.NAMES)
         except ProcessLookupError:
             return False  # gone
         except OSError:

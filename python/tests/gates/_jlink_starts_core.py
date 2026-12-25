@@ -329,7 +329,7 @@ class _Search:
     def _plan(name: str, node: ast.Call, named: Mapping[str | None, ast.AST]) -> list[ast.AST | None]:
         """A plan without a J-Link script is a start of its program."""
         script = named.get(_SCRIPT)
-        without = isinstance(script, ast.Constant) and script.value is None
+        without = isinstance(script, ast.Constant) and not script.value  # `None` or `""`
         if script is not None and not without:
             return []
         if name == "replace" and without:
