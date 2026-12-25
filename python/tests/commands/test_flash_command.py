@@ -93,8 +93,6 @@ def run_flash(work: Path, *argv, env=None, manifest=OK_SLICE, write_manifest=Tru
         "USERPROFILE": str(work),
         "PYTHONPATH": os.pathsep.join(
             [
-                # tan-cli#1312: hides the host's real J-Links from the child.
-                str(Path(__file__).parent / "_no_usb"),
                 str(PACKAGE_ROOT),
                 *([inherited] if inherited else []),
             ]
@@ -1786,7 +1784,7 @@ def test_flow_d_advisory_names_flow_d_not_swd_probe(tmp_path, monkeypatch):
     Fails against a fix that widens the gate but leaves the message literal:
     the message would read `m55_hp: swd_probe wrote ...` for an
     `alif_mram_jlink` entry."""
-    _exit_code, _data, issues, _lines, _sdk = _flow_d_run(tmp_path, monkeypatch)
+    _exit_code, _data, issues, _lines, _sdk = _flow_d_run(tmp_path, monkeypatch, silicon=_UNMEASURED)
 
     message = [i for i in issues if i.code == "flash.dpidr-preflight-unarmed"][0].message
     assert "alif_mram_jlink wrote" in message, message
@@ -1801,15 +1799,12 @@ def test_flow_d_advisory_names_flow_d_not_swd_probe(tmp_path, monkeypatch):
 def test_flow_d_write_with_expect_dpidr_armed_does_not_warn(tmp_path, monkeypatch):
     """The complement, so the advisory is a statement about THIS write rather
     than about the backend: an armed Flow D entry (both paired keys present)
-    flashes clean, with no `flash.dpidr-preflight-unarmed`.
-
-    The ID here is a placeholder. What is under test is whether the guard is
-    armed, never what it compares against."""
+    flashes clean, with no `flash.dpidr-preflight-unarmed`."""
     armed = (
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
         'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, '
         "atoc_unqueryable: true, "
-        'expect_dpidr: "0x00000000", jlink_device: Cortex-M55}'
+        'expect_dpidr: "0x4C013477", jlink_device: Cortex-M55}'
     )
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
         tmp_path, monkeypatch, flash_args=armed
@@ -1872,7 +1867,7 @@ def test_require_dpidr_now_refuses_an_unarmed_flow_d_write(tmp_path, monkeypatch
     same manifest and env returned exit 0 / `status: ok`, because the gate
     read `method == SWD_PROBE_METHOD`)."""
     exit_code, data, issues, lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, require="1"
+        tmp_path, monkeypatch, require="1", silicon=_UNMEASURED
     )
 
     assert exit_code == 1
@@ -1930,6 +1925,7 @@ def test_require_dpidr_refuses_flow_d_before_the_setools_sign(tmp_path, monkeypa
         ),
         require="1",
         spawned=spawned,
+        silicon=_UNMEASURED,
     )
 
     assert exit_code == 1
@@ -1944,7 +1940,7 @@ def test_require_dpidr_lets_an_armed_flow_d_write_through(tmp_path, monkeypatch)
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
         'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, '
         "atoc_unqueryable: true, "
-        'expect_dpidr: "0x00000000", jlink_device: Cortex-M55}'
+        'expect_dpidr: "0x4C013477", jlink_device: Cortex-M55}'
     )
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
         tmp_path, monkeypatch, flash_args=armed, require="1"
@@ -2187,7 +2183,7 @@ def test_an_unconfirmed_flow_d_run_still_previews_and_names_the_replacement(
         'atoc: atoc.bin, atoc_address: "0x8057F5B0"}'
     )
     _exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=unconfirmed
+        tmp_path, monkeypatch, flash_args=unconfirmed, silicon=_UNMEASURED
     )
 
     entry = data["entries"][0]
@@ -2226,7 +2222,8 @@ def test_the_wrong_board_refusal_still_wins_when_neither_gate_is_answered(
     right table to the wrong board is the worse of the two failures, and
     delisting is moot if the probe is on someone else's silicon."""
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, require="1"
+        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, require="1",
+        silicon=_UNMEASURED,
     )
 
     assert exit_code == 1

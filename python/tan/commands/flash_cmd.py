@@ -3363,10 +3363,10 @@ def _flash_entry_body(
             shape = validate_flow_d_shape(flash_args, artefact_path, _is_file)
             extras.extend(_co_slice_shapes(target, ctx))
             validate_flow_d_preflight_args(flash_args)
+            boot_question.check_known_id(ctx, flash_args)
             boot_list = flash_boot_list.BootList(ctx, flash_args, report)  # tan-cli#1696
             resident_entries(flash_args)  # tan-cli#1322: a malformed list refuses now
-            # tan-cli#487, defect 5: one decision for the MRAM write and the SETOOLS auto-sign
-            # below. tan-cli#1712: it is yes without `--confirm`, except in two cases.
+            # tan-cli#487, #1712: one decision for the MRAM write and the SETOOLS auto-sign below.
             confirm = flow_d_confirm.writes(flash_args, ctx.force_confirm)
             # tan-cli#512: the read-only DPIDR preflight must run BEFORE the
             # SETOOLS auto-sign, not after -- `_resolve_flow_d_atoc_via_
@@ -4624,7 +4624,10 @@ def _run(
     plan = plan_flash_targets(manifest, core, helper)
     # tan-cli#1509: several signable alif_mram_jlink slices share ONE ATOC, else the
     # last write delists the others. Not for --raw/--ram, which never sign.
-    targets = plan.targets if (raw or ram) else merge_flow_d_targets(plan.targets)
+    from tan.commands.flash_boot_question import known_ids
+
+    targets = plan.targets if (raw or ram) else merge_flow_d_targets(
+        known_ids(plan.targets, manifest, sdk_root_abs))
     left_out = () if (raw or ram) else left_out_flow_d(manifest, targets)
 
     # tan-cli#289/#59/#61: resolved ONCE for the whole run, keyed on the SAME
@@ -5173,24 +5176,21 @@ def _run(
         text_lines.append(message)
         issues.append(Issue("flash.nothing-flashed", "error", message))
 
-    # tan-cli#719: the confirm gate's own silent-success hole. Every OTHER
-    # "nothing was written" shape above already bumps `failed`; a run whose
-    # slices all came back `planned` because the gate was not armed did not,
-    # so `tan flash && echo flashed` printed `flashed` over an untouched
-    # device. `--dry-run` is excluded: that IS an explicit preview request and
-    # keeps exiting 0. `flash.confirm-required` is already appended per entry
-    # above; this is the run-level verdict those warnings could not reach,
-    # because a caller checking `$?` or `ok` never sees `issues[]`.
-    #
-    # NOT keyed on `flashed_anything`: that flag is also set for a `planned`
-    # entry. Keyed on the absence of any `ok` entry instead. Since Flow D writes
-    # without `--confirm` (tan-cli#1712), a plain run can write one entry and only
-    # plan another. That run fails too, without this issue, and names the rest.
-    unconfirmed = [e for e in entries if e.get("status") == "planned"]
-    wrote_something = any(e.get("status") == "ok" for e in entries)
+    # tan-cli#719: a run with an entry that was only `planned` fails, so `tan flash &&
+    # echo flashed` says nothing false. `--dry-run` asked for a preview and exits 0.
+    # `flash.nothing-flashed` only when no entry is `ok` and none failed: a failed write can
+    # have reached the board. Since Flow D writes without `--confirm` (tan-cli#1712), a
+    # plain run can write one entry and only plan another.
+    states = {e.get("status") for e in entries}
+    unconfirmed = [] if dry_run else [e for e in entries if e.get("status") == "planned"]
     real_failures = failed
-    if unconfirmed and not wrote_something and not dry_run:
-        failed += len(unconfirmed)
+    failed += len(unconfirmed)
+    if unconfirmed and states & {"ok", "failed"}:
+        message = flow_d_confirm.not_all_written([e["id"] for e in unconfirmed], "failed" in states)
+        issues[:] = [replace(i, message=f"{i.message} In this run {message}")
+                     if i.code == "flash.confirm-required" else i for i in issues]
+        text_lines.append(f"flash: {message}")
+    elif unconfirmed:
         message = (
             f"flash: {len(unconfirmed)} target(s) were planned but not written -- "
             f"the confirm gate is not armed; nothing reached the device. "
@@ -5199,11 +5199,9 @@ def _run(
         text_lines.append(message)
         issues.append(Issue("flash.nothing-flashed", "error", message))
 
-    if unconfirmed and wrote_something and not dry_run:
-        failed += len(unconfirmed)
-        text_lines.append(flow_d_confirm.not_all_written([e["id"] for e in unconfirmed]))
-    elif failed and not real_failures:  # tan-cli#1712: a run that only planned did not fail
-        text_lines.append("flash: nothing was written, because the run was not confirmed.")
+    if failed and not real_failures:  # tan-cli#1712: a run that only planned did not fail
+        if "ok" not in states:
+            text_lines.append("flash: nothing was written, because the run was not confirmed.")
     else:
         text_lines.append(f"flash: {real_failures} failure(s).")
 
@@ -5314,8 +5312,8 @@ def flash(
         "--ram. Without it (and without ALP_FLASH_FORCE=1 or flash_args.confirm: true, which "
         "--raw does not accept) those only preview "
         "and the run exits non-zero (tan-cli#719). Flow D MRAM (alif_mram_jlink) writes "
-        "without it (tan-cli#1712), except when the project has flash_args.confirm: false or no "
-        "flash_args.expect_dpidr to check the chip with. It does NOT acknowledge that other "
+        "without it (tan-cli#1712), except when the project has flash_args.confirm: false, or tan has "
+        "no chip ID to check (no flash_args.expect_dpidr, and no Ensemble E8). It does NOT acknowledge that other "
         "programs may no longer start: see --atoc-unqueryable. zephyr_west_flash and "
         "baremetal_cmake_flash have no confirm gate and write the attached device "
         "regardless of this flag. Use --dry-run for a preview that works on every "

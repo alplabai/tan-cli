@@ -292,10 +292,10 @@ def check_co_slice_args(lead_id: str, lead_args: Any, co_id: str, co_args: Any) 
 
     for key in _LEAD_ONLY_KEYS:
         if _get(lead_args, key) != _get(co_args, key):
+            lead, co = (repr(a[key]) if _fa_has_key(a, key) else "not set" for a in (lead_args, co_args))
             raise FlashPlanError(
                 f"{FLOW_D_METHOD}: slices '{lead_id}' and '{co_id}' are written in ONE "
-                f"ATOC, but flash_args.{key} differs between them "
-                f"({_get(lead_args, key)!r} vs {_get(co_args, key)!r}); only '{lead_id}''s "
+                f"ATOC, but flash_args.{key} differs between them ({lead} vs {co}); only '{lead_id}''s "
                 f"would be honoured. Set flash_args.{key} identically on both."
             )
 

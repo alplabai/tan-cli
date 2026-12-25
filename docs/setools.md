@@ -149,11 +149,18 @@ verbatim.
 
 Two cases still only preview and exit 1 with `flash.confirm-required`, until you add one of those three:
 
-- **The project has `flash_args.confirm: false`** (or the key with an empty value). tan never writes
-  this key by itself. Slices that go into one ATOC must agree on it.
-- **The project has no `flash_args.expect_dpidr`.** Then tan has no chip ID to compare the board with.
-  alp-sdk gives it for the Ensemble E8. It is the ID of the chip type, so tan cannot tell two boards
-  with the same chip apart.
+- **`build/system-manifest.yaml` has `flash_args.confirm: false`** (or the key with an empty value).
+  Slices that go into one ATOC must agree on it. `--confirm` and `ALP_FLASH_FORCE=1` still write: the
+  command line is the later word. **This key does not protect a board for long: every `tan build` and
+  `tan run --flash` writes the file new, without it, and then tan writes the board.** Use
+  `tan flash --dry-run` for a preview.
+- **tan has no chip ID to compare the board with**: the project has no `flash_args.expect_dpidr`, and
+  the chip is not an Ensemble E8. `tan probe identify` shows the ID of a connected board.
+
+On an Ensemble E8 tan always checks the chip ID before it writes, also with `--confirm`. When the
+project has no `expect_dpidr`, tan uses the known ID `0x4C013477`. A project with another ID is refused
+before J-Link starts. The ID stops a write to a board that shows another one. It does not prove which
+chip or board is connected: other chips can have the same ID, and two boards with an E8 have it.
 
 `--raw`, `--ram`, `yocto_wic`, `xspi_flashwriter` and `linux_mtd` still need `--confirm`. When a run
 writes the Flow D slices and only previews another one, it exits 1, and its last line names what tan
@@ -933,8 +940,9 @@ probes ship with a **cloned serial number shared across more than one
 physical unit**, in which case `jlink_serial` alone cannot tell two probes
 apart, even when set: a wrong-board write is now possible even with a serial
 pinned. `flash_args.expect_dpidr` (paired with `flash_args.jlink_device`) is
-the real per-silicon discriminator for this case — `tan` reads it back on
-connect, before ever writing MRAM, and refuses when it doesn't match. Set
+the check for this case — `tan` reads it back on
+connect, before ever writing MRAM, and refuses when it doesn't match. It cannot
+tell two boards with the same ID apart. Set
 both when your bench has more than one probe, or when a shared/cloned serial
 is a possibility; do not rely on `jlink_serial` alone to disambiguate.
 `--probe-serial` chooses the probe for one run. On Linux, `--probe-usb-path` chooses it by its USB
@@ -961,8 +969,8 @@ than one board and silently disarm the wrong-board guard (tan-cli#795).
 
 ### The unarmed-guard advisory, and which methods it covers
 
-`flash_args.expect_dpidr` is **optional**. A write with none set needs `--confirm` and proceeds
-unguarded. Since tan-cli#609 the `flash.dpidr-preflight-unarmed` warning covers
+`flash_args.expect_dpidr` is **optional**. On an Ensemble E8 tan then uses the known ID. On another
+chip a write with none set needs `--confirm` and proceeds unguarded. Since tan-cli#609 the `flash.dpidr-preflight-unarmed` warning covers
 **every method `tan` itself composes a J-Link Commander session for** — today
 Flow D (`alif_mram_jlink`) alone. The coverage is a table
 (`DPIDR_GUARD_COVERAGE`) pinned to the backend registry by a gate, so a new

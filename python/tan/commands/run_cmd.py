@@ -422,8 +422,8 @@ def run(
         help="With --flash, needed to write with the methods yocto_wic, xspi_flashwriter and "
         "linux_mtd. Without it (and without ALP_FLASH_FORCE=1) such a slice comes back `planned`, "
         "is not written, and the run exits non-zero (tan-cli#809). An Alif Flow D slice "
-        "(alif_mram_jlink) does not need it (tan-cli#1712), except when the project has no "
-        "flash_args.expect_dpidr to check the chip with. It does not acknowledge that other "
+        "(alif_mram_jlink) does not need it (tan-cli#1712), except when tan has no chip "
+        "ID to check (no flash_args.expect_dpidr, and no Ensemble E8). It does not acknowledge that other "
         "programs may no longer start: without a yes such a slice comes back `failed`, see "
         "--atoc-unqueryable. Ignored without --flash.",
     ),

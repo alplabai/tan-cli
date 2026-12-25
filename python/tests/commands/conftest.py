@@ -4,7 +4,7 @@ before a Flow D entry. A bench host carries several, which would refuse every
 pre-existing in-process Flow D test for a reason it is not about -- so by
 default no probe is visible. Tests of the selection inject their own
 enumerator (or patch `flash_cmd.enumerate_jlinks` again); subprocess runs get
-the same default from `tests/commands/_no_usb/sitecustomize.py`.
+the same default from `tests/child_guard.py`.
 
 The same shape for the yocto_wic in-use guard: the real write path asks the
 host whether the target is mounted, which differs per CI image (no /sys on
