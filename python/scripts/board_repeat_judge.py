@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 #: The J-Link sessions a run needs, as `kind` in `data.connection.attempts`, in this order.
 NEEDED_SESSIONS = {"connections": ("identify",), "ram": ("ram-load", "read"),
-                   "flash": ("mram-write", "read")}
+                   "flash": ("mram-write", "read"), "dump": ("read",), "reset": ("reset",)}
 #: How the name of a session begins that only looks which probe is there.
 PROBE_CHECK = "probe check before "
 #: What a wrapper around JLinkExe prints once per call: how often it started J-Link in it.
@@ -126,7 +126,12 @@ def jlink_left_running(envelope: Any) -> bool:
 
 
 def entries_of(envelope: Any) -> list[dict[str, Any]] | None:
-    return _rows(_dict(_dict(envelope).get("data")).get("entries"))
+    """Without the row of a second core that tan wrote together with the first one: such a row only
+    repeats the status of the first one, which has all the facts."""
+    rows = _rows(_dict(_dict(envelope).get("data")).get("entries"))
+    return rows and [
+        r for r in rows if "plan" in r or "jlink" in r or r.get("status") != "ok"
+        or "written in the combined ATOC led by" not in str(r.get("message"))]
 
 
 def chip_id(value: Any) -> str | None:
@@ -138,8 +143,9 @@ def chip_id(value: Any) -> str | None:
 def board_ids(kind: str, envelope: Any) -> dict[str, str | None]:
     """Which chip and probe answered: `{chip, serial, usbPath}`, `None` where tan does not say."""
     data = _dict(_dict(envelope).get("data"))
-    if kind == "connections":
-        rows = [(_dict(data.get("identity")).get("dpidr"), _dict(data.get("probe")))]
+    if kind in ("connections", "dump", "reset"):  # `tan reset` reads no chip ID
+        seen = _dict(data.get("identity" if kind == "connections" else "attached"))
+        rows = [(seen.get("dpidr"), _dict(data.get("probe")))]
     else:
         rows = [(_dict(e.get("jlink")).get("dpidr"), _dict(e.get("probe")))
                 for e in entries_of(envelope) or [] if e.get("status") != "skipped"]
@@ -437,8 +443,10 @@ def _judge_ram(envelope: Any, image: RamImage, other: str) -> str | None:
 
 
 def judge(kind: str, returncode: int, envelope: Any, image: Image | RamImage | None = None,
-          previous: dict[int, str] | None = None, other: str = "") -> tuple[str, str, dict[int, str]]:
-    """`(result, reason, what the flash now holds)` for a run that ended by itself."""
+          previous: dict[int, str] | None = None, other: str = "",
+          resets: tuple[str, ...] = ("pin-reset", "booted")) -> tuple[str, str, dict[int, str]]:
+    """`(result, reason, what the flash now holds)` for a run that ended by itself. `resets`: what
+    tan may say about the reset after a flash."""
     if envelope is None:
         return FAILED, "tan printed no JSON result", {}
     if envelope.get("command") != ("probe" if kind == "connections" else "flash"):
@@ -465,11 +473,11 @@ def judge(kind: str, returncode: int, envelope: Any, image: Image | RamImage | N
         return (OK, "", {}) if problem is None else (FAILED, problem, {})
     if kind != "flash" or not isinstance(image, Image):
         return FAILED, "the image is not known", {}
-    return _judge_flash(entries_of(envelope) or [], image, previous or {})
+    return _judge_flash(entries_of(envelope) or [], image, previous or {}, resets)
 
 
-def _judge_flash(entries: list[dict[str, Any]], image: Image,
-                 previous: dict[int, str]) -> tuple[str, str, dict[int, str]]:
+def _judge_flash(entries: list[dict[str, Any]], image: Image, previous: dict[int, str],
+                 resets: tuple[str, ...]) -> tuple[str, str, dict[int, str]]:
     """Exactly the planned parts were written, read back in a new J-Link session, match the image
     (compared here, not only by tan) and differ from what the flash before left there."""
     writes = _writes(entries)
@@ -499,7 +507,7 @@ def _judge_flash(entries: list[dict[str, Any]], image: Image,
         if (readback.get("ok") is not True or fresh.get("state") != "verified"
                 or jlink.get("verification") != "readback-verified"):
             return FAILED, "the flash was not confirmed by a read-back in a new session", held
-        if jlink.get("reset") not in ("pin-reset", "booted"):
+        if jlink.get("reset") not in resets:
             return FAILED, FAIL_CODES["flash.jlink-reset-unconfirmed"], held
     if set(held) != set(image.sizes):
         return FAILED, "the flash was not read back completely", held
