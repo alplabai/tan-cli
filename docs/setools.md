@@ -232,7 +232,8 @@ exit
 - **Checked twice:** before the write session, tan runs a short session with the same device:
   `connect`, `h`, `mem32 0xE000EDF0, 0x1`, one `savebin` for each partly covered sector, the `mem32`
   again, one `savebin` for each other sector of the boot list (see "The boot list in memory" below),
-  the `mem32` again, `exit`. Every value must prove the halt; for the last one see that section. It
+  the `mem32` again, `mem32 0xE001E014, 0x1` (see "Which core was halted" below), `exit`. Every DHCSR
+  value must prove the halt; for the last one see that section. It
   runs after the wrong-board check (`expect_dpidr`), which only reads the chip ID, so a wrong board
   is never halted. Without the proof tan starts no write session. Neither does it when J-Link
   failed, or when it is not proven that J-Link has ended (see "Has J-Link ended?" below). The
@@ -276,10 +277,22 @@ exit
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
   `ended`, `dpidr` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`,
   J-Link's last lines, `chipChanged: true` when the chip ID was the reason, and `jlinkTooOld: true` when
-  J-Link's version was.
+  J-Link's version was. Its `coreProof` is explained in "Which core was halted".
   `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure `reason`, and
   `resetSkipped`, which counts J-Link's lines
   `Skipping reset & halt of MCU before download.` A missing line is `not proven`, not a failure.
+- **Which core was halted** (tan-cli#1756): the two M55 cores answer J-Link with the same CPUID, but
+  their DTCMs have different sizes. So tan reads DTCMCR (`0xE001E014`) behind the halt and compares the
+  size field (bits 6:3) with the `sram_banks_kb` of the SKU in the SDK metadata. Measured on an
+  E1M-AEN803, 10 of 10 reads each: `0x00000049` (256 KB) for the M55-HE, `0x00000059` (1024 KB) for the
+  M55-HP. The register is in the core itself, so the read does not use the system bus. `coreProof` has:
+  - `state`: `proven`, `other-core` (it is the size of the other core), or `not-proven` (the register
+    could not be read, the size is that of no core, or tan does not know the sizes).
+  - `core` and `expectedCore`: `m55_he`, `m55_hp` or `null`. `dtcmcr` is the word, `dtcmKb` its size.
+
+  `--ram` and `tan probe regs` refuse only `other-core`; `not-proven` changes nothing. Before an MRAM
+  write (Flow D and `--raw`) tan only reports the result, and `expectedCore` is the core in the name of
+  the J-Link flash device (`..._HE`, `..._HP`), not the core of the slice.
 - **A halt that fails now and then:** a core in lockup can restart while J-Link tries to halt it.
   Measured on an E1M-AEN803: 1 of 4 flashes stopped at the halt check. This check writes nothing, so
   when only the halt failed and J-Link has ended, tan runs it again, up to 3 times in total
@@ -1715,8 +1728,8 @@ A program for the M55-HP in the list never stops a run.
 ### The core is halted before the load session (tan-cli#1743)
 
 A program that crashes and restarts all the time makes single halts fail, and the next one can
-work. So the last session before the load sends `connect`, `halt`, `mem32 0xE000EDF0, 0x1` (DHCSR)
-and `exec SetRestartOnClose = 0`. It writes no memory.
+work. So the last session before the load sends `connect`, `halt`, `mem32 0xE000EDF0, 0x1` (DHCSR),
+`exec SetRestartOnClose = 0` and `mem32 0xE001E014, 0x1` (DTCMCR). It writes no memory.
 
 * The halt is proven when DHCSR has `C_DEBUGEN`, `C_HALT` and `S_HALT`. Then the core stays halted
   when the session ends, and the load session starts with a halted core.
@@ -1738,7 +1751,11 @@ and `exec SetRestartOnClose = 0`. It writes no memory.
 * When Ctrl-C, SIGTERM, SIGHUP or SIGQUIT ends tan after the halt, also between two sessions, tan
   says this on standard error. After SIGKILL, or on Windows after a forced end, it can say
   nothing: run `tan reset`.
-* `ram.haltCheck` has `halted`, the last `dhcsr` and `tries`.
+* **When the halted core has the DTCM size of the M55-HP,** nothing is loaded, also with `--assume-he`,
+  and tan lets that core run again (`flash.ram-core-mismatch`, tan-cli#1756). When the size cannot be
+  read or fits no core, the run goes on as if tan had not looked.
+* `ram.haltCheck` has `halted`, the last `dhcsr`, `tries` and `coreProof` (see "Which core was halted"
+  above).
 
 The load session halts the core and reads DHCSR once more before its first write. When that halt
 fails, J-Link V10.16 stops and writes nothing. V9.74 goes on, and a J-Link script cannot stop it:
@@ -2192,14 +2209,18 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
 2. **Halt, read, resume.** `connect`, `halt` (J-Link prints the register dump for it, so no
    `regs` is sent), DHCSR, then `mem32` of ICSR + VTOR
    (`0xE000ED04`), CCR (`0xE000ED14`), SHCSR + CFSR + HFSR + DFSR + MMFAR + BFAR
-   (`0xE000ED24`) and CPACR (`0xE000ED88`). Only when both DHCSR samples showed the core
-   running does the script end with `go` and one more DHCSR read; a core that was already
-   halted is left halted (`probe.left-halted`, info). This session's banner is checked
-   again (SW-DP ID, CPUID, AP); a refusal returns no registers.
+   (`0xE000ED24`), CPACR (`0xE000ED88`) and DTCMCR (`0xE001E014`). Only when both
+   DHCSR samples showed the core running does the script end with `go` and one more DHCSR read; a
+   core that was already halted is left halted (`probe.left-halted`, info). This session's banner is checked
+   again (SW-DP ID, CPUID, AP); a refusal returns no registers. The size of the DTCM is compared too
+   (tan-cli#1756): with the size of the other core, tan returns no registers
+   (`probe.core-mismatch`), and the core runs again. The sizes come from the SDK metadata of the
+   manifest's SKU, and without a manifest from the values that were measured on an E8. A size that
+   cannot be read or fits no core changes nothing.
 
-`data.attached` is `{state: {dpidr, ap, itcmVerdict}, regs: {dpidr, ap}}`: the banner of
+`data.attached` is `{state: {dpidr, ap, itcmVerdict}, regs: {dpidr, ap, coreProof}}`: the banner of
 each attaching session (`ap` is `attached_core`'s shape, as `read.attached`; `itcmVerdict` is
-`not-checked`). The report:
+`not-checked`; `coreProof` as in "Which core was halted" above). The report:
 
 * `regs.core`: every hex `NAME = value` of the `halt` dump except the FP registers, named
   as J-Link prints them, upper-cased (`SP(R13)` / `R14(LR)` become `SP` / `LR`): PC, LR,

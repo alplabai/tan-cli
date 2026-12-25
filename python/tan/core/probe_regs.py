@@ -11,12 +11,13 @@ The command runs three J-Link Commander sessions; the two that attach are built 
    `ram_run.M55_CPUID` and a Core-found AP on the claimed core (`ram_run.core_check`), and
    unless it shows no connect-under-reset fallback and no S_RESET_ST in DHCSR (`reset_seen`).
 2. `halt_script`: `connect`, `halt` (J-Link prints the register dump for it), `mem32`
-   reads of DHCSR and the SCB, then -- only when session 1 found the core running -- `go`
-   and one more DHCSR read, so a core that was already halted is left halted ("as found").
+   reads of DHCSR, the SCB and DTCMCR, then -- only when session 1 found the core running --
+   `go` and one more DHCSR read, so a core that was already halted is left halted ("as found").
+   No register is returned when DTCMCR has the size of the other core (`core_proof`).
 
 The verbs are held to `ALLOWED_VERBS` (the tests scan every script): beyond the read
 set there is `halt` and `go`, never a write, reset, erase or load. Every `mem32`
-address is a System Control Space register, and `scripts_touch_window` lets the tests prove
+address is a register of the core itself, and `scripts_touch_window` lets the tests prove
 that nothing enters 0x50000000-0x5FFFFFFF: a live read there can leave the debug port stuck
 (tan-cli#1749).
 
@@ -30,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-from tan.core import dhcsr, faultdecode, jlink_output
+from tan.core import core_proof, dhcsr, faultdecode, jlink_output
 from tan.core.jlink_output import parse_dump
 from tan.core.probe_plan import window_refusal
 
@@ -79,9 +80,11 @@ def state_script(pre: Sequence[str]) -> str:
 
 def halt_script(pre: Sequence[str], resume: bool) -> str:
     """Session 2: `halt` (J-Link prints the register dump for it, so no `regs`), DHCSR,
-    the SCB words, then `go` + DHCSR when `resume`."""
+    the SCB words, the size of the DTCM (tan-cli#1756), then `go` + DHCSR when `resume`. There is no
+    `-ExitOnError`, so `go` is sent also when one of these reads fails."""
     lines = [*pre, "halt", _mem32(DHCSR, 1)]
     lines += [_mem32(addr, len(names)) for addr, names in SCB_READS]
+    lines.append(core_proof.READ_LINE)
     if resume:
         lines += ["go", _mem32(DHCSR, 1)]
     return "\n".join([*lines, "exit"]) + "\n"
@@ -239,10 +242,8 @@ def hp_pin_refusal(claim: str | None, pin_source: str | None) -> str | None:
     report CPUID 0x411FD220, so the core's identity rests on the access-port pin alone; a pin
     taken from the core name with no manifest is not enough to halt the HP on.
 
-    TODO(tan-cli#1756): `--core m55_he` without a manifest has no other proof either since tan
-    reads no ITCM, and is still allowed. DTCMCR (0xE001E014), read from the halted core, can be
-    one: it holds the DTCM size, and the board gave 0x00000049 for the HE and 0x00000059 for
-    the HP."""
+    The size of the DTCM proves the core too (`core_proof`, tan-cli#1756), but only after the halt.
+    That is enough for `--core m55_he` without a manifest: a halt of the HP by mistake is short."""
     if claim != "m55_hp" or pin_source != "core-name":
         return None
     return ("`tan probe regs --core m55_hp` needs a system manifest whose part resolves to an "
