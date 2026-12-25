@@ -54,6 +54,8 @@ _COMPLETED = re.compile(r"Script processing completed", re.I)
 #: Commander's first two lines: `SEGGER J-Link Commander V9.50 (Compiled ...)` and
 #: `DLL version V9.50, compiled ...`.
 _VERSION = re.compile(r"(?:J-Link Commander|DLL version)\s+V(\d+)\.(\d+)([a-z]?)", re.I)
+#: Also one whose version tan cannot read.
+_DLL_LINE = re.compile(r"\bDLL version\b.*", re.I)
 _FIRMWARE = re.compile(r"^Firmware:\s*(\S.*?)\s*$", re.M)
 _SERIAL = re.compile(r"^S/N:\s*(\d+)\s*$", re.M)
 _OPENED = re.compile(r"^Connecting to J-Link\b.*O\.K\.", re.M)
@@ -327,6 +329,13 @@ def printed_version(text: str) -> tuple[int, int, str] | None:
     command and `tan doctor` read it here; `jlink_version` only sorts install folders."""
     found = _VERSION.search(text)
     return (int(found[1]), int(found[2]), found[3].lower()) if found else None
+
+
+def loader_version(text: str) -> tuple[int, int, str] | None:
+    """The version for `cannot_write`. The flash loaders are in the DLL, which can be another version
+    than Commander, so its line counts. Commander's counts only when J-Link prints none for the DLL."""
+    dll = _DLL_LINE.search(text)
+    return printed_version(dll[0] if dll else text)
 
 
 def _firmware_block_line(text: str, pattern: re.Pattern[str]) -> str | None:

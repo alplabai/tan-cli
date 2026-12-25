@@ -292,10 +292,12 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
     (tan-cli#1712). A `--raw` write covers whole sectors, so its record has no old data."""
     from tan.commands import flash_sector_guard as sector_guard
 
-    def refused(refusal: str, code: str | None) -> tuple[int, Any, list[str]]:
+    def refused(
+        refusal: str, code: str | None, probe_code: str | None = None,
+    ) -> tuple[int, Any, list[str]]:
         tripped = raw.guard is not None and raw.guard.tripped == refusal
-        return raw.fail(refusal, None if tripped else code,
-                        probe_refusal=raw.guard.tripped_code if tripped else None)
+        return raw.fail(refusal, None if tripped or probe_code else code,
+                        probe_refusal=raw.guard.tripped_code if tripped else probe_code)
 
     with contextlib.ExitStack() as stack:
         try:
@@ -311,7 +313,8 @@ def _locked_write(raw: _Raw, sized: list[RawSpec]) -> tuple[int, Any, list[str]]
             if refusal is not None:
                 check = raw.report["jlink"].get("haltCheck", {})
                 other = check.get("chipChanged") and check["dpidr"]  # the code of the ID check
-                return refused(refusal, None if other else CODE_FAILED)
+                return refused(
+                    refusal, None if other else CODE_FAILED, write_guard.probe_code(check))
             copies = _own_copies(
                 sized, [w["sha256"] for w in raw.report["raw"]["writes"]], sectors.scratch())
             raw = replace(raw, plan=replace(

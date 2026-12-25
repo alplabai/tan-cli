@@ -308,7 +308,8 @@ class SectorGuard:
                 refusal = messages.second_read_failed(
                     check["reason"], str(write_guard.kept_in(self._block())),
                     jlink_may_run(self.ctx))
-            raise Refused(UNREAD if check.get("unreadSectors") else None, refusal)
+            raise Refused(UNREAD if check.get("unreadSectors") else None, refusal,
+                          write_guard.probe_code(check))
         if known is not None and "failedAgain" in check:
             for base, path in files:  # the write session compares the chip with these files
                 Path(path).write_bytes(known[base])

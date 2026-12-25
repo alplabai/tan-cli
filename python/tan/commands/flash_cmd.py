@@ -3575,7 +3575,7 @@ def _flash_entry_body(
             return 1, entry(
                 method, "failed", 1, msg, issue_code=err.code,
                 atoc_unacknowledged=err.code == boot_question.UNACKNOWLEDGED,
-                probe_refusal=probe_guard.tripped_code if tripped else None), lines
+                probe_refusal=probe_guard.tripped_code if tripped else err.probe_code), lines
         exec_plan, outcome, inline = attempt.plan, attempt.outcome, attempt.inline
     else:
         outcome = flash_west.run(plan, ctx, entry_id, report)

@@ -272,7 +272,8 @@ exit
   that J-Link read, or `null` when no chip answered) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
   `ended`, `dpidr` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`,
-  J-Link's last lines, and `chipChanged: true` when the chip ID was the reason.
+  J-Link's last lines, `chipChanged: true` when the chip ID was the reason, and `jlinkTooOld: true` when
+  J-Link's version was.
   `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure `reason`, and
   `resetSkipped`, which counts J-Link's lines
   `Skipping reset & halt of MCU before download.` A missing line is `not proven`, not a failure.
@@ -2363,7 +2364,8 @@ that the probe's firmware is protected. The command goes on and its exit code st
   `wrong-chip`, `not-identified` (writes only), `jlink-crashed`, `timed-out`,
   `jlink-hung` (ended early, without a sign of the target), `firmware-block-failed`,
   `jlink-not-started`, `jlink-not-stopped` or `jlink-missing`. When tan does not know the reason it is `null`,
-  for example for a probe on USB that J-Link does not list.
+  for example for a probe on USB that J-Link does not list. It is also `null` when J-Link is too old to write
+  the chip: no session failed, and the message names the version (see "J-Link versions" below).
   `probe-busy` means that another program, such as OpenOCD, holds the USB interface of the probe. Two
   J-Link programs of the same user share a probe, and J-Link prints nothing about it, so tan cannot
   notice that. A wrapper that fails before it starts J-Link gives no cause either: the message says
@@ -2387,8 +2389,11 @@ before that happens.
 
 tan refuses one thing: an ordinary `tan flash` or `--raw` to an Alif E4, E6 or E8 with a J-Link older than
 V8.84. SEGGER's release notes name V8.84 as the first with internal flash programming for these chips.
-tan reads the version from its first list of the probes, before any write, and stops with
-`flash.probe-verify-failed`. A newer version, or one that tan cannot read, is never refused. For the other
+tan reads the version from its first list of the probes and from its first halt check, both before any
+write, and stops with `flash.probe-verify-failed`. The halt check matters when tan sees no J-Link on this PC
+and you select none, as with a wrapper to another PC: then there is no list. The flash loaders are in
+J-Link's DLL, so its version counts (`DLL version`), and Commander's only when J-Link prints none for the
+DLL. A newer version, or one that tan cannot read, is never refused. For the other
 Ensemble chips the release notes name no first version, so tan refuses none there. Install V9.46 or newer:
 it is the oldest version that worked on an Alif E8 at Alp Lab. Whether a version between V8.84 and V9.46 can
 write the MRAM was not measured, so `tan doctor` only warns about it. `--ram`, `tan probe` and `tan reset` write no

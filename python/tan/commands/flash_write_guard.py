@@ -35,7 +35,10 @@ from tan.core.flow_d_report import NOT_VERIFIED, SECTOR_BYTES, hex_addr, transcr
 from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, savebin_line
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import SessionEnd, refused_start, session_end
-from tan.core.jlink_output import read, same_id, seen_chip
+from tan.core.jlink_output import (
+    cannot_write, loader_version, read, same_id, seen_chip, version_text,
+)
+from tan.core.jlink_probe import CODE_VERIFY_FAILED
 
 
 def _end(outcome: Any) -> SessionEnd:
@@ -183,8 +186,8 @@ def check_halt(
         if guard is not None and guard.tripped:
             return guard.tripped
         log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
-        if _another_chip(outcome, ctx, block):  # no more session on that board
-            break
+        if _another_chip(outcome, ctx, block) or _old_loader(outcome, block, _device(plan)):
+            break  # no more session on that board, or with that J-Link
         if extra and _only_extra_failed(outcome, ctx, sectors, before_extra, needed):
             ctx.sessions.failed()
             for _address, path in extra:  # read without a proven halt
@@ -203,15 +206,42 @@ def check_halt(
         block["haltCheck"]["failedAgain"] = tried
         return None
     return _halt_result(
-        outcome, ctx, entry_id, words, block, sectors, needed, tried, _device(plan))
+        outcome, ctx, entry_id, words, block, sectors, needed, tried, _device(plan),
+        jlink_exe or plan.argv[0])
+
+
+def _old_loader(outcome: Any, block: dict[str, Any], device: str | None) -> str | None:
+    """The version of a J-Link that cannot write this chip. Only in the first halt check of an entry:
+    a later one can follow a write. The list of the probes finds it earlier, but tan reads none when
+    it sees no J-Link on this PC and none is selected (a wrapper to another PC, tan-cli#1759)."""
+    end = _end(outcome)
+    if "haltCheck" in block or not end.ended or not end.started or read_session.crashed(outcome):
+        return None
+    version = loader_version(f"{outcome.stdout}\n{outcome.stderr}")
+    return version_text(version) if version and cannot_write(version, device) else None
+
+
+def probe_code(check: dict[str, Any]) -> str | None:
+    """The code of a refusal by `check_halt` (`check`: its `haltCheck`) that the list of the probes
+    gives too."""
+    return CODE_VERIFY_FAILED if check.get("jlinkTooOld") else None
 
 
 def _halt_result(
     outcome: Any, ctx: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
-    sectors: Sequence[tuple[int, str]], needed: int, tried: dict[str, Any], device: str | None = None,
+    sectors: Sequence[tuple[int, str]], needed: int, tried: dict[str, Any],
+    device: str | None = None, program: str = "",
 ) -> str | None:
     """What the last session of `check_halt` proves. `device`: `jlink_flash_device`."""
-    text = f"{outcome.stdout}\n{outcome.stderr}"
+    text, old = f"{outcome.stdout}\n{outcome.stderr}", _old_loader(outcome, block, device)
+    if old and not _another_chip(outcome, ctx, block):
+        ctx.sessions.cause = None  # the version explains whatever else failed
+        block["haltCheck"] = {
+            **halt_proof(text, needed)[0], "ended": True, "dpidr": _chip(outcome, ctx, block)[1],
+            **tried, "jlinkTooOld": True, "reason": f"J-Link {old} cannot write this chip",
+            "transcriptTail": transcript_tail(text)}
+        block["haltBeforeWrite"] = {**halt_proof(text, needed)[0], "written": "nothing"}
+        return stops.too_old(old, program)
     if _chip_changed(outcome, ctx, block):
         ctx.sessions.failed(js.Cause.WRONG_CHIP if _another_chip(outcome, ctx, block) else None)
     halt, why = halt_proof(text, needed)
