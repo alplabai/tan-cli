@@ -97,6 +97,15 @@ def had_ctrl_c() -> bool:
     return signal.SIGINT in _heard
 
 
+def end_if_told() -> None:
+    """Before another write of the same entry: a signal that tan got while it waited for the read before
+    it ends tan now, as when no J-Link runs."""
+    if had_ctrl_c():
+        raise KeyboardInterrupt
+    for number in _heard:
+        _end(number, None)
+
+
 def cannot_tell() -> None:
     """A write starts whose state this module does not follow."""
     global _write

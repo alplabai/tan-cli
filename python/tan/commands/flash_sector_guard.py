@@ -256,6 +256,7 @@ class SectorGuard:
         self.found = [build_sector_image(region, data, old) for region, data in images]
         if first is not None:
             self._check_second_read(first, before, old)
+            flash_stopped.end_if_told()
         if self.boot_list.look(
                 self, plan, [(r.name, r.address, data) for r, data in images], old, folder,
                 second=first is not None) and old_files:

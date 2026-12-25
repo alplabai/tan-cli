@@ -612,7 +612,9 @@ hold an incomplete program. So the first Ctrl-C, SIGTERM and SIGHUP wait for J-L
 ends only tan. When J-Link does not end within the time limit (15 minutes), tan stops waiting and does not stop
 J-Link. The next tan command then says that a J-Link still reads the board, and starts none beside it. The
 script and the output of such a session are in `~/.local/state/tan/jlink-reads/` (Windows:
-`%LOCALAPPDATA%\tan\jlink-reads\`). tan deletes them when that J-Link has ended.
+`%LOCALAPPDATA%\tan\jlink-reads\`). tan deletes them when that J-Link has ended. When the read shows that
+nothing was written, because old data had changed, tan would normally write once more. After a signal it ends
+instead.
 
 **Every other session that only reads** ends with tan: at Ctrl-C, SIGTERM, SIGHUP and at its time limit,
 tan stops J-Link and every program that J-Link or its wrapper started on this PC, because a J-Link that is
@@ -620,10 +622,10 @@ left behind would block the probe. tan says so. Do not let a wrapper start somet
 needs, for example a shared ssh connection.
 
 **A signal before the write session, or after it when the write is good,** ends tan at once. tan then says
-what it knows: that it wrote nothing, that the write was good but not all checks were done, or that the board may hold an
-incomplete program, with the folder of the old data. The program on the board may stand still after
-that, so run the same command again. After such a SIGTERM or SIGHUP there is no JSON output, only the
-text on stderr; Ctrl-C gives both.
+what it knows: that it wrote nothing, that the write was good but not all checks were done, or that the
+board may hold an incomplete program, with the folder of the old data. The program on the board may
+stand still after that, so run the same command again. After such a SIGTERM or SIGHUP there is no JSON
+output, only the text on stderr; Ctrl-C gives both.
 
 **After a J-Link that was stopped or crashed**, the probe can restart: it leaves USB about 3 s later, for
 1 to 2 s. This also happens to sessions that only read, for example at Ctrl-C, and with `tan probe`,

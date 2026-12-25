@@ -23,6 +23,8 @@ from tan.core.flow_d_messages import State, Write
 from tests.commands import jlink_double
 from tests.commands import test_flash_atoc_guard as atoc_guard
 from tests.commands import test_flash_raw as raw
+from tests.commands.test_flash_boot_list import NOW_2, THEN_2, _board, _run
+from tests.commands.test_flash_boot_list_rounds import _log_once
 from tests.commands.test_flash_sector_guard import JLink, _flash, _records
 from tests.commands.test_flash_write_guard import _two_slices
 
@@ -212,6 +214,39 @@ def test_after_sigterm_a_raw_write_is_not_read_back(tmp_path, monkeypatch):
     jlink_double.put(monkeypatch, spawn)
     assert raw._run(tmp_path, raw._specs(paths), readback=True)[0] == 1
     assert "loadbin" in scripts[-1]
+
+
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM"])
+def test_a_signal_during_the_second_read_starts_no_second_write(tmp_path, monkeypatch, capsys, name):
+    """Other data changed before the write, so J-Link wrote nothing. tan never stops the read that shows
+    it, but the signal still counts when that read is good (tan-cli#1693)."""
+    if not hasattr(signal, name) or (os.name == "nt" and name != "SIGINT"):
+        pytest.skip("no such signal here")
+    number, log = getattr(signal, name), _log_once()
+
+    def before(n, script, board):
+        log(n, script, board)
+        if fake.kinds[-3:] == ["read", "write", "read"]:
+            signal.raise_signal(number)
+
+    class Ended(BaseException):
+        pass
+
+    def kill(_pid, sent):
+        assert sent == number
+        raise Ended
+
+    monkeypatch.setattr(flash_stopped.os, "kill", kill)
+    old = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    fake = JLink(monkeypatch, board=_board(*NOW_2), before=before)
+    with pytest.raises(KeyboardInterrupt if name == "SIGINT" else Ended):
+        try:
+            flash_stopped.run(lambda: _run(tmp_path, monkeypatch, THEN_2))
+        finally:
+            signal.signal(signal.SIGTERM, old)
+    assert fake.kinds == ["read", "write", "read"]
+    assert NOTHING in capsys.readouterr().err
+    assert [r.state for r in _records()] == ["done"]
 
 
 # ── before and after the write ──────────────────────────────────────────────
