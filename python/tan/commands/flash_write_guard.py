@@ -201,7 +201,7 @@ def check_halt(
         read_session.again(
             block, read_session.HALT, read_session.NO_HALT, log.get("transcriptPath"))
     tried = {"tries": tries, **log}
-    if was_good and _first_counts(outcome, ctx, block, needed):
+    if was_good and _first_counts(outcome, ctx, block, needed, _device(plan)):
         ctx.sessions.failed()
         block["haltCheck"]["failedAgain"] = tried
         return None
@@ -211,11 +211,12 @@ def check_halt(
 
 
 def _old_loader(outcome: Any, block: dict[str, Any], device: str | None) -> str | None:
-    """The version of a J-Link that cannot write this chip. Only in the first halt check of an entry:
-    a later one can follow a write. The list of the probes finds it earlier, but tan reads none when
-    it sees no J-Link on this PC and none is selected (a wrapper to another PC, tan-cli#1759)."""
+    """The version of a J-Link that cannot write this chip. In every halt check of an entry until its
+    write session has started (`jlink.session`), and never after that. The list of the probes finds it
+    earlier, but tan reads none when it sees no J-Link on this PC and none is selected (a wrapper to
+    another PC, tan-cli#1759)."""
     end = _end(outcome)
-    if "haltCheck" in block or not end.ended or not end.started or read_session.crashed(outcome):
+    if "session" in block or not end.ended or not end.started or read_session.crashed(outcome):
         return None
     version = loader_version(f"{outcome.stdout}\n{outcome.stderr}")
     return version_text(version) if version and cannot_write(version, device) else None
@@ -350,12 +351,15 @@ def _only_the_halt_failed(outcome: Any, ctx: Any, block: dict[str, Any], needed:
         and halt_failed(text) and halt_proof(text, needed)[1] is not None)
 
 
-def _first_counts(outcome: Any, ctx: Any, block: dict[str, Any], needed: int) -> bool:
-    """After a good halt check, only the halt failed in this one. Only with a J-Link that is known to
-    stop at a failed halt: with any other, nothing but this check stops the write."""
-    return not _chip_changed(outcome, ctx, block) and _only_the_halt_failed(
-        outcome, ctx, block, needed) and stops_at_failed_halt(
-        f"{outcome.stdout}\n{outcome.stderr}")
+def _first_counts(
+    outcome: Any, ctx: Any, block: dict[str, Any], needed: int, device: str | None,
+) -> bool:
+    """After a good halt check, only the halt failed in this one. Only with a J-Link that can write the
+    chip and is known to stop at a failed halt: with any other, nothing but this check stops the write."""
+    return (
+        not _chip_changed(outcome, ctx, block) and not _old_loader(outcome, block, device)
+        and _only_the_halt_failed(outcome, ctx, block, needed)
+        and stops_at_failed_halt(f"{outcome.stdout}\n{outcome.stderr}"))
 
 
 def _halt_refusal(

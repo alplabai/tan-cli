@@ -7,12 +7,17 @@ from dataclasses import replace
 
 import pytest
 
-from tan.commands import flash_jlink
+from tan.commands import flash_jlink, flash_write_guard
 from tan.commands.doctor_jlink import banner_version
 from tan.core.jlink_output import loader_version, printed_version
 from tests.commands import jlink_double
 from tests.commands import test_flash_raw as raw
-from tests.commands.test_flash_sector_guard import ARGS, _codes, _flash, _jlink, _message
+from tests.commands.flow_d_transcripts import STOPPED_AT_HALT
+from tests.commands.test_flash_boot_list import CRC, NOW_2, THEN_2, ZERO, _board, _change, _kinds
+from tests.commands.test_flash_boot_list import _run as _boot_list_run
+from tests.commands.test_flash_sector_guard import (
+    ARGS, JLink, _change_before, _codes, _flash, _jlink, _kind, _message, _records,
+)
 from tests.commands.test_flash_sessions import _lists, _seen
 from tests.commands.test_next_steps import E8, TOO_OLD, _banner, posix
 
@@ -63,19 +68,60 @@ def test_without_a_list_every_other_version_goes_on(tmp_path, monkeypatch, banne
     assert "jlinkTooOld" not in _jlink(out)["haltCheck"]
 
 
-def test_a_failed_halt_of_an_old_j_link_is_not_repeated(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version,kinds", [("V8.82", ["read"]), ("V10.16", ["read"] * 3)])
+def test_a_failed_halt_of_an_old_j_link_is_not_repeated(tmp_path, monkeypatch, version, kinds):
     fake = _lists(monkeypatch, [])
     inner = jlink_double.now()
 
     def start(argv, script, *a, **k):
         out = inner(argv, script, *a, **k)
-        return replace(out, stdout=f"{_banner('V8.82')}\nCannot connect to target.\n"
-                       "Script processing completed.\n", success=False, returncode=1)
+        return replace(out, stdout=f"{_banner(version)}\n{STOPPED_AT_HALT}", success=False, returncode=1)
 
     monkeypatch.setattr(flash_jlink, "start", start)
     out = _flash(tmp_path, monkeypatch, flash_args=ARGS.replace("PART_PROFILE", E8), **NO_PROBE)
-    assert fake.kinds == ["read"] and "is too old to write the MRAM" in _message(out)
-    assert out[1]["connection"]["cause"] is None
+    assert fake.kinds == kinds  # with any other version, that failure is worth another try
+    if version == "V8.82":
+        assert "is too old to write the MRAM" in _message(out)
+        assert out[1]["connection"]["cause"] is None
+
+
+@pytest.mark.parametrize("halts", [True, False])
+def test_a_version_that_only_a_later_halt_check_shows_counts_too(tmp_path, monkeypatch, halts):
+    """The boot list needs a session of its own here, and a halt check follows it before the write. When
+    only the halt fails there, the first check would count, but not for a J-Link that cannot write."""
+    fake = JLink(monkeypatch, board=_board(*NOW_2), after=_change(CRC, ZERO, 0))
+    inner, checks = jlink_double.now(), []
+
+    def start(argv, script, *a, **k):
+        out = inner(argv, script, *a, **k)
+        checks.extend([script] if _kind(script) == "read" else [])
+        if _kind(script) != "read" or len(checks) < 3:
+            return out
+        # Commander is new, so a failed halt alone would not stop the flash.
+        old = COMMANDER.format("V10.16") + DLL.format("V8.82")
+        rest = out.stdout.removeprefix("SEGGER J-Link Commander V10.16\n") if halts else STOPPED_AT_HALT
+        return replace(out, stdout=old + rest, success=halts, returncode=int(not halts))
+
+    monkeypatch.setattr(flash_jlink, "start", start)
+    monkeypatch.setattr(flash_write_guard, "_device", lambda _plan: E8)
+    out = _boot_list_run(tmp_path, monkeypatch, THEN_2)
+    assert _kinds(fake) == ["read", "list", "read"] and _records() == []
+    assert out[0] == 1 and "flash.probe-verify-failed" in _codes(out)
+    assert "J-Link V8.82 (" in _message(out) and _jlink(out)["haltCheck"]["jlinkTooOld"] is True
+
+
+def test_the_second_round_never_refuses_for_the_version(tmp_path, monkeypatch):
+    """The first write session found changed data. Its halt check follows a write session."""
+    fake = _lists(monkeypatch, [], before=_change_before(1))
+    written = []
+
+    def where(script):
+        written.extend([script] if "loadbin" in script else [])
+        return bool(written)
+
+    _prints(monkeypatch, _banner("V8.82"), where)
+    out = _flash(tmp_path, monkeypatch, flash_args=ARGS.replace("PART_PROFILE", E8), **NO_PROBE)
+    assert fake.kinds[:4] == ["read", "write"] * 2 and out[0] == 0, _message(out)
 
 
 def test_after_the_write_an_old_version_stops_nothing(tmp_path, monkeypatch):
