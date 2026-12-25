@@ -30,6 +30,7 @@ from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
 from tan.core.flash_backup import StoreError
 from tan.core.flash_plan import FlashPlan
+from tan.core.jlink_crash import crashed
 from tan.core.jlink_ending import ended_cleanly
 
 #: After an end that only J-Link's last line shows, J-Link may still be closing the probe.
@@ -127,7 +128,8 @@ def _finished(result: jd.WriteResult, sectors: Any) -> WriteOutcome:
         if result.end is jd.End.ENDED and not ended_cleanly(
                 result.stdout, result.stderr, result.returncode):
             # Before the record forgets the session: tan can be stopped in between.
-            jlink_notes.left_early(jlink_notes.probe_names(sectors.probe))
+            jlink_notes.left_early(jlink_notes.probe_names(sectors.probe), broken=(
+                result.returncode is not None and crashed(result.returncode)))
         if result.by_output and told is None:
             time.sleep(CLOSING_S)
         # Only now: when tan is stopped before this, the folder still shows that J-Link has ended.

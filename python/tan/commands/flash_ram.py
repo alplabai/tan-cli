@@ -96,6 +96,7 @@ from tan.core.ram_run import (
 )
 from tan.core.ram_shared_memory import SharedMemory, with_cause
 from tan.core.ram_start import CORE_WORDS, read_start
+from tan.core.jlink_ending import refused_start
 from tan.core.jlink_output import read
 from tan.core.ram_load_check import (
     cache_state,
@@ -213,9 +214,9 @@ def _load_failure(res: js.SessionResult, image: Any) -> str:
     output tail (stderr first), then what is known about the target, then the cause and the
     next step when the cause has a name. The wrapper's stderr alone hid the J-Link error,
     which goes to stdout (tan-cli#1610)."""
-    if not res.outputs:  # J-Link did not start
+    out = res.outputs[-1] if res.outputs else None
+    if out is None or refused_start(out.stdout, out.stderr):  # J-Link did not start
         return f"the load session failed: {res.message() or res.problem}"
-    out = res.outputs[-1]
     if out.success:
         tail = [_output_problem(out, image) or res.problem or ""]
     else:

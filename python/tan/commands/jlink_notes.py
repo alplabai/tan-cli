@@ -43,6 +43,7 @@ from tan.core.jlink_binary import ENV_OVERRIDE, is_venv_bin
 from tan.core.jlink_crash import crashed
 from tan.core.jlink_ending import ended_cleanly, session_end
 from tan.core.jlink_probe import canon_serial
+from tan.core.jlink_stop_messages import Cut
 
 _FOLDER = "jlink-notes"
 #: The folders of the read sessions that tan must not stop. Not beside those of the writes: a folder
@@ -87,6 +88,8 @@ class Note:
     session: str = ""
     #: a `west flash`. When it has ended, a program with its marker is a helper of its rebuild
     west: bool = False
+    #: tan stopped this J-Link, or saw that it crashed. `False`: tan does not know how it ended
+    broken: bool = False
 
     @property
     def fresh(self) -> bool:
@@ -111,7 +114,8 @@ class Note:
                 "ended": self.ended, "reads": self.reads, "at": self.at, "since": self.since,
                 "pid": self.pid, "start": self.start, "direct": self.direct,
                 **({"session": self.session} if self.session else {}),
-                **({"west": True} if self.west else {})}
+                **({"west": True} if self.west else {}),
+                **({"broken": True} if self.broken else {})}
 
 
 def probe_names(guard: Any) -> Names:
@@ -191,7 +195,7 @@ def _read(path: Path) -> Note | None:
         return Note(path, str(raw["runId"]), str(raw["serial"]), str(raw["usbPath"]),
                     raw["ended"] is True, raw["reads"] is True, at, float(raw.get("since", at)),
                     int(raw.get("pid", 0)), str(raw.get("start", "")), raw.get("direct") is True,
-                    str(raw.get("session", "")), raw.get("west") is True)
+                    str(raw.get("session", "")), raw.get("west") is True, raw.get("broken") is True)
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         _remove(path)
         return None
@@ -221,11 +225,18 @@ def _of(names: Names) -> list[Note]:
 # ── around one session ──────────────────────────────────────────────────────
 
 
-def left_early(names: Names, ended: bool = True, reads: bool = True, run_id: str = "") -> None:
-    """The J-Link of this probe was stopped or crashed, or tan did not see its clean end. `ended`:
-    it does not run any more."""
-    _write(_new(run_id or uuid.uuid4().hex, names, ended, reads))
+def left_early(
+    names: Names, ended: bool = True, reads: bool = True, run_id: str = "", broken: bool = False,
+) -> None:
+    """The J-Link of this probe was stopped or crashed (`broken`), or tan did not see its clean end.
+    `ended`: it does not run any more."""
+    _write(replace(_new(run_id or uuid.uuid4().hex, names, ended, reads), broken=broken))
     _remove_old()
+
+
+def _broken(outcome: Any) -> bool:
+    """tan knows that this J-Link was stopped or crashed."""
+    return bool(outcome.timed_out or getattr(outcome, "killed", False) or crashed(outcome.returncode))
 
 
 def _remove_old() -> None:
@@ -249,23 +260,26 @@ def noted(
         nonlocal note
         note = _with_program(note, pid, jlink_exe)
 
-    normal = last_line = False
+    normal = last_line = broken = False
     stopped = True  # `False`: tan knows that a part of it runs on
     try:
         outcome = start(marker, started)
         stopped = getattr(outcome, "stopped", True)
-        normal = stopped and _normal(outcome)
+        normal, broken = stopped and _normal(outcome), _broken(outcome)
         last_line = session_end(outcome.stdout, outcome.stderr, 0).ended
         return outcome
     except BaseException as err:
-        stopped = getattr(getattr(err, "jlink_output", None), "stopped", True)
+        if (cut := getattr(err, "jlink_output", None)) is not None:
+            stopped, broken = cut.stopped, _broken(cut)
+            normal = cut.cut is Cut.ENDED and stopped and _normal(cut)  # before the signal
         raise
     finally:
         if normal:
             _remove(note.path)
         else:
             # Behind a script, J-Link can go on where tan cannot stop it, for example on another PC.
-            _write(replace(note, ended=stopped and (note.direct or last_line), at=time.time()))
+            _write(replace(note, ended=stopped and (note.direct or last_line), at=time.time(),
+                           broken=stopped and broken))
 
 
 def _normal(outcome: Any) -> bool:
@@ -290,7 +304,9 @@ def apart_ended(note: Note, outcome: Any) -> None:
     elif _normal(outcome) if note.reads else outcome.success:
         _drop(note)
     else:
-        _write(replace(note, ended=True, at=time.time(), session=""))
+        # The exit status of `west` says nothing about its J-Link.
+        _write(replace(note, ended=True, at=time.time(), session="",
+                       broken=note.reads and _broken(outcome)))
         _remove_folder(note)
 
 
@@ -329,8 +345,11 @@ def _runs(note: Note, jlink_exe: str | None) -> tuple[Runs, list[str]]:
 def _is_jlink(name: str, note: Note) -> bool:
     """`name`: from `pt.named`. J-Link itself, or the program that tan started for it. Any other one
     only has the marker, for example an ssh connection that a wrapper opened and shares."""
-    pid, _, program = name.partition(" (")
-    return pid == f"PID {note.pid}" or program.rstrip(")") in jlink_running.NAMES
+    return name.partition(" (")[0] == f"PID {note.pid}" or _named_jlink(name)
+
+
+def _named_jlink(name: str) -> bool:
+    return name.partition(" (")[2].rstrip(")") in jlink_running.NAMES
 
 
 def still_run(guard: Any, jlink_exe: str | None) -> str | None:
@@ -343,7 +362,7 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
             runs, names = _runs(note, jlink_exe)
             if runs is Runs.YES:
                 # The probe can restart when this one ends, however long ago it started.
-                _write(replace(note, ended=False, at=time.time()))
+                _write(replace(note, ended=False, at=time.time(), broken=False))
                 ours.append(note)
                 programs += names
                 may_end = may_end and all(_is_jlink(name, note) for name in names)
@@ -366,7 +385,8 @@ def still_run(guard: Any, jlink_exe: str | None) -> str | None:
         return messages.some_jlink_runs(math.ceil(max(left, 1.0) / 60)) + lease_messages.if_another(
             way_out(probe_names(guard), [n.run_id for n in some], jlink_exe), all(n.reads for n in some))
     return lease_messages.earlier_runs(
-        programs, all(n.reads for n in ours), may_end, next(map(_log, filter(_log, ours)), None))
+        programs, all(n.reads for n in ours), may_end, next(map(_log, filter(_log, ours)), None),
+        any(map(_named_jlink, programs)))
 
 
 def _log(note: Note) -> str | None:
@@ -406,7 +426,8 @@ def set_ended(note: Note, jlink_exe: str | None) -> str | None:
     runs, programs = _runs(note, jlink_exe)
     if runs is Runs.YES:
         return lease_messages.earlier_runs(
-            programs, note.reads, all(_is_jlink(p, note) for p in programs), _log(note))
+            programs, note.reads, all(_is_jlink(p, note) for p in programs), _log(note),
+            any(map(_named_jlink, programs)))
     if not note.reads and jlink_running.running(jlink_exe):
         return lease_messages.write_perhaps_runs(note.session)
     _write(replace(note, ended=True, at=time.time()))
@@ -426,7 +447,7 @@ def rest(guard: Any, jlink_exe: str | None = None) -> bool:
     notes = [(n, _runs(n, jlink_exe)[0]) for n in _of(probe_names(guard))]
     count = [n for n, _ in notes if n.fresh and (n.run_id, n.at) not in _waited]
     if count:
-        _say(messages.WAITS_FOR_PROBE)
+        _say(messages.WAITS_FOR_PROBE if any(n.broken for n in count) else messages.WAITS_AFTER_UNSEEN)
         # Nobody knows when a J-Link without a seen end has ended: perhaps just now.
         since = min(max(0.0, time.time() - n.at) if n.ended else 0.0 for n in count)
         if not jlink_runner.wait_until_stable(guard, since):
@@ -457,23 +478,26 @@ class Session:
         self.marker = pt.new_marker()
         (run_id,) = self.marker.values()
         self._exe, self._opens_probe = jlink_exe, opens_probe
+        #: the program was started
+        self.begun = False
         self.note = _new(run_id, names, False, not WRITES.search(script))
         if opens_probe:
             _write(self.note)
 
     def started(self, pid: int) -> None:
+        self.begun = True
         if self._opens_probe:
             self.note = _with_program(self.note, pid, self._exe)
 
     def ended(self, out: Any) -> str | None:
         """`out`: `jlink_process.Spawned`. The ID of the note when it stays."""
         silent = out.returncode == 0 and not out.stdout.strip() and not out.stderr.strip()
-        if not out.started or out.stopped and not (
-                out.timed_out or out.killed or crashed(out.returncode)) and (
+        if not out.started or out.stopped and not _broken(out) and (
                 silent or ended_cleanly(out.stdout, out.stderr, out.returncode)):
             _remove(self.note.path)
             return None
-        _write(replace(self.note, ended=out.stopped, at=time.time()))
+        _write(replace(self.note, ended=out.stopped, at=time.time(),
+                       broken=out.stopped and _broken(out)))
         _remove_old()
         return self.note.run_id
 

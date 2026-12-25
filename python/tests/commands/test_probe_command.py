@@ -611,6 +611,10 @@ def test_the_wrong_chip_and_a_missing_jlink_are_named(env, monkeypatch):
     FakeJlink(monkeypatch, dpidr="0x0BE12477")
     _rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env))
     assert codes(issues) == ["probe.dpidr-mismatch"] and data["connection"]["cause"] == "wrong-chip"
+    assert issues[0].message == (
+        "expected SW-DP IDR 0x4C013477 (manifest expect_dpidr) but the probe reported 0x0BE12477: a "
+        "different board is attached. Choose the right board with --probe-usb-path or --probe-serial and "
+        "run the command again.")
     monkeypatch.setattr(probe_cmd, "find_jlink", lambda *_a: None)
     _rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env))
     assert codes(issues) == ["probe.failed"] and "--jlink" in issues[0].message

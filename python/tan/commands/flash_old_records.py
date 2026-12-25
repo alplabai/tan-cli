@@ -49,11 +49,11 @@ _PROGRAM_STARTS = (
 
 
 class Refused(FlashPlanError):
-    """Nothing was written. `code` is the issue code."""
+    """Nothing was written. `code` is the issue code, or `probe_code` one of `jlink_probe`."""
 
-    def __init__(self, code: str | None, message: str) -> None:
+    def __init__(self, code: str | None, message: str, probe_code: str | None = None) -> None:
         super().__init__(message)
-        self.code = code
+        self.code, self.probe_code = code, probe_code
 
 
 def probe_key(serial: str | None, usb_path: str | None) -> tuple[str, str]:

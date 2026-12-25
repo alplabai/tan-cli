@@ -26,7 +26,7 @@ from tan.core.jlink_binary import (
     skipped_note,
 )
 from tan.core.jlink_lease_messages import version_skipped
-from tan.core.jlink_output import printed_version, session_problem
+from tan.core.jlink_output import loader_version, session_problem
 from tan.core.probe import PROBE_TIMEOUT_S
 from tan.core.ram_run import RamRunError
 
@@ -92,8 +92,8 @@ def jlink_banner(jlink_exe: str, timeout: int = PROBE_TIMEOUT_S) -> str | None:
 
 
 def banner_version(banner: str | None) -> tuple[int, int] | None:
-    """The J-Link version a banner states, `(9, 50)` for V9.50."""
-    version = printed_version(banner or "")
+    """The J-Link version a banner states, `(9, 50)` for V9.50: the one that `tan flash` decides by."""
+    version = loader_version(banner or "")
     return version[:2] if version else None
 
 

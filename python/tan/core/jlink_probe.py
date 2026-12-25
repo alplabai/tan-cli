@@ -228,6 +228,12 @@ def parse_handshakes(text: str) -> list[str]:
     return sorted(set(_HANDSHAKE_RE.findall(text)))
 
 
+def _check_cable(serial: str | None) -> str:
+    """`serial`: the selected one, `None` when there is none to check."""
+    number = " and its serial number" if serial else ""
+    return f"Check the USB cable of the probe{number}, then run the same command again."
+
+
 def verify_listing(
     serial: str | None,
     usb_path: str | None,
@@ -248,7 +254,7 @@ def verify_listing(
         return (CODE_VERIFY_FAILED,
                 f"J-Link's own ShowEmuList shows no emulator"
                 f"{' with serial ' + serial if serial else ''} "
-                f"(saw: {', '.join(emus) or 'none'}); refusing to write.", None)
+                f"(saw: {', '.join(emus) or 'none'}); refusing to write. {_check_cable(serial)}", None)
     if len(matching) > 1:
         return (CODE_AMBIGUOUS, _several_emulators(len(matching), serial), None)
     return _bind_to_path(usb_path, candidates, parse_handshakes(listing))
@@ -273,11 +279,13 @@ def _bind_to_path(
     if len(handshakes) > 1:
         return (CODE_AMBIGUOUS,
                 f"ShowEmuList carries conflicting {HANDSHAKE_PREFIX} lines "
-                f"({', '.join(handshakes)}); refusing.", None)
+                f"({', '.join(handshakes)}); refusing. Correct the J-Link wrapper so that it names "
+                "one USB path, then run the same command again.", None)
     if handshakes and usb_path is not None and handshakes[0] != usb_path:
         return (CODE_AMBIGUOUS,
                 f"the J-Link wrapper is isolated to USB path {handshakes[0]} but "
-                f"{usb_path} was selected; refusing -- this is the wrong place.", None)
+                f"{usb_path} was selected; refusing -- this is the wrong place. Set the wrapper to "
+                "that path, or select the other one.", None)
     if handshakes:
         return None, None, f"wrapper-attested:{handshakes[0]}"
     if len(candidates) > 1:
@@ -353,7 +361,7 @@ def _usb_path_refusal(
             CODE_NOT_FOUND,
             f"--probe-usb-path {path}: this host cannot enumerate USB devices (no "
             "sysfs), so tan cannot verify which probe that is. Refusing rather than "
-            "writing through an unverified probe.",
+            "writing through an unverified probe. Use --probe-serial instead.",
             serial=None, usb_path=path, source="cli-usb-path", visible=None,
         )
     hit = next((p for p in probes if p.usb_path == path), None)
@@ -361,7 +369,8 @@ def _usb_path_refusal(
         return _refuse(
             CODE_NOT_FOUND,
             f"--probe-usb-path {path}: no J-Link is visible at that USB path. "
-            f"Visible J-Links: {', '.join(_paths(probes)) or 'none'}.",
+            f"Visible J-Links: {', '.join(_paths(probes)) or 'none'}. Check the path and the USB "
+            "cable of the probe, then run the same command again.",
             serial=None, usb_path=path, source="cli-usb-path",
             visible=visible, candidates=_paths(probes),
         )
@@ -370,7 +379,7 @@ def _usb_path_refusal(
             CODE_CONFLICT,
             f"--probe-usb-path {path} is a probe with serial {hit.serial}, but "
             f"--probe-serial {cli_serial} was also given. The two selectors name "
-            "different probes; refusing.",
+            "different probes; refusing. Give only one of the two options, or matching ones.",
             serial=hit.serial, usb_path=path, source="cli-usb-path", visible=visible,
             candidates=_paths(
                 [p for p in probes if canon_serial(p.serial) == canon_serial(hit.serial)]
@@ -431,7 +440,7 @@ def _by_serial(
             f"serial {serial} ({source}): no visible J-Link carries that serial. "
             "Visible J-Links: "
             + (", ".join(f"{p.usb_path} ({p.serial})" for p in probes) or "none")
-            + ".",
+            + f". {_check_cable(serial)}",
             serial=serial, usb_path=None, source=source, visible=len(probes),
             candidates=_paths(probes),
         )

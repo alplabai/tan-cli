@@ -525,9 +525,9 @@ def firmware_doubt_words(line: str) -> str:
 #: Commander may stop between `r0` and `r1`, and its output may be lost.
 MAYBE_IN_RESET = ("The board may still be held in reset, so run `tan reset` again, which ends with "
                   "the release, or switch the board off and on.")
-_SURVIVOR = ("tan could not stop all of it, so it may still hold the probe. End the J-Link "
-             "process, then run the command again.")
-_MAY_RUN = "tan cannot tell on this system whether a J-Link still runs"
+SURVIVOR = ("tan could not stop all of it, so it may still hold the probe. End the J-Link "
+            "process, then run the command again.")
+MAY_RUN = "tan cannot tell on this system whether a J-Link still runs"
 #: Recorded: the probe can restart when J-Link is stopped, and then the board reboots.
 MAY_BE_RESET = "The board may have been reset."
 
@@ -541,14 +541,7 @@ def _with_reset(text: str, result: SessionResult) -> str:
 def _survivor(result: SessionResult) -> str:
     """The next step beside a J-Link that may still run, for a pulse with that of the board."""
     after = _after_change(result) if result.kind is Kind.RESET else None
-    return f"{_SURVIVOR} {MAYBE_IN_RESET}" if after == MAYBE_IN_RESET else _SURVIVOR
-
-
-def interrupted(kind: Kind, stopped: bool, certain: bool) -> str:
-    """What is said when Ctrl-C or a signal ended tan while J-Link ran."""
-    how = ("and stopped J-Link." if stopped and certain else f"and {_MAY_RUN}." if stopped
-           else f"and {_SURVIVOR}")
-    return f"tan was interrupted {how} {MAYBE_IN_RESET if kind is Kind.RESET else MAY_BE_RESET}"
+    return f"{SURVIVOR} {MAYBE_IN_RESET}" if after == MAYBE_IN_RESET else SURVIVOR
 
 
 def _crashed(result: SessionResult) -> str:
@@ -568,7 +561,7 @@ def _timed_out(result: SessionResult) -> str:
     if not result.stopped:
         return _with_reset(f"{late} and {_survivor(result)}", result)
     after = _after_change(result) or "Unplug the probe, plug it in and run the command again."
-    ended = "tan stopped it" if result.certain else _MAY_RUN
+    ended = "tan stopped it" if result.certain else MAY_RUN
     return f"{_with_reset(f'{late}{_tries(result)} and {ended}.', result)} {after}"
 
 
@@ -585,11 +578,11 @@ def _hung(result: SessionResult) -> str:
     if not result.stopped:
         return _with_reset(f"{said}, and {_survivor(result)}", result)
     if proven:
-        ended = "tan stopped it" if result.certain else _MAY_RUN
+        ended = "tan stopped it" if result.certain else MAY_RUN
         after = f"{limit} without output" if silent else limit
         text, first = f"{said}{_tries(result)} and {ended} after {after}.", "Run"
     else:
-        ended = "so tan stopped it" if result.certain else f"and {_MAY_RUN}"
+        ended = "so tan stopped it" if result.certain else f"and {MAY_RUN}"
         text = (f"{said}{_tries(result)}, {ended}. It is not proven that it never reached the "
                 "board.")
         first = "Run `tan reset`, then run"
@@ -620,22 +613,6 @@ def no_id(facts: JlinkFacts, transcript: str | None = None) -> tuple[Cause | Non
     return Cause.CHIP_NOT_ANSWERING, (
         "The probe works, but the chip does not answer. Check that a board is connected and "
         f"switched on, and check the debug cable, then run the command again.{volts}")
-
-
-#: A shell's exit codes for a program that is not there, or that it or its loader cannot run.
-_CANNOT_RUN = (126, 127)
-
-
-def stopped_early(program: str, returncode: int, line: str, on_usb: bool) -> str:
-    """The program ended before J-Link started. Only its first line is quoted: a wrapper may go
-    on with a guess at the cause, which tan has not checked."""
-    usb, example = "", ""
-    if returncode not in _CANNOT_RUN:
-        usb = " The probe is on USB." if on_usb else ""
-        example = " for example close another program that uses the probe,"
-    return (f"The J-Link program or its wrapper ({program}) stopped before J-Link started "
-            f"({exit_text(returncode)}): `{line}`.{usb} Correct what this line names,{example} "
-            "then run the command again.")
 
 
 def out_of_time(limit_s: float) -> str:

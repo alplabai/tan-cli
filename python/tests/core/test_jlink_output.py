@@ -293,7 +293,8 @@ def test_the_failure_lines(line, fact):  # synthetic, one line each
 
 
 @pytest.mark.parametrize("version,known", [
-    ("V9.40a", "J-Link V9.40a has no Alif MRAM flash loader, so install V9.46 or newer"),
+    ("V9.40a", "J-Link V9.40a is older than the versions that Alp Lab recommends, so install V9.46 or "
+               "newer"),
     ("V9.74", "J-Link V9.74 crashes now and then when it opens the probe, so install a newer one"),
     ("V9.46", None), ("V9.75", None), ("V10.16", None), ("V11.02", None),
 ])

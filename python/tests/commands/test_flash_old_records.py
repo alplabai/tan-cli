@@ -17,7 +17,7 @@ from tan.commands import flash_cmd, flash_sector_guard, jlink_running
 from tan.commands.flash_old_records import is_wrapper
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
-from tan.core.flow_d_messages import WAITS_FOR_PROBE
+from tan.core.flow_d_messages import WAITS_AFTER_UNSEEN
 from tan.core.sector_pad import Region
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import is_board_read
@@ -579,7 +579,7 @@ def test_only_the_three_words_are_an_answer(tmp_path, monkeypatch, typed, writes
     record = _records()[0]
     when = datetime.strptime(record.created[:15], "%Y%m%dT%H%M%S").strftime("%Y-%m-%d %H:%M:%S UTC")
     # Nobody saw how the J-Link of the killed tan ended, so tan first waits for the probe.
-    assert asked.getvalue() == f"{WAITS_FOR_PROBE}\n" + (
+    assert asked.getvalue() == f"{WAITS_AFTER_UNSEEN}\n" + (
         f"The board has lost {SECTOR - len(ATOC)} bytes at 0x8057C000. tan has a copy from {when}: "
         f"{record.path} (J-Link {C_SERIAL}, USB port 3-4.3). tan cannot see whether this is the "
         "same board. Keep the board switched on. Type one of these; anything else, or no answer in "

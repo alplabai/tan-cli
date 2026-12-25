@@ -25,6 +25,7 @@ from tan.commands import jlink_detached as jd
 from tan.core import jlink_session as js
 from tan.core.jlink_probe import urb_count
 from tan.core.jlink_read_script import refuse_others
+from tan.core.jlink_stop_messages import interrupted
 
 #: After this time, tan says what it waits for. A good list took at most 3.6 s in 400 trials.
 SAYS_AFTER_S = 10.0
@@ -45,6 +46,8 @@ class ReadOutcome(fc._Outcome):
     hung: bool = False
     #: and nothing used the probe on USB just before that
     idle: bool = False
+    #: tan stopped it, or a part of it that was left behind
+    killed: bool = False
     #: what J-Link got: `_pinned` can add a line
     script: str | None = None
 
@@ -110,7 +113,7 @@ def _run(
         return sent(one({}) if listing else jlink_notes.noted(guard, one, exe), script)
     except (KeyboardInterrupt, SystemExit) as err:
         if (cut := getattr(err, "jlink_output", None)) is not None:
-            flash_stopped.say(js.interrupted(js.Kind.READ, cut.stopped, cut.certain))
+            flash_stopped.say(interrupted(js.Kind.READ, cut.stopped, cut.certain, cut.cut))
         if isinstance(err, SystemExit):
             flash_stopped.end_by(err)
         raise
@@ -135,7 +138,7 @@ def start(
     return ReadOutcome(
         out.success, out.stdout, out.stderr, out.returncode, captured=True, started=out.started,
         timed_out=out.timed_out or out.hung, stopped=out.stopped, certain=out.certain, hung=out.hung,
-        idle=out.idle)
+        idle=out.idle, killed=out.killed)
 
 
 def _apart(

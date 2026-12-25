@@ -194,7 +194,7 @@ from tan.core.doctor_setools import (
 from tan.core.doctor_setools import verdict as setools_verdict
 from tan.core.global_flags import accept_global_flags
 from tan.core.inert import COMPATIBILITY, inert_help
-from tan.core.jlink_output import known_problem
+from tan.core.jlink_output import FIRST_WITH_MRAM, cannot_write, known_problem
 from tan.core.python_floor import (
     FALLBACK_PYTHON_FLOOR,
     ZEPHYR_PYTHON_FLOOR,
@@ -248,8 +248,8 @@ SETOOLS_EXECUTABLES = ("app-gen-toc", "app-write-mram")
 #: refusal it raises, so this path is Linux-only in this tree.
 SETOOLS_BUNDLE = "app-release-exec-linux-SE_FW_x.y.z"
 
-#: The J-Link DLL that first shipped Alif's built-in MRAM flash loader. Below
-#: this, Flow D has nothing to program MRAM with.
+#: The oldest J-Link that Alp Lab's notes recommend: it worked on an Alif E8. Whether an older one
+#: can write the MRAM was not measured (`jlink_output.FIRST_WITH_MRAM` has what SEGGER says).
 JLINK_MIN_DLL = (9, 46)
 
 #: The device profile that UNLOCKS that loader. The generic `Cortex-M55` profile
@@ -1813,13 +1813,11 @@ def jlink_check(
     """`jlink` -- Flow D, the day-to-day burn path (J-Link direct MRAM flash over
     SWD, ~0.16 s, no SE-UART).
 
-    Three facts a presence check alone would hide, so all three travel in the
-    message even when the binary is there: the loader is built into the J-Link
-    DLL from V9.46 (nothing separate to install, and nothing at all below it),
-    it is unlocked ONLY by the part-number device profile -- the generic
-    `Cortex-M55` connects fine and has no MRAM loader, so a burn against it
-    silently is not one. Both are unprobeable from the host, which is exactly
-    why they must be said.
+    Two facts a presence check alone would hide, so both travel in the message
+    even when the binary is there: the version that Alp Lab recommends, and
+    that the loader in J-Link is unlocked ONLY by the part-number device
+    profile -- the generic `Cortex-M55` connects fine and has no MRAM loader,
+    so a burn against it silently is not one.
 
     tan-cli#739: a third "fact" used to travel with them -- that the probe
     needs matched J-Link V13 firmware or the part-number device will not
@@ -1834,8 +1832,8 @@ def jlink_check(
     It is NOT restated as "V11+". Where the real floor sits is unknown -- no
     probe old enough to fail has been tested -- and swapping one unmeasured
     minimum for another is the same defect wearing a different number. The
-    firmware clause is dropped entirely; the DLL floor and the device profile
-    are the two requirements that are actually established.
+    firmware clause is dropped entirely; only the device profile is an
+    established requirement (tan-cli#1759).
 
     `device` defaults to `JLINK_AEN_DEVICE` so every existing call site keeps
     working; `_collect` passes the metadata-resolved value from
@@ -1852,8 +1850,8 @@ def jlink_check(
     """
     requirements = (
         f"Flow D needs the `{device}` part-number device profile (NOT the "
-        f"generic `Cortex-M55`, which has no MRAM loader) and a J-Link DLL "
-        f"V{_fmt(JLINK_MIN_DLL)}+."
+        f"generic `Cortex-M55`, which has no MRAM loader). Alp Lab recommends "
+        f"J-Link V{_fmt(JLINK_MIN_DLL)} or newer."
     )
     if device_source is not None:
         requirements += f" Device profile resolved from: {device_source}."
@@ -1894,12 +1892,13 @@ def jlink_check(
             scope="host",
         )
     if version < JLINK_MIN_DLL:
+        why = (f"cannot write the MRAM of `{device}`: SEGGER's release notes name V{_fmt(FIRST_WITH_MRAM)} "
+               "as the first with internal flash programming for this chip family"
+               if cannot_write((*version, ""), device) else
+               "is older than the versions that Alp Lab recommends; tan does not know whether it can write "
+               "the MRAM")
         return Check(
-            "jlink",
-            "warn",
-            f"J-Link V{_fmt(version)} ({found}) predates V{_fmt(JLINK_MIN_DLL)}, which "
-            f"is where Alif's MRAM flash loader became built in -- Flow D has nothing "
-            f"to program MRAM with on this DLL. " + requirements,
+            "jlink", "warn", f"J-Link V{_fmt(version)} ({found}) {why}. " + requirements,
             f"Upgrade the SEGGER J-Link pack to V{_fmt(JLINK_MIN_DLL)}+.",
             scope="host",
         )

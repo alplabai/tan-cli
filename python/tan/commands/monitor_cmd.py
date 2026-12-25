@@ -81,7 +81,9 @@ from tan.core.sdk_discovery import _planner_python
 from tan.core import console_filter as console_filter_mod
 from tan.core import serial_url
 from tan.core.serial_ports import (
+    CHECK_PORT,
     SerialPort,
+    access_step,
     choose_port,
     list_only_message,
     no_access_message,
@@ -338,6 +340,12 @@ def _access_group(device: str) -> str | None:
         return None
 
 
+def port_step(port: str) -> str:
+    """The next step after a failed `port`. Without the permission to open it, a look at the cable
+    or at other programs does not help."""
+    return CHECK_PORT if _can_open(port) else access_step(port, _access_group(port))
+
+
 def _find_port(list_only: bool, writes: bool) -> tuple[SerialPort, str]:
     """The port to use without `--port` and the line naming it, or the refusal.
     `writes`: the options make tan send data without a key press."""
@@ -361,9 +369,11 @@ def _refuse_listing_ports(reason: str) -> MonitorError:
     ports = _available_ports()
     if ports:
         listing = "; ".join(f"{p.device}  {p.description}".rstrip() for p in ports)
-        message = f"{reason} -- available serial ports: {listing}"
+        message = (f"{reason} -- available serial ports: {listing}. Run the command again with "
+                   "`--port` and the name of your board's port.")
     else:
-        message = f"{reason} -- no serial ports detected on this host."
+        message = (f"{reason} -- no serial ports detected on this host. Connect the board's USB "
+                   "console cable, then run the command again.")
     return _no_port(message, ports)
 
 
@@ -512,7 +522,7 @@ def _run_monitor(
                 Issue(
                     "monitor.failed",
                     "error",
-                    f"`tan monitor` exited with code {rc} (see log above).",
+                    f"`tan monitor` exited with code {rc} (see log above). {port_step(port)}",
                 )
             ],
             ExitCode.RUNTIME_FAILURE,

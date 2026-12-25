@@ -2271,7 +2271,7 @@ def _flow_d_probe_selection(
             refusal_code=CODE_NOT_FOUND,
             refusal=(
                 f"cannot read the USB device tree reliably ({err}); refusing rather than "
-                "guessing which J-Link is attached."
+                "guessing which J-Link is attached. Correct that, then run the command again."
             ),
         ), None
     selection = resolve_probe_selection(
@@ -2317,9 +2317,9 @@ class _ProbeGuard:
     #: A verification just passed and nothing has run since -- the DPIDR
     #: preflight may reuse it instead of listing the emulators a second time.
     fresh: bool = False
-    #: How the J-Link binary was found (`resolve_jlink().source`), for the
-    #: `--probe-usb-path` hint in an ambiguous verdict. `None` where unknown.
+    #: How the J-Link binary was found (`resolve_jlink().source`), for `_usb_path_hint`, if known.
     jlink_source: str | None = None
+    writes_to: Any = None  #: J-Link's name of the chip whose MRAM is written, `None` for no write
     #: The one serial number that the last good listing matched (tan-cli#1712).
     serial_seen: str | None = None
     #: The entry of `tan flash` that this guard is for, the session that it checks next, and
@@ -2376,8 +2376,8 @@ def _guard_verdict(
     if unresolved is not None:
         return (
             CODE_VERIFY_FAILED,
-            f"the J-Link binary `{unresolved}` could not be resolved to verify the "
-            "selected probe; refusing to write.",
+            f"the J-Link binary `{unresolved}` could not be resolved to verify the selected probe; refusing "
+            "to write. Install SEGGER J-Link or name it with --jlink, then run the same command again.",
             None,
         )
     from tan.commands import flash_listing
@@ -3214,7 +3214,7 @@ def _flash_entry_body(
                 probe_guard = _ProbeGuard(
                     selection, snapshot, ctx.enumerate_probes, probe_echo,
                     jlink_source=found.source if found else None,
-                    ctx=ctx, entry_id=entry_id,
+                    ctx=ctx, entry_id=entry_id, writes_to=flash_args.get("jlink_flash_device"),
                 )
         if selection is not None and selection.refusal_code is not None:
             from tan.commands.flash_old_records import with_open
@@ -3575,7 +3575,7 @@ def _flash_entry_body(
             return 1, entry(
                 method, "failed", 1, msg, issue_code=err.code,
                 atoc_unacknowledged=err.code == boot_question.UNACKNOWLEDGED,
-                probe_refusal=probe_guard.tripped_code if tripped else None), lines
+                probe_refusal=probe_guard.tripped_code if tripped else err.probe_code), lines
         exec_plan, outcome, inline = attempt.plan, attempt.outcome, attempt.inline
     else:
         outcome = flash_west.run(plan, ctx, entry_id, report)

@@ -26,6 +26,7 @@ from typing import Any
 
 from tan.core.dp_id import _dp_id_value
 from tan.core.jlink_crash import count_starts, from_last_start
+from tan.core.jlink_ending import without_starts
 from tan.core.jlink_probe import HANDSHAKE_PREFIX
 
 PROMPT = "J-Link>"
@@ -53,6 +54,8 @@ _COMPLETED = re.compile(r"Script processing completed", re.I)
 #: Commander's first two lines: `SEGGER J-Link Commander V9.50 (Compiled ...)` and
 #: `DLL version V9.50, compiled ...`.
 _VERSION = re.compile(r"(?:J-Link Commander|DLL version)\s+V(\d+)\.(\d+)([a-z]?)", re.I)
+#: Also one whose version tan cannot read.
+_DLL_LINE = re.compile(r"\bDLL version\b.*", re.I)
 _FIRMWARE = re.compile(r"^Firmware:\s*(\S.*?)\s*$", re.M)
 _SERIAL = re.compile(r"^S/N:\s*(\d+)\s*$", re.M)
 _OPENED = re.compile(r"^Connecting to J-Link\b.*O\.K\.", re.M)
@@ -299,11 +302,12 @@ class JlinkFacts:
     @property
     def foreign_line(self) -> str | None:
         """The first line of an output in which nothing shows that J-Link started: a wrapper's,
-        or the system's. `None` when J-Link did start or nothing was printed."""
+        or the system's. `None` when J-Link did start or nothing was printed. The count of a wrapper
+        is no such line: it names nothing."""
         if (self.version is not None or self.probe_opened or self.completed or self.probe_refusal
                 or commands(self.text)):
             return None
-        lines = (ln.strip() for ln in self.text.splitlines())
+        lines = (ln.strip() for ln in without_starts(self.text).splitlines())
         return next((ln for ln in lines if ln and not ln.startswith(HANDSHAKE_PREFIX)), None)
 
     @cached_property
@@ -325,6 +329,13 @@ def printed_version(text: str) -> tuple[int, int, str] | None:
     command and `tan doctor` read it here; `jlink_version` only sorts install folders."""
     found = _VERSION.search(text)
     return (int(found[1]), int(found[2]), found[3].lower()) if found else None
+
+
+def loader_version(text: str) -> tuple[int, int, str] | None:
+    """The version for `cannot_write`. The flash loaders are in the DLL, which can be another version
+    than Commander, so its line counts. Commander's counts only when J-Link prints none for the DLL."""
+    dll = _DLL_LINE.search(text)
+    return printed_version(dll[0] if dll else text)
 
 
 def _firmware_block_line(text: str, pattern: re.Pattern[str]) -> str | None:
@@ -509,12 +520,27 @@ def parse_dump(transcript: str) -> Dump:
 # ── known versions ──────────────────────────────────────────────────────────
 
 #: `(first bad, first not bad, what it does, what to install)`: versions from `first bad` up
-#: to, not including, `first not bad`. Only advice in an error message: tan refuses no
-#: version, and least of all an unknown newer one.
+#: to, not including, `first not bad`. Only advice in an error message, never a refusal:
+#: Alp Lab's notes recommend V9.46, because it is the oldest version that worked on an Alif E8 there.
+#: Nobody measured whether an older one can write the MRAM.
 KNOWN_BAD_VERSIONS: tuple[tuple[tuple[int, int], tuple[int, int], str, str], ...] = (
-    ((0, 0), (9, 46), "has no Alif MRAM flash loader", "V9.46 or newer"),
+    ((0, 0), (9, 46), "is older than the versions that Alp Lab recommends", "V9.46 or newer"),
     ((9, 74), (9, 75), "crashes now and then when it opens the probe", "a newer one"),
 )
+
+
+#: The first J-Link that can write the MRAM of these chips. SEGGER's release notes, V8.84 (2025-11-05):
+#: "Alif Semiconductor E4/E6/E8 device family: Added debug and internal flash programming support". They
+#: name no such version for E1/E3/E5/E7, so there tan refuses none.
+FIRST_WITH_MRAM = (8, 84)
+_MRAM_DEVICE = re.compile(r"AE[468]\d\d", re.I)
+
+
+def cannot_write(version: tuple[int, int, str] | None, device: Any) -> bool:
+    """This J-Link is known to be too old to write the MRAM of `device`, J-Link's name of the chip. An
+    unknown version or device is no reason to refuse, and a newer version never is."""
+    return (version is not None and version[:2] < FIRST_WITH_MRAM
+            and isinstance(device, str) and _MRAM_DEVICE.match(device) is not None)
 
 
 #: The newest version with a hang on record. There is none of V10.16.
@@ -537,7 +563,7 @@ def known_problem(version: tuple[int, int]) -> str | None:
 
 
 def version_advice(version: tuple[int, int, str] | None) -> str | None:
-    """`J-Link V9.40 has no ... loader, so install V9.46 or newer`, or `None`."""
+    """`J-Link V9.40 is older than ..., so install V9.46 or newer`, or `None`."""
     for first, end, why, install in KNOWN_BAD_VERSIONS:
         if version is not None and first <= version[:2] < end:
             return f"J-Link {version_text(version)} {why}, so install {install}"

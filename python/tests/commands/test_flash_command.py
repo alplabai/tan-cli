@@ -3654,7 +3654,7 @@ def test_flow_d_preflight_refuses_a_truncated_expect_dpidr_before_probing(monkey
 def test_flow_d_needs_jlink_on_path_for_a_real_run():
     with pytest.raises(FlashPlanError) as raised:
         plan_alif_mram_jlink(flow_d_inputs(confirm=True), lambda t: False)
-    assert "V9.46+" in str(raised.value)
+    assert "Alp Lab recommends V9.46 or newer" in str(raised.value)
 
 
 def test_flow_d_dry_run_previews_without_probing_path():

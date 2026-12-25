@@ -16,14 +16,16 @@ from typing import Any
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_jlink, flash_stopped, jlink_notes
+from tan.commands import flash_read_session as read_session
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_old_records import is_wrapper
 from tan.commands.flash_sessions import Judged, judge
 from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
+from tan.core import jlink_stop_messages as stops
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import died_before_target, reported_end
-from tan.core.jlink_output import read
+from tan.core.jlink_output import cannot_write, loader_version, read, version_text
 from tan.core.jlink_probe import (
     CODE_VERIFY_FAILED, ProbeEnumerationError, canon_serial, parse_show_emu_list, verify_listing,
 )
@@ -86,6 +88,11 @@ def _once(
             _note_swap(guard, before, [serial])
             said = jr.another_serial(serial, before)
             return (CODE_VERIFY_FAILED, f"{said} {NOT_STARTED}", None), found, outcome
+        # Only in the first good list of an entry: later ones can follow its write.
+        version = loader_version(text) if guard.serial_seen is None else None
+        if cannot_write(version, guard.writes_to):
+            _add(guard, name, outcome, found)
+            return (CODE_VERIFY_FAILED, stops.too_old(version_text(version), exe), None), found, outcome
         guard.serial_seen = serial
         if guard.ctx is not None:
             guard.ctx.sessions.probe, guard.ctx.sessions.swapped = canon_serial(serial), None
@@ -177,7 +184,9 @@ def _why(guard: Any, name: str, exe: str, outcome: Any, found: Judged) -> str:
     if not found.ended:
         return ("J-Link did not finish the list of the probes and may still be running, so tan started "
                 f"no other J-Link. Wait until {messages.NO_JLINK_RUNS}, then run the same command again.")
-    tail = fc._capture_tail(outcome) or f"J-Link failed ({js.exit_text(outcome.returncode)})"
+    if stops.refused_without_reason(outcome.stdout, outcome.stderr):
+        return f"{stops.no_reason(exe, outcome.returncode)} {NOT_STARTED}"
+    tail = read_session.tail(outcome) or f"J-Link failed ({js.exit_text(outcome.returncode)})"
     facts = read(f"{outcome.stdout}\n{outcome.stderr}")
     rows = [] if guard.ctx is None else [a for a in guard.ctx.sessions.attempts if a.session == name]
     result = js.SessionResult(

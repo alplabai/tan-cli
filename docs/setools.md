@@ -272,7 +272,8 @@ exit
   that J-Link read, or `null` when no chip answered) and `transcriptPath`.
   `jlink.haltCheck` is the check before the write: `halted`, `dhcsr`,
   `ended`, `dpidr` and `transcriptPath`, and after a refusal also `reason` and `transcriptTail`,
-  J-Link's last lines, and `chipChanged: true` when the chip ID was the reason.
+  J-Link's last lines, `chipChanged: true` when the chip ID was the reason, and `jlinkTooOld: true` when
+  J-Link's version was.
   `jlink.haltBeforeWrite` is the write session: `halted`, `dhcsr`, after a failure `reason`, and
   `resetSkipped`, which counts J-Link's lines
   `Skipping reset & halt of MCU before download.` A missing line is `not proven`, not a failure.
@@ -672,14 +673,16 @@ tan command with this probe first waits until the probe has come back and stayed
 not left it for 10 s after the stop, at most 16 s. Where tan cannot see the USB devices, it waits 10 s. Only sessions
 that read were measured, 9 stops; so 10 s has a margin. A stop that is
 more than 3 minutes old does not count. When tan was killed and nobody saw the end of its J-Link, the
-next command waits one time, however long ago that was. When the probe does not come back, no J-Link
+next command waits one time, however long ago that was. Then it says that tan did not see how that J-Link
+ended; it says "stopped or crashed" only when tan saw that. When the probe does not come back, no J-Link
 starts.
 
 **A J-Link that only reads** goes on when tan is killed. The next tan command with this probe waits up
 to 10 s for its end, and then stops with `flash.jlink-still-running`. So does a flash whose own J-Link
 crashed and left a program behind. On Linux, and elsewhere when tan started J-Link itself, the message
 names the program. You may end it when it is J-Link or the program that tan started. Another one, for
-example an ssh connection that a wrapper shares, you may end only if no other work needs it. If tan
+example an ssh connection that a wrapper shares, you may end only if no other work needs it. When both
+are in the list, the message calls it the J-Link of an earlier session and says to wait for its end. If tan
 cannot tell whether a J-Link on this PC is that one, it says so: do not end it, because it may be writing to
 another board. 16 minutes after the start of the earlier session, such a J-Link does not stop a flash
 any more.
@@ -2177,8 +2180,11 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
    `probe.core-mismatch` (or the DPIDR codes). A J-Link connect-under-reset fallback in
    this session, or S_RESET_ST (DHCSR bit 25) in either sample, is
    `probe.regs-reset-detected`: the core's state is no longer the one asked about, so
-   nothing is halted. DHCSR not read twice is `probe.read-failed`. `state.dhcsr` reports
-   both samples decoded (`halted`, `sleeping`, `lockup`, `retiredSinceLastRead`,
+   nothing is halted. S_RESET_ST stays set until it is read, so one earlier reset or power-on is
+   enough. The message names the next step: run `tan probe regs` again, and only if the message comes
+   again, run a program that is known to be good with `tan flash --ram`, or flash the board again.
+   Both destroy the state that you want to see. DHCSR not read twice is `probe.read-failed`.
+   `state.dhcsr` reports both samples decoded (`halted`, `sleeping`, `lockup`, `retiredSinceLastRead`,
    `resetSinceLastRead`, `debugEnabled`) and `state.resume`.
 2. **Halt, read, resume.** `connect`, `halt` (J-Link prints the register dump for it, so no
    `regs` is sent), DHCSR, then `mem32` of ICSR + VTOR
@@ -2283,7 +2289,8 @@ the result. An ordinary `tan flash` and `--raw` differ, see
   script left behind. When one of them stays, tan starts no other J-Link in that command, because
   the first may still hold the probe (cause `jlink-not-stopped`; beside a session that succeeded, and in `--ram` also beside a failed one,
   the warning `probe.jlink-not-stopped`). After an interrupt tan says on standard error whether it
-  stopped J-Link; the transcript has it too.
+  stopped J-Link, or that J-Link had not started or had already ended; the transcript has it too.
+  An ordinary `tan flash` that had started no J-Link at that moment says nothing about J-Link.
 * Stopping J-Link while it reads memory can restart the probe and reboot the board: in 3 of 4 trials
   the probe left USB for 1 to 2 s, and the slowest one could be used again after 5.5 s. SIGTERM was
   no better than SIGKILL. So after tan has stopped a J-Link, it starts the next one only when the
@@ -2361,7 +2368,8 @@ that the probe's firmware is protected. The command goes on and its exit code st
   `wrong-chip`, `not-identified` (writes only), `jlink-crashed`, `timed-out`,
   `jlink-hung` (ended early, without a sign of the target), `firmware-block-failed`,
   `jlink-not-started`, `jlink-not-stopped` or `jlink-missing`. When tan does not know the reason it is `null`,
-  for example for a probe on USB that J-Link does not list.
+  for example for a probe on USB that J-Link does not list. It is also `null` when J-Link is too old to write
+  the chip: no session failed, and the message names the version (see "J-Link versions" below).
   `probe-busy` means that another program, such as OpenOCD, holds the USB interface of the probe. Two
   J-Link programs of the same user share a probe, and J-Link prints nothing about it, so tan cannot
   notice that. A wrapper that fails before it starts J-Link gives no cause either: the message says
@@ -2379,9 +2387,21 @@ command again."
 
 **J-Link versions.** tan ignores lines of J-Link output it does not know, such as the result line that
 V9.88 and later print after `exec`. A line it needs and does not find counts as "not proven",
-never as a success. tan refuses no J-Link version; when J-Link crashes and its version is known
-to be bad, the message says what to install (V9.74 crashes now and then when it opens the probe).
-`tan doctor` warns about such a version before that happens.
+never as a success. When J-Link crashes and its version is known to be bad, the message says what to
+install (V9.74 crashes now and then when it opens the probe). `tan doctor` warns about such a version
+before that happens.
+
+tan refuses one thing: an ordinary `tan flash` or `--raw` to an Alif E4, E6 or E8 with a J-Link older than
+V8.84. SEGGER's release notes name V8.84 as the first with internal flash programming for these chips.
+tan reads the version from its first list of the probes and from every halt check before the first write
+session of an entry, and stops with `flash.probe-verify-failed`. The halt check matters when tan sees no J-Link on this PC
+and you select none, as with a wrapper to another PC: then there is no list. The flash loaders are in
+J-Link's DLL, so its version counts (`DLL version`), and Commander's only when J-Link prints none for the
+DLL. A newer version, or one that tan cannot read, is never refused. For the other
+Ensemble chips the release notes name no first version, so tan refuses none there. Install V9.46 or newer:
+it is the oldest version that worked on an Alif E8 at Alp Lab. Whether a version between V8.84 and V9.46 can
+write the MRAM was not measured, so `tan doctor` only warns about it. `--ram`, `tan probe` and `tan reset` write no
+MRAM and have no such limit.
 
 ### An ordinary flash and `--raw`
 

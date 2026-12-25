@@ -137,6 +137,16 @@ def reset_seen(samples: Sequence[int]) -> bool:
     return any(_bit(s, S_RESET_ST) for s in samples)
 
 
+#: The next step after a reset (tan-cli#1759). S_RESET_ST stays set until it is read, so the first read
+#: after a power-on shows it too. A new program comes last: it replaces the state the user asked about.
+AFTER_A_RESET = ("Run `tan probe regs` again first: one earlier reset or power-on can be the whole cause. "
+                 "Only if this message comes again, run a program that is known to be good with `tan "
+                 "flash --ram`, or flash the board again. Both destroy the state that you want to see.")
+SESSION_ONE_RESET = (
+    "the no-halt session shows a reset (J-Link's connect-under-reset fallback, or S_RESET_ST in "
+    f"DHCSR): the core's state is not the one asked about, so nothing was halted. {AFTER_A_RESET}")
+
+
 def halt_reset(transcript: str, under_reset: bool) -> str | None:
     """Why the halt session's registers are post-reset, else `None`: J-Link's
     connect-under-reset fallback, or S_RESET_ST in the first DHCSR after the halt (a reset
@@ -144,12 +154,13 @@ def halt_reset(transcript: str, under_reset: bool) -> str | None:
     read, so a DHCSR read J-Link makes itself during `connect` can hide it."""
     if under_reset:
         return ("the halt session shows J-Link's connect-under-reset fallback: the registers "
-                "are post-reset (regs.trusted false), not the state of the running core")
+                "are post-reset (regs.trusted false), not the state of the running core. "
+                + AFTER_A_RESET)
     samples = dhcsr_samples(transcript)
     if samples and _bit(samples[0], S_RESET_ST):
         return ("DHCSR after the halt shows S_RESET_ST (bit 25): the core was reset after "
                 "the no-halt session, so the registers (regs.trusted false) are not the state "
-                "session 1 found")
+                "session 1 found. " + AFTER_A_RESET)
     return None
 
 

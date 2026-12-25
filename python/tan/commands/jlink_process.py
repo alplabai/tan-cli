@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 from tan.commands import jlink_proc_tree as pt
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import no_sign_of_the_target, touched_no_target
+from tan.core.jlink_ending import session_end
+from tan.core.jlink_stop_messages import Cut
 from tan.core.subprocess_env import spawn_env
 
 if TYPE_CHECKING:
@@ -63,6 +65,8 @@ class Spawned:
     limit_s: float = 0.0
     #: the marker in the environment of its programs (`jlink_proc_tree.MARKER`)
     run_id: str = ""
+    #: when a signal ended tan: what the program did at that moment
+    cut: Cut = Cut.RUNNING
 
     @property
     def success(self) -> bool:
@@ -121,6 +125,14 @@ class Listener:
 
 def _not_started(reason: str) -> Spawned:
     return Spawned(stderr=f"could not spawn: {reason}", started=False, error=reason)
+
+
+def without_output(err: BaseException, begun: bool) -> Spawned:
+    """For an `err` without `jlink_output`. A signal waits while the program starts (`_Signals`), so when
+    it had not begun, nothing was started. In every other case tan cannot tell."""
+    never = isinstance(err, (KeyboardInterrupt, SystemExit)) and not begun
+    return Spawned(stderr="tan was interrupted", stopped=never, started=not never,
+                   cut=Cut.NOT_STARTED if never else Cut.RUNNING)
 
 
 def spawn(
@@ -213,8 +225,7 @@ def run_process(
             return run.wait(timeout, watch)
         except BaseException as err:
             # Ctrl-C reaches tan only: J-Link is in another process group and would keep the probe.
-            stopped = run.stop()
-            err.jlink_output = run.result(stopped, "tan was interrupted")
+            err.jlink_output = run.interrupted()
             raise
         finally:
             if run.job is not None:
@@ -423,6 +434,24 @@ class _Run:
         if self.tree.ended(_SETTLE_S) and self.output.closed(_SETTLE_S):
             return self.tree.reap(_KILL_GRACE_S)
         return self.stop()
+
+    def _over(self) -> bool:
+        """The program has ended by itself, with everything it started and with its output."""
+        if not self._exited(0.0) or not self.output.closed(_SETTLE_S):
+            return False
+        if os.name == "nt":
+            return self.proc.returncode == 0 or self.job is not None and not self.job.busy()
+        return self.tree.ended(_SETTLE_S)
+
+    def interrupted(self) -> Spawned:
+        """A signal ended the wait: stop what still runs, and note what that was."""
+        over = self._over()
+        out, err = self.output.texts()
+        cut = Cut.ENDED if over else Cut.SILENT if not (out.strip() or err.strip()) else (
+            Cut.DONE if session_end(out, err, 0).ended else Cut.RUNNING)
+        result = self.result(self._settle() if over else self.stop(), "tan was interrupted")
+        result.cut = cut
+        return result
 
     def stop(self) -> bool:
         """Stop all of it. An output that stays open is held by a program that still runs."""
