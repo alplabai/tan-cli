@@ -24,6 +24,7 @@ Recorded on an E1M-AEN803 (M55-HE) with a J-Link V13. Older V9.74 recordings are
 | `ram-setpc-refused` | the same with `setpc nonsense`; `-ExitOnError 1` ends it there with exit code 1 | yes | yes |
 | `halt-check` | the halt check of `tan flash --ram` (tan-cli#1743); a new session 5 s and 60 s later found the core still halted | yes | yes |
 | `halt-release` | the session that lets that core run again, recorded with `-ExitOnError 1`, which tan leaves out | yes | yes |
+| `core-size-he`, `core-size-hp` | `connect` to one core and `mem32 0xE001E014, 1` (DTCMCR, tan-cli#1756), without a halt | to do | yes |
 | `hang-flash-ram` | `ram-start`, hung after `S/N:` until SIGTERM ended it after 524 s | yes | never seen |
 | `crash-open` | the `open` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |
 | `crash-flash-ram` | a `tan flash --ram` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |

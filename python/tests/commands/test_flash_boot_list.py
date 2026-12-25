@@ -163,7 +163,7 @@ def test_the_list_is_read_with_the_core_halted_and_after_the_chip_id(tmp_path, m
         "savebin old-8003C000.bin 0x8003C000 0x4000",
         dhcsr,
         "savebin list-80038000.bin 0x80038000 0x4000", dhcsr,  # the only new lines
-        "exit"]
+        "mem32 0xE001E014, 0x1", "exit"]
 
 
 @pytest.mark.parametrize("now", [NOW, (), (*NOW, replace(LOADER, name=b"OTHER"))])

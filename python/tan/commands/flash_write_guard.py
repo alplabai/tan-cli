@@ -14,10 +14,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from tan.commands import core_sizes
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_stopped
 from tan.commands import flash_read_session as read_session
 from tan.commands.flash_sessions import known_chip
+from tan.core import core_proof
 from tan.core import flow_d_board_messages as board_messages
 from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
@@ -32,7 +34,7 @@ from tan.core.flow_d_halt import (
     through_reads,
 )
 from tan.core.flow_d_report import NOT_VERIFIED, SECTOR_BYTES, hex_addr, transcript_tail
-from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, savebin_line
+from tan.core.flow_d_sectors import READ_DHCSR, halt_failed, last_step, savebin_line
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import SessionEnd, refused_start, session_end
 from tan.core.jlink_output import (
@@ -148,14 +150,14 @@ def check_id(
 Read = tuple[int, int, str]
 
 
-def halted_script(plan: FlashPlan, *parts: Sequence[Read]) -> str:
+def halted_script(plan: FlashPlan, *parts: Sequence[Read], last: Sequence[str] = ()) -> str:
     """A session on the write's own connection that halts the core, reads the parts, each a list of
     `(address, size, file)`, and writes nothing. DHCSR is read before the first part and after each
-    one."""
+    one. `last`: more lines behind them."""
     head = (plan.jlink_script or "").partition("\nconnect\n")[0]
     lines = [line for part in parts if part for line in (
         *(savebin_line(path, address, size) for address, size, path in part), READ_DHCSR)]
-    return "\n".join([head, "connect", *HALT_LINES, *lines, "exit"]) + "\n"
+    return "\n".join([head, "connect", *HALT_LINES, *lines, *last, "exit"]) + "\n"
 
 
 def check_halt(
@@ -177,7 +179,7 @@ def check_halt(
     block = report.setdefault("jlink", {})
     script = halted_script(
         plan, *([(address, SECTOR_BYTES, path) for address, path in part]
-                for part in (sectors, extra)))
+                for part in (sectors, extra)), last=[core_proof.READ_LINE])
     needed = (before_extra := 2 if sectors else 1) + bool(extra)
     for tries in range(1, read_session.HALT_TRIES + 1):
         outcome = read_session.execute(
@@ -249,6 +251,7 @@ def _halt_result(
     done = ended(outcome, ctx, entry_id)
     block["haltCheck"] = {
         **halt, "ended": done, "dpidr": _chip(outcome, ctx, block)[1],
+        "coreProof": core_sizes.in_halt_check(outcome, halt["halted"], ctx, device),
         **ignores_failed_halt(text), **tried}
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
@@ -396,6 +399,8 @@ def _halt_refusal(
         what = "The core did not halt"
         if why is None:
             what = "The halt check failed"
+            if last_step(text)[0] == core_proof.READ_LINE:  # the core had halted before it
+                what += f" at its last read, `{core_proof.READ_LINE}`"
             why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
         message = messages.halt_refused(
             words, path, what, _earlier_open(block), check["tries"])

@@ -28,7 +28,7 @@ import typer
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_ram as fr
-from tan.commands import jlink_ended
+from tan.commands import core_sizes, jlink_ended
 from tan.commands.build_output import resolve_metadata_sdk_root
 from tan.commands.jlink_runner import (
     LISTING,
@@ -514,7 +514,10 @@ def _halt_gate(run: _Run, res: js.SessionResult, label: str) -> Issue | None:
         entry["itcmVerdict"] = evidence["itcmVerdict"]
     if evidence.get("problem"):
         verdict = f"{verdict}: {evidence['problem']}"
-    why = pr.halt_refusal(pp.claimed_core(run.core, run.selected_id), verdict)
+    claim = pp.claimed_core(run.core, run.selected_id)
+    why = pr.halt_refusal(claim, verdict)
+    if label == "regs" and not why:  # behind the halt (tan-cli#1756)
+        entry["coreProof"], why = core_sizes.of_probe(run, res.outputs[-1], claim)
     return _core_issue(run, why) if why else None
 
 

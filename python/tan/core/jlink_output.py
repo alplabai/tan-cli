@@ -26,7 +26,7 @@ from typing import Any
 
 from tan.core.dp_id import _dp_id_value
 from tan.core.jlink_crash import count_starts, from_last_start
-from tan.core.jlink_ending import without_starts
+from tan.core.jlink_ending import starts, without_starts
 from tan.core.jlink_probe import HANDSHAKE_PREFIX
 
 PROMPT = "J-Link>"
@@ -86,6 +86,8 @@ _NO_CONNECT = re.compile(
 _NO_CORE = re.compile(r"Could not find core|Connecting to target failed")
 _NO_MEMORY = re.compile(r"(?:Could not|Cannot) read memory")
 _FAILED = re.compile(r"FAILED|Could not open(?! J-Link)")
+#: Any error that J-Link can have reported (`last_read_failed`).
+_ERROR_WORDS = re.compile(r"ERROR|FAILED|Failed to|Could not|Cannot")
 CONNECT_UNDER_RESET = "connect under reset"
 _DP_READ = re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
 #: Recorded with V10.16 on a probe without a board: `Read DP register 0 = ERROR`.
@@ -474,6 +476,27 @@ def only_memory_failed(facts: JlinkFacts, command: str) -> bool:
     echo = _echo(facts, command)
     return (echo is not None and reached(facts, command) and facts.probe_refusal is None
             and _NO_MEMORY.search(facts.text, echo.end()) is not None)
+
+
+def last_read_failed(stdout: str, stderr: str, command: str, address: int) -> bool:
+    """`command`, the last one of the script, is a read of `address`, and nothing shows that anything
+    else failed. What is checked: one start of J-Link with its end, no error word before the command, no
+    value of `address` behind it, and there either J-Link's known words, or other words and no command
+    after them (`-ExitOnError 1` ended the script there). This is no proof: a probe that was lost at this
+    read passes when J-Link says so in words that tan does not know. So the next session must connect
+    and prove the halt again before it writes, as the write and the load session do."""
+    facts = read(f"{stdout}\n{stderr}")
+    if facts.starts != 1 or starts(facts.text) != 1 or facts.probe_refusal or not reached(facts, command):
+        return False
+    echo = _echo(facts, command)
+    ends = list(_COMPLETED.finditer(facts.text))
+    if len(ends) != 1 or ends[0].start() < echo.end():
+        return False
+    answer, more, later = facts.text[echo.end():ends[0].start()].partition(PROMPT)
+    if (_ERROR_WORDS.search(facts.text[:echo.start()]) or "J-Link" in facts.text[ends[0].end():]
+            or re.search(rf"^\s*{address:08X}\b", answer, re.M | re.I) or later.strip() not in ("", "exit")):
+        return False
+    return bool(_NO_MEMORY.search(answer) or (answer.strip() and not more))
 
 
 def halt_output(transcript: str) -> str:

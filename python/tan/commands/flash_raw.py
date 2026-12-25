@@ -47,6 +47,7 @@ from tan.core.flash_plan import (
     jlink_speed,
     validate_identifier,
 )
+from tan.core.flow_d_confirm import with_sdk_id
 from tan.core.flow_d_messages import (
     CHECK_THE_CHIP, HALTED_FOR_RAW, RAW as RAW_WORDING, START_RAW,
 )
@@ -205,7 +206,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         speed = jlink_speed(flash_args)
         if serial is not None:
             validate_identifier(serial, "jlink_serial", destination=fc._JLINK_SERIAL_DESTINATION)
-        fc.validate_flow_d_preflight_args(flash_args)
+        flash_args = with_sdk_id(flash_args, _debug(ctx).get("expect_dpidr"), ctx.sku)
     except FlashPlanError as err:
         return fail(str(err), CODE_INVALID)
 
@@ -661,9 +662,14 @@ def _sku_variant(ctx: Any) -> tuple[str, str, dict[str, Any]] | None:
 def _flash_device(ctx: Any) -> str | None:
     """The J-Link MRAM device of the SKU. The manifest of a RAM-only slice leaves it out, so that
     the slice's own image is never written; `--raw` does not use that image (tan-cli#1719)."""
+    return _debug(ctx).get("jlink_flash_device")
+
+
+def _debug(ctx: Any) -> dict[str, Any]:
+    """`debug` of the SKU's variant, which can have the chip ID too. Empty: it has none."""
     found = _sku_variant(ctx)
     debug = found[2].get("debug") if found else None
-    return debug.get("jlink_flash_device") if isinstance(debug, dict) else None
+    return debug if isinstance(debug, dict) else {}
 
 
 def _mram_window(ctx: Any) -> tuple[int, int]:

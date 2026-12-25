@@ -516,7 +516,7 @@ def _run_ram_entry(
     sessions = RamSessions(
         report, stack.enter_context(contextlib.closing(jr.JlinkRunner(found, f"tan flash --ram [{entry_id}]",
             jr.transcript_file(f"{METHOD}-{entry_id}", ctx.build_root), guard))),
-        options, pre, probe_wording(ctx, target), expected, source)
+        options, pre, probe_wording(ctx, target), expected, source, dtcm_kb=apertures.dtcm_kb)
     if ctx.require_dpidr and expected is None:
         return fail(
             "ALP_FLASH_REQUIRE_DPIDR=1 is set, flash_args.expect_dpidr / jlink_device are not "

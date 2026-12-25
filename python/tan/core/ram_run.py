@@ -24,9 +24,9 @@ from __future__ import annotations
 import re
 import struct
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from tan.core import ram_cache
+from tan.core import core_proof, ram_cache
 from tan.core.jlink_output import attached_core, parse_dp_read, read
 
 #: Registered issue codes (`contract/issue-codes.json`).
@@ -190,6 +190,8 @@ class Apertures:
     code: tuple[tuple[int, int], ...]
     data: tuple[tuple[int, int], ...]
     tcm: tuple[tuple[int, int], ...] = ()
+    #: the DTCM of both cores in KB, for the proof of the core (`core_proof`, tan-cli#1756)
+    dtcm_kb: dict[str, float] = field(default_factory=dict)
 
 
 def check_core(core_id: str, base: int) -> None:
@@ -241,7 +243,7 @@ def apertures_for(core_id: str, banks_kib: Sequence[tuple[str, float]]) -> Apert
     if sram0 is not None:
         code.append((SRAM0_BASE, sram0))
         data.append((SRAM0_BASE, sram0))
-    return Apertures(tuple(code), tuple(data), tcm)
+    return Apertures(tuple(code), tuple(data), tcm, core_proof.sizes(banks_kib))
 
 
 def _within(address: int, length: int, spans: Sequence[tuple[int, int]]) -> bool:
@@ -413,8 +415,10 @@ KEEP_HALTED = "exec SetRestartOnClose = 0"
 
 def halt_script(pre: Sequence[str]) -> str:
     """Halt the core, read the proof and leave the core halted (tan-cli#1743); writes nothing.
-    `KEEP_HALTED` is last: J-Link V10.16 stops at a failed `halt`, so the core then runs on."""
-    return "\n".join([*pre, "halt", DHCSR_LINE, KEEP_HALTED, "exit"]) + "\n"
+    `KEEP_HALTED` is behind the halt: J-Link V10.16 stops at a failed `halt`, so the core then runs
+    on. The size of the DTCM is read last (tan-cli#1756): a core that does not answer this read ends
+    the script there, with everything else done."""
+    return "\n".join([*pre, "halt", DHCSR_LINE, KEEP_HALTED, core_proof.READ_LINE, "exit"]) + "\n"
 
 
 def release_script(pre: Sequence[str]) -> str:

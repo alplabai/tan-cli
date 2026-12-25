@@ -51,6 +51,7 @@ from tan.core import flash_boot_list as boot_list
 from tan.core import flow_d_messages as messages
 from tan.core import flow_d_running as running
 from tan.core import jlink_lease_messages as lease_messages
+from tan.core.core_proof import other_core_warning
 from tan.core.flash_plan import FlashPlan, FlashPlanError
 from tan.core.flash_list_compare import second_read_trouble, written, written_message
 from tan.core.flash_rerun import changed_ranges
@@ -763,7 +764,9 @@ def notes(entry: Any, before: list[Issue]) -> list[Issue]:
             "flash.sector-size-unmeasured", "warning", messages.sector_size_unmeasured()))
     if jlink.get("mramWindowKnown") is False and all(i.code != NO_WINDOW for i in before):
         out.append(Issue("flash.mram-window-unknown", "warning", messages.mram_window_unknown()))
-    version = (jlink.get("haltCheck") or {}).get("ignoresFailedHalt")
+    halt, written = jlink.get("haltCheck") or {}, (jlink.get("haltBeforeWrite") or {}).get("written")
+    version, other = halt.get("ignoresFailedHalt"), other_core_warning(halt.get("coreProof"), written)
+    out += [Issue("flash.other-core-halted", "warning", f"{entry.id}: {other}")] if other else []
     if version and all(i.code != IGNORES_HALT for i in before):
         out.append(Issue(
             "flash.jlink-ignores-failed-halt", "warning", messages.ignores_failed_halt(version)))

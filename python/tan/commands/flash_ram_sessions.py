@@ -21,6 +21,7 @@ from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
 from tan.core import dhcsr, ram_cache
 from tan.core import jlink_stop_messages as stops
+from tan.core.core_proof import only_this_failed
 from tan.core.jlink_crash import (
     BEFORE_TARGET,
     crash_refusal,
@@ -155,6 +156,8 @@ class RamSessions:
     expected: str | None = None
     #: where `expected` comes from (`ram_preflight.expected_dpidr`)
     source: str = "measured"
+    #: the DTCM of both cores (`core_proof.sizes`)
+    dtcm_kb: dict[str, float] = field(default_factory=dict)
     #: warnings and notes about J-Link itself, for `ram_warnings`
     notes: list[Issue] = field(default_factory=list)
     #: warnings about the image; left out when the load session provably never reached the target
@@ -412,7 +415,9 @@ class RamSessions:
         tried = sum(a.session == "haltCheck" for a in self.runner.attempts)
         res = self._run("haltCheck", replace(
             self._read_job("haltCheck", halt_script(self.pre)), check_output=self._halt_problem,
-            first_try=tried + 1))
+            first_try=tried + 1,
+            # The proof of the core may stay unread (tan-cli#1756).
+            enough=lambda out: only_this_failed(out) and self._halt_problem(out) is None))
         place = self._place(res)
         # One assignment: a signal can end tan between two lines, and must find the core in it.
         self.halted = (_added(before, place) if any(map(_may_stay_halted, res.outputs))

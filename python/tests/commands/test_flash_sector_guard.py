@@ -167,7 +167,7 @@ def test_the_exact_scripts(tmp_path, monkeypatch):
         *connect, "h", dhcsr,
         "savebin old-80014000.bin 0x80014000 0x4000",
         "savebin old-8057C000.bin 0x8057C000 0x4000",
-        dhcsr, "exit"]
+        dhcsr, "mem32 0xE001E014, 0x1", "exit"]
     assert scripts[1].splitlines() == [
         *connect, "exec SetSkipProgOnCRCMatch = 0", "h", dhcsr,
         "verifybin old-80014000.bin 0x80014000",

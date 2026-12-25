@@ -135,7 +135,8 @@ def test_no_later_entry_starts_on_that_board():
     from tan.commands.flash_cmd import _Outcome
     from tan.core import flow_d_messages as messages
 
-    ctx = SimpleNamespace(stopped_by=[], ctrl_c_in=[], sessions=Sessions())
+    ctx = SimpleNamespace(
+        stopped_by=[], ctrl_c_in=[], sessions=Sessions(), sdk_root=None, sku=None)
     block = {"idCheck": {"dpidr": CHIP}}
     outcome = _Outcome(success=True, stdout=f"DPIDR: {OTHER}\n{HALTED}{DONE}", returncode=0)
     text = flash_write_guard._halt_result(
@@ -159,8 +160,9 @@ def test_with_an_open_flash_the_board_must_stay_on(monkeypatch):
         text = f"DPIDR: {seen}\n" if seen else ""
         assert said in flash_write_guard._halt_result(
             _Outcome(success=True, stdout=f"{text}{HALTED}{DONE}", returncode=0),
-            SimpleNamespace(stopped_by=[], ctrl_c_in=[], sessions=Sessions()), "e", messages.FLOW_D,
-            block, (), 1, {"tries": 1})
+            SimpleNamespace(
+                stopped_by=[], ctrl_c_in=[], sessions=Sessions(), sdk_root=None, sku=None),
+            "e", messages.FLOW_D, block, (), 1, {"tries": 1})
 
 
 #: The IDs of each start of J-Link in one session, and the one that counts.

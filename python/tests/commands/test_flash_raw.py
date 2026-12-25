@@ -255,7 +255,7 @@ def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
     assert preflight.splitlines() == [*head, "SWDSelect", "SWDReadDP 0", "exit"]
     # tan-cli#1712: the halt check runs on the device of the write.
     assert [s.splitlines() for s in jl.halt_checks] == [
-        [*head, "device PART", "connect", "h", "mem32 0xE000EDF0, 0x1", "exit"]]
+        [*head, "device PART", "connect", "h", "mem32 0xE000EDF0, 0x1", "mem32 0xE001E014, 0x1", "exit"]]
     assert "loadbin" in write
     assert not any("InhibitConnectRetries" in s for s in [*jl.halt_checks, *jl.scripts])
     assert data["entries"][0]["jlink"]["idCheck"]["dpidr"] == "0x4C013477"
