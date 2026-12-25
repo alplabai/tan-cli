@@ -391,7 +391,7 @@ def test_all_groups_on_a_good_board(bench, capsys):
     counted = [c for c in bench.commands if c[0] == "flash" and "--dry-run" not in c]
     assert [blt.YES in c for c in counted][-9:] == [
         False, True, False, False, False, False, True, True, True]
-    assert all("--confirm" in c for c in counted)
+    assert not any("--confirm" in c for c in counted)
     assert not any("--ram" in c or "--raw" in c for c in bench.commands)
     assert _written(bench)[1] == 10 + 7 == len(counted) - (1 + 1 + 2 + 5)
     assert "or may have written | 7 in the real places, 10 in the area |" in text
