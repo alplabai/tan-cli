@@ -322,8 +322,9 @@ exit
     off and on and to run the same command again. When an earlier flash of the board may be
     incomplete, tan does not advise that, and only says to run the command again.
   - `--ram` has these two checks before it changes the core for the new program. When they stop the
-    session, only the watchdog of the old program is changed, and tan lets that program run again. It
-    looks at the same records of earlier flashes as Flow D before it advises to switch the power off.
+    session, only the watchdog of the old program is changed, and tan lets that program run again.
+    When an earlier flash of the board may be incomplete, or tan cannot read the record of one, tan
+    does not advise to switch the power off or to run `tan reset`.
     After the load, tan writes `0xFFFFFFFF` to LOAD, the value after a restart. CTRL stays 0.
   - After the write tan reads LOAD, VALUE and CTRL. Another value shows that the core was reset or that
     the watchdog ran during the write, so the write counts as failed. tan says so, and also whether the
@@ -333,7 +334,8 @@ exit
     changed and tan does not write again, tan only says that the watchdog may be off, and does not
     advise a restart: only J-Link says that nothing was written.
   - After a good `--raw` or `--no-reset`, tan also says that it stays off (`flash.watchdog-off`). After a
-    Ctrl-C when no restart followed, a sentence in the message says it, without that code. tan names
+    Ctrl-C when no restart followed, a sentence in the message says it, without that code; it says only
+    "may be off" when the check of CTRL before the write was not reached or not good. tan names
     `tan reset` only when it has compared the new data with the chip, or when it wrote nothing, and
     never while a write of the board may be incomplete. tan says nothing about it when
     the first read showed that the watchdog was not running (bit 0 of CTRL). When that read fails, tan

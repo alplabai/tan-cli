@@ -443,7 +443,8 @@ def judge_write(
         ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
         verdict = on_another_chip(verdict, known, seen)
     flash_watchdog.judged(block, verdict.watchdog)
-    flash_stopped.watchdog(flash_watchdog.is_off(verdict), _earlier_open(block) is not None)
+    flash_stopped.watchdog(flash_watchdog.is_off(verdict), _earlier_open(block) is not None,
+                           bool(verdict.watchdog and verdict.watchdog.gates))
     flash_stopped.judged(outcome, verdict)
     if verdict.problem is not None:
         ctx.sessions.failed()

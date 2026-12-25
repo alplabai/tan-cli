@@ -21,7 +21,7 @@ from tan.commands.jlink_detached import End
 from tan.core import flow_d_messages as messages
 from tan.core import interrupt_note
 from tan.core.flow_d_messages import State, Write
-from tan.core.watchdog import LEFT_OFF, STAYS_OFF
+from tan.core.watchdog import LEFT_OFF, MAY_BE_OFF, STAYS_OFF
 from tan.envelope import Issue
 
 #: What the write of this run has done; `None` when this module does not know it. This is the only
@@ -33,6 +33,8 @@ _before: Write | None = None
 _heard: list[int] = []
 #: This run switched the watchdog of the old program off, and the core has not restarted since.
 _watchdog_off = False
+#: A gate has proven that (`tan.core.watchdog`).
+_off_is_proven = False
 
 
 def write_starts(folder: str | None = None, log: str | None = None) -> None:
@@ -51,12 +53,12 @@ def write_session(end: End, pid: int | None) -> None:
             _write, pid=pid, state=State.NOT_GOOD if end is End.ENDED else State.MAY_WRITE)
 
 
-def watchdog(off: bool | None, earlier_open: bool) -> None:
+def watchdog(off: bool | None, earlier_open: bool, proven: bool) -> None:
     """`off`: `flash_watchdog.is_off` of the write session that has just ended. `earlier_open`: an earlier
-    flash of this board is open, so no text may speak of a restart."""
-    global _watchdog_off
+    flash of this board is open, so no text may speak of a restart. `proven`: a gate showed CTRL = 0."""
+    global _watchdog_off, _off_is_proven
     if off is not None:
-        _watchdog_off = off and not earlier_open
+        _watchdog_off, _off_is_proven = off and not earlier_open, proven
 
 
 def judged(outcome: Any, verdict: Any) -> None:
@@ -165,6 +167,8 @@ def _note() -> str | None:
     if _write is None:
         return None
     off = {State.NOTHING: LEFT_OFF, State.WRITTEN: f" {STAYS_OFF}"} if _watchdog_off else {}
+    if not _off_is_proven:
+        off = dict.fromkeys(off, MAY_BE_OFF)
     return messages.stopped(_write) + off.get(_write.state, "")
 
 

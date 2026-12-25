@@ -106,8 +106,11 @@ def test_only_a_watchdog_that_was_running_is_told(tmp_path, monkeypatch, ctrl):
     assert _codes(out).count("flash.watchdog-off") == ctrl
 
 
-def test_ctrl_c_after_a_stop_at_a_gate(tmp_path, monkeypatch, capsys):
-    """LOAD keeps its value, so the check of CTRL was good. Ctrl-C comes when tan has judged the session."""
+@pytest.mark.parametrize("stuck, more", [
+    (LOAD, flash_watchdog.core.LEFT_OFF), (CTRL, flash_watchdog.core.MAY_BE_OFF)])
+def test_ctrl_c_after_a_stop_at_a_gate(tmp_path, monkeypatch, capsys, stuck, more):
+    """When LOAD keeps its value, the check of CTRL was good. Ctrl-C comes when tan has judged the
+    session."""
     real = flash_stopped.judged
 
     def judged(*args):
@@ -115,12 +118,12 @@ def test_ctrl_c_after_a_stop_at_a_gate(tmp_path, monkeypatch, capsys):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(flash_stopped, "judged", judged)
-    fake = JLink(monkeypatch, board=Board([LOAD]))
+    fake = JLink(monkeypatch, board=Board([stuck]))
     with pytest.raises(KeyboardInterrupt):
         flash_stopped.run(lambda: _he(tmp_path, monkeypatch))
     said = capsys.readouterr().err.rstrip("\n")
     assert fake.kinds == ["read", "write"]
-    assert "wrote nothing to the board" in said and said.endswith(flash_watchdog.core.LEFT_OFF)
+    assert "wrote nothing to the board" in said and said.endswith(more)
 
 
 @pytest.mark.parametrize("bad, states", [(1, ["failed", "skipped"]), (2, ["ok", "failed"])])
@@ -166,7 +169,8 @@ def test_ctrl_c_after_a_write_session_that_wrote_nothing(tmp_path, monkeypatch, 
         flash_stopped.run(lambda: _he(tmp_path, monkeypatch))
     assert fake.kinds == ["read", "write", "read"]
     said = capsys.readouterr().err.rstrip("\n")
-    assert "wrote nothing to the board" in said and said.endswith(flash_watchdog.core.LEFT_OFF)
+    assert "wrote nothing to the board" in said  # the session ended before the gates
+    assert said.endswith(flash_watchdog.core.MAY_BE_OFF)
 
 
 def test_the_read_back_in_the_write_session_still_works(tmp_path, monkeypatch):

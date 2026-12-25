@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_ram, flash_watchdog
+from tan.commands import flash_ram, flash_stopped, flash_watchdog
 from tan.commands import flash_ram_sessions as ram_sessions
 from tan.commands.flash_old_records import Refused
 from tan.core import flash_backup as backup
@@ -18,6 +18,7 @@ from tan.core import flow_d_power_advice as power_advice
 from tan.core import ram_run, watchdog
 from tan.core.atoc_table import EMPTY, FLAG_BOOT, OK, AtocEntry, AtocTable
 from tan.core.flash_plan import FlashPlan
+from tan.core.flow_d_messages import State, Write
 from tan.core.sector_pad import Region
 from tests.core.test_watchdog import BLOCK, HE, PLAIN, recorded, session
 
@@ -326,6 +327,44 @@ def test_a_ram_load_that_stops_behind_the_watchdog_says_that_it_is_off(line):
     assert _fails(line).endswith(
         " The watchdog of the old program is off until the next restart. An earlier flash with this probe "
         f"did not end well ({folder}), so the board may hold an incomplete program: keep it switched on.")
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_a_record_that_tan_cannot_read_counts_like_an_open_flash(unreadable):
+    store = backup.default_store(os.environ)
+    if unreadable:  # the store itself is no folder
+        store.parent.mkdir(parents=True)
+        store.write_bytes(b"")
+        why = str(store)
+    else:
+        folder = _open_flash("000999000002")
+        (folder / backup.MANIFEST).write_bytes(b"{")
+        why = f"{folder}: the manifest is not valid"
+    stopped = flash_watchdog.ram_stop(replace(IMAGE, watchdog=HE), recorded("ctrl-set"), OURS)
+    for said in (stopped, _fails("Regs")):
+        assert "tan cannot read the record of an earlier flash (" in said and why in said
+        assert "so the board may hold an incomplete program: keep it switched on." in said
+        assert "off and on" not in said and "tan reset" not in said
+    assert stopped.endswith(" Run the same command again.")
+
+
+@pytest.mark.parametrize("name, off", [
+    ("ctrl-set", watchdog.MAY_BE_OFF), ("load-running", LEFT_OFF), ("no gate", watchdog.MAY_BE_OFF)])
+def test_ctrl_c_says_that_it_is_off_only_when_a_gate_has_proven_it(monkeypatch, name, off):
+    text = recorded("ctrl-set" if name == "ctrl-set" else "load-other").replace(
+        "40100008 = 00000000", "40100008 = 00000003", 1)
+    if name == "no gate":
+        text = text.partition("J-Link>verifybin")[0]
+    found = watchdog.found_in(text, HE.base)
+    is_off = flash_watchdog.is_off(SimpleNamespace(watchdog=found, reset="not-sent"))
+    monkeypatch.setattr(flash_stopped, "_watchdog_off", False)
+    monkeypatch.setattr(flash_stopped, "_off_is_proven", False)
+    monkeypatch.setattr(flash_stopped, "_write", Write(State.NOTHING))
+    assert "watchdog" not in flash_stopped._note()
+    flash_stopped.watchdog(is_off, False, bool(found.gates))
+    assert flash_stopped._note().endswith(off)
+    flash_stopped.watchdog(is_off, True, bool(found.gates))
+    assert "watchdog" not in flash_stopped._note()
 
 
 def test_a_ram_load_that_changed_the_core_says_nothing_about_the_old_watchdog():

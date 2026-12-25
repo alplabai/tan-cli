@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from tan.commands.flash_old_records import Refused, earlier_open
+from tan.commands.flash_old_records import Refused, may_be_open
 from tan.commands.jlink_notes import probe_names
 from tan.core import watchdog as core
 from tan.core.atoc_table import FLAG_BOOT, OK, AtocTable
@@ -219,7 +219,7 @@ def ram_judged(block: dict[str, Any], image: RamImage, stdout: str) -> None:
 def _earlier(probe: Any) -> str:
     """The sentence about an earlier MRAM flash of this board that may be incomplete, or `""`: the board
     must stay switched on then. `probe`: the probe guard of the run."""
-    return earlier_open(*probe_names(probe))
+    return may_be_open(*probe_names(probe))
 
 
 def ram_left_off(image: RamImage, stdout: str, probe: Any) -> str:
