@@ -459,7 +459,7 @@ def load_script(
     if any(c in binary_path for c in "\r\n\0"):
         raise RamRunError("the image path carries a control character")
     ccr, dog = [ram_cache.CCR_LINE] if image.reset_caches else [], image.watchdog
-    stop, gates, after = (dog.stop_lines, dog.gate_lines, dog.ram_after_lines) if dog else ((),) * 3
+    stop, gates, after = (dog.first_lines, dog.gate_lines, dog.ram_after_lines) if dog else ((),) * 3
     return "\n".join(
         [*pre, "halt", DHCSR_LINE, *stop, "Regs", *ccr, *gates, *takeover_lines(image), *ccr,
          f"loadbin {binary_path} 0x{image.base:X}, noreset",

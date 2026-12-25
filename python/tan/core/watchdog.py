@@ -64,8 +64,18 @@ class Watchdog:
     folder: str = ""
 
     @property
+    def read_line(self) -> str:
+        """LOAD, VALUE and CTRL."""
+        return f"mem32 0x{self.base:08X}, 0x3"
+
+    @property
+    def first_lines(self) -> tuple[str, ...]:
+        """Behind the proof of the halt. The read shows whether the watchdog was running."""
+        return self.read_line, *self.stop_lines
+
+    @property
     def stop_lines(self) -> tuple[str, ...]:
-        """Behind the proof of the halt. LOCK first: the registers can be locked. LOAD last: with
+        """LOCK first: the registers can be locked. LOAD last: with
         CTRL = 0 it starts nothing."""
         return (
             f"w4 0x{self.base + _LOCK:08X} 0x{_UNLOCK:08X}", f"w4 0x{self.base + _CTRL:08X} 0x0",
@@ -81,14 +91,14 @@ class Watchdog:
 
     @property
     def after_lines(self) -> tuple[str, ...]:
-        """After the write: LOAD, VALUE and CTRL, and the state of the core."""
-        return f"mem32 0x{self.base:08X}, 0x3", dhcsr.HALT_LINES[1]
+        """After the write: the registers again, and the state of the core."""
+        return self.read_line, dhcsr.HALT_LINES[1]
 
     @property
     def ram_after_lines(self) -> tuple[str, ...]:
         """After the load of `--ram`, where no reset follows: the read, and then LOAD as the new program
         would find it after a restart. CTRL stays 0."""
-        return self.after_lines[0], f"w4 0x{self.base + _LOAD:08X} 0x{_LOAD_AT_RESET:08X}"
+        return self.read_line, f"w4 0x{self.base + _LOAD:08X} 0x{_LOAD_AT_RESET:08X}"
 
     def _verify(self, name: str, register: int) -> str:
         path = os.path.join(self.folder, name)
@@ -143,7 +153,7 @@ def add_to(script: str, watchdog: Watchdog) -> str:
     while done < len(lines) and lines[done].lower().startswith("verifybin "):
         done += 1
     return "\n".join([
-        *lines[:proven], *watchdog.stop_lines, *lines[proven:first], *watchdog.gate_lines,
+        *lines[:proven], *watchdog.first_lines, *lines[proven:first], *watchdog.gate_lines,
         *lines[first:done], *watchdog.after_lines, *lines[done:]]) + "\n"
 
 
@@ -159,7 +169,8 @@ class Found:
     """What a write session with the lines of a watchdog shows. `gates`: how many of the two were
     good. `stopped`: J-Link's words when one of the lines before the write failed and nothing came
     after it. `switched_off`: 0 was sent to CTRL. `after`: LOAD, VALUE and CTRL after the write.
-    `nmi_pending`: an NMI still waited before the write; only a read, so the write went on."""
+    `nmi_pending`: an NMI still waited before the write; only a read, so the write went on.
+    `was_running`: bit 0 of CTRL before the first `w4`."""
 
     gates: int
     stopped: str | None
@@ -167,6 +178,15 @@ class Found:
     after: tuple[int, int, int] | None
     base: int
     nmi_pending: bool | None = None
+    was_running: bool | None = None
+    #: The first `w4` was sent.
+    switching: bool = True
+
+    @property
+    def why(self) -> str:
+        """For a session that has `stopped`: what did not work, with J-Link's words."""
+        what = UNREAD_AFTER if self.state == OFF else CANNOT if self.switching else UNREAD_BEFORE
+        return f"{what} (J-Link: {(self.stopped or '').rstrip('.')})"
 
     @property
     def state(self) -> str:
@@ -196,7 +216,7 @@ class Found:
     def data(self) -> dict[str, Any]:
         after = self.after and {
             name: f"0x{word:08X}" for name, word in zip(("load", "value", "ctrl"), self.after)}
-        return {"state": self.state, "switchedOff": self.switched_off,
+        return {"state": self.state, "wasRunning": self.was_running, "switchedOff": self.switched_off,
                 "nmiPending": self.nmi_pending, "afterWrite": after,
                 **({"reason": self.stopped} if self.stopped is not None else {})}
 
@@ -217,16 +237,20 @@ def found_in(transcript: str, base: int) -> Found:
     good = {_same(cmd) for cmd, said in before
             if is_gate(cmd) and "Verify successful." in said and not _ERROR.search(said)}
     stopped = None
-    begun = any(cmd in known.stop_lines for cmd, _said in before)  # not the DHCSR of the halt
-    if begun and load is None and _same(before[-1][0]) in ours:
+    # The registers are read again after the write, so only what stands before the first `w4` counts here.
+    begun = next((n for n, (cmd, _said) in enumerate(before) if cmd.startswith("w4 ")), None)
+    first = _words(before[:begun], known.read_line, base, 3)
+    last = _same(before[-1][0]) if before else ""
+    if load is None and (last in ours if begun is not None else last == known.read_line):
         said = _END.split(before[-1][1])[0].splitlines()
         stopped = next((ln.strip() for ln in reversed(said) if _ERROR.search(ln)), None)
-    values = _words(after, known.after_lines[0], base, 3)
+    values = _words(after, known.read_line, base, 3)
     icsr = _words(before, known.gate_lines[2], _ICSR, 1)
     return Found(
         len(good), stopped, any(cmd == known.stop_lines[1] for cmd, _said in before),
         (values[0], values[1], values[2]) if values else None, base,
-        bool(icsr[0] & _NMI_PENDS) if icsr else None)
+        bool(icsr[0] & _NMI_PENDS) if icsr else None, bool(first[2] & 1) if first else None,
+        begun is not None)
 
 
 def _words(steps: list[tuple[str, str]], read: str, address: int, count: int) -> list[int] | None:
@@ -259,8 +283,9 @@ def _steps(transcript: str) -> list[tuple[str, str]]:
 
 CANNOT = ("tan could not switch off the watchdog of the old program, which can restart the chip during the "
           "write")
-UNREAD = ("tan switched off the watchdog of the old program, but could not read the core after that and "
-          "before the write")
+UNREAD_BEFORE = "tan could not read the watchdog of the old program before the write"
+UNREAD_AFTER = ("tan switched off the watchdog of the old program, but could not read the core after that "
+                "and before the write")
 #: Not for a board with an incomplete program (`flow_d_board_messages.watchdog_refused`).
 SWITCH_OFF = "Switch the power of the board off and on, then run the same command again."
 #: After a session that wrote nothing.
@@ -274,8 +299,3 @@ MAY_BE_OFF = " The watchdog of the old program may be off until the next restart
 STAYS_OFF = "The watchdog of the program on the board stays off until the next restart."
 #: Only when tan compared the new data with the chip.
 RESTART = " To restart the board, run `tan reset`."
-
-
-def cannot(said: str, off: bool = False) -> str:
-    """`said`: J-Link's words. `off`: both gates were good, so only a read behind them failed."""
-    return f"{UNREAD if off else CANNOT} (J-Link: {said.rstrip('.')})"

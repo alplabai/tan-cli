@@ -308,6 +308,7 @@ exit
   `arm-cmsdk-apb`). For the address `0x40100000`, the lines are:
 
   ```text
+  mem32 0x40100000, 0x3         LOAD, VALUE and CTRL: was it running?
   w4 0x40100C00 0x1ACCE551      LOCK: unlock the registers
   w4 0x40100008 0x0             CTRL: off
   w4 0x4010000C 0x1             INTCLR: clear its interrupt
@@ -333,9 +334,11 @@ exit
   - After a good `--raw` or `--no-reset`, and after a Ctrl-C when no restart followed, tan also says that
     it stays off (`flash.watchdog-off`). tan names `tan reset` only when it has compared the new data
     with the chip, or when it wrote nothing, and never while a write of the board may be incomplete.
+    tan says nothing about it when the first read showed that the watchdog was not running (bit 0 of
+    CTRL). When that read fails, tan stops there: nothing is written, and nothing is switched off.
   - `jlink.watchdog` (`ram.watchdog` for `--ram`) has `state`, `core`, `type` and `base`, and after the
-    session `switchedOff`, `nmiPending` (bit 31 of ICSR directly before the write; `true` does not stop
-    it), `afterWrite` (`load`, `value` and `ctrl`) and, for `refused`, `reason`. `state` is
+    session `wasRunning` (`null`: not known), `switchedOff`, `nmiPending` (bit 31 of
+    ICSR directly before the write; `true` does not stop it), `afterWrite` (`load`, `value` and `ctrl`) and, for `refused`, `reason`. `state` is
     `off`, `refused` (J-Link stopped at one of these lines), `not-reached` (it stopped earlier),
     `not-proven`, `planned` (the session was not started) or `not-known`: the alp-sdk has no address
     for this core, or tan does not use it and `reason` says why (another type, or a block that does not

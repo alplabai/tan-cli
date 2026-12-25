@@ -55,7 +55,7 @@ def test_the_block_of_the_halted_core_counts(ctx, tmp_path, sku, proof, core):
     assert plan.jlink_script == watchdog.add_to(PLAIN, replace(HE, folder=str(tmp_path)))
     assert block["watchdog"] == {
         "state": "planned", "core": core, "type": "arm-cmsdk-apb", "base": "0x40100000",
-        "switchedOff": False}
+        "wasRunning": None, "switchedOff": False}
     assert (tmp_path / "watchdog-ctrl.bin").read_bytes() == bytes(4)
     assert (tmp_path / "watchdog-load.bin").read_bytes() == bytes.fromhex("2D3C5AF1")
 
@@ -82,17 +82,33 @@ def test_metadata_that_cannot_be_read_is_not_known(ctx, tmp_path):
 # ── after the session ───────────────────────────────────────────────────────
 
 
-def _stopped(written="nothing", off=True):
-    return {"haltBeforeWrite": {"written": written}, "watchdog": {"switchedOff": off}}
+def _stopped(written="nothing", off=True, running=True):
+    return {"haltBeforeWrite": {"written": written},
+            "watchdog": {"switchedOff": off, "wasRunning": running}}
+
+
+#: The first read of a session after one that switched the watchdog off.
+CTRL_0 = session().replace("40100000 = F0A5C3D2 D63142D0 00000003", "40100000 = F15A3C2D F15A3C2D 00000000")
 
 
 def test_a_second_session_does_not_forget_the_first(ctx, tmp_path):
     block = _block(expectedCore="m55_he")
-    for text in (session(), "J-Link>h\nFailed to halt CPU.\n"):
+    for text in (session(), CTRL_0, "J-Link>h\nFailed to halt CPU.\n"):
         flash_watchdog.armed(PLAN, ctx, block, str(tmp_path))
         flash_watchdog.judged(block, watchdog.found_in(text, HE.base))
-        assert block["watchdog"]["switchedOff"] is True
+        assert block["watchdog"]["switchedOff"] is block["watchdog"]["wasRunning"] is True
     assert block["watchdog"]["state"] == "not-reached"
+
+
+def test_a_watchdog_that_was_not_running_is_never_told():
+    block = {}
+    flash_watchdog.judged(block, watchdog.found_in(CTRL_0, HE.base))
+    assert (block["watchdog"]["wasRunning"], block["watchdog"]["switchedOff"]) == (False, True)
+    block["haltBeforeWrite"] = {"written": "nothing"}
+    assert flash_watchdog.left_off(block, None) == flash_watchdog.may_be_off(block) == ""
+    assert flash_watchdog.notes(_good(watchdog=block["watchdog"])) == []
+    unknown = _stopped(running=None)
+    assert flash_watchdog.left_off(unknown, None) and flash_watchdog.may_be_off(unknown)
 
 
 def test_the_watchdog_that_stays_off_is_told_only_when_nothing_was_written():
@@ -119,7 +135,8 @@ RESTART = " To restart the board, run `tan reset`."
 
 
 def _good(status="ok", **jlink):
-    block = {"reset": "not-sent", "watchdog": {"state": "off"}, "verification": "readback-verified"}
+    dog = {"state": "off", "switchedOff": True, "wasRunning": True}
+    block = {"reset": "not-sent", "watchdog": dog, "verification": "readback-verified"}
     return SimpleNamespace(id="x", status=status, extra={"jlink": {**block, **jlink}})
 
 
@@ -163,6 +180,9 @@ def test_when_the_watchdog_stays_off(name, reset, off):
 
 
 def test_a_core_that_was_reset_has_its_watchdog_again():
+    # A session that met CTRL = 0 changes nothing: an earlier one of the run can have done that.
+    found = watchdog.found_in(CTRL_0, HE.base)
+    assert flash_watchdog.is_off(SimpleNamespace(watchdog=found, reset="not-sent")) is None
     found = replace(watchdog.found_in(recorded("off"), HE.base), after=(0xFFFFFFFF, 0xFFFFFFFF, 0))
     assert flash_watchdog.is_off(SimpleNamespace(watchdog=found, reset="not-sent")) is False
 
@@ -238,16 +258,31 @@ def test_what_the_ram_run_reports(ctx):
     assert (seen["state"], seen["reason"]) == ("refused", "ERROR: Verify failed.")
 
 
-@pytest.mark.parametrize("name, off", [("ctrl-set", "may be"), ("load-other", "is")])
+def test_the_text_of_a_ram_load_that_could_not_read_the_watchdog():
+    text = recorded("off").partition("J-Link>mem32 0x40100000")[0] + (
+        "J-Link>mem32 0x40100000, 0x3\nCould not read memory.\n\nScript processing completed.\n")
+    assert flash_watchdog.ram_stop(replace(IMAGE, watchdog=HE), text) == (
+        "tan could not read the watchdog of the old program before the write (J-Link: Could not read "
+        "memory), so nothing was loaded, and the old program was not changed. Switch the power of the "
+        "board off and on, then run the same command again.")
+
+
+#: `off`: the end of the sentence; in the recording `load-other` the watchdog was not running.
+@pytest.mark.parametrize("name, off", [
+    ("ctrl-set", " The watchdog of the old program may be off until the next restart."),
+    ("load-other", ""),
+    ("load-running", " The watchdog of the old program is off until the next restart.")])
 def test_the_text_of_a_ram_load_that_stopped_at_a_gate(name, off):
+    text = recorded(name.replace("running", "other"))
+    if name == "load-running":
+        text = text.replace("= F15A3C2D F15A3C2D 00000000", "= F0A5C3D2 D63142D0 00000003", 1)
     image = replace(IMAGE, watchdog=HE)
     assert flash_watchdog.ram_stop(image, recorded("off")) is None
-    assert flash_watchdog.ram_stop(IMAGE, recorded(name)) is None
-    assert flash_watchdog.ram_stop(image, recorded(name)) == (
+    assert flash_watchdog.ram_stop(IMAGE, text) is None
+    assert flash_watchdog.ram_stop(image, text) == (
         "tan could not switch off the watchdog of the old program, which can restart the chip during "
         "the write (J-Link: ERROR: Verify failed), so nothing was loaded, and the old program was not "
-        f"changed. The watchdog of the old program {off} off until the next restart. Switch the power of "
-        "the board off and on, then run the same command again.")
+        f"changed.{off} Switch the power of the board off and on, then run the same command again.")
 
 
 def _load_session(*commands):

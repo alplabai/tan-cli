@@ -68,7 +68,8 @@ def test_a_flow_d_write_switches_it_off_first(tmp_path, monkeypatch):
     assert lines[-6:] == [*AFTER, "RSetType 2", "r", "g", "exit"]
     assert _jlink(out)["watchdog"] == {
         "state": "off", "core": "m55_he", "type": "arm-cmsdk-apb", "base": "0x40100000",
-        "switchedOff": True, "nmiPending": None,  # the simulated J-Link does not answer that read
+        "wasRunning": True, "switchedOff": True,
+        "nmiPending": None,  # the simulated J-Link does not answer that read
         "afterWrite": {"load": "0xF15A3C2D", "value": "0xF15A3C2D", "ctrl": "0x00000000"}}
     plan = [line.replace("tan-sectors/", "/t/") for line in out[1]["entries"][0]["plan"]["jlinkScript"]]
     assert [ln for ln in plan if ln in lines] == [ln for ln in lines if ln in plan]
@@ -93,6 +94,14 @@ def test_after_no_reset_the_user_hears_that_it_stays_off(tmp_path, monkeypatch, 
     assert out[0] == 0, _message(out)
     compared = _jlink(out)["verification"] == "readback-verified"
     assert _issue(out, "flash.watchdog-off").message == f"m55_hp: {STAYS_OFF}" + RESTART * compared
+
+
+def test_a_watchdog_that_was_not_running_is_not_told(tmp_path, monkeypatch):
+    fake = JLink(monkeypatch)
+    fake.board.poke(CTRL, bytes(4))
+    out = _he(tmp_path, monkeypatch, probe_kwargs={"no_reset": True})
+    assert out[0] == 0 and _jlink(out)["watchdog"]["wasRunning"] is False
+    assert "flash.watchdog-off" not in _codes(out)
 
 
 @pytest.mark.parametrize("when, reset, more", [
@@ -155,10 +164,16 @@ def test_a_register_that_does_not_change_stops_the_flash(tmp_path, monkeypatch, 
     assert [r.state for r in _records()] == ["done"]
 
 
-@pytest.mark.parametrize("line", [*STOP, *GATES[:3], AFTER[0]])
-def test_a_crash_at_a_line_of_the_watchdog_is_never_a_second_write(tmp_path, monkeypatch, line):
-    wanted = line.replace("/t/", "")
-    fake = JLink(monkeypatch, stop_at=lambda sent: re.sub(r" \S*/", " ", sent) == wanted)
+#: The read of the registers is there two times, before the first `w4` and after the write.
+@pytest.mark.parametrize("line, nth", [*((line, 1) for line in (*STOP, *GATES[:3])), (AFTER[0], 2)])
+def test_a_crash_at_a_line_of_the_watchdog_is_never_a_second_write(tmp_path, monkeypatch, line, nth):
+    wanted, seen = line.replace("/t/", ""), []
+
+    def stop_at(sent):
+        seen.extend([sent] * (re.sub(r" \S*/", " ", sent) == wanted))
+        return len(seen) == nth and seen.pop()
+
+    fake = JLink(monkeypatch, stop_at=stop_at)
     out = _he(tmp_path, monkeypatch)
     assert out[0] == 1 and fake.kinds.count("write") == 1
     assert _jlink(out)["watchdog"]["state"] != "refused" and POWER not in _message(out)

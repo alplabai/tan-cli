@@ -76,6 +76,8 @@ class Board:
         if base not in self.sectors:  # never 0xFF, and other data in every sector
             seed = base // SECTOR
             self.sectors[base] = bytearray((i * 7 + (i >> 8) + seed) & 0x7F for i in range(SECTOR))
+            if base == 0x40100000:  # the watchdog of the old program runs
+                self.sectors[base][8:12] = b"\x03\x00\x00\x00"
         return self.sectors[base]
 
     def read(self, address, size):

@@ -43,7 +43,6 @@ from tan.core.jlink_output import (
     cannot_write, loader_version, read, same_id, seen_chip, version_text,
 )
 from tan.core.jlink_probe import CODE_VERIFY_FAILED
-from tan.core.watchdog import OFF
 
 
 def _end(outcome: Any) -> SessionEnd:
@@ -577,8 +576,7 @@ def _explain_nothing(
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         return messages.halt_refused(words, log, earlier=_earlier_open(block))
     if verdict.watchdog is not None and verdict.watchdog.stopped is not None:
-        return watchdog_refused(words, verdict.watchdog.stopped, _earlier_open(block),
-                                off=verdict.watchdog.state == OFF)
+        return watchdog_refused(words, verdict.watchdog.why, _earlier_open(block))
     off = flash_watchdog.left_off(block, _earlier_open(block))
     what = what_changed(f"{outcome.stdout}\n{outcome.stderr}")
     if verdict.old_data_changed:

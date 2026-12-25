@@ -74,10 +74,10 @@ def armed(plan: FlashPlan, ctx: Any, block: dict[str, Any], folder: str) -> Flas
         return plan
     script = core.add_to(plan.jlink_script or "", put_files(found, folder))
     # A second write session: the first one can have switched the watchdog off.
-    before = bool((block.get("watchdog") or {}).get("switchedOff"))
+    before = block.get("watchdog") or {}
     block["watchdog"] = {
         "state": core.PLANNED, "core": found.core, "type": core.TYPE, "base": f"0x{found.base:08X}",
-        "switchedOff": before}
+        "wasRunning": before.get("wasRunning"), "switchedOff": bool(before.get("switchedOff"))}
     return replace(plan, jlink_script=script)
 
 
@@ -93,33 +93,40 @@ def previewed(ctx: Any, script: str, folder: str) -> str:
 
 
 def is_off(verdict: Verdict) -> bool | None:
-    """Does the watchdog stay off after this session? `None`: the session did not change it."""
+    """Does the watchdog stay off after this session? `None`: the session did not change it; it can have
+    been off before."""
     found = verdict.watchdog
     if verdict.reset not in (RESET_NOT_SENT, RESET_NOT_PLANNED) or (found and found.reset):
         return False
-    return True if found and found.switched_off else None
+    return True if found and found.switched_off and found.was_running is not False else None
 
 
 def judged(block: dict[str, Any], found: core.Found | None) -> None:
     """After the write session."""
     if found is not None:
         known = block.setdefault("watchdog", {})
-        before = bool(known.get("switchedOff"))
+        before = dict(known)
         known.update(found.data())
-        known["switchedOff"] |= before
+        if before.get("switchedOff"):  # so CTRL = 0 now says nothing about the old program
+            known.update(switchedOff=True, wasRunning=found.was_running or before.get("wasRunning"))
+
+
+def _switched_off(block: dict[str, Any]) -> bool:
+    """tan switched off a watchdog that was running, as far as tan knows."""
+    known = block.get("watchdog") or {}
+    return bool(known.get("switchedOff")) and known.get("wasRunning") is not False
 
 
 def left_off(block: dict[str, Any], earlier_open: str | None) -> str:
     """Behind the message of an entry that wrote nothing. Nothing after an earlier flash that is still
     open: a reset can then leave the board unable to start."""
     nothing = (block.get("haltBeforeWrite") or {}).get("written") == "nothing"
-    off = (block.get("watchdog") or {}).get("switchedOff")
-    return core.LEFT_OFF if nothing and off and not earlier_open else ""
+    return core.LEFT_OFF if nothing and _switched_off(block) and not earlier_open else ""
 
 
 def may_be_off(block: dict[str, Any]) -> str:
     """Behind the message that the old data changed: only J-Link says that nothing was written."""
-    return core.MAY_BE_OFF if (block.get("watchdog") or {}).get("switchedOff") else ""
+    return core.MAY_BE_OFF if _switched_off(block) else ""
 
 
 @contextlib.contextmanager
@@ -159,7 +166,7 @@ def _up(address: int) -> int:
 def _stays_off(entry: Any, jlink: dict[str, Any]) -> list[Issue]:
     """After a good write without a reset. Not when an earlier flash is open: no restart then."""
     if (jlink.get("reset") != "not-sent" or entry.status != "ok"
-            or (jlink.get("watchdog") or {}).get("state") != core.OFF
+            or (jlink.get("watchdog") or {}).get("state") != core.OFF or not _switched_off(jlink)
             or any(not r["writeGood"] for r in (jlink.get("openBackups") or {}).get("records", ()))):
         return []
     restart = core.RESTART if jlink.get("verification") == VERIFICATION_READBACK else ""
@@ -199,7 +206,7 @@ def of_ram(ctx: Any, image: RamImage) -> dict[str, Any]:
     if found is None:
         return _not_known(ctx, SUPPORTED_CORE.lower())
     return {"state": core.PLANNED, "core": found.core, "type": core.TYPE,
-            "base": f"0x{found.base:08X}", "switchedOff": False}
+            "base": f"0x{found.base:08X}", "wasRunning": None, "switchedOff": False}
 
 
 def ram_judged(block: dict[str, Any], image: RamImage, stdout: str) -> None:
@@ -215,5 +222,7 @@ def ram_stop(image: RamImage, stdout: str) -> str | None:
         return None
     # Not `PREVIOUS_HALTED`: tan lets the core run again (`RamSessions.release`), or says that it may not.
     off = core.LEFT_OFF_ONLY if seen.gates else core.MAY_BE_OFF if seen.switched_off else ""
-    return (f"{core.cannot(seen.stopped, seen.state == core.OFF)}, so nothing was loaded, and the old "
-            f"program was not changed.{off} {core.SWITCH_OFF}")
+    if seen.was_running is False:
+        off = ""
+    return (f"{seen.why}, so nothing was loaded, and the old program was not changed.{off} "
+            f"{core.SWITCH_OFF}")

@@ -21,7 +21,7 @@ from tests.core.test_flow_d_sectors import FAILED, NEW, OLD, SCRIPT, SWAPS, _che
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts" / "V10.16"
 HE = watchdog.Watchdog("m55_he", 0x40100000, "/t")
 STOP = [
-    "w4 0x40100C00 0x1ACCE551", "w4 0x40100008 0x0", "w4 0x4010000C 0x1",
+    "mem32 0x40100000, 0x3", "w4 0x40100C00 0x1ACCE551", "w4 0x40100008 0x0", "w4 0x4010000C 0x1",
     "w4 0xE000ED04 0x40000000", "w4 0x40100000 0xF15A3C2D", "Sleep 1000"]
 GATES = [
     "verifybin /t/watchdog-ctrl.bin 0x40100008", "verifybin /t/watchdog-load.bin 0x40100000",
@@ -75,7 +75,8 @@ def test_the_lines_of_a_raw_write():
 
 def test_the_read_back_in_the_write_session_comes_after_the_lines():
     script = combined_script(ARMED, [("0x80010000", 16, "/t/r.bin")]).splitlines()
-    assert script.index("savebin /t/r.bin 0x80010000 0x10") > script.index(AFTER[0])
+    assert script.count(AFTER[0]) == 2
+    assert script.index("savebin /t/r.bin 0x80010000 0x10") > script.index(AFTER[0], script.index(GATES[0]))
 
 
 def test_the_lines_of_a_ram_load():
@@ -170,7 +171,7 @@ def test_a_good_write_with_the_watchdog_off():
     assert verdict.facts["newDataChecks"] == {"passed": 2, "expected": 2}
     assert verdict.facts["oldDataChecks"] == {"passed": 2, "expected": 2}
     assert verdict.watchdog.data() == {
-        "state": "off", "switchedOff": True, "nmiPending": False,
+        "state": "off", "wasRunning": True, "switchedOff": True, "nmiPending": False,
         "afterWrite": {"load": "0xF15A3C2D", "value": "0xF15A3C2D", "ctrl": "0x00000000"}}
 
 
@@ -181,6 +182,48 @@ def test_a_reset_during_the_write_is_no_good_write(values):
     verdict = judge(ARMED, written(after), "", True)
     assert "the core was reset while J-Link wrote" in verdict.problem
     assert verdict.facts["written"] == "unknown"
+
+
+FIRST = "J-Link>mem32 0x40100000, 0x3\n40100000 = F0A5C3D2 D63142D0 00000003 \n"
+
+
+@pytest.mark.parametrize("first, running", [
+    (FIRST, True), (FIRST.replace("00000003", "00000001"), True),
+    (FIRST.replace("00000003", "00000000"), False), (FIRST.replace("00000003", "00000002"), False),
+    (FIRST.partition("\n")[0] + "\n", None), (FIRST.replace(" 00000003", ""), None), ("", None)])
+def test_only_the_first_read_shows_whether_it_was_running(first, running):
+    """The later reads of the same address have other values."""
+    assert written().count(FIRST) == 1
+    found = judge(ARMED, written().replace(FIRST, first), "", True).watchdog
+    assert found.was_running is running and found.problem is None
+    assert found.after == (0xF15A3C2D, 0xF15A3C2D, 0)
+    reset = KEPT.replace("F15A3C2D F15A3C2D 00000000", "1312D000 1063C62B 00000001")
+    found = judge(ARMED, written(reset).replace(FIRST, first), "", True).watchdog
+    assert found.was_running is running and found.after == (0x1312D000, 0x1063C62B, 1)
+    found = judge(ARMED, written("").replace(FIRST, first), "", True).watchdog
+    assert found.was_running is running and found.after is None
+
+
+def test_a_failed_first_read_changed_nothing():
+    """SYNTHETIC: no recording shows how it fails there."""
+    text = written().partition(FIRST)[0] + (
+        "J-Link>mem32 0x40100000, 0x3\nCould not read memory.\n\nScript processing completed.\n")
+    verdict = judge(ARMED, text, "", False)
+    found = verdict.watchdog
+    assert verdict.facts["written"] == "nothing" and not verdict.halt_failed
+    assert (found.state, found.switched_off, found.was_running) == ("refused", False, None)
+    assert flow_d_board_messages.watchdog_refused(flow_d_messages.FLOW_D, found.why) == (
+        "tan could not read the watchdog of the old program before the write (J-Link: Could not read "
+        "memory), so tan wrote nothing for this entry. Switch the power of the board off and on, then "
+        "run the same command again.")
+
+
+def test_a_failed_read_after_the_write_is_no_stop_before_it():
+    text = session().partition("J-Link>exit")[0] + (
+        "J-Link>mem32 0x40100000, 0x3\nCould not read memory.\n\nScript processing completed.\n")
+    for lost in (text, text.replace("J-Link>mem32 0x40100000", LOADED + "J-Link>mem32 0x40100000")):
+        verdict = judge(ARMED, lost, "", False)
+        assert verdict.watchdog.stopped is None and verdict.facts["written"] == "unknown"
 
 
 def test_a_value_that_counted_is_no_good_write():
@@ -316,8 +359,11 @@ def test_a_ram_load_needs_the_gates():
 # ── the texts ───────────────────────────────────────────────────────────────
 
 
+WHY = watchdog.found_in(recorded("ctrl-set"), HE.base).why
+
+
 def test_the_text_of_a_refusal():
-    said = flow_d_board_messages.watchdog_refused(flow_d_messages.FLOW_D, "ERROR: Verify failed.")
+    said = flow_d_board_messages.watchdog_refused(flow_d_messages.FLOW_D, WHY)
     assert said == (
         "tan could not switch off the watchdog of the old program, which can restart the chip during "
         "the write (J-Link: ERROR: Verify failed), so tan wrote nothing for this entry. Switch the "
@@ -325,18 +371,15 @@ def test_the_text_of_a_refusal():
 
 
 def test_a_failed_read_behind_good_gates_does_not_blame_the_watchdog():
-    said = flow_d_board_messages.watchdog_refused(
-        flow_d_messages.FLOW_D, "Could not read memory.", off=True)
-    assert said.startswith(
-        "tan switched off the watchdog of the old program, but could not read the core after that and "
-        "before the write (J-Link: Could not read memory), so tan wrote nothing for this entry. ")
     text = session().rpartition(f"J-Link>{GATES[3]}")[0] + (
         f"J-Link>{GATES[3]}\nCould not read memory.\n\nScript processing completed.\n")
     found = judge(ARMED, text, "", False).watchdog
     assert (found.state, found.stopped) == ("off", "Could not read memory.")
+    assert found.why == (
+        "tan switched off the watchdog of the old program, but could not read the core after that and "
+        "before the write (J-Link: Could not read memory)")
 
 
 def test_a_board_with_an_open_flash_stays_switched_on():
-    said = flow_d_board_messages.watchdog_refused(
-        flow_d_messages.FLOW_D, "ERROR: Verify failed.", "/store/x")
+    said = flow_d_board_messages.watchdog_refused(flow_d_messages.FLOW_D, WHY, "/store/x")
     assert "keep it switched on" in said and "off and on" not in said and "/store/x" in said

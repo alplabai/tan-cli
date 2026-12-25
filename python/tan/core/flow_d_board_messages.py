@@ -33,10 +33,10 @@ def written_to_another_chip(
     return said
 
 
-def watchdog_refused(words: Wording, said: str, earlier: str | None = None, off: bool = False) -> str:
-    """The write session stopped at the watchdog of the old program (tan-cli#1754). `said`, `off`: as
-    in `watchdog.cannot`. `earlier`: as in `core_unreachable`; that board must stay switched on."""
-    why = f"{watchdog.cannot(said, off)}, so {words.wrote_nothing}."
+def watchdog_refused(words: Wording, why: str, earlier: str | None = None) -> str:
+    """The write session stopped at the watchdog of the old program (tan-cli#1754). `why`:
+    `watchdog.Found.why`. `earlier`: as in `core_unreachable`; that board must stay switched on."""
+    why = f"{why}, so {words.wrote_nothing}."
     if earlier:
         return f"{_MAY_BE_INCOMPLETE} {why} Run the same command again. {_fails_too(earlier)}"
     return f"{why} {watchdog.SWITCH_OFF}"
