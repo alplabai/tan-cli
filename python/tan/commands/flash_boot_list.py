@@ -61,11 +61,13 @@ _MAP = "app-package-map.txt"
 def _refuse_another_chip(outcome: Any, block: dict[str, Any], ctx: Any, entry_id: str) -> None:
     """The chip is checked before every write. This one was swapped after that check, so no later
     entry starts either: it may have no `expect_dpidr` that would find the wrong board."""
-    known = block.get("idCheck", {}).get("dpidr")
+    known = ctx.sessions.chip(block)
     seen = seen_chip(outcome.stdout, outcome.stderr, known)
     if known and seen and not same_id(known, seen):
         ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
-        raise Refused(None, f"{messages.FLOW_D.nothing}: {messages.wrong_chip(known, seen)}")
+        said = messages.wrong_chip(known, seen) if "idCheck" in block else messages.chip_changed(
+            known, seen, False, read_session.BOOT_LIST)
+        raise Refused(None, f"{messages.FLOW_D.nothing}: {said}")
 
 
 def _place(ctx: Any) -> tuple[AtocRegion | None, dict[str, Span], str]:

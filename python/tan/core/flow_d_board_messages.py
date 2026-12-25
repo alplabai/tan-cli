@@ -32,6 +32,25 @@ def written_to_another_chip(
     return said
 
 
+#: How tan tells two boards apart.
+PROBE, CHIP = "on the J-Link probe with the serial number", "with the chip ID"
+
+
+def another_board_after(what: str, before: str, now: str, *, good: bool, start: bool) -> str:
+    """A check after the write met another board. `what`: `PROBE` or `CHIP`. `good`: J-Link reported a
+    good write. `start`: it was the check whether the new program started."""
+    boards = f"the board {what} {before}, but now the board {what} {now} is connected"
+    if not good:
+        return (
+            f"The write failed on {boards}, so tan could not read the first one. It may hold an incomplete "
+            "program: keep it switched on, connect the probe to it again, and run the same command again.")
+    left = ("did not check whether the new program started on the first one" if start else
+            "could not compare the first one with the new data")
+    return (
+        f"J-Link reported a good write on {boards}, so tan {left}. This is no reason to flash the first one "
+        "again. Check which board is connected before you run another command.")
+
+
 def core_unreachable(
     words: Wording, device: str | None, transcript: str | None, earlier: str | None = None,
 ) -> str:

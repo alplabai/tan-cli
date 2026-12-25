@@ -110,14 +110,14 @@ def wrong_chip(expected: str, actual: str) -> str:
         f"{_CHOOSE_PROBE}.")
 
 
-def chip_changed(known: str, seen: str | None) -> str:
-    """The halt check does not see the chip that the wrong-board check read right before it."""
-    found = f"read {seen}" if seen else "read no chip ID"
+def chip_changed(known: str, seen: str | None, id_check: bool = True, now: str = "halt check") -> str:
+    """A session before the write does not see the chip that the wrong-board check read, or, when that
+    check did not run (`id_check`), the first chip of the run."""
+    before = "the chip ID check" if id_check else "the first check of this run"
     return (
-        f"the chip ID check read {known}, but the halt check after it {found}. The board or its "
-        "connection changed in between. Check that the right board is connected and that its cable "
-        "sits firmly, and run the same command again; if several boards are connected, "
-        f"{_CHOOSE_PROBE}.")
+        f"{before} read {known}, but the {now} after it read {seen or 'no chip ID'}. The board or its "
+        "connection changed in between. Check that the right board is connected and that its cable sits "
+        f"firmly, and run the same command again; if several boards are connected, {_CHOOSE_PROBE}.")
 
 
 def _contact(what: str | None) -> str:

@@ -13,6 +13,7 @@ import pytest
 
 from tan.commands import flash_boot_list, flash_cmd, flash_sector_guard
 from tan.commands.flash_old_records import Refused
+from tan.commands.flash_sessions import Sessions
 from tan.core import flash_boot_list as core
 from tan.core.atoc_decision import AtocDecision
 from tan.core.atoc_table import AtocTable
@@ -600,8 +601,8 @@ def test_one_session_for_the_list(tmp_path, monkeypatch, case, why):
     monkeypatch.setattr(flash_boot_list.read_session, "execute", execute)
     monkeypatch.setattr(flash_cmd, "_save_session_log", lambda *_a, **_k: {})
     ctx = SimpleNamespace(stopped_by=[], ctrl_c_in=["x"] if case == "told to end" else [],
-                          sdk_root=None, sku=None)
-    it = flash_boot_list.BootList(ctx, {}, {})
+                          sdk_root=None, sku=None, sessions=Sessions())
+    it =flash_boot_list.BootList(ctx, {}, {})
     it._guard = SimpleNamespace(entry_id="e", jlink_exe=None, probe=SimpleNamespace(
         tripped="another probe" if case == "other probe" else None))
     it._plan = SimpleNamespace(jlink_script="si SWD\nspeed 4000\nconnect\nh\nexit\n")

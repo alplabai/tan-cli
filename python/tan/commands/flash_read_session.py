@@ -93,8 +93,7 @@ def repeated(
     that a read session does not need."""
     refuse_others(script, session)
     # `block` can be the empty one of a read after a failed write.
-    known = expected or next((b["idCheck"]["dpidr"] for b in (
-        block, getattr(guard, "block", None) or {}) if "idCheck" in b), None)
+    checked = next((b for b in (block, getattr(guard, "block", None) or {}) if "idCheck" in b), {})
     if guard is not None:
         guard.before = session
 
@@ -115,7 +114,8 @@ def repeated(
         outcome = rested()
         if outcome is None or (guard is not None and guard.tripped):  # no J-Link was started
             return outcome
-        found = judge(outcome, known)
+        # The list of the probes in `run` knows the probe, and so the chip ID of this run.
+        found = judge(outcome, expected or ctx.sessions.chip(checked))
         ctx.sessions.add(
             session, js.Kind.IDENTIFY if session == CHIP_ID else js.Kind.READ, outcome, found,
             getattr(outcome, "script", None) or script, ctx.build_root)

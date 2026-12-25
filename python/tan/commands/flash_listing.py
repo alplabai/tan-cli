@@ -8,6 +8,7 @@ probe may come or go meanwhile. After a write of this run that is not proven goo
 J-Link either, and starts another one only when it has provably ended (`flash_jlink`)."""
 from __future__ import annotations
 
+import contextlib
 import signal
 from collections.abc import Sequence
 from dataclasses import replace
@@ -24,7 +25,7 @@ from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import died_before_target, reported_end
 from tan.core.jlink_output import read
 from tan.core.jlink_probe import (
-    CODE_VERIFY_FAILED, canon_serial, parse_show_emu_list, verify_listing,
+    CODE_VERIFY_FAILED, ProbeEnumerationError, canon_serial, parse_show_emu_list, verify_listing,
 )
 
 NOT_STARTED = "The J-Link session that needs this list was not started."
@@ -82,11 +83,15 @@ def _once(
         if chosen.serial is None and (before := _swapped(guard, serial)) is not None:
             found = Judged(js.Outcome.PROBE_CHANGED, js.Cause.PROBE_CHANGED, None, True)
             _add(guard, name, outcome, found)
+            _note_swap(guard, before, [serial])
             said = jr.another_serial(serial, before)
             return (CODE_VERIFY_FAILED, f"{said} {NOT_STARTED}", None), found, outcome
         guard.serial_seen = serial
+        if guard.ctx is not None:
+            guard.ctx.sessions.probe, guard.ctx.sessions.swapped = canon_serial(serial), None
     else:
-        found = _another_probe(code, bool(guard.serial_seen), parse_show_emu_list(text))
+        found = _another_probe(code, bool(guard.serial_seen), serials := parse_show_emu_list(text))
+        _note_swap(guard, chosen.serial, serials)
     _add(guard, name, outcome, found)
     return (code, fc._usb_path_hint(code, said, guard, exe), isolation), found, outcome
 
@@ -101,24 +106,42 @@ def _swapped(guard: Any, serial: str) -> str | None:
     return None if before is None or canon_serial(before) == canon_serial(serial) else before
 
 
+def _note_swap(guard: Any, before: str | None, now: Sequence[str]) -> None:
+    """For the message of a check after a good write (`flash_write_guard.elsewhere`). A probe that was
+    there all the time beside the missing one is no swap."""
+    old = {serial for _path, serial in guard.snapshot or ()}
+    new = [serial for serial in now if canon_serial(serial) not in old]
+    if guard.ctx is not None and before and new and canon_serial(before) not in map(canon_serial, now):
+        guard.ctx.sessions.swapped = before, ", ".join(new)
+
+
 def _judge(guard: Any, outcome: Any, exe: str) -> Judged:
-    """Behind a wrapper, J-Link can run on another PC: a lost connection or a stopped wrapper is no proof
-    of its end then. tan cannot see whether it is so, as for the other sessions. The wrapper's own
-    report of the end is a proof, whatever its exit status is, also after a crash."""
     direct = is_wrapper(exe) is False
     found = judge(outcome, direct=direct, on_usb=bool(guard.snapshot))
-    if not direct and getattr(outcome, "ended", None) is None:
-        if outcome.timed_out:
-            found = replace(found, ended=False)
-        elif not found.ended and reported_end(outcome.stdout, outcome.stderr):
-            found = replace(found, ended=getattr(outcome, "stopped", True))
-            if died_before_target(outcome.stdout, outcome.stderr):
-                crash = js.Outcome.CRASHED_BEFORE_TARGET
-                found = replace(found, outcome=crash, cause=js.cause_of(crash))
+    if not direct:
+        found = _behind_a_wrapper(outcome, found)
     if found.outcome is js.Outcome.PROBE_LOST and (change := jr._usb_change(guard)) is None:
         # J-Link does not find it, but it is there.
         return Judged(js.Outcome.FAILED, None, None, found.ended)
     return found
+
+
+def _behind_a_wrapper(outcome: Any, found: Judged) -> Judged:
+    """J-Link can run on another PC there. So an exit status alone proves neither its end nor its crash:
+    it can be the one of the wrapper or of the connection. The proof of the end is J-Link's last line, or
+    the wrapper's own report. Only a crash that J-Link's output shows too lets tan read the list again."""
+    if outcome.timed_out:
+        return found if getattr(outcome, "ended", None) else replace(found, ended=False)
+    crashed = found.outcome in js._CRASHES
+    if found.ended and not crashed:
+        return found
+    ended = reported_end(outcome.stdout, outcome.stderr) and getattr(outcome, "stopped", True)
+    if ended and died_before_target(outcome.stdout, outcome.stderr):
+        crash = js.Outcome.CRASHED_BEFORE_TARGET
+        return replace(found, outcome=crash, cause=js.cause_of(crash), ended=True)
+    if crashed:
+        found = replace(found, outcome=js.Outcome.FAILED, cause=None)
+    return replace(found, ended=ended)
 
 
 def _another_probe(code: str, seen: bool, serials: list[str]) -> Judged:
@@ -137,6 +160,9 @@ def _usb(guard: Any, name: str, change: Any) -> tuple[Verdict, Judged, None]:
     found = Judged(change.outcome, js.cause_of(change.outcome), None, True)
     if guard.ctx is not None:
         guard.ctx.sessions.look(name, js.Kind.IDENTIFY, found.outcome, found.cause)
+    with contextlib.suppress(ProbeEnumerationError):
+        now = (guard.enumerate_probes or fc.enumerate_jlinks)() or ()
+        _note_swap(guard, guard.serial_seen or guard.selection.serial, [p.serial for p in now if p.serial])
     return _usb_words(change), found, None
 
 

@@ -486,7 +486,7 @@ class SectorGuard:
             return "flash.readback-failed", why
 
         if self.probe is not None and self.probe.tripped:
-            return unread(self.probe.tripped)
+            return unread(self.probe.tripped, self._elsewhere(None, after_good_write))
         done = write_guard.ended(
             outcome, self.ctx, self.entry_id,
             messages.STOP_CHECK if after_good_write else messages.STOP_JLINK)
@@ -496,6 +496,8 @@ class SectorGuard:
         scratch.update(session_facts(text, halted, done))
         if not done:
             return unread(write_guard.no_end(outcome, "read-back"))
+        if said := self._elsewhere(outcome, after_good_write):
+            return unread(said, said)
         if not scratch["halted"]:
             if read_session.crashed(outcome):
                 count = self.ctx.sessions.crashes()
@@ -508,6 +510,9 @@ class SectorGuard:
             if not debug_access_answered(text):
                 return unread("debug access did not answer")
         return self._judge_reads(reads, scratch, unread, after_good_write)
+
+    def _elsewhere(self, outcome: Any, good: bool) -> str | None:
+        return write_guard.elsewhere(outcome, self.ctx, self.entry_id, self._block(), good)
 
     def _judge_reads(
         self, reads: list[tuple[int, int, str]], scratch: dict[str, Any],
@@ -581,7 +586,8 @@ class SectorGuard:
                 self._block()["freshReadback"] = {
                     "transcript": None, "state": "not-read",
                     "reason": messages.TOLD_TO_END if self._told_to_end()
-                    else "the boot check did not finish"}
+                    else self._block().get("bootProbe", {}).get("message")
+                    or "the boot check did not finish"}
             return inline
         self.inline_failed = inline is not None
         if inline is not None:

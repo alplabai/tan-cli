@@ -110,17 +110,17 @@ def read_board(
     result, second = reads[-1]
     where = list(dict.fromkeys(a for _r, out in reads for a in _where(out.get("readback", {}))))
     block["haltedRead"] = {
-        "because": why, "halted": second.get("halted", False), "tries": len(reads) - 1,
-        "haltFailed": second.get("haltFailed", False),
-        "dhcsr": [f"0x{v:08X}" for v in first.get("dhcsr", ())],
+        "because": why, "tries": len(reads) - 1, "dhcsr": [f"0x{v:08X}" for v in first.get("dhcsr", ())],
+        "halted": second.get("halted", False), "haltFailed": second.get("haltFailed", False),
         "firstTranscript": first.get("readbackSession", {}).get("transcriptPath")}
     if second.get("halted") and (result is None or result[0] == MISMATCH):
         if result is None:
             flash_stopped.read_again(answer=True)
         return _use(second, block, result)
     block["haltedRead"].update(unconfirmed=where, leftHalted=second.get("leftHalted", False))
-    if not where and result is not None and result[0].startswith("flash.probe-"):
-        return _use(second, block, result)  # the probe is another one
+    if not where and result is not None and (
+            result[0].startswith("flash.probe-") or messages.STOP_CHIP in (w for _e, w in ctx.stopped_by)):
+        return _use(second, block, result)  # the probe or the board is another one
     reason = second.get("readback", {}).get("reason") or "the core was not proven to be halted"
     if where and second.get("haltFailed"):
         reason = read_session.NO_HALT
@@ -145,9 +145,10 @@ def read_regions(
 ) -> Failure | None:
     """One session of `flash_cmd._flow_d_readback`. `good`: J-Link reported a good write. `jlink`:
     where a repeat of the session is counted."""
-    def failed(reason: str, text: str, code: str = "flash.readback-failed") -> Failure:
-        block["readback"] = {"performed": False, "reason": reason}
-        return code, text
+    def failed(reason: str, text: str | None, code: str = "flash.readback-failed") -> Failure:
+        block["readback"] = {
+            "performed": False, "reason": reason, **({} if text else {"message": reason})}
+        return code, text or reason
 
     regions = [
         (w["address"], w["size"], w["path"], w.get("sha256")) for w in writes if w.get("size")]
@@ -164,21 +165,21 @@ def read_regions(
         read = read_session.execute(
             plan, script, read_session.READ_BACK, ctx, probe_guard, jlink_exe, entry_id, jlink)
         if probe_guard is not None and probe_guard.tripped:
-            return failed(
-                probe_guard.tripped, probe_guard.tripped, f"flash.probe-{probe_guard.tripped_code}")
-        done = write_guard.ended(
-            read, ctx, entry_id, messages.STOP_CHECK if good else messages.STOP_JLINK)
+            why, said = probe_guard.tripped, write_guard.elsewhere(None, ctx, entry_id, jlink, good)
+            return failed(said or why, None if said else why, f"flash.probe-{probe_guard.tripped_code}")
+        done = write_guard.ended(read, ctx, entry_id, messages.STOP_CHECK if good else messages.STOP_JLINK)
         block["readbackSession"] = fc._save_session_log(
             ctx, entry_id, "readback-halted" if halted else "readback", script, read)
         text = f"{read.stdout}\n{read.stderr}"
         block.update(session_facts(text, halted, done))
         if not done:
             return failed(write_guard.no_end(read, "read-back"), messages.readback_unfinished())
+        if said := write_guard.elsewhere(read, ctx, entry_id, jlink, good):
+            return failed(said, None)
         if not read.success and not block["halted"]:
             tail = read_session.tail(read)
             if read_session.crashed(read):
-                count = ctx.sessions.crashes()
-                return failed(f"J-Link crashed{messages.times(count)}",
+                return failed(f"J-Link crashed{messages.times(count := ctx.sessions.crashes())}",
                               messages.new_session_unreadable(False, count))
             if fc.target_unreachable(text):
                 return fc._flow_d_readback_unreachable(block, "the session could not read memory")

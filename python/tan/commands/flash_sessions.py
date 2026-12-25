@@ -12,7 +12,7 @@ from typing import Any
 from tan.commands import jlink_runner as jr
 from tan.core import jlink_session as js
 from tan.core.jlink_ending import session_end
-from tan.core.jlink_output import read
+from tan.core.jlink_output import read, seen_chip
 
 
 @dataclass(frozen=True)
@@ -66,13 +66,24 @@ class Sessions:
     transcript_path: str | None = None
     #: the serial number of the only probe in the lists, when nothing selected one. An empty one counts.
     serial: str | None = None
+    #: the serial number of the probe in the last good list, and the first chip ID that J-Link read
+    #: through each probe in this run. A probe does not change its board during a run.
+    probe: str = ""
+    chips: dict[str, str] = field(default_factory=dict)
+    #: another probe was there in this entry: the serial numbers before and now
+    swapped: tuple[str, str] | None = None
     #: the transcript cannot be written, so it would not be complete
     _broken: bool = False
     #: the first row of the entry that runs now: tries and crashes count for one entry
     _first: int = 0
 
     def new_entry(self) -> None:
-        self._first = len(self.attempts)
+        self._first, self.swapped = len(self.attempts), None
+
+    def chip(self, block: Mapping[str, Any]) -> str | None:
+        """The chip ID that a session must read: that of the chip ID check of the entry (`block`:
+        `report["jlink"]`), else the first one of the run through this probe."""
+        return (block.get("idCheck") or {}).get("dpidr") or self.chips.get(self.probe)
 
     def add(
         self, name: str, kind: js.Kind, outcome: Any, judged: Judged, script: str,
@@ -87,6 +98,8 @@ class Sessions:
         row = self.look(name, kind, found, cause, outcome.returncode if ran else None, read(
             f"{outcome.stdout}\n{outcome.stderr}").starts if ran else 0)
         if ran:
+            if judged.identity is None and (chip := seen_chip(outcome.stdout, outcome.stderr, None)):
+                self.chips.setdefault(self.probe, chip)
             self._log(row, script, outcome, build_root)
         return row
 

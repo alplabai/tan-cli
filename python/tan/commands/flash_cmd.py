@@ -3972,16 +3972,16 @@ def _flow_d_confirm_boot(
     except ValueError:
         return False
     from tan.commands import flash_read_session as read_session
-    from tan.commands.flash_write_guard import ended
+    from tan.commands.flash_write_guard import boot_elsewhere, ended
 
     probe = read_session.execute(
         plan, script, read_session.BOOT, ctx, probe_guard, jlink_exe, entry_id, block)
     probe_ended = _now()
-
     if probe_guard is not None and probe_guard.tripped:  # the session was not started
         block["bootProbe"] = {  # `ended`: false when the listing ran into the time limit
             "performed": False, "dhcsr": None, "ended": not ctx.stopped_by, "trouble": [],
             "reason": probe_guard.tripped}
+        boot_elsewhere(None, ctx, entry_id, block)
         return False
     done = ended(probe, ctx, entry_id, STOP_CHECK)
     text = f"{probe.stdout}\n{probe.stderr}"
@@ -3992,8 +3992,8 @@ def _flow_d_confirm_boot(
         "performed": True, "dhcsr": None if value is None else f"0x{value:08X}",
         "ended": done, "crashed": read_session.crashed(probe), "trouble": list(trouble),
         "crashes": ctx.sessions.crashes(), **saved}
-    if trouble or not done:
-        return False  # reset or halted by the probe itself, or no proven end: DHCSR says nothing
+    if not done or boot_elsewhere(probe, ctx, entry_id, block) or trouble:
+        return False  # reset or halted by the probe itself, no proven end, or another board
     block["coreRunning"] = dhcsr_core_running(value)
     samples = pcsr_samples(text)
     block["bootProbe"]["pcsr"] = [f"0x{x:08X}" for x in samples]
@@ -4940,8 +4940,8 @@ def _run(
                 + f" ({', '.join(jlink.get('resetFailures', ()))}); " + running.unseen(jlink)
                 + running.next_step(entry.extra, entry.method == FLOW_D_METHOD)
             )
-            if check.get("ended") is False:
-                message = f"{entry.id}: {boot_check_unfinished()}"
+            if check.get("message") or check.get("ended") is False:
+                message = f"{entry.id}: {check.get('message') or boot_check_unfinished()}"
             text_lines.append(message)
             issues.append(Issue(
                 "flash.jlink-reset-unconfirmed",
