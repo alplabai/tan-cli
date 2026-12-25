@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: Apache-2.0
+"""tan-cli#1754: `tan flash` switches off the watchdog of the old program in its write session
+(`tan.core.watchdog`): where the address comes from, the files of the gates, and what the user hears.
+Without a known address the write goes on as before, and only `jlink.watchdog.state` says it."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from tan.commands.flash_old_records import Refused
+from tan.core import watchdog as core
+from tan.core.atoc_table import FLAG_BOOT, OK, AtocTable
+from tan.core.core_proof import NAMES, other_core_warning
+from tan.core.flash_plan import FlashPlan
+from tan.core.flow_d_report import SECTOR_BYTES
+from tan.core.ram_load_check import PREVIOUS_HALTED
+from tan.core.ram_run import SUPPORTED_CORE, RamImage
+from tan.core.sector_pad import Region, whole_sectors
+from tan.envelope import Issue
+
+HP = "m55_hp"
+
+
+def of_core(ctx: Any, core_id: str | None) -> core.Watchdog | None:
+    """The watchdog of `core_id` in the SoC metadata of the SDK in use."""
+    from tan.commands.flash_ram import silicon_for
+
+    parts = (silicon_for(ctx.sdk_root, ctx.sku) or "").split(":") if core_id else []
+    if len(parts) != 3:
+        return None
+    path = os.path.join(ctx.sdk_root, "metadata", "socs", *parts[:2], f"{parts[2]}.json")
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return core.from_cores(document.get("cores") if isinstance(document, dict) else None, core_id)
+
+
+def put_files(found: core.Watchdog, folder: str) -> core.Watchdog:
+    """`found` with the two files of the gates in `folder`, which only tan uses."""
+    for name, data in core.FILES.items():
+        Path(folder, name).write_bytes(data)
+    return replace(found, folder=folder)
+
+
+def _halted_core(block: dict[str, Any]) -> str | None:
+    """The core that J-Link halts: the one whose size the halt check read, else the one that the
+    flash device names."""
+    proof = (block.get("haltCheck") or {}).get("coreProof") or {}
+    return proof.get("core") or proof.get("expectedCore")
+
+
+def armed(plan: FlashPlan, ctx: Any, block: dict[str, Any], folder: str) -> FlashPlan:
+    """`plan` with the lines of the watchdog, after a good halt check. `block`: `report["jlink"]`."""
+    found = of_core(ctx, _halted_core(block))
+    if found is None:
+        block["watchdog"] = {"state": core.NOT_KNOWN, "core": _halted_core(block)}
+        return plan
+    script = core.add_to(plan.jlink_script or "", put_files(found, folder))
+    # A second write session: the first one can have switched the watchdog off.
+    before = bool((block.get("watchdog") or {}).get("switchedOff"))
+    block["watchdog"] = {
+        "state": core.PLANNED, "core": found.core, "type": core.TYPE, "base": f"0x{found.base:08X}",
+        "switchedOff": before}
+    return replace(plan, jlink_script=script)
+
+
+def judged(block: dict[str, Any], found: core.Found | None) -> None:
+    """After the write session."""
+    if found is not None:
+        known = block.setdefault("watchdog", {})
+        before = bool(known.get("switchedOff"))
+        known.update(found.data())
+        known["switchedOff"] |= before
+
+
+def left_off(block: dict[str, Any], earlier_open: str | None) -> str:
+    """Behind the message of an entry that wrote nothing. Nothing after an earlier flash that is still
+    open: a reset can then leave the board unable to start."""
+    nothing = (block.get("haltBeforeWrite") or {}).get("written") == "nothing"
+    off = (block.get("watchdog") or {}).get("switchedOff")
+    return core.LEFT_OFF if nothing and off and not earlier_open else ""
+
+
+@contextlib.contextmanager
+def refusal_told(block: dict[str, Any], probe: Any, earlier_open: str | None) -> Iterator[None]:
+    """A refusal after the first write session, which had stopped at its check of the old data. The
+    text of the probe guard stays as it is: the caller compares it."""
+    try:
+        yield
+    except Refused as err:
+        more = left_off(block, earlier_open)
+        if not more or (probe is not None and probe.tripped == str(err)):
+            raise
+        raise Refused(err.code, f"{err}{more}", err.probe_code) from err
+
+
+# ── the core that nobody halts ──────────────────────────────────────────────
+
+
+def note_hp(block: dict[str, Any], table: AtocTable, regions: Sequence[Region]) -> None:
+    """`jlink.runsFromTheWrite`: the programs in the boot list that the M55-HP runs in place, from
+    sectors that this write changes. tan halts only one core."""
+    if table.state != OK or _halted_core(block) in (HP, None):
+        return
+    spans = [whole_sectors(region) for region in regions]
+    names = [
+        e.name for e in table.entries
+        if (e.core or "").lower() == HP and e.load_address_raw is None and e.flags & FLAG_BOOT
+        and any(low < _up(e.image_end) and e.image_address < high for low, high in spans)]
+    if names:
+        block["runsFromTheWrite"] = names
+
+
+def _up(address: int) -> int:
+    return -(-address // SECTOR_BYTES) * SECTOR_BYTES
+
+
+def notes(entry: Any) -> list[Issue]:
+    """What a user must know about the cores during the write (`flash_sector_guard.notes`)."""
+    jlink = entry.extra.get("jlink", {})
+    out = []
+    if said := other_core_warning((jlink.get("haltCheck") or {}).get("coreProof")):
+        out.append(Issue("flash.other-core-halted", "warning", f"{entry.id}: {said}"))
+    if names := jlink.get("runsFromTheWrite"):
+        one = len(names) == 1
+        out.append(Issue(
+            "flash.hp-runs-from-write", "warning",
+            f"{entry.id}: The {NAMES[HP]} runs the program{'' if one else 's'} {', '.join(names)} from the "
+            "flash memory that this write changes, and tan does not halt that core, so it can crash or "
+            "restart the chip during the write. If the flash fails, keep the board switched on and run "
+            "the same command again."))
+    return out
+
+
+# ── `--ram` ─────────────────────────────────────────────────────────────────
+
+
+def for_ram(ctx: Any, staged: str) -> core.Watchdog | None:
+    """The files go into the folder of the `staged` image."""
+    found = of_core(ctx, SUPPORTED_CORE.lower())
+    return found and put_files(found, os.path.dirname(staged))
+
+
+def of_ram(image: RamImage, stdout: str = "") -> dict[str, Any]:
+    """`ram.watchdog`. `stdout`: of the load session."""
+    found = image.watchdog
+    if found is None:
+        return {"state": core.NOT_KNOWN, "core": SUPPORTED_CORE.lower()}
+    return {"state": core.PLANNED, "core": found.core, "type": core.TYPE,
+            "base": f"0x{found.base:08X}", "switchedOff": False,
+            **(core.found_in(stdout, found.base).data() if stdout else {})}
+
+
+def ram_stop(image: RamImage, stdout: str) -> str | None:
+    """Why the load session loaded nothing, when it stopped at the watchdog."""
+    seen = core.found_in(stdout, image.watchdog.base) if image.watchdog else None
+    if seen is None or seen.stopped is None:
+        return None
+    return (f"{core.cannot(seen.stopped)}, so nothing was loaded, and {PREVIOUS_HALTED}. "
+            f"{core.SWITCH_OFF}")

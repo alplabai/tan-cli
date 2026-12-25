@@ -16,7 +16,7 @@ from typing import Any
 
 from tan.commands import core_sizes
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_stopped
+from tan.commands import flash_stopped, flash_watchdog
 from tan.commands import flash_read_session as read_session
 from tan.commands.flash_sessions import known_chip
 from tan.core import core_proof
@@ -28,7 +28,9 @@ from tan.core.dhcsr import HALT_LINES
 from tan.core.flash_boot_list import READ_FAILED
 from tan.core.flash_list_compare import what_changed
 from tan.core.flash_plan import FlashInputs, FlashPlan
-from tan.core.flow_d_board_messages import core_unreachable, written_to_another_chip
+from tan.core.flow_d_board_messages import (
+    core_unreachable, watchdog_refused, written_to_another_chip,
+)
 from tan.core.flow_d_halt import (
     Verdict, halt_proof, ignores_failed_halt, judge, on_another_chip, stops_at_failed_halt,
     through_reads,
@@ -438,6 +440,7 @@ def judge_write(
         # Never good, and nothing follows: no second round, no read-back and no later entry.
         ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
         verdict = on_another_chip(verdict, known, seen)
+    flash_watchdog.judged(block, verdict.watchdog)
     flash_stopped.judged(outcome, verdict)
     if verdict.problem is not None:
         ctx.sessions.failed()
@@ -561,6 +564,9 @@ def _explain_nothing(
     if verdict.halt_failed:
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         return messages.halt_refused(words, log, earlier=_earlier_open(block))
+    if verdict.watchdog is not None and verdict.watchdog.stopped is not None:
+        return watchdog_refused(words, verdict.watchdog.stopped, _earlier_open(block))
+    off = flash_watchdog.left_off(block, _earlier_open(block))
     what = what_changed(f"{outcome.stdout}\n{outcome.stderr}")
     if verdict.old_data_changed:
         verdict.facts["written"] = "unknown"  # only J-Link says that it stopped before that
@@ -568,8 +574,8 @@ def _explain_nothing(
         ctx.stopped_by.append((entry_id, messages.STOP_INCOMPLETE))  # no later boot step
         return messages.old_data_changed(log, "oldDataRetry" in block, told_to_end, what)
     if verdict.check_error is not None:
-        return messages.old_data_unchecked(verdict.check_error, log, what)
-    return messages.nothing_written(words, log)
+        return messages.old_data_unchecked(verdict.check_error, log, what) + off
+    return messages.nothing_written(words, log) + off
 
 
 def not_started(target: Any, ctx: Any) -> list[Any]:

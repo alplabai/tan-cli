@@ -46,7 +46,7 @@ from dataclasses import replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_ram_halt, flash_ram_memory
+from tan.commands import flash_ram_halt, flash_ram_memory, flash_watchdog
 from tan.commands import jlink_runner as jr
 from tan.core.flash_plan import (
     FlashPlanError,
@@ -217,6 +217,8 @@ def _load_failure(res: js.SessionResult, image: Any) -> str:
     out = res.outputs[-1] if res.outputs else None
     if out is None or refused_start(out.stdout, out.stderr):  # J-Link did not start
         return f"the load session failed: {res.message() or res.problem}"
+    if res.cause is None and (stopped := flash_watchdog.ram_stop(image, out.stdout)):
+        return stopped
     if out.success:
         tail = [_output_problem(out, image) or res.problem or ""]
     else:
@@ -430,6 +432,7 @@ def _run_ram_entry(
     try:
         staged = _stage_image(stack, bin_bytes)
         pre = preamble(serial, speed, device, ap_addr=he_ap_for(silicon))
+        image = replace(image, reset_caches=True, watchdog=flash_watchdog.for_ram(ctx, staged))
     except (OSError, FlashPlanError, RamRunError) as err:
         return fail(f"cannot prepare the RAM-run ({err})")
     # `image.base`/`entry` and the console address/size are ints rendered with
@@ -440,7 +443,6 @@ def _run_ram_entry(
         os.environ.get(HOLD_ENV) == "1" and bool(ctx.ram_console) and console is not None
     )
     hold_ms = watch_ms if hold and not watches else 0
-    image = replace(image, reset_caches=True)  # until the core check shows another cache
     load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)
     options = ("-device", device, "-if", "SWD", "-speed", str(speed), "-ExitOnError", "1")
     selected = "ram" if console is not None else "uart"
@@ -457,7 +459,7 @@ def _run_ram_entry(
         "size": image.size, "entry": f"0x{image.entry:08X}",
         "initialSp": f"0x{image.initial_sp:08X}",
         "spNote": "from the vector table; written to MSP_S by tan before the start, no reset",
-        "wait": ctx.ram_wait, "writesMram": False,
+        "wait": ctx.ram_wait, "writesMram": False, "watchdog": flash_watchdog.of_ram(image),
         "holdSession": hold, "sharedMemory": shared.data(), "caches": cache_state(""),
     }
     if watches:
@@ -528,7 +530,7 @@ def _run_ram_entry(
                or flash_ram_memory.check(sessions, ctx, shared))
     with flash_ram_halt.state_told(sessions):
         refusal = refusal or flash_ram_halt.halt_core(sessions)  # last: the core stays halted
-        if refusal is None and not sessions.resets_caches:  # `halt_core` reads the caches too
+        if refusal is None and not sessions.resets_caches:  # `halt_core` shows another cache
             image = replace(image, reset_caches=False)
             load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)
         if refusal is None:
@@ -681,6 +683,7 @@ def _load(
     if text:
         report["jlink"]["transcriptTail"] = fc.transcript_tail(text)
         _report_start(report, res.outputs[-1].stdout)
+        report["ram"]["watchdog"] = flash_watchdog.of_ram(image, res.outputs[-1].stdout)
     refusal = sessions.probe_refusal(res)
     if refusal is not None:
         state = target_state(res.outputs[-1].stdout, image) if res.outputs else ""

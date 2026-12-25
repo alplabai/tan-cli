@@ -51,8 +51,25 @@ def with_new_checks(script, text):
 
 
 class Board:
-    def __init__(self):
+    """`stuck`: the registers that a `w4` does not change. J-Link does not say so (tan-cli#1754)."""
+
+    def __init__(self, stuck=()):
         self.sectors: dict[int, bytearray] = {}
+        self.stuck = set(stuck)
+
+    def _register(self, line):
+        """The answer to `w4`, and to a `mem32` of the watchdog; `""` for any other line."""
+        words = line.replace(",", " ").split()
+        if words[:1] == ["w4"]:
+            address, value = int(words[1], 16), int(words[2], 16)
+            if address not in self.stuck:
+                self.poke(address, value.to_bytes(4, "little"))
+            return f"Writing {value:08X} -> {address:08X}\n"
+        if words[:2] == ["mem32", "0x40100000"]:
+            data = self.read(0x40100000, 4 * int(words[2], 16))
+            shown = " ".join(data[i : i + 4][::-1].hex().upper() for i in range(0, len(data), 4))
+            return f"40100000 = {shown} \n"
+        return ""
 
     def _sector(self, base):
         if base not in self.sectors:  # never 0xFF, and other data in every sector
@@ -136,6 +153,7 @@ class Board:
             if stop_at is not None and stop_at(line):
                 return "".join(out), 139
             out.append(f"J-Link>{line}\n")
+            out.append(self._register(line))
             if line.startswith("mem32 0xE000EDF0"):
                 halted = any(o == "J-Link>h\n" for o in out)
                 out.append(f"E000EDF0 = {HALTED if halted else RUNNING} \n")
@@ -165,5 +183,6 @@ class Board:
             return False
         else:
             out.append("Verify successful.\n")
-        touched |= bases
+        if address >= 0x80000000:  # the cache is that of the flash memory
+            touched |= bases
         return True
