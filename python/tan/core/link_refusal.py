@@ -66,12 +66,11 @@ def ram_run_only_project_refusal(
         return None
     if core is not None and core not in ram_cores:
         return None
-    first = ram_cores[0]
     return (
         f"flash: this project is marked RAM-only (board.yaml `diagnostics.link: "
         f"itcm`; slice {', '.join(ram_cores)} is `ram_run_only`) -- refusing the "
         f"whole run before any write, so a RAM-only project is never partly "
-        f"written to MRAM. RAM-run it with `tan flash --ram --core {first}`; to "
+        f"written to MRAM. RAM-run it with `tan flash --ram`; to "
         f"flash only another slice, name it explicitly with `--core <id>`; or "
         f"remove `diagnostics.link` and rebuild."
     )

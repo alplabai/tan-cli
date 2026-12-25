@@ -7,7 +7,7 @@ import copy
 
 import pytest
 
-from tests.scripts.test_board_repeat_test import _flash_case, brt
+from tests.scripts.test_board_repeat_test import _bench, _clean, _flash_case, _run, brt  # noqa: F401
 
 
 def _row(kind="identify", **change) -> dict:
@@ -114,6 +114,28 @@ def test_repeats_by_a_wrapper_do_not_explain_those_of_tan(codes, jlink, expected
                 "data": {"connection": {"cause": None, "attempts": [_row("ram-load"), _row("read")]},
                          "entries": [{"jlink": jlink}]}}
     assert brt.hidden_retries("ram", envelope, 2) == expected
+
+
+@pytest.mark.parametrize("jlink, expected", [
+    ({"freshReadback": {"haltedRead": {"tries": 1}}}, 1),
+    ({"haltedRead": {"tries": 1}}, 1),  # `--raw --readback`
+    ({"freshReadback": {"haltedRead": {"tries": 0}}}, 0),  # tan was told to end before it
+    ({"freshReadback": {"haltedRead": {}}}, None),
+    ({"freshReadback": {"haltedRead": {"tries": True}}}, None),
+    ({"freshReadback": {"haltedRead": None}}, None),
+])
+def test_a_second_read_of_the_board_counts(jlink, expected):
+    envelope = {"exitCode": 0, "issues": [], "data": {
+        "connection": {"cause": None, "attempts": [HALT, WRITE, BACK, BACK]}, "entries": [{"jlink": jlink}]}}
+    assert brt.hidden_retries("flash", envelope) == expected
+
+
+def test_the_summary_shows_a_second_read_of_the_board(tmp_path):
+    again = {"set": {"data/entries/0/jlink/freshReadback/haltedRead": {"tries": 1}}}
+    code, record, text = _run(_bench(tmp_path, flash2=again), "--stage", "flash", "--write-flash")
+    assert code == 1 and [r["retries"] for r in record["runs"] if r["kind"] == "flash"] == [0, 1, 0, 0]
+    assert "| Flashes read back a second time (hidden retries) | 1 |" in text
+    assert "too many hidden retries in the flash runs: 1, at most 0 allowed" in text
 
 
 BANNER = "SEGGER J-Link Commander V9.74 (Compiled x)\n"

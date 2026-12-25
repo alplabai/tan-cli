@@ -42,8 +42,8 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPOSITORY / "python")
 from board_repeat_judge import (  # noqa: E402
     FAILED, OK, WRAPPER_STARTS, Image, RamImage, _dict, _match, _rows, board_ids, elf_sections,
     ended_properly, file_sha256, hidden_retries, issue_codes, jlink_facts, jlink_is_native,
-    jlink_left_running, judge, parse_envelope, read_image, read_ram_image, session_transcripts,
-    transcript_paths, without_serials, wrapper_repeats)
+    jlink_left_running, judge, parse_envelope, read_image, read_ram_image, second_reads,
+    session_transcripts, transcript_paths, without_serials, wrapper_repeats)
 from tan.core.jlink_session import Kind, command_limit_s, time_limit_s  # noqa: E402
 from tan.core.ram_run import apertures_for  # noqa: E402
 from tan.core.size import resolve_variant, sram_banks  # noqa: E402
@@ -553,6 +553,10 @@ def _retries_text(runs: list[dict[str, Any]]) -> str:
     return str(known) if not blind else f"at least {known} (not known in {blind} runs)"
 
 
+def _second(run: dict[str, Any]) -> int:
+    return run.get("secondReads") or 0
+
+
 def summary(report: Report) -> str:
     code, reasons = verdict(report)
     partial = "PARTIAL, not a release test"
@@ -577,6 +581,7 @@ def summary(report: Report) -> str:
         f"| Extra options and settings | {', '.join(given) or 'none'} |",
         f"| Changed limits | {', '.join(report.changed_limits) or 'none'} |",
         f"| Warnings from tan | {_warnings_text(report)} |",
+        f"| Flashes read back a second time (hidden retries) | {sum(map(_second, report.counted()))} |",
         "", "| Stage | Runs | Failures | Hidden retries | Median | Slowest |",
         "|---|---|---|---|---|---|",
     ]
@@ -808,7 +813,7 @@ class Test:
             "issueCodes": issue_codes(envelope), "errorCodes": issue_codes(envelope, "error"),
             "warningCodes": issue_codes(envelope, "warning"),
             "retries": None if by_wrapper is None else self.retries(kind, envelope, by_wrapper),
-            "wrapperRepeats": by_wrapper, "board": board,
+            "wrapperRepeats": by_wrapper, "secondReads": second_reads(envelope), "board": board,
             "held": {f"0x{a:08X}": h for a, h in held.items()},
             "transcripts": copies, "jlink": sorted(versions), "firmware": sorted(firmware),
             "output": str(out),

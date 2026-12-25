@@ -112,22 +112,23 @@ tan build --project flash-a --sdk-root SDK
 tan build --project flash-b --sdk-root SDK
 ```
 
-The build also makes a program for the other core, which this test does not use. `--core m55_he`
-below leaves it out.
+The build also makes a program for the other core, which this test does not use. `tan flash --ram`
+leaves it out by itself. `tan flash` would write it too, the same data each time, and that proves no
+write: `--flash-arg=--core=m55_he` below leaves it out there.
 
 ## Run it
 
 Linux:
 
 ```sh
-python3 python/scripts/board_repeat_test.py --core m55_he --confirm --write-flash \
+python3 python/scripts/board_repeat_test.py --confirm --write-flash --flash-arg=--core=m55_he \
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
 Windows (PowerShell):
 
 ```powershell
-py -3.12 python\scripts\board_repeat_test.py --core m55_he --confirm --write-flash `
+py -3.12 python\scripts\board_repeat_test.py --confirm --write-flash --flash-arg=--core=m55_he `
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
@@ -201,7 +202,8 @@ A pass needs all of these:
   the reset, matched the image, and differed from the flash before it. The reset was confirmed.
 * At most 3 hidden retries in all runs, at most 1 in the RAM stage and none in the flash stage. A
   hidden retry is a J-Link session that did not end well in a run that succeeded, or that tan or a
-  wrapper script repeated by itself.
+  wrapper script repeated by itself. A second read-back with the core halted is one too, also when it
+  is right (`haltedRead` in tan's result); the summary also shows these on a line of their own.
 * The chip ID, the probe's serial number or USB path, the J-Link version and the probe firmware
   stayed the same.
 

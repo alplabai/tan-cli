@@ -653,7 +653,7 @@ def test_a_ram_only_project_refuses_the_whole_plain_flash_run(tmp_path):
     assert exit_code == 2, payload
     assert payload["ok"] is False, payload
     assert codes(payload) == ["flash.ram-run-only-project"], payload
-    assert "tan flash --ram --core m55_he" in payload["issues"][0]["message"]
+    assert "`tan flash --ram`" in payload["issues"][0]["message"]
     assert payload["data"].get("entries", []) == [], payload
 
 

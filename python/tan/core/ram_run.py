@@ -197,13 +197,18 @@ class Apertures:
     dtcm_kb: dict[str, float] = field(default_factory=dict)
 
 
+def runs_in_ram(core_id: str) -> bool:
+    """The one rule for `check_core` and for `--ram` without `--core`."""
+    return core_id.upper() == SUPPORTED_CORE
+
+
 def check_core(core_id: str, base: int) -> None:
     """Refuse a slice that is not the HE core (`flash.ram-core-unsupported`), and a
     base that is the OTHER core's ITCM alias (`flash.ram-core-mismatch`): an image
     linked for the HP core's 0x50000000 aperture on the HE slice would be loaded into
     whichever core the probe happens to be attached to."""
     core = core_id.upper()
-    if core != SUPPORTED_CORE:
+    if not runs_in_ram(core_id):
         raise RamRunError(
             f"tan flash --ram supports only the M55 HE core for now; '{core_id}' is not "
             "it. The HP core's debug access port selection is not bench-proven through "
