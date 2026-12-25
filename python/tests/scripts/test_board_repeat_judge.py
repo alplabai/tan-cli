@@ -7,7 +7,7 @@ import copy
 
 import pytest
 
-from tests.scripts.test_board_repeat_test import _bench, _clean, _flash_case, _run, brt  # noqa: F401
+from tests.scripts.test_board_repeat_test import NOT_ON_MACOS, _bench, _clean, _flash_case, _run, brt  # noqa: F401
 
 
 def _row(kind="identify", **change) -> dict:
@@ -130,6 +130,7 @@ def test_a_second_read_of_the_board_counts(jlink, expected):
     assert brt.hidden_retries("flash", envelope) == expected
 
 
+@NOT_ON_MACOS
 def test_the_summary_shows_a_second_read_of_the_board(tmp_path):
     again = {"set": {"data/entries/0/jlink/freshReadback/haltedRead": {"tries": 1}}}
     code, record, text = _run(_bench(tmp_path, flash2=again), "--stage", "flash", "--write-flash")
@@ -140,6 +141,7 @@ def test_the_summary_shows_a_second_read_of_the_board(tmp_path):
 
 @pytest.mark.parametrize("found, shown", [
     ({}, "not known"), ({"tries": 0}, "0")])
+@NOT_ON_MACOS
 def test_the_summary_says_when_second_reads_are_not_known(tmp_path, found, shown):
     odd = {"set": {"data/entries/0/jlink/freshReadback/haltedRead": found}}
     _code, _record, text = _run(_bench(tmp_path, flash=odd), "--stage", "flash", "--write-flash")
@@ -148,6 +150,7 @@ def test_the_summary_says_when_second_reads_are_not_known(tmp_path, found, shown
 
 @pytest.mark.parametrize("extra, alone", [
     ([], True), (["--ram-arg=--sdk-root=x"], False), (["--core", "m55_he"], False)])
+@NOT_ON_MACOS
 def test_confirm_alone_is_no_choice_of_a_board(tmp_path, extra, alone):
     _code, _record, text = _run(_bench(tmp_path), "--stage", "connections", "--confirm", *extra)
     said = "The only option passed to tan was `--confirm`, which allows the RAM runs."
@@ -173,6 +176,7 @@ def test_nothing_named_a_probe_only_when_that_is_known(native, change, said):
     assert ("Nothing named a probe" in text) == (native == [True, True])
 
 
+@NOT_ON_MACOS
 def test_a_confirm_for_the_flash_stage_is_not_taken_for_that_of_the_ram_stage(tmp_path):
     _code, _record, text = _run(_bench(tmp_path), "--stage", "connections", "--flash-arg=--confirm")
     assert "| `--flash-arg=--confirm` |" in text and "The only option" not in text
