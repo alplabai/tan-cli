@@ -667,10 +667,25 @@ class Test:
                     f" (shorter than tan's own limit, {own:g} s)" if limit <= own else ""))
         self.report.options = list(dict.fromkeys(given))
 
+    # -- what board_boot_list_test.py decides in another way --
+
+    def verdict(self) -> tuple[int, list[str]]:
+        return verdict(self.report)
+
+    def summary(self) -> str:
+        return summary(self.report)
+
+    def judge(self, kind: str, code: int, envelope: Any, image: Any) -> tuple[str, str, dict[int, str]]:
+        other = next((i.name for i in self.images["ram"] if i is not image), "")
+        return judge(kind, code, envelope, image, self.held, other)
+
+    def retries(self, kind: str, envelope: Any, by_wrapper: int) -> int | None:
+        return hidden_retries(kind, envelope, by_wrapper)
+
     # -- files --
 
     def save(self) -> None:
-        code, reasons = verdict(self.report)
+        code, reasons = self.verdict()
         body = {
             "schemaVersion": 1, "startedAt": self.started,
             "savedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -762,8 +777,7 @@ class Test:
             result, reason = STOPPED, ""
         else:
             code = -1 if ended.returncode is None else ended.returncode
-            other = next((i.name for i in self.images["ram"] if i is not image), "")
-            result, reason, held = judge(kind, code, envelope, image, self.held, other)
+            result, reason, held = self.judge(kind, code, envelope, image)
         copies, texts = self._keep_transcripts(envelope, stem, since)
         facts = [jlink_facts(text) for text in texts]
         versions, firmware, serials = (set().union(*(f[n] for f in facts)) for n in range(3))
@@ -793,7 +807,7 @@ class Test:
             "seconds": round(ended.seconds, 3), "exitCode": ended.returncode, "project": project,
             "issueCodes": issue_codes(envelope), "errorCodes": issue_codes(envelope, "error"),
             "warningCodes": issue_codes(envelope, "warning"),
-            "retries": None if by_wrapper is None else hidden_retries(kind, envelope, by_wrapper),
+            "retries": None if by_wrapper is None else self.retries(kind, envelope, by_wrapper),
             "wrapperRepeats": by_wrapper, "board": board,
             "held": {f"0x{a:08X}": h for a, h in held.items()},
             "transcripts": copies, "jlink": sorted(versions), "firmware": sorted(firmware),
@@ -1043,11 +1057,11 @@ class Test:
         if self.stop.count:
             self.report.problems.insert(0, "interrupted by the user")
         self.save()
-        text = summary(self.report)
+        text = self.summary()
         self._replace("summary.md", text)
         say(f"\n{text}\nFor a public issue: {self.output / 'summary.md'}\n"
             f"Private, do not publish: {self.output / 'results.json'} and {self.output / 'runs'}")
-        return verdict(self.report)[0]
+        return self.verdict()[0]
 
 
 def system_name() -> str:
