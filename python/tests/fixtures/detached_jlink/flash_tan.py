@@ -3,6 +3,7 @@
 outside (tan-cli#1731). Usage: flash_tan.py <folder> <write|ask|raw|probe|reset> [json] [tty [shell]]
 `ask` is `write` without `--atoc-unqueryable`, so tan asks (tan-cli#1712).
 With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper.
+TAN_TEST_LIMIT_S is the time limit of a session that only reads.
 With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
 and macOS."""
 import os
@@ -73,6 +74,7 @@ jlink_notes.time = SimpleNamespace(time=lambda: CLOCK() * FASTER)
 flash_raw._mram_window = flash_placement.mram_window = lambda _ctx: (0x80000000, 0x80580000)
 flash_raw._reservation_refusal = lambda _place, exe, _usb: (None, exe)
 flash_detached.CLOSING_S = 0.1
+flash_cmd._FLASH_TIMEOUT_S = float(os.environ.get("TAN_TEST_LIMIT_S", flash_cmd._FLASH_TIMEOUT_S))
 if (root / "direct").exists():
     jlink_detached.is_jlink_itself = lambda _exe: True
 jlink = str(root / ("JLink.exe" if os.name == "nt" else "JLinkExe"))
@@ -81,14 +83,14 @@ args = (["--raw", f"{root / 'raw.bin'}@0x80010000"] if what == "raw"
 os.chdir(root)
 SERIAL = ["--probe-serial", "000999000001"] if (root / "usb").exists() else []
 JSON = ["--format", "json"] if "json" in how else []
+more = os.environ.get("TAN_TEST_ARGS", "").split()
 if what in ("probe", "reset"):
     args = ["probe", "identify"] if what == "probe" else ["reset"]
-    more = os.environ.get("TAN_TEST_ARGS", "").split()
     sys.argv = ["tan", *args, "--jlink", jlink, *SERIAL, *more, *JSON]
 else:
     sys.argv = [
         "tan", "flash", ".", "--sdk-root", str(root / "sdk"), "--confirm", "--jlink", jlink, *args,
-        *SERIAL,
+        *SERIAL, *more,
         *(["--old-data", os.environ["TAN_TEST_OLD_DATA"]] if "TAN_TEST_OLD_DATA" in os.environ else []),
         *JSON]
 cli.main()

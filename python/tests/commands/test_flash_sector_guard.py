@@ -15,6 +15,7 @@ from tan.commands import flash_cmd, jlink_running
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
 from tan.core.flow_d_messages import NEW_ACCESS
+from tests.commands import jlink_double
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import is_board_read, is_halt_check, is_halted_read
 from tests.commands.test_flash_command import _flow_d_run
@@ -46,7 +47,7 @@ class JLink:
         self.before, self.after, self.stop_at = before, after, stop_at
         self.emulators = emulators
         self.scripts: list[str] = []
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        jlink_double.put(monkeypatch, self._spawn)
 
     def _spawn(self, _argv, script, *_a, **_k):
         if "ShowEmuList" in script:

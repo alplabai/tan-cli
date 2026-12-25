@@ -20,6 +20,7 @@ from typing import Any
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_read_session as read_session
+from tan.commands import flash_stopped
 from tan.commands import flash_write_guard as write_guard
 from tan.core import dhcsr
 from tan.core import flow_d_messages as messages
@@ -54,6 +55,12 @@ def _why_again(failure: Failure | None, out: dict[str, Any]) -> str | None:
     if failure is not None and failure[0] == MISMATCH:
         return "difference"
     return "difference" if out.get("readback", {}).get("beside") else None
+
+
+def _proves_nothing(why: str | None, failure: Failure | None) -> bool:
+    """What a core in lockup shows can be wrong, also when it is the new data and a signal leaves no time
+    for a second read."""
+    return why == "lockup" and (failure is None or failure[0] == MISMATCH)
 
 
 def _where(readback: dict[str, Any]) -> list[str]:
@@ -93,10 +100,11 @@ def read_board(
     why = _why_again(failure, first)
     reads = [(failure, first)]
     if why is not None and not ctx.stopped_by:  # the first J-Link may still run
+        flash_stopped.read_again()  # tan must not stop this read (tan-cli#1693)
         reads += _read_halted(once, ctx, jlink)
     sessions = [out.get("dhcsr", []) for _result, out in reads]
     running.look_again(jlink, sessions)
-    if len(reads) == 1:
+    if len(reads) == 1 and not _proves_nothing(why, failure):
         return _use(first, block, failure)
     result, second = reads[-1]
     where = list(dict.fromkeys(a for _r, out in reads for a in _where(out.get("readback", {}))))
@@ -106,6 +114,8 @@ def read_board(
         "dhcsr": [f"0x{v:08X}" for v in first.get("dhcsr", ())],
         "firstTranscript": first.get("readbackSession", {}).get("transcriptPath")}
     if second.get("halted") and (result is None or result[0] == MISMATCH):
+        if result is None:
+            flash_stopped.read_again(answer=True)
         return _use(second, block, result)
     block["haltedRead"].update(unconfirmed=where, leftHalted=second.get("leftHalted", False))
     if not where and result is not None and result[0].startswith("flash.probe-"):
@@ -119,10 +129,10 @@ def read_board(
             second["leftHalted"])
     elif where:
         message = messages.difference_unconfirmed(
-            where, kept, bool(ctx.stopped_by), second.get("leftHalted", False))
+            where, kept, write_guard.no_proven_end(ctx), second.get("leftHalted", False))
     else:
         message = messages.crashed_unconfirmed(
-            any(r is None for r, _out in reads), bool(ctx.stopped_by),
+            any(r is None for r, _out in reads), write_guard.no_proven_end(ctx),
             second.get("leftHalted", False))
     second["readback"] = {"performed": False, "reason": reason, "message": message}
     return _use(second, block, ("flash.readback-failed", message))

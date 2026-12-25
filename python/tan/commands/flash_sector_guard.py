@@ -256,6 +256,7 @@ class SectorGuard:
         self.found = [build_sector_image(region, data, old) for region, data in images]
         if first is not None:
             self._check_second_read(first, before, old)
+            flash_stopped.end_if_told()
         if self.boot_list.look(
                 self, plan, [(r.name, r.address, data) for r, data in images], old, folder,
                 second=first is not None) and old_files:
@@ -578,6 +579,8 @@ class SectorGuard:
                     else "the boot check did not finish"}
             return inline
         self.inline_failed = inline is not None
+        if inline is not None:
+            flash_stopped.board_differs()
         if inline is None or inline[0] == MISMATCH:
             return self._compare(plan) or inline
         return inline
@@ -619,7 +622,7 @@ class SectorGuard:
             return failure[0], found["message"]
         if failure[0] != MISMATCH:
             self.old.written(False)
-            stopped = bool(self.ctx.stopped_by)
+            stopped = write_guard.no_proven_end(self.ctx)
             self.ctx.stopped_by.append((self.entry_id, messages.STOP_UNREAD))
             info.update(
                 state="unreachable", reason=found["reason"],

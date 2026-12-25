@@ -269,6 +269,9 @@ class State(Enum):
     MAY_WRITE = "may-write"
     #: J-Link has ended, and nothing shows that the write is good.
     NOT_GOOD = "not-good"
+    #: J-Link reported a good write, but the first read of the board found other data or the core in
+    #: lockup, and no read with a halted core has given an answer yet.
+    UNCLEAR = "unclear"
     #: J-Link reported a good write.
     WRITTEN = "written"
 
@@ -281,19 +284,25 @@ class Write:
     folder: str | None = None
     pid: int | None = None
     log: str | None = None
+    #: a J-Link that reads the board after this write may still run
+    read_runs: bool = False
 
 
 def _danger(write: Write) -> str:
     """What may be wrong with the board, and what the user must do; empty when nothing is known to
     be. Every text about a signal gets it from here."""
-    if write.state not in (State.MAY_WRITE, State.NOT_GOOD):
+    if write.state in (State.NOTHING, State.WRITTEN):
         return ""
     old = f" The data from before this flash is in {write.folder}." if write.folder else ""
     runs, what = write.state is State.MAY_WRITE, write.folder and "that folder"
     if not runs:
+        reads = " J-Link may still be reading the board." if write.read_runs else ""
+        why = ("the write is not known to be good" if write.state is State.NOT_GOOD else
+               "a read after the write found other data or a crashed program, and no second read has "
+               "checked that")
         return (
-            "the write is not known to be good, so the board may hold an incomplete program."
-            f"{old} {again(what)}")
+            f"{why}, so the board may hold an incomplete program."
+            f"{reads}{old} {again(what, wait=write.read_runs)}")
     jlink = (
         f" tan started J-Link as PID {write.pid}; its output is in {write.log}." if write.pid else
         f" The output of J-Link is in {write.log}." if write.log else "")
@@ -303,14 +312,15 @@ def _danger(write: Write) -> str:
 
 
 def told_to_end(name: str, write: Write) -> str:
-    """tan got the signal `name` during the write, and ended the run itself."""
-    if write.state is State.MAY_WRITE:
+    """tan got the signal `name` while it waited for a J-Link that it must not stop, and ended the run
+    itself."""
+    if write.state is State.MAY_WRITE or write.read_runs:
         return (
             f"tan was told to end ({name}), and it cannot tell whether J-Link has ended: "
             f"{_danger(write)}")
     if write.state is State.NOTHING:
         return f"tan was told to end ({name}). Nothing was written, and no other entry was started."
-    danger = f" But {_danger(write)}" if write.state is State.NOT_GOOD else ""
+    danger = f" But {said}" if (said := _danger(write)) else ""
     return (
         f"tan was told to end ({name}). It waited until J-Link had ended, and started no check and "
         f"no other entry after that.{danger}")
@@ -332,27 +342,6 @@ def stopped(write: Write) -> str:
 WAITS_FOR_PROBE = (
     "An earlier J-Link was stopped or crashed, which can make the probe restart. tan waits a few "
     "seconds until the probe is stable.")
-
-
-def waits_for_earlier(programs: Sequence[str]) -> str:
-    """`programs`: none when tan cannot tie the J-Link that runs to the earlier session."""
-    what = (f"The J-Link of an earlier session still runs: {', '.join(programs)}." if programs else
-            "A J-Link still runs on this PC, perhaps the one of an earlier tan.")
-    return f"{what} tan waits a few seconds for its end."
-
-
-def earlier_runs(programs: Sequence[str], reads: bool, may_end: bool = True) -> str:
-    """`programs`: of that very session. `reads`: it does not write the flash. `may_end`: they are
-    J-Link itself or what tan started, and not something else that J-Link's script left."""
-    who = "The J-Link of an earlier session" if may_end else (
-        "A program that was started with the J-Link of an earlier session")
-    return _nothing(f"{who} still runs: {', '.join(programs)}") + (
-        " It may be writing, so do not end it. Run the same command again when it has ended."
-        if not reads else
-        " It only reads, so wait for its end or end it yourself, then run the same command again."
-        if may_end else
-        " It may still use the probe. If no other work needs it, you may end it. Run the same command "
-        "again when it has ended.")
 
 
 def some_jlink_runs(minutes: int) -> str:
@@ -486,7 +475,8 @@ def crashed_unconfirmed(read_all: bool, may_run: bool, left_halted: bool) -> str
     halted = " The core may still be halted, so that no program runs." if left_halted else ""
     runs = " J-Link may still be running." if may_run else ""
     if read_all:
-        return f"{crashed} {NOT_CHECKED}. This is no reason to flash again.{halted}{runs}"
+        wait = f" Keep the board switched on until {NO_JLINK_RUNS}." if may_run else ""
+        return f"{crashed} {NOT_CHECKED}. This is no reason to flash again.{halted}{runs}{wait}"
     until = f" until {NO_JLINK_RUNS}. Then" if may_run else " and"
     return (
         f"{crashed} J-Link reported a good write, but tan could not read the board completely, so a "

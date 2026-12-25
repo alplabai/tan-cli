@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.commands import jlink_double
 from tests.commands import test_flash_raw as raw
 from tests.commands.fake_board import SECTOR, parse
 from tests.commands.flow_d_transcripts import DONE, NOT_HALTED, STOPPED_AT_HALT
@@ -135,7 +136,7 @@ def test_raw(tmp_path, monkeypatch, failed):
             fake.halt_out = STOPPED_AT_HALT if len(seen) <= failed else good
         return spawn(argv, script, *a, **k)
 
-    monkeypatch.setattr(raw.flash_cmd, "_spawn_jlink", answer)
+    jlink_double.put(monkeypatch, answer)
     rc, data, issues, _lines, _sdk = raw._run(tmp_path, raw._specs(paths))
     assert rc == (0 if failed == 1 else 1) and len(seen) == min(failed + 1, 3)
     assert len(data["entries"][0]["jlink"]["sessionRetries"]) == min(failed, 2)

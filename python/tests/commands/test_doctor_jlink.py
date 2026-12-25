@@ -16,6 +16,7 @@ import pytest
 from tan.commands import doctor_cmd, flash_cmd, jlink_process
 from tan.commands.jlink_process import Spawned
 from tan.core import jlink_binary
+from tests.commands import jlink_double
 from tests.commands.test_flash_command import _flow_d_run
 
 BANNER = (
@@ -209,11 +210,14 @@ def test_doctor_keeps_its_report_without_a_temp_folder(host, monkeypatch, no_tem
 
 
 def test_flash_refuses_without_a_temp_folder(tmp_path, monkeypatch, no_temp_folder):
-    spawned: list = []
-    rc, data, _issues, _lines, _sdk = _flow_d_run(tmp_path, monkeypatch, spawned=spawned)
+    started: list = []
+    monkeypatch.setattr(jlink_process, "run_process", lambda *a, **_k: started.append(a))
+    real = jlink_double.now()
+    jlink_double.put(monkeypatch, lambda *a, **k: real(*a, **k))  # no double of `_flow_d_run`
+    rc, data, _issues, _lines, _sdk = _flow_d_run(tmp_path, monkeypatch)
     entry = data["entries"][0]
-    assert rc == 1 and entry["status"] == "failed" and spawned == []
-    assert "could not write the J-Link Commander script" in entry["message"]
+    assert rc == 1 and entry["status"] == "failed" and started == []
+    assert "J-Link did not start (could not spawn: cannot write its script file" in entry["message"]
 
 
 # ── what tan did not use ────────────────────────────────────────────────────
@@ -287,7 +291,7 @@ def _run_flash(monkeypatch, skip_missing, unlink=None):
 
 @pytest.mark.parametrize("skip_missing", [False, True])
 def test_flash_refuses_a_jdk_named_by_the_operator(tmp_path, monkeypatch, jdk_jlink, skip_missing):
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", lambda *a, **k: pytest.fail("started"))
+    jlink_double.put(monkeypatch, lambda *a, **k: pytest.fail("started"))
     _run_flash(monkeypatch, skip_missing)
     rc, data, _issues, _lines, _sdk = _flow_d_run(
         tmp_path, monkeypatch, probe_kwargs={"jlink_path": jdk_jlink}

@@ -51,13 +51,12 @@ from tan.commands import jlink_runner as jr
 from tan.core.flash_plan import (
     FlashPlanError,
     FlashTarget,
-    _DEFAULT_JLINK_SPEED,
     commander_path,
     confirm_gate_note,
     fa_bool_checked,
-    fa_int_checked,
     fa_str,
     fa_str_checked,
+    jlink_speed,
     validate_commander_path,
     validate_identifier,
 )
@@ -420,7 +419,7 @@ def _run_ram_entry(
                 f"profile; a RAM-run attaches with '{_DEFAULT_ATTACH_DEVICE}' (the part "
                 "profile unlocks the MRAM loader and cannot re-halt a live core)"
             )
-        speed = fa_int_checked(flash_args, "jlink_speed") or _DEFAULT_JLINK_SPEED
+        speed = jlink_speed(flash_args)
         if serial is not None:
             validate_identifier(serial, "jlink_serial", destination=fc._JLINK_SERIAL_DESTINATION)
         fc.validate_flow_d_preflight_args(flash_args)

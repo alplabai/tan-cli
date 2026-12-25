@@ -15,6 +15,7 @@ from tan.commands import flash_cmd, flash_sector_guard, jlink_running
 from tan.core import flash_backup as backup
 from tan.core.jlink_probe import JLinkProbe
 from tan.core.sector_pad import Region
+from tests.commands import jlink_double
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import DONE, STOPPED_AT_HALT, is_board_read, is_halt_check
 from tests.commands.test_flash_sector_guard import (
@@ -95,7 +96,7 @@ def test_the_files_stay_when_the_time_limit_ends_the_write(tmp_path, monkeypatch
         return dataclasses.replace(
             out, success=False, stdout="", stderr=head, returncode=-1, timed_out=True)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    jlink_double.put(monkeypatch, spawn)
     assert _flash(tmp_path, monkeypatch)[0] == 1
     assert "new-8057C000.bin" in _kept(temp)
 

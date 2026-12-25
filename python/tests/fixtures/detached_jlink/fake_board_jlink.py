@@ -5,7 +5,10 @@ first image, until the test makes the file `go`, and then the seconds that this 
 its sessions, the lists of the probes (`lists`), the signals with the kind of the session, and its ends. `order` has the start and the end
 of each session with the name of the tan that started it. After a session that was stopped, the probe
 is away for a moment (`stops`, `flash_tan.py`); `gap` has each session that starts before it is back,
-and `beside` each list of the probes during a write.
+and `beside` each list of the probes during a write. With the file `bad`, one write ends with a failed
+compare, and with `hold-compare` the session that reads the board after the write waits. `hold-halted`
+is the same for the second read with the core halted, which follows when the first one was bad: the file
+`first-read` has `other` (wrong data) or `lockup` for it.
 Usage: fake_board_jlink.py <folder> <J-Link options> <script>"""
 import os
 import pickle
@@ -15,8 +18,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "commands"))
-from fake_board import Board  # noqa: E402
-from flow_d_transcripts import is_board_read, is_halt_check  # noqa: E402
+from fake_board import RUNNING, Board, parse  # noqa: E402
+from flow_d_transcripts import is_board_read, is_halt_check, is_halted_read  # noqa: E402
 
 folder, script = Path(sys.argv[1]), Path(sys.argv[-1]).read_text(encoding="utf-8")
 MRAM = folder / "mram"
@@ -78,7 +81,7 @@ if "ShowEmuList" in script:
           "Script processing completed.")
     sys.exit(0)
 kind = ("write" if "loadbin" in script else "read" if is_halt_check(script)
-        else "compare" if is_board_read(script) else "identify" if "SWDReadDP" in script
+        else "halted" if is_halted_read(script) else "compare" if is_board_read(script) else "identify" if "SWDReadDP" in script
         else "reset" if "\nr0\n" in script else "boot" if "mem32" in script else "id")
 for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK"):
     if hasattr(signal, name):
@@ -93,8 +96,21 @@ log("order", f"{RUN} {kind} start")
 log("sessions", f"{kind} {os.environ.get('JLINK_RUN_MAX_ATTEMPTS')}")
 while kind != "id" and (folder / "hold").exists() and not (folder / "go").exists():
     time.sleep(0.01)
+while (folder / f"hold-{kind}").exists():
+    time.sleep(0.01)
 text, status = board.run(script, stop_at=half_way if kind == "write" else None)
 save()
+if kind == "compare" and (folder / "first-read").exists():
+    if (folder / "first-read").read_text() == "lockup":
+        text = text.replace(RUNNING, "02190001")
+    else:
+        first = Path(next(path for name, path, *_ in parse(script) if name == "savebin"))
+        first.write_bytes(bytes(8) + first.read_bytes()[8:])
+if kind == "write" and (folder / "bad").exists():
+    (folder / "bad").unlink()
+    good, _, _rest = text.rpartition("Verify successful.")
+    text = f"{good}ERROR: Verify failed.\n\nScript processing completed.\n"
+    status = 1
 if kind in ("identify", "reset"):  # `tan probe identify` and `tan reset`
     time.sleep(float(os.environ.get("TAN_TEST_SESSION_S", "0")))
     text = text.replace("J-Link>SWDReadDP 0\n", "J-Link>SWDReadDP 0\nRead DP register 0 = 0x4C013477\n").replace(

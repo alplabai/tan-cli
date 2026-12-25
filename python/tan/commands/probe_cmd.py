@@ -52,12 +52,11 @@ from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.probe_dump import CODE_OUT_EXISTS, DumpRequest, memory_target
 from tan.core.system_manifest import effective_build_root, find_manifest
 from tan.core.flash_plan import (
-    _DEFAULT_JLINK_SPEED,
     FlashPlanError,
     parse_system_manifest,
-    fa_int_checked,
     fa_str,
     fa_str_checked,
+    jlink_speed,
     validate_identifier,
 )
 from tan.core.global_flags import accept_global_flags
@@ -148,7 +147,7 @@ def _attach_params(
     jlink_report["device"] = device
     if device != wanted:  # the part profile is a flash loader, not a read attach
         jlink_report["deviceSubstitutedFrom"] = wanted
-    speed = fa_int_checked(flash_args, "jlink_speed") or _DEFAULT_JLINK_SPEED
+    speed = jlink_speed(flash_args)
     if serial is not None:
         validate_identifier(serial, "jlink_serial", destination=fc._JLINK_SERIAL_DESTINATION)
     return pp.make_preamble(serial, speed, device, ap_addr), speed, fa_str(flash_args, "expect_dpidr")

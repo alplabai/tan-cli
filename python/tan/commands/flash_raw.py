@@ -42,10 +42,9 @@ from tan.core.flash_plan import (
     FlashPlanError,
     FlashTarget,
     RAW_CONFIRM_REMEDY,
-    _DEFAULT_JLINK_SPEED,
     dpidr_preflight_unarmed,
-    fa_int_checked,
     fa_str_checked,
+    jlink_speed,
     validate_identifier,
 )
 from tan.core.flow_d_messages import (
@@ -203,7 +202,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
                 selection, snapshot, ctx.enumerate_probes, probe_echo,
                 on_time_limit=lambda: ctx.stopped_by.append((entry_id, STOP_JLINK)))
         serial = fa_str_checked(flash_args, "jlink_serial", False)
-        speed = fa_int_checked(flash_args, "jlink_speed") or _DEFAULT_JLINK_SPEED
+        speed = jlink_speed(flash_args)
         if serial is not None:
             validate_identifier(serial, "jlink_serial", destination=fc._JLINK_SERIAL_DESTINATION)
         fc.validate_flow_d_preflight_args(flash_args)

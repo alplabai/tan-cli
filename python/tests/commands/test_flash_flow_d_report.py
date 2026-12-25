@@ -3,7 +3,7 @@
 (a file plus its tail), the SW-DP ID actually read, `cache-verified` instead of
 a bare "verified", reset-failure detection, and the optional `--readback`.
 
-No hardware: `_spawn_jlink` is stubbed with a fake J-Link that answers
+No hardware: `jlink_double` puts in a fake J-Link that answers
 `ShowEmuList`, a write script and a read-back script."""
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import pytest
 
 from tan.commands import flash_cmd
 from tan.core import flow_d_report
+from tests.commands import jlink_double
 from tests.commands.fake_board import Board, parse, with_new_checks
 from tests.commands.flow_d_transcripts import (
     DONE, HALTED, LOADED, is_board_read, is_halt_check, whole,
@@ -64,7 +65,7 @@ class FakeJlink:
         self.fresh_rc, self.fresh_back = fresh_rc, fresh_back
         self.scripts: list[str] = []
         self.board = Board()
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        jlink_double.put(monkeypatch, self._spawn)
 
     def _spawn(self, argv, script, *args, **kwargs):
         outcome = self.board.answer(script, self._outcome(script))
@@ -681,7 +682,7 @@ def test_a_probe_that_changes_before_the_combined_session_refuses_it(tmp_path, m
                 fake.emulators = ["000999000001", "000999000001"]
         return original(argv, script, *args, **kwargs)
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", _flaky)
+    jlink_double.put(monkeypatch, _flaky)
     real_execute = flash_cmd._execute
     monkeypatch.setattr(
         flash_cmd, "_execute", lambda plan, *a, **k: (_rewrite_sources(tmp_path), real_execute(plan, *a, **k))[1]
@@ -740,12 +741,11 @@ class SpawnRecorder:
     def __init__(self, monkeypatch):
         self.calls: list[tuple[str, object, object]] = []
         self.board = Board()
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        jlink_double.put(monkeypatch, self._spawn)
 
-    def _spawn(self, argv, script, capture, timeout, venv_bin=None, workspace=None,
-               executable=None, **kwargs):
+    def _spawn(self, argv, script, timeout, executable, *_a, extra_env=None, **_k):
         kind = "list" if "ShowEmuList" in script else "write"
-        self.calls.append((kind, executable, venv_bin))
+        self.calls.append((kind, executable, (extra_env or {}).get("PATH")))
         out = "J-Link[0]: Serial number: 000999000001\n" if kind == "list" else CLEAN + DONE
         return self.board.answer(
             script, flash_cmd._Outcome(success=True, stdout=out, returncode=0))
@@ -753,8 +753,8 @@ class SpawnRecorder:
 
 def _drive_confirmed_flow_d(tmp_path, monkeypatch, path_dir, **kwargs):
     """A confirmed Flow D run with the PROJECT venv live (`venv_bin_dir` is NOT
-    stubbed) and PATH limited to `path_dir`. `_spawn_jlink` is stubbed by the
-    caller's `SpawnRecorder`, so nothing real runs."""
+    stubbed) and PATH limited to `path_dir`. J-Link is the caller's
+    `SpawnRecorder`, so nothing real runs."""
     (tmp_path / "build").mkdir(exist_ok=True)
     (tmp_path / "build" / "a.bin").write_bytes(b"\x00")
     (tmp_path / "build" / "atoc.bin").write_bytes(b"\x00")

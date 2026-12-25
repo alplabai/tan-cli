@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The one J-Link session of `tan flash` that writes the MRAM (tan-cli#1731), for Flow D and
 `--raw`. `jlink_detached` starts it: once, without a time limit, and so that it goes on when tan
-ends. Every other session still runs through `flash_cmd._execute`.
+ends. Every other session is one of `flash_jlink`.
 
 - The record of the write (`flash_backup.Record.session`) names the session folder before J-Link
   starts. So a later tan knows whether this J-Link still runs (`flash_old_records`).
@@ -64,7 +64,7 @@ def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
             return WriteOutcome(success=False, stderr=refusal, captured=ctx.capture)
     try:
         ticket = jd.open_session(
-            sectors.store.parent / _FOLDER, plan.jlink_script or "", _options(plan.argv))
+            sectors.store.parent / _FOLDER, plan.jlink_script or "", options(plan.argv))
     except (OSError, ValueError) as err:
         return _not_started(ctx, f"could not write the J-Link Commander script: {err}")
     ticket.argv[:-1] = plan.argv  # the same options, in the order that `plan` shows
@@ -80,9 +80,9 @@ def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
     return _finished(result, sectors)
 
 
-def _options(argv: Sequence[str]) -> list[str]:
-    """What `open_session` checks: `plan.argv` without the program, `-NoGui 1` and the option of the
-    script, which it adds itself."""
+def options(argv: Sequence[str]) -> list[str]:
+    """What `open_session` checks: `argv` of a `FlashPlan` without the program, `-NoGui 1` and the
+    option of the script, which it adds itself."""
     pairs = list(zip(argv[1:-1:2], argv[2:-1:2]))
     return [text for pair in pairs if pair != ("-NoGui", "1") for text in pair]
 
@@ -95,6 +95,7 @@ def _finished(result: jd.WriteResult, sectors: Any) -> WriteOutcome:
     ended_at = fc._now() if result.end is jd.End.ENDED else None
     ctx, entry_id = sectors.ctx, sectors.entry_id
     flash_stopped.write_session(result.end, result.pid)
+    flash_stopped.heard(result.signals)
     told = next((n for n in result.signals if n != signal.SIGINT), None)
     sectors.report.setdefault("jlink", {})["session"] = {
         "folder": str(result.folder), "pid": result.pid, "end": str(result.end),

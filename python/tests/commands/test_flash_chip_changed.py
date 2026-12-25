@@ -10,6 +10,7 @@ import pytest
 
 from tan.commands import flash_write_guard
 from tan.core.jlink_output import seen_chip
+from tests.commands import jlink_double
 from tests.commands import test_flash_raw as raw
 from tests.commands import test_flash_write_guard as guard
 from tests.commands.flow_d_transcripts import DONE, HALTED, STOPPED_AT_HALT, starts
@@ -91,7 +92,7 @@ def test_a_session_that_did_not_get_that_far_keeps_its_own_message(
         tmp_path, monkeypatch, answer, said):
     _known(monkeypatch)
     fake = JLink(monkeypatch)
-    monkeypatch.setattr(raw.flash_cmd, "_spawn_jlink", lambda argv, script, *a, **k: (
+    jlink_double.put(monkeypatch, lambda argv, script, *a, **k: (
         fake._spawn(argv, script, *a, **k) if "ShowEmuList" in script else answer))
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 1 and said in _message(out) and "chip ID check read" not in _message(out)

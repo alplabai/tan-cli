@@ -13,6 +13,7 @@ from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
 from tan.core.old_data_question import not_seen
 from tan.core.sector_pad import Region
+from tests.commands import jlink_double
 from tests.commands.flow_d_transcripts import DONE, HALTED, LOADED, NOT_HALTED, STOPPED_AT_HALT
 from tests.commands.test_flash_raw import (
     SECTOR, SERIAL, SLOT0, USB, FakeJlink, _codes, _run, _setup, _specs,
@@ -58,7 +59,7 @@ def test_a_good_write_leaves_a_closed_record_without_data(tmp_path, monkeypatch)
             seen.extend(_records())
         return real(argv, script, *a, **k)
 
-    monkeypatch.setattr("tan.commands.flash_cmd._spawn_jlink", spawn)
+    jlink_double.put(monkeypatch, spawn)
     rc, data, issues, _l, _s = _run(tmp_path, specs)
     assert rc == 0 and "flash.sector-size-unmeasured" not in _codes(issues)
     assert [(r.jlink_may_run, r.wrapper, r.sectors) for r in seen] == [(True, True, ())]
@@ -113,7 +114,7 @@ def test_a_killed_write_leaves_the_mark(tmp_path, monkeypatch):
             raise Killed
         return real(argv, script, *a, **k)
 
-    monkeypatch.setattr("tan.commands.flash_cmd._spawn_jlink", spawn)
+    jlink_double.put(monkeypatch, spawn)
     with pytest.raises(Killed):
         _run(tmp_path, specs)
     assert [r.jlink_may_run for r in _records()] == [True]

@@ -606,11 +606,32 @@ that. What this does to a running write is not measured.
 only end it yourself. The board may hold an incomplete program after that: keep it switched on and run
 the same command again. tan first waits until the probe is ready.
 
-**A signal before or after the write session** ends tan at once. tan then says what it knows: that it
-wrote nothing, that the write was good but not all checks were done, or that the board may hold an
-incomplete program, with the folder of the old data. The program on the board may stand still after
-that, so run the same command again. After such a SIGTERM or SIGHUP there is no JSON output, only the
-text on stderr; Ctrl-C gives both.
+**A read-back after a write that is not proven good** (it failed, its end is not proven, or a check of it
+found other data) is treated like a write: when J-Link ends, the probe can reset the board, and the chip may
+hold an incomplete program. This is also so for the second read with the core halted, which follows when the
+first read found other data or the core in lockup, also with `--raw --readback`. A read of a core in lockup
+proves nothing by itself: when a signal leaves no time for the second read, tan says that it could not read
+the board, and the record stays open. So the first Ctrl-C, SIGTERM and SIGHUP wait for J-Link, and the second Ctrl-C
+ends only tan. When J-Link does not end within the time limit (15 minutes), tan stops waiting and does not stop
+J-Link. The next tan command then says that a J-Link still reads the board, and starts none beside it. The
+script and the output of such a session are in `~/.local/state/tan/jlink-reads/` (Windows:
+`%LOCALAPPDATA%\tan\jlink-reads\`). tan deletes them when that J-Link has ended. When tan cannot see whether it has ended, for example because
+the ssh connection of a wrapper was lost, the next tan command stops with `flash.jlink-still-running`. It says
+that this J-Link only reads, and has the command with `--jlink-ended` for you
+([below](#other-tan-commands-with-the-same-probe)). When the read shows that
+nothing was written, because old data had changed, tan would normally write once more. After a signal it ends
+instead.
+
+**Every other session that only reads** ends with tan: at Ctrl-C, SIGTERM, SIGHUP and at its time limit,
+tan stops J-Link and every program that J-Link or its wrapper started on this PC, because a J-Link that is
+left behind would block the probe. tan says so. Do not let a wrapper start something there that other work
+needs, for example a shared ssh connection.
+
+**A signal before the write session, or after it when the write is good,** ends tan at once. tan then says
+what it knows: that it wrote nothing, that the write was good but not all checks were done, or that the
+board may hold an incomplete program, with the folder of the old data. The program on the board may
+stand still after that, so run the same command again. After such a SIGTERM or SIGHUP there is no JSON
+output, only the text on stderr; Ctrl-C gives both.
 
 **After a J-Link that was stopped or crashed**, the probe can restart: it leaves USB about 3 s later, for
 1 to 2 s. This also happens to sessions that only read, for example at Ctrl-C, and with `tan probe`,
@@ -642,7 +663,8 @@ has looked and given `--old-data`. Let the script print the number.
 - Behind a script, J-Link can run on another PC. A J-Link there that only reads can still hold the probe
   after its tan was killed. tan waits for the probe and goes on: it could never find out here that this
   J-Link has ended, so a refusal would last for ever. If somebody stops that J-Link later, during a
-  write, the probe can restart and cut the write off.
+  write, the probe can restart and cut the write off. Only after a write that is not proven good does tan
+  stop until you have confirmed the end of such a read with `--jlink-ended`.
 - After those 16 minutes, a reading J-Link that hangs can still run. This is possible on Windows and macOS
   behind a script, or when tan was killed right after the start of J-Link. If somebody stops it later,
   during a write, the probe can restart and cut the write off.
@@ -693,6 +715,9 @@ connection test of `tan doctor`.
   `TAN_JLINK_STARTS=<n>`, on another PC, or in a container. `tan flash` asks about a write; the other
   commands stop, and their message has a command with an ID: `tan probe identify --jlink-ended <ID>`. Look
   on this PC and on the PC with the probe first. When no J-Link runs there, run that command.
+  - The same is so for a J-Link that reads the board after a write that is not proven good. Here `tan flash`
+    does not ask but stops with the same message, which says that this J-Link only reads. This has no time
+    limit. A read whose end is proven asks nothing.
   - It counts for this one session only. An ID that fits nothing changes nothing.
   - It never counts for a J-Link that tan can see, nor for a write while any J-Link runs on this PC.
   - The interrupted flash stays open: its saved data is kept, and the next `tan flash` still compares it
@@ -1947,6 +1972,8 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
   cannot tell an E8 from another Ensemble behind the same SW-DP ID.
 * No `tan probe` session reads an address in `0x50000000`-`0x5FFFFFFF`, not for a check of its own
   either (tan-cli#1749), and `read` and `dump` refuse the whole range.
+* `jlink_speed` is a number in kHz above 0 (default 4000), also for `tan flash`. tan refuses `0`, a negative
+  number, `auto` and `adaptive` before it starts J-Link.
 * The manifest's selected slice supplies `jlink_serial` / `jlink_speed` / `jlink_device`
   whether or not `expect_dpidr` is armed. Several slices that pin different serials need
   `--core`. A part-number `jlink_device` is replaced by `Cortex-M55` and the report says so

@@ -12,6 +12,7 @@ from tan.commands import flash_cmd
 from tan.core.flash_plan import FLOW_D_METHOD, FlashTarget, merge_flow_d_targets
 from tan.core.flow_d_confirm import not_all_written, split_lists
 from tan.core.jlink_probe import JLinkProbe
+from tests.commands import jlink_double
 from tests.commands.test_flash_combined_atoc import TWO, _codes, _confirmed
 
 E7, E8 = "alif:ensemble:e7", "alif:ensemble:e8"
@@ -98,7 +99,7 @@ def test_a_serial_with_leading_zeros_is_the_same_board():
 def test_two_spellings_of_one_serial_are_one_write(tmp_path, monkeypatch, silicon):
     one, two = (f"{ID}, jlink_serial: '{s}'" for s in ("000900000001", "900000001"))
     monkeypatch.setattr(flash_cmd, "enumerate_jlinks", lambda *_a: [JLinkProbe("1-1", "900000001")])
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", lambda *_a, **_k: flash_cmd._Outcome(
+    jlink_double.put(monkeypatch, lambda *_a, **_k: flash_cmd._Outcome(
         success=True, returncode=0,
         stdout="J-Link[0]: Connection: USB, Serial number: 900000001, ProductName: J-Link"))
     (code, data, *_), _order, scripts = _confirmed(

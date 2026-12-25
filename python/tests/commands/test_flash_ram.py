@@ -16,6 +16,7 @@ from tan.commands import flash_cmd, flash_ram, jlink_program, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import jlink_output, ram_load_check, ram_run, ram_start
 from tan.core.jlink_probe import JLinkProbe
+from tests.commands import jlink_double
 from tests.core.jlink_pin import honour_pin
 from tests.core.ram_cache_transcripts import GEOMETRY, with_caches
 from tests.core.ram_fault_answers import THREAD, answers
@@ -178,7 +179,7 @@ class FakeJlink:
         self.check_out = check_out if check_out is not None else core_check_out()
         monkeypatch.setattr(jlink_runner, "spawn", self._spawn)
         monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", lambda *_a, **_k: pytest.fail("old path"))
+        jlink_double.put(monkeypatch, lambda *_a, **_k: pytest.fail("old path"))
 
     def kind(self, script):
         if "ShowEmuList" in script:

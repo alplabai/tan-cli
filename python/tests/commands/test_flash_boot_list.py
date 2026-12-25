@@ -16,6 +16,7 @@ from tan.commands.flash_old_records import Refused
 from tan.core import flash_boot_list as core
 from tan.core.atoc_decision import AtocDecision
 from tan.core.atoc_table import AtocTable
+from tests.commands import jlink_double
 from tests.commands.fake_board import SECTOR, Board, parse
 from tests.commands.flow_d_transcripts import NOT_HALTED, DONE, STOPPED_AT_HALT, starts
 from tests.commands.test_flash_read_session import CRASHED
@@ -149,7 +150,7 @@ def test_the_list_is_read_with_the_core_halted_and_after_the_chip_id(tmp_path, m
     order, spawn = [], fake._spawn
     monkeypatch.setattr(
         flash_write_guard, "check_id", lambda *_a, **_k: order.append("chip ID"))
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", lambda argv, script, *a, **k: (
+    jlink_double.put(monkeypatch, lambda argv, script, *a, **k: (
         "ShowEmuList" in script or order.append(_kind(script)), spawn(argv, script, *a, **k))[1])
     assert _run(tmp_path, monkeypatch, THEN)[0] == 0
     assert order == ["chip ID", *FULL]
@@ -454,7 +455,7 @@ def _spawns(monkeypatch, fake, answer):
         fake.scripts.append(script)
         return out
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", run)
+    jlink_double.put(monkeypatch, run)
     return seen
 
 

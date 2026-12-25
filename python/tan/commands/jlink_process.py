@@ -126,10 +126,10 @@ def _not_started(reason: str) -> Spawned:
 def spawn(
     argv: Sequence[str], script: str, timeout: float, exe: str, *,
     extra_env: Mapping[str, str] | None = None, script_prefix: str = "tan-jlink-",
-    watch: HangWatch | None = None, listener: Listener | None = None,
+    watch: HangWatch | None = None, listener: Listener | None = None, cwd: str | None = None,
 ) -> Spawned:
     """Start `exe` once on `script` (behind the fixed preamble; `argv` is `session_argv`'s)
-    and wait at most `timeout` seconds."""
+    and wait at most `timeout` seconds. `cwd`: the folder to run in."""
     path = None
     try:
         try:
@@ -139,7 +139,8 @@ def spawn(
                 fh.write(js.full_script(script))
         except OSError as err:
             return _not_started(f"cannot write its script file: {err}")
-        return run_process([*argv, path], exe, timeout, extra_env, watch, listener)
+        where = {"cwd": cwd} if cwd else {}
+        return run_process([*argv, path], exe, timeout, extra_env, watch, listener, **where)
     finally:
         if path is not None:
             _unlink(path)
@@ -196,13 +197,13 @@ class _Signals:
 
 def run_process(
     argv: list[str], exe: str, timeout: float, extra_env: Mapping[str, str] | None = None,
-    watch: HangWatch | None = None, listener: Listener | None = None,
+    watch: HangWatch | None = None, listener: Listener | None = None, cwd: str | None = None,
 ) -> Spawned:
     """Run `exe`. An exception that ends the wait carries the output so far, and whether
     J-Link was stopped, as `jlink_output`."""
     with _Signals() as signals:
         try:
-            run = _start(*_command(argv, exe), extra_env, listener)
+            run = _start(*_command(argv, exe), extra_env, listener, cwd)
         except (OSError, ValueError) as err:
             return _not_started(getattr(err, "strerror", None) or str(err))
         try:
@@ -251,7 +252,7 @@ def _quoted(text: str) -> str:
 
 def _start(
     argv: list[str] | str, exe: str, extra_env: Mapping[str, str] | None,
-    listener: Listener | None = None,
+    listener: Listener | None = None, cwd: str | None = None,
 ) -> _Run:
     job, given = None, (extra_env or {}).get(pt.MARKER)
     marker = {pt.MARKER: given} if given else pt.new_marker()
@@ -263,7 +264,7 @@ def _start(
 
         where = {"creationflags": CREATE_SUSPENDED}
     proc = subprocess.Popen(  # noqa: S603 -- `exe` is the resolved trusted program
-        argv, executable=exe, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        argv, executable=exe, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=cwd,
         stderr=subprocess.PIPE, env=spawn_env({**(extra_env or {}), **marker}), **where)
     if os.name == "nt":
         job = start_in_job(proc)
@@ -271,9 +272,9 @@ def _start(
 
 
 def start_detached(exe: str, ticket: Ticket) -> subprocess.Popen:
-    """Start `exe` for a write, once per `ticket`, so that it goes on whatever happens to tan
-    (tan-cli#1731). `jlink_detached` waits for it. Nothing may stop it: no time limit, no job and
-    no kill belongs here.
+    """Start `exe` for a session that tan must not stop, once per `ticket`, so that it goes on whatever
+    happens to tan (tan-cli#1731). `jlink_detached` waits for it. Nothing may stop it: no job and no
+    kill belongs here.
     `OSError` and `ValueError`: nothing was started. Once it runs, nothing here may raise."""
     ticket.use(exe)
     argv, exe = _command(ticket.argv, exe)
@@ -284,11 +285,11 @@ def start_detached(exe: str, ticket: Ticket) -> subprocess.Popen:
         def start(flags: int) -> subprocess.Popen:
             # Files, no pipes: a pipe breaks when tan ends. `close_fds`: J-Link gets these three
             # only. The wrapper must not repeat a write either.
+            once = {"JLINK_RUN_MAX_ATTEMPTS": "1"} if ticket.limit_s is None else {}
             return subprocess.Popen(  # noqa: S603 -- `exe` is the resolved trusted program
                 argv, executable=exe, stdin=subprocess.DEVNULL, stdout=ticket.stdout,
                 stderr=stderr, close_fds=True, start_new_session=True, creationflags=flags,
-                cwd=ticket.cwd, env=spawn_env({
-                    **ticket.env, pt.MARKER: ticket.run_id, "JLINK_RUN_MAX_ATTEMPTS": "1"}))
+                cwd=ticket.cwd, env=spawn_env({**ticket.env, pt.MARKER: ticket.run_id, **once}))
 
         if os.name != "nt":
             return start(0)
@@ -380,8 +381,9 @@ class _Run:
     ) -> Spawned:
         """Stop it and say why."""
         stopped = self.stop()
-        how = ("could not be stopped completely" if not stopped else "was killed"
-               if self.certain else "a part of it may still run")
+        how = ("could not be stopped completely" if not stopped else
+               "was killed with every program that it had started on this PC" if self.certain
+               else "a part of it may still run")
         result = self.result(stopped, f"{why} {how}")
         result.timed_out, result.returncode, result.hung, result.idle = True, -1, hung, idle
         result.limit_s = limit_s
