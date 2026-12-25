@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd
-from tan.core import one_slice
+from tan.commands import flash_cmd, flash_stopped, jlink_runner
+from tan.core import link_refusal, one_slice
 from tests.commands import test_flash_raw as raw
-from tests.commands.test_flash_ram import FakeJlink, _codes, _manifest, _run, _setup
+from tests.commands.test_flash_ram import FakeJlink, _codes, _manifest, _run, _setup, make_elf
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -33,19 +33,37 @@ def _project(tmp_path, monkeypatch, *slices, he="ram-a", helper=True):
 
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize("hp", ["ok", "failed", "skipped"])
-def test_without_core_the_program_of_the_he_runs(tmp_path, monkeypatch, hp, dry_run):
+def test_without_core_the_program_of_the_he_runs(tmp_path, monkeypatch, capsys, hp, dry_run):
     jl = _project(tmp_path, monkeypatch, _slice("m55_hp", hp, one_slice.STOCK_PROGRAM))
     rc, data, issues, lines, _s = _run(tmp_path, core=None, dry_run=dry_run)
+    said = capsys.readouterr().err.splitlines()
     assert rc == 0, (issues, lines)
     assert [e["id"] for e in data["entries"]] == ["m55_he"] and bool(jl.scripts) != dry_run
     named = data["ramSlice"]
     assert (named["core"], named["app"], named["stockProgram"]) == ("m55_he", "ram-a", False)
     assert named["artefact"].endswith("zephyr.elf") and named["leftAlone"] == ["m55_hp", "cc3501e_otp"]
-    (line,) = [text for text in lines if "--ram takes" in text]
-    assert "m55_he" in line and "ram-a" in line and "Left alone: m55_hp, cc3501e_otp." in line
+    (line,) = [text for text in (*said, *lines) if "--ram takes" in text]  # not twice
+    assert line in said and "m55_he" in line and "ram-a" in line and "Left alone: m55_hp, cc3501e_otp." in line
     # The same as with `--core`, but for that line and its field.
     with_core = _run(tmp_path, dry_run=dry_run)
     assert with_core[0] == 0 and "ramSlice" not in with_core[1] and _codes(with_core[2]) == _codes(issues)
+
+
+def test_the_program_is_named_before_the_first_jlink_start(tmp_path, monkeypatch):
+    jl, seen = _project(tmp_path, monkeypatch), []
+    spawn = jlink_runner.spawn
+    monkeypatch.setattr(flash_stopped, "say", seen.append)
+    monkeypatch.setattr(
+        jlink_runner, "spawn", lambda *a, **k: (seen.append("J-Link"), spawn(*a, **k))[1])
+    assert _run(tmp_path, core=None)[0] == 0
+    assert "--ram takes m55_he" in seen[0] and set(seen[1:]) == {"J-Link"} and "load" in jl.order
+
+
+def test_a_build_that_does_not_name_the_app_is_said(tmp_path, monkeypatch, capsys):
+    _project(tmp_path, monkeypatch, he="null")
+    assert _run(tmp_path, core=None)[0] == 0
+    said = capsys.readouterr().err
+    assert "tan cannot tell whose program it is" in said and "zephyr.elf" in said
 
 
 def test_without_core_a_run_still_needs_confirm(tmp_path, monkeypatch):
@@ -73,7 +91,9 @@ def test_the_stock_program_does_not_stand_for_the_users_own(tmp_path, monkeypatc
 @pytest.mark.parametrize("slices, code, named", [
     ([_slice("M55_HE")], "flash.ram-failed", "2 slice(s) matched: m55_he, M55_HE."),
     ([_slice("m55_hp")], "flash.ram-core-unsupported", "m55_hp"),
-    ([_slice("m55_hp"), _slice("a32_0")], "flash.ram-failed", "2 slice(s) matched: a32_0, m55_hp."),
+    ([_slice("m55_hp"), _slice("a32_0")], "flash.ram-failed",
+     "The build has no program for the M55 HE core, the only one that tan can RAM-run "
+     "(it has: m55_hp, a32_0)."),
 ])
 def test_no_guess_without_exactly_one_slice(tmp_path, monkeypatch, slices, code, named):
     jl = _project(tmp_path, monkeypatch, *slices)
@@ -86,13 +106,57 @@ def test_no_guess_without_exactly_one_slice(tmp_path, monkeypatch, slices, code,
 
 
 @pytest.mark.parametrize("core", [None, "m55_he"])
-def test_a_program_that_was_not_built_is_named(tmp_path, monkeypatch, core):
-    jl = _project(tmp_path, monkeypatch)
+@pytest.mark.parametrize("status", ["failed", "skipped", "pending"])
+def test_a_program_that_was_not_built_is_named(tmp_path, monkeypatch, core, status):
+    jl = _project(tmp_path, monkeypatch, _slice("m55_hp"))
     path = tmp_path / "build" / "system-manifest.yaml"
-    path.write_text(path.read_text().replace("status: ok", "status: failed"))
+    path.write_text(path.read_text().replace("status: ok", f"status: {status}", 1))
     rc, _d, issues, _l, _s = _run(tmp_path, core=core)
     assert rc == 1 and jl.scripts == [] and _codes(issues) == ["flash.ram-failed"]
-    assert "'m55_he' build status is 'failed'" in issues[0].message
+    assert issues[0].message.startswith(f"m55_he has the build status '{status}'")
+    assert "Build it first" in issues[0].message and "pick it" not in issues[0].message
+
+
+@pytest.mark.parametrize("core, change, said", [
+    ("m55_he", ("os: zephyr, app: ram-a, output_artefact: zephyr.elf, status: ok",
+                'os: "off", status: pending'), "m55_he is switched off in board.yaml"),
+    ("M55_HE", ("", ""), "The build has no program for M55_HE (it has: m55_he)."),
+])
+def test_a_core_without_a_program_is_named(tmp_path, monkeypatch, core, change, said):
+    jl = _project(tmp_path, monkeypatch)
+    path = tmp_path / "build" / "system-manifest.yaml"
+    path.write_text(path.read_text().replace(*change, 1))
+    rc, _d, issues, _l, _s = _run(tmp_path, core=core)
+    assert rc == 1 and jl.scripts == [] and _codes(issues) == ["flash.ram-failed"]
+    assert issues[0].message.startswith(said) and "build it first" in issues[0].message
+
+
+def test_a_core_that_cannot_do_it_is_not_sent_to_a_build(tmp_path, monkeypatch):
+    jl = _project(tmp_path, monkeypatch, _slice("m55_hp", "failed"))
+    rc, _d, issues, _l, _s = _run(tmp_path, core="m55_hp")
+    assert rc == 1 and jl.scripts == [] and _codes(issues) == ["flash.ram-failed"]
+    assert "supports only the M55 HE core" in issues[0].message and "uild it" not in issues[0].message
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("core", [None, "m55_hp"])
+def test_the_core_is_checked_before_the_image(tmp_path, monkeypatch, core, dry_run):
+    """A program for the HP, linked for the flash: no rebuild for the ITCM can help."""
+    _setup(tmp_path, monkeypatch, elf=make_elf(base=0x80010000, entry=0x80010101),
+           manifest=_manifest().replace("m55_he", "m55_hp"))
+    jl = FakeJlink(monkeypatch)
+    rc, _d, issues, _l, _s = _run(tmp_path, core=core, dry_run=dry_run)
+    assert rc == 1 and jl.scripts == [] and _codes(issues) == ["flash.ram-core-unsupported"]
+    assert "ebuild" not in issues[0].message
+
+
+def test_only_a_core_that_can_do_it_is_sent_to_a_ram_run():
+    ram = link_refusal.RAM_RUN_ONLY_METHOD
+    he = link_refusal.ram_run_only_project_refusal([("m55_he", ram), ("m55_hp", "x")], None, None)
+    hp = link_refusal.ram_run_only_project_refusal([("m55_he", "x"), ("m55_hp", ram)], None, None)
+    assert "RAM-run m55_he with `tan flash --ram`;" in he
+    assert "tan flash --ram" not in hp and "cannot run the program of m55_hp from RAM" in hp
+    assert "`cores.m55_he`" in hp
 
 
 def test_the_names_of_the_stock_programs_are_those_of_the_planner():

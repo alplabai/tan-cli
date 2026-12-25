@@ -80,6 +80,7 @@ WAIT = ("Do not stop tan or J-Link, and do not unplug or reset the board. Look a
 FLASH_GRACE_S = 3600.0
 #: A connections or RAM stage ends after this many failures.
 MAX_FAILURES = 10
+CONFIRM = "--confirm"
 #: The most hidden retries allowed, in the whole test and in single stages.
 MAX_RETRIES = 3
 MAX_STAGE_RETRIES = {"ram": 1, "flash": 0}
@@ -543,9 +544,9 @@ def _warnings_text(report: Report) -> str:
     return ", ".join(f"{name} ({n} runs)" for name, n in sorted(counts.items())) or "none"
 
 
-def _retries_text(runs: list[dict[str, Any]]) -> str:
-    blind = sum(1 for r in runs if r["retries"] is None)
-    known = sum(r["retries"] or 0 for r in runs)
+def _retries_text(runs: list[dict[str, Any]], key: str = "retries") -> str:
+    blind = sum(1 for r in runs if r[key] is None)
+    known = sum(r[key] or 0 for r in runs)
     if not runs:
         return "-"
     if blind == len(runs):
@@ -553,12 +554,17 @@ def _retries_text(runs: list[dict[str, Any]]) -> str:
     return str(known) if not blind else f"at least {known} (not known in {blind} runs)"
 
 
-def _second(run: dict[str, Any]) -> int:
-    return run.get("secondReads") or 0
+def _given_text(given: list[str]) -> str:
+    """What the options mean for the result. `--confirm` picks no board: it only allows the RAM runs."""
+    if given == [f"`{CONFIRM}`"]:
+        return (f"The only option given was `{CONFIRM}`, which allows the RAM runs. Nothing named a probe, "
+                "a serial number, a USB path, a core or a port.")
+    return "Options were given, so this run does not show that one board works with none."
 
 
 def summary(report: Report) -> str:
     code, reasons = verdict(report)
+    flashes = [r for r in report.counted() if r["kind"] == "flash"]
     partial = "PARTIAL, not a release test"
     title = {EXIT_PASS: "PASS", EXIT_FAIL: "FAIL", EXIT_INCOMPLETE: "INCOMPLETE",
              EXIT_PARTIAL: partial}[code]
@@ -581,7 +587,7 @@ def summary(report: Report) -> str:
         f"| Extra options and settings | {', '.join(given) or 'none'} |",
         f"| Changed limits | {', '.join(report.changed_limits) or 'none'} |",
         f"| Warnings from tan | {_warnings_text(report)} |",
-        f"| Flashes read back a second time (hidden retries) | {sum(map(_second, report.counted()))} |",
+        f"| Flashes read back a second time (hidden retries) | {_retries_text(flashes, 'secondReads')} |",
         "", "| Stage | Runs | Failures | Hidden retries | Median | Slowest |",
         "|---|---|---|---|---|---|",
     ]
@@ -603,7 +609,7 @@ def summary(report: Report) -> str:
     if reasons:
         lines += ["", "Why it is not a pass:", "", *(f"- {r}" for r in reasons)]
     if given:
-        lines += ["", "Options were given, so this run does not show that one board works with none."]
+        lines += ["", _given_text(given)]
     bad = [r for r in report.runs if r["result"] != OK]
     if bad:
         lines += ["", "| Run | Result | Issue codes |", "|---|---|---|"]
@@ -658,12 +664,13 @@ class Test:
         """The names of the options given, never their values: those can identify a bench."""
         args = self.args
         given = [f"--{flag.replace('_', '-')}" for flag in ("core", "probe_usb_path", "probe_serial")
-                 if getattr(args, flag) is not None] + ["--confirm"] * args.confirm
+                 if getattr(args, flag) is not None] + [CONFIRM] * args.confirm
         for kind in STAGES:
             for part in getattr(args, f"{kind}_arg"):
                 name, _, value = part.partition("=")
                 shown = _match(r"--[a-z][a-z\-]{1,40}", name)
-                given += [name] if shown else []
+                # `--confirm` alone means the one for the RAM stage.
+                given += [f"--{kind}-arg={name}" if name == CONFIRM else name] if shown else []
                 self.report.other_arguments += bool(value) if shown else 1
             limit = getattr(args, f"{kind}_limit")
             if limit != LIMITS[kind]:

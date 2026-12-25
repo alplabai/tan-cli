@@ -138,6 +138,27 @@ def test_the_summary_shows_a_second_read_of_the_board(tmp_path):
     assert "too many hidden retries in the flash runs: 1, at most 0 allowed" in text
 
 
+@pytest.mark.parametrize("found, shown", [
+    ({}, "not known"), ({"tries": 0}, "0")])
+def test_the_summary_says_when_second_reads_are_not_known(tmp_path, found, shown):
+    odd = {"set": {"data/entries/0/jlink/freshReadback/haltedRead": found}}
+    _code, _record, text = _run(_bench(tmp_path, flash=odd), "--stage", "flash", "--write-flash")
+    assert f"| Flashes read back a second time (hidden retries) | {shown} |" in text
+
+
+@pytest.mark.parametrize("extra, alone", [
+    ([], True), (["--ram-arg=--sdk-root=x"], False), (["--core", "m55_he"], False)])
+def test_confirm_alone_is_no_choice_of_a_board(tmp_path, extra, alone):
+    _code, _record, text = _run(_bench(tmp_path), "--stage", "connections", "--confirm", *extra)
+    assert ("The only option given was `--confirm`, which allows the RAM runs." in text) == alone
+    assert ("Options were given, so this run does not show" in text) == (not alone)
+
+
+def test_a_confirm_for_the_flash_stage_is_not_taken_for_that_of_the_ram_stage(tmp_path):
+    _code, _record, text = _run(_bench(tmp_path), "--stage", "connections", "--flash-arg=--confirm")
+    assert "| `--flash-arg=--confirm` |" in text and "The only option" not in text
+
+
 BANNER = "SEGGER J-Link Commander V9.74 (Compiled x)\n"
 ONE = "TAN_JLINK_STARTS=1\n"
 

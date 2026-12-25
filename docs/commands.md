@@ -205,9 +205,9 @@ run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
 
 Without `--core`, `--ram` takes the program of the M55-HE, the only core that tan can RAM-run. One line
-and `data.ramSlice` (`core`, `app`, `artefact`, `stockProgram`, `leftAlone`) name it, and the other cores
-and helper MCUs, which it leaves alone. When the M55-HE has only alp-sdk's stock program and your own
-program is on another core, tan loads nothing and names both.
+on standard error, before J-Link starts, and `data.ramSlice` (`core`, `app`, `artefact`, `stockProgram`,
+`leftAlone`) name it, and the other cores and helper MCUs, which it leaves alone. When the M55-HE has
+only alp-sdk's stock program and your own program is on another core, tan loads nothing and names both.
 
 An image that needs memory outside the core's own ITCM and DTCM, for example a `.bss` in SRAM0, can
 overwrite the memory of a Linux that runs on the A32 cores. For such an image tan reads the boot list

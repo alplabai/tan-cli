@@ -260,6 +260,8 @@ def second_reads(envelope: Any) -> int | None:
     read showed other data or a core in lockup (`haltedRead`), or `None` when that is not known. The
     first read ended well, so the list of attempts does not show that this is a repeat. `tries` over 1
     are failed halts, which that list shows."""
+    if not isinstance(envelope, dict):
+        return None
     found = [b["haltedRead"] for e in entries_of(envelope) or [] for jlink in [_dict(e.get("jlink"))]
              for b in (jlink, *(_dict(jlink.get(key)) for key in ("freshReadback", "failedWrite")))
              if "haltedRead" in b]

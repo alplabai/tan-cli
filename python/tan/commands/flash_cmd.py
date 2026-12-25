@@ -108,7 +108,7 @@ from tan.commands.flash_sessions import Sessions
 from tan.core import one_slice
 from tan.core.block_busy import HostFs, unused_device_refusal
 from tan.core.mram_link import CODE_NOT_MRAM_LINKED
-from tan.core.link_refusal import RAM_RUN_ONLY_METHOD, ram_run_only_project_refusal
+from tan.core.link_refusal import RAM_RUN_ONLY_METHOD, ram_advice, ram_run_only_project_refusal
 from tan.core.shapes import is_file as _is_file
 from tan.commands.sdk_cmd import NO_SDK_NEXT_STEPS
 from tan.core.sdk_discovery import (
@@ -3011,9 +3011,9 @@ def _flash_entry_body(
             # itcm`) is linked at 0x0; signing and writing it to MRAM slot0
             # would produce a broken image. Refuse, name the right command.
             msg = (
-                f"flash: {kind} '{entry_id}' is linked for the M55-HE ITCM "
+                f"flash: {kind} '{entry_id}' is linked for the ITCM of its core "
                 "(board.yaml `diagnostics.link: itcm`) and cannot be written to MRAM -- "
-                "RAM-run it with `tan flash --ram`, or remove "
+                f"{ram_advice([entry_id])}, or remove "
                 "`diagnostics.link` and rebuild for a flash."
             )
         else:
@@ -4542,7 +4542,7 @@ def _run(
     workspace_dir = west_workspace_dir(app_dir, Path(sdk_root_abs))
     workspace = str(workspace_dir) if workspace_dir is not None else None
 
-    text_lines: list[str] = [*picked.text]
+    text_lines: list[str] = []
     # No longer `sdk_resolution_issues(...)` here -- see the note above and
     # `flash`'s own call, the one place that pair is built now.
     issues: list[Issue] = []
@@ -4642,7 +4642,7 @@ def _run(
         return _error(build_root, "flash.raw-invalid", "--raw writes MRAM; it cannot be combined with --ram.", sdk)
     if raw and (refusal := one_slice.raw_refusal(plan, helper)) is not None:
         return _error(build_root, "flash.raw-invalid", refusal, sdk)
-    if ram and (refusal := one_slice.ram_refusal(plan, helper)) is not None:
+    if ram and (refusal := one_slice.ram_refusal(manifest, plan, core, helper)) is not None:
         return _error(build_root, "flash.ram-failed", refusal, sdk)
     # tan-cli#1445 review: refused BEFORE anything is flashed, so a multi-entry run cannot
     # flash a Flow D slice and only then reject a helper MCU or a west_flash slice.
@@ -4698,6 +4698,8 @@ def _run(
     written_by: dict[str, str] = {}
     co_rows: dict[int, list[dict[str, Any]]] = {}
     run_data: dict[str, Any] = {"ramSlice": picked.data} if picked.data else {}
+    if picked.line is not None:  # now, before J-Link starts, and with `--format json` too
+        flash_stopped.say(picked.line)
     for target in targets:
         if ctx.stopped_by or ctx.ctrl_c_in:
             from tan.commands.flash_write_guard import not_started

@@ -10,6 +10,8 @@ that code (duck-typed), never by class: `refusal_code(err)`.
 
 from __future__ import annotations
 
+from tan.core.ram_run import runs_in_ram
+
 #: Both refusal codes start with this; see `contract/issue-codes.json`.
 CODE_PREFIX = "build.link-itcm-"
 
@@ -34,6 +36,15 @@ def split_coded_message(message: str) -> tuple[str | None, str]:
         code, _, text = message.partition(": ")
         return code, text
     return None, message
+
+
+def ram_advice(cores: "list[str]") -> str:
+    """What to do with the `ram_run_only` program of these cores: `tan flash --ram` takes only a core
+    that tan can RAM-run (tan-cli#1693)."""
+    if can := [c for c in cores if runs_in_ram(c)]:
+        return f"RAM-run {can[0]} with `tan flash --ram`"
+    return (f"tan cannot run the program of {', '.join(cores)} from RAM, only that of the M55 HE core: "
+            "move it to `cores.m55_he` in board.yaml and build again")
 
 
 RAM_ONLY_PROJECT_CODE = "flash.ram-run-only-project"
@@ -70,7 +81,7 @@ def ram_run_only_project_refusal(
         f"flash: this project is marked RAM-only (board.yaml `diagnostics.link: "
         f"itcm`; slice {', '.join(ram_cores)} is `ram_run_only`) -- refusing the "
         f"whole run before any write, so a RAM-only project is never partly "
-        f"written to MRAM. RAM-run it with `tan flash --ram`; to "
+        f"written to MRAM. {ram_advice(ram_cores)}; to "
         f"flash only another slice, name it explicitly with `--core <id>`; or "
         f"remove `diagnostics.link` and rebuild."
     )

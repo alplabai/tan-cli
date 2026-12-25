@@ -78,9 +78,18 @@ cores:
   m55_he:
     os: zephyr
     app: .
+  m55_hp:
+    os: "off"
+  a32_cluster:
+    os: "off"
 diagnostics:
   link: itcm
 ```
+
+`os: "off"` switches a core off, so tan builds and writes no program for it. Without these lines the
+build also makes alp-sdk's stock program for the M55-HP. Each flash would then write that same data
+again, which proves no write, and the test fails. tan says in each flash that these cores are off
+(`flash.slice-skipped`); that is expected.
 
 `hw_rev` is the hardware revision of your module, `r1` or `r2`. It is the last part of Alp Lab's
 board number: `E1M-AEN-2626-R2` is `r2`. We have not checked whether this number is printed on every
@@ -112,30 +121,27 @@ tan build --project flash-a --sdk-root SDK
 tan build --project flash-b --sdk-root SDK
 ```
 
-The build also makes a program for the other core, which this test does not use. `tan flash --ram`
-leaves it out by itself. `tan flash` would write it too, the same data each time, and that proves no
-write: `--flash-arg=--core=m55_he` below leaves it out there.
-
 ## Run it
 
 Linux:
 
 ```sh
-python3 python/scripts/board_repeat_test.py --confirm --write-flash --flash-arg=--core=m55_he \
+python3 python/scripts/board_repeat_test.py --confirm --write-flash \
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
 Windows (PowerShell):
 
 ```powershell
-py -3.12 python\scripts\board_repeat_test.py --confirm --write-flash --flash-arg=--core=m55_he `
+py -3.12 python\scripts\board_repeat_test.py --confirm --write-flash `
   --ram-project ram-a --ram-project ram-b --flash-project flash-a --flash-project flash-b
 ```
 
 `--confirm` is only for the RAM stage. **The flash stage runs without `--confirm` and without
 `--atoc-unqueryable`,** and tan must not have a question in any of its runs. A run with a question
 stops with `flash.atoc-replacement-unacknowledged`, and the test does not pass. That happens when the
-board starts another program, such as Linux or a program for the other core. Use a board without one.
+board starts another program, such as Linux or a program for the other core, also alp-sdk's stock one
+from an earlier flash. Use a board without one.
 To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unqueryable`.
 
 `tan flash` must also find alp-sdk. After `tan bootstrap` it does. If it reports
@@ -155,7 +161,7 @@ To test tan up to 0.9.0-rc4, add `--flash-arg=--confirm --flash-arg=--atoc-unque
   version that you test.
 
 The summary names every option and changed limit, because such a run does not show that one board
-works without options.
+works without options. `--confirm` alone names no board, and the summary says that.
 
 **How long it takes.** On an E1M-AEN803 and a busy Linux computer, 300 connections took about 12.5
 minutes and 50 RAM runs about 9.5 minutes. The flash stage has not been measured yet. Try
