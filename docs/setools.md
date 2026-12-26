@@ -801,7 +801,8 @@ The files of the write are in `~/.local/state/tan/jlink-sessions/` (Windows:
 J-Link has ended for certain. `jlink.session` in the JSON output has `folder`, `pid`, `end`
 (`ended`, `not-started`, `unproven`), `survivesParent`, and if there is one the `signal` and the
 first error of tan when it looked at J-Link (`lookError`). If a session after the write finds the
-probe in use, tan warns with `flash.probe-busy`: J-Link may still be closing. J-Link reads copies of
+probe in use, tan warns with `flash.probe-busy`: J-Link may still be closing, or another program, for
+example OpenOCD, uses the probe. J-Link reads copies of
 the files that you flash, also with `--raw`, so you can build again while it still writes.
 
 ### Other tan commands with the same probe

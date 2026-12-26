@@ -181,7 +181,8 @@ def test_a_list_that_keeps_failing_names_the_cause(tmp_path, monkeypatch, bad, t
     out = _flash(tmp_path, monkeypatch, **_seen())
     assert out[0] == 1 and fake.kinds == [] and len(fake.lists) == tries
     assert _codes(out)[0] == "flash.probe-verify-failed"
-    assert words in _message(out) and flash_listing.NOT_STARTED in _message(out)
+    nothing = flash_listing.NOT_STARTED if cause else "Nothing was written for this entry."
+    assert words in _message(out) and _message(out).endswith(nothing)
     if cause:
         assert out[1]["connection"]["cause"] == cause
 

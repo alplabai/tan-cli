@@ -373,11 +373,13 @@ def probe_not_stable() -> str:
 
 
 def probe_in_use(session: str, after_write: bool) -> str:
-    """`after_write`: this run has written before."""
+    """`after_write`: this run has written before. Whether to flash again, another message says then."""
     closing = " The J-Link of this flash may still be closing." if after_write else ""
     return (
-        f"another program uses the J-Link probe, so the {session} could not open it.{closing} Wait "
-        f"until {NO_JLINK_RUNS}. Then run the same command again.")
+        f"another program seems to use the J-Link probe, so the {session} could not open it.{closing} If "
+        "JLinkExe or JLink.exe runs, wait until it has ended; close any other program that uses the probe, "
+        "for example OpenOCD or another debugger, "
+        f"{'before you start another command' if after_write else 'and run the command again'}.")
 
 
 #: Instead of the advice of a power cycle, when another entry of the run failed.

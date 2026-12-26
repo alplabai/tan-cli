@@ -186,15 +186,25 @@ def _add(guard: Any, name: str, outcome: Any, found: Judged) -> None:
             name, js.Kind.IDENTIFY, outcome, found, jr.LISTING, guard.ctx.build_root)
 
 
+def _nothing(guard: Any) -> str:
+    """Before the first write session of the entry (`jlink.session`) nothing was written for it. Without
+    its block tan does not know that."""
+    return NOT_STARTED if guard.block is None or "session" in guard.block else (
+        f"{messages.FLOW_D.nothing}.")
+
+
 def _why(guard: Any, name: str, exe: str, outcome: Any, found: Judged) -> str:
     """The cause and the next step."""
     if not found.ended:
         return ("J-Link did not finish the list of the probes and may still be running, so tan started "
                 f"no other J-Link. Wait until {messages.NO_JLINK_RUNS}, then run the same command again.")
     if stops.refused_without_reason(outcome.stdout, outcome.stderr):
-        return f"{stops.no_reason(exe, outcome.returncode)} {NOT_STARTED}"
+        return f"{stops.no_reason(exe, outcome.returncode)} {_nothing(guard)}"
     tail = read_session.tail(outcome) or f"J-Link failed ({js.exit_text(outcome.returncode)})"
     facts = read(f"{outcome.stdout}\n{outcome.stderr}")
+    if found.outcome is js.Outcome.FAILED and not outcome.success and facts.foreign_line:
+        said = stops.stopped_early(exe, outcome.returncode, facts.foreign_line, bool(guard.snapshot))
+        return f"{said} {_nothing(guard)}"
     rows = [] if guard.ctx is None else [a for a in guard.ctx.sessions.attempts if a.session == name]
     result = js.SessionResult(
         js.Kind.IDENTIFY, found.outcome, found.cause, tuple(rows[-rows[-1].attempt:] if rows else ()),

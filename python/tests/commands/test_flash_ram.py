@@ -1520,7 +1520,9 @@ def test_a_failed_load_without_a_fallback_claims_no_reset(tmp_path, monkeypatch)
     rc, data, issues, _l, _s = _run(tmp_path)
     entry = data["entries"][0]
     assert rc == 1 and entry["message"] == (
-        "ram_run[m55_he]: the load session failed: probe is busy. The program on the board may "
+        "ram_run[m55_he]: the load session failed: the J-Link program or its wrapper "
+        f"({tmp_path / 'tools' / 'JLinkExe'}) failed (exit 1): `probe is busy`. tan has not checked this "
+        "cause. Correct what this line names, then run the command again. The program on the board may "
         "still be halted, and `tan reset` starts it again.")
     assert entry["jlink"]["resetFailures"] == []
     assert entry["jlink"]["resetFallbacks"] == {

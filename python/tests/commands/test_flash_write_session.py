@@ -241,7 +241,7 @@ def test_a_busy_probe_before_the_write_has_another_reason(tmp_path, monkeypatch)
     jlink_double.put(monkeypatch, lambda *_a, **_k: flash_cmd._Outcome(False, BUSY, "", 1))
     out = _flash(tmp_path, monkeypatch)
     (issue,) = [i for i in out[2] if i.code == "flash.probe-busy"]
-    assert "another program uses the J-Link probe" in issue.message and fake.kinds == []
+    assert "another program seems to use the J-Link probe" in issue.message and fake.kinds == []
     assert "The J-Link of this flash" not in issue.message
 
 

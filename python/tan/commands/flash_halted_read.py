@@ -22,9 +22,10 @@ from tan.commands import flash_cmd as fc
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_stopped
 from tan.commands import flash_write_guard as write_guard
-from tan.core import dhcsr
+from tan.core import dhcsr, jlink_output
 from tan.core import flow_d_messages as messages
 from tan.core import flow_d_running as running
+from tan.core import jlink_stop_messages as stops
 from tan.core.flash_plan import FlashPlan, FlashPlanError
 from tan.core.flow_d_report import readback_script
 from tan.core.flow_d_sectors import halt_failed, left_halted, read_while_halted
@@ -183,9 +184,9 @@ def read_regions(
                               messages.new_session_unreadable(False, count))
             if fc.target_unreachable(text):
                 return fc._flow_d_readback_unreachable(block, "the session could not read memory")
-            return failed(
-                tail or "session failed", "J-Link reported a good write, but the fresh read-back "
-                f"session failed: {tail or 'no output'}")
+            why = stops.quoted(tail) if tail and jlink_output.read(text).foreign_line else tail
+            return failed(tail or "session failed", "J-Link reported a good write, but the fresh read-back "
+                          f"session failed: {why or 'no output'}")
         return fc._readback_verdict(block, regions, dests)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

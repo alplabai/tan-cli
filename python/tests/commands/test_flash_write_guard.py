@@ -229,6 +229,10 @@ def test_a_failed_check_proves_nothing(tmp_path, monkeypatch):
 
 LIBRARY = "JLinkExe: error while loading shared libraries: x.so"
 NO_START = _O(success=False, stderr=LIBRARY + "\n", returncode=127)
+DID_NOT_START = (
+    "The J-Link program or its wrapper ({}) stopped before J-Link started (exit 127): "
+    f"`{LIBRARY}`. tan has not checked this cause. Correct what this line names, then run the command "
+    "again. Nothing was written for this entry.")
 
 
 @pytest.mark.parametrize("outcomes, kinds", [
@@ -236,8 +240,7 @@ NO_START = _O(success=False, stderr=LIBRARY + "\n", returncode=127)
 def test_a_j_link_that_cannot_start_is_not_running(tmp_path, monkeypatch, outcomes, kinds):
     seen, out = _sessions(tmp_path, monkeypatch, **outcomes)
     assert out[0] == 1 and _kinds(seen) == kinds
-    _says(_entry(out), f"J-Link did not start ({LIBRARY}), so tan wrote nothing for this entry. "
-          "Correct that and run the same command again.")
+    _says(_entry(out), DID_NOT_START, tmp_path / "faketools" / "JLinkExe")
     assert _entry(out)["jlink"]["haltBeforeWrite"]["written"] == "nothing"
 
 
@@ -245,8 +248,7 @@ def test_a_j_link_that_cannot_start_the_id_check_names_that_cause(tmp_path, monk
     seen, out = _sessions(tmp_path, monkeypatch, id_check=NO_START, flash_args=ARMED,
                           real_preflight=True)
     assert out[0] == 1 and _kinds(seen) == ["id"]
-    _says(_entry(out), f"J-Link did not start ({LIBRARY}), so tan wrote nothing for this entry. "
-          "Correct that and run the same command again.")
+    _says(_entry(out), DID_NOT_START, tmp_path / "faketools" / "JLinkExe")
 
 
 @pytest.mark.parametrize("armed", [False, True])
@@ -677,7 +679,7 @@ def test_a_refused_boot_check_is_reported_and_does_not_stop_the_run(tmp_path, mo
     check = _entry(out)["jlink"]["bootProbe"]
     assert out[0] == 0 and [e["status"] for e in out[1]["entries"]] == ["ok", "ok"]
     assert check["performed"] is False and check["ended"] is True
-    assert "(no USB access)" in check["reason"]
+    assert "`no USB access`" in check["reason"]
     note = _reset_note(out)[0]
     assert f"; the boot check did not run: {check['reason']} If the console shows" in note
     assert "may still be running" not in note and "no witness" not in note

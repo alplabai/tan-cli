@@ -70,6 +70,7 @@ from tan.commands.flash_ram_sessions import (
     retried_warning,
     retry_note,
     transcript_note,
+    wrapper_failure,
 )
 from tan.core import jlink_session as js
 from tan.core import probe_plan, ram_run, ram_watch
@@ -96,8 +97,8 @@ from tan.core.ram_run import (
 )
 from tan.core.ram_shared_memory import SharedMemory, with_cause
 from tan.core.ram_start import CORE_WORDS, read_start
-from tan.core.jlink_ending import refused_start
 from tan.core.jlink_output import read
+from tan.core.jlink_stop_messages import is_early
 from tan.core.ram_load_check import (
     cache_state,
     describe_fallbacks,
@@ -215,8 +216,8 @@ def _load_failure(res: js.SessionResult, image: Any, probe: Any) -> str:
     next step when the cause has a name. The wrapper's stderr alone hid the J-Link error,
     which goes to stdout (tan-cli#1610)."""
     out = res.outputs[-1] if res.outputs else None
-    if out is None or refused_start(out.stdout, out.stderr):  # J-Link did not start
-        return f"the load session failed: {res.message() or res.problem}"
+    if said := (res.message() or res.problem or "") if out is None else wrapper_failure(res):
+        return f"the load session failed: {said}"
     if res.cause is None and (stopped := flash_watchdog.ram_stop(image, out.stdout, probe)):
         return stopped
     if out.success:
@@ -619,7 +620,8 @@ def _core_refusal(sessions: RamSessions, assume_he: bool) -> Refusal | None:
             "the HP's 0x00200000) -- refusing to load the HE image into it. Select the HE core's "
             "debug port. --assume-he never overrides HP evidence.", CODE_CORE_MISMATCH,
         )
-    if res.cause is js.Cause.CORE_UNREACHABLE and any(f.reset_fallback for f in res.seen):
+    if (res.stopped and is_early(res.words)) or (
+            res.cause is js.Cause.CORE_UNREACHABLE and any(f.reset_fallback for f in res.seen)):
         return Refusal(f"{res.message()} Nothing was loaded.{note}", CODE_CORE_UNCONFIRMED)
     # A failed session loads nothing, whatever it named; --assume-he covers only evidence that
     # is missing in a session that ended well.

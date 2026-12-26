@@ -12,6 +12,7 @@ from tan.core.jlink_session import MAY_BE_RESET, MAY_RUN, MAYBE_IN_RESET, SURVIV
 _CANNOT_RUN = (126, 127)
 ASK_THE_WRAPPER = "Check the wrapper's own log or its reservation, then run"
 _REFUSED = "refused to start J-Link and gave no reason"
+_EARLY = "stopped before J-Link started"
 
 
 def refused_without_reason(stdout: str, stderr: str) -> bool:
@@ -24,16 +25,32 @@ def no_reason(program: str, returncode: int) -> str:
             f"{ASK_THE_WRAPPER} the command again.")
 
 
-def stopped_early(program: str, returncode: int, line: str, on_usb: bool) -> str:
-    """The program ended before J-Link started. Only its first line is quoted: a wrapper may go
-    on with a guess at the cause, which tan has not checked."""
+def quoted(line: str) -> str:
+    """Only the first line of a wrapper is quoted: it may go on with a guess at the cause."""
+    return f"`{line}`. tan has not checked this cause"
+
+
+def stopped_early(program: str | None, returncode: int, line: str, on_usb: bool) -> str:
+    """The program ended before J-Link started. `line`: its first one."""
     usb, example = "", ""
     if returncode not in _CANNOT_RUN:
         usb = " The probe is on USB." if on_usb else ""
         example = " for example close another program that uses the probe,"
-    return (f"The J-Link program or its wrapper ({program}) stopped before J-Link started "
-            f"({exit_text(returncode)}): `{line}`.{usb} Correct what this line names,{example} "
+    return (f"The J-Link program or its wrapper{f' ({program})' if program else ''} {_EARLY} "
+            f"({exit_text(returncode)}): {quoted(line)}.{usb} Correct what this line names,{example} "
             "then run the command again.")
+
+
+def failed(program: str | None, returncode: int, line: str) -> str:
+    """The same when nothing proves that J-Link did not start."""
+    return (f"the J-Link program or its wrapper{f' ({program})' if program else ''} failed "
+            f"({exit_text(returncode)}): {quoted(line)}. Correct what this line names, then run the "
+            "command again.")
+
+
+def is_early(words: str | None) -> bool:
+    """`words` are those of `stopped_early` or `no_reason`."""
+    return words is not None and (_EARLY in words or _REFUSED in words)
 
 
 def too_old(version: str, program: str) -> str:
@@ -44,8 +61,8 @@ def too_old(version: str, program: str) -> str:
 
 
 def not_started(wrote_nothing: str, reason: str | None, refused: bool) -> str:
-    """For Flow D and `--raw`. `reason`: what the program printed. `refused`: a wrapper counted 0
-    starts."""
+    """For Flow D and `--raw`, when the program printed nothing. `reason`: why tan could not start it.
+    `refused`: a wrapper counted 0 starts."""
     if reason:
         return (f"J-Link did not start ({reason}), so {wrote_nothing}. Correct that and run the same "
                 "command again.")

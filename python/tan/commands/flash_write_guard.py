@@ -93,7 +93,11 @@ def kept_in(block: dict[str, Any]) -> str | None:
     return own["path"] if own.get("sectors") else None
 
 
-def _not_started(words: messages.Wording, outcome: Any) -> str:
+def _not_started(words: messages.Wording, outcome: Any, guard: Any, program: str | None) -> str:
+    line = read(f"{outcome.stdout}\n{outcome.stderr}").foreign_line
+    if outcome.started and line:
+        on_usb = guard is not None and bool(guard.snapshot)
+        return f"{stops.stopped_early(program, outcome.returncode, line, on_usb)} {words.nothing}."
     return stops.not_started(words.wrote_nothing, read_session.tail(outcome),
                              refused_start(outcome.stdout, outcome.stderr))
 
@@ -140,7 +144,7 @@ def check_id(
     if done and refusal is None:
         return None
     if done and not _end(outcome).started:
-        return head + _not_started(words, outcome)
+        return head + _not_started(words, outcome, guard, jlink_exe)
     if seen is None and read_session.crashed(outcome):
         return head + messages.check_crashed(
             words, read_session.CHIP_ID, status_text(outcome.returncode), ctx.sessions.crashes())
@@ -273,7 +277,8 @@ def _halt_result(
         return _chip_refusal(outcome, ctx, entry_id, words, block)
     if done and why is None and outcome.success and not unread:
         return None
-    return _halt_refusal(outcome, done, why, unread, ctx, guard, entry_id, words, block, device)
+    return _halt_refusal(
+        outcome, done, why, unread, ctx, guard, entry_id, words, block, device, program)
 
 
 def _chip(outcome: Any, ctx: Any, block: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -381,7 +386,7 @@ def _first_counts(
 
 def _halt_refusal(
     outcome: Any, done: bool, why: str | None, unread: list[str], ctx: Any, guard: Any,
-    entry_id: str, words: messages.Wording, block: dict[str, Any], device: str | None,
+    entry_id: str, words: messages.Wording, block: dict[str, Any], device: str | None, program: str,
 ) -> str:
     """The message when `check_halt` refuses. Fills `block["haltCheck"]`."""
     check = block["haltCheck"]
@@ -392,7 +397,7 @@ def _halt_refusal(
         message = messages.check_unfinished(words, read_session.HALT, path, halts=True)
     elif not _end(outcome).started:
         why = f"J-Link did not start: {read_session.tail(outcome) or 'no output'}"
-        message = _not_started(words, outcome)
+        message = _not_started(words, outcome, guard, program)
     elif read_session.crashed(outcome):
         why = (f"J-Link crashed{messages.times(ctx.sessions.crashes())} "
                f"(exit status {status_text(outcome.returncode)})")
@@ -503,7 +508,7 @@ def _explain(
     if verdict.other_chip is not None:
         return _explain_other_chip(words, verdict, ctx, entry_id, block)
     if verdict.facts["written"] == "nothing":
-        return _explain_nothing(words, outcome, verdict, ctx, entry_id, block)
+        return _explain_nothing(words, outcome, verdict, ctx, entry_id, block, guard, jlink_exe)
     if verdict.may_run or (entry_id, messages.STOP_SIGNAL) in ctx.stopped_by:
         return _explain_unread(outcome, verdict, ctx, entry_id, block)
     flash_stopped.board_differs()  # J-Link can call a write good that failed another check
@@ -582,11 +587,11 @@ def _explain_other_chip(
 
 def _explain_nothing(
     words: messages.Wording, outcome: Any, verdict: Verdict, ctx: Any, entry_id: str,
-    block: dict[str, Any],
+    block: dict[str, Any], guard: Any, program: str | None,
 ) -> str:
     log = block.get("transcriptPath")
     if not _end(outcome).started:
-        return _not_started(words, outcome)
+        return _not_started(words, outcome, guard, program)
     if verdict.halt_failed:
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         return messages.halt_refused(words, log, earlier=_earlier_open(block))
