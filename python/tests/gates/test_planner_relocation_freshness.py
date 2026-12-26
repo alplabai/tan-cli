@@ -1527,13 +1527,18 @@ from tests.conftest import sdk_root
 #: `scripts/alp_orchestrate/` file and no tracked hand-port source changed in
 #: range, so no hash moved.
 #:
+#: tan-cli#1791 moved both pins alp-sdk `v0.19.0-rc3` -> `d844ebbfe` (alp-sdk
+#: `dev`). One file changed: `kconfig.py` (alp-sdk#3308) ties the `usb_device`
+#: log module to `USBD` / `USB_DEVICE_STACK_NEXT`. Merged clean. Pinned by
+#: `tests/planner/test_resync_alp_sdk_d844ebbf.py`.
+#:
 #: KNOWN DELIBERATE DIVERGENCE (tan-cli#1675): tan's `secure.py`
 #: (`psa_key_slot_count`) refuses `security.psa.persistent_slots` outside
 #: 1..65535. Upstream leaves the range to `board.schema.json`, whose released
 #: versions up to `v0.19.0-rc1` accept 0. Keep the check on a re-sync until no
 #: supported alp-sdk accepts 0. Pinned by
 #: `tests/planner/test_psa_persistent_slots_range_1675.py`.
-PINNED_SDK_COMMIT = "2885248c6b428949192f33e723af839f0970d14d"  # alp-sdk v0.19.0-rc3 -- tan-cli#1754
+PINNED_SDK_COMMIT = "d844ebbfe7c65e0f46972c9e17c35feaef57eaca"  # alp-sdk dev -- tan-cli#1791
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1583,7 +1588,7 @@ PINNED_HASHES: dict[str, str] = {
     "cli.py": "f4a480fcc7c74052e76e94a873982283683bbf378756158e4c251b6fba656f04",
     "compiler.py": "2866396e9a30a60c6fdd163800dbda1f3611194ae05451fc9fba2f15292d6508",
     "headers.py": "54ac6eeb52f06693220fccd28598fb044e4eba47a57c83e7791c5951faa39115",
-    "kconfig.py": "acdbdde64f050cad1382d5a1a9a4d4f583dc2e88130fb04a077f4d69f9dfa81f",
+    "kconfig.py": "9adc080082f08891f27076a6bf0f7f715e01b9904ba1564c77cae23a3e4e81d2",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
     "linux_ownership.py": "7a393898eeb589713786ea8cd70cfc651b8f354c037da0d862016655a8f9ad3c",
@@ -2667,7 +2672,14 @@ PINNED_HASHES: dict[str, str] = {
 #: `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
 #: AUDIT `10bf23b10` -> alp-sdk `v0.19.0-rc3` (tan-cli#1754): no hand-port source
 #: moved; `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
-HAND_PORT_PINNED_SDK_COMMIT = "2885248c6b428949192f33e723af839f0970d14d"  # alp-sdk v0.19.0-rc3 -- tan-cli#1754
+#: AUDIT alp-sdk `v0.19.0-rc3` -> `d844ebbfe` (alp-sdk `dev`, tan-cli#1791): one
+#: hand-port source moved. `scripts/alp_cli/validator.py` ->
+#: `tan/core/board_validator_compat.py` (alp-sdk#3308): `usb_host` and
+#: `usb_device` are aliases of the SoC's `usb` entries, so `ALP-B010` accepts
+#: them. Pinned by
+#: `tests/commands/test_validate_inprocess_engine.py::test_soc_kind_matching_rules`.
+#: `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+HAND_PORT_PINNED_SDK_COMMIT = "d844ebbfe7c65e0f46972c9e17c35feaef57eaca"  # alp-sdk dev -- tan-cli#1791
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
@@ -2747,7 +2759,7 @@ HAND_PORT_HASHES: dict[str, str] = {
     "scripts/alp_project_emit/native_sim.py": "e722349beee38bdf90156edf537e2a3bd93a7865bb1a42a18a03e32d84ae42ca",
     "scripts/alp_project_emit/west_libs.py": "3f23a5f3149c823f246a63117eb4912f05060fad958b231b578b8b73dcb1cbff",
     "scripts/alp_cli/diagnostic_format.py": "4008a7e362c0e3260653c78de377e686387ccdd91618d7cecbc859e21990c45c",
-    "scripts/alp_cli/validator.py": "2a25ce198e515dca4d2cc6509026b63a7407f9ae5ff45662d483ac11eb15c800",
+    "scripts/alp_cli/validator.py": "d4b91cce842e95d32b73d6912913df84182be3adbd301b19ec5311cea6310b70",
     "scripts/alp_cli/diagnostic.py": "6a96eb120d73640196cefbd30d13e40a515d00d11368e440123594189cd16d96",
     "scripts/alp_cli/yaml_pos.py": "c83580d86a8f2bc575e20b44f4893847a6a08f765774861f2d29a8bd61ae5b74",
     "scripts/validate_board_yaml.py": "91e06880f068447f98a2c68f1ffb4b6da29c18d2fcadfa0232d982e6612557d4",

@@ -1033,7 +1033,13 @@ env:
   # was re-captured (only `sdkVersion` moved). The SoC specs of the E4 and E8 gain
   # `cores[].watchdog` (alp-sdk#3302), which `tan flash` reads.
   # `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
-  PINNED_SDK_TAG: 2885248c6b428949192f33e723af839f0970d14d
+  # alp-sdk `v0.19.0-rc3` -> `d844ebbfe` (alp-sdk `dev`, tan-cli#1791): the same
+  # lockstep sites move together. Ports alp-sdk#3308 (`usb_host` / `usb_device`
+  # under `peripherals:`) into the mirrored `kconfig.py` and the hand-ported
+  # `board_validator_compat.py`. The planner oracle was re-captured, and scaffold
+  # parity is 10/10 with no re-vendor. `STRICT_LOADERS_PINNED_SDK_COMMIT` stays
+  # put.
+  PINNED_SDK_TAG: d844ebbfe7c65e0f46972c9e17c35feaef57eaca
 
   # THE FROZEN PLANNER ORACLE (tan-cli#509). Deliberately its OWN pin, and
   # deliberately one that does NOT track `PINNED_SDK_TAG` MECHANICALLY (the
@@ -1412,7 +1418,12 @@ env:
   # command: 105 boards, 735 emits (0 error-contract), 3,119,141 B (unchanged).
   # The only changed emit bytes are the plan's `sdkVersion`, `"0.19.0-rc2"` ->
   # `"0.19.0-rc3"`, in all 105 `build-plan.json` goldens.
-  PINNED_PLANNER_ORACLE_SDK_REF: 2885248c6b428949192f33e723af839f0970d14d
+  #
+  # alp-sdk `v0.19.0-rc3` -> `d844ebbfe` (alp-sdk `dev`, tan-cli#1791).
+  # Re-captured with the same command: 105 boards, 735 emits (0 error-contract),
+  # 3,119,168 B (was 3,119,141). The only changed golden is the
+  # `usb-host-storage` `build-plan.json` (alp-sdk#3308).
+  PINNED_PLANNER_ORACLE_SDK_REF: d844ebbfe7c65e0f46972c9e17c35feaef57eaca
 
 permissions:
   # Least privilege by default (tan-cli#435). Every job here READS: this
