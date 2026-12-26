@@ -1523,13 +1523,17 @@ from tests.conftest import sdk_root
 #: `scripts/alp_orchestrate/` file changed in range, so no hash here moved. The
 #: one hand-port source that did is audited at `HAND_PORT_PINNED_SDK_COMMIT`.
 #:
+#: tan-cli#1754 moved both pins `10bf23b10` -> alp-sdk `v0.19.0-rc3`: no
+#: `scripts/alp_orchestrate/` file and no tracked hand-port source changed in
+#: range, so no hash moved.
+#:
 #: KNOWN DELIBERATE DIVERGENCE (tan-cli#1675): tan's `secure.py`
 #: (`psa_key_slot_count`) refuses `security.psa.persistent_slots` outside
 #: 1..65535. Upstream leaves the range to `board.schema.json`, whose released
 #: versions up to `v0.19.0-rc1` accept 0. Keep the check on a re-sync until no
 #: supported alp-sdk accepts 0. Pinned by
 #: `tests/planner/test_psa_persistent_slots_range_1675.py`.
-PINNED_SDK_COMMIT = "10bf23b10445e7be70c0f78f7e638887ae5b05f6"  # alp-sdk dev -- tan-cli#1631 re-sync
+PINNED_SDK_COMMIT = "2885248c6b428949192f33e723af839f0970d14d"  # alp-sdk v0.19.0-rc3 -- tan-cli#1754
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -2661,7 +2665,9 @@ PINNED_HASHES: dict[str, str] = {
 #: `Kconfig.defconfig`. Pinned by
 #: `tests/planner/test_resync_alp_sdk_10bf23b1.py`.
 #: `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
-HAND_PORT_PINNED_SDK_COMMIT = "10bf23b10445e7be70c0f78f7e638887ae5b05f6"  # alp-sdk dev -- tan-cli#1631 re-sync
+#: AUDIT `10bf23b10` -> alp-sdk `v0.19.0-rc3` (tan-cli#1754): no hand-port source
+#: moved; `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+HAND_PORT_PINNED_SDK_COMMIT = "2885248c6b428949192f33e723af839f0970d14d"  # alp-sdk v0.19.0-rc3 -- tan-cli#1754
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
