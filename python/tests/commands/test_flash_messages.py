@@ -257,8 +257,8 @@ def test_a_probe_that_j_link_loses_in_a_check(tmp_path, monkeypatch, failing, kw
 # ── the chip ID was read, and the next check before the write reads none ─────
 
 FIRST = "alif_mram_jlink[m55_he]: "
-SECOND = ("m55_hp: not started, nothing was written for it, because the connected chip was not the same any "
-          "more for m55_he. First do what the message for m55_he says.")
+SECOND = ("m55_hp: not started, nothing was written for it, because tan could not confirm that the expected "
+          "chip was still connected for m55_he. First do what the message for m55_he says.")
 #: Without a known cause, or with another ID.
 CHANGED = ("the chip ID check read 0x4C013477, but the halt check after it read {}. The board or its "
            "connection changed in between. Check that the right board is connected and that its cable sits "
@@ -299,6 +299,52 @@ def test_no_known_cause_or_another_id_after_a_good_one(tmp_path, monkeypatch, te
     _refused(out, "Nothing was written for this entry: " + CHANGED.format(seen or "no chip ID"), seen)
 
 
+BACK = ("J-Link lost the probe during the check, but it is on USB again. Check its USB cable and run the same "
+        "command again.")
+MOVED = ("The J-Link probes on USB changed after tan selected one. Check which board is connected and run the "
+         "command again. Before: 1-2 (serial 999000001). Now: 1-2 (serial 999000002).")
+SWAPPED = JLinkProbe("1-2", TWO.serial)
+NOT_FOUND = "J-Link>connect\nNo emulators connected\n" + DONE
+
+
+@posix
+@pytest.mark.parametrize("usb,said", [
+    (lambda _failed: [ONE], BACK), (lambda failed: [SWAPPED] if failed else [ONE], MOVED)],
+    ids=["still there", "another one"])
+def test_a_probe_that_is_back_after_a_good_id(tmp_path, monkeypatch, usb, said):
+    """J-Link had opened it, so its user may open USB devices."""
+    _two_slices(monkeypatch)
+    seen, out = _fails_in(monkeypatch, tmp_path, "halt", NOT_FOUND, usb, flash_args=ARMED,
+                          real_preflight=True)
+    assert seen == ["id", "halt"]
+    _refused(out, said + NOTHING)
+
+
+@posix
+@pytest.mark.parametrize("known,said", [
+    (True, BACK),
+    (False, f"The probe with serial {raw.SERIAL} is on USB, but J-Link does not find it. Check that your user "
+            "may open USB devices (the SEGGER udev rules), then run the command again.")])
+def test_raw_with_a_probe_that_is_back(tmp_path, monkeypatch, known, said):
+    if known:
+        _known(monkeypatch)
+    _blobs, paths = raw._setup(tmp_path, monkeypatch)
+    fake = raw.FakeJlink(monkeypatch, halt_out=NOT_FOUND)
+    out = raw._run(tmp_path, raw._specs(paths))
+    assert out[0] == 1 and fake.kinds() == []
+    assert _entry(out)["message"] == f"mram_raw[m55_he]: {said} No --raw region was written."
+
+
+def test_no_power_is_no_cause_when_the_chip_answered_without_it(tmp_path, monkeypatch):
+    """A debug cable without the VTref line: J-Link measures 0 V, whatever the board does."""
+    _two_slices(monkeypatch)
+    good = _O(success=True, stdout=DP_OK.stdout.replace("1.780", "0.000"), returncode=0)
+    seen, out = _sessions(tmp_path, monkeypatch, id_check=good, halt=_answer("V10.16", "no-power"),
+                          flash_args=ARMED, real_preflight=True)
+    assert out[0] == 1 and _kinds(seen) == ["id", "halt"]
+    _refused(out, "Nothing was written for this entry: " + CHANGED.format("no chip ID"))
+
+
 @posix
 def test_a_probe_that_is_gone_after_a_good_id(tmp_path, monkeypatch):
     _two_slices(monkeypatch)
@@ -322,22 +368,51 @@ def test_raw_after_a_good_id(tmp_path, monkeypatch, version, name, said):
     assert _entry(out)["jlink"]["haltCheck"]["chipChanged"] is True
 
 
+#: An earlier flash is open.
+OPEN = {"openBackups": {"records": [{"path": "kept", "writeGood": False, "onlyErased": False}]}}
+KEEP_IT_ON = ("Nothing was written for this entry: J-Link could not connect to the probe, so tan could not read "
+              "the ID of the chip. Wait a few seconds and run the same command again; if that does not help, "
+              "check the USB cable of the probe and choose the probe with --probe-serial, or on Linux with "
+              "--probe-usb-path.")
+
+
+def _refusal(outcome, block, guard=None):
+    """What the halt check says after a good chip ID check."""
+    ctx = SimpleNamespace(stopped_by=[], ctrl_c_in=[], sessions=Sessions(), sdk_root=None, sku=None)
+    said = flash_write_guard._halt_result(
+        outcome, ctx, "e", messages.FLOW_D, {"idCheck": {"dpidr": CHIP}, **block}, (), 1, {"tries": 1},
+        guard=guard)
+    assert ctx.stopped_by == [("e", messages.STOP_CHIP)]
+    return said
+
+
 @VERSIONS
 @pytest.mark.parametrize("name,said", [
     ("no-power", "The board has no power (target voltage 0.0 V), so tan wrote nothing for this entry. Check "
                  "that the board is switched on and that the debug cable is connected, and run the same "
                  "command again. If that fails too, tan cannot repair the board: do not switch it off, and "
                  "contact Alp Lab support with kept."),
-    ("probe-busy", BUSY + NOTHING)])
+    ("probe-busy", BUSY + NOTHING), ("wrong-serial", KEEP_IT_ON)])
 def test_no_id_after_a_good_one_with_an_open_flash(version, name, said):
     """The board may hold an incomplete program from a flash before this one."""
-    ctx = SimpleNamespace(stopped_by=[], ctrl_c_in=[], sessions=Sessions(), sdk_root=None, sku=None)
-    block = {"idCheck": {"dpidr": CHIP}, "openBackups": {"records": [
-        {"path": "kept", "writeGood": False, "onlyErased": False}]}}
-    assert flash_write_guard._halt_result(
-        _answer(version, name), ctx, "e", messages.FLOW_D, block, (), 1, {"tries": 1}) == (
-        f"{messages._MAY_BE_INCOMPLETE} {said}")
-    assert ctx.stopped_by == [("e", messages.STOP_CHIP)]
+    assert _refusal(_answer(version, name), OPEN) == f"{messages._MAY_BE_INCOMPLETE} {said}"
+
+
+@VERSIONS
+def test_a_probe_that_read_an_id_was_found(version):
+    """Also when tan has listed no probe: J-Link cannot open it now."""
+    assert _refusal(_answer(version, "wrong-serial"), {}) == NOT_OPENED + NOTHING
+
+
+@pytest.mark.parametrize("now,said", [
+    (ONE, KEEP_IT_ON), (SWAPPED, MOVED + NOTHING), (None, LOST + NOTHING)])
+def test_a_probe_that_was_lost_with_an_open_flash(now, said):
+    """Nobody is told to unplug it: the board must stay switched on."""
+    guard = SimpleNamespace(
+        snapshot=frozenset({("1-2", "999000001")}), enumerate_probes=lambda: [now] if now else [],
+        serial_seen=ONE.serial, selection=SimpleNamespace(serial=ONE.serial, usb_path="1-2"))
+    outcome = _O(success=False, stdout=NOT_FOUND, returncode=1)
+    assert _refusal(outcome, OPEN, guard) == f"{messages._MAY_BE_INCOMPLETE} {said}"
 
 
 @posix

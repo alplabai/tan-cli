@@ -790,7 +790,7 @@ def not_started(entry_id: str, after: str, why: str) -> str:
         STOP_LIST: "the boot list on the board changed after your answer for",
         STOP_INCOMPLETE: "the board may hold an incomplete program after",
         STOP_NO_HALT: "the core was not proven to halt for",
-        STOP_CHIP: "the connected chip was not the same any more for",
+        STOP_CHIP: "tan could not confirm that the expected chip was still connected for",
         STOP_UNCHECKED: "J-Link did not check the old data before the write of",
     }.get(why, "J-Link may still be running after")
     return f"{head}{what} {after}. First do what the message for {after} says."

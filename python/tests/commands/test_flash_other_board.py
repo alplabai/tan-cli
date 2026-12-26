@@ -87,7 +87,7 @@ def test_the_next_entry_does_not_start_after_another_chip(tmp_path, monkeypatch)
     out = _flash(tmp_path, monkeypatch)
     assert fake.kinds == ["read", "write"]
     assert [e["status"] for e in out[1]["entries"]] == ["failed", "skipped"]
-    assert "the connected chip was not the same any more" in _message(out, 1)
+    assert "tan could not confirm that the expected chip was still connected" in _message(out, 1)
 
 
 def test_other_data_on_another_board_starts_no_second_round(tmp_path, monkeypatch):

@@ -144,8 +144,8 @@ def test_no_later_entry_starts_on_that_board():
     assert text.startswith("No --raw region was written: the chip ID check read")
     assert ctx.stopped_by == [("e", messages.STOP_CHIP)]
     assert messages.not_started("f", *ctx.stopped_by[0]) == (
-        f"f{messages.NOT_STARTED}the connected chip was not the same any more for e. First do what "
-        "the message for e says.")
+        f"f{messages.NOT_STARTED}tan could not confirm that the expected chip was still connected for "
+        "e. First do what the message for e says.")
 
 
 def test_with_an_open_flash_the_board_must_stay_on(monkeypatch):
@@ -252,7 +252,8 @@ def test_the_next_entry_is_not_started(tmp_path, monkeypatch):
         tmp_path, monkeypatch, halt=halt, flash_args=guard.ARMED, real_preflight=True)
     assert guard._kinds(seen) == ["id", "halt"]
     assert [e["status"] for e in out[1]["entries"]] == ["failed", "skipped"]
-    assert "the connected chip was not the same any more for m55_he." in guard._entry(out, 1)["message"]
+    assert "because tan could not confirm that the expected chip was still connected for m55_he." in (
+        guard._entry(out, 1)["message"])
 
 
 @pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
