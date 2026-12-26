@@ -5,10 +5,13 @@ and compares the whole text. "recorded" text is from `fixtures/jlink_transcripts
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_write_guard
+from tan.commands.flash_sessions import Sessions
+from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
 from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError
 from tan.core.jlink_session import Cause
@@ -16,11 +19,12 @@ from tests.commands import jlink_double
 from tests.commands import test_flash_ram as ram
 from tests.commands import test_flash_raw as raw
 from tests.commands.fake_board import Board
-from tests.commands.flow_d_transcripts import STOPPED_AT_HALT, is_halt_check
+from tests.commands.flow_d_transcripts import HALTED, STOPPED_AT_HALT, is_halt_check
+from tests.commands.test_flash_chip_changed import CHIP, OTHER, _known
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_ram_session_retry import ScriptedJlink
 from tests.commands.test_flash_sector_guard import JLink, _flash
-from tests.commands.test_flash_write_guard import ARMED, _O, _kinds, _sessions
+from tests.commands.test_flash_write_guard import ARMED, _O, _kinds, _sessions, _two_slices
 from tests.commands.test_jlink_messages import DONE, DP_OK, SERIAL, Bench, error, recorded
 
 posix = pytest.mark.skipif(os.name == "nt", reason="POSIX executables")
@@ -208,7 +212,7 @@ def test_a_probe_that_was_lost_before_the_write(tmp_path, monkeypatch):
     assert _entry(out)["message"] == LOST
 
 
-def _one_fails(monkeypatch, tmp_path, failing, text, usb, **kw):
+def _fails_in(monkeypatch, tmp_path, failing, text, usb, **kw):
     """`failing`: the kind of session (`id` or `halt`) that J-Link ends with `text`. The list always shows
     the probe. `usb(failed)`: the probes that tan sees on USB."""
     seen, board = [], Board()
@@ -226,6 +230,11 @@ def _one_fails(monkeypatch, tmp_path, failing, text, usb, **kw):
     out = _flow_d_run(tmp_path, monkeypatch, probe_kwargs={
         "enumerate_probes": lambda: usb(failing in seen)}, **kw)
     assert out[0] == 1
+    return seen, out
+
+
+def _one_fails(*args, **kw):
+    seen, out = _fails_in(*args, **kw)
     return seen, _entry(out)["message"]
 
 
@@ -243,6 +252,167 @@ def test_a_probe_that_j_link_loses_in_a_check(tmp_path, monkeypatch, failing, kw
     seen, message = _one_fails(
         monkeypatch, tmp_path, failing, "J-Link>connect\nNo emulators connected\n" + DONE, usb, **kw)
     assert seen == [failing] and message == HEAD + said + NOTHING
+
+
+# ── the chip ID was read, and the next check before the write reads none ─────
+
+FIRST = "alif_mram_jlink[m55_he]: "
+SECOND = ("m55_hp: not started, nothing was written for it, because tan could not confirm that the expected "
+          "chip was still connected for m55_he. First do what the message for m55_he says.")
+#: Without a known cause, or with another ID.
+CHANGED = ("the chip ID check read 0x4C013477, but the halt check after it read {}. The board or its "
+           "connection changed in between. Check that the right board is connected and that its cable sits "
+           "firmly, and run the same command again; if several boards are connected, choose the probe with "
+           "--probe-serial, or on Linux with --probe-usb-path.")
+
+
+def _refused(out, said, seen=None):
+    """Only the message names the cause: the JSON fields say the same as without one."""
+    first, second = out[1]["entries"]
+    assert first["message"] == FIRST + said
+    assert (second["status"], second["message"]) == ("skipped", SECOND)
+    check = first["jlink"]["haltCheck"]
+    assert check["chipChanged"] is True and check["dpidr"] == seen
+    assert check["reason"] == CHANGED.format(seen or "no chip ID")
+    assert first["jlink"]["haltBeforeWrite"]["written"] == "nothing"
+    assert "flash.entry-failed" in [issue.code for issue in out[2]]
+
+
+@VERSIONS
+@pytest.mark.parametrize("name,said", [("no-power", NO_POWER), ("probe-busy", BUSY)])
+def test_no_id_after_a_good_one_names_the_cause(tmp_path, monkeypatch, version, name, said):
+    _two_slices(monkeypatch)
+    seen, out = _sessions(tmp_path, monkeypatch, halt=_answer(version, name), flash_args=ARMED,
+                          real_preflight=True)
+    assert out[0] == 1 and _kinds(seen) == ["id", "halt"]
+    _refused(out, said + NOTHING)
+
+
+@pytest.mark.parametrize("text,seen", [("", None), (f"Found SW-DP with ID {OTHER}\n", OTHER),
+                                       (f"VTref=0.000V\nFound SW-DP with ID {OTHER}\n", OTHER)])
+def test_no_known_cause_or_another_id_after_a_good_one(tmp_path, monkeypatch, text, seen):
+    _two_slices(monkeypatch)
+    kinds, out = _sessions(
+        tmp_path, monkeypatch, halt=_O(success=True, stdout=text + HALTED + DONE, returncode=0),
+        flash_args=ARMED, real_preflight=True)
+    assert out[0] == 1 and _kinds(kinds) == ["id", "halt"]
+    _refused(out, "Nothing was written for this entry: " + CHANGED.format(seen or "no chip ID"), seen)
+
+
+BACK = ("J-Link lost the probe during the check, but it is on USB again. Check its USB cable and run the same "
+        "command again.")
+MOVED = ("The J-Link probes on USB changed after tan selected one. Check which board is connected and run the "
+         "command again. Before: 1-2 (serial 999000001). Now: 1-2 (serial 999000002).")
+SWAPPED = JLinkProbe("1-2", TWO.serial)
+NOT_FOUND = "J-Link>connect\nNo emulators connected\n" + DONE
+
+
+@posix
+@pytest.mark.parametrize("usb,said", [
+    (lambda _failed: [ONE], BACK), (lambda failed: [SWAPPED] if failed else [ONE], MOVED)],
+    ids=["still there", "another one"])
+def test_a_probe_that_is_back_after_a_good_id(tmp_path, monkeypatch, usb, said):
+    """J-Link had opened it, so its user may open USB devices."""
+    _two_slices(monkeypatch)
+    seen, out = _fails_in(monkeypatch, tmp_path, "halt", NOT_FOUND, usb, flash_args=ARMED,
+                          real_preflight=True)
+    assert seen == ["id", "halt"]
+    _refused(out, said + NOTHING)
+
+
+@posix
+@pytest.mark.parametrize("known,said", [
+    (True, BACK),
+    (False, f"The probe with serial {raw.SERIAL} is on USB, but J-Link does not find it. Check that your user "
+            "may open USB devices (the SEGGER udev rules), then run the command again.")])
+def test_raw_with_a_probe_that_is_back(tmp_path, monkeypatch, known, said):
+    if known:
+        _known(monkeypatch)
+    _blobs, paths = raw._setup(tmp_path, monkeypatch)
+    fake = raw.FakeJlink(monkeypatch, halt_out=NOT_FOUND)
+    out = raw._run(tmp_path, raw._specs(paths))
+    assert out[0] == 1 and fake.kinds() == []
+    assert _entry(out)["message"] == f"mram_raw[m55_he]: {said} No --raw region was written."
+
+
+def test_no_power_is_no_cause_when_the_chip_answered_without_it(tmp_path, monkeypatch):
+    """A debug cable without the VTref line: J-Link measures 0 V, whatever the board does."""
+    _two_slices(monkeypatch)
+    good = _O(success=True, stdout=DP_OK.stdout.replace("1.780", "0.000"), returncode=0)
+    seen, out = _sessions(tmp_path, monkeypatch, id_check=good, halt=_answer("V10.16", "no-power"),
+                          flash_args=ARMED, real_preflight=True)
+    assert out[0] == 1 and _kinds(seen) == ["id", "halt"]
+    _refused(out, "Nothing was written for this entry: " + CHANGED.format("no chip ID"))
+
+
+@posix
+def test_a_probe_that_is_gone_after_a_good_id(tmp_path, monkeypatch):
+    _two_slices(monkeypatch)
+    seen, out = _fails_in(
+        monkeypatch, tmp_path, "halt", "J-Link>connect\nNo emulators connected\n" + DONE,
+        lambda failed: [] if failed else [ONE], flash_args=ARMED, real_preflight=True)
+    assert seen == ["id", "halt"]
+    _refused(out, LOST + NOTHING)
+
+
+@posix
+@VERSIONS
+@pytest.mark.parametrize("name,said", [("no-power", NO_POWER), ("probe-busy", BUSY)])
+def test_raw_after_a_good_id(tmp_path, monkeypatch, version, name, said):
+    _known(monkeypatch)
+    _blobs, paths = raw._setup(tmp_path, monkeypatch)
+    fake = raw.FakeJlink(monkeypatch, halt_out=recorded(version, name).stdout)
+    out = raw._run(tmp_path, raw._specs(paths))
+    assert out[0] == 1 and fake.kinds() == []
+    assert _entry(out)["message"] == f"mram_raw[m55_he]: {said} No --raw region was written."
+    assert _entry(out)["jlink"]["haltCheck"]["chipChanged"] is True
+
+
+#: An earlier flash is open.
+OPEN = {"openBackups": {"records": [{"path": "kept", "writeGood": False, "onlyErased": False}]}}
+KEEP_IT_ON = ("Nothing was written for this entry: J-Link could not connect to the probe, so tan could not read "
+              "the ID of the chip. Wait a few seconds and run the same command again; if that does not help, "
+              "check the USB cable of the probe and choose the probe with --probe-serial, or on Linux with "
+              "--probe-usb-path.")
+
+
+def _refusal(outcome, block, guard=None):
+    """What the halt check says after a good chip ID check."""
+    ctx = SimpleNamespace(stopped_by=[], ctrl_c_in=[], sessions=Sessions(), sdk_root=None, sku=None)
+    said = flash_write_guard._halt_result(
+        outcome, ctx, "e", messages.FLOW_D, {"idCheck": {"dpidr": CHIP}, **block}, (), 1, {"tries": 1},
+        guard=guard)
+    assert ctx.stopped_by == [("e", messages.STOP_CHIP)]
+    return said
+
+
+@VERSIONS
+@pytest.mark.parametrize("name,said", [
+    ("no-power", "The board has no power (target voltage 0.0 V), so tan wrote nothing for this entry. Check "
+                 "that the board is switched on and that the debug cable is connected, and run the same "
+                 "command again. If that fails too, tan cannot repair the board: do not switch it off, and "
+                 "contact Alp Lab support with kept."),
+    ("probe-busy", BUSY + NOTHING), ("wrong-serial", KEEP_IT_ON)])
+def test_no_id_after_a_good_one_with_an_open_flash(version, name, said):
+    """The board may hold an incomplete program from a flash before this one."""
+    assert _refusal(_answer(version, name), OPEN) == f"{messages._MAY_BE_INCOMPLETE} {said}"
+
+
+@VERSIONS
+def test_a_probe_that_read_an_id_was_found(version):
+    """Also when tan has listed no probe: J-Link cannot open it now."""
+    assert _refusal(_answer(version, "wrong-serial"), {}) == NOT_OPENED + NOTHING
+
+
+@pytest.mark.parametrize("now,said", [
+    (ONE, KEEP_IT_ON), (SWAPPED, MOVED + NOTHING), (None, LOST + NOTHING)])
+def test_a_probe_that_was_lost_with_an_open_flash(now, said):
+    """Nobody is told to unplug it: the board must stay switched on."""
+    guard = SimpleNamespace(
+        snapshot=frozenset({("1-2", "999000001")}), enumerate_probes=lambda: [now] if now else [],
+        serial_seen=ONE.serial, selection=SimpleNamespace(serial=ONE.serial, usb_path="1-2"))
+    outcome = _O(success=False, stdout=NOT_FOUND, returncode=1)
+    assert _refusal(outcome, OPEN, guard) == f"{messages._MAY_BE_INCOMPLETE} {said}"
 
 
 @posix
@@ -287,7 +457,7 @@ def test_a_probe_that_was_lost_during_a_probe_command(tmp_path, monkeypatch):
 
 
 NO_J_LINK = (
-    "no J-Link binary found in a trusted location: --jlink, TAN_JLINK, PATH or a SEGGER install root "
+    "No J-Link binary was found in a trusted location: --jlink, TAN_JLINK, PATH or a SEGGER install root "
     "(/opt/SEGGER/*, /Applications/SEGGER/*, Program Files\\SEGGER). Install the SEGGER J-Link software, "
     "or name the program with --jlink.")
 

@@ -371,7 +371,7 @@ the command stops with a message that names the JDK. `tan flash` then fails even
 
 A `JLink` on `PATH` counts as SEGGER's when SEGGER's library is in the same folder. A
 `JLink.exe` without it, such as a package manager's shim, is skipped. `tan doctor` and
-the "no J-Link binary found" message name it; use `--jlink` or `TAN_JLINK` to run it
+the "No J-Link binary was found" message name it; use `--jlink` or `TAN_JLINK` to run it
 anyway. A wrapper script on `PATH` is accepted when it is named `JLinkExe`, or `JLink`
 in exactly this spelling.
 

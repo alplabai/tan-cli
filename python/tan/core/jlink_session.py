@@ -621,6 +621,12 @@ def out_of_time(limit_s: float) -> str:
             "again.")
 
 
+#: `--probe-usb-path` reads sysfs, so it works on Linux only.
+CHOOSE_PROBE = "choose the probe with --probe-serial, or on Linux with --probe-usb-path"
+#: The next step after a wrong chip, in every command. With one board there is nothing to choose.
+RIGHT_BOARD = ("Check that the project is for this board; if several boards are connected, "
+               f"{CHOOSE_PROBE}.")
+
 SENTENCES = {
     Cause.NO_PROBE: "No J-Link probe was found. Connect the probe over USB and run the command "
                     "again.",
@@ -641,11 +647,10 @@ SENTENCES = {
                       "OpenOCD or another debugger, and run the command again.",
     Cause.CORE_UNREACHABLE: "The probe works, but it cannot connect to the core. Check the debug "
                             "cable, reset the board and run the command again.",
-    Cause.WRONG_CHIP: "The chip that answered is not the expected one. Choose the right board with "
-                      "--probe-usb-path or --probe-serial and run the command again.",
+    Cause.WRONG_CHIP: f"The chip that answered is not the expected one. {RIGHT_BOARD}",
     # every command's words for it (`flash_cmd._no_jlink_message` adds what tan passed over)
-    Cause.JLINK_MISSING: "no J-Link binary found in a trusted location: --jlink, TAN_JLINK, PATH "
-                         "or a SEGGER install root (/opt/SEGGER/*, /Applications/SEGGER/*, "
+    Cause.JLINK_MISSING: "No J-Link binary was found in a trusted location: --jlink, TAN_JLINK, "
+                         "PATH or a SEGGER install root (/opt/SEGGER/*, /Applications/SEGGER/*, "
                          "Program Files\\SEGGER). Install the SEGGER J-Link software, or name the "
                          "program with --jlink.",
 }

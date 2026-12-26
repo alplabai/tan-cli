@@ -88,6 +88,11 @@ def not_in_the_list(serial: str | None) -> str:
             "your user may open USB devices (the SEGGER udev rules), then run the command again.")
 
 
+#: `not_in_the_list` is false for a probe that J-Link has opened in this run.
+BACK_ON_USB = ("J-Link lost the probe during the check, but it is on USB again. Check its USB cable and run "
+               "the same command again.")
+
+
 def another_serial(now: str, before: str | None) -> str:
     return (f"J-Link now finds another probe (serial {now}) than the one tan checked first "
             f"(serial {before}). Check which board is connected and run the command again.")

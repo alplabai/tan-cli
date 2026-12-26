@@ -73,6 +73,8 @@ class Sessions:
     #: through each probe in this run. A probe does not change its board during a run.
     probe: str = ""
     chips: dict[str, str] = field(default_factory=dict)
+    #: the probes through which a chip answered although J-Link measured no power: VTref is not connected
+    no_vtref: set[str] = field(default_factory=set)
     #: another probe was there in this entry: the serial numbers before and now
     swapped: tuple[str, str] | None = None
     #: the transcript cannot be written, so it would not be complete
@@ -97,11 +99,14 @@ class Sessions:
         if not judged.ended:
             found = js.Outcome.FAILED if found is js.Outcome.OK else found
             cause = js.Cause.JLINK_NOT_STOPPED
-        ran = outcome.started
-        row = self.look(name, kind, found, cause, outcome.returncode if ran else None, read(
-            f"{outcome.stdout}\n{outcome.stderr}").starts if ran else 0)
+        ran, facts = outcome.started, read(f"{outcome.stdout}\n{outcome.stderr}")
+        row = self.look(name, kind, found, cause, outcome.returncode if ran else None,
+                        facts.starts if ran else 0)
         if ran:
-            if judged.identity is None and (chip := seen_chip(outcome.stdout, outcome.stderr, None)):
+            chip = seen_chip(outcome.stdout, outcome.stderr, None)
+            if chip and js.unpowered(facts):
+                self.no_vtref.add(self.probe)
+            if judged.identity is None and chip:
                 self.chips.setdefault(self.probe, chip)
             self._log(row, script, outcome, build_root)
         return row

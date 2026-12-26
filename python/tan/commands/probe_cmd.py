@@ -61,6 +61,7 @@ from tan.core.flash_plan import (
     jlink_speed,
     validate_identifier,
 )
+from tan.core.flow_d_board_messages import wrong_chip_in_probe
 from tan.core.global_flags import accept_global_flags
 from tan.core.jlink_binary import ENV_OVERRIDE as JLINK_ENV
 from tan.core.ram_run import HE_AP_ADDR, M55_CPUID, RamRunError, ap_verdict, core_check
@@ -343,14 +344,11 @@ def no_target_output(res: js.SessionResult) -> bool:
 
 
 def _dpidr_issue(run: _Run, state: str, expected: str | None, facts: JlinkFacts,
-                 why: str = "manifest expect_dpidr") -> Issue:
+                 why: str) -> Issue:
     if state != "unread":
         run.jlink.cause = Cause.WRONG_CHIP
-        return Issue(
-            "probe.dpidr-mismatch", "error",
-            f"expected SW-DP IDR {expected} ({why}) but the probe reported "
-            f"{facts.dpidr}: a different board is attached. Choose the right board with "
-            "--probe-usb-path or --probe-serial and run the command again.")
+        return Issue("probe.dpidr-mismatch", "error", wrong_chip_in_probe(
+            str(expected), str(facts.dpidr), None if run.expected else why))
     run.jlink.cause, words = js.no_id(facts, run.jlink.transcript_path)
     return Issue("probe.dpidr-unread", "error", words)
 
@@ -383,8 +381,7 @@ def _gate_dpidr(run: _Run) -> str | None:
 
 
 def _gate_why(run: _Run) -> str:
-    if run.expected:
-        return "manifest expect_dpidr"
+    """Why `_gate_dpidr` requires its ID when no manifest names one."""
     if run.verb == "boot-list":
         return "the ID of every E1M AEN board, and only those have this boot list"
     return ("the Alif Ensemble SW-DP, required at DP level before a core-name or HP "

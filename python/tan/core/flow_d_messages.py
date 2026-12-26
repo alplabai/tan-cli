@@ -12,6 +12,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
+from tan.core.jlink_session import CHOOSE_PROBE as _CHOOSE_PROBE, RIGHT_BOARD
+
 NO_JLINK_RUNS = "no JLinkExe or JLink.exe runs on the PC with the probe"
 #: The final `r` of a good write: every recorded session on the E1M-AEN803 prints
 #: `****** Error: Failed to halt CPU.` there and exits with 0.
@@ -84,9 +86,6 @@ RAW = Wording(
     f"{START_RAW}; no second write is needed",
     "No --raw region was written", "tan wrote no --raw region")
 
-#: `--probe-usb-path` reads sysfs, so it works on Linux only.
-_CHOOSE_PROBE = "choose the probe with --probe-serial, or on Linux with --probe-usb-path"
-
 #: Why the wrong-board check read no ID. The key is `jlink_output.no_id_from`.
 ID_UNREAD: dict[str | None, str] = {
     "target": (
@@ -105,9 +104,7 @@ ID_UNREAD: dict[str | None, str] = {
 def wrong_chip(expected: str, actual: str) -> str:
     """The wrong-board check read another ID than `flash_args.expect_dpidr`."""
     return (
-        f"the connected chip reports the ID {actual}, but this build is for {expected}. Check that "
-        "the project is for this board; if several boards are connected, "
-        f"{_CHOOSE_PROBE}.")
+        f"the connected chip reports the ID {actual}, but this build is for {expected}. {RIGHT_BOARD}")
 
 
 def chip_changed(known: str, seen: str | None, id_check: bool = True, now: str = "halt check") -> str:
@@ -793,7 +790,7 @@ def not_started(entry_id: str, after: str, why: str) -> str:
         STOP_LIST: "the boot list on the board changed after your answer for",
         STOP_INCOMPLETE: "the board may hold an incomplete program after",
         STOP_NO_HALT: "the core was not proven to halt for",
-        STOP_CHIP: "the connected chip was not the same any more for",
+        STOP_CHIP: "tan could not confirm that the expected chip was still connected for",
         STOP_UNCHECKED: "J-Link did not check the old data before the write of",
     }.get(why, "J-Link may still be running after")
     return f"{head}{what} {after}. First do what the message for {after} says."
