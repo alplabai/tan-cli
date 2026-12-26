@@ -5,13 +5,440 @@ All notable changes to `tan` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
-## [0.9.0] — Unreleased
+## [0.9.0-rc5] — 2026-12-26
+
+*A **pre-release**: `install.sh`/`install.ps1` and the VS Code extension keep
+installing `v0.8.0`; install this one by hand to test it. **BREAKING:** `tan
+flash` and `tan run --flash` now write to an E1M-AEN801 or E1M-AEN803 (Ensemble
+E8) without `--confirm` (#1712). Another E1M-AEN module needs no `--confirm`
+when its project has `flash_args.expect_dpidr`, but still needs
+`--atoc-unqueryable`. `tan flash --dry-run` shows what would be written. On the
+Ensemble E8, tan reads the board's boot list first and asks once, only when
+another program would stop starting or the list cannot be read or judged. It
+pairs with alp-sdk `v0.19.0-rc3`.*
 
 ### Changed
 
-- `TAN_VERSION` moved to `0.9.0-rc5.dev0`, because `main` holds the finished
-  `0.9.0-rc4` and new work must not carry its version.
+- **Planner re-synced with alp-sdk `a73f2cd1`.** Build plans now name generated
+  files with the `${BUILD_ROOT}` token instead of `${PROJECT_ROOT}/build/...`,
+  and `boardYaml` is always `${PROJECT_ROOT}/<file name>`. A build root inside
+  the project is written relative to it; a relative one outside both the project
+  and the SDK is refused. Such a plan needs tan `0.9.0-rc4` or later.
+- **BREAKING: `--build-root` no longer moves the paths of an older build plan (#1665).**
+  This affects you only if you run `tan build --plan-from FILE` with a plan from
+  an alp-sdk without `${BUILD_ROOT}` and a `--build-root` that is not the project.
+  tan used to rewrite the plan's paths; it now stops with
+  `build.plan-literal-build-root`, exit 1, before anything is written. Create the
+  plan again with a newer alp-sdk, or build without `--build-root`.
+  - The same applies to a plan without `planPathMode` that names absolute build
+    paths, also when its project cannot be found, and to a plan whose `buildRoot` is `.`.
+  - A `buildRoot` that is absolute or climbs out with `..` stops such a build
+    with `build.plan-invalid`. In the project itself an older plan with one
+    is handled as before.
 
+- **A release PR is compared with the newest published alp-sdk before the tag is pushed.** The job
+  `release -- parity vs published alp-sdk` ran only on a version tag, so `v0.9.0-rc3` was tagged and then failed without
+  publishing anything. It now also runs on every pull request from a `release/v*` branch. `docs/release-contract.md`
+  states the order: alp-sdk release first, then tan's scaffold and pins, then the tan tag.
+
+- **`tan probe` and `tan reset` run J-Link by one set of rules and say what went wrong.** A session that sends no
+  `connect` is tried up to 3 times after a crash and twice after a time limit or a probe that is missing on USB; one that
+  attaches, only after a crash that never reached the board. A reset pulse is never sent twice, never sent without a listed
+  probe, never started when its time limit no longer fits, and fails on a board without power. All tries of a command together take at most 900 s,
+  and a session that only lists the probes or reads the chip's ID is stopped after 75 s. When a session ends
+  or tan is interrupted, tan stops every J-Link program that is left, and says so when it cannot;
+  before it starts J-Link again it waits until the probe is back on USB. An error message names the cause and the next
+  step, also a `--jlink` path that is a folder or no file, and the new `data.connection` has the cause, every attempt and the transcript path. `tan reset` saves a transcript
+  too. Lines that newer J-Link versions add to their output no longer matter.
+  - When the chip does not answer, the message asks whether a board is connected and switched on, and the cause is
+    `chip-not-answering`. When tan only finds no ID in J-Link's output, for example because a newer J-Link words it
+    differently, it says that and names the transcript, and the cause is `null`.
+  - When J-Link shows no sign of the board and prints nothing for 75 s, tan ends the session, also a RAM load, instead of
+    waiting up to 900 s (after 180 s while J-Link still uses the probe on USB). The message names the J-Link version and the next step, and the cause is `jlink-hung`. On
+    Linux tan can prove that J-Link never reached the board, and then it runs the session once more.
+  - When a wrapper script around J-Link stops with an error, tan says that, quotes only its first line, and says that it has
+    not checked this cause. `tan flash` and `tan flash --ram` do the same, and say that nothing was written or loaded only when
+    that is certain. When the wrapper stops after the write, tan does not say to run the flash again.
+- **`tan monitor` needs no `--port` when one USB serial port is connected.** It uses that port and says which device it is; built-in ports do not count, and a SEGGER debug probe's own port is never chosen by itself.
+  - With several possible ports, or none, it still refuses with `monitor.no-port`. The message now lists each port with its USB VID:PID and location, and says what is wrong and what to do next. On Linux it also says when your user may not open the port, and which group to join.
+  - `--send` and `--break-uboot` still need `--port`, also with one port: it could be a power supply or a service UART. tan names the `--port` to add. Without a terminal, plain `tan monitor` stops with `monitor.no-tty` instead of opening the port it found.
+  - Errors about a bad `--send`, `--send-on` or `--break-key` value name the option and the position, but no longer print the value: it can be a password.
+  - JSON gains `data.autoSelectedPort`, and `usbVidPid` / `usbLocation` in `data.availablePorts[]`. Without `--port`, `tan monitor --format json` without `--capture` still only lists the ports and opens none.
+- **`tan flash` never stops a J-Link that reads the board after a write that is not proven good.** The end of that J-Link
+  could reset a chip with an incomplete program. The first Ctrl-C, SIGTERM and SIGHUP now wait for it, a second Ctrl-C ends only tan,
+  and at the time limit tan stops waiting. The next command says that this J-Link still reads, and starts none beside it.
+  - The same is so for the second read with the core halted, when the first read found other data or the core in lockup.
+  - When tan cannot see whether such a J-Link has ended, for example after a lost ssh connection, the next command stops with
+    `flash.jlink-still-running`. Its message has the command with `--jlink-ended` that confirms the end.
+  - A read of a core in lockup no longer proves a failed write good when a signal leaves no time for a second read.
+  - Every other session of `tan flash` that only reads ends with tan, together with all programs that J-Link or its wrapper
+    started on this PC. Before, SIGTERM and SIGHUP left J-Link running, and at the time limit tan stopped only the wrapper.
+  - These sessions send J-Link only commands from a fixed list. A command that writes, erases or resets is refused before J-Link starts.
+- **`tan flash` lists every J-Link start in `data.connection`, as `tan probe` does.** It has the cause of a failure, every
+  attempt, and one transcript of the whole run.
+  - The list of the probes before each session is tried up to 3 times after a crash of J-Link, and twice after its time limit of
+    75 s or when the probe is missing on USB for a moment. Before, the first failure ended the flash. tan says on standard error
+    that it waits or tries again, and the message of a failure names the cause.
+  - A probe that is plugged in or removed during a flash no longer stops it, unless it is the selected one or has the same serial number.
+  - A write session that shows another chip ID than the check before it is never good any more. The message names both IDs and
+    says that the write may have gone to another board; tan starts no other session on it and never offers it the saved data.
+  - Without `expect_dpidr`, tan now keeps the first chip ID that it reads through a probe. When a later check in the same run
+    reads another one (before a second try of the write, or for the next entry), nothing more is written.
+  - Another probe than in the list before stops the flash, also on Windows and macOS, where tan cannot see the USB devices.
+  - When another probe or chip is connected after a good write, a warning names both and says what was not checked on the
+    first board. Before, it could say that the program sleeps.
+  - Behind a wrapper script, a list of the probes without a proven end is not repeated, and no other entry starts. The line
+    `TAN_JLINK_STARTS=<n>` of the wrapper is such a proof. After a crash tan reads the list again only when J-Link's output
+    is shown too and breaks off before the board; the exit status 139 alone is no proof.
+  - When J-Link cannot connect to the core before the write, the message names the device it used and where that is set.
+  - The check of the chip's ID no longer sends `connect`, so it cannot reset the board. It is tried up to 3 times after a crash.
+  - The halt check, the read of the boot list, the boot check and the read-backs run again only after a crash (up to 3 tries)
+    or a hang (2 tries) that is proven to be before the board. After any other crash in the halt check nothing is written, and
+    the same command can be run again. Only a read-back after a good write still runs once more after any crash.
+  - The halt check and the boot check may take 300 s, before it was 60 s. J-Link that prints nothing for 75 s and shows no
+    sign of the board is ended.
+- **`tan flash` no longer runs `west flash` with the `jlink` runner on a chip that tan can write itself.** These are the chips
+  for which the SDK names a `jlink_flash_device`. That runner skips the signing and all checks. The message says how to get to
+  the normal write: remove a `runner: jlink` of your own, build again with a current alp-sdk, and have SETOOLS on this PC.
+  - On every other board, also with an Ensemble E4, it still runs, and tan says that its checks do not apply there
+    (`flash.west-jlink-unchecked`). tan now starts it only when no other tan command and no earlier J-Link of tan uses the probe.
+  - tan never stops such a `west flash` any more: it has no time limit, the first Ctrl-C and SIGTERM wait for its end, and a second
+    Ctrl-C ends only tan. Before, tan stopped it after 900 s and at the first Ctrl-C, also in the middle of a write. A CI job
+    now needs its own time limit, and one Ctrl-C with a good `west flash` ends with exit code 0. When `west` fails, tan waits
+    until the programs it started have ended (Linux), and names them.
+  - When tan cannot read which runner `west flash` uses, it warns, goes on, and does not stop it either.
+- **`tan flash` says what is wrong with the probe or the board in the same words as `tan probe`, `tan reset` and
+  `tan doctor`.** One sentence names the cause and one the next step: no probe, several probes, a probe that another
+  program uses, a probe that was unplugged, a board without power, no J-Link on this PC.
+  - Several probes are listed with USB path and serial number. On Windows and macOS, where tan cannot see USB paths, the
+    message has the serial numbers and no longer recommends `--probe-usb-path`.
+  - When probes share one serial number, the message says to unplug the others or to use a J-Link wrapper that shows only
+    one, because `--probe-usb-path` alone is not enough there. This is also so for `tan probe` and `tan reset`. After an
+    earlier flash that did not end well, or once a write has started, it names only the wrapper: one of the others can be at
+    a board with an incomplete program.
+  - `tan flash --ram` on another chip than the build is for now says so in two sentences.
+  - The warning `flash.probe-busy` of a flash now also says to close another program, for example OpenOCD, and no longer
+    only to wait for J-Link. After a write it no longer says to run the flash again.
+- **`tan probe regs` no longer needs `--core` when there is a build.** It takes the only M55 core that has a program of yours and
+  says which one before J-Link starts. When both cores are possible, or without a build, it lists them and starts no J-Link.
+  The checks before the halt are the same as with `--core`.
+- **`tan doctor` warns when the J-Link on `PATH` is older than an installed one.** It names both versions and paths and says how
+  to choose the newer one. The order in which tan looks for J-Link has not changed.
+- **A `jlink_speed` of `0` or below is refused before J-Link starts.** Before, `0` meant the default of 4000 kHz without a
+  word, and a negative number could end in a traceback. Remove the key to get the default.
+- **`tan flash --ram` follows the same rules and always checks the chip before it loads.** The image is loaded again only
+  after a J-Link crash or hang that is proven to have ended before the board, never after its time limit. What changes for you:
+  - The check of the chip's ID before the load now always runs, and without `connect`, so it cannot reset the board.
+    Without `expect_dpidr` in the build, tan expects the known ID `0x4C013477` for a board with an Alif Ensemble E8 and
+    refuses another chip. For every other part the warning `flash.dpidr-preflight-unarmed` remains.
+  - A core check whose J-Link session failed loads nothing any more, also with `--assume-he`.
+  - The core check is no longer repeated after a crash that may have reached the board, and a chip check that ran to its end without
+    an ID is not repeated either. Run the command again in these cases.
+  - A load whose output does not name the probe and the chip's ID now fails, because the board is then not proven.
+  - All J-Link sessions of a run are in one transcript, and `data.connection` lists them. J-Link's output is no longer
+    printed while it runs.
+
+- **`tan flash` now writes the MRAM of an E1M-AEN801 or E1M-AEN803 module without `--confirm`; use `tan flash --dry-run` for a preview.** Until now a run without `--confirm` only showed what it would do. Check scripts that relied on that. `tan run --flash` follows the same rule (#1712).
+  - `--confirm`, `ALP_FLASH_FORCE=1` and `flash_args.confirm: true` are still accepted. They never answer a question of tan.
+  - On an Ensemble E8 tan always checks the chip ID first, also with `--confirm`: the one in `flash_args.expect_dpidr`, or the known ID `0x4C013477` when the project has none. A project with another ID is refused before J-Link starts. For another chip without `expect_dpidr`, a run without `--confirm` is still only a preview, with `flash.confirm-required`.
+  - `flash_args.confirm: false` in `build/system-manifest.yaml` still makes a run without `--confirm` a preview, but every `tan build` and `tan run --flash` writes that file new and drops the key. Use `tan flash --dry-run`.
+  - `--raw`, `--ram`, `yocto_wic`, `xspi_flashwriter` and `linux_mtd` still need `--confirm`. A run that writes one entry and only previews another exits with code 1 and names what it did not write.
+  - tan now refuses Flow D slices of one board that it cannot put into one boot list, for example when only one has `flash_args.expect_dpidr`. Until now the later write replaced the boot list of the earlier one, so its program no longer started.
+- **`tan flash` on an Alif Ensemble E8 (E1M-AEN80x) needs `--atoc-unqueryable` only when another program can be lost.** It reads the board's boot list first. When every other program still starts, a Flow D write goes on without the option. Otherwise tan names what would no longer start and asks one question; only `yes` goes on (#1712).
+  - Without a terminal, or with `--format json`, `--ci` or `--non-interactive`, tan stops with `flash.atoc-replacement-unacknowledged` and exit code 1, as before. Nothing is written. The message now names the lost programs and the next step.
+  - The program that you flash is no reason to ask, also when its address or start flags change. tan asks when its signing keys differ, or when it is to run at another address, in MRAM or in RAM, without a new build.
+  - It also asks when the list is damaged, blank or unreadable, or has an entry that tan cannot judge. When it cannot read the list, the message says to keep the board switched on.
+  - `--atoc-unqueryable` and `flash_args.atoc_unqueryable: true` say yes in advance. tan reads the list all the same, and names the lost programs in the new warning `flash.programs-delisted`.
+  - After a typed `yes`, tan checks the chip ID and reads the list once more. If the list has changed, it writes nothing and stops with `flash.old-data-changed`.
+  - `entries[].bootList.decision` has `question`, `answer` and `answerFrom`.
+  - `--confirm` does not answer the question. On every other chip nothing changes: there a write always needs `--atoc-unqueryable`.
+  - `tan run --flash` follows the same rules. At a terminal it now also asks about lost old data of an interrupted flash, where it only stopped before.
+
+- **A flash is not cut off any more when `tan flash` is stopped.** For Flow D and `tan flash --raw`, J-Link now runs apart from tan and its terminal, so the write goes on after Ctrl-C, a closed terminal, a lost ssh connection or the end of tan, on Linux, macOS and Windows. The next `tan flash` with the same probe stops with `flash.jlink-still-running` until that write has ended (#1731).
+  - A second `tan flash` during a write starts no J-Link any more, not even to list the probes. Another board can be flashed at the same time when tan knows that it has another probe; on Windows and macOS, give `--probe-serial` to both commands.
+  - Only one tan command at a time uses a probe now. `tan probe`, `tan reset`, `tan flash --ram`, `tan model` with `--device` and the connection test of `tan doctor` start no J-Link while a `tan flash` writes with the same probe, not even to list the probes. They wait up to 10 s for another command, and then stop with `flash.probe-busy`, which names it, or with `flash.jlink-still-running` when only its J-Link is left.
+  - New option `tan probe ... --jlink-ended <ID>` for a J-Link whose end tan cannot see, for example behind a script or on another PC. The message that stops you has the whole command with the ID. It counts for that one session only, and never for a J-Link that tan can see. An interrupted flash stays open, so the next `tan flash` still compares the board with the saved data.
+  - `tan doctor` does not read the J-Link version while a write runs or can run. It says so with the info `doctor.jlink-version-skipped`, and its exit code does not change.
+  - Another user, `sudo` or another state folder is not covered, and neither are programs that are not tan. See "Other tan commands with the same probe" in `docs/setools.md`.
+  - A write has no time limit any more; before, tan gave up after 900 s. After 75 s tan says one time that it still waits. A write is started one time only: tan also tells a J-Link wrapper not to repeat it (`JLINK_RUN_MAX_ATTEMPTS=1`), and does not trust the result if the wrapper did.
+  - The first Ctrl-C now works the same on Windows. After the second one, tan names J-Link's process number and the file with its output. After SIGTERM or SIGHUP, tan waits for the write, starts nothing else, and ends as failed with `data.interrupted`, the issue `cli.interrupted` and, in text mode, exit status 143 or 129.
+  - tan now knows for certain whether the J-Link of an interrupted flash has ended, and asks only when it cannot know. The question says which script started J-Link and where to look. The new field `jlink.session` describes the write session, and `jlink.earlierWrites` names the output of a write that no tan waited for.
+  - When a signal ends tan before the write, tan now says that it wrote nothing and what to do next. After a write that is not known to be good, it says to keep the board switched on and where the old data is.
+  - After a J-Link that was stopped, crashed or did not end cleanly, `tan flash` waits until the probe is stable, 10 s and at most 16 s, before it starts the next session, also when that J-Link belonged to an earlier `tan flash`, `tan probe`, `tan reset` or `tan doctor`. Before, a flash right after a Ctrl-C could start its write just before the probe restarted.
+  - When tan could not read the board after a good write, it starts no further entry any more.
+  - `tan flash --raw` writes from its own copies of the files, so you can change them while J-Link still writes.
+  - A container that stops, `systemctl stop`, a logout with `KillUserProcesses=yes` and a power cut still end a write half way. See "When tan is stopped during a write" in `docs/setools.md`.
+
+- **tan's planner and parity pins move to alp-sdk `v0.19.0-rc3`.** From that release on, alp-sdk names the watchdog of both M55 cores of the Ensemble E8 and of the M55-HP of the E4. `tan flash` needs that to switch the watchdog of the old program off before a write. With an older alp-sdk it writes as before, and the state of the watchdog is `not-known`. The documentation links in the projects that `tan init` creates now point to `v0.19.0-rc3`. The planner did not change (#1754).
+
+- **`tan flash --raw` always checks the chip ID when the SDK has it for the SKU, as it has for the Ensemble E8.** Before, a project without `flash_args.expect_dpidr` was written unchecked. A project that names another ID is refused before J-Link starts (`flash.raw-invalid`), with the next step. For a SKU without an ID in the SDK nothing changes, and `flash.dpidr-preflight-unarmed` says that the chip was not checked and now names both keys that turn the check on. (#1756)
+
+- The `tan` downloads are about 1.1 MB smaller (measured on Windows): they no longer contain setuptools, which `tan` does not use (#1762).
+
+### Added
+
+- **`tan probe dump ADDR LENGTH --out FILE` saves a memory region to a file.** `tan probe read` stops at 256 words, so a flash backup or a before/after comparison needed a raw J-Link script. `dump` reads up to 64 MiB, only reads, and reports the address, the length and the SHA-256 in `data.dump` (#1670).
+  - It uses the probe selection, SW-DP ID check and core check of `tan probe read`, and refuses the same address window for the whole range (`probe.read-unsafe-region`).
+  - An existing file is refused with the new `probe.out-exists` unless `--force` is given. A failed or short read leaves no partial file.
+  - `tan flash --raw FILE@ADDR` accepts the file when the address and the length are multiples of 16 KiB.
+
+- **`tan model ab --device` compares the measured energy of two models.** The new field `comparison.energyDeltaMjPerInference` is the measured energy of B minus A in mJ per inference. The text output names the model that needs less energy only when the difference is above the measurement noise (#1676).
+  - `comparison.energyDeltaResolved` is `true` above the noise and `false` inside it. It is `null` when that is not known, for example because a side has only one measurement pair: at least 2 pairs on both sides are needed.
+  - `comparison.energyDeltaReason` says why a field is `null`, for example when a side has no energy value or the two were measured on different supply rails.
+
+- **A repeat test for one real board, `python/scripts/board_repeat_test.py`.** It runs `tan probe identify`, `tan flash --ram` and `tan flash --readback` many times (300, 50 and 20 by default), with two RAM programs and two flash images in turn. It passes only if no run failed, every RAM program printed its own name, every flash was read back and changed the board, tan repeated at most 3 J-Link sessions, and the board, probe, J-Link version and probe firmware stayed the same. It runs on Linux and Windows, and a pass on both is a required step before every tan release; see `docs/board-repeat-test.md`.
+
+- **`tan probe boot-list` shows which programs an E1M-AEN board starts.** It reads the boot list (ATOC) from MRAM over J-Link and prints one line per program: core, where it is stored, where it runs and whether it starts at boot. With one board connected it needs no serial number, USB path or core (#1696).
+  - It can restart a board whose M55 cores are off. tan sends no write, halt or reset, but J-Link resets the board when it finds no core to attach to (`probe.connect-under-reset`).
+  - A damaged list is `probe.boot-list-damaged`, an unknown layout `probe.boot-list-unknown-format`, and a build for another board `probe.board-unsupported`.
+  - tan checks the signatures in the certificates of every entry, because the checksum of the list does not cover them. It does not know which key the chip accepts, so the board can still refuse a list that tan calls `ok`.
+  - `data.bootList` has the state of the list and every entry.
+- **`tan flash` reads the board's boot list before a Flow D write and says whether a program would be lost.** On the Ensemble E8 it then asks only when it has to (#1712, under Changed); a read of the list that fails is a reason to ask (#1696).
+  - The JSON output has the list and the result in `entries[].bootList`, with `decision.verdict` `nothing-lost` or `ask`. In text mode tan says what would be lost, or that it cannot tell, and nothing otherwise.
+  - The list is read in the halt check that already runs before each write. A long boot package, a bad first read, or memory that the list does not name costs one more J-Link session each, at most 4 s of reading together, and then one more halt check. As with every J-Link session, tan writes nothing when it cannot see that the session has ended, or when another probe or another chip answers. `--dry-run` still starts no J-Link (`state: "not-read"`).
+- **tan can decode an Alif boot list (ATOC) and decide whether a write would lose a program.** This is what the entry above uses, and the first step towards `tan flash` asking only when it has to (#1696).
+  - `tan/core/atoc_table.py` decodes the list from memory bytes, `tan/core/atoc_decision.py` compares it with a new package, and `tan/core/atoc_region.py` takes the addresses from the SoM metadata.
+  - The answer is `nothing-lost` only when that is proven, and `ask` in every other case. It checks the signatures in the certificates of the new package, but it does not know which key the board accepts.
+  - The layout was observed, not taken from a vendor specification. `docs/setools.md` lists what is known.
+
+- **`scripts/bench/tan-lease.sh acquire --allow-unmatched` leases a labgrid place that has a missing resource**, for
+  example an unplugged serial adapter. Without the option the script still refuses such a place, and it now names the
+  missing resource and the option. The checks of the lease, the holder and the probe are the same. Closes #1707.
+
+- **`tan flash` checks that the board's boot list is still the one it has read, right before a Flow D write.** If the list has changed, tan writes nothing, reads it again and tries once more; the second time it stops with `flash.old-data-changed`. This needs no more J-Link sessions (#1712).
+  - The check also covers a list that is damaged or blank. If tan could not read the list at all, or two reads gave different bytes and no good list, the flash goes on without this check, as before.
+  - After a failed check, tan also stops when a sector that it reads again already holds the new data: J-Link may have started that write without showing it. tan reads only the partly covered sectors and the boot list again, so it cannot see such a write in other sectors.
+  - The old boot list is saved on the PC with the data beside the images, as `atoc-<ADDRESS>.bin`; `jlink.backup.bootList` in the JSON output has the addresses. tan only stores it and never writes it back.
+  - When one flash writes several programs, those at a place that nothing on the board uses are written first. The boot package is still the last one. `--dry-run` cannot know this order, because it does not read the board.
+- **`tan flash` keeps the data beside a new program on an E1M-AEN module with an Alif Ensemble E8, and saves it on the PC first.** J-Link rewrites the MRAM in whole 16 KiB sectors and fills the rest of a sector with 0xFF, so a flash could erase settings or a second program in the same sector. tan now reads these sectors first, saves them on the PC, checks them again right before the write, and writes whole sectors with the old data around the new images. After a stopped flash, data on the board can still be erased, but the copy on the PC has it. Method `alif_mram_jlink`; `tan flash --raw` takes only whole sectors and saves no old data (#1712).
+  - The sector size was measured only on the Ensemble E8. For another chip, or one that tan does not know, tan does the same and warns with `flash.sector-size-unmeasured`. Make a copy of data you need from these sectors before you flash such a chip.
+  - The saved data is in `~/.local/state/tan/flash-backups/` (Windows: `%LOCALAPPDATA%\tan\flash-backups\`), one folder per write and per user. tan keeps the last 10 good writes. It never deletes the oldest data of each board, or the data of a write that did not end well. `jlink.backup.path` in the JSON output names the folder.
+  - After every good write, a new J-Link session compares all written sectors with the board, without `--readback` too. Other data in an image, or 0xFF beside it where data was, now fails the entry with `flash.readback-mismatch`; before, `--readback` gave only a warning there. A sleeping program that cannot be read is still no failure. When J-Link reads only a part, tan compares that part.
+  - A read of a core in lockup can be wrong. If the compare finds other data or a core in lockup, tan halts the core, reads again, and lets it run on; only this second read counts (`haltedRead` in the JSON output). If the core cannot be halted, tan tries that read up to 3 times. If any read found other data and the core can never be halted, the entry fails, because tan could not check the chip. When a later read shows that the program has crashed, tan does not say any more that it runs, and warns with `flash.program-crashed` when the new program is complete in the flash. tan also says when the core was reset again after the check. If it found only a core in lockup, tan warns that the program has crashed, and says whether this can come from a bad write: that is so only when no read was complete.
+  - tan repeats a session that connects to the core and writes nothing only when the crash or hang of J-Link is proven to be before the board, and says so (`flash.session-retried`). Only the compare after a good write also runs once more after any other crash. The halt check before the write runs up to 3 times when the core does not halt, for example because its program crashes again and again. tan never repeats a write.
+  - Two runs that name the same J-Link probe cannot write at the same time (`flash.probe-busy`). If a stopped run may have left a J-Link that still writes, the next run stops with `flash.jlink-still-running`. Both also count for `tan flash --raw`.
+  - A read-only copy of the SETOOLS signing keys in tan's temporary folder is now deleted too. If the folder cannot be deleted, tan names it in the warning `flash.setools-scratch-left`.
+  - `tan flash --dry-run` shows the whole sectors that would be written (`plan.wholeSectors`).
+  - After an interrupted flash, run the same command again. If the board has lost data beside the images, tan asks whether to put the saved data back, and names the folder and its J-Link probe. A run that cannot ask writes nothing, stops with `flash.old-data-missing`, and prints the options for the next run, for example `--old-data restore:1a2b3c4d`. Give the option once for each question. The ID counts only for that folder, place and probe. tan cannot see that another board is on the same probe, so use the option for one run and not in a fixed script. For one probe (serial number and USB port), only the newest copy of a sector counts; for the same serial number on another USB port, or without a serial number, tan can also ask about an older copy, so look at its date. When the run has already flashed other entries, the message lists the `--core` or `--helper` option for each entry that is left. When a good flash closes the folder of an interrupted one and its data was not on the board, for example because another board is on the probe now, tan names that folder one time (`flash.backup-closed`). If the copies in the same sector are from different times, tan does not offer to put the old data back. A question ends after 120 seconds without an answer. tan also asks when the interrupted J-Link ran behind a wrapper, because it can still write on another PC. For data that this run cannot put back, tan warns and names the folders (`flash.backup-open`).
+  - This does not always repair the board: after an interrupted write and a reset, the cores can stay off, and then no flash is possible. If the core does not halt or the chip gives no ID then, tan tells you to keep the board switched on instead of advising a reset. When a second flash fails too, tan cannot repair the board: contact Alp Lab support with the folder.
+  - When tan could not compare the board after a good write, because the program sleeps, the next good flash of the same sectors closes the saved data. When data beside the program is 0xFF then, the program has probably erased its own storage: tan keeps that, and warns one time with the folder (`flash.backup-closed`).
+  - An image that would go outside the MRAM of the module is refused before anything is written, in a dry run too (`flash.write-outside-mram`). If the SDK does not know the MRAM of the module, tan warns with `flash.mram-window-unknown`.
+  - J-Link V9.74 goes on with a write when the core does not halt; tan warns about that version (`flash.jlink-ignores-failed-halt`).
+  - tan goes on at the first Ctrl-C while J-Link writes, checks what the board holds, and starts no further entry. The second one ends tan, but not J-Link (see #1731).
+  - If you supply the boot package (`flash_args.atoc`), tan refuses a write into a 16 KiB sector of a program that the package starts and this run does not write (`flash.write-sector-overlap`).
+  - Only the core that J-Link is attached to is halted. Stop Linux on the Cortex-A32 cores first if it writes to the same sectors.
+
+- A development build shows its commit in `tan doctor` and as `data.commit` in `tan --version --format json`. A release prints what it printed before (#1735).
+
+- **tan now proves by a register of the core that `tan flash --ram` and `tan probe regs` halted the right M55.** Behind the halt it reads the size of the core's DTCM (DTCMCR `0xE001E014`) and compares it with the SDK metadata of the module. (#1756)
+  - With the size of the other core, `--ram` loads nothing (`flash.ram-core-mismatch`, also with `--assume-he`) and `probe regs` returns no registers (`probe.core-mismatch`). When the size cannot be read or fits no core, nothing changes.
+  - Before an MRAM write, `tan flash` and `--raw` go on with the size of the other core, and warn (`flash.other-core-halted`).
+  - The new field `coreProof` is in `ram.haltCheck`, in `jlink.haltCheck` and in `attached.regs`. No J-Link session is added.
+
+### Fixed
+
+- **I2C on generated E1M-AEN boards no longer runs about three times too fast.** `tan generate --target zephyr-board` now writes the 100 MHz I2C input clock, as alp-sdk does. The planner follows alp-sdk `10bf23b1`. Run the command again for a board that an older tan generated, or add `configdefault I2C_DW_CLOCK_SPEED` with `default 100` to its `Kconfig.defconfig`.
+
+- **`dts-reservations` for a 32-bit Linux core uses one-cell addresses.** On an
+  A32 SoM the overlay had two address and size cells, which does not match the
+  kernel's root node. It now has one of each, and a carve-out past 4 GiB is
+  refused. A55 SoMs keep two.
+
+- **`security.psa.persistent_slots` outside 1..65535 is refused with every alp-sdk.** alp-sdk releases up to
+  `v0.19.0-rc1` accept `0` in their `board.yaml` schema, so `tan build` wrote
+  `CONFIG_MBEDTLS_PSA_KEY_SLOT_COUNT=0` into the core's `alp.conf`. tan now checks the range itself and names it in the
+  error.
+
+- **`tan flash --ram` reports a board reset that happens during the DPIDR preflight.** When the preflight's connect fails, J-Link can reset the board (connect under reset). tan reported a clean run. Every preflight attempt now counts in `jlink.resetFallbacks` under the session name `preflight`, and `flash.ram-reset-fallback` warns about it, whether the preflight then passes or fails (#1678). This check no longer connects to the core, see "always checks the chip before it loads" under Changed.
+
+- **`tan probe` picks the right core without an alp-sdk checkout.** With a build manifest but no alp-sdk root, tan did not know the part, pinned no access port and could attach to the wrong core (`probe.core-mismatch`), and `tan probe regs` refused with `probe.part-unresolved`. tan now reads the part from the manifest's `hw_info.silicon` when the alp-sdk lookup finds nothing. If the two name different parts, tan refuses with the new `probe.part-conflict` before it starts J-Link (#1679).
+
+- **CI compiles a real int8 model with Vela for the Ensemble E8.** The proof
+  (`python/tests/model/test_vela_yolo_internal.py`) skipped in every run, because the model it looked for was never
+  added to alp-sdk. The new `vela-real-model` job downloads TFLite Micro's person detect model at a fixed commit, checks
+  its sha256 and compiles it for `ethos-u85-256` and `ethos-u55-256`. For a local run, use
+  `python/scripts/fetch_person_detect_model.py` and set `TAN_REAL_INT8_MODEL`.
+
+- **`tan flash --ram --ram-console` warns when the RAM console is empty.** An image that prints to the UART left the RAM console empty, and the run said `ok: true` with nothing to tell it from a pass. The new warning `flash.ram-console-empty` says that no text was read. When the build's `.config` has `CONFIG_UART_CONSOLE=y`, it names `diagnostics.console: ram` as the fix (#1683).
+
+- **`tan probe identify --attach` no longer says the DPIDR match was skipped when it was done.** Without a build manifest, `--core` makes tan compare the SW-DP ID with the E1M-AEN's `0x4C013477`, but the envelope still carried `probe.no-manifest` with "the DPIDR match was skipped" next to `dpidrMatch: true`. The note is now reported only when the ID was compared with nothing (#1684).
+
+- **`tan flash --raw` refuses a value that starts with `-`.** `tan flash --raw --help` read `--help` as the `FILE@ADDR` value and went on into the flash path. It is now a usage error (exit 2) that names the `FILE@ADDR` form. A file whose name starts with `-` still works when written as `./-name.bin@0x80010000` (#1685).
+
+- **`build.plan-mixed-build-root` now names the file that is in the way and says what to do with it.** `tan build
+  --build-root` stops when the project uses your own file in its build folder, for example a signing key. The message
+  told you to create the plan again with a newer alp-sdk, which did not help. It now says to move that file out of the
+  build folder, or to build without `--build-root`. Closes #1689.
+
+- **`tan bootstrap` no longer asks you to install the toolchain it has just installed.** The closing notes leave out the `west sdk install` steps when the Zephyr SDK is in place. They still appear when tan skipped the toolchain or could not install it. On Windows the suggested first build is now `tan build`, because a plain `west build` cannot find the toolchain tan installs. When no toolchain is found, `tan build` now points to `tan bootstrap`. (#1690)
+
+- **`tan flash --ram` no longer needs `--core`.** It takes the program of the M55-HE, the only core that tan can RAM-run, names it, and leaves the other cores and the helper MCUs alone (`data.ramSlice` in the JSON output). When the M55-HE has only alp-sdk's stock program and your own program is on another core, tan loads nothing and names both (#1693).
+- `tan flash --ram` no longer advises a rebuild for the ITCM when the only program is for the M55-HP. It says at once that tan cannot RAM-run that core (`flash.ram-core-unsupported`). When the program was not built, or the `boot_order` does not name its core, it says so (#1693).
+- `tan flash --raw` without `--core` no longer fails after a good write on a project with one core and a helper MCU. Nothing wrong was written: tan refused the helper MCU before it started J-Link for it (#1693).
+- The board repeat test counts a second read-back with the core halted as a hidden retry, and shows it in the summary (#1693).
+
+- **tan no longer starts Java's `jlink.exe` instead of SEGGER's J-Link Commander.** On Windows with a JDK on `PATH`,
+  tan took the JDK's linker for the J-Link. It is now skipped and the search goes on along `PATH` and in the SEGGER
+  install folders. When `--jlink` or `TAN_JLINK` names it, the command stops and says so (#1694).
+  - Among the install folders the newest J-Link is taken; one on `PATH` still comes first. The folders are compared by version number, so `JLink_V1016` comes before
+    `JLink_V974`. For a folder without a version in its name, tan reads the version from the files in it.
+  - `tan doctor` and the "no J-Link binary found" message name a `JLink.exe` on `PATH` that tan skipped because SEGGER's
+    library is not beside it.
+  - A J-Link crash on Windows (exit status `0xC0000005`, `0xC0000374`, `0xC0000409` and similar) is recognised, so
+    `tan flash --ram` retries it by the same rules as on Linux, and `tan probe regs` calls it a crash.
+  - `tan flash` and `tan doctor` report a failure to write the J-Link script file instead of ending with a traceback.
+  - `tan doctor` looks for J-Link where `tan flash` does, with `TAN_JLINK` and the install folders included. It switches
+    the automatic probe firmware update off before it starts J-Link.
+  - `tan doctor` now tests the connection to the board and reports it as `jlinkConnection` (`doctor.jlink-connection`):
+    the probe, the board's power and the chip's ID, which it compares with the project's build. It only reads: no
+    connect, halt, reset or write. No probe or no board is a warning, not a failure. Several probes are listed and none
+    is tested; `--probe-serial` or `--probe-usb-path` chooses one. The core and the console are not tested. The test uses
+    the probe and can disturb another program on it, such as a debug session, so close that first; `--format json`,
+    `--ci` and `--non-interactive` leave the test out and report `unknown`. `--connection` and `--no-connection` choose.
+    The shell completion has the new options.
+
+- **`tan flash --ram` resets the caches of the M55-HE before it loads the image.** A RAM run resets nothing, so an image
+  built with `CONFIG_DCACHE=n` ran with the data cache that the program in MRAM had switched on, and could read old data
+  after a DMA transfer. tan now switches the caches off and empties them while the core is halted. (#1698)
+  - Every `--ram` run takes about 9 s longer, because J-Link empties the 1024 cache lines one by one.
+  - An image built with `CONFIG_DCACHE=n` that ran with the cache on without a word can become slower. Build it with
+    `CONFIG_DCACHE=y` if it needs the cache. Cycle counts of earlier `--ram` runs may not be comparable.
+  - The new `ram.caches` has the CCR register after the halt, before the load and before the start. When the caches do not
+    read back as reset, the run fails with `flash.ram-failed`.
+  - When J-Link does not report the cache size that tan knows, tan loads the image as before and warns with the new code
+    `flash.ram-caches-not-reset`.
+
+- **`tan flash --ram` stops before it overwrites the memory of a Linux that the board starts, when the ELF file shows that
+  the image uses that memory.** An image with segments or sections outside the core's own ITCM and DTCM, for example in
+  SRAM0, was loaded over a running Linux without a word. For such an image tan now reads the boot list of the board first.
+  When the list has a program for an A32 core, also a damaged list, nothing is loaded and the run fails with the new code
+  `flash.ram-memory-used-by-a32`. Images that need only the ITCM and the DTCM are loaded as before, without another J-Link
+  session. Part of #1699.
+  - When the boot list was read but does not tell, for example because it is empty, tan loads the image and warns with the
+    new code `flash.ram-a32-unknown`. When the read itself fails or J-Link resets the board, nothing is loaded.
+  - The new `ram.sharedMemory` has the memory ranges and what the boot list says. `--dry-run` shows the ranges and does not
+    touch the board.
+  - When such an image fails after the load, the message also names a program on the A32 cores as a possible cause.
+  - tan cannot see memory that a program uses only by its address, without a section in the ELF file, for example the RPMsg
+    buffers of `aen-alp-rpc`. It also cannot see a Linux that still runs but is no longer in the boot list. Restart the
+    board after you change the list.
+
+- **`tan build` no longer points to the retired `--plan`.** The help of
+  `--plan-from` and `--native` says what happens without naming it, and the
+  error for an unknown option never suggests a retired one. Shell completion no
+  longer offers `--no-auto-bootstrap`.
+
+- **`tan flash --ram` proves the start of the image from the core itself.** After `setpc` tan checks that J-Link accepted the new PC, and
+  directly before and after `go` it reads the core's debug status (DHCSR). A new line that J-Link adds to its output no
+  longer fails a run whose image is running, and a refusal in words that tan does not know no longer passes for a start.
+  When one of these values cannot be read, the start is not proven and the run fails. Closes #1703.
+  - The new `ram.coreAfterStart` says what the core did right after the start: `running`, `halted` or `locked-up`.
+  - An image that halts right after the start gives the warning `flash.ram-stopped-after-start`, and with
+    `--ram-console` it fails the run with `flash.ram-failed`. A core that locks up always fails the run. The RAM console is
+    still shown, without a `result`, because its text can be from the previous image.
+  - A line after `go` that tan does not know is told in the message and in the new `ram.unknownAfterGo`.
+
+- **`tan flash` halts the core before it writes the MRAM of an E1M-AEN module, and J-Link no longer resets the chip in between.** J-Link's `loadbin` resets the target first, so the boot firmware could start the old program from the memory being written. Method `alif_mram_jlink` and `tan flash --raw` now write with `loadbin ..., noreset` (#1712).
+  - tan reads the halt from the core's DHCSR register in a short session before the write, and again inside the write session. If the core does not halt, tan writes nothing for that entry and says so. Only the core that J-Link is attached to is halted; the other cores keep running.
+  - After a failed write, tan reads the written ranges back without writing and says whether the board holds the new data, whether you must keep it powered, and what to do next.
+  - While J-Link may still be running, when the board may hold an incomplete program, or when the core does not halt, tan does not start the remaining entries. A J-Link session whose output has no end, or which did not confirm every new file with `Verify successful.`, no longer counts as good, even with exit code 0.
+  - The messages name the state of the board and the next step. The details are in the JSON output: `jlink.haltCheck`, `jlink.haltBeforeWrite`, `jlink.failedWrite` and `jlink.transcriptTail`.
+  - After a good write, the message no longer says "cache-verified". It says that tan read the data back from the chip or, when it could not, that J-Link compared the data with its own copy, not with the chip. After a failed write, `jlink.verification` in the JSON output is `not-verified`; before, it was `cache-verified`.
+  - When the wrong board is connected, tan names the ID of the connected chip, the ID that the build is for, and the next step. When J-Link read no ID, tan says that the board or the probe did not answer. The ID is also in the JSON output, as `jlink.idCheck.dpidr`.
+  - After `tan flash --raw --readback`, tan says to power-cycle the board to start it with the new contents. `--no-reset` with `--raw` or `--ram` is refused with the reason: tan sends no reset command there anyway.
+  - When tan reads other data after a good write, tan no longer advises a power cycle: it says where the data differs, to keep the board switched on, and what to do next.
+  - A run without a confirmation ends with "nothing was written, because the run was not confirmed" instead of "1 failure(s)". For `--raw`, tan recommends only `--confirm`.
+  - Five J-Link lines about a failed flash loader now fail the entry even when J-Link exits with 0.
+  - After a good write, tan no longer says that the core "was busy and did not halt". It says that J-Link sent the pin reset but could not reach the core afterwards, which is usual on this module.
+  - After a good flash, tan says "the program started after the write" instead of "boot proven, PIN reset not". The dry run no longer says that a real run will refuse a probe with a shared serial number: it says what the real run checks.
+  - With `--no-reset`, tan now says what can run until you switch the board's power off and on: the new program, or a mix of the old and the new one.
+  - For a boot package that you supply (`flash_args.atoc`), "This ATOC names: ..." now has the names from the file, such as `ALP-HE`, instead of the ids of the slices. If tan cannot read the file, it says so and names none. The check for resident programs that a write would erase uses the names and the addresses in the file: a program that the package still starts from its old place stays protected.
+
+- **The first build of a new `minimal-app` project no longer shows a Kconfig warning about newlib.** `tan init`
+  wrote `CONFIG_NEWLIB_LIBC=y` into `prj.conf`, but the build uses picolibc, so the line had no effect. In an
+  existing project you can delete that line. Closes #1715.
+
+- **`tan bootstrap --dry-run` now shows the toolchain step and every place outside the workspace that the real run
+  changes.** The real run downloads about 180 MB into `~/.alp/toolchains`, and the plan did not say so. The dry run
+  gives the version, the folder and the download size, or says that the toolchain is already installed. It also lists the
+  CMake package registry, the default SDK files and pip's download cache. The list comes from the same steps as the real
+  run, and the dry run still downloads and writes nothing. Closes #1716.
+  - With `--format json` the plan is in the new `data.toolchain` (`version`, `path`, `installed`, `downloadBytes`;
+    `null` when the step is skipped) and `data.outsideWorkspace` (`path`, `change`).
+  - A dry run that would move the alp-sdk checkout no longer fails with `bootstrap.toolchain-install`. It looked for the
+    toolchain's version in the new place, where nothing is yet. For the same reason it said that `zephyr/patches.yml`
+    is skipped; it now plans the check.
+  - A dry run now refuses a missing or duplicate toolchain archive in alp-sdk's `metadata/toolchains.json`, as the real
+    run does. When it ends INCOMPLETE, it no longer says that the workspace is already on disk.
+  - `--dry-run --toolchain llvm` no longer plans a download when LLVM is already installed.
+
+- `tan flash --raw` no longer refuses a project that is linked for RAM (`diagnostics.link: itcm`). It takes only the board data from the project, not its image, and the help text says so (#1719).
+
+- **`tan flash --ram --ram-console` fails when the program crashed.** The run said `ok: true` and "running" for a program that
+  had stopped in a fault before `main`. The console read now also reads the state of the core, without a halt and
+  without another J-Link session. A core that stays in a fault, or in a kernel panic or a failed assert that the console text shows,
+  fails the run with the new code `flash.ram-program-crashed` and exit code 1. The message names the cause and the next step. The
+  load result and the console text are still reported. Closes #1721.
+  - The new `ram.coreAtConsoleRead` has the exception, ICSR, CFSR and HFSR.
+  - A `ZEPHYR FATAL ERROR` or `ASSERTION FAIL` line in the console text alone is quoted in the message, but it fails no run: it can be from an earlier program.
+  - `tan model run --device` and `ab --device` save the console text after a failed run too, and the message names the file.
+  - Without `--ram-console` tan still cannot tell that the program crashed.
+  - The board repeat test counts a crashed RAM program as a failure and says so.
+
+- **`tan flash` refuses a program that is linked for another MRAM address than the one it would be written to.** Such a program was written without an error and then did not start, for example one for the M55-HP core in the slot of the M55-HE core. The message names both addresses, and nothing is written, in a dry run too (`flash.mram-image-not-mram-linked`). An image with a header or padding before the program, as with MCUboot, is accepted as before (#1728).
+
+- **`tan flash` no longer says that the new program started when the previous one runs again.** On an E1M-AEN module, a pin reset can start the previous program again, for example after a change from a program in MRAM to one that is copied to the ITCM. tan took any restart as proof. It now also reads VTOR, the address of the vector table in use, and compares it and the PC samples with the new program. tan checks this after every good flash, also when J-Link reports no problem with the reset. If another program runs, the flash still counts as good, and the new warning `flash.previous-program-running` tells you to switch the board's power off and on, unless another entry of the run failed or was not started. If tan cannot tell, it says so (#1730).
+
+- On Windows, a J-Link wrapper that is a `.cmd` or `.bat` file now also works when its folder and the script path both contain spaces, and with characters such as `&` or `^` in a path. tan refuses a path with `%`, because cmd.exe can change it; the message says what to do (#1731).
+
+- The preview of `tan flash --ram` says what would be loaded, instead of saying that the image was loaded (#1736).
+
+- On Linux, tan no longer counts a killed J-Link as stopped while it is still ending and has not closed the probe (#1741).
+
+- **One failed halt no longer ends `tan flash --ram`.** A program that crashes and restarts all the time makes single halts fail. tan now halts the core in a session of its own before the load, tries that up to 3 times and leaves the core halted for the load. The load is repeated only after a J-Link crash or hang that is proven to have ended before the board. (#1743)
+  - A run that needed another try warns with `flash.ram-session-retried`, and `jlink.sessionRetries` has each extra try. The new `ram.haltCheck` has the result.
+  - After 3 failed halts nothing is loaded. The run fails with `flash.ram-failed`, and the message says what to do.
+  - When nothing was loaded, tan lets the program on the board run on. When it cannot show that, for example after a load that was cut off, the message says what may still be halted.
+  - Every `--ram` run has one more short J-Link session.
+
+- **`tan flash --ram` no longer fails, and no longer resets the board, because of tan's own core check.** To confirm the M55-HE, tan read the ITCM window `0x58000000` from the running core. When the core restarted during that read, as with a program that crashes all the time, the debug port stayed stuck, and the next connection reset the whole board, also Linux. tan's core checks now read nothing in `0x50000000` to `0x5FFFFFFF`. J-Link's connection banner names the core. (#1749)
+  - On the Ensemble E8 the banner must show the chip ID, that J-Link used the access port of the M55-HE, a core behind it and CPUID `0x411FD220`. The halt check and the load session must show the same. On other parts J-Link must name the access port of the M55-HE. The new `ram.coreCheck.problem` says what is missing.
+  - When a wrapper started J-Link more than once in a session, also of `tan probe identify --attach` and `regs`, an earlier start is ignored only when it provably ended before the target. After any other one the session proves nothing, also with `--assume-he`.
+  - `--watch` now refuses `0x58000000` to `0x5FFFFFFF` too, because a live read there can leave the debug port stuck. Use the local addresses of the M55-HE instead: `0x0` for the ITCM and `0x20000000` for the DTCM.
+  - `tan probe identify --attach` connects once and `tan probe regs` reads no ITCM. `itcmVerdict` is always `not-checked`, and the words in `ram.coreCheck.itcmWords` are `null`. The info `probe.itcm-not-checked` now comes with every good `identify --attach`.
+  - When `tan probe read`, `dump` or `boot-list` fails with an attached core, the message says that the next connection may reset the board, and that `tan reset` helps when it cannot connect.
+  - After a reset by J-Link, the error and the warning say the same: the board was reset (after the reset pin fallback alone: may have been reset), so Linux, if it was running, restarted too, and no power cycle is needed. After three failed halts tan says that the program on the board runs on.
+  - When tan ends a load at its time limit, or because J-Link hangs, tan no longer sends `go` just because the output stops before the board was reached: the load can have gone on.
+  - When a session that halts the core reaches another core than the M55-HE, tan loads nothing, sends no `go` and says what may still be halted. When J-Link may still run, the message says to end it first.
+  - `flash.ram-caches-not-reset` no longer advises an update of a J-Link that is new enough, and one right answer about the cache size is enough.
+  - The error of a failed core check shows the words of J-Link and no longer those of a wrapper script.
+
+- **`tan flash` switches off the watchdog of the old program before it writes.** The watchdog of the halted core stands still, but it counts while J-Link programs the MRAM, so it could restart the chip in the middle of a write. This is for ordinary writes, `--raw` and `--ram`, when the alp-sdk has the address of the watchdog for this core. (#1754)
+  - When it cannot be switched off, tan writes nothing and says to switch the power of the board off and on. When its registers show after the write that the core was reset, the write counts as failed, and the message says whether the board holds the new data.
+  - After `--raw` or `--no-reset`, tan says that the watchdog stays off until the next restart (`flash.watchdog-off`). After a Ctrl-C without a restart, the message says it.
+  - The new field `jlink.watchdog` (`ram.watchdog` for `--ram`) says what happened; `not-known` means that the alp-sdk has no address, and the write goes on as before. No J-Link session is added.
+  - tan does not halt the M55-HP. It warns when that core runs a program from the sectors of the write (`flash.hp-runs-from-write`).
+
+- **Error texts of `tan flash`, `probe`, `reset`, `doctor` and `monitor` say only what tan knows, and
+  what to do next.** `probe.regs-reset-detected` names the next step. A J-Link wrapper that refuses
+  without a reason is named as the cause, instead of its `TAN_JLINK_STARTS=0` line. After Ctrl-C tan no
+  longer says "stopped J-Link" when J-Link had already ended or had not started. A J-Link that still runs
+  beside an ssh connection is called the J-Link of an earlier session, and "stopped or crashed" is said
+  only when tan saw it. Refused probe choices and serial port errors also name a next step; for a
+  serial port that you may not open, it is the group to join. Codes and JSON fields are unchanged. (#1759)
+- **`tan flash` starts no write with a J-Link that cannot write the chip's MRAM.** For an Alif E4, E6 or E8
+  that is a J-Link whose DLL is older than V8.84. tan reads the version from its first list of the probes, or
+  from the halt check before the write when there is no list, so there is no extra J-Link start. A newer or
+  unreadable version is never refused. The JSON output has the new `jlink.haltCheck.jlinkTooOld`. (#1759)
+- **`tan doctor` and the crash advice no longer say that a J-Link older than V9.46 has no Alif MRAM loader.**
+  V9.46 is the version that Alp Lab recommends, and the warning now says just that. (#1759)
+
+- **`tan flash` no longer writes when the board changes after the chip ID check.** The halt check right before the write now compares the chip ID with the one that was read before, for Flow D and `--raw`. With another ID, or none, tan stops, names what both checks read and writes nothing. (#1761)
+  - When a wrapper starts J-Link more than once, both checks now look at the ID of every start, not only at the first one.
+  - Without `flash_args.expect_dpidr`, tan compares with the first chip ID that it read through this probe in the run. All chips of one type have the same ID, so a second board of the same type is not noticed.
+  - In the JSON output, `jlink.haltCheck.dpidr` is the ID that this check read, and `chipChanged` is `true` after such a refusal.
+
+- **`tan doctor` warns about J-Link V9.74.** This version crashes now and then when it opens the probe. The `jlink` check now says so and asks for a newer version. The VS Code extension then asks before it flashes, as for every warning of this check. tan still works with V9.74, and newer versions that tan does not know pass (#1767).
 ## [0.9.0-rc4] — 2026-12-22
 
 *A **pre-release**: `install.sh`/`install.ps1` and the VS Code extension keep
