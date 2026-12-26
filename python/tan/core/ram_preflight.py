@@ -40,19 +40,13 @@ def expected_dpidr(manifest: str | None, silicon: str | None) -> tuple[str | Non
 
 @dataclass(frozen=True)
 class PreflightWording:
-    """The parts of a `--ram` DPIDR-preflight refusal that depend on what tan was about to do
-    and how the probe was chosen. The texts of an MRAM write are in `flow_d_messages`."""
+    """The parts of a `--ram` refusal when J-Link failed in the check of the board and tan has no words
+    of its own for the cause."""
 
-    #: Put in front of every refusal (the method name and a colon, or nothing).
-    prefix: str
-    #: What tan refused to do: "refusing to <verb> without confirming ...".
-    verb: str
-    #: The same, ready for "refusing to <onto> an unidentified board".
+    #: What tan refused to do: "Refusing to <onto> an unidentified board".
     onto: str
-    #: The remedy when no SW-DP ID was read.
+    #: The next step.
     selection: str
-    #: The remedy when the board answered with another SW-DP ID.
-    wrong_board: str
 
 
 def ram_run_wording(
@@ -68,31 +62,14 @@ def ram_run_wording(
     elif manifest_serial:
         probe = f"the J-Link with serial {manifest_serial} (flash_args.jlink_serial)"
     else:
-        return PreflightWording("", _RAM_VERB, _RAM_ONTO, _NO_PROBE_SELECTION, _NO_PROBE_WRONG_BOARD)
-    selection = f"Check that {probe} is the one wired to this board, and the SWD wiring."
-    if probe_usb_path:
-        why = "check which board that probe is wired to, and the wiring"
-    else:
-        why = (
-            "some J-Link clones share one serial, so it cannot tell two probes apart -- select "
-            "the probe with --probe-usb-path, and check the wiring"
-        )
-    wrong_board = (
-        f"{probe[0].upper()}{probe[1:]} reached a board, but not one with the expected ID: "
-        f"{why}. The SW-DP ID is the per-silicon check (flash_args.expect_dpidr)."
-    )
-    return PreflightWording("", _RAM_VERB, _RAM_ONTO, selection, wrong_board)
+        return PreflightWording(_RAM_ONTO, _NO_PROBE_SELECTION)
+    return PreflightWording(
+        _RAM_ONTO, f"Check that {probe} is the one wired to this board, and the SWD wiring.")
 
 
-_RAM_VERB = "load the image into RAM"
 _RAM_ONTO = "load the image into the RAM of"
 _NO_PROBE_SELECTION = (
     "No probe was selected (no --probe-usb-path, --probe-serial or "
     "flash_args.jlink_serial), so tan used the only J-Link it found. Check that it is the one "
     "wired to this board, and the SWD wiring."
-)
-_NO_PROBE_WRONG_BOARD = (
-    "No probe was selected, so tan used the only J-Link it found, and that one reached a board "
-    "without the expected ID: check which board it is wired to, or select another probe with "
-    "--probe-usb-path or --probe-serial."
 )

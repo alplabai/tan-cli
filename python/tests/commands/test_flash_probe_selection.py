@@ -143,8 +143,11 @@ def test_shared_serial_refuses_before_any_spawn_in_every_spelling(
     entry = data["entries"][0]
     assert entry["status"] == "failed"
     assert _codes(issues) == ["flash.probe-ambiguous"]
-    assert "3-4.1" in entry["message"] and "3-4.4.3" in entry["message"]
-    assert "expect_dpidr" in entry["message"]
+    assert entry["message"].endswith(
+        ("the serial 000603000869. " if cli_serial != "603000869" else "the serial 603000869. ")
+        + "Unplug the others, or choose one with --probe-usb-path and a J-Link wrapper that shows only "
+        "that probe. Found: 3-4.1 (serial 603000869), 3-4.2 (serial 603000869), 3-4.3 (serial 999000001), "
+        "3-4.4.3 (serial 603000869).")
     assert entry["probe"]["candidates"] == ["3-4.1", "3-4.2", "3-4.4.3"]
     assert any("FAIL" in line for line in lines)
 
@@ -218,7 +221,10 @@ def test_usb_path_on_a_shared_serial_refuses_under_plain_jlinkexe(tmp_path, monk
     assert rc == 1
     assert jl.writes == []
     assert _codes(issues) == ["flash.probe-ambiguous"]
-    assert "3 emulators" in data["entries"][0]["message"]
+    assert data["entries"][0]["message"].startswith(
+        "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use a J-Link "
+        "wrapper that shows only the wanted probe and prints TAN_PROBE_ISOLATED_USB_PATH=3-4.2. Found: "
+        "3-4.1, 3-4.2, 3-4.4.3. J-Link program: ")
     assert "isolation" not in data["entries"][0]["probe"]
 
 
@@ -459,7 +465,9 @@ def test_a_wrapper_masking_the_wrong_place_is_refused(tmp_path, monkeypatch):
     rc, data, issues, _l, _s = _usb_path_run(tmp_path, monkeypatch, A, B, D)
     assert rc == 1 and jl.writes == []
     assert _codes(issues) == ["flash.probe-ambiguous"]
-    assert "wrong place" in data["entries"][0]["message"]
+    assert data["entries"][0]["message"] == (
+        "The J-Link wrapper shows the probe at USB path 3-4.1, but 3-4.2 was selected. Set the wrapper "
+        "to that path, or select the other one.")
     assert "isolation" not in data["entries"][0]["probe"]
 
 
@@ -617,12 +625,12 @@ def test_ambiguous_with_a_usb_path_names_the_resolved_binary_and_what_it_needs()
             [A, B, D], cli_serial=None, cli_usb_path="3-4.2", manifest_serial=None
         )
         guard = flash_cmd._ProbeGuard(
-            sel, jlink_probe.probe_set([A, B, D]), lambda: [A, B, D], {},
-            jlink_source="PATH",
-        )
+            sel, jlink_probe.probe_set([A, B, D]), lambda: [A, B, D], {})
         msg = flash_cmd._probe_guard_refusal(guard, "/usr/bin/JLinkExe", None, None)
     finally:
         mp.undo()
     assert guard.tripped_code == "ambiguous"
-    assert "/usr/bin/JLinkExe" in msg and "(PATH)" in msg
-    assert "--probe-usb-path needs a masking wrapper" in msg and "--jlink" in msg
+    assert msg == (
+        "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use a J-Link "
+        "wrapper that shows only the wanted probe and prints TAN_PROBE_ISOLATED_USB_PATH=3-4.2. Found: "
+        "3-4.1, 3-4.2, 3-4.4.3. J-Link program: /usr/bin/JLinkExe.")

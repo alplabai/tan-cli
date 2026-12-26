@@ -69,8 +69,7 @@ def test_usb_path_on_a_shared_serial_selects_and_lists_the_collision():
 
 def test_usb_path_not_visible_is_not_found():
     sel = _sel([A, C], path="9-9")
-    assert sel.refusal_code == "not-found"
-    assert "3-4.1" in sel.refusal
+    assert sel.refusal_code == "not-found" and sel.visible == 2
 
 
 def test_usb_path_on_a_host_that_cannot_enumerate_refuses():
@@ -110,7 +109,6 @@ def test_a_serial_shared_by_several_probes_refuses_in_every_spelling(kwargs):
     sel = _sel([A, B, D], **kwargs)
     assert sel.refusal_code == "ambiguous", kwargs
     assert sel.candidates == ("3-4.1", "3-4.2", "3-4.4.3")
-    assert "expect_dpidr" in sel.refusal
 
 
 def test_a_unique_serial_selects_and_passes_the_sysfs_spelling_on():
@@ -134,8 +132,7 @@ def test_a_serial_on_a_host_that_cannot_enumerate_is_passed_to_verification():
 
 def test_several_probes_and_no_selector_refuses():
     sel = _sel([A, C])
-    assert sel.refusal_code == "ambiguous"
-    assert "nothing selects one" in sel.refusal
+    assert sel.refusal_code == "ambiguous" and sel.serial is None
 
 
 def test_no_selector_one_probe_is_sole_visible_and_pins_its_serial():
@@ -178,27 +175,24 @@ def _listing(*serials, handshake=None):
 
 def test_verification_wants_exactly_one_canonical_match():
     ok = verify_listing(SHARED, "3-4.3", (), _listing("603000869"))
-    assert ok == (None, None, "verified-single-emulator")
+    assert ok == (None, "verified-single-emulator")
     assert verify_listing(SHARED, None, (), _listing(SHARED, "000999000001"))[0] is None
-    code, msg, _ = verify_listing(SHARED, None, (), _listing("000999000001"))
-    assert code == "verify-failed" and "no emulator" in msg
+    assert verify_listing(SHARED, None, (), _listing("000999000001"))[0] == "verify-failed"
     assert verify_listing(SHARED, None, (), "")[0] == "verify-failed"
-    code, msg, _ = verify_listing(SHARED, None, (), _listing(SHARED, SHARED, SHARED))
-    assert code == "ambiguous" and "3 emulators" in msg and "expect_dpidr" in msg
+    assert verify_listing(SHARED, None, (), _listing(SHARED, SHARED, SHARED))[0] == "ambiguous"
 
 
 def test_a_shared_serial_needs_the_wrapper_handshake_for_the_selected_path():
     shared = ("3-4.1", "3-4.2", "3-4.4.3")
     # One emulator listed, but nothing binds it to 3-4.2 (a wrapper masking the
     # WRONG place would look exactly like this).
-    code, msg, _ = verify_listing(SHARED, "3-4.2", shared, _listing(SHARED))
-    assert code == "ambiguous" and "TAN_PROBE_ISOLATED_USB_PATH" in msg
+    assert verify_listing(SHARED, "3-4.2", shared, _listing(SHARED))[0] == "ambiguous"
     # The wrong place attests itself.
-    code, msg, _ = verify_listing(SHARED, "3-4.2", shared, _listing(SHARED, handshake="3-4.1"))
-    assert code == "ambiguous" and "wrong place" in msg
+    wrong = _listing(SHARED, handshake="3-4.1")
+    assert verify_listing(SHARED, "3-4.2", shared, wrong)[0] == "ambiguous"
     # The right place.
     assert verify_listing(SHARED, "3-4.2", shared, _listing(SHARED, handshake="3-4.2")) == (
-        None, None, "wrapper-attested:3-4.2")
+        None, "wrapper-attested:3-4.2")
     # Conflicting handshakes.
     two = _listing(SHARED, handshake="3-4.1") + "\nTAN_PROBE_ISOLATED_USB_PATH=3-4.2"
     assert verify_listing(SHARED, "3-4.2", shared, two)[0] == "ambiguous"

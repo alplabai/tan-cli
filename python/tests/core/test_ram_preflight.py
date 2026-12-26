@@ -53,9 +53,6 @@ def test_the_wrapper_is_detected(env, wrapped):
 )
 def test_ram_run_wording_names_the_selector_in_use(kw, must, must_not):
     words = rp.ram_run_wording(**kw)
-    assert words.prefix == ""
-    assert "MRAM" not in words.verb + words.onto
-    assert "RAM" in words.verb
+    assert "RAM" in words.onto and "MRAM" not in words.onto + words.selection
     assert must in words.selection
     assert must_not not in words.selection
-    assert "MRAM" not in words.selection + words.wrong_board

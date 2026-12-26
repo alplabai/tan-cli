@@ -34,6 +34,8 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_detached, flash_watchdog
 from tan.commands import flash_write_guard as write_guard
+from tan.commands.jlink_choice import before_a_write
+from tan.commands.jlink_runner import no_jlink_words
 from tan.core.flash_plan import (
     COMPARED,
     FLOW_D_METHOD,
@@ -183,14 +185,12 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
     exe = found.path if found is not None else None
     report["jlink"] = {"binary": exe, "binarySource": found.source if found else None}
     if exe is None and not ctx.dry_run:
-        return fail(fc._no_jlink_message(ctx.jlink_path, ctx.project_dir))
+        return fail(no_jlink_words(ctx.jlink_path, ctx.project_dir))
     try:
         flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
         probe_echo = fc._probe_echo(selection, ctx)
         if selection is not None and selection.refusal_code is not None:
-            from tan.commands.flash_old_records import with_open
-
-            refusal = with_open(selection.refusal or "", selection.serial, selection.usb_path)
+            refusal = before_a_write(selection, snapshot)
             lines.append(f"  FAIL: {refusal}")
             return (
                 1,

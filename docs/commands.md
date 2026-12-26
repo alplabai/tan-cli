@@ -73,7 +73,7 @@ includes `bootstrap`, `doctor`, `validate`, `generate`, `examples`, `sdk`,
 `inspect`, `trace`, `support-bundle`, `kconfig`, `faultdecode`, `model`, and
 `new-som`. `tan probe identify` / `tan probe read ADDR [WORDS]` /
 `tan probe dump ADDR LENGTH --out FILE` / `tan probe boot-list` is a read-only J-Link inspector (tan sends no write, erase, halt, reset or run). `tan probe regs
---core m55_he|m55_hp` halts the core, reads its core and SCB fault registers and
+[--core m55_he|m55_hp]` halts the core, reads its core and SCB fault registers and
 resumes it only if it was running; it writes and resets nothing. `identify` reads the
 SW-DP ID at DP level with no CPU attach; `identify --attach`, `read`, `dump`, `boot-list` and `regs` attach a CPU,
 and if that attach fails J-Link may fall back to connect under reset, which pulses
@@ -357,6 +357,10 @@ in the same way. The first match wins:
    `JLink.exe` or SEGGER's DLL on Windows, the name of SEGGER's library
    (`libjlinkarm.so.9.74.0`) elsewhere. When that fails, the folder comes last, and
    `tan doctor` says that it was passed over. Set `TAN_JLINK` to use it.
+
+So an older J-Link on `PATH` is used although a newer one is installed. `tan doctor` then warns with both
+versions and paths. To use the newer one, set `TAN_JLINK` to it or put its folder first on `PATH`. There
+is no such warning for a wrapper script on `PATH`, because its J-Link can run on another PC.
 
 A Java JDK ships a program with the same name on Windows, `jlink.exe`. tan never uses
 it: on `PATH` it is skipped and the search goes on, and with `--jlink` or `TAN_JLINK`

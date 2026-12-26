@@ -241,6 +241,48 @@ def test_doctor_names_no_folder_when_none_was_passed_over(host, monkeypatch):
     assert "passed over" not in _doctor(host).detail
 
 
+# ── a newer J-Link that PATH hides (tan-cli#1693) ───────────────────────────
+
+
+def _on_path(host, monkeypatch, content="\x7fELF"):
+    program = _exe(host / "bin" / f"JLinkExe{EXE}")
+    Path(program).write_text(content, encoding="utf-8")
+    monkeypatch.setenv("PATH", str(Path(program).parent))
+    return program
+
+
+def test_doctor_warns_when_path_has_an_older_j_link(host, monkeypatch):
+    """The order stays: PATH wins, and the check says how to choose the newer one."""
+    newest, _old = _install(host, monkeypatch, "JLink_V1016", "JLink_V974")
+    used = _on_path(host, monkeypatch)
+    fake = FakeCommander(monkeypatch)
+    check = _doctor(host)
+    assert len(fake.started) == 1 and check.status == "warn"
+    started = fake.started[0]  # Windows spells the suffix as `%PATHEXT%` does
+    assert started.lower() == used.lower() and check.detail.startswith(
+        f"tan uses J-Link V9.50 from PATH ({started}), but the newer V10.16 is installed ({newest}). "
+        "J-Link V9.50 (")
+    assert check.fix == f"Set TAN_JLINK to {newest}, or put its folder first on PATH."
+
+
+@pytest.mark.parametrize("folders,content", [
+    (("JLink_V950",), "\x7fELF"), (("JLink_V946",), "\x7fELF"), (("JLink",), "\x7fELF"), ((), "\x7fELF"),
+    (("JLink_V1016",), "#!/bin/sh\n")])  # a wrapper: its J-Link can run on another PC
+def test_doctor_has_no_such_warning_otherwise(host, monkeypatch, folders, content):
+    _install(host, monkeypatch, *folders)
+    _on_path(host, monkeypatch, content)
+    FakeCommander(monkeypatch)
+    check = _doctor(host)
+    assert check.status == "pass" and "is installed (" not in check.detail
+
+
+def test_a_named_j_link_is_the_choice_of_the_user(host, monkeypatch):
+    _install(host, monkeypatch, "JLink_V1016")
+    monkeypatch.setenv("TAN_JLINK", _on_path(host, monkeypatch))
+    FakeCommander(monkeypatch)
+    assert _doctor(host).status == "pass"
+
+
 @windows_only
 def test_a_jlink_exe_without_seggers_library_is_named(host, monkeypatch):
     shim = _exe(host / "shims" / "JLink.exe")

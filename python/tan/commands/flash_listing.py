@@ -17,6 +17,7 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_jlink, flash_stopped, jlink_notes
 from tan.commands import flash_read_session as read_session
+from tan.commands import jlink_choice as choice
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_old_records import is_wrapper
 from tan.commands.flash_sessions import Judged, judge
@@ -27,7 +28,8 @@ from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import died_before_target, reported_end
 from tan.core.jlink_output import cannot_write, loader_version, read, version_text
 from tan.core.jlink_probe import (
-    CODE_VERIFY_FAILED, ProbeEnumerationError, canon_serial, parse_show_emu_list, verify_listing,
+    CODE_AMBIGUOUS, CODE_VERIFY_FAILED, ProbeEnumerationError, canon_serial, parse_show_emu_list,
+    verify_listing,
 )
 
 NOT_STARTED = "The J-Link session that needs this list was not started."
@@ -79,14 +81,14 @@ def _once(
         _add(guard, name, outcome, found)
         return (CODE_VERIFY_FAILED, _why(guard, name, exe, outcome, found), None), found, outcome
     chosen = guard.selection
-    code, said, isolation = verify_listing(chosen.serial, chosen.usb_path, chosen.candidates, text)
+    code, isolation = verify_listing(chosen.serial, chosen.usb_path, chosen.candidates, text)
     if code is None:  # without a selected serial, there is exactly one emulator
         serial = chosen.serial or parse_show_emu_list(text)[0]
         if chosen.serial is None and (before := _swapped(guard, serial)) is not None:
             found = Judged(js.Outcome.PROBE_CHANGED, js.Cause.PROBE_CHANGED, None, True)
             _add(guard, name, outcome, found)
             _note_swap(guard, before, [serial])
-            said = jr.another_serial(serial, before)
+            said = choice.another_serial(serial, before)
             return (CODE_VERIFY_FAILED, f"{said} {NOT_STARTED}", None), found, outcome
         # Only in the first good list of an entry: later ones can follow its write.
         version = loader_version(text) if guard.serial_seen is None else None
@@ -96,11 +98,16 @@ def _once(
         guard.serial_seen = serial
         if guard.ctx is not None:
             guard.ctx.sessions.probe, guard.ctx.sessions.swapped = canon_serial(serial), None
-    else:
-        found = _another_probe(code, bool(guard.serial_seen), serials := parse_show_emu_list(text))
-        _note_swap(guard, chosen.serial, serials)
+        _add(guard, name, outcome, found)
+        return (None, None, isolation), found, outcome
+    seen = bool(guard.serial_seen)
+    found = _another_probe(code, seen, serials := parse_show_emu_list(text))
+    _note_swap(guard, chosen.serial, serials)
     _add(guard, name, outcome, found)
-    return (code, fc._usb_path_hint(code, said, guard, exe), isolation), found, outcome
+    how, said = choice.list_problem(
+        code, chosen, text, want=chosen.serial or guard.serial_seen, path=chosen.usb_path, seen=seen,
+        program=exe)
+    return (code, said or js.SENTENCES[js.cause_of(how)], None), found, outcome
 
 
 def _swapped(guard: Any, serial: str) -> str | None:
@@ -153,7 +160,7 @@ def _behind_a_wrapper(outcome: Any, found: Judged) -> Judged:
 
 def _another_probe(code: str, seen: bool, serials: list[str]) -> Judged:
     """A complete list that does not show the selected probe alone. No other try changes that."""
-    found = js.Outcome.SEVERAL_PROBES if code == fc.CODE_AMBIGUOUS else (
+    found = js.Outcome.SEVERAL_PROBES if code == CODE_AMBIGUOUS else (
         js.Outcome.PROBE_CHANGED if serials else js.Outcome.FAILED if seen else js.Outcome.NO_PROBE)
     return Judged(found, js.cause_of(found), None, True)
 

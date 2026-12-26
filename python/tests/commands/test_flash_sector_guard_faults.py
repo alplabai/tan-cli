@@ -444,10 +444,27 @@ def test_a_probe_that_is_not_found_after_an_open_flash(tmp_path, monkeypatch, ea
             "J-Link>connect\nNo emulators connected\n" + DONE))))
     keep = "An earlier flash of this board may be incomplete; keep it switched on. "
     assert out[0] == 1 and _message(out) == (
-        f"alif_mram_jlink[m55_hp]: {keep if earlier else ''}Nothing was written for this entry: "
-        "J-Link could not connect to the probe, so tan could not read the ID of the chip. Wait a "
-        "few seconds and run the same command again; if that does not help, check the USB cable of "
-        "the probe and choose the probe with --probe-serial, or on Linux with --probe-usb-path.")
+        f"alif_mram_jlink[m55_hp]: {keep if earlier else ''}No J-Link probe was found. Connect the probe "
+        "over USB and run the command again. Nothing was written for this entry.")
+
+
+@pytest.mark.parametrize("version", ["V9.74", "V10.16"])
+@pytest.mark.parametrize("name", ["no-power", "probe-busy"])
+def test_no_power_or_a_busy_probe_after_an_open_flash(tmp_path, monkeypatch, version, name):
+    """Recorded. The board may hold an incomplete program, so nobody is told to switch it off."""
+    record = _save(b"\x11", 1)
+    text = (Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts" / version
+            / f"{name}.txt").read_text(encoding="utf-8")
+    seen, out = _sessions(tmp_path, monkeypatch, flash_args=ARMED, real_preflight=True, id_check=(
+        flash_cmd._Outcome(success=True, stdout=text, returncode=0)))
+    assert out[0] == 1 and {kind for kind, _s in seen} == {"id"}
+    keep = "An earlier flash of this board may be incomplete; keep it switched on. "
+    assert _message(out) == "alif_mram_jlink[m55_hp]: " + keep + (
+        "The board has no power (target voltage 0.0 V), so tan wrote nothing for this entry. Check that "
+        "the board is switched on and that the debug cable is connected, and run the same command again. "
+        + NO_REPAIR.partition(". ")[2].format(record.path) if name == "no-power" else
+        "Another program seems to use the J-Link probe. Close it, for example OpenOCD or another "
+        "debugger, and run the command again. Nothing was written for this entry.")
 
 
 def test_a_record_of_another_chip_is_not_of_this_board(tmp_path, monkeypatch):

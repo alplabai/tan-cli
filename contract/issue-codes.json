@@ -4291,7 +4291,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. A `tan probe` argument was not plain hex (0x...) or decimal, was not 4-byte aligned, ran past the 32-bit space, or the verb/--core value was malformed. Also `tan probe dump` (tan-cli#1670) with a length that is not a multiple of 4, or an --out that is missing, is a directory, has no existing parent directory or cannot stand in a J-Link script line. Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. A `tan probe` argument was not plain hex (0x...) or decimal, was not 4-byte aligned, ran past the 32-bit space, or the verb/--core value was malformed. Also `tan probe dump` (tan-cli#1670) with a length that is not a multiple of 4, or an --out that is missing, is a directory, has no existing parent directory or cannot stand in a J-Link script line. Also `tan probe regs` without --core when the build does not decide the core (tan-cli#1693): it has programs for both M55 cores, or for none, or tan cannot read its manifest. Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.unknown-verb",

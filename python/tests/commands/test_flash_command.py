@@ -953,7 +953,7 @@ boot_order: []
     # And prove no burn was even attempted: the entry died at the TOOL GATE,
     # before any Commander script was written or spawned.
     message = data["entries"][0]["message"]
-    assert "on PATH; none found" in message, message
+    assert "no J-Link binary found in a trusted location" in message, message
 
 
 def test_text_mode_writes_nothing_to_stdout(tmp_path):

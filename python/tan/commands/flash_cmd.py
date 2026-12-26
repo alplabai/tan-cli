@@ -190,7 +190,6 @@ from tan.core.atoc_guard_messages import (
 )
 from tan.core.global_flags import accept_global_flags
 from tan.core.jlink_probe import (
-    CODE_AMBIGUOUS,
     CODE_NOT_FOUND,
     CODE_VERIFY_FAILED,
     SYSFS_USB_DEVICES,
@@ -2258,21 +2257,16 @@ def _flow_d_probe_selection(
             validate_identifier(
                 ctx.probe_serial, "--probe-serial", destination=_JLINK_SERIAL_DESTINATION
             )
-        except FlashPlanError as err:
+        except FlashPlanError:
             return flash_args, ProbeSelection(
-                None, None, "cli-serial", None,
-                refusal_code=CODE_NOT_FOUND, refusal=str(err),
-            ), None
+                None, None, "cli-serial", None, refusal_code=CODE_NOT_FOUND), None
     try:
         probes = (ctx.enumerate_probes or enumerate_jlinks)()
     except ProbeEnumerationError as err:
         return flash_args, ProbeSelection(
             None, ctx.probe_usb_path, "unpinned", None,
             refusal_code=CODE_NOT_FOUND,
-            refusal=(
-                f"cannot read the USB device tree reliably ({err}); refusing rather than "
-                "guessing which J-Link is attached. Correct that, then run the command again."
-            ),
+            refusal=f"cannot read the USB device tree reliably ({err})",
         ), None
     selection = resolve_probe_selection(
         probes,
@@ -2317,8 +2311,6 @@ class _ProbeGuard:
     #: A verification just passed and nothing has run since -- the DPIDR
     #: preflight may reuse it instead of listing the emulators a second time.
     fresh: bool = False
-    #: How the J-Link binary was found (`resolve_jlink().source`), for `_usb_path_hint`, if known.
-    jlink_source: str | None = None
     writes_to: Any = None  #: J-Link's name of the chip whose MRAM is written, `None` for no write
     #: The one serial number that the last good listing matched (tan-cli#1712).
     serial_seen: str | None = None
@@ -2385,20 +2377,6 @@ def _guard_verdict(
     return flash_listing.check(guard, spawned[0], resolved[0], workspace)
 
 
-def _usb_path_hint(code: str | None, msg: str | None, guard: _ProbeGuard, program: str) -> str | None:
-    """tan-cli#1591: the operator already passed --probe-usb-path, so an ambiguous
-    verdict also says which J-Link tan ran and what the option needs."""
-    if code != CODE_AMBIGUOUS or guard.selection.usb_path is None:
-        return msg
-    origin = f" ({guard.jlink_source})" if guard.jlink_source else ""
-    return (
-        f"{msg} tan resolved the J-Link binary `{program}`{origin}, which did not "
-        f"attest isolation to {guard.selection.usb_path}: --probe-usb-path needs a "
-        "masking wrapper first on PATH (or passed as --jlink) that hides the other "
-        "probes and prints TAN_PROBE_ISOLATED_USB_PATH."
-    )
-
-
 _NO_TRUSTED_JLINK = JLINK_SENTENCES[JlinkCause.JLINK_MISSING]
 
 
@@ -2411,6 +2389,16 @@ def _no_jlink_message(
     refusal = explicit_jdk_refusal(jlink_path, origin=origin)
     note = skipped_note(jlink_path, project_dir=project_dir)
     return refusal or f"{_NO_TRUSTED_JLINK} {note}".rstrip()
+
+
+def _without_jlink(gate: Any, ctx: _Context, head: str) -> Any:
+    """The tool gate of a Flow D entry when tan found no J-Link."""
+    from tan.commands.jlink_runner import no_jlink_words
+
+    if gate.outcome == FAIL:
+        return replace(gate, message=f"{head}: {no_jlink_words(ctx.jlink_path, ctx.project_dir)}")
+    note = skipped_note(ctx.jlink_path, project_dir=ctx.project_dir)
+    return replace(gate, message=f"{gate.message} {note}".rstrip())
 
 
 def _jlink_program(venv_bin: Path | None, jlink_exe: str | None = None) -> str:
@@ -3141,8 +3129,7 @@ def _flash_entry_body(
         available,
     )
     if method == FLOW_D_METHOD and gate.outcome in (SKIP, FAIL):
-        note = skipped_note(ctx.jlink_path, project_dir=ctx.project_dir)
-        gate = replace(gate, message=f"{gate.message} {note}".rstrip())
+        gate = _without_jlink(gate, ctx, f"flash: {kind} '{entry_id}' backend '{method}'")
     if gate.outcome == SKIP:
         lines.append(gate.message)
         return -1, entry(method, "skipped", -1, gate.message), lines
@@ -3213,13 +3200,12 @@ def _flash_entry_body(
             if selection.serial is not None or selection.visible is None:
                 probe_guard = _ProbeGuard(
                     selection, snapshot, ctx.enumerate_probes, probe_echo,
-                    jlink_source=found.source if found else None,
                     ctx=ctx, entry_id=entry_id, writes_to=flash_args.get("jlink_flash_device"),
                 )
         if selection is not None and selection.refusal_code is not None:
-            from tan.commands.flash_old_records import with_open
+            from tan.commands.jlink_choice import before_a_write
 
-            refusal = with_open(selection.refusal or "", selection.serial, selection.usb_path)
+            refusal = before_a_write(selection, snapshot)
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
             lines.append(f"  FAIL: {refusal}")
             return (

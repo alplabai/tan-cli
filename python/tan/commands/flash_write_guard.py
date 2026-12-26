@@ -97,6 +97,13 @@ def _not_started(words: messages.Wording, outcome: Any) -> str:
                              refused_start(outcome.stdout, outcome.stderr))
 
 
+def _no_access(
+    outcome: Any, ctx: Any, words: messages.Wording, earlier: str | None,
+) -> str | None:
+    return board_messages.no_access(
+        words, read(f"{outcome.stdout}\n{outcome.stderr}"), ctx.sessions.listed, earlier)
+
+
 def check_id(
     inputs: FlashInputs, ctx: Any, guard: Any, jlink_exe: str | None, facts: dict[str, Any],
     report: dict[str, Any], words: messages.Wording, head: str = "",
@@ -142,9 +149,9 @@ def check_id(
             words, refusal == messages.ID_UNREAD[None], earlier)
     elif earlier and refusal == messages.ID_UNREAD["probe"]:
         text = head + messages.probe_unread_after_open(words)
-    if done:
-        return text
-    return (
+    if seen is None and (said := _no_access(outcome, ctx, words, earlier)):
+        text = head + said
+    return text if done else (
         f"{text} J-Link may still be running: do not start another flash until "
         f"{messages.NO_JLINK_RUNS}.")
 
@@ -395,7 +402,8 @@ def _halt_refusal(
     elif _no_core(text):
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         why = "J-Link could not connect to the core"
-        message = core_unreachable(words, device, path, _earlier_open(block))
+        message = _no_access(outcome, ctx, words, _earlier_open(block)) or core_unreachable(
+            words, device, path, _earlier_open(block))
     else:
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         what = "The core did not halt"
@@ -404,7 +412,7 @@ def _halt_refusal(
             if last_step(text)[0] == core_proof.READ_LINE:  # the core had halted before it
                 what += f" at its last read, `{core_proof.READ_LINE}`"
             why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
-        message = messages.halt_refused(
+        message = _no_access(outcome, ctx, words, _earlier_open(block)) or messages.halt_refused(
             words, path, what, _earlier_open(block), check["tries"])
     check.update(reason=why, transcriptTail=transcript_tail(text))
     return message

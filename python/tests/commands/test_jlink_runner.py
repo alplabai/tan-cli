@@ -79,7 +79,7 @@ def _guard(enumerate_probes=lambda: [PROBE], serial=SERIAL, usb_path="3-4.2", vi
         selection=selection, snapshot=probe_set(enumerate_probes()) if visible is None else
         probe_set([PROBE]), enumerate_probes=enumerate_probes, echo={},
         env=lambda: {"TAN_PROBE_USB_PATH": usb_path} if usb_path else None, tripped=None,
-        tripped_code=None, jlink_source=None)
+        tripped_code=None)
 
 
 def _unpinned():

@@ -125,6 +125,11 @@ class Sessions:
             self.attempts[-1] = replace(self.attempts[-1], outcome=js.Outcome.FAILED)
             self.cause = cause
 
+    @property
+    def listed(self) -> bool:
+        """J-Link has listed the probe in this run. Without a list tan has seen no probe at all."""
+        return any(a.session.startswith(js.CHECK_BEFORE) for a in self.attempts)
+
     def crashes(self) -> int:
         """How often the last session crashed in a row."""
         name = self.attempts[-1].session if self.attempts else ""

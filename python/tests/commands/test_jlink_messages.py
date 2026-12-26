@@ -206,7 +206,8 @@ def test_a_shared_serial_is_no_way_to_choose(bench, command):
     assert rc == 1 and data["connection"]["cause"] == "several-probes" and bench.sent == []
     assert error(issues).message == (
         "Several J-Link probes with the same serial are connected and tan cannot tell which one to "
-        "use. Choose one with --probe-usb-path. Found: 3-4.1 (serial 0), 3-4.2 (serial 0).")
+        "use. Unplug the others, or choose one with --probe-usb-path and a J-Link wrapper that shows only "
+        "that probe. Found: 3-4.1 (serial 0), 3-4.2 (serial 0).")
 
 
 @pytest.mark.parametrize("command", ["reset", "read 0x80010000"])
@@ -214,7 +215,7 @@ def test_a_shared_serial_is_no_way_to_choose(bench, command):
     (SERIAL, "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Unplug "
              "the others, or use a J-Link wrapper that shows only the wanted probe."),
     ("000999000001", "Several J-Link probes are connected and tan cannot tell which one to use. "
-                     "Choose one with --probe-usb-path or --probe-serial.")])
+                     "Choose one with --probe-serial.")])
 def test_several_probes_that_only_j_link_can_list(bench, command, other, advice):
     """tan cannot list the USB devices of this computer, so a USB path does not help either."""
     second = f"J-Link[1]: Connection: USB, Serial number: {other}, ProductName: J-Link\n"

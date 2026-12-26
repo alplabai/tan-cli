@@ -228,8 +228,7 @@ def halt_refusal(claim: str | None, verdict: str) -> str | None:
     core (stricter than `read`, which only refuses a contradiction). `verdict` is
     the one of `ram_run.core_check`."""
     if claim is None:
-        return ("`tan probe regs` halts a core, so it needs --core m55_he|m55_hp (or a manifest "
-                "with exactly one slice)")
+        return "`tan probe regs` halts a core, so it needs --core m55_he|m55_hp"
     want = claim.removeprefix("m55_")
     if verdict != want:
         return (f"--core {claim}, but the attach was not confirmed on the M55-{want.upper()} "
