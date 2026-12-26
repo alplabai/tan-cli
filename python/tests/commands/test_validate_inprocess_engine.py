@@ -356,6 +356,9 @@ def test_soc_kind_matching_rules():
     assert _soc_has_kind(caps, "counter")  # alias onto timer_*
     assert _soc_has_kind(caps, "sensor")  # unconditional
     assert not _soc_has_kind(caps, "spi")
+    for role in ("usb_host", "usb_device"):  # one controller entry, two roles
+        assert _soc_has_kind({"usb_2": 1}, role)
+        assert not _soc_has_kind(caps, role)
     assert split_silicon_ref("a:b:c") == ("a", "b", "c")
     assert split_silicon_ref("a:b") is None and split_silicon_ref(None) is None
 
