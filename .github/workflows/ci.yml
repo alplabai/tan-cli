@@ -657,7 +657,7 @@ jobs:
       # SAME change as the other lockstep sites -- see `parity.yml`'s
       # `PINNED_SDK_TAG` comment.
       #
-      # `10bf23b10` -> alp-sdk `v0.19.0-rc3` (tan-cli#1754), moved in the SAME
+      # alp-sdk `v0.19.0-rc3` -> `d844ebbfe` (`dev`, tan-cli#1791), moved in the SAME
       # change as the other lockstep sites -- see `parity.yml`'s
       # `PINNED_SDK_TAG` comment.
       #
@@ -674,7 +674,7 @@ jobs:
         with:
           persist-credentials: false
           repository: alplabai/alp-sdk
-          ref: 2885248c6b428949192f33e723af839f0970d14d
+          ref: d844ebbfe7c65e0f46972c9e17c35feaef57eaca
           fetch-tags: true
           path: alp-sdk
       # The binding is ASSERTED, not assumed (tan-cli#392). `tests/conftest.py`

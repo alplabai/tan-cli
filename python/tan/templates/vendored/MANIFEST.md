@@ -95,7 +95,13 @@ from an un-revendored SDK change.
   --sdk <7d58ef32>` is rc 0, **9/9** (template, sku) pairs PASS against this
   tree unchanged.
 
-- **Current vendor point (all templates):** **`2885248c6`**
+- **Current vendor point (all templates):** **`d844ebbfe`**
+  (`d844ebbfe7c65e0f46972c9e17c35feaef57eaca`, alp-sdk `dev`, alp-sdk#3308's merge) — the tan-cli#1791
+  planner re-sync. No vendored byte changed: `usb-host-storage` and `edgeai-vision-aen`, the examples that
+  moved in this range, belong to no scaffold template. Verified, not assumed: `scaffold_byte_parity.py
+  --sdk <d844ebbfe>` is rc 0, **10/10** against this tree unchanged. The pin moved in the same change as
+  every other pin site.
+- **Prior vendor point (all templates):** **`2885248c6`**
   (`2885248c6b428949192f33e723af839f0970d14d`, alp-sdk `v0.19.0-rc3`) — the tan-cli#1754 pin move.
   Re-vendored by a 3-way merge per file (base = the old emit, theirs = the new emit, ours = the vendored
   bytes with their deliberate edits): in all 19 changed files the emit differs only in the doc-link ref,
@@ -783,14 +789,14 @@ from an un-revendored SDK change.
   itself tagged `v0.16.0`, so the guard finds it and renders the version link
   instead of degrading to `main`. See the `eb96112b` bullet above for the
   full re-vendor.
-- Commit: **`2885248c6`** (alp-sdk `v0.19.0-rc3`, full sha
-  `2885248c6b428949192f33e723af839f0970d14d`) — the checkout the emit was RUN
+- Commit: **`d844ebbfe`** (alp-sdk `dev`, full sha
+  `d844ebbfe7c65e0f46972c9e17c35feaef57eaca`) — the checkout the emit was RUN
   against, matching the "Current vendor point" bullet above, asserted equal
   to it by
   `python/tests/core/test_template_integrity.py::
   test_the_manifest_states_one_vendor_point_not_two`.
 
-  This line used to say `10bf23b10` (tan-cli#1631), and before that `a73f2cd12` (tan-cli#1665), and before that `f35b289ba` (tan-cli#1688), and before that `023002f0b` (tan-cli#1650), and before that `0d2018149` (tan-cli#1634), and before that `94725ffb1` (tan-cli#1593), and before that `84132b98a` (tan-cli#1258), and before that `1d20103ba` (tan-cli#1487), and before that
+  This line used to say `2885248c6` (tan-cli#1754), and before that `10bf23b10` (tan-cli#1631), and before that `a73f2cd12` (tan-cli#1665), and before that `f35b289ba` (tan-cli#1688), and before that `023002f0b` (tan-cli#1650), and before that `0d2018149` (tan-cli#1634), and before that `94725ffb1` (tan-cli#1593), and before that `84132b98a` (tan-cli#1258), and before that `1d20103ba` (tan-cli#1487), and before that
   `5a612e24a` (tan-cli#1216), and before that
   `a5a137c7b` (tan-cli#1393), and before that
   `0dee99fb5` (tan-cli#1440), and before that
