@@ -595,9 +595,13 @@ def wrapper_failure(res: js.SessionResult) -> str | None:
     """Why the load session failed, when no J-Link shows in its output. That nothing was loaded is said only
     when J-Link certainly did not start."""
     out = res.outputs[-1]
-    if refused_start(out.stdout, out.stderr):
-        return f"{res.message() or res.problem} {_NOT_LOADED}"
     line = read(out.text).foreign_line
+    if refused_start(out.stdout, out.stderr):
+        said = res.message()
+        if said is None:  # the exit status of the wrapper is 0
+            said = (stops.stopped_early(res.program, out.returncode, line, False) if line else
+                    stops.no_reason(res.program or "JLinkExe", out.returncode))
+        return f"{said} {_NOT_LOADED}"
     if line is None or out.success or res.cause is not None:
         return None
     if session_end(out.stdout, out.stderr, out.returncode, started=out.started).started:

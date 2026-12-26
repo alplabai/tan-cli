@@ -10,7 +10,10 @@ from tan.core.jlink_session import MAY_BE_RESET, MAY_RUN, MAYBE_IN_RESET, SURVIV
 
 #: A shell's exit codes for a program that is not there, or that it or its loader cannot run.
 _CANNOT_RUN = (126, 127)
-ASK_THE_WRAPPER = "Check the wrapper's own log or its reservation, then run"
+_ASK = "Check the wrapper's own log or its reservation"
+ASK_THE_WRAPPER = f"{_ASK}, then run"
+#: The end of the next step after a write that may be good: that is no reason to flash again.
+_AFTER_WRITE = "before you start another command."
 _REFUSED = "refused to start J-Link and gave no reason"
 _EARLY = "stopped before J-Link started"
 
@@ -20,9 +23,9 @@ def refused_without_reason(stdout: str, stderr: str) -> bool:
     return refused_start(stdout, stderr) and not without_starts(f"{stdout}\n{stderr}").strip()
 
 
-def no_reason(program: str, returncode: int) -> str:
-    return (f"The J-Link wrapper ({program}) {_REFUSED} ({exit_text(returncode)}). "
-            f"{ASK_THE_WRAPPER} the command again.")
+def no_reason(program: str, returncode: int, after_write: bool = False) -> str:
+    step = f"{_ASK} {_AFTER_WRITE}" if after_write else f"{ASK_THE_WRAPPER} the command again."
+    return f"The J-Link wrapper ({program}) {_REFUSED} ({exit_text(returncode)}). {step}"
 
 
 def quoted(line: str) -> str:
@@ -30,15 +33,17 @@ def quoted(line: str) -> str:
     return f"`{line}`. tan has not checked this cause"
 
 
-def stopped_early(program: str | None, returncode: int, line: str, on_usb: bool) -> str:
+def stopped_early(
+    program: str | None, returncode: int, line: str, on_usb: bool, after_write: bool = False,
+) -> str:
     """The program ended before J-Link started. `line`: its first one."""
-    usb, example = "", ""
+    usb, example = "", "" if after_write else ","
     if returncode not in _CANNOT_RUN:
         usb = " The probe is on USB." if on_usb else ""
-        example = " for example close another program that uses the probe,"
+        example = ", for example close another program that uses the probe,"
     return (f"The J-Link program or its wrapper{f' ({program})' if program else ''} {_EARLY} "
-            f"({exit_text(returncode)}): {quoted(line)}.{usb} Correct what this line names,{example} "
-            "then run the command again.")
+            f"({exit_text(returncode)}): {quoted(line)}.{usb} Correct what this line names{example} "
+            f"{_AFTER_WRITE if after_write else 'then run the command again.'}")
 
 
 def failed(program: str | None, returncode: int, line: str) -> str:

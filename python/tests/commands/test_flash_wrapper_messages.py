@@ -19,7 +19,8 @@ from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_messages import BUSY, HEAD, NOTHING, ONE, _listed
 from tests.commands.test_flash_ram_session_retry import ScriptedJlink
 from tests.commands.test_flash_write_guard import (
-    ARMED, GOOD_BOOT, GOOD_CHECK, GOOD_WRITE, PC_SAMPLES, _O, _sessions,
+    ARMED, GOOD_BOOT, GOOD_CHECK, GOOD_WRITE, NO_HALT_AFTER, PC_SAMPLES, _O, FakeJlink, _listing_fails,
+    _reset_note, _run, _sessions,
 )
 from tests.commands.test_jlink_messages import recorded
 
@@ -32,11 +33,25 @@ COUNTED = LINES + "TAN_JLINK_STARTS=0\n"
 UNCHECKED = "`wrap: no answer`. tan has not checked this cause."
 
 
-def _stopped(tmp_path, tools, on_usb=False):
+#: The wrapper says nothing else.
+SILENT = "TAN_JLINK_STARTS=0\n"
+NO_SESSION = " The J-Link session that needs this list was not started."
+
+
+def _stopped(tmp_path, tools, on_usb=False, then="then run the command again", status=5):
     return (
         f"The J-Link program or its wrapper ({tmp_path / tools / 'JLinkExe'}) stopped before J-Link started "
-        f"(exit 5): {UNCHECKED}{' The probe is on USB.' if on_usb else ''} Correct what this line names, for "
-        "example close another program that uses the probe, then run the command again.")
+        f"(exit {status}): {UNCHECKED}{' The probe is on USB.' if on_usb else ''} Correct what this line "
+        f"names, for example close another program that uses the probe, {then}.")
+
+
+def _after_write(tmp_path, tools, text=COUNTED):
+    """The words for a list after the write: they do not say to flash again."""
+    if text != SILENT:
+        return _stopped(tmp_path, tools, True, "before you start another command") + NO_SESSION
+    return (f"The J-Link wrapper ({tmp_path / tools / 'JLinkExe'}) refused to start J-Link and gave no "
+            "reason (exit 5). Check the wrapper's own log or its reservation before you start another "
+            f"command.{NO_SESSION}")
 
 
 def _fails(text):
@@ -81,10 +96,39 @@ def test_a_wrapper_that_stops_in_a_list_before_the_write(tmp_path, monkeypatch, 
     assert out[0] == 1 and _entry(out)["message"] == _stopped(tmp_path, "faketools", True) + NOTHING
 
 
-def test_after_the_write_tan_does_not_say_that_nothing_was_written(tmp_path, monkeypatch):
-    out = _nth_list_fails(tmp_path, monkeypatch, 4, COUNTED)
-    assert out[0] == 0 and _entry(out)["jlink"]["bootProbe"]["reason"] == (
-        _stopped(tmp_path, "faketools", True) + " The J-Link session that needs this list was not started.")
+@pytest.mark.parametrize("text", [COUNTED, SILENT])
+@pytest.mark.parametrize("nth, block", [(4, "bootProbe"), (5, "freshReadback")])
+def test_after_the_write_a_list_does_not_say_to_flash_again(tmp_path, monkeypatch, nth, block, text):
+    """Nor that nothing was written."""
+    out = _nth_list_fails(tmp_path, monkeypatch, nth, text)
+    assert out[0] == 0 and _entry(out)["jlink"][block]["reason"] == _after_write(tmp_path, "faketools", text)
+
+
+@pytest.mark.parametrize("text", [COUNTED, SILENT])
+def test_the_warning_after_a_good_write_does_not_say_to_flash_again(tmp_path, monkeypatch, text):
+    probes = _listing_fails(monkeypatch, 1, _fails(text))
+    _fake, out = _run(tmp_path, monkeypatch, {**NO_HALT_AFTER, "emulators": [ONE.serial]},
+                      readback=True, **probes)
+    assert out[0] == 0 and _reset_note(out) == [
+        "m55_hp: J-Link sent the pin reset but could not reach the core afterwards; this is usual on this "
+        "module (Failed to halt CPU); the boot check did not run: "
+        f"{_after_write(tmp_path, 'faketools', text)} If the console shows the new app it booted; otherwise "
+        "switch the board's power off and on."]
+
+
+def test_the_read_back_after_the_write(tmp_path, monkeypatch):
+    inner, wrote = FakeJlink._spawn, []
+
+    def spawn(self, argv, script, *a, **k):
+        done = inner(self, argv, script, *a, **k)
+        if "loadbin" in script:
+            wrote.append(script)
+        return _fails(COUNTED) if wrote and "savebin" in script and "loadbin" not in script else done
+
+    monkeypatch.setattr(FakeJlink, "_spawn", spawn)
+    _fake, out = _run(tmp_path, monkeypatch, {}, readback=True)
+    assert out[0] == 0
+    assert _entry(out)["jlink"]["freshReadback"]["reason"] == UNCHECKED.removesuffix(".")
 
 
 @pytest.mark.parametrize("session", ["list", "halt", "write"])
@@ -103,12 +147,34 @@ def test_raw(tmp_path, monkeypatch, session):
     assert _entry(out)["message"] == f"mram_raw[m55_he]: {_stopped(tmp_path, 'tools', True)}{nothing}"
 
 
+@pytest.mark.parametrize("session", ["ShowEmuList", "savebin"])
+def test_raw_readback(tmp_path, monkeypatch, session):
+    blobs, paths = raw._setup(tmp_path, monkeypatch)
+    fake, wrote = raw.FakeJlink(monkeypatch), []
+    fake.blobs, inner = blobs, fake._spawn
+
+    def start(argv, script, *a, **k):
+        if "loadbin" in script:
+            wrote.append(script)
+        elif wrote and session in script:
+            return _fails(COUNTED)
+        return inner(argv, script, *a, **k)
+
+    jlink_double.put(monkeypatch, start)
+    out = raw._run(tmp_path, raw._specs(paths), readback=True)
+    said = _after_write(tmp_path, "tools") if session == "ShowEmuList" else (
+        "J-Link reported a good write, but the fresh read-back session failed: "
+        + UNCHECKED.removesuffix("."))
+    assert out[0] == 1 and len(wrote) == 1
+    assert _entry(out)["message"] == f"mram_raw[m55_he]: {said}"
+
+
 # ── `--ram` ─────────────────────────────────────────────────────────────────
 
 
-def _ram(tmp_path, monkeypatch, session, text):
+def _ram(tmp_path, monkeypatch, session, text, status=5):
     ram._setup(tmp_path, monkeypatch)
-    ScriptedJlink(monkeypatch, **({} if session == "list" else {session: [("", 5, text)]}))
+    ScriptedJlink(monkeypatch, **({} if session == "list" else {session: [("", status, text)]}))
     if session == "list":
         monkeypatch.setattr(jlink_runner, "spawn", lambda *_a, **_k: Spawned(stderr=text, returncode=5))
     out = ram._run(tmp_path)
@@ -131,6 +197,15 @@ def test_ram_in_the_load_when_j_link_certainly_did_not_start(tmp_path, monkeypat
         f"the load session failed: {_stopped(tmp_path, 'tools')} Nothing was loaded.{HALTED}")
 
 
+@pytest.mark.parametrize("text", [COUNTED, SILENT])
+def test_ram_in_the_load_when_the_exit_status_of_the_wrapper_is_0(tmp_path, monkeypatch, text):
+    said = _stopped(tmp_path, "tools", status=0) if text == COUNTED else (
+        f"The J-Link wrapper ({tmp_path / 'tools' / 'JLinkExe'}) refused to start J-Link and gave no reason "
+        "(exit 0). Check the wrapper's own log or its reservation, then run the command again.")
+    assert _ram(tmp_path, monkeypatch, "load", text, 0) == (
+        f"the load session failed: {said} Nothing was loaded.{HALTED}")
+
+
 def test_ram_in_the_load_when_nothing_proves_that(tmp_path, monkeypatch):
     """A wrapper that does not count its starts: J-Link may have loaded something."""
     assert _ram(tmp_path, monkeypatch, "load", LINES) == (
@@ -140,9 +215,9 @@ def test_ram_in_the_load_when_nothing_proves_that(tmp_path, monkeypatch):
 
 # ── a probe that another program uses ───────────────────────────────────────
 
-IN_USE = "m55_hp: another program seems to use the J-Link probe, so the {} could not open it. {}If JLinkExe " \
-    "or JLink.exe runs, wait until it has ended; close any other program that uses the probe, for example " \
-    "OpenOCD or another debugger, {}."
+IN_USE = "m55_hp: another program seems to use the J-Link probe, so the {} could not open it. {}If " \
+    "JLinkExe or JLink.exe runs, wait until it has ended; close any other program that uses the probe, " \
+    "for example OpenOCD or another debugger, {}."
 
 
 def _busy(tmp_path, monkeypatch, session, version):
@@ -164,3 +239,14 @@ def test_a_busy_probe_after_a_good_write_is_no_reason_to_flash_again(tmp_path, m
     out, warning = _busy(tmp_path, monkeypatch, "boot", "V10.16")
     assert out[0] == 0 and warning == IN_USE.format(
         "boot check", "The J-Link of this flash may still be closing. ", "before you start another command")
+
+
+def test_a_busy_probe_in_a_list_after_a_good_write_says_the_same(tmp_path, monkeypatch):
+    busy = _O(success=False, stdout=recorded("V10.16", "probe-busy").stdout, returncode=1)
+    probes = _listing_fails(monkeypatch, 1, busy)
+    _fake, out = _run(tmp_path, monkeypatch, {**NO_HALT_AFTER, "emulators": [ONE.serial]},
+                      readback=True, **probes)
+    said = IN_USE.removeprefix("m55_hp: a").format(
+        "J-Link that lists the probes", "The J-Link of this flash may still be closing. ",
+        "before you start another command")
+    assert out[0] == 0 and _entry(out)["jlink"]["bootProbe"]["reason"] == f"A{said}{NO_SESSION}"

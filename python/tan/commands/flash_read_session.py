@@ -28,6 +28,7 @@ from tan.commands import jlink_runner as jr
 from tan.commands.flash_sessions import Judged, judge
 from tan.core import flow_d_messages, jlink_crash, jlink_output
 from tan.core import jlink_session as js
+from tan.core import jlink_stop_messages as stops
 from tan.core.core_proof import only_this_failed
 from tan.core.flash_plan import FlashPlan
 from tan.core.jlink_ending import session_end, without_starts
@@ -67,6 +68,13 @@ def tail(outcome: Any) -> str | None:
     said = fc._capture_tail(replace(
         outcome, stdout=without_starts(outcome.stdout), stderr=without_starts(outcome.stderr)))
     return said and (jlink_output.read(f"{outcome.stdout}\n{outcome.stderr}").foreign_line or said)
+
+
+def quoted_tail(outcome: Any) -> str | None:
+    """`tail` for a message: the line of a wrapper is marked as one that tan has not checked."""
+    line = jlink_output.read(f"{outcome.stdout}\n{outcome.stderr}").foreign_line
+    said = tail(outcome)
+    return stops.quoted(said) if said and line else said
 
 
 def _repeats(session: str, outcome: Any, found: Judged, tries: int) -> bool:
