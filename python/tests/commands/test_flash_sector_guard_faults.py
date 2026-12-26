@@ -467,6 +467,42 @@ def test_no_power_or_a_busy_probe_after_an_open_flash(tmp_path, monkeypatch, ver
         "debugger, and run the command again. Nothing was written for this entry.")
 
 
+@pytest.mark.parametrize("chip", ["", "Found SW-DP with ID 0x4C013477\n"])
+def test_no_target_voltage_does_not_hide_the_support_after_an_open_flash(tmp_path, monkeypatch, chip):
+    record = _save(b"\x11", 1)
+    _seen, out = _sessions(tmp_path, monkeypatch, halt=flash_cmd._Outcome(
+        success=False, stdout=f"VTref=0.000V\n{chip}{STOPPED_AT_HALT}", returncode=1))
+    assert out[0] == 1 and _message(out) == (
+        "alif_mram_jlink[m55_hp]: An earlier flash of this board may be incomplete; keep it switched on. "
+        "The core did not halt in 3 tries, so tan wrote nothing for this entry. "
+        + NO_REPAIR.partition("too, ")[2].format(record.path))
+
+
+TWIN = "000999000003"
+TWINS = [JLinkProbe("1-2", TWIN), JLinkProbe("1-3", TWIN)]
+
+
+@pytest.mark.parametrize("usb,options,said", [
+    (TWINS, {}, "Several J-Link probes with the same serial are connected and tan cannot tell which one to "
+                "use. Choose one with --probe-usb-path and a J-Link wrapper that shows only that probe. "
+                "Found: 1-2 (serial 999000003), 1-3 (serial 999000003)."),
+    (TWINS, {"probe_serial": TWIN}, f"Several J-Link probes have the serial {TWIN}. Choose one with "
+                                    "--probe-usb-path and a J-Link wrapper that shows only that probe. "
+                                    "Found: 1-2 (serial 999000003), 1-3 (serial 999000003)."),
+    (None, {}, "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use a J-Link "
+               f"wrapper that shows only the wanted probe. Found: {TWIN}, {TWIN}.")])
+@pytest.mark.parametrize("probe", [None, TWIN])
+def test_no_probe_is_unplugged_after_an_open_flash(tmp_path, monkeypatch, usb, options, said, probe):
+    """The board with the incomplete program can be at one of "the others"."""
+    record = _save(b"\x11", 1, probe=probe)
+    fake = JLink(monkeypatch, emulators=(TWIN, TWIN))
+    out = _flash(tmp_path, monkeypatch, probe_kwargs={"enumerate_probes": lambda: usb, **options})
+    assert out[0] == 1 and fake.scripts == []
+    message = _message(out)
+    assert message.startswith(f"{said} An earlier flash ") and message.endswith(
+        f" did not end well ({record.path}), so the board may hold an incomplete program: keep it switched on.")
+
+
 def test_a_record_of_another_chip_is_not_of_this_board(tmp_path, monkeypatch):
     other = backup.set_write_good(_save(b"\x11", 1, probe=C_SERIAL, chip="0x4C013477"), True)
     same = _save(b"\x22", 2, chip="0x0BE12477")

@@ -130,6 +130,11 @@ class Sessions:
         """J-Link has listed the probe in this run. Without a list tan has seen no probe at all."""
         return any(a.session.startswith(js.CHECK_BEFORE) for a in self.attempts)
 
+    @property
+    def written(self) -> bool:
+        """A write session of this run has started."""
+        return any(a.kind is js.Kind.MRAM_WRITE for a in self.attempts)
+
     def crashes(self) -> int:
         """How often the last session crashed in a row."""
         name = self.attempts[-1].session if self.attempts else ""

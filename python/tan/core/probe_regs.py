@@ -223,15 +223,16 @@ def exception_name(ipsr: int) -> str:
     return _EXCEPTIONS.get(ipsr, f"reserved({ipsr})")
 
 
-def halt_refusal(claim: str | None, verdict: str) -> str | None:
+def halt_refusal(claim: str | None, verdict: str, taken: bool = False) -> str | None:
     """Why `regs` must not halt: it needs a claimed core and an attach CONFIRMED on that
     core (stricter than `read`, which only refuses a contradiction). `verdict` is
-    the one of `ram_run.core_check`."""
+    the one of `ram_run.core_check`. `taken`: tan chose the core, the user gave no `--core`."""
     if claim is None:
         return "`tan probe regs` halts a core, so it needs --core m55_he|m55_hp"
     want = claim.removeprefix("m55_")
     if verdict != want:
-        return (f"--core {claim}, but the attach was not confirmed on the M55-{want.upper()} "
+        given = f"tan took {claim} from the build" if taken else f"--core {claim}"
+        return (f"{given}, but the attach was not confirmed on the M55-{want.upper()} "
                 f"(verdict {verdict}); tan halts only a confirmed core")
     return None
 

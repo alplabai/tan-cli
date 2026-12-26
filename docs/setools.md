@@ -2249,14 +2249,14 @@ tan probe regs [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PAT
 ```
 
 It takes the same probe selection, trusted J-Link, `ShowEmuList` verification and
-access-port pin as `read`. Without `--core` it takes a core only when there is one answer, and its first
-line says which one and why (`data.core` in the JSON output):
+access-port pin as `read`. Without `--core` it takes a core only when the build has one answer. Before
+J-Link starts, a line on stderr says which core and why (`data.core` in the JSON output):
 
-* no build: `m55_he`, as `tan flash --ram` does;
 * a build with one M55 core that is not switched off: that core;
 * a build with both: the one with a program of yours, when the other has only alp-sdk's stock program.
 
-Otherwise it starts no J-Link and lists the cores (`probe.bad-argument`). A core that tan took is checked
+Otherwise it starts no J-Link and lists the cores (`probe.bad-argument`). That is also so without a build,
+because then tan does not know which board to expect. A core that tan took is checked
 like a named one: tan halts it only after J-Link is proven to be attached to it. To attach, J-Link may
 reset the board, as with `--core` (`probe.connect-under-reset`).
 

@@ -68,13 +68,19 @@ _PROBE_CAUSES = (Cause.PROBE_BUSY, Cause.NO_PROBE, Cause.PROBE_LOST, Cause.PROBE
 
 
 def no_access(
-    words: Wording, facts: JlinkFacts, listed: bool, earlier: str | None = None,
+    words: Wording, facts: JlinkFacts, cause: Cause | None, said: str | None = None,
+    earlier: str | None = None, tries: int = 1,
 ) -> str | None:
     """The sentences of every command when a check before the write failed because of the probe or the
-    power of the board, else `None`. `listed`: J-Link has listed the probe in this run. `earlier`: as in
-    `core_unreachable`; then nobody is told to unplug the probe."""
-    cause = js.cause_of(js.failure_in(facts, probe_seen=listed))
-    if cause is Cause.NO_TARGET_POWER and facts.dpidr is None:
+    power of the board, else `None`. `cause`: of the failure. `said`: the words when those of the cause do
+    not fit. `earlier`: as in `core_unreachable`; then nobody is told to unplug the probe. `tries`: as in
+    `halt_refused`, which sends the user to the support after several on such a board."""
+    if said is not None:
+        pass
+    elif cause is Cause.NO_TARGET_POWER:
+        answered = facts.dpidr or facts.dp_ids or facts.attached is not None
+        if answered or (earlier and tries > 1):  # a chip that answers has power, whatever VTref reads
+            return None
         if earlier:
             return (
                 f"{_MAY_BE_INCOMPLETE} The board has no power (target voltage {facts.volts:.1f} V), so "

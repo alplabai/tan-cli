@@ -106,7 +106,7 @@ def _once(
     _add(guard, name, outcome, found)
     how, said = choice.list_problem(
         code, chosen, text, want=chosen.serial or guard.serial_seen, path=chosen.usb_path, seen=seen,
-        program=exe)
+        program=exe, written=guard.ctx is not None and guard.ctx.sessions.written)
     return (code, said or js.SENTENCES[js.cause_of(how)], None), found, outcome
 
 

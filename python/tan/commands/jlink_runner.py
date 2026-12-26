@@ -416,17 +416,7 @@ class JlinkRunner:
         return urb_count(path) if path else None
 
     def _where_is_it(self, outcome: Outcome) -> tuple[Outcome, str | None]:
-        """The outcome when J-Link did not open the probe, after a look at the USB list. Only a
-        probe that is not listed any more is `probe-lost`."""
-        if self.guard is None or outcome not in (
-                Outcome.PROBE_LOST, Outcome.PROBE_NOT_OPENED, Outcome.PROBE_BUSY):
-            return outcome, None
-        change = _usb_change(self.guard)
-        if change is not None and change.outcome is Outcome.PROBE_LOST:
-            return change.outcome, None
-        if outcome is Outcome.PROBE_LOST and self.guard.snapshot:
-            return Outcome.FAILED, choice.not_in_the_list(self.serial or self.guard.selection.serial)
-        return outcome, None
+        return where_is_it(self.guard, outcome, self.serial)
 
     def _stopped_early(self, outcome: Outcome, out: Spawned) -> str | None:
         """tan's words when the program failed before J-Link started, as a wrapper can."""
@@ -663,6 +653,21 @@ def wait_until_stable(guard: Any, since_s: float = 0.0) -> bool:
             return True
         _sleep(js.RECOVERY_POLL_S)
     return False
+
+
+def where_is_it(guard: Any, outcome: Outcome, serial: str | None) -> tuple[Outcome, str | None]:
+    """The outcome when J-Link did not open the probe `serial`, and tan's words when those of the outcome do
+    not fit, after a look at the USB devices. Only a probe that is not there any more is `probe-lost`."""
+    if guard is None or outcome not in (
+            Outcome.PROBE_LOST, Outcome.PROBE_NOT_OPENED, Outcome.PROBE_BUSY):
+        return outcome, None
+    change = _usb_change(guard)
+    if change is not None and change.outcome is Outcome.PROBE_LOST:
+        return change.outcome, None
+    if outcome is Outcome.PROBE_LOST and guard.snapshot:
+        words = change.words if change is not None else None
+        return Outcome.FAILED, words or choice.not_in_the_list(serial or guard.selection.serial)
+    return outcome, None
 
 
 def _usb_change(guard: Any) -> _Check | None:

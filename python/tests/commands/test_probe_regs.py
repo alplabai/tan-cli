@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import flash_cmd, jlink_runner, probe_cmd
+from tan.commands import core_sizes, flash_cmd, jlink_runner, probe_cmd
 from tan.commands.jlink_runner import Spawned
 from tan.core import jlink_output
 from tan.core import probe_regs as pr
@@ -184,22 +184,36 @@ def test_an_already_halted_core_is_left_halted(env, monkeypatch):
     assert "go" not in jl.halted()[0].splitlines() and data["regs"]["resumed"] is False
 
 
-def test_without_a_build_regs_takes_the_m55_he_and_says_so(env, monkeypatch):
-    """The same J-Link sessions as with `--core m55_he` (tan-cli#1693)."""
-    jl = RegsJlink(monkeypatch)
-    _regs(env)
-    named, jl.scripts = jl.scripts, []
-    rc, data, issues, lines = _regs(env, core=None)
-    assert rc == 0 and issues == [] and data["core"] == "m55_he" and jl.scripts == named
-    assert lines[0] == ("probe regs: --core was not given, so tan takes m55_he, the core that `tan flash "
-                        "--ram` takes too.")
+def test_without_a_build_regs_takes_no_core(env, monkeypatch):
+    """tan does not know which board to expect then, so it attaches to none (tan-cli#1693)."""
+    RegsJlink(monkeypatch)
+    monkeypatch.setattr(jlink_runner, "spawn", lambda *_a, **_k: pytest.fail("a J-Link started"))
+    rc, _d, issues, _ = _regs(env, core=None)
+    assert rc == 2 and codes(issues) == ["probe.bad-argument"] and issues[0].message == (
+        "`tan probe regs` halts a core, and without a build tan does not know which one. Choose the core "
+        "with --core m55_he or --core m55_hp.")
 
 
 @pytest.mark.parametrize("kw", [{"ap": "hp"}, {"ap": "unidentified"}, {"map_used": False}])
-def test_a_core_that_tan_took_itself_is_not_halted_unless_j_link_is_on_it(env, monkeypatch, kw):
+@pytest.mark.parametrize("core", [None, "m55_he"])
+def test_a_core_that_tan_took_itself_is_not_halted_unless_j_link_is_on_it(env, monkeypatch, kw, core):
+    _e8(env, monkeypatch)
     jl = RegsJlink(monkeypatch, **kw)
-    rc, _d, issues, _ = _regs(env, core=None)
+    rc, _d, issues, _ = _regs(env, core=core, build_root=_apps(env, m55_he="."))
     assert rc == 1 and codes(issues) == ["probe.core-mismatch"] and jl.halted() == []
+    assert issues[0].message.startswith((
+        "--core m55_he" if core else "tan took m55_he from the build") + ", but the attach was not confirmed")
+
+
+@pytest.mark.parametrize("core,check", [(None, "the project is"), ("m55_he", "--core and the project are")])
+def test_registers_of_another_core_are_not_returned(env, monkeypatch, core, check):
+    _e8(env, monkeypatch)
+    RegsJlink(monkeypatch)
+    monkeypatch.setattr(core_sizes.core_proof, "other_core", lambda *_a: "J-Link halted another core")
+    rc, _d, issues, _ = _regs(env, core=core, build_root=_apps(env, m55_he="."))
+    assert rc == 1 and issues[0].message == (
+        f"J-Link halted another core, so tan returns no registers. Check that {check} for the connected "
+        "module")
 
 
 def _e8(env, monkeypatch):
@@ -235,12 +249,20 @@ STOCK = "alp-stock-shim"
     ({"m55_he": "off", "m55_hp": "."}, "m55_hp", ONLY),
     ({"m55_he": STOCK, "m55_hp": "."}, "m55_hp", OWN),
     ({"m55_he": ".", "m55_hp": STOCK}, "m55_he", OWN)])
-def test_the_build_decides_the_core(env, monkeypatch, apps, core, why):
+def test_the_build_decides_the_core(env, monkeypatch, capsys, apps, core, why):
+    """tan says so before the first J-Link start, also before its list of the probes."""
     _e8(env, monkeypatch)
-    jl = RegsJlink(monkeypatch, ap=core[-2:])
+    jl, before = RegsJlink(monkeypatch, ap=core[-2:]), []
+
+    def spawn(*a, **k):
+        before.append(capsys.readouterr().err)
+        return jl._spawn(*a, **k)
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
     rc, data, issues, lines = _regs(env, core=None, build_root=_apps(env, **apps))
     assert rc == 0 and data["core"] == core and len(jl.halted()) == 1, issues
-    assert lines[0] == f"probe regs: --core was not given, so tan takes {core}, {why}."
+    line = f"probe regs: --core was not given, so tan takes {core}, {why}."
+    assert before[0] == f"{line}\n" and not any(before[1:]) and line not in lines
 
 
 @pytest.mark.parametrize("apps,why", [

@@ -15,9 +15,11 @@ from tan.core.jlink_session import Cause
 from tests.commands import jlink_double
 from tests.commands import test_flash_ram as ram
 from tests.commands import test_flash_raw as raw
-from tests.commands.flow_d_transcripts import is_halt_check
+from tests.commands.fake_board import Board
+from tests.commands.flow_d_transcripts import STOPPED_AT_HALT, is_halt_check
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_ram_session_retry import ScriptedJlink
+from tests.commands.test_flash_sector_guard import JLink, _flash
 from tests.commands.test_flash_write_guard import ARMED, _O, _kinds, _sessions
 from tests.commands.test_jlink_messages import DONE, DP_OK, SERIAL, Bench, error, recorded
 
@@ -203,7 +205,75 @@ def test_a_probe_that_was_lost_before_the_write(tmp_path, monkeypatch):
     out = _flow_d_run(tmp_path, monkeypatch, flash_args=ARMED, real_preflight=True,
                       probe_kwargs={"enumerate_probes": lambda: None})
     assert out[0] == 1 and not any("loadbin" in script for script in seen)
-    assert _entry(out)["message"].endswith(LOST), _entry(out)["message"]
+    assert _entry(out)["message"] == LOST
+
+
+def _one_fails(monkeypatch, tmp_path, failing, text, usb, **kw):
+    """`failing`: the kind of session (`id` or `halt`) that J-Link ends with `text`. The list always shows
+    the probe. `usb(failed)`: the probes that tan sees on USB."""
+    seen, board = [], Board()
+
+    def start(_argv, script, *_a, **_k):
+        if "ShowEmuList" in script:
+            return _O(success=True, stdout=_listed(ONE.serial), returncode=0)
+        assert "loadbin" not in script
+        seen.append("halt" if is_halt_check(script) else "id")
+        if seen[-1] == failing:
+            return _O(success=False, stdout=text, returncode=1)
+        return board.answer(script, _O(success=True, stdout=DP_OK.stdout, returncode=0))
+
+    jlink_double.put(monkeypatch, start)
+    out = _flow_d_run(tmp_path, monkeypatch, probe_kwargs={
+        "enumerate_probes": lambda: usb(failing in seen)}, **kw)
+    assert out[0] == 1
+    return seen, _entry(out)["message"]
+
+
+@posix
+@pytest.mark.parametrize("failing,kw", [
+    ("id", {"flash_args": ARMED, "real_preflight": True}), ("halt", {})])
+@pytest.mark.parametrize("usb,said", [
+    (lambda _failed: [ONE], f"The probe with serial {ONE.serial} is on USB, but J-Link does not find it. Check "
+                            "that your user may open USB devices (the SEGGER udev rules), then run the "
+                            "command again."),
+    (lambda failed: [] if failed else [ONE], LOST),
+    (lambda _failed: None, LOST)], ids=["still there", "gone", "tan cannot see USB"])
+def test_a_probe_that_j_link_loses_in_a_check(tmp_path, monkeypatch, failing, kw, usb, said):
+    """tan says that the probe is gone only when it does not see it on USB itself, or cannot look."""
+    seen, message = _one_fails(
+        monkeypatch, tmp_path, failing, "J-Link>connect\nNo emulators connected\n" + DONE, usb, **kw)
+    assert seen == [failing] and message == HEAD + said + NOTHING
+
+
+@posix
+@pytest.mark.parametrize("text,said", [
+    ("Found SW-DP with ID 0x4C013477\n" + STOPPED_AT_HALT, "The core did not halt in 3 tries, so tan wrote "
+                                                          "nothing for this entry. "),
+    ("Found SW-DP with ID 0x4C013477\nCannot connect to target.\n" + DONE,
+     "J-Link could not connect to the core with the device PART_PROFILE, so tan wrote nothing for this "
+     "entry. "),
+    ("Cannot connect to target.\n" + DONE, NO_POWER + NOTHING)])
+def test_a_chip_that_answers_has_power(tmp_path, monkeypatch, text, said):
+    """Whatever VTref reads, for example with a cable that lacks that line."""
+    _seen, message = _one_fails(
+        monkeypatch, tmp_path, "halt", "VTref=0.000V\n" + text, lambda _failed: None)
+    assert message.startswith(HEAD + said) and ("has no power" in message) == (NO_POWER in said)
+
+
+@posix
+def test_probes_with_one_serial_after_a_write(tmp_path, monkeypatch):
+    """The board of this run can be at one of "the others", so nobody is told to unplug them."""
+    fake = JLink(monkeypatch, emulators=(SAME,))
+
+    def after(_n, script, _board, _text):
+        if "loadbin" in script:
+            fake.emulators = (SAME, SAME)
+
+    fake.after = after
+    out = _flash(tmp_path, monkeypatch, probe_kwargs={"enumerate_probes": lambda: None})
+    assert fake.kinds == ["read", "write"] and _entry(out)["jlink"]["bootProbe"]["reason"] == (
+        "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use a J-Link "
+        f"wrapper that shows only the wanted probe. Found: {SAME}, {SAME}.")
 
 
 @posix

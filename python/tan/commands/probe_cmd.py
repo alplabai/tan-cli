@@ -28,7 +28,7 @@ import typer
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_ram as fr
-from tan.commands import core_sizes, jlink_ended
+from tan.commands import core_sizes, flash_stopped, jlink_ended
 from tan.commands.build_output import resolve_metadata_sdk_root
 from tan.commands.jlink_runner import (
     LISTING,
@@ -527,7 +527,7 @@ def _halt_gate(run: _Run, res: js.SessionResult, label: str) -> Issue | None:
     if evidence.get("problem"):
         verdict = f"{verdict}: {evidence['problem']}"
     claim = pp.claimed_core(run.core, run.selected_id)
-    why = pr.halt_refusal(claim, verdict)
+    why = pr.halt_refusal(claim, verdict, taken=run.taken.core is not None)
     if label == "regs" and not why:  # behind the halt (tan-cli#1756)
         entry["coreProof"], why = core_sizes.of_probe(run, res.outputs[-1], claim)
     return _core_issue(run, why) if why else None
@@ -605,6 +605,8 @@ def _regs(run: _Run) -> _Result:
     refused = _regs_precheck(run)
     if refused:
         return refused
+    if run.taken.line:  # now, before J-Link starts, and with `--format json` too
+        flash_stopped.say(f"probe regs: {run.taken.line}")
     bad = _dp_gate(run)
     if bad:  # nothing attached
         return _stop(run, bad)
@@ -686,8 +688,7 @@ def _verb(run: _Run, target: Any) -> _Result:
 
         return boot_list(run)
     if run.verb == "regs":
-        rc, data, issues, lines = _regs(run)
-        return rc, data, issues, ([f"probe regs: {run.taken.line}"] if run.taken.line else []) + lines
+        return _regs(run)
     return _identify(run) if target is None else _read(run, *target)
 
 
@@ -720,7 +721,7 @@ def probe(
         "identify --attach checks "
         "the attach against it (probe.core-mismatch) by the access port. "
         "read and dump refuse 0x50000000-0x5FFFFFFF on EVERY core (probe.read-unsafe-region). "
-        "regs without it takes the build's only M55 core, or m55_he without a build, and says so."),
+        "regs without it takes the build's only M55 core and says so; without a build it needs --core."),
     sdk_root: str = typer.Option(
         None, "--sdk-root", metavar="PATH",
         help="The alp-sdk checkout whose metadata names the manifest SKU's part and, for boot-list, "

@@ -45,9 +45,9 @@ def of_probe(run: Any, out: Any, claim: str | None) -> tuple[dict[str, Any], str
     known = for_probe(run)
     found = core_proof.proof(text if halted else "", claim, known)
     why = core_proof.other_core(found, known)
+    what = "the project is" if run.taken.core else "--core and the project are"
     return found, why and (
-        f"{why}, so tan returns no registers. Check that --core and the project are for the "
-        "connected module")
+        f"{why}, so tan returns no registers. Check that {what} for the connected module")
 
 
 def in_halt_check(outcome: Any, halted: bool, ctx: Any, device: str | None) -> dict[str, Any]:

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The core of `tan probe regs` without `--core` (tan-cli#1693). Pure.
 
-`regs` halts the core, so tan takes one only when there is one answer, and always says which. Without a
-build it is the M55-HE, as for `tan flash --ram`. Every check in front of the halt stays: the chip ID,
-and that J-Link is attached to this core."""
+`regs` halts the core, so tan takes one only when the build has one answer, and always says which. Without
+a build tan does not know the board either, so it takes none. Every check in front of the halt stays: the
+chip ID, and that J-Link is attached to this core."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -32,7 +32,9 @@ def _take(core: str, why: str) -> Taken:
 def take(built: bool, read_manifest: Callable[[], str]) -> Taken:
     """`built`: there is a system manifest."""
     if not built:
-        return _take("m55_he", "the core that `tan flash --ram` takes too")
+        return Taken(refusal=(
+            "`tan probe regs` halts a core, and without a build tan does not know which one. "
+            f"{_CHOOSE}"))
     try:
         manifest = parse_system_manifest(read_manifest())
     except Exception:  # noqa: BLE001 -- `probe.manifest-unusable` tells why
