@@ -274,6 +274,47 @@ def test_a_j_link_out_of_sight_is_not_called_ended(write, mode, code):
     assert jd.session_runs(write.session) is Runs.UNKNOWN
 
 
+class _Killed(BaseException):
+    """Ends tan at this very moment."""
+
+
+@pytest.mark.parametrize("mode, later", [
+    ("uncounted", Runs.UNKNOWN),  # the last line alone does not prove that J-Link has closed the probe
+    ("write", Runs.NO)])  # the wrapper counted the starts of J-Link, and that is the proof
+@pytest.mark.parametrize("over", [True, False])
+def test_a_tan_that_is_killed_before_it_notes_the_end_of_the_wrapper(
+        write, monkeypatch, mode, later, over):
+    """The first look comes before `exited.json`. `over`: J-Link has ended before that look too."""
+    record = jd._record
+
+    def killed(path, data):
+        if path.name == "exited.json":
+            raise _Killed
+        record(path, data)
+
+    monkeypatch.setattr(jd, "_record", killed)
+    ticket = new_ticket(write, mode)
+    # A wrapper that ends before J-Link does.
+    ticket.argv[:] = [
+        PYTHON, "-c", "import subprocess, sys; subprocess.Popen(sys.argv[1:])", *ticket.argv]
+    running = jd.start(ticket, PYTHON)
+    running.proc.wait(WAIT_S)
+    until((write.folder / "half").exists, "half of the write")
+    if not over:
+        with pytest.raises(_Killed):
+            running.runs()
+        assert jd.session_runs(ticket.folder) is Runs.YES
+    write.go()
+    until(lambda: jd.session_runs(ticket.folder) is not Runs.YES, "the end of J-Link")
+    if over:
+        with pytest.raises(_Killed):
+            running.runs()
+    assert (ticket.folder / "stdout.log").read_text(encoding="utf-8").endswith(
+        "Script processing completed.\n")
+    assert not (ticket.folder / "exited.json").exists()
+    assert jd.session_runs(ticket.folder) is later
+
+
 def test_a_program_that_holds_the_output_is_named_and_waited_for(write):
     write.start(mode="background").half()
     write.go()
