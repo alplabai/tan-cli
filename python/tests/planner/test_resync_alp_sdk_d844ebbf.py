@@ -56,3 +56,4 @@ def test_usb_host_selects_only_the_host_stack(tmp_path):
     assert "CONFIG_USB_DEVICE_STACK_NEXT=y" not in conf
     # The device log level has nothing to act on, so it stays a comment.
     assert "CONFIG_USBD_LOG_LEVEL_DBG=y" not in conf
+    assert any(line.startswith("# CONFIG_USBD_LOG_LEVEL_DBG=y (") for line in conf)
