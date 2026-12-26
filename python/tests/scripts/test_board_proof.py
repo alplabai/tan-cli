@@ -445,6 +445,8 @@ CLEAN, WHICH = "without local changes", "whether it ran on Linux or on Windows"
     (_set(tan_source="an install from source, not the released file; commit not known"), CLEAN),
     (_set(tan_source=f"{SOURCE}{COMMIT}; commit {OTHER}"), CLEAN), (_set(tan_source=f"{SOURCE}aaaaaaa"), CLEAN),
     (_set(tan_source=f"{SOURCE}{COMMIT}; this test is not known to be from that commit"), CLEAN),
+    *((_set(tan_source=f"commit not known: {what}, which began with commit {COMMIT}"), CLEAN) for what in (
+        "the source changed during the test", "the source could not be read again at the end of the test")),
     (_set(tan_source=None), CLEAN), (_set(system="unknown"), WHICH), (_set(system="Darwin 25"), WHICH),
     (_set(system="my Windows 11"), WHICH), (_set(tan_version="0.9.1"), "another version than commit"),
     (_set(tan_version=None), "another version than commit")])
@@ -454,14 +456,28 @@ def test_nothing_is_stored_without_a_whole_test(tmp_path, capsys, hub, known, ch
     assert said in captured.err and captured.err.count("\n") == 1 and captured.out == ""
 
 
+@pytest.mark.parametrize("change,said", [
+    (_set(tan_source=f"{SOURCE}{COMMIT} WITH LOCAL CHANGES"), "The test does not name one commit"),
+    (_set(tan_source=f"commit not known: x, which began with commit {COMMIT}"), "The test does not name one"),
+    (_set(system="unknown"), "The test does not say"), (_set(tan_version="0.9.1"), "The tested tan has")])
+def test_the_refusal_of_a_failed_test_says_first_that_it_failed(tmp_path, capsys, hub, known, change, said):
+    def failed(body):
+        _fail(body)
+        change(body)
+
+    assert _post(_results(tmp_path, failed)) == 1 and hub.calls == []
+    assert capsys.readouterr().err.startswith(f"This test failed, and its result is not stored. {said}")
+
+
 @pytest.mark.parametrize("differs", [True, None])
 @pytest.mark.parametrize("change", [None, _fail])
 def test_a_verdict_of_another_script_is_not_stored(tmp_path, capsys, hub, known, monkeypatch, differs, change):
     monkeypatch.setattr(sys.modules["board_repeat_test"], "script_differs", lambda commit: {COMMIT: differs}[commit])
     assert _post(_results(tmp_path, change)) == 1 and hub.calls == []
+    first = "This test failed, and its result is not stored. " if change else ""
     assert capsys.readouterr().err == (
-        f"The board repeat test in this checkout is not the one of commit {COMMIT}. Check out that commit and "
-        "run this command again.\n")
+        f"{first}The board repeat test in this checkout is not the one of commit {COMMIT}. Check out that commit "
+        "and run this command again.\n")
 
 
 def test_a_summary_instead_of_the_record_is_refused(tmp_path, capsys, hub, known):

@@ -36,8 +36,6 @@ RUNS = (300, 50, 20)
 
 _TAG = re.compile(r"v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)", re.ASCII)
 _COMMIT = re.compile(r"[0-9a-f]{40}")
-#: `tan_source` of the board repeat test, for a commit without local changes.
-_SOURCE = re.compile(r"an install from source, not the released file; commit ([0-9a-f]{40})")
 _COMMENT = re.compile(
     rf"https://github\.com/{re.escape(REPO)}/(?:issues|pull)/\d{{1,9}}#issuecomment-\d{{1,15}}", re.ASCII)
 _VERSION = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,20})?"
@@ -245,19 +243,21 @@ def proof(results: Path) -> tuple[str, str, str, str]:
     if code not in (brt.EXIT_PASS, brt.EXIT_FAIL):
         raise Refused("This test is incomplete or was only a part, so it proves nothing for a release. Run "
                       "the full test, and post that.")
-    commit, name = _SOURCE.fullmatch(source), re.match(r"(Linux|Windows) ", system)
+    # A proven failure is refused too, and must not look like a pass that was lost.
+    lost = "This test failed, and its result is not stored. " if code == brt.EXIT_FAIL else ""
+    commit, name = brt.CLEAN_SOURCE.fullmatch(source), re.match(r"(Linux|Windows) ", system)
     if not commit:
-        raise Refused("The test does not name one commit without local changes. Install tan from a clean "
-                      "checkout of the commit to release and run the test of that checkout again.")
+        raise Refused(f"{lost}The test does not name one commit without local changes. Install tan from a "
+                      "clean checkout of the commit to release and run the test of that checkout again.")
     if not name:
-        raise Refused("The test does not say whether it ran on Linux or on Windows. Run it again on one "
-                      "of them.")
+        raise Refused(f"{lost}The test does not say whether it ran on Linux or on Windows. Run it again "
+                      "on one of them.")
     if version != _version_at(commit[1]):
-        raise Refused(f"The tested tan has another version than commit {commit[1]}. Install tan from that "
-                      "commit and run the test again.")
+        raise Refused(f"{lost}The tested tan has another version than commit {commit[1]}. Install tan from "
+                      "that commit and run the test again.")
     if brt.script_differs(commit[1]) is not False:
-        raise Refused(f"The board repeat test in this checkout is not the one of commit {commit[1]}. Check "
-                      "out that commit and run this command again.")
+        raise Refused(f"{lost}The board repeat test in this checkout is not the one of commit {commit[1]}. "
+                      "Check out that commit and run this command again.")
     state = "success" if code == brt.EXIT_PASS else "failure"
     # A failed test can lack a J-Link version, or have two.
     known = f"J-Link {jlink[0]}" if len(jlink) == 1 else "J-Link not known"
