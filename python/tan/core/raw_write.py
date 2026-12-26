@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from tan.core.dhcsr import PRE_WRITE_LINES
 from tan.core.flash_plan import commander_path, validate_commander_path
 from tan.core.flow_d_report import SECTOR_BYTES, hex_addr, sector_span
 
@@ -36,6 +37,18 @@ class RawSpec:
     path: str
     address: int
     size: int = 0
+
+
+def option_as_value(specs: Sequence[str]) -> str | None:
+    """The usage error for a `--raw` that took the next option as its value, or `None`
+    (tan-cli#1685: `--raw --help` read `--help` as FILE@ADDR)."""
+    for spec in specs:
+        if spec.startswith("-"):
+            return (
+                f"--raw needs FILE@ADDR (e.g. he_slot0.bin@0x80010000), but its value is {spec!r}. "
+                "For a file whose name starts with '-', write ./ before it"
+            )
+    return None
 
 
 def parse_raw(spec: str) -> RawSpec:
@@ -92,12 +105,12 @@ def validate_ranges(
 
 
 def raw_script(preamble: str, specs: Sequence[RawSpec]) -> str:
-    """The write session: `preamble` (everything up to and including `connect`), a
-    `loadbin` then `verifybin` per blob, `exit`. NO reset and NO `go`: the write must not
-    boot, halt-resume or reset anything."""
-    lines = [preamble.rstrip("\n")]
+    """The write session: `preamble` (everything up to and including `connect`), the halt and
+    its proof, a `loadbin` then `verifybin` per blob, `exit`. NO reset and NO `go`: tan boots
+    and resets nothing, and `noreset` keeps `loadbin` from doing it (tan-cli#1712)."""
+    lines = [preamble.rstrip("\n"), *PRE_WRITE_LINES]
     for s in specs:
-        lines.append(f"loadbin {commander_path(s.path)} {hex_addr(s.address)}")
+        lines.append(f"loadbin {commander_path(s.path)} {hex_addr(s.address)}, noreset")
     for s in specs:
         lines.append(f"verifybin {commander_path(s.path)} {hex_addr(s.address)}")
     lines.append("exit")

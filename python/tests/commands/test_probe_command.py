@@ -1,21 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1406: `tan probe identify|read` -- READ-ONLY J-Link probes.
 
-No hardware: `_spawn_jlink` is a stub J-Link answering fake banners."""
+No hardware: `jlink_runner.spawn` is a stub J-Link answering fake banners."""
 from __future__ import annotations
 
 import json
 import os
+import sys
 
 import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import flash_cmd, probe_cmd
+from tan.commands import flash_cmd, jlink_process, jlink_runner, probe_cmd
+from tan.commands.jlink_runner import Spawned
+from tan.core import jlink_output
 from tan.core import probe_plan as pp
 from tan.core.jlink_probe import JLinkProbe
 from tan.core import ram_run
 from tan.core.ram_run import preamble
+from tests.core.jlink_pin import ACCEPTED, honour_pin
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -27,14 +31,15 @@ ITCM = (0x20003000, 0x00000101, 0x00000105, 0x00000109)
 AP_ADDR = {"he": "0x00300000", "hp": "0x00200000"}
 
 
-def _banner(ap="he", dpidr="0x4C013477"):
+def _banner(ap="he", dpidr="0x4C013477", script=""):
     out = f"Found SW-DP with ID {dpidr}\nDPv3 detected\n"
     if ap == "multiple":
         out += ("AP[2] (APAddr 0x00200000): AHB-AP (IDR: 0x34770008)\nAP[2]: Core found\n"
                 "AP[3] (APAddr 0x00300000): AHB-AP (IDR: 0x34770008)\nAP[3]: Core found\n")
     elif ap in AP_ADDR:
         out += (f"AP[3] (APAddr {AP_ADDR[ap]}): AHB-AP (IDR: 0x34770008)\nAP[3]: Core found\n")
-    return out + "CPUID register: 0x411FD220\nFound Cortex-M55 r1p0, Little endian.\n"
+    out += "CPUID register: 0x411FD220\nFound Cortex-M55 r1p0, Little endian.\n"
+    return honour_pin(script, out)
 
 
 #: tan-cli#1606: the DP-level identify session as JLinkExe V9.74 printed it, bench-captured
@@ -56,32 +61,26 @@ def _dump(addr, words):
 
 
 class FakeJlink:
-    def __init__(self, monkeypatch, *, dpidr="0x4C013477", ap="he", mem=None, itcm_he=ITCM,
-                 itcm_local=ITCM):
+    def __init__(self, monkeypatch, *, dpidr="0x4C013477", ap="he", mem=None):
         self.scripts: list[str] = []
         self.argvs: list[list[str]] = []
         self.dpidr, self.ap, self.mem = dpidr, ap, mem or {}
-        self.itcm_he, self.itcm_local = itcm_he, itcm_local
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        monkeypatch.setattr(jlink_runner, "spawn", self._spawn)
 
-    def _spawn(self, argv, script, capture, timeout, venv_bin=None, workspace=None,
-               executable=None, **kw):
+    def _spawn(self, argv, script, timeout, exe, **kw):
         self.scripts.append(script)
         self.argvs.append(list(argv))
-        out = _banner(self.ap, self.dpidr)
+        out = _banner(self.ap, self.dpidr, script)
         if "SWDReadDP" in script:  # the DP-level read prints no attach banner
             out = dp_transcript(self.dpidr)
         elif "ShowEmuList" in script:
             out = f"J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link\n"
-        elif "mem32 0x0," in script:
-            out += _dump(0, self.itcm_local) + _dump(0x58000000, self.itcm_he)
         elif "mem32" in script:
             for line in script.splitlines():
                 if line.startswith("mem32"):
                     a, n = (int(x.strip().rstrip(","), 16) for x in line.split()[1:])
                     out += _dump(a, self.mem.get(a, tuple(range(n))))
-        return flash_cmd._Outcome(success=True, stdout=out + "Script processing completed.\n",
-                                  returncode=0)
+        return Spawned(stdout=out + "Script processing completed.\n", returncode=0)
 
     def probe_scripts(self):
         return [s for s in self.scripts if "ShowEmuList" not in s]
@@ -97,6 +96,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tools))
     monkeypatch.delenv("TAN_JLINK", raising=False)
     monkeypatch.setattr(flash_cmd, "enumerate_jlinks", lambda: [PROBE])
+    monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     return tmp_path
 
 
@@ -134,16 +135,20 @@ def test_identify_happy_path_matches_the_manifest(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
     rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env), core="m55_he",
                                attach=True)
-    assert rc == 0 and issues == []
+    assert rc == 0 and codes(issues) == ["probe.itcm-not-checked"]
+    assert issues[0].severity == "info" and issues[0].message == (
+        "The core was identified as the M55-HE by its access port. tan does not read the ITCM: "
+        "such a read can leave the debug port stuck.")
     ident = data["identity"]
     assert ident["dpidr"] == "0x4C013477" and ident["expectedDpidr"] == "0x4C013477"
     assert ident["dpidrMatch"] is True
     assert ident["apAddr"] == "0x00300000" and ident["cpuid"] == "0x411FD220"
-    assert ident["core"] == "he" and ident["itcmVerdict"] == "match"
+    assert ident["core"] == "he" and ident["itcmVerdict"] == "not-checked"
+    assert ident["attached"]["apAddrSource"] == "scanned"  # the manifest names no part
     assert "isolation" in ident and data["writes"] is False
     assert ident["mode"] == "attach" and ident["mayReset"] is True
-    # tan-cli#1606: the DP-level read, then the attach, then the ITCM corroboration
-    assert len(jl.probe_scripts()) == 3
+    # tan-cli#1606: the DP-level read, then the attach, which happens once (tan-cli#1749)
+    assert [("connect" in s.splitlines()) for s in jl.probe_scripts()] == [False, True]
 
 
 # ── identify: the default DP-level read (tan-cli#1606) ──────────────────────
@@ -222,11 +227,11 @@ def test_a_connect_under_reset_fallback_is_reported_not_passed_over(env, monkeyp
     def spawn(argv, script, *a, **kw):
         out = real(argv, script, *a, **kw)
         if "connect" in script.split():
-            out = flash_cmd._Outcome(success=True, returncode=0, stdout=(
+            out = Spawned(returncode=0, stdout=(
                 "Attach to CPU failed. Executing connect under reset.\n" * attempts + out.stdout))
         return out
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn)
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
     rc, data, issues, _ = _run(env, "identify", core="m55_hp", attach=True)
     reset = [i for i in issues if i.code == "probe.connect-under-reset"]
     assert len(reset) == 1 and reset[0].severity == "warning" and "nRESET" in reset[0].message
@@ -239,7 +244,7 @@ def test_attach_is_an_identify_option_only(env, monkeypatch):
     assert rc != 0 and codes(issues) == ["probe.bad-argument"] and jl.scripts == []
 
 
-@pytest.mark.parametrize("attach,sessions", [(False, ["dpidr"]), (True, ["dpidr", "attach", "coreCheck"])])
+@pytest.mark.parametrize("attach,sessions", [(False, ["dpidr"]), (True, ["dpidr", "attach"])])
 def test_the_saved_transcript_records_each_guard_listing(env, monkeypatch, attach, sessions):
     """tan-cli#1606 bench finding: the log held only the probe sessions, not the
     `ShowEmuList` probe-pin verification that ran before each of them."""
@@ -256,11 +261,11 @@ def test_the_saved_transcript_records_each_guard_listing(env, monkeypatch, attac
 
 
 def test_parse_dp_read():
-    assert pp.parse_dp_read(BENCH_DP_TRANSCRIPT) == "0x4C013477"  # the real JLinkExe V9.74 output
-    assert pp.parse_dp_read("Read DP register 0 = 0x4C013477\n") == "0x4C013477"
-    assert pp.parse_dp_read("Found SW-DP with ID 0x4C013477\n") == "0x4C013477"
-    assert pp.parse_dp_read("Read DP register 0 = 0xFFFFFFFF\n") is None
-    assert pp.parse_dp_read("Could not read DP register\n") is None
+    assert jlink_output.parse_dp_read(BENCH_DP_TRANSCRIPT) == "0x4C013477"  # the real JLinkExe V9.74 output
+    assert jlink_output.parse_dp_read("Read DP register 0 = 0x4C013477\n") == "0x4C013477"
+    assert jlink_output.parse_dp_read("Found SW-DP with ID 0x4C013477\n") == "0x4C013477"
+    assert jlink_output.parse_dp_read("Read DP register 0 = 0xFFFFFFFF\n") is None
+    assert jlink_output.parse_dp_read("Could not read DP register\n") is None
 
 
 def test_the_schema_version_is_the_string_every_other_command_uses(env, monkeypatch):
@@ -269,7 +274,7 @@ def test_the_schema_version_is_the_string_every_other_command_uses(env, monkeypa
     assert data["schemaVersion"] == "1" == flash_cmd._data(".")["schemaVersion"]
 
 
-def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
+def test_identify_runs_these_two_scripts_exactly(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
     _run(env, "identify", build_root=_manifest(env), attach=True)
     from tan.core.flash_plan import FlashInputs, flow_d_preflight_script
@@ -278,11 +283,15 @@ def test_identify_runs_the_preflight_script_exactly(env, monkeypatch):
     shared, _expected = flow_d_preflight_script(
         FlashInputs(artefact="x.elf", flash_args=flash_args, core_id="m55_he", sku="S",
                     dry_run=False, force_confirm=False),
-        before_connect=(ram_run.INHIBIT_CONNECT_RETRIES,),
     )
-    # tan-cli#1606: the --attach session (after the DP-level read) is the --ram preflight, verbatim
-    # (tan-cli#1641: a manifest whose SKU tan cannot resolve gets no access-port pin)
-    assert jl.probe_scripts()[1] == shared
+    # The DP-level read is the chip ID check of `tan flash` (tan-cli#1693).
+    first, second = jl.probe_scripts()[:2]
+    assert first == shared
+    # The --attach session after it inhibits the connect retries (tan-cli#1661). No access-port pin:
+    # tan cannot resolve the manifest's SKU (tan-cli#1641).
+    assert second.splitlines() == [
+        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
+        ram_run.INHIBIT_CONNECT_RETRIES, "connect", "exit"]
 
 
 @pytest.mark.parametrize("attach", [False, True])
@@ -317,7 +326,7 @@ def test_identify_without_a_manifest_says_the_match_was_skipped(env, monkeypatch
 
 
 @pytest.mark.parametrize("core", [None, "m55_hp"])
-def test_identify_reads_the_he_window_only_for_an_he_target(env, monkeypatch, core):
+def test_identify_of_the_hp(env, monkeypatch, core):
     jl = FakeJlink(monkeypatch, ap="hp")
     slices = [("m55_hp", "{expect_dpidr: '0x4C013477'}")]
     rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env, slices=slices), core=core,
@@ -333,7 +342,8 @@ def test_identify_reads_the_he_window_only_for_an_he_target(env, monkeypatch, co
     ("unidentified", ["probe.itcm-not-checked"], 0),
 ])
 @pytest.mark.parametrize("claim", ["core", "slice"])
-def test_the_itcm_session_follows_the_actual_attach_not_the_claim(env, monkeypatch, ap, expect_codes, rc, claim):
+def test_the_core_is_the_attached_one_and_not_the_claimed_one(
+        env, monkeypatch, ap, expect_codes, rc, claim):
     jl = FakeJlink(monkeypatch, ap=ap)
     root = _manifest(env)  # one armed HE slice
     got_rc, data, issues, _ = _run(env, "identify", build_root=root,
@@ -343,27 +353,11 @@ def test_the_itcm_session_follows_the_actual_attach_not_the_claim(env, monkeypat
     assert got_rc == rc and codes(issues) == expect_codes
 
 
-def test_the_skipped_itcm_check_is_explained(env, monkeypatch):
-    FakeJlink(monkeypatch, ap="hp")
-    slices = [("m55_he", "{jlink_serial: '1'}"), ("m55_hp", "{jlink_serial: '1'}")]
-    _rc, _d, issues, _ = _run(env, "identify", build_root=_manifest(env, slices=slices), attach=True)
-    note = [i for i in issues if i.code == "probe.itcm-not-checked"][0]
-    assert note.severity == "info" and "--core m55_he" in note.message
-    _rc, _d, issues, _ = _run(env, "identify", core="m55_hp", attach=True)
-    assert "m55_hp" in [i for i in issues if i.code == "probe.itcm-not-checked"][0].message
-
-
 def test_the_window_message_is_core_neutral(env, monkeypatch):
     FakeJlink(monkeypatch)
     _rc, _d, issues, _ = _run(env, "read", "0x50000000", "1", core="m55_hp")
     assert "every core" in issues[0].message and "unhaltable" in issues[0].message
     assert "HE session must not" not in issues[0].message
-
-
-def test_identify_he_target_from_the_manifest_slice_runs_the_core_check(env, monkeypatch):
-    jl = FakeJlink(monkeypatch)
-    _run(env, "identify", build_root=_manifest(env), attach=True)  # no --core: the one slice is HE
-    assert any("mem32 0x0," in sc for sc in jl.probe_scripts())
 
 
 @pytest.mark.parametrize("core,ap", [("m55_he", "hp"), ("m55_hp", "he")])
@@ -513,7 +507,7 @@ def test_every_attaching_probe_session_inhibits_connect_retries(env, monkeypatch
     _run(env, "identify", core="m55_he", build_root=_manifest(env), attach=True)
     _run(env, "read", "0x80010000", "4", core="m55_he", build_root=str(env / "none"))  # AP pin
     attaching = [s for s in jl.scripts if "connect" in s.split()]
-    assert len(attaching) == 3 and "CORESIGHT" in attaching[2]
+    assert len(attaching) == 2 and "CORESIGHT" in attaching[1]
     for script in attaching:
         assert_inhibit_order(script)
     # The DP-level read attaches nothing, so there is no connect to limit.
@@ -533,7 +527,7 @@ def test_no_probe_script_contains_a_mutating_verb(env, monkeypatch):
     _run(env, "read", "0x80010000", "4")
     scripts = jl.scripts[:]
     pre = preamble("123", 4000, "Cortex-M55")
-    scripts += [pp.identity_script(pre), pp.core_script(pre), pp.read_script(pre, 0x80010000, 256),
+    scripts += [pp.identity_script(pre), pp.read_script(pre, 0x80010000, 256),
                 pp.dp_script(pre),
                 pp.dp_script(preamble("123", 4000, "Cortex-M55", ap_addr=0x00300000))]
     assert len(scripts) >= 5
@@ -544,17 +538,17 @@ def test_no_probe_script_contains_a_mutating_verb(env, monkeypatch):
 
 
 def test_real_spawn_path_prefix_name_and_a_failing_session(env, monkeypatch):
-    """Through the REAL `_spawn_jlink`: the first line of every script on disk is exactly
+    """Through the REAL `jlink_runner.spawn`: the first line of every script on disk is exactly
     `exec DisableAutoUpdateFW`, the temp files are `tan-probe-*.jlink`, and a FAILING
     session still only ever sent allowlisted verbs."""
     seen = []
 
-    def fake_spawn(argv, capture, timeout, venv_bin=None, workspace=None, executable=None, **kw):
+    def fake_spawn(argv, exe, timeout, extra_env=None, watch=None, listener=None):
         path = argv[-1]
         seen.append((os.path.basename(path), open(path, encoding="utf-8").read()))
-        return flash_cmd._Outcome(success=False, stderr="Cannot connect to target.", returncode=1)
+        return Spawned(stderr="Cannot connect to target.", returncode=1)
 
-    monkeypatch.setattr(flash_cmd, "_spawn", fake_spawn)
+    monkeypatch.setattr(jlink_process, "run_process", fake_spawn)
     rc, _d, issues, _ = _run(env, "identify", build_root=_manifest(env))
     assert rc == 1 and issues
     assert seen, "nothing was spawned"
@@ -563,6 +557,83 @@ def test_real_spawn_path_prefix_name_and_a_failing_session(env, monkeypatch):
         assert text.splitlines()[0] == "exec DisableAutoUpdateFW"
         assert set(pp.script_verbs(text)) <= ALLOWED
         assert not set(pp.script_verbs(text)) & set(pp.FORBIDDEN_VERBS)
+
+
+#: A program that plays JLinkExe: it lists the probe, dies of SIGSEGV in its first session, and
+#: then answers. `tan reset` uses it too.
+FAKE_PROGRAM = f"""#!{sys.executable}
+import os, signal, sys
+script = open(sys.argv[-1]).read()
+assert sys.argv[1:3] == ["-NoGui", "1"] and script.startswith("exec DisableAutoUpdateFW\\n")
+if "ShowEmuList" in script:
+    print("J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link")
+    sys.exit(0)
+print("Processing script file...\\nJ-Link>exec DisableAutoUpdateFW\\nOK (returned: 0)", flush=True)
+marker = os.path.join(os.path.dirname(sys.argv[0]), "crashed")
+if not os.path.exists(marker):
+    open(marker, "w").close()
+    os.kill(os.getpid(), signal.SIGSEGV)
+print("VTref=1.780V\\nRead DP register 0 = 0x4C013477\\nScript processing completed.")
+"""
+
+
+def test_a_real_program_that_crashes_once(env, monkeypatch):
+    program = env / "tools" / "JLinkExe"
+    program.write_text(FAKE_PROGRAM.replace("sys.argv[0]", repr(str(program))), encoding="utf-8")
+    rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env))
+    assert rc == 0 and data["identity"]["dpidr"] == "0x4C013477", issues
+    assert codes(issues) == ["probe.jlink-retried", "probe.core-not-checked"]
+    link = data["connection"]
+    assert [a["returncode"] for a in link["attempts"]] == [0, -11, 0, 0]
+    assert link["cause"] is None and link["transcriptPath"] == data["transcriptPath"]
+
+
+def test_a_board_without_power_is_named(env, monkeypatch):
+    jl = FakeJlink(monkeypatch)
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        out = real(argv, script, *a, **kw)
+        return out if "ShowEmuList" in script else Spawned(
+            "VTref=0.000V\nRead DP register 0 = 0x00000000\nScript processing completed.\n",
+            returncode=0)
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env))
+    assert rc == 1 and codes(issues) == ["probe.dpidr-unread"]
+    assert issues[0].message == ("The probe works, but the board has no power (target voltage "
+                                 "0.0 V). Switch the board on, check the debug cable and run the "
+                                 "command again.")
+    assert data["connection"]["cause"] == "no-target-power"
+
+
+def test_the_wrong_chip_and_a_missing_jlink_are_named(env, monkeypatch):
+    FakeJlink(monkeypatch, dpidr="0x0BE12477")
+    _rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env))
+    assert codes(issues) == ["probe.dpidr-mismatch"] and data["connection"]["cause"] == "wrong-chip"
+    assert issues[0].message == (
+        "expected SW-DP IDR 0x4C013477 (manifest expect_dpidr) but the probe reported 0x0BE12477: a "
+        "different board is attached. Choose the right board with --probe-usb-path or --probe-serial and "
+        "run the command again.")
+    monkeypatch.setattr(probe_cmd, "find_jlink", lambda *_a: None)
+    _rc, data, issues, _ = _run(env, "identify", build_root=_manifest(env))
+    assert codes(issues) == ["probe.failed"] and "--jlink" in issues[0].message
+    assert data["connection"] == {"cause": "jlink-missing", "attempts": [], "transcriptPath": None}
+
+
+def test_a_jdk_jlink_is_refused_by_name_and_has_the_same_cause(env, tmp_path):
+    """tan-cli#1694 and #1693 together: the message of the one, `data.connection` of the other."""
+    jdk = tmp_path / "jdk"
+    (jdk / "bin").mkdir(parents=True)
+    (jdk / "release").write_text('JAVA_VERSION="21"\n', encoding="utf-8")
+    jlink = jdk / "bin" / "jlink"
+    jlink.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    _rc, data, issues, _ = probe_cmd._run(
+        "identify", None, None, None, _manifest(env), None, "3-4.2", str(jlink), str(env),
+        enumerate_probes=lambda: [PROBE])
+    assert codes(issues) == ["probe.failed"]
+    assert issues[0].message.startswith(f"--jlink names {jlink}, which is the `jlink` linker")
+    assert data["connection"] == {"cause": "jlink-missing", "attempts": [], "transcriptPath": None}
 
 
 def test_the_envelope_records_the_exact_text_sent_and_a_transcript(env, monkeypatch):
@@ -633,19 +704,10 @@ def test_select_slice():
     assert pp.select_slice([], "m55_hp") == ({}, None, None, None)
 
 
-def test_itcm_session_and_claimed_core_rules():
-    assert pp.itcm_check_allowed(True, "he")
-    for verdict in ("hp", "multiple", "unidentified", "conflict-hp"):
-        assert not pp.itcm_check_allowed(True, verdict)
-    assert not pp.itcm_check_allowed(False, "he")
+def test_claimed_core_and_contradiction_and_dpidr_rules():
     assert pp.claimed_core("m55_hp", "m55_he") == "m55_hp"
     assert pp.claimed_core(None, "m55_he") == "m55_he" and pp.claimed_core(None, "weird") is None
-
-
-def test_target_and_contradiction_and_dpidr_rules():
-    assert pp.is_he_target("m55_he", None) and pp.is_he_target(None, "m55_he")
-    assert not pp.is_he_target("m55_hp", "m55_he") and not pp.is_he_target(None, None)
-    assert pp.core_contradiction("m55_he", "conflict-hp") and pp.core_contradiction("m55_hp", "he")
+    assert pp.core_contradiction("m55_he", "hp") and pp.core_contradiction("m55_hp", "he")
     assert pp.core_contradiction("m55_he", "conflict")  # tan-cli#1488
     assert pp.core_contradiction("m55_he", "unidentified") is None
     assert pp.core_contradiction(None, "hp") is None
@@ -706,3 +768,95 @@ def test_build_root_is_the_dir_above_build_as_for_flash(env, monkeypatch):
     assert data["manifestPresent"] is True
     assert data["buildRoot"] == str(env / "build")  # where the manifest was found, as flash
     assert "probe.no-manifest" not in codes(issues)
+
+
+# ── tan-cli#1749: a failed read can leave the debug port stuck ──────────────
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+@pytest.mark.parametrize("ap", ["he", "none"])
+def test_a_failed_read_names_the_possible_reset(env, monkeypatch, rc, ap):
+    jl = FakeJlink(monkeypatch)
+
+    def spawn(argv, script, *args, **kw):
+        out = jl._spawn(argv, script, *args, **kw)
+        if "mem32" in script:
+            head = _banner("he", "0x4C013477", script) if ap == "he" else ""
+            return Spawned(f"{head}Could not read memory.\nScript processing completed.\n",
+                           returncode=rc)
+        return out
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    got, _d, issues, _ = _run(env, "read", "0x02000000", "4", core="m55_he")
+    [error] = [i for i in issues if i.severity == "error"]
+    assert got == 1
+    assert error.message.endswith(
+        "The debug port may now be stuck. The next connection may reset the board, also Linux. If "
+        "it cannot connect, run `tan reset`; it restarts Linux too.") == (ap == "he")
+
+
+@pytest.mark.parametrize("change,core,code", [
+    (("0x411FD220", "0x410FD210"), "conflict", "probe.core-mismatch"),
+    ((ACCEPTED, ""), "unidentified", None)])
+def test_identify_attach_needs_the_whole_banner_of_the_e8(env, monkeypatch, change, core, code):
+    """No manifest, so the name of the core pins the port."""
+    jl = FakeJlink(monkeypatch)
+
+    def spawn(argv, script, *args, **kw):
+        out = jl._spawn(argv, script, *args, **kw)
+        out.stdout = out.stdout.replace(*change)
+        return out
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    rc, data, issues, _ = _run(env, "identify", core="m55_he", attach=True)
+    assert data["identity"]["core"] == core and rc == (1 if code else 0)
+    assert code is None or code in codes(issues)
+    assert "not identified" in [i for i in issues if i.code == "probe.itcm-not-checked"][0].message
+    assert sum("connect" in s.splitlines() for s in jl.scripts) == 1
+
+
+# ── a wrapper that starts J-Link again (tan-cli#1749) ───────────────────────
+
+
+def start_again(monkeypatch, jl, first):
+    """Every session with `connect` has the output of an earlier start in front."""
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        out = real(argv, script, *a, **kw)
+        if "connect" in script.splitlines():
+            out.stdout = f"{first}{SECOND_START}{out.stdout}"
+        return out
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+
+
+SECOND_START = "SEGGER J-Link Commander V9.74 (Compiled Sep  2 2026 12:35:07)\n"
+#: the first start died while it opened the probe
+OPEN_CRASH = SECOND_START + (
+    "J-Link Command File read successfully.\nProcessing script file...\n"
+    "J-Link>exec DisableAutoUpdateFW\nJ-Link>SelectEmuBySN 000999000001\n"
+    "Connecting to J-Link ...O.K.\nFirmware: J-Link V13 compiled Aug 26 2026 13:07:02\n"
+    "Hardware version: V13.00\nS/N: 999000001\n")
+#: it died after it had named the core; and the same without its first line
+AT_TARGET = OPEN_CRASH + "J-Link>si SWD\n" + _banner(
+    script="exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000")
+LOST_LINE = AT_TARGET.partition("\n")[2]
+
+
+def test_identify_after_a_start_that_never_reached_the_target(env, monkeypatch):
+    start_again(monkeypatch, FakeJlink(monkeypatch), OPEN_CRASH)
+    rc, data, issues, _ = _run(env, "identify", core="m55_he", attach=True)
+    assert rc == 0 and data["identity"]["core"] == "he", issues
+    [note] = [i for i in issues if i.code == "probe.jlink-retried"]
+    assert "started J-Link 2 times" in note.message
+    assert "probe.core-mismatch" not in codes(issues)
+
+
+@pytest.mark.parametrize("first", [AT_TARGET, LOST_LINE])
+def test_identify_after_a_start_that_reached_the_target_names_no_core(env, monkeypatch, first):
+    start_again(monkeypatch, FakeJlink(monkeypatch), first)
+    rc, data, issues, _ = _run(env, "identify", core="m55_he", attach=True)
+    assert rc == 0 and data["identity"]["core"] == "unidentified"  # it reports, it does not refuse
+    [note] = [i for i in issues if i.code == "probe.itcm-not-checked"]
+    assert "J-Link was started 2 times" in note.message

@@ -36,6 +36,7 @@ copied instead.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -43,7 +44,9 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 
+from tan.core.dir_removal import remove_dir
 from tan.core.flash_plan import FlashPlanError
+from tan.core.flow_d_messages import scratch_left
 
 #: Top-level directories that are symlinked, not copied: read-only to the sign
 #: step (see the module docstring). Everything else is copied.
@@ -198,19 +201,24 @@ def make_scratch(setools_dir: str, parent: str | None = None) -> str:
             _link_or_copy(shared_key, os.path.join(root, _KEY_DIR))
         for sub in ("config", "images", "logs"):
             os.makedirs(os.path.join(root, "build", sub))
-    except BaseException:
-        shutil.rmtree(root, ignore_errors=True)
+    except BaseException as err:
+        if not cleanup_scratch(root) and isinstance(err, OSError):
+            raise OSError(f"{err}. {scratch_left(root)}") from err
         raise
     return root
 
 
 def cleanup_scratch(path: str | None) -> bool:
     """Remove a scratch overlay made by [`make_scratch`] -- ONLY the overlay:
-    symlinks are unlinked, never followed. `True` when nothing is left."""
+    symlinks are unlinked, never followed. `True` when nothing is left. The keys go first,
+    because they can be a real, read-only copy on Windows."""
     if not path:
         return True
-    shutil.rmtree(path, ignore_errors=True)
-    return not os.path.exists(path)
+    for folder in (os.path.join(path, _KEY_DIR), path):
+        with contextlib.suppress(OSError, ValueError):
+            remove_dir(folder)
+    shutil.rmtree(path, ignore_errors=True)  # goes on behind a file that cannot be deleted
+    return not os.path.lexists(path)
 
 
 # ── the ATOC report ─────────────────────────────────────────────────────────

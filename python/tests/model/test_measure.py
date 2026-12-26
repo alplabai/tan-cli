@@ -2,11 +2,44 @@
 """`tan.model.measure` host tier (tan-cli#1287). Ported from alp-sdk
 `tests/scripts/test_alp_model_measure.py` (host-tier parts only)."""
 import pytest
-from tan.model.measure import RunResult, compare
+from tan.model.measure import EnergyMeasurement, RunResult, compare
 
 
-def result(latency):
-    return RunResult("cpu-host", latency, 0, None, None, 5)
+def result(latency, energy=None):
+    return RunResult("cpu-host", latency, 0, None, None, 5, energy)
+
+
+def energy(value, rail="+5V"):
+    return EnergyMeasurement(value, [rail], 10, 1000.0, 4)
+
+
+# tan-cli#1676: measured energy of B minus A. The CLI cases are in
+# tests/commands/test_model_ab_energy.py.
+@pytest.mark.parametrize("a, b, delta", [(0.3, 0.1, -0.2), (0.1, 0.3, 0.2), (0.1, 0.1, 0.0)])
+def test_compare_energy_delta_is_b_minus_a(a, b, delta):
+    assert compare(result(1.0, energy(a)), result(1.0, energy(b))).energy_delta_mj_per_inference == delta
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf")])
+def test_compare_energy_needs_a_value_above_zero(value):
+    c = compare(result(1.0, energy(1.0)), result(1.0, energy(value)))
+    assert c.energy_delta_mj_per_inference is None and c.energy_delta_resolved is None
+    assert c.energy_delta_reason == "B has an energy value that is not above zero"
+
+
+@pytest.mark.parametrize("b, resolved", [(2.49, False), (2.51, True)])
+def test_compare_energy_limit_uses_the_pairs_of_each_side(b, resolved):
+    # The limit is 3 * sqrt(0.6^2 / 4 + 1.2^2 / 9) = 1.5 mJ, and A is 1 mJ.
+    ea = EnergyMeasurement(1.0, ["+5V"], 100, 1000.0, 50, spread_mj=0.6, pairs=4)
+    eb = EnergyMeasurement(b, ["+5V"], 900, 1000.0, 70, spread_mj=1.2, pairs=9)
+    assert compare(result(1.0, ea), result(1.0, eb)).energy_delta_resolved is resolved
+
+
+def test_compare_energy_survives_a_huge_spread():
+    # A damaged capture can hold any number; squaring this one would overflow.
+    a, b = (EnergyMeasurement(v, ["+5V"], 10, 1000.0, 4, spread_mj=1e200, pairs=3) for v in (1.0, 2.0))
+    c = compare(result(1.0, a), result(1.0, b))
+    assert c.energy_delta_mj_per_inference == 1.0 and c.energy_delta_resolved is False
 
 
 def test_compare_faster_tie_and_ratio():

@@ -994,17 +994,19 @@ def fallback_facts(min_python: tuple[int, int]) -> BootstrapFacts:
             command=None,
         ),
         manual_install_windows=(
-            "The Zephyr SDK (`west sdk install`) is a separate, manual, one-time "
-            "install on native Windows -- not auto-installed by bootstrap.ps1. It is "
-            "the one every Zephyr-on-M customer needs: it provides the "
-            "`arm-zephyr-eabi` cross toolchain the real-silicon build (`west build` / "
-            "`west flash`) actually uses. Run it from your west workspace's top-level "
-            "directory -- the alp-sdk checkout's parent directory -- after this script "
-            "completes.",
-            "7-Zip must already be on PATH before running `west sdk install` on native "
-            "Windows: west delegates .7z extraction to patoolib, which shells out to "
-            "an external 7z/7za/7zr/7zz/7zzs/unar binary and has no pure-Python "
-            "fallback.",
+            "The Zephyr SDK provides the `arm-zephyr-eabi` cross toolchain every "
+            "real-silicon build uses. `tan bootstrap` installs it; skip this step if "
+            "you ran that and it did not report skipping the toolchain. bootstrap.ps1 "
+            "does not install it. After bootstrap.ps1, go to your west workspace's "
+            "top-level directory (the alp-sdk checkout's parent directory), activate "
+            "the workspace venv with `.venv\\Scripts\\Activate.ps1` because `west` "
+            "lives there, and run `west sdk install --gnu-toolchains arm-zephyr-eabi "
+            "--no-hosttools --install-dir \"$PWD/zephyr-sdk\"`; see "
+            "docs/getting-started.md section 1.",
+            "7-Zip must already be on PATH before either install on native Windows. "
+            "`west sdk install` delegates .7z extraction to patoolib, which shells out "
+            "to an external 7z/7za/7zr/7zz/7zzs/unar binary and has no pure-Python "
+            "fallback; `tan bootstrap` needs one of the same binaries except unar.",
             "The Zephyr SDK's native-Windows hosttools bundle ships neither `dtc` nor "
             "`gperf` (verified: `hosttools_windows-x86_64.7z`, sdk-ng v1.0.1, "
             "sha256-checked against upstream's own sha256.sum -- 1486 entries via "
@@ -1036,18 +1038,18 @@ def fallback_facts(min_python: tuple[int, int]) -> BootstrapFacts:
         # The refresh removed the conflict at its source; nothing here is
         # exempt from the field-for-field check any more.
         manual_install_posix=(
-            "The Zephyr SDK (`west sdk install`) is a separate, manual, one-time install on "
-            "Linux/macOS -- not auto-installed by bootstrap.sh. It is the one every Zephyr-on-M "
-            "customer on Linux or Apple Silicon macOS needs (Intel Mac excepted -- see below): it "
-            "provides the `arm-zephyr-eabi` cross toolchain the real-silicon build (`west build` / "
-            "`west flash`) actually uses. Run it from your west workspace's "
-            "top-level directory -- the alp-sdk checkout's parent directory -- after this script "
-            "completes, e.g. `west sdk install --gnu-toolchains arm-zephyr-eabi --no-hosttools "
-            "--install-dir \"$PWD/zephyr-sdk\"`; see docs/getting-started.md for the full one-liner "
-            "and select the checkout with `tan build --sdk-root <path>` or `.alp/sdk-path`. On an "
-            "Intel Mac this command has no target to install: the pinned SDK ships `macos-aarch64` "
-            "only (no `macos-x86_64`), so real-silicon Zephyr builds need a Linux host instead -- "
-            "`native_sim` and this bootstrap step are unaffected.",
+            "The Zephyr SDK provides the `arm-zephyr-eabi` cross toolchain every real-silicon "
+            "build uses. `tan bootstrap` installs it; skip this step if you ran that and it did "
+            "not report skipping the toolchain. bootstrap.sh does not install it. After "
+            "bootstrap.sh, go to your west workspace's top-level directory (the alp-sdk "
+            "checkout's parent directory), activate the workspace venv with `source "
+            ".venv/bin/activate` because `west` lives there, and run `west sdk install "
+            "--gnu-toolchains arm-zephyr-eabi --no-hosttools --install-dir \"$PWD/zephyr-sdk\"`; "
+            "see docs/getting-started.md section 1. Select the checkout with `tan build "
+            "--sdk-root <path>` or `.alp/sdk-path`. On an Intel Mac there is no Zephyr SDK to "
+            "install: the pinned SDK ships `macos-aarch64` only (no `macos-x86_64`), so "
+            "real-silicon Zephyr builds need a Linux host instead -- `native_sim` and this "
+            "bootstrap step are unaffected.",
             "The Arm GNU Toolchain (`arm-none-eabi-gcc`) is a SEPARATE manual install, needed by "
             "three opt-in paths -- rebuilding the GD32 bridge firmware (custom-carrier bring-up or"
             " bridge recovery), building the CC3501E bridge firmware's silicon-free stub target "
@@ -2328,7 +2330,24 @@ def print_env_block(
     return lines
 
 
-def optional_libs_block(facts: BootstrapFacts, host: str) -> list[str]:
+def _manual_install_section(notes: tuple[str, ...], toolchain_installed: bool) -> list[str]:
+    """The manual-install notes under their heading, or nothing.
+
+    A note that names `west sdk install` is about installing the cross
+    toolchain by hand, so it is left out once tan has installed it
+    (tan-cli#1690). The manifest writes these notes for `bootstrap.sh` /
+    `bootstrap.ps1`, which never install a toolchain.
+    """
+    if toolchain_installed:
+        notes = tuple(note for note in notes if "west sdk install" not in note)
+    if not notes:
+        return []
+    return ["", "bootstrap: NOT auto-installed (manual, one-time):", *(f"  {n}" for n in notes)]
+
+
+def optional_libs_block(
+    facts: BootstrapFacts, host: str, *, toolchain_installed: bool = False
+) -> list[str]:
     """The trailing manual-install hint.
 
     POSIX prints the manifest's per-OS optional-native-libs note (plus its
@@ -2348,9 +2367,7 @@ def optional_libs_block(facts: BootstrapFacts, host: str) -> list[str]:
     because `bootstrap.sh` genuinely echoes one.
     """
     if host == WINDOWS:
-        lines = ["", "bootstrap: NOT auto-installed (manual, one-time):"]
-        lines.extend(f"  {line}" for line in facts.manual_install_windows)
-        return lines
+        return _manual_install_section(facts.manual_install_windows, toolchain_installed)
 
     lines = ["", "bootstrap: Optional native libraries unlock the Yocto-side backends:"]
     hint = facts.native_lib_hint(host)
@@ -2370,9 +2387,7 @@ def optional_libs_block(facts: BootstrapFacts, host: str) -> list[str]:
             lines.append("")
             lines.append(f"  {hint.command}")
     # tan-cli#495 defect 6: `manualInstallHints.posix.note`, which the port
-    # dropped at parse, at render AND in the fallback -- so Linux/macOS
-    # customers were never told that `west sdk install` is a separate manual
-    # step, the one every Zephyr-on-M customer needs. Lands AFTER the
+    # dropped at parse, at render AND in the fallback. Lands AFTER the
     # optional-native-libs section because the oracle prints it after
     # (`blocks.rs:229-245`, `bootstrap.sh:594` vs `:638`), under the same
     # heading the Windows arm uses.
@@ -2381,10 +2396,8 @@ def optional_libs_block(facts: BootstrapFacts, host: str) -> list[str]:
     # MacOs)` and the shell `case` behind it -- never `OTHER`, which must not
     # start rendering a POSIX-specific fact by accident. The Windows arm
     # returned early above, so this is unreachable there regardless.
-    if host in (LINUX, MACOS) and facts.manual_install_posix:
-        lines.append("")
-        lines.append("bootstrap: NOT auto-installed (manual, one-time):")
-        lines.extend(f"  {line}" for line in facts.manual_install_posix)
+    if host in (LINUX, MACOS):
+        lines.extend(_manual_install_section(facts.manual_install_posix, toolchain_installed))
     return lines
 
 
@@ -2444,9 +2457,10 @@ def next_steps_block(
                 "  #  automatically (ADR 0021 Lane 1 P1); `tan doctor` above confirms "
                 "whether it",
                 "  #  landed, and names the exact install command if it did not):",
-                "  west build -b alp_e1m_aen801_m55_he/ae822fa0e5597ls0/rtss_he `",
-                f"      examples\\peripheral-io\\uart-echo -- "
-                f"-DEXTRA_ZEPHYR_MODULES={repo_root}",
+                # `tan build`, not `west build`: Zephyr does not search tan's
+                # toolchain store, so a raw build cannot find it (tan-cli#1690).
+                f'  tan build --sdk-root "{repo_root}" `',
+                f'      --project "{repo_root}\\examples\\peripheral-io\\uart-echo"',
                 "",
                 "References:",
                 "  - docs\\cross-platform-setup.md  -- the full per-OS setup guide",
@@ -2495,7 +2509,21 @@ def _blocking_clause(blocking: list[str]) -> str:
     return "; ".join(clauses)
 
 
-def completion_verdict(blocking: list[str], allow_partial: bool) -> tuple[list[str], bool]:
+_REMEDY = (
+    "  The messages above name the remedy for each. Fix them and re-run `tan bootstrap`, or "
+    "pass --allow-partial to accept this workspace as-is (the west workspace and venv are "
+    "already on disk, and a build that needs none of the missing packages will still work)."
+)
+#: A dry run made no workspace, so there is none on disk to accept (tan-cli#1716).
+_DRY_RUN_REMEDY = (
+    "  The messages above name the remedy for each. Fix them before you run `tan bootstrap`, or "
+    "pass --allow-partial to accept a workspace without them. This dry run installed nothing."
+)
+
+
+def completion_verdict(
+    blocking: list[str], allow_partial: bool, *, dry_run: bool = False
+) -> tuple[list[str], bool]:
     """The closing text line(s), and whether the run counts as a SUCCESS,
     given which install phases left the workspace unable to do what it was
     bootstrapped for (tan-cli#220 / tan-cli#285).
@@ -2534,17 +2562,8 @@ def completion_verdict(blocking: list[str], allow_partial: bool) -> tuple[list[s
             ],
             True,
         )
-    return (
-        [
-            f"bootstrap: INCOMPLETE -- {named}, so this workspace "
-            f"cannot build yet.",
-            "  The messages above name the remedy for each. Fix them and re-run `tan "
-            "bootstrap`, or pass --allow-partial to accept this workspace as-is (the "
-            "west workspace and venv are already on disk, and a build that needs none "
-            "of the missing packages will still work).",
-        ],
-        False,
-    )
+    headline = f"bootstrap: INCOMPLETE -- {named}, so this workspace cannot build yet."
+    return [headline, _DRY_RUN_REMEDY if dry_run else _REMEDY], False
 
 
 def capture_tail(stdout: bytes | str, stderr: bytes | str, lines: int = 4) -> str:

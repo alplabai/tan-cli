@@ -41,7 +41,7 @@ tan bootstrap --sdk-root ./alp-sdk   # one-time: west, Zephyr, toolchain
 tan init --name my-app               # scaffold a project
 cd my-app
 tan build                            # build every core
-tan run --flash --confirm            # flash the board (--confirm arms the write)
+tan run --flash                      # flash the board (some flash methods also need --confirm)
 tan monitor                          # open the serial console
 ```
 
@@ -56,15 +56,15 @@ in [docs/quickstart.md](docs/quickstart.md).
 | `tan init` | Scaffold a project from a template or an SDK example |
 | `tan validate` | Check `board.yaml` |
 | `tan build` | Build every core of the project |
-| `tan run --flash --confirm` | Build, then flash (or run a `native_sim` build) |
-| `tan flash --confirm` | Flash an existing build |
+| `tan run --flash` | Build, then flash (or run a `native_sim` build) |
+| `tan flash` | Flash an existing build; `--dry-run` only shows what it would write |
 | `tan monitor` | Serial console to the board |
 | `tan size` | Firmware size against the module memory budget |
 | `tan image` | Assemble a flashable image bundle |
 | `tan clean` | Remove build output |
 | `tan doctor` | Diagnose whether this host can build and flash |
 | `tan bootstrap` | Set up west, Zephyr, Python deps and the toolchain |
-| `tan probe`, `tan reset` | J-Link probe (read-only identify/read; `regs` halts, reads and resumes); one nRESET pulse |
+| `tan probe`, `tan reset` | J-Link probe (read-only identify/read/dump/boot-list; `regs` halts, reads and resumes); one nRESET pulse |
 | `tan model` | Build and screen AI models for the NPU |
 
 `tan --help` lists everything, and `tan <command> --help` documents the flags.
@@ -93,6 +93,7 @@ firmware. See [docs/commands.md](docs/commands.md#alp-platform-releases).
 - [How tan fits with alp-sdk](docs/architecture.md)
 - [Development and contributing](docs/development.md)
 - [Release assets and verification](docs/release-contract.md)
+- [The board repeat test](docs/board-repeat-test.md)
 - [SETOOLS setup](docs/setools.md), [roadmap](docs/ROADMAP.md), [changelog](CHANGELOG.md)
 
 Licensed under [Apache-2.0](LICENSE).

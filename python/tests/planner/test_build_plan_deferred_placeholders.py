@@ -38,7 +38,7 @@ pytestmark = pytest.mark.skipif(
 #: Mirrors `tan.planner.buildplan.PLAN_PATH_TOKENS`; spelled out here because
 #: a parametrize list is built at collection time, before `_bound_sdk` binds
 #: the root that importing `tan.planner` needs.  Pinned equal below.
-_PLAN_PATH_TOKENS = ("PROJECT_ROOT", "PYTHON", "SDK_ROOT", "TOOLCHAIN_ROOT")
+_PLAN_PATH_TOKENS = ("BUILD_ROOT", "PROJECT_ROOT", "PYTHON", "SDK_ROOT", "TOOLCHAIN_ROOT")
 
 AEN_OTA = """
 som:

@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 
 from tan.commands import monitor_cmd, monitor_session
 from tan.commands.monitor_cmd import monitor
+from tan.core.serial_ports import CHECK_PORT, SerialPort
 
 app = typer.Typer(add_completion=False)
 app.command("monitor")(monitor)
@@ -134,6 +135,7 @@ def test_io_error_during_loop_is_reported_and_closes(monkeypatch):
     r = run(["--non-interactive"])
     assert r.exit_code == 1
     assert envelope(r)["issues"][0]["code"] == "monitor.break-io-failed"
+    assert envelope(r)["issues"][0]["message"].endswith(CHECK_PORT)
     assert made[0].closed
 
 
@@ -142,6 +144,7 @@ def test_open_failure_is_reported(monkeypatch):
     r = run(["--non-interactive"], url="rfc2217://refused:1")
     assert r.exit_code == 1
     assert envelope(r)["issues"][0]["code"] == "monitor.break-open-failed"
+    assert envelope(r)["issues"][0]["message"].endswith(CHECK_PORT)
 
 
 def test_interactive_without_a_tty_is_refused_before_opening(monkeypatch):
@@ -269,7 +272,7 @@ def test_subprocess_path_passes_the_same_filter(monkeypatch, args, want):
     # The existing (non --break-uboot) path hands miniterm the same filter.
     mod = types.ModuleType("serial")
     monkeypatch.setitem(sys.modules, "serial", mod)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
     argv = []
     monkeypatch.setattr(
         monitor_cmd.subprocess,
@@ -309,7 +312,7 @@ def test_plain_spawn_runs_from_an_empty_cwd_and_ignores_a_planted_serial_package
     (planted / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(["", ".", "rel/dir"]))
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
     real_run = subprocess.run
     seen = {}
 

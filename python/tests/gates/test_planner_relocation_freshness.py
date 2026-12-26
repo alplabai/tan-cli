@@ -515,32 +515,13 @@ from tests.conftest import sdk_root
 #: `v0.16.0`). Corrected below to say what the commit actually is; the pin
 #: value itself is unchanged.
 #:
-#: SECOND, INDEPENDENT REASON THIS PIN MUST MOVE AGAIN (tan-cli#791). None of
-#: the three bumps above carry ADR-0028's artefacts -- they moved this pin for
-#: reasons unrelated to the model-engine relocation, so `eb96112b` still
-#: predates every artefact ADR-0028 publishes on the alp-sdk side, all of
-#: which arrive together in alplabai/alp-sdk#1470
-#: (`feat/model-edge-ai-foundation` -> `dev`, still OPEN):
+#: The second reason to move this pin (tan-cli#791) is met: alp-sdk#1470
+#: merged on 2026-09-25, and the pin now carries `npu_toolchain.vela` and the
+#: `metadata/npu_ops/**` tables. Two parts of ADR-0028 did not land with it:
+#: `scripts/alp_model/` is still in alp-sdk, so two tests in
+#: `tests/model/test_package.py` still skip, and `person_detect_int8.tflite`
+#: was never added (tan-cli#1682).
 #:
-#:   - `fff41087` -- `npu_toolchain.vela` on all six Alif Ensemble parts and
-#:     on i.MX 93, the per-part `--memory-mode` `tan.model.targets` resolves.
-#:   - `93f2e8f8`/`ab6968e2` -- `metadata/npu_ops/**`, the committed
-#:     op-support tables `tan.model.analyze` resolves by SKU.
-#:   - `ab6968e2` -- deletes `scripts/alp_model/` and regenerates alp-sdk's
-#:     three committed C fixtures through the relocated generator, moving
-#:     their banner to `python -m tan.model._gen_fixture`.
-#:   - `4fd5fab5` -- `tests/fixtures/models/person_detect_int8.tflite`, the
-#:     public real-model fixture the Vela proof compiles.
-#:
-#: Until this pin (and the other three sites named above) moves onto an
-#: alp-sdk commit carrying `npu_toolchain.vela`, twelve tests under
-#: `python/tests/model/` SKIP rather than fail, each naming the one artefact
-#: it is missing -- see `tests/conftest.py`'s capability predicates. Moving
-#: the pin is what makes them run again, and it must happen in the SAME merge
-#: window as alp-sdk#1470: an alp-sdk that has merged #1470 while tan still
-#: pins `eb96112b` leaves the whole relocated model-engine surface unmeasured
-#: in CI. Do NOT move it before then -- #1470 is unmerged, so there is no
-#: post-merge SHA to move it to.
 #: `eb96112b` -> `722320a1` (tan-cli#996, auditing `auto/planner-resync`'s
 #: machine-proposed re-sync; the placeholder that used to sit here made no
 #: claim about behaviour and is replaced below). ONE file in `PINNED_HASHES`
@@ -1524,7 +1505,35 @@ from tests.conftest import sdk_root
 #: tan-cli#1688 moved both pins `023002f0b` -> `f35b289ba` (alp-sdk
 #: `v0.19.0-rc2`): no `scripts/alp_orchestrate/` file and no tracked hand-port
 #: source changed in range, so no hash moved.
-PINNED_SDK_COMMIT = "f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0"  # alp-sdk v0.19.0-rc2 -- tan-cli#1688 pin move
+#:
+#: tan-cli#1665 moved both pins `f35b289ba` -> `a73f2cd12` (alp-sdk `dev`).
+#: Three files changed. `headers.py` merged clean; `buildplan.py` and
+#: `orchestrator.py` were ported by hand:
+#: - alp-sdk#3277 (`25b319da2`): generated files are named `${BUILD_ROOT}/...`,
+#:   `boardYaml` is `${PROJECT_ROOT}/<file name>`, a build root inside the
+#:   project is written relative to it, and a relative one outside both the
+#:   project and the SDK is refused like an absolute one.
+#: - alp-sdk#3278 (`a73f2cd12`): `emit_dts_reservations` uses one address and
+#:   size cell when the SoC sets `linux_phys_addr_bits: 32`.
+#: KEPT TAN DIFFERENCE: the `diagnostics.link: itcm` files (tan-cli#1350, not
+#: upstream) go through `_tokenize_generated` too, so no plan mixes both forms.
+#: Pinned by `tests/planner/test_resync_alp_sdk_a73f2cd1.py`.
+#:
+#: tan-cli#1631 moved both pins `a73f2cd12` -> `10bf23b10` (alp-sdk `dev`): no
+#: `scripts/alp_orchestrate/` file changed in range, so no hash here moved. The
+#: one hand-port source that did is audited at `HAND_PORT_PINNED_SDK_COMMIT`.
+#:
+#: tan-cli#1754 moved both pins `10bf23b10` -> alp-sdk `v0.19.0-rc3`: no
+#: `scripts/alp_orchestrate/` file and no tracked hand-port source changed in
+#: range, so no hash moved.
+#:
+#: KNOWN DELIBERATE DIVERGENCE (tan-cli#1675): tan's `secure.py`
+#: (`psa_key_slot_count`) refuses `security.psa.persistent_slots` outside
+#: 1..65535. Upstream leaves the range to `board.schema.json`, whose released
+#: versions up to `v0.19.0-rc1` accept 0. Keep the check on a re-sync until no
+#: supported alp-sdk accepts 0. Pinned by
+#: `tests/planner/test_psa_persistent_slots_range_1675.py`.
+PINNED_SDK_COMMIT = "2885248c6b428949192f33e723af839f0970d14d"  # alp-sdk v0.19.0-rc3 -- tan-cli#1754
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1567,13 +1576,13 @@ PINNED_HASHES: dict[str, str] = {
     "__init__.py": "2358060aab2c5588fd6b651c7829a0e15fb200dcd1a03f337a7639165f9948eb",
     "aperture.py": "2484931ad03a8f2e72d4f70d860a5b543bde66f1e0bcf10b6db98ecfd999a7fb",
     "build_choices.py": "ef4181ff456df401f64fa8a1468b0b7fc43d9591a3088c9723b1176df92e0c1b",
-    "buildplan.py": "3e09616ed6d48894c5ebc7d7b6fcf79ac56785a1cdd7349dc712922df0f9f74a",
+    "buildplan.py": "62bd15b951cc34cf561f9cd0cf06096883a9e1b95007beecea5ede9b0128968e",
     "camera_owner.py": "61995f755650ccb1855ef2ea764c1df86925b5337be6eb747da9e248d591801d",
     "cameras.py": "91e040f2e34da2bcfa9ff6a8db2147e5a44e83130d083a1bd84f3858fc42517f",
     "carveout.py": "92f48ed55a469120c4a434efd62d25b6307e02438e5d35d6b7950a45234d6371",
     "cli.py": "f4a480fcc7c74052e76e94a873982283683bbf378756158e4c251b6fba656f04",
     "compiler.py": "2866396e9a30a60c6fdd163800dbda1f3611194ae05451fc9fba2f15292d6508",
-    "headers.py": "243de94b61177571831aadb1fbdeed8888568a89d18ec6d96ae94d12b2a1cb97",
+    "headers.py": "54ac6eeb52f06693220fccd28598fb044e4eba47a57c83e7791c5951faa39115",
     "kconfig.py": "acdbdde64f050cad1382d5a1a9a4d4f583dc2e88130fb04a077f4d69f9dfa81f",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
@@ -1583,7 +1592,7 @@ PINNED_HASHES: dict[str, str] = {
     "memory.py": "6f47dfbe3dd3873afbba3b6736c1c43c3273fc2ff7fb0700a93fa2ff713c26f8",
     "memregion.py": "45d10e7ac94b0febbcf66df70324eb7b9a6fcc0dd09617d3de5aefc65b7c4879",
     "models.py": "955b55b3e692407e49db0f3f779b62684c39acc83a5ab0b3504d978c38f6ad25",
-    "orchestrator.py": "0bc9a2f0efd4b84b78a745e78fbaec0a005f76aedc9f700de58e604c32a9bbdf",
+    "orchestrator.py": "8ae8910dbb5a11894834df00dffb8a31a86a5394b33a4f50a5663f0bc55429b3",
     "ownership.py": "8e451fe9e0dc20eceda10da11f9c405b1b1e15bbab58fad5180b9183670f63e9",
     "partition.py": "aa2dcadafd299be74493ec835877e1925faf51f8b0614557118999849517ed53",
     "paths.py": "a2d8b74570f88ad223d797d6428a58fc3851dad6bb9a1ae2c2aa109db789bc93",
@@ -2647,7 +2656,18 @@ PINNED_HASHES: dict[str, str] = {
 #: (`scripts/strict_loaders.py` unchanged in range).
 #: AUDIT `023002f0b` -> `f35b289ba` (alp-sdk `v0.19.0-rc2`, tan-cli#1688): no
 #: hand-port source moved; `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
-HAND_PORT_PINNED_SDK_COMMIT = "f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0"  # alp-sdk v0.19.0-rc2 -- tan-cli#1688 pin move
+#: AUDIT `f35b289ba` -> `a73f2cd12` (alp-sdk `dev`, tan-cli#1665): no hand-port
+#: source moved; `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+#: AUDIT `a73f2cd12` -> `10bf23b10` (alp-sdk `dev`, tan-cli#1631): one hand-port
+#: source moved. `scripts/gen_zephyr_board.py` -> `tan/planner/zephyr_board.py`
+#: (alp-sdk#3274): `_AEN_I2C_CLOCK_DEFAULT` puts `configdefault
+#: I2C_DW_CLOCK_SPEED` / `default 100` ahead of the LOG_MODE block in every AEN
+#: `Kconfig.defconfig`. Pinned by
+#: `tests/planner/test_resync_alp_sdk_10bf23b1.py`.
+#: `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+#: AUDIT `10bf23b10` -> alp-sdk `v0.19.0-rc3` (tan-cli#1754): no hand-port source
+#: moved; `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+HAND_PORT_PINNED_SDK_COMMIT = "2885248c6b428949192f33e723af839f0970d14d"  # alp-sdk v0.19.0-rc3 -- tan-cli#1754
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
@@ -2715,7 +2735,7 @@ HAND_PORT_PINNED_SDK_COMMIT = "f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0"  # alp-
 #: is in `HAND_PORT_SOURCES` below; `test_hand_port_tan_side.py`'s
 #: `HAND_PORT_TAN_SIDE` is where their tan files are named.
 HAND_PORT_HASHES: dict[str, str] = {
-    "scripts/gen_zephyr_board.py": "094823d38e02331644d0902ba6a8295f18e9e4c262e4b9df53c954decdc3377e",
+    "scripts/gen_zephyr_board.py": "0d46e9524f6a6b9a78f812e27d74049cba1ebbca73826bb71d2e98a64a6df23d",
     "scripts/sentinels.py": "54c0b5c4211a638f1a6141340e76b2bc7e32935b8c61ba5e8948e2da1ab81d9c",
     "scripts/whole_device_alias.py": "a38abb18da876dfcb95edf7332a2a057bcf16da524f2fa9b7b367a00222756f5",
     "scripts/alp_project_loader.py": "9e879cbc0b6333af2f1b7febae957dfb1db2b55d3751dd4498f2397651a4fa09",

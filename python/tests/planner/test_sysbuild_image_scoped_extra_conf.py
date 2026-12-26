@@ -93,14 +93,14 @@ def test_sysbuild_slice_carries_the_image_scoped_extra_conf_file(
     assert args[-4:-1] == [
         "--",
         "-DPython3_EXECUTABLE=${PYTHON}",
-        "-DSB_CONF_FILE=${PROJECT_ROOT}/build/alp_sysbuild.conf",
+        "-DSB_CONF_FILE=${BUILD_ROOT}/alp_sysbuild.conf",
     ]
     assert "\\" not in args[-2]
     # Never the bare form -- it would land on the sysbuild image.
     assert not any(a.startswith("-DEXTRA_CONF_FILE=") for a in args)
     # `app: ./m33` -> sysbuild's application image is named `m33`.
     assert args[-1] == (
-        f"-Dm33_EXTRA_CONF_FILE=${{PROJECT_ROOT}}/{z['buildDir']}/alp.conf")
+        f"-Dm33_EXTRA_CONF_FILE=${{BUILD_ROOT}}/{z['coreId']}-zephyr/alp.conf")
 
 
 def test_non_sysbuild_slice_keeps_the_bare_extra_conf_file(
@@ -115,18 +115,17 @@ def test_non_sysbuild_slice_keeps_the_bare_extra_conf_file(
     assert not any(a.startswith("-DSB_CONF_FILE=") for a in args)
     assert args[-3] == "--"
     assert args[-2] == "-DPython3_EXECUTABLE=${PYTHON}"
-    assert args[-1].startswith("-DEXTRA_CONF_FILE=")
-    assert args[-1].endswith(f"/{z['buildDir']}/alp.conf")
+    assert args[-1] == (
+        f"-DEXTRA_CONF_FILE=${{BUILD_ROOT}}/{z['coreId']}-zephyr/alp.conf")
     assert not any("_EXTRA_CONF_FILE=" in a for a in args)
 
 
 def test_build_root_token_rescopes_the_image_conf_under_another_build_root(
     tmp_path: Path,
 ) -> None:
-    """alp-sdk#3223 / tan-cli#1665: the real plan with its `${PROJECT_ROOT}/build`
-    paths written as `${BUILD_ROOT}` (the shape alp-sdk will emit), built with
-    `--build-root` elsewhere: `SB_CONF_FILE` and the image-scoped alp.conf land
-    under that root, the image prefix still names the app dir, and the
+    """alp-sdk#3223 / tan-cli#1665: the real plan built with `--build-root`
+    elsewhere: `SB_CONF_FILE` and the image-scoped alp.conf land under that
+    root, the image prefix still names the app dir, and the
     board.yaml-relative signing key stays in the project."""
     from tan.commands.build.token_substitution import apply_plan_token_substitution
     from tan.core.build_plan import parse_build_plan
@@ -139,12 +138,9 @@ def test_build_root_token_rescopes_the_image_conf_under_another_build_root(
     board = proj / "board.yaml"
     board.write_text(textwrap.dedent(_V2N_BOOT_MCUBOOT).lstrip("\n"), encoding="utf-8")
     text = emit_build_plan(load_board_yaml(board), board_yaml=board, build_root=Path("build"))
-    tokened = text.replace("${PROJECT_ROOT}/build/", "${BUILD_ROOT}/")
-    assert "${BUILD_ROOT}/alp_sysbuild.conf" in tokened
-
     out = tmp_path / "out"
     plan, _ = apply_plan_token_substitution(
-        parse_build_plan(tokened),
+        parse_build_plan(text),
         board_yaml_path=str(board),
         sdk_root=str(SDK),
         python="python3",

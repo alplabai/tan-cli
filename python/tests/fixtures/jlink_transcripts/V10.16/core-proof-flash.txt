@@ -1,0 +1,108 @@
+SEGGER J-Link Commander V10.16 (Compiled Dec 22 2026 14:34:55)
+DLL version V10.16, compiled Dec 22 2026 14:27:13
+
+J-Link Commander will now exit on Error
+
+J-Link Command File read successfully.
+Processing script file...
+J-Link>exec DisableAutoUpdateFW
+OK (returned: 0)
+J-Link>SelectEmuBySN 000000000000
+Connecting to J-Link ...O.K.
+Firmware: J-Link V13 compiled Aug 26 2026 13:07:02
+Hardware version: V13.00
+J-Link uptime (since boot): 0d 07h 41m 02s
+S/N: 000000000
+License(s): RDI,FlashBP,FlashDL,JFlash,GDB
+USB speed mode: High speed (480 MBit/s)
+VTref=1.780V
+J-Link>si SWD
+Selecting SWD as current target interface.
+J-Link>speed 4000
+Selecting 4000 kHz as target interface speed
+J-Link>device AE822FA0E5597LS0_M55_HE
+J-Link>connect
+Device "AE822FA0E5597LS0_M55_HE" selected.
+
+
+Connecting to target via SWD
+ConfigTargetSettings() start
+ConfigTargetSettings() end - Took 9us
+Found SW-DP with ID 0x4C013477
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+AP map detection skipped. User specified AP map and usage.
+AP[4]: Core found
+AP[4]: AHB-AP ROM base: 0xE00FF000
+CPUID register: 0x411FD220. Implementer code: 0x41 (ARM)
+Feature set: Mainline
+Cache: L1 I/D-cache present
+Found Cortex-M55 r1p0, Little endian.
+FPUnit: 8 code (BP) slots and 0 literal slots
+Security extension: implemented
+Secure debug: enabled
+PACBTI extension: not implemented
+CoreSight components:
+ROMTbl[0] @ E00FF000
+[0][0]: E000E000 CID B105900D PID 000BBD22 DEVARCH 47702A04 DEVTYPE 00 ???
+[0][1]: E0001000 CID B105900D PID 000BBD22 DEVARCH 47711A02 DEVTYPE 00 DWT
+[0][2]: E0002000 CID B105900D PID 000BBD22 DEVARCH 47701A03 DEVTYPE 00 FPB
+[0][3]: E0000000 CID B105900D PID 000BBD22 DEVARCH 47701A01 DEVTYPE 43 ITM
+[0][5]: E0041000 CID B105900D PID 003BBD22 DEVARCH 47754A13 DEVTYPE 13 ETM
+[0][6]: E0003000 CID B105900D PID 000BBD22 DEVARCH 47700A06 DEVTYPE 16 ???
+[0][7]: E0042000 CID B105900D PID 000BBD22 DEVARCH 47701A14 DEVTYPE 14 CSS600-CTI
+I-Cache L1: 32 KB, 512 Sets, 32 Bytes/Line, 2-Way
+D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way
+Memory zones:
+  Zone: "Default" Description: Default access mode
+Cortex-M55 identified.
+J-Link>h
+OK
+PC = 8001A6B8, CycleCnt = 0031B660
+R0 = 00575558, R1 = 862ED7FA, R2 = 0007A2E8, R3 = 00000001
+R4 = 09896800, R5 = 85E84690, R6 = 00000000, R7 = 00000007
+R8 = 00000008, R9 = 200060E0, R10= FFFFFFFF, R11= FFFFFFFF
+R12= 00000000
+SP(R13)= 2000608C, MSP= 20005BB8, PSP= 2000608C, R14(LR) = 80028051
+XPSR = 01000000: APSR = nzcvq, EPSR = 01000000, IPSR = 000 (NoException)
+CFBP = 02000100, CONTROL = 02, FAULTMASK = 00, BASEPRI = 01, PRIMASK = 00
+MSPLIM = 200053B8
+PSPLIM = 20005CF8
+
+Security extension regs:
+MSP_S = 20005BB8, MSP_NS = FFFFFFFC
+MSPLIM_S = 200053B8, MSPLIM_NS = 00000000
+PSP_S = 2000608C, PSP_NS = FFFFFFFC
+PSPLIM_S = 20005CF8, PSPLIM_NS = 00000000
+CONTROL_S  = 02, FAULTMASK_S  = 00, BASEPRI_S  = 01, PRIMASK_S  = 00
+CONTROL_NS = 00, FAULTMASK_NS = 00, BASEPRI_NS = 00, PRIMASK_NS = 00
+
+FPS0 = 00000000, FPS1 = 00000000, FPS2 = 00000000, FPS3 = 00000000
+FPS4 = 00000000, FPS5 = 00000000, FPS6 = 00000000, FPS7 = 00000000
+FPS8 = 00000000, FPS9 = 00000000, FPS10= 00000000, FPS11= 00000000
+FPS12= 00000000, FPS13= 00000000, FPS14= 00000000, FPS15= 00000000
+FPS16= 00000000, FPS17= 00000000, FPS18= 00000000, FPS19= 00000000
+FPS20= 00000000, FPS21= 00000000, FPS22= 00000000, FPS23= 00000000
+FPS24= 00000000, FPS25= 00000000, FPS26= 00000000, FPS27= 00000000
+FPS28= 00000000, FPS29= 00000000, FPS30= 00000000, FPS31= 00000000
+FPSCR= 00040000
+J-Link>mem32 0xE000EDF0, 0x1
+E000EDF0 = 00130003 
+J-Link>savebin old-80038000.bin 0x80038000 0x4000
+Opening binary file for writing... [old-80038000.bin]
+Reading 16384 bytes from addr 0x80038000 into file...O.K.
+J-Link>savebin old-8057C000.bin 0x8057C000 0x4000
+Opening binary file for writing... [old-8057C000.bin]
+Reading 16384 bytes from addr 0x8057C000 into file...O.K.
+J-Link>mem32 0xE000EDF0, 0x1
+E000EDF0 = 00130003 
+J-Link>savebin list-80578000.bin 0x80578000 0x4000
+Opening binary file for writing... [list-80578000.bin]
+Reading 16384 bytes from addr 0x80578000 into file...O.K.
+J-Link>mem32 0xE000EDF0, 0x1
+E000EDF0 = 00130003 
+J-Link>mem32 0xE001E014, 0x1
+E001E014 = 00000049 
+J-Link>exit
+
+Script processing completed.

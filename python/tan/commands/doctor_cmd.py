@@ -146,7 +146,9 @@ import typer
 
 from tan.commands.build.llvm_sdk import resolve_llvm_sdk
 from tan.commands.build.toolchain import _is_toolchain_wreckage, _toolchain_store_scan_root
-from tan.commands.flash_cmd import _tool_available
+from tan.commands.doctor_jlink import (
+    NOT_ASKED_FOR, banner_version, connection_verdict, find_commander, jlink_banner,
+    skipped_check, stopped_line, tests_connection, usb_path_option, VERSION_SKIPPED, with_newer)
 from tan.commands.sdk_cmd import (
     NO_SDK_NEXT_STEPS,
     global_default_pointer_fix_hint,
@@ -180,7 +182,7 @@ from tan.core.doctor_git import (
     _resolve_git_executable,
     classify_git_core_longpaths,
 )
-from tan.core.doctor_stale import StaleVerdict, running_tan_verdict
+from tan.core.doctor_stale import StaleVerdict, development_commit, running_tan_verdict
 from tan.core.doctor_libraries import LibraryReport, inspect_selection
 from tan.core.doctor_render import render_check_lines, render_doctor_footer
 from tan.core.doctor_scope import CHECK_SCOPES
@@ -192,6 +194,7 @@ from tan.core.doctor_setools import (
 from tan.core.doctor_setools import verdict as setools_verdict
 from tan.core.global_flags import accept_global_flags
 from tan.core.inert import COMPATIBILITY, inert_help
+from tan.core.jlink_output import FIRST_WITH_MRAM, cannot_write, known_problem
 from tan.core.python_floor import (
     FALLBACK_PYTHON_FLOOR,
     ZEPHYR_PYTHON_FLOOR,
@@ -229,7 +232,7 @@ from tan.commands.workspace_patch_check import (
     check_workspace_patches,
 )
 from tan.core.west_patches import describe_unapplied, patch_fix_text, zephyr_base_note
-from tan.core.venv import find_workspace_venv, venv_bin_dir, west_program, west_workspace_dir
+from tan.core.venv import find_workspace_venv, west_program, west_workspace_dir
 from tan.core.west_workspace_refusal import unresolved_workspace_verdict
 from tan.env import TEXT_WRAP_MIN_WIDTH, stderr_is_tty, stdin_is_tty, terminal_width, use_color
 from tan.envelope import Envelope, Issue, Project, SdkInfo, emit
@@ -245,8 +248,8 @@ SETOOLS_EXECUTABLES = ("app-gen-toc", "app-write-mram")
 #: refusal it raises, so this path is Linux-only in this tree.
 SETOOLS_BUNDLE = "app-release-exec-linux-SE_FW_x.y.z"
 
-#: The J-Link DLL that first shipped Alif's built-in MRAM flash loader. Below
-#: this, Flow D has nothing to program MRAM with.
+#: The oldest J-Link that Alp Lab's notes recommend: it worked on an Alif E8. Whether an older one
+#: can write the MRAM was not measured (`jlink_output.FIRST_WITH_MRAM` has what SEGGER says).
 JLINK_MIN_DLL = (9, 46)
 
 #: The device profile that UNLOCKS that loader. The generic `Cortex-M55` profile
@@ -1713,16 +1716,6 @@ def zephyr_workspace_check(workspace_dir: str, version_text: str | None) -> Chec
     )
 
 
-def jlink_available(app_dir: str, sdk_root: str | None) -> bool:
-    """Whether `tan flash` would find a J-Link tool: the SAME test it applies
-    (`flash_cmd._tool_available` -- PATH or the workspace venv)."""
-    try:
-        venv_bin = venv_bin_dir(app_dir, sdk_root)
-        return any(_tool_available(n, venv_bin) for n in ("JLinkExe", "JLink"))
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def setools_check(
     setools_dir: str | None,
     se_uart: str | None,
@@ -1764,7 +1757,7 @@ def setools_check(
     (`tan.core.doctor_setools.project_flash_methods`, which calls
     `select_flash_method` itself); `None` means no project/manifest is in
     scope, and the verdict is then phrased per method rather than asserting
-    one. `jlink_found` is whether a J-Link tool is on PATH (Flow D only).
+    one. `jlink_found` is whether `tan flash` would find Commander (Flow D only).
     """
     flow_d = flash_methods is not None and FLOW_D_METHOD in flash_methods
     flow_a = flash_methods is not None and FLOW_A_METHOD in flash_methods
@@ -1808,70 +1801,23 @@ def setools_check(
     return Check("setools", status, detail, fix, scope="host")
 
 
-def jlink_banner(jlink_exe: str, timeout: int = PROBE_TIMEOUT_S) -> str | None:
-    """The version banner JLinkExe prints, unprompted, at the top of EVERY
-    invocation -- `SEGGER J-Link Commander V9.50 (Compiled ...)` / `DLL
-    version V9.50` -- before it ever tries to reach a probe or a target.
-
-    **Not `[jlink_exe, "-?"]` (tan-cli#641).** JLinkExe has no such flag:
-    `JLinkExe -?` answers `Unknown command line option -?.` and exits
-    non-zero, so the old probe never once reached the banner it was trying to
-    read -- measured on real AEN silicon, this was the whole reason a J-Link
-    tool that answers `V9.50` unprompted on every run still reported "version
-    could not be read".
-
-    Feeds `exit\\n` on stdin so Commander quits at its own interactive prompt
-    rather than sitting there waiting for input or a probe that may not be
-    plugged in; `timeout` still bounds it regardless. Unlike `probe()`, this
-    reads stdout REGARDLESS of the exit code -- the banner is already printed
-    by the time Commander decides how it exits (e.g. because no emulator is
-    attached), and that text must not be discarded along with a non-zero
-    status that says nothing about whether the banner itself was readable.
-
-    Commander-only contract: this assumes `jlink_exe` is `JLinkExe`/`JLink`,
-    which quit on the `exit\\n` fed to them. `JLinkGDBServerCL` does not read
-    stdin at all -- it waits for a GDB connection and holds its port for the
-    full `timeout` regardless of what is piped in. The caller (`_collect`)
-    must not spawn this against that binary; see its comment there.
-
-    `-NoGui 1` matches every other J-Link spawn in this repo
-    (`flash_plan.py`, `flash_cmd.py`) -- without it a GUI-capable install can
-    raise a modal dialog (firmware-update / device-select) that `exit\\n` on
-    stdin does not dismiss, blocking for the full `timeout` regardless.
-    """
-    try:
-        completed = subprocess.run(
-            [jlink_exe, "-NoGui", "1"],
-            input="exit\n",
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            env=spawn_env(),
-            check=False,
-        )
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    return completed.stdout or None
-
-
 def jlink_check(
     found: str | None,
     version: tuple[int, int] | None,
     device: str = JLINK_AEN_DEVICE,
     device_source: str | None = None,
+    problem: str | None = None,
+    note: str = "",
+    stopped: str | None = None,
 ) -> Check:
     """`jlink` -- Flow D, the day-to-day burn path (J-Link direct MRAM flash over
     SWD, ~0.16 s, no SE-UART).
 
-    Three facts a presence check alone would hide, so all three travel in the
-    message even when the binary is there: the loader is built into the J-Link
-    DLL from V9.46 (nothing separate to install, and nothing at all below it),
-    it is unlocked ONLY by the part-number device profile -- the generic
-    `Cortex-M55` connects fine and has no MRAM loader, so a burn against it
-    silently is not one. Both are unprobeable from the host, which is exactly
-    why they must be said.
+    Two facts a presence check alone would hide, so both travel in the message
+    even when the binary is there: the version that Alp Lab recommends, and
+    that the loader in J-Link is unlocked ONLY by the part-number device
+    profile -- the generic `Cortex-M55` connects fine and has no MRAM loader,
+    so a burn against it silently is not one.
 
     tan-cli#739: a third "fact" used to travel with them -- that the probe
     needs matched J-Link V13 firmware or the part-number device will not
@@ -1886,8 +1832,8 @@ def jlink_check(
     It is NOT restated as "V11+". Where the real floor sits is unknown -- no
     probe old enough to fail has been tested -- and swapping one unmeasured
     minimum for another is the same defect wearing a different number. The
-    firmware clause is dropped entirely; the DLL floor and the device profile
-    are the two requirements that are actually established.
+    firmware clause is dropped entirely; only the device profile is an
+    established requirement (tan-cli#1759).
 
     `device` defaults to `JLINK_AEN_DEVICE` so every existing call site keeps
     working; `_collect` passes the metadata-resolved value from
@@ -1898,24 +1844,39 @@ def jlink_check(
     whether it came from a resolved SDK checkout or tan's built-in fallback --
     otherwise a user on a host where the SDK did not resolve has no way to
     tell which one they are looking at.
+
+    `problem` and `note` come from `doctor_jlink.find_commander`; see `Commander` there.
+    `stopped` is `doctor_jlink.stopped_line`'s.
     """
     requirements = (
         f"Flow D needs the `{device}` part-number device profile (NOT the "
-        f"generic `Cortex-M55`, which has no MRAM loader) and a J-Link DLL "
-        f"V{_fmt(JLINK_MIN_DLL)}+."
+        f"generic `Cortex-M55`, which has no MRAM loader). Alp Lab recommends "
+        f"J-Link V{_fmt(JLINK_MIN_DLL)} or newer."
     )
     if device_source is not None:
         requirements += f" Device profile resolved from: {device_source}."
-    if found is None:
+    if note:
+        requirements += f" {note}"
+    if found is None or problem is not None:
+        missing = (
+            "SEGGER J-Link tools are neither on PATH nor in a SEGGER install folder "
+            "(optional -- needed for Flow D MRAM flash and SWD debug, not for native_sim "
+            "or SE-UART flashing)."
+        )
+        fix = (
+            "Correct TAN_JLINK, or unset it so that tan looks for J-Link itself."
+            if problem is not None
+            else "Install the SEGGER J-Link Software & Documentation Pack "
+            f"(V{_fmt(JLINK_MIN_DLL)} or newer)."
+        )
+        return Check("jlink", "warn", f"{problem or missing} {requirements}", fix, scope="host")
+    if version is None and stopped is not None:  # a wrapper refused: no version problem
         return Check(
-            "jlink",
-            "warn",
-            "SEGGER J-Link tools are not on PATH (optional -- needed for Flow D "
-            "MRAM flash and SWD debug, not for native_sim or SE-UART flashing). "
-            + requirements,
-            "Install the SEGGER J-Link Software & Documentation Pack "
-            f"(V{_fmt(JLINK_MIN_DLL)} or newer).",
-            scope="host",
+            "jlink", "warn",
+            f"J-Link tools found at {found}, but the program there stopped before J-Link started, "
+            f"so tan could not read the version: `{stopped}`.",
+            "See the `jlinkConnection` check, correct what stopped the program and run `tan "
+            "doctor` again.", scope="host",
         )
     if version is None:
         return Check(
@@ -1923,20 +1884,30 @@ def jlink_check(
             "warn",
             f"J-Link tools found at {found} but their version could not be read, so "
             f"the Flow D MRAM loader could not be confirmed. " + requirements,
-            "Run `JLinkExe` by hand (it prints the banner unprompted, then type "
-            "`exit`) and confirm it reports "
-            f"V{_fmt(JLINK_MIN_DLL)} or newer.",
+            "Read the version without opening a probe: write the two lines `exec "
+            "DisableAutoUpdateFW` and `exit` to a file, run `JLinkExe -NoGui 1 "
+            "-CommanderScript <file>` (`JLink.exe` on Windows) and confirm that it reports "
+            f"V{_fmt(JLINK_MIN_DLL)} or newer. Do not start it without that script: Commander "
+            "may then rewrite the probe's own software, which can destroy a clone probe.",
             scope="host",
         )
     if version < JLINK_MIN_DLL:
+        why = (f"cannot write the MRAM of `{device}`: SEGGER's release notes name V{_fmt(FIRST_WITH_MRAM)} "
+               "as the first with internal flash programming for this chip family"
+               if cannot_write((*version, ""), device) else
+               "is older than the versions that Alp Lab recommends; tan does not know whether it can write "
+               "the MRAM")
         return Check(
-            "jlink",
-            "warn",
-            f"J-Link V{_fmt(version)} ({found}) predates V{_fmt(JLINK_MIN_DLL)}, which "
-            f"is where Alif's MRAM flash loader became built in -- Flow D has nothing "
-            f"to program MRAM with on this DLL. " + requirements,
+            "jlink", "warn", f"J-Link V{_fmt(version)} ({found}) {why}. " + requirements,
             f"Upgrade the SEGGER J-Link pack to V{_fmt(JLINK_MIN_DLL)}+.",
             scope="host",
+        )
+    known = known_problem(version)
+    if known is not None:  # tan still uses it: a warning, never a refusal
+        return Check(
+            "jlink", "warn", f"J-Link V{_fmt(version)} ({found}) {known}. {note or ''}".strip(),
+            f"Install a SEGGER J-Link pack newer than V{_fmt(version)}, then run `tan doctor` "
+            "again.", scope="host",
         )
     return Check(
         "jlink", "pass", f"J-Link V{_fmt(version)} ({found}). " + requirements,
@@ -2142,7 +2113,9 @@ def _tan_install_check() -> Check:
     verdict = running_tan_verdict(
         TAN_VERSION, _resolve_git_executable(), bool(os.environ.get("TAN_DOCTOR_OFFLINE"))
     )
-    return tan_install_check(verdict, TAN_VERSION)
+    commit = development_commit(TAN_VERSION)
+    shown = f"{TAN_VERSION} (commit {commit[:12]})" if commit else TAN_VERSION
+    return tan_install_check(verdict, shown)
 
 
 def home_path_check(home: str | None) -> Check:
@@ -2745,11 +2718,11 @@ def checks_to_issues(checks: list[Check]) -> list[Issue]:
     return [
         Issue(
             check.code or f"doctor.{kebab_check_name(check.name)}",
-            "error" if check.status == "fail" else "warning",
+            {"fail": "error", "warn": "warning"}.get(check.status, "info"),
             check.detail,
         )
         for check in checks
-        if check.status in ("warn", "fail")
+        if check.status in ("warn", "fail") or check.code == VERSION_SKIPPED
     ]
 
 
@@ -4027,6 +4000,8 @@ def _collect(
     broken_global_default: str | None = None,
     platform_result: tuple[dict | None, str, str] | None = None,
     on_check: Callable[[Check], None] | None = None,
+    test_connection: bool = False,
+    chosen_probe: tuple[str | None, str | None] = (None, None),
 ) -> list[Check]:
     """Every probe, in report order. `probe`/`on_path`/`_read_text` are the
     three ways THIS function's own body touches the outside world, and none
@@ -4409,44 +4384,30 @@ def _collect(
     setools_source = (
         "$SETOOLS_DIR" if os.environ.get("SETOOLS_DIR") else "the manifest's flash_args.setools_dir"
     )
+    project_dir = str(Path(board_yaml).parent) if board_yaml is not None else workspace_root
+    jlink = find_commander(project_dir)  # the one `tan flash` would run (tan-cli#1694)
     _add(
         setools_check(
             setools_dir,
             os.environ.get("SE_UART"),
             sys.platform.startswith("linux"),
             flash_info.methods if flash_info is not None else None,
-            jlink_available(
-                str(Path(board_yaml).parent) if board_yaml is not None else workspace_root,
-                sdk_root,
-            ),
+            jlink.path is not None,
             setools_source,
         )
     )
 
-    jlink_name, jlink_exe = next(
-        (
-            (name, found)
-            for name in ("JLinkExe", "JLink", "JLinkGDBServerCL")
-            if (found := on_path(name))
-        ),
-        (None, None),
-    )
-    # JLinkExe has no `-?` flag (`Unknown command line option -?.`); the
-    # version banner it prints unprompted at the top of every real invocation
-    # is what `jlink_banner` reads instead. See its docstring. NOT spawned
-    # against `JLinkGDBServerCL` (the third fallback name): that binary never
-    # reads stdin and never quits on `jlink_banner`'s `exit\n`, so it would
-    # hold a GDB port for the full `PROBE_TIMEOUT_S` on every `tan doctor`
-    # run on a host where only the GDB server is on PATH. `jlink_check`
-    # already reports "found but version could not be read" for a `None`
-    # version, which is the correct outcome here too.
-    jlink_version = (
-        _parse_two(jlink_banner(jlink_exe) or "")
-        if jlink_exe and jlink_name != "JLinkGDBServerCL"
-        else None
-    )
+    # A host with only the GDB server is reported as "found, version not readable":
+    # `jlink_banner` must never start it, it would hold its port until the timeout.
+    banner = jlink_banner(jlink.path) if jlink.path else None
     resolved_device, device_source = jlink_flash_device(sdk_root)
-    _add(jlink_check(jlink_exe, jlink_version, resolved_device, device_source))
+    _add(skipped_check(jlink.path, banner) or with_newer(jlink_check(
+        jlink.path or on_path("JLinkGDBServerCL"), banner_version(banner), resolved_device,
+        device_source, jlink.problem, jlink.note, stopped_line(banner),
+    ), jlink, banner))
+    verdict = (connection_verdict(jlink, project_dir, *chosen_probe) if test_connection
+               else NOT_ASKED_FOR)
+    _add(Check("jlinkConnection", *verdict, scope="host"))
 
     # tan-cli#294 finding 5: LAST, mirroring `assemble_doctor_report`'s own
     # placement -- traces a report back to the SDK checkout that produced it.
@@ -4569,6 +4530,20 @@ def doctor(
         False, "--ci", help="CI mode: implies --non-interactive and disables --fix."
     ),
     no_color: bool = typer.Option(False, "--no-color", help="Disable ANSI colour."),
+    connection: bool = typer.Option(
+        None,
+        "--connection/--no-connection",
+        help="Test the connection to the board over J-Link, read-only. The test uses the "
+        "probe and can disturb another program on it, such as a debug session, so close that "
+        "first. Without this option, text output tests it; --format json, --ci and "
+        "--non-interactive do not.",
+    ),
+    probe_serial: str = typer.Option(
+        None, "--probe-serial", metavar="SN",
+        help="Test the connection through the J-Link with this serial, also with --format json."),
+    probe_usb_path: str = typer.Option(
+        None, "--probe-usb-path", metavar="BUS-PORT", callback=usb_path_option,
+        help="The same for the J-Link at this USB port path (e.g. 3-4.2)."),
 ) -> None:
     """Diagnose whether this host can build and flash."""
     json_mode = output_format == "json"
@@ -4693,6 +4668,10 @@ def doctor(
             broken_global_default=broken_global_default,
             platform_result=platform_result,
             on_check=_print_check if stream else None,
+            test_connection=tests_connection(
+                connection, json_mode or ci or non_interactive,
+                bool(probe_serial or probe_usb_path)),
+            chosen_probe=(probe_serial, probe_usb_path),
         )
         # tan-cli#91 / ADR 0021: `--fix` only ever RUNS anything when a human
         # is demonstrably present. `doctor` otherwise only REPORTS; this flag

@@ -173,7 +173,7 @@ def test_command_layers_the_conf_after_alp_conf_and_passes_the_overlay(
         tmp_path, meta) -> None:
     sl = _slice(_plan(tmp_path, _project(tmp_path, meta, _HE_ONLY)), "m55_he")
     args = sl["command"]["args"]
-    build = "${PROJECT_ROOT}/build/m55_he-zephyr"
+    build = "${BUILD_ROOT}/m55_he-zephyr"
     assert f"-DEXTRA_CONF_FILE={build}/alp.conf;{build}/alp-link-itcm.conf" in args
     assert f"-DEXTRA_DTC_OVERLAY_FILE={build}/alp-link-itcm.overlay" in args
     # alp.conf must come first: a later fragment wins

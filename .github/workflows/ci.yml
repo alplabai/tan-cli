@@ -312,9 +312,10 @@ jobs:
       # is one of the two `tests/gates` legs in CI (the other is parity.yml's
       # `seam1-plan-shape`), and before this line neither installed xdist, so
       # that test SKIPPED in every CI leg while reading as covered (#916
-      # review, Major 2). Installing it here does not turn `-n`/parallelism
-      # on for the rest of this job's `pytest` step below -- xdist only
-      # activates under `-n`/`--dist`, neither of which this job passes.
+      # review, Major 2). The `pytest` step below also uses it: it runs the
+      # whole suite with `-n 4`, one worker per core of the hosted runner.
+      # One test at a time took 26m49s of this job's 30 minutes on a PR, and
+      # the audit step after it was cancelled by the timeout (#1731).
       #
       # `coverage` alongside them, for the `audit_vacuous_gate_shapes.py`
       # step at the end of this job: that audit is the only thing in any
@@ -518,25 +519,13 @@ jobs:
       # is not needed there: `git fetch --tags` pulls every tag regardless of
       # depth, and `v0.16.0` points AT this commit.
       #
-      # OWED MOVE, STILL NOT MAKEABLE (tan-cli#791). None of the three bumps
-      # above carry ADR-0028's artefacts -- they moved this pin for reasons
-      # unrelated to the model-engine relocation. This checkout still predates
-      # every artefact ADR-0028 publishes on the alp-sdk side -- `npu_toolchain.
-      # vela` in `metadata/socs/**` (alp-sdk `fff41087`), the `metadata/
-      # npu_ops/**` op-support tables, the deletion of `scripts/alp_model/`
-      # with the regenerated C fixtures that names (`ab6968e2`), and the
-      # public `tests/fixtures/models/person_detect_int8.tflite` real-model
-      # fixture (`4fd5fab5`). All four land together in alplabai/alp-sdk#1470,
-      # which is still OPEN, so there is no post-merge SHA to move this `ref:`
-      # to yet. Until there is, twelve tests under `python/tests/model/` SKIP
-      # against this checkout instead of failing against it, each naming the
-      # one artefact it is missing (`python/tests/conftest.py`'s capability
-      # predicates). Move this `ref:` -- in the same change as `parity.yml`'s
-      # `PINNED_SDK_TAG` and both freshness pins, as always -- onto an alp-sdk
-      # commit carrying `npu_toolchain.vela`, in the SAME merge window as
-      # alp-sdk#1470. A pin left behind after #1470 merges leaves the whole
-      # relocated model engine unmeasured while this job still reports green,
-      # which is the one outcome this job exists to prevent.
+      # The move tan-cli#791 asked for is done: alp-sdk#1470 merged on
+      # 2026-09-25, and the pin now carries `npu_toolchain.vela` and the
+      # `metadata/npu_ops/**` tables. Two parts of ADR-0028 did not land with
+      # it: `scripts/alp_model/` is still in alp-sdk, so two tests in
+      # `python/tests/model/test_package.py` still skip, and
+      # `person_detect_int8.tflite` was never added (tan-cli#1682; the
+      # `vela-real-model` job in parity.yml downloads it instead).
       #
       # `eb96112b` -> `722320a1` (tan-cli#996/#1001), moved in the SAME
       # change as `parity.yml`'s `PINNED_SDK_TAG` and
@@ -660,6 +649,18 @@ jobs:
       # in the SAME change as the other lockstep sites -- see `parity.yml`'s
       # `PINNED_SDK_TAG` comment.
       #
+      # `f35b289ba` -> `a73f2cd12` (alp-sdk `dev`, tan-cli#1665), moved in the
+      # SAME change as the other lockstep sites -- see `parity.yml`'s
+      # `PINNED_SDK_TAG` comment.
+      #
+      # `a73f2cd12` -> `10bf23b10` (alp-sdk `dev`, tan-cli#1631), moved in the
+      # SAME change as the other lockstep sites -- see `parity.yml`'s
+      # `PINNED_SDK_TAG` comment.
+      #
+      # `10bf23b10` -> alp-sdk `v0.19.0-rc3` (tan-cli#1754), moved in the SAME
+      # change as the other lockstep sites -- see `parity.yml`'s
+      # `PINNED_SDK_TAG` comment.
+      #
       # KEEP THE `ref:` LINE DIRECTLY UNDER `repository:` -- no comment
       # between them. `python/scripts/pin_move_verify.py`'s
       # `_CI_SDK_PARITY_REF` matches the two lines as an adjacent pair and
@@ -673,7 +674,7 @@ jobs:
         with:
           persist-credentials: false
           repository: alplabai/alp-sdk
-          ref: f35b289ba8fcf359f6da9d6fa8b0a6a0e32cbcf0
+          ref: 2885248c6b428949192f33e723af839f0970d14d
           fetch-tags: true
           path: alp-sdk
       # The binding is ASSERTED, not assumed (tan-cli#392). `tests/conftest.py`
@@ -721,7 +722,7 @@ jobs:
           # exactly when that gate's own fallback -- no PR/merge-queue base
           # applies to this run -- is the correct answer.
           TAN_MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -n 4
       # tan-cli#1145. A gate whose loop never iterates cannot fail, and no
       # static walk can tell: the loop looks fine, its assertions look
       # thorough, and the collection it iterates is empty every time. This
@@ -1032,7 +1033,7 @@ jobs:
           # `merge_group` does not populate `GITHUB_BASE_REF` -- same binding
           # the `python` job makes, same gate depending on it.
           TAN_MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -n 4
   # `build-system.requires` is a promise to anyone building the sdist/wheel
   # themselves -- a downstream packager, a distro, an offline mirror -- and
   # until this job existed NOTHING in CI stood behind it. Every other Python

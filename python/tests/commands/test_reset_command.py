@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""tan-cli#1452: `tan reset` -- one bare nRESET pulse. No hardware: `_spawn_jlink`
+"""tan-cli#1452: `tan reset` -- one bare nRESET pulse. No hardware: `jlink_runner.spawn`
 is a stub J-Link that records the scripts it is handed."""
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import flash_cmd, flash_raw, reset_cmd
+from tan.commands import flash_cmd, flash_raw, jlink_runner, reset_cmd
 from tan.commands import reset_confirm as rc_mod
+from tan.commands.jlink_runner import Spawned
 from tan.core import reset_plan as rp
 from tan.core.jlink_probe import JLinkProbe
 
@@ -23,22 +24,23 @@ PROBE = JLinkProbe("3-4.2", SERIAL)
 
 
 class FakeJlink:
-    def __init__(self, monkeypatch, *, fail=False, banner="TAN_PROBE_ISOLATED_USB_PATH=3-4.2\nScript processing completed.\n"):
+    def __init__(self, monkeypatch, *, fail=False, banner="TAN_PROBE_ISOLATED_USB_PATH=3-4.2\nS/N: 999000001\nScript processing completed.\n"):
         self.scripts: list[str] = []
+        self.argvs: list[tuple[str, ...]] = []
         self.envs: list[dict | None] = []
         self.fail, self.banner = fail, banner
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        monkeypatch.setattr(jlink_runner, "spawn", self._spawn)
 
-    def _spawn(self, argv, script, capture, timeout, venv_bin=None, workspace=None,
-               executable=None, extra_env=None, **kw):
+    def _spawn(self, argv, script, timeout, exe, *, extra_env=None, **kw):
         self.scripts.append(script)
+        self.argvs.append(tuple(argv))
         self.envs.append(extra_env)
         if "ShowEmuList" in script:
             out = f"J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link\n"
-            return flash_cmd._Outcome(success=True, stdout=out, returncode=0)
+            return Spawned(stdout=out, returncode=0)
         if self.fail:
-            return flash_cmd._Outcome(success=False, stderr="Cannot connect to J-Link", returncode=1)
-        return flash_cmd._Outcome(success=True, stdout=self.banner, returncode=0)
+            return Spawned(stderr="Cannot connect to J-Link", returncode=1)
+        return Spawned(stdout=self.banner, returncode=0)
 
     def reset_scripts(self):
         return [s for s in self.scripts if "ShowEmuList" not in s]
@@ -55,6 +57,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.delenv("TAN_JLINK", raising=False)
     monkeypatch.delenv(reset_cmd.PLACE_ENV, raising=False)
     monkeypatch.setattr(flash_cmd, "enumerate_jlinks", lambda: [PROBE])
+    monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     # The session-lease gate has its own tests below; the rest exercise the pulse itself.
     monkeypatch.setattr(flash_raw, "_reservation_refusal", lambda place, exe, usb: (None, exe))
     return tmp_path
@@ -114,7 +118,7 @@ def test_usb_path_guard_runs_and_exports_the_path(env, monkeypatch):
     jl = FakeJlink(monkeypatch)
     rc, _, _, _ = _run(env)
     assert rc == 0 and any("ShowEmuList" in s for s in jl.scripts)
-    assert {"TAN_PROBE_USB_PATH": "3-4.2"} in jl.envs
+    assert {"TAN_PROBE_USB_PATH": "3-4.2"}.items() <= jl.envs[0].items()
 
 
 def test_an_unknown_usb_path_is_a_probe_refusal(env, monkeypatch):
@@ -137,17 +141,10 @@ def test_failure_text_beats_the_completion_banner(env, monkeypatch, noise):
 
 
 def test_exit_on_error_is_passed(env, monkeypatch):
-    seen = {}
-    FakeJlink(monkeypatch)
-    real = flash_cmd._execute
-
-    def spy(plan, *a, **k):
-        seen["argv"] = plan.argv
-        return real(plan, *a, **k)
-
-    monkeypatch.setattr(flash_cmd, "_execute", spy)
+    jl = FakeJlink(monkeypatch)
     _run(env)
-    assert seen["argv"][seen["argv"].index("-ExitOnError") + 1] == "1"
+    argv = jl.argvs[-1]
+    assert argv[argv.index("-ExitOnError") + 1] == "1"
 
 
 def test_missing_completion_banner_is_not_a_success(env, monkeypatch):
@@ -168,24 +165,60 @@ def test_cli_envelope_shape(env, monkeypatch):
     assert [i["code"] for i in body["issues"]] == ["reset.boot-not-confirmed"]
 
 
-def _spy_execute(monkeypatch):
-    seen = {}
-    real = flash_cmd._execute
-
-    def spy(plan, *a, **k):
-        seen["argv"] = plan.argv
-        return real(plan, *a, **k)
-
-    monkeypatch.setattr(flash_cmd, "_execute", spy)
-    return seen
-
-
 def test_jlink_argv_is_the_proven_one(env, monkeypatch):
-    seen = _spy_execute(monkeypatch)
-    FakeJlink(monkeypatch)
+    jl = FakeJlink(monkeypatch)
     assert _run(env)[0] == 0
-    assert seen["argv"] == ("JLinkExe", "-NoGui", "1", "-ExitOnError", "1", "-CommanderScript")
+    assert jl.argvs[-1] == ("JLinkExe", "-NoGui", "1", "-ExitOnError", "1", "-CommanderScript")
     assert "connect" in rp.FORBIDDEN_VERBS
+
+
+# ── the pulse is never repeated, its probe check is (tan-cli#1693) ──────────
+
+#: J-Link V9.74's ending in the emulator open, before the first target command. Synthetic.
+_EARLY_CRASH = ("Processing script file...\nJ-Link>exec DisableAutoUpdateFW\n"
+                "Connecting to J-Link ...O.K.\nFirmware: J-Link V13\nS/N: 999000001\n")
+
+
+@pytest.mark.parametrize("out,cause", [
+    (Spawned(stdout=_EARLY_CRASH, returncode=139), "jlink-crashed"),
+    (Spawned(stdout=_EARLY_CRASH + "J-Link>r0\n", returncode=139), "jlink-crashed"),
+    (Spawned(timed_out=True), "timed-out"),
+])
+def test_a_pulse_session_is_never_repeated(env, monkeypatch, out, cause):
+    jl = FakeJlink(monkeypatch)
+    real = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        listing = real(argv, script, *a, **kw)
+        return listing if "ShowEmuList" in script else out
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    rc, data, issues, _ = _run(env)
+    assert rc == 1 and codes(issues) == ["reset.failed"] and len(jl.reset_scripts()) == 1
+    assert data["connection"]["cause"] == cause
+
+
+def test_a_crashed_probe_check_is_repeated_before_the_one_pulse(env, monkeypatch):
+    jl = FakeJlink(monkeypatch)
+    real, crashes = jl._spawn, [139, 139]
+
+    def spawn(argv, script, *a, **kw):
+        out = real(argv, script, *a, **kw)
+        return Spawned(returncode=crashes.pop()) if crashes else out
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    rc, data, _, _ = _run(env)
+    assert rc == 0 and len(jl.scripts) == 4 and len(jl.reset_scripts()) == 1
+    link = data["connection"]
+    assert [a["outcome"] for a in link["attempts"]][-2:] == ["ok", "ok"] and link["cause"] is None
+    assert len(link["attempts"]) == 4 and os.path.isfile(link["transcriptPath"])
+
+
+def test_a_missing_jlink_is_named_and_says_what_to_do(env, monkeypatch):
+    monkeypatch.setattr(jlink_runner, "find_jlink", lambda *_a: None)
+    rc, data, issues, _ = _run(env)
+    assert rc == 1 and codes(issues) == ["reset.failed"] and "--jlink" in issues[0].message
+    assert data["connection"] == {"cause": "jlink-missing", "attempts": [], "transcriptPath": None}
 
 
 def test_with_a_place_there_is_one_spawn_and_no_serial_line(env, monkeypatch):
@@ -196,7 +229,7 @@ def test_with_a_place_there_is_one_spawn_and_no_serial_line(env, monkeypatch):
     assert rc == 0 and data["singleSpawn"] is True
     assert len(jl.scripts) == 1 and "ShowEmuList" not in jl.scripts[0]
     assert "SelectEmuBySN" not in jl.scripts[0]
-    assert jl.envs[0] == {"TAN_PROBE_USB_PATH": "3-4.2"}
+    assert jl.envs[0]["TAN_PROBE_USB_PATH"] == "3-4.2"
     assert data["probe"]["isolation"] == "wrapper-attested:3-4.2"
 
 
@@ -345,7 +378,7 @@ def test_confirm_spec_refuses_bad_urls(url):
 
 def _no_exec(monkeypatch):
     calls = []
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", lambda *a, **k: calls.append(a) or pytest.fail("spawned"))
+    monkeypatch.setattr(jlink_runner, "spawn", lambda *a, **k: calls.append(a) or pytest.fail("spawned"))
     return calls
 
 
@@ -371,6 +404,25 @@ def test_a_trusted_wrapper_beats_path_when_no_jlink_flag_is_given(env, monkeypat
     assert data["wrapper"]["trusted"] is True and jl.reset_scripts()
     # tan-cli#1467: the program came from TAN_JLINK_WRAPPER, not from a --jlink flag.
     assert data["jlink"]["binarySource"] == "TAN_JLINK_WRAPPER"
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_a_jdk_jlink_is_refused_under_the_name_it_was_given(env, monkeypatch, tmp_path, flag):
+    """tan-cli#1694: the message names TAN_JLINK_WRAPPER when the path came from there."""
+    _no_exec(monkeypatch)
+    jdk = tmp_path / "jdk"
+    (jdk / "bin").mkdir(parents=True)
+    (jdk / "release").write_text('JAVA_VERSION="21"\n', encoding="utf-8")
+    jlink = jdk / "bin" / "jlink"
+    jlink.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    os.chmod(jlink, 0o755)
+    monkeypatch.setenv("TAN_JLINK_WRAPPER", str(env / "tools" / "JLinkExe" if flag else jlink))
+    monkeypatch.setenv("JLINK_RUN_PLACE", "aen-evk-02")
+    rc, _data, issues, _ = reset_cmd._run(100, None, "3-4.2", str(jlink) if flag else None, str(env),
+                                          enumerate_probes=lambda: [PROBE])
+    assert rc == 1 and issues[0].code == "reset.failed"
+    named = "--jlink" if flag else "TAN_JLINK_WRAPPER"
+    assert issues[0].message.startswith(f"{named} names {jlink}"), issues
 
 
 def test_an_explicit_jlink_that_is_not_the_wrapper_is_refused_with_a_place(env, monkeypatch, tmp_path):
@@ -431,7 +483,7 @@ def test_the_console_is_closed_when_the_spawn_raises(env, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("spawn blew up")
 
-    monkeypatch.setattr(reset_cmd, "_spawn", boom)
+    monkeypatch.setattr(jlink_runner, "spawn", boom)
     with pytest.raises(RuntimeError):
         _run(env, confirm=spec)
     assert ser.closed

@@ -14,10 +14,10 @@
 SCHEDULED offset after `go` (the `Sleep` sum), not a measurement; every `mem32` adds SWD
 latency on top, so the real offset is later and drifts upward over a long window.
 
-**Unsafe addresses.** The denylist is keyed by the attached core. For the M55 HE (the
-only core a RAM-run attaches to) the HP TCM windows `[0x50000000, 0x58000000)` (ITCM and
-DTCM globals) are refused: reading them from an HE attach is the bench's known-bad read,
-it leaves the core unhaltable until a PIN reset (bench round 8, see `tan.core.ram_run`).
+**Unsafe addresses.** Everything in `probe_plan.UNSAFE_WINDOW` (0x50000000 to 0x5FFFFFFF, the
+global addresses of the TCMs) is refused, as in `tan probe read`: these samples are live reads, and
+one of 0x58000000 can leave the debug port stuck when the core restarts during it (tan-cli#1749).
+Reading the HP window left the core unhaltable until a pin reset (see `tan.core.ram_run`).
 
 **Side effects.** `mem32` is read-only on memory, but a register read (a FIFO, a
 clear-on-read status, a clock-gated block) may have side effects; tan cannot tell them
@@ -29,7 +29,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from tan.core.ram_run import HE_ALIAS, _ITCM_GLOBAL
+from tan.core.probe_plan import UNSAFE_WINDOW
+from tan.core.ram_run import DHCSR_LINE
 
 CODE_INVALID = "flash.ram-watch-invalid"
 CODE_UNSAFE = "flash.ram-watch-unsafe-address"
@@ -44,9 +45,6 @@ MAX_WATCHES = 8
 #: Upper bound on the `mem32` reads in one session, so a long `--wait` with a short
 #: period cannot build a script of unbounded size.
 MAX_SAMPLES = 2000
-#: Per attached core, the spans its attach must never read. HE: the HP TCM windows
-#: [HP ITCM global, HE ITCM global) -- ITCM and DTCM.
-DENIED_SPANS = {"M55_HE": ((_ITCM_GLOBAL["M55_HP"], HE_ALIAS),)}
 #: Wall-clock budget per `mem32` (SWD read + J-Link command overhead), generous.
 PER_READ_BUDGET_S = 2.0
 TIMEOUT_MARGIN_S = 60.0
@@ -78,7 +76,7 @@ class WatchSpec:
     text: str
 
 
-def parse_watch(text: str, core: str = "M55_HE") -> WatchSpec:
+def parse_watch(text: str) -> WatchSpec:
     match = _SPEC.match(text.strip()) if isinstance(text, str) else None
     if match is None:
         raise WatchError(
@@ -101,21 +99,22 @@ def parse_watch(text: str, core: str = "M55_HE") -> WatchSpec:
     last = address + 4 * words - 1
     if last > 0xFFFFFFFF:
         raise WatchError(f"--watch {text!r}: the read runs past the end of the address space")
-    for lo, hi in DENIED_SPANS.get(core, ()):
-        if address < hi and last >= lo:
-            raise WatchError(
-                f"--watch {text!r}: 0x{address:08X}..0x{last:08X} overlaps the HP TCM "
-                f"windows 0x{lo:08X}..0x{hi - 1:08X}; reading it from the HE attach "
-                "leaves the core unhaltable until a PIN reset",
-                CODE_UNSAFE,
-            )
+    lo, hi = UNSAFE_WINDOW
+    if address <= hi and last >= lo:
+        raise WatchError(
+            f"--watch {text!r}: 0x{address:08X}..0x{last:08X} overlaps 0x{lo:08X}..0x{hi:08X}, the "
+            "global addresses of the TCMs; a live read there can leave the debug port stuck or the "
+            "core unhaltable. Use the local addresses of the M55-HE: its ITCM is at 0x0 and its "
+            "DTCM at 0x20000000",
+            CODE_UNSAFE,
+        )
     return WatchSpec(address, words, period, text.strip())
 
 
-def parse_watches(texts: Sequence[str], core: str = "M55_HE") -> list[WatchSpec]:
+def parse_watches(texts: Sequence[str]) -> list[WatchSpec]:
     if len(texts) > MAX_WATCHES:
         raise WatchError(f"{len(texts)} --watch options; at most {MAX_WATCHES}")
-    return [parse_watch(t, core) for t in texts]
+    return [parse_watch(t) for t in texts]
 
 
 def schedule(specs: Sequence[WatchSpec], duration_ms: int) -> list[tuple[int, int]]:
@@ -184,11 +183,17 @@ def _collect(address: int, words: int, dumps: list[tuple[int, list[int]]]) -> li
 
 
 def after_go(transcript: str) -> str:
-    """The transcript from the `go` echo on: the load session also reads memory BEFORE `go`
-    (the vector-table check, tan-cli#1610), and that read is not a sample. Unchanged when
-    `go` was not echoed."""
+    """The transcript behind the start check: what the load session reads before `go` (the
+    vector table, tan-cli#1610) and DHCSR directly after it (tan-cli#1703) are no samples.
+    Unchanged when `go` was not echoed."""
     echo = re.search(r"^J-Link>go\s*$", transcript, re.MULTILINE)
-    return transcript[echo.end():] if echo else transcript
+    if echo is None:
+        return transcript
+    head, prompt, tail = transcript[echo.end():].partition("J-Link>")
+    if not tail.startswith(DHCSR_LINE):
+        return head + prompt + tail
+    _check, prompt, tail = tail.partition("J-Link>")
+    return prompt + tail
 
 
 def parse_samples(transcript: str, specs: Sequence[WatchSpec], duration_ms: int) -> list[dict]:

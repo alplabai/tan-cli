@@ -912,7 +912,7 @@ def un_edit_sensor_board_yaml_historical_note_boards_pointer(text: str) -> str:
 #: (a markdown file, so turned into real links rather than named in prose):
 #: both are real alp-sdk directories
 #: (`examples/peripheral-io/gpio-button-led`,
-#: `examples/peripheral-io/i2c-scanner`), pinned at `v0.19.0-rc2` per the current
+#: `examples/peripheral-io/i2c-scanner`), pinned at `v0.19.0-rc3` per the current
 #: vendor point's `- Ref:`, same as every other cross-repo link this tree
 #: carries. One substitution (both referents sit in the same sentence, turned
 #: into links together), byte-identical between the two SKUs (the per-SKU
@@ -925,11 +925,11 @@ _MINIMAL_README_EXAMPLE_POINTERS_EMITTED = (
 _MINIMAL_README_EXAMPLE_POINTERS_EDITED = (
     "Pin down which one BEFORE moving on to alp-sdk's\n"
     "[`examples/peripheral-io/gpio-button-led`]"
-    "(https://github.com/alplabai/alp-sdk/tree/v0.19.0-rc2/"
+    "(https://github.com/alplabai/alp-sdk/tree/v0.19.0-rc3/"
     "examples/peripheral-io/gpio-button-led)\n"
     "or\n"
     "[`examples/peripheral-io/i2c-scanner`]"
-    "(https://github.com/alplabai/alp-sdk/tree/v0.19.0-rc2/"
+    "(https://github.com/alplabai/alp-sdk/tree/v0.19.0-rc3/"
     "examples/peripheral-io/i2c-scanner)\n"
     "-- neither is part of this scaffolded project.\n"
 )

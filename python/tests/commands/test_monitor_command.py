@@ -55,6 +55,7 @@ from typer.testing import CliRunner
 
 from tan.commands import monitor_cmd
 from tan.commands.monitor_cmd import monitor
+from tan.core.serial_ports import SerialPort
 
 app = typer.Typer(add_completion=False)
 app.command("monitor")(monitor)
@@ -97,7 +98,8 @@ def envelope(result):
 def test_no_port_given_lists_available_ports_and_refuses(monkeypatch):
     _stub_pyserial_if_absent(monkeypatch)
     monkeypatch.setattr(
-        monitor_cmd, "_available_ports", lambda: [("COM7", "USB Serial"), ("COM8", "")]
+        monitor_cmd, "_available_ports",
+        lambda: [SerialPort("COM7", "USB Serial"), SerialPort("COM8")],
     )
     result = runner.invoke(app, ["--format", "json"])
     assert result.exit_code == 1
@@ -124,7 +126,7 @@ def test_no_port_given_and_none_detected_says_so(monkeypatch):
 
 def test_port_not_in_the_detected_list_refuses(monkeypatch):
     _stub_pyserial_if_absent(monkeypatch)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
     result = runner.invoke(app, ["--port", "COM9", "--format", "json"])
     assert result.exit_code == 1
     doc = envelope(result)
@@ -134,7 +136,7 @@ def test_port_not_in_the_detected_list_refuses(monkeypatch):
 
 def test_a_present_port_spawns_miniterm_and_reports_success(monkeypatch):
     _stub_pyserial_if_absent(monkeypatch)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
 
     captured = {}
 
@@ -169,7 +171,7 @@ def test_frozen_interpreter_spawns_a_path_python_not_sys_executable(monkeypatch)
     use a PATH name (`_planner_python()`), never `sys.executable` -- else
     `tan monitor` under a frozen build re-enters this CLI instead of
     launching miniterm."""
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
     monkeypatch.setattr(monitor_cmd.sys, "frozen", True, raising=False)
 
     captured = {}
@@ -196,7 +198,7 @@ def test_a_nonzero_miniterm_exit_maps_to_runtime_failure_not_the_raw_code(monkey
     `ExitCode::RuntimeFailure` mapping -- NOT the oracle's literal
     `raise SystemExit(rc)`."""
     _stub_pyserial_if_absent(monkeypatch)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
 
     captured = {}
 
@@ -215,6 +217,7 @@ def test_a_nonzero_miniterm_exit_maps_to_runtime_failure_not_the_raw_code(monkey
     assert doc["exitCode"] == 1
     assert doc["issues"][0]["code"] == "monitor.failed"
     assert "code 42" in doc["issues"][0]["message"]
+    assert doc["issues"][0]["message"].endswith(monitor_cmd.CHECK_PORT)
     assert captured["argv"][0] == sys.executable
 
 
@@ -223,7 +226,7 @@ def test_default_baud_is_the_sdk_wide_console_default(monkeypatch):
     the oracle's `monitor.py::DEFAULT_BAUD` -- a silent drift here garbles
     every console session on the bench."""
     _stub_pyserial_if_absent(monkeypatch)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
 
     captured = {}
 
@@ -298,7 +301,7 @@ def test_the_globals_the_oracle_ignores_are_accepted_not_rejected(flag, monkeypa
     forwarding the global set unconditionally (the extension, a saved script)
     could never open a console."""
     _stub_pyserial_if_absent(monkeypatch)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
 
     class _Completed:
         returncode = 0
@@ -444,7 +447,7 @@ def _spawn_kwargs(monkeypatch, argv: list[str]) -> dict:
     """Run `tan monitor <argv>` with a stub spawn and hand back the `kwargs`
     the command passed to `subprocess.run`."""
     _stub_pyserial_if_absent(monkeypatch)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
     captured: dict = {}
 
     class _Completed:
@@ -551,7 +554,7 @@ def test_the_unc_spelling_of_a_present_port_is_accepted(monkeypatch):
     """
     _stub_pyserial_if_absent(monkeypatch)
     monkeypatch.setattr(
-        monitor_cmd, "_available_ports", lambda: [("COM38", "USB Serial Port")]
+        monitor_cmd, "_available_ports", lambda: [SerialPort("COM38", "USB Serial Port")]
     )
 
     captured = {}
@@ -583,7 +586,7 @@ def test_a_unc_port_whose_bare_form_is_absent_is_still_refused(monkeypatch):
     Windows.
     """
     _stub_pyserial_if_absent(monkeypatch)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("COM7", "")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("COM7")])
     result = runner.invoke(app, ["--port", _UNC_COM38, "--format", "json"])
     assert result.exit_code == 1
     doc = envelope(result)
@@ -646,7 +649,7 @@ def test_a_character_device_not_in_comports_is_accepted(monkeypatch, tmp_path):
     character device" -- which is what pyserial's own open does.
     """
     _stub_pyserial_if_absent(monkeypatch)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("/dev/ttyACM0", "AT32")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("/dev/ttyACM0", "AT32")])
     by_id = "/dev/serial/by-id/usb-Artery_AT32_Virtual_Com_Port_10A2617F4486-if00"
     monkeypatch.setattr(monitor_cmd, "_is_openable_device", lambda port: port == by_id)
     captured = _stub_child(monkeypatch, returncode=0)
@@ -678,7 +681,7 @@ def test_a_port_matching_none_of_the_three_arms_is_still_refused(monkeypatch):
     """Non-vacuity for the whole gate. Without this, `_port_is_usable` could
     `return True` and every case above would still pass."""
     _stub_pyserial_if_absent(monkeypatch)
-    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [("/dev/ttyACM0", "AT32")])
+    monkeypatch.setattr(monitor_cmd, "_available_ports", lambda: [SerialPort("/dev/ttyACM0", "AT32")])
     monkeypatch.setattr(monitor_cmd, "_is_openable_device", lambda _port: False)
     monkeypatch.setattr(monitor_cmd, "_url_handler_prefixes", lambda: frozenset({"socket://"}))
 

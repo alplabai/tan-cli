@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1042, orchestrator half: `_slice_flash_recipe`'s baremetal arm,
 `_slice_command`'s baremetal arm, and the four baremetal-only helpers that
-feed it (`_baremetal_output_dir`, `_baremetal_cache_args`,
+feed it (`_tokenize_generated`, `_baremetal_cache_args`,
 `_baremetal_project_include`, `_baremetal_project_include_arg`) had no caller
 anywhere under `tests/`.
 
@@ -118,13 +118,13 @@ def test_a_baremetal_slice_configures_with_cmake_and_the_full_cache_arg_fan_in(b
         "--no-warn-unused-cli",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$<1:"
-        "${PROJECT_ROOT}/build/m55_he-baremetal/output>",
+        "${BUILD_ROOT}/m55_he-baremetal/output>",
         "-DALP_SOM_SKU=E1M-AEN801",
         "-DALP_SOM_FAMILY=aen",
         "-DALP_CORE_ID=m55_he",
         "-DALP_TOOLCHAIN=arm-zephyr-eabi",
         "-DCMAKE_PROJECT_INCLUDE="
-        "${PROJECT_ROOT}/build/m55_he-baremetal/alp-baremetal.cmake",
+        "${BUILD_ROOT}/m55_he-baremetal/alp-baremetal.cmake",
     ]
 
 
@@ -146,7 +146,7 @@ def test_the_runtime_output_directory_is_wrapped_in_a_no_op_generator_expression
     cmd = _slice_command(project, slice_, base_dir)
 
     assert ("-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$<1:"
-            "${PROJECT_ROOT}/build/m55_he-baremetal/output>") in cmd
+            "${BUILD_ROOT}/m55_he-baremetal/output>") in cmd
 
 
 def test_the_configure_carries_the_npu_dispatch_cache_entries(base_dir):
@@ -204,32 +204,34 @@ def test_a_non_baremetal_slice_does_not_get_a_cmake_configure(
 # ---------------------------------------------------------------------
 
 
-def test_the_output_dir_anchors_on_the_project_never_the_cwd(base_dir, tmp_path,
-                                                             monkeypatch):
-    """Issue #596: a relative `build_dir` resolves against the board.yaml's
-    own directory, so the emitted plan is byte-identical wherever it was
-    emitted from. The `chdir` is what makes that claim falsifiable --
-    without it a `Path(build_dir).resolve()` that silently used `Path.cwd()`
-    would agree with `base_dir` whenever the two happened to coincide.
-    """
-    from tan.planner.orchestrator import _baremetal_output_dir
+@pytest.mark.parametrize("absolute", [False, True])
+def test_a_generated_path_is_build_root_anchored_never_the_cwd(
+        base_dir, tmp_path, monkeypatch, absolute):
+    """Issue #596 / alp-sdk#3223: a generated path is `${BUILD_ROOT}/...`
+    wherever the plan is emitted from and however a `build_dir` inside the
+    project was spelled. The `chdir` makes a `Path.cwd()` anchor visible."""
+    from tan.planner.orchestrator import _tokenize_generated
 
     monkeypatch.chdir(tmp_path / "..")
-    _, slice_ = baremetal_project(base_dir)
+    rel = "build/m55_he-baremetal"
+    _, slice_ = baremetal_project(
+        base_dir, build_dir=str(base_dir / rel) if absolute else rel)
 
-    assert _baremetal_output_dir(slice_, base_dir) == (
-        base_dir / "build" / "m55_he-baremetal" / "output")
+    assert _tokenize_generated(
+        slice_.build_dir / "output", slice_, base_dir
+    ) == "${BUILD_ROOT}/m55_he-baremetal/output"
 
 
-def test_an_absolute_build_dir_passes_through_the_output_dir_untouched(base_dir):
-    """The other half: an already-absolute `build_dir` is NOT re-anchored
-    under `base_dir`."""
-    from tan.planner.orchestrator import _baremetal_output_dir
+def test_a_generated_path_outside_the_project_and_the_sdk_is_refused(base_dir, tmp_path):
+    """No `${BUILD_ROOT}` value and no other token fits: never a bare
+    absolute path."""
+    from tan.planner.orchestrator import UnrootedPathError, _tokenize_generated
 
-    elsewhere = (base_dir / "elsewhere" / "m55_he-baremetal").resolve()
-    _, slice_ = baremetal_project(base_dir, build_dir=str(elsewhere))
+    outside = tmp_path.parent / "elsewhere" / "m55_he-baremetal"
+    _, slice_ = baremetal_project(base_dir, build_dir=str(outside))
 
-    assert _baremetal_output_dir(slice_, base_dir) == elsewhere / "output"
+    with pytest.raises(UnrootedPathError):
+        _tokenize_generated(slice_.build_dir / "output", slice_, base_dir)
 
 
 def test_the_cache_args_keep_only_the_value_bearing_defines(base_dir):
@@ -301,7 +303,7 @@ def test_the_project_include_arg_is_absolute_and_tokened(base_dir):
 
     assert _baremetal_project_include_arg(project, slice_, base_dir) == [
         "-DCMAKE_PROJECT_INCLUDE="
-        "${PROJECT_ROOT}/build/m55_he-baremetal/alp-baremetal.cmake"]
+        "${BUILD_ROOT}/m55_he-baremetal/alp-baremetal.cmake"]
 
 
 def test_the_project_include_arg_is_empty_when_there_are_no_guards(base_dir):

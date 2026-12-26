@@ -5,10 +5,12 @@ Port of `scripts/alp_cli/monitor.py` (73 lines): a thin front door over
 pyserial's `miniterm`. Port comes from `--port`; baud from `--baud` (default
 115200, the SDK-wide console default).
 
-There is no safe cross-platform guess for the port itself (COMx vs
-`/dev/ttyUSBx` vs `/dev/cu.*`), so when no port is given -- or the requested
-one does not exist -- this command lists every serial port pyserial can see
-and refuses instead of hanging on a wrong device.
+Without `--port` the command uses the only USB serial port, and names it. With
+none or several it lists what it found and refuses; it never guesses
+(tan-cli#1693, rules in `tan/core/serial_ports.py`). `--send` and
+`--break-uboot` always need `--port`. A requested port that does
+not exist is refused with the same list. `--format json` alone always answers
+with that list, because alp-sdk-vscode uses it to fill its port picker.
 
 "Does not exist" is the stated rule, and until tan-cli#569 the code was
 stricter than it: the gate tested membership in `comports()`, which refuses
@@ -18,8 +20,8 @@ tan-cli#701), a character device on this host (`/dev/serial/by-id/...`
 symlinks, the case #569 was filed on), or one of pyserial's own URL schemes
 (`socket://`, `rfc2217://`, ... , which have no local device path at all).
 
-Board-context port resolution -- filling in `--port` from the current project
-instead of asking for it -- is deliberately NOT implemented here, and it is
+Board-context port resolution -- picking one of SEVERAL ports from the current
+project -- is deliberately NOT implemented here, and it is
 not simply unstarted (tan-cli#255): the build-plan already carries a
 `slices[].debug.console` selector per slice (`build-plan-v1.schema.json`,
 issue #610 §4; computed here too, at `tan/planner/buildplan.py::_slice_debug`,
@@ -31,7 +33,7 @@ that UART shows up as. Nothing in `board.yaml` or the build-plan carries a
 VID:PID, serial number, or platform-specific device path for a board's
 console UART, so `debug.console == "uart"` still leaves every USB-serial
 adapter on the bench indistinguishable to this host OS -- reading it would not
-let this command fill in `--port`. Teach this verb to read a real per-board
+let this command choose between them. Teach this verb to read a real per-board
 physical-port fact once metadata carries one; `debug.console` alone is not
 that fact.
 
@@ -78,6 +80,15 @@ import typer
 from tan.core.sdk_discovery import _planner_python
 from tan.core import console_filter as console_filter_mod
 from tan.core import serial_url
+from tan.core.serial_ports import (
+    CHECK_PORT,
+    SerialPort,
+    access_step,
+    choose_port,
+    list_only_message,
+    no_access_message,
+    no_write_message,
+)
 from tan.core.subprocess_env import spawn_env
 from tan.envelope import Envelope, Issue, Project, emit
 from tan.exit_codes import ExitCode
@@ -145,9 +156,8 @@ def _pyserial_missing() -> MonitorError:
 #: the recording machine's own hardware -- and on a CI runner with nothing
 #: plugged in, `data.availablePorts` would record as `[]` forever, pinning
 #: nothing the issue asked for. Set to a JSON-encoded `[[device, description],
-#: ...]` array, this REPLACES the pyserial enumeration outright, in the exact
-#: `[(device, description)]` shape every regular CALLER (`_refuse_listing_ports`,
-#: `_port_is_usable`) already expects, so none of THOSE need to know the seam
+#: ...]` array, this REPLACES the pyserial enumeration outright, with ports
+#: that carry no USB data, so no regular CALLER needs to know the seam
 #: exists. `_run_monitor` is the one exception: it also checks this variable
 #: directly, to skip its own "pyserial is importable" precheck (see that
 #: function's comment) -- without that second check this golden would depend
@@ -158,8 +168,8 @@ def _pyserial_missing() -> MonitorError:
 _TEST_PORTS_ENV = "TAN_MONITOR_TEST_PORTS_JSON"
 
 
-def _available_ports() -> list[tuple[str, str]]:
-    """`[(device, description)]` for every serial port pyserial can see.
+def _available_ports() -> list[SerialPort]:
+    """Every serial port pyserial can see.
 
     The import is guarded HERE, not only at the caller, because this is the one
     choke point every port-listing path routes through -- and because
@@ -181,7 +191,10 @@ def _available_ports() -> list[tuple[str, str]]:
     fake = os.environ.get(_TEST_PORTS_ENV)
     if fake is not None:
         try:
-            return [(str(device), str(description)) for device, description in json.loads(fake)]
+            return [
+                SerialPort(str(device), str(description))
+                for device, description in json.loads(fake)
+            ]
         except (ValueError, TypeError):
             pass
 
@@ -190,7 +203,10 @@ def _available_ports() -> list[tuple[str, str]]:
     except ImportError as err:
         raise _pyserial_missing() from err
 
-    return [(p.device, p.description or "") for p in list_ports.comports()]
+    return [
+        SerialPort(p.device, p.description or "", p.vid, p.pid, p.location)
+        for p in list_ports.comports()
+    ]
 
 
 #: Windows' documented device-namespace prefix. `\\.\COM38` is the spelling
@@ -285,8 +301,65 @@ def _port_is_usable(port: str, enumerated: set[str]) -> bool:
     return any(port.startswith(scheme) for scheme in _url_handler_prefixes())
 
 
-def _ports_data(ports: list[tuple[str, str]]) -> list[dict[str, str]]:
-    return [{"device": device, "description": description} for device, description in ports]
+def _ports_data(ports: list[SerialPort]) -> list[dict[str, str]]:
+    return [port.as_dict() for port in ports]
+
+
+def _no_port(message: str, ports: list[SerialPort]) -> MonitorError:
+    return MonitorError(
+        "monitor.no-port",
+        message,
+        ExitCode.RUNTIME_FAILURE,
+        {"schemaVersion": DATA_SCHEMA_VERSION, "availablePorts": _ports_data(ports)},
+    )
+
+
+def _can_open(device: str) -> bool:
+    """False only for a node that exists and this user may not open. Windows has
+    no such permission; a node that vanished is left to the "not found" check."""
+    return (
+        sys.platform == "win32"
+        or not os.path.exists(device)
+        or os.access(device, os.R_OK | os.W_OK)
+    )
+
+
+def _access_group(device: str) -> str | None:
+    """The Linux group that may open `device` (`dialout`, `uucp`), or `None`."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import grp  # noqa: PLC0415 (POSIX only)
+
+        node = os.stat(device)
+        # Never advise joining root's group.
+        if node.st_gid == 0 or node.st_mode & 0o060 != 0o060:
+            return None
+        return grp.getgrgid(node.st_gid).gr_name
+    except (ImportError, KeyError, OSError):
+        return None
+
+
+def port_step(port: str) -> str:
+    """The next step after a failed `port`. Without the permission to open it, a look at the cable
+    or at other programs does not help."""
+    return CHECK_PORT if _can_open(port) else access_step(port, _access_group(port))
+
+
+def _find_port(list_only: bool, writes: bool) -> tuple[SerialPort, str]:
+    """The port to use without `--port` and the line naming it, or the refusal.
+    `writes`: the options make tan send data without a key press."""
+    ports = _available_ports()
+    port, message = choose_port(ports)
+    if port is None:
+        raise _no_port(message, ports)
+    if writes:
+        raise _no_port(no_write_message(port), ports)
+    if list_only:
+        raise _no_port(list_only_message(port), ports)
+    if not _can_open(port.device):
+        raise _no_port(no_access_message(port, _access_group(port.device)), ports)
+    return port, message
 
 
 def _refuse_listing_ports(reason: str) -> MonitorError:
@@ -295,16 +368,13 @@ def _refuse_listing_ports(reason: str) -> MonitorError:
     carries the same information the oracle prints line-by-line to stderr."""
     ports = _available_ports()
     if ports:
-        listing = "; ".join(f"{d}  {desc}".rstrip() for d, desc in ports)
-        message = f"{reason} -- available serial ports: {listing}"
+        listing = "; ".join(f"{p.device}  {p.description}".rstrip() for p in ports)
+        message = (f"{reason} -- available serial ports: {listing}. Run the command again with "
+                   "`--port` and the name of your board's port.")
     else:
-        message = f"{reason} -- no serial ports detected on this host."
-    return MonitorError(
-        "monitor.no-port",
-        message,
-        ExitCode.RUNTIME_FAILURE,
-        {"schemaVersion": DATA_SCHEMA_VERSION, "availablePorts": _ports_data(ports)},
-    )
+        message = (f"{reason} -- no serial ports detected on this host. Connect the board's USB "
+                   "console cable, then run the command again.")
+    return _no_port(message, ports)
 
 
 def _child_stdout(json_mode: bool):
@@ -415,7 +485,9 @@ def _run_monitor(
             raise _pyserial_missing() from err
 
     if port is None:
-        raise _refuse_listing_ports("no --port given")
+        return _run_on_found_port(
+            baud, json_mode, break_opts, non_interactive, console_filter, capture_opts, action_spec
+        )
     problem = serial_url.port_url_problem(port)
     if problem is not None:
         raise MonitorError(
@@ -424,7 +496,7 @@ def _run_monitor(
             ExitCode.VALIDATION_FAILURE,
             {"schemaVersion": DATA_SCHEMA_VERSION, "port": port},
         )
-    if not _port_is_usable(port, {device for device, _ in _available_ports()}):
+    if not _port_is_usable(port, {p.device for p in _available_ports()}):
         raise _refuse_listing_ports(f"port '{port}' not found")
 
     if capture_opts is not None:
@@ -450,7 +522,7 @@ def _run_monitor(
                 Issue(
                     "monitor.failed",
                     "error",
-                    f"`tan monitor` exited with code {rc} (see log above).",
+                    f"`tan monitor` exited with code {rc} (see log above). {port_step(port)}",
                 )
             ],
             ExitCode.RUNTIME_FAILURE,
@@ -458,11 +530,52 @@ def _run_monitor(
     return data, [], ExitCode.SUCCESS
 
 
+def _run_on_found_port(
+    baud: int,
+    json_mode: bool,
+    break_opts: tuple[bytes, bytes, float] | None,
+    non_interactive: bool,
+    console_filter: str,
+    capture_opts: tuple | None,
+    action_spec: object | None,
+) -> tuple[dict, list[Issue], ExitCode]:
+    """`_run_monitor` on the port tan found itself, which the result then names."""
+    found, line = _find_port(
+        list_only=json_mode and capture_opts is None,
+        writes=break_opts is not None or (action_spec is not None and bool(action_spec.sends)),
+    )
+    if capture_opts is None:
+        from tan.commands import monitor_session  # noqa: PLC0415 (it imports this module)
+
+        if not monitor_session._stdin_is_console():
+            raise MonitorError(
+                "monitor.no-tty",
+                f"tan found {found.label()}, but the interactive console needs a terminal on "
+                "stdin.\nRun the same command in a terminal, or record without one, for example "
+                "`tan monitor --capture --duration 30`.",
+                ExitCode.RUNTIME_FAILURE,
+                {"schemaVersion": DATA_SCHEMA_VERSION, "port": found.device, "baud": baud},
+            )
+    if not json_mode:
+        print(f"monitor: {line}", file=sys.stderr)
+    chosen = {"autoSelectedPort": found.as_dict()}
+    try:
+        data, issues, exit_code = _run_monitor(
+            found.device, baud, json_mode, break_opts, non_interactive,
+            console_filter, capture_opts, action_spec,
+        )
+    except MonitorError as err:
+        err.data.update(chosen)
+        raise
+    return {**data, **chosen}, issues, exit_code
+
+
 def monitor(
     port: str = typer.Option(
         None,
         "--port",
-        help="Serial port (COM7, /dev/ttyUSB0, /dev/cu.usbmodem...).",
+        help="Serial port (COM7, /dev/ttyUSB0, /dev/cu.usbmodem...). Without it, tan uses "
+        "the only USB serial port, or lists the ports and stops.",
     ),
     baud: int = typer.Option(
         DEFAULT_BAUD, "--baud", show_default=True, help="Baud rate."

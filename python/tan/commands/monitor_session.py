@@ -21,7 +21,9 @@ import stat
 import sys
 import threading
 
-from tan.commands.monitor_cmd import DATA_SCHEMA_VERSION, MonitorError, _pyserial_missing
+from tan.commands.monitor_cmd import (
+    DATA_SCHEMA_VERSION, MonitorError, _pyserial_missing, port_step,
+)
 from tan.core import console_filter as console_filter_mod
 from tan.core import serial_actions, serial_capture, uboot_breakin
 from tan.envelope import Issue
@@ -77,6 +79,22 @@ def _stdin_is_tty() -> bool:
         return sys.stdin.isatty()
     except (AttributeError, ValueError):
         return False
+
+
+def _stdin_is_console() -> bool:
+    """`_stdin_is_tty`, but False for Windows' `NUL`, which `isatty()` accepts
+    as a terminal: only a real console has a console mode."""
+    if not _stdin_is_tty() or sys.platform != "win32":
+        return _stdin_is_tty()
+    import ctypes  # noqa: PLC0415 (Windows only)
+    import msvcrt  # noqa: PLC0415 (Windows only)
+
+    try:
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno()))
+    except (OSError, ValueError):
+        return False
+    mode = ctypes.c_ulong()
+    return bool(ctypes.WinDLL("kernel32").GetConsoleMode(handle, ctypes.byref(mode)))
 
 
 class _GuardedWrites:
@@ -138,13 +156,13 @@ def open_port(port: str, baud: int, capture: bool = False):
         if capture:
             raise MonitorError(
                 "monitor.capture-open-failed",
-                f"could not open '{port}' for --capture: {err}",
+                f"could not open '{port}' for --capture: {err}. {port_step(port)}",
                 ExitCode.RUNTIME_FAILURE,
                 data,
             ) from err
         raise MonitorError(
             "monitor.break-open-failed",
-            f"could not open '{port}' for --break-uboot: {err}",
+            f"could not open '{port}' for --break-uboot: {err}. {port_step(port)}",
             ExitCode.RUNTIME_FAILURE,
             data,
         ) from err
@@ -161,7 +179,7 @@ def break_in(ser, port: str, baud: int, opts: BreakOpts) -> tuple[dict, bytes]:
     except OSError as err:  # includes pyserial's write/read timeouts
         raise MonitorError(
             "monitor.break-io-failed",
-            f"serial I/O failed on '{port}' during --break-uboot: {err}",
+            f"serial I/O failed on '{port}' during --break-uboot: {err}. {port_step(port)}",
             ExitCode.RUNTIME_FAILURE,
             {"schemaVersion": DATA_SCHEMA_VERSION, "port": port, "baud": baud},
         ) from err
@@ -468,7 +486,7 @@ def run_capture(
         except OSError as err:
             raise MonitorError(
                 "monitor.capture-io-failed",
-                f"serial I/O failed on '{port}' during --capture: {err}",
+                f"serial I/O failed on '{port}' during --capture: {err}. {port_step(port)}",
                 ExitCode.RUNTIME_FAILURE,
                 data,
             ) from err

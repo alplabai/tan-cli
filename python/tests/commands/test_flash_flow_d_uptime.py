@@ -6,10 +6,14 @@ from __future__ import annotations
 
 import json
 import struct
+import time
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_detached
+from tan.commands import jlink_detached as jd
 from tan.core import flow_d_uptime
 from tan.core.flow_d_uptime import UptimeProbe
 from tan.core.ram_run import parse_elf
@@ -18,7 +22,8 @@ from tests.commands.test_flash_probe_selection import _codes
 
 TICK = 0x200088C0
 HZ = 10000
-DHCSR = "E000EDF0 = 01040001\n"  # running, no S_RESET_ST: the DHCSR witness does not apply
+# Running, no S_RESET_ST: the DHCSR witness does not apply. VTOR is the new program's table.
+DHCSR = "E000EDF0 = 01040001\nE000ED08 = 80010000\n"
 
 
 def make_elf(symbols, load=(0x20000000, 0x10000)) -> bytes:
@@ -44,7 +49,8 @@ def make_elf(symbols, load=(0x20000000, 0x10000)) -> bytes:
     return out
 
 
-GOOD = {"curr_tick": (TICK, 8), "CONFIG_SYS_CLOCK_TICKS_PER_SEC": (HZ, 0)}
+GOOD = {"curr_tick": (TICK, 8), "CONFIG_SYS_CLOCK_TICKS_PER_SEC": (HZ, 0),
+        "_vector_table": (0x80010000, 0)}
 
 
 def reads(*values: int, address: int = TICK) -> str:
@@ -82,9 +88,11 @@ def test_a_small_increasing_tick_counter_confirms_the_new_image(tmp_path, monkey
     assert jl["bootProbe"]["uptime"]["ticks"] == ["0x2EE0", "0x4650", "0x5DC0", "0x7530"]
     assert jl["bootProbe"]["uptime"]["ticksPerSec"] == HZ
     msg = data["entries"][0]["message"]
-    assert "boot proven, PIN reset not" in msg and "curr_tick" in msg and "and PIN-reset" not in msg
+    assert "; the program started after the write (curr_tick 0x2EE0 -> 0x7530" in msg
+    assert "PIN" not in msg and "not proven" not in msg and "ailed" not in msg
+    assert "usual on this module and no problem" in jl["resetNote"] and jl["resetFailures"]
     assert jl["bootProbe"]["uptime"]["elapsedSinceWriteSeconds"] == 20.0
-    probe = next(s for s in fake.scripts if "mem32" in s)
+    probe = next(s for s in fake.scripts if "loadbin" not in s and "mem32" in s)
     assert f"mem32 0x{TICK:08X} 2" in probe  # the address came from the ELF
     assert not any(w in probe for w in ("RSetType", "loadbin", "halt", "\ng\n"))
 
@@ -98,6 +106,39 @@ def test_an_uptime_longer_than_the_time_since_the_write_is_not_this_boot(tmp_pat
     assert jl["reset"] == "unconfirmed" and "resetConfirmedBy" not in jl
     assert "flash.jlink-reset-unconfirmed" in _codes(issues)
     assert jl["bootProbe"]["uptime"]["ticks"][-1] == "0x7530"
+
+
+def test_the_pause_after_the_write_is_part_of_the_time_since_the_write(tmp_path, monkeypatch):
+    """Two flashes on a board (tan-cli#1712): J-Link ran behind a wrapper, so tan waited
+    `CLOSING_S` after its end. The program had run 5.73 s, 5.75 s after that end."""
+    clock, run_write = [0.0], jd.run_write
+
+    def behind_a_wrapper(*args):
+        return replace(run_write(*args), by_output=True)
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    fake_out = {"write_out": _HALT_FAIL,
+                "probe_out": DHCSR + reads(*(int(s * HZ) for s in (3.92, 4.52, 5.13, 5.73)))}
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "a.elf").write_bytes(make_elf(GOOD))
+    confirm = flash_cmd._flow_d_confirm_boot
+
+    def later(*args, **kw):
+        clock[0] += 3.75
+        return confirm(*args, **kw)
+
+    monkeypatch.setattr(flash_cmd, "_now", lambda: clock[0])
+    monkeypatch.setattr(flash_cmd, "_flow_d_confirm_boot", later)
+    monkeypatch.setattr(jd, "run_write", behind_a_wrapper)
+    monkeypatch.setattr(flash_detached, "CLOSING_S", 2.0)
+    monkeypatch.setattr(flash_detached, "time", SimpleNamespace(
+        sleep=sleep, time=time.time))
+    _f, out = _run(tmp_path, monkeypatch, fake_out)
+    jl, issues, _d = _jl(out)
+    assert jl["resetConfirmedBy"] == "uptime", issues
+    assert jl["bootProbe"]["uptime"]["elapsedSinceWriteSeconds"] == 5.75
 
 
 def test_a_large_counter_is_the_old_image_up_a_long_time(tmp_path, monkeypatch):
@@ -138,7 +179,8 @@ def test_a_missing_ambiguous_or_misplaced_symbol_stays_unconfirmed(tmp_path, mon
 def test_the_tick_rate_falls_back_to_the_build_config(tmp_path, monkeypatch):
     (tmp_path / "build").mkdir(exist_ok=True)
     (tmp_path / "build" / ".config").write_text("CONFIG_SYS_CLOCK_TICKS_PER_SEC=100\n")
-    _f, out = _flash(tmp_path, monkeypatch, DHCSR + reads(300, 400, 500), make_elf({"curr_tick": (TICK, 8)}))
+    _f, out = _flash(tmp_path, monkeypatch, DHCSR + reads(300, 400, 500),
+                     make_elf({"curr_tick": (TICK, 8), "_vector_table": (0x80010000, 0)}))
     jl, _i, _d = _jl(out)
     assert jl["resetConfirmedBy"] == "uptime" and jl["bootProbe"]["uptime"]["ticksPerSec"] == 100
 

@@ -23,6 +23,7 @@ import sys
 import typer
 from typer.core import TyperCommand, TyperOption
 
+from tan.core import interrupt_note
 from tan.core.global_flags import RELOCATABLE_FLAG_ARITY
 from tan.envelope import (
     Envelope,
@@ -72,8 +73,15 @@ from tan.version import TAN_VERSION
 _dispatched_json_mode: bool | None = None
 
 
+def is_retired_option(param) -> bool:
+    """An option kept only to refuse it with its replacement: its help starts
+    with `Retired --`."""
+    return (getattr(param, "help", None) or "").startswith("Retired --")
+
+
 class _DispatchedCommand(TyperCommand):
-    """A `TyperCommand` that records the `--format` its own parse resolved.
+    """A `TyperCommand` that records the `--format` its own parse resolved, and
+    never suggests a retired option for an unknown one (tan-cli#1700).
 
     `Command.invoke` is called by Click only after `cmd.make_context(...)` has
     already succeeded, so reaching it means the FULL parse (root's flags, the
@@ -85,6 +93,16 @@ class _DispatchedCommand(TyperCommand):
     `output_format` parameter name every command happens to use today: the name
     is a convention 32 modules share, the option string is the contract.
     """
+
+    def parse_args(self, ctx, args):
+        try:
+            return super().parse_args(ctx, args)
+        except Exception as err:
+            # By attribute: `NoSuchOption` is private to typer's vendored click.
+            if getattr(err, "possibilities", None):
+                retired = {o for p in self.params if is_retired_option(p) for o in p.opts}
+                err.possibilities = [o for o in err.possibilities if o not in retired]
+            raise
 
     def invoke(self, ctx):
         global _dispatched_json_mode
@@ -579,12 +597,17 @@ def _version_callback(ctx: typer.Context, value: bool) -> bool:
         # Under `--format json`, stdout is the envelope channel even for
         # `--version`: Rust routes clap's version output through
         # `emit_parse_error` (main.rs), giving exit 0, no `issues`, and the
-        # rendered line as `data.message`.
+        # rendered line as `data.message`. A development build adds `data.commit`.
+        commit = None
+        if ".dev" in TAN_VERSION:
+            from tan.core.doctor_stale import development_commit  # noqa: PLC0415
+
+            commit = development_commit(TAN_VERSION)
         emit(
             Envelope(
                 "cli",
                 Project(root=None, board_yaml=None),
-                {"message": f"tan {TAN_VERSION}"},
+                {"message": f"tan {TAN_VERSION}", **({"commit": commit} if commit else {})},
                 [],
                 ExitCode.SUCCESS,
             )
@@ -721,9 +744,7 @@ def _usage_error_envelope(exit_code: int, captured_stderr: str = "") -> str:
 #: outside the contract's fixed 0-5 set (tan-cli#491 defect 4).
 _SIGINT_EXIT_CODE = 130
 
-#: What the interrupt envelope says on both channels. Not command-specific:
-#: `KeyboardInterrupt` reaches the handler identically from all 32 subcommands,
-#: and the command that was running has already lost its own `data` by then.
+#: The start of what the interrupt envelope says; `interrupt_note` adds to it.
 _INTERRUPTED_MESSAGE = "interrupted (Ctrl-C)"
 
 
@@ -741,11 +762,12 @@ def _interrupted_envelope() -> str:
     and still exits 130 through Click's own machinery, so an operator's shell
     still sees the signal.
     """
+    message = interrupt_note.added_to(_INTERRUPTED_MESSAGE)
     env = Envelope(
         "cli",
         Project(root=None, board_yaml=None),
-        {"message": _INTERRUPTED_MESSAGE},
-        [Issue("cli.interrupted", "error", _INTERRUPTED_MESSAGE)],
+        {"message": message},
+        [Issue("cli.interrupted", "error", message)],
         int(ExitCode.RUNTIME_FAILURE),
     )
     return env.to_json()

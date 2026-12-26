@@ -2305,6 +2305,10 @@ def test_a_dry_run_with_a_toolchain_manifest_plans_the_pinned_bundle_download(tm
                             "host": host_key, "component": "minimal-sdk",
                             "filename": "x.tar.xz", "sizeBytes": 1, "sha256": "a" * 64,
                         },
+                        {
+                            "host": host_key, "component": "arm-zephyr-eabi-toolchain",
+                            "filename": "y.tar.xz", "sizeBytes": 1, "sha256": "b" * 64,
+                        },
                     ],
                 },
                 "measuredFootprint": {"extractedBytes": {"wholeSdk": 4096}},
@@ -3739,7 +3743,10 @@ def test_next_steps_routes_the_posix_build_through_tan_with_absolute_paths():
 
     win = next_steps_block(facts, Tokens("C:/ws/alp-sdk", "C:/ws"), "C:\\ws\\.venv", "Scripts", True)
     assert '  & "C:\\ws\\.venv\\Scripts\\Activate.ps1"' in win
-    assert any("-DEXTRA_ZEPHYR_MODULES=C:\\ws\\alp-sdk" in line for line in win)
+    # tan-cli#1690: a raw `west build` cannot find the toolchain tan installed.
+    assert '  tan build --sdk-root "C:\\ws\\alp-sdk" `' in win
+    assert '      --project "C:\\ws\\alp-sdk\\examples\\peripheral-io\\uart-echo"' in win
+    assert not any("west build" in line for line in win)
 
 
 def test_capture_tail_prefers_stderr_and_keeps_the_last_lines_in_order():

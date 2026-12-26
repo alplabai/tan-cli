@@ -24,7 +24,11 @@ from __future__ import annotations
 import re
 import struct
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from tan.core import core_proof, ram_cache
+from tan.core.jlink_output import attached_core, parse_dp_read, read
+from tan.core.watchdog import Watchdog
 
 #: Registered issue codes (`contract/issue-codes.json`).
 CODE_NOT_RAM_LINKED = "flash.ram-image-not-ram-linked"
@@ -165,6 +169,10 @@ class RamImage:
     reset_vector: int
     size: int
     console: tuple[int, int] | None  # (address, size) of ram_console_buf
+    #: the load session brings the caches to the reset state first (`ram_cache`)
+    reset_caches: bool = False
+    #: the load session switches it off first: nothing resets here, so the image would inherit it
+    watchdog: Watchdog | None = None
 
 
 #: The cores tan will RAM-run. The HP core's debug AP selection (AP 0x00200000 vs the
@@ -179,10 +187,30 @@ _ITCM_GLOBAL = {"M55_HE": 0x58000000, "M55_HP": 0x50000000}
 @dataclass(frozen=True)
 class Apertures:
     """Where a core's code and data may live, with SIZES from the SoC metadata's
-    `sram_banks_kb` (never invented): `code` / `data` are `(base, size)` lists."""
+    `sram_banks_kb` (never invented): `code` / `data` are `(base, size)` lists. `tcm`: the part
+    of them that belongs to the core alone; SRAM0 is shared (tan-cli#1699)."""
 
     code: tuple[tuple[int, int], ...]
     data: tuple[tuple[int, int], ...]
+    tcm: tuple[tuple[int, int], ...] = ()
+    #: the DTCM of both cores in KB, for the proof of the core (`core_proof`, tan-cli#1756)
+    dtcm_kb: dict[str, float] = field(default_factory=dict)
+
+
+def runs_in_ram(core_id: str) -> bool:
+    """The one rule for `core_refusal` and for `--ram` without `--core`."""
+    return core_id.upper() == SUPPORTED_CORE
+
+
+def core_refusal(core_id: str) -> str | None:
+    """Why this core is refused with `flash.ram-core-unsupported`. Asked before anything about the
+    image: no rebuild of it can help (tan-cli#1693)."""
+    if runs_in_ram(core_id):
+        return None
+    return (f"tan flash --ram supports only the M55 HE core for now; '{core_id}' is not "
+            "it. The HP core's debug access port selection is not bench-proven through "
+            "tan, and loading the HE recipe into the wrong core is not recoverable by a "
+            "retry. Use the raw alp-sdk helper for the HP core.")
 
 
 def check_core(core_id: str, base: int) -> None:
@@ -191,14 +219,8 @@ def check_core(core_id: str, base: int) -> None:
     linked for the HP core's 0x50000000 aperture on the HE slice would be loaded into
     whichever core the probe happens to be attached to."""
     core = core_id.upper()
-    if core != SUPPORTED_CORE:
-        raise RamRunError(
-            f"tan flash --ram supports only the M55 HE core for now; '{core_id}' is not "
-            "it. The HP core's debug access port selection is not bench-proven through "
-            "tan, and loading the HE recipe into the wrong core is not recoverable by a "
-            "retry. Use the raw alp-sdk helper for the HP core.",
-            CODE_CORE_UNSUPPORTED,
-        )
+    if refusal := core_refusal(core_id):
+        raise RamRunError(refusal, CODE_CORE_UNSUPPORTED)
     for other, alias in _ITCM_GLOBAL.items():
         if other != core and base == alias:
             raise RamRunError(
@@ -230,10 +252,11 @@ def apertures_for(core_id: str, banks_kib: Sequence[tuple[str, float]]) -> Apert
         return None
     code = [(0x0, itcm), (_ITCM_GLOBAL[token], itcm)]
     data = [(0x20000000, dtcm)]
+    tcm = (*code, *data)
     if sram0 is not None:
         code.append((SRAM0_BASE, sram0))
         data.append((SRAM0_BASE, sram0))
-    return Apertures(tuple(code), tuple(data))
+    return Apertures(tuple(code), tuple(data), tcm, core_proof.sizes(banks_kib))
 
 
 def _within(address: int, length: int, spans: Sequence[tuple[int, int]]) -> bool:
@@ -373,6 +396,14 @@ _CORE_CLEAR_LINES = ("w4 0xE000E010 0x0", "w4 0xE000ED04 0x0A000000", "w4 0xE000
 #: did not change XPSR there, so the order is not critical. It does NOT end an active
 #: exception (alp-sdk#2422), so the IPSR check stays.
 XPSR_LINE = "WReg XPSR 0x01000000"
+#: The debug status of the core, read directly before and directly after `go`.
+DHCSR_LINE = "mem32 0xE000EDF0, 0x1"
+#: Reads of the running core at the end of the console session, without a halt or a write
+#: (tan-cli#1721): ICSR, CFSR with HFSR, and ICSR again. `tan.core.ram_fault` judges them. They
+#: come after the console text, so a read that fails cannot cost the text.
+FAULT_GAP_MS = 100
+FAULT_LINES = ("mem32 0xE000ED04, 0x1", "mem32 0xE000ED28, 0x2", f"Sleep {FAULT_GAP_MS}",
+               "mem32 0xE000ED04, 0x1")
 
 
 def takeover_lines(image: RamImage) -> list[str]:
@@ -380,13 +411,32 @@ def takeover_lines(image: RamImage) -> list[str]:
     or the new image faults on its first push, its interrupts are disabled and unpended, and
     SysTick and the MPU are off. Secure registers only: tan loads Secure images. Peripherals
     are NOT touched. `ram_load_check.takeover_problem` requires an answer to every line.
-    PRIMASK is left as it was (often 1): Zephyr clears it when it switches to main."""
+    PRIMASK is left as it was (often 1): Zephyr clears it when it switches to main. The caches come
+    last, directly before `loadbin` (`ram_cache`, tan-cli#1698)."""
     return [
         "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
         "WReg CONTROL_S 0x00000000", f"WReg MSP_S 0x{image.initial_sp:08X}",
         *(f"w4 0x{base + 4 * i:08X} 0xFFFFFFFF" for base in _NVIC_CLEAR_BASES for i in range(16)),
         *_CORE_CLEAR_LINES,
+        *(ram_cache.RESET_LINES if image.reset_caches else ()),
     ]
+
+
+#: SEGGER's default is 1: "restarts/resumes target execution on close (equivalent to `go`)".
+KEEP_HALTED = "exec SetRestartOnClose = 0"
+
+
+def halt_script(pre: Sequence[str]) -> str:
+    """Halt the core, read the proof and leave the core halted (tan-cli#1743); writes nothing.
+    `KEEP_HALTED` is behind the halt: J-Link V10.16 stops at a failed `halt`, so the core then runs
+    on. The size of the DTCM is read last (tan-cli#1756): a core that does not answer this read ends
+    the script there, with everything else done."""
+    return "\n".join([*pre, "halt", DHCSR_LINE, KEEP_HALTED, core_proof.READ_LINE, "exit"]) + "\n"
+
+
+def release_script(pre: Sequence[str]) -> str:
+    """Let a core that `halt_script` left halted run again, without a reset."""
+    return "\n".join([*pre, "go", DHCSR_LINE, "exit"]) + "\n"
 
 
 def load_script(
@@ -398,12 +448,19 @@ def load_script(
 ) -> str:
     # Every address below is an `int` rendered with `0x%X`, never a string; the
     # caller passes only a path it staged itself (and already validated).
-    """`connect; halt; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; <XPSR>; go`.
+    """`connect; halt; <DHCSR>; Regs; <takeover_lines>; loadbin ..., noreset; mem32; setpc; <XPSR>;
+    Regs; <DHCSR>; go; <DHCSR>`. The first DHCSR proves the halt before the first write
+    (`ram_load_check.halt_problem`), the last three reads prove the start (`tan.core.ram_start`).
     Nothing here resets the target: on the E8's M55-HE AIRCR.SYSRESETREQ does not reset the
     core, so `loadbin`'s implicit reset fell back to the reset pin and lost the HE access
     port (bench 2026-12-18, tan-cli#1610). `Regs` gives the IPSR and `mem32` the vector table
-    that `ram_load_check.load_problem` checks. No MRAM address appears anywhere. `after_go` are extra
-    read-only lines run in the same session once the image is going (`tan.core.ram_watch`).
+    that `ram_load_check.load_problem` checks. With `image.reset_caches` the CCR is read after the
+    halt, before `loadbin` and before `go` (`ram_cache`). The lines of `image.watchdog` stand behind
+    the first DHCSR, before `takeover_lines` and after `loadbin` (tan-cli#1754): J-Link lets the core run
+    when it stops at one of the gates, so the old program must be unchanged there except for its
+    watchdog. No MRAM address appears anywhere.
+    `after_go` are extra read-only lines run in the same session once the image is going
+    (`tan.core.ram_watch`).
 
     `hold_ms > 0` (experimental hold mode, `TAN_FLASH_RAM_HOLD=1`, tan-cli#1372) keeps the
     session open for that long after `go` with a plain `Sleep <ms>`: no halt, no register
@@ -411,9 +468,13 @@ def load_script(
     alp-sdk#2076)."""
     if any(c in binary_path for c in "\r\n\0"):
         raise RamRunError("the image path carries a control character")
+    ccr, dog = [ram_cache.CCR_LINE] if image.reset_caches else [], image.watchdog
+    stop, gates, after = (dog.first_lines, dog.gate_lines, dog.ram_after_lines) if dog else ((),) * 3
     return "\n".join(
-        [*pre, "halt", "Regs", *takeover_lines(image), f"loadbin {binary_path} 0x{image.base:X}, noreset",
-         f"mem32 0x{image.base:X}, 0x2", f"setpc 0x{image.entry:X}", XPSR_LINE, "go", *after_go,
+        [*pre, "halt", DHCSR_LINE, *stop, "Regs", *ccr, *gates, *takeover_lines(image), *ccr,
+         f"loadbin {binary_path} 0x{image.base:X}, noreset",
+         f"mem32 0x{image.base:X}, 0x2", *after, f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs", *ccr,
+         DHCSR_LINE, "go", DHCSR_LINE, *after_go,
          *([f"Sleep {int(hold_ms)}"] if hold_ms > 0 else []), "exit"]
     ) + "\n"
 
@@ -428,10 +489,11 @@ def mem8_lines(address: int, size: int) -> list[str]:
 
 
 def read_script(pre: Sequence[str], address: int, size: int) -> str:
-    return "\n".join([*pre, *mem8_lines(address, size), "exit"]) + "\n"
+    return "\n".join([*pre, *mem8_lines(address, size), *FAULT_LINES, "exit"]) + "\n"
 
 
-_DUMP_LINE = re.compile(r"^([0-9A-Fa-f]+) = ((?:[0-9A-Fa-f]{2}\s*)+)$")
+#: Bytes only: a `mem32` line has groups of eight digits.
+_DUMP_LINE = re.compile(r"^([0-9A-Fa-f]+) = ((?:[0-9A-Fa-f]{2}(?:\s+|$))+)$")
 
 
 def parse_dump(transcript: str) -> dict[int, bytes]:
@@ -496,8 +558,6 @@ def decode_console(data: bytes) -> str:
 
 # ── transcript checks ───────────────────────────────────────────────────────
 
-_CONNECT_FAILURES = ("Cannot connect", "Could not connect", "Failed to power up DAP")
-
 
 def _window(transcript: str, echo: str) -> str | None:
     """What J-Link printed between the echo of `echo` and the next prompt, or
@@ -516,87 +576,7 @@ def _window(transcript: str, echo: str) -> str | None:
 
 #: J-Link's line for a `loadbin` whose write failed.
 WRITE_FAILED = "Writing target memory failed"
-#: The success line newer J-Link versions print after a command (V10.16: `OK` after `halt`
-#: and `go`, `OK (returned: 0)` after `exec`). V9.74 prints nothing there.
-_COMMAND_OK = re.compile(r"OK(?: \(returned: 0\))?")
 
-
-def check_session(transcript: str, *, loadbin: bool) -> str | None:
-    """The refusals `ram-run.sh` makes on a session transcript: a connect that
-    did not happen, a session that never reached `Script processing
-    completed.` (the J-Link process died mid-way -- NOT a reported command
-    failure), a `loadbin` that did not say `O.K.`, or a rejected `setpc`/`go`.
-    `tan.core.ram_load_check.load_problem` adds the checks of the `--ram` load script.
-
-    For the LOAD session (`loadbin=True`) the transcript must PROVE the load: the
-    `loadbin` echo with an `O.K.` after it, a `setpc` echo with nothing but blank
-    lines or J-Link's `OK` after it, and a `go` echo with at most the memory-map
-    banner and that `OK` after it. A
-    transcript without those echoes cannot confirm the load (a STALE image already in
-    ITCM could boot and pass for this run's). `None` when the transcript is clean."""
-    for marker in _CONNECT_FAILURES:
-        if marker in transcript:
-            return f"J-Link reported `{marker}`"
-    if "Script processing completed." not in transcript:
-        return (
-            "the J-Link transcript has no 'Script processing completed.' line -- the "
-            "process crashed, was killed or was truncated before finishing"
-        )
-    return start_problem(transcript) if loadbin else None
-
-
-def start_problem(transcript: str) -> str | None:
-    """Why the transcript does not prove that `loadbin` wrote the image and `setpc` and `go`
-    started it, or `None`: the load-session part of [`check_session`]. Pass J-Link's stdout
-    alone: in a cut transcript, stderr text would read as the answer to the last command."""
-    echoes = {
-        word: next(
-            (ln[len("J-Link>") :] for ln in transcript.splitlines() if ln.startswith(f"J-Link>{word} ")
-             or ln.strip() == f"J-Link>{word}"),
-            None,
-        )
-        for word in ("loadbin", "setpc", "go")
-    }
-    missing = [w for w, e in echoes.items() if e is None]
-    if missing:
-        return (
-            "cannot confirm the load: the J-Link transcript has no echo of "
-            + ", ".join(missing) + " (expected `J-Link>loadbin ...`, `J-Link>setpc ...`, `J-Link>go`)"
-        )
-    load = _window(transcript, echoes["loadbin"])
-    if load and WRITE_FAILED.lower() in load.lower():
-        return f"loadbin reported `{WRITE_FAILED}`"  # even next to an `O.K.`
-    if load is None or "O.K." not in load.split():
-        return "loadbin did not report 'O.K.' -- refusing to treat this as a fresh load"
-    bad = _window(transcript, echoes["setpc"]) or ""
-    if any(ln.strip() and not _COMMAND_OK.fullmatch(ln.strip()) for ln in bad.splitlines()):
-        return f"setpc was rejected: {bad.strip()}"
-    go = _window(transcript, echoes["go"]) or ""
-    if any(
-        ln.strip()
-        and ln.strip() != "Script processing completed."
-        and not _COMMAND_OK.fullmatch(ln.strip())
-        and not re.fullmatch(r"Memory map '.*' is active", ln.strip())
-        for ln in go.splitlines()
-    ):
-        return f"go was rejected: {go.strip()}"
-    # The echo alone does not prove a start: J-Link can be killed right after printing it.
-    after = re.split(r"^J-Link>go\s*$", transcript, maxsplit=1, flags=re.MULTILINE)[-1]
-    if not re.search(r"^(?:J-Link>|Memory map '.*' is active|OK\s*$)", after, re.MULTILINE):
-        return "J-Link printed nothing after `go`, so the start is not proven"
-    return None
-
-
-_AP_ADDR = re.compile(r"AP\[(\d+)\]\s*\(APAddr\s+(0x[0-9A-Fa-f]+)\)")
-_AP_CORE_FOUND = re.compile(r"AP\[(\d+)\]:\s*Core found")
-#: A user-specified AP map (`ap_pin_lines`, tan-cli#1566) makes J-Link skip its AP scan,
-#: so no `AP[n] (APAddr ...)` line appears; the address comes from the echoed command.
-_AP_PINNED = re.compile(r"CORESIGHT_AddAP\s*=\s*Index=(\d+)\b[^\n]*?\bAddr=(0x[0-9A-Fa-f]+)")
-#: J-Link's banner line proving it accepted the pinned map; without it the echoed
-#: `CORESIGHT_AddAP` is only what tan SENT, not what J-Link used.
-_AP_MAP_ACCEPTED = re.compile(r"AP map detection skipped|User specified AP map")
-_CPUID = re.compile(r"CPUID register:\s*(0x[0-9A-Fa-f]+)")
-_FOUND = re.compile(r"^Found Cortex-M\S*.*$", re.MULTILINE)
 
 #: The debug access ports of the two M55s on the Ensemble E8, from the bench: HE AP
 #: 0x00300000, HP AP 0x00200000 (alp-sdk scripts/bench/aen/openocd-ram-run.sh:16-17;
@@ -608,41 +588,6 @@ HP_AP_ADDR = 0x00200000
 #: The silicon those two access ports are bench-proven on (tan-cli#1566). `tan flash
 #: --ram` and `tan probe` pin them only for this part (`probe_plan.ap_pin`).
 E8_SILICON = "alif:ensemble:e8"
-
-
-def attached_core(transcript: str) -> dict | None:
-    """Which core J-Link attached to, from its own `connect` banner: the AP that reports
-    `AP[n]: Core found` (with its `APAddr`), the `CPUID register` and the `Found
-    Cortex-M55 ...` line. The `APAddr` of the Core-found AP is what tells HE from HP --
-    the `Found Cortex-M55 r1p0` line alone is identical for both. `None` when the
-    transcript names no Core-found AP. More than one distinct Core-found AP is
-    reported as `multiple`."""
-    addrs = {int(m.group(1)): m.group(2) for m in _AP_ADDR.finditer(transcript)}
-    pinned: set[int] = set()
-    if _AP_MAP_ACCEPTED.search(transcript):
-        for m in _AP_PINNED.finditer(transcript):
-            if int(m.group(1)) not in addrs:
-                addrs[int(m.group(1))] = m.group(2)
-                pinned.add(int(m.group(1)))
-    found = [int(m.group(1)) for m in _AP_CORE_FOUND.finditer(transcript)]
-    cpuid = _CPUID.search(transcript)
-    line = _FOUND.search(transcript)
-    if not found and not cpuid and not line:
-        return None
-    ports = sorted(set(found))
-    out: dict = {
-        "coreFoundAp": ports[0] if len(ports) == 1 else (ports or None),
-        "apAddr": addrs.get(ports[0]) if len(ports) == 1 else None,
-        "cpuid": cpuid.group(1) if cpuid else None,
-        "found": line.group(0).strip() if line else None,
-    }
-    if len(ports) > 1:
-        out["multiple"] = [addrs.get(p) for p in ports]
-    elif out["apAddr"] is not None:
-        # `pinned`: the address is the one tan wrote, so the HE verdict is true by
-        # construction and the ITCM comparison is the independent identity evidence.
-        out["apAddrSource"] = "pinned" if ports[0] in pinned else "scanned"
-    return out
 
 
 def ap_verdict(attached: dict | None) -> str:
@@ -666,28 +611,24 @@ def ap_verdict(attached: dict | None) -> str:
     return {HE_AP_ADDR: "he", HP_AP_ADDR: "hp"}.get(addr, "unidentified")
 
 
-# ── which core did the generic attach land on? (tan-cli#1354) ───────────────
+# ── which core did the attach land on? (tan-cli#1354, tan-cli#1749) ─────────
 #
-# J-Link's "Found Cortex-M55 r1p0" is the same line for the HE and the HP core, and a
-# generic `Cortex-M55` attach takes whichever M55 access port it finds. The DECISION
-# rests on the access port: the AP that reports `AP[n]: Core found`, whose APAddr is
-# 0x00300000 for the HE and 0x00200000 for the HP.
+# Only the access port tells the two M55s apart: the AP that reports `AP[n]: Core found` has the
+# APAddr 0x00300000 for the HE and 0x00200000 for the HP. The CPUID, the type of the port and
+# J-Link's "Found Cortex-M55 r1p0" are the same for both.
 #
-# CORROBORATION is a single read-only `mem32` pair: a core's LOCAL ITCM at 0x0 is its own
-# global window, HE 0x58000000 (alp-sdk metadata/socs/alif/ensemble/e8.json
-# `itcm_global_base` 1476395008 at line 106; docs/aen-bench-bringup.md:20 "loadAddress=
-# 0x50000000 = HP ITCM global, vs HE's 0x58000000"). The HP window 0x50000000 is NEVER
-# read, and this is MEASURED, not cautious. Bench round 8 (2026-10-07, evk-02, AEN803
-# 2026W36-0001, read-only A/B): A2 = `mem32 0x0` + `mem32 0x58000000` ONLY -> A3 `h` OK
-# (DHCSR 00130003). A4 = the full check INCLUDING `mem32 0x50000000` -> A5/A6 `h` FAILS
-# (`WARNING: CPU could not be halted`, DHCSR 00110003) and the core stays unhaltable until a
-# PIN reset (C0-C2 recovered it); the read itself returned words with no error, and the later
-# load only worked through the fallback chain ending in `SYSRESETREQ has confused core` ->
-# VECTRESET. The shipped script is exactly the A2 reads: the local ITCM 0x0 and the HE
-# window, nothing else.
+# tan's core checks read nothing in 0x50000000 to 0x5FFFFFFF, live or halted:
+# * A live read of the HE window 0x58000000 fails when the core restarts during it, and the access
+#   port stays stuck. The next connection failed 38 of 38 times (J-Link V9.74 and V10.16), and
+#   J-Link then reset the whole chip; without such a read 0 of 320 (E1M-AEN803, 2026-12-24).
+#   Behind a proven halt 0 of 223 failed. `load_script` reads two words there in that state, for an
+#   image that is linked at 0x58000000.
+# * A read of the HP window 0x50000000 from the HE left the core unhaltable until a pin reset
+#   (bench round 8, 2026-10-07).
 
 HE_ALIAS = _ITCM_GLOBAL["M55_HE"]
-CORE_CHECK_WORDS = 4
+#: The CPUID of the Ensemble M55s, the HE and the HP (bench, tan-cli#1566).
+M55_CPUID = 0x411FD220
 
 #: Halt/reset trouble J-Link reports in a load transcript. The Flow D reset markers plus
 #: the ones a RAM-run's halt-then-loadbin hits first: a core that would not halt, a core
@@ -708,85 +649,51 @@ def trouble_markers(transcript: str) -> tuple[str, ...]:
     return tuple(m for m in RAM_RUN_TROUBLE_MARKERS if m in transcript)
 
 
-_MEM32_LINE = re.compile(r"^([0-9A-Fa-f]{8}) = ((?:[0-9A-Fa-f]{8}(?:\s+|$))+)$")
-
-
 def core_check_script(pre: Sequence[str]) -> str:
-    """The read-only identification session: `connect` (no halt, no loadbin), then
-    `mem32` of the local ITCM and of the HE global alias ONLY. Addresses and the word
-    count are ints rendered with `0x%X`."""
-    reads = [f"mem32 0x{a:X}, 0x{CORE_CHECK_WORDS:X}" for a in (0x0, HE_ALIAS)]
-    return "\n".join([*pre, *reads, "exit"]) + "\n"
+    """The identification session: `connect` alone. Its banner is the evidence, so nothing is
+    halted, read or written."""
+    return "\n".join([*pre, "exit"]) + "\n"
 
 
-def parse_mem32(transcript: str, address: int, count: int = CORE_CHECK_WORDS) -> tuple[int, ...] | None:
-    """The `count` 32-bit words J-Link dumped at `address`, or `None` when the dump is
-    missing, short, or not contiguous from `address` (an unreadable window prints
-    `Could not read memory.` and no dump line). Strict: a line that does not match
-    `ADDR = WWWWWWWW ...` is ignored, never guessed at."""
-    words: dict[int, int] = {}
-    for raw in transcript.splitlines():
-        match = _MEM32_LINE.match(raw.strip())
-        if not match:
-            continue
-        base = int(match.group(1), 16)
-        for i, tok in enumerate(match.group(2).split()):
-            words.setdefault(base + 4 * i, int(tok, 16))
-    wanted = [address + 4 * i for i in range(count)]
-    if not all(a in words for a in wanted):
-        return None
-    return tuple(words[a] for a in wanted)
-
-
-def core_verdict(local: tuple[int, ...] | None, he: tuple[int, ...] | None) -> str:
-    """The ITCM corroboration alone: `match` when the local view equals the HE window,
-    `disagree` when both read and differ, `unreadable` when either could not be read."""
-    if local is None or he is None:
-        return "unreadable"
-    return "match" if local == he else "disagree"
-
-
-def combine_verdicts(ap: str, itcm: str) -> str:
-    """The decision. ONLY the access port can say HE: `he` needs `ap == he` and an ITCM
-    that matches or is silent. The ITCM never confirms on its own.
-
-    * `ap == he`, ITCM `disagree` -> `conflict` (a local view that is NOT the HE window
-      on an HE-looking attach is suspicious, and not overridable);
-    * `ap == hp` -> `hp` (an ITCM that matches the HE window against an HP access port is
-      reported as `conflict-hp`: still HP evidence, still never overridable);
-    * no AP evidence (`unidentified` / `multiple`) -> `unidentified`."""
-    if ap == "he":
-        return "conflict" if itcm == "disagree" else "he"
-    if ap == "hp":
-        return "conflict-hp" if itcm == "match" else "hp"
-    return "unidentified"
-
-
-#: Verdicts `--assume-he` may override: the evidence is MISSING, not contrary. Anything
-#: that involves HP evidence, or a contradiction on an HE attach, is never overridable.
+#: Verdicts `--assume-he` may override: the evidence is MISSING, not contrary. `hp`, and another
+#: core behind the HE's access port (`conflict`), are never overridable.
 OVERRIDABLE_VERDICTS = frozenset({"unidentified", "unreadable"})
 
 
-def core_check(transcript: str) -> tuple[str, dict]:
-    """`(verdict, evidence)` for a [`core_check_script`] transcript: the Core-found AP
-    (decisive) combined with the ITCM words (corroboration). `evidence` is the envelope's
-    `ram.coreCheck` body."""
-    local = parse_mem32(transcript, 0x0)
-    he = parse_mem32(transcript, HE_ALIAS)
+def _he_problem(attached: dict, transcript: str) -> tuple[str, str] | None:
+    """What the banner of a session with the pinned HE port (`ap_pin_lines`, the E8 only) lacks:
+    `(verdict, words)`. Another CPUID counts first: `--assume-he` must not pass it when something
+    is missing too. The echo of the pin is only what tan sent, not what J-Link used."""
+    cpuid = attached["cpuid"]
+    if cpuid is not None and int(cpuid, 16) != M55_CPUID:
+        return "conflict", (f"the core that J-Link found reports CPUID {cpuid} and not "
+                            f"0x{M55_CPUID:08X}")
+    missing = [words for words, there in (
+        ("the chip ID (SW-DP)", parse_dp_read(transcript)),
+        ("that it used the access port that tan gave it", attached.get("apAddrSource") == "pinned"),
+        ("the CPUID", cpuid)) if not there]
+    return ("unidentified", f"J-Link did not report {' and '.join(missing)}") if missing else None
 
-    def hexed(words):
-        return None if words is None else [f"0x{w:08X}" for w in words]
 
+def core_check(transcript: str, pinned: bool) -> tuple[str, dict]:
+    """`(verdict, evidence)` from the banner of a session that attached; `evidence` is the
+    envelope's `ram.coreCheck` body. The access port decides: `he`, `hp`, or `unidentified` for
+    none, another one or several. With a `pinned` HE port the rest of the banner must fit too
+    (`_he_problem`). When J-Link was started more than once, for example by a wrapper, the banner
+    can be from a start that failed, so it names no core. The caller compares the SW-DP ID. The ITCM
+    fields are always empty: tan reads no ITCM since tan-cli#1749."""
     attached = attached_core(transcript)
     ap = ap_verdict(attached)
-    itcm = core_verdict(local, he)
-    evidence = {
+    problem = _he_problem(attached, transcript) if attached and ap != "hp" and pinned else None
+    starts = read(transcript).starts
+    if problem is None and starts > 1:
+        problem = "unidentified", (f"J-Link was started {starts} times in this session, so its "
+                                   "output can be from a start that failed")
+    verdict = ap if ap == "hp" else problem[0] if problem else ap if ap == "he" else "unidentified"
+    return verdict, {
         "ap": attached,
         "apVerdict": ap,
-        "itcmWords": {
-            "local0x00000000": hexed(local),
-            f"he0x{HE_ALIAS:08X}": hexed(he),
-        },
-        "itcmVerdict": itcm,
+        "itcmWords": {"local0x00000000": None, f"he0x{HE_ALIAS:08X}": None},
+        "itcmVerdict": "not-checked",
+        **({"problem": problem[1]} if problem else {}),
     }
-    return combine_verdicts(ap, itcm), evidence

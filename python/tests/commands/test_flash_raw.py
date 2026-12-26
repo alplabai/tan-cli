@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1446: `tan flash --raw <file>@<addr>` -- a byte-exact MRAM sector write.
 
-No hardware: `_spawn_jlink` is a stub JLinkExe that records every Commander script."""
+No hardware: `jlink_double` puts in a stub JLinkExe that records every Commander script."""
 from __future__ import annotations
 
 import hashlib
@@ -20,6 +20,11 @@ from tan.commands import build_output
 from tan.core import raw_write
 from tan.core.jlink_probe import JLinkProbe
 from tan.core.raw_write import RawError, RawSpec
+from tests.commands import jlink_double
+from tests.commands.fake_board import with_new_checks
+from tests.commands.flow_d_transcripts import (
+    DONE, HALTED, LOADED, NOT_HALTED, is_halt_check, is_halted_read,
+)
 
 _real_window = flash_raw._mram_window
 _real_preflight = flash_cmd._flow_d_preflight
@@ -99,7 +104,8 @@ def test_the_script_writes_verifies_and_never_resets_or_runs():
     )
     assert script == (
         "si SWD\nspeed 4000\ndevice PART\nconnect\n"
-        "loadbin /b/a.bin 0x80010000\nloadbin /b/b.bin 0x8057C000\n"
+        "exec SetSkipProgOnCRCMatch = 0\nh\nmem32 0xE000EDF0, 0x1\n"
+        "loadbin /b/a.bin 0x80010000, noreset\nloadbin /b/b.bin 0x8057C000, noreset\n"
         "verifybin /b/a.bin 0x80010000\nverifybin /b/b.bin 0x8057C000\nexit\n"
     )
 
@@ -108,13 +114,19 @@ def test_the_script_writes_verifies_and_never_resets_or_runs():
 
 
 class FakeJlink:
-    def __init__(self, monkeypatch, *, read_back=None, write_rc=0, write_out="O.K.\n"):
+    def __init__(self, monkeypatch, *, read_back=None, write_rc=0,
+                 write_out=HALTED + LOADED + DONE, halt_out=HALTED + DONE):
         self.scripts: list[str] = []
+        self.halt_checks: list[str] = []  # kept apart from `scripts` (tan-cli#1712)
+        self.halt_out = halt_out
         self.read_back, self.write_rc, self.write_out = read_back or {}, write_rc, write_out
         self.blobs: list[bytes] = []
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        jlink_double.put(monkeypatch, self._spawn)
 
     def _spawn(self, argv, script, *a, **k):
+        if is_halt_check(script):
+            self.halt_checks.append(script)
+            return flash_cmd._Outcome(success=True, stdout=self.halt_out, returncode=0)
         self.scripts.append(script)
         if "ShowEmuList" in script:
             line = f"J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link"
@@ -122,10 +134,12 @@ class FakeJlink:
         if "savebin" in script:
             for n, m in enumerate(re.finditer(r'savebin\s+("[^"]+"|\S+)\s+', script)):
                 Path(m.group(1).strip('"')).write_bytes(self.read_back.get(n, self.blobs[n]))
-            return flash_cmd._Outcome(success=True, stdout="O.K.\n", returncode=0)
+            state = "E000EDF0 = " + ("00130003 \n" if is_halted_read(script) else "01010001 \n")
+            return flash_cmd._Outcome(success=True, stdout=state * 2 + "O.K.\n" + DONE, returncode=0)
+        good = self.write_rc == 0
         return flash_cmd._Outcome(
-            success=self.write_rc == 0, stdout=self.write_out, returncode=self.write_rc
-        )
+            success=good, returncode=self.write_rc,
+            stdout=with_new_checks(script, self.write_out) if good else self.write_out)
 
     def kinds(self):
         return ["read" if "savebin" in s else "write" for s in self.scripts if "ShowEmuList" not in s]
@@ -191,6 +205,10 @@ def _specs(paths):
     return [f"{paths[0]}@0x80010000", f"{paths[1]}@0x8057C000"]
 
 
+HALTED_IT = " -- the core was halted for the write"
+START_IT = f"{HALTED_IT}; power-cycle the board to start it with the new contents"
+
+
 def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatch):
     blobs, paths = _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch)
@@ -207,11 +225,16 @@ def test_a_raw_write_loads_verifies_hashes_and_never_resets(tmp_path, monkeypatc
         "usbPath": USB}
     assert jl.kinds() == ["write"]
     script = jl.scripts[-1]
-    assert f"loadbin {paths[0]} 0x80010000" in script and f"verifybin {paths[1]} 0x8057C000" in script
+    assert "/raw-80010000.bin 0x80010000, noreset\n" in script  # a copy: `test_flash_raw_guard.py`
+    assert "/raw-8057C000.bin 0x8057C000" in script and len(jl.halt_checks) == 1
     assert "device PART" in script
     assert not any(w in script for w in ("RSetType", "\nr\n", "\ng\n"))
-    assert "power-cycle" in entry["message"] and "readback" not in entry["message"]
-    assert "no reset command was sent" in entry["message"] and "still runs" not in entry["message"]
+    assert entry["message"].endswith(
+        "; J-Link compared the data with its own copy, not with the chip; no reset command was "
+        "sent; to compare with the chip itself, add `--readback` to the next flash (it writes "
+        "again)" + HALTED_IT)  # nothing was compared with the chip: no advice to start it
+    assert entry["jlink"]["verification"] == "cache-verified"
+    assert entry["jlink"]["reset"] == "not-sent"
 
 
 def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
@@ -223,14 +246,40 @@ def test_a_raw_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
         "{jlink_flash_device: PART}",
         "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}",
     ), encoding="utf-8")
-    jl = FakeJlink(monkeypatch, write_out="Found SW-DP with ID 0x4C013477\nO.K.\n")
+    found = "Found SW-DP with ID 0x4C013477\n" + HALTED
+    jl = FakeJlink(monkeypatch, write_out=found + LOADED + DONE, halt_out=found + DONE)
     rc, data, issues, _lines, _sdk = _run(tmp_path, _specs(paths))
     assert rc == 0, (data, issues)
     preflight, write = [s for s in jl.scripts if "ShowEmuList" not in s]
-    assert preflight.splitlines() == [
-        f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
+    head = [f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000"]
+    assert preflight.splitlines() == [*head, "SWDSelect", "SWDReadDP 0", "exit"]
+    # tan-cli#1712: the halt check runs on the device of the write.
+    assert [s.splitlines() for s in jl.halt_checks] == [
+        [*head, "device PART", "connect", "h", "mem32 0xE000EDF0, 0x1", "mem32 0xE001E014, 0x1", "exit"]]
     assert "loadbin" in write
-    assert not any("InhibitConnectRetries" in s for s in jl.scripts)
+    assert not any("InhibitConnectRetries" in s for s in [*jl.halt_checks, *jl.scripts])
+    assert data["entries"][0]["jlink"]["idCheck"]["dpidr"] == "0x4C013477"
+
+
+def test_a_raw_write_to_the_wrong_chip_names_raw_and_the_two_ids(tmp_path, monkeypatch):
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", _real_preflight)
+    manifest = tmp_path / "build" / "system-manifest.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "{jlink_flash_device: PART}",
+        "{jlink_flash_device: PART, expect_dpidr: '0x0BE12477', jlink_device: Cortex-M55}",
+    ), encoding="utf-8")
+    jl = FakeJlink(monkeypatch, write_out="Found SW-DP with ID 0x4C013477\n" + DONE)
+    rc, data, issues, _lines, _sdk = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.entry-failed"], issues
+    assert entry["message"] == (
+        "mram_raw[m55_he]: No --raw region was written: the connected chip reports the ID "
+        "0x4C013477, but this build is for 0x0BE12477. Check that the project is for this board; if "
+        "several boards are connected, choose the probe with --probe-serial, or on Linux with "
+        "--probe-usb-path.")
+    assert entry["jlink"]["idCheck"]["dpidr"] == "0x4C013477"
+    assert jl.halt_checks == [] and not any("loadbin" in s for s in jl.scripts)
 
 
 def test_readback_is_a_fresh_session_without_a_reset(tmp_path, monkeypatch):
@@ -245,9 +294,12 @@ def test_readback_is_a_fresh_session_without_a_reset(tmp_path, monkeypatch):
     assert "loadbin" not in read and not any(w in read for w in ("RSetType", "\nr\n", "\ng\n"))
     assert read.splitlines()[-1] == "exit"
     assert entry["jlink"]["verification"] == "readback-verified"
+    assert "own copy" not in entry["message"]  # the read-back compared with the chip
+    assert entry["message"].endswith(
+        "; no reset command was sent; read back in a fresh J-Link session (sha256 match)" + START_IT)
     assert entry["jlink"]["readback"]["ok"] is True
     assert [r["sha256Actual"] for r in entry["jlink"]["readback"]["regions"]] == [_sha(b) for b in blobs]
-    assert entry["jlink"].get("reset") is None
+    assert entry["jlink"]["reset"] == "not-sent"
 
 
 def test_a_readback_that_differs_fails_with_its_code(tmp_path, monkeypatch):
@@ -256,6 +308,47 @@ def test_a_readback_that_differs_fails_with_its_code(tmp_path, monkeypatch):
     jl.blobs = blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
     assert rc == 1 and _codes(issues) == ["flash.readback-mismatch"]
+    assert data["entries"][0]["jlink"]["verification"] == "not-verified"
+
+
+def test_a_raw_write_that_reads_other_data_and_cannot_halt_is_not_good(tmp_path, monkeypatch):
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, read_back={1: b"\xff" * SECTOR})
+    jl.blobs, spawn = blobs, jl._spawn
+
+    def no_halt(argv, script, *a, **k):
+        out = spawn(argv, script, *a, **k)
+        if not is_halted_read(script):
+            return out
+        return flash_cmd._Outcome(
+            success=True, returncode=0, stdout=out.stdout.replace("00130003", "01010001"))
+
+    jlink_double.put(monkeypatch, no_halt)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.readback-failed", "flash.session-retried"]
+    assert entry["jlink"]["verification"] == "not-verified"
+    assert "a read found other data at 0x8057C000, but such a read can" in entry["message"]
+    assert "power-cycle" not in entry["message"]
+
+
+def test_a_crashed_raw_read_back_runs_once_more_and_the_write_never(tmp_path, monkeypatch):
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch)
+    jl.blobs, spawn, crashes = blobs, jl._spawn, []
+
+    def crash(argv, script, *a, **k):
+        if "savebin" in script and not crashes:
+            crashes.append(jl.scripts.append(script))
+            return flash_cmd._Outcome(success=False, returncode=139, stdout="S/N: 1\n")
+        return spawn(argv, script, *a, **k)
+
+    jlink_double.put(monkeypatch, crash)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
+    assert rc == 0 and jl.kinds() == ["write", "read", "read"]
+    assert "flash.session-retried" in _codes(issues)
+    retry, = data["entries"][0]["jlink"]["sessionRetries"]
+    assert (retry["session"], retry["exitStatus"]) == ("read-back", "139")
 
 
 @pytest.mark.parametrize(
@@ -287,9 +380,18 @@ def test_a_missing_file_is_refused(tmp_path, monkeypatch):
 def test_without_confirm_it_only_plans(tmp_path, monkeypatch):
     _blobs, paths = _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch)
-    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), confirm_flag=False)
-    assert data["entries"][0]["status"] == "planned" and "flash.confirm-required" in _codes(issues)
+    rc, data, issues, lines, _s = _run(tmp_path, _specs(paths), confirm_flag=False)
+    assert data["entries"][0]["status"] == "planned"
+    assert rc == 1 and _codes(issues) == ["flash.confirm-required", "flash.nothing-flashed"]
     assert jl.scripts == []
+    # The manifest and the environment are no advice here: only `--confirm`.
+    message = data["entries"][0]["message"]
+    assert message.endswith(
+        "NOT written: --confirm was not given (flash_args.confirm does not arm --raw) -- to "
+        "actually flash, add `--confirm` to the command line")
+    assert not any("flash_args.confirm: true" in text for text in [*lines, *(i.message for i in issues)])
+    assert lines[-1] == "flash: nothing was written, because the run was not confirmed."
+    assert "failure(s)" not in "\n".join(lines)
 
 
 def test_a_dry_run_previews_the_script_and_spawns_nothing(tmp_path, monkeypatch):
@@ -312,9 +414,86 @@ def test_a_confirmed_write_without_a_reservation_is_refused(tmp_path, monkeypatc
 
 def test_a_failed_write_session_is_flash_raw_failed(tmp_path, monkeypatch):
     _blobs, paths = _setup(tmp_path, monkeypatch)
-    FakeJlink(monkeypatch, write_rc=1, write_out="Verify failed\n")
+    jl = FakeJlink(monkeypatch, write_rc=1, write_out=HALTED + LOADED + "Verify failed\n" + DONE)
+    jl.blobs = _blobs
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     assert rc == 1 and _codes(issues) == ["flash.raw-failed"]
+    entry = data["entries"][0]
+    assert "Verify failed" in entry["jlink"]["transcriptTail"]
+    assert entry["message"].endswith(
+        "The write failed, but tan read the board and it holds all the new data. Next step: "
+        "power-cycle the board to start it with the new contents; no second write is needed.")
+    assert entry["jlink"]["verification"] == "not-verified"
+
+
+def test_a_raw_write_fails_on_a_reset_failure_after_exit_status_0(tmp_path, monkeypatch):
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, write_out=HALTED + LOADED + "Failed to halt CPU\n" + DONE)
+    jl.blobs = _blobs
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    jlink = data["entries"][0]["jlink"]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write", "read"]
+    assert jlink["resetFailures"] == ["Failed to halt CPU"]
+    assert jlink["failedWrite"]["state"] == "matches"
+
+
+def test_a_raw_write_never_starts_without_a_proven_halt(tmp_path, monkeypatch):
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, halt_out=NOT_HALTED + DONE)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and jl.kinds() == []
+    assert _codes(issues) == ["flash.raw-failed", "flash.session-retried"]
+    assert entry["message"].startswith(
+        "mram_raw[m55_he]: The core did not halt in 3 tries, so tan wrote no --raw region. If every ")
+    assert entry["jlink"]["haltBeforeWrite"]["written"] == "nothing"
+
+
+def test_a_raw_write_that_may_still_run_starts_no_new_session(tmp_path, monkeypatch):
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, write_out=HALTED + LOADED, write_rc=255)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write"]
+    assert "J-Link may still be writing, so" in entry["message"]
+    assert entry["jlink"]["reset"] == "not-sent"
+    assert entry["jlink"]["failedWrite"] == {
+        "state": "not-read", "reset": "not-planned",
+        "reason": "J-Link's output of the write has no end"}
+    assert Path(entry["jlink"]["transcriptPath"]).read_text(encoding="utf-8")
+    assert entry["message"].endswith(entry["jlink"]["transcriptPath"] + ".")
+
+
+@pytest.mark.parametrize("shown, write_rc", [(HALTED, 0), (HALTED, 1), (NOT_HALTED, 1), ("", 1)])
+def test_a_raw_write_that_the_output_does_not_show_is_read(tmp_path, monkeypatch, shown, write_rc):
+    """tan-cli#1712: the last command in the output is no failed step before the write."""
+    monkeypatch.setitem(globals(), "with_new_checks", lambda _script, text: text)
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, write_out=shown + DONE, write_rc=write_rc)
+    jl.blobs = blobs
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"] and jl.kinds() == ["write", "read"]
+    assert entry["jlink"]["haltBeforeWrite"]["written"] == "unknown"
+    assert entry["jlink"]["failedWrite"]["state"] == "matches"
+    assert "No --raw region was written" not in entry["message"]
+
+
+def test_a_raw_write_on_a_running_core_fails_and_reads_the_sectors_back(tmp_path, monkeypatch):
+    blobs, paths = _setup(tmp_path, monkeypatch)
+    jl = FakeJlink(monkeypatch, write_out=NOT_HALTED + LOADED + DONE, read_back={1: b"\xff" * SECTOR})
+    jl.blobs = blobs
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    entry = data["entries"][0]
+    assert rc == 1 and _codes(issues) == ["flash.raw-failed"]
+    assert jl.kinds() == ["write", "read", "read"]  # the second read halts the core
+    assert "J-Link sent the write anyway" in entry["jlink"]["haltBeforeWrite"]["reason"]
+    assert entry["message"].endswith(
+        "The write failed and tan read other data at 0x8057C000, so the board may hold an "
+        "incomplete program. Any new access can make the probe restart and reset the board. Keep the "
+        "board switched on and run the same command again. If that fails too, tan cannot repair the "
+        f"board: do not switch it off, and contact Alp Lab support with {entry['jlink']['transcriptPath']}.")
+    assert entry["jlink"]["failedWrite"]["reset"] == "not-planned"
 
 
 def test_raw_and_ram_cannot_be_combined(tmp_path, monkeypatch):
@@ -322,6 +501,25 @@ def test_raw_and_ram_cannot_be_combined(tmp_path, monkeypatch):
     jl = FakeJlink(monkeypatch)
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), ram=True)
     assert rc == 1 and _codes(issues) == ["flash.raw-invalid"] and jl.scripts == []
+
+
+@pytest.mark.parametrize("value", ["--help", "--confirm", "-h", "-odd.bin@0x80010000"])
+def test_raw_refuses_an_option_as_its_value(tmp_path, monkeypatch, value):
+    """tan-cli#1685: `--raw --help` read `--help` as the FILE@ADDR value and went on."""
+    from typer.testing import CliRunner
+
+    from tan.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    jl = FakeJlink(monkeypatch)
+    result = CliRunner().invoke(app, ["flash", "--raw", value], env={"COLUMNS": "400"})
+    assert result.exit_code == 2 and jl.scripts == []
+    assert "FILE@ADDR" in result.output and value in result.output
+    assert "system-manifest" not in result.output
+
+
+def test_a_file_name_with_a_leading_dash_works_behind_a_dot_slash():
+    assert raw_write.option_as_value(["a.bin@0x80010000", "./-odd.bin@0x80010000"]) is None
 
 
 def test_the_manifest_confirm_never_arms_a_raw_write(tmp_path, monkeypatch):
@@ -616,7 +814,7 @@ def test_readback_compares_against_the_recorded_hash_not_a_rehash(tmp_path, monk
                 p.write_bytes(b"\x00" * len(p.read_bytes()))
         return out
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", _tamper)
+    jlink_double.put(monkeypatch, _tamper)
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), readback=True)
     assert rc == 0, (data, issues)
     regions = data["entries"][0]["jlink"]["readback"]["regions"]
@@ -743,7 +941,72 @@ def test_a_relative_blob_path_is_the_file_hashed_and_the_file_written(
     monkeypatch.chdir(bench)
     rc, data, issues, _lines, _sdk = _run(tmp_path, ["a.bin@0x80010000", "b.bin@0x8057C000"])
     assert rc == 0, (data, issues)
-    script = jl.scripts[-1]
-    assert f"loadbin {bench / 'a.bin'} 0x80010000" in script
-    assert f"verifybin {bench / 'b.bin'} 0x8057C000" in script
-    assert [w["sha256"] for w in data["entries"][0]["raw"]["writes"]] == [_sha(b) for b in blobs]
+    loads = re.findall(r"^(?:loadbin|verifybin) (\S+) ", jl.scripts[-1], re.M)
+    assert len(loads) == 4 and all(os.path.isabs(path) for path in loads)
+    assert [(w["path"], w["sha256"]) for w in data["entries"][0]["raw"]["writes"]] == [
+        (str(bench / name), _sha(b)) for name, b in zip(("a.bin", "b.bin"), blobs)]
+
+
+def _ram_only(tmp_path, monkeypatch, debug, args="{expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}"):
+    """A project linked for RAM: its manifest names no MRAM device, the SDK metadata does."""
+    _blobs, paths = _setup(tmp_path, monkeypatch)
+    _soc(tmp_path, monkeypatch, [{"order_code": "ORDER", "mram_mb": 5.5, "debug": debug}])
+    (tmp_path / "build" / "system-manifest.yaml").write_text(
+        "schema_version: 1\nhw_info: {sku: S}\nslices:\n"
+        "- {core_id: m55_he, os: zephyr, output_artefact: a.bin, status: ok,\n"
+        f"   flash_method: ram_run_only, flash_args: {args}}}\n"
+        "- {core_id: m55_hp, os: zephyr, output_artefact: b.bin, status: ok,\n"
+        "   flash_method: alif_mram_jlink, flash_args: {jlink_flash_device: OTHER}}\n"
+        "helper_mcus: []\nboot_order: []\n",
+        encoding="utf-8", newline="",
+    )
+    return paths
+
+
+def test_a_raw_write_works_with_a_project_linked_for_ram(tmp_path, monkeypatch):
+    """tan-cli#1719: --raw uses the board data of the project, never its image."""
+    paths = _ram_only(tmp_path, monkeypatch, {"jlink_flash_device": "PART"})
+    jl = FakeJlink(monkeypatch)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths), dry_run=True)
+    assert rc == 0 and jl.scripts == []
+    assert not {c for c in _codes(issues) if c.startswith(("flash.ram", "flash.raw"))}
+    script = data["entries"][0]["plan"]["jlinkScript"]
+    assert "device PART" in script and not any("a.bin" in line for line in script)
+
+
+@pytest.mark.parametrize("debug, args", [
+    ({}, "{}"),
+    ({"jlink_flash_device": None}, "{}"),
+    ({"jlink_flash_device": "PART"}, "{jlink_flash_device: null}"),
+])
+def test_a_ram_only_project_without_an_mram_device_is_refused(tmp_path, monkeypatch, debug, args):
+    paths = _ram_only(tmp_path, monkeypatch, debug, args)
+    jl = FakeJlink(monkeypatch)
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    assert rc == 1 and _codes(issues) == ["flash.raw-invalid"] and jl.scripts == []
+    assert "jlink_flash_device" in data["entries"][0]["message"]
+
+
+def test_a_raw_write_with_two_slices_still_asks_for_the_core(tmp_path, monkeypatch):
+    paths = _ram_only(tmp_path, monkeypatch, {"jlink_flash_device": "PART"})
+    rc, _d, issues, _l, _s = flash_cmd._run(
+        app_path=".", build_root_arg=None, sdk_root_arg=str(tmp_path / "sdk"), board_yaml=None,
+        core=None, helper=None, dry_run=True, skip_missing_tools=False, capture=True,
+        cwd=str(tmp_path), raw=tuple(_specs(paths)),
+    )
+    assert rc == 1 and _codes(issues) == ["flash.raw-invalid"] and "--core" in issues[0].message
+
+
+@pytest.mark.parametrize("chip, written", [("0x4C013477", True), ("0x0BE12477", False)])
+def test_a_raw_write_with_a_ram_only_project_checks_the_chip_first(
+    tmp_path, monkeypatch, chip, written,
+):
+    paths = _ram_only(tmp_path, monkeypatch, {"jlink_flash_device": "PART"})
+    monkeypatch.setattr(flash_cmd, "_flow_d_preflight", _real_preflight)
+    jl = FakeJlink(monkeypatch, halt_out=f"Found SW-DP with ID {chip}\n" + HALTED + DONE,
+                   write_out=f"Found SW-DP with ID {chip}\n" + HALTED + LOADED + DONE)
+    jl.blobs = [p.read_bytes() for p in paths]
+    rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
+    assert data["entries"][0]["jlink"]["idCheck"]["dpidr"] == chip
+    assert any("loadbin" in s for s in jl.scripts) is written
+    assert (rc == 0) is written, issues

@@ -33,6 +33,7 @@ from tan.core.bootstrap import venv_layout
 from tan.core.flash_plan import FlashInputs, FlashPlan
 from tan.core.tool_lookup import ToolResolution, resolve_tool, windows_candidate_names
 from tan.planner_root import bind_sdk_root
+from tests.commands import jlink_double
 from tests.conftest import sdk_root
 
 #: `tan.planner.buildplan` needs SOME bound alp-sdk root at import time
@@ -331,15 +332,13 @@ def test_flash_dpidr_preflight_spawns_the_resolved_jlink(hostile, monkeypatch):
     _project, realbin = hostile
     seen: list[list[str]] = []
 
-    def _fake_spawn_jlink(
-        argv, script, capture, timeout, venv_bin=None, workspace=None, executable=None
-    ):
+    def _fake_start(argv, script, timeout, executable, *_a, **_k):
         seen.append([executable, *argv])
         # A banner carrying the expected ID, so the preflight answers "proceed"
         # and the test is measuring the spawn, not the mismatch reporting.
         return flash_cmd._Outcome(success=True, stdout="Found SW-DP with ID 0x6BA02477")
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", _fake_spawn_jlink)
+    jlink_double.put(monkeypatch, _fake_start)
 
     inputs = FlashInputs(
         artefact="app.bin",
@@ -413,11 +412,11 @@ def test_flash_dpidr_preflight_refuses_rather_than_spawning_an_unresolved_jlink(
     monkeypatch.setattr(flash_cmd, "_tool_available", lambda *_a, **_k: True)
     spawned: list[object] = []
 
-    def _spawn_jlink(*args, **_kwargs):
+    def _start(*args, **_kwargs):
         spawned.append(args)
         return flash_cmd._Outcome(success=True, stdout="Found SW-DP with ID 0x6BA02477")
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", _spawn_jlink)
+    jlink_double.put(monkeypatch, _start)
 
     # No trusted J-Link was resolved (the caller's `resolve_jlink` found nothing on this
     # PATH): the preflight REFUSES, and never re-resolves behind the caller's back --

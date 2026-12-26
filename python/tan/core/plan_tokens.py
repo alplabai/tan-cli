@@ -71,8 +71,8 @@ TOKEN_PROJECT_ROOT = "${PROJECT_ROOT}"
 TOKEN_PYTHON = "${PYTHON}"
 TOKEN_TOOLCHAIN_ROOT = "${TOOLCHAIN_ROOT}"
 #: alp-sdk#3223: `<materialise base dir>/<plan buildRoot>`, where tan writes
-#: the plan's generated files. Replaces tan's string-shape relocation of
-#: `${PROJECT_ROOT}/<buildRoot>` paths (tan-cli#1665).
+#: the plan's generated files. A plan without it cannot be built with another
+#: `--build-root` (tan-cli#1665).
 TOKEN_BUILD_ROOT = "${BUILD_ROOT}"
 
 

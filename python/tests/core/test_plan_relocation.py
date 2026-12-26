@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A plan run away from where it was planned: `--build-root` outside the
-project (tan-cli#1653) and a `--plan-from` file with a relative `boardYaml`
-(tan-cli#1647)."""
+"""A plan run away from where it was planned: an older plan with literal build
+paths and another `--build-root` (tan-cli#1665), and a `--plan-from` file with
+a relative `boardYaml` (tan-cli#1647)."""
 
 from __future__ import annotations
 
@@ -9,92 +9,153 @@ import json
 
 import pytest
 
-from tan.commands.build.token_substitution import apply_plan_token_substitution
+from tan.commands.build.token_substitution import (
+    TokenSubstitutionError,
+    apply_plan_token_substitution,
+)
 from tan.core.build_plan import parse_build_plan
 from tan.core.plan_relocation import (
     PlanBoardYamlError,
     PlanBoardYamlMismatch,
-    relocate_build_root,
     resolve_plan_board_yaml,
 )
 
 _SB = "-DSB_CONF_FILE=${SDK_ROOT}/zephyr/sysbuild/aen/sysbuild.conf;${PROJECT_ROOT}/build/alp_sysbuild.conf"
+_GENERATED = (
+    "--sysbuild", "--", _SB,
+    "-Dproj_EXTRA_CONF_FILE=${PROJECT_ROOT}/build/m55_hp-zephyr/alp.conf",
+)
 
 
-def _plan(board_yaml: str = "${PROJECT_ROOT}/board.yaml", tokened: bool = True, args=()):
+def _plan(
+    board_yaml: str = "${PROJECT_ROOT}/board.yaml", tokened: bool = True, args=(),
+    generated: bool = True, root: str | None = None, build_root: str = "build",
+):
+    """An older alp-sdk's plan: no `${BUILD_ROOT}`. `generated=False` leaves out
+    the build-root paths, `root` spells the project path out."""
     raw = {
         "schemaVersion": 1, "generatedBy": "g", "boardYaml": board_yaml, "sku": "S",
-        "buildRoot": "build", "sharedArtefacts": [], "warnings": [],
+        "buildRoot": build_root, "sharedArtefacts": [], "warnings": [],
         "slices": [{
             "coreId": "m55_hp", "backend": "zephyr", "buildDir": "build/m55_hp-zephyr",
             "appDir": "${PROJECT_ROOT}", "configArtefacts": [], "toolchain": None,
             "artifacts": {}, "debug": {},
-            "env": {"ALP_GEN": "${PROJECT_ROOT}/build/generated"},
+            "env": {"ALP_GEN": "${PROJECT_ROOT}/build/generated"} if generated else {},
             "envAppendPath": {"PYTHONPATH": ["${PROJECT_ROOT}/build-tools"]},
             "command": {"tool": "west", "cwd": "build/m55_hp-zephyr", "args": [
-                "build", "-b", "brd", "${PROJECT_ROOT}", "--sysbuild", "--", _SB,
-                "-Dproj_EXTRA_CONF_FILE=${PROJECT_ROOT}/build/m55_hp-zephyr/alp.conf",
-                "-DOTHER=${PROJECT_ROOT}/buildx/keep",
-                *args,
+                "build", "-b", "brd", "${PROJECT_ROOT}", *(_GENERATED if generated else ()), *args,
             ]},
         }],
     }
     if tokened:
         raw["planPathMode"] = "tokened"
-    return parse_build_plan(json.dumps(raw))
+    text = json.dumps(raw)
+    return parse_build_plan(text.replace("${PROJECT_ROOT}", root) if root else text)
 
 
-def _substitute(base_dir: str | None, args=()):
+def _substitute(base_dir: str | None, cli="/w/proj/board.yaml", default=None, **plan_kwargs):
     out, _ = apply_plan_token_substitution(
-        _plan(args=args), board_yaml_path="/w/proj/board.yaml", sdk_root="/sdk",
-        python="python3", toolchain_root=None, base_dir=base_dir,
+        _plan(**plan_kwargs), board_yaml_path=cli, sdk_root="/sdk",
+        python="python3", toolchain_root=None, base_dir=base_dir, default_base_dir=default,
     )
     return out.slices[0]
 
 
-# --- tan-cli#1653: relocate_build_root ---------------------------------------
+# --- tan-cli#1665: a plan with literal build paths ---------------------------
 
 
-def test_build_root_outside_the_project_moves_generated_file_args() -> None:
-    sl = _substitute("/tmp/out")
-    assert sl.command.args[3] == "/w/proj"
-    assert sl.command.args[6] == (
-        "-DSB_CONF_FILE=/sdk/zephyr/sysbuild/aen/sysbuild.conf;/tmp/out/build/alp_sysbuild.conf"
+def _refusal(base_dir: str | None, **plan_kwargs) -> TokenSubstitutionError:
+    with pytest.raises(TokenSubstitutionError) as e:
+        _substitute(base_dir, **plan_kwargs)
+    return e.value
+
+
+def test_literal_build_paths_are_refused_for_another_build_root() -> None:
+    err = _refusal("/tmp/out")
+    assert err.code == "build.plan-literal-build-root"
+    assert err.message == (
+        "This build plan comes from an older alp-sdk that writes the generated files under "
+        "`/w/proj/build` (plan field `slices[0].env.ALP_GEN`), but this build puts "
+        "them under `/tmp/out/build`, so nothing was built. Create the plan again with a "
+        "newer alp-sdk that writes `${BUILD_ROOT}`, or build in that project "
+        "without `--build-root`."
     )
-    assert sl.command.args[7] == "-Dproj_EXTRA_CONF_FILE=/tmp/out/build/m55_hp-zephyr/alp.conf"
-    assert sl.command.args[8] == "-DOTHER=/w/proj/buildx/keep"
-    assert sl.command.cwd == "build/m55_hp-zephyr"
-    assert sl.env == {"ALP_GEN": "/tmp/out/build/generated"}
-    assert sl.env_append_path == {"PYTHONPATH": ["/w/proj/build-tools"]}
 
 
-@pytest.mark.parametrize(
-    "arg,expected",
-    [
-        ("-DA=${PROJECT_ROOT}/build", "-DA=/tmp/out/build"),
-        ("-DA=${PROJECT_ROOT}/build:/x", "-DA=/tmp/out/build:/x"),
-        ("-DA=${PROJECT_ROOT}/build,/x", "-DA=/tmp/out/build,/x"),
-        ("-DA=<${PROJECT_ROOT}/build>", "-DA=</tmp/out/build>"),
-        ("-DA=${PROJECT_ROOT}/build /x", "-DA=/tmp/out/build /x"),
-        ("-DA=${PROJECT_ROOT}/build\t/x", "-DA=/tmp/out/build\t/x"),
-        ("-DA='${PROJECT_ROOT}/build'", "-DA='/tmp/out/build'"),
-        ("-DA=${PROJECT_ROOT}/build-x", "-DA=/w/proj/build-x"),
-        ("-DA=${PROJECT_ROOT}/buildx", "-DA=/w/proj/buildx"),
-        ("-DA=${PROJECT_ROOT}/build.d", "-DA=/w/proj/build.d"),
-    ],
-)
-def test_only_whole_build_root_components_move(arg: str, expected: str) -> None:
-    assert _substitute("/tmp/out", args=(arg,)).command.args[-1] == expected
+def test_an_untokened_plan_with_absolute_build_paths_is_refused_too() -> None:
+    """Older still: no `planPathMode`, the project path spelled out."""
+    err = _refusal("/tmp/out", tokened=False, root="/w/proj")
+    assert err.code == "build.plan-literal-build-root"
 
 
-def test_default_build_root_is_unchanged() -> None:
-    assert _substitute("/w/proj/") == _substitute(None)
-    assert "/w/proj/build/alp_sysbuild.conf" in _substitute("/w/proj").command.args[6]
+def test_an_untokened_plan_is_checked_against_its_own_board_yaml_when_none_resolved() -> None:
+    legacy = {"tokened": False, "root": "/w/proj", "cli": None}
+    err = _refusal("/tmp/out", **legacy)
+    assert err.code == "build.plan-literal-build-root"
+    assert "`/w/proj/build`" in err.message.replace("\\", "/")
+    _substitute("/w/proj", **legacy)
 
 
-def test_relocation_is_a_no_op_for_identical_roots() -> None:
-    plan = _plan()
-    assert relocate_build_root(plan, project_root="C:\\w\\p", base_dir="C:/w/p/") is plan
+def test_an_untokened_plan_with_no_known_project_is_refused_when_the_root_moves() -> None:
+    legacy = {"tokened": False, "root": "/w/proj", "board_yaml": "board.yaml", "cli": None}
+    err = _refusal("/tmp/out", default="/work", **legacy)
+    assert err.code == "build.plan-literal-build-root"
+    assert err.message == (
+        "This build plan comes from an older alp-sdk and tan found no project for this "
+        "plan, so tan cannot tell whether the path in plan field `slices[0].env.ALP_GEN` fits the build root "
+        "`/tmp/out`, and nothing was built. "
+        "Build in the project: name it with `--project` or `--board-yaml`, and leave out "
+        "`--build-root`."
+    )
+    _substitute("/work", default="/work", **legacy)
+    _substitute("/tmp/out", default="/work", generated=False, **legacy)
+
+
+def test_an_untokened_plan_of_a_linked_project_is_refused(tmp_path) -> None:
+    """The plan names the real directory, the build a link to it."""
+    real, link = tmp_path / "real", tmp_path / "link"
+    real.mkdir()
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create symlinks")
+    for named, cli in ((real, link), (link, real)):
+        err = _refusal(
+            str(tmp_path / "out"), tokened=False, root=named.as_posix(),
+            cli=str(cli / "board.yaml"),
+        )
+        assert err.code == "build.plan-literal-build-root"
+
+
+@pytest.mark.parametrize("base_dir", [None, "/w/proj", "/w/proj/"])
+def test_the_same_plan_with_its_own_build_root_keeps_working(base_dir) -> None:
+    sl = _substitute(base_dir)
+    assert sl.command.args[6] == (
+        "-DSB_CONF_FILE=/sdk/zephyr/sysbuild/aen/sysbuild.conf;/w/proj/build/alp_sysbuild.conf"
+    )
+    assert sl.env == {"ALP_GEN": "/w/proj/build/generated"}
+
+
+def test_a_plan_that_names_no_build_path_keeps_working_anywhere() -> None:
+    """A path that only starts like the build root is not one."""
+    sl = _substitute("/tmp/out", generated=False, args=(
+        "-DA=${PROJECT_ROOT}/build-x", "-DB=${PROJECT_ROOT}/buildx", "-DC=${PROJECT_ROOT}/build.d",
+    ))
+    assert sl.command.args[-3:] == [
+        "-DA=/w/proj/build-x", "-DB=/w/proj/buildx", "-DC=/w/proj/build.d",
+    ]
+
+
+@pytest.mark.parametrize("end", ["", "/", ":/x", ",/x", ">", " /x", "\t/x", "'", '"', ";x"])
+def test_every_whole_build_root_component_is_found(end: str) -> None:
+    err = _refusal("/tmp/out", generated=False, args=(f"-DA=${{PROJECT_ROOT}}/build{end}",))
+    assert "`slices[0].command.args[4]`" in err.message
+
+
+@pytest.mark.parametrize("bad", ["/abs", "../up"])
+def test_an_unanchorable_build_root_is_plan_invalid_when_the_root_moves(bad: str) -> None:
+    assert _refusal("/tmp/out", build_root=bad).code == "build.plan-invalid"
+    _substitute(None, build_root=bad)
 
 
 # --- tan-cli#1647: resolve_plan_board_yaml -----------------------------------

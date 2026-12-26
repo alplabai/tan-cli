@@ -1,0 +1,277 @@
+SEGGER J-Link Commander V9.74 (Compiled Sep  2 2026 12:35:07)
+DLL version V9.74, compiled Sep  2 2026 12:34:24
+
+J-Link Commander will now exit on Error
+
+J-Link Command File read successfully.
+Processing script file...
+J-Link>exec DisableAutoUpdateFW
+J-Link>si SWD
+J-Link connection not established yet but required for command.
+Connecting to J-Link ...O.K.
+Firmware: J-Link V13 compiled Aug 26 2026 13:07:02
+Hardware version: V13.00
+License(s): RDI,FlashBP,FlashDL,JFlash,GDB
+USB speed mode: High speed (480 MBit/s)
+VTref=1.780V
+Selecting SWD as current target interface.
+J-Link>speed 4000
+Selecting 4000 kHz as target interface speed
+J-Link>device AE822FA0E5597LS0_M55_HE
+J-Link>connect
+Device "AE822FA0E5597LS0_M55_HE" selected.
+
+
+Connecting to target via SWD
+ConfigTargetSettings() start
+ConfigTargetSettings() end - Took 13us
+Found SW-DP with ID 0x4C013477
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+AP map detection skipped. User specified AP map and usage.
+AP[4]: Core found
+AP[4]: AHB-AP ROM base: 0xE00FF000
+CPUID register: 0x411FD220. Implementer code: 0x41 (ARM)
+Feature set: Mainline
+Cache: L1 I/D-cache present
+Found Cortex-M55 r1p0, Little endian.
+FPUnit: 8 code (BP) slots and 0 literal slots
+Security extension: implemented
+Secure debug: enabled
+PACBTI extension: not implemented
+CoreSight components:
+ROMTbl[0] @ E00FF000
+[0][0]: E000E000 CID B105900D PID 000BBD22 DEVARCH 47702A04 DEVTYPE 00 ???
+[0][1]: E0001000 CID B105900D PID 000BBD22 DEVARCH 47711A02 DEVTYPE 00 DWT
+[0][2]: E0002000 CID B105900D PID 000BBD22 DEVARCH 47701A03 DEVTYPE 00 FPB
+[0][3]: E0000000 CID B105900D PID 000BBD22 DEVARCH 47701A01 DEVTYPE 43 ITM
+[0][5]: E0041000 CID B105900D PID 003BBD22 DEVARCH 47754A13 DEVTYPE 13 ETM
+[0][6]: E0003000 CID B105900D PID 000BBD22 DEVARCH 47700A06 DEVTYPE 16 ???
+[0][7]: E0042000 CID B105900D PID 000BBD22 DEVARCH 47701A14 DEVTYPE 14 CSS600-CTI
+I-Cache L1: 32 KB, 512 Sets, 32 Bytes/Line, 2-Way
+D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way
+Memory zones:
+  Zone: "Default" Description: Default access mode
+Cortex-M55 identified.
+J-Link>exec SetSkipProgOnCRCMatch = 0
+J-Link>h
+PC = 0000A534, CycleCnt = 0645D705
+R0 = 4AFBEAF6, R1 = 4AF5B5EE, R2 = 0004475B, R3 = 000A7C63
+R4 = 09896800, R5 = 42CCE531, R6 = 00000000, R7 = 00000007
+R8 = 00000008, R9 = 2000A0D8, R10= 00001128, R11= 00001128
+R12= 00000000
+SP(R13)= 2000A088, MSP= 20009BB0, PSP= 2000A088, R14(LR) = 00017E15
+XPSR = 21000000: APSR = nzCvq, EPSR = 01000000, IPSR = 000 (NoException)
+CFBP = 02000000, CONTROL = 02, FAULTMASK = 00, BASEPRI = 00, PRIMASK = 00
+MSPLIM = 200093B0
+PSPLIM = 20009CF0
+
+Security extension regs:
+MSP_S = 20009BB0, MSP_NS = FFFFFFFC
+MSPLIM_S = 200093B0, MSPLIM_NS = 00000000
+PSP_S = 2000A088, PSP_NS = FFFFFFFC
+PSPLIM_S = 20009CF0, PSPLIM_NS = 00000000
+CONTROL_S  = 02, FAULTMASK_S  = 00, BASEPRI_S  = 00, PRIMASK_S  = 00
+CONTROL_NS = 00, FAULTMASK_NS = 00, BASEPRI_NS = 00, PRIMASK_NS = 00
+
+FPS0 = 00000000, FPS1 = 00000000, FPS2 = 00000000, FPS3 = 00000000
+FPS4 = 00000000, FPS5 = 00000000, FPS6 = 00000000, FPS7 = 00000000
+FPS8 = 00000000, FPS9 = 00000000, FPS10= 00000000, FPS11= 00000000
+FPS12= 00000000, FPS13= 00000000, FPS14= 00000000, FPS15= 00000000
+FPS16= 00000000, FPS17= 00000000, FPS18= 00000000, FPS19= 00000000
+FPS20= 00000000, FPS21= 00000000, FPS22= 00000000, FPS23= 00000000
+FPS24= 00000000, FPS25= 00000000, FPS26= 00000000, FPS27= 00000000
+FPS28= 00000000, FPS29= 00000000, FPS30= 00000000, FPS31= 00000000
+FPSCR= 00040000
+J-Link>mem32 0xE000EDF0, 0x1
+E000EDF0 = 00130003 
+J-Link>loadbin v974.bin 0x80310000, noreset
+'loadbin': Skipping reset & halt of MCU before download.
+Downloading file [v974.bin]...
+Erasing flash     [000%]100%] Done.
+Programming flash [000%]000%]000%]000%]000%]000%]005%]005%]005%]005%]010%]010%]010%]010%]010%]010%]015%]015%]015%]015%]020%]020%]020%]020%]025%]025%]025%]025%]025%]025%]030%]030%]030%]030%]035%]035%]035%]035%]035%]035%]040%]040%]040%]040%]045%]045%]045%]045%]050%]050%]050%]050%]050%]050%]055%]055%]055%]055%]060%]060%]060%]060%]060%]060%]065%]065%]065%]065%]070%]070%]070%]070%]075%]075%]075%]075%]075%]075%]080%]080%]080%]080%]085%]085%]085%]085%]085%]085%]090%]090%]090%]090%]095%]095%]095%]095%]100%] Done.
+J-Link: Flash download: Bank 0 @ 0x80000000: 1 range affected (49152 bytes)
+J-Link: Flash download: Total: 0.304s (Prepare: 0.042s, Erase: 0.000s, Program & Verify: 0.246s, Restore: 0.015s)
+J-Link: Flash download: Program & Verify speed: 194 KB/s
+O.K.
+J-Link>verifybin v974.bin 0x80310000
+Loading binary file v974.bin
+Reading 49152 bytes data from target memory @ 0x80310000.
+Verify successful.
+J-Link>RSetType 2
+Reset type: RESETPIN (https://kb.segger.com/J-Link_Reset_Strategies)
+J-Link>r
+Reset delay: 0 ms
+Reset type: RESETPIN (https://kb.segger.com/J-Link_Reset_Strategies)
+Reset: Halt core after reset via DEMCR.VC_CORERESET.
+Reset: Reset device via reset pin
+Reset: VC_CORERESET did not halt CPU. (Debug logic also reset by reset pin?).
+Reset: Reconnecting and manually halting CPU.
+Found SW-DP with ID 0x4C013477
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+AP[0] (APAddr 0x00040000): AHB-AP (IDR: 0x34770008)
+AP[1] (APAddr 0x00050000): APB-AP (IDR: 0x24770006)
+AP[2] (APAddr 0x00070000): AXI-AP (IDR: 0x34770017)
+Iterating through AP map to find AHB-AP to use
+AP[0]: Skipped. Could not read CPUID register
+AP[1]: Skipped. Not an AHB-AP
+AP[2]: Skipped. Not an AHB-AP
+Attach to CPU failed. Executing connect under reset.
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+Iterating through AP map to find AHB-AP to use
+Could not find core in Coresight setup
+
+**************************
+WARNING: CPU could not be halted
+**************************
+
+Reset: Core did not halt after reset, trying to disable WDT.
+Reset: Halt core after reset via DEMCR.VC_CORERESET.
+Reset: Reset device via reset pin
+Reset: VC_CORERESET did not halt CPU. (Debug logic also reset by reset pin?).
+Reset: Reconnecting and manually halting CPU.
+Found SW-DP with ID 0x4C013477
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+AP[0] (APAddr 0x00040000): AHB-AP (IDR: 0x34770008)
+AP[1] (APAddr 0x00050000): APB-AP (IDR: 0x24770006)
+AP[2] (APAddr 0x00070000): AXI-AP (IDR: 0x34770017)
+Iterating through AP map to find AHB-AP to use
+AP[0]: Skipped. Could not read CPUID register
+AP[1]: Skipped. Not an AHB-AP
+AP[2]: Skipped. Not an AHB-AP
+Attach to CPU failed. Executing connect under reset.
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+Iterating through AP map to find AHB-AP to use
+Could not find core in Coresight setup
+
+**************************
+WARNING: CPU could not be halted
+**************************
+
+Reset: Failed. Toggling reset pin and trying reset strategy again.
+Found SW-DP with ID 0x4C013477
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+Iterating through AP map to find AHB-AP to use
+Attach to CPU failed. Executing connect under reset.
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+Iterating through AP map to find AHB-AP to use
+Could not find core in Coresight setup
+Reset: Halt core after reset via DEMCR.VC_CORERESET.
+Reset: Reset device via reset pin
+Reset: VC_CORERESET did not halt CPU. (Debug logic also reset by reset pin?).
+Reset: Reconnecting and manually halting CPU.
+Found SW-DP with ID 0x4C013477
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+AP[0] (APAddr 0x00040000): AHB-AP (IDR: 0x34770008)
+AP[1] (APAddr 0x00050000): APB-AP (IDR: 0x24770006)
+AP[2] (APAddr 0x00070000): AXI-AP (IDR: 0x34770017)
+Iterating through AP map to find AHB-AP to use
+AP[0]: Skipped. Could not read CPUID register
+AP[1]: Skipped. Not an AHB-AP
+AP[2]: Skipped. Not an AHB-AP
+Attach to CPU failed. Executing connect under reset.
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+Iterating through AP map to find AHB-AP to use
+Could not find core in Coresight setup
+
+**************************
+WARNING: CPU could not be halted
+**************************
+
+Reset: Core did not halt after reset, trying to disable WDT.
+Reset: Halt core after reset via DEMCR.VC_CORERESET.
+Reset: Reset device via reset pin
+Reset: VC_CORERESET did not halt CPU. (Debug logic also reset by reset pin?).
+Reset: Reconnecting and manually halting CPU.
+Found SW-DP with ID 0x4C013477
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+AP[0] (APAddr 0x00040000): AHB-AP (IDR: 0x34770008)
+AP[1] (APAddr 0x00050000): APB-AP (IDR: 0x24770006)
+AP[2] (APAddr 0x00070000): AXI-AP (IDR: 0x34770017)
+Iterating through AP map to find AHB-AP to use
+AP[0]: Skipped. Could not read CPUID register
+AP[1]: Skipped. Not an AHB-AP
+AP[2]: Skipped. Not an AHB-AP
+Attach to CPU failed. Executing connect under reset.
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+Detecting available APs
+APSpace base (BASEPTR0): 0x00000000
+APSpace size (DPIDR1.ASIZE): 32-bit (4 GB)
+Top-level ROM table, that describes AP map, found
+Scanning top-level ROM table and nested ones to find APs
+Iterating through AP map to find AHB-AP to use
+Could not find core in Coresight setup
+
+**************************
+WARNING: CPU could not be halted
+**************************
+
+
+**************************
+WARNING: CPU could not be halted
+**************************
+
+
+****** Error: Failed to halt CPU.
+J-Link>g
+
+****** Error: CPU is not halted
+J-Link>exit
+
+Script processing completed.
+

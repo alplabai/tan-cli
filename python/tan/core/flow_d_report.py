@@ -24,8 +24,10 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from tan.core import dhcsr
 from tan.core.dp_id import _dp_id_value
 from tan.core.flash_plan import FlashPlanError, commander_path, validate_commander_path
+from tan.core.flow_d_reset import split_tail
 
 #: The MRAM loader's erase/rewrite granule on the AEN parts (tan-cli#1318).
 SECTOR_BYTES = 16 * 1024
@@ -40,6 +42,15 @@ VERIFICATION_NOTE = (
     "fresh-session read after a cold power cycle is what proves a write "
     "(alp-sdk#2233). --readback adds a fresh-session read-back + sha256 compare."
 )
+
+#: Only for a write that J-Link calls good.
+CACHE_VERIFIED = {"verification": VERIFICATION_CACHE, "verificationNote": VERIFICATION_NOTE}
+#: The write failed, or tan read other data after it (tan-cli#1712).
+NOT_VERIFIED = {
+    "verification": "not-verified",
+    "verificationNote": "nothing shows that this write is complete; the message and "
+    "`jlink.failedWrite` or `jlink.freshReadback` say what tan read after it.",
+}
 
 #: What a matching read-back proves: a FRESH J-Link session read the same bytes. Still
 #: not a cold-cycle proof (alp-sdk#2233).
@@ -60,9 +71,34 @@ RESET_FAILURE_MARKERS = (
 )
 
 
+def _found(markers: Sequence[str], transcript: str) -> tuple[str, ...]:
+    """The markers present in `transcript`, in marker order. Upper and lower case count as
+    equal: J-Link's versions differ (tan-cli#1712)."""
+    text = transcript.casefold()
+    return tuple(m for m in markers if m.casefold() in text)
+
+
 def reset_failures(transcript: str) -> tuple[str, ...]:
     """Every reset-failure marker present in `transcript`, in marker order."""
-    return tuple(m for m in RESET_FAILURE_MARKERS if m in transcript)
+    return _found(RESET_FAILURE_MARKERS, transcript)
+
+
+#: J-Link's lines for a flash loader that did not work (seen by alp-sdk's Flow D scripts,
+#: tan-cli#1712). The exit code does not always show them.
+WRITE_FAILURE_MARKERS = (
+    "Failed to prepare for programming",
+    "Failed to perform RAMCode-sided Prepare()",
+    "Timeout while preparing target",
+    "Failed to preserve target RAM",
+    "Unspecified error -1",
+)
+#: `loadbin ..., noreset` prints this; all three good bench loads of 2026-12-18 have it.
+SKIPPED_RESET = "Skipping reset & halt of MCU before download."
+
+
+def write_failures(transcript: str) -> tuple[str, ...]:
+    """Every write-failure marker present in `transcript`, in marker order."""
+    return _found(WRITE_FAILURE_MARKERS, transcript)
 
 
 #: Core-debug DHCSR (0xE000EDF0) bits (tan-cli#1453). S_RESET_ST and S_RETIRE_ST are
@@ -71,12 +107,12 @@ def reset_failures(transcript: str) -> tuple[str, ...]:
 #: read, with no lockup) counts as proof that THIS reset booted. S_SLEEP / S_RETIRE_ST
 #: alone are also what the OLD image idling looks like, so they prove only that a core is
 #: running, never that the reset took.
-DHCSR_ADDRESS = "0xE000EDF0"
-DHCSR_S_HALT = 1 << 17
-DHCSR_S_SLEEP = 1 << 18
-DHCSR_S_LOCKUP = 1 << 19
-DHCSR_S_RETIRE_ST = 1 << 24
-DHCSR_S_RESET_ST = 1 << 25
+DHCSR_ADDRESS = dhcsr.ADDRESS
+DHCSR_S_HALT = dhcsr.S_HALT
+DHCSR_S_SLEEP = dhcsr.S_SLEEP
+DHCSR_S_LOCKUP = dhcsr.S_LOCKUP
+DHCSR_S_RETIRE_ST = dhcsr.S_RETIRE_ST
+DHCSR_S_RESET_ST = dhcsr.S_RESET_ST
 _DHCSR_RAN = DHCSR_S_SLEEP | DHCSR_S_RETIRE_ST | DHCSR_S_RESET_ST
 
 #: Probe-transcript phrasing that means the probe session itself reset or tried to halt
@@ -93,12 +129,15 @@ PCSR_NO_SAMPLE = 0xFFFFFFFF
 #: 0x00000000 is not a sample either (a gated or unpowered DWT reads as zero).
 PCSR_NO_SAMPLES = (PCSR_NO_SAMPLE, 0x00000000)
 PCSR_SAMPLES = 3
+#: The address of the vector table in use. Readable without a halt.
+VTOR_ADDRESS = "0xE000ED08"
 
 
 def nohalt_probe_script(jlink_script: str, extra_reads: Sequence[str] = ()) -> str:
     """A fresh, read-only, NON-halting session: the write's preamble up to and including
     `connect`, one `mem32` of DHCSR, the PCSR samples, then `extra_reads` (the read-only uptime
-    reads of tan-cli#1539), `exit` (tan-cli#1453). Raises `ValueError` without a `connect` line."""
+    reads of tan-cli#1539), VTOR, DHCSR again, `exit` (tan-cli#1453). Raises `ValueError` without a
+    `connect` line."""
     out: list[str] = []
     for line in jlink_script.splitlines():
         out.append(line)
@@ -109,15 +148,15 @@ def nohalt_probe_script(jlink_script: str, extra_reads: Sequence[str] = ()) -> s
     out.append(f"mem32 {DHCSR_ADDRESS} 1")
     for _ in range(PCSR_SAMPLES):
         out += [f"mem32 {DWT_PCSR_ADDRESS} 1", "Sleep 5"]
-    out += extra_reads
-    out.append("exit")
+    # VTOR late (tan-cli#1730): the program had the most time to start. DHCSR again, because the
+    # reset that tan sent can take effect after the first read (tan-cli#1712).
+    out += [*extra_reads, f"mem32 {VTOR_ADDRESS} 1", f"mem32 {DHCSR_ADDRESS} 1", "exit"]
     return "\n".join(out) + "\n"
 
 
 def dhcsr_in(transcript: str) -> int | None:
     """The DHCSR word a `mem32 0xE000EDF0 1` printed (`E000EDF0 = 03050001`), or `None`."""
-    match = re.search(r"E000EDF0\s*=\s*([0-9A-Fa-f]{8})", transcript)
-    return int(match.group(1), 16) if match else None
+    return next(iter(dhcsr.samples(transcript)), None)
 
 
 def dhcsr_confirms_reset(value: int | None) -> bool:
@@ -157,7 +196,7 @@ def pcsr_in_ranges(samples: Sequence[int], ranges: Sequence[tuple[int, int]]) ->
 
 def probe_trouble(transcript: str) -> tuple[str, ...]:
     """Reset/halt markers in a boot-probe transcript (it must have done neither)."""
-    return tuple(m for m in (*PROBE_TROUBLE_MARKERS, *RESET_FAILURE_MARKERS) if m in transcript)
+    return _found((*PROBE_TROUBLE_MARKERS, *RESET_FAILURE_MARKERS), transcript)
 
 
 def dpidr_in(transcript: str) -> str | None:
@@ -212,18 +251,6 @@ def sha256_of(path: str) -> str:
     return digest.hexdigest()
 
 
-def reset_tail(jlink_script: str) -> list[str]:
-    """The write script's reset/run tail -- from its first `RSetType` line up to (not
-    including) the final `exit` -- so a read-back ends the same way the write did and
-    the app is not left halted. `["g"]` when the script has no `RSetType`."""
-    lines = [line for line in jlink_script.splitlines() if line.strip()]
-    for i, line in enumerate(lines):
-        if line.strip().lower().startswith("rsettype"):
-            end = len(lines) - 1 if lines[-1].strip().lower() == "exit" else len(lines)
-            return lines[i:end]
-    return ["g"]
-
-
 #: What an in-session read-back proves (tan-cli#1458): the chip's bytes were read back after a
 #: halt, in the write's own session, before the reset -- NOT a fresh session, so J-Link's
 #: flash cache may sit between the read and the cells.
@@ -256,55 +283,49 @@ UNREACHABLE_MARKERS = (
 
 def target_unreachable(transcript: str) -> bool:
     """Whether `transcript` says the target could not be reached for a memory read."""
-    return any(m in transcript for m in UNREACHABLE_MARKERS)
+    return bool(_found(UNREACHABLE_MARKERS, transcript))
 
 
 def drop_reset_tail(jlink_script: str) -> str:
-    """The write script WITHOUT its reset/run tail (`RSetType` .. final `exit`): connect,
+    """The write script WITHOUT its reset/run tail: connect,
     loadbin, verifybin, `exit`. For `--no-reset` (tan-cli#1445): no reset command is sent. J-Link's
     `exit` may still resume the core (bench, tan-cli#1458), which is why the envelope says so."""
-    lines = [line for line in jlink_script.splitlines() if line.strip()]
-    for i, line in enumerate(lines):
-        if line.strip().lower().startswith("rsettype"):
-            return "\n".join([*lines[:i], "exit"]) + "\n"
-    return jlink_script
+    before, tail = split_tail(jlink_script)
+    return "\n".join([*before, "exit"]) + "\n" if tail else jlink_script
 
 
 def combined_script(
     jlink_script: str, regions: Sequence[tuple[str, int, str]], tail: bool = True
 ) -> str:
     """The write session WITH the read-back inside it (tan-cli#1458, bench): everything up to
-    the first `RSetType` (connect, loadbin, verifybin), then `h`, one `savebin` per region,
+    the reset (connect, loadbin, verifybin), then `h`, one `savebin` per region,
     the write's own reset/run tail, `exit`. There is NO `exit` between the write and the read:
     J-Link's `exit` resumes the core even after `h`, so a separate read-back session let the
     app run on stale state before it connected. `regions` is `(address_hex, size, dest)`.
     `tail=False` (`--no-reset`) ends after the read with `exit` and no reset/run commands; the
-    script then needs no `RSetType`. Otherwise raises `ValueError` without a `RSetType` tail to
+    script then needs no reset. Otherwise raises `ValueError` without a reset tail to
     keep (nothing to run after the read)."""
-    lines = [line for line in jlink_script.splitlines() if line.strip()]
-    for i, line in enumerate(lines):
-        if line.strip().lower().startswith("rsettype"):
-            break
-    else:
-        if tail:
-            raise ValueError("the write script has no reset tail to run after the read-back")
-        i = len(lines) - 1 if lines and lines[-1].strip().lower() == "exit" else len(lines)
-    tail_lines = reset_tail(jlink_script) if tail else []
-    out = [*lines[:i], "h"]
+    before, tail_lines = split_tail(jlink_script)
+    if tail and not tail_lines:
+        raise ValueError("the write script has no reset tail to run after the read-back")
+    out = [*before, "h"]
     for address, size, dest in regions:
         validate_commander_path(dest, "the read-back destination path")
         out.append(f"savebin {commander_path(dest)} {address} 0x{size:X}")
-    return "\n".join([*out, *tail_lines, "exit"]) + "\n"
+    return "\n".join([*out, *(tail_lines if tail else []), "exit"]) + "\n"
 
 
 def readback_script(
     jlink_script: str,
     regions: Sequence[tuple[str, int, str]],
+    halted: bool = False,
 ) -> str:
     """The Commander script of a FRESH read-back session: the same preamble the
     write used (everything up to and including `connect`, so the same probe,
     interface, speed and part-number device), then one `savebin <file>, <addr>,
     <size>` per region and `exit`. `regions` is `(address_hex, size, dest_path)`.
+    DHCSR before and after the reads shows a core in lockup. `halted` (tan-cli#1712): halt the
+    core for the reads and let it run on after them, without a reset.
     The session ends at `exit` WITHOUT the write's reset/run tail (a raw sector write must
     not reset or run anything, tan-cli#1446; Flow D reads inside its write session instead,
     see [`combined_script`]).
@@ -316,10 +337,12 @@ def readback_script(
             break
     else:
         raise ValueError("the write script has no `connect` line to build a read-back from")
+    halt, read = dhcsr.HALT_LINES
+    out += [halt, read] if halted else [read]
     for address, size, dest in regions:
         validate_commander_path(dest, "the read-back destination path")
         out.append(f"savebin {commander_path(dest)} {address} 0x{size:X}")
-    out.append("exit")
+    out += [read, "g", "exit"] if halted else [read, "exit"]
     return "\n".join(out) + "\n"
 
 

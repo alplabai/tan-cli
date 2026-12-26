@@ -691,7 +691,7 @@
       "consumer": "none",
       "emittedBy": "crates/tan-cli/src/commands/flash/mod.rs",
       "literal": "code: \"flash.confirm-required\"",
-      "note": "Registered by tan-cli#219, which added the emit-site direction of the gate: every literal issue code under crates/ must appear in this registry at some status. Pre-consumer -- nothing in alp-sdk-vscode matches this code, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+      "note": "EMISSION CONDITION: an entry was only previewed because it needs --confirm (or ALP_FLASH_FORCE=1, or flash_args.confirm: true, which --raw does not accept). SINCE tan-cli#1712 a Flow D (alif_mram_jlink) entry needs it only when the project has flash_args.confirm: false, or has no flash_args.expect_dpidr and is not for an Ensemble E8, whose ID tan knows. Registered by tan-cli#219, which added the emit-site direction of the gate: every literal issue code under crates/ must appear in this registry at some status. Pre-consumer -- nothing in alp-sdk-vscode matches this code, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "flash.dpidr-preflight-unarmed",
@@ -699,7 +699,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#520's review round (design point): the read-only DPIDR preflight (flash_args.expect_dpidr) stays OPTIONAL -- no shipped alp-sdk preset carries a SW-DP ID for tan to require, and tan is forbidden from deriving one (the I-26 reasoning _resolve_jlink_device documents) -- but a confirmed, real write with expect_dpidr absent used to run with no wrong-board guard AND no signal that it had none. EMISSION CONDITION, as of tan-cli#609: a real, confirmed write on a method flash_plan.DPIDR_GUARD_COVERAGE marks True -- i.e. one whose J-Link Commander session tan composes itself, so expect_dpidr would arm a real check -- with expect_dpidr absent. That is alif_mram_jlink (Flow D) and swd_probe's J-Link arm today; swd_probe's openocd/pyocd arm is excluded because an armed preflight is impossible there, and the other five registered methods because tan composes no probe session for them. #520 shipped this scoped to swd_probe alone, which #609 measured leaving the AEN's Flow D MRAM write -- the customer-facing flash path -- emitting no advisory at all; do not re-derive the scope from a method name, read the table (tests/gates/test_dpidr_guard_coverage.py pins it to the backend registry). The message names the entry's own method and gives that method's remedy (Flow D pairs expect_dpidr with jlink_device; swd_probe arms off expect_dpidr alone). Letting a --format json consumer tell an unguarded write from an ordinary clean flash without making the field mandatory. Deliberately a warning, not an error: the write itself is not wrong, only unconfirmed as to which board received it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+      "note": "SINCE tan-cli#1712 not for a Flow D write on an Ensemble E8, where tan uses the known ID when the project has none, and since tan-cli#1756 not for `--raw` on a SKU whose variant has debug.expect_dpidr. Added closing tan-cli#520's review round (design point): the read-only DPIDR preflight (flash_args.expect_dpidr) stays OPTIONAL -- no shipped alp-sdk preset carries a SW-DP ID for tan to require, and tan is forbidden from deriving one (the I-26 reasoning _resolve_jlink_device documents) -- but a confirmed, real write with expect_dpidr absent used to run with no wrong-board guard AND no signal that it had none. EMISSION CONDITION, as of tan-cli#609: a real, confirmed write on a method flash_plan.DPIDR_GUARD_COVERAGE marks True -- i.e. one whose J-Link Commander session tan composes itself, so expect_dpidr would arm a real check -- with expect_dpidr absent. That is alif_mram_jlink (Flow D) and swd_probe's J-Link arm today; swd_probe's openocd/pyocd arm is excluded because an armed preflight is impossible there, and the other five registered methods because tan composes no probe session for them. #520 shipped this scoped to swd_probe alone, which #609 measured leaving the AEN's Flow D MRAM write -- the customer-facing flash path -- emitting no advisory at all; do not re-derive the scope from a method name, read the table (tests/gates/test_dpidr_guard_coverage.py pins it to the backend registry). The message names the entry's own method and gives that method's remedy (Flow D pairs expect_dpidr with jlink_device; swd_probe arms off expect_dpidr alone). Letting a --format json consumer tell an unguarded write from an ordinary clean flash without making the field mandatory. Deliberately a warning, not an error: the write itself is not wrong, only unconfirmed as to which board received it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "flash.entry-failed",
@@ -1045,7 +1045,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/cli.py",
-      "note": "tan-cli#491 defect 4: the ONE envelope a `--format json` run interrupted by Ctrl-C reports. SIGINT does not reach `tan.cli.main` as a raw `KeyboardInterrupt` -- Typer catches it and re-raises `Exit(130)`, which Click turns into `sys.exit(130)` -- so before this code existed an interrupted run was indistinguishable from any other non-zero exit with no envelope and fell into the `cli.parse-error` fallback: an envelope asserting the COMMAND LINE was invalid for a run that was already programming a board, at an `exitCode` of 130, outside the contract's fixed 0-5 set. The envelope reports `exitCode` 1 (`ExitCode.RUNTIME_FAILURE`) and the process exits 1 to match, since the wire invariant is `process exit code == envelope.exitCode` (tan-cli#327); TEXT mode is untouched and still exits 130 through Click's own machinery. A DELIBERATE divergence from the frozen v0.4.1 oracle, which has no SIGINT handler at all and simply dies from the signal with zero bytes on stdout -- the port cannot copy that and still keep `stdout is the envelope channel`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+      "note": "tan-cli#491 defect 4: the ONE envelope a `--format json` run interrupted by Ctrl-C reports. SIGINT does not reach `tan.cli.main` as a raw `KeyboardInterrupt` -- Typer catches it and re-raises `Exit(130)`, which Click turns into `sys.exit(130)` -- so before this code existed an interrupted run was indistinguishable from any other non-zero exit with no envelope and fell into the `cli.parse-error` fallback: an envelope asserting the COMMAND LINE was invalid for a run that was already programming a board, at an `exitCode` of 130, outside the contract's fixed 0-5 set. The envelope reports `exitCode` 1 (`ExitCode.RUNTIME_FAILURE`) and the process exits 1 to match, since the wire invariant is `process exit code == envelope.exitCode` (tan-cli#327); TEXT mode is untouched and still exits 130 through Click's own machinery. When a `tan flash` MRAM write was running, the message also says that the board may hold an incomplete program, where the old data is, and what to do (tan-cli#1712). A DELIBERATE divergence from the frozen v0.4.1 oracle, which has no SIGINT handler at all and simply dies from the signal with zero bytes on stdout -- the port cannot copy that and still keep `stdout is the envelope channel`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "cli.command-deferred",
@@ -1196,7 +1196,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1252, porting alp-sdk#2025 (PR alp-sdk#2029, which made scripts/bench/aen/flash-jlink.sh, flash-jlink-hp.sh and flash-jlink-mramxip.sh refuse with exit 8 for the same reason). EMISSION CONDITION: a Flow D (alif_mram_jlink) write that would REALLY proceed -- the confirm gate armed AND not --dry-run -- where neither the --atoc-unqueryable flag nor flash_args.atoc_unqueryable: true acknowledged that the write REPLACES the entire ATOC. Flow D burns the ATOC over SWD with no SE-UART channel to enumerate what is resident first, so every boot entry already in MRAM that the new ATOC does not name (an A32 boot chain, an HP app, a diagnostic image) is silently delisted -- and the Secure Enclave still prints \"[SES] ATOC ok\" afterwards, so the transcript looks clean. Deliberately DISTINCT from flash.entry-failed: every flash refusal shares rc 1 and status failed, so the code is the only channel that can tell a consumer this particular one is answered by a single documented acknowledgement rather than by fixing a manifest, a probe or a path. Deliberately an error, not a warning: unlike flash.dpidr-preflight-unarmed the write does not proceed. The acknowledgement has EXACTLY two spellings and no environment variable, on purpose -- an exported env var acknowledges every later write including the unattended ones, which is the habit alp-sdk#2025's own header warns against when it says the Flow D flag must never be merged or aliased with Flow A's --replace-atoc. A preview (--dry-run, or an unconfirmed run) never emits this: it still previews, and carries the replacement warning in its own message instead. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1252, porting alp-sdk#2025 (PR alp-sdk#2029, which made scripts/bench/aen/flash-jlink.sh, flash-jlink-hp.sh and flash-jlink-mramxip.sh refuse with exit 8 for the same reason). EMISSION CONDITION: a Flow D (alif_mram_jlink) write that would REALLY proceed -- not --dry-run, and not a preview with flash.confirm-required -- where neither the --atoc-unqueryable flag nor flash_args.atoc_unqueryable: true acknowledged that the write REPLACES the entire ATOC. Flow D burns the ATOC over SWD with no SE-UART channel to enumerate what is resident first, so every boot entry already in MRAM that the new ATOC does not name (an A32 boot chain, an HP app, a diagnostic image) is silently delisted -- and the Secure Enclave still prints \"[SES] ATOC ok\" afterwards, so the transcript looks clean. SINCE tan-cli#1712 that condition holds only for a chip whose sector size and halted reads were not measured (everything but the Ensemble E8). On the E8 tan reads the boot list of the board after the signing and emits this code only when a program would no longer start or tan cannot read or judge the list, AND nobody said yes: the run cannot ask (no terminal, --format json, --ci, --non-interactive), or the user typed something else than yes or nothing in 120 s. Nothing was written then; `entries[].bootList.decision` has `question`, `answer` and `answerFrom`. Deliberately DISTINCT from flash.entry-failed: every flash refusal shares rc 1 and status failed, so the code is the only channel that can tell a consumer this particular one is answered by a single documented acknowledgement rather than by fixing a manifest, a probe or a path. Deliberately an error, not a warning: unlike flash.dpidr-preflight-unarmed the write does not proceed. The acknowledgement has EXACTLY two spellings and no environment variable, on purpose -- an exported env var acknowledges every later write including the unattended ones, which is the habit alp-sdk#2025's own header warns against when it says the Flow D flag must never be merged or aliased with Flow A's --replace-atoc. A preview (--dry-run, or an entry with flash.confirm-required) never emits this: it still previews, and carries the replacement warning in its own message instead. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "flash.probe-ambiguous",
@@ -1220,7 +1220,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "EMISSION CONDITION: the spawn-time probe guard could not confirm the selection and this is not an ambiguity -- the read-only ShowEmuList run timed out, crashed or exited non-zero (a partial listing proves nothing), listed no emulator with the selected serial (or, for an unpinned run on a host that cannot enumerate, none at all), the J-Link binary could not be resolved, the USB device tree became unreadable, or the visible probe set changed between selection and the spawn. Added by tan-cli#1312 (`tan flash --probe-serial` / `--probe-usb-path`). Applies to Flow D (alif_mram_jlink), the only J-Link-using backend left after tan-cli#732. Enumeration is read-only sysfs; the refusal fires before the SETOOLS sign, the preflight and the write, and under --dry-run too. Deliberately distinct from flash.entry-failed: every flash refusal shares rc 1 / status failed, so the code is the only channel that tells a consumer THIS one is answered by naming a probe. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "EMISSION CONDITION: the spawn-time probe guard could not confirm the selection and this is not an ambiguity -- the read-only ShowEmuList run timed out, crashed or exited non-zero (a partial listing proves nothing), listed no emulator with the selected serial (or, for an unpinned run on a host that cannot enumerate, none at all), the J-Link binary could not be resolved, the USB device tree became unreadable, or the selected probe changed on USB between selection and the spawn (since tan-cli#1693 not one of other probes), and the repeats of the list did not help. Since tan-cli#1693 also when a list shows another serial number than the list before it and none was selected, and, without a repeat, when it is not proven that the J-Link of a list behind a wrapper has ended. The reason is in `data.connection.cause`. Since tan-cli#1759 also when the first list, or a halt check before the first write session, of an ordinary flash or of `--raw` shows a J-Link older than V8.84 and the chip is an Alif E4, E6 or E8: that J-Link cannot write its MRAM (the cause is `null` then, the message names the version). The version of the DLL counts, Commander's only when J-Link prints none for the DLL. The halt check comes after the SETOOLS sign and before the write; `jlink.haltCheck.jlinkTooOld` is `true` then. `tan probe` and `tan reset` (`probe_cmd.py`, `reset_cmd.py`, tan-cli#1693) raise it too; there it also means that the session itself named another probe (`S/N:` line, or `TAN_PROBE_ISOLATED_USB_PATH=` of a wrapper), that J-Link refused `exec DisableAutoUpdateFW` or could not be started for the probe check, that a J-Link of an earlier step may still run, or that the command's time limit was reached. After a `tan reset` pulse it means that the pulse may have reached another board. Added by tan-cli#1312 (`tan flash --probe-serial` / `--probe-usb-path`). Applies to Flow D (alif_mram_jlink), the only J-Link-using backend left after tan-cli#732. Enumeration is read-only sysfs; a refusal by the first list fires before the SETOOLS sign, the preflight and the write, one by a halt check only before the write. A `--dry-run` starts no J-Link, so it gives neither. Deliberately distinct from flash.entry-failed: every flash refusal shares rc 1 / status failed, so the code is the only channel that tells a consumer THIS one is answered by naming a probe. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.probe-isolation-required",
@@ -1244,7 +1244,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "EMISSION CONDITION: --probe-serial or --probe-usb-path was given and at least one entry that would flash uses a method other than alif_mram_jlink (e.g. zephyr_west_flash, whose runner picks its own probe). The WHOLE run is refused before any write -- a selector the operator relied on is never silently ignored. Added by tan-cli#1312 (`tan flash --probe-serial` / `--probe-usb-path`). Applies to Flow D (alif_mram_jlink), the only J-Link-using backend left after tan-cli#732. Enumeration is read-only sysfs; the refusal fires before the SETOOLS sign, the preflight and the write, and under --dry-run too. Deliberately distinct from flash.entry-failed: every flash refusal shares rc 1 / status failed, so the code is the only channel that tells a consumer THIS one is answered by naming a probe. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "EMISSION CONDITION: --probe-serial or --probe-usb-path was given and at least one entry that would flash uses a method other than alif_mram_jlink (e.g. zephyr_west_flash, whose runner picks its own probe). Not with --ram or --raw, which use the J-Link themselves. The WHOLE run is refused before any write -- a selector the operator relied on is never silently ignored. Added by tan-cli#1312 (`tan flash --probe-serial` / `--probe-usb-path`). Applies to Flow D (alif_mram_jlink), the only J-Link-using backend left after tan-cli#732. Enumeration is read-only sysfs; the refusal fires before the SETOOLS sign, the preflight and the write, and under --dry-run too. Deliberately distinct from flash.entry-failed: every flash refusal shares rc 1 / status failed, so the code is the only channel that tells a consumer THIS one is answered by naming a probe. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.probe-unverified",
@@ -1276,7 +1276,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Registered by tan-cli#224, which added the Python-side emit-site gate (python/tests/gates/test_every_issue_code_is_registered.py): every issue code python/tan emits -- literal or assembled by a prefixing helper -- must appear in this registry at some status. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+      "note": "EMISSION CONDITION: a run that is not --dry-run in which no entry was written and none failed, because the entries were only previewed (see flash.confirm-required) or every matched slice was build-skipped. SINCE tan-cli#1712 a run can write one entry, or fail in its write, and only preview another: that run exits 1 WITHOUT this code. To find what was not written, read `entries[].status` (`planned`), not this code. Registered by tan-cli#224, which added the Python-side emit-site gate (python/tests/gates/test_every_issue_code_is_registered.py): every issue code python/tan emits -- literal or assembled by a prefixing helper -- must appear in this registry at some status. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
       "code": "flash.recovery-flash-armed",
@@ -1988,7 +1988,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Plain `tan flash` (no `--ram`) on a manifest holding a `ram_run_only` slice (board.yaml `diagnostics.link: itcm`, tan-cli#1350) is refused as a whole run, exit 2, before any write -- so the project's other slices (e.g. the default m55_hp stock shim) are never partly written to MRAM. `--core <non-ram core>` or `--helper` still proceeds. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
+      "note": "Plain `tan flash` (no `--ram` and no `--raw`) on a manifest holding a `ram_run_only` slice (board.yaml `diagnostics.link: itcm`, tan-cli#1350) is refused as a whole run, exit 2, before any write -- so the project's other slices (e.g. the default m55_hp stock shim) are never partly written to MRAM. `--core <non-ram core>` or `--helper` still proceeds. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
     },
     {
       "code": "build.link-itcm-unsupported",
@@ -2023,12 +2023,20 @@
       "note": "Constructed as the whole literal at a `TokenSubstitutionError` call site in `token_substitution.py` (`_FULL_CODE_CALLABLES` in python/tests/gates/test_every_issue_code_is_registered.py), several call frames from the eventual `Issue(err.code, ...)` re-emit -- invisible to a scan scoped to `Issue(\"family.code\", ...)`/`code=\"family.code\"` alone. Found and registered while remediating tan-cli#224's own review (the gate's first version missed this whole emit shape). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
     },
     {
+      "code": "build.plan-literal-build-root",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/build/token_substitution.py",
+      "note": "tan-cli#1665: a plan without the `${BUILD_ROOT}` token (an alp-sdk before alp-sdk#3277) names a build-root path under the project, as `${PROJECT_ROOT}/<buildRoot>/...` or as an absolute path, in a slice field, and `--build-root` puts the build root somewhere other than the project. That path would name a file materialise did not write there; tan refuses before writing anything (it used to move such paths, tan-cli#1653). Also raised for such a plan with `buildRoot` `.`, and for a plan without `planPathMode` that names an absolute build path when no board.yaml resolves and its `boardYaml` is not absolute. Not raised when the build root is the project directory, or when no slice field names a build-root path. Remedy: create the plan again with an alp-sdk that writes `${BUILD_ROOT}`, or build without `--build-root`. Constructed as the whole literal at a `TokenSubstitutionError` call site. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
+    },
+    {
       "code": "build.plan-mixed-build-root",
       "status": "reserved",
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/build/token_substitution.py",
-      "note": "tan-cli#1665: a plan that uses the `${BUILD_ROOT}` token (alp-sdk#3223) also names a build-root path as `${PROJECT_ROOT}/<buildRoot>/...` in a slice field, and `--build-root` puts the build root somewhere other than the project. A `${BUILD_ROOT}` plan is never relocated, so that path would name a file materialise did not write there; tan refuses before writing anything. Not raised when the build root is the project directory. Remedy: re-emit the plan with an alp-sdk that writes `${BUILD_ROOT}` for every build-root path, or build without `--build-root`. Constructed as the whole literal at a `TokenSubstitutionError` call site. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
+      "note": "tan-cli#1665: a plan that uses the `${BUILD_ROOT}` token (alp-sdk#3223) also names a build-root path as `${PROJECT_ROOT}/<buildRoot>/...` in a slice field, and `--build-root` puts the build root somewhere other than the project. tan moves no path in a plan, so that path would name a file materialise did not write there; tan refuses before writing anything. Not raised when the build root is the project directory. The usual cause is a file of the user (a signing key, a source) in the project's build folder, so the message names that path (tan-cli#1689). Remedy: move the file out of the build folder, change its path in the project and create the plan again, or build without `--build-root`. Constructed as the whole literal at a `TokenSubstitutionError` call site. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
     },
     {
       "code": "build.host-python-unsuitable",
@@ -2180,7 +2188,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1639. EMISSION CONDITION: `tan flash --ram` refused because the last attempt of its DPIDR preflight crashed -- JLinkExe died on a signal (exit status 129..159, e.g. rc 139 SIGSEGV / 134 SIGABRT, or a negative signal status) or the board-farm wrapper exited 7 (every one of its own crash retries crashed) -- and the banner named no SW-DP ID. The message names the rc, where the crash happened (`before-target`: while opening the emulator, before any target command ran; `after-target`: after the session reached the target, or at a point tan cannot place; or inside the wrapper for exit 7) and the kept transcript, and gives no wiring advice. data.entries[].jlink.crash carries {session, rc, stage, attempts, transcriptPath}. tan retries every preflight crash itself, with or without the wrapper (which treats any script holding `device`/`connect` as a write and never retries it), up to 3 attempts, 2 s apart; a crash that touched no target is retried in every --ram session kind and listed in data.entries[].jlink.preTargetCrashRetries[]. This code is raised only when the last attempt still crashed. A banner naming any SW-DP ID keeps its wrong-board refusal (flash.entry-failed). Nothing was loaded. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1639. EMISSION CONDITION: `tan flash --ram` refused because the last attempt of its DPIDR preflight crashed -- JLinkExe died on a signal (exit status 129..159, e.g. rc 139 SIGSEGV / 134 SIGABRT, or a negative signal status) or with a Windows crash status (e.g. 0xC0000005, tan-cli#1694) or the board-farm wrapper exited 7 (every one of its own crash retries crashed) -- and the banner named no SW-DP ID. The message names the rc, where the crash happened (`before-target`: while opening the emulator, before any target command ran; `after-target`: after the session reached the target, or at a point tan cannot place; or inside the wrapper for exit 7) and the kept transcript, and gives no wiring advice. data.entries[].jlink.crash carries {session, rc, stage, attempts, transcriptPath}. tan retries every preflight crash itself, with or without the wrapper (which treats any script holding `device`/`connect` as a write and never retries it), up to 3 attempts, 2 s apart; a crash that touched no target is retried in every --ram session kind and listed in data.entries[].jlink.preTargetCrashRetries[]. This code is raised only when the last attempt still crashed. A banner naming any SW-DP ID keeps its wrong-board refusal (flash.entry-failed). Nothing was loaded. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.jlink-reset-unconfirmed",
@@ -2188,7 +2196,7 @@
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1321 / #522. EMISSION CONDITION: a Flow D (alif_mram_jlink) write whose J-Link transcript carries a reset-failure marker -- \"Failed to halt CPU\", \"CPU is not halted\", \"Reset: Failed\" or \"CPU may have not been reset\" -- after the write and its verifybin succeeded. JLinkExe still exits 0 in that case, so the exit code cannot tell it from a clean PIN reset; the entry stays ok with its message downgraded to \"cache-verified; PIN-reset NOT confirmed\" and this warning names the markers found (also data.entries[].jlink.resetFailures). tan-cli#1453: before this is raised on Flow D, tan asks WITHOUT halting -- a fresh read-only session reads DHCSR (0xE000EDF0) -- and only when S_RESET_ST is set with S_HALT and S_LOCKUP clear (and the probe transcript shows no `Reset:` or halt trouble) is the boot confirmed (data.entries[].jlink.resetConfirmedBy = \"dhcsr\") and this code NOT emitted. tan-cli#1539: the same probe session also reads the flashed ELF's kernel tick counter (curr_tick, address taken from that ELF, DTCM/SRAM0 only) a few times without halting; a rising value confirms the boot (data.entries[].jlink.reset = \"booted\", jlink.resetConfirmedBy = \"uptime\", evidence in jlink.bootProbe.uptime; the last uptime must not exceed the monotonic time elapsed since the write session ended plus 1 s, and it proves a boot after the write, not that the SE PIN reset took) and this code is NOT emitted. A missing/ambiguous symbol, a large or flat counter leaves it unconfirmed. Failing that (J-Link's own reads usually clear S_RESET_ST), nothing else confirms it: tan-cli#1537 -- DWT_PCSR (0xE000101C) samples inside the flashed image's range are NOT a witness, because an image previously linked at the same address produces the same samples; they only set jlink.coreRunning (bootProbe.pcsrInImageRange), and jlink.reset = \"new-image-running\" / resetConfirmedBy = \"pcsr\" are no longer emitted. S_RETIRE_ST and S_SLEEP alone are never enough: both clear on read and are also the OLD image idling, so they only set jlink.coreRunning and the message reads \"core running, reset not proven\". Otherwise it is raised, as INFO on Flow D (an app that quickly enters WFI/STOP gates the debug domain, so a failed halt is not evidence of a failed boot; the core check of a `--ram` run keeps it as a warning; in its load session the trouble fails the run, tan-cli#1610): the freshly written image was not necessarily confirmed started -- check the console, else power-cycle. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1321 / #522. EMISSION CONDITION: a Flow D (alif_mram_jlink) write whose J-Link transcript carries a reset-failure marker -- \"Failed to halt CPU\", \"CPU is not halted\", \"Reset: Failed\" or \"CPU may have not been reset\" -- after the write and its verifybin succeeded. JLinkExe still exits 0 in that case, so the exit code cannot tell it from a clean PIN reset; the entry stays ok, its message says \"J-Link sent the pin reset but could not reach the core afterwards; this is usual on this module\" instead of \"PIN-reset\", and this warning names the markers found (also data.entries[].jlink.resetFailures). tan-cli#1453: before this is raised on Flow D, tan asks WITHOUT halting -- a fresh read-only session reads DHCSR (0xE000EDF0) -- and only when S_RESET_ST is set with S_HALT and S_LOCKUP clear (and the probe transcript shows no `Reset:` or halt trouble) is the boot confirmed (data.entries[].jlink.resetConfirmedBy = \"dhcsr\") and this code NOT emitted. tan-cli#1539: the same probe session also reads the flashed ELF's kernel tick counter (curr_tick, address taken from that ELF, DTCM/SRAM0 only) a few times without halting; a rising value confirms the boot (data.entries[].jlink.reset = \"booted\", jlink.resetConfirmedBy = \"uptime\", evidence in jlink.bootProbe.uptime; the last uptime must not exceed the monotonic time elapsed since the write session ended plus 1 s, and it proves a boot after the write, not that the SE PIN reset took) and this code is NOT emitted. tan-cli#1730: this needs VTOR or the PC samples of the new program too; without them this code is emitted with jlink.restarted true, and when they belong to another program, flash.previous-program-running is emitted instead of this code. A missing/ambiguous symbol, a large or flat counter leaves it unconfirmed. Failing that (J-Link's own reads usually clear S_RESET_ST), nothing else confirms it: tan-cli#1537 -- DWT_PCSR (0xE000101C) samples inside the flashed image's range are NOT a witness, because an image previously linked at the same address produces the same samples; they only set jlink.coreRunning (bootProbe.pcsrInImageRange), and jlink.reset = \"new-image-running\" / resetConfirmedBy = \"pcsr\" are no longer emitted. S_RETIRE_ST and S_SLEEP alone are never enough: both clear on read and are also the OLD image idling, so they only set jlink.coreRunning and the message reads \"core running, reset not proven\". Otherwise it is raised, as INFO on Flow D (an app that quickly enters WFI/STOP gates the debug domain, so a failed halt is not evidence of a failed boot; the core check of a `--ram` run keeps it as a warning; in its load session the trouble fails the run, tan-cli#1610): the freshly written image was not necessarily confirmed started -- check the console, else power-cycle (only when jlink.freshReadback.state is \"verified\"). tan-cli#1712: when the probe guard refused the boot check, jlink.bootProbe.performed is false, its reason has the refusal and the message quotes it; when the boot check itself has no proven end (jlink.bootProbe.ended false), the message says only that the write was good and that J-Link may still be running. tan-cli#1693: when the boot check met another probe or chip than the write, jlink.bootProbe.message names both, the message is that text, and the severity is warning. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.readback-mismatch",
@@ -2196,7 +2204,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1321. EMISSION CONDITION: `tan flash --readback` on a Flow D (alif_mram_jlink) write whose J-Link read-back (savebin of every written region, taken inside the write session after a halt and before the reset) hashed differently from the source file (sha256). The write's own verifybin passed against J-Link's flash cache, so (the read-back runs before the post-write reset and reached the chip) the chip does not hold the image: slot0 must not be trusted and the board should be re-flashed. Deliberately an error and distinct from flash.entry-failed: the write itself reported success, so this is the only channel that says the board was left in a suspect state. The read-back goes through the same probe-selection guard as the write. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1321. EMISSION CONDITION: `tan flash --readback` on a Flow D (alif_mram_jlink) write whose J-Link read-back (savebin of every written region, taken inside the write session after a halt and before the reset) hashed differently from the source file (sha256). Since tan-cli#1712 also, with or without --readback, when the new J-Link session after a good write read other image data, or when bytes beside the images are 0xFF now (jlink.freshReadback.beside.erased): J-Link may have erased them, or the new program has formatted its own storage. The old data is then in the folder jlink.backup.path, and the next flash asks whether to put it back. The write's own verifybin passed against J-Link's flash cache, so (the read-back runs before the post-write reset and reached the chip) the board may hold an incomplete program: keep it switched on, do not reset it, and flash again. Deliberately an error and distinct from flash.entry-failed: the write itself reported success, so this is the only channel that says the board was left in a suspect state. The read-back goes through the same probe-selection guard as the write. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.readback-failed",
@@ -2204,7 +2212,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1321. EMISSION CONDITION: `tan flash --readback` on a Flow D (alif_mram_jlink) write that landed and cache-verified but whose fresh read-back session could not be run to completion -- the J-Link process failed or timed out, the read-back script could not be built, or there was no readable written region. Nothing was compared, so the write is neither confirmed nor refuted; data.entries[].jlink.readback.reason says why. An error, because a requested confirmation did not happen. A probe-guard refusal before the read-back is reported as its own flash.probe-* code instead. tan-cli#1450: also raised, with the message \"target unreachable (low-power?)\" and jlink.readback.reason set to it, when the read-back could not READ the chip: the session failed with J-Link saying it could not read memory / connect (judged only on output before the reset tail), or NO region came back full-length (a full-length dump that differs is always flash.readback-mismatch). The Flow D read-back is taken inside the write session and a match is reported as verification `insession-readback`; only a matching fresh-session read (run afterwards, see flash.readback-fresh-unconfirmed) upgrades it to `readback-verified` -- a gated debug domain says nothing about what the chip holds, so it is never reported as flash.readback-mismatch and never advises a re-flash. Under --readback the chip is read inside the write session (connect, loadbin, verifybin, h, savebin, reset tail, one exit), so it is read before the new image can boot into STOP and no exit lets the core run between a write and a read (tan-cli#1458). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1321. EMISSION CONDITION: `tan flash --readback` on a Flow D (alif_mram_jlink) write that landed and cache-verified but whose fresh read-back session could not be run to completion -- the J-Link process failed or timed out, the read-back script could not be built, or there was no readable written region. Nothing was compared, so the write is neither confirmed nor refuted; data.entries[].jlink.readback.reason says why. An error, because a requested confirmation did not happen. A probe-guard refusal before the read-back is reported as its own flash.probe-* code instead. tan-cli#1450: also raised, with the message \"target unreachable (low-power?)\" and jlink.readback.reason set to it, when the read-back could not READ the chip: the session failed with J-Link saying it could not read memory / connect (judged only on output before the reset tail), or NO region came back full-length (a full-length dump that differs is always flash.readback-mismatch). The Flow D read-back is taken inside the write session and a match is reported as verification `insession-readback`; only a matching fresh-session read (run afterwards, see flash.readback-fresh-unconfirmed) upgrades it to `readback-verified` -- a gated debug domain says nothing about what the chip holds, so it is never reported as flash.readback-mismatch and never advises a re-flash. tan-cli#1712: also raised, with or without --readback, when the first read in the new session found other data and the core was not proven to be halted for the second read (jlink.freshReadback.state `unconfirmed`, haltedRead.unconfirmed has the addresses; haltedRead.haltFailed: only the halt failed, 3 times, so the result is that tan could not check the chip): then jlink.verification is `not-verified` and no further entry starts. Under --readback the chip is read inside the write session (connect, loadbin, verifybin, h, savebin, reset tail, one exit), so it is read before the new image can boot into STOP and no exit lets the core run between a write and a read (tan-cli#1458). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.yocto-wic-target-in-use",
@@ -2220,7 +2228,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1446. EMISSION CONDITION: `tan flash --raw <file>@<addr>` refused an input before any J-Link spawn, under --dry-run too -- an address that is not an explicit 0x literal or not 16 KiB sector-aligned, a blob that is empty, unreadable or not a whole number of sectors (the loader fills a short tail with 0xFF, so it would not be byte-exact), a range outside the SKU's MRAM aperture [soc_flash_base, +variants[].mram_mb MiB) -- both read from the SoC metadata of the SKU's OWN resolved variant, never a family default, overlapping ranges, a missing flash_args.jlink_flash_device, a SKU that does not resolve to a SoC variant stating mram_mb or a SoC document without soc_flash_base, --raw with --ram, or not exactly one slice (--core). Nothing was written. tan derives no address, so an ATOC/STOC is only ever written where the user named it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1446. EMISSION CONDITION: `tan flash --raw <file>@<addr>` refused an input before any J-Link spawn, under --dry-run too -- an address that is not an explicit 0x literal or not 16 KiB sector-aligned, a blob that is empty, unreadable or not a whole number of sectors (the loader fills a short tail with 0xFF, so it would not be byte-exact), a range outside the SKU's MRAM aperture [soc_flash_base, +variants[].mram_mb MiB) -- both read from the SoC metadata of the SKU's OWN resolved variant, never a family default, overlapping ranges, a missing flash_args.jlink_flash_device, a SKU that does not resolve to a SoC variant stating mram_mb or a SoC document without soc_flash_base, a flash_args.expect_dpidr that is not the debug.expect_dpidr of that variant (tan-cli#1756), --raw with --ram, or not exactly one slice (--core). Nothing was written. tan derives no address, so an ATOC/STOC is only ever written where the user named it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.raw-reservation-required",
@@ -2239,12 +2247,204 @@
       "note": "Added closing tan-cli#1446. EMISSION CONDITION: a `tan flash --raw` write session that was spawned and failed -- J-Link exited non-zero (loadbin or verifybin failed, the probe could not connect) or reported a halt/reset failure in a write that must not reset. The MRAM sectors named may be partially written: re-run the same --raw set, or restore from the backup, before power-cycling the board. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.backup-store-unusable",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a confirmed Flow D (alif_mram_jlink) `tan flash` that cannot use the folder for the copies of the old flash data (`<user state folder>/tan/flash-backups`): it cannot be created, written, flushed or locked, or the disk is full. Nothing was written to the board. Correct the cause in the message and run the same command again. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.probe-busy",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: another `tan flash` of the same user on this PC holds the lock of the same J-Link probe (or, when tan knows neither its serial number nor its USB path, of any such probe) for a Flow D or `--raw` write, or a run works now that does not know its probe, or whose probe has the same serial number and another or no USB path and is not proven to be another one (tan-cli#1731: this is checked before tan lets J-Link list the probes). Nothing was written for this entry. Wait until it has ended and run the same command again. As a warning (tan-cli#1731): a J-Link session of this flash could not open the probe because another program uses it; after a write of this entry that can be the J-Link of this flash, which may still be closing. Also added by tan-cli#1731: every other command that starts J-Link (`tan probe`, `tan reset`, `tan flash --ram`, `tan model` with `--device`) stops with it, before its first J-Link, when another tan command of the same user still uses the same probe, or one that can be the same, after a wait of 10 s; the message names that command and its process number. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.backup-damaged",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: before a Flow D write, a folder in the store of the old flash data is not a complete, valid record. It may be the only copy of data from an interrupted flash, so tan neither uses nor deletes it and writes nothing. The message names the folder. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.jlink-still-running",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: an earlier Flow D or `--raw` write with the same probe (or with a probe that tan did not know) ended without a proof that its J-Link has ended, and either a J-Link runs on this PC now, or tan cannot know: its J-Link ran behind a wrapper, or tan cannot list the programs of this PC. That J-Link may still be writing, so keep the board switched on, and run the same command again when no J-Link runs. In the cases that tan cannot know, tan first asks at the terminal, and this code comes without an answer. The message and data.entries[].jlink.oldData.answers have the options for the next run, for example `--old-data keep:1a2b3c4d`; the ID counts only for this question, and that answer also says that no J-Link runs any more. No answer counts while a J-Link runs on this PC. Added by tan-cli#1731: also when a J-Link session of an earlier `tan flash` that only reads still runs after a wait of 10 s, or a program that was started with the J-Link of an earlier write that is provably over; the message names them, and says that the user may end one that is J-Link or that tan started, and another one only if no other work needs it. Also when a J-Link session of this flash crashed and left such a program (then no write starts). All this is checked before tan lets J-Link list the probes, so no J-Link starts during a write. Also when tan was killed during such a session and a J-Link runs on this PC that tan cannot tie to it, for at most 16 minutes after the start of that session; the message then says not to end it. Nothing was written for this entry. The other commands that start J-Link (`tan probe`, `tan reset`, `tan flash --ram`, `tan model` with `--device`) stop with it in the same cases, before their first J-Link; they never ask. Added by tan-cli#1731: when tan cannot see whether that J-Link has ended, the message of these commands has the command that clears this one session, `tan probe identify --jlink-ended <id>`. The same code comes from `--jlink-ended` itself when tan can see that J-Link, or, for a write, when any J-Link runs on this PC; nothing was cleared for it then. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.sector-read-failed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: before a Flow D write, J-Link did not return all bytes of a 16 KiB sector that the images cover only partly, so tan cannot keep the data beside them. Nothing was written. data.entries[].jlink.haltCheck.unreadSectors has the addresses. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.previous-program-running",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_cmd.py",
+      "note": "Added by tan-cli#1730. EMISSION CONDITION: a Flow D write was good, and the read-only boot check that follows every good write without --no-reset (tan-cli#1712: also when J-Link reported no problem with the reset) shows that another program runs: VTOR (0xE000ED08, read without a halt) or all PC samples do not belong to the program in the new ELF. The entry stays ok and the exit code stays 0, as for every boot that is not confirmed; data.entries[].jlink.reset is \"unconfirmed\", jlink.runningProgram is \"other\", and jlink.bootProbe.vtor and .vectorTable have the two addresses. It replaces flash.jlink-reset-unconfirmed for that entry. The message advises to switch the board's power off and on only when jlink.freshReadback.state is \"verified\" and no other entry of the run failed or was not started: a power cycle can do harm then. jlink.runningProgram is \"unknown\" when the evidence is missing or does not agree. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.program-crashed",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D write was good and the compare in the new J-Link session found the new program (data.entries[].jlink.freshReadback.state is \"verified\"), but a DHCSR value of that compare or of the end of the boot check has S_LOCKUP, so the program that runs has crashed (jlink.coreState is \"locked-up\"). S_LOCKUP only in the first value of the boot check can be the previous program; it counts only when the core was reset once more after it. Not when jlink.runningProgram is \"other\": flash.previous-program-running has that. The entry stays ok and the exit code stays 0. Without a compare, flash.readback-fresh-unconfirmed says it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.session-retried",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: in a Flow D write or `tan flash --raw`, J-Link crashed (exit status 139 or another crash status, with a proven end) in a session that writes nothing -- the chip ID check, the halt check, the read of the boot list, the read-back or the boot check -- and tan ran that session again, up to 3 times in total. Since tan-cli#1693 only when the output proves that J-Link had not reached the board; the chip ID check, which sends no connect, after any crash, and a read-back after a good write that is not in doubt once more after any crash. Also after a hang that is proven to be before the board, once: then the row has the reason `J-Link hung before it reached the board` and a null exitStatus. data.entries[].jlink.sessionRetries[] has the session, exitStatus and transcript of each crash. Since tan-cli#1693 also when tan read the list of the probes before a session (`probe check before <session>`) again: after a crash the same way, and after its time limit or for a probe that was missing or could not be opened with a reason and a null exitStatus. Also when the core could not be halted for the halt check before the write or for the second read of the board, and tan ran that session, which writes nothing, again, up to 3 times in total: then the row has a reason, and exitStatus is null. The code does not say whether the second try was good: the result of the entry does. A write session is never repeated. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.old-data-changed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: in a Flow D write session, J-Link's `verifybin` of the old data beside the images found other data (`Verify failed`) before the first `loadbin`, two times in one run: the program on the board, or Linux on the Cortex-A32 cores, is probably writing there. As far as J-Link's output shows, nothing was written; no second read proves it, so the backup stays open and `haltBeforeWrite.written` is `unknown` (tan-cli#1731). The first time, tan reads the data again and tries once more without a message (data.entries[].jlink.oldDataRetry). After a Ctrl-C there is no second try, and the first time is enough for this code. Also when this second read finds 0xFF where data was: J-Link may have started a write that its output does not show, so tan stops the run and the message names the folder with the data. Also, already after ONE change, when the user typed yes to the question about the programs of the board (data.entries[].bootList.decision.answerFrom is `terminal`) and the boot list on the board is not the one of the answer any more, in the read after the answer or in the second try: then nothing was written, `haltBeforeWrite.written` is `nothing`, and there is no open backup. A check that fails for another reason is flash.entry-failed with J-Link's own words. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.old-data-missing",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: an earlier Flow D write did not end well, the board has now lost data beside the images (0xFF, or exactly the other values that the failed write left) that tan saved then (for one probe, serial number and USB port, only the newest record of a sector counts, and none after a good write; a record with the same serial number and another USB port, or one without a serial number, can still count after that), and nobody said what to do with it: no `--old-data` with the ID of this question, and no answer at the terminal (no terminal, --json, --ci, --non-interactive, another text, or 120 seconds without one). Nothing was written, and the remaining entries of the run are not started. data.entries[].jlink.oldData has the question: `id`, `answers` (the options for the next run; without `restore` when the copies in the same sector are from different times), `from` (the folders with the serial number and the USB port of their probes) and `thisProbe`. The message has the same, with the count and the first address. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.backup-open",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D run found copies of old flash data from earlier writes with the same probe (or with a probe that tan did not know) that did not end properly, for example because the run was stopped. Data beside the programs on the board may already be erased. It does not stop the run: lost data that this run would write around is flash.old-data-missing instead, and what stays open here is in sectors that this run did not write, of a board that the user called another one, or of a probe that is not known to be the same. The message names every folder that has more than 0xFF in it, the newest first (none: no issue), and says how to end the warning. Not for a good write whose board could not be read afterwards (writeGood), nor for a record of another chip ID; data.entries[].jlink.openBackups lists the ones with writeGood too. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.backup-closed",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: after a good Flow D or `--raw` write, tan closed the folder with the old data of an earlier write, and the user should look at one of three things. First: that earlier write was good but could not be compared then, and data beside its program is 0xFF now: tan kept what is on the board, does not ask, and keeps the folder. Second: that earlier write was interrupted or failed, tan did not see its saved data on this board, and no question named the folder in this run (`reason` is `not-seen`): the board can be another one, or a program has changed the data; tan keeps the folder. Third: that earlier write did not end well, and this run did not write its program again, so that program may be incomplete. One issue for each folder and reason. data.entries[].jlink.closedBackups lists every closed folder with `state`, `reason` and `programNotWritten`, also those without a warning. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.old-data-invalid",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_cmd.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: `tan flash --old-data` in a run in which no entry is a Flow D (alif_mram_jlink) slice and that is no `--raw` write, so the answer would mean nothing. Refused before anything is flashed. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.west-jlink-unchecked",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_west.py",
+      "note": "Added by tan-cli#1693. EMISSION CONDITION: a zephyr_west_flash entry (in a dry run too) whose west runner is `jlink`, for a chip for which the SDK metadata names no `jlink_flash_device`: west starts J-Link by itself, so tan's checks of the probe, the board and the written data do not apply. It has severity `warning` when tan cannot read which runner west uses, or cannot read the SDK metadata of an Alif Ensemble chip (then `chipDataUnread` is true in data.entries[].west); the message has the reason. data.entries[].west has `runner` (`null` when it is not known, then with `reason`), `refused`, and after a start `session` (`folder`, `pid`, `end`, `survivesParent`). For a chip with that device the entry is refused instead with flash.entry-failed and `refused` is true. Every other runner has neither this code nor `west`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.write-outside-mram",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: an image of a Flow D entry, or the rest of its 16 KiB sectors, is not in the MRAM of the module (the SDK metadata of the SKU, the same range as for --raw). In a dry run too. The entry is refused and nothing was written. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.programs-delisted",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_boot_question.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D write on an Ensemble E8 that succeeded or may have written something, where the boot list of the board had programs that no longer start or that the write overwrote, and the user accepted that: with --atoc-unqueryable, with flash_args.atoc_unqueryable: true, or by typing yes. The message names the programs; `entries[].bootList.decision.lost` and `.overwritten` have the names. Not emitted when tan could not read or judge the list, because then it knows no names. It does not stop the run. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.mram-window-unknown",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a confirmed Flow D write for a SKU whose MRAM range the SDK metadata does not give, once per run. tan did not check that the write stays inside the MRAM (flash.write-outside-mram). It does not stop the run. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.hp-runs-from-write",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_watchdog.py",
+      "note": "Added by tan-cli#1754. EMISSION CONDITION: a Flow D write that halts another core than the M55-HP, and the boot list that tan read from the board has a program that the M55-HP runs in place (no load address) from a 16 KiB sector of this write (data.entries[].jlink.runsFromTheWrite has the names). tan does not halt that core. It does not stop the write, and is not there when tan wrote nothing. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.watchdog-off",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_watchdog.py",
+      "note": "Added by tan-cli#1754. EMISSION CONDITION: a good `tan flash --raw`, or a good Flow D write with `--no-reset`, that switched off the watchdog of the halted core (data.entries[].jlink.watchdog.state is `off`) while it was running, or when tan cannot tell that (`wasRunning` is `true` or `null`): it stays off until the next restart. The message names `tan reset` only when tan compared the new data with the chip and no entry of the run failed. Not there when an earlier flash of the board is still open. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.other-core-halted",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_watchdog.py",
+      "note": "Added by tan-cli#1756. EMISSION CONDITION: in the halt check before a Flow D write or `tan flash --raw`, the halted core has the DTCM size of the other M55 than the one that the J-Link flash device names (data.entries[].jlink.haltCheck.coreProof.state is `other-core`), so a program on the named core may run while J-Link writes. It does not stop the write, and is not there when tan wrote nothing (data.entries[].jlink.haltBeforeWrite.written is `nothing`). A size that is not proven gives no warning. `tan flash --ram` refuses instead (`flash.ram-core-mismatch`). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.jlink-ignores-failed-halt",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D write with J-Link V9.74, once per run. That version was measured to go on to `loadbin` when `h` fails, so a halt that fails only in the write session does not stop the write; tan then reports the write as failed. It does not stop the run. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.sector-size-unmeasured",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: a confirmed Flow D write for a chip that is not known to be the Alif Ensemble E8 (hw_info.silicon, or else the SDK metadata of the SKU), once per run. tan keeps the data beside the images by writing whole 16 KiB sectors; this size was measured only on the E8. If J-Link erases more on this chip, data beside the images is lost, so copy data you need from these sectors before you flash. It does not stop the run. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.setools-scratch-left",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: tan could not delete the temporary copy of the SETOOLS install (tan-setools-*) at the end of a Flow D entry that signed. The message names the folder. A copy of the signing keys can be in it, so delete it by hand. It does not change the result of the entry; setools.scratchRemoved is false. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.neighbour-changed",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_sector_guard.py",
+      "note": "Added by tan-cli#1712. EMISSION CONDITION: after a good Flow D write, a new J-Link session read the images correctly, but bytes beside them in the written sectors have other values than before, and they do not look erased. A program that runs on the chip can change its own data. The message and data.entries[].jlink.freshReadback.beside have the count and the first address, and the message names the folder with the old data. Bytes that look erased are `flash.readback-mismatch` instead. Also after a failed write (data.entries[].jlink.failedWrite.beside): then the message names the folder with the old data, which stays open. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.readback-fresh-unconfirmed",
       "status": "reserved",
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing the tan-cli#1454 review. EMISSION CONDITION: `tan flash --readback` on a Flow D write whose IN-SESSION read-back (savebin after a halt, inside the write session) matched, but the short fresh-session savebin run afterwards could not confirm it. jlink.verification stays `insession-readback` (J-Link may serve an in-session read from its flash cache; `readback-verified` is reserved for a fresh-session match). INFO when the target could not be read after the reset (low power); a WARNING when the fresh session returned full-length bytes that differ -- the target may have been in low power (debug domain garbage) or may not hold the image, so power-cycle and read the regions back again. It never fails the entry. data.entries[].jlink.freshReadback carries the state (verified | unreachable | differs) and the fresh session's transcript path. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing the tan-cli#1454 review. EMISSION CONDITION: after a good Flow D write, with or without --readback, the new J-Link session that compares the written sectors could not read the board or did not finish. A program that sleeps can cause it, and so can a J-Link that crashed two times; it never fails the entry. jlink.verification stays `cache-verified`, or `insession-readback` with --readback (J-Link may serve an in-session read from its flash cache; `readback-verified` is reserved for a match in the new session). Since tan-cli#1712, other data in the new session is no longer this code but the failure flash.readback-mismatch, when a second read with the core halted shows it too; when the core could not be halted for that read, it is the failure flash.readback-failed. A core in lockup without other data, which could not be halted, is this code with severity warning: the program has crashed, and the message says that a bad write can be the cause when no read was complete. data.entries[].jlink.freshReadback carries the state (verified | unreachable | differs | unconfirmed | not-read), the fresh session's transcript path and, for unreachable and not-read, a reason. not-read (tan-cli#1712): the session was not started, because the boot check before it had no proven end; this code is then not emitted, flash.jlink-reset-unconfirmed is. tan-cli#1693: when the new session met another probe or chip than the write, the message names both, and the severity is warning. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.no-reset-invalid",
@@ -2276,7 +2476,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing the tan-cli#1343 review. EMISSION CONDITION: a Flow D (alif_mram_jlink) entry whose planned writes -- the app blob at flash_args.slot0_load_address and the ATOC at its address -- touch the same 16 KiB sector, or whose sectors cover a resident entry that the new ATOC does not rewrite (an entry listed in flash_args.resident_atoc_entries as NAME@0xADDR[+0xSIZE]). The MRAM loader rewrites whole sectors and fills the remainder with 0xFF, so the later write would erase the head of the earlier one. Refused before anything is written, under --dry-run too, from the sizes of the files that would be written. Deliberately DISTINCT from flash.entry-failed: every flash refusal shares rc 1 and status failed, so the code is the only channel that tells a consumer this one is answered by moving an address. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing the tan-cli#1343 review. EMISSION CONDITION: a Flow D (alif_mram_jlink) entry whose planned writes -- the app blob at flash_args.slot0_load_address and the ATOC at its address -- touch the same 16 KiB sector, or whose sectors cover a resident entry (listed in flash_args.resident_atoc_entries as NAME@0xADDR[+0xSIZE]), unless this run writes that program or the new ATOC names it and starts it from another place (tan-cli#1712). Also a program that a supplied ATOC (flash_args.atoc) starts and this run does not write, unless one file of this run covers it completely. The MRAM loader rewrites whole sectors, so tan writes no two programs into one. Refused before anything is written, under --dry-run too, from the sizes of the files that would be written. Deliberately DISTINCT from flash.entry-failed: every flash refusal shares rc 1 and status failed, so the code is the only channel that tells a consumer this one is answered by moving an address. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.setools-untrusted-source",
@@ -2300,7 +2500,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1371. EMISSION CONDITION: a Flow D (alif_mram_jlink) entry of a shape tan itself controls -- the mramxip loadbin at flash_args.slot0_load_address, or the SETOOLS app-gen-toc auto-sign (mramAddress); both need slot0_load_address -- whose artefact ELF (the artefact itself, or the same-stem .elf beside a raw .bin) has a lowest nonzero-FileSiz LOAD segment p_paddr (the LOAD address, not p_vaddr) below slot0_load_address, i.e. an ITCM/RAM-linked image (a lower bound only: an image linked ABOVE its own slot, e.g. an M55-HP image written to the M55-HE slot, is not caught, and equality is not required because an image header can offset the first segment); or an ELF-magic artefact whose program headers cannot be parsed (ELF64, big-endian, truncated, program headers past EOF, no LOAD segment with content), which is refused rather than skipped; or a raw .bin whose same-stem .elf is more than 60 s older than the .bin (its link address cannot vouch for it). Refused before any spawn (no probe listing, no app-gen-toc, no J-Link), under --dry-run too. NOT checked: an operator-supplied ATOC with no slot0_load_address (it may carry a legitimate ITCM load entry); Flow A (zephyr_west_flash on the alif_flash runner), whose runner refuses a bad reset vector itself and supports ITCM-alias images; west flash generally; baremetal_cmake_flash; a .bin with no same-stem .elf. The mirror of flash.ram-image-not-ram-linked, and defence in depth behind the manifest's flash_method ram_run_only (a stale or hand-edited manifest). Answered by rebuilding MRAM-linked, or by RAM-running the image with `tan flash --ram`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1371. EMISSION CONDITION: a Flow D (alif_mram_jlink) entry of a shape tan itself controls -- the mramxip loadbin at flash_args.slot0_load_address, or the SETOOLS app-gen-toc auto-sign (mramAddress); both need slot0_load_address -- whose artefact ELF (the artefact itself, or the same-stem .elf beside a raw .bin) has a lowest nonzero-FileSiz LOAD segment p_paddr (the LOAD address, not p_vaddr) below slot0_load_address, i.e. an ITCM/RAM-linked image; or, since tan-cli#1728, whose lowest such segment is above slot0_load_address and the written .bin proves that it does not belong there: the segment starts at or after the end of the .bin in the slot, or the .bin starts with the bytes of that segment (e.g. an M55-HP image written to the M55-HE slot; equality alone is not required, because an image header or padding can come before the first segment); or an ELF-magic artefact whose program headers cannot be parsed (ELF64, big-endian, truncated, program headers past EOF, no LOAD segment with content), which is refused rather than skipped; or a raw .bin whose same-stem .elf is more than 60 s older than the .bin (its link address cannot vouch for it). Refused before any spawn (no probe listing, no app-gen-toc, no J-Link), under --dry-run too. NOT checked: an operator-supplied ATOC with no slot0_load_address (it may carry a legitimate ITCM load entry); Flow A (zephyr_west_flash on the alif_flash runner), whose runner refuses a bad reset vector itself and supports ITCM-alias images; west flash generally; baremetal_cmake_flash; a .bin with no same-stem .elf. The mirror of flash.ram-image-not-ram-linked, and defence in depth behind the manifest's flash_method ram_run_only (a stale or hand-edited manifest). Answered by rebuilding MRAM-linked, or by RAM-running the image with `tan flash --ram`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-image-not-ram-linked",
@@ -2332,7 +2532,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1436. EMISSION CONDITION: a `tan flash --ram --watch` read overlaps the HP TCM windows (ITCM + DTCM globals) 0x50000000..0x57FFFFFF. A RAM-run attaches to the M55 HE only, and reading the HP window from an HE attach is the bench's known-bad read (round 8, 2026-10-07): the read itself succeeds but the core then cannot be halted until a PIN reset. Refused before any J-Link spawn, under --dry-run too. Deliberately DISTINCT from flash.ram-watch-invalid: this one is not answered by fixing a typo, the address must not be read from this attach at all. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1436. EMISSION CONDITION: a `tan flash --ram --watch` read overlaps 0x50000000..0x5FFFFFFF, the global addresses of the TCMs (since tan-cli#1749 also the HE's own ones from 0x58000000 on: a live read there can leave the debug port stuck when the core restarts during it, and the next connection resets the board). The message names the local addresses 0x0 and 0x20000000. A RAM-run attaches to the M55 HE only, and reading the HP window from an HE attach is the bench's known-bad read (round 8, 2026-10-07): the read itself succeeds but the core then cannot be halted until a PIN reset. Refused before any J-Link spawn, under --dry-run too. Deliberately DISTINCT from flash.ram-watch-invalid: this one is not answered by fixing a typo, the address must not be read from this attach at all. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-watch-incomplete",
@@ -2348,7 +2548,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_ram.py",
-      "note": "tan-cli#1610. EMISSION CONDITION: a `tan flash --ram` J-Link session (core check, load or console read) printed J-Link's own reset fallback: `Using fallback: Reset pin` or `connect under reset` (e.g. `Attach to CPU failed. Executing connect under reset.`). Either can pulse nRESET; J-Link does it on its own when its CPU reset or attach fails. The message gives the number of each and the sessions (also data.entries[].jlink.resetFallbacks). In the core check or the console read it is only this warning; in the load session the run also fails with flash.ram-failed, because nothing in that session may reset the target. Raised after the entry's own error. DISTINCT from flash.jlink-reset-unconfirmed, which is raised only for a run that succeeded and says the reset may not have landed, and from probe.connect-under-reset, which is the `tan probe` counterpart. The DPIDR preflight session is not covered. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1610. EMISSION CONDITION: a `tan flash --ram` J-Link session (DPIDR preflight, core check, load or console read) printed J-Link's own reset fallback: `Using fallback: Reset pin` or `connect under reset` (e.g. `Attach to CPU failed. Executing connect under reset.`). Connect under reset restarts the whole board, a running Linux too (tan-cli#1749), and the reset pin fallback can; J-Link does it on its own when its CPU reset or attach fails. The message gives the number of each and the sessions (also data.entries[].jlink.resetFallbacks). In the preflight (every attempt counts, tan-cli#1678), the core check or the console read it is only this warning; in the load session the run also fails with flash.ram-failed, because nothing in that session may reset the target. Raised after the entry's own error. DISTINCT from flash.jlink-reset-unconfirmed, which is raised only for a run that succeeded and says the reset may not have landed, and from probe.connect-under-reset, which is the `tan probe` counterpart. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-failed",
@@ -2356,7 +2556,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1313. EMISSION CONDITION: `tan flash --ram` (AEN Flow C RAM-run) could not complete: no or ambiguous slice selected (it RAM-runs exactly one slice, picked with --core), the ELF or its sibling zephyr.bin is unreadable, mismatched or not a little-endian ELF32, the vector table disagrees with the ELF entry point or carries a non-RAM SP, no trusted J-Link binary was found, the DPIDR preflight or probe guard refused, the load session did not reach 'Script processing completed.' or its loadbin did not report 'O.K.' (or also reported 'Writing target memory failed') or its setpc was rejected, a register or memory write tan sent was not confirmed, the vector table read back differs, J-Link reported any reset or halt trouble during the load session or did not confirm that loadbin skipped its reset, the core was halted inside an exception or its IPSR could not be read (tan-cli#1610: run `tan reset`, then retry), or the --ram-console read came back incomplete. The image may or may not be running on the board after a load-session or read failure -- the message says which. A probe-selection refusal reports its own flash.probe-* code instead. Deliberately an error and distinct from flash.entry-failed (which is the Flow D / generic write failure). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1313. EMISSION CONDITION: `tan flash --ram` (AEN Flow C RAM-run) could not complete: the core did not halt in 3 tries of a read-only session before the load, or tan could not check that it is and stays halted (tan-cli#1743, data.entries[].ram.haltCheck; nothing was loaded), no or ambiguous slice selected (it RAM-runs exactly one slice: that of the M55 HE core, or the one picked with --core), without --core an M55 HE slice that has only alp-sdk's stock program beside another slice with the user's own (tan-cli#1693), the ELF or its sibling zephyr.bin is unreadable, mismatched or not a little-endian ELF32, the vector table disagrees with the ELF entry point or carries a non-RAM SP, no trusted J-Link binary was found, the DPIDR preflight or probe guard refused, the load session did not reach 'Script processing completed.' or its loadbin did not report 'O.K.' (or also reported 'Writing target memory failed') or its setpc was rejected, the PC after `setpc` or DHCSR (0xE000EDF0) before and after `go` did not prove the start or could not be read (tan-cli#1703), the core locked up right after the start, or halted there and --ram-console was asked for (then data.entries[].ram.loaded and .started are true, .coreAfterStart is `locked-up` or `halted`, and ramConsole has the text without a `result`), a register or memory write tan sent was not confirmed, the CCR (0xE000ED14) was not 0x00000201 before the load or before the start or could not be read there (tan-cli#1698, data.entries[].ram.caches), the vector table read back differs, J-Link reported any reset or halt trouble during the load session or did not confirm that loadbin skipped its reset, the core was halted inside an exception or its IPSR could not be read (tan-cli#1610: run `tan reset`, then retry), or the --ram-console read came back incomplete. The image may or may not be running on the board after a load-session or read failure -- the message says which. A probe-selection refusal reports its own flash.probe-* code instead. Deliberately an error and distinct from flash.entry-failed (which is the Flow D / generic write failure). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-console-result-fail",
@@ -2367,12 +2567,60 @@
       "note": "Added closing tan-cli#1643. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image, read ram_console_buf, and the console carries a RESULT FAIL verdict line (a line starting `RESULT FAIL`, optionally after one `[tag]` and one `word:` tag as alp-sdk's examples print them, followed by the end of the line, white space, `:` or `(`; tan.core.console_verdict, the same RESULT PASS / RESULT FAIL prefixes the on-device model parser reads). Any RESULT FAIL line decides it, even with a later RESULT PASS. It reads what ram_console_buf holds: a wrapped or truncated buffer can have lost the verdict, and a verdict found is not proof this image wrote it. The entry fails (status failed, exit non-zero) although the load worked: data.entries[].ram.loaded is true, and data.entries[].ramConsole carries the text, `result` (pass, fail or null) and `resultLine`. A console with no verdict line, or one ending RESULT PASS, is not affected. `tan model run --device` / `ab --device` turn this check off and report the verdict their own way (tan-cli#1387). Before this change the run returned ok: true and the failure was visible only in the console text. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.ram-program-crashed",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/core/ram_fault.py",
+      "note": "Added closing tan-cli#1721. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image, and the console read session then found the core in a fault exception: ICSR (0xE000ED04) VECTACTIVE, bits [8:0], is 3 to 7 (HardFault, MemManage, BusFault, UsageFault, SecureFault) in two reads 100 ms apart, without a halt; or it is 11 (SVCall) in both reads and the console text has a `ZEPHYR FATAL ERROR` or `ASSERTION FAIL` line (a kernel panic or a failed assert). The entry fails (status failed, exit 1) although the load was good: data.entries[].ram.loaded and .started are true, .coreAtConsoleRead has the exception, ICSR, CFSR and HFSR, and ramConsole keeps its text. CFSR and HFSR are sticky and the console text can be from an earlier program, so neither decides alone. Not raised without `--ram-console` (tan has no session after the start then), when the core could not be read, or when J-Link reset the board to connect. It is also raised when J-Link itself failed after both reads. A crash is reported before a RESULT FAIL line. A core that locked up or halted right after the start stays flash.ram-failed. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-memory-used-by-a32",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram_memory.py",
+      "note": "Added by tan-cli#1699. EMISSION CONDITION: `tan flash --ram` was confirmed, the image uses memory outside the M55-HE's own ITCM and DTCM (LOAD segments at their run and load address, allocated sections such as .bss, noinit and NOLOAD buffers, the zephyr.bin span, the initial SP), and the boot list (ATOC) in the MRAM of the board has a program for an A32 core, normally Linux, whatever its start flag and also when the list is damaged, has a wrong checksum or an unknown format but still shows such an entry. Nothing is loaded: the run ends after the two read sessions of the boot list. --confirm, ALP_FLASH_FORCE=1 and --assume-he do not pass it. data.entries[].ram.sharedMemory has ranges, a32 (`in-list`), bootListState, programs and reason. Never raised under --dry-run or without --confirm (a32 is `not-read` then), nor for an image in the ITCM and DTCM, which reads no boot list. Not detected: memory that the program uses only by its address, without a section in the ELF, and a Linux that still runs but is no longer in the list. DISTINCT from flash.ram-a32-unknown, where the list does not tell. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-a32-unknown",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram_memory.py",
+      "note": "Added by tan-cli#1699. EMISSION CONDITION: `tan flash --ram` started the load session (it is left out when the output proves that J-Link never reached the board) for an image that uses memory outside the M55-HE's own ITCM and DTCM, and tan cannot tell whether a program on the A32 cores uses the same memory: the sessions that read the boot list (ATOC) of the board ended well, but the list reads as empty, is damaged, has an unknown format or could not be read and shows no A32 program, or it has a program whose core it does not name (core 0xF), or the alp-sdk metadata does not say where the list is. Also for an ELF without a section table whose segments need only the ITCM and DTCM: then tan cannot tell which memory the image uses, and the list is not read. A WARNING: the image is loaded. When a session that reads the list failed, does not prove an attached M55-HE or showed a reset by J-Link, nothing is loaded and the code is flash.ram-core-unconfirmed. data.entries[].ram.sharedMemory.a32 is `unknown`, .bootListState has the state (null when nothing was read) and .reason the details. When an A32 program is visible the run stops with flash.ram-memory-used-by-a32 instead. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-caches-not-reset",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram_sessions.py",
+      "note": "Added by tan-cli#1698. EMISSION CONDITION: `tan flash --ram` started the load session (it is left out when the output proves that J-Link never reached the board) without resetting the caches of the M55-HE, because neither the core check nor the halt check showed J-Link's line for the one data cache whose set and way format tan knows (256 sets, 32 bytes per line, 4 ways). A WARNING: the image is loaded as before tan-cli#1698 and starts with the caches as the previous program left them; data.entries[].ram.caches has only null values. When the caches are reset but do not read back as reset, the run fails with flash.ram-failed instead. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-console-empty",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram.py",
+      "note": "Added closing tan-cli#1683. EMISSION CONDITION: `tan flash --ram --ram-console` loaded and started the image and read ram_console_buf, but the buffer holds no text (data.entries[].ramConsole.text is empty or only white space). A WARNING: the load worked and the run keeps `ok: true`, but the console proves nothing about the image (`ramConsole.result` is null). Not raised when the core halted or locked up right after the start: then the run fails with flash.ram-failed (tan-cli#1703). When the build's `.config` beside the ELF has CONFIG_UART_CONSOLE=y the message names `diagnostics.console: ram` as the fix; otherwise it names --wait. DISTINCT from flash.ram-console-symbol-missing, where the ELF has no ram_console_buf and nothing was read. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-stopped-after-start",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_ram.py",
+      "note": "Added by tan-cli#1703. EMISSION CONDITION: `tan flash --ram` loaded and started the image, and DHCSR (0xE000EDF0), read directly after `go`, shows that the core ran and halted again (S_HALT with S_RETIRE_ST or S_RESTART_ST), so the image is not running: data.entries[].ram.coreAfterStart is `halted`. A warning, because a program may halt itself. Not raised with `--ram-console`: then the same state is `flash.ram-failed`, because the console text can be from the previous image. A core that locked up (`coreAfterStart` `locked-up`), was reset, or is still halted and shows no sign that it ran is `flash.ram-failed`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.ram-session-retried",
       "status": "reserved",
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_ram.py",
-      "note": "Added closing tan-cli#1639. EMISSION CONDITION: a J-Link session of `tan flash --ram` failed and its last attempt, on a retry, did not -- the DPIDR preflight (retried when JLinkExe crashed, i.e. exit status 129..159 or a negative signal status, before or after target access; when the probe was still re-enumerating, `Cannot connect to the probe/programmer.`, whatever the exit status; or when it exited 0 with a connect banner naming no SW-DP ID and no `Cannot connect to target.` / `Cannot connect to J-Link.` refusal; never when the banner names any SW-DP ID, never on the board-farm wrapper's rc 96 or 7, and never on any other non-zero exit), the core check (retried only when JLinkExe crashed before naming the HP access port 0x00200000), or the load or the console read (retried only when JLinkExe crashed before any target command: stdout shows the script being processed, every echoed command only opens the emulator, no line shows target access, and the last line is a complete emulator-open line; listed in data.entries[].jlink.preTargetCrashRetries[]). At most 3 attempts, 2 s apart. tan makes these retries with or without the board-farm wrapper (TAN_JLINK_WRAPPER / JLINK_RUN_PLACE; data.entries[].jlink.wrapperInUse): the wrapper treats any script holding `device` or `connect` as a write and retries none of them. The preflight, the core check and the console read write nothing, so a retry cannot change the board; a retried load's failed attempt touched nothing, and a load that reached the target is never retried. A load or console read whose retry then failed in another way is not listed here. The message lists the failed attempts' transcripts, which are kept under <build>/flash-logs/ram_run-<core>-<session>-<UTC>.log and listed in data.entries[].jlink.failedSessions[] (session, attempt, attempts, crashStage, rc, transcriptPath or transcriptError, transcriptTail); data.entries[].jlink.retriedSessions names the sessions. A warning: the run went on and its own outcome stands. When every attempt fails the run is refused as before (flash.entry-failed for the preflight, flash.ram-core-unconfirmed for the core check) and the refusal names the last transcript. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1639. EMISSION CONDITION: a J-Link session of `tan flash --ram` failed and its last attempt, on a retry, did not -- the DPIDR preflight (it sends no `connect`, so since tan-cli#1693 it is retried after any JLinkExe crash, i.e. exit status 129..159, a negative signal status, a Windows crash status such as 0xC0000005 or the board-farm wrapper's 7, and once after a time limit or a probe that J-Link lost or could not open; never when the banner names another SW-DP ID or shows a reset, never on the wrapper's rc 96, and never when J-Link ended normally), or the core check, the load or the console read (they send `connect`, so they are retried only when JLinkExe crashed before any target command: stdout shows the script being processed, every echoed command only opens the emulator, no line shows target access, and the last line is a complete emulator-open line; listed in data.entries[].jlink.preTargetCrashRetries[]; or once after a hang proven the same way, with an unchanged count of the probe's USB transfers as an extra condition, listed in data.entries[].jlink.preTargetHangRetries[] as session, attempt and jlinkVersion). Also when the core did not halt in the halt check before the load and halted in the second or third try (tan-cli#1743): retriedSessions has `haltCheck`, and each failed halt is in data.entries[].jlink.sessionRetries[] and not in failedSessions[]. At most 3 attempts, 2 s apart, and longer after a hang. tan makes these retries with or without the board-farm wrapper (TAN_JLINK_WRAPPER / JLINK_RUN_PLACE; data.entries[].jlink.wrapperInUse): the wrapper treats any script holding `device` or `connect` as a write and retries none of them. The preflight, the core check and the console read write nothing, so a retry cannot change the board; a retried load's failed attempt touched nothing, and a load that reached the target is never retried. A load or console read whose retry then failed in another way is not listed here. The message names the transcript of the run, <build>/flash-logs/ram_run-<core>-<UTC>.log, which has every attempt; the failed ones are listed in data.entries[].jlink.failedSessions[] (session, attempt, attempts, crashStage, rc, transcriptPath or transcriptError, transcriptTail); data.entries[].jlink.retriedSessions names the sessions. A warning: the run went on and its own outcome stands. When every attempt fails the run is refused as before (flash.entry-failed for the preflight, flash.ram-core-unconfirmed for the core check) and the refusal names the last transcript. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-core-unsupported",
@@ -2380,7 +2628,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing the tan-cli#1349 review (tan-cli#1313). EMISSION CONDITION: `tan flash --ram` was asked to RAM-run a slice that is not the Cortex-M55 HE core (core_id other than m55_he). The HE recipe is what the bench has proven; the HP core's debug access port selection (AP 0x00200000 vs the HE's 0x00300000 on evk-01) is not proven through tan, and loading the HE recipe into the wrong core is not recoverable by a retry. Refused before any J-Link spawn, under --dry-run too. Use the raw alp-sdk helper for the HP core until HP AP selection is bench-proven. Deliberately DISTINCT from flash.ram-failed: no retry or rebuild answers it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing the tan-cli#1349 review (tan-cli#1313). EMISSION CONDITION: `tan flash --ram` was asked to RAM-run a slice that is not the Cortex-M55 HE core (core_id other than m55_he). The HE recipe is what the bench has proven; the HP core's debug access port selection (AP 0x00200000 vs the HE's 0x00300000 on evk-01) is not proven through tan, and loading the HE recipe into the wrong core is not recoverable by a retry. Refused before any J-Link spawn, under --dry-run too. tan-cli#1693: the same code when `--core` names such a core and its slice failed, was skipped, is switched off or is not in the build. Use the raw alp-sdk helper for the HP core until HP AP selection is bench-proven. Deliberately DISTINCT from flash.ram-failed: no retry or rebuild answers it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-core-mismatch",
@@ -2388,7 +2636,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing the tan-cli#1349 review (tan-cli#1313). EMISSION CONDITION: `tan flash --ram` on the HE slice with an image linked for the OTHER core's ITCM global alias (the HP alias 0x50000000 on an m55_he slice): it would run on whichever core the probe happens to be attached to. Refused before any J-Link spawn, under --dry-run too. Answered by rebuilding the image for the HE core (ITCM at 0x0 locally or 0x58000000 globally). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing the tan-cli#1349 review (tan-cli#1313). EMISSION CONDITION: `tan flash --ram` on the HE slice with an image linked for the OTHER core's ITCM global alias (the HP alias 0x50000000 on an m55_he slice): it would run on whichever core the probe happens to be attached to. Refused before any J-Link spawn, under --dry-run too. Answered by rebuilding the image for the HE core (ITCM at 0x0 locally or 0x58000000 globally). Since tan-cli#1756 also when the core that the halt check halted has the DTCM size of the M55-HP (DTCMCR 0xE001E014, data.entries[].ram.haltCheck.coreProof); nothing was loaded, and --assume-he does not pass it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-core-unconfirmed",
@@ -2396,7 +2644,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Added closing tan-cli#1354 (a follow-up from the tan-cli#1313 review). EMISSION CONDITION: `tan flash --ram` could not confirm that the probe's generic Cortex-M55 attach landed on the M55-HE core. Before loading, tan reads 4 words at the local ITCM 0x0 and at both cores' global ITCM windows (HE 0x58000000, HP 0x50000000 -- alp-sdk metadata/socs/alif/ensemble/e8.json itcm_global_base, docs/aen-bench-bringup.md:20) with three read-only mem32 commands (no halt, no write); a core's local ITCM is its own global window, so the local view must equal EXACTLY one. This code fires when it equals both (an erased or identical ITCM proves nothing), neither, or the local read is unreadable; the verdict and the words read are in data.entries[].ram.coreCheck. A confirmed HP attach is flash.ram-core-mismatch instead. Refused before the load, so nothing was written and no core was reset. Answered by selecting the HE core's debug port, or -- AT THE OPERATOR'S OWN RISK -- by --assume-he, which overrides only this unconfirmed case and never a confirmed HP. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "Added closing tan-cli#1354 (a follow-up from the tan-cli#1313 review). EMISSION CONDITION: `tan flash --ram` could not confirm that the probe's generic Cortex-M55 attach landed on the M55-HE core. Before loading, tan connects once and reads J-Link's own banner; since tan-cli#1749 it reads no ITCM words any more, because a read in 0x50000000-0x5FFFFFFF can leave the debug port stuck. This code fires when no access port that tan knows reports `Core found`; on the Ensemble E8, where tan gives J-Link the port, also when the banner lacks the SW-DP ID, the confirmation of that port or the CPUID (verdict `unidentified`), or shows another CPUID than 0x411FD220 behind it (verdict `conflict`). Only the port address tells the HE from the HP. The verdict and what is missing (`problem`) are in data.entries[].ram.coreCheck. It also fires when J-Link reset the board while it connected and could not connect. A confirmed HP attach is flash.ram-core-mismatch instead. Refused before the load, so nothing was written. One exception since tan-cli#1749: the load session is judged by the same rule, and when its output lacks this evidence the run fails after the load (`ram.loaded` is true). A session in which a wrapper started J-Link more than once proves no core either, unless every earlier start provably ended before the target; --assume-he does not override that. Answered by selecting the HE core's debug port, or -- AT THE OPERATOR'S OWN RISK -- by --assume-he, which overrides only missing evidence, never a `conflict` or a confirmed HP. Since tan-cli#1693 a check whose J-Link session failed also fires this code, and --assume-he does not override it. Since tan-cli#1699 it also fires when one of the two sessions that read the boot list after the check failed, does not prove an attached core (also with exit status 0), attached to the M55-HP or showed a reset by J-Link, because then the check is no proof any more; --assume-he does not override that either. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.atoc-guard-refused",
@@ -3148,7 +3396,7 @@
       "status": "frozen",
       "severity": "error",
       "consumer": "alp-sdk-vscode src/monitor.ts :: listSerialPorts",
-      "consumerEffect": "The sole port-enumeration path, and it is the consumer's SUCCESS path rather than an error path: the extension cannot guess a port, so it runs `tan monitor --format json` with none ON PURPOSE and reads the list out of this refusal's `data.availablePorts`. Renamed, the feature is removed outright rather than degraded -- the port picker has nothing to render and the run surfaces as a generic CLI failure. The two field names read off each entry are `device` and `description` (tan-cli#1165 pins both in the published golden `monitor-no-port`); `description` carries the literal `n/a` for a port reporting none, which is pyserial's own `ListPortInfo` default copied through verbatim, not a consumer-side fallback to invent. CONDITIONALITY the LIVE consumer must know (tan-cli#1213): a replayer applying this case's published `env` block is unaffected -- the seam it arms makes the case deterministic whether or not pyserial is installed. What is conditional is the consumer's own bare invocation, which sets no such variable. `pip install tan-cli` without the optional `monitor` extra answers the SAME argv with `monitor.pyserial-missing` and a `data` of `{\"schemaVersion\": \"1\"}` -- no `availablePorts` key at all. Released BINARIES are unaffected: the freeze venv installs `\".[monitor]\"`.",
+      "consumerEffect": "The sole port-enumeration path, and it is the consumer's SUCCESS path rather than an error path: the extension cannot guess a port, so it runs `tan monitor --format json` with none ON PURPOSE and reads the list out of this refusal's `data.availablePorts`. Renamed, the feature is removed outright rather than degraded -- the port picker has nothing to render and the run surfaces as a generic CLI failure. The two field names read off each entry are `device` and `description` (tan-cli#1165 pins both in the published golden `monitor-no-port`); `description` carries the literal `n/a` for a port reporting none, which is pyserial's own `ListPortInfo` default copied through verbatim, not a consumer-side fallback to invent. CONDITIONALITY the LIVE consumer must know (tan-cli#1213): a replayer applying this case's published `env` block is unaffected -- the seam it arms makes the case deterministic whether or not pyserial is installed. What is conditional is the consumer's own bare invocation, which sets no such variable. `pip install tan-cli` without the optional `monitor` extra answers the SAME argv with `monitor.pyserial-missing` and a `data` of `{\"schemaVersion\": \"1\"}` -- no `availablePorts` key at all. Released BINARIES are unaffected: the freeze venv installs `\".[monitor]\"`. Since tan-cli#1693 a run without `--port` uses the only USB serial port, but NOT this bare `--format json` call: it still always refuses with the list and opens nothing. Entries may also carry `usbVidPid` and `usbLocation`.",
       "emittedBy": "python/tan/commands/monitor_cmd.py",
       "note": "Constructed as the whole literal at a `MonitorError` call site in `monitor_cmd.py` (`_FULL_CODE_CALLABLES` in python/tests/gates/test_every_issue_code_is_registered.py), several call frames from the eventual `Issue(err.code, ...)` re-emit -- invisible to a scan scoped to `Issue(\"family.code\", ...)`/`code=\"family.code\"` alone. Found and registered while remediating tan-cli#224's own review (the gate's first version missed this whole emit shape). Promoted reserved -> frozen by tan-cli#1092, on the trigger the old note wrote down for itself; the same operation tan-cli#885 performed for cli.parse-error. The consumer that fired it is alp-sdk-vscode#649, which binds the spelling at src/monitor.ts:89 (in listSerialPorts, :75) via packages/alp-core/src/monitor/ports.ts:44 and registers it in that repo's own gate at test/tanContract.test.js:261. That PR was still OPEN when this promotion landed -- deliberately, and in the safe direction: freezing early stops tan renaming the code out from under an in-flight consumer, whereas waiting for the merge leaves a window where a rename here is silently breaking. If #649 is abandoned rather than merged, this entry is a frozen code with no live consumer, which is debt to demote, not a wire break. The match FAILS OPEN on the consumer side, so a rename is silent on both. ONE CONSEQUENCE IS CERTAIN, not merely possible, and it lands on the consumer: test/tanContract.test.js:261 pins this code at \"reserved\" and asserts equality against tan's published envelope-contract.json, so the first time alp-sdk-vscode's SUPPORTED_CLI_VERSION moves to a tan release carrying this promotion, that assertion reds with 'tan vX declares monitor.no-port \"frozen\", not \"reserved\"'. It is loud and one line to fix, and it is unavoidable in EITHER freeze ordering; alp-sdk-vscode#423 is the precedent for tracking that move as its own change alongside the pin bump."
     },
@@ -3158,7 +3406,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/monitor_session.py",
-      "note": "`tan monitor --break-uboot` was asked for the interactive console without a terminal on stdin; pass `--non-interactive` to stop after the break-in. Pre-consumer (tan-cli#1315) -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` once a consumer binds to it."
+      "note": "`tan monitor --break-uboot` was asked for the interactive console without a terminal on stdin; pass `--non-interactive` to stop after the break-in. Since tan-cli#1693 also `monitor_cmd.py`: plain `tan monitor` without `--port` and without a terminal, refused before the port it found is opened. Pre-consumer (tan-cli#1315) -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` once a consumer binds to it."
     },
     {
       "code": "monitor.pyserial-missing",
@@ -3239,6 +3487,22 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/doctor_cmd.py",
       "note": "The `doctor.` prefix is applied by `checks_to_issues()`'s `check.code or f\"doctor.{kebab_check_name(check.name)}\"` -- kebab-cased via `kebab_check_name` since the camelCase-issue-code fix. The Rust oracle's own `doctor.<checkName>` convention still emits `c.name` raw (`format!(\"doctor.{}\", c.name)`, `doctor.rs`), so this is now a deliberate, documented Python-only divergence from the oracle, not the verbatim mirror it used to be. Resolved out of an `_ACKNOWLEDGED_CEILINGS` entry into `_RESOLVABLE_HELPERS` while remediating tan-cli#224's own review: the ceiling's stated cost (\"a materially bigger audit\") did not survive measurement -- 48 `Check(...)` call sites, every one literal. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change. Promote to `frozen` (filling in consumer/consumerEffect for real) the moment a consumer binds to it."
+    },
+    {
+      "code": "doctor.jlink-connection",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/doctor_cmd.py",
+      "note": "Added by tan-cli#1694 (`doctor_jlink.connection_verdict`). EMISSION CONDITION: tan found J-Link Commander, but the read-only connection test did not reach the chip or reached another one than the project's `expect_dpidr`: no probe, several probes, a busy probe, no board power, no SW-DP ID, a J-Link crash. `severity` is `warning` and only ever `warning`: a host without a board can still build. The check is `unknown` and raises no issue without a Commander, when the test was not asked for (`--format json`, `--ci` or `--non-interactive` without `--connection`, `--probe-serial` or `--probe-usb-path`, or `--no-connection`) and when tan itself failed. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "doctor.jlink-version-skipped",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/doctor_jlink.py",
+      "note": "Added by tan-cli#1731 (`doctor_jlink.skipped_check`). EMISSION CONDITION: tan found J-Link Commander, but a `tan flash` of the same user writes on this PC now, or its J-Link goes on without it, or tan cannot know whether that J-Link has ended, so doctor did not start Commander to read its version. doctor looks one time and does not wait. The check `jlink` is `unknown`, which does not change the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "doctor.jlink",
@@ -3987,7 +4251,15 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/reset_cmd.py",
-      "note": "tan-cli#1452: `tan reset` could not pulse nRESET: no trusted J-Link binary, a bad probe serial token, or the J-Link Commander run failed or did not report `Script processing completed`. Probe-selection refusals reuse `flash.probe-*`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1452: `tan reset` could not pulse nRESET: no trusted J-Link binary, a bad probe serial token, or the J-Link Commander run failed or did not report `Script processing completed`, or the board has no power (target voltage below 1.0 V, tan-cli#1693), which J-Link itself does not call an error. The pulse is never repeated; after a time limit the message says that the board may still be held in reset. `data.connection.cause` has the reason. Probe-selection refusals reuse `flash.probe-*`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "reset.probe-not-confirmed",
+      "status": "reserved",
+      "severity": "info",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/reset_cmd.py",
+      "note": "tan-cli#1693: `tan reset` sent the pulse, but the output of J-Link has no `S/N:` line, or no `TAN_PROBE_ISOLATED_USB_PATH=` line of the wrapper that printed one in the probe check, so tan could not confirm which probe sent it. Never changes the exit code. Another serial number is `flash.probe-verify-failed`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "reset.internal-failure",
@@ -4003,7 +4275,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe read` asked for more than 256 words (1 KiB). Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe read` asked for more than 256 words (1 KiB), or `tan probe dump` (tan-cli#1670) for more than 64 MiB. Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.read-unsafe-region",
@@ -4011,7 +4283,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe read` overlaps 0x50000000-0x5FFFFFFF. Refused on EVERY core, before any J-Link spawn: an M55-HE session must not touch that window (reading the HP ITCM alias from an HE attach leaves the core unhaltable until a PIN reset, bench round 8, tan-cli#1354), and an attach check cannot prove a bench-safe HP read. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe read` or any part of a `tan probe dump` range (tan-cli#1670) overlaps 0x50000000-0x5FFFFFFF. Refused on EVERY core, before any J-Link spawn: an M55-HE session must not touch that window (reading the HP ITCM alias from an HE attach leaves the core unhaltable until a PIN reset, bench round 8, tan-cli#1354), and an attach check cannot prove a bench-safe HP read. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.bad-argument",
@@ -4019,7 +4291,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. A `tan probe` argument was not plain hex (0x...) or decimal, was not 4-byte aligned, ran past the 32-bit space, or the verb/--core value was malformed. Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. A `tan probe` argument was not plain hex (0x...) or decimal, was not 4-byte aligned, ran past the 32-bit space, or the verb/--core value was malformed. Also `tan probe dump` (tan-cli#1670) with a length that is not a multiple of 4, or an --out that is missing, is a directory, has no existing parent directory or cannot stand in a J-Link script line. Also `tan probe regs` without --core when no build decides the core (tan-cli#1693): there is no build, or it has programs for both M55 cores, or for none, or tan cannot read its manifest. Refused before any J-Link spawn. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.unknown-verb",
@@ -4027,7 +4299,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify`, `read` or `regs` (tan-cli#1642). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe` was given a verb other than `identify`, `read`, `dump` (tan-cli#1670), `boot-list` (tan-cli#1696) or `regs` (tan-cli#1642). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.read-failed",
@@ -4035,7 +4307,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Also `tan probe regs` (tan-cli#1642): its no-halt DHCSR session or its halt session failed, or DHCSR was not read twice before the halt (then nothing is halted). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. The read-only `mem32` session failed or returned no complete dump for the requested words. Also `tan probe regs` (tan-cli#1642): its no-halt DHCSR session or its halt session failed, or DHCSR was not read twice before the halt (then nothing is halted). Also `tan probe dump` (tan-cli#1670): the `savebin` session failed, J-Link's file is not the full length, or the --out file could not be written; no partial file is left. Also `tan probe boot-list` (tan-cli#1696, python/tan/commands/probe_boot_list.py): one of its reads failed, or the list changed between them. When the core of a failed `read`, `dump` or `boot-list` was attached, the message says that the debug port may be stuck and that the next connection can reset the whole board (tan-cli#1749). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.failed",
@@ -4051,7 +4323,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Since tan-cli#1641/#1642 review, a gated run -- every `regs`, and any `identify --attach` / `read` whose access port is pinned from the core name or is the HP's -- requires that ID, else the E1M-AEN SW-DP 0x4C013477, from a DP-level read (`data.dpGate`) BEFORE any `connect`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: the SW-DP ID (read at DP level since tan-cli#1606; `probe read` takes it from its connect banner) differs from the manifest slice's `expect_dpidr`; a different board is attached. Exit 1; identify `--attach` never attaches after it. Since tan-cli#1641/#1642 review, a gated run -- every `regs` and `boot-list` (tan-cli#1696), and any `identify --attach` / `read` whose access port is pinned from the core name or is the HP's -- requires that ID, else the E1M-AEN SW-DP 0x4C013477, from a DP-level read (`data.dpGate`) BEFORE any `connect`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.dpidr-unread",
@@ -4059,7 +4331,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: J-Link reported no SW-DP ID at all. Since tan-cli#1606 identify reads it with `SWDSelect` + `SWDReadDP 0`, and `0x00000000` / `0xFFFFFFFF` (no SW-DP answered) also count as unread. Also the gated DP-level read of `read` / `regs` (tan-cli#1641/#1642 review): nothing attaches after it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. `tan probe identify`: J-Link reported no SW-DP ID at all. Since tan-cli#1606 identify reads it with `SWDSelect` + `SWDReadDP 0`, and `0x00000000` / `0xFFFFFFFF` (no SW-DP answered) also count as unread. Also the gated DP-level read of `read` / `regs` (tan-cli#1641/#1642 review): nothing attaches after it. Since tan-cli#1693 `data.connection.cause` is `no-target-power` below 1.0 V, `chip-not-answering` when J-Link shows a failed read, and `null` when tan just finds no ID in J-Link's output. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.internal-failure",
@@ -4075,7 +4347,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. The attach contradicts `--core` (`--core m55_he` on an HP attach, or `--core m55_hp` on an HE attach), judged from the Core-found access port (and the ITCM corroboration on an HE target). identify exits 1; read returns no words. `regs` (tan-cli#1642) is stricter: before any halt it also refuses an attach NOT CONFIRMED on the claimed core (the Core-found access port and, for the HE, local ITCM 0x0 matching the HE global window 0x58000000), and a CPUID other than 0x411FD220 (Cortex-M55). When the access port was pinned from the core name alone because no manifest exists (tan-cli#1641, `data.apPin.source` `core-name`), the message says so and names `--build-root`; when a manifest's SKU could not be resolved and no AP was pinned (`part-unresolved`), it names `--sdk-root`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. The attach contradicts `--core` (`--core m55_he` on an HP attach, or `--core m55_hp` on an HE attach), judged from the Core-found access port (and, where tan gave J-Link the port of the M55-HE, the CPUID). identify exits 1; read returns no words. `regs` (tan-cli#1642) is stricter: before any halt it also refuses an attach NOT CONFIRMED on the claimed core (the Core-found access port and, for the HE, that J-Link used the port that tan gave it), and a CPUID other than 0x411FD220 (Cortex-M55). Since tan-cli#1756 also after the halt, when the halted core has the DTCM size of the other core (DTCMCR 0xE001E014, data.attached.regs.coreProof): no register is returned. When the access port was pinned from the core name alone because no manifest exists (tan-cli#1641, `data.apPin.source` `core-name`), the message says so and names `--build-root`; when a manifest's SKU could not be resolved and no AP was pinned (`part-unresolved`), it names `--sdk-root`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.manifest-unusable",
@@ -4091,7 +4363,7 @@
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe`. No manifest, or no `expect_dpidr` armed for the selected core: identify reports the SW-DP ID but the DPIDR match was skipped. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe`. No manifest, or no `expect_dpidr` armed for the selected core: identify reports the SW-DP ID but the DPIDR match was skipped. Since tan-cli#1684 not reported for that reason when the ID was compared after all: `identify --attach` with a core-name or HP access-port pin compares it with the E1M-AEN SW-DP ID 0x4C013477 when the manifest names none (`identity.dpidrMatch` is not null). Also reported when `--core` names a core the manifest has no slice for: the manifest's settings were not used. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.itcm-not-checked",
@@ -4099,7 +4371,7 @@
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1406: `tan probe identify` skipped the ITCM corroboration (`mem32 0x0` + `mem32 0x58000000`, bench-proven only from an HE attach) because the target is ambiguous, is not the M55-HE, or the connect banner did not place the attach on the HE access port; `itcmVerdict` is `not-checked`. The message names the reason and the fix (`--core m55_he`). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1406: `tan probe identify --attach` reads no ITCM words, so `itcmVerdict` is `not-checked`. Since tan-cli#1749 this is always so, also for the M55-HE: such a read can leave the debug port stuck, and the next connection then resets the board. The message says how the core was identified (by its access port), or that it was not. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.core-not-checked",
@@ -4115,7 +4387,7 @@
       "severity": "warning",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`, `regs`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which can pulse nRESET. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1606: a `tan probe` session that attaches a CPU (`identify --attach`, `read`, `dump`, `regs`) printed J-Link's own 'connect under reset' fallback line (e.g. `Failed to attach to CPU. Trying connect under reset.`), which pulses nRESET and so resets the board. tan sends no reset; J-Link falls back on its own when the attach fails. The message quotes the line. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.halt-failed",
@@ -4155,7 +4427,23 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally (crashed, e.g. SIGSEGV with rc=139 inside the emulator open; timed out and was killed; or another abnormal exit -- the message says which) with no target command output seen -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- and ended the same way on its one retry. This is decided from MISSING output: nothing reached the target unless its output was lost. For the `regs` halt session meant to resume the core, a hedged `probe.resume-unconfirmed` follows with how to check DHCSR and resume. A spawn failure (JLinkExe never started) is not this code and is not retried. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally (crashed, e.g. SIGSEGV with rc=139 inside the emulator open; timed out and was killed; or another abnormal exit) with no target command output seen -- no `Script processing completed.`, no `J-Link>si` echo, no attach evidence -- on its last allowed try (tan-cli#1693: see `probe.jlink-retried`; `data.connection` has the cause and every attempt). This is decided from MISSING output: nothing reached the target unless its output was lost. For the `regs` halt session meant to resume the core, a hedged `probe.resume-unconfirmed` follows with how to check DHCSR and resume. A spawn failure (JLinkExe never started) is not this code and is not retried; a probe that J-Link could not open is not this code either. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.firmware-block-unconfirmed",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1693: in a session or probe check of `tan probe`, `tan reset` or `tan flash --ram`, J-Link answered `exec DisableAutoUpdateFW` with `(returned: N)`, N other than 0, and the answer is not a known refusal (that one is cause `firmware-block-failed`). tan does not know what it means, so it cannot confirm that the probe's firmware is protected from an update. Raised once for a command. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.jlink-not-stopped",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "tan-cli#1693: a J-Link session of `tan probe`, `tan reset` or `tan flash --ram` succeeded, or showed that the program in RAM crashed, or (`tan flash --ram`, since tan-cli#1749) failed, but a program it started may still run and hold the probe, and tan could not stop it. tan starts no further J-Link in that command: a later session is `flash.probe-verify-failed` with `data.connection.cause` `jlink-not-stopped`. Never changes the exit code by itself. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.jlink-retried",
@@ -4163,7 +4451,7 @@
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1642 bench re-check: a `tan probe` JLinkExe session ended abnormally with no target command output seen (see `probe.jlink-crashed`; nothing reached the target unless its output was lost), so tan retried it once -- safe, since the retry re-sends the same script. Both attempts are in the transcript. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1642 bench re-check, tan-cli#1693: a JLinkExe session of `tan probe`, or the probe check before a session of `tan probe`, `tan reset` or `tan flash --ram` (whose own sessions report `flash.ram-session-retried`), was repeated: up to 3 tries after a crash, 2 after a time limit, a lost probe or one that J-Link could not open. A session that sends `connect` is repeated only after a crash (up to 3 tries) or a hang (2 tries, `hung-before-target`) proven to have ended before the target; the message then names the J-Link version that hung. Also raised for repeats a J-Link wrapper made by itself (exit 7, or several J-Link starts in one output). Every attempt of tan is in the transcript and in `data.connection.attempts`. Never changes the exit code. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.part-unresolved",
@@ -4171,7 +4459,47 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_cmd.py",
-      "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose SKU tan could not resolve to a part (no alp-sdk metadata found, or no SKU). tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1641 review: `tan probe regs` with a system manifest whose part tan could not resolve: no alp-sdk metadata for its SKU and, since tan-cli#1679, no `hw_info.silicon` in the manifest either. tan does not assume an Ensemble E8 access-port map for a part a manifest names, so it pins no AP (`data.apPin.source` `part-unresolved`) and halts nothing; the message names `--sdk-root`. Refused before any J-Link spawn. Exit 2. Also `tan probe boot-list` (tan-cli#1696, emitted by python/tan/commands/probe_boot_list.py): the alp-sdk metadata does not say where the boot list of the board is (no metadata found, no usable module, or modules that differ and no build that names one). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.board-unsupported",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_boot_list.py",
+      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` where the build manifest is for a module that is not an E1M-AEN one (its chip, from the alp-sdk metadata or `hw_info.silicon`, is no Alif Ensemble). Refused before any J-Link spawn. Exit 2. A connected board with another chip ID is `probe.dpidr-mismatch`. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.boot-list-damaged",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_boot_list.py",
+      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` read the boot list (ATOC) without an error, and its bytes contradict each other: no valid trailer (also a blank one with other bytes before it), a wrong checksum, overlapping entries, an entry with a certificate whose signature is not valid or with certificates that do not belong together (`entries[].signature` `invalid`), or an entry whose stored bytes do not have the signed SHA-256 (`entries[].imageCheck` `mismatch`). Entries signed with different valid keys are not damage. `data.bootList.state` is `damaged`, the detail is in `reason`. Not a failed read, which is `probe.read-failed`. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.boot-list-unknown-format",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_boot_list.py",
+      "note": "Added for tan-cli#1696. EMISSION CONDITION: `tan probe boot-list` read a boot list with a value or a layout tan has not seen (`data.bootList.state` `unknown-format`), also a certificate with an unknown header (`entries[].signature` `not-checked`). The board can be fine and need a newer tan, or the bytes are damaged or were read wrongly; run the command again first. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.out-exists",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "Added closing tan-cli#1670. EMISSION CONDITION: `tan probe dump ADDR LENGTH --out FILE` without `--force`, and FILE already exists. Normally refused before any J-Link spawn (exit 2); if the file appears while the region is read, the finished dump is dropped instead (exit 1, emitted by python/tan/commands/probe_dump.py). The existing file is not changed. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "probe.part-conflict",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/probe_cmd.py",
+      "note": "Added closing tan-cli#1679. EMISSION CONDITION: any `tan probe` verb with a claimed core (`--core`, else the manifest's selected slice) whose build manifest names one part in `hw_info.silicon` while the alp-sdk metadata found for the manifest's SKU names another. The part decides which access port tan pins, so tan does not pick one. The message names both parts and the fix (rebuild, or `--sdk-root`). Refused before any J-Link spawn. Exit 1. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "probe.left-halted",

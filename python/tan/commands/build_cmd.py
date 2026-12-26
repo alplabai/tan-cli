@@ -1353,6 +1353,8 @@ def _build(
     # tan-cli#1626: receives `build.board-not-validated`. A successful run
     # reports it here; a caller that catches a `BuildError` adds it itself.
     board_notices: list[Issue] | None = None,
+    # tan-cli#1665: the build root without `--build-root`; `None` = not moved.
+    default_build_root: str | None = None,
 ) -> tuple[ExitCode, dict, list[Issue]]:
     define_slices: list[str] = []
     if board_notices is None:
@@ -1410,6 +1412,7 @@ def _build(
             deferred_out=deferred,
             project_root=build_root if plain_plan_text is not None else None,
             base_dir=build_root,
+            default_base_dir=default_build_root,
         )
     except TokenSubstitutionError as err:
         # RuntimeFailure for every code this pass raises, `build.plan-invalid`
@@ -1715,8 +1718,7 @@ def build(
         "--plan-from",
         metavar="FILE",
         help="Read the build plan from a JSON file instead of invoking the SDK planner. "
-        "Implies --plan: shows the plan and exits unless --materialise or --execute "
-        "is given.",
+        "Only shows the plan, unless --materialise or --execute is given.",
     ),
     materialise: bool = typer.Option(
         False,
@@ -1735,8 +1737,8 @@ def build(
         False,
         "--native",
         help="Build natively: materialise the plan, then run each slice's command. "
-        "The default when no plan-mode flag is given. Does NOT override the --plan "
-        "implied by --plan-from -- use --execute for that.",
+        "The default when no plan-mode flag is given. With --plan-from it changes "
+        "nothing: use --execute to build a plan file.",
     ),
     execute: bool = typer.Option(
         False,
@@ -2129,6 +2131,7 @@ def build(
             define_cores=list(core) if core else None,
             core_defines=core_defines or None,
             board_notices=board_notices,
+            default_build_root=_abs_posix(str(workspace_root)),
         )
     except BuildError as err:
         message = err.message

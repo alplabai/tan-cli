@@ -40,6 +40,9 @@ from typer.testing import CliRunner
 
 from tan.cli import app
 from tan.commands import doctor_cmd
+from tan.commands import jlink_process, jlink_runner
+from tan.commands.doctor_jlink import Commander
+from tan.commands.jlink_process import Spawned
 from tan.core import artifact_provenance
 from tan.core import toolchain_provision as tp
 from tan.core.bootstrap import venv_layout, workspace_sdk_record_json
@@ -2125,7 +2128,9 @@ _ARMED = (
 def _setools_check_from_collect(tmp_path, monkeypatch, board_yaml, manifest, toolkit=None):
     monkeypatch.delenv("SETOOLS_DIR", raising=False)
     monkeypatch.delenv("SE_UART", raising=False)
-    monkeypatch.setattr(doctor_cmd, "jlink_available", lambda *a: True)
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander("/usr/bin/JLinkExe"))
+    monkeypatch.setattr(doctor_cmd, "jlink_banner", lambda _exe: None)
+    monkeypatch.setattr(doctor_cmd, "connection_verdict", lambda *_a: ("unknown", "", None))
     if manifest is not None:
         (tmp_path / "build").mkdir()
         (tmp_path / "build" / "system-manifest.yaml").write_text(
@@ -2209,10 +2214,19 @@ def test_jlink_asserts_no_probe_firmware_floor(tmp_path):
         assert "firmware" not in blob.lower(), f"{found}/{version}: {blob}"
 
 
-def test_jlink_below_v9_46_warns_because_flow_d_has_no_mram_loader():
-    check = doctor_cmd.jlink_check(found="/usr/bin/JLinkExe", version=(9, 40))
-    assert check.status == "warn"
-    assert "9.46" in check.detail
+@pytest.mark.parametrize("version,device,said", [
+    ((9, 40), "AE822FA0E5597LS0_M55_HE", "J-Link V9.40 (/x) is older than the versions that Alp Lab "
+     "recommends; tan does not know whether it can write the MRAM. Flow D needs"),
+    ((8, 82), "AE722F80F55D5_HE", "J-Link V8.82 (/x) is older than the versions that Alp Lab "
+     "recommends; tan does not know whether it can write the MRAM. Flow D needs"),
+    ((8, 82), "AE822FA0E5597LS0_M55_HE", "J-Link V8.82 (/x) cannot write the MRAM of "
+     "`AE822FA0E5597LS0_M55_HE`: SEGGER's release notes name V8.84 as the first with internal flash "
+     "programming for this chip family. Flow D needs")])
+def test_jlink_below_v9_46_warns_and_says_only_what_is_known(version, device, said):
+    check = doctor_cmd.jlink_check(found="/x", version=version, device=device)
+    assert check.status == "warn" and check.detail.startswith(said)
+    assert check.detail.endswith("Alp Lab recommends J-Link V9.46 or newer.")
+    assert check.fix == "Upgrade the SEGGER J-Link pack to V9.46+."
 
 
 def test_jlink_absent_is_a_warning_not_a_failure():
@@ -2242,30 +2256,27 @@ def test_jlink_unreadable_version_fix_names_a_command_that_actually_exists():
 def test_jlink_banner_reads_the_version_from_a_real_invocation(monkeypatch):
     """The banner is what a real JLinkExe prints, unprompted, before anything
     else -- this is what `_collect` must actually parse. `-?` (the old probe
-    argv) is never passed; `-NoGui 1` IS, matching every other J-Link spawn
-    in this repo (flash_plan.py, flash_cmd.py) -- without it a GUI-capable
-    install can raise a modal dialog that `exit\\n` on stdin does not
-    dismiss."""
-    seen_argv = []
+    argv) is never passed. tan-cli#1694: started like every other session, with
+    `-NoGui 1` and a script file that switches the probe firmware update off
+    first, opens no probe and exits; stdin is closed."""
+    seen_argv, scripts = [], []
 
-    def _fake_run(argv, **kwargs):
+    def _fake_run(argv, exe, timeout, extra_env=None, watch=None, listener=None):
         seen_argv.append(argv)
-        assert kwargs.get("input") == "exit\n"
-        return subprocess.CompletedProcess(
-            argv,
+        scripts.append(Path(argv[-1]).read_bytes())
+        assert exe == "/usr/bin/JLinkExe" and timeout == doctor_cmd.PROBE_TIMEOUT_S
+        return Spawned(
+            "SEGGER J-Link Commander V9.50 (Compiled Jun 10 2026 12:27:02)\n"
+            "DLL version V9.50, compiled Jun 10 2026 12:20:00\n",
             returncode=0,
-            stdout=(
-                "SEGGER J-Link Commander V9.50 (Compiled Jun 10 2026 12:27:02)\n"
-                "DLL version V9.50, compiled Jun 10 2026 12:20:00\n"
-            ),
-            stderr="",
         )
 
-    monkeypatch.setattr(doctor_cmd.subprocess, "run", _fake_run)
+    monkeypatch.setattr(jlink_process, "run_process", _fake_run)
     banner = doctor_cmd.jlink_banner("/usr/bin/JLinkExe")
-    assert seen_argv == [["/usr/bin/JLinkExe", "-NoGui", "1"]]
-    assert "-?" not in seen_argv[0]
-    assert doctor_cmd._parse_two(banner) == (9, 50)
+    assert [a[:-1] for a in seen_argv] == [["JLinkExe", "-NoGui", "1", "-CommanderScript"]]
+    assert scripts == [b"exec DisableAutoUpdateFW\nexit\n"]
+    assert not Path(seen_argv[0][-1]).exists()  # the script file is removed again
+    assert doctor_cmd.banner_version(banner) == (9, 50)
 
 
 def test_jlink_banner_is_read_even_on_a_non_zero_exit(monkeypatch):
@@ -2273,32 +2284,18 @@ def test_jlink_banner_is_read_even_on_a_non_zero_exit(monkeypatch):
     before it decides how to exit; that text must not be discarded just
     because the exit code is non-zero (unlike `probe()`)."""
 
-    def _fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(
-            argv,
-            returncode=1,
-            stdout="SEGGER J-Link Commander V9.50 (Compiled Jun 10 2026 12:27:02)\n",
-            stderr="No emulator found.\n",
-        )
-
-    monkeypatch.setattr(doctor_cmd.subprocess, "run", _fake_run)
+    monkeypatch.setattr(jlink_process, "run_process", lambda *_a: Spawned(
+        "SEGGER J-Link Commander V9.50 (Compiled Jun 10 2026 12:27:02)\n",
+        "No emulator found.\n", returncode=1))
     banner = doctor_cmd.jlink_banner("/usr/bin/JLinkExe")
-    assert doctor_cmd._parse_two(banner) == (9, 50)
+    assert doctor_cmd.banner_version(banner) == (9, 50)
 
 
-def test_jlink_banner_survives_a_spawn_failure(monkeypatch):
-    def _raise(argv, **kwargs):
-        raise OSError("no such file")
-
-    monkeypatch.setattr(doctor_cmd.subprocess, "run", _raise)
-    assert doctor_cmd.jlink_banner("/usr/bin/JLinkExe") is None
-
-
-def test_jlink_banner_survives_a_timeout(monkeypatch):
-    def _raise(argv, **kwargs):
-        raise subprocess.TimeoutExpired(cmd=argv, timeout=kwargs.get("timeout", 15))
-
-    monkeypatch.setattr(doctor_cmd.subprocess, "run", _raise)
+@pytest.mark.parametrize("failure", [
+    Spawned(started=False, error="no such file"), Spawned(timed_out=True)])
+def test_jlink_banner_survives_a_start_that_fails_or_hangs(monkeypatch, failure):
+    monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
+    monkeypatch.setattr(jlink_process, "run_process", lambda *_a: failure)
     assert doctor_cmd.jlink_banner("/usr/bin/JLinkExe") is None
 
 
@@ -2308,9 +2305,7 @@ def test_collect_reads_the_jlink_version_from_the_banner_not_a_dash_question_fla
     """Reverting `_collect` to `_parse_two(probe([jlink_exe, "-?"]) or "")`
     must fail THIS test: it is the only coverage of the production call site,
     not just `jlink_banner`/`jlink_check` in isolation."""
-    monkeypatch.setattr(
-        doctor_cmd, "on_path", lambda name: "/usr/bin/JLinkExe" if name == "JLinkExe" else None
-    )
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander("/usr/bin/JLinkExe"))
     monkeypatch.setattr(
         doctor_cmd,
         "jlink_banner",
@@ -2319,6 +2314,7 @@ def test_collect_reads_the_jlink_version_from_the_banner_not_a_dash_question_fla
             "DLL version V9.50\n"
         ),
     )
+    monkeypatch.setattr(doctor_cmd, "connection_verdict", lambda *_a: ("unknown", "", None))
     checks = doctor_cmd._collect(None)
     jlink = next(c for c in checks if c.name == "jlink")
     assert jlink.status == "pass"
@@ -2326,12 +2322,12 @@ def test_collect_reads_the_jlink_version_from_the_banner_not_a_dash_question_fla
 
 
 def test_collect_never_spawns_jlink_banner_against_the_gdb_server_fallback(monkeypatch):
-    """`JLinkGDBServerCL` is the third fallback name in `_collect`'s lookup
-    tuple, but it never reads stdin and never quits on `jlink_banner`'s
-    `exit\\n` -- it waits for a GDB connection and holds the port for the
-    full `PROBE_TIMEOUT_S`. `_collect` must not spawn `jlink_banner` against
-    it; a call proves the timeout-holding regression, not just a wrong
+    """`JLinkGDBServerCL` is `_collect`'s fallback when there is no Commander,
+    but it runs no script -- it waits for a GDB connection and holds the port
+    for the full `PROBE_TIMEOUT_S`. `_collect` must not spawn `jlink_banner`
+    against it; a call proves the timeout-holding regression, not just a wrong
     version string."""
+    monkeypatch.setattr(doctor_cmd, "find_commander", lambda _dir: Commander())
     monkeypatch.setattr(
         doctor_cmd,
         "on_path",

@@ -1,0 +1,125 @@
+SEGGER J-Link Commander V10.16 (Compiled Dec 22 2026 14:34:55)
+DLL version V10.16, compiled Dec 22 2026 14:27:13
+
+J-Link Commander will now exit on Error
+
+J-Link Command File read successfully.
+Processing script file...
+J-Link>exec DisableAutoUpdateFW
+OK (returned: 0)
+J-Link>SelectEmuBySN 000000000000
+Connecting to J-Link ...O.K.
+Firmware: J-Link V13 compiled Aug 26 2026 13:07:02
+Hardware version: V13.00
+J-Link uptime (since boot): 0d 05h 30m 39s
+S/N: 000000000
+License(s): RDI,FlashBP,FlashDL,JFlash,GDB
+USB speed mode: High speed (480 MBit/s)
+VTref=1.780V
+J-Link>si SWD
+Selecting SWD as current target interface.
+J-Link>speed 4000
+Selecting 4000 kHz as target interface speed
+J-Link>device AE822FA0E5597LS0_M55_HE
+J-Link>connect
+Device "AE822FA0E5597LS0_M55_HE" selected.
+
+
+Connecting to target via SWD
+ConfigTargetSettings() start
+ConfigTargetSettings() end - Took 11us
+Found SW-DP with ID 0x4C013477
+DPIDR: 0x4C013477
+CoreSight SoC-600 or later (DPv3 detected)
+AP map detection skipped. User specified AP map and usage.
+AP[4]: Core found
+AP[4]: AHB-AP ROM base: 0xE00FF000
+CPUID register: 0x411FD220. Implementer code: 0x41 (ARM)
+Feature set: Mainline
+Cache: L1 I/D-cache present
+Found Cortex-M55 r1p0, Little endian.
+FPUnit: 8 code (BP) slots and 0 literal slots
+Security extension: implemented
+Secure debug: enabled
+PACBTI extension: not implemented
+CoreSight components:
+ROMTbl[0] @ E00FF000
+[0][0]: E000E000 CID B105900D PID 000BBD22 DEVARCH 47702A04 DEVTYPE 00 ???
+[0][1]: E0001000 CID B105900D PID 000BBD22 DEVARCH 47711A02 DEVTYPE 00 DWT
+[0][2]: E0002000 CID B105900D PID 000BBD22 DEVARCH 47701A03 DEVTYPE 00 FPB
+[0][3]: E0000000 CID B105900D PID 000BBD22 DEVARCH 47701A01 DEVTYPE 43 ITM
+[0][5]: E0041000 CID B105900D PID 003BBD22 DEVARCH 47754A13 DEVTYPE 13 ETM
+[0][6]: E0003000 CID B105900D PID 000BBD22 DEVARCH 47700A06 DEVTYPE 16 ???
+[0][7]: E0042000 CID B105900D PID 000BBD22 DEVARCH 47701A14 DEVTYPE 14 CSS600-CTI
+I-Cache L1: 32 KB, 512 Sets, 32 Bytes/Line, 2-Way
+D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way
+Memory zones:
+  Zone: "Default" Description: Default access mode
+Cortex-M55 identified.
+J-Link>h
+OK
+PC = 00002ECA, CycleCnt = F2DEA06E
+R0 = 00038000, R1 = 20001448, R2 = 00008DFF, R3 = 0030D0C8
+R4 = 000C3500, R5 = 4F5151C1, R6 = 00000FA1, R7 = CCCCCCCD
+R8 = CCCCCCCD, R9 = 0000EA60, R10= 00000000, R11= 00000000
+R12= 00000000
+SP(R13)= 2000378C, MSP= 200026D8, PSP= 2000378C, R14(LR) = 00007641
+XPSR = 21000000: APSR = nzCvq, EPSR = 01000000, IPSR = 000 (NoException)
+CFBP = 02000100, CONTROL = 02, FAULTMASK = 00, BASEPRI = 01, PRIMASK = 00
+MSPLIM = 20001ED8
+PSPLIM = 20002818
+
+Security extension regs:
+MSP_S = 200026D8, MSP_NS = FFFFFFFC
+MSPLIM_S = 20001ED8, MSPLIM_NS = 00000000
+PSP_S = 2000378C, PSP_NS = FFFFFFFC
+PSPLIM_S = 20002818, PSPLIM_NS = 00000000
+CONTROL_S  = 02, FAULTMASK_S  = 00, BASEPRI_S  = 01, PRIMASK_S  = 00
+CONTROL_NS = 00, FAULTMASK_NS = 00, BASEPRI_NS = 00, PRIMASK_NS = 00
+
+FPS0 = 00000000, FPS1 = 00000000, FPS2 = 00000000, FPS3 = 00000000
+FPS4 = 00000000, FPS5 = 00000000, FPS6 = 00000000, FPS7 = 00000000
+FPS8 = 00000000, FPS9 = 00000000, FPS10= 00000000, FPS11= 00000000
+FPS12= 00000000, FPS13= 00000000, FPS14= 00000000, FPS15= 00000000
+FPS16= 00000000, FPS17= 00000000, FPS18= 00000000, FPS19= 00000000
+FPS20= 00000000, FPS21= 00000000, FPS22= 00000000, FPS23= 00000000
+FPS24= 00000000, FPS25= 00000000, FPS26= 00000000, FPS27= 00000000
+FPS28= 00000000, FPS29= 00000000, FPS30= 00000000, FPS31= 00000000
+FPSCR= 00040000
+J-Link>mem32 0xE000EDF0, 0x1
+E000EDF0 = 00130003 
+J-Link>mem32 0x40100000, 0x3
+40100000 = F15A3C2D F15A3C2D 00000000 
+J-Link>mem32 0x40100C00, 0x1
+40100C00 = 00000000 
+J-Link>w4 0x40100C00 0x1ACCE551
+Writing 1ACCE551 -> 40100C00
+J-Link>w4 0x40100008 0x0
+Writing 00000000 -> 40100008
+J-Link>w4 0x4010000C 0x1
+Writing 00000001 -> 4010000C
+J-Link>w4 0xE000ED04 0x40000000
+Writing 40000000 -> E000ED04
+J-Link>w4 0x40100000 0xF0A5C3D2
+Writing F0A5C3D2 -> 40100000
+J-Link>Sleep 500
+Sleep(500 ms)
+J-Link>mem32 0x40100000, 0x3
+40100000 = F0A5C3D2 F0A5C3D2 00000000 
+J-Link>mem32 0x40100C00, 0x1
+40100C00 = 00000000 
+J-Link>mem32 0xE000ED04, 0x1
+E000ED04 = 00400000 
+J-Link>verifybin watchdog-ctrl.bin 0x40100008
+Loading binary file watchdog-ctrl.bin
+Reading 4 bytes data from target memory @ 0x40100008.
+Verify successful.
+J-Link>verifybin watchdog-load.bin 0x40100000
+Loading binary file watchdog-load.bin
+Reading 4 bytes data from target memory @ 0x40100000.
+Verify failed @ address 0x40100000.
+Expected 2D read D2
+ERROR: Verify failed.
+
+Script processing completed.
+

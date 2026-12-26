@@ -122,12 +122,13 @@ ZEPHYR_SDK_INSTALL_DIR = "ZEPHYR_SDK_INSTALL_DIR"
 
 #: The reason a `${TOOLCHAIN_ROOT}` demotion (or the plan-fatal
 #: `boardYaml`/`sharedArtefacts` refusal) carries when this host has NO
-#: toolchain at all. Verbatim the oracle's wording, in this port's ASCII
-#: dash convention. Lives here rather than in `token_substitution.py` so the
-#: resolver owns both of its own reasons; that module imports it.
+#: toolchain at all. Names `tan bootstrap`, which installs one; the oracle's
+#: `west sdk install` predates that (tan-cli#1690). Lives here rather than in
+#: `token_substitution.py` so the resolver owns both of its own reasons; that
+#: module imports it.
 NO_TOOLCHAIN_ADVICE = (
     "no toolchain install is detectable on this host -- install the Zephyr SDK "
-    "(`west sdk install`) or set `ZEPHYR_SDK_INSTALL_DIR` to an existing install"
+    "(`tan bootstrap`) or set `ZEPHYR_SDK_INSTALL_DIR` to an existing install"
 )
 
 
@@ -307,8 +308,8 @@ def _is_toolchain_wreckage(name: str) -> bool:
     itself starts with `zephyr-sdk`), so without this it would fake a
     SECOND, ambiguous candidate next to the one real, verified store entry
     every time `tan bootstrap` was interrupted mid-acquisition and its own
-    startup reclaim (`bootstrap_cmd._reclaim_toolchain_wreckage`) has not
-    yet run again."""
+    startup reclaim (`bootstrap_leftovers.reclaim_toolchain_wreckage`)
+    has not yet run again."""
     return _tp.TMP_SUFFIX_PREFIX in name
 
 

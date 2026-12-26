@@ -9,20 +9,23 @@ from types import SimpleNamespace
 import pytest
 
 from tan.core.ram_load_check import load_problem
-from tan.core.ram_run import start_problem
+from tan.core.ram_start import start_problem
+from tests.core.ram_start_transcripts import with_checks
 
 TRANSCRIPT = (
     Path(__file__).resolve().parents[1] / "fixtures" / "jlink_ram_load_m55_he_v1016.txt"
 ).read_text(encoding="utf-8")
 #: The recorded image: vector table at ITCM 0x0, from the transcript's `mem32` answer.
-IMAGE = SimpleNamespace(base=0x0, initial_sp=0x20009320, reset_vector=0x6ED9)
+IMAGE = SimpleNamespace(base=0x0, initial_sp=0x20009320, reset_vector=0x6ED9, reset_caches=False,
+                        watchdog=None)
 GO = "J-Link>go\nMemory map 'after startup completion point' is active\nOK\n"
 SETPC = "J-Link>setpc 0x6ED8\n"
 
 
 def test_the_recorded_session_is_accepted_whole():
+    """Its script is older than the start checks of tan-cli#1703, so their answers are added."""
     assert GO in TRANSCRIPT and SETPC in TRANSCRIPT
-    assert load_problem(TRANSCRIPT, IMAGE) is None
+    assert load_problem(with_checks(TRANSCRIPT, 0x6ED8), IMAGE) is None
 
 
 @pytest.mark.parametrize("answer", ["OK\n", "OK (returned: 0)\n", "\nOK\n"])

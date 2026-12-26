@@ -160,7 +160,7 @@ def test_slice_confined_toolchain_root_is_demoted_not_a_hard_error(sdk_root):
     assert d.slice_index == 0
     assert d.core_id == "m33_sm"
     assert "slices[0].env.ZEPHYR_SDK_INSTALL_DIR" in d.reason
-    assert "ZEPHYR_SDK_INSTALL_DIR" in d.reason or "west sdk install" in d.reason
+    assert "`tan bootstrap`" in d.reason  # tan-cli#1690: the command that installs one
     # The literal token survives in the (never-dispatched) output plan --
     # not substituted blank.
     assert out.slices[0].env["ZEPHYR_SDK_INSTALL_DIR"] == "${TOOLCHAIN_ROOT}"
@@ -395,7 +395,7 @@ def test_sysbuild_image_prefix_follows_a_relocated_project_root(sdk_root):
 
 
 # ---------------------------------------------------------------------------
-# alp-sdk#3223 / tan-cli#1665: ${BUILD_ROOT} replaces the path relocation
+# alp-sdk#3223 / tan-cli#1665: ${BUILD_ROOT}
 # ---------------------------------------------------------------------------
 
 
@@ -444,7 +444,7 @@ def test_build_root_token_lands_generated_files_under_the_build_root(sdk_root):
 
 
 def test_mixed_plan_is_refused_when_the_build_root_moves(sdk_root):
-    """A `${BUILD_ROOT}` plan is never relocated, so a `${PROJECT_ROOT}/build`
+    """tan moves no path in a plan, so a `${PROJECT_ROOT}/build`
     path in it would miss the files materialise wrote under `/elsewhere`."""
     text = _build_root_plan("${BUILD_ROOT}", keep="${PROJECT_ROOT}/build/keep")
     with pytest.raises(TokenSubstitutionError) as e:
@@ -454,18 +454,48 @@ def test_mixed_plan_is_refused_when_the_build_root_moves(sdk_root):
     assert "Nothing was built." in e.value.message
 
 
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [
+        ("${PROJECT_ROOT}/build/keys/k.pem", "build/keys/k.pem"),
+        ('-DKEY=\\"${PROJECT_ROOT}/build/my keys/k.pem\\"', "build/my keys/k.pem"),
+        ("-DKEY=${PROJECT_ROOT}/build/my keys/k.pem", "build/my keys/k.pem"),
+        ("${PROJECT_ROOT}/src;${PROJECT_ROOT}/build/a;/x", "build/a"),
+    ],
+)
+def test_mixed_plan_refusal_names_the_file_and_how_to_fix_it(sdk_root, value, named):
+    """tan-cli#1689: the plan is new already, so a newer alp-sdk changes nothing."""
+    with pytest.raises(TokenSubstitutionError) as e:
+        _substitute_build_root(_build_root_plan("${BUILD_ROOT}", keep=value), sdk_root, "/elsewhere")
+    assert e.value.code == "build.plan-mixed-build-root"
+    assert f"`{named}`" in e.value.message
+    assert "out of the build folder" in e.value.message
+    assert "without `--build-root`" in e.value.message
+    assert "alp-sdk" not in e.value.message
+
+
+def test_mixed_plan_refusal_names_a_file_in_a_generated_conf(sdk_root):
+    text = _build_root_plan("${BUILD_ROOT}").replace(
+        '"configArtefacts": []',
+        '"configArtefacts": [{"path": "build/m33-zephyr/alp.conf", "contents": '
+        '"CONFIG_A=y\\nCONFIG_K=${PROJECT_ROOT}/build/k.pem CONFIG_B=y\\n"}]',
+    )
+    with pytest.raises(TokenSubstitutionError) as e:
+        _substitute_build_root(text, sdk_root, "/elsewhere")
+    assert "`build/k.pem`" in e.value.message
+
+
 @pytest.mark.parametrize("base", [None, "/p/proj", "/p/proj/"])
 def test_mixed_plan_is_not_refused_when_the_build_root_is_the_project(sdk_root, base):
     text = _build_root_plan("${BUILD_ROOT}", keep="${PROJECT_ROOT}/build/keep")
     sl = _substitute_build_root(text, sdk_root, base)
-    # Nothing relocated twice: both spellings land in /p/proj/build.
+    # Both spellings land in /p/proj/build.
     assert sl.env == {"KEEP": "/p/proj/build/keep"}
     assert sl.command.args[-2] == "-DSB_CONF_FILE=/p/proj/build/alp_sysbuild.conf"
 
 
-def test_token_plan_with_build_root_inside_the_project_is_not_relocated_twice(sdk_root):
-    """`--build-root <proj>/build`: `${BUILD_ROOT}` is `<proj>/build/build`,
-    and no relocation moves it again."""
+def test_token_plan_with_build_root_inside_the_project(sdk_root):
+    """`--build-root <proj>/build`: `${BUILD_ROOT}` is `<proj>/build/build`."""
     sl = _substitute_build_root(_build_root_plan("${BUILD_ROOT}"), sdk_root, "/p/proj/build")
     assert sl.command.args[-2] == "-DSB_CONF_FILE=/p/proj/build/build/alp_sysbuild.conf"
 
@@ -491,19 +521,6 @@ def test_old_plan_with_an_odd_build_root_is_not_refused(sdk_root):
 def test_build_root_token_defaults_to_the_project_dir(sdk_root):
     sl = _substitute_build_root(_build_root_plan("${BUILD_ROOT}"), sdk_root, None)
     assert sl.command.args[-2] == "-DSB_CONF_FILE=/p/proj/build/alp_sysbuild.conf"
-
-
-def test_old_plan_without_the_token_is_still_relocated(sdk_root):
-    sl = _substitute_build_root(
-        _build_root_plan("${PROJECT_ROOT}/build", keep="${PROJECT_ROOT}/build/keep"),
-        sdk_root,
-        "/elsewhere",
-    )
-    assert sl.command.args[-2:] == [
-        "-DSB_CONF_FILE=/elsewhere/build/alp_sysbuild.conf",
-        "-Dm33_EXTRA_CONF_FILE=/elsewhere/build/m33-zephyr/alp.conf",
-    ]
-    assert sl.env == {"KEEP": "/elsewhere/build/keep"}
 
 
 def test_build_root_token_rescopes_the_sysbuild_image_prefix(sdk_root):

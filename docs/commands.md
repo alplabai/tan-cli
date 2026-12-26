@@ -9,10 +9,13 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Create a project | `tan init --name my-app` |
 | Check a project | `tan validate` |
 | Build firmware | `tan build` |
-| Build and run or flash | `tan run --flash --confirm` (`--confirm` arms the write on a hardware target; see the quickstart) |
-| Flash an existing build | `tan flash --confirm` (an Alif Flow D slice also needs `--atoc-unqueryable`, which acknowledges the whole-ATOC replacement rather than arming the write; a Flow A slice refused by the `alif_flash` runner's ATOC guard takes `--replace-atoc` instead — see [SETOOLS setup](setools.md)) |
-| RAM-run an AEN image over J-Link (no MRAM write) | `tan flash --ram --core m55_he --confirm` (see the note below on `DEMCR.TRCENA`) |
+| Build and run or flash | `tan run --flash` (some flash methods also need `--confirm`; see the quickstart) |
+| Show what a flash would write | `tan flash --dry-run` |
+| Flash an existing build | `tan flash` (some flash methods also need `--confirm`; before an Alif Flow D write that can stop another program on the board from starting, tan asks; `--atoc-unqueryable` says yes in advance, for a run without a terminal and for every chip other than the Ensemble E8; a Flow A slice refused by the `alif_flash` runner's ATOC guard takes `--replace-atoc` instead — see [SETOOLS setup](setools.md)) |
+| RAM-run an AEN image over J-Link (no MRAM write) | `tan flash --ram --confirm` (see the note below on `DEMCR.TRCENA`) |
 | Read the attached SW-DP / core, or a few words of memory (read-only J-Link) | `tan probe identify`, `tan probe read 0x80010000 4` (see [`tan probe`](setools.md#tan-probe-read-only-j-link-identity-and-memory-read-tan-cli1406)) |
+| Save a memory region to a file (read-only J-Link) | `tan probe dump 0x80010000 0x4000 --out he_slot0.bin` (the length is in bytes; `tan flash --raw he_slot0.bin@0x80010000` puts it back) |
+| Show which programs an E1M-AEN board starts (read-only J-Link) | `tan probe boot-list` (see [`tan probe boot-list`](setools.md#tan-probe-boot-list-which-programs-a-board-starts-tan-cli1696)) |
 | Halt a core, read PC/LR/SP/xPSR/CONTROL and the SCB fault registers, resume it | `tan probe regs --core m55_he` (see [`tan probe regs`](setools.md#tan-probe-regs-halt-read-the-core-and-fault-registers-resume-tan-cli1642)) |
 | Pulse nRESET once through J-Link (no flash, no halt) | `tan reset --probe-usb-path 3-4.2` (see [`tan reset`](reset.md)) |
 | Inspect firmware size | `tan size` |
@@ -20,7 +23,8 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Remove build output | `tan clean` |
 | Generate configuration files | `tan generate` |
 | Check the host setup | `tan doctor` |
-| Start a serial monitor, or record one headlessly with input and baud change | `tan monitor`, `tan monitor --capture --port rfc2217://gw:4001 --send v --reopen-at 23040 --on STOP` (see [monitor capture](monitor.md)) |
+| Start a serial monitor. Without `--port`, tan uses the only USB serial port and names it; with none or several it lists them and stops. `--send` and `--break-uboot` always need `--port` | `tan monitor`, `tan monitor --port COM7` (see [which port is used](monitor.md#which-port-is-used-without---port-tan-cli1693)) |
+| Record the serial console headlessly, with input and baud change | `tan monitor --capture --port rfc2217://gw:4001 --send v --reopen-at 23040 --on STOP` (see [monitor capture](monitor.md)) |
 | Generate debugger settings | `tan debug-config` |
 | List examples and presets | `tan examples`, `tan presets` |
 | Explain resolved project settings | `tan inspect` |
@@ -67,11 +71,11 @@ fold to one and no flag is needed.
 includes `bootstrap`, `doctor`, `validate`, `generate`, `examples`, `sdk`,
 `monitor`, `probe`, `reset`, `scaffold`, `completion`, `diff`, `pinmux`,
 `inspect`, `trace`, `support-bundle`, `kconfig`, `faultdecode`, `model`, and
-`new-som`. `tan probe identify` / `tan probe read ADDR [WORDS]` is a read-only
-J-Link inspector (tan sends no write, erase, halt, reset or run). `tan probe regs
---core m55_he|m55_hp` halts the core, reads its core and SCB fault registers and
+`new-som`. `tan probe identify` / `tan probe read ADDR [WORDS]` /
+`tan probe dump ADDR LENGTH --out FILE` / `tan probe boot-list` is a read-only J-Link inspector (tan sends no write, erase, halt, reset or run). `tan probe regs
+[--core m55_he|m55_hp]` halts the core, reads its core and SCB fault registers and
 resumes it only if it was running; it writes and resets nothing. `identify` reads the
-SW-DP ID at DP level with no CPU attach; `identify --attach`, `read` and `regs` attach a CPU,
+SW-DP ID at DP level with no CPU attach; `identify --attach`, `read`, `dump`, `boot-list` and `regs` attach a CPU,
 and if that attach fails J-Link may fall back to connect under reset, which pulses
 nRESET (`probe.connect-under-reset`). `migrate`, `lock`, and `quality` forward to their
 corresponding `west alp-*` commands: `migrate` requires `--check`,
@@ -89,6 +93,24 @@ from `--capture FILE` or live (a RAM-run of the built `diagnostics.link: itcm`
 project; the live form replaces the running image and needs `--confirm`). Run `tan model
 --help` for every flag.
 
+`tan model ab --device` also compares the measured energy.
+`comparison.energyDeltaMjPerInference` is measured B minus measured A in mJ per
+inference, so a positive number means that A measured lower.
+`comparison.energyDeltaResolved` says whether that difference is above the measurement
+noise, and the text output names the model that needs less energy only when it is `true`:
+
+- `true`: the difference is larger than 3 standard errors, that is
+  `3 * sqrt(spreadA^2 / pairsA + spreadB^2 / pairsB)`. The spread is `energy.spreadMj` and
+  the pairs are the entries of `diagnostics.energyWindows` of each side.
+- `false`: the difference is not larger than that, so it can be noise.
+- `null`: not known. Either there is no difference to check, or a side has only one
+  measurement pair; at least 2 pairs on both sides are needed.
+
+`comparison.energyDeltaReason` says why a field is `null`. tan reports no difference (`null`) when a
+side has no energy value, a value below the measurement noise or a value that is not above
+zero, or when the two were measured on different supply rails. Without `--device` no energy is
+measured, so the difference is always `null`.
+
 `tan clean --build-root PATH` takes the same PATH as `tan build --build-root` (the
 project tree, relative to the current directory) and removes `PATH/build`; it
 refuses a target that holds a `board.yaml`.
@@ -97,20 +119,26 @@ refuses a target that holds a `board.yaml`.
 `system-manifest.yaml` from a build root other than `<project>/build`, the same
 root `tan build --build-root` wrote to.
 
-With `tan build --build-root PATH` outside the project, the generated files
-(`alp_sysbuild.conf`, each core's `alp.conf`) are written under `PATH/build`
-and the `west build` arguments that name them point there too; the app
-sources still come from the project. A plan that names these paths with the
-`${BUILD_ROOT}` token gets `PATH/build` (the plan's `buildRoot` under the
-`--build-root` PATH, or under the project when none is given) substituted for
-it, like `${PROJECT_ROOT}`; tan then moves nothing else. If such a plan also
-names a build-root path as `${PROJECT_ROOT}/build/...` and PATH is not the
-project, the build stops with `build.plan-mixed-build-root` before anything is
-written: re-emit the plan with an alp-sdk that writes `${BUILD_ROOT}` for every
-build-root path, or build without `--build-root`. A `buildRoot` that is rooted,
-drive-qualified or climbs out with `..` stops it with `build.plan-invalid`. An
-older plan without the token still has its `${PROJECT_ROOT}/build/...`
-arguments moved to `PATH/build`.
+With `tan build --build-root PATH`, the generated files (`alp_sysbuild.conf`,
+each core's `alp.conf`) are written under `PATH/build` and the `west build`
+arguments that name them point there too; the app sources still come from the
+project. The plan names these paths with the `${BUILD_ROOT}` token, which
+stands for the plan's `buildRoot` under PATH, or under the project when no
+`--build-root` is given.
+
+tan never moves a path in a plan. A plan file (`--plan-from`) from an older
+alp-sdk names the generated files as `${PROJECT_ROOT}/build/...`, or as an
+absolute path in the project. It builds in the project as before. With a PATH
+that is not the project, the build stops with `build.plan-literal-build-root`
+before anything is written: create the plan again with a newer alp-sdk, or
+build without `--build-root`. A plan with the token stops with
+`build.plan-mixed-build-root` in the same case when the project uses a file of
+your own in its build folder, for example `key_file: build/keys/k.pem`. The
+message names the file: move it out of the build folder, change its path in the
+project and create the plan again, or build without `--build-root`. An older plan whose `buildRoot`
+is `.`, or one with absolute build paths whose project cannot be found, is
+refused too. A `buildRoot` that is rooted, drive-qualified or climbs out with `..` gives
+`build.plan-invalid`; for an older plan only when PATH is not the project.
 
 `tan build --plan-from FILE --execute` (and a plain `tan build` or `tan run`)
 writes `build/system-manifest.yaml` from the plan's `boardYaml`. A relative
@@ -162,9 +190,13 @@ compile or a bench measurement. For what those words do and do not claim, and
 for the MAC-weighted `computeOnNpuPctMax` figure, see
 [`docs/model-check-static-screen.md`](model-check-static-screen.md).
 
-`tan flash --ram` (AEN Flow C) loads an ITCM-linked image over J-Link and runs it
+`tan flash --ram` (AEN Flow C) needs `--confirm`: it stops the program that runs now, and without the
+flag tan loads nothing. It loads an ITCM-linked image over J-Link and runs it
 without touching MRAM and without a reset: peripherals keep the state the previous
-firmware left. If the core is inside an exception when tan halts it, the run fails; run
+firmware left. The caches are the exception: tan switches them off and empties them before the load, as
+after a reset, so an image built with `CONFIG_DCACHE=n` runs without the data cache. This takes about 9 s. `ram.caches` has the
+CCR register before and after that. When J-Link reports no cache size, or one that tan does not support, tan
+leaves this out and warns with `flash.ram-caches-not-reset`. If the core is inside an exception when tan halts it, the run fails; run
 `tan reset`, then retry (see [`docs/setools.md`](setools.md)). When tan's J-Link session ends it clears `DEMCR.TRCENA`
 (bit 24), which stops the DWT cycle counter (`CYCCNT`) and ITM trace in the
 running image about 10 ms after start, while the envelope still reports
@@ -172,6 +204,20 @@ running image about 10 ms after start, while the envelope still reports
 after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
+
+Without `--core`, `--ram` takes the program of the M55-HE, the only core that tan can RAM-run. One line
+on standard error, before J-Link starts, and `data.ramSlice` (`core`, `app`, `artefact`, `stockProgram`,
+`leftAlone`) name it, and the other cores and helper MCUs, which it leaves alone. When the M55-HE has
+only alp-sdk's stock program and your own program is on another core, tan loads nothing and names both.
+
+An image that needs memory outside the core's own ITCM and DTCM, for example a `.bss` in SRAM0, can
+overwrite the memory of a Linux that runs on the A32 cores. For such an image tan reads the boot list
+of the board before the load. When the list has a program for an A32 core, nothing is loaded and the
+run fails with `flash.ram-memory-used-by-a32`. When the list does not tell, tan loads the image and
+warns with `flash.ram-a32-unknown`. When the read itself fails or J-Link resets the board, nothing is
+loaded. tan does not see memory that a program uses only by its address, without a section in the ELF
+file, such as the RPMsg buffers of `aen-alp-rpc`. `ram.sharedMemory` has the details; see "Memory that Linux can
+use" in [`docs/setools.md`](setools.md).
 
 With `--ram-console`, the console's verdict is reported as `ramConsole.result` (`pass`,
 `fail` or `null`, with the deciding line in `ramConsole.resultLine`). A verdict line
@@ -188,30 +234,57 @@ wrapped or was cut short can have lost the verdict (`null`), and a verdict found
 proof that this image wrote it. `tan model run --device` reads the verdict itself and
 is not failed by it.
 
-The two read-only J-Link sessions before the load, the DPIDR preflight and the core
-check, are retried up to 3 times, 2 s apart. The preflight is retried when JLinkExe
-crashes (exit status 129..159, or a negative signal status), when the probe is still
-re-enumerating (`Cannot connect to the probe/programmer.`, whatever the exit status),
-or when it exits 0 with a banner that names no SW-DP ID. A banner naming any SW-DP ID
-(another board), `Cannot connect to target.` / `Cannot connect to J-Link.`, the
-board-farm wrapper's own refusals (96: USB-path mismatch, wrong board; 7: every one of
-its crash retries crashed) and any other non-zero exit refuse at once. The core check is
-retried only when JLinkExe crashes, and not when what it printed already names the
-M55-HP access port 0x00200000: an HP access port named by any attempt refuses with
-`flash.ram-core-mismatch`. `ram.coreCheck.attempts[]` reports every attempt (rc,
-verdict, access port, session error, crash stage). When `TAN_JLINK_WRAPPER` or
-`JLINK_RUN_PLACE` is set, tan runs through the board-farm J-Link wrapper
-(`jlink.wrapperInUse`). The wrapper retries only JLinkExe crashes (SIGSEGV rc 139,
-SIGABRT rc 134) of an invocation it classes read-only, up to 3 times, and exits 7 when
-every attempt crashed. It classes any script holding `device` or `connect` as a write,
-so it retries none of the `--ram` sessions, the preflight included. tan therefore makes
-the same retries with or without the wrapper (`jlink.crashRetriesBy: tan`).
-`jlink.preflightAttempts` is the number of preflight sessions tan ran (0 when no
-preflight is armed). The load writes ITCM and is never retried once it reached the
-target.
+With `--ram-console` tan also checks whether the program crashed. When the core is in a fault while
+the console is read, or in a kernel panic or a failed assert that the console text shows, the run
+fails with `flash.ram-program-crashed` and exit code 1, although the load was good
+(`ram.loaded: true`); `ram.coreAtConsoleRead` has the exception and the fault registers. This also
+holds for `tan model run --device`, which saves the console text and names the file in the message
+and in `flash.consolePath`. Without `--ram-console` and for a crash after the read tan cannot tell; see "A program that crashes after the start" in
+[`docs/setools.md`](setools.md).
 
-A JLinkExe crash that never reached the target is retried in every session kind (the
-preflight, the core check, the load and the console read). tan places a crash there
+If the RAM console is read but holds no text, the run keeps `ok: true` and carries the
+warning `flash.ram-console-empty`: the image was started, but its output was not seen. The
+usual cause is an image that prints to the UART. A `board.yaml` project uses the UART
+console unless `diagnostics.console: ram` is set; when the build's `.config` has
+`CONFIG_UART_CONSOLE=y`, the warning names that setting.
+
+A `--ram` run that needs no repeat has up to five J-Link sessions: the DPIDR preflight, the core
+check, the halt check, the load and, with `--ram-console`, the console read. For an image outside
+the ITCM and DTCM two short reads of the boot list come before the halt check. When nothing
+was loaded, one more session can let the program on the board run on. They follow the rules
+of `tan probe` and `tan reset` (see "Retries, time limits and `data.connection`" in
+[`docs/setools.md`](setools.md)):
+
+* The preflight always runs. It reads the chip's SW-DP ID without `connect`, so it cannot
+  reset the board, and it is tried up to 3 times after a crash and twice after a time limit
+  or a probe that J-Link lost. `jlink.preflightAttempts` counts these tries.
+* All other sessions send `connect`, which can reset the board. They are repeated only after a crash
+  that is proven to have ended before the target (below), up to 3 tries, and never after a time
+  limit. So the image is never loaded twice. The halt check is also repeated when the core did not
+  halt (see "The core is halted before the load session" in [`docs/setools.md`](setools.md)).
+* When J-Link shows no sign of the target and prints nothing for 75 s, tan ends one of these
+  sessions (after 180 s while J-Link still uses the probe on USB). The message names the J-Link version. Run `tan reset`, then run the command again. On Linux tan can prove
+  that the hang was before the target; then it runs the session once more, also the load, and lists it in
+  `jlink.preTargetHangRetries[]` (`session`, `attempt`, `jlinkVersion`).
+* Nothing is repeated once another SW-DP ID or the M55-HP access port 0x00200000 was seen. An HP
+  access port named by any attempt refuses with `flash.ram-core-mismatch`.
+* The expected SW-DP ID is the build's `expect_dpidr`, else for an Alif Ensemble E8 the ID
+  measured on that part, `0x4C013477`. For every other part tan warns with
+  `flash.dpidr-preflight-unarmed`, and the load must show the ID that the preflight read.
+  `jlink.expectedDpidr` has the ID and `jlink.expectedDpidrSource` says `manifest`, `part` or
+  `measured`.
+* The output of the load must name the probe (`S/N:`) and the SW-DP ID, otherwise the run fails:
+  without them tan cannot tell which board was loaded.
+
+`data.connection` has the cause of a failure and every attempt. Its session names are `preflight`,
+`coreCheck`, `trailer` and `bootList` (the boot list), `haltCheck`, `ram-load`, `read` and, when
+nothing was loaded, `release` (docs/setools.md, tan-cli#1743).
+`ram.coreCheck.attempts[]` reports every core check (rc, verdict, access port, session error,
+crash stage). `jlink.wrapperInUse` says that
+`TAN_JLINK_WRAPPER` or `JLINK_RUN_PLACE` is set; tan makes the same retries with or without such a
+wrapper (`jlink.crashRetriesBy: tan`).
+
+tan places a crash before the target
 only when JLinkExe's stdout shows it processing the script, every echoed command just
 opens the emulator (`exec DisableAutoUpdateFW`, `SelectEmuBySN`, `USB`), no line shows
 target access (`Connecting to target`, a SW-DP ID, an access port, a `Device "..."
@@ -219,11 +292,7 @@ selected` line), and the last line is a complete, newline-terminated line J-Link
 while opening the emulator (`S/N:`, `Firmware:`, `Hardware version:`, `J-Link uptime`,
 `Connecting to J-Link ...O.K.`, `License(s):`, `USB speed mode:`, `VTref=`). The bench's
 JLinkExe V9.74 segfault right after the `S/N:` line is that case. A crash tan cannot
-place counts as after the target. `SelectEmuBySN` is sent only when a J-Link serial is
-selected (`flash_args.jlink_serial`, `--probe-serial`, or the serial `--probe-usb-path`
-resolved to); without one, J-Link opens the emulator on `si SWD`, so the same crash
-follows a target command, counts as after the target, and is retried only in the
-preflight and the core check, which retry their crashes either way. A load or console
+place counts as after the target. A load or console
 read whose retry then fails in another way is not reported as passed on a retry. Each
 retry of a crash before the target is listed in `jlink.preTargetCrashRetries[]`, and every failed attempt in
 `jlink.failedSessions[]` and `ram.coreCheck.attempts[]` carries `crashStage`
@@ -233,10 +302,10 @@ fails with `flash.jlink-crashed`: the message names the rc, before or after targ
 access, and the kept transcript, with no wiring advice, and `jlink.crash` carries the
 same facts.
 
-Every failed attempt's transcript is
-kept as `<build>/flash-logs/ram_run-<core>-<session>-<UTC>.log` and listed
-in `jlink.failedSessions[]`. A refusal names the last transcript, and a run that passed
-only on a retry warns with `flash.ram-session-retried`.
+All sessions of a run, failed attempts included, are in one transcript,
+`<build>/flash-logs/ram_run-<core>-<UTC>.log` (`jlink.transcriptPath`). A refusal names it, and
+a run that passed only on a retry warns with `flash.ram-session-retried`. tan does not print
+J-Link's output while it runs.
 
 Experimental (tan-cli#1372, off by default, pending a bench A/B): with `--ram-console`,
 setting `TAN_FLASH_RAM_HOLD=1` keeps the load session open for the `--wait` window
@@ -247,7 +316,7 @@ issue then says the clear happens at session close, after the wait.
 
 `--watch <addr>[:<words>][@<period-ms>]` (repeatable, `--ram` only) samples target
 memory in the same J-Link session that starts the image, for the `--wait` window,
-for example `tan flash --ram --core m55_he --confirm --wait 5 --watch 0x42002000@50`.
+for example `tan flash --ram --confirm --wait 5 --watch 0x42002000@50`.
 Reads are `mem32` only, spaced by J-Link `Sleep <ms>` (read-only on memory, but a register read -- FIFO, clear-on-read status, clock-gated block -- may have side effects); `words` defaults to 1 (max 64)
 and the period to 100 ms (10..60000). The samples land in `data.watch[]` as
 `{address, words, index, elapsedMs, values}`. J-Link prints no timestamps, so
@@ -255,13 +324,79 @@ and the period to 100 ms (10..60000). The samples land in `data.watch[]` as
 latency). A watched run does not sleep again before `--ram-console`. Refused before
 any spawn, `--dry-run` included: an unaligned address, zero or more than 64 words, a
 period outside 10..60000 ms, more than 8 watches or 2000 samples
-(`flash.ram-watch-invalid`), and the HP TCM windows `0x50000000..0x57FFFFFF` (ITCM + DTCM),
-whose read from an HE attach leaves the core unhaltable until a PIN reset
-(`flash.ram-watch-unsafe-address`). Samples missing from the transcript come back
+(`flash.ram-watch-invalid`), and `0x50000000..0x5FFFFFFF`, the global addresses of the TCMs
+(`flash.ram-watch-unsafe-address`): a live read there can leave the debug port stuck, or the core
+unhaltable until a PIN reset. Use the local addresses of the M55-HE: its ITCM is at `0x0` and its DTCM at
+`0x20000000`. Samples missing from the transcript come back
 with `values: null` and a `flash.ram-watch-incomplete` warning (a distinct message when NO sample returned data). `ram.watch.spawnMs` is the wall-clock of the whole load J-Link spawn, including connect/halt/loadbin and any `--jlink` wrapper overhead (the board-farm shim adds about 45 s): an upper bound on the watch span, NOT a drift measure (J-Link prints no timestamps).
 
 For Alif Ensemble MRAM flashing with SETOOLS, see
-[`docs/setools.md`](setools.md).
+[`docs/setools.md`](setools.md). `tan flash` keeps the data beside the images in the 16 KiB
+sectors that it writes, and saves the old data of these sectors on the PC first:
+[The data beside the images](setools.md#the-data-beside-the-images). After an interrupted flash, run
+the same command again: if the board has lost data, tan asks whether to put it back. A run that cannot
+ask (`--non-interactive`, `--ci`, `--format json`, no terminal) writes nothing and prints the options
+for the next run, for example `--old-data restore:1a2b3c4d`. Use that option for one run and not in a
+fixed script: tan cannot see that another board is on the same probe
+([Old data after an interrupted flash](setools.md#old-data-after-an-interrupted-flash)).
+The write goes on when tan is stopped, for example with Ctrl-C or a closed terminal, but not when a
+container or a service is stopped or the power goes away:
+[When tan is stopped during a write](setools.md#when-tan-is-stopped-during-a-write).
+
+## Which J-Link tan uses
+
+`tan flash`, `tan probe`, `tan reset` and `tan doctor` find SEGGER's J-Link Commander
+in the same way. The first match wins:
+
+1. `--jlink PATH` (`tan doctor` has no such option).
+2. `TAN_JLINK`.
+3. `PATH`: `JLinkExe` first, then `JLink`.
+4. The SEGGER install folders, newest version first (`JLink_V1016` before
+   `JLink_V974`, `JLink_V968a` before `JLink_V968`): `Program Files\SEGGER`,
+   `/Applications/SEGGER` or `/opt/SEGGER`. For a folder without a version in its name
+   (`JLink`), tan reads the version from the files in it: the version information of
+   `JLink.exe` or SEGGER's DLL on Windows, the name of SEGGER's library
+   (`libjlinkarm.so.9.74.0`) elsewhere. When that fails, the folder comes last, and
+   `tan doctor` says that it was passed over. Set `TAN_JLINK` to use it.
+
+So an older J-Link on `PATH` is used although a newer one is installed. `tan doctor` then warns with both
+versions and paths. To use the newer one, set `TAN_JLINK` to it or put its folder first on `PATH`. There
+is no such warning for a wrapper script on `PATH`, because its J-Link can run on another PC.
+
+A Java JDK ships a program with the same name on Windows, `jlink.exe`. tan never uses
+it: on `PATH` it is skipped and the search goes on, and with `--jlink` or `TAN_JLINK`
+the command stops with a message that names the JDK. `tan flash` then fails even with
+`--skip-missing-tools`: the tool is not missing, the wrong one was named. `tan probe`,
+`tan reset` and `tan doctor` also name a path that is a folder or no file.
+
+A `JLink` on `PATH` counts as SEGGER's when SEGGER's library is in the same folder. A
+`JLink.exe` without it, such as a package manager's shim, is skipped. `tan doctor` and
+the "no J-Link binary found" message name it; use `--jlink` or `TAN_JLINK` to run it
+anyway. A wrapper script on `PATH` is accepted when it is named `JLinkExe`, or `JLink`
+in exactly this spelling.
+
+`tan doctor` starts Commander to read its version, which opens no probe, and to test the
+connection to the board (the `jlinkConnection` check). It switches the automatic probe
+firmware update off first. The test uses the probe and can disturb another program on it,
+such as a debug session, so it does not always run: text output tests the connection;
+`--format json`, `--ci` and `--non-interactive` do not and report `unknown`. Choose with `--connection` or
+`--no-connection`. The test has not been tried beside another open debugger on the same
+probe, so it is better to close that program first.
+While a `tan flash` writes on this PC, doctor does not start Commander for the version and reports the info
+`doctor.jlink-version-skipped`.
+
+The test opens the probe and reads the target voltage and the chip's SW-DP ID, as
+`tan probe identify` does: no connect to a core, no halt, no reset, no write. When the
+project's build has a `jlink_serial` or an `expect_dpidr`, that probe is used and the ID is
+compared. No probe, no power, a busy probe or another chip is a warning. With several
+probes connected, tan lists them and tests none; choose one with `--probe-serial SN` or
+`--probe-usb-path BUS-PORT`, which work as in `tan probe`. Either option also asks for the
+test with `--format json`, `--ci` and `--non-interactive`, unless `--no-connection` is given. The core and the console are
+not tested.
+
+When the chip does not answer, tan also prints the target voltage that J-Link measured. It
+does not prove that a board is connected or switched on: about 1.8 V was measured on a probe
+without a board.
 
 ## Choosing an SDK
 

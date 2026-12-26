@@ -1723,7 +1723,7 @@ def _minimal_app_files(sku: str) -> list[PlannedFile]:
         PlannedFile("board.yaml", _minimal_app_board_yaml(sku)),
         PlannedFile("README.md", _minimal_app_readme(sku)),
         # No `prj_conf_extras`: minimal-app declares none.
-        PlannedFile("prj.conf", "CONFIG_ASSERT=y\nCONFIG_NEWLIB_LIBC=y\n"),
+        PlannedFile("prj.conf", "CONFIG_ASSERT=y\n"),
         PlannedFile("CMakeLists.txt", _minimal_app_root_cmake()),
         PlannedFile("src/CMakeLists.txt", _minimal_app_src_cmake()),
         PlannedFile(

@@ -15,7 +15,7 @@ cd my-app
 tan validate
 tan build
 tan size
-tan run --flash --confirm
+tan run --flash
 ```
 
 What those commands do:
@@ -81,6 +81,14 @@ What those commands do:
    and `openocd` as optional and a real-silicon build needs neither, but if
    you want them, run the manual command below (and then you do need `file`).
 
+   **See the changes first.** `tan bootstrap --dry-run` downloads and writes
+   nothing. It shows the toolchain's version, folder and download size, or that
+   it is already installed, and lists every place outside the workspace that the
+   real run changes: the toolchain folder, the CMake package registry, the
+   default SDK files in `~/.alp` when the checkout is moved, and pip's download
+   cache. With `--format json` these are `data.toolchain` and
+   `data.outsideWorkspace` (tan-cli#1716).
+
    **LLVM/Clang (opt-in).** `tan bootstrap --toolchain llvm` also installs
    the Zephyr SDK LLVM toolchain alp-sdk pins (`llvm-toolchain` in
    `metadata/toolchains.json`) into the same store as `llvm/`, where the
@@ -109,8 +117,8 @@ What those commands do:
    west sdk install --version 1.0.1 -t arm-zephyr-eabi
    ```
 
-   the exact command `tan doctor`'s `zephyrSdk` check also names, so it
-   stays correct if that pin ever moves. On a minimal Linux host this also
+   This command does not check the download against the alp-sdk pin;
+   `tan bootstrap` does. On a minimal Linux host the manual command also
    needs `file` on PATH (Debian/Ubuntu: `sudo apt-get install -y file`);
    without it the SDK's own host-tools step fails with "Host tools installation failed" and names nothing. alp-sdk's `metadata/bootstrap.json`
    (`manualInstallHints.posix.note[2]`) calls a missing `file` "WARN-only, not
@@ -147,17 +155,16 @@ What those commands do:
 4. `validate` checks `board.yaml` and related metadata.
 5. `build` plans, materialises, and builds every core slice.
 6. `size` reports firmware use against the SoM memory budget.
-7. `run --flash` builds and then runs or programs the selected target. On a
-   hardware target (a native_sim/host target always just runs), `--flash`
-   alone only *previews* the write: every slice comes back `planned`, nothing
-   reaches the device, and the run exits non-zero naming the remedy. Add
-   `--confirm` (as above) to actually arm the write, or set
-   `ALP_FLASH_FORCE=1` in the environment, or `flash_args.confirm: true` in
-   the manifest -- the same three-way gate `tan flash --confirm` already has.
-   This is deliberate, not a bug: a fresh checkout must not silently
-   reprogram an attached module. On an Alif Flow D slice (`alif_mram_jlink`,
-   the AEN MRAM path) the write also needs `--atoc-unqueryable`, a separate
-   acknowledgement that it replaces the board's entire ATOC. A Flow A slice
+7. `run --flash` builds and then runs or programs the selected target. A
+   native_sim/host target always just runs. **On an Alif Flow D slice
+   (`alif_mram_jlink`, the AEN MRAM path) `--flash` writes the board.** To see
+   first what it would write, run `tan flash --dry-run`. The methods
+   `yocto_wic`, `xspi_flashwriter` and `linux_mtd` also need `--confirm`:
+   without it such a slice comes back `planned`, is not written, and the run
+   exits non-zero and says what to do. On a Flow D slice tan asks before a
+   write that can stop another program on the board from starting.
+   `--atoc-unqueryable` says yes in advance: a run without a terminal needs it
+   then, and every chip other than the Ensemble E8 always does. A Flow A slice
    (`zephyr_west_flash` on the `alif_flash` runner, over the SE-UART) is
    checked by the runner itself, which refuses to delist a resident entry;
    `--replace-atoc` overrides that check, and is never the same flag -- see

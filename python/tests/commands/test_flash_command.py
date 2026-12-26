@@ -33,6 +33,9 @@ from tan.core import flash_plan
 #: `tests/conftest.py`'s own note, and `_driver_env` below, which is this
 #: module's one consumer (tan-cli#541).
 from tests.conftest import REAL_ENVIRON
+from tests.commands import jlink_double
+from tests.commands.fake_board import Board, parse
+from tests.commands.flow_d_transcripts import DONE, HALTED, is_board_read, is_halt_check
 from tan.core.bootstrap import venv_layout
 from tan.core.flash_plan import (
     FlashInputs,
@@ -91,8 +94,6 @@ def run_flash(work: Path, *argv, env=None, manifest=OK_SLICE, write_manifest=Tru
         "USERPROFILE": str(work),
         "PYTHONPATH": os.pathsep.join(
             [
-                # tan-cli#1312: hides the host's real J-Links from the child.
-                str(Path(__file__).parent / "_no_usb"),
                 str(PACKAGE_ROOT),
                 *([inherited] if inherited else []),
             ]
@@ -125,7 +126,8 @@ def envelope(stdout: str):
 
 
 def codes(payload):
-    return [issue["code"] for issue in payload["issues"]]
+    # On macOS and Windows tan cannot list the probes, and says so in each run.
+    return [i["code"] for i in payload["issues"] if i["code"] != "flash.probe-unverified"]
 
 
 # ── hostile inputs: every one must be an envelope, never a traceback ────────
@@ -219,7 +221,7 @@ def test_a_build_skipped_slice_does_not_fail_flash(tmp_path):
 hw_info: {sku: S}
 slices:
 - {core_id: c1, os: zephyr, output_artefact: a.elf, status: ok,
-   flash_method: zephyr_west_flash, flash_args: {}}
+   flash_method: zephyr_west_flash, flash_args: {runner: openocd}}
 - {core_id: c2, os: yocto, output_artefact: b.wic, status: skipped,
    flash_method: yocto_wic_to_sd_or_emmc, flash_args: {}}
 helper_mcus: []
@@ -257,7 +259,7 @@ def test_an_off_core_does_not_fail_flash(tmp_path):
 hw_info: {sku: S}
 slices:
 - {core_id: c1, os: zephyr, output_artefact: a.elf, status: ok,
-   flash_method: zephyr_west_flash, flash_args: {}}
+   flash_method: zephyr_west_flash, flash_args: {runner: openocd}}
 - {core_id: c2, os: 'off', status: pending}
 helper_mcus: []
 boot_order: []
@@ -312,7 +314,7 @@ def test_a_genuinely_failed_slice_still_fails_flash(tmp_path):
 hw_info: {sku: S}
 slices:
 - {core_id: c1, os: zephyr, output_artefact: a.elf, status: ok,
-   flash_method: zephyr_west_flash, flash_args: {}}
+   flash_method: zephyr_west_flash, flash_args: {runner: openocd}}
 - {core_id: c2, os: yocto, output_artefact: b.wic, status: failed,
    flash_method: yocto_wic_to_sd_or_emmc, flash_args: {}}
 helper_mcus: []
@@ -651,7 +653,7 @@ def test_a_ram_only_project_refuses_the_whole_plain_flash_run(tmp_path):
     assert exit_code == 2, payload
     assert payload["ok"] is False, payload
     assert codes(payload) == ["flash.ram-run-only-project"], payload
-    assert "tan flash --ram --core m55_he" in payload["issues"][0]["message"]
+    assert "`tan flash --ram`" in payload["issues"][0]["message"]
     assert payload["data"].get("entries", []) == [], payload
 
 
@@ -951,7 +953,7 @@ boot_order: []
     # And prove no burn was even attempted: the entry died at the TOOL GATE,
     # before any Commander script was written or spawned.
     message = data["entries"][0]["message"]
-    assert "on PATH; none found" in message, message
+    assert "no J-Link binary found in a trusted location" in message, message
 
 
 def test_text_mode_writes_nothing_to_stdout(tmp_path):
@@ -1279,9 +1281,8 @@ def test_execute_message_surfaces_a_tan_authored_diagnosis_in_text_mode():
     """`_execute_message` used to gate on `outcome.captured`, true ONLY in
     JSON mode -- so in text mode (the default human invocation of the one
     command that writes hardware) a TAN-AUTHORED diagnosis (`_spawn`'s
-    timeout/spawn-fail messages, `_spawn_pipeline`'s `_timed_out_stderr`,
-    `_spawn_jlink`'s could-not-write message -- all four populate `outcome.
-    stderr` regardless of mode) was composed and then discarded, reported as
+    timeout/spawn-fail messages, `_spawn_pipeline`'s `_timed_out_stderr`
+    -- all populate `outcome.stderr` regardless of mode) was composed and then discarded, reported as
     a bare `flash command failed`. Fails against the pre-fix source
     (measured: the message is the bare fallback, `outcome.stderr` unused)."""
     from tan.commands.flash_cmd import _Outcome, _execute_message
@@ -1679,9 +1680,11 @@ def _flow_d_run(
     probe_kwargs: dict | None = None,
     output_artefact: str = "a.bin",
     real_preflight: bool = False,
+    silicon: str = "alif:ensemble:e8",
 ):
     """A confirmed, real Flow D write with every spawn stubbed. `real_preflight` keeps the
-    DPIDR preflight itself unstubbed.
+    DPIDR preflight itself unstubbed. On a `silicon` that was not measured, the write needs the
+    acknowledgement before anything starts (tan-cli#1712).
 
     `flash_args` is spliced verbatim so a test can add or withhold
     `expect_dpidr`/`jlink_device`. `require` sets `ALP_FLASH_REQUIRE_DPIDR`
@@ -1689,12 +1692,9 @@ def _flow_d_run(
     collects `_spawn` calls, so a test can prove a refusal landed before
     anything ran. `atoc_unqueryable` passes the CLI flag of the same name.
 
-    The default `flash_args` carries `atoc_unqueryable: true` since
-    tan-cli#1252: a confirmed Flow D write REPLACES the whole ATOC and now
-    refuses without that acknowledgement, and every case in this block is
-    about something else (the DPIDR advisory, the strict switch, the reset
-    report). A test that is about the acknowledgement itself withholds the key
-    by passing its own `flash_args`."""
+    The default `flash_args` carries `atoc_unqueryable: true` (tan-cli#1252): every case
+    in this block is about something else. A test that is about the acknowledgement itself
+    withholds the key by passing its own `flash_args`."""
     (tmp_path / "build").mkdir(exist_ok=True)
     (tmp_path / "build" / "a.bin").write_bytes(b"\x00")
     (tmp_path / "build" / "atoc.bin").write_bytes(b"\x00")
@@ -1702,7 +1702,7 @@ def _flow_d_run(
     (tmp_path / "sdk" / "scripts" / "alp_project.py").write_text("", encoding="utf-8")
 
     manifest = """schema_version: 1
-hw_info: {sku: S}
+hw_info: {sku: S, silicon: "alif:ensemble:e8"}
 slices:
 - {core_id: m55_hp, os: zephyr, output_artefact: OUTPUT_ARTEFACT, status: ok,
    flash_method: alif_mram_jlink,
@@ -1711,13 +1711,13 @@ helper_mcus: []
 boot_order: []
 """.replace("FLASH_ARGS", flash_args).replace("OUTPUT_ARTEFACT", output_artefact)
     (tmp_path / "build" / "system-manifest.yaml").write_text(
-        manifest, encoding="utf-8", newline=""
+        manifest.replace("alif:ensemble:e8", silicon), encoding="utf-8", newline=""
     )
 
     fake_tools = tmp_path / "faketools"
     fake_tools.mkdir(exist_ok=True)
     tool_path = fake_tools / ("JLinkExe.exe" if os.name == "nt" else "JLinkExe")
-    tool_path.write_text("", encoding="utf-8")
+    tool_path.write_text("\x7fELF", encoding="utf-8")  # a program, not a wrapper script
     if os.name != "nt":
         os.chmod(tool_path, 0o755)
     monkeypatch.setenv("PATH", str(fake_tools))
@@ -1732,11 +1732,14 @@ boot_order: []
 
     calls = spawned if spawned is not None else []
 
-    def _fake_spawn(*args, **kwargs):
-        calls.append((args, kwargs))
-        return flash_cmd._Outcome(success=True, stdout="", stderr="")
+    board = Board()
 
-    monkeypatch.setattr(flash_cmd, "_spawn", _fake_spawn)
+    def _fake_jlink(*args, **kwargs):
+        calls.append((args, kwargs))
+        return board.answer(
+            args[1], flash_cmd._Outcome(success=True, stdout=HALTED + DONE, stderr=""))
+
+    jlink_double.put_if_none(monkeypatch, _fake_jlink)
     return flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(tmp_path / "sdk"),
         board_yaml=None, core=None, helper=None, dry_run=dry_run,
@@ -1781,7 +1784,7 @@ def test_flow_d_advisory_names_flow_d_not_swd_probe(tmp_path, monkeypatch):
     Fails against a fix that widens the gate but leaves the message literal:
     the message would read `m55_hp: swd_probe wrote ...` for an
     `alif_mram_jlink` entry."""
-    _exit_code, _data, issues, _lines, _sdk = _flow_d_run(tmp_path, monkeypatch)
+    _exit_code, _data, issues, _lines, _sdk = _flow_d_run(tmp_path, monkeypatch, silicon=_UNMEASURED)
 
     message = [i for i in issues if i.code == "flash.dpidr-preflight-unarmed"][0].message
     assert "alif_mram_jlink wrote" in message, message
@@ -1796,15 +1799,12 @@ def test_flow_d_advisory_names_flow_d_not_swd_probe(tmp_path, monkeypatch):
 def test_flow_d_write_with_expect_dpidr_armed_does_not_warn(tmp_path, monkeypatch):
     """The complement, so the advisory is a statement about THIS write rather
     than about the backend: an armed Flow D entry (both paired keys present)
-    flashes clean, with no `flash.dpidr-preflight-unarmed`.
-
-    The ID here is a placeholder. What is under test is whether the guard is
-    armed, never what it compares against."""
+    flashes clean, with no `flash.dpidr-preflight-unarmed`."""
     armed = (
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
         'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, '
         "atoc_unqueryable: true, "
-        'expect_dpidr: "0x00000000", jlink_device: Cortex-M55}'
+        'expect_dpidr: "0x4C013477", jlink_device: Cortex-M55}'
     )
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
         tmp_path, monkeypatch, flash_args=armed
@@ -1818,14 +1818,14 @@ def test_flow_d_write_with_expect_dpidr_armed_does_not_warn(tmp_path, monkeypatc
 def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatch):
     """tan-cli#1661: `exec InhibitConnectRetries` belongs to `--ram` and `tan probe`; the
     preflight builder is shared, so this holds the scripts a Flow D run really spawns."""
-    scripts = []
+    scripts, board = [], Board()
 
     def spawn_jlink(_argv, script, *_a, **_k):
         scripts.append(script)
-        return flash_cmd._Outcome(
-            success=True, stdout="Found SW-DP with ID 0x4C013477\nO.K.\n", returncode=0)
+        return board.answer(script, flash_cmd._Outcome(
+            success=True, stdout=f"Found SW-DP with ID 0x4C013477\n{HALTED}O.K.\n{DONE}", returncode=0))
 
-    monkeypatch.setattr(flash_cmd, "_spawn_jlink", spawn_jlink)
+    jlink_double.put(monkeypatch, spawn_jlink)
     armed = (
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
         'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, '
@@ -1837,8 +1837,9 @@ def test_a_flow_d_run_never_sends_the_connect_retry_inhibit(tmp_path, monkeypatc
     )
     assert exit_code == 0, data
     assert scripts[0].splitlines() == [
-        "si SWD", "speed 4000", "device Cortex-M55", "connect", "exit"]
-    assert any("loadbin" in s for s in scripts[1:])
+        "si SWD", "speed 4000", "SWDSelect", "SWDReadDP 0", "exit"]
+    assert len(scripts) == 5 and is_halt_check(scripts[1]) and "loadbin" in scripts[2]
+    assert "mem32 0xE000101C" in scripts[3] and is_board_read(scripts[4])
     assert not any("InhibitConnectRetries" in s for s in scripts)
 
 
@@ -1866,7 +1867,7 @@ def test_require_dpidr_now_refuses_an_unarmed_flow_d_write(tmp_path, monkeypatch
     same manifest and env returned exit 0 / `status: ok`, because the gate
     read `method == SWD_PROBE_METHOD`)."""
     exit_code, data, issues, lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, require="1"
+        tmp_path, monkeypatch, require="1", silicon=_UNMEASURED
     )
 
     assert exit_code == 1
@@ -1924,6 +1925,7 @@ def test_require_dpidr_refuses_flow_d_before_the_setools_sign(tmp_path, monkeypa
         ),
         require="1",
         spawned=spawned,
+        silicon=_UNMEASURED,
     )
 
     assert exit_code == 1
@@ -1938,7 +1940,7 @@ def test_require_dpidr_lets_an_armed_flow_d_write_through(tmp_path, monkeypatch)
         '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
         'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true, '
         "atoc_unqueryable: true, "
-        'expect_dpidr: "0x00000000", jlink_device: Cortex-M55}'
+        'expect_dpidr: "0x4C013477", jlink_device: Cortex-M55}'
     )
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
         tmp_path, monkeypatch, flash_args=armed, require="1"
@@ -1987,6 +1989,7 @@ _UNACKNOWLEDGED_FLOW_D_ARGS = (
     '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
     'atoc: atoc.bin, atoc_address: "0x8057F5B0", confirm: true}'
 )
+_UNMEASURED = "alif:ensemble:e7"  # here the write still needs it before anything starts
 
 #: The same entry, acknowledged by the MANIFEST rather than by the flag.
 _MANIFEST_ACKNOWLEDGED_FLOW_D_ARGS = (
@@ -1997,14 +2000,13 @@ _MANIFEST_ACKNOWLEDGED_FLOW_D_ARGS = (
 
 
 def _is_the_atoc_refusal(message: str) -> bool:
-    """The pinned tan-cli#1252 refusal text, followed by tan-cli#1322's
-    specifics: the entries the new ATOC names (DEVICE first) and that the
-    resident table is unknown to Flow D."""
+    """The pinned tan-cli#1252 refusal text, followed by the specifics. The supplied package of
+    these tests is one zero byte, so tan names no program of it (tan-cli#1712)."""
     detail = message[len(_ATOC_REPLACEMENT_REFUSAL):]
     return (
         message.startswith(_ATOC_REPLACEMENT_REFUSAL)
-        and " This ATOC names: DEVICE, " in detail
-        and "The resident table is UNKNOWN" in detail
+        and "tan could not read which programs the supplied ATOC names" in detail
+        and "This ATOC names" not in detail
     )
 
 
@@ -2023,8 +2025,8 @@ def test_a_confirmed_flow_d_write_refuses_until_the_atoc_replacement_is_acknowle
     documented flag answers it."""
     spawned: list = []
     exit_code, data, issues, lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, spawned=spawned
-    )
+        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, spawned=spawned,
+        silicon=_UNMEASURED)
 
     assert exit_code == 1
     entry = data["entries"][0]
@@ -2115,7 +2117,7 @@ def test_alp_flash_force_arms_the_write_but_does_not_acknowledge_the_replacement
         'atoc: atoc.bin, atoc_address: "0x8057F5B0"}'
     )
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=forced_not_acknowledged
+        tmp_path, monkeypatch, flash_args=forced_not_acknowledged, silicon=_UNMEASURED
     )
 
     assert exit_code == 1
@@ -2161,7 +2163,7 @@ def test_the_atoc_refusal_fires_before_the_setools_sign(tmp_path, monkeypatch):
             '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
             "confirm: true}"
         ),
-        spawned=spawned,
+        spawned=spawned, silicon=_UNMEASURED,
     )
 
     assert exit_code == 1
@@ -2181,7 +2183,7 @@ def test_an_unconfirmed_flow_d_run_still_previews_and_names_the_replacement(
         'atoc: atoc.bin, atoc_address: "0x8057F5B0"}'
     )
     _exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=unconfirmed
+        tmp_path, monkeypatch, flash_args=unconfirmed, silicon=_UNMEASURED
     )
 
     entry = data["entries"][0]
@@ -2220,7 +2222,8 @@ def test_the_wrong_board_refusal_still_wins_when_neither_gate_is_answered(
     right table to the wrong board is the worse of the two failures, and
     delisting is moot if the probe is on someone else's silicon."""
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, require="1"
+        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, require="1",
+        silicon=_UNMEASURED,
     )
 
     assert exit_code == 1
@@ -2915,8 +2918,12 @@ def test_flow_d_script_writes_both_blobs_verifies_and_pin_resets():
         "speed 4000",
         "device PART_PROFILE",
         "connect",
-        "loadbin /build/zephyr/zephyr.bin 0x80010000",
-        "loadbin /blobs/AppTocPackage.bin 0x8057F5B0",
+        # tan-cli#1712: halt first, then no `loadbin` may reset the target.
+        "exec SetSkipProgOnCRCMatch = 0",
+        "h",
+        "mem32 0xE000EDF0, 0x1",
+        "loadbin /build/zephyr/zephyr.bin 0x80010000, noreset",
+        "loadbin /blobs/AppTocPackage.bin 0x8057F5B0, noreset",
         "verifybin /build/zephyr/zephyr.bin 0x80010000",
         "verifybin /blobs/AppTocPackage.bin 0x8057F5B0",
         # PIN reset, not a core reset: the Secure Enclave boot ROM must re-read
@@ -2932,7 +2939,7 @@ def test_flow_d_script_writes_both_blobs_verifies_and_pin_resets():
     # loader -- the three values a bench log needs to reproduce the burn.
     assert plan.ok_message == (
         "alif_mram_jlink[m55_he]: app -> 0x80010000, signed ATOC -> 0x8057F5B0 "
-        "via J-Link (PART_PROFILE); cache-verified and PIN-reset"
+        "via J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; PIN-reset"
     )
 
 
@@ -2952,7 +2959,7 @@ def test_flow_d_script_quotes_a_path_containing_a_space(tmp_path):
         flow_d_inputs(atoc=str(atoc), confirm=True), lambda t: t == "JLinkExe"
     )
     script = plan.jlink_script or ""
-    assert f'loadbin "{atoc}" 0x8057F5B0' in script, script
+    assert f'loadbin "{atoc}" 0x8057F5B0, noreset\n' in script, script
     assert f'verifybin "{atoc}" 0x8057F5B0' in script, script
     # The unquoted no-space artefact line is untouched.
     assert "loadbin /build/zephyr/zephyr.bin 0x80010000" in script, script
@@ -3007,7 +3014,10 @@ def test_flow_d_default_shape_omits_the_app_blob_when_slot0_load_address_is_abse
         "speed 4000",
         "device PART_PROFILE",
         "connect",
-        "loadbin /blobs/AppTocPackage.bin 0x8057F5B0",
+        "exec SetSkipProgOnCRCMatch = 0",
+        "h",
+        "mem32 0xE000EDF0, 0x1",
+        "loadbin /blobs/AppTocPackage.bin 0x8057F5B0, noreset",
         "verifybin /blobs/AppTocPackage.bin 0x8057F5B0",
         "RSetType 2",
         "r",
@@ -3017,7 +3027,7 @@ def test_flow_d_default_shape_omits_the_app_blob_when_slot0_load_address_is_abse
     assert not any("zephyr.bin" in line for line in lines)
     assert plan.ok_message == (
         "alif_mram_jlink[m55_he]: signed ATOC (app embedded) -> 0x8057F5B0 "
-        "via J-Link (PART_PROFILE); cache-verified and PIN-reset"
+        "via J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; PIN-reset"
     )
 
 
@@ -3026,7 +3036,7 @@ def test_flow_d_mramxip_shape_still_writes_both_blobs_when_slot0_load_address_is
     before this fix, just now reachable only when `slot0_load_address` opts in."""
     plan = plan_alif_mram_jlink(flow_d_inputs(confirm=True), lambda t: t == "JLinkExe")
     lines = plan.jlink_script.splitlines()
-    assert "loadbin /build/zephyr/zephyr.bin 0x80010000" in lines
+    assert "loadbin /build/zephyr/zephyr.bin 0x80010000, noreset" in lines
     assert "verifybin /build/zephyr/zephyr.bin 0x80010000" in lines
 
 
@@ -3246,10 +3256,9 @@ def test_flow_d_preflight_is_absent_unless_the_manifest_supplies_both_values():
         "SelectEmuBySN 7",
         "si SWD",
         "speed 4000",
-        # the ATTACH profile, not the part-number one: the part profile cannot
-        # connect to a live/running core.
-        "device Generic-Attach",
-        "connect",
+        # no `connect`, so no fallback of J-Link can reset the board (tan-cli#1693)
+        "SWDSelect",
+        "SWDReadDP 0",
         "exit",
     ]
 
@@ -3347,7 +3356,7 @@ def _preflight(inputs, **kwargs):
 def _stub_flow_d_probe(monkeypatch, tmp_path, stdout: str, stderr: str = "", success: bool = True):
     """Make `_flow_d_preflight` reach a fake connect banner without touching a
     real probe: a resolvable but INERT `JLinkExe` as the only thing on PATH,
-    and `_spawn_jlink` replaced so the file is never executed. Every test
+    and its start replaced so the file is never executed. Every test
     below is about the message the banner produces, nothing else.
 
     **The stub is a real file on PATH, not a monkeypatched `_tool_available`
@@ -3384,35 +3393,29 @@ def _stub_flow_d_probe(monkeypatch, tmp_path, stdout: str, stderr: str = "", suc
     if os.name != "nt":
         os.chmod(jlink_path, 0o755)
     monkeypatch.setenv("PATH", str(tools))
-    monkeypatch.setattr(
-        flash_cmd,
-        "_spawn_jlink",
+    jlink_double.put(
+        monkeypatch,
         lambda *_a, **_k: flash_cmd._Outcome(success=success, stdout=stdout, stderr=stderr),
     )
 
 
-def test_flow_d_preflight_a_different_reported_dp_id_keeps_the_wiring_message(
-    monkeypatch, tmp_path
-):
-    """tan-cli#312, case (a): the probe DID connect and reported a real, just
-    different, SW-DP ID -- a genuine wrong-board / wiring / probe-selection
-    problem, so the original remediation stands unchanged."""
-    _stub_flow_d_probe(
-        monkeypatch,
-        tmp_path,
-        stdout="Connecting to target via SWD\nFound SW-DP with ID 0x2BA01477\n",
-    )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "Check the wiring and which board is physically attached" in message
-    assert "re-enumerat" not in message
+# `flash_write_guard.check_id` puts "Nothing was written for this entry: " in front.
+_NO_BOARD = (
+    "the board did not answer, so tan could not read the ID of the chip. Check that the board has "
+    "power and that the debug cable is connected.")
+_NO_PROBE = (
+    "J-Link could not connect to the probe, so tan could not read the ID of the chip. Wait a few "
+    "seconds and run the same command again; if that does not help, check the USB cable of the "
+    "probe and choose the probe with --probe-serial, or on Linux with --probe-usb-path.")
+_NO_CHIP_ID = (
+    "J-Link reported no chip ID. Check that the board has power and that the debug cable is "
+    "connected.")
 
 
 def test_flow_d_preflight_wrong_dp_id_names_the_actual_id_too(monkeypatch, tmp_path):
     """tan-cli#512, secondary. The mismatch refusal used to name only the
     EXPECTED SW-DP IDR, never the actual one the preflight just read --
-    although it took this exact `_dp_id_reported(banner)` branch and
-    therefore had the value in hand. On a bench where two probes share a
+    although it had the value in hand. On a bench where two probes share a
     cloned USB serial (measured: `603000869` answers both a real E1M-AEN801
     at `0x4C013477` and the GD32 bridge), the actual ID is the single most
     useful datum for telling which board actually answered.
@@ -3425,37 +3428,19 @@ def test_flow_d_preflight_wrong_dp_id_names_the_actual_id_too(monkeypatch, tmp_p
         tmp_path,
         stdout="Connecting to target via SWD\nFound SW-DP with ID 0x2BA01477\n",
     )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "0x4C013477" in message, message  # the expected id (unchanged)
-    assert "0x2BA01477" in message, message  # tan-cli#512: the actual id, new
+    # tan-cli#369: it must not name `jlink_serial` as the remedy (a serial can be cloned);
+    # `docs/setools.md` explains why (tan-cli#1712).
+    assert _preflight(_flow_d_preflight_inputs()) == (
+        "the connected chip reports the ID 0x2BA01477, but this build is for 0x4C013477. Check that "
+        "the project is for this board; if several boards are connected, choose the probe with "
+        "--probe-serial, or on Linux with --probe-usb-path.")
 
 
-def test_flow_d_preflight_wrong_dp_id_names_the_sw_dp_id_not_jlink_serial(monkeypatch, tmp_path):
-    """tan-cli#369: the wrong-DP-ID remediation used to read as "pin
-    jlink_serial to fix this" -- wrong on the bench this preflight actually
-    caught a mismatch on, where a cloned/shared USB serial made jlink_serial
-    ambiguous between two physical probes. The remediation must name the
-    SW-DP ID as the real discriminator and say plainly that a shared/cloned
-    serial cannot be disambiguated by jlink_serial alone."""
-    _stub_flow_d_probe(
-        monkeypatch,
-        tmp_path,
-        stdout="Connecting to target via SWD\nFound SW-DP with ID 0x2BA01477\n",
-    )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "SW-DP ID is the real" in message
-    assert "cannot disambiguate" in message
-    assert "CLONED serial" in message
-    assert "jlink_serial" in message
-
-
-def test_flow_d_preflight_no_dp_id_at_all_gets_the_re_enumeration_message(monkeypatch, tmp_path):
+def test_flow_d_preflight_a_probe_that_refuses_gets_wait_and_retry(monkeypatch, tmp_path):
     """tan-cli#312, case (b): measured verbatim on the rc3 bench run -- the
     probe refused the connect outright, mid re-enumeration after a prior
-    `JLinkExe` close, and reported no SW-DP ID whatsoever. This must NOT get
-    the wiring/jlink_serial sentence: nothing was wrong with either."""
+    `JLinkExe` close, and reported no SW-DP ID whatsoever. Waiting comes first,
+    and the board is not blamed."""
     _stub_flow_d_probe(
         monkeypatch,
         tmp_path,
@@ -3463,54 +3448,25 @@ def test_flow_d_preflight_no_dp_id_at_all_gets_the_re_enumeration_message(monkey
         stderr="J-Link uptime (since boot): 0d 00h 00m 01s\n",
         success=False,
     )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "re-enumerat" in message
-    assert "Check the probe selection" not in message
-    assert "0x4C013477" in message
+    assert _preflight(_flow_d_preflight_inputs()) == _NO_PROBE
 
 
-def test_flow_d_preflight_an_unrecognised_banner_falls_back_to_the_wiring_message(
-    monkeypatch, tmp_path
-):
-    """Conservative by design (tan-cli#312): a banner with neither a
-    recognisable DP-ID token NOR SEGGER's own connect-refused wording is not
-    confidently "just re-enumerating" -- the detector must not guess the
-    wiring is fine, so this keeps the original sentence.
-
-    **tan-cli#373**: no DP ID was reported here, so this must get the
-    ORIGINAL probe-selection/`jlink_serial` sentence -- not #369's
-    cloned-serial text, which only applies when a board DID answer with a
-    different ID (the wrong-DP-ID test below covers that one).
-
-    **tan-cli#795 review, minor**: this banner matches neither `_DP_ID_RE`
-    nor either `_CONNECT_FAILED_*_RE` -- distinct from the target-level-
-    refusal test below, which DOES match `_CONNECT_FAILED_TARGET_RE` -- so it
-    must carry the "could not recognise the connect banner" clause naming
-    that this is an unparsed banner, not a confirmed wiring diagnosis. The
-    remediation stays byte-for-byte the same either way."""
-    _stub_flow_d_probe(monkeypatch, tmp_path, stdout="some unrecognised probe banner\n")
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "could not recognise the connect banner" in message
-    assert "Check the probe selection (flash_args.jlink_serial) and the wiring" in message
-    assert "re-enumerat" not in message
-    assert "CLONED serial" not in message
+@pytest.mark.parametrize("banner", ["some unrecognised probe banner\n", "", " \n"])
+def test_flow_d_preflight_a_banner_without_an_id_is_no_wrong_board(monkeypatch, tmp_path, banner):
+    """tan-cli#312, #373, #795: neither an ID nor a refusal that tan knows. It says only that
+    no ID came back, and names neither a wrong board nor the board or the probe as the cause."""
+    _stub_flow_d_probe(monkeypatch, tmp_path, stdout=banner)
+    assert _preflight(_flow_d_preflight_inputs()) == _NO_CHIP_ID
 
 
-def test_flow_d_preflight_a_target_level_cannot_connect_keeps_the_wiring_message(
+def test_flow_d_preflight_a_target_that_does_not_answer_gets_power_and_cable(
     monkeypatch, tmp_path
 ):
     """tan-cli#312 review finding: an unplugged SWD ribbon / no board present
     produces "Cannot connect to target." -- a genuine wiring problem, not a
-    re-enumerating probe. This must NOT get the "not a wiring... problem"
-    re-enumeration message: on a bench that would turn a real unplugged cable
-    into an infinite wait-and-retry loop instead of the correct remediation.
-
-    **tan-cli#373**: no DP ID was reported here either, so the ORIGINAL
-    probe-selection sentence is correct, not the cloned-serial text -- #369's
-    rewrite gave this banner the cloned-serial message too, which never
-    applies (no ID was even read to compare)."""
+    re-enumerating probe. This must NOT advise to wait and retry: on a bench
+    that would turn a real unplugged cable into an infinite loop. No ID was
+    read, so it is no wrong board either (tan-cli#373)."""
     _stub_flow_d_probe(
         monkeypatch,
         tmp_path,
@@ -3522,43 +3478,35 @@ def test_flow_d_preflight_a_target_level_cannot_connect_keeps_the_wiring_message
         ),
         success=False,
     )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "Check the probe selection (flash_args.jlink_serial) and the wiring" in message
-    assert "re-enumerat" not in message
-    assert "CLONED serial" not in message
-    # tan-cli#795 review, minor: a genuine `_CONNECT_FAILED_TARGET_RE` match
-    # is NOT the "could not recognise the connect banner" case -- this IS a
-    # confirmed target-level refusal, so it must not carry that clause.
-    assert "could not recognise the connect banner" not in message
+    assert _preflight(_flow_d_preflight_inputs()) == _NO_BOARD
 
 
-def test_flow_d_preflight_a_wrong_jlink_serial_keeps_the_wiring_message(monkeypatch, tmp_path):
+def test_flow_d_preflight_a_wrong_jlink_serial_gets_the_probe_selection(monkeypatch, tmp_path):
     """tan-cli#312 review finding: a probe that IS reachable via USB but
     refuses the requested `flash_args.jlink_serial` prints "Cannot connect to
-    J-Link." -- a real probe-selection problem, so this keeps the original
-    wiring/`jlink_serial` remediation rather than the re-enumeration message.
-
-    **tan-cli#373**: this is the regression #367's own review pattern warned
-    about -- this test's docstring already promised the ORIGINAL wiring/
-    `jlink_serial` sentence, but its body asserted a phrase that actually
-    belongs to #369's cloned-serial rewrite (both messages happen to share
-    the words "Check the wiring...physically attached"). No DP ID was
-    reported here, so the ORIGINAL sentence -- naming `jlink_serial`
-    explicitly as the fix on a multi-probe host -- is correct; the
-    cloned-serial text does not apply."""
+    J-Link." -- a real probe-selection problem, so the message must name how to
+    choose the probe, not only advise to wait."""
     _stub_flow_d_probe(
         monkeypatch,
         tmp_path,
         stdout="Connecting to J-Link via USB...FAILED: Cannot connect to J-Link.\n",
         success=False,
     )
-    message = _preflight(_flow_d_preflight_inputs())
-    assert message is not None
-    assert "Check the probe selection (flash_args.jlink_serial) and the wiring" in message
-    assert "tan-cli#353" in message
-    assert "re-enumerat" not in message
-    assert "CLONED serial" not in message
+    assert _preflight(_flow_d_preflight_inputs()) == _NO_PROBE
+
+
+@pytest.mark.parametrize("text, expected", [
+    # Recorded: `Connecting to J-Link ...FAILED` with nothing after it.
+    ("V10.16/wrong-serial", _NO_PROBE), ("V9.74/wrong-serial", _NO_PROBE),
+    ("V10.16/probe-busy", _NO_PROBE), ("V10.16/no-power", _NO_BOARD),
+    ("J-Link>connect\nNo emulators connected\n", _NO_PROBE),
+])
+def test_flow_d_preflight_finds_the_cause_in_recorded_output(monkeypatch, tmp_path, text, expected):
+    recorded = Path(__file__).parents[1] / "fixtures" / "jlink_transcripts" / f"{text.strip()}.txt"
+    if "\n" not in text:
+        text = recorded.read_text(encoding="utf-8")
+    _stub_flow_d_probe(monkeypatch, tmp_path, stdout=text)
+    assert _preflight(_flow_d_preflight_inputs()) == expected
 
 
 # `0x0BE12477` is used throughout the tests below purely as an arbitrary,
@@ -3706,7 +3654,7 @@ def test_flow_d_preflight_refuses_a_truncated_expect_dpidr_before_probing(monkey
 def test_flow_d_needs_jlink_on_path_for_a_real_run():
     with pytest.raises(FlashPlanError) as raised:
         plan_alif_mram_jlink(flow_d_inputs(confirm=True), lambda t: False)
-    assert "V9.46+" in str(raised.value)
+    assert "Alp Lab recommends V9.46 or newer" in str(raised.value)
 
 
 def test_flow_d_dry_run_previews_without_probing_path():
@@ -4273,7 +4221,7 @@ boot_order: []
     entry = data["entries"][0]
     assert entry["status"] == "planned"
     assert "signed" in entry["message"] and "0x8057ea50" in entry["message"]
-    assert "flash_args.confirm is false" in entry["message"]
+    assert "the project has no flash_args.expect_dpidr" in entry["message"]
     assert any(i.code == "flash.confirm-required" for i in issues)
     assert any(i.code == "flash.nothing-flashed" for i in issues)
     block = entry["setools"]
@@ -4304,8 +4252,7 @@ def test_flow_d_wrong_board_refuses_before_any_setools_write(tmp_path, monkeypat
     pre-fix ordering (sign runs before the preflight) fails LOUDLY here,
     mirroring `test_flow_d_end_to_end_does_not_sign_via_setools_when_
     unconfirmed`'s own technique for the sibling (unconfirmed) case.
-    `flash_cmd._spawn_jlink` -- the one spawn site the preflight probe and
-    the eventual real write share -- is stubbed to a canned "a different
+    J-Link -- of the preflight probe and of the eventual real write -- is stubbed to a canned "a different
     board answered" banner; nothing here can reach a real J-Link either way.
 
     Verified to fail against the pre-fix code (preflight after the sign):
@@ -4354,9 +4301,8 @@ boot_order: []
     monkeypatch.delenv("ZEPHYR_BASE", raising=False)
     monkeypatch.setattr(flash_cmd, "venv_bin_dir", lambda *_a, **_k: None)
 
-    monkeypatch.setattr(
-        flash_cmd,
-        "_spawn_jlink",
+    jlink_double.put(
+        monkeypatch,
         lambda *_a, **_k: flash_cmd._Outcome(
             success=False,
             stdout="Connecting to target via SWD\nFound SW-DP with ID 0x4C013477\n",
@@ -4364,7 +4310,11 @@ boot_order: []
         ),
     )
 
-    def _fail_if_spawned(*_a, **_k):
+    real_run = setools_module.subprocess.run
+
+    def _fail_if_spawned(argv, *args, **kwargs):
+        if argv[0] == "/bin/ps":  # macOS: the start time of tan itself, for the lock of the probe
+            return real_run(argv, *args, **kwargs)
         raise AssertionError(
             "app-gen-toc was spawned before the DPIDR preflight refused a wrong board"
         )
@@ -4380,7 +4330,7 @@ boot_order: []
     assert exit_code == 1
     entry = data["entries"][0]
     assert entry["status"] == "failed"
-    assert "expected SW-DP IDR 0x0BE12477" in entry["message"], entry["message"]
+    assert "this build is for 0x0BE12477" in entry["message"], entry["message"]
     # tan-cli#512, secondary: the ACTUAL reported ID must reach the message too.
     assert "0x4C013477" in entry["message"], entry["message"]
     assert any(i.code == "flash.entry-failed" for i in issues)
@@ -4518,8 +4468,8 @@ def test_the_dry_run_envelope_shows_the_script_the_writes_and_the_atoc(tmp_path)
     plan = payload["data"]["entries"][0]["plan"]
     script = plan["jlinkScript"]
     assert script[0] == "exec DisableAutoUpdateFW"
-    assert any(line.startswith("loadbin ") and line.endswith(" 0x80010000") for line in script)
-    assert any(line.startswith("loadbin ") and line.endswith(" 0x8057ea50") for line in script)
+    assert any(line.startswith("loadbin ") and line.endswith(" 0x80010000, noreset") for line in script)
+    assert any(line.startswith("loadbin ") and line.endswith(" 0x8057C000, noreset") for line in script)
     assert script[-1] == "exit"
     app, atoc_write = plan["writes"]
     assert (app["name"], app["address"], app["size"]) == ("app", "0x80010000", 68)
@@ -4952,7 +4902,7 @@ boot_order: []
     entry = payload["data"]["entries"][0]
     assert entry["status"] == "ok"
     assert "signed" in entry["message"] and "0x8057ea50" in entry["message"]
-    assert not payload["issues"], payload["issues"]
+    assert not codes(payload), payload["issues"]
     assert entry["setools"]["scratchRemoved"] is True
     assert _scratch_remnants(scratch_parent) == []
     assert _tree_digest(setools_dir) == before
@@ -5637,6 +5587,12 @@ def test_flash_tool_gate_still_fails_when_neither_path_nor_the_venv_has_west(
 # ── Flow D atoc resolution is cwd-independent (tan-cli#289 follow-up) ───────
 
 
+def _stub_jlink(monkeypatch, says):
+    """Every J-Link, also a write session, prints `says(script)`."""
+    jlink_double.put(monkeypatch, lambda _argv, script, *_a, **_k: flash_cmd._Outcome(
+        success=True, returncode=0, stdout=says(script)))
+
+
 def test_flow_d_atoc_is_resolved_against_build_root_not_the_spawn_cwd(tmp_path, monkeypatch):
     """`flash_args.atoc` is the one MRAM-write input `plan_alif_mram_jlink`
     used to read straight off `flash_args` with NO resolution at all -- it
@@ -5703,12 +5659,13 @@ boot_order: []
     monkeypatch.setattr(flash_cmd, "venv_bin_dir", lambda *_a, **_k: None)
 
     scripts: list[str] = []
+    board = Board()
 
-    def _fake_run(argv, **kwargs):
-        scripts.append(Path(argv[-1]).read_text(encoding="utf-8"))
-        return subprocess.CompletedProcess(list(argv), 0, stdout="", stderr="")
+    def _says(script):
+        scripts.append(script)
+        return board.text(script, HALTED + DONE)
 
-    monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
+    _stub_jlink(monkeypatch, _says)
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,
@@ -5718,19 +5675,15 @@ boot_order: []
 
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
-    assert len(scripts) == 1, scripts
-    script = scripts[0]
-    # Not a plain string-equality check against `real_atoc`: `_abs_join`
-    # deliberately preserves `app_path`'s own `.` component (see its own
-    # docstring), so the resolved path is textually `<work>\.\build\atoc.bin`,
-    # not pathlib's normalised `<work>\build\atoc.bin` -- both name the SAME
-    # file, which `samefile` is what actually proves.
-    loadbin_line = next(line for line in script.splitlines() if line.startswith("loadbin "))
-    written_path, written_addr = loadbin_line.split()[1:3]
-    assert written_addr == "0x8057F5B0", script
-    assert Path(written_path).is_absolute(), script
-    assert Path(written_path).samefile(real_atoc), script
-    assert f"verifybin {written_path} 0x8057F5B0" in script, script
+    # The halt check, the write, the boot check, and the compare.
+    assert ["loadbin" in s for s in scripts] == [False, True, False, False], scripts
+    script = scripts[1]
+    # tan-cli#1712: the write is a whole sector with the old data around the ATOC.
+    _name, written_path, address, _size = [c for c in parse(script) if c[0] == "loadbin"][0]
+    assert address == 0x8057C000 and Path(written_path).is_absolute(), script
+    assert script.count(f"{written_path} 0x8057C000") == 2, script  # loadbin and verifybin
+    data = real_atoc.read_bytes()
+    assert board.read(0x8057F5B0, len(data)) == data
     # The un-resolved relative spelling must not survive into the script at all.
     assert "loadbin atoc.bin " not in script, script
 
@@ -5806,23 +5759,22 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
     actually proves); it is the `PIN-reset` HALF of the static `ok_message`
     that overstates -- the identical string used to report both cases alike.
     Fails against the pre-fix source (measured: the entry message ends
-    `cache-verified and PIN-reset` here too, indistinguishable from a run whose
+    `J-Link compared the data with its own copy, not with the chip; PIN-reset` here too, indistinguishable from a run whose
     reset actually landed)."""
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
     transcript = (
-        "RSetType 2\n"
+        f"{HALTED}RSetType 2\n"
         "r\n"
         "VC_CORERESET did not halt CPU\n"
         "WARNING: CPU could not be halted\n"
         "****** Error: Failed to halt CPU\n"
         "g\n"
-        "CPU is not halted\n"
+        "CPU is not halted\n" + DONE
     )
 
-    def _fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(list(argv), 0, stdout=transcript, stderr="")
+    board = Board()
 
-    monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
+    _stub_jlink(monkeypatch, lambda script: board.text(script, transcript))
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,
@@ -5833,9 +5785,9 @@ def test_flow_d_ok_message_qualifies_a_reset_the_transcript_says_failed(tmp_path
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
     message = data["entries"][0]["message"]
-    assert "verified" in message, message
-    assert "cache-verified and PIN-reset" not in message, message
-    assert "did not halt" in message, message
+    assert message.endswith("(sha256 match)") and "PIN-reset" not in message, message
+    assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" not in message, message
+    assert "could not reach the core afterwards" in message, message
 
 
 def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_the_sort(
@@ -5847,11 +5799,9 @@ def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_t
     unchanged. Proves the fix does not turn every Flow D write into the
     qualified sentence regardless of what actually happened."""
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
+    board = Board()
 
-    def _fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(list(argv), 0, stdout="", stderr="")
-
-    monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
+    _stub_jlink(monkeypatch, lambda script: board.text(script, HALTED + DONE))
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,
@@ -5861,12 +5811,12 @@ def test_flow_d_ok_message_keeps_pin_reset_when_the_transcript_says_nothing_of_t
 
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
-    assert "cache-verified and PIN-reset" in data["entries"][0]["message"], data
+    assert "; PIN-reset; read back in a fresh J-Link session" in data["entries"][0]["message"], data
 
 
 @pytest.mark.skipif(
     os.name == "nt",
-    reason="the fake JLinkExe below is a POSIX shell script (#!/bin/sh)",
+    reason="the fake JLinkExe below starts through its #! line",
 )
 def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypatch):
     """tan-cli#522 review, MAJOR 1 -- the SAME defect as `test_flow_d_ok_
@@ -5880,22 +5830,31 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
 
     Stubbing `subprocess.run` (the sibling test's technique) does not reach
     this bug at all: `_spawn`'s live-console branch calls `subprocess.Popen`
-    directly, so this test spawns a REAL fake `JLinkExe` -- a tiny POSIX
-    shell script that prints the same busy-resident transcript -- instead.
+    directly, so this test spawns a REAL fake `JLinkExe` -- a small script
+    that prints the same busy-resident transcript -- instead.
     Fails against the pre-fix source (measured: the entry message ends
-    `cache-verified and PIN-reset` here too, in text mode, same as JSON mode
+    `J-Link compared the data with its own copy, not with the chip; PIN-reset` here too, in text mode, same as JSON mode
     before that fix landed)."""
     work = _flow_d_reset_report_setup(tmp_path, monkeypatch)
     jlink_path = _jlink_stub_path(work / "faketools")
+    busy = (
+        HALTED + "RSetType 2\nr\nVC_CORERESET did not halt CPU\n"
+        "WARNING: CPU could not be halted\n****** Error: Failed to halt CPU\ng\n" + DONE)
+    state = work / "board.json"
     jlink_path.write_text(
-        "#!/bin/sh\n"
-        "echo 'RSetType 2'\n"
-        "echo 'r'\n"
-        "echo 'VC_CORERESET did not halt CPU'\n"
-        "echo 'WARNING: CPU could not be halted'\n"
-        "echo '****** Error: Failed to halt CPU'\n"
-        "echo 'g'\n"
-        "echo 'CPU is not halted' 1>&2\n",
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})\n"
+        "from tests.commands.fake_board import Board\n"
+        f"state = Path({str(state)!r})\n"
+        "board = Board()\n"
+        "for base, data in json.loads(state.read_text() if state.exists() else '{}').items():\n"
+        "    board.sectors[int(base)] = bytearray.fromhex(data)\n"
+        "script = Path(sys.argv[-1]).read_text(encoding='utf-8')\n"
+        f"print(board.text(script, {busy!r} if 'loadbin' in script else {HALTED + DONE!r}))\n"
+        "print('CPU is not halted', file=sys.stderr)\n"
+        "state.write_text(json.dumps({b: d.hex() for b, d in board.sectors.items()}))\n",
         encoding="utf-8",
     )
     os.chmod(jlink_path, 0o755)
@@ -5909,40 +5868,40 @@ def test_flow_d_ok_message_qualifies_a_reset_in_text_mode_too(tmp_path, monkeypa
     assert exit_code == 0, data
     assert data["entries"][0]["status"] == "ok", data
     message = data["entries"][0]["message"]
-    assert "verified" in message, message
-    assert "cache-verified and PIN-reset" not in message, message
-    assert "did not halt" in message, message
+    assert message.endswith("(sha256 match)") and "PIN-reset" not in message, message
+    assert "J-Link compared the data with its own copy, not with the chip; PIN-reset" not in message, message
+    assert "could not reach the core afterwards" in message, message
 
 
 def test_flow_d_reset_qualified_message_is_a_pure_substring_swap():
     """The helper itself, in isolation: the one tail `plan_alif_mram_jlink`
     always appends is swapped for the honest one, and nothing else about the
     message moves."""
-    base = "alif_mram_jlink[m55_he]: signed ATOC (app embedded) -> 0x8057F5B0 via J-Link (PART_PROFILE); cache-verified and PIN-reset"
+    base = "alif_mram_jlink[m55_he]: signed ATOC (app embedded) -> 0x8057F5B0 via J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; PIN-reset"
     outcome = flash_cmd._Outcome(
         success=True, stdout="****** Error: Failed to halt CPU\n", captured=True
     )
     qualified = flash_cmd._flow_d_reset_qualified_message(base, outcome)
     assert qualified == (
         "alif_mram_jlink[m55_he]: signed ATOC (app embedded) -> 0x8057F5B0 via "
-        "J-Link (PART_PROFILE); cache-verified; PIN-reset NOT confirmed (reset "
-        "requested, core was busy and did not halt)"
+        "J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; J-Link sent the pin reset but could not reach "
+        "the core afterwards; this is usual on this module"
     )
 
 
 def test_flow_d_reset_qualified_message_matches_cpu_is_not_halted_too():
     """The second marker: JLinkExe's OWN post-reset `g`/status line, not only
     the mid-transcript error banner -- either one alone is enough."""
-    base = "alif_mram_jlink[m55_he]: app -> 0x80010000, signed ATOC -> 0x8057F5B0 via J-Link (PART_PROFILE); cache-verified and PIN-reset"
+    base = "alif_mram_jlink[m55_he]: app -> 0x80010000, signed ATOC -> 0x8057F5B0 via J-Link (PART_PROFILE); J-Link compared the data with its own copy, not with the chip; PIN-reset"
     outcome = flash_cmd._Outcome(success=True, stdout="", stderr="CPU is not halted\n", captured=True)
     qualified = flash_cmd._flow_d_reset_qualified_message(base, outcome)
     assert "CPU is not halted" not in qualified
-    assert "reset requested, core was busy and did not halt" in qualified
-    assert "and PIN-reset" not in qualified
+    assert "J-Link sent the pin reset but could not reach the core afterwards" in qualified
+    assert "; PIN-reset" not in qualified
 
 
 def test_flow_d_reset_qualified_message_untouched_without_the_reset_tail():
-    """A message that never carried `cache-verified and PIN-reset` in the first
+    """A message that never carried `J-Link compared the data with its own copy, not with the chip; PIN-reset` in the first
     place (any other backend's `ok_message`) passes through unchanged,
     regardless of what the transcript says -- the substring guard, not a
     method check, is what scopes this."""
@@ -6234,10 +6193,10 @@ def test_the_pty_transcript_still_feeds_the_flow_d_qualification(tmp_path):
     from tan.commands.flash_cmd import _Outcome, _flow_d_reset_qualified_message
 
     qualified = _flow_d_reset_qualified_message(
-        "alif_mram_jlink[m55-he]: written; cache-verified and PIN-reset",
+        "alif_mram_jlink[m55-he]: written; J-Link compared the data with its own copy, not with the chip; PIN-reset",
         _Outcome(success=True, stdout=transcript),
     )
-    assert qualified.endswith("core was busy and did not halt)"), qualified
+    assert qualified.endswith("; this is usual on this module"), qualified
 
 
 def test_a_non_terminal_sink_gets_no_pty(tmp_path):
@@ -6423,9 +6382,11 @@ def test_flow_d_still_reads_its_markers_positionlessly(tmp_path):
         success=True, stdout=_LOAD_THEN_RESET_FAILURE_TRANSCRIPT, captured=True
     )
     qualified = _flow_d_reset_qualified_message(
-        "alif_mram_jlink[m55-he]: AE822 MRAM written; cache-verified and PIN-reset", outcome
+        "alif_mram_jlink[m55-he]: AE822 MRAM written; J-Link compared the data with its own copy, not with the chip; PIN-reset", outcome
     )
-    assert qualified.endswith("; cache-verified; PIN-reset NOT confirmed (reset requested, core was busy and did not halt)")
+    assert qualified.endswith(
+        "; J-Link compared the data with its own copy, not with the chip; J-Link sent the pin reset but could not reach the core afterwards; "
+        "this is usual on this module")
 
 
 # ── tan-cli#541 review, MAJOR 2: the pty must not degrade the diagnostic ─────
@@ -7076,6 +7037,8 @@ boot_order: []
 """
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="tan asks J-Link for the probes first there, and this stand-in cannot run")
 def test_the_real_cli_refuses_a_confirmed_flow_d_write_without_the_flag(tmp_path):
     """The shipped command, end to end: a real `python -m tan flash --confirm`
     subprocess, not `_run` called in-process.
@@ -7204,7 +7167,7 @@ def test_no_environment_variable_acknowledges_the_atoc_replacement(
         monkeypatch.setenv(spelling, "1")
 
     exit_code, data, issues, _lines, _sdk = _flow_d_run(
-        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS
+        tmp_path, monkeypatch, flash_args=_UNACKNOWLEDGED_FLOW_D_ARGS, silicon=_UNMEASURED
     )
 
     assert exit_code == 1

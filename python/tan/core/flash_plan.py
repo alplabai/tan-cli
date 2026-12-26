@@ -40,6 +40,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
+from tan.core.dhcsr import PRE_WRITE_LINES
+from tan.core.flow_d_reset import RESET_TAIL
+from tan.core.jlink_probe import canon_serial
 from tan.core.pending import PENDING_PLACEHOLDER as PENDING_SENTINEL, is_pending_placeholder
 
 #: The system-manifest schema major this command consumes. A different value is
@@ -77,6 +80,7 @@ class Slice:
     output_artefact: str | None = None
     flash_method: str | None = None
     flash_args: Any = None
+    app: str | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,7 @@ class Manifest:
     slices: tuple[Slice, ...] = ()
     helper_mcus: tuple[HelperMcu, ...] = ()
     boot_order: tuple[Any, ...] = ()
+    silicon: str | None = None  #: `hw_info.silicon`, e.g. `alif:ensemble:e8`
 
 
 def _opt_str(raw: Any) -> str | None:
@@ -175,6 +180,7 @@ def parse_system_manifest(text: str) -> Manifest:
                 output_artefact=_opt_str(raw.get("output_artefact")),
                 flash_method=_opt_str(raw.get("flash_method")),
                 flash_args=raw.get("flash_args"),
+                app=_opt_str(raw.get("app")),
             )
         )
 
@@ -206,6 +212,7 @@ def parse_system_manifest(text: str) -> Manifest:
         slices=tuple(slices),
         helper_mcus=tuple(helpers),
         boot_order=tuple(_seq(doc.get("boot_order"))),
+        silicon=_opt_str(hw_info.get("silicon")) if isinstance(hw_info, dict) else None,
     )
 
 
@@ -279,15 +286,19 @@ def check_co_slice_args(lead_id: str, lead_args: Any, co_id: str, co_args: Any) 
     """tan-cli#1509: refuse a co-slice whose `_LEAD_ONLY_KEYS` differ from the lead's."""
 
     def _get(fa: Any, key: str) -> Any:
+        if key == "confirm":  # tan-cli#1712: a missing key is no `false`
+            from tan.core.flow_d_confirm import writes
+
+            return writes(fa, False)
         value = fa.get(key) if hasattr(fa, "get") else None
-        return bool(value) if key in ("confirm", "atoc_unqueryable") else value
+        return bool(value) if key == "atoc_unqueryable" else value
 
     for key in _LEAD_ONLY_KEYS:
         if _get(lead_args, key) != _get(co_args, key):
+            lead, co = (repr(a[key]) if _fa_has_key(a, key) else "not set" for a in (lead_args, co_args))
             raise FlashPlanError(
                 f"{FLOW_D_METHOD}: slices '{lead_id}' and '{co_id}' are written in ONE "
-                f"ATOC, but flash_args.{key} differs between them "
-                f"({_get(lead_args, key)!r} vs {_get(co_args, key)!r}); only '{lead_id}''s "
+                f"ATOC, but flash_args.{key} differs between them ({lead} vs {co}); only '{lead_id}''s "
                 f"would be honoured. Set flash_args.{key} identically on both."
             )
 
@@ -303,10 +314,8 @@ def merge_flow_d_targets(targets: Sequence[FlashTarget]) -> tuple[FlashTarget, .
         if _signable_flow_d(t):
             try:
                 # One board = one device profile, one probe, one expected SW-DP ID.
-                key = tuple(
-                    fa_str_checked(t.flash_args, k, k == "expect_dpidr")
-                    for k in _BOARD_KEYS
-                )
+                key = tuple(fa_str_checked(t.flash_args, k, k == "expect_dpidr") for k in _BOARD_KEYS)
+                key = (key[0], canon_serial(key[1] or ""), *key[2:])  # `0009` and `9` are one probe
             except FlashPlanError:
                 continue
             groups.setdefault(key, []).append(t)
@@ -846,7 +855,7 @@ def fa_bool_checked(value: Any, key: str) -> bool | None:
 
 
 def fa_int_checked(value: Any, key: str) -> int | None:
-    """Strict int accessor (`jlink_speed`, `baud`, `jobs`, `speed`).
+    """Strict int accessor (`baud`, `jobs`, `speed`; `jlink_speed` has its own function).
 
     `0`-means-absent semantics are preserved from the oracle: an explicit `0`
     yields `None`, i.e. "use the default". `bool` is checked BEFORE `int` --
@@ -860,6 +869,16 @@ def fa_int_checked(value: Any, key: str) -> int | None:
     if isinstance(raw, int):
         return raw if raw != 0 else None
     raise FlashPlanError(_int_refusal(key, raw))
+
+
+def jlink_speed(fa: Any) -> int:
+    """`flash_args.jlink_speed` in kHz, or the default when it is absent. J-Link also knows `auto` and
+    `adaptive`; tan has never taken them. A zero is no "absent" here: it is no speed (tan-cli#1693)."""
+    if type(raw := _fa_get(fa, "jlink_speed")) is int and raw <= 0:
+        raise FlashPlanError(
+            f"flash_args.jlink_speed must be a speed in kHz above 0 (got {raw}). Correct it, or remove "
+            f"it for the default of {_DEFAULT_JLINK_SPEED} kHz.")
+    return _default(fa_int_checked(fa, "jlink_speed"), _DEFAULT_JLINK_SPEED)
 
 
 def _int_refusal(key: str, raw: Any) -> str:
@@ -1190,6 +1209,10 @@ def confirm_gate_note(why: str, action: str = "actually flash") -> str:
     if why == "dry-run":
         return why
     return f"{why} -- {confirm_remedy(action)}"
+
+
+#: The remedy for `tan flash --raw`, which `flash_args.confirm` in the manifest does not arm.
+RAW_CONFIRM_REMEDY = "to actually flash, add `--confirm` to the command line"
 
 
 def backend_for(method: str) -> BackendMeta | None:
@@ -1544,6 +1567,8 @@ def plan_xspi_flashwriter(inp: FlashInputs, which: Callable[[str], bool]) -> Fla
 #: Flow D permanently unarmed for every real AEN entry, which is the bug this
 #: comment replaces.
 FLOW_D_KEYS = ("jlink_flash_device",)
+#: What `verifybin` did, in a message (tan-cli#1712). The envelope says `cache-verified`.
+COMPARED = "J-Link compared the data with its own copy, not with the chip"
 LINUX_MTD_METHOD = "linux_mtd"
 FLOW_D_METHOD = "alif_mram_jlink"
 
@@ -1780,8 +1805,8 @@ def atoc_replacement_refusal(method: str, entry_id: str) -> str:
 ATOC_REPLACEMENT_PREVIEW_NOTE = (
     "NOTE: a real write REPLACES the ENTIRE ATOC -- Flow D cannot enumerate what is "
     "resident, so any boot entry this ATOC does not name is silently delisted and the SES "
-    f"still reports \"[SES] ATOC ok\". Arming the write therefore also needs {ATOC_ACK_FLAG} "
-    f"(or flash_args.{ATOC_ACK_KEY}: true) alongside the confirm gate "
+    f"still reports \"[SES] ATOC ok\". A real write therefore needs {ATOC_ACK_FLAG} "
+    f"(or flash_args.{ATOC_ACK_KEY}: true) "
     "(alp-sdk#2025, tan-cli#1252)."
 )
 
@@ -1910,7 +1935,7 @@ def validate_flow_d_shape(fa: Any, artefact: str, is_file: Callable[[str], bool]
     # Validating (and discarding the result -- `plan_alif_mram_jlink` still
     # applies its own default) here closes that gap regardless of which path
     # the entry takes afterward.
-    fa_int_checked(fa, "jlink_speed")
+    jlink_speed(fa)
     fa_bool_checked(fa, "confirm")
     # tan-cli#1252: the whole-ATOC acknowledgement is the same class of key as
     # the two above -- it does not depend on `atoc`/`atoc_address` either -- so
@@ -2035,7 +2060,7 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
         )
     validate_address(atoc_address, "atoc_address")
 
-    speed = _default(fa_int_checked(fa, "jlink_speed"), _DEFAULT_JLINK_SPEED)
+    speed = jlink_speed(fa)
     # Probe serial: the ONLY disambiguator when a bench carries more than one
     # J-Link. No default -- a bench-wide serial can be shared by two probes that
     # differ only by USB path, and a silent default can select the wrong board.
@@ -2070,10 +2095,8 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
     )
     if jlink is None:
         raise FlashPlanError(
-            f"{FLOW_D_METHOD}: needs SEGGER J-Link on PATH (JLinkExe/JLink), on a "
-            "V9.46+ DLL with the probe on matched firmware -- the built-in Alif MRAM "
-            "loader ships with the DLL and older ones cannot connect with the "
-            "part-number device profile."
+            f"{FLOW_D_METHOD}: needs SEGGER J-Link on PATH (JLinkExe/JLink). Install the SEGGER "
+            "J-Link software (Alp Lab recommends V9.46 or newer), then run the command again."
         )
 
     # Two-blob mramxip shape only when `slot0_load_address` armed it; otherwise the
@@ -2114,19 +2137,13 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
         validate_address(extra_address, "slot0_load_address")
         apps.append((commander_path(extra_bin), extra_address))
     lines += ["si SWD", f"speed {speed}", f"device {device}", "connect"]
-    lines += [f"loadbin {path} {addr}" for path, addr in apps]
-    lines.append(f"loadbin {commander_atoc} {atoc_address}")
+    # tan-cli#1712: halt the core first and suppress `loadbin`'s implicit reset, which would
+    # start the old program from the MRAM being written. The comma form is the bench-proven one.
+    lines += PRE_WRITE_LINES
+    lines += [f"loadbin {path} {addr}, noreset" for path, addr in apps]
+    lines.append(f"loadbin {commander_atoc} {atoc_address}, noreset")
     lines += [f"verifybin {path} {addr}" for path, addr in apps]
-    lines += [
-        f"verifybin {commander_atoc} {atoc_address}",
-        # PIN reset (RSetType 2), then run: the Secure Enclave boot ROM re-reads
-        # and boots the ATOC, exactly as it does after an SE-UART burn. A core
-        # reset would leave the SE out of the loop.
-        "RSetType 2",
-        "r",
-        "g",
-        "exit",
-    ]
+    lines += [f"verifybin {commander_atoc} {atoc_address}", *RESET_TAIL, "exit"]
     argv = (
         jlink, "-device", device, "-if", "SWD", "-speed", str(speed),
         "-ExitOnError", "1", "-NoGui", "1", "-CommanderScript",
@@ -2135,24 +2152,18 @@ def plan_alif_mram_jlink(inp: FlashInputs, which: Callable[[str], bool]) -> Flas
     ok_message = (
         f"{FLOW_D_METHOD}[{inp.core_id}]: app -> {app_address}"
         + "".join(f", {i} app -> {a}" for i, _b, a in inp.extra_apps)
-        + f", signed ATOC -> {atoc_address} via J-Link ({device}); cache-verified and PIN-reset"
+        + f", signed ATOC -> {atoc_address} via J-Link ({device}); {COMPARED}; PIN-reset"
         if app_address is not None
         else (
             f"{FLOW_D_METHOD}[{inp.core_id}]: signed ATOC (app embedded) -> "
-            f"{atoc_address} via J-Link ({device}); cache-verified and PIN-reset"
+            f"{atoc_address} via J-Link ({device}); {COMPARED}; PIN-reset"
         )
     )
     return FlashPlan(
         argv=argv,
         ok_message=ok_message,
-        # `planning_only` -- and therefore the `planned` status + the
-        # `flash.confirm-required` warning -- for an UNCONFIRMED run, matching
-        # `yocto_wic`/`xspi_flashwriter`. This is a NEW backend, so nothing in
-        # the oracle is being diverged from, and it is the only backend in the
-        # registry that persistently programs on-die MRAM: a `tan flash` in a
-        # fresh customer's checkout must not silently reprogram an attached
-        # module. A backend targeting an external helper MCU's own flash
-        # rather than persistent on-die storage would not need this gate.
+        # `planning_only` means the `planned` status and `flash.confirm-required`.
+        # `flow_d_confirm.writes` decides it for a real run (tan-cli#1712).
         planning_only=inp.dry_run or not confirm,
         jlink_script="\n".join(lines) + "\n",
     )
@@ -2285,7 +2296,6 @@ def _validate_expect_dpidr_width(expected: str, method: str) -> None:
 
 def flow_d_preflight_script(
     inp: FlashInputs, method: str = FLOW_D_METHOD, *, read_device: str | None = None,
-    before_connect: Sequence[str] = (),
 ) -> tuple[str, str] | None:
     """The read-only DPIDR preflight script for a Flow D J-Link plan (tan-cli
     #520 generalised this out of a Flow D-only shape so a second backend
@@ -2306,12 +2316,12 @@ def flow_d_preflight_script(
     J-Link arm was the one caller that passed a `read_device` until tan-cli
     #732 removed the backend; the parameter stays for the next one.
 
-    `before_connect` (tan-cli#1661): fixed Commander lines sent right before `connect`.
-
-    Run BEFORE any write, with a live-core attach profile (which the part-number one is
-    not), so the caller can abort on the wrong board while the session is still read-only.
-    The expected ID always comes from `flash_args.expect_dpidr`; the device name from
-    `flash_args.jlink_device` (Flow D shape) or `read_device`, whichever was armed."""
+    Run BEFORE any write, so the caller can abort on the wrong board while the session is
+    still read-only. The expected ID always comes from `flash_args.expect_dpidr`. The script
+    has no `connect` (tan-cli#1693): `connect` can reset the board, and the ID needs none. So
+    the device name (`flash_args.jlink_device` or `read_device`) only arms the check and is
+    not sent. That the write's own device can attach is the business of the halt check
+    (`flash_write_guard.check_halt`), which also reads the ID again."""
     expected, paired_device = validate_flow_d_preflight_args(
         inp.flash_args, method, require_device_key=read_device is None
     )
@@ -2320,28 +2330,9 @@ def flow_d_preflight_script(
     read_device = read_device if read_device is not None else paired_device
     if read_device is None:
         return None
-    # tan-cli#520 REVIEW, BLOCKER 1: `read_device` -- whichever source it came
-    # from -- is charset-validated HERE, unconditionally, before it reaches
-    # the script line below. A CALLER-supplied `read_device` (`swd_probe`'s
-    # `FlashPlan.preflight_device`, i.e. `_resolve_jlink_device`'s return
-    # value) was NEVER validated anywhere: `_resolve_jlink_device` returns
-    # `flash_args.jlink_device` verbatim, which was safe while it only ever
-    # reached ARGV (a list element, newline-inert) via the write -- this
-    # preflight instead interpolates it into a Commander script LINE
-    # (`device {read_device}`, a few lines down), the exact injection surface
-    # `validate_identifier` already closes for Flow D's own PAIRED
-    # `jlink_device` inside `validate_flow_d_preflight_args`'s
-    # `require_device_key=True` branch. Without this, an embedded newline in
-    # `flash_args.jlink_device` could splice EXTRA Commander lines (a
-    # `loadfile`/`r`/`g` ahead of `connect`) into this READ-ONLY preflight,
-    # running BEFORE the mismatch abort this function exists to run first --
-    # the same class of hole #486 closed for `jlink_serial` on Flow D, now
-    # closed here for the device name on both callers (re-validating Flow
-    # D's own already-checked `paired_device` here too is redundant but
-    # harmless -- `validate_identifier` is pure).
-    validate_identifier(read_device, "jlink_device")
+    validate_identifier(read_device, "jlink_device")  # a bad name in the manifest is still refused
     fa = inp.flash_args
-    speed = _default(fa_int_checked(fa, "jlink_speed"), _DEFAULT_JLINK_SPEED)
+    speed = jlink_speed(fa)
     lines = []
     # `fa_str_checked` + `validate_identifier`, not the tolerant `fa_str`
     # (tan-cli#486) -- same fix as `plan_alif_mram_jlink`'s write script, and
@@ -2355,7 +2346,7 @@ def flow_d_preflight_script(
     if serial is not None:
         validate_identifier(serial, "jlink_serial", destination=_JLINK_SERIAL_DESTINATION)
         lines.append(f"SelectEmuBySN {serial}")
-    lines += ["si SWD", f"speed {speed}", f"device {read_device}", *before_connect, "connect", "exit"]
+    lines += ["si SWD", f"speed {speed}", "SWDSelect", "SWDReadDP 0", "exit"]
     return "\n".join(lines) + "\n", expected
 
 

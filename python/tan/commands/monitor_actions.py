@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-from tan.commands.monitor_cmd import DATA_SCHEMA_VERSION, MonitorError
+from tan.commands.monitor_cmd import DATA_SCHEMA_VERSION, MonitorError, port_step
 from tan.core import serial_actions, uboot_breakin
 from tan.exit_codes import ExitCode
 
@@ -32,7 +32,8 @@ def _regex(text: str, flag: str) -> re.Pattern[str]:
     try:
         return re.compile(text)
     except re.error as err:
-        raise ValueError(f"{flag} is not a valid regex: {err}") from err
+        # `err` itself can quote part of the pattern, which may be private.
+        raise ValueError(f"{flag} is not a valid regex: error at position {err.pos}") from err
 
 
 def _check(capture, sends, send_after, send_on, send_gap, reopen_at, on) -> None:
@@ -106,9 +107,10 @@ def build(spec: serial_actions.ActionSpec, ser, port: str):
 
 def action_error(err: serial_actions.ActionError, port: str, data: dict) -> MonitorError:
     code = "monitor.capture-send-failed" if err.kind == "send" else "monitor.capture-reopen-failed"
+    step = port_step(port)  # `open_port` has said it already
     return MonitorError(
         code,
-        f"{err} (port '{port}')",
+        f"{err} (port '{port}')" + ("" if step in str(err) else f". {step}"),
         ExitCode.RUNTIME_FAILURE,
         data,
     )

@@ -185,4 +185,16 @@
 # 0.9.0-rc4 RELEASE BUMP (2026-12-22). v0.9.0-rc3 was tagged but its release
 # job stopped at the toolchain-lock parity check, so nothing was published
 # (tan-cli#1688). rc4 is that content with the pins on alp-sdk `v0.19.0-rc2`.
-TAN_VERSION = "0.9.0-rc4"
+#
+# Moved by hand on 2026-12-22, before the v0.9.0-rc4 tag: `main` held the
+# finished rc4, and `dev` must not collect new work under that version. The
+# post-release bump (tan-cli#770) then finds nothing to do. TAN_VERSION moves
+# to `0.9.0-rc5.dev0` -- a `.devN` tail on the next pre-release -- which
+# promises neither that release nor that pre-release number, only that both
+# sort above it in SemVer and PEP 440 alike. CHANGELOG home is `## [0.9.0] —
+# Unreleased`, per `release_target()`.
+#
+# 0.9.0-rc5 RELEASE BUMP (2026-12-26). The `.dev0` tail comes off; the minor
+# stays, and it carries the breaking change of tan-cli#1712: `tan flash` writes
+# without `--confirm`. The pins are on alp-sdk `v0.19.0-rc3`.
+TAN_VERSION = "0.9.0-rc5"

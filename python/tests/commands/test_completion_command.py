@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import functools as _functools
 import json
+import re
 
 import pytest
 import typer
@@ -390,6 +391,16 @@ def test_doctor_completion_no_longer_offers_target_kind_or_server():
         # flags `-l target-kind`/`-l server` (no double dash).
         assert "target-kind" not in line, line
         assert "server" not in line, line
+
+
+@pytest.mark.parametrize("flag", ["connection", "no-connection", "probe-serial", "probe-usb-path"])
+def test_doctor_completion_offers_the_connection_options(flag):
+    """tan-cli#1694."""
+    for script in (BASH_SCRIPT, ZSH_SCRIPT):
+        words = re.split(r"[\s\"'\[]+", " ".join(_case_arm_lines(script, "doctor)")))
+        assert f"--{flag}" in words, words
+    assert any(f"__fish_seen_subcommand_from doctor' -l {flag} " in line
+               for line in FISH_SCRIPT.splitlines())
 
 
 def test_debug_config_and_support_bundle_still_keep_target_kind_and_server():

@@ -40,6 +40,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.child_guard import children_do_not_find_the_host_jlink  # noqa: F401 -- a fixture
+
 # Typer renders every `--help` through Rich, and BOTH of Rich's inputs are
 # ambient rather than code under test:
 #
@@ -122,12 +124,11 @@ def _bound_sdk_root(environ: Mapping[str, str] | None = None) -> tuple[str, Path
 # bound at a pin that PREDATES that metadata does not skip, it runs and FAILS
 # -- and the failure belongs to the pin, not to the branch.
 #
-# That is not hypothetical. `.github/workflows/ci.yml`'s `sdk_parity` checkout
-# `ref:` and `parity.yml`'s `PINNED_SDK_TAG` are both `0914da38`, which
-# predates every artefact ADR-0028 publishes on the alp-sdk side. alp-sdk#1470
-# is still OPEN, so there is no post-merge SHA to move the pin to yet, and
-# until there is, twelve tests under `tests/model/` measure a tree that cannot
-# answer them.
+# That is not hypothetical: for weeks the CI pins predated every artefact
+# ADR-0028 publishes on the alp-sdk side, and twelve tests under `tests/model/`
+# measured a tree that could not answer them. alp-sdk#1470 merged on
+# 2026-09-25 and the pins carry its metadata now, but an older checkout (a
+# customer's v0.16.0, for example) still does not.
 #
 # These are CAPABILITY predicates, the same discipline as
 # `pytest.importorskip("tflite")`: each names ONE artefact and reads the bound
@@ -151,10 +152,8 @@ def _bound_sdk_root(environ: Mapping[str, str] | None = None) -> tuple[str, Path
 #    so a capability mark that also fired on `None` would shadow it.
 # ---------------------------------------------------------------------------
 
-#: Where the pin has to get to. Named in every reason string below rather than
-#: paraphrased, so a reader who sees one of these skips can go straight to the
-#: PR and see whether it has merged (in which case the skip is a bug in the
-#: predicate) or not (in which case it is expected).
+#: The PR that landed the metadata, merged 2026-09-25. Named in the reason
+#: strings below so a reader can tell which alp-sdk checkouts carry it.
 _SDK_PR = "alplabai/alp-sdk#1470"
 
 
@@ -213,19 +212,14 @@ def sdk_publishes_model_perf_points(sdk: Path) -> bool:
     """True when ``<sdk>/metadata/model_perf/`` holds at least one published
     bench-measured perf point -- the tier-2 facts `tan.model.perf` reads.
 
-    This one is a step further out than its three siblings above: the others
-    gate on metadata that EXISTS on `alplabai/alp-sdk#1470` and is merely
-    absent from the pin, whereas `metadata/model_perf/` exists in NO alp-sdk
-    at all yet. The contract landed (alp-sdk `9b466018`, "feat(metadata):
+    The contract landed first (alp-sdk `9b466018`, "feat(metadata):
     tier-2 model-perf perf-point contract (Refs #1520) (#1884)": the schema,
     the validator semantics, the capture recipe and ONE synthetic fixture
-    point under `tests/fixtures/`), but the directory this reads stays empty
-    until the bench campaign that is Task 5 of the tier-2 plan runs on real
-    silicon. So a test carrying this mark skips EVERYWHERE today, including
-    against a bound `origin/dev`, and that is the honest state rather than a
-    defect -- the alternative is a test that asserts against data nobody has
-    measured. Presence of a real point, not "would this assertion pass", so
-    it cannot fire once the campaign publishes one.
+    point under `tests/fixtures/`), and the first measured points, for
+    E1M-V2M103, came later. A test carrying this mark skips against a
+    checkout from before them -- the alternative is a test that asserts
+    against data nobody has measured. Presence of a real point, not "would
+    this assertion pass", so it cannot fire on a tree that has one.
 
     Globs `*.yaml` ONLY, deliberately narrower than its
     `sdk_ships_the_model_perf_fixture` sibling below (tan-cli#1114 review
@@ -280,13 +274,11 @@ needs_sdk_vela_profile = pytest.mark.skipif(
     _BOUND_SDK is not None and not sdk_publishes_vela_profile(_BOUND_SDK),
     reason=(
         "the bound alp-sdk publishes no `npu_toolchain.vela` in any "
-        "metadata/socs/**.json: it predates alp-sdk fff41087 "
-        f"({_SDK_PR}, still open), so resolve_targets() resolves "
+        f"metadata/socs/**.json: it predates {_SDK_PR} (merged 2026-09-25), "
+        "so resolve_targets() resolves "
         "vela_memory_mode=None for every Ethos-U part and this test asserts "
-        "against metadata the bound tree does not carry. EXPECTED while "
-        "ci.yml's sdk_parity `ref:` and parity.yml's PINNED_SDK_TAG sit at "
-        "0914da38; once that pin moves this test RUNS, and a failure here "
-        "then is a regression, not this skip."
+        "against metadata the bound tree does not carry. EXPECTED only "
+        "against an older checkout: CI's pinned alp-sdk carries it."
     ),
 )
 
@@ -295,13 +287,11 @@ needs_sdk_npu_op_tables = pytest.mark.skipif(
     _BOUND_SDK is not None and not sdk_publishes_npu_op_tables(_BOUND_SDK),
     reason=(
         "the bound alp-sdk ships no metadata/npu_ops/ tables at all: it "
-        f"predates alp-sdk 93f2e8f8/ab6968e2 ({_SDK_PR}, still open), so "
+        f"predates {_SDK_PR} (merged 2026-09-25), so "
         "analyze_backend() resolves table=None for every backend and this "
         "test asserts against real committed op vocabularies the bound tree "
-        "does not carry. EXPECTED while ci.yml's sdk_parity `ref:` and "
-        "parity.yml's PINNED_SDK_TAG sit at 0914da38; once that pin moves "
-        "this test RUNS, and a failure here then is a regression, not this "
-        "skip."
+        "does not carry. EXPECTED only against an older checkout: CI's "
+        "pinned alp-sdk carries them."
     ),
 )
 
@@ -310,15 +300,13 @@ needs_sdk_npu_op_tables = pytest.mark.skipif(
 needs_sdk_after_the_model_engine_relocation = pytest.mark.skipif(
     _BOUND_SDK is not None and sdk_predates_the_model_engine_relocation(_BOUND_SDK),
     reason=(
-        "the bound alp-sdk still ships scripts/alp_model/, so it predates "
-        f"alp-sdk ab6968e2 ({_SDK_PR}, still open) and its committed C "
+        "the bound alp-sdk still ships scripts/alp_model/ and its committed C "
         "fixtures were generated by that package -- their banner still reads "
         "`python -m alp_model._gen_fixture`, which this relocated generator "
         "no longer emits and must not. The CONTAINER BYTES are unaffected and "
-        "stay asserted unconditionally next door. EXPECTED while ci.yml's "
-        "sdk_parity `ref:` and parity.yml's PINNED_SDK_TAG sit at 0914da38; "
-        "once that pin moves this test RUNS, and a failure here then is a "
-        "regression, not this skip."
+        "stay asserted unconditionally next door. EXPECTED against every "
+        f"alp-sdk so far: {_SDK_PR} merged without deleting that package. "
+        "Once alp-sdk deletes it this test RUNS."
     ),
 )
 
@@ -326,18 +314,10 @@ needs_sdk_after_the_model_engine_relocation = pytest.mark.skipif(
 needs_sdk_model_perf_points = pytest.mark.skipif(
     _BOUND_SDK is not None and not sdk_publishes_model_perf_points(_BOUND_SDK),
     reason=(
-        "the bound alp-sdk publishes no metadata/model_perf/ perf points: the "
-        "tier-2 CONTRACT landed (alp-sdk `9b466018`, \"feat(metadata): tier-2 "
-        "model-perf perf-point contract (Refs #1520) (#1884)\" -- schema, "
-        "validator semantics, capture recipe, one synthetic fixture) but the published "
-        "tree stays empty until the bench campaign that is Task 5 of "
-        "docs/superpowers/plans/2026-08-16-model-perf-tier2.md runs on real "
-        "silicon. EXPECTED everywhere today, including against a bound "
-        "origin/dev -- there is no measured data to assert against yet, and "
-        "authoring one to make this run would be exactly the fabricated "
-        "bench number the whole tier forbids. Once a real point is published "
-        "this test RUNS, and a failure here then is a regression, not this "
-        "skip."
+        "the bound alp-sdk publishes no metadata/model_perf/ perf points, so "
+        "there is no measured data to assert against. EXPECTED only against "
+        "an older checkout: CI's pinned alp-sdk carries the first points, "
+        "for E1M-V2M103."
     ),
 )
 
@@ -348,12 +328,11 @@ needs_sdk_model_perf_fixture = pytest.mark.skipif(
         "the bound alp-sdk ships no tests/fixtures/model_perf/ synthetic perf "
         "point: it predates alp-sdk `9b466018` (\"feat(metadata): tier-2 "
         "model-perf perf-point contract (Refs #1520) (#1884)\", already on "
-        "origin/dev -- unrelated to the still-open "
-        f"{_SDK_PR} the three marks above this one gate on), so there is no "
+        f"origin/dev -- unrelated to {_SDK_PR}), so there is no "
         "real fixture document for this test to read (tan-cli#1115: this "
         "reader now consumes that fixture by its actual fields rather than "
         "refusing it). Already present at ci.yml's sdk_parity `ref:` / parity.yml's "
-        "PINNED_SDK_TAG (0914da38); EXPECTED only against a checkout older "
+        "PINNED_SDK_TAG; EXPECTED only against a checkout older "
         "than `9b466018`, and a failure here against one that has it is a "
         "regression, not this skip."
     ),

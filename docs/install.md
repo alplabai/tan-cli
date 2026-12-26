@@ -92,6 +92,12 @@ python3 -m pip install ./python
 tan --version
 ```
 
+Two development builds can have the same version. When you work on tan, install it
+with `python3 -m pip install -e ./python`: `tan doctor` and
+`tan --version --format json` then also show the commit. Name it in a bug report,
+and say if you changed files, because tan does not check that. An install from a
+`git+https` address shows its commit too; a copy made by the command above does not.
+
 For serial monitoring, install the optional dependency from the checkout:
 
 ```sh
@@ -137,7 +143,7 @@ together with the command that fixes it:
 ```text
 bootstrap.prerequisites-missing: missing from PATH: cmake, ninja
 doctor.zephyr-sdk: Zephyr SDK toolchain not detected (ZEPHYR_SDK_INSTALL_DIR unset)
-                   -- from an initialised west workspace, run `west sdk install`
+                   -- run `tan bootstrap`
 doctor.west-resolved: west resolved neither through the workspace venv nor PATH
                    -- no build slice can be executed. Run `tan bootstrap`
 ```

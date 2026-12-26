@@ -12,15 +12,15 @@ write, erase, `loadbin`, `setpc`, `go`, reset or `w1`/`w2`/`w4` command, and
 can still reset the target: when J-Link fails to attach it falls back on its own
 to "connect under reset", so the attaching scripts are opt-in or say so.
 `tan probe regs` (tan-cli#1642), the one verb that halts and resumes, builds its
-scripts in `tan.core.probe_regs`, held to its own verb allowlist.
+scripts in `tan.core.probe_regs`, held to its own verb allowlist. `tan probe dump`
+(tan-cli#1670) builds its `savebin` script in `tan.core.probe_dump`.
 """
 from __future__ import annotations
 
 import re
 from typing import Sequence
 
-from tan.core.dp_id import _dp_id_value
-from tan.core.ram_run import E8_SILICON, HE_AP_ADDR, HP_AP_ADDR, core_check_script, preamble
+from tan.core.ram_run import E8_SILICON, HE_AP_ADDR, HP_AP_ADDR, preamble
 
 CODE_BAD_ARGUMENT = "probe.bad-argument"
 CODE_READ_TOO_LARGE = "probe.read-too-large"
@@ -41,9 +41,8 @@ CORE_AP = {"m55_he": HE_AP_ADDR, "m55_hp": HP_AP_ADDR}
 #: probe that shares its serial answers 0x0BE12477). Required at DP level, before any
 #: `connect`, for a core-name or HP pin and for every `regs` (tan-cli#1642 review).
 AEN_DPIDR = 0x4C013477
-#: The CPUID of the Ensemble M55s (bench, tan-cli#1566: `AP[0]: Core found`, CPUID
-#: 0x411FD220). `regs` halts nothing whose attach banner reports another CPUID.
-M55_CPUID = 0x411FD220
+#: DTCMCR of the two cores of an E8 (bench, E1M-AEN803, 10 of 10 reads each, tan-cli#1756).
+AEN_DTCMCR = {"m55_he": 0x00000049, "m55_hp": 0x00000059}
 
 #: The window a session attached to the M55-HE must never touch: reading the HP
 #: ITCM global alias from an HE attach leaves the core unhaltable until a PIN reset
@@ -93,7 +92,7 @@ def parse_read(address: str, count: str | int | None) -> tuple[int, int]:
         raise ProbeArgError(
             CODE_READ_TOO_LARGE,
             f"{words} words requested; `tan probe read` returns at most {MAX_WORDS} "
-            "(1 KiB) per call",
+            "(1 KiB) per call; `tan probe dump` saves a larger region to a file",
         )
     if addr + 4 * words > 0x100000000:
         raise ProbeArgError(CODE_BAD_ARGUMENT, "the read would run past the 32-bit address space")
@@ -114,7 +113,7 @@ def touches_unsafe_window(address: int, words: int) -> bool:
     return address <= hi and address + 4 * words - 1 >= lo
 
 
-def window_refusal(address: int, words: int) -> str | None:
+def window_refusal(address: int, words: int, verb: str = "read") -> str | None:
     """The refusal for ANY overlap with 0x50000000-0x5FFFFFFF, on every core -- there is
     no HP exception: a bench-proven-safe HP read is not something an attach check can
     establish (a multiple-AP banner or `conflict-hp` still looks HP-ish), so the window
@@ -122,7 +121,7 @@ def window_refusal(address: int, words: int) -> str | None:
     if not touches_unsafe_window(address, words):
         return None
     return (
-        f"refusing to read 0x{address:08X}..0x{address + 4 * words - 1:08X}: `tan probe read` "
+        f"refusing to read 0x{address:08X}..0x{address + 4 * words - 1:08X}: `tan probe {verb}` "
         "refuses 0x50000000-0x5FFFFFFF on every core. From the HE that window is the HP ITCM "
         "alias (reading it leaves the core unhaltable until a PIN reset), and tan does not "
         "read it from any attach."
@@ -174,29 +173,35 @@ def select_slice(
     return chosen, None, None, None
 
 
-def is_he_target(core: str | None, selected_id: str | None) -> bool:
-    """The target is the M55-HE: `--core m55_he`, or no `--core` and the manifest's
-    selected slice is the HE."""
-    return core == "m55_he" or (core is None and selected_id == "m55_he")
+#: The end of a failed `read`, `dump` or `boot-list` whose session had attached (tan-cli#1749).
+PORT_MAY_BE_STUCK = ("The debug port may now be stuck. The next connection may reset the board, "
+                     "also Linux. If it cannot connect, run `tan reset`; it restarts Linux too.")
 
 
-def itcm_check_allowed(target_he: bool, attach_verdict: str) -> bool:
-    """The `mem32 0x0` / `mem32 0x58000000` session is bench-proven only from an HE attach:
-    send it only when the target is the HE AND session 1's banner placed the attach on
-    the HE access port (exactly `he`), never on the claim alone."""
-    return target_he and attach_verdict == "he"
+def itcm_note(verdict: str, problem: str | None = None) -> str:
+    """The text of `probe.itcm-not-checked`: what tells the core instead."""
+    named = {"he": "M55-HE", "hp": "M55-HP"}.get(verdict)
+    found = (f"The core was identified as the {named} by its access port." if named else
+             f"The core was not identified: {problem}." if problem else
+             "The core was not identified: J-Link named no access port that tan knows.")
+    return found + " tan does not read the ITCM: such a read can leave the debug port stuck."
 
 
-def itcm_skip_reason(core: str | None, selected_id: str | None, verdict: str) -> str:
-    """Why the ITCM corroboration was not run, and the fix, for the info issue."""
-    if core is None and selected_id is None:
-        return ("the target core is ambiguous (several manifest slices, or none, and no --core); "
-                "pass --core m55_he to corroborate an HE attach")
-    if not is_he_target(core, selected_id):
-        return (f"the target is {core or selected_id}, and the ITCM read is bench-proven only "
-                "from an HE attach; pass --core m55_he to corroborate an HE attach")
-    return (f"the connect banner placed the attach on '{verdict}', not the M55-HE access port, "
-            "so the HE-window read was not sent")
+class PartConflict(ValueError):
+    """The manifest's part and the one alp-sdk gives for its SKU are different."""
+
+
+def manifest_part(sku: str, from_sdk: str | None, from_manifest: str | None) -> str | None:
+    """The part of a manifest (tan-cli#1679): what alp-sdk's metadata says for its SKU, else
+    the manifest's own `hw_info.silicon`; `None` when neither names one. Raises
+    `PartConflict` when both do and they differ."""
+    if from_sdk and from_manifest and from_sdk != from_manifest:
+        raise PartConflict(
+            f"the build manifest says {sku or 'this board'} carries {from_manifest} "
+            f"(hw_info.silicon), but the alp-sdk metadata says {from_sdk}; tan does not pick "
+            "one. Rebuild, or pass --sdk-root <the alp-sdk checkout this image was built with>"
+        )
+    return from_sdk or from_manifest or None
 
 
 def ap_pin(
@@ -206,8 +211,9 @@ def ap_pin(
 
     * a manifest whose part resolves to the E8: that core's AP, source `silicon`;
     * a manifest whose part resolves to anything else: J-Link's scan, source `scan`;
-    * a manifest whose SKU tan could not resolve (no SDK, no SKU): NO pin, source
-      `part-unresolved` -- tan does not assume an E8 for a part a manifest names;
+    * a manifest whose part tan could not resolve (`manifest_part`: no alp-sdk metadata for
+      its SKU and no `hw_info.silicon`): NO pin, source `part-unresolved` -- tan does not
+      assume an E8 for a part a manifest names;
     * NO manifest: the core names are the Ensemble's, so the core alone picks the E8 AP,
       source `core-name`. The command gates that pin on the DP-level SW-DP read
       (`needs_dp_gate`) before any `connect`.
@@ -223,11 +229,12 @@ def ap_pin(
 
 def needs_dp_gate(verb: str, core: str | None, pin_source: str | None) -> bool:
     """Whether a DP-level SW-DP read (no CPU attach) must show `AEN_DPIDR` (or the
-    manifest's `expect_dpidr`) before any `connect`: every `regs`, every core-name pin,
-    and every HP pin -- J-Link failing to find a powered-off HP at its pinned AP falls back
-    to connect under reset, which pulses nRESET (tan-cli#1606)."""
+    manifest's `expect_dpidr`) before any `connect`: every `regs` and `boot-list`, every
+    core-name pin, and every HP pin -- J-Link failing to find a powered-off HP at its pinned
+    AP falls back to connect under reset, which pulses nRESET (tan-cli#1606)."""
     pinned = pin_source in ("silicon", "core-name")
-    return verb == "regs" or pin_source == "core-name" or (pinned and core == "m55_hp")
+    return verb in ("regs", "boot-list") or pin_source == "core-name" or (
+        pinned and core == "m55_hp")
 
 
 def pin_hint(source: str | None) -> str:
@@ -237,9 +244,9 @@ def pin_hint(source: str | None) -> str:
                 "for this core name -- pass --build-root <the build root of this board's "
                 "image> so the part comes from its manifest")
     if source == "part-unresolved":
-        return ("; the manifest names a SKU tan could not resolve to a part (no alp-sdk "
-                "metadata found), so no access port was pinned -- pass --sdk-root <alp-sdk "
-                "checkout>")
+        return ("; the manifest has no hw_info.silicon and names a SKU tan could not resolve "
+                "to a part (no alp-sdk metadata found), so no access port was pinned -- pass "
+                "--sdk-root <alp-sdk checkout>, or rebuild")
     return ""
 
 
@@ -252,8 +259,9 @@ def core_contradiction(core: str | None, verdict: str) -> str | None:
     """A message when the attach `verdict` (`ram_run` vocabulary, or the bare AP verdict)
     contradicts the claimed `--core`; `None` when it agrees or says nothing."""
     if core == "m55_he" and verdict == "conflict":
-        return f"--core m55_he, but the attach verdict is contradictory ({verdict})"
-    if core == "m55_he" and verdict in ("hp", "conflict-hp"):
+        return (f"--core m55_he, but another core answers ({verdict}). Check the board and the "
+                "part in the project")
+    if core == "m55_he" and verdict == "hp":
         return f"--core m55_he, but the probe attached to the M55-HP ({verdict})"
     if core == "m55_hp" and verdict in ("he", "conflict"):
         return f"--core m55_hp, but the probe attached to the M55-HE ({verdict})"
@@ -277,12 +285,6 @@ def dpidr_state(expected: str | None, actual: str | None) -> str | None:
 #: default `identify` script carries none of them (the tests hold it to that).
 ATTACH_VERBS = ("connect", "device")
 
-#: J-Link Commander's answer to `SWDReadDP 0` ("Read DP register 0 = 0x...").
-_DP_READ = re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
-#: What a floating or unpowered SWDIO line reads back as: no SW-DP answered.
-_NO_DP = (0x00000000, 0xFFFFFFFF)
-
-
 #: The attach preamble lines the DP-level read keeps: probe selection, interface, speed.
 _DP_PREAMBLE_VERBS = ("selectemubysn", "si", "speed")
 
@@ -296,29 +298,12 @@ def dp_script(pre: Sequence[str]) -> str:
     return "\n".join([*keep, "SWDSelect", "SWDReadDP 0", "exit"]) + "\n"
 
 
-def parse_dp_read(transcript: str) -> str | None:
-    """The DPIDR a [`dp_script`] session read, as J-Link printed it, or `None` when it
-    read nothing or only `0x00000000` / `0xFFFFFFFF` (no SW-DP answered). The
-    `SWDReadDP 0` answer leads; a `... with ID 0x...` / `DPIDR: 0x...` line (the
-    connect-banner wording `_dp_id_value` reads) is the fallback."""
-    match = _DP_READ.search(transcript)
-    value = match.group(1) if match else _dp_id_value(transcript)
-    if value is None or int(value, 16) in _NO_DP:
-        return None
-    return value
-
-
 def identity_script(pre: Sequence[str]) -> str:
     """The `--attach` session: the --ram DPIDR preflight plus the AP pin, if any --
     `[SelectEmuBySN], si SWD, speed, device, exec InhibitConnectRetries = 1, [AP pin],
     connect, exit`. `connect` attaches a CPU, and J-Link may fall back to
     connect-under-reset when that fails."""
     return "\n".join([*pre, "exit"]) + "\n"
-
-
-def core_script(pre: Sequence[str]) -> str:
-    """The --ram attach check, verbatim (`connect` + two read-only `mem32`)."""
-    return core_check_script(pre)
 
 
 def read_script(pre: Sequence[str], address: int, words: int) -> str:

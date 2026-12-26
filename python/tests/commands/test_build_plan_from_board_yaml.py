@@ -17,6 +17,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import typer
 from typer.testing import CliRunner
 
@@ -125,11 +126,9 @@ def test_relative_board_yaml_reaches_the_manifest_step_absolute(tmp_path, monkey
     assert seen == [fixture.as_posix()]
 
 
-def test_build_root_outside_the_project_args_name_the_written_files(tmp_path, monkeypatch):
-    """tan-cli#1653 through the CLI: every generated file a `-DSB_CONF_FILE` /
-    `-D<image>_EXTRA_CONF_FILE` arg names is one `--materialise` wrote."""
-    sdk, proj, elsewhere = _layout(tmp_path)
-    out = tmp_path / "outside"
+def _generated_files_plan(prefix: str) -> dict:
+    """A tokened sysbuild plan whose args name its generated files under
+    `prefix` (`${BUILD_ROOT}`, or an older alp-sdk's `${PROJECT_ROOT}/build`)."""
     doc = plan_doc(tokened=True)
     doc["boardYaml"] = "${PROJECT_ROOT}/board.yaml"
     doc["sharedArtefacts"] = [{"path": "build/alp_sysbuild.conf", "contents": "SB_CONFIG_X=y\n"}]
@@ -138,26 +137,79 @@ def test_build_root_outside_the_project_args_name_the_written_files(tmp_path, mo
     sl["configArtefacts"] = [{"path": "build/m55_hp-zephyr/alp.conf", "contents": "CONFIG_A=y\n"}]
     sl["command"] = {"tool": "west", "cwd": "build/m55_hp-zephyr", "args": [
         "build", "-b", "brd", "${PROJECT_ROOT}", "--sysbuild", "--",
-        "-DSB_CONF_FILE=${PROJECT_ROOT}/build/alp_sysbuild.conf",
-        "-Dproj_EXTRA_CONF_FILE=${PROJECT_ROOT}/build/m55_hp-zephyr/alp.conf",
+        f"-DSB_CONF_FILE={prefix}/alp_sysbuild.conf",
+        f"-Dproj_EXTRA_CONF_FILE={prefix}/m55_hp-zephyr/alp.conf",
     ]}
+    return doc
+
+
+def _materialise(tmp_path, monkeypatch, prefix: str, build_root: str | None):
+    """`(envelope, the file paths the args name)`."""
+    sdk, proj, elsewhere = _layout(tmp_path)
     plans: list = []
     real = build_cmd.materialise_plan
     monkeypatch.setattr(
         build_cmd, "materialise_plan", lambda plan, root: (plans.append(plan), real(plan, root))[1]
     )
     env = _invoke([
-        "build", "--plan-from", str(write_plan(elsewhere, doc)), "--materialise",
-        "--build-root", str(out), "--sdk-root", str(sdk), "--project", str(proj),
+        "build", "--plan-from", str(write_plan(elsewhere, _generated_files_plan(prefix))),
+        "--materialise", *(["--build-root", str(tmp_path / build_root)] if build_root else []),
+        "--sdk-root", str(sdk), "--project", str(proj), "--format", "json",
+    ])
+    named = {
+        m.group(1)
+        for plan in plans
+        for arg in plan.slices[0].command.args
+        if (m := re.match(r"^-D(?:SB_CONF_FILE|\w+_EXTRA_CONF_FILE)=(.*)$", arg))
+    }
+    return env, named, proj
+
+
+@pytest.mark.parametrize("prefix,build_root", [
+    ("${BUILD_ROOT}", "outside"), ("${BUILD_ROOT}", None), ("${PROJECT_ROOT}/build", None),
+])
+def test_args_name_the_written_files(tmp_path, monkeypatch, prefix, build_root):
+    """tan-cli#1653 through the CLI: every generated file a `-DSB_CONF_FILE` /
+    `-D<image>_EXTRA_CONF_FILE` arg names is one `--materialise` wrote."""
+    env, named, proj = _materialise(tmp_path, monkeypatch, prefix, build_root)
+    assert env["ok"] is True, env
+    base = tmp_path / build_root if build_root else proj
+    assert named == {(base / p).as_posix() for p in env["data"]["written"]}
+    assert all(Path(p).is_file() for p in named)
+    assert (proj / "build").exists() is (build_root is None)
+
+
+def test_an_older_plan_with_another_build_root_writes_nothing(tmp_path, monkeypatch):
+    """tan-cli#1665: refused before materialise, not guessed at."""
+    env, named, proj = _materialise(tmp_path, monkeypatch, "${PROJECT_ROOT}/build", "outside")
+    assert codes(env) == ["build.plan-literal-build-root"], env["issues"]
+    assert env["exitCode"] == 1
+    assert named == set()
+    assert not (tmp_path / "outside" / "build").exists()
+    assert not (proj / "build").exists()
+
+
+def test_a_user_define_under_the_project_build_dir_is_not_the_plans_path(tmp_path, monkeypatch):
+    """`-D FOO=<project>/build/deps` with another `--build-root` is the user's
+    own file, not a mixed plan."""
+    sdk, proj, elsewhere = _layout(tmp_path)
+    env = _invoke([
+        "build", "--plan-from", str(write_plan(elsewhere, _generated_files_plan("${BUILD_ROOT}"))),
+        "--materialise", "--build-root", str(tmp_path / "out"), "--sdk-root", str(sdk),
+        "--project", str(proj), "-D", f"FOO={(proj / 'build' / 'deps').as_posix()}",
         "--format", "json",
     ])
     assert env["ok"] is True, env
-    named = {
-        m.group(1)
-        for arg in plans[0].slices[0].command.args
-        if (m := re.match(r"^-D(?:SB_CONF_FILE|\w+_EXTRA_CONF_FILE)=(.*)$", arg))
-    }
-    written = {(out / p).as_posix() for p in env["data"]["written"]}
-    assert named == written
-    assert all(Path(p).is_file() for p in named)
-    assert not (proj / "build").exists()
+
+
+def test_an_untokened_plan_without_a_project_is_refused_only_with_a_moved_root(tmp_path):
+    sdk, _proj, elsewhere = _layout(tmp_path)
+    doc = plan_doc()
+    doc["slices"][0]["env"] = {"GEN": (tmp_path / "gone" / "build" / "gen").as_posix()}
+    argv = ["build", "--plan-from", str(write_plan(elsewhere, doc)), "--materialise",
+            "--sdk-root", str(sdk), "--project", str(elsewhere), "--format", "json"]
+    env = _invoke([*argv, "--build-root", str(tmp_path / "out")])
+    assert codes(env) == ["build.plan-literal-build-root"], env["issues"]
+    assert "tan found no project for this plan" in env["issues"][0]["message"]
+    assert not (tmp_path / "out" / "build").exists()
+    assert _invoke(argv)["ok"] is True

@@ -317,6 +317,13 @@ def test_a_non_e8_aen_sku_includes_its_own_peripherals_overlay():
     assert "E8" not in scrubbed, (
         "pinctrl.dtsi carries an E8 fact OUTSIDE the sanctioned "
         "bench-provenance paragraph")
+    # alp-sdk#3274 puts one family-wide I2C clock block in every AEN
+    # `Kconfig.defconfig`; its comment names E4 / E6 / E8 and Zephyr's E8 DK as
+    # its evidence. Only that exact block is exempt, and it occurs once.
+    from tan.planner.zephyr_board import _AEN_I2C_CLOCK_DEFAULT
+
+    assert kconfig.count(_AEN_I2C_CLOCK_DEFAULT) == 1
+    kconfig = kconfig.replace(_AEN_I2C_CLOCK_DEFAULT, "")
     for name, emitted in (("dts", dts), ("Kconfig.defconfig", kconfig)):
         assert "E8" not in emitted, f"{name} still carries an E8 fact"
     for name, emitted in (("dts", dts), ("Kconfig.defconfig", kconfig),

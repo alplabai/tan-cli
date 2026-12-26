@@ -219,6 +219,26 @@ def test_a_second_bootstrap_skips_without_downloading_again(tmp_path, monkeypatc
     assert (installs.minimal_calls, installs.toolchain_calls) == (1, 1)
 
 
+def test_the_phase_reports_whether_a_toolchain_is_installed(tmp_path, monkeypatch, installs):
+    """tan-cli#1690: the closing notes drop the manual install only on True."""
+    _point_home_at(monkeypatch, tmp_path)
+    sdk_root = _make_sdk_with_toolchains(tmp_path, _small_manifest())
+    _linux(monkeypatch)
+
+    def run() -> bool:
+        return bootstrap_cmd.toolchain_phase(
+            _workspace(tmp_path), bootstrap_cmd.Log(json_mode=True),
+            bootstrap_cmd.Runner(json=True), sdk_root, None, is_windows=False,
+        )
+
+    installs.toolchain_outcomes = [fetch.FetchOutcome("mismatch", "y.tar.xz has sha256 dd")]
+    assert run() is False  # failed
+    assert run() is True  # installed now
+    assert run() is True  # already installed
+    monkeypatch.setattr(bootstrap_cmd.platform, "machine", lambda: "aarch64")
+    assert run() is False  # no pinned toolchain for this host
+
+
 def _legacy_stamp_json(manifest) -> str:
     """A stamp exactly as tan wrote it before tan-cli#1634."""
     return json.dumps(

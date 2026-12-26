@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from tan.commands import monitor_cmd
 from tan.core import serial_actions
+from tan.core.serial_ports import CHECK_PORT
 from tan.commands.monitor_cmd import monitor
 
 app = typer.Typer(add_completion=False)
@@ -125,7 +126,15 @@ def test_a_failed_reopen_is_coded(monkeypatch):
     monkeypatch.setattr(serial_actions, "REOPEN_RETRY_S", 0)
     r = run(["--duration", "0.3", "--reopen-at", "23040", "--on", "STOP"])
     assert r.exit_code == 1
-    assert data(r)["issues"][0]["code"] == "monitor.capture-reopen-failed"
+    issue = data(r)["issues"][0]
+    assert issue["code"] == "monitor.capture-reopen-failed"
+    assert issue["message"].count(CHECK_PORT) == 1  # `open_port` has said it
+
+
+def test_a_failed_send_says_what_to_do(monkeypatch):
+    _fake_serial(monkeypatch, [[b"x\n"]], write_raises=True)
+    message = data(run(["--duration", "0.3", "--send", "v"]))["issues"][0]["message"]
+    assert message.endswith(f"(port 'rfc2217://gw:4000'). {CHECK_PORT}")
 
 
 @pytest.mark.parametrize(
@@ -145,6 +154,33 @@ def test_bad_combinations_are_validation_failures(monkeypatch, args):
     r = run(args)
     assert r.exit_code == 2
     assert data(r)["issues"][0]["code"] == "monitor.capture-bad-option"
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize(
+    ("option", "bad", "position"),
+    [
+        (["--capture", "--duration", "1", "--send"], "hunter2\\q", 7),
+        (["--capture", "--duration", "1", "--send"], "hunter2\udcff", 7),
+        (["--capture", "--duration", "1", "--send", "a", "--send-on"], "(?P<hunter2!>x)", 4),
+        (["--break-uboot", "--break-key"], "hunter2\\q", 7),
+    ],
+)
+def test_a_rejected_value_is_named_by_option_and_position_only(
+    monkeypatch, option, bad, position, fmt
+):
+    """The value can be a password, and logs keep the output (tan-cli#1693)."""
+    opened = _fake_serial(monkeypatch, [[]])
+    r = runner.invoke(app, ["--port", "rfc2217://gw:4000", "--format", fmt, *option, bad])
+    assert r.exit_code == 2 and opened == []
+    assert option[-1] in r.output and f"position {position}" in r.output
+    assert "hunter2" not in r.output and "udcff" not in r.output
+
+
+def test_a_failed_send_does_not_repeat_the_data(monkeypatch):
+    _fake_serial(monkeypatch, [[b"x\n"]], write_raises=True)
+    r = run(["--duration", "0.3", "--send", "hunter2"])
+    assert r.exit_code == 1 and "hunter2" not in r.output
 
 
 def test_actions_require_capture(monkeypatch):

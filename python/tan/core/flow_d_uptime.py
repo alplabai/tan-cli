@@ -140,6 +140,18 @@ def uptime_confirms_boot(
     return ticks[-1] / ticks_per_sec <= elapsed_s + slack_s
 
 
+def uptime_restarts(ticks: Sequence[int]) -> bool:
+    """The counter of the running program fell two times or more, so the program started again by
+    itself (tan-cli#1712). One fall proves nothing: the reset that tan sent can take effect after the
+    first read, and until then the RAM has the old value. A fall from a value whose low word is near
+    its end is no restart: the word wrapped, or the two words were read at different times. A value
+    of 0 is no count: it can be a read that failed."""
+    counts = [t for t in ticks if t]
+    return sum(
+        b < a and a & 0xFFFFFFFF < 0x80000000 and a < 0xFFFFFFFF00000000
+        for a, b in zip(counts, counts[1:])) >= 2
+
+
 def uptime_evidence(
     transcript: str, probe: UptimeProbe, elapsed_s: float
 ) -> tuple[dict, dict | None]:
@@ -149,7 +161,7 @@ def uptime_evidence(
     evidence = {
         "symbol": probe.symbol, "address": f"0x{probe.address:08X}",
         "ticks": [f"0x{t:X}" for t in ticks], "ticksPerSec": probe.ticks_per_sec,
-        "elapsedSinceWriteSeconds": round(elapsed_s, 2),
+        "elapsedSinceWriteSeconds": round(elapsed_s, 2), "restarted": uptime_restarts(ticks),
     }
     if not uptime_confirms_boot(ticks, probe.ticks_per_sec, elapsed_s):
         return evidence, None
@@ -157,8 +169,10 @@ def uptime_evidence(
         "coreRunning": True, "reset": "booted", "resetConfirmedBy": "uptime",
         "witness": f"{probe.symbol} 0x{ticks[0]:X} -> 0x{ticks[-1]:X}, up "
         f"{ticks[-1] / probe.ticks_per_sec:.1f} s, {elapsed_s:.1f} s after the write",
-        "resetNote": "the halt after the reset failed, but the kernel tick counter "
+        "resetNote": "J-Link could not halt the core after the reset (`resetFailures`), which is "
+        "usual on this module and no problem. The kernel tick counter "
         f"({probe.symbol}, read without halting at the flashed ELF's own address) is rising and "
-        "shows no more uptime than the time elapsed since the write ended: the image booted "
-        "after the write. That proves a recent boot, not that the SE PIN reset took.",
+        "shows no more uptime than the time elapsed since the write ended: a program booted "
+        "after the write, and VTOR or the PC samples belong to the new one. That proves a recent "
+        "boot, not that the SE PIN reset took.",
     }

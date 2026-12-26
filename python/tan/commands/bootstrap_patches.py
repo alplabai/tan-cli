@@ -118,9 +118,13 @@ def _apply_missing(
 
 
 def patches_phase(
-    ws: Workspace, venv: VenvBin, log: Log, runner: Runner, sdk_root: str
+    ws: Workspace, venv: VenvBin, log: Log, runner: Runner, sdk_root: str,
+    *, read_root: str | None = None,
 ) -> None:
     """Verify, then apply only what is missing, then verify again.
+
+    `read_root` is where the checkout is now, when that is not `sdk_root`: a
+    dry run plans to move the checkout, but does not move it (tan-cli#1716).
 
     Non-fatal like `pip_phase`/`toolchain_phase`: a failure is a recorded
     `bootstrap.west-patches-failed` (which blocks `complete.` unless
@@ -128,7 +132,8 @@ def patches_phase(
     """
     sdk = Path(sdk_root)
     verifier = sdk / _VERIFIER
-    if not verifier.is_file() or not (sdk / _PATCHES_YML).is_file():
+    present = Path(read_root or sdk_root)
+    if not (present / _VERIFIER).is_file() or not (present / _PATCHES_YML).is_file():
         # An older SDK tag simply has no patch set to apply -- not an error.
         log.line("Skipping zephyr/patches.yml: this alp-sdk checkout carries no patch verifier")
         return

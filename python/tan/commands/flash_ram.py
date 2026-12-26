@@ -14,19 +14,23 @@ lives behind `tan flash`. A `run --ram` would re-expose a third copy of it.
    from the ELF's LOAD segments and the image is refused unless it is linked for
    ITCM/SRAM (`tan.core.ram_run.plan_ram_image`) -- an MRAM-linked image would just
    re-enter the resident MRAM image;
-2. verify the probe (the same `_ProbeGuard` as a Flow D write: ShowEmuList, TOCTOU
-   re-check, shared-serial handshake, `exec DisableAutoUpdateFW`), run the read-only
-   DPIDR preflight when `expect_dpidr`/`jlink_device` arm it, then ONE J-Link session:
-   `connect; halt; Regs; <stack limits, MSP, NVIC, SysTick, MPU>; loadbin zephyr.bin <base>,
-   noreset; mem32 <base>; setpc <reset handler>; WReg XPSR; go`
-   (`tan.core.ram_run.load_script`). NOTHING is reset, so peripherals keep the state the
+2. run the J-Link sessions of `tan.commands.flash_ram_sessions`, each behind a probe check:
+   read the SW-DP ID without `connect` and compare it, check that the core is the M55-HE, halt it
+   (`tan.commands.flash_ram_halt`, up to 3 tries), then ONE load session: `connect; halt; mem32
+   <DHCSR>; Regs; <stack limits, MSP, NVIC, SysTick, MPU, caches>; loadbin
+   zephyr.bin <base>, noreset; mem32 <base>; setpc <reset handler>; WReg XPSR; Regs; mem32
+   <DHCSR>; go; mem32 <DHCSR>` (`tan.core.ram_run.load_script`; the last three reads prove the
+   start, `tan.core.ram_start`). NOTHING is reset, so peripherals keep the state the
    previous firmware left. tan writes MSP_S from the vector table and sets the PC from its
    reset handler (refused if that disagrees with the ELF entry). Any reset J-Link does in
    that session fails the run. So does a core halted inside an exception (IPSR not 0): no debugger
-   write clears one (alp-sdk#2422), so it needs `tan reset` first;
+   write clears one (alp-sdk#2422), so it needs `tan reset` first. An image that uses memory
+   outside the core's ITCM and DTCM is loaded only after a look at the board's boot list
+   (`tan.commands.flash_ram_memory`): a Linux on the A32 cores can use the same memory;
 3. with `--ram-console`, wait `--wait` seconds and read `ram_console_buf`
    (address and size from the ELF symbol, never hardcoded) in a second session
-   through `mem8`, decode it and report it.
+   through `mem8`, decode it and report it. The same session reads, without a halt, whether the
+   core is in a fault: then the program crashed and the run fails (`tan.core.ram_fault`).
 
 **Nothing writes MRAM**: the only addresses in the script are the ITCM/SRAM load
 base and the console buffer, and an MRAM-linked image is refused.
@@ -35,71 +39,74 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import shutil
 import tempfile
 import time
+from dataclasses import replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
+from tan.commands import flash_ram_halt, flash_ram_memory, flash_watchdog
+from tan.commands import jlink_runner as jr
 from tan.core.flash_plan import (
-    FLOW_D_METHOD,
-    FlashPlan,
     FlashPlanError,
     FlashTarget,
-    _DEFAULT_JLINK_SPEED,
     commander_path,
     confirm_gate_note,
-    dpidr_preflight_unarmed,
     fa_bool_checked,
-    fa_int_checked,
     fa_str,
     fa_str_checked,
+    jlink_speed,
     validate_commander_path,
     validate_identifier,
 )
-from tan.core.console_verdict import console_result
+from tan.commands.flash_ram_console import crash_refusal, empty_console_warning, read_console
 from tan.commands.flash_ram_sessions import (
+    RamSessions,
+    Refusal,
     check_summary,
-    core_check_attempts,
-    crash_code,
-    preflight,
+    judged,
+    probe_wording,
     retried_warning,
-    retry_console_read,
     retry_note,
-    retry_pre_target,
     transcript_note,
+    wrapper_failure,
 )
-from tan.core.jlink_binary import resolve_jlink
-from tan.core import probe_plan, ram_watch
+from tan.core import jlink_session as js
+from tan.core import probe_plan, ram_run, ram_watch
+from tan.core.ram_preflight import expected_dpidr
 from tan.core.ram_run import (
-    CODE_CONSOLE_SYMBOL_MISSING,
     CODE_CORE_MISMATCH,
     CODE_CORE_UNCONFIRMED,
     OVERRIDABLE_VERDICTS,
     trouble_markers,
     ap_verdict,
+    core_check,
     core_check_script,
     apertures_for,
     attached_core,
     CODE_FAILED,
     CONSOLE_SYMBOL,
     RamRunError,
-    check_session,
-    decode_console,
+    halt_script,
     load_script,
     parse_elf,
     plan_ram_image,
     preamble,
-    read_back,
     read_script,
-    start_problem,
 )
+from tan.core.ram_shared_memory import SharedMemory, with_cause
+from tan.core.ram_start import CORE_WORDS, read_start
+from tan.core.jlink_output import read
+from tan.core.jlink_stop_messages import is_early
 from tan.core.ram_load_check import (
+    cache_state,
     describe_fallbacks,
     exception_problem,
     load_problem,
+    loadbin_sent,
     reset_fallbacks,
+    reset_words,
     split_load_failure,
     takeover_problem,
     target_state,
@@ -120,19 +127,18 @@ _DEFAULT_ATTACH_DEVICE = "Cortex-M55"
 CODE_CONSOLE_RESULT_FAIL = "flash.ram-console-result-fail"
 
 
-def core_check_basis(evidence: dict[str, Any]) -> str:
-    """What `ram.coreCheck` rests on: a pinned AP is tan's own address, so the ITCM
-    comparison is the identity evidence; a scanned one is J-Link's finding."""
-    if (evidence.get("ap") or {}).get("apAddrSource") == "pinned":
+def core_check_basis(pinned: bool) -> str:
+    """What `ram.coreCheck` rests on."""
+    if pinned:
         return (
-            "the HE AP 0x00300000 was PINNED before connect (the address is tan's own, not "
-            "discovered); the IDENTITY evidence is the local ITCM 0x0 compared with the HE "
-            "global window 0x58000000 (the HP window is never read)"
+            "tan gave J-Link the M55-HE's access port 0x00300000; the banner of the session must "
+            "show the chip ID (SW-DP), that J-Link used this port, a core behind it and CPUID "
+            "0x411FD220. Only the port address tells the HE from the HP"
         )
     return (
-        "DECISIVE: the AP that reports `Core found` (HE APAddr 0x00300000, HP "
-        "0x00200000); CORROBORATION: local ITCM 0x0 compared with the HE global window "
-        "0x58000000 (the HP window is never read)"
+        "the access port that J-Link found: 0x00300000 counts as the M55-HE and 0x00200000 as the "
+        "M55-HP, which was measured on the Ensemble E8 only. Nothing else in the output tells the "
+        "two cores apart"
     )
 
 
@@ -187,66 +193,125 @@ def _stage_image(stack: contextlib.ExitStack, data: bytes) -> str:
     return path
 
 
-def _session(report: dict[str, Any], label: str, *args: Any, **kw: Any) -> Any:
-    """`fc._execute` for one `--ram` J-Link session, recording what its transcript says
-    about resets in `report["jlink"]`, so every later exit (failures included) carries it
-    (tan-cli#1610). `label` is `coreCheck`, `load` or `consoleRead`."""
-    outcome = fc._execute(*args, **kw)
-    text = f"{outcome.stdout}\n{outcome.stderr}"
-    jlink = report["jlink"]
-    if label != "consoleRead":  # the console read was never part of `resetFailures`
-        jlink["resetFailures"] = list(
-            dict.fromkeys([*jlink.get("resetFailures", ()), *trouble_markers(text)])
-        )
-    total = jlink.setdefault(
-        "resetFallbacks", {"resetPin": 0, "connectUnderReset": 0, "sessions": []}
-    )
-    found = reset_fallbacks(text)
-    for key, count in found.items():
-        total[key] += count
-    if any(found.values()):
-        total["sessions"].append(label)
-    return outcome
+def _output_problem(out: Any, image: Any) -> str | None:
+    return load_problem(out.stdout, image, out.stderr)
 
 
-def _load_problem(report: dict[str, Any], outcome: Any, image: Any) -> str | None:
-    """Why the load session failed, or `None`: J-Link's explaining lines with counts, then
-    the usual output tail (stderr first), then what is known about the target. The wrapper's
-    stderr alone hid the J-Link error, which goes to stdout (tan-cli#1610). Sets `ram.started`
-    when the transcript proves the load and the start, even if the run is then refused."""
-    transcript = f"{outcome.stdout}\n{outcome.stderr}"
-    if start_problem(outcome.stdout) is None:
+def _report_start(report: dict[str, Any], stdout: str) -> None:
+    """`ram.started` when the output proves the load and the start, even if the run is then
+    refused, `ram.coreAfterStart` when the core was read (tan-cli#1703) and `ram.caches`."""
+    report["ram"]["caches"] = cache_state(stdout)
+    start = read_start(stdout)
+    if start.problem is None:
         report["ram"]["started"] = True
-    if outcome.success:
-        problem = load_problem(outcome.stdout, image, outcome.stderr)
-        if not problem:
-            return None
-        tail = [problem]
+        if start.core is not None:
+            report["ram"]["coreAfterStart"] = start.core
+        if start.said is not None:
+            report["ram"]["unknownAfterGo"] = start.said
+
+
+def _load_failure(res: js.SessionResult, image: Any, probe: Any) -> str:
+    """Why the load session failed: J-Link's explaining lines with counts, then the usual
+    output tail (stderr first), then what is known about the target, then the cause and the
+    next step when the cause has a name. The wrapper's stderr alone hid the J-Link error,
+    which goes to stdout (tan-cli#1610)."""
+    out = res.outputs[-1] if res.outputs else None
+    if said := (res.message() or res.problem or "") if out is None else wrapper_failure(res):
+        return f"the load session failed: {said}"
+    if res.cause is None and (stopped := flash_watchdog.ram_stop(image, out.stdout, probe)):
+        return stopped
+    if out.success:
+        tail = [_output_problem(out, image) or res.problem or ""]
     else:
-        found = (exception_problem(outcome.stdout, unread_is_problem=False),
-                 takeover_problem(outcome.stdout, image, missing_is_problem=False))
-        tail = [*filter(None, found), *split_load_failure(fc._captured_lines(outcome))[1][-4:]]
-    explaining, _rest = split_load_failure(fc._console_lines(transcript))
+        found = (exception_problem(out.stdout, unread_is_problem=False),
+                 takeover_problem(out.stdout, image, missing_is_problem=False))
+        tail = [*filter(None, found), *split_load_failure(fc._captured_lines(out))[1][-4:]]
+    explaining, _rest = split_load_failure(fc._console_lines(out.text))
     if not explaining and not tail:
-        tail = [f"exited rc={outcome.returncode}"]
+        tail = [f"exited rc={out.returncode}"]
     message = "the load session failed: " + " | ".join([*explaining, *tail])
-    resets = describe_fallbacks(reset_fallbacks(transcript))
+    resets = describe_fallbacks(reset_fallbacks(out.text))
     if resets:
-        message += f"; the target was reset by J-Link's fallback ({resets})"
-    state = target_state(outcome.stdout, image)
-    return f"{message}; {state}" if state else message
+        did = "was" if "under reset" in resets else "may have been"
+        message += f"; the target {did} reset by J-Link's fallback ({resets})"
+    state = target_state(out.stdout, image)
+    message = f"{message}; {state}" if state else message
+    # For an unreachable core J-Link's own lines above say more than the common sentence.
+    named = res.cause not in (None, js.Cause.CORE_UNREACHABLE)
+    message = f"{message}. {res.message()}" if named else message
+    off = flash_watchdog.ram_left_off(image, out.stdout, probe)
+    return f"{message.rstrip('.')}.{off}" if off else message
+
+
+_HALTED_ADVICE = ("If the program does not halt there itself, for example at a breakpoint, check "
+                  "that the image is built for this board, then run `tan reset` and try again.")
+LOCKED_UP = ("The image was loaded and started, but the core locked up right after the start. "
+             "Check that the image is built for this board, then run `tan reset` and try again.")
+
+
+def after_start(report: dict[str, Any]) -> str:
+    ram = report["ram"]
+    state = CORE_WORDS.get(ram.get("coreAfterStart"))
+    said = f" (J-Link also printed after `go`: `{ram['unknownAfterGo']}`)" if (
+        "unknownAfterGo" in ram) else ""
+    return (f"{state}, so it is not running now" if state else "running") + said
+
+
+def stopped_warning(entry_id: str, report: dict[str, Any]) -> str | None:
+    """The `flash.ram-stopped-after-start` text when the core halted right after the start, else
+    `None` (tan-cli#1703). A program may halt itself, so this is no failure, unless
+    `--ram-console` asked for an answer that a stopped image cannot give (`_stopped`)."""
+    ram = report.get("ram") or {}
+    if (ram.get("coreAfterStart") != "halted" or not ram.get("loaded")
+            or report["ramConsole"]["requested"]):
+        return None
+    return (f"{entry_id}: the core halted right after the start, so the image is not running. "
+            f"{_HALTED_ADVICE}")
+
+
+def _stopped(sessions: RamSessions, console: tuple[int, int] | None) -> str | None:
+    """Why the run fails when the core stopped right after the start, else `None`. The RAM
+    console is read as a help only: a stopped image leaves the text of the previous one there,
+    so it gives no result."""
+    core, found = sessions.report["ram"].get("coreAfterStart"), sessions.report["ramConsole"]
+    asked = found["requested"]
+    if core != "locked-up" and not (core == "halted" and asked):
+        return None
+    read, text = None, ""
+    if asked and console is not None:
+        read = read_console(sessions, console, 0.0)[0] is None
+        for key in ("result", "resultLine"):
+            found.pop(key, None)
+        text = (found.get("text") or "").strip()
+    unread = " The RAM console could not be read." if read is False else ""
+    if core == "locked-up":
+        said = unread if not read else (
+            " The text in the RAM console can be from the previous image." if text else
+            " The RAM console is empty.")
+        return f"{LOCKED_UP}{said}"
+    why = ("and the image has no RAM console to read" if console is None else
+           "and the RAM console is empty" if read and not text else
+           "so tan cannot tell whether the console text is from this image")
+    return ("The image was started, but the core stopped right after the start, "
+            f"{why}. {_HALTED_ADVICE}{unread}")
 
 
 def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     """Append the `--ram` warnings of `entry`, failed or not, to `issues`; returns their text."""
     lines: list[str] = []
+    stopped = stopped_warning(entry.id, entry.extra)
+    if stopped:
+        lines.append(stopped)
+        issues.append(Issue("flash.ram-stopped-after-start", "warning", stopped))
+    lines.extend(f"{entry.id}: {note.message}" for note in entry.jlink_notes)
+    issues.extend(entry.jlink_notes)
     fallbacks = entry.extra.get("jlink", {}).get("resetFallbacks") or {}
     resets = describe_fallbacks(fallbacks)
     if resets:
         message = (
-            f"{entry.id}: a CPU reset or attach failed during --ram and J-Link fell back on its "
-            f"own to a reset that can pulse nRESET: {resets} (session: "
-            f"{', '.join(fallbacks['sessions'])}). Power-cycle the board before trusting its state."
+            f"{entry.id}: J-Link {reset_words(fallbacks)[0]} the board on its own during --ram: "
+            f"{resets} (session: {', '.join(fallbacks['sessions'])}). {reset_words(fallbacks)[1]} "
+            "Run the command again if this run failed."
         )
         lines.append(message)
         issues.append(Issue("flash.ram-reset-fallback", "warning", message))
@@ -257,6 +322,10 @@ def ram_warnings(entry: Any, issues: list[Issue]) -> list[str]:
     if retried:
         lines.append(retried)
         issues.append(Issue("flash.ram-session-retried", "warning", retried))
+    empty = empty_console_warning(entry.id, entry.extra)
+    if empty:
+        lines.append(empty)
+        issues.append(Issue("flash.ram-console-empty", "warning", empty))
     return lines
 
 
@@ -267,8 +336,14 @@ def _run_ram_entry(
     lines: list[str] = [f"flash: {kind} '{entry_id}' -> {METHOD}"]
     report: dict[str, Any] = {}
     probe_echo: dict[str, Any] | None = None
+    sessions: RamSessions | None = None
 
     def entry(status: str, rc: int, message: str, **kw: Any) -> Any:
+        if sessions is not None:
+            sessions.finish()
+            kw["jlink_notes"] = tuple(sessions.notes)
+            if probe_echo is not None and sessions.runner.serial is not None:
+                probe_echo["serial"] = sessions.runner.serial
         return fc._Entry(
             kind=kind, id=entry_id, method=METHOD, status=status, rc=rc, message=message,
             probe=probe_echo, extra=report, **kw,
@@ -281,6 +356,8 @@ def _run_ram_entry(
 
     if kind != "slice":
         return fail("only a slice can be RAM-run, not a helper MCU")
+    if refusal := ram_run.core_refusal(entry_id):
+        return fail(refusal, ram_run.CODE_CORE_UNSUPPORTED)
     if not isinstance(target.flash_args, dict) and target.flash_args is not None:
         return fail("flash_args is not a mapping")
     # `--watch` is refused before anything is read or spawned, under --dry-run too.
@@ -320,26 +397,24 @@ def _run_ram_entry(
         )
     except RamRunError as err:
         return fail(str(err), err.code)
+    silicon = silicon_out[0] if silicon_out else None
+    shared = flash_ram_memory.plan(ctx, entry_id, silicon, elf_bytes, image, apertures)
 
     # ── J-Link: trusted binary, probe selection, parameters ──
-    found = resolve_jlink(ctx.jlink_path, project_dir=ctx.project_dir)
-    exe = found.path if found is not None else None
-    report["jlink"] = {"binary": exe, "binarySource": found.source if found else None}
-    if exe is None and not ctx.dry_run:
-        return fail(fc._NO_TRUSTED_JLINK)
+    found = jr.find_jlink(ctx.jlink_path, ctx.project_dir)
+    report["jlink"] = {"binary": found.path if found is not None else None,
+                       "binarySource": found.source if found else None}
+    if found is None and not ctx.dry_run:
+        report["connection"] = jr.connection_data(js.Cause.JLINK_MISSING)
+        return fail(jr.no_jlink_words(ctx.jlink_path, ctx.project_dir))
     try:
         flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
         probe_echo = fc._probe_echo(selection, ctx)
         if selection is not None and selection.refusal_code is not None:
-            lines.append(f"  FAIL: {selection.refusal}")
-            return (
-                1,
-                entry("failed", 1, selection.refusal or "", probe_refusal=selection.refusal_code),
-                lines,
-            )
-        guard = None
-        if selection is not None and (selection.serial is not None or selection.visible is None):
-            guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, probe_echo)
+            report["connection"] = jr.connection_data(jr.selection_cause(selection))
+            words = jr.selection_words(selection, snapshot)
+            lines.append(f"  FAIL: {words}")
+            return 1, entry("failed", 1, words, probe_refusal=selection.refusal_code), lines
         serial = fa_str_checked(flash_args, "jlink_serial", False)
         device = fa_str(flash_args, "jlink_device") or _DEFAULT_ATTACH_DEVICE
         validate_identifier(device, "jlink_device", destination="a J-Link Commander script line")
@@ -352,7 +427,7 @@ def _run_ram_entry(
                 f"profile; a RAM-run attaches with '{_DEFAULT_ATTACH_DEVICE}' (the part "
                 "profile unlocks the MRAM loader and cannot re-halt a live core)"
             )
-        speed = fa_int_checked(flash_args, "jlink_speed") or _DEFAULT_JLINK_SPEED
+        speed = jlink_speed(flash_args)
         if serial is not None:
             validate_identifier(serial, "jlink_serial", destination=fc._JLINK_SERIAL_DESTINATION)
         fc.validate_flow_d_preflight_args(flash_args)
@@ -361,8 +436,8 @@ def _run_ram_entry(
 
     try:
         staged = _stage_image(stack, bin_bytes)
-        ap_addr = he_ap_for(silicon_out[0] if silicon_out else None)
-        pre = preamble(serial, speed, device, ap_addr=ap_addr)
+        pre = preamble(serial, speed, device, ap_addr=he_ap_for(silicon))
+        image = replace(image, reset_caches=True, watchdog=flash_watchdog.for_ram(ctx, staged))
     except (OSError, FlashPlanError, RamRunError) as err:
         return fail(f"cannot prepare the RAM-run ({err})")
     # `image.base`/`entry` and the console address/size are ints rendered with
@@ -374,10 +449,7 @@ def _run_ram_entry(
     )
     hold_ms = watch_ms if hold and not watches else 0
     load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)
-    argv = (
-        "JLinkExe", "-device", device, "-if", "SWD", "-speed", str(speed),
-        "-ExitOnError", "1", "-NoGui", "1", "-CommanderScript",
-    )
+    options = ("-device", device, "-if", "SWD", "-speed", str(speed), "-ExitOnError", "1")
     selected = "ram" if console is not None else "uart"
     ram_console: dict[str, Any] = {
         "selected": selected,
@@ -392,8 +464,8 @@ def _run_ram_entry(
         "size": image.size, "entry": f"0x{image.entry:08X}",
         "initialSp": f"0x{image.initial_sp:08X}",
         "spNote": "from the vector table; written to MSP_S by tan before the start, no reset",
-        "wait": ctx.ram_wait, "writesMram": False,
-        "holdSession": hold,
+        "wait": ctx.ram_wait, "writesMram": False, "watchdog": flash_watchdog.of_ram(ctx, image),
+        "holdSession": hold, "sharedMemory": shared.data(), "caches": cache_state(""),
     }
     if watches:
         report["ram"]["watch"] = {
@@ -406,23 +478,25 @@ def _run_ram_entry(
             "access": "mem32 (read-only)",
         }
     report["plan"] = {
-        "argv": list(argv),
-        "jlinkScript": (fc._DISABLE_FW_UPDATE + load).splitlines(),
-        "coreCheckScript": (fc._DISABLE_FW_UPDATE + core_check_script(pre)).splitlines(),
+        "argv": js.session_argv(options),
+        "preflightScript": js.full_script(probe_plan.dp_script(pre)).splitlines(),
+        "jlinkScript": js.full_script(load).splitlines(),
+        "coreCheckScript": js.full_script(core_check_script(pre)).splitlines(),
+        "haltCheckScript": js.full_script(halt_script(pre)).splitlines(),
         "consoleReadScript": (
-            (fc._DISABLE_FW_UPDATE + read_script(pre, *console)).splitlines()
+            js.full_script(read_script(pre, *console)).splitlines()
             if console and ctx.ram_console else None
         ),
     }
     missing_symbol = bool(ctx.ram_console and console is None)
     warn_missing = {"ram_console_missing": True} if missing_symbol else {}
-    summary = (
-        f"loaded {image.size} B at 0x{image.base:X}, PC=0x{image.entry:X}, "
-        f"SP=0x{image.initial_sp:X} (vector table)"
-    )
+    size_at = f"{image.size} B at 0x{image.base:08X}"
+    start = f"PC=0x{image.entry:X}, SP=0x{image.initial_sp:X} (vector table)"
+    planned = f"would load {size_at} and run it, {start}"
 
     if ctx.dry_run:
-        msg = f"{METHOD}[{entry_id}]: would run -- {summary}; no MRAM write; nothing spawned"
+        msg = (f"{METHOD}[{entry_id}]: {planned}; no MRAM write; nothing spawned"
+               f"{flash_ram_memory.preview(shared)}")
         lines.append(f"  {msg}")
         return 0, entry("ok", 0, msg, trcena_note=True, trcena_hold=hold, **warn_missing), lines
 
@@ -436,212 +510,259 @@ def _run_ram_entry(
         return fail(str(err))
     if not confirmed:
         msg = (
-            f"{METHOD}[{entry_id}]: would run -- {summary} -- NOT run: "
+            f"{METHOD}[{entry_id}]: {planned}{flash_ram_memory.preview(shared)} -- NOT run: "
             f"{confirm_gate_note('--confirm was not given')}. --ram halts the core and replaces the "
             "running image. It resets nothing: peripherals keep the previous firmware's state."
         )
         lines.append(f"  {msg}")
         return 0, entry("planned", 0, msg, **warn_missing), lines
 
-    # ── the wrong-board guard, exactly as for a Flow D write ──
-    armed = not dpidr_preflight_unarmed(FLOW_D_METHOD, flash_args, None)
-    if ctx.require_dpidr and not armed:
+    # ── the sessions ──
+    expected, source = expected_dpidr(fa_str_checked(flash_args, "expect_dpidr", True), silicon)
+    guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, probe_echo)
+    sessions = RamSessions(
+        report, stack.enter_context(contextlib.closing(jr.JlinkRunner(found, f"tan flash --ram [{entry_id}]",
+            jr.transcript_file(f"{METHOD}-{entry_id}", ctx.build_root), guard))),
+        options, pre, probe_wording(ctx, target), expected, source, dtcm_kb=apertures.dtcm_kb)
+    if ctx.require_dpidr and expected is None:
         return fail(
-            "ALP_FLASH_REQUIRE_DPIDR=1 is set and flash_args.expect_dpidr / jlink_device are "
-            "not both set -- refusing to run with no wrong-board guard"
+            "ALP_FLASH_REQUIRE_DPIDR=1 is set, flash_args.expect_dpidr / jlink_device are not "
+            "both set and tan does not know the SW-DP ID of this board -- refusing to run with "
+            "no wrong-board guard"
         )
-    if guard is not None and armed:
-        # Verified once up front; the armed DPIDR preflight reuses it (as in Flow D) and
-        # the load session re-verifies immediately before ITS spawn.
-        refusal = fc._probe_guard_refusal(guard, exe, None, ctx.workspace)
-        if refusal is not None:
-            return fail(refusal, None, probe_refusal=guard.tripped_code)
-        guard.fresh = True
-    refusal, facts = preflight(report, ctx, entry_id, elf_path, flash_args, guard, exe, target)
+    unarmed = expected is None
+    refusal = (sessions.check_board() or _core_refusal(sessions, ctx.assume_he)
+               or flash_ram_memory.check(sessions, ctx, shared))
+    with flash_ram_halt.state_told(sessions):
+        refusal = refusal or flash_ram_halt.halt_core(sessions)  # last: the core stays halted
+        if refusal is None and not sessions.resets_caches:  # `halt_core` shows another cache
+            image = replace(image, reset_caches=False)
+            load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)
+        if refusal is None:
+            started = time.monotonic()
+            refusal, transcript = _load(
+                sessions, load, image, _load_limit_s(watches, watch_ms, hold_ms), shared)
+            spawn_ms = int(round((time.monotonic() - started) * 1000))
+        words = flash_ram_halt.let_run(sessions, refusal) if refusal is not None else ""
+    missed = None
+    if watches and report["ram"].get("loaded"):  # tan-cli#1436; also when the core is not proven
+        report["watch"] = ram_watch.parse_samples(ram_watch.after_go(transcript), watches, watch_ms)
+        report["ram"]["watch"]["spawnMs"] = spawn_ms
+        missed = _watch_note(entry_id, report["watch"])
     if refusal is not None:
-        tripped = guard is not None and guard.tripped == refusal
-        return fail(refusal, crash_code(report), probe_refusal=guard.tripped_code if tripped else None)
-    report["jlink"].update({"dpidr": facts.get("dpidr"), "dpidrSource": "preflight" if facts else "none"})
-    report["jlink"]["attachedCore"] = None
+        return fail(words, refusal.code, probe_refusal=refusal.probe, ram_watch_incomplete=missed)
 
-    # ── which core did the generic attach land on? (tan-cli#1354) ──
-    # DECISIVE: the AP that reports `Core found` (HE APAddr 0x00300000). CORROBORATION: the
-    # local ITCM at 0x0 against the HE window 0x58000000 -- two read-only `mem32`s, no halt,
-    # no write, and the HP window is never read. Only an HE access port proceeds; HP
-    # evidence refuses and --assume-he can never override it.
-    checks = core_check_attempts(report, ctx, entry_id, argv, pre, guard, exe, _session)
-    if guard is not None and guard.tripped:
-        return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
-    verdict, evidence, bad, check_text, attempts = check_summary(checks)
+    trouble = report["ram"]["coreCheck"]["resetFailures"]
+    notes = {"preflight_unarmed": unarmed, "reset_unconfirmed": bool(trouble), "trcena_note": True,
+             "trcena_hold": hold, "ram_watch_incomplete": missed, **warn_missing}
+    if (stopped := _stopped(sessions, console)) is not None:
+        return fail(with_cause(shared, stopped), **notes)
+    message = f"{METHOD}[{entry_id}]: loaded {size_at}, {start}; {after_start(report)}"
+    if trouble:
+        message += "; the core check reported halt/reset trouble (" + ", ".join(trouble) + ")"
+    if ctx.ram_console and console is None:
+        message += (
+            f"; no {CONSOLE_SYMBOL} symbol -- this build selected the UART console "
+            "(read it on the console, e.g. `tan monitor`); nothing to read over SWD"
+        )
+    elif ctx.ram_console:
+        # A watch or hold session has already run for the whole --wait window.
+        refusal, note = read_console(sessions, console, 0.0 if watches or hold else ctx.ram_wait)
+        if (crash := crash_refusal(report)) is not None:
+            return fail(with_cause(shared, crash.text), crash.code, **notes)
+        if refusal is not None:
+            return fail(refusal.text, refusal.code, probe_refusal=refusal.probe)
+        if ram_console["result"] == "fail" and ctx.ram_result_gate:
+            said = ("the image was loaded and ran, but its RAM console reported "
+                    f"`{ram_console['resultLine']}`")
+            return fail(with_cause(shared, said), CODE_CONSOLE_RESULT_FAIL, **notes)
+        message += note
+    lines.append(f"  ok: {message}")
+    return 0, entry("ok", 0, message, **notes), lines
+
+
+def _load_limit_s(watches: Any, watch_ms: int, hold_ms: int) -> float:
+    """The load session's time limit: a watch or hold session lasts for the --wait window."""
+    work = 0.0
+    if watches:
+        work = ram_watch.session_timeout_s(watches, watch_ms)
+    elif hold_ms:
+        work = hold_ms / 1000 + ram_watch.TIMEOUT_MARGIN_S
+    return max(js.time_limit_s(js.Kind.RAM_LOAD), work)
+
+
+def _core_refusal(sessions: RamSessions, assume_he: bool) -> Refusal | None:
+    """Which core did the attach land on (tan-cli#1354)? `None` to go on.
+
+    The banner of the session decides (`ram_run.core_check`), first of all the access port that
+    reports `Core found`. tan reads no memory for it: such a read can leave the debug port stuck
+    (tan-cli#1749). Only the M55-HE's port proceeds; --assume-he never overrides HP evidence."""
+    report, res = sessions.report, sessions.check_core()
+    refusal = sessions.probe_refusal(res)
+    if refusal is not None:
+        return refusal
+    verdict, evidence, bad, check_text, attempts = check_summary(res, sessions.pinned)
+    # `resetFailures`: halt/reset trouble the CHECK session itself reported (it halts nothing,
+    # but a core that is already unhaltable says so on connect).
     report["ram"]["coreCheck"] = {
-        "verdict": verdict, **evidence, "assumeHe": bool(ctx.assume_he),
-        "basis": core_check_basis(evidence),
+        "verdict": verdict, **evidence, "assumeHe": bool(assume_he),
+        "basis": core_check_basis(sessions.pinned),
         **({"sessionError": bad} if bad else {}), "attempts": attempts,
+        "resetFailures": list(trouble_markers(check_text)),
     }
     report["jlink"]["attachedCore"] = evidence.get("ap")
-    # Halt/reset trouble the CHECK session itself reported (it halts nothing, but a
-    # core that is already unhaltable says so on connect): reported against the check.
-    check_trouble = trouble_markers(check_text)
-    report["ram"]["coreCheck"]["resetFailures"] = list(check_trouble)
-    if verdict in ("hp", "conflict-hp"):
-        return fail(
+    note = transcript_note(report, "coreCheck")
+    if res.cause is js.Cause.WRONG_CHIP:
+        return Refusal(f"{res.message()} Nothing was loaded.{note}")
+    if verdict == "hp":
+        return Refusal(
             "the probe is attached to the M55-HP core (J-Link's Core-found access port is "
-            "the HP's 0x00200000"
-            + (", and the local ITCM equals the HE window, which is contradictory" if verdict == "conflict-hp" else "")
-            + ") -- refusing to load the HE image into it. Select the HE core's debug port. "
-            "--assume-he never overrides HP evidence.", CODE_CORE_MISMATCH,
+            "the HP's 0x00200000) -- refusing to load the HE image into it. Select the HE core's "
+            "debug port. --assume-he never overrides HP evidence.", CODE_CORE_MISMATCH,
         )
-    if verdict != "he":
-        if not (ctx.assume_he and verdict in OVERRIDABLE_VERDICTS):
-            return fail(
-                f"cannot confirm the attached core is the M55-HE ({verdict}"
-                + (f": {bad}" if bad else "")
-                + "): "
-                + (
-                    "the access port says HE but the local ITCM does not equal the HE window "
-                    "-- contradictory, and not overridable. "
-                    if verdict == "conflict"
-                    else "J-Link named no Core-found access port tan can place "
-                    "(HE 0x00300000), or the check session could not be read. "
-                )
-                + "Refusing to load."
-                + transcript_note(report, "coreCheck")
-                + (
-                    " --assume-he overrides this at your own risk (the bench has seen the "
-                    "generic attach land on HE 6 of 6 times, which is not proof); it never "
-                    "overrides HP evidence or a contradiction."
-                    if verdict in OVERRIDABLE_VERDICTS
-                    else ""
-                ),
-                CODE_CORE_UNCONFIRMED,
-            )
-        report["ram"]["coreCheck"]["assumed"] = True
+    if (res.stopped and is_early(res.words)) or (
+            res.cause is js.Cause.CORE_UNREACHABLE and any(f.reset_fallback for f in res.seen)):
+        return Refusal(f"{res.message()} Nothing was loaded.{note}", CODE_CORE_UNCONFIRMED)
+    # A failed session loads nothing, whatever it named; --assume-he covers only evidence that
+    # is missing in a session that ended well.
+    failed = not res.ok or bad is not None
+    if verdict == "he" and not failed:
+        return None
+    again = bool(res.outputs) and read(judged(res.outputs[-1]).stdout).starts > 1
+    unknown = verdict in OVERRIDABLE_VERDICTS and not (
+        failed or res.facts.core_error or not res.stopped or again)
+    if assume_he and unknown:
+        report["ram"]["coreCheck"]["assumed"] = sessions.assumed = True
+        return None
+    why = res.message() or bad or res.problem or evidence.get("problem")
+    named = again if "problem" in evidence else None
+    return Refusal(_unconfirmed(res, verdict, why, note, unknown, named),
+                   CODE_CORE_UNCONFIRMED)
 
-    # ── load + go ──
-    plan = FlashPlan(argv=argv, ok_message="", jlink_script=load)
-    started = time.monotonic()
-    outcome = retry_pre_target(report, ctx, entry_id, "load", load, lambda: _session(
-        report, "load", plan, ctx.capture, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
-        timeout_s=(
-            max(fc._FLASH_TIMEOUT_S, ram_watch.session_timeout_s(watches, watch_ms))
-            if watches
-            else max(fc._FLASH_TIMEOUT_S, hold_ms / 1000 + ram_watch.TIMEOUT_MARGIN_S)
-            if hold_ms
-            else None
-        ),
-    ))
-    spawn_ms = int(round((time.monotonic() - started) * 1000))
-    transcript = f"{outcome.stdout}\n{outcome.stderr}"
-    _save_transcript(ctx, entry_id, report, load, outcome)
-    if guard is not None and guard.tripped:
-        return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
-    problem = _load_problem(report, outcome, image)
-    if problem:
-        return fail(problem + retry_note(report, "load"))
+
+def _unconfirmed(
+    res: js.SessionResult, verdict: str, bad: str | None, note: str, overridable: bool,
+    again: bool | None,
+) -> str:
+    """`again`: J-Link named a core, and it was started more than once; `None`: it named none."""
+    still_runs = not res.stopped and "End the J-Link process" not in (bad or "")
+    return (
+        f"Refusing to load. tan cannot confirm that the attached core is the M55-HE ({verdict}"
+        + (f": {bad}" if bad else "")
+        + ")."
+        + (
+            " Another core answers than the M55-HE, which is not overridable. Check the board and "
+            "the part in the project."
+            if verdict == "conflict"
+            else " The check session failed, so what it named is no proof."
+            if verdict == "he"
+            else " Run the command again."
+            if again
+            else " J-Link found a core, but tan cannot read which one. Another J-Link version can "
+            "help."
+            if again is not None
+            else " J-Link named no Core-found access port tan can place "
+            "(HE 0x00300000), or the check session could not be read."
+            if ap_verdict(res.facts.attached) != "he"
+            else ""
+        )
+        + note
+        + (
+            " --assume-he overrides this at your own risk (the bench has seen the "
+            "generic attach land on HE 6 of 6 times, which is not proof); it never "
+            "overrides HP evidence or a contradiction."
+            if overridable
+            else f" {js.MAY_STILL_RUN} Then run the command again."
+            if still_runs
+            else ""
+        )
+    )
+
+
+def _load(
+    sessions: RamSessions, script: str, image: Any, limit_s: float, shared: SharedMemory
+) -> tuple[Refusal | None, str]:
+    """Load and start the image: `(why it failed or None, the output)`."""
+    report = sessions.report
+    res = sessions.load(script, limit_s, lambda out: _output_problem(out, image))
+    text = res.outputs[-1].text if res.outputs else ""
+    if text:
+        report["jlink"]["transcriptTail"] = fc.transcript_tail(text)
+        _report_start(report, res.outputs[-1].stdout)
+        flash_watchdog.ram_judged(report["ram"]["watchdog"], image, res.outputs[-1].stdout)
+    refusal = sessions.probe_refusal(res)
+    if refusal is not None:
+        state = target_state(res.outputs[-1].stdout, image) if res.outputs else ""
+        return Refusal(refusal.text + (f" On that probe: {state}." if state else ""),
+                       probe=refusal.probe), text
+    if not res.ok:
+        why = _load_failure(res, image, sessions.runner.guard) + retry_note(report, "load")
+        # A failure with a named cause (the cable, a J-Link crash) is not the image's.
+        written = res.cause is None and loadbin_sent(text)
+        return Refusal(with_cause(shared, why) if written else why, CODE_FAILED), text
     # tan-cli#1497: from here the image IS on the board and was started,
     # whatever fails next; `model run --device` reads this to keep its provenance.
     report["ram"]["loaded"] = True
-    loaded_on = attached_core(transcript)
-    checked_on = report["jlink"].get("attachedCore")
+    return _other_core(report, text) or _unproven_load(sessions, res), text
+
+
+def _unproven_load(sessions: RamSessions, res: js.SessionResult) -> Refusal | None:
+    """The load session is judged by the rule of the core check too. After the load tan can only
+    report it."""
+    why = sessions.unproven(res)
+    if why is None:
+        return None
+    conflict = core_check(judged(res.outputs[-1]).stdout, sessions.pinned)[0] == "conflict"
+    return Refusal(
+        "the image was loaded and started, but the output of the load session does not prove that "
+        f"this was the M55-HE: {why}. Run `tan reset`, then run the command again."
+        + transcript_note(sessions.report, "load"),
+        CODE_CORE_MISMATCH if conflict else CODE_CORE_UNCONFIRMED)
+
+
+def _other_core(report: dict[str, Any], transcript: str) -> Refusal | None:
+    """The load is a SEPARATE J-Link session: it can attach to a different AP than the check
+    did (a probe that re-enumerated). After the fact, but loud -- the image may now be in the
+    wrong core. Both attaches are reported."""
+    jlink, loaded_on = report["jlink"], attached_core(transcript)
+    checked_on = jlink.get("attachedCore")
     if not (loaded_on and loaded_on.get("apAddr")):
         # Not silently skipped: say the load banner named no Core-found AP.
-        report["jlink"]["attachedCoreAtLoad"] = None
-        report["jlink"]["attachedCoreAtLoadNote"] = (
+        jlink["attachedCoreAtLoad"] = None
+        jlink["attachedCoreAtLoadNote"] = (
             "the load transcript named no Core-found access port, so the load session's "
             "core was not compared with the core check's"
         )
-    if loaded_on and loaded_on.get("apAddr"):
-        # The load is a SEPARATE J-Link session: it can attach to a different AP than the
-        # check did (a probe that re-enumerated). After the fact, but loud -- the image may
-        # now be in the wrong core. Both attaches are reported.
-        report["jlink"]["attachedCoreAtLoad"] = loaded_on
-        differs = bool(checked_on) and checked_on.get("apAddr") != loaded_on.get("apAddr")
-        if differs or ap_verdict(loaded_on) == "hp":
-            return fail(
-                f"the load session attached to AP {loaded_on.get('apAddr')} "
-                f"({ap_verdict(loaded_on)}) but the core check attached to AP "
-                f"{(checked_on or {}).get('apAddr')}: the image may have been loaded into the "
-                "WRONG core. Power-cycle the board and check both cores before running "
-                "anything else.", CODE_CORE_MISMATCH,
-            )
-    elif checked_on is None and loaded_on:
-        report["jlink"]["attachedCore"] = loaded_on
-    if not facts:
-        from tan.core.flow_d_report import dpidr_in
-
-        report["jlink"].update({"dpidr": dpidr_in(transcript), "dpidrSource": "write-transcript"})
-    unarmed = not armed
-
-    # ── the watch samples (tan-cli#1436) ──
-    watch_note = None
-    if watches:
-        samples = ram_watch.parse_samples(ram_watch.after_go(transcript), watches, watch_ms)
-        report["watch"] = samples
-        report["ram"]["watch"]["spawnMs"] = spawn_ms
-        missing = sum(1 for s in samples if s["values"] is None)
-        if missing == len(samples):
-            watch_note = (
-                f"{entry_id}: --watch returned NO data: none of the {len(samples)} samples has a "
-                "mem32 dump in the J-Link transcript (all values: null); the watched addresses "
-                "were not read -- see the transcript"
-            )
-        elif missing:
-            watch_note = (
-                f"{entry_id}: {missing} of {len(samples)} --watch samples have no mem32 dump in "
-                "the J-Link transcript (values: null); the rest are in data.watch[]"
-            )
-
-    # ── the console ──
-    message = f"{METHOD}[{entry_id}]: {summary}; running"
-    if check_trouble:
-        message += (
-            "; the core check reported halt/reset trouble (" + ", ".join(check_trouble) + ")"
-        )
-    if ctx.ram_console:
-        if console is None:
-            message += (
-                f"; no {CONSOLE_SYMBOL} symbol -- this build selected the UART console "
-                "(read it on the console, e.g. `tan monitor`); nothing to read over SWD"
-            )
-        else:
-            if not watches and not hold:  # a watch/hold session already ran the whole --wait window
-                time.sleep(max(ctx.ram_wait, 0.0))
-            read = retry_console_read(report, ctx, entry_id, read_script(pre, *console), lambda: _session(
-                report, "consoleRead", FlashPlan(argv=argv, ok_message="", jlink_script=read_script(pre, *console)),
-                True, ctx.venv_bin, ctx.workspace, guard, jlink_exe=exe,
-            ))
-            if guard is not None and guard.tripped:
-                return fail(guard.tripped, None, probe_refusal=guard.tripped_code)
-            bad = None if read.success else (fc._capture_tail(read) or "J-Link failed")
-            bad = bad or check_session(f"{read.stdout}\n{read.stderr}", loadbin=False)
-            if bad:
-                return fail(f"the image is running but the RAM console read failed: {bad}{retry_note(report, 'consoleRead')}")
-            try:
-                data = read_back(f"{read.stdout}\n{read.stderr}", console[0], console[1])
-            except RamRunError as err:
-                return fail(f"the image is running but {err}")
-            text = decode_console(data)
-            result, result_line = console_result(text)
-            ram_console.update(
-                {"bytesRead": len(data), "textBytes": len(text.encode()), "text": text,
-                 "result": result, "resultLine": result_line}
-            )
-            if result == "fail" and ctx.ram_result_gate:
-                return fail(
-                    f"the image was loaded and ran, but its RAM console reported `{result_line}`",
-                    CODE_CONSOLE_RESULT_FAIL, preflight_unarmed=unarmed,
-                    reset_unconfirmed=bool(check_trouble), trcena_note=True, trcena_hold=hold,
-                    ram_watch_incomplete=watch_note, **warn_missing,
-                )
-            message += f"; read {len(data)} B of {CONSOLE_SYMBOL} ({len(text)} chars)"
-    lines.append(f"  ok: {message}")
-    return (
-        0,
-        entry("ok", 0, message, preflight_unarmed=unarmed,
-              reset_unconfirmed=bool(check_trouble), trcena_note=True, trcena_hold=hold,
-              ram_watch_incomplete=watch_note, **warn_missing),
-        lines,
+        if checked_on is None and loaded_on:
+            jlink["attachedCore"] = loaded_on
+        return None
+    jlink["attachedCoreAtLoad"] = loaded_on
+    differs = bool(checked_on) and checked_on.get("apAddr") != loaded_on.get("apAddr")
+    if not differs and ap_verdict(loaded_on) != "hp":
+        return None
+    return Refusal(
+        f"the load session attached to AP {loaded_on.get('apAddr')} "
+        f"({ap_verdict(loaded_on)}) but the core check attached to AP "
+        f"{(checked_on or {}).get('apAddr')}: the image may have been loaded into the "
+        "WRONG core. Run `tan reset`, which starts both cores from the flash memory again, before "
+        "you run anything else.", CODE_CORE_MISMATCH,
     )
+
+
+def _watch_note(entry_id: str, samples: list[dict[str, Any]]) -> str | None:
+    missing = sum(1 for s in samples if s["values"] is None)
+    if missing == len(samples):
+        return (
+            f"{entry_id}: --watch returned NO data: none of the {len(samples)} samples has a "
+            "mem32 dump in the J-Link transcript (all values: null); the watched addresses "
+            "were not read -- see the transcript"
+        )
+    if missing:
+        return (
+            f"{entry_id}: {missing} of {len(samples)} --watch samples have no mem32 dump in "
+            "the J-Link transcript (values: null); the rest are in data.watch[]"
+        )
+    return None
 
 
 def _load_apertures(ctx: Any, core_id: str, silicon_out: list[str] | None = None) -> Any:
@@ -677,20 +798,3 @@ def _load_apertures(ctx: Any, core_id: str, silicon_out: list[str] | None = None
             f"ITCM/DTCM bank for core '{core_id}' -- refusing to guess the TCM sizes"
         )
     return apertures
-
-
-def _save_transcript(ctx: Any, entry_id: str, report: dict[str, Any], script: str, outcome: Any) -> None:
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", entry_id) or "entry"
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    path = os.path.join(ctx.build_root, "flash-logs", f"{METHOD}-{safe}-{stamp}.log")
-    try:
-        report["jlink"]["transcriptPath"] = fc._write_transcript(
-            path,
-            f"# tan flash --ram [{entry_id}] rc={outcome.returncode}\n## script\n"
-            f"{fc._DISABLE_FW_UPDATE}{script}\n## stdout\n{outcome.stdout}\n## stderr\n"
-            f"{outcome.stderr}\n",
-        )
-    except OSError as err:
-        report["jlink"]["transcriptPath"] = None
-        report["jlink"]["transcriptError"] = str(err)
-    report["jlink"]["transcriptTail"] = fc.transcript_tail(f"{outcome.stdout}\n{outcome.stderr}")

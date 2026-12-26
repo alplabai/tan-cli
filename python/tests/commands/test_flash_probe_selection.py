@@ -8,14 +8,17 @@ select, that the selection is verified against the JLinkExe that will write,
 and that it is echoed."""
 from __future__ import annotations
 
-from pathlib import Path
+import sys
 
 import pytest
 from typer.testing import CliRunner
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_jlink
 from tan.core import jlink_probe
 from tan.core.jlink_probe import JLinkProbe
+from tests.commands import jlink_double
+from tests.commands.fake_board import Board
+from tests.commands.flow_d_transcripts import DONE, HALTED
 from tests.commands.test_flash_command import _flow_d_run
 
 SHARED = "000603000869"
@@ -33,6 +36,7 @@ _NO_SERIAL_ARGS = _BASE + "}"
 _SERIAL_ARGS = _BASE + f", jlink_serial: '{SHARED}'}}"
 #: Unquoted, exactly as an operator writes it: PyYAML makes it the int 603000869.
 _INT_SERIAL_ARGS = _BASE + ", jlink_serial: 000603000869}"
+CODE = "import sys; print(open(sys.argv[-1]).read() + f'stdin: {sys.stdin.read()!r}')"
 
 
 def _probes(*probes):
@@ -51,7 +55,8 @@ class _Jlink:
         self.writes: list[str] = []
         self.listings = 0
         self.envs: list[dict | None] = []
-        monkeypatch.setattr(flash_cmd, "_spawn_jlink", self._spawn)
+        self.board = Board()
+        jlink_double.put(monkeypatch, self._spawn)
 
     def _spawn(self, argv, script, *args, **kwargs):
         self.envs.append(kwargs.get("extra_env"))
@@ -67,7 +72,8 @@ class _Jlink:
                 lines.insert(0, f"TAN_PROBE_ISOLATED_USB_PATH={self.handshake}")
             return flash_cmd._Outcome(success=True, stdout="\n".join(lines), returncode=0)
         self.writes.append(script)
-        return flash_cmd._Outcome(success=True, returncode=0)
+        return self.board.answer(
+            script, flash_cmd._Outcome(success=True, stdout=HALTED + DONE, returncode=0))
 
 
 def _codes(issues):
@@ -95,8 +101,13 @@ def test_usb_path_with_unique_serial_overrides_flash_args_verifies_and_echoes(
     # Verified before EACH JLinkExe spawn that is not itself the verification
     # (the early gate and the write; the preflight is stubbed out here), and
     # the resolved USB path is exported to every one of them.
-    assert jl.listings == 2
-    assert all(env == {"TAN_PROBE_USB_PATH": "3-4.3"} for env in jl.envs)
+    # Three more, for the halt check, the boot check and the compare (tan-cli#1712).
+    assert jl.listings == 5
+    assert all(env["TAN_PROBE_USB_PATH"] == "3-4.3" for env in jl.envs)
+    # Every session but the listings and the write, which has its own way, has a marker of its own
+    # (tan-cli#1731).
+    markers = [env["TAN_JLINK_RUN_ID"] for env in jl.envs if "TAN_JLINK_RUN_ID" in env]
+    assert len(markers) == len({*markers}) == len(jl.writes) - 1
 
 
 def test_probe_serial_overrides_flash_args_serial(tmp_path, monkeypatch):
@@ -132,8 +143,11 @@ def test_shared_serial_refuses_before_any_spawn_in_every_spelling(
     entry = data["entries"][0]
     assert entry["status"] == "failed"
     assert _codes(issues) == ["flash.probe-ambiguous"]
-    assert "3-4.1" in entry["message"] and "3-4.4.3" in entry["message"]
-    assert "expect_dpidr" in entry["message"]
+    assert entry["message"].endswith(
+        ("the serial 000603000869. " if cli_serial != "603000869" else "the serial 603000869. ")
+        + "Unplug the others, or choose one with --probe-usb-path and a J-Link wrapper that shows only "
+        "that probe. Found: 3-4.1 (serial 603000869), 3-4.2 (serial 603000869), 3-4.3 (serial 999000001), "
+        "3-4.4.3 (serial 603000869).")
     assert entry["probe"]["candidates"] == ["3-4.1", "3-4.2", "3-4.4.3"]
     assert any("FAIL" in line for line in lines)
 
@@ -207,7 +221,10 @@ def test_usb_path_on_a_shared_serial_refuses_under_plain_jlinkexe(tmp_path, monk
     assert rc == 1
     assert jl.writes == []
     assert _codes(issues) == ["flash.probe-ambiguous"]
-    assert "3 emulators" in data["entries"][0]["message"]
+    assert data["entries"][0]["message"].startswith(
+        "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use a J-Link "
+        "wrapper that shows only the wanted probe and prints TAN_PROBE_ISOLATED_USB_PATH=3-4.2. Found: "
+        "3-4.1, 3-4.2, 3-4.4.3. J-Link program: ")
     assert "isolation" not in data["entries"][0]["probe"]
 
 
@@ -221,20 +238,29 @@ def test_verification_refuses_when_jlinkexe_does_not_list_the_selected_serial(
     assert rc == 1 and jl.writes == [] and _codes(issues) == ["flash.probe-verify-failed"]
 
 
-def test_a_probe_set_that_changes_between_selection_and_spawn_refuses(tmp_path, monkeypatch):
+@pytest.mark.parametrize("now, goes_on", [
+    ([A, C, B], True), ([C], True),  # another probe comes or goes (tan-cli#1693)
+    ([A, JLinkProbe("3-4.3", "000999000002")], False),  # another one in its place
+    ([A, C, JLinkProbe("3-4.4", "000999000001")], False),  # a second one with its serial number
+    ([A], False), (None, False)])
+def test_only_a_change_of_the_selected_probe_refuses(tmp_path, monkeypatch, now, goes_on):
     jl = _Jlink(monkeypatch, ["000999000001"])
-    answers = [[A, C], [A, C, B]]  # a probe appears after selection
+    answers = [[A, C], now]
 
     def enumerate_probes():
-        return list(answers.pop(0)) if len(answers) > 1 else list(answers[0])
+        return answers.pop(0) if len(answers) > 1 else answers[0]
 
     rc, data, issues, _l, _s = _flow_d_run(
         tmp_path, monkeypatch,
         probe_kwargs={"enumerate_probes": enumerate_probes, "probe_usb_path": "3-4.3"},
     )
-    assert rc == 1 and jl.writes == []
-    assert _codes(issues) == ["flash.probe-verify-failed"]
-    assert "changed between probe selection and the spawn" in data["entries"][0]["message"]
+    assert (rc == 0) == goes_on == bool(jl.writes)
+    if not goes_on:
+        assert _codes(issues)[0] == "flash.probe-verify-failed"
+        said = data["entries"][0]["message"]
+        assert "J-Link session that needs this list was not started" in said
+        assert ("changed after tan selected one" in said) == (now != [A])
+        assert data["connection"]["cause"] == ("probe-lost" if now == [A] else "probe-changed")
 
 
 def test_several_probes_and_no_selector_refuses(tmp_path, monkeypatch):
@@ -316,7 +342,7 @@ def test_a_host_that_cannot_enumerate_warns_and_still_verifies(tmp_path, monkeyp
         tmp_path, monkeypatch, flash_args=_SERIAL_ARGS,
         probe_kwargs={"enumerate_probes": lambda: None},
     )
-    assert rc == 0 and jl.listings == 2
+    assert rc == 0 and jl.listings == 5
     warned = [i for i in issues if i.code == "flash.probe-unverified"]
     assert len(warned) == 1 and warned[0].severity == "warning"
     assert data["entries"][0]["probe"]["visibleProbes"] is None
@@ -439,7 +465,9 @@ def test_a_wrapper_masking_the_wrong_place_is_refused(tmp_path, monkeypatch):
     rc, data, issues, _l, _s = _usb_path_run(tmp_path, monkeypatch, A, B, D)
     assert rc == 1 and jl.writes == []
     assert _codes(issues) == ["flash.probe-ambiguous"]
-    assert "wrong place" in data["entries"][0]["message"]
+    assert data["entries"][0]["message"] == (
+        "The J-Link wrapper shows the probe at USB path 3-4.1, but 3-4.2 was selected. Set the wrapper "
+        "to that path, or select the other one.")
     assert "isolation" not in data["entries"][0]["probe"]
 
 
@@ -476,9 +504,13 @@ def test_one_emulator_on_a_shared_serial_without_a_handshake_is_refused(tmp_path
 )
 def test_an_incomplete_listing_run_refuses_with_verify_failed(tmp_path, monkeypatch, outcome):
     jl = _Jlink(monkeypatch, [], outcome=outcome)
-    rc, _d, issues, _l, _s = _usb_path_run(tmp_path, monkeypatch, A, C, path="3-4.3")
+    rc, data, issues, _l, _s = _usb_path_run(tmp_path, monkeypatch, A, C, path="3-4.3")
     assert rc == 1 and jl.writes == []
-    assert _codes(issues) == ["flash.probe-verify-failed"]
+    assert _codes(issues) == ["flash.probe-verify-failed"] + (
+        ["flash.session-retried"] if outcome.returncode == 139 else [])
+    if outcome.returncode != 0:  # words that also fit a session that only reads
+        assert data["entries"][0]["message"].endswith(
+            "The J-Link session that needs this list was not started.")
 
 
 def test_an_unpinned_run_on_a_host_that_cannot_enumerate_wants_one_emulator(
@@ -493,41 +525,26 @@ def test_an_unpinned_run_on_a_host_that_cannot_enumerate_wants_one_emulator(
     rc, data, _i, _l, _s = _flow_d_run(
         tmp_path, monkeypatch, probe_kwargs={"enumerate_probes": lambda: None},
     )
-    assert rc == 0 and len(jl.writes) == 1
+    assert rc == 0 and ["loadbin" in s for s in jl.writes] == [False, True, False, False]
     assert data["entries"][0]["probe"]["isolation"] == "verified-single-emulator"
 
 
-def test_every_jlink_script_disables_the_firmware_updater_and_listing_closes_stdin(
-    tmp_path, monkeypatch
-):
-    seen: list[tuple[str, dict]] = []
+@pytest.mark.parametrize("listing", [True, False])
+def test_every_jlink_script_disables_the_firmware_updater_and_nothing_can_be_typed(
+        monkeypatch, listing):
+    """A real program, which prints its script and what it can read from stdin."""
+    seen = []
+    real = jlink_double.now()
 
-    def fake_spawn(argv, *args, **kwargs):
-        seen.append((Path(argv[-1]).read_text(encoding="utf-8"), kwargs))
-        return flash_cmd._Outcome(success=True, returncode=0)
+    def with_python(argv, *a, **k):
+        out = real(["python", "-c", CODE], *a, **k)
+        seen.append(out.stdout)
+        return out
 
-    monkeypatch.setattr(flash_cmd, "_spawn", fake_spawn)
-    flash_cmd._spawn_jlink(["JLinkExe"], "ShowEmuList\nexit\n", True, 5, no_stdin=True)
-    flash_cmd._spawn_jlink(["JLinkExe"], "SelectEmuBySN 1\nexit\n", True, 5)
-    assert all(text.startswith("exec DisableAutoUpdateFW\n") for text, _ in seen)
-    assert seen[0][1] == {"no_stdin": True} and seen[1][1] == {}
-
-
-def test_the_stdin_of_the_listing_spawn_is_devnull(monkeypatch):
-    import subprocess
-
-    captured = {}
-
-    def fake_run(argv, **kwargs):
-        captured.update(kwargs)
-        return subprocess.CompletedProcess(argv, 0, "", "")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    flash_cmd._spawn(["x"], True, 5, no_stdin=True)
-    assert captured["stdin"] is subprocess.DEVNULL
-    captured.clear()
-    flash_cmd._spawn(["x"], True, 5)
-    assert captured["stdin"] is None
+    jlink_double.put(monkeypatch, with_python)
+    script = "ShowEmuList\nexit\n" if listing else "connect\nexit\n"
+    assert flash_jlink.run([], script, 20, sys.executable, listing=listing).success
+    assert seen == [f"exec DisableAutoUpdateFW\n{script}stdin: ''\n"]
 
 
 def test_dry_run_on_a_shared_serial_warns_that_a_real_run_needs_isolation(
@@ -542,7 +559,9 @@ def test_dry_run_on_a_shared_serial_warns_that_a_real_run_needs_isolation(
     assert _codes(issues) == ["flash.probe-isolation-required"]
     assert issues[0].severity == "warning"
     assert "TAN_PROBE_ISOLATED_USB_PATH=3-4.2" in issues[0].message
-    assert any("does not run that check" in line for line in lines)
+    (said,) = [line for line in lines if "This preview starts no J-Link" in line]
+    assert "A real run checks that first: it goes on when JLinkExe prints" in said
+    assert "will refuse" not in said
     # A unique serial has nothing to warn about.
     rc, _d, issues, _l, _s = _flow_d_run(
         tmp_path, monkeypatch, dry_run=True,
@@ -564,7 +583,7 @@ def test_the_preflight_reuses_a_verification_nothing_ran_since():
     import pytest as _pytest
 
     mp = _pytest.MonkeyPatch()
-    mp.setattr(flash_cmd, "_spawn_jlink", fake)
+    jlink_double.put(mp, fake)
     mp.setattr(flash_cmd, "resolve_program_positions", lambda spawned, env, *a: (spawned, None))
     try:
         sel = jlink_probe.resolve_probe_selection(
@@ -599,19 +618,19 @@ def test_ambiguous_with_a_usb_path_names_the_resolved_binary_and_what_it_needs()
         )
 
     mp = _pytest.MonkeyPatch()
-    mp.setattr(flash_cmd, "_spawn_jlink", fake)
+    jlink_double.put(mp, fake)
     mp.setattr(flash_cmd, "resolve_program_positions", lambda spawned, env, *a: (spawned, None))
     try:
         sel = jlink_probe.resolve_probe_selection(
             [A, B, D], cli_serial=None, cli_usb_path="3-4.2", manifest_serial=None
         )
         guard = flash_cmd._ProbeGuard(
-            sel, jlink_probe.probe_set([A, B, D]), lambda: [A, B, D], {},
-            jlink_source="PATH",
-        )
+            sel, jlink_probe.probe_set([A, B, D]), lambda: [A, B, D], {})
         msg = flash_cmd._probe_guard_refusal(guard, "/usr/bin/JLinkExe", None, None)
     finally:
         mp.undo()
     assert guard.tripped_code == "ambiguous"
-    assert "/usr/bin/JLinkExe" in msg and "(PATH)" in msg
-    assert "--probe-usb-path needs a masking wrapper" in msg and "--jlink" in msg
+    assert msg == (
+        "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use a J-Link "
+        "wrapper that shows only the wanted probe and prints TAN_PROBE_ISOLATED_USB_PATH=3-4.2. Found: "
+        "3-4.1, 3-4.2, 3-4.4.3. J-Link program: /usr/bin/JLinkExe.")

@@ -653,11 +653,16 @@ def test_the_walk_actually_finds_the_real_call_sites():
     """Anti-vacuity: a broken import-alias resolver or a moved package root
     would make `_all_violations` silently return `[]` having looked at
     nothing, and the test above would report a false green forever.
-    `flash_cmd.py` alone has 5 real spawn sites -- counted as THAT file's own
+    The flash path alone has 6 real spawn sites: 3 in `flash_cmd.py`, 1 in
+    `flash_captured_spawn.py` (tan-cli#1712) and 2 in `jlink_process.py`, where every
+    J-Link starts (tan-cli#1693) -- counted as EACH file's own
     contribution (`found - before`), not the running total across every file
-    sorted ahead of it, which is already well past 5 by the time the walk
-    reaches `flash_cmd.py` and so could never catch all 5 of its sites going
+    sorted ahead of it, which is already well past 6 by the time the walk
+    reaches them and so could never catch all of a file's sites going
     silently missing."""
+    expected = {"tan/commands/flash_cmd.py": 3, "tan/commands/flash_captured_spawn.py": 1,
+                "tan/commands/jlink_process.py": 2}
+    counted: dict[str, int] = {}
     found = 0
     for path in sorted(TAN_ROOT.rglob("*.py")):
         rel = path.relative_to(PYTHON_ROOT).as_posix()
@@ -670,8 +675,9 @@ def test_the_walk_actually_finds_the_real_call_sites():
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and _resolves_to_spawn(node.func, aliases):
                 found += 1
-        if rel == "tan/commands/flash_cmd.py":
-            assert found - before >= 5, f"only found {found - before} spawn sites in flash_cmd.py"
+        counted[rel] = found - before
+    for rel, sites in expected.items():
+        assert counted.get(rel, 0) >= sites, f"only found {counted.get(rel, 0)} spawn sites in {rel}"
     assert found >= 30, f"only {found} subprocess spawn sites found under {TAN_ROOT}"
 
 

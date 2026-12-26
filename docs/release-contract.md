@@ -500,6 +500,24 @@ time "$d2/tan/tan" --version
 first-launch time of the signed+notarized asset against the ad-hoc one; the
 issue closes only once that measurement exists.
 
+## The board repeat test must pass BEFORE every tan tag
+
+**Required for every tag, pre-releases included (tan-cli#1693).** Tests without a board cannot
+show that connecting to one is reliable. Before you push the tag:
+
+1. Install `tan` from a git checkout of the commit you will tag (`pip install -e ./python`), so that
+   the summary can name the commit. `tan --version` must print the version to release.
+2. Run the full [board repeat test](board-repeat-test.md) (300 connections, 50 RAM runs,
+   20 flashes) **on Linux and on Windows**, each with one real board. It does not run on macOS.
+3. Both runs must end with exit code 0, and both summaries must be titled "PASS". Exit code 2
+   (incomplete) or 3 (partial) is not a pass.
+4. Check that both summaries name the commit you will tag, without local changes.
+5. Post both `summary.md` files in the release issue or pull request. Do not post `results.json`.
+
+If a change to `python/tan/` lands after the test, run it again. No workflow checks this step: the
+test needs a board, and the release workflow starts only after the tag is pushed. The test covers
+an install from source, not the released files, which are built after the tag.
+
 ## alp-sdk must be released BEFORE (or with) the tan tag that requires it
 
 **Check this before every tag.** `tan/planner/` is a hash-audited mirror of
@@ -511,6 +529,28 @@ the v0.6.0 triage sweep, and the maintainer's 2026-08-09 decision on it was
 **option 3: cut an alp-sdk release when tan is about to release.** No SDK
 version floor in tan, no graceful degradation. This section is where that
 decision lives, because an issue is not a checklist.
+
+**The order.** A tan release that needs newer alp-sdk data takes these steps, in
+this order (tan-cli#1688):
+
+1. **alp-sdk publishes the release.** Its tag has to exist first: the scaffold's
+   doc links carry the alp-sdk version (`blob/v0.19.0-rc1/`, for example), and
+   the emitter only writes them for a tag it can find.
+2. **tan vendors the scaffold again and moves its alp-sdk pins to that
+   release.** Until then `scaffold_byte_parity.py` fails against the new
+   release, even when only its version number changed.
+3. **tan is tagged**, after the `release/v*` pull request has passed
+   `release -- parity vs published alp-sdk`.
+
+**The release PR runs the tag's comparison.** The `release-sdk-parity` job in
+`parity.yml` runs on every pull request from a `release/v*` branch, and again
+on the tag push. Both compare with the same alp-sdk release: the newest
+published one, pre-releases included only when `TAN_VERSION` is a pre-release.
+The branch has to be named `release/v*`, or the job does not run. It is not a
+required check, so read its result before merging. If alp-sdk publishes a
+release between that run and the tag, run it again. `v0.9.0-rc3` is why this
+exists: every PR check passed, the tag was pushed, and only then did the job
+fail at "toolchain lock byte-parity". Nothing was published.
 
 **The check.** Three kinds of change bind a tan tag to an alp-sdk release:
 
@@ -540,7 +580,7 @@ The planner mirror and the vendored fixtures are pinned no later than
 taken from upstream is covered. It does not cover a tan-side forward-port that
 landed ahead of the pin; that still needs the job.
 
-**What the tag-time `release-sdk-parity` job (`parity.yml`) actually decides.**
+**What the `release-sdk-parity` job (`parity.yml`) actually decides.**
 Its verdict is narrower than "any difference reds it":
 
 - `kconfig_fixture_parity.py`, `toolchain_lock_parity.py` and
