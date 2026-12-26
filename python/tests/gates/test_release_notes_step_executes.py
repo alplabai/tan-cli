@@ -159,6 +159,7 @@ def test_slice_step_keeps_the_assets_block_when_the_section_is_oversized(
 
     env = dict(os.environ)
     env["GITHUB_REF_NAME"] = f"v{version}"
+    env["BOARD_TEST"] = "Board repeat test on this commit. Linux: passed. Windows: passed."
 
     proc = subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
@@ -176,6 +177,7 @@ def test_slice_step_keeps_the_assets_block_when_the_section_is_oversized(
 
     assert "## Release assets" in body
     assert "GLIBC_2.30" in body
+    assert env["BOARD_TEST"] in body.splitlines()
     assert f"https://github.com/alplabai/tan-cli/blob/v{version}/CHANGELOG.md" in body
 
     utf16_len = len(body.encode("utf-16-le")) // 2

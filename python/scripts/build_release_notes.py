@@ -181,6 +181,31 @@ you need an arm64 Linux or arm64 Windows `tan`, install from source
   `gh attestation verify <downloaded-file> --repo alplabai/tan-cli`"""
 
 
+def board_test_line(text: str, version: str, repo: str = REPO) -> str:
+    """The result of the board repeat test, which every page shows (tan-cli#1693).
+
+    :param text: the line that `board_proof.py check` wrote in the same run.
+    :param version: the tag's version, no leading `v`.
+    :param repo: `owner/name`, for the URL.
+    :return: `text`, without spaces around it. If it is not that one line, a fixed sentence
+        and a warning: `check` has passed before the build, so a lost line must not stop
+        the release here.
+    """
+    line = text.strip()
+    if not line.startswith("Board repeat test on this commit. ") or len(line.splitlines()) != 1:
+        print(
+            "::warning::the result of the board repeat test did not reach the release page, so the "
+            "page only names the commit statuses. Check that the `release` job of release.yml still "
+            "gets the line from `verify-version`."
+        )
+        return (
+            "Board repeat test on this commit: the results are the commit statuses "
+            "`board-repeat-test/linux` and `board-repeat-test/windows` of "
+            f"[the tagged commit](https://github.com/{repo}/commits/v{version})."
+        )
+    return line
+
+
 def too_long_notice(version: str, repo: str = REPO) -> str:
     """Return the honest pointer notice that replaces an oversized slice.
 
@@ -265,6 +290,12 @@ def main(argv: list[str] | None = None) -> int:
         default=Path("meta/glibc-floor.txt"),
         help="path to the measured glibc floor, written by the Linux build leg",
     )
+    parser.add_argument(
+        "--board-test",
+        default="",
+        metavar="LINE",
+        help="the line about the board repeat test, from `board_proof.py check`",
+    )
     parser.add_argument("--repo", default=REPO, help="owner/name, for the pointer notice URL")
     parser.add_argument(
         "--out", type=Path, default=Path("release_notes.md"), help="where to write the body"
@@ -276,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
 
     changelog_text = args.changelog.read_text(encoding="utf-8")
     slice_body = slice_changelog_section(changelog_text, args.version)
-    block = assets_block(glibc_floor)
+    block = f"{board_test_line(args.board_test, args.version, args.repo)}\n\n{assets_block(glibc_floor)}"
     body = assemble_body(slice_body, block, args.version, args.repo)
 
     args.out.write_text(body + "\n", encoding="utf-8")

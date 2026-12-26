@@ -215,6 +215,10 @@ A pass needs all of these:
   is right (`haltedRead` in tan's result); the summary also shows these on a line of their own.
 * The chip ID, the probe's serial number or USB path, the J-Link version and the probe firmware
   stayed the same.
+* The source of tan and of this script stayed the same until the end. Do not switch branches, pull or
+  edit in the checkout while the test runs; otherwise the result is "incomplete". When the source cannot
+  be read again at the end, the script tries up to three more times, and then says that instead. This is
+  checked only when the commit is known at the start.
 
 A value that is not known is not a pass. **tan up to 0.9.0-rc4 does not list its J-Link sessions
 in `data.connection.attempts`, so with those versions the best result is "incomplete".** Later versions
@@ -243,8 +247,20 @@ pass `--probe-usb-path`, so that the script compares the USB path as well. That 
 Another board on the same probe is noticed only when its chip type differs, because the chip ID is
 the same for every chip of one type.
 
+**For a release,** `python/scripts/board_proof.py post` stores the result on the tested commit on GitHub.
+The release workflow refuses a tag without it. The script reads `results.json` and sends only the numbers of
+runs, the J-Link version, the tan version and the commit. The steps are in the
+[release contract](release-contract.md#the-board-repeat-test-must-pass-before-every-tan-tag).
+
 When tan is installed from a git checkout, the summary names the commit. An install from source tests
-the source, not the released file.
+the source, not the released file. It also says when the script has local changes or is not from that
+commit. Use the script of the checkout that you test.
+
+**Read what the script prints before its first run.** When the source is not exactly one commit without
+local changes, it says that the result cannot be stored for a release and why, and then goes on without
+asking. Press Ctrl-C to stop and correct it. On Windows an editor can save a file with other line endings:
+`git status --short` then shows the file with ` M`, and `git diff` shows nothing for it. Only in that case
+`git add` with that file corrects it.
 
 ## What a failure means
 
@@ -315,4 +331,6 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
   more. The old content is in `before.bin` in the output folder.
 * The next run on this probe starts only after a good `--compare`. Use `--despite-open-run` only
   when you have made sure yourself that the flash memory is right.
+* The script does not read its source again at the end, and a change in `board_boot_list_*.py` does not
+  count as a local change in the summary. Leave the checkout as it is until the compare is done.
 * `summary.md` is for a public issue. Do not publish the rest: it holds the content of the board.

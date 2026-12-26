@@ -53,6 +53,12 @@ if os.name == "nt":
 else:
     import fcntl
 
+#: This test itself: what decides whether a run was good.
+SCRIPT_FILES = ("python/scripts/board_repeat_test.py", "python/scripts/board_repeat_judge.py")
+#: `tan_source` of one commit without local changes. Only such a result can be stored for a release.
+CLEAN_SOURCE = re.compile(r"an install from source, not the released file; commit ([0-9a-f]{40})")
+#: How often to read a source again that seems to differ at the end, and the seconds before each time.
+SOURCE_READS, SOURCE_PAUSE_S = 3, 5.0
 STAGES = ("connections", "ram", "flash")
 #: The counts the release test asks for (point 3 of tan-cli#1693).
 RELEASE_RUNS = {"connections": 300, "ram": 50, "flash": 20}
@@ -341,6 +347,14 @@ def _same_source(a: Path, b: Path) -> bool:
     return bool(found) and None not in found.values() and found == files(b)
 
 
+def script_differs(commit: str) -> bool | None:
+    """Whether this test is another one than in `commit`. `None`: not known."""
+    git = shutil.which("git")
+    changed = git and _answer(
+        [git, "-C", str(REPOSITORY), "diff", "--name-only", commit, "--", *SCRIPT_FILES])
+    return None if changed is None else bool(changed)
+
+
 def tan_source(tan: str) -> str:
     """One public sentence about the source of the tested tan."""
     package, git = tan_package(tan), shutil.which("git")
@@ -356,7 +370,36 @@ def tan_source(tan: str) -> str:
     text = "an install from source, not the released file"
     if not _match(r"[0-9a-f]{40}", commit) or not tracked or changes is None:
         return f"{text}; commit not known"
-    return f"{text}; commit {commit}" + (" WITH LOCAL CHANGES" if changes else "")
+    edited = git and _answer([git, "-C", str(REPOSITORY), "status", "--porcelain", "--", *SCRIPT_FILES])
+    if changes or edited:
+        return f"{text}; commit {commit} WITH LOCAL CHANGES"
+    same = edited is not None and script_differs(str(commit)) is False
+    return f"{text}; commit {commit}" + ("" if same else "; this test is not known to be from that commit")
+
+
+def commit_of(source: str) -> tuple[str, str] | None:
+    """`(commit, mark for local changes)` in a text of `tan_source`. `None`: it does not say."""
+    found = re.search(r"; commit ([0-9a-f]{40})( WITH LOCAL CHANGES|)", source)
+    return (found[1], found[2]) if found else None
+
+
+def not_for_release(source: str) -> str:
+    """What to tell the user when a result with this `tan_source` cannot be stored. Empty: it can."""
+    if CLEAN_SOURCE.fullmatch(source):
+        return ""
+    commit = commit_of(source)
+    if commit is None:
+        why = ("The commit of the tested tan is not known. Install tan from a clean checkout of the commit "
+               "to release, and start the script of that checkout.")
+    elif commit[1]:
+        why = ("`git status` shows local changes in the source of tan or of this test. Commit or undo them. "
+               "If `git status --short` shows a file with ` M` and `git diff` shows nothing for it, only its "
+               "line endings differ: run `git add` with that file.")
+    else:
+        why = ("This test script is not known to be the one of the tested commit. Start the script of the "
+               "checkout that tan was installed from.")
+    return (f"THE RESULT OF THIS TEST CANNOT BE STORED FOR A RELEASE.\n  {why}\n"
+            "  Press Ctrl-C now to stop and correct this. For a test only, let it go on.")
 
 
 # ── what a RAM program may use ──────────────────────────────────────────────
@@ -648,6 +691,7 @@ class Test:
         self.held: dict[int, str] = {}  # address -> what the last flash left there
         self.board: dict[str, str | None] = {}  # the first known chip ID and USB path
         self.serial: str | None = None  # the first known probe; never printed or saved
+        self.source: str | None = None  # `tan_source` before the first run
         self.hands_off = False  # a J-Link may still be at work on the board: start nothing more
         self.started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -916,7 +960,8 @@ class Test:
         if ended.returncode != 0 or match is None:
             raise CannotRun("`tan --version` did not answer", f"program: {self.tan}")
         self.report.tan_version = match.group(1)
-        self.report.tan_source = tan_source(self.tan)
+        self.report.tan_source = self.source = tan_source(self.tan)
+        say(f"Tested tan: {self.source}")
         self.report.som = self._som()
         if "ram" in self.report.planned:
             self._check_ram()
@@ -1050,9 +1095,49 @@ class Test:
                 say(f"{name} {number}/{planned}: ok, {run['seconds']:.1f} s, failures: {failures}")
 
     def _go(self) -> None:
+        try:
+            self._all_stages()
+        finally:
+            self._source_again()
+
+    def _source_again(self) -> None:
+        """The checkout must hold the same tan and the same test until the end."""
+        began = commit_of(self.source or "")
+        if began is None:  # nothing to compare with, and the summary says so
+            return
+        now = changed = ""
+        for number in range(1 + SOURCE_READS):  # one slow or failed read must not cost a whole test
+            if number == 1:
+                say("The runs are done. Reading the source again, please wait and do not press Ctrl-C.")
+            if number:
+                time.sleep(SOURCE_PAUSE_S)
+            try:
+                now = tan_source(self.tan)
+            except OSError as error:
+                now = f"commit not known: {error}"
+            if now == self.source:
+                return
+            if commit_of(now) not in (None, began):
+                changed = now  # a later read that fails does not undo this
+        if not changed:
+            what = "the source could not be read again at the end of the test"
+            text = (f"{what}, so it is not known whether it stayed the same. Leave the checkout as "
+                    "it is, close programs that use it, and start the test again")
+        else:
+            what = "the source changed during the test"
+            text = ("the source of tan or of this test changed during the test, so it is not known what was "
+                    "tested. Start the test again, and leave the checkout as it is until the test ends")
+        self.report.tan_source = f"commit not known: {what}, which began with commit {''.join(began)}"
+        self.report.details.append(f"source at the start: {self.source}\nsource at the end: {changed or now}")
+        self.report.finished = False
+        self.report.problems.append(text)
+
+    def _all_stages(self) -> None:
         self.note_options()
         self.report.system = system_name()
         self.prepare()
+        if warning := not_for_release(self.source or ""):
+            say(warning)
         if not self.stop.count:
             self.check("before")
         for name in self.report.planned:
