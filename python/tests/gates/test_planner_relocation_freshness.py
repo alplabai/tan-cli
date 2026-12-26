@@ -1533,7 +1533,20 @@ from tests.conftest import sdk_root
 #: versions up to `v0.19.0-rc1` accept 0. Keep the check on a re-sync until no
 #: supported alp-sdk accepts 0. Pinned by
 #: `tests/planner/test_psa_persistent_slots_range_1675.py`.
-PINNED_SDK_COMMIT = "2885248c6b428949192f33e723af839f0970d14d"  # alp-sdk v0.19.0-rc3 -- tan-cli#1754
+#: AUTOMATED RE-SYNC (mirror / PINNED_HASHES): `2885248c` -> `d844ebbf`, proposed by
+#: `python/scripts/planner_resync.py`. THIS BLOCK IS MACHINE-WRITTEN and
+#: records only WHAT moved -- it makes no claim about behaviour, and no
+#: claim that anything was audited. Replace it with the audited narrative
+#: (which of the commits below are behavioural, what was ported, what was
+#: re-measured rather than taken on a subject line) before merging. That
+#: narrative is the reviewer's job and is the reason this PR does not
+#: auto-merge.
+#:
+#:   scripts/alp_orchestrate/kconfig.py: merged
+#:
+#: Upstream commits in range touching this table's files:
+#:   - d844ebbfe fix: separate USB host and device roles, Clang builds of four examples, console push cleanup (#3264, #3268, #3270) (#3308)
+PINNED_SDK_COMMIT = "d844ebbfe7c65e0f46972c9e17c35feaef57eaca"  # alp-sdk v0.19.0-rc3 -- tan-cli#1754
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1583,7 +1596,7 @@ PINNED_HASHES: dict[str, str] = {
     "cli.py": "f4a480fcc7c74052e76e94a873982283683bbf378756158e4c251b6fba656f04",
     "compiler.py": "2866396e9a30a60c6fdd163800dbda1f3611194ae05451fc9fba2f15292d6508",
     "headers.py": "54ac6eeb52f06693220fccd28598fb044e4eba47a57c83e7791c5951faa39115",
-    "kconfig.py": "acdbdde64f050cad1382d5a1a9a4d4f583dc2e88130fb04a077f4d69f9dfa81f",
+    "kconfig.py": "9adc080082f08891f27076a6bf0f7f715e01b9904ba1564c77cae23a3e4e81d2",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
     "linux_ownership.py": "7a393898eeb589713786ea8cd70cfc651b8f354c037da0d862016655a8f9ad3c",
