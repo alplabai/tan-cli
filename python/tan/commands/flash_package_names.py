@@ -24,6 +24,13 @@ def supplied(flash_args: Any, report: dict[str, Any]) -> bool:
         fa_str(flash_args, key) is not None for key in ("atoc", "atoc_map", "atoc_address"))
 
 
+def own_package(flash_args: Any) -> bool:
+    """The manifest brings a boot package, so tan does not sign one. A value that is no text counts as
+    absent for `atoc` and `atoc_map`; for `atoc_address` it raises `FlashPlanError`."""
+    return (fa_str(flash_args, "atoc") is not None or fa_str(flash_args, "atoc_map") is not None
+            or fa_str_checked(flash_args, "atoc_address", True) is not None)
+
+
 def _signed(report: dict[str, Any]) -> tuple[str, ...]:
     return tuple(e["name"] for e in report.get("atoc", {}).get("entries", ()))
 

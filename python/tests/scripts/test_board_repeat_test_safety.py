@@ -301,6 +301,12 @@ def test_only_a_refusal_by_tan_is_a_setup_problem(tmp_path, notes, code):
     assert got == code and len(record["runs"]) == 2
 
 
+@pytest.mark.parametrize("error", ["flash.mram-image-not-mram-linked", "flash.image-cannot-start"])
+def test_a_program_that_does_not_fit_the_module_is_a_setup_problem(tmp_path, error):
+    code, record, _ = _run(_bench(tmp_path, flash1={"errors": [error]}), *FLASH)
+    assert code == 2 and "failed" not in [r["result"] for r in record["runs"]]
+
+
 def test_the_judging_part_can_be_loaded_alone():
     script = brt.REPOSITORY / "python" / "scripts"
     code = "import board_repeat_judge as j; print(j.judge('ram', 0, None)[0])"

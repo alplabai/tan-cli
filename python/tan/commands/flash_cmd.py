@@ -2630,9 +2630,7 @@ def _resolve_flow_d_atoc_via_setools(
     one for a path that did not fully resolve, not a fresh sign silently
     overriding what they already pointed tan at.
     """
-    if fa_str(flash_args, "atoc") is not None or fa_str(flash_args, "atoc_map") is not None:
-        return flash_args, None
-    if fa_str_checked(flash_args, "atoc_address", True) is not None:
+    if package_names.own_package(flash_args):
         return flash_args, None
 
     setools = resolve_setools_dir(flash_args, os.environ, ctx.setools_dir)
@@ -2768,11 +2766,7 @@ def _untrusted_setools_refusal(flash_args: Any, ctx: _Context) -> str | None:
     from the manifest and the operator's inputs alone (no spawn), so the caller can run
     it before the first J-Link process."""
     try:
-        if (
-            fa_str(flash_args, "atoc") is not None
-            or fa_str(flash_args, "atoc_map") is not None
-            or fa_str_checked(flash_args, "atoc_address", True) is not None
-        ):
+        if package_names.own_package(flash_args):
             return None  # nothing to sign
         confirm = flow_d_confirm.writes(flash_args, ctx.force_confirm)
     except FlashPlanError:

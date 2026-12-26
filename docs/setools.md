@@ -413,10 +413,22 @@ option switches it off. The usual cause is a program for MCUboot:
 * **The project has `CONFIG_BOOTLOADER_MCUBOOT=y`.** Its program begins with room for the MCUboot header.
 * **board.yaml has a `boot:` block** with `method: mcuboot`, or without a method, which means the same.
   tan refuses this before it looks for the program. When the build left no program that tan can find, the
-  code stays `flash.entry-failed`.
+  code stays `flash.entry-failed`. This is so for `west flash` on an Alif module too, where `--dry-run` said
+  before that it would run `west flash` (exit code 0); now the exit code is 1.
 
-`tan flash` cannot write a program for MCUboot yet. Remove the option or the `boot:` block and build again,
-or write `zephyr.signed.bin` as section 0.5 of `docs/aen-provisioning.md` in alp-sdk describes.
+`tan flash` cannot write a program for MCUboot yet. Remove the option or the `boot:` block and build again.
+
+You can write the signed file (`zephyr.signed.bin`) yourself, as section 0.5 of `docs/aen-provisioning.md` in
+alp-sdk describes, but only when all three of these are true:
+
+1. The module has an Ensemble E8, such as the E1M-AEN801.
+2. The program is for the M55-HE.
+3. The boot list on the module still starts MCUboot. It no longer does after a `tan flash` that wrote its own
+   boot list: the core then starts directly at `0x80010000`.
+
+**Do not use section 0.5 in any other case.** Its J-Link device and its address `0x80010000` are only for that
+core, and without MCUboot in the boot list the signed file does not start. A program for the M55-HP, for example,
+belongs at `0x802B0000`.
 
 **What tan checks:** the program for the M55-HE and for the M55-HP, alone or both in one boot list. **What
 it leaves alone:**

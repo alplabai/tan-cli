@@ -27,10 +27,7 @@ _DTCM = 0x20000000
 #: planner gives them the same (`tan.planner.secure`, compared by a test).
 DEFAULT_BOOT_METHOD = "mcuboot"
 
-_NEXT = ("write the signed file (`zephyr.signed.bin`) as section 0.5 of docs/aen-provisioning.md in "
-         "alp-sdk describes.")
-_FOR_MCUBOOT = (
-    "this program is built to be started by MCUboot, and tan flash cannot write such a program yet. ")
+_NOT_YET = "and tan flash cannot write such a program yet."
 
 
 @dataclass(frozen=True)
@@ -87,8 +84,8 @@ def refusal(head: bytes, size: int, address: int, memory: Memory) -> str | None:
     if why is None:
         return None
     if for_mcuboot(head, size, address, memory):
-        return (f"{_FOR_MCUBOOT}Remove `CONFIG_BOOTLOADER_MCUBOOT=y` from the project and build it again, "
-                f"or {_NEXT}")
+        return (f"this program is built to be started by MCUboot, {_NOT_YET} "
+                "Remove `CONFIG_BOOTLOADER_MCUBOOT=y` from the project and build it again.")
     return (f"the image does not begin with a valid vector table, so the core cannot start it: {why}. "
             f"Build the program again for this core and for the address 0x{address:X}.")
 
@@ -102,5 +99,9 @@ def selects_mcuboot(board: Any) -> bool:
     return str(boot.get("method") or DEFAULT_BOOT_METHOD).lower() == "mcuboot"
 
 
-PROJECT_REFUSAL = (
-    f"{_FOR_MCUBOOT}Remove the `boot:` block from board.yaml and build the project again, or {_NEXT}")
+#: About the project, not about a program: the one that is there can be of an older build.
+PROJECT_REFUSAL = (f"board.yaml selects MCUboot (`boot:` block), {_NOT_YET} "
+                   "Remove the `boot:` block from board.yaml and build the project again.")
+#: board.yaml has changed since the build.
+BUILD_REFUSAL = (f"the project was built for MCUboot, {_NOT_YET} "
+                 "Build the project again without a `boot:` block in board.yaml.")

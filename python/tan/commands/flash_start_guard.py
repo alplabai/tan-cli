@@ -17,13 +17,13 @@ import re
 from typing import Any
 
 from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
+from tan.commands.flash_package_names import own_package
 from tan.core.flash_plan import (
-    FLOW_D_METHOD, FlashPlanError, FlashTarget, fa_str_checked, resolve_artefact_path,
-    resolve_slot0_binary,
+    FLOW_D_METHOD, FlashPlanError, FlashTarget, resolve_artefact_path, resolve_slot0_binary,
 )
 from tan.core.mram_link import CODE_NOT_MRAM_LINKED
 from tan.core.start_table import (
-    CODE_CANNOT_START, HEAD_BYTES, PROJECT_REFUSAL, Memory, refusal, selects_mcuboot,
+    BUILD_REFUSAL, CODE_CANNOT_START, HEAD_BYTES, PROJECT_REFUSAL, Memory, refusal, selects_mcuboot,
 )
 
 #: What `tan build` writes beside the manifest for a project with a `boot:` block.
@@ -31,11 +31,11 @@ _BUILT_FOR_MCUBOOT = re.compile(r"^SB_CONFIG_BOOTLOADER_MCUBOOT=y\s*$", re.M)
 
 
 def _tan_signs(flash_args: Any) -> bool:
+    """The condition of the signing itself. A value that it refuses is no boot list either."""
     try:
-        return all(fa_str_checked(flash_args, key, True) is None
-                   for key in ("atoc", "atoc_map", "atoc_address"))
+        return not own_package(flash_args)
     except FlashPlanError:
-        return False  # refused later, with a message about that value
+        return True
 
 
 def _text(path: str) -> str:
@@ -46,19 +46,19 @@ def _text(path: str) -> str:
         return ""
 
 
-def _project_selects_mcuboot(ctx: Any, *, built: bool) -> bool:
-    """`built`: the manifest names an output file. Without one the build itself says which method it
-    used, also when board.yaml has changed since."""
+def _for_mcuboot(ctx: Any, *, built: bool) -> str | None:
+    """What to say when the project is for MCUboot. `built`: the manifest names an output file.
+    Without one the build itself says which method it used, also when board.yaml has changed since."""
     from tan.core.system_manifest import SystemManifestError, load_yaml_document
 
     path = ctx.board_yaml or os.path.join(ctx.project_dir or "", "board.yaml")
     try:
         if selects_mcuboot(load_yaml_document(_text(path))):
-            return True
+            return PROJECT_REFUSAL
     except SystemManifestError:
         pass
     conf = "" if built else _text(os.path.join(ctx.build_root, "alp_sysbuild.conf"))
-    return _BUILT_FOR_MCUBOOT.search(conf) is not None
+    return BUILD_REFUSAL if _BUILT_FOR_MCUBOOT.search(conf) else None
 
 
 def project_refusal(target: FlashTarget, method: str, ctx: Any) -> tuple[str, str | None] | None:
@@ -71,9 +71,9 @@ def project_refusal(target: FlashTarget, method: str, ctx: Any) -> tuple[str, st
         ours = not built or _tan_signs(target.flash_args)
     else:
         ours = not built and method == "zephyr_west_flash" and (ctx.silicon or "").startswith("alif:")
-    if not ours or not _project_selects_mcuboot(ctx, built=built):
+    if not ours or (why := _for_mcuboot(ctx, built=built)) is None:
         return None
-    return f"{method}[{target.id}]: refusing -- {PROJECT_REFUSAL}", CODE_CANNOT_START if built else None
+    return f"{method}[{target.id}]: refusing -- {why}", CODE_CANNOT_START if built else None
 
 
 def _memory(ctx: Any, core_id: str) -> Memory:

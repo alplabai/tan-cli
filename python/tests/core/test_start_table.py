@@ -65,8 +65,7 @@ def test_a_program_for_mcuboot_is_named_as_such(before, memory):
     message = _refusal(_image(before=before), memory=memory)
     assert message == (
         "this program is built to be started by MCUboot, and tan flash cannot write such a program yet. "
-        "Remove `CONFIG_BOOTLOADER_MCUBOOT=y` from the project and build it again, or write the signed "
-        "file (`zephyr.signed.bin`) as section 0.5 of docs/aen-provisioning.md in alp-sdk describes.")
+        "Remove `CONFIG_BOOTLOADER_MCUBOOT=y` from the project and build it again.")
 
 
 def test_room_with_other_data_or_a_bad_table_behind_it_is_no_mcuboot_program():

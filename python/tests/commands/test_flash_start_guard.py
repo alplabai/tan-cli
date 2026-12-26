@@ -22,7 +22,8 @@ FOR_MCUBOOT = bytes(0x800) + startable(HE + 0x800, bytes(0x2000))
 SIGNED = MCUBOOT_MAGIC.ljust(0x800, b"\0") + FOR_MCUBOOT[0x800:]
 BY_MCUBOOT = "this program is built to be started by MCUboot, and tan flash cannot write such a program yet."
 BAD_TABLE = "the image does not begin with a valid vector table, so the core cannot start it: "
-STEP = "or write the signed file (`zephyr.signed.bin`) as section 0.5 of docs/aen-provisioning.md in alp-sdk"
+SELECTED = "board.yaml selects MCUboot (`boot:` block), and tan flash cannot write such a program yet."
+BUILT = "the project was built for MCUboot, and tan flash cannot write such a program yet."
 OWN = ', atoc: atoc.bin, atoc_address: "0x8057F5B0"'
 
 
@@ -55,16 +56,12 @@ def flash(tmp_path, monkeypatch):
         run.started.append(args)
         raise OSError("no program may start in this test")
 
-    real = flash_cmd._resolve_flow_d_atoc_via_setools
-
-    def sign(flash_args, *args, **kw):
-        if "atoc" in flash_args:
-            return real(flash_args, *args, **kw)  # the user's boot list: nothing to sign
+    def sign(*_a):  # the real code decides whether tan signs
         raise FlashPlanError(SIGN)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(flash_cmd, "enumerate_jlinks", lambda *_a: run.started.append("listing") or [])
-    monkeypatch.setattr(flash_cmd, "_resolve_flow_d_atoc_via_setools", sign)
+    monkeypatch.setattr(flash_cmd, "find_app_gen_toc", sign)
 
     def run(slices, *, dry_run=True, board=None, silicon="alif:ensemble:e8", files=(), **more):
         for name, data in {"app.bin": GOOD, **dict(files)}.items():
@@ -111,7 +108,7 @@ def test_a_program_that_cannot_start_is_refused_with_every_option(flash, monkeyp
     out = flash(_slice(more=more), files={"app.bin": data}, **options)
     _refused(flash, out, CODE, f"alif_mram_jlink[m55_he]: refusing -- {says}")
     if says == BY_MCUBOOT:
-        assert "Remove `CONFIG_BOOTLOADER_MCUBOOT=y` from the project" in out[3] and STEP in out[3]
+        assert "Remove `CONFIG_BOOTLOADER_MCUBOOT=y` from the project and build it again.\n" in out[3] + "\n"
 
 
 def test_a_good_program_goes_on_to_the_signing(flash):
@@ -156,6 +153,18 @@ def test_one_key_of_an_own_boot_list_is_enough(flash, more):
     assert CODE not in flash(_slice(more=more), files={"app.bin": SIGNED})[2]
 
 
+@pytest.mark.parametrize("more, end", [
+    (", atoc: false", SIGN), (", atoc: 5", SIGN), (", atoc: [a.bin]", SIGN), (', atoc: ""', SIGN),
+    (", atoc_map: 1", SIGN), (", atoc_map: false", SIGN), (", atoc_address: null", SIGN),
+    (", atoc_address: false", "flash_args.atoc_address"), (", atoc_address: -8", "flash_args.atoc_address")])
+def test_a_value_that_is_no_boot_list_does_not_switch_the_check_off(flash, more, end):
+    _refused(flash, flash(_slice(more=more), files={"app.bin": SIGNED}), CODE, BY_MCUBOOT)
+    _refused(flash, flash(_slice(more=more), board=BOOT), CODE, SELECTED)
+    (flash.dir / "board.yaml").unlink()
+    _rc, _entries, codes, lines = flash(_slice(more=more))
+    assert codes == [FAILED] and end in lines and "refusing -- this" not in lines
+
+
 def test_the_stack_is_judged_with_the_sizes_of_the_sdk(flash, monkeypatch):
     from tan.commands import core_sizes
 
@@ -178,17 +187,17 @@ BOOT = "boot:\n  method: mcuboot\n"
 def test_a_project_for_mcuboot_is_refused_before_anything_about_a_file(flash, options, file, code):
     """Also with a file: it can only be of an older build without MCUboot."""
     out = flash(_slice(file=file), board=BOOT, **options)
-    _refused(flash, out, code, f"alif_mram_jlink[m55_he]: refusing -- {BY_MCUBOOT}",
-             "Remove the `boot:` block from board.yaml and build the project again", STEP)
+    _refused(flash, out, code, f"alif_mram_jlink[m55_he]: refusing -- {SELECTED}",
+             "Remove the `boot:` block from board.yaml and build the project again.")
 
 
 def test_the_boot_block_without_a_method_means_mcuboot(flash):
-    _refused(flash, flash(_slice(file=""), board="boot: {build_type: Debug}\n"), FAILED, BY_MCUBOOT)
+    _refused(flash, flash(_slice(file=""), board="boot: {build_type: Debug}\n"), FAILED, SELECTED)
 
 
 def test_the_board_yaml_of_the_option_counts(flash):
     (flash.dir / "other.yaml").write_text(BOOT)
-    _refused(flash, flash(_slice(), board="som: {}\n", board_yaml="other.yaml"), CODE, BY_MCUBOOT)
+    _refused(flash, flash(_slice(), board="som: {}\n", board_yaml="other.yaml"), CODE, SELECTED)
     assert SIGN in flash(_slice(), board=BOOT, board_yaml="none.yaml")[3]
 
 
@@ -196,32 +205,32 @@ def test_the_board_yaml_of_the_option_counts(flash):
 def test_the_build_says_it_too_when_there_is_no_file(flash, board):
     conf = flash.build / "alp_sysbuild.conf"
     conf.write_text("# x\nSB_CONFIG_BOOTLOADER_MCUBOOT=y\n")
-    _refused(flash, flash(_slice(file=""), board=board), FAILED, BY_MCUBOOT)
+    _refused(flash, flash(_slice(file=""), board=board), FAILED, BUILT, "Build the project again without a")
     assert SIGN in flash(_slice(), board=board)[3]  # a build without MCUboot leaves the old conf file
     conf.write_text("SB_CONFIG_BOOTLOADER_MCUBOOT=n\n")
-    assert BY_MCUBOOT not in flash(_slice(file=""), board=board)[3]
+    assert BUILT not in flash(_slice(file=""), board=board)[3]
 
 
 def test_an_own_boot_list_with_a_signed_file_still_works_in_such_a_project(flash):
     codes, lines = flash(_slice(more=OWN), board=BOOT, files={"app.bin": SIGNED})[2:]
     assert codes == [] and "refusing" not in lines
-    _refused(flash, flash(_slice(file="", more=OWN), board=BOOT), FAILED, BY_MCUBOOT)
+    _refused(flash, flash(_slice(file="", more=OWN), board=BOOT), FAILED, SELECTED)
 
 
 @pytest.mark.parametrize("silicon, refused", [("alif:ensemble:e4", True), ("renesas:rzv2n:n44", False)])
 def test_the_other_way_to_flash_an_alif_part_names_mcuboot_too(flash, silicon, refused):
     lines = flash(_slice(file="", device=None), board=BOOT, silicon=silicon)[3]
-    assert (BY_MCUBOOT in lines) is refused
+    assert (SELECTED in lines) is refused
     assert "missing-artefact" not in lines
     # With a file, `west flash` decides itself.
-    assert BY_MCUBOOT not in flash(_slice(device=None), board=BOOT, silicon=silicon)[3]
+    assert SELECTED not in flash(_slice(device=None), board=BOOT, silicon=silicon)[3]
 
 
 @pytest.mark.parametrize("core, method", [
     ("a32_cluster", "yocto_wic_to_sd_or_emmc"), ("m55_he", "baremetal_cmake_flash"),
     ("a32_cluster", "alif_mram_jlink")])
 def test_other_entries_of_such_a_project_are_left_alone(flash, core, method):
-    assert BY_MCUBOOT not in flash(_slice(core, method=method), board=BOOT)[3]
+    assert SELECTED not in flash(_slice(core, method=method), board=BOOT)[3]
 
 
 def test_a_helper_is_left_alone(flash):
