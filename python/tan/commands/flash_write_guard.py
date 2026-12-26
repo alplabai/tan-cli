@@ -274,7 +274,7 @@ def _halt_result(
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
     if done and _chip_changed(outcome, ctx, block):
-        return _chip_refusal(outcome, ctx, entry_id, words, block)
+        return _chip_refusal(outcome, ctx, guard, entry_id, words, block)
     if done and why is None and outcome.success and not unread:
         return None
     return _halt_refusal(
@@ -329,10 +329,11 @@ def _chip_changed(outcome: Any, ctx: Any, block: dict[str, Any]) -> bool:
 
 
 def _chip_refusal(
-    outcome: Any, ctx: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
+    outcome: Any, ctx: Any, guard: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
 ) -> str:
     """The chip is checked before every write, and this is not the one from the check. No later entry
-    starts: it may have no `expect_dpidr` that would find the wrong board."""
+    starts: it may have no `expect_dpidr` that would find the wrong board. Without an ID the message
+    names the cause that J-Link shows, if any; `reason` stays the same."""
     check, earlier = block["haltCheck"], _earlier_open(block)
     ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
     why = messages.chip_changed(
@@ -340,6 +341,8 @@ def _chip_refusal(
     check.update(
         chipChanged=True, reason=why,
         transcriptTail=transcript_tail(f"{outcome.stdout}\n{outcome.stderr}"))
+    if check["dpidr"] is None and (said := _no_access(outcome, ctx, guard, words, earlier)):
+        return said
     if earlier and check["dpidr"] is None:
         return messages.id_unread_after_open(words, True, earlier)
     return f"{words.nothing}: {why}"

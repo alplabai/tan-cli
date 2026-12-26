@@ -444,7 +444,7 @@ def test_flash_dpidr_preflight_refuses_rather_than_spawning_an_unresolved_jlink(
         "is what makes the no-spawn assertion above worth making"
     )
     assert message is not None, "an unresolvable J-Link produced no refusal"
-    assert "no J-Link binary found in a trusted location" in message, message
+    assert "No J-Link binary was found in a trusted location" in message, message
     assert "DPIDR preflight" in message, message
 
 

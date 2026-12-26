@@ -315,7 +315,11 @@ def test_without_a_manifest_a_wrong_sw_dp_stops_regs_before_any_connect(env, mon
     jl = RegsJlink(monkeypatch, dpidr=dpidr)
     rc, data, issues, _ = _regs(env)
     assert rc == 1 and codes(issues) == [code]
-    assert code == "probe.dpidr-unread" or "0x4C013477" in issues[0].message
+    assert code == "probe.dpidr-unread" or issues[0].message == (
+        "The connected chip reports the ID 0x0BE12477, but tan expects 0x4C013477 (the Alif Ensemble SW-DP, "
+        "required at DP level before a core-name or HP access-port pin attaches and before `regs` halts "
+        "anything). Check that an E1M AEN board is connected; if several boards are connected, choose the "
+        "probe with --probe-serial, or on Linux with --probe-usb-path.")
     assert jl.attaching() == [] and len(jl.scripts) == 1 and "regs" not in data
 
 

@@ -245,8 +245,10 @@ exit
 - **The halt check also compares the chip ID** with the one that the wrong-board check read
   (tan-cli#1761). Without `expect_dpidr`, tan keeps the first ID of the run for each probe, by its serial
   number, and compares every later session through that probe with it (tan-cli#1693): the second try of
-  the write, the next entries, the boot check and the read-backs. If it reads another ID or none, tan stops, names what
-  both checks read, and writes nothing. No later entry starts. The code is `flash.entry-failed`, as
+  the write, the next entries, the boot check and the read-backs. If it reads another ID or none, tan stops and
+  writes nothing. The message names what both checks read, or, when the check read no ID and J-Link shows why, that
+  cause: for example a board without power, a probe that another program uses, or one that is no longer on USB.
+  `jlink.haltCheck.reason` always names what both checks read. No later entry starts. The code is `flash.entry-failed`, as
   for the wrong-board check; for `--raw` without an ID it is `flash.raw-failed`. A wrapper can start
   J-Link more than once: in both checks every ID must be the right one, and the last start must read
   one. Two limits remain:

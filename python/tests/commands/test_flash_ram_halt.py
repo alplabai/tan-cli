@@ -148,7 +148,9 @@ WRONG_CHIP = ("0x4C013477", "0x6BA02477")
 @pytest.mark.parametrize("change,named,still", [
     (("0x00300000", "0x00200000"), "attached to the M55-HP core",
      STILL.replace("the board", "the M55-HP core")),
-    (WRONG_CHIP, "not the expected one", OTHER),
+    (WRONG_CHIP, "The chip that answered is not the expected one. Check that the project is for this board; "
+     "if several boards are connected, choose the probe with --probe-serial, or on Linux with --probe-usb-path.",
+     OTHER),
     ((PROBE, "S/N: 600000001\n"), "another probe (serial 600000001)", OTHER),
 ])
 @pytest.mark.parametrize("first", [False, True])

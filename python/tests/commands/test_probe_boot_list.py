@@ -460,7 +460,10 @@ def test_several_probes_are_listed_and_none_is_chosen(board):
 def test_another_chip_is_never_attached(board):
     board.dpidr = "0x0BE12477"
     message = refused(board.run(), "probe.dpidr-mismatch")
-    assert "E1M AEN" in message and len(board.sessions()) == 1
+    assert len(board.sessions()) == 1 and message == (
+        "The connected chip reports the ID 0x0BE12477, but tan expects 0x4C013477 (the ID of every E1M AEN "
+        "board, and only those have this boot list). Check that an E1M AEN board is connected; if several "
+        "boards are connected, choose the probe with --probe-serial, or on Linux with --probe-usb-path.")
 
 
 @pytest.mark.parametrize("session,recording,rc,code,cause", [
