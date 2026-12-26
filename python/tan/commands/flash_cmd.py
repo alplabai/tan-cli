@@ -101,13 +101,11 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 import typer
 
 from tan.commands import flash_options as options
-from tan.commands import flash_stopped, jlink_notes
+from tan.commands import flash_start_guard, flash_stopped, jlink_notes
 from tan.commands import flash_package_names as package_names
-from tan.commands.flash_mram_guard import mram_link_guard, slot0_address
 from tan.commands.flash_sessions import Sessions
 from tan.core import one_slice
 from tan.core.block_busy import HostFs, unused_device_refusal
-from tan.core.mram_link import CODE_NOT_MRAM_LINKED
 from tan.core.link_refusal import RAM_RUN_ONLY_METHOD, ram_advice, ram_run_only_project_refusal
 from tan.core.shapes import is_file as _is_file
 from tan.commands.sdk_cmd import NO_SDK_NEXT_STEPS
@@ -2193,6 +2191,7 @@ class _Context:
     #: The project (application) directory -- one of the two places a manifest-named
     #: `setools_device_config` may live (tan-cli#1344).
     project_dir: str | None = None
+    board_yaml: str | None = None  #: `--board-yaml`, absolute
     #: `--ram` / `--ram-console` / `--wait` (tan-cli#1313): AEN Flow C, a RAM-run that
     #: never writes MRAM -- see `tan.commands.flash_ram`.
     ram: bool = False
@@ -3026,6 +3025,11 @@ def _flash_entry_body(
         lines.append(msg)
         return -1, entry(method, "skipped", -1, msg), lines
 
+    # tan-cli#1696: before anything about a missing output file, which such a project always has.
+    if (bad := flash_start_guard.project_refusal(target, method, ctx)) is not None:
+        lines += [_entry_head(kind, entry_id, method, target.flash_method), f"  FAIL: {bad[0]}"]
+        return 1, entry(method, "failed", 1, bad[0], issue_code=bad[1]), lines
+
     # The SIBLING of the check above, and the one #222 actually reports: an
     # `output_artefact`/`firmware_path` of `TBD` is not `flash_args`, so the
     # guard above never sees it -- and the emptiness guard below never fires,
@@ -3168,25 +3172,12 @@ def _flash_entry_body(
                       issue_code="flash.setools-untrusted-source"),
                 lines,
             )
-        # tan-cli#1371: an ELF LOADed below the app's MRAM slot (an ITCM image) is refused
-        # BEFORE anything spawns -- the probe listing, the SETOOLS sign and the write
-        # alike -- whatever the manifest says (stale / hand-edited / direct call). Only the
-        # shapes tan controls are checked (they need `slot0_load_address`); an
-        # operator-supplied ATOC with no slot0 may carry a legitimate ITCM load entry.
-        # Flow A (`west flash`, `alif_flash` runner) is NOT checked: it refuses a bad
-        # reset vector itself and supports images linked at the ITCM global alias.
-        slot0 = slot0_address(flash_args)
-        unlinked = (
-            mram_link_guard(artefact_path, entry_id, slot0=slot0) if slot0 is not None else None
-        )
-        if unlinked is not None:
+        # tan-cli#1371, #1696: an image that is linked for another place, or that the core cannot
+        # start, is refused BEFORE anything spawns, whatever the manifest and the options say.
+        if (bad := flash_start_guard.image_refusal(target, artefact_path, ctx)) is not None:
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
-            lines.append(f"  FAIL: {unlinked}")
-            return (
-                1,
-                entry(method, "failed", 1, unlinked, issue_code=CODE_NOT_MRAM_LINKED),
-                lines,
-            )
+            lines.append(f"  FAIL: {bad[0]}")
+            return 1, entry(method, "failed", 1, bad[0], issue_code=bad[1]), lines
         # tan-cli#1312: probe selection is the FIRST decision about a Flow D entry -- ahead of
         # the SETOOLS sign, the preflight and the write, and it applies under `--dry-run` too
         # (a preview that would refuse is not reported ok). Enumeration is read-only.
@@ -3692,17 +3683,11 @@ def _flash_entry_body(
 
 def _co_slice_shapes(target: FlashTarget, ctx: _Context) -> list[tuple[str, FlowDShape]]:
     """tan-cli#1509: `(id, shape)` for each further slice folded into `target`'s ATOC,
-    validated exactly as the lead slice is (MRAM-link guard, `.bin` resolution)."""
+    validated as the lead slice is (`.bin` resolution). `flash_start_guard` has checked the images."""
     out: list[tuple[str, FlowDShape]] = []
     for co in target.co_slices:
         check_co_slice_args(target.id, target.flash_args, co.id, co.flash_args)
         path = resolve_artefact_path(co.output_artefact or "", ctx.build_root, ctx.sdk_root, _is_file)
-        slot0 = slot0_address(co.flash_args)
-        unlinked = mram_link_guard(path, co.id, slot0=slot0) if slot0 is not None else None
-        if unlinked is not None:
-            err = FlashPlanError(unlinked)
-            err.code = CODE_NOT_MRAM_LINKED  # type: ignore[attr-defined]
-            raise err
         out.append((co.id, validate_flow_d_shape(co.flash_args, path, _is_file)))
     return out
 
@@ -4609,9 +4594,8 @@ def _run(
         probe_serial=probe_serial,
         probe_usb_path=probe_usb_path,
         no_device_config=no_device_config,
-        project_dir=app_dir,
-        readback=readback,
-        no_reset=no_reset,
+        project_dir=app_dir, board_yaml=board_yaml and _abs_join(cwd, board_yaml),
+        readback=readback, no_reset=no_reset,
         jlink_path=jlink_path,
         target_host=target_host,
         target_partition=target_partition,
@@ -4814,7 +4798,8 @@ def _run(
                 issues.append(Issue("flash.setools-untrusted-source", "error", entry.message))
             elif entry.issue_code == "flash.write-sector-overlap":
                 issues.append(Issue("flash.write-sector-overlap", "error", entry.message))
-            elif (entry.issue_code or "").startswith(("flash.linux-mtd-", "flash.ram-program-", "flash.ram-memory-")):
+            elif (entry.issue_code or "").startswith(
+                    ("flash.linux-mtd-", "flash.ram-program-", "flash.ram-memory-", "flash.image-")):
                 # tan-cli#1314, #1721, #1699: the literals live where the codes are made.
                 issues.append(Issue(entry.issue_code, "error", entry.message))
             elif entry.issue_code == "flash.readback-mismatch":

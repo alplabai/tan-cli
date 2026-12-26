@@ -13,6 +13,7 @@ from tests.commands import test_flash_raw as raw
 from tests.commands import test_probe_command as probe
 from tests.commands.test_flash_command import envelope, run_flash
 from tests.commands.test_probe_command import env  # noqa: F401 -- a fixture
+from tests.core.atoc_bytes import startable
 
 SAYS = "flash_args.jlink_speed must be a speed in kHz above 0 (got {})"
 BAD = pytest.mark.parametrize("bad", [-1, 0])
@@ -44,7 +45,7 @@ def test_only_a_number_is_a_speed(bad):
 @BAD
 def test_flash_refuses_it_already_in_a_dry_run(tmp_path, bad):
     (tmp_path / "build").mkdir()
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(startable(0x80010000, bytes(68)))
     code, out, _ = run_flash(
         tmp_path, "--format", "json", "--dry-run", manifest=MANIFEST.format(bad), env={})
     (entry,) = envelope(out)["data"]["entries"]

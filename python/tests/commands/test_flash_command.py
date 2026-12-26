@@ -36,6 +36,7 @@ from tests.conftest import REAL_ENVIRON
 from tests.commands import jlink_double
 from tests.commands.fake_board import Board, parse
 from tests.commands.flow_d_transcripts import DONE, HALTED, is_board_read, is_halt_check
+from tests.core.atoc_bytes import startable
 from tan.core.bootstrap import venv_layout
 from tan.core.flash_plan import (
     FlashInputs,
@@ -1681,6 +1682,7 @@ def _flow_d_run(
     output_artefact: str = "a.bin",
     real_preflight: bool = False,
     silicon: str = "alif:ensemble:e8",
+    image: bytes = b"\x00",
 ):
     """A confirmed, real Flow D write with every spawn stubbed. `real_preflight` keeps the
     DPIDR preflight itself unstubbed. On a `silicon` that was not measured, the write needs the
@@ -1696,7 +1698,7 @@ def _flow_d_run(
     in this block is about something else. A test that is about the acknowledgement itself
     withholds the key by passing its own `flash_args`."""
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "a.bin").write_bytes(b"\x00")
+    (tmp_path / "build" / "a.bin").write_bytes(image)
     (tmp_path / "build" / "atoc.bin").write_bytes(b"\x00")
     (tmp_path / "sdk" / "scripts").mkdir(parents=True, exist_ok=True)
     (tmp_path / "sdk" / "scripts" / "alp_project.py").write_text("", encoding="utf-8")
@@ -2163,7 +2165,7 @@ def test_the_atoc_refusal_fires_before_the_setools_sign(tmp_path, monkeypatch):
             '{jlink_flash_device: PART_PROFILE, slot0_load_address: "0x80010000", '
             "confirm: true}"
         ),
-        spawned=spawned, silicon=_UNMEASURED,
+        spawned=spawned, silicon=_UNMEASURED, image=APP,
     )
 
     assert exit_code == 1
@@ -4041,7 +4043,7 @@ def test_flow_d_setools_signs_when_the_manifest_supplies_nothing_signing_related
     build_root = tmp_path / "build"
     build_root.mkdir()
     artefact = build_root / "zephyr.bin"
-    artefact.write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    artefact.write_bytes(APP)
 
     flash_args = {
         "jlink_flash_device": "PART_PROFILE",
@@ -4117,7 +4119,7 @@ def test_flow_d_setools_signs_in_scratch_when_the_run_is_not_confirmed(tmp_path,
     build_root = tmp_path / "build"
     build_root.mkdir()
     artefact = build_root / "zephyr.bin"
-    artefact.write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    artefact.write_bytes(APP)
 
     flash_args = {
         "jlink_flash_device": "PART_PROFILE",
@@ -4182,7 +4184,7 @@ def test_flow_d_end_to_end_unconfirmed_signs_in_scratch_and_touches_nothing_shar
     (tmp_path / "sdk" / "scripts").mkdir(parents=True)
     (tmp_path / "sdk" / "scripts" / "alp_project.py").write_text("", encoding="utf-8")
     (tmp_path / "build").mkdir()
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     manifest = """schema_version: 1
 hw_info: {sku: S}
 slices:
@@ -4271,7 +4273,7 @@ def test_flow_d_wrong_board_refuses_before_any_setools_write(tmp_path, monkeypat
 
     build_root = tmp_path / "build"
     build_root.mkdir()
-    (build_root / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (build_root / "zephyr.bin").write_bytes(APP)
 
     (tmp_path / "sdk" / "scripts").mkdir(parents=True)
     (tmp_path / "sdk" / "scripts" / "alp_project.py").write_text("", encoding="utf-8")
@@ -4409,6 +4411,8 @@ boot_order: []
     assert "methodDeclared" not in entry
 
 
+#: A program that can start at the `slot0_load_address` below.
+APP = startable(0x80010000, bytes(68))
 _FLOW_D_SIGN_MANIFEST = """schema_version: 1
 hw_info: {sku: S}
 slices:
@@ -4437,7 +4441,7 @@ def _flow_d_sign_setup(tmp_path, *, stock=True):
     setools_dir.mkdir()
     _write_working_app_gen_toc(setools_dir / _setools_script_name(), device_config=stock)
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     scratch_parent = tmp_path / "tmp"
     scratch_parent.mkdir()
     return setools_dir, scratch_parent
@@ -4580,7 +4584,7 @@ def test_a_preview_never_runs_a_setools_the_manifest_chose(tmp_path):
     tool.write_text(f'#!/bin/sh\ntouch "{marker}"\n', encoding="utf-8")
     os.chmod(tool, 0o755)
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     manifest = _FLOW_D_SIGN_MANIFEST % f', setools_dir: "{setools_dir}"'
     exit_code, out, _ = run_flash(
         tmp_path, "--format", "json", "--dry-run", manifest=manifest, env={"SETOOLS_DIR": ""},
@@ -4631,7 +4635,7 @@ def test_a_resident_entry_at_a_writes_own_address_is_replaced_whatever_its_name(
     """The bench names the resident app `ALP-HE`; tan's entry is `m55_he`. A resident
     region starting exactly where the app write starts is that write's predecessor."""
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x00" * 0x40)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     (tmp_path / "build" / "atoc.bin").write_bytes(b"\x00" * 0x100)
     manifest = _FLOW_D_SIGN_MANIFEST % (
         ', atoc: atoc.bin, atoc_address: "0x80100000", '
@@ -4692,7 +4696,7 @@ def test_an_app_whose_tail_reaches_the_atocs_first_sector_is_refused(tmp_path):
 
 def test_a_resident_entry_in_the_written_sectors_is_refused(tmp_path):
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x00" * 0x40)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     (tmp_path / "build" / "atoc.bin").write_bytes(b"\x00" * 0x100)
     manifest = _FLOW_D_SIGN_MANIFEST % (
         ', atoc: atoc.bin, atoc_address: "0x80100000", '
@@ -4892,7 +4896,7 @@ helper_mcus: []
 boot_order: []
 """
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     exit_code, out, _ = run_flash(
         tmp_path, "--format", "json", "--dry-run", manifest=manifest,
         env={"SETOOLS_DIR": str(setools_dir), "TMPDIR": str(scratch_parent)},
@@ -4938,7 +4942,7 @@ helper_mcus: []
 boot_order: []
 """
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     exit_code, out, _ = run_flash(
         tmp_path, "--format", "json", "--dry-run", manifest=manifest,
         env={"SETOOLS_DIR": str(setools_dir)},
@@ -4985,7 +4989,7 @@ helper_mcus: []
 boot_order: []
 """
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     exit_code, out, _ = run_flash(
         tmp_path, "--format", "json", "--dry-run", manifest=manifest,
         env={"SETOOLS_DIR": str(setools_dir)},
@@ -5034,7 +5038,7 @@ helper_mcus: []
 boot_order: []
 """
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     exit_code, out, _ = run_flash(
         tmp_path, "--format", "json", "--dry-run", manifest=manifest,
         env={"SETOOLS_DIR": str(setools_dir)},
@@ -5974,7 +5978,7 @@ def test_an_elf_artefact_resolves_to_its_sibling_bin(tmp_path):
     from tan.core.flash_plan import plan_alif_mram_jlink
 
     (tmp_path / "zephyr.elf").write_bytes(b"\x7fELF" + b"\x00" * 64)
-    (tmp_path / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "zephyr.bin").write_bytes(APP)
 
     plan = plan_alif_mram_jlink(_mramxip_inputs(tmp_path, "zephyr.elf"), lambda _t: True)
     script = plan.jlink_script or ""
@@ -6005,7 +6009,7 @@ def test_a_no_extension_artefact_resolves_to_its_sibling_bin(tmp_path):
     from tan.core.flash_plan import plan_alif_mram_jlink
 
     (tmp_path / "app").write_bytes(b"\x7fELF" + b"\x00" * 64)
-    (tmp_path / "app.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "app.bin").write_bytes(APP)
 
     plan = plan_alif_mram_jlink(_mramxip_inputs(tmp_path, "app"), lambda _t: True)
     script = plan.jlink_script or ""
@@ -6018,7 +6022,7 @@ def test_an_out_artefact_resolves_to_its_sibling_bin(tmp_path):
     from tan.core.flash_plan import plan_alif_mram_jlink
 
     (tmp_path / "zephyr.out").write_bytes(b"\x7fELF" + b"\x00" * 64)
-    (tmp_path / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "zephyr.bin").write_bytes(APP)
 
     plan = plan_alif_mram_jlink(_mramxip_inputs(tmp_path, "zephyr.out"), lambda _t: True)
     script = plan.jlink_script or ""
@@ -6040,7 +6044,7 @@ def test_a_hex_artefact_is_refused_even_with_a_sibling_bin(tmp_path):
     from tan.core.flash_plan import FlashPlanError, plan_alif_mram_jlink
 
     (tmp_path / "zephyr.hex").write_text(":00000001FF\n", encoding="utf-8")
-    (tmp_path / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "zephyr.bin").write_bytes(APP)
 
     with pytest.raises(FlashPlanError) as raised:
         plan_alif_mram_jlink(_mramxip_inputs(tmp_path, "zephyr.hex"), lambda _t: True)
@@ -6943,7 +6947,7 @@ helper_mcus: []
 boot_order: []
 """
     (tmp_path / "build").mkdir(exist_ok=True)
-    (tmp_path / "build" / "zephyr.bin").write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    (tmp_path / "build" / "zephyr.bin").write_bytes(APP)
     exit_code, out, _ = run_flash(
         tmp_path, "--format", "json", "--dry-run", manifest=manifest,
         env={"SETOOLS_DIR": str(setools_dir)},

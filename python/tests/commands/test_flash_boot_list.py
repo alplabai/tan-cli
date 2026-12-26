@@ -24,10 +24,10 @@ from tests.commands.test_flash_read_session import BEFORE, CRASHED
 from tests.commands.test_flash_sector_guard import (
     JLink, _codes, _flash, _issue, _jlink, _kind, _message, _records,
 )
-from tests.core.atoc_bytes import DEVICE, HE, HP, REGION, Prog, memory, package, updated
+from tests.core.atoc_bytes import DEVICE, HE, HP, REGION, Prog, memory, package, startable, updated
 
-M55_HE = Prog(b"m55_he", 0x43, address=HE)
-M55_HP = Prog(b"m55_hp", 0x42, b"program two " * 50, address=HP)
+M55_HE = Prog(b"m55_he", 0x43, startable(HE, b"program one " * 40), address=HE)
+M55_HP = Prog(b"m55_hp", 0x42, startable(HP, b"program two " * 50), address=HP)
 NEW_HP = updated(M55_HP)
 LOADER = Prog(b"MCUBOOT-", 0x43, b"a boot loader " * 60, address=REGION.mram_start)
 ROW = [REGION.atoc_start, REGION.atoc_start + SECTOR]

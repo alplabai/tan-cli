@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_start_guard
 from tan.core import setools as setools_module
 from tan.core.flash_plan import (
     FlashInputs, FlashTarget, merge_flow_d_targets, plan_alif_mram_jlink,
@@ -22,6 +22,7 @@ from tan.core.flash_plan import (
 from tan.core.setools import combined_slot0_config, slot0_config
 from tests.commands.fake_board import Board
 from tests.commands.flow_d_transcripts import DONE, HALTED, is_board_read, is_halt_check
+from tests.core.atoc_bytes import startable
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the fake app-gen-toc is a python shebang")
 
@@ -50,7 +51,7 @@ boot_order: []
 ONE = TWO.split("- {core_id: m55_hp")[0] + "helper_mcus: []\nboot_order: []\n"
 
 
-def _run(tmp_path, monkeypatch, manifest, *, core=None, dry_run=True, extra_flags=None):
+def _run(tmp_path, monkeypatch, manifest, *, core=None, dry_run=True, extra_flags=None, hp_at=HP):
     scratch = tmp_path / "tmp"
     scratch.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
@@ -65,8 +66,8 @@ def _run(tmp_path, monkeypatch, manifest, *, core=None, dry_run=True, extra_flag
     (tmp_path / "sdk" / "scripts" / "alp_project.py").write_text("", encoding="utf-8")
     build = tmp_path / "build"
     build.mkdir()
-    for n in ("he.bin", "hp.bin"):
-        (build / n).write_bytes(b"\x50\x42\x00\x20" + b"\x00" * 64)
+    for n, at in (("he.bin", HE), ("hp.bin", hp_at)):
+        (build / n).write_bytes(startable(int(at, 16), bytes(68)))
     (build / "system-manifest.yaml").write_text(manifest, encoding="utf-8", newline="")
     tools = tmp_path / "faketools"
     tools.mkdir()
@@ -241,9 +242,9 @@ def test_co_slice_missing_bin_fails_the_whole_entry(tmp_path, monkeypatch):
 
 
 def test_co_slice_not_mram_linked_is_refused_with_its_code(tmp_path, monkeypatch):
-    real = flash_cmd.mram_link_guard
+    real = flash_start_guard.mram_link_guard
     monkeypatch.setattr(
-        flash_cmd, "mram_link_guard",
+        flash_start_guard, "mram_link_guard",
         lambda path, cid, **k: "refusing -- hp is linked below slot0" if cid == "m55_hp"
         else real(path, cid, **k),
     )
@@ -259,7 +260,8 @@ def test_co_slice_without_slot0_address_is_refused(tmp_path, monkeypatch):
 
 
 def test_apps_in_one_sector_are_refused(tmp_path, monkeypatch):
-    code, data, issues, *_ = _run(tmp_path, monkeypatch, _two(hp_args='slot0_load_address: "0x80011000"'))
+    code, data, issues, *_ = _run(tmp_path, monkeypatch, _two(hp_args='slot0_load_address: "0x80011000"'),
+                                 hp_at="0x80011000")
     assert code != 0
     assert "flash.write-sector-overlap" in _codes(issues)
 

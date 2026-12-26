@@ -37,7 +37,7 @@ from tests.commands.fake_board import SECTOR, Board
 from tests.commands.flow_d_transcripts import starts
 from tests.commands.test_flash_sector_guard import JLink
 from tests.core import atoc_bytes
-from tests.core.atoc_bytes import DEVICE, Prog
+from tests.core.atoc_bytes import DEVICE, Prog, startable
 
 pytestmark = pytest.mark.skipif(sys.platform == "darwin", reason="the script does not run on macOS")
 
@@ -213,7 +213,7 @@ class Bench:
         for core, at in (("m55_he", HE_AT), ("m55_hp", HP_AT)):
             folder = build / f"{core}-zephyr" / "build"
             (folder / "zephyr").mkdir(parents=True)
-            elf, data = _program(at, f"{name} {core} ".encode() * 2000)  # more than one sector
+            elf, data = _program(at, startable(at, f"{name} {core} ".encode() * 2000))  # more than one sector
             (folder / "zephyr" / "zephyr.elf").write_bytes(elf)  # first, as the linker does
             (folder / "zephyr" / "zephyr.bin").write_bytes(data)
             results.append(SliceRunResult(
