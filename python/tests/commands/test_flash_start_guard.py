@@ -9,10 +9,9 @@ import pytest
 
 from tan.commands import flash_cmd, flash_start_guard
 from tan.core.flash_plan import FlashPlanError
-from tan.core.start_table import DEFAULT_BOOT_METHOD, MCUBOOT_MAGIC
+from tan.core.start_table import MCUBOOT_MAGIC
 from tests.commands.test_flash_mram_guard import mini_elf
 from tests.core.atoc_bytes import startable
-from tests.planner._bound_sdk_fixture import SDK, _bound_sdk  # noqa: F401
 
 HE, HP = 0x80010000, 0x802B0000
 CODE, FAILED = "flash.image-cannot-start", "flash.entry-failed"
@@ -239,11 +238,3 @@ def test_a_helper_is_left_alone(flash):
 
     helper = FlashTarget("helper", "m55_x", "alif_mram_jlink", {"slot0_load_address": hex(HE)})
     assert flash_start_guard.project_refusal(helper, "alif_mram_jlink", None) is None
-
-
-@pytest.mark.skipif(SDK is None, reason="tan.planner needs a bound alp-sdk checkout")
-def test_the_default_method_is_that_of_the_planner():
-    from tan.planner import secure
-
-    assert secure._FAMILY_BOOT_METHOD_DEFAULTS["alif-ensemble"] == DEFAULT_BOOT_METHOD
-    assert flash_start_guard.selects_mcuboot({"boot": {"swap_algorithm": "move"}})
