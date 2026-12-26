@@ -99,7 +99,7 @@ def test_flash_says_the_same_about_its_list(tmp_path, monkeypatch, reason):
     out = _flash(tmp_path, monkeypatch, **_seen())
     said = _message(out)
     assert out[0] == 1 and len(fake.lists) == 1 and "write" not in fake.kinds and "STARTS" not in said
-    assert (NO_REASON in said) is not reason and ("(wrap: place is taken)" in said) is bool(reason)
+    assert (NO_REASON in said) is not reason and ("`wrap: place is taken`" in said) is bool(reason)
 
 
 def test_a_check_or_a_write_that_did_not_start():
@@ -365,8 +365,9 @@ def test_the_reason_of_a_wrapper_is_quoted_without_its_count(tmp_path, monkeypat
     refused = O(success=False, stderr="wrap: place is taken\n" + NONE, returncode=3)
     _seen_sessions, out = _sessions(tmp_path, monkeypatch, **{session: refused})
     assert out[0] == 1 and _message(out).endswith(
-        f"J-Link did not start (wrap: place is taken), so {messages.FLOW_D.wrote_nothing}. Correct that "
-        "and run the same command again.")
+        "(exit 3): `wrap: place is taken`. tan has not checked this cause. Correct what this line names, for "
+        "example close another program that uses the probe, then run the command again. "
+        f"{messages.FLOW_D.nothing}.")
 
 
 # ── one exact sentence and code for each case ───────────────────────────────

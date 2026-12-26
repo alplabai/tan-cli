@@ -190,7 +190,8 @@ compile or a bench measurement. For what those words do and do not claim, and
 for the MAC-weighted `computeOnNpuPctMax` figure, see
 [`docs/model-check-static-screen.md`](model-check-static-screen.md).
 
-`tan flash --ram` (AEN Flow C) loads an ITCM-linked image over J-Link and runs it
+`tan flash --ram` (AEN Flow C) needs `--confirm`: it stops the program that runs now, and without the
+flag tan loads nothing. It loads an ITCM-linked image over J-Link and runs it
 without touching MRAM and without a reset: peripherals keep the state the previous
 firmware left. The caches are the exception: tan switches them off and empties them before the load, as
 after a reset, so an image built with `CONFIG_DCACHE=n` runs without the data cache. This takes about 9 s. `ram.caches` has the

@@ -183,9 +183,8 @@ def read_regions(
                               messages.new_session_unreadable(False, count))
             if fc.target_unreachable(text):
                 return fc._flow_d_readback_unreachable(block, "the session could not read memory")
-            return failed(
-                tail or "session failed", "J-Link reported a good write, but the fresh read-back "
-                f"session failed: {tail or 'no output'}")
+            return failed(tail or "session failed", "J-Link reported a good write, but the fresh read-back "
+                          f"session failed: {read_session.quoted_tail(read) or 'no output'}")
         return fc._readback_verdict(block, regions, dests)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

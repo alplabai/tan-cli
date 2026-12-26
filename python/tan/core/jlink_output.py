@@ -57,6 +57,7 @@ _VERSION = re.compile(r"(?:J-Link Commander|DLL version)\s+V(\d+)\.(\d+)([a-z]?)
 #: Also one whose version tan cannot read.
 _DLL_LINE = re.compile(r"\bDLL version\b.*", re.I)
 _FIRMWARE = re.compile(r"^Firmware:\s*(\S.*?)\s*$", re.M)
+_LISTED_PROBE = re.compile(r"^J-Link\[\d+\]:", re.M)
 _SERIAL = re.compile(r"^S/N:\s*(\d+)\s*$", re.M)
 _OPENED = re.compile(r"^Connecting to J-Link\b.*O\.K\.", re.M)
 _VTREF = re.compile(r"\bVTref\s*=\s*(\d+(?:\.\d+)?)\s*V\b")
@@ -307,7 +308,7 @@ class JlinkFacts:
         or the system's. `None` when J-Link did start or nothing was printed. The count of a wrapper
         is no such line: it names nothing."""
         if (self.version is not None or self.probe_opened or self.completed or self.probe_refusal
-                or commands(self.text)):
+                or commands(self.text) or _LISTED_PROBE.search(self.text)):
             return None
         lines = (ln.strip() for ln in without_starts(self.text).splitlines())
         return next((ln for ln in lines if ln and not ln.startswith(HANDSHAKE_PREFIX)), None)

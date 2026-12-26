@@ -201,8 +201,9 @@ def test_a_wrapper_that_stops_is_quoted_with_its_first_line_only(bench, probes, 
     assert status == "warn" and "POWERED OFF" not in detail + fix
     assert detail == (
         "The J-Link program or its wrapper (/x/JLinkExe) stopped before J-Link started (exit 5): "
-        f"`wrap: could not read the firmware of the probe.`.{on_usb} Correct what this line "
-        "names, for example close another program that uses the probe, then run the command again.")
+        "`wrap: could not read the firmware of the probe.`. tan has not checked this cause."
+        f"{on_usb} Correct what this line names, for example close another program that uses the probe, "
+        "then run the command again.")
 
 
 def test_an_id_tan_cannot_find_says_nothing_about_the_board(bench):

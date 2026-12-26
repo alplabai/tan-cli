@@ -292,7 +292,8 @@ def test_a_j_link_program_that_cannot_run_is_quoted(bench, command):
     rc, _data, issues = bench.run(command)
     assert rc == 1 and error(issues).message == (
         f"The J-Link program or its wrapper ({bench.program}) stopped before J-Link started (exit "
-        f"127): `{line}`. Correct what this line names, then run the command again.")
+        f"127): `{line}`. tan has not checked this cause. Correct what this line names, then run the "
+        "command again.")
 
 
 @pytest.mark.parametrize("command", ["reset", "identify"])
@@ -303,8 +304,8 @@ def test_a_wrapper_that_stops_before_j_link_starts(bench, command):
     assert rc == 1 and data["connection"]["cause"] is None and bench.sessions() == []
     assert error(issues).code == "flash.probe-verify-failed" and error(issues).message == (
         f"The J-Link program or its wrapper ({bench.program}) stopped before J-Link started (exit "
-        "5): `wrap: no answer`. The probe is on USB. Correct what this line names, for example "
-        "close another program that uses the probe, then run the command again.")
+        "5): `wrap: no answer`. tan has not checked this cause. The probe is on USB. Correct what this "
+        "line names, for example close another program that uses the probe, then run the command again.")
 
 
 @pytest.mark.parametrize("command,harm", [

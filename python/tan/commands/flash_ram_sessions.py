@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from tan.commands import flash_cmd as fc
 from tan.commands import jlink_runner as jr
+from tan.commands.flash_read_session import tail
 from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
@@ -31,7 +32,7 @@ from tan.core.jlink_crash import (
     last_start,
     touched_no_target,
 )
-from tan.core.jlink_ending import without_starts
+from tan.core.jlink_ending import refused_start, session_end
 from tan.core.jlink_output import (
     JlinkFacts, commands, may_hang, only_memory_failed, printed_version, reached, read,
     session_problem, version_text,
@@ -262,6 +263,9 @@ class RamSessions:
                 return Refusal(words, "flash.jlink-still-running")
             if end == "busy":  # nothing is wrong with the probe
                 return Refusal(words, "flash.probe-busy")
+            loads = any(a.kind is Kind.RAM_LOAD for a in self.runner.attempts)
+            if stops.is_early(words) and not loads:
+                words += f" {_NOT_LOADED}"
             return Refusal(words, probe=end)
         if res.outcome is Outcome.PROBE_CHANGED:
             return Refusal(res.message() or "", probe="verify-failed")
@@ -582,9 +586,28 @@ def _own_words(out: Any) -> str:
     if stops.refused_without_reason(out.stdout, out.stderr):
         return "the J-Link wrapper refused to start J-Link and gave no reason"
     if not out.stdout.strip():
-        return fc._capture_tail(replace(out, stderr=without_starts(out.stderr))) or "J-Link failed"
+        return tail(out) or "J-Link failed"
     return (session_problem(read(out.stdout)) or fc._capture_tail(replace(out, stderr=""))
             or "J-Link failed")
+
+
+def wrapper_failure(res: js.SessionResult) -> str | None:
+    """Why the load session failed, when no J-Link shows in its output. That nothing was loaded is said only
+    when J-Link certainly did not start."""
+    out = res.outputs[-1]
+    line = read(out.text).foreign_line
+    if refused_start(out.stdout, out.stderr):
+        said = res.message()
+        if said is None:  # the exit status of the wrapper is 0
+            said = (stops.stopped_early(res.program, out.returncode, line, False) if line else
+                    stops.no_reason(res.program or "JLinkExe", out.returncode))
+        return f"{said} {_NOT_LOADED}"
+    if line is None or out.success or res.cause is not None:
+        return None
+    if session_end(out.stdout, out.stderr, out.returncode, started=out.started).started:
+        # The lines of a wrapper are on stderr.
+        return stops.failed(res.program, out.returncode, read(out.stderr).foreign_line or line)
+    return f"{stops.stopped_early(res.program, out.returncode, line, False)} {_NOT_LOADED}"
 
 
 def check_summary(
