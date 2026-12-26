@@ -44,7 +44,8 @@ def flash(tmp_path, monkeypatch):
     (sdk / "alp_project.py").write_text("")
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name in ("JLinkExe", "JLink.exe", "app-gen-toc", "app-gen-toc.exe", "west", "west.exe"):
+    # On Windows not `JLink.exe`: tan takes that name only with SEGGER's library beside it.
+    for name in ("JLinkExe", "JLinkExe.exe", "app-gen-toc", "app-gen-toc.exe", "west", "west.exe"):
         (tools / name).write_text("\x7fELF")
         (tools / name).chmod(0o755)
     (build / "atoc.bin").write_bytes(b"atoc")
