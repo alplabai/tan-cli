@@ -100,7 +100,9 @@ UNKNOWN = "an install from source, not the released file; commit not known"
 CHANGED = ("the source of tan or of this test changed during the test, so it is not known what was tested. "
            "Start the test again, and leave the checkout as it is until the test ends")
 UNREAD = ("the source could not be read again at the end of the test, so it is not known whether it stayed "
-          "the same. Close programs that use the checkout, and start the test again")
+          "the same. Leave the checkout as it is, close programs that use it, and start the test again")
+
+WAIT = "The runs are done. Reading the source again, please wait and do not press Ctrl-C.\n"
 
 
 def _test(tmp_path, source=None):
@@ -128,13 +130,34 @@ def _reads(monkeypatch, answers):
 
 
 @pytest.mark.parametrize("bad", [[], [UNKNOWN], [OSError("busy")], [MARKED, UNKNOWN, TWO]])
-def test_one_good_read_at_the_end_is_enough(tmp_path, monkeypatch, bad):
+def test_one_good_read_at_the_end_is_enough(tmp_path, monkeypatch, capsys, bad):
     test = _test(tmp_path, ONE)
     left, pauses = _reads(monkeypatch, [*bad, ONE, "not read any more"])
     test._source_again()
     assert left == ["not read any more"] and pauses == [brt.SOURCE_PAUSE_S] * len(bad)
     report = test.report
     assert report.finished and report.tan_source == ONE and report.problems == report.details == []
+    assert capsys.readouterr().out == (WAIT if bad else "")
+
+
+def test_the_wait_is_said_before_the_first_pause(tmp_path, monkeypatch, capsys):
+    said = []
+    _reads(monkeypatch, [UNKNOWN] * 4)
+    monkeypatch.setattr(brt.time, "sleep", lambda _s: said.append(capsys.readouterr().out))
+    _test(tmp_path, ONE)._source_again()
+    assert said == [WAIT, "", ""]
+
+
+@pytest.mark.parametrize("reads,shown", [
+    ([TWO, UNKNOWN, UNKNOWN, UNKNOWN], TWO), ([UNKNOWN, LOCAL, OSError("busy"), MARKED], LOCAL),
+    ([TWO, LOCAL, UNKNOWN, UNKNOWN], LOCAL)])
+def test_a_change_that_was_seen_stays_the_reason_when_a_later_read_fails(tmp_path, monkeypatch, reads, shown):
+    test = _test(tmp_path, ONE)
+    _reads(monkeypatch, reads)
+    test._source_again()
+    assert test.report.problems == [CHANGED]
+    assert "the source changed during the test" in test.report.tan_source
+    assert test.report.details == [f"source at the start: {ONE}\nsource at the end: {shown}"]
 
 
 @pytest.mark.parametrize("start,reads,said,what", [
@@ -221,7 +244,8 @@ def test_a_file_with_other_line_endings_is_a_local_change_and_the_advice_correct
     assert run("status", "--porcelain") == f" M {name}\n" and run("diff") == ""
     text = brt.tan_source(str(tan))
     assert text.endswith(" WITH LOCAL CHANGES")
-    assert "run `git add` with that file" in brt.not_for_release(text)
+    assert ("If `git status --short` shows a file with ` M` and `git diff` shows nothing for it, only its "
+            "line endings differ: run `git add` with that file.") in brt.not_for_release(text)
     run("add", name)
     assert brt.not_for_release(brt.tan_source(str(tan))) == ""
 

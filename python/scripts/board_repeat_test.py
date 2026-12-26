@@ -393,8 +393,8 @@ def not_for_release(source: str) -> str:
                "to release, and start the script of that checkout.")
     elif commit[1]:
         why = ("`git status` shows local changes in the source of tan or of this test. Commit or undo them. "
-               "If `git diff` shows nothing for a file, only its line endings differ: run `git add` with "
-               "that file.")
+               "If `git status --short` shows a file with ` M` and `git diff` shows nothing for it, only its "
+               "line endings differ: run `git add` with that file.")
     else:
         why = ("This test script is not known to be the one of the tested commit. Start the script of the "
                "checkout that tan was installed from.")
@@ -1105,8 +1105,10 @@ class Test:
         began = commit_of(self.source or "")
         if began is None:  # nothing to compare with, and the summary says so
             return
-        now = ""
+        now = changed = ""
         for number in range(1 + SOURCE_READS):  # one slow or failed read must not cost a whole test
+            if number == 1:
+                say("The runs are done. Reading the source again, please wait and do not press Ctrl-C.")
             if number:
                 time.sleep(SOURCE_PAUSE_S)
             try:
@@ -1115,16 +1117,18 @@ class Test:
                 now = f"commit not known: {error}"
             if now == self.source:
                 return
-        if commit_of(now) in (None, began):
+            if commit_of(now) not in (None, began):
+                changed = now  # a later read that fails does not undo this
+        if not changed:
             what = "the source could not be read again at the end of the test"
-            text = (f"{what}, so it is not known whether it stayed the same. Close programs that use the "
-                    "checkout, and start the test again")
+            text = (f"{what}, so it is not known whether it stayed the same. Leave the checkout as "
+                    "it is, close programs that use it, and start the test again")
         else:
             what = "the source changed during the test"
             text = ("the source of tan or of this test changed during the test, so it is not known what was "
                     "tested. Start the test again, and leave the checkout as it is until the test ends")
         self.report.tan_source = f"commit not known: {what}, which began with commit {''.join(began)}"
-        self.report.details.append(f"source at the start: {self.source}\nsource at the end: {now}")
+        self.report.details.append(f"source at the start: {self.source}\nsource at the end: {changed or now}")
         self.report.finished = False
         self.report.problems.append(text)
 

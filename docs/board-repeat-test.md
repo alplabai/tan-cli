@@ -217,7 +217,8 @@ A pass needs all of these:
   stayed the same.
 * The source of tan and of this script stayed the same until the end. Do not switch branches, pull or
   edit in the checkout while the test runs; otherwise the result is "incomplete". When the source cannot
-  be read again at the end, the script tries up to three more times, and then says that instead.
+  be read again at the end, the script tries up to three more times, and then says that instead. This is
+  checked only when the commit is known at the start.
 
 A value that is not known is not a pass. **tan up to 0.9.0-rc4 does not list its J-Link sessions
 in `data.connection.attempts`, so with those versions the best result is "incomplete".** Later versions
@@ -258,7 +259,8 @@ commit. Use the script of the checkout that you test.
 **Read what the script prints before its first run.** When the source is not exactly one commit without
 local changes, it says that the result cannot be stored for a release and why, and then goes on without
 asking. Press Ctrl-C to stop and correct it. On Windows an editor can save a file with other line endings:
-`git status` then shows the file and `git diff` shows nothing. `git add` with that file corrects it.
+`git status --short` then shows the file with ` M`, and `git diff` shows nothing for it. Only in that case
+`git add` with that file corrects it.
 
 ## What a failure means
 
