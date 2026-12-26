@@ -9,7 +9,7 @@ release](release-contract.md#the-board-repeat-test-must-pass-before-every-tan-ta
 | Stage | Command | Runs | Writes |
 |---|---|---|---|
 | `connections` | `tan probe identify` | 300 | nothing |
-| `ram` | `tan flash --ram --ram-console` | 50 | the board's RAM |
+| `ram` | `tan flash --ram --ram-console --confirm` | 50 | the board's RAM |
 | `flash` | `tan flash --readback` | 20 | **the board's flash memory** |
 
 Four more runs are not counted: one `tan probe identify` before and one after the test, one RAM run
