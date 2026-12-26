@@ -5,6 +5,13 @@ All notable changes to `tan` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is
 [SemVer](https://semver.org/).
 
+## [0.9.0] — Unreleased
+
+### Fixed
+
+- `TAN_VERSION` moved to `0.9.0-rc6.dev0` off the published `v0.9.0-rc5` tag
+  (tan-cli#770's automated post-release bump).
+
 ## [0.9.0-rc5] — 2026-12-26
 
 *A **pre-release**: `install.sh`/`install.ps1` and the VS Code extension keep
