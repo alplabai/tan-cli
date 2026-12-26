@@ -50,8 +50,8 @@ class WriteOutcome(fc._Outcome):
     ended: bool | None = None
     #: the first error of tan while it looked at J-Link
     look_error: str | None = None
-    #: `flash_cmd._now()` when tan saw the end of J-Link, before the wait of `CLOSING_S`. The program
-    #: on the board already runs then, and its uptime is compared with this moment.
+    #: `flash_cmd._now()` when tan saw the end of J-Link, before its notes on the disk and the wait of
+    #: `CLOSING_S`. The program on the board already runs then, and its uptime is compared with this.
     ended_at: float | None = None
 
 
@@ -75,6 +75,7 @@ def execute(plan: FlashPlan, sectors: Any, folder: str | None) -> WriteOutcome:
         return _not_started(ctx, f"could not write the J-Link Commander script: {err}")
     ticket.argv[:-1] = plan.argv  # the same options, in the order that `plan` shows
     ticket.env, ticket.cwd = dict(guard.env() or {}) if guard is not None else {}, ctx.workspace
+    ticket.clock = fc._now
     try:
         sectors.note_session(str(ticket.folder))
     except StoreError as err:
@@ -104,7 +105,6 @@ def _not_started(ctx: Any, why: str) -> WriteOutcome:
 
 
 def _finished(result: jd.WriteResult, sectors: Any) -> WriteOutcome:
-    ended_at = fc._now() if result.end is jd.End.ENDED else None
     ctx, entry_id = sectors.ctx, sectors.entry_id
     flash_stopped.write_session(result.end, result.pid)
     flash_stopped.heard(result.signals)
@@ -139,7 +139,8 @@ def _finished(result: jd.WriteResult, sectors: Any) -> WriteOutcome:
     return WriteOutcome(
         success=result.returncode == 0, stdout=result.stdout, stderr=result.stderr,
         returncode=-1 if result.returncode is None else result.returncode, captured=ctx.capture,
-        ended=result.end is jd.End.ENDED, look_error=result.look_error, ended_at=ended_at)
+        ended=result.end is jd.End.ENDED, look_error=result.look_error,
+        ended_at=result.ended_at)
 
 
 # ── the folders ─────────────────────────────────────────────────────────────

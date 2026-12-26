@@ -107,11 +107,54 @@ def test_only_an_end_that_the_output_shows_needs_a_pause(tmp_path, monkeypatch, 
     assert guard.calls == ["note", "forget"]
 
 
+def _waited(tmp_path, monkeypatch, looks, notes):
+    """A J-Link behind a wrapper that has ended. `looks`: what each look says, and the time that it takes.
+    `notes`: the time that each note on the disk takes. Returns the result, the clock and the notes."""
+    clock, written, looks = [100.0], [], iter(looks)
+    ticket = jd.open_session(tmp_path / "sessions", "r\n")
+    ticket.clock = lambda: clock[0]
+    ticket.close()
+
+    def judge(*_a):
+        says, takes = next(looks)
+        clock[0] += takes
+        return says
+
+    def record(path, _data):
+        written.append(path.name)
+        clock[0] += notes
+
+    monkeypatch.setattr(jd, "_record", record)
+    monkeypatch.setattr(jd, "_STEP_S", 0)
+    monkeypatch.setattr(jd, "_DOUBT_S", 0)
+    running = jd.Running(ticket, SimpleNamespace(poll=lambda: 0, pid=7), True)
+    monkeypatch.setattr(running._looks, "judge", judge)
+    return running.wait([]), clock[0], written
+
+
+def test_the_end_is_the_moment_of_the_proof_and_not_of_the_notes(tmp_path, monkeypatch):
+    result, now, written = _waited(tmp_path, monkeypatch, [(Runs.NO, 0.25)], notes=5.0)
+    assert result.end is End.ENDED and result.ended_at == 100.25
+    assert now == 110.25 and written == ["exited.json", "ended.json"]
+
+
+def test_a_j_link_that_outlives_its_wrapper_ends_with_the_proof(tmp_path, monkeypatch):
+    """It can still write or reset the board after the end of the wrapper, also during the first note."""
+    result, _now, written = _waited(
+        tmp_path, monkeypatch, [(Runs.YES, 0.0), (Runs.NO, 0.0)], notes=5.0)
+    assert result.ended_at == 105.0 and written == ["exited.json", "ended.json"]
+
+
+def test_an_end_without_a_proof_has_no_time(tmp_path, monkeypatch):
+    result, _now, written = _waited(tmp_path, monkeypatch, [(Runs.UNKNOWN, 0.0)], notes=5.0)
+    assert result.end is End.UNPROVEN and result.ended_at is None and written == ["exited.json"]
+
+
 def test_the_end_of_the_write_is_noted_before_the_pause(tmp_path, monkeypatch, slept):
     clock = [100.0]
     monkeypatch.setattr(flash_cmd, "_now", lambda: clock[0])
     monkeypatch.setattr(flash_detached.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
-    _result(monkeypatch, by_output=True)
+    _result(monkeypatch, by_output=True, ended_at=100.0)
     outcome = flash_detached.execute(PLAN, _Guard(tmp_path), None)
     assert clock == [102.0] and outcome.ended_at == 100.0
 

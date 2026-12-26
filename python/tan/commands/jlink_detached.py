@@ -122,6 +122,8 @@ class Ticket:
         self.cwd: str | None = None
         #: a session that only reads: how long tan waits for it. `None`: it writes.
         self.limit_s: float | None = None
+        #: seconds, for `WriteResult.ended_at`
+        self.clock: Callable[[], float] = time.monotonic
         #: the program is `west`, which starts J-Link by itself and waits for its end
         self.west = False
 
@@ -470,6 +472,8 @@ class WriteResult:
     by_output: bool = False
     #: the first unexpected error of tan while it looked at J-Link
     look_error: str | None = None
+    #: only for `End.ENDED`: `Ticket.clock` at the proof, before tan noted the end on the disk
+    ended_at: float | None = None
 
 
 class _Signals:
@@ -572,7 +576,8 @@ class Running:
             _WRITE if ticket.limit_s is None else _READ)
         self._direct, self._exit_seen = ticket.direct, False
         self._looks = _Looks(ticket.folder, ticket.run_id, ticket.limit_s is not None)
-        self._next_look = 0.0
+        self._next_look, self._clock = 0.0, ticket.clock
+        self._ended_at: float | None = None
 
     def runs(self) -> Runs:
         code = self.proc.poll()
@@ -581,10 +586,17 @@ class Running:
                 self._looks.marked()
                 self._next_look = time.monotonic() + _REMEMBER_S
             return Runs.YES
-        if not self._exit_seen:
-            self._exit_seen = True
-            self._note("exited.json", {"returncode": code})
-        return self._looks.judge(self._looks.held(), self._direct, code)
+        first, self._exit_seen = not self._exit_seen, True
+        try:
+            runs = self._looks.judge(self._looks.held(), self._direct, code)
+            if runs is Runs.NO:
+                # After the proof: behind a wrapper, J-Link can end later than `proc`. And before the
+                # notes: a busy disk can take longer than `flow_d_uptime.UPTIME_SLACK_SECONDS`.
+                self._ended_at = self._clock()
+            return runs
+        finally:
+            if first:
+                self._note("exited.json", {"returncode": code})
 
     def _note(self, name: str, data: dict[str, Any]) -> None:
         with contextlib.suppress(OSError):
@@ -709,7 +721,7 @@ class Running:
             end, self.folder, *self._texts(),
             self.proc.poll(), self.proc.pid, self.survives, next(iter(got), None),
             signals=tuple(got), by_output=end is End.ENDED and not self._direct,
-            look_error=self._looks.error)
+            look_error=self._looks.error, ended_at=self._ended_at if end is End.ENDED else None)
 
 
 def _say(text: str) -> None:
