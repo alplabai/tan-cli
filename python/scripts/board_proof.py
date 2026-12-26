@@ -31,6 +31,9 @@ SYSTEMS = ("Linux", "Windows")
 #: without a result for Windows. The maintainer must approve it first (docs/release-contract.md).
 NOT_ON_WINDOWS = "Board repeat test: not run on Windows for this pre-release."
 
+#: The runs that a pass needs, the same as in board_repeat_test.py. `check` must run without tan.
+RUNS = (300, 50, 20)
+
 _TAG = re.compile(r"v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)", re.ASCII)
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 #: `tan_source` of the board repeat test, for a commit without local changes.
@@ -38,14 +41,14 @@ _SOURCE = re.compile(r"an install from source, not the released file; commit ([0
 _COMMENT = re.compile(
     rf"https://github\.com/{re.escape(REPO)}/(?:issues|pull)/\d{{1,9}}#issuecomment-\d{{1,15}}", re.ASCII)
 _VERSION = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,20})?"
-#: What `post` writes. Anybody with write access can store another text, so nothing else is shown.
+#: What `post` writes. Anybody with write access can store another text, which counts for nothing.
 _DESCRIPTION = re.compile(
     r"(\d{1,6})/(\d{1,6})/(\d{1,6}) runs, J-Link (V\d{1,3}\.\d{1,3}[a-z]?), "
-    rf"tan {_VERSION}", re.ASCII)
+    rf"tan ({_VERSION})", re.ASCII)
 _PAGE, _MAX_PAGES = 100, 50
 AGAIN = ("Nothing was published by this check. If the tag is already pushed, it does not have to move for a "
-         "missing result: post the result, and run the failed jobs of its release run again (`gh run rerun "
-         "<run ID> --failed`).")
+         "missing result: post the result, wait until its release run has ended, and run the failed jobs of "
+         "that run again (`gh run rerun <run ID> --failed`).")
 
 
 class Refused(Exception):
@@ -54,6 +57,18 @@ class Refused(Exception):
 
 def context(system: str) -> str:
     return f"board-repeat-test/{system.lower()}"
+
+
+def _gh_error(stderr: str) -> Refused:
+    found = re.search(r"HTTP (\d{3})", stderr, re.ASCII)
+    status = f"HTTP {found[1]}" if found else "no HTTP status"
+    if (found and (found[1] == "429" or found[1] >= "500")) or "rate limit" in stderr.lower():
+        return Refused(f"GitHub did not answer the request ({status}). Wait a few minutes and run the "
+                       "command again.")
+    return Refused(
+        f"GitHub refused the request ({status}). Check that the commit is pushed, and that the login may "
+        "use the repository: on your computer `gh auth status` shows it, and in release.yml the job verify-version "
+        "needs `statuses: read` and GH_TOKEN. Then run the command again.")
 
 
 def gh(*args: str) -> str:
@@ -67,11 +82,7 @@ def gh(*args: str) -> str:
     except (OSError, subprocess.TimeoutExpired):
         raise Refused("GitHub did not answer. Run the command again.") from None
     if done.returncode != 0:
-        status = re.search(r"HTTP (\d{3})", done.stderr)
-        raise Refused(
-            f"GitHub refused the request ({'HTTP ' + status[1] if status else 'no HTTP status'}). Check that "
-            "the commit is pushed and that `gh auth status` shows a login with access to the repository, "
-            "then run the command again.")
+        raise _gh_error(done.stderr)
     return done.stdout
 
 
@@ -111,6 +122,13 @@ def says_not_on_windows(changelog: str, version: str) -> bool:
     return NOT_ON_WINDOWS in re.sub(r"<!--.*?(?:-->|\Z)", "", section, flags=re.S).splitlines()
 
 
+def usable(status: dict[str, Any], version: str) -> bool:
+    """A pass that names a whole test of this version. One that somebody set by hand rarely does."""
+    found = _DESCRIPTION.fullmatch(str(status.get("description")))
+    return bool(status["state"] == "success" and found and found[5] == version
+                and all(int(found[n]) >= least for n, least in enumerate(RUNS, 1)))
+
+
 def _refusal(system: str, state: str | None, commit: str, may_except: bool) -> str:
     if state == "failure":
         return (f"The board repeat test failed on {system} for commit {commit}. Find the cause: a fault in "
@@ -125,19 +143,25 @@ def _refusal(system: str, state: str | None, commit: str, may_except: bool) -> s
             f"commit and post it with `python python/scripts/board_proof.py post`.{also}")
 
 
-def judge(version: str, commit: str, statuses: dict[str, dict[str, Any]], changelog: str) -> list[str]:
-    """Why this version must not be released from this commit. Empty: it may."""
+def judge(version: str, commit: str, statuses: dict[str, dict[str, Any]], excepted: bool) -> list[str]:
+    """Why this version must not be released from this commit. Empty: it may. `excepted`: its section of
+    CHANGELOG.md has the line `NOT_ON_WINDOWS`."""
     refusals = []
+    if excepted and "-" not in version:
+        refusals.append(
+            f"The CHANGELOG.md section of {version} has the line \"{NOT_ON_WINDOWS}\", which is only for a "
+            "pre-release. Remove the line, and test and tag the new commit.")
     for system in SYSTEMS:
         state = statuses[system]["state"] if system in statuses else None
         pre_release = system == "Windows" and state is None and "-" in version
-        if state != "success" and not (pre_release and says_not_on_windows(changelog, version)):
+        good = state is not None and usable(statuses[system], version)
+        if not good and not (pre_release and excepted):
             refusals.append(_refusal(system, state, commit, pre_release))
     return refusals
 
 
-def page_line(statuses: dict[str, dict[str, Any]]) -> str:
-    """The line for the release page. Everything in it was written here or has the known form."""
+def page_line(statuses: dict[str, dict[str, Any]], excepted: bool) -> str:
+    """The line for the release page, after `judge`. All of it was written here or has the known form."""
     said = []
     for system in SYSTEMS:
         if system not in statuses:
@@ -145,12 +169,13 @@ def page_line(statuses: dict[str, dict[str, Any]]) -> str:
             continue
         status = statuses[system]
         found = _DESCRIPTION.fullmatch(str(status.get("description")))
+        assert found  # `usable`
         link = _COMMENT.fullmatch(str(status.get("target_url")))
         text = f"{system}: [passed]({link[0]})" if link else f"{system}: passed"
-        if found:
-            text += (f" ({found[1]} connections, {found[2]} RAM runs and {found[3]} flashes with J-Link "
-                     f"{found[4]})")
-        said.append(f"{text}.")
+        said.append(f"{text} ({found[1]} connections, {found[2]} RAM runs and {found[3]} flashes with J-Link "
+                    f"{found[4]}).")
+    if excepted and "Windows" in statuses:  # the page also shows the line of the changelog
+        said.append("The changelog was written before the test on Windows.")
     return f"Board repeat test on this commit. {' '.join(said)}"
 
 
@@ -165,9 +190,10 @@ def check(args: argparse.Namespace) -> int:
         raise Refused("CHANGELOG.md cannot be read. Run the check in a full checkout of the "
                       "commit.") from None
     statuses = newest_statuses(commit[0])
-    if refusals := judge(tag[1], commit[0], statuses, changelog):
+    excepted = says_not_on_windows(changelog, tag[1])
+    if refusals := judge(tag[1], commit[0], statuses, excepted):
         raise Refused("\n".join(refusals))
-    line = page_line(statuses)
+    line = page_line(statuses, excepted)
     print(line)
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8", newline="\n") as handle:
@@ -222,13 +248,16 @@ def proof(results: Path) -> tuple[str, str, str, str]:
     commit, name = _SOURCE.fullmatch(source), re.match(r"(Linux|Windows) ", system)
     if not commit:
         raise Refused("The test does not name one commit without local changes. Install tan from a clean "
-                      "checkout of the commit to release and run the test again.")
+                      "checkout of the commit to release and run the test of that checkout again.")
     if not name:
         raise Refused("The test does not say whether it ran on Linux or on Windows. Run it again on one "
                       "of them.")
     if version != _version_at(commit[1]):
         raise Refused(f"The tested tan has another version than commit {commit[1]}. Install tan from that "
                       "commit and run the test again.")
+    if brt.script_differs(commit[1]) is not False:
+        raise Refused(f"The board repeat test in this checkout is not the one of commit {commit[1]}. Check "
+                      "out that commit and run this command again.")
     state = "success" if code == brt.EXIT_PASS else "failure"
     # A failed test can lack a J-Link version, or have two.
     known = f"J-Link {jlink[0]}" if len(jlink) == 1 else "J-Link not known"

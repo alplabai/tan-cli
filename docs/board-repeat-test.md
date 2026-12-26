@@ -215,6 +215,8 @@ A pass needs all of these:
   is right (`haltedRead` in tan's result); the summary also shows these on a line of their own.
 * The chip ID, the probe's serial number or USB path, the J-Link version and the probe firmware
   stayed the same.
+* The source of tan and of this script stayed the same until the end. Do not switch branches, pull or
+  edit in the checkout while the test runs; otherwise the result is "incomplete".
 
 A value that is not known is not a pass. **tan up to 0.9.0-rc4 does not list its J-Link sessions
 in `data.connection.attempts`, so with those versions the best result is "incomplete".** Later versions
@@ -249,7 +251,8 @@ runs, the J-Link version, the tan version and the commit. The steps are in the
 [release contract](release-contract.md#the-board-repeat-test-must-pass-before-every-tan-tag).
 
 When tan is installed from a git checkout, the summary names the commit. An install from source tests
-the source, not the released file.
+the source, not the released file. It also says when the script has local changes or is not from that
+commit. Use the script of the checkout that you test.
 
 ## What a failure means
 

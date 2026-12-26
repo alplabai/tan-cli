@@ -1218,9 +1218,9 @@ jobs:
 
           # 1. Unconditional. A tag with no Release behind it is the v0.4.1 state.
           # Except before the build: `verify-version` refused, so nothing exists
-          # yet, and a missing board repeat test can still be posted (tan-cli#1693).
+          # in this attempt, and a missing board repeat test can still be posted (tan-cli#1693).
           if [ "$VERIFY_RESULT" != "success" ] && [ "$RELEASE_RESULT" = "skipped" ]; then
-            bad "nothing was built or published for ${GITHUB_REF_NAME}, because the job verify-version did not pass (${VERIFY_RESULT}). Do what its message says; when only a result of the board repeat test is missing, post it and run the failed jobs of this run again, and the tag stays where it is."
+            bad "this attempt built and published nothing for ${GITHUB_REF_NAME}, because the job verify-version did not pass (${VERIFY_RESULT}). Do what its message says; when only a result of the board repeat test is missing, post it and run the failed jobs of this run again, and the tag stays where it is."
             exit 1  # the skipped channels below are only a consequence
           elif [ "$RELEASE_RESULT" != "success" ]; then
             bad "no GitHub Release was published for ${GITHUB_REF_NAME} (release job: ${RELEASE_RESULT}). A pushed tag must always produce a Release with its assets; the tag is now spent with nothing behind it."

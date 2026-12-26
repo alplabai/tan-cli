@@ -3,6 +3,7 @@
 rules are in `scripts/test_board_proof.py`; this is only how the workflow uses them."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -41,6 +42,10 @@ def test_only_this_job_reads_statuses_and_none_writes_them():
         "verify-version"]
 
 
+def test_the_step_has_the_token_of_the_job():
+    assert _step()["env"] == {"GH_TOKEN": "${{ github.token }}"}
+
+
 def test_no_expression_is_expanded_in_a_script():
     (page,) = [s for s in JOBS["release"]["steps"] if "build_release_notes.py" in s.get("run", "")]
     (gate,) = JOBS["release_gate"]["steps"]
@@ -51,8 +56,9 @@ def test_no_expression_is_expanded_in_a_script():
 
 @bash
 @pytest.mark.parametrize("rows,code", [
-    ('[{"id": 1, "context": "board-repeat-test/linux", "state": "success"},'
-     ' {"id": 2, "context": "board-repeat-test/windows", "state": "success"}]', 0), ("[]", 1)])
+    (json.dumps([{"id": n, "context": f"board-repeat-test/{name}", "state": "success",
+                  "description": "300/50/20 runs, J-Link V10.16, tan 9.9.9"}
+                 for n, name in enumerate(("linux", "windows"))]), 0), ("[]", 1)])
 def test_the_step_itself(tmp_path, rows, code):
     """With a stand-in for `gh`. It asks for the commit that is checked out."""
     (tmp_path / "bin").mkdir()
@@ -73,11 +79,14 @@ def test_the_step_itself(tmp_path, rows, code):
         f"api repos/alplabai/tan-cli/commits/{'c' * 40}/statuses?per_page=100&page=1\n")
     if code == 0:
         assert (tmp_path / "output").read_text(encoding="utf-8") == (
-            "line=Board repeat test on this commit. Linux: passed. Windows: passed.\n")
+            "line=Board repeat test on this commit. Linux: passed (300 connections, 50 RAM runs and 20 "
+            "flashes with J-Link V10.16). Windows: passed (300 connections, 50 RAM runs and 20 flashes with "
+            "J-Link V10.16).\n")
     else:
         assert "::error::The board repeat test has no result on Linux" in done.stderr
 
 
+NOTHING = "this attempt built and published nothing for v9.9.9"
 SPENT = "the tag is now spent"
 STAYS = "the tag stays where it is"
 
@@ -99,7 +108,7 @@ def test_the_last_job_calls_a_tag_spent_only_after_the_check(
                           text=True, timeout=60)
     assert done.returncode == code and said in done.stdout and never not in done.stdout
     if said == STAYS:
-        assert done.stdout.count("::error::") == 1
+        assert done.stdout.count("::error::") == 1 and NOTHING in done.stdout
 
 
 def test_the_docs_have_the_exact_line():

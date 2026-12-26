@@ -53,6 +53,8 @@ if os.name == "nt":
 else:
     import fcntl
 
+#: This test itself: what decides whether a run was good.
+SCRIPT_FILES = ("python/scripts/board_repeat_test.py", "python/scripts/board_repeat_judge.py")
 STAGES = ("connections", "ram", "flash")
 #: The counts the release test asks for (point 3 of tan-cli#1693).
 RELEASE_RUNS = {"connections": 300, "ram": 50, "flash": 20}
@@ -341,6 +343,14 @@ def _same_source(a: Path, b: Path) -> bool:
     return bool(found) and None not in found.values() and found == files(b)
 
 
+def script_differs(commit: str) -> bool | None:
+    """Whether this test is another one than in `commit`. `None`: not known."""
+    git = shutil.which("git")
+    changed = git and _answer(
+        [git, "-C", str(REPOSITORY), "diff", "--name-only", commit, "--", *SCRIPT_FILES])
+    return None if changed is None else bool(changed)
+
+
 def tan_source(tan: str) -> str:
     """One public sentence about the source of the tested tan."""
     package, git = tan_package(tan), shutil.which("git")
@@ -356,7 +366,11 @@ def tan_source(tan: str) -> str:
     text = "an install from source, not the released file"
     if not _match(r"[0-9a-f]{40}", commit) or not tracked or changes is None:
         return f"{text}; commit not known"
-    return f"{text}; commit {commit}" + (" WITH LOCAL CHANGES" if changes else "")
+    edited = git and _answer([git, "-C", str(REPOSITORY), "status", "--porcelain", "--", *SCRIPT_FILES])
+    if changes or edited:
+        return f"{text}; commit {commit} WITH LOCAL CHANGES"
+    same = edited is not None and script_differs(str(commit)) is False
+    return f"{text}; commit {commit}" + ("" if same else "; this test is not known to be from that commit")
 
 
 # ── what a RAM program may use ──────────────────────────────────────────────
@@ -648,6 +662,7 @@ class Test:
         self.held: dict[int, str] = {}  # address -> what the last flash left there
         self.board: dict[str, str | None] = {}  # the first known chip ID and USB path
         self.serial: str | None = None  # the first known probe; never printed or saved
+        self.source: str | None = None  # `tan_source` before the first run
         self.hands_off = False  # a J-Link may still be at work on the board: start nothing more
         self.started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -916,7 +931,7 @@ class Test:
         if ended.returncode != 0 or match is None:
             raise CannotRun("`tan --version` did not answer", f"program: {self.tan}")
         self.report.tan_version = match.group(1)
-        self.report.tan_source = tan_source(self.tan)
+        self.report.tan_source = self.source = tan_source(self.tan)
         self.report.som = self._som()
         if "ram" in self.report.planned:
             self._check_ram()
@@ -1050,6 +1065,22 @@ class Test:
                 say(f"{name} {number}/{planned}: ok, {run['seconds']:.1f} s, failures: {failures}")
 
     def _go(self) -> None:
+        try:
+            self._all_stages()
+        finally:
+            self._source_again()
+
+    def _source_again(self) -> None:
+        """The checkout must hold the same tan and the same test until the end."""
+        if self.source is None or tan_source(self.tan) == self.source:
+            return
+        self.report.tan_source = "commit not known: the source changed during the test"
+        self.report.finished = False
+        self.report.problems.append(
+            "the source of tan or of this test changed during the test, so it is not known what was tested. "
+            "Start the test again, and leave the checkout as it is until the test ends")
+
+    def _all_stages(self) -> None:
         self.note_options()
         self.report.system = system_name()
         self.prepare()
