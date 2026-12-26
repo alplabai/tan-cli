@@ -33,7 +33,7 @@ def source(tmp_path, monkeypatch):
     (package.parent / ".gitignore").write_text("__pycache__/\n")
     (package.parent / "scripts").mkdir()
     for name in brt.SCRIPT_FILES:
-        (tmp_path / "repo" / name).write_text("one\n")
+        (tmp_path / "repo" / name).write_bytes(b"one\n")  # LF also on Windows
     monkeypatch.setattr(brt, "REPOSITORY", tmp_path / "repo")
     for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
         subprocess.run([*git, *command], check=True, timeout=60)
