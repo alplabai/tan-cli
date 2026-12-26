@@ -82,7 +82,7 @@ def test_a_board_with_a_bad_list_must_stay_on(because, on):
     (STOP_LIST, "the boot list on the board changed after your answer for m55_hp."),
     (STOP_PROGRAMS, "tan needs an answer about the programs on the board for m55_hp."),
     (STOP_QUESTION, "tan needs an answer about the saved data for m55_hp."),
-    (STOP_CHIP, "the connected chip was not the same any more for m55_hp."),
+    (STOP_CHIP, "tan could not confirm that the expected chip was still connected for m55_hp."),
     (STOP_SIGNAL, f"{TOLD_TO_END} during the write of m55_hp."),
 ])
 def test_why_no_other_entry_started(why, said):

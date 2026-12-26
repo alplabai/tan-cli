@@ -20,6 +20,7 @@ from tan.commands import flash_stopped, flash_watchdog
 from tan.commands import flash_read_session as read_session
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_sessions import known_chip
+from tan.commands.jlink_choice import BACK_ON_USB
 from tan.core import core_proof
 from tan.core import flow_d_board_messages as board_messages
 from tan.core import flow_d_messages as messages
@@ -104,12 +105,18 @@ def _not_started(words: messages.Wording, outcome: Any, guard: Any, program: str
 
 def _no_access(
     outcome: Any, ctx: Any, guard: Any, words: messages.Wording, earlier: str | None, tries: int = 1,
+    opened: bool = False,
 ) -> str | None:
-    """Why J-Link has no access to the board. What it says about the probe is checked on USB."""
+    """Why J-Link has no access to the board. What it says about the probe is checked on USB. `opened`: a
+    session before this one read the chip ID, so J-Link had opened the probe."""
     facts, on_usb = read(f"{outcome.stdout}\n{outcome.stderr}"), guard is not None and bool(guard.snapshot)
     found, said = jr.where_is_it(
-        guard, js.failure_in(facts, probe_seen=ctx.sessions.listed or on_usb),
-        guard.serial_seen if guard is not None else None)
+        guard, js.failure_in(facts, probe_seen=opened or ctx.sessions.listed or on_usb),
+        guard.serial_seen if guard is not None else None, opened)
+    if opened and found is js.Outcome.NO_TARGET_POWER and ctx.sessions.probe in ctx.sessions.no_vtref:
+        return None  # J-Link measured 0 V when the chip answered, too
+    if opened and earlier and (found is js.Outcome.PROBE_NOT_OPENED or said == BACK_ON_USB):
+        return messages.probe_unread_after_open(words)
     return board_messages.no_access(words, facts, js.cause_of(found), said, earlier, tries)
 
 
@@ -274,7 +281,7 @@ def _halt_result(
     block["haltBeforeWrite"] = {**halt, "written": "nothing"}
     unread = [hex_addr(a) for a, p in sectors if not _whole_sector(p)]
     if done and _chip_changed(outcome, ctx, block):
-        return _chip_refusal(outcome, ctx, entry_id, words, block)
+        return _chip_refusal(outcome, ctx, guard, entry_id, words, block)
     if done and why is None and outcome.success and not unread:
         return None
     return _halt_refusal(
@@ -329,10 +336,11 @@ def _chip_changed(outcome: Any, ctx: Any, block: dict[str, Any]) -> bool:
 
 
 def _chip_refusal(
-    outcome: Any, ctx: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
+    outcome: Any, ctx: Any, guard: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
 ) -> str:
     """The chip is checked before every write, and this is not the one from the check. No later entry
-    starts: it may have no `expect_dpidr` that would find the wrong board."""
+    starts: it may have no `expect_dpidr` that would find the wrong board. Without an ID the message
+    names the cause that J-Link shows, if any; `reason` stays the same."""
     check, earlier = block["haltCheck"], _earlier_open(block)
     ctx.stopped_by.append((entry_id, messages.STOP_CHIP))
     why = messages.chip_changed(
@@ -340,6 +348,9 @@ def _chip_refusal(
     check.update(
         chipChanged=True, reason=why,
         transcriptTail=transcript_tail(f"{outcome.stdout}\n{outcome.stderr}"))
+    if check["dpidr"] is None and (
+            said := _no_access(outcome, ctx, guard, words, earlier, opened=True)):
+        return said
     if earlier and check["dpidr"] is None:
         return messages.id_unread_after_open(words, True, earlier)
     return f"{words.nothing}: {why}"

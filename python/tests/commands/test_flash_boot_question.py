@@ -354,7 +354,7 @@ def _other_list(_monkeypatch, fake):
 
 
 @pytest.mark.parametrize("change, why", [
-    (_other_chip, "the connected chip was not the same any more for"),
+    (_other_chip, "tan could not confirm that the expected chip was still connected for"),
     (_other_list, "the boot list on the board changed after your answer for")])
 def test_after_a_yes_that_does_not_count_no_other_entry_starts(tmp_path, monkeypatch, change, why):
     _two_slices(monkeypatch)

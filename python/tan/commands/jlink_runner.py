@@ -655,9 +655,12 @@ def wait_until_stable(guard: Any, since_s: float = 0.0) -> bool:
     return False
 
 
-def where_is_it(guard: Any, outcome: Outcome, serial: str | None) -> tuple[Outcome, str | None]:
+def where_is_it(
+    guard: Any, outcome: Outcome, serial: str | None, opened: bool = False,
+) -> tuple[Outcome, str | None]:
     """The outcome when J-Link did not open the probe `serial`, and tan's words when those of the outcome do
-    not fit, after a look at the USB devices. Only a probe that is not there any more is `probe-lost`."""
+    not fit, after a look at the USB devices. Only a probe that is not there any more is `probe-lost`.
+    `opened`: J-Link has opened it before in this run."""
     if guard is None or outcome not in (
             Outcome.PROBE_LOST, Outcome.PROBE_NOT_OPENED, Outcome.PROBE_BUSY):
         return outcome, None
@@ -666,7 +669,8 @@ def where_is_it(guard: Any, outcome: Outcome, serial: str | None) -> tuple[Outco
         return change.outcome, None
     if outcome is Outcome.PROBE_LOST and guard.snapshot:
         words = change.words if change is not None else None
-        return Outcome.FAILED, words or choice.not_in_the_list(serial or guard.selection.serial)
+        return Outcome.FAILED, words or (
+            choice.BACK_ON_USB if opened else choice.not_in_the_list(serial or guard.selection.serial))
     return outcome, None
 
 

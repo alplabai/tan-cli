@@ -6,7 +6,7 @@ from __future__ import annotations
 from tan.core import jlink_session as js
 from tan.core import watchdog
 from tan.core.flow_d_messages import (
-    FLOW_D, NO_JLINK_RUNS, _MAY_BE_INCOMPLETE, _contact, _fails_too, Wording,
+    FLOW_D, NO_JLINK_RUNS, _MAY_BE_INCOMPLETE, _contact, _fails_too, Wording, wrong_chip,
 )
 from tan.core.jlink_output import JlinkFacts
 from tan.core.jlink_session import Cause
@@ -34,6 +34,17 @@ def written_to_another_chip(
         said += (f" The data in {folder} is from the board with the ID {known}: do not write it to "
                  "another one.")
     return said
+
+
+def wrong_chip_in_probe(expected: str, actual: str, why: str | None) -> str:
+    """`tan probe` read another chip ID. `why`: what names `expected` when no build does. That is always
+    the ID of the E1M AEN boards, and there may be no project."""
+    if why is None:
+        said = wrong_chip(expected, actual)
+        return f"{said[0].upper()}{said[1:]}"
+    return (
+        f"The connected chip reports the ID {actual}, but tan expects {expected} ({why}). Check that an "
+        f"E1M AEN board is connected; if several boards are connected, {js.CHOOSE_PROBE}.")
 
 
 def watchdog_refused(words: Wording, why: str, earlier: str | None = None) -> str:

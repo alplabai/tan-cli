@@ -400,7 +400,7 @@ def test_no_j_link_on_this_pc(monkeypatch):
     monkeypatch.setattr(flash_cmd, "skipped_note", lambda *_a, **_k: "")
     assert flash_cmd._no_jlink_message(None).endswith(
         "Install the SEGGER J-Link software, or name the program with --jlink.")
-    assert flash_cmd._no_jlink_message(None).startswith("no J-Link binary found in a trusted location: ")
+    assert flash_cmd._no_jlink_message(None).startswith("No J-Link binary was found in a trusted location: ")
 
 
 def test_a_probe_that_was_lost():
