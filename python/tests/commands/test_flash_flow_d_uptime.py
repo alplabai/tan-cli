@@ -141,6 +141,38 @@ def test_the_pause_after_the_write_is_part_of_the_time_since_the_write(tmp_path,
     assert jl["bootProbe"]["uptime"]["elapsedSinceWriteSeconds"] == 5.75
 
 
+@pytest.mark.parametrize("uptime, booted", [
+    (7.08, True),  # measured: it started with the end of J-Link
+    (7.08 + 0.95, True),  # at most `UPTIME_SLACK_SECONDS` before it
+    (7.08 + 1.05, False),  # the old program: up for 1.05 s when the write halted it, and it went on
+    (7200.0, False)])
+def test_a_slow_disk_after_the_write_is_part_of_the_time_since_the_write(
+        tmp_path, monkeypatch, uptime, booted):
+    """A good flash on a board (tan-cli#1693): tan notes the end of J-Link on the disk, and that took
+    longer than the slack. The program was up for 7.08 s, but tan counted only 6.01 s."""
+    clock, record, confirm = [100.0], jd._record, flash_cmd._flow_d_confirm_boot
+
+    def slow(path, data):
+        clock[0] += {"exited.json": 0.6, "ended.json": 0.47}.get(path.name, 0.0)
+        record(path, data)
+
+    def later(*args, **kw):
+        clock[0] += 6.01
+        return confirm(*args, **kw)
+
+    monkeypatch.setattr(flash_cmd, "_now", lambda: clock[0])
+    monkeypatch.setattr(flash_cmd, "_flow_d_confirm_boot", later)
+    monkeypatch.setattr(jd, "_record", slow)
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "a.elf").write_bytes(make_elf(GOOD))
+    ticks = reads(*(round((uptime - s) * HZ) for s in (1.8, 1.2, 0.6, 0.0)))
+    _f, out = _run(tmp_path, monkeypatch, {"write_out": _HALT_FAIL, "probe_out": DHCSR + ticks})
+    jl, issues, _d = _jl(out)
+    assert (jl["reset"] == "booted") is booted
+    assert ("flash.jlink-reset-unconfirmed" in _codes(issues)) is not booted
+    assert jl["bootProbe"]["uptime"]["elapsedSinceWriteSeconds"] == 7.08
+
+
 def test_a_large_counter_is_the_old_image_up_a_long_time(tmp_path, monkeypatch):
     two_hours = 2 * 3600 * HZ
     _f, out = _flash(tmp_path, monkeypatch, DHCSR + reads(two_hours, two_hours + 6000, two_hours + 12000), make_elf(GOOD))
