@@ -193,4 +193,8 @@
 # promises neither that release nor that pre-release number, only that both
 # sort above it in SemVer and PEP 440 alike. CHANGELOG home is `## [0.9.0] —
 # Unreleased`, per `release_target()`.
-TAN_VERSION = "0.9.0-rc5.dev0"
+#
+# 0.9.0-rc5 RELEASE BUMP (2026-12-26). The `.dev0` tail comes off; the minor
+# stays, and it carries the breaking change of tan-cli#1712: `tan flash` writes
+# without `--confirm`. The pins are on alp-sdk `v0.19.0-rc3`.
+TAN_VERSION = "0.9.0-rc5"

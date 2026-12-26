@@ -1026,7 +1026,14 @@ env:
   # input clock on every AEN board), ported to `zephyr_board.py`. The planner
   # oracle was re-captured with no emit byte changed, and scaffold parity is
   # 10/10 with no re-vendor. `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
-  PINNED_SDK_TAG: 10bf23b10445e7be70c0f78f7e638887ae5b05f6
+  # `10bf23b10` -> alp-sdk `v0.19.0-rc3` (tan-cli#1754): the same lockstep sites
+  # move together. No mirrored module and no hand-port source changed, so there
+  # was nothing to port. The scaffold was re-vendored (only the doc-link ref
+  # moved, `v0.19.0-rc2` -> `v0.19.0-rc3`; parity 10/10) and the planner oracle
+  # was re-captured (only `sdkVersion` moved). The SoC specs of the E4 and E8 gain
+  # `cores[].watchdog` (alp-sdk#3302), which `tan flash` reads.
+  # `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+  PINNED_SDK_TAG: 2885248c6b428949192f33e723af839f0970d14d
 
   # THE FROZEN PLANNER ORACLE (tan-cli#509). Deliberately its OWN pin, and
   # deliberately one that does NOT track `PINNED_SDK_TAG` MECHANICALLY (the
@@ -1400,7 +1407,12 @@ env:
   # `a73f2cd12` -> `10bf23b10` (alp-sdk `dev`, tan-cli#1631). Re-captured with the
   # same command: 105 boards, 735 emits (0 error-contract), 3,119,141 B
   # (unchanged). No emit byte changed; the oracle does not render Zephyr boards.
-  PINNED_PLANNER_ORACLE_SDK_REF: 10bf23b10445e7be70c0f78f7e638887ae5b05f6
+  #
+  # `10bf23b10` -> alp-sdk `v0.19.0-rc3` (tan-cli#1754). Re-captured with the same
+  # command: 105 boards, 735 emits (0 error-contract), 3,119,141 B (unchanged).
+  # The only changed emit bytes are the plan's `sdkVersion`, `"0.19.0-rc2"` ->
+  # `"0.19.0-rc3"`, in all 105 `build-plan.json` goldens.
+  PINNED_PLANNER_ORACLE_SDK_REF: 2885248c6b428949192f33e723af839f0970d14d
 
 permissions:
   # Least privilege by default (tan-cli#435). Every job here READS: this
