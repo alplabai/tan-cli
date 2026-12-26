@@ -646,9 +646,8 @@ SENTENCES = {
     # every command's words for it (`flash_cmd._no_jlink_message` adds what tan passed over)
     Cause.JLINK_MISSING: "no J-Link binary found in a trusted location: --jlink, TAN_JLINK, PATH "
                          "or a SEGGER install root (/opt/SEGGER/*, /Applications/SEGGER/*, "
-                         "Program Files\\SEGGER). The project's workspace .venv is deliberately "
-                         "never searched for it (tan-cli#1336). Install the SEGGER J-Link "
-                         "software, or name the program with --jlink.",
+                         "Program Files\\SEGGER). Install the SEGGER J-Link software, or name the "
+                         "program with --jlink.",
 }
 
 

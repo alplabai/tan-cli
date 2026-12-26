@@ -110,6 +110,7 @@ class ProbeSelection:
     candidates: tuple[str, ...] = ()
     overrides_manifest_serial: str | None = None
     refusal_code: str | None = None
+    #: Only when the USB devices could not be listed: `cannot read ...`.
     refusal: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -228,22 +229,15 @@ def parse_handshakes(text: str) -> list[str]:
     return sorted(set(_HANDSHAKE_RE.findall(text)))
 
 
-def _check_cable(serial: str | None) -> str:
-    """`serial`: the selected one, `None` when there is none to check."""
-    number = " and its serial number" if serial else ""
-    return f"Check the USB cable of the probe{number}, then run the same command again."
-
-
 def verify_listing(
     serial: str | None,
     usb_path: str | None,
     candidates: tuple[str, ...],
     listing: str,
-) -> tuple[str | None, str | None, str | None]:
-    """Spawn-time verification of a `ShowEmuList` listing. Returns
-    `(code, message, isolation)`: `code is None` means proceed and `isolation`
-    is what the envelope reports; else `code` is `CODE_AMBIGUOUS` or
-    `CODE_VERIFY_FAILED`.
+) -> tuple[str | None, str | None]:
+    """Spawn-time verification of a `ShowEmuList` listing. Returns `(code, isolation)`:
+    `code is None` means proceed and `isolation` is what the envelope reports; else `code`
+    is `CODE_AMBIGUOUS` or `CODE_VERIFY_FAILED` (`jlink_choice.list_problem` has the words).
 
     `serial=None` is the unpinned run on a host that cannot enumerate: exactly
     one emulator in total is required."""
@@ -251,51 +245,25 @@ def verify_listing(
     want = canon_serial(serial) if serial is not None else None
     matching = [e for e in emus if want is None or canon_serial(e) == want]
     if not matching:
-        return (CODE_VERIFY_FAILED,
-                f"J-Link's own ShowEmuList shows no emulator"
-                f"{' with serial ' + serial if serial else ''} "
-                f"(saw: {', '.join(emus) or 'none'}); refusing to write. {_check_cable(serial)}", None)
-    if len(matching) > 1:
-        return (CODE_AMBIGUOUS, _several_emulators(len(matching), serial), None)
+        return CODE_VERIFY_FAILED, None
+    if len(matching) > 1:  # `SelectEmuBySN` would open whichever comes first
+        return CODE_AMBIGUOUS, None
     return _bind_to_path(usb_path, candidates, parse_handshakes(listing))
-
-
-def _several_emulators(n: int, serial: str | None) -> str:
-    return (
-        f"J-Link's own ShowEmuList shows {n} emulators"
-        f"{' with serial ' + serial if serial else ''}, so SelectEmuBySN would open "
-        "whichever enumerates first -- possibly the wrong board. J-Link selects by "
-        "serial only; run it where only the target probe is visible (a wrapper masking "
-        "the other probes' /dev/bus/usb nodes AND sysfs directories in a private mount "
-        "namespace) or give the probes distinct serials. flash_args.expect_dpidr stays "
-        "mandatory on a shared-serial bench: it is the only check that the board "
-        "answering is the one intended."
-    )
 
 
 def _bind_to_path(
     usb_path: str | None, candidates: tuple[str, ...], handshakes: list[str]
-) -> tuple[str | None, str | None, str | None]:
+) -> tuple[str | None, str | None]:
     if len(handshakes) > 1:
-        return (CODE_AMBIGUOUS,
-                f"ShowEmuList carries conflicting {HANDSHAKE_PREFIX} lines "
-                f"({', '.join(handshakes)}); refusing. Correct the J-Link wrapper so that it names "
-                "one USB path, then run the same command again.", None)
+        return CODE_AMBIGUOUS, None
     if handshakes and usb_path is not None and handshakes[0] != usb_path:
-        return (CODE_AMBIGUOUS,
-                f"the J-Link wrapper is isolated to USB path {handshakes[0]} but "
-                f"{usb_path} was selected; refusing -- this is the wrong place. Set the wrapper to "
-                "that path, or select the other one.", None)
+        return CODE_AMBIGUOUS, None  # the wrapper shows the wrong place
     if handshakes:
-        return None, None, f"wrapper-attested:{handshakes[0]}"
+        return None, f"wrapper-attested:{handshakes[0]}"
     if len(candidates) > 1:
-        return (CODE_AMBIGUOUS,
-                f"serial is shared by {', '.join(candidates)}: one emulator in "
-                "ShowEmuList cannot be bound to the selected USB path by itself (a "
-                "wrapper masking the WRONG place would look identical). The J-Link on "
-                f"PATH must print {HANDSHAKE_PREFIX}<its target port> and it must equal "
-                f"{usb_path}.", None)
-    return None, None, ISOLATION_VERIFIED
+        # One emulator proves nothing: a wrapper masking the WRONG place looks identical.
+        return CODE_AMBIGUOUS, None
+    return None, ISOLATION_VERIFIED
 
 
 def _paths(probes: list[JLinkProbe]) -> tuple[str, ...]:
@@ -304,7 +272,6 @@ def _paths(probes: list[JLinkProbe]) -> tuple[str, ...]:
 
 def _refuse(
     code: str,
-    message: str,
     *,
     serial: str | None,
     usb_path: str | None,
@@ -312,6 +279,7 @@ def _refuse(
     visible: int | None,
     candidates: tuple[str, ...] = (),
 ) -> ProbeSelection:
+    """`jlink_choice.selection_words` has the words for the user."""
     return ProbeSelection(
         serial=serial,
         usb_path=usb_path,
@@ -319,16 +287,7 @@ def _refuse(
         visible=visible,
         candidates=candidates,
         refusal_code=code,
-        refusal=message,
     )
-
-
-_HINT = (
-    "Pass --probe-usb-path <bus-port> to name one probe. Note J-Link Commander selects "
-    "by serial only, so with shared serials the write is additionally refused unless "
-    "the J-Link on PATH is isolated to that one probe (a masking wrapper). "
-    "flash_args.expect_dpidr stays mandatory on a shared-serial bench."
-)
 
 
 def resolve_probe_selection(
@@ -358,28 +317,16 @@ def _usb_path_refusal(
     visible = None if probes is None else len(probes)
     if probes is None:
         return _refuse(
-            CODE_NOT_FOUND,
-            f"--probe-usb-path {path}: this host cannot enumerate USB devices (no "
-            "sysfs), so tan cannot verify which probe that is. Refusing rather than "
-            "writing through an unverified probe. Use --probe-serial instead.",
-            serial=None, usb_path=path, source="cli-usb-path", visible=None,
-        )
+            CODE_NOT_FOUND, serial=None, usb_path=path, source="cli-usb-path", visible=None)
     hit = next((p for p in probes if p.usb_path == path), None)
     if hit is None:
         return _refuse(
-            CODE_NOT_FOUND,
-            f"--probe-usb-path {path}: no J-Link is visible at that USB path. "
-            f"Visible J-Links: {', '.join(_paths(probes)) or 'none'}. Check the path and the USB "
-            "cable of the probe, then run the same command again.",
-            serial=None, usb_path=path, source="cli-usb-path",
+            CODE_NOT_FOUND, serial=None, usb_path=path, source="cli-usb-path",
             visible=visible, candidates=_paths(probes),
         )
     if cli_serial is not None and canon_serial(cli_serial) != canon_serial(hit.serial):
         return _refuse(
             CODE_CONFLICT,
-            f"--probe-usb-path {path} is a probe with serial {hit.serial}, but "
-            f"--probe-serial {cli_serial} was also given. The two selectors name "
-            "different probes; refusing. Give only one of the two options, or matching ones.",
             serial=hit.serial, usb_path=path, source="cli-usb-path", visible=visible,
             candidates=_paths(
                 [p for p in probes if canon_serial(p.serial) == canon_serial(hit.serial)]
@@ -436,21 +383,12 @@ def _by_serial(
     matches = [p for p in probes if canon_serial(p.serial) == canon_serial(serial)]
     if not matches:
         return _refuse(
-            CODE_NOT_FOUND,
-            f"serial {serial} ({source}): no visible J-Link carries that serial. "
-            "Visible J-Links: "
-            + (", ".join(f"{p.usb_path} ({p.serial})" for p in probes) or "none")
-            + f". {_check_cable(serial)}",
-            serial=serial, usb_path=None, source=source, visible=len(probes),
+            CODE_NOT_FOUND, serial=serial, usb_path=None, source=source, visible=len(probes),
             candidates=_paths(probes),
         )
     if len(matches) > 1:
         return _refuse(
-            CODE_AMBIGUOUS,
-            f"serial {serial} ({source}) is shared by {len(matches)} visible probes "
-            f"({', '.join(_paths(matches))}), so J-Link would open whichever "
-            "enumerates first -- possibly the wrong board. " + _HINT,
-            serial=serial, usb_path=None, source=source, visible=len(probes),
+            CODE_AMBIGUOUS, serial=serial, usb_path=None, source=source, visible=len(probes),
             candidates=_paths(matches),
         )
     return ProbeSelection(
@@ -464,11 +402,7 @@ def _unselected(probes: list[JLinkProbe] | None) -> ProbeSelection:
         return ProbeSelection(None, None, "unpinned", None if probes is None else 0)
     if len(probes) > 1:
         return _refuse(
-            CODE_AMBIGUOUS,
-            f"{len(probes)} J-Links are visible ({', '.join(_paths(probes))}) and nothing "
-            "selects one: no --probe-usb-path, no --probe-serial, no "
-            "flash_args.jlink_serial. Refusing before any write. " + _HINT,
-            serial=None, usb_path=None, source="unpinned", visible=len(probes),
+            CODE_AMBIGUOUS, serial=None, usb_path=None, source="unpinned", visible=len(probes),
             candidates=_paths(probes),
         )
     only = probes[0]

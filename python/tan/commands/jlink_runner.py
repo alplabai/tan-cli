@@ -15,6 +15,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
+from tan.commands import jlink_choice as choice
+from tan.commands.jlink_choice import selection_cause, selection_words  # noqa: F401 -- for the commands
 from tan.commands.jlink_process import HangWatch, Listener, Spawned, spawn, without_output
 from tan.core import jlink_session as js
 from tan.core import jlink_stop_messages as stops
@@ -22,11 +24,7 @@ from tan.core.jlink_binary import JlinkBinary, named_refusal, resolve_jlink
 from tan.core.jlink_ending import refused_start
 from tan.core.jlink_output import JlinkFacts, commands, read
 from tan.core.jlink_probe import (
-    CODE_AMBIGUOUS,
-    CODE_CONFLICT,
-    CODE_NOT_FOUND,
     CODE_VERIFY_FAILED,
-    HANDSHAKE_PREFIX,
     ProbeEnumerationError,
     canon_serial,
     parse_handshakes,
@@ -418,17 +416,7 @@ class JlinkRunner:
         return urb_count(path) if path else None
 
     def _where_is_it(self, outcome: Outcome) -> tuple[Outcome, str | None]:
-        """The outcome when J-Link did not open the probe, after a look at the USB list. Only a
-        probe that is not listed any more is `probe-lost`."""
-        if self.guard is None or outcome not in (
-                Outcome.PROBE_LOST, Outcome.PROBE_NOT_OPENED, Outcome.PROBE_BUSY):
-            return outcome, None
-        change = _usb_change(self.guard)
-        if change is not None and change.outcome is Outcome.PROBE_LOST:
-            return change.outcome, None
-        if outcome is Outcome.PROBE_LOST and self.guard.snapshot:
-            return Outcome.FAILED, _not_in_the_list(self.serial or self.guard.selection.serial)
-        return outcome, None
+        return where_is_it(self.guard, outcome, self.serial)
 
     def _stopped_early(self, outcome: Outcome, out: Spawned) -> str | None:
         """tan's words when the program failed before J-Link started, as a wrapper can."""
@@ -553,47 +541,19 @@ class JlinkRunner:
 
     def _judge_listing(self, listing: str) -> _Check:
         guard, chosen = self.guard, self.guard.selection
-        want, serials = chosen.serial or self.serial, parse_show_emu_list(listing)
-        path = chosen.usb_path or self.usb_path
-        code, _message, isolation = verify_listing(want, path, chosen.candidates, listing)
+        want, path = chosen.serial or self.serial, chosen.usb_path or self.usb_path
+        code, isolation = verify_listing(want, path, chosen.candidates, listing)
+        if code is not None:
+            outcome, words = choice.list_problem(
+                code, chosen, listing, want=want, path=path, seen=self.probe_seen,
+                program=self.binary.path)
+            return _Check(outcome, code, words)
         places = parse_handshakes(listing)
-        if code is None:
-            self.serial, self.probe_seen = want or serials[0], True
-            self.usb_path, self.wrapped = (places[0], True) if places else (
-                self.usb_path, self.wrapped)
-            if guard.echo is not None and isolation is not None:
-                guard.echo["isolation"] = isolation
-            return _Check(Outcome.OK)
-        if code == CODE_AMBIGUOUS:
-            if len(places) == 1 and path is not None and places != [path]:
-                return _Check(Outcome.PROBE_CHANGED, code, (
-                    f"The J-Link wrapper shows the probe at USB path {places[0]}, but {path} was "
-                    "selected. Set the wrapper to that path, or select the other one."))
-            return _Check(Outcome.SEVERAL_PROBES, code, self._several(serials, places))
-        if chosen.serial is not None and chosen.visible:  # `_usb_change` has just seen it
-            return _Check(Outcome.FAILED, code, _not_in_the_list(want))
-        if serials and not self.probe_seen:
-            return _Check(Outcome.NO_PROBE, code, (
-                f"J-Link does not find the probe with serial {want}. Check {_option(chosen)} and "
-                f"the cable, then run the command again. Found: {', '.join(serials)}."))
-        if serials and chosen.serial is None:
-            return _Check(Outcome.PROBE_CHANGED, code, another_serial(serials[0], want))
-        return _Check(Outcome.PROBE_LOST if self.probe_seen else Outcome.NO_PROBE, code)
-
-    def _several(self, serials: list[str], places: list[str]) -> str:
-        chosen, program = self.guard.selection, f"J-Link program: {self.binary.path}."
-        if chosen.serial is None:  # tan could not list the USB devices, so a USB path is no help
-            words = js.SENTENCES[Cause.SEVERAL_PROBES]
-            if len({canon_serial(s) for s in serials}) == 1:
-                words = ("Several J-Link probes have the same serial, and J-Link cannot tell them "
-                         "apart. Unplug the others, or use a J-Link wrapper that shows only the "
-                         "wanted probe.")
-            return f"{words} Found: {', '.join(serials)}."
-        found = ", ".join(chosen.candidates or places or serials)
-        path = chosen.usb_path or "<its USB path>"
-        return ("Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use "
-                "a J-Link wrapper that shows only the wanted probe and prints "
-                f"{HANDSHAKE_PREFIX}{path}. Found: {found}. {program}")
+        self.serial, self.probe_seen = want or parse_show_emu_list(listing)[0], True
+        self.usb_path, self.wrapped = (places[0], True) if places else (self.usb_path, self.wrapped)
+        if guard.echo is not None and isolation is not None:
+            guard.echo["isolation"] = isolation
+        return _Check(Outcome.OK)
 
     def _pinned(self, script: str) -> str:
         """The script, with the probe of the check when the caller had none to select."""
@@ -675,22 +635,6 @@ def _tell(text: str) -> None:
         pass  # the terminal is gone (SIGHUP)
 
 
-def _not_in_the_list(serial: str | None) -> str:
-    return (f"The probe with serial {serial} is on USB, but J-Link does not find it. Check that "
-            "your user may open USB devices (the SEGGER udev rules), then run the command again.")
-
-
-def _option(selection: Any) -> str:
-    """Where the serial number of `selection` came from."""
-    return ("`jlink_serial` in the build's system manifest"
-            if selection.source == "flash_args.jlink_serial" else "--probe-serial")
-
-
-def _probes(found: Any) -> str:
-    """`3-4.1 (serial 1), 3-4.2 (serial 2)` from a `probe_set`."""
-    return ", ".join(f"{path} (serial {sn})" for path, sn in sorted(found or ())) or "none"
-
-
 def wait_until_stable(guard: Any, since_s: float = 0.0) -> bool:
     """Wait until the selected probe is on USB and stays there. `False`: it did not within the time
     limit. `since_s`: the time since J-Link was stopped. A probe that did not leave USB yet may still
@@ -711,9 +655,19 @@ def wait_until_stable(guard: Any, since_s: float = 0.0) -> bool:
     return False
 
 
-def another_serial(now: str, before: str | None) -> str:
-    return (f"J-Link now finds another probe (serial {now}) than the one tan checked first "
-            f"(serial {before}). Check which board is connected and run the command again.")
+def where_is_it(guard: Any, outcome: Outcome, serial: str | None) -> tuple[Outcome, str | None]:
+    """The outcome when J-Link did not open the probe `serial`, and tan's words when those of the outcome do
+    not fit, after a look at the USB devices. Only a probe that is not there any more is `probe-lost`."""
+    if guard is None or outcome not in (
+            Outcome.PROBE_LOST, Outcome.PROBE_NOT_OPENED, Outcome.PROBE_BUSY):
+        return outcome, None
+    change = _usb_change(guard)
+    if change is not None and change.outcome is Outcome.PROBE_LOST:
+        return change.outcome, None
+    if outcome is Outcome.PROBE_LOST and guard.snapshot:
+        words = change.words if change is not None else None
+        return Outcome.FAILED, words or choice.not_in_the_list(serial or guard.selection.serial)
+    return outcome, None
 
 
 def _usb_change(guard: Any) -> _Check | None:
@@ -742,7 +696,8 @@ def _usb_change(guard: Any) -> _Check | None:
             return _Check(Outcome.PROBE_LOST, CODE_VERIFY_FAILED)
     return _Check(Outcome.PROBE_CHANGED, CODE_VERIFY_FAILED, (
         "The J-Link probes on USB changed after tan selected one. Check which board is connected "
-        f"and run the command again. Before: {_probes(guard.snapshot)}. Now: {_probes(now)}."))
+        f"and run the command again. Before: {choice.probes(guard.snapshot)}. "
+        f"Now: {choice.probes(now)}."))
 
 
 def connection_data(
@@ -750,45 +705,3 @@ def connection_data(
 ) -> dict[str, Any]:
     return {"cause": cause.value if cause else None, "attempts": [a.as_dict() for a in attempts],
             "transcriptPath": transcript_path}
-
-
-# ── a selection that refused, before any session ────────────────────────────
-
-
-def selection_cause(selection: Any) -> Cause | None:
-    """`None` when tan could not even list the USB devices: it does not know the reason."""
-    if selection.refusal_code == CODE_AMBIGUOUS:
-        return Cause.SEVERAL_PROBES
-    known = selection.refusal_code == CODE_NOT_FOUND and selection.visible is not None
-    return Cause.NO_PROBE if known else None
-
-
-def selection_words(selection: Any, snapshot: Any) -> str:
-    """The message for it. `selection.refusal` is worded for `tan flash`, which writes."""
-    found = f"Found: {_probes(snapshot)}."
-    if selection.refusal_code == CODE_AMBIGUOUS:
-        if selection.serial is None:
-            if len({serial for _path, serial in snapshot or ()}) == 1:
-                return ("Several J-Link probes with the same serial are connected and tan cannot "
-                        f"tell which one to use. Choose one with --probe-usb-path. {found}")
-            return f"{js.SENTENCES[Cause.SEVERAL_PROBES]} {found}"
-        return (f"Several J-Link probes have the serial {selection.serial}. Choose one with "
-                f"--probe-usb-path. {found}")
-    if selection.refusal_code == CODE_NOT_FOUND and selection.visible is not None:
-        what, option = ((f"at USB path {selection.usb_path}", "the path") if selection.usb_path
-                        else (f"with serial {selection.serial}", "the serial"))
-        return (f"There is no J-Link probe {what}. Check {option} and the cable, then run the "
-                f"command again. {found}")
-    if selection.refusal_code == CODE_CONFLICT:
-        return (f"The probe at USB path {selection.usb_path} has the serial {selection.serial}, but "
-                "--probe-serial names another one. Give only one of the two options, or matching "
-                f"ones. {found}")
-    if selection.source == "cli-usb-path":
-        return (f"tan cannot find a probe by USB path on this computer, so --probe-usb-path "
-                f"{selection.usb_path} does not work here. Use --probe-serial.")
-    if selection.source == "cli-serial":
-        return ("The value of --probe-serial is not a J-Link serial number. Give the number that "
-                "is printed on the probe.")
-    why = (selection.refusal or "").partition("; refusing")[0]
-    return (f"tan {why}, so it does not know which probe is connected. Correct that and run the "
-            "command again.")

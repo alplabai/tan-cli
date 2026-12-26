@@ -99,8 +99,8 @@ def test_a_chip_that_does_not_answer(tmp_path, monkeypatch):
     assert rc == 1 and jl.order == ["list", "preflight"]
     assert data["connection"]["cause"] == "chip-not-answering"
     assert ("The probe works, but the chip does not answer. Check that a board is connected and "
-            "switched on, and check the debug cable, then run the command again. Refusing to load "
-            "the image into the RAM of an unidentified board.") in data["entries"][0]["message"]
+            "switched on, and check the debug cable, then run the command again. Nothing was "
+            "loaded.") in data["entries"][0]["message"]
 
 
 def test_an_id_tan_cannot_find_says_nothing_about_the_board(tmp_path, monkeypatch):

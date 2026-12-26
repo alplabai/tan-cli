@@ -28,7 +28,7 @@ import typer
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_ram as fr
-from tan.commands import core_sizes, jlink_ended
+from tan.commands import core_sizes, flash_stopped, jlink_ended
 from tan.commands.build_output import resolve_metadata_sdk_root
 from tan.commands.jlink_runner import (
     LISTING,
@@ -44,11 +44,13 @@ from tan.commands.jlink_runner import (
     transcript_file,
 )
 from tan.core import jlink_session as js
+from tan.core import probe_core
 from tan.core import probe_plan as pp
 from tan.core import probe_regs as pr
 from tan.core.jlink_crash import last_start
 from tan.core.jlink_output import JlinkFacts, session_problem
 from tan.core.jlink_session import Cause, Kind, Outcome
+from tan.core.probe_core import Taken
 from tan.core.probe_dump import CODE_OUT_EXISTS, DumpRequest, memory_target
 from tan.core.system_manifest import effective_build_root, find_manifest
 from tan.core.flash_plan import (
@@ -94,6 +96,7 @@ class _Run:
     #: `(project dir, --sdk-root)`, and the manifest's `(sku, hw_info.silicon)`
     where: tuple[str, str | None] = (".", None)
     part: tuple[str, str | None] = ("", None)
+    taken: Taken = Taken()
 
 
 def _body(verb: str, report: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -184,13 +187,22 @@ def _no_jlink(verb: str, report: dict[str, Any], message: str) -> _Result:
     return _refuse(verb, Issue("probe.failed", "error", message), data)
 
 
+def _select(verb, core, slices, build_root, present) -> tuple[str | None, Taken, tuple]:
+    """`(core, taken, pp.select_slice)`. Without `--core`, `regs` takes one."""
+    chosen = pp.select_slice(slices, core)
+    if verb != "regs" or core or chosen[2]:  # [2]: the slices disagree on the probe or the chip
+        return core, Taken(), chosen
+    taken = probe_core.take(present, lambda: fc._read(find_manifest(build_root, fc._is_file)))
+    return taken.core, taken, pp.select_slice(slices, taken.core)
+
+
 def _prepare(
     verb, core, build_root, probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes,
     sdk_root=None,
 ) -> _Run | _Result:
     slices, present, warning, part = _load_slices(build_root)
     build_root = effective_build_root(build_root, fc._is_file)
-    flash_args, selected_id, ambiguity, note = pp.select_slice(slices, core)
+    core, taken, (flash_args, selected_id, ambiguity, note) = _select(verb, core, slices, build_root, present)
     report: dict[str, Any] = {
         "core": core, "buildRoot": build_root, "writes": False, "manifestPresent": present,
     }
@@ -219,8 +231,7 @@ def _prepare(
             return _refuse(verb, issue, data)
         guard = None
         if selection is not None:  # `None`: a malformed serial, refused by `_attach_params`
-            guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, echo,
-                                   jlink_source=found.source)
+            guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, echo)
         ap_addr, report["apPin"] = _ap_pin((core or selected_id), (project_dir, sdk_root), part,
                                            present)
         pre, speed, expected = _attach_params(flash_args, report["jlink"], ap_addr)
@@ -233,7 +244,8 @@ def _prepare(
     options = ("-device", report["jlink"]["device"], "-if", "SWD", "-speed", str(speed))
     jlink = JlinkRunner(found, f"tan probe {verb}", transcript_file(f"probe-{verb}", build_root),
                         guard, script_prefix=_SCRIPT_PREFIX)
-    return _Run(verb, core, build_root, jlink, pre, options, echo, expected, selected_id, report, warn, part=part)
+    return _Run(verb, core, build_root, jlink, pre, options, echo, expected, selected_id, report, warn,
+                part=part, taken=taken)
 
 
 def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attach: bool = True,
@@ -515,7 +527,7 @@ def _halt_gate(run: _Run, res: js.SessionResult, label: str) -> Issue | None:
     if evidence.get("problem"):
         verdict = f"{verdict}: {evidence['problem']}"
     claim = pp.claimed_core(run.core, run.selected_id)
-    why = pr.halt_refusal(claim, verdict)
+    why = pr.halt_refusal(claim, verdict, taken=run.taken.core is not None)
     if label == "regs" and not why:  # behind the halt (tan-cli#1756)
         entry["coreProof"], why = core_sizes.of_probe(run, res.outputs[-1], claim)
     return _core_issue(run, why) if why else None
@@ -543,8 +555,8 @@ def _regs_precheck(run: _Run) -> _Result | None:
     """The refusals that spawn nothing: no claimed core, an HP claim with no manifest, or a
     manifest part tan could not resolve (no access port is assumed for it)."""
     claim = pp.claimed_core(run.core, run.selected_id)
-    why = pr.halt_refusal(None, "unidentified") if claim is None else pr.hp_pin_refusal(
-        claim, _pin_source(run))
+    why = run.taken.refusal or pr.halt_refusal(None, "unidentified") if claim is None else (
+        pr.hp_pin_refusal(claim, _pin_source(run)))
     if why:
         issue = Issue("probe.bad-argument", "error", why)
         return _stop(run, issue, rc=ExitCode.VALIDATION_FAILURE)
@@ -593,6 +605,8 @@ def _regs(run: _Run) -> _Result:
     refused = _regs_precheck(run)
     if refused:
         return refused
+    if run.taken.line:  # now, before J-Link starts, and with `--format json` too
+        flash_stopped.say(f"probe regs: {run.taken.line}")
     bad = _dp_gate(run)
     if bad:  # nothing attached
         return _stop(run, bad)
@@ -645,7 +659,7 @@ def _run(
     if verb not in VERBS:
         text = (f"unknown verb {verb!r}; use `tan probe identify`, `tan probe read <addr> "
                 "[words]`, `tan probe dump <addr> <length> --out <file>`, `tan probe boot-list` or "
-                "`tan probe regs --core m55_he|m55_hp`")
+                "`tan probe regs [--core m55_he|m55_hp]`")
         return _refuse(verb, Issue("probe.unknown-verb", "error", text), rc=bad)
     try:
         core = pp.normalise_core(core)
@@ -707,7 +721,7 @@ def probe(
         "identify --attach checks "
         "the attach against it (probe.core-mismatch) by the access port. "
         "read and dump refuse 0x50000000-0x5FFFFFFF on EVERY core (probe.read-unsafe-region). "
-        "regs needs it (or a one-slice manifest)."),
+        "regs without it takes the build's only M55 core and says so; without a build it needs --core."),
     sdk_root: str = typer.Option(
         None, "--sdk-root", metavar="PATH",
         help="The alp-sdk checkout whose metadata names the manifest SKU's part and, for boot-list, "

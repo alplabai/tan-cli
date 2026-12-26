@@ -1142,9 +1142,14 @@ What tan says when this check stops a Flow D or `--raw` write:
   another one. The project is for another board, or the selected probe is wired to another board.
 - **"the board did not answer"**: J-Link printed `Cannot connect to target.`, or the ID
   `0xFFFFFFFF` or `0x00000000`, which no chip has. Check the power of the board and the debug cable.
-- **"J-Link could not connect to the probe"**: the USB side. Right after another J-Link session the
-  probe may need a few seconds. A `jlink_serial` that no connected probe has, or several probes and
-  no selection, also give this.
+- **"The probe works, but the board has no power"**: J-Link measured no target voltage.
+- **"Another program seems to use the J-Link probe"**, **"No J-Link probe was found"**, **"J-Link found
+  the probe but could not open it"** and **"The J-Link probe is no longer on USB"**: the USB side. `tan
+  probe`, `tan reset`, `tan doctor` and `tan flash --ram` use the same sentences. They also come from
+  the check that halts the core, which is the first one in a build without `expect_dpidr`.
+- **"Several J-Link probes are connected and tan cannot tell which one to use"**: tan lists them, with
+  USB path and serial number, or only the serial numbers where tan cannot list USB devices (Windows,
+  macOS), and never picks one.
 - **"J-Link reported no chip ID"**: none of these lines. `jlink.idCheck.transcriptPath` in the JSON
   output names the file with J-Link's output.
 
@@ -2240,12 +2245,22 @@ M55 fault investigation: is the core asleep, locked up or halted, where is it, a
 the fault registers say.
 
 ```sh
-tan probe regs --core m55_he|m55_hp [--probe-usb-path <bus-port>] [--jlink PATH] [--build-root DIR] [--sdk-root DIR]
+tan probe regs [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH] [--build-root DIR] [--sdk-root DIR]
 ```
 
 It takes the same probe selection, trusted J-Link, `ShowEmuList` verification and
-access-port pin as `read`. `regs` needs a core: `--core`, or a manifest with one slice
-(`probe.bad-argument` otherwise), and a part it can name (`probe.part-unresolved` for a
+access-port pin as `read`. Without `--core` it takes a core only when the build has one answer. Before
+J-Link starts, a line on stderr says which core and why (`data.core` in the JSON output):
+
+* a build with one M55 core that is not switched off: that core;
+* a build with both: the one with a program of yours, when the other has only alp-sdk's stock program.
+
+Otherwise it starts no J-Link and lists the cores (`probe.bad-argument`). That is also so without a build,
+because then tan does not know which board to expect. A core that tan took is checked
+like a named one: tan halts it only after J-Link is proven to be attached to it. To attach, J-Link may
+reset the board, as with `--core` (`probe.connect-under-reset`).
+
+`regs` also needs a part it can name (`probe.part-unresolved` for a
 manifest SKU tan cannot resolve). `regs --core m55_hp` also needs a manifest whose part
 resolves to `alif:ensemble:e8` (`--build-root`, plus `--sdk-root` if needed; with no
 manifest it is `probe.bad-argument`): the HP's identity rests on the access-port pin

@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import flash_cmd, jlink_runner, probe_cmd
+from tan.commands import core_sizes, flash_cmd, jlink_runner, probe_cmd
 from tan.commands.jlink_runner import Spawned
 from tan.core import jlink_output
 from tan.core import probe_regs as pr
@@ -184,23 +184,112 @@ def test_an_already_halted_core_is_left_halted(env, monkeypatch):
     assert "go" not in jl.halted()[0].splitlines() and data["regs"]["resumed"] is False
 
 
-def test_regs_needs_a_core_and_spawns_nothing_without_one(env, monkeypatch):
-    jl = RegsJlink(monkeypatch)
+def test_without_a_build_regs_takes_no_core(env, monkeypatch):
+    """tan does not know which board to expect then, so it attaches to none (tan-cli#1693)."""
+    RegsJlink(monkeypatch)
+    monkeypatch.setattr(jlink_runner, "spawn", lambda *_a, **_k: pytest.fail("a J-Link started"))
     rc, _d, issues, _ = _regs(env, core=None)
-    assert rc == 2 and codes(issues) == ["probe.bad-argument"] and jl.scripts == []
-    assert "--core" in issues[0].message
+    assert rc == 2 and codes(issues) == ["probe.bad-argument"] and issues[0].message == (
+        "`tan probe regs` halts a core, and without a build tan does not know which one. Choose the core "
+        "with --core m55_he or --core m55_hp.")
 
 
-def test_a_one_slice_manifest_supplies_the_core(env, monkeypatch):
+@pytest.mark.parametrize("kw", [{"ap": "hp"}, {"ap": "unidentified"}, {"map_used": False}])
+@pytest.mark.parametrize("core", [None, "m55_he"])
+def test_a_core_that_tan_took_itself_is_not_halted_unless_j_link_is_on_it(env, monkeypatch, kw, core):
+    _e8(env, monkeypatch)
+    jl = RegsJlink(monkeypatch, **kw)
+    rc, _d, issues, _ = _regs(env, core=core, build_root=_apps(env, m55_he="."))
+    assert rc == 1 and codes(issues) == ["probe.core-mismatch"] and jl.halted() == []
+    assert issues[0].message.startswith((
+        "--core m55_he" if core else "tan took m55_he from the build") + ", but the attach was not confirmed")
+
+
+@pytest.mark.parametrize("core,check", [(None, "the project is"), ("m55_he", "--core and the project are")])
+def test_registers_of_another_core_are_not_returned(env, monkeypatch, core, check):
+    _e8(env, monkeypatch)
+    RegsJlink(monkeypatch)
+    monkeypatch.setattr(core_sizes.core_proof, "other_core", lambda *_a: "J-Link halted another core")
+    rc, _d, issues, _ = _regs(env, core=core, build_root=_apps(env, m55_he="."))
+    assert rc == 1 and issues[0].message == (
+        f"J-Link halted another core, so tan returns no registers. Check that {check} for the connected "
+        "module")
+
+
+def _e8(env, monkeypatch):
     from tan.commands import build_output
 
     (env / "metadata").mkdir()
     monkeypatch.setattr(probe_cmd, "resolve_metadata_sdk_root", lambda *_a: env)
     monkeypatch.setattr(build_output, "read_sdk_som_and_soc",
                         lambda *a, **k: ("alif:ensemble:e8", "V", [], 0, []))
-    RegsJlink(monkeypatch)
-    rc, _d, issues, _ = _regs(env, core=None, build_root=_manifest(env))
-    assert rc == 0, issues
+
+
+def _apps(env, **apps):
+    """A build with these programs: `core=app`; `off` is a core without one, `None` a build that does not
+    name the app."""
+    root = _manifest(env, slices=[(core, "{}") for core in apps])
+    path = Path(root) / "system-manifest.yaml"
+    text = path.read_text(encoding="utf-8")
+    for core, app in apps.items():
+        old = f"core_id: {core}, os: zephyr"
+        text = text.replace(old, f"core_id: {core}, os: 'off'" if app == "off" else
+                            old if app is None else f"{old}, app: {app}")
+    path.write_text(text, encoding="utf-8")
+    return root
+
+
+ONLY, OWN = "the only M55 core in this build", "the only M55 core with a program of yours"
+STOCK = "alp-stock-shim"
+
+
+@pytest.mark.parametrize("apps,core,why", [
+    ({"m55_he": None}, "m55_he", ONLY), ({"m55_hp": None}, "m55_hp", ONLY),
+    ({"a32": "alp-image-edge", "m55_hp": "."}, "m55_hp", ONLY),
+    ({"m55_he": "off", "m55_hp": "."}, "m55_hp", ONLY),
+    ({"m55_he": STOCK, "m55_hp": "."}, "m55_hp", OWN),
+    ({"m55_he": ".", "m55_hp": STOCK}, "m55_he", OWN)])
+def test_the_build_decides_the_core(env, monkeypatch, capsys, apps, core, why):
+    """tan says so before the first J-Link start, also before its list of the probes."""
+    _e8(env, monkeypatch)
+    jl, before = RegsJlink(monkeypatch, ap=core[-2:]), []
+
+    def spawn(*a, **k):
+        before.append(capsys.readouterr().err)
+        return jl._spawn(*a, **k)
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    rc, data, issues, lines = _regs(env, core=None, build_root=_apps(env, **apps))
+    assert rc == 0 and data["core"] == core and len(jl.halted()) == 1, issues
+    line = f"probe regs: --core was not given, so tan takes {core}, {why}."
+    assert before[0] == f"{line}\n" and not any(before[1:]) and line not in lines
+
+
+@pytest.mark.parametrize("apps,why", [
+    ({"m55_he": ".", "m55_hp": "."},
+     "`tan probe regs` halts one core, and this build has programs for several: m55_he, m55_hp."),
+    ({"m55_he": None, "m55_hp": None},
+     "`tan probe regs` halts one core, and this build has programs for several: m55_he, m55_hp."),
+    ({"m55_he": STOCK, "m55_hp": STOCK},
+     "`tan probe regs` halts one core, and this build has programs for several: m55_he, m55_hp."),
+    ({"a32": "alp-image-edge"}, "This build has no program for an M55 core (it has: a32).")])
+def test_an_open_choice_lists_the_cores_and_starts_nothing(env, monkeypatch, apps, why):
+    _e8(env, monkeypatch)
+    jl = RegsJlink(monkeypatch)
+    rc, _d, issues, _ = _regs(env, core=None, build_root=_apps(env, **apps))
+    assert rc == 2 and codes(issues) == ["probe.bad-argument"] and jl.scripts == []
+    assert issues[0].message == f"{why} Choose the core with --core m55_he or --core m55_hp."
+
+
+def test_a_build_that_tan_cannot_read_decides_nothing(env, monkeypatch):
+    root = _manifest(env)
+    (Path(root) / "system-manifest.yaml").write_text("schema_version: 9\n", encoding="utf-8")
+    jl = RegsJlink(monkeypatch)
+    rc, _d, issues, _ = _regs(env, core=None, build_root=root)
+    assert rc == 2 and codes(issues) == ["probe.manifest-unusable", "probe.bad-argument"]
+    assert jl.scripts == [] and issues[1].message == (
+        "tan cannot read the cores in the system manifest of the build. Choose the core with --core "
+        "m55_he or --core m55_hp.")
 
 
 # ── review item 1: an identity check independent of tan's own AP pin ───────

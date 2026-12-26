@@ -18,6 +18,7 @@ from tan.commands import core_sizes
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_stopped, flash_watchdog
 from tan.commands import flash_read_session as read_session
+from tan.commands import jlink_runner as jr
 from tan.commands.flash_sessions import known_chip
 from tan.core import core_proof
 from tan.core import flow_d_board_messages as board_messages
@@ -97,6 +98,17 @@ def _not_started(words: messages.Wording, outcome: Any) -> str:
                              refused_start(outcome.stdout, outcome.stderr))
 
 
+def _no_access(
+    outcome: Any, ctx: Any, guard: Any, words: messages.Wording, earlier: str | None, tries: int = 1,
+) -> str | None:
+    """Why J-Link has no access to the board. What it says about the probe is checked on USB."""
+    facts, on_usb = read(f"{outcome.stdout}\n{outcome.stderr}"), guard is not None and bool(guard.snapshot)
+    found, said = jr.where_is_it(
+        guard, js.failure_in(facts, probe_seen=ctx.sessions.listed or on_usb),
+        guard.serial_seen if guard is not None else None)
+    return board_messages.no_access(words, facts, js.cause_of(found), said, earlier, tries)
+
+
 def check_id(
     inputs: FlashInputs, ctx: Any, guard: Any, jlink_exe: str | None, facts: dict[str, Any],
     report: dict[str, Any], words: messages.Wording, head: str = "",
@@ -142,9 +154,9 @@ def check_id(
             words, refusal == messages.ID_UNREAD[None], earlier)
     elif earlier and refusal == messages.ID_UNREAD["probe"]:
         text = head + messages.probe_unread_after_open(words)
-    if done:
-        return text
-    return (
+    if seen is None and (said := _no_access(outcome, ctx, guard, words, earlier)):
+        text = head + said
+    return text if done else (
         f"{text} J-Link may still be running: do not start another flash until "
         f"{messages.NO_JLINK_RUNS}.")
 
@@ -211,7 +223,7 @@ def check_halt(
         return None
     return _halt_result(
         outcome, ctx, entry_id, words, block, sectors, needed, tried, _device(plan),
-        jlink_exe or plan.argv[0])
+        jlink_exe or plan.argv[0], guard)
 
 
 def _old_loader(outcome: Any, block: dict[str, Any], device: str | None) -> str | None:
@@ -235,7 +247,7 @@ def probe_code(check: dict[str, Any]) -> str | None:
 def _halt_result(
     outcome: Any, ctx: Any, entry_id: str, words: messages.Wording, block: dict[str, Any],
     sectors: Sequence[tuple[int, str]], needed: int, tried: dict[str, Any],
-    device: str | None = None, program: str = "",
+    device: str | None = None, program: str = "", guard: Any = None,
 ) -> str | None:
     """What the last session of `check_halt` proves. `device`: `jlink_flash_device`."""
     text, old = f"{outcome.stdout}\n{outcome.stderr}", _old_loader(outcome, block, device)
@@ -261,7 +273,7 @@ def _halt_result(
         return _chip_refusal(outcome, ctx, entry_id, words, block)
     if done and why is None and outcome.success and not unread:
         return None
-    return _halt_refusal(outcome, done, why, unread, ctx, entry_id, words, block, device)
+    return _halt_refusal(outcome, done, why, unread, ctx, guard, entry_id, words, block, device)
 
 
 def _chip(outcome: Any, ctx: Any, block: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -368,8 +380,8 @@ def _first_counts(
 
 
 def _halt_refusal(
-    outcome: Any, done: bool, why: str | None, unread: list[str], ctx: Any, entry_id: str,
-    words: messages.Wording, block: dict[str, Any], device: str | None,
+    outcome: Any, done: bool, why: str | None, unread: list[str], ctx: Any, guard: Any,
+    entry_id: str, words: messages.Wording, block: dict[str, Any], device: str | None,
 ) -> str:
     """The message when `check_halt` refuses. Fills `block["haltCheck"]`."""
     check = block["haltCheck"]
@@ -395,7 +407,8 @@ def _halt_refusal(
     elif _no_core(text):
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         why = "J-Link could not connect to the core"
-        message = core_unreachable(words, device, path, _earlier_open(block))
+        message = _no_access(outcome, ctx, guard, words, _earlier_open(block)) or core_unreachable(
+            words, device, path, _earlier_open(block))
     else:
         ctx.stopped_by.append((entry_id, messages.STOP_NO_HALT))
         what = "The core did not halt"
@@ -404,8 +417,9 @@ def _halt_refusal(
             if last_step(text)[0] == core_proof.READ_LINE:  # the core had halted before it
                 what += f" at its last read, `{core_proof.READ_LINE}`"
             why = f"the halt check failed (J-Link exit status {status_text(outcome.returncode)})"
-        message = messages.halt_refused(
-            words, path, what, _earlier_open(block), check["tries"])
+        earlier, tries = _earlier_open(block), check["tries"]
+        message = _no_access(outcome, ctx, guard, words, earlier, tries) or messages.halt_refused(
+            words, path, what, earlier, tries)
     check.update(reason=why, transcriptTail=transcript_tail(text))
     return message
 

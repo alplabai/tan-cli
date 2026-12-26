@@ -148,7 +148,7 @@ from tan.commands.build.llvm_sdk import resolve_llvm_sdk
 from tan.commands.build.toolchain import _is_toolchain_wreckage, _toolchain_store_scan_root
 from tan.commands.doctor_jlink import (
     NOT_ASKED_FOR, banner_version, connection_verdict, find_commander, jlink_banner,
-    skipped_check, stopped_line, tests_connection, usb_path_option, VERSION_SKIPPED)
+    skipped_check, stopped_line, tests_connection, usb_path_option, VERSION_SKIPPED, with_newer)
 from tan.commands.sdk_cmd import (
     NO_SDK_NEXT_STEPS,
     global_default_pointer_fix_hint,
@@ -4401,10 +4401,10 @@ def _collect(
     # `jlink_banner` must never start it, it would hold its port until the timeout.
     banner = jlink_banner(jlink.path) if jlink.path else None
     resolved_device, device_source = jlink_flash_device(sdk_root)
-    _add(skipped_check(jlink.path, banner) or jlink_check(
+    _add(skipped_check(jlink.path, banner) or with_newer(jlink_check(
         jlink.path or on_path("JLinkGDBServerCL"), banner_version(banner), resolved_device,
         device_source, jlink.problem, jlink.note, stopped_line(banner),
-    ))
+    ), jlink, banner))
     verdict = (connection_verdict(jlink, project_dir, *chosen_probe) if test_connection
                else NOT_ASKED_FOR)
     _add(Check("jlinkConnection", *verdict, scope="host"))

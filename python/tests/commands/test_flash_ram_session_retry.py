@@ -457,7 +457,7 @@ def test_a_console_read_retry_that_fails_otherwise_is_not_reported_as_passed(tmp
 # ── tan-cli#1640: the refusal's wording ─────────────────────────────────────
 
 
-def test_the_ram_refusal_says_ram_and_names_the_usb_path(tmp_path, monkeypatch):
+def test_the_ram_refusal_talks_about_the_load_and_not_about_mram(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch, manifest=ARMED)
     unread = f"S/N: {SERIAL.lstrip('0')}\nRead DP register 0 = ERROR\n{DONE}"
     ScriptedJlink(monkeypatch, preflight=[(unread, 0)], emulators=[SERIAL])
@@ -467,10 +467,9 @@ def test_the_ram_refusal_says_ram_and_names_the_usb_path(tmp_path, monkeypatch):
     )
     message = data["entries"][0]["message"]
     assert rc == 1
-    assert "Refusing to load the image into the RAM of an unidentified board" in message
+    assert "Nothing was loaded." in message
     assert "MRAM" not in message and "jlink_serial" not in message
     assert "alif_mram_jlink" not in message
-    assert "USB port 3-4.3 (--probe-usb-path)" in message
 
 
 def test_the_ram_refusal_names_the_manifest_serial_when_nothing_else_selects(tmp_path, monkeypatch):

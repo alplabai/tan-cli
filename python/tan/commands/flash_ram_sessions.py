@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from tan.commands import flash_cmd as fc
 from tan.commands import jlink_runner as jr
+from tan.core import flow_d_messages as messages
 from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
 from tan.core import dhcsr, ram_cache
@@ -60,6 +61,7 @@ _READ_ONLY = ("preflight", "coreCheck", "trailer", "bootList", "consoleRead")
 CHECKED, HP_CORE, OTHER_CORE, OTHER_BOARD = "checked", "hp-core", "other-core", "other-board"
 #: tan-cli#1639: J-Link crashed in the last attempt of the board check.
 CODE_JLINK_CRASHED = "flash.jlink-crashed"
+_NOT_LOADED = "Nothing was loaded."
 
 
 def record_reset_fallbacks(report: dict[str, Any], label: str, text: str) -> None:
@@ -302,20 +304,22 @@ class RamSessions:
 
     def _board_refusal(self, res: js.SessionResult) -> Refusal:
         note = transcript_note(self.report, "preflight")
-        refusing = f"Refusing to {self.wording.onto} an unidentified board."
         if res.cause is Cause.WRONG_CHIP:
-            found = self._id_words(res.facts)
-            return Refusal(f"{found}. {refusing} {self.wording.wrong_board}{note}")
+            # A wrapper can start J-Link twice, and only one start met the other board.
+            found = next((i for i in res.facts.dp_ids if pp.dpidr_state(self.expected, i)),
+                         res.facts.dpidr)
+            said = messages.wrong_chip(str(self.expected), str(found))
+            return Refusal(f"{said[0].upper()}{said[1:]} {_NOT_LOADED}{note}")
         crash = self._crash("preflight", res)
         if crash is not None:
             return crash
         if res.words is not None or res.cause not in (None, Cause.CORE_UNREACHABLE):
-            return Refusal(f"{res.message()}{note}")
+            return Refusal(f"{res.message()} {_NOT_LOADED}{note}")
         if res.facts.completed and res.facts.dpidr is None:
             self.runner.cause, words = js.no_id(res.facts)  # `note` names the transcript
-            advice = f" {self.wording.selection}" if self.runner.cause else ""
-            return Refusal(f"{words} {refusing}{advice}{note}")
-        return Refusal(f"{res.problem}. {refusing} {self.wording.selection}{note}")
+            return Refusal(f"{words} {_NOT_LOADED}{note}")
+        return Refusal(f"{res.problem}. Refusing to {self.wording.onto} an unidentified board. "
+                       f"{self.wording.selection}{note}")
 
     def _crash(self, label: str, res: js.SessionResult) -> Refusal | None:
         """The `flash.jlink-crashed` refusal when the last attempt crashed; its facts go to

@@ -7,6 +7,7 @@ sessions as `tan probe` (`tan.commands.jlink_runner`): `-NoGui 1`, and `exec
 DisableAutoUpdateFW` as the first script line."""
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, NamedTuple, Sequence
 
 import typer
@@ -15,18 +16,21 @@ from tan.commands import flash_cmd as fc
 from tan.commands import jlink_lease
 from tan.commands import jlink_runner as jr
 from tan.commands import probe_cmd as pc
+from tan.commands.flash_old_records import is_wrapper
 from tan.core import jlink_session as js
 from tan.core import probe_plan as pp
 from tan.core.flash_plan import FlashPlanError
 from tan.core.jlink_binary import (
+    ENV_OVERRIDE,
     JlinkBinary,
+    installed,
     named_refusal,
     passed_over_note,
     resolve_jlink,
     skipped_note,
 )
 from tan.core.jlink_lease_messages import version_skipped
-from tan.core.jlink_output import loader_version, session_problem
+from tan.core.jlink_output import known_problem, loader_version, session_problem, version_text
 from tan.core.probe import PROBE_TIMEOUT_S
 from tan.core.ram_run import RamRunError
 
@@ -39,18 +43,20 @@ class Commander(NamedTuple):
     """`path`: the Commander `tan flash` would run for the project. `problem`: why the
     binary `TAN_JLINK` names is unusable; tan never replaces a named binary by another one,
     so doctor does not either. `note`: a `JLink.exe` or an install folder tan did not use
-    although it may be SEGGER's, and how to choose it."""
+    although it may be SEGGER's, and how to choose it. `on_path`: it is the one on PATH."""
 
     path: str | None = None
     problem: str | None = None
     note: str = ""
+    on_path: bool = False
 
 
 def find_commander(project_dir: str) -> Commander:
     found = resolve_jlink(None, project_dir=project_dir)
     note = skipped_note(project_dir=project_dir)
     if found is not None:
-        return Commander(found.path, note=f"{note} {passed_over_note(found)}".strip())
+        return Commander(found.path, note=f"{note} {passed_over_note(found)}".strip(),
+                         on_path=found.source == "PATH")
     return Commander(problem=named_refusal(None), note=note)
 
 
@@ -105,6 +111,25 @@ def skipped_check(jlink_exe: str | None, banner: str | None) -> Any:
     return Check(
         "jlink", "unknown", f"J-Link tools found at {jlink_exe}. {version_skipped(who)}",
         code=VERSION_SKIPPED, scope="host") if who else None
+
+
+def with_newer(check: Any, jlink: Commander, banner: str | None) -> Any:
+    """The `jlink` check, as a warning when the J-Link from PATH is older than an installed one
+    (tan-cli#1693). Not for a wrapper script: its J-Link can run on another PC."""
+    used = loader_version(banner or "")
+    if not (jlink.path and jlink.on_path and used) or is_wrapper(jlink.path):
+        return check
+    for program, (number, letter) in installed():
+        version = (*divmod(number, 100), letter)
+        if version <= used:
+            break
+        if known_problem(version[:2]) is None:
+            return replace(
+                check, status="warn",
+                detail=f"tan uses J-Link {version_text(used)} from PATH ({jlink.path}), but the newer "
+                       f"{version_text(version)} is installed ({program}). {check.detail}",
+                fix=f"Set {ENV_OVERRIDE} to {program}, or put its folder first on PATH.")
+    return check
 
 
 def stopped_line(banner: str | None) -> str | None:

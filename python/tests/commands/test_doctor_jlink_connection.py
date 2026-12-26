@@ -240,7 +240,8 @@ def test_several_probes_are_listed_and_none_is_chosen(bench, visible):
     found = "3-4.1 (serial 999000001), 3-4.2 (serial 0)" if visible else f"{SERIAL}, {OTHER.serial}"
     assert status == "warn" and detail.startswith("Several J-Link probes") and found in detail
     assert set(bench.sent) <= {jlink_runner.LISTING}
-    assert "Choose one with --probe-usb-path or --probe-serial." in detail
+    options = "--probe-usb-path or --probe-serial" if visible else "--probe-serial"
+    assert f"Choose one with {options}." in detail
 
 
 @pytest.mark.parametrize("option", [

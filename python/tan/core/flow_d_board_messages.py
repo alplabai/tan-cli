@@ -3,10 +3,13 @@
 the core before it (tan-cli#1693), or to its watchdog. Pure. `flow_d_messages` has the rest."""
 from __future__ import annotations
 
+from tan.core import jlink_session as js
 from tan.core import watchdog
 from tan.core.flow_d_messages import (
     FLOW_D, NO_JLINK_RUNS, _MAY_BE_INCOMPLETE, _contact, _fails_too, Wording,
 )
+from tan.core.jlink_output import JlinkFacts
+from tan.core.jlink_session import Cause
 
 
 def written_to_another_chip(
@@ -59,6 +62,36 @@ def another_board_after(what: str, before: str, now: str, *, good: bool, start: 
     return (
         f"J-Link reported a good write on {boards}, so tan {left}. This is no reason to flash the first one "
         "again. Check which board is connected before you run another command.")
+
+
+_PROBE_CAUSES = (Cause.PROBE_BUSY, Cause.NO_PROBE, Cause.PROBE_LOST, Cause.PROBE_NOT_OPENED)
+
+
+def no_access(
+    words: Wording, facts: JlinkFacts, cause: Cause | None, said: str | None = None,
+    earlier: str | None = None, tries: int = 1,
+) -> str | None:
+    """The sentences of every command when a check before the write failed because of the probe or the
+    power of the board, else `None`. `cause`: of the failure. `said`: the words when those of the cause do
+    not fit. `earlier`: as in `core_unreachable`; then nobody is told to unplug the probe. `tries`: as in
+    `halt_refused`, which sends the user to the support after several on such a board."""
+    if said is not None:
+        pass
+    elif cause is Cause.NO_TARGET_POWER:
+        answered = facts.dpidr or facts.dp_ids or facts.attached is not None
+        if answered or (earlier and tries > 1):  # a chip that answers has power, whatever VTref reads
+            return None
+        if earlier:
+            return (
+                f"{_MAY_BE_INCOMPLETE} The board has no power (target voltage {facts.volts:.1f} V), so "
+                f"{words.wrote_nothing}. Check that the board is switched on and that the debug cable is "
+                f"connected, and run the same command again. {_fails_too(earlier)}")
+        said = js.no_power(facts)
+    elif cause in _PROBE_CAUSES and not (earlier and cause is Cause.PROBE_NOT_OPENED):
+        said = js.SENTENCES[cause]
+    else:
+        return None
+    return f"{_MAY_BE_INCOMPLETE + ' ' if earlier else ''}{said} {words.nothing}."
 
 
 def core_unreachable(

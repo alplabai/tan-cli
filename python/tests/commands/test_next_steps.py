@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from tan.commands import (
-    flash_cmd, flash_detached, flash_jlink, jlink_detached, jlink_notes, jlink_runner,
+    flash_cmd, flash_detached, flash_jlink, jlink_choice, jlink_detached, jlink_notes, jlink_runner,
 )
 from tan.commands import jlink_process as jp
 from tan.commands import jlink_proc_tree as pt
@@ -416,11 +416,10 @@ def test_another_board_than_the_expected_one(tmp_path, monkeypatch):
     _rc, data, issues, _lines, _s = ram_run(tmp_path)
     said = data["entries"][0]["message"]
     assert [i.code for i in issues] == ["flash.entry-failed"]
-    assert (
-        "expected SW-DP IDR 0x4C013477 was not reported -- the probe reported 0x0BE12477 instead. Refusing "
-        "to load the image into the RAM of an unidentified board. No probe was selected, so tan used the "
-        "only J-Link it found, and that one reached a board without the expected ID: check which board it "
-        "is wired to, or select another probe with --probe-usb-path or --probe-serial.") in said
+    assert said.split(" [preflight: ")[0] == (
+        "ram_run[m55_he]: The connected chip reports the ID 0x0BE12477, but this build is for 0x4C013477. "
+        "Check that the project is for this board; if several boards are connected, choose the probe with "
+        "--probe-serial, or on Linux with --probe-usb-path. Nothing was loaded.")
 
 
 NO_PORT = "no --port given, and "
@@ -543,35 +542,32 @@ ONE, TWO = JLinkProbe("1-2", "000999000001"), JLinkProbe("1-3", "000999000002")
 
 
 @pytest.mark.parametrize("probes,chosen,code,step", [
-    ([], {"cli_serial": "7"}, "not-found", "Check the USB cable of the probe and its serial number"),
-    ([ONE], {"cli_usb_path": "9-9"}, "not-found", "Check the path and the USB cable of the probe"),
-    (None, {"cli_usb_path": "1-2"}, "not-found", "Use --probe-serial instead."),
+    ([], {"cli_serial": "7"}, "not-found", "Check the serial and the cable"),
+    ([ONE], {"cli_usb_path": "9-9"}, "not-found", "Check the path and the cable"),
+    (None, {"cli_usb_path": "1-2"}, "not-found", "Use --probe-serial."),
     ([ONE], {"cli_usb_path": "1-2", "cli_serial": "7"}, "selector-conflict",
      "Give only one of the two options"),
-    ([ONE, TWO], {}, "ambiguous", "Pass --probe-usb-path")])
+    ([ONE, TWO], {}, "ambiguous", "Choose one with --probe-usb-path or --probe-serial.")])
 def test_a_refused_choice_says_what_to_do(probes, chosen, code, step):
     none = dict.fromkeys(("cli_serial", "cli_usb_path", "manifest_serial"))
     got = jlink_probe.resolve_probe_selection(probes, **{**none, **chosen})
-    assert got.refusal_code == code and step in got.refusal
+    assert got.refusal_code == code
+    assert step in jlink_choice.selection_words(got, jlink_probe.probe_set(probes))
 
 
 @pytest.mark.parametrize("listing,path,step", [
-    ("", None, "run the same command again."),
     ("TAN_PROBE_ISOLATED_USB_PATH=1-9\n", "1-2", "Set the wrapper to that path"),
     ("TAN_PROBE_ISOLATED_USB_PATH=1-9\nTAN_PROBE_ISOLATED_USB_PATH=1-2\n", "1-2",
-     "Correct the J-Link wrapper")])
+     "The J-Link wrapper names several USB paths (1-2, 1-9). Correct the wrapper so that it names only "
+     "one, then run the command again. J-Link program: wrap.")])
 def test_a_refused_list_says_what_to_do(listing, path, step):
-    one = "" if path is None else (
-        "J-Link[0]: Connection: USB, Serial number: 000999000001, ProductName: J-Link\n")
-    code, said, _how = jlink_probe.verify_listing("000999000001", path, (), listing + one)
-    assert code is not None and step in said
-
-
-@pytest.mark.parametrize("serial,number", [("000999000001", " and its serial number"), (None, "")])
-def test_an_empty_list_names_the_serial_number_only_when_one_was_selected(serial, number):
-    _code, said, _how = jlink_probe.verify_listing(serial, None, (), "")
-    assert said.endswith(
-        f"Check the USB cable of the probe{number}, then run the same command again.")
+    text = listing + "J-Link[0]: Connection: USB, Serial number: 000999000001, ProductName: J-Link\n"
+    chosen = jlink_probe.resolve_probe_selection(
+        [ONE], cli_serial=None, cli_usb_path=path, manifest_serial=None)
+    code, _how = jlink_probe.verify_listing(chosen.serial, path, (), text)
+    _cause, said = jlink_choice.list_problem(
+        code, chosen, text, want=chosen.serial, path=path, seen=False, program="wrap")
+    assert step in said
 
 
 def test_a_j_link_that_is_not_on_path_has_a_next_step(monkeypatch):

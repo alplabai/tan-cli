@@ -34,7 +34,7 @@ import sys
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
-from tan.core.jlink_version import folder_version, installed_version
+from tan.core.jlink_version import Version, folder_version, installed_version
 from tan.core.tool_lookup import resolve_tool
 
 #: The binary identities, in preference order (same as `flash_plan._JLINK_BINARIES`).
@@ -249,6 +249,18 @@ def passed_over_note(
         f"tan passed over {', '.join(passed)}, because it cannot read which J-Link version is "
         f"in there. To use it, set {ENV_OVERRIDE} to the J-Link Commander in that folder."
     )
+
+
+def installed(
+    env: Mapping[str, str] | None = None, *, platform: str | None = None
+) -> list[tuple[str, Version]]:
+    """`(program, version)` of the J-Links in the install folders, newest first, without those whose
+    version tan cannot read."""
+    platform = sys.platform if platform is None else platform
+    return [
+        (program, version) for root in _install_roots(os.environ if env is None else env, platform)
+        if (program := _in_dir(root, platform)) and (version := installed_version(root, platform))
+    ]
 
 
 def explicit_jdk_refusal(
