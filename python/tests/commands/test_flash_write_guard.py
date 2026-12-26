@@ -4,6 +4,7 @@ may have started. No hardware: J-Link is a fake (`jlink_double`)."""
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -229,6 +230,7 @@ def test_a_failed_check_proves_nothing(tmp_path, monkeypatch):
 
 LIBRARY = "JLinkExe: error while loading shared libraries: x.so"
 NO_START = _O(success=False, stderr=LIBRARY + "\n", returncode=127)
+#: Its path comes from `shutil.which`, as in tan: on Windows it ends in `.EXE`.
 DID_NOT_START = (
     "The J-Link program or its wrapper ({}) stopped before J-Link started (exit 127): "
     f"`{LIBRARY}`. tan has not checked this cause. Correct what this line names, then run the command "
@@ -240,7 +242,7 @@ DID_NOT_START = (
 def test_a_j_link_that_cannot_start_is_not_running(tmp_path, monkeypatch, outcomes, kinds):
     seen, out = _sessions(tmp_path, monkeypatch, **outcomes)
     assert out[0] == 1 and _kinds(seen) == kinds
-    _says(_entry(out), DID_NOT_START, tmp_path / "faketools" / "JLinkExe")
+    _says(_entry(out), DID_NOT_START, shutil.which("JLinkExe"))
     assert _entry(out)["jlink"]["haltBeforeWrite"]["written"] == "nothing"
 
 
@@ -248,7 +250,7 @@ def test_a_j_link_that_cannot_start_the_id_check_names_that_cause(tmp_path, monk
     seen, out = _sessions(tmp_path, monkeypatch, id_check=NO_START, flash_args=ARMED,
                           real_preflight=True)
     assert out[0] == 1 and _kinds(seen) == ["id"]
-    _says(_entry(out), DID_NOT_START, tmp_path / "faketools" / "JLinkExe")
+    _says(_entry(out), DID_NOT_START, shutil.which("JLinkExe"))
 
 
 @pytest.mark.parametrize("armed", [False, True])
