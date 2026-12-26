@@ -513,10 +513,68 @@ show that connecting to one is reliable. Before you push the tag:
    (incomplete) or 3 (partial) is not a pass.
 4. Check that both summaries name the commit you will tag, without local changes.
 5. Post both `summary.md` files in the release issue or pull request. Do not post `results.json`.
+6. Store each result on the tested commit. Use the folder that the test wrote and the link of the
+   comment with its `summary.md`:
 
-If a change to `python/tan/` lands after the test, run it again. No workflow checks this step: the
-test needs a board, and the release workflow starts only after the tag is pushed. The test covers
-an install from source, not the released files, which are built after the tag.
+   ```sh
+   python python/scripts/board_proof.py post --results DIR --summary-url URL
+   ```
+
+   Run it in a checkout of the tested commit: it refuses when the board repeat test there is another
+   one. It needs the GitHub CLI (`gh`), signed in with write access. `--dry-run` shows what it would
+   store. Only the numbers of runs, the J-Link version, the tan version and the commit are sent.
+7. Ask for the verdict that the release workflow will give, then push the tag:
+
+   ```sh
+   python python/scripts/board_proof.py check --tag vX.Y.Z --commit "$(git rev-parse HEAD)"
+   ```
+
+The result belongs to one commit. Merge the release branch into `main` first, then test and tag the
+commit that is on `main`. Any later commit has another ID and needs its own test. The test covers an
+install from source, not the released files, which are built after the tag.
+
+**The workflow refuses a tag without this proof.** Before anything is built, `verify-version` reads
+the commit statuses `board-repeat-test/linux` and `board-repeat-test/windows` of the tagged commit.
+The newest one of each counts. A `success` counts only with the text that `post` writes: at least 300
+connections, 50 RAM runs and 20 flashes, and the version of the tag. The table calls anything else
+"not `success`".
+
+| Version | Linux | Windows | Tag |
+|---|---|---|---|
+| any | missing, or not `success` | any | refused |
+| `0.9.0` | `success` | missing, or not `success` | refused |
+| `0.9.0-rc6` | `success` | missing | refused, unless `CHANGELOG.md` has the line below |
+| `0.9.0-rc6` | `success` | `failure`, or any other state than `success` | refused, also with the line |
+| any | `success` | `success` | goes on |
+| without a `-`, but with the line below | any | any | refused |
+
+When GitHub does not answer, or the answer cannot be read, the tag is refused too.
+
+**A pre-release without a test on Windows is an exception that the maintainer must approve before
+anybody writes the line.** The section of exactly that version in `CHANGELOG.md` must then have this
+sentence on a line of its own, so that customers can read it:
+
+```
+Board repeat test: not run on Windows for this pre-release.
+```
+
+A version without a `-` has no exception, and with this line its tag is refused. The line changes the
+commit, so write it before the test on Linux. When the test on Windows then passes after all, the tag
+goes on, and the release page says that the changelog was written before that test.
+
+**A tag on a commit without this check is not checked.** A tag push runs the `release.yml` of its own
+commit, so an old commit runs the old workflow. For such a commit, look at both results yourself.
+
+**Whoever replaces a failure with a later pass** on the same commit says in the comment with
+`summary.md` why the earlier test failed. Another run that passes does not prove a fix.
+
+**After a refusal this attempt has built and published nothing.** When only a result is missing, the tag does
+not have to move: post the result, wait until the workflow run has ended, and run its failed jobs again
+with `gh run rerun <run ID> --failed`. That also starts the jobs that were skipped. A correction in
+the repository, also the line above, is a new commit and needs a new test and a new tag.
+
+The release page shows the result in one line, also when the test did not run on Windows. The proof
+stops mistakes, not intent: whoever may write to the repository can also copy such a status by hand.
 
 ## alp-sdk must be released BEFORE (or with) the tan tag that requires it
 
