@@ -181,6 +181,22 @@ you need an arm64 Linux or arm64 Windows `tan`, install from source
   `gh attestation verify <downloaded-file> --repo alplabai/tan-cli`"""
 
 
+def board_test_line(text: str) -> str:
+    """The result of the board repeat test, which every page shows (tan-cli#1693).
+
+    :param text: the line that `board_proof.py check` wrote in the same run.
+    :return: `text`, without spaces around it.
+    :raises SystemExit: if it is not that one line.
+    """
+    line = text.strip()
+    if not line.startswith("Board repeat test on this commit. ") or len(line.splitlines()) != 1:
+        raise SystemExit(
+            "::error::the release page needs the result of the board repeat test, and none was "
+            "given. Check that the `release` job still gets it from `verify-version`."
+        )
+    return line
+
+
 def too_long_notice(version: str, repo: str = REPO) -> str:
     """Return the honest pointer notice that replaces an oversized slice.
 
@@ -265,6 +281,12 @@ def main(argv: list[str] | None = None) -> int:
         default=Path("meta/glibc-floor.txt"),
         help="path to the measured glibc floor, written by the Linux build leg",
     )
+    parser.add_argument(
+        "--board-test",
+        required=True,
+        metavar="LINE",
+        help="the line about the board repeat test, from `board_proof.py check`",
+    )
     parser.add_argument("--repo", default=REPO, help="owner/name, for the pointer notice URL")
     parser.add_argument(
         "--out", type=Path, default=Path("release_notes.md"), help="where to write the body"
@@ -276,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
 
     changelog_text = args.changelog.read_text(encoding="utf-8")
     slice_body = slice_changelog_section(changelog_text, args.version)
-    block = assets_block(glibc_floor)
+    block = f"{board_test_line(args.board_test)}\n\n{assets_block(glibc_floor)}"
     body = assemble_body(slice_body, block, args.version, args.repo)
 
     args.out.write_text(body + "\n", encoding="utf-8")

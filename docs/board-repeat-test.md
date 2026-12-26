@@ -243,6 +243,11 @@ pass `--probe-usb-path`, so that the script compares the USB path as well. That 
 Another board on the same probe is noticed only when its chip type differs, because the chip ID is
 the same for every chip of one type.
 
+**For a release,** `python/scripts/board_proof.py post` stores the result on the tested commit on GitHub.
+The release workflow refuses a tag without it. The script reads `results.json` and sends only the numbers of
+runs, the J-Link version, the tan version and the commit. The steps are in the
+[release contract](release-contract.md#the-board-repeat-test-must-pass-before-every-tan-tag).
+
 When tan is installed from a git checkout, the summary names the commit. An install from source tests
 the source, not the released file.
 

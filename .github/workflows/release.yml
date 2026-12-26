@@ -172,11 +172,15 @@ jobs:
     # shape as version-identity.yml's `not-a-released-version` (10, measured
     # under a minute for the same checkout+script pattern) -- matched here.
     timeout-minutes: 10
-    # Read-only: this job only compares version strings across files/tag; it
-    # never writes to the repo. Explicit job-level block (tan-cli#435) so a
-    # future workflow-level default change can't silently grant it more.
+    # Read-only: this job only compares version strings across files/tag and
+    # reads the commit statuses of the tagged commit (tan-cli#1693); it never
+    # writes to the repo. Explicit job-level block (tan-cli#435) so a future
+    # workflow-level default change can't silently grant it more.
     permissions:
       contents: read
+      statuses: read
+    outputs:
+      board_test: ${{ steps.board_test.outputs.line }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -210,6 +214,18 @@ jobs:
       - name: tag == TAN_VERSION == pyproject
         shell: bash
         run: python python/scripts/version_check.py --selftest --tag "$GITHUB_REF_NAME"
+      # tan-cli#1693: no build without a passed board repeat test of exactly
+      # this commit. `HEAD` and not `GITHUB_SHA`: it is the commit also for an
+      # annotated tag. After a refusal nothing exists yet, so the operator
+      # posts the result and runs the failed jobs again; the tag stays.
+      - name: the board repeat test passed on this commit
+        id: board_test
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python python/scripts/board_proof.py check --tag "$GITHUB_REF_NAME" \
+            --commit "$(git rev-parse HEAD)" --github-output "$GITHUB_OUTPUT"
 
   # The tagged commit must pass the same gates a PR does — a tag can be cut from
   # any commit, so "it was green on main" is an assumption, not a fact.
@@ -770,7 +786,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    # `verify-version` for its line about the board repeat test.
+    needs: [verify-version, build]
     runs-on: ubuntu-latest
     # tan-cli#855: no bound at all. Every step here is I/O-bound rather than
     # compute-bound -- checkout, two artifact downloads (the four small
@@ -986,6 +1003,8 @@ jobs:
       # docstring, and `python/tests/scripts/test_build_release_notes.py`.
       - name: Slice CHANGELOG section for the release notes
         shell: bash
+        env:
+          BOARD_TEST: ${{ needs.verify-version.outputs.board_test }}
         run: |
           # The tag is vX.Y.Z; the CHANGELOG header is `## [X.Y.Z]` (no
           # v-prefix, em-dash date).
@@ -994,6 +1013,7 @@ jobs:
             --changelog CHANGELOG.md \
             --version "$VERSION" \
             --glibc-floor-file meta/glibc-floor.txt \
+            --board-test "$BOARD_TEST" \
             --out release_notes.md
           echo "----- release_notes.md -----"; cat release_notes.md
       # A SemVer pre-release tag carries a hyphen in its version (`v0.4.0-rc1`);
@@ -1151,7 +1171,7 @@ jobs:
 
   release_gate:
     name: release outcome matches intent
-    needs: [release, publish_pypi]
+    needs: [verify-version, release, publish_pypi]
     # `always()`, or a skipped dependency skips the gate too and the whole point
     # is lost. Tag-only: this workflow has no other trigger today, but the guard
     # makes the scope explicit rather than inherited.
@@ -1165,7 +1185,7 @@ jobs:
     # for. e2e-container.yml's `shellcheck` (5) is the closest sibling by
     # weight, and it actually lints a tree of scripts; this job does less.
     timeout-minutes: 5
-    # No checkout, no GitHub API call -- this job only reads the two upstream
+    # No checkout, no GitHub API call -- this job only reads the upstream
     # jobs' `needs.*.result`/`outputs` context and writes to
     # $GITHUB_STEP_SUMMARY / $GITHUB_OUTPUT (local runner files, ungated by
     # any permission). `contents: read` kept explicit anyway (tan-cli#435),
@@ -1177,6 +1197,7 @@ jobs:
       - name: assert the release and every channel matched its declared intent
         shell: bash
         env:
+          VERIFY_RESULT: ${{ needs.verify-version.result }}
           RELEASE_RESULT: ${{ needs.release.result }}
           PYPI_RESULT: ${{ needs.publish_pypi.result }}
           PYPI_PUBLISHED: ${{ needs.publish_pypi.outputs.published }}
@@ -1196,7 +1217,12 @@ jobs:
           note ""
 
           # 1. Unconditional. A tag with no Release behind it is the v0.4.1 state.
-          if [ "$RELEASE_RESULT" != "success" ]; then
+          # Except before the build: `verify-version` refused, so nothing exists
+          # yet, and a missing board repeat test can still be posted (tan-cli#1693).
+          if [ "$VERIFY_RESULT" != "success" ] && [ "$RELEASE_RESULT" = "skipped" ]; then
+            bad "nothing was built or published for ${GITHUB_REF_NAME}, because the job verify-version did not pass (${VERIFY_RESULT}). Do what its message says; when only a result of the board repeat test is missing, post it and run the failed jobs of this run again, and the tag stays where it is."
+            exit 1  # the skipped channels below are only a consequence
+          elif [ "$RELEASE_RESULT" != "success" ]; then
             bad "no GitHub Release was published for ${GITHUB_REF_NAME} (release job: ${RELEASE_RESULT}). A pushed tag must always produce a Release with its assets; the tag is now spent with nothing behind it."
           fi
 

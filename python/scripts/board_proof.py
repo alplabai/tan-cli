@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Store the result of the board repeat test for a commit, and refuse a tag without it (tan-cli#1693).
+
+The proof is a GitHub commit status, `board-repeat-test/linux` or `board-repeat-test/windows`. GitHub
+stores a status for one full commit ID, so a proof cannot count for another commit.
+
+* `post` reads the private `results.json` of a test and writes the status. Only the numbers of runs, the
+  J-Link version, the tan version and the commit leave the computer.
+* `check` reads the statuses of the tagged commit. The `verify-version` job of `release.yml` runs it before
+  anything is built. It uses only the standard library and the `gh` program.
+
+It stops mistakes, not intent: whoever may write to the repository can also set a status by hand.
+docs/release-contract.md has the rules."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_release_notes import REPO, slice_changelog_section  # noqa: E402
+
+SYSTEMS = ("Linux", "Windows")
+#: The one exception. As a line of its own in the CHANGELOG.md section of a pre-release, it allows the tag
+#: without a result for Windows. The maintainer must approve it first (docs/release-contract.md).
+NOT_ON_WINDOWS = "Board repeat test: not run on Windows for this pre-release."
+
+_TAG = re.compile(r"v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)", re.ASCII)
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+#: `tan_source` of the board repeat test, for a commit without local changes.
+_SOURCE = re.compile(r"an install from source, not the released file; commit ([0-9a-f]{40})")
+_COMMENT = re.compile(
+    rf"https://github\.com/{re.escape(REPO)}/(?:issues|pull)/\d{{1,9}}#issuecomment-\d{{1,15}}", re.ASCII)
+_VERSION = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,20})?"
+#: What `post` writes. Anybody with write access can store another text, so nothing else is shown.
+_DESCRIPTION = re.compile(
+    r"(\d{1,6})/(\d{1,6})/(\d{1,6}) runs, J-Link (V\d{1,3}\.\d{1,3}[a-z]?), "
+    rf"tan {_VERSION}", re.ASCII)
+_PAGE, _MAX_PAGES = 100, 50
+AGAIN = ("Nothing was published by this check. If the tag is already pushed, it does not have to move for a "
+         "missing result: post the result, and run the failed jobs of its release run again (`gh run rerun "
+         "<run ID> --failed`).")
+
+
+class Refused(Exception):
+    """One sentence with what is wrong, one with what to do."""
+
+
+def context(system: str) -> str:
+    return f"board-repeat-test/{system.lower()}"
+
+
+def gh(*args: str) -> str:
+    """The output of `gh api`. Its own error text is not shown: it can quote the answer of a server."""
+    try:
+        done = subprocess.run(["gh", "api", *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    except FileNotFoundError:
+        raise Refused("The program `gh` (GitHub CLI) was not found. Install it, sign in with `gh auth "
+                      "login` and run the command again.") from None
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refused("GitHub did not answer. Run the command again.") from None
+    if done.returncode != 0:
+        status = re.search(r"HTTP (\d{3})", done.stderr)
+        raise Refused(
+            f"GitHub refused the request ({'HTTP ' + status[1] if status else 'no HTTP status'}). Check that "
+            "the commit is pushed and that `gh auth status` shows a login with access to the repository, "
+            "then run the command again.")
+    return done.stdout
+
+
+# ── check ───────────────────────────────────────────────────────────────────
+
+
+def newest_statuses(commit: str) -> dict[str, dict[str, Any]]:
+    """The newest status of each system. An answer that is not understood is an error, never "no result"."""
+    unknown = Refused("The commit statuses that GitHub sent cannot be read. Run the check again, and correct "
+                      "python/scripts/board_proof.py if the result is the same.")
+    newest: dict[str, dict[str, Any]] = {}
+    for page in range(1, _MAX_PAGES + 1):
+        try:
+            rows = json.loads(gh(f"repos/{REPO}/commits/{commit}/statuses?per_page={_PAGE}&page={page}"))
+        except ValueError:
+            raise unknown from None
+        if not isinstance(rows, list):
+            raise unknown
+        for row in rows:
+            if not (isinstance(row, dict) and type(row.get("id")) is int
+                    and isinstance(row.get("context"), str) and isinstance(row.get("state"), str)):
+                raise unknown
+            old = newest.get(row["context"])
+            if old is None or row["id"] > old["id"]:
+                newest[row["context"]] = row
+        if len(rows) < _PAGE:
+            return {s: newest[context(s)] for s in SYSTEMS if context(s) in newest}
+    raise unknown
+
+
+def says_not_on_windows(changelog: str, version: str) -> bool:
+    """The section of exactly this version has the line, where a reader of the page sees it."""
+    try:
+        section = slice_changelog_section(changelog, version)
+    except SystemExit:  # no such section, or an empty one: the release notes refuse that themselves
+        return False
+    return NOT_ON_WINDOWS in re.sub(r"<!--.*?(?:-->|\Z)", "", section, flags=re.S).splitlines()
+
+
+def _refusal(system: str, state: str | None, commit: str, may_except: bool) -> str:
+    if state == "failure":
+        return (f"The board repeat test failed on {system} for commit {commit}. Find the cause: a fault in "
+                "tan needs a correction, a new test and a new tag, and after a fault of the bench run the "
+                "test again and post its result.")
+    what = "has no result" if state is None else "has no usable result"
+    also = "" if not may_except else (
+        " Or, only when the maintainer has approved it, put the line "
+        f"\"{NOT_ON_WINDOWS}\" into the CHANGELOG.md section of this version; that is a new commit, "
+        "which needs its own test on Linux and its own tag.")
+    return (f"The board repeat test {what} on {system} for commit {commit}. Run it there on exactly this "
+            f"commit and post it with `python python/scripts/board_proof.py post`.{also}")
+
+
+def judge(version: str, commit: str, statuses: dict[str, dict[str, Any]], changelog: str) -> list[str]:
+    """Why this version must not be released from this commit. Empty: it may."""
+    refusals = []
+    for system in SYSTEMS:
+        state = statuses[system]["state"] if system in statuses else None
+        pre_release = system == "Windows" and state is None and "-" in version
+        if state != "success" and not (pre_release and says_not_on_windows(changelog, version)):
+            refusals.append(_refusal(system, state, commit, pre_release))
+    return refusals
+
+
+def page_line(statuses: dict[str, dict[str, Any]]) -> str:
+    """The line for the release page. Everything in it was written here or has the known form."""
+    said = []
+    for system in SYSTEMS:
+        if system not in statuses:
+            said.append(f"{system}: not run on a real board for this pre-release.")
+            continue
+        status = statuses[system]
+        found = _DESCRIPTION.fullmatch(str(status.get("description")))
+        link = _COMMENT.fullmatch(str(status.get("target_url")))
+        text = f"{system}: [passed]({link[0]})" if link else f"{system}: passed"
+        if found:
+            text += (f" ({found[1]} connections, {found[2]} RAM runs and {found[3]} flashes with J-Link "
+                     f"{found[4]})")
+        said.append(f"{text}.")
+    return f"Board repeat test on this commit. {' '.join(said)}"
+
+
+def check(args: argparse.Namespace) -> int:
+    tag, commit = _TAG.fullmatch(args.tag), _COMMIT.fullmatch(args.commit)
+    if not tag or not commit:
+        raise Refused("The tag must be v<major>.<minor>.<patch>[-<pre>] and the commit a full ID of 40 "
+                      "characters. Correct the command and run it again.")
+    try:
+        changelog = args.changelog.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise Refused("CHANGELOG.md cannot be read. Run the check in a full checkout of the "
+                      "commit.") from None
+    statuses = newest_statuses(commit[0])
+    if refusals := judge(tag[1], commit[0], statuses, changelog):
+        raise Refused("\n".join(refusals))
+    line = page_line(statuses)
+    print(line)
+    if args.github_output:
+        with args.github_output.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(f"line={line}\n")
+    return 0
+
+
+# ── post ────────────────────────────────────────────────────────────────────
+
+
+def _version_at(commit: str) -> str:
+    """`TAN_VERSION` of that commit in this checkout."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(REPOSITORY), "show", f"{commit}:python/tan/version.py"], capture_output=True,
+            text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        done = None
+    found = re.findall(r'^TAN_VERSION\s*=\s*"([^"]+)"', done.stdout, re.M) if done else []
+    if done is None or done.returncode != 0 or len(found) != 1:
+        raise Refused(f"This checkout does not have the tested commit {commit}. Run `git fetch` and then "
+                      "this command again.")
+    return found[0]
+
+
+def proof(results: Path) -> tuple[str, str, str, str]:
+    """`(commit, context, state, description)`. It takes nothing on trust that it can calculate again."""
+    sys.path.insert(0, str(REPOSITORY / "python"))
+    import board_repeat_test as brt  # noqa: PLC0415 -- `check` must run without tan
+
+    broken = Refused("results.json is not the complete record of a board repeat test. Give the folder that "
+                     "the test wrote, unchanged.")
+    try:
+        body = json.loads((results / "results.json").read_text(encoding="utf-8"))
+        if type(body["schemaVersion"]) is not int or body["schemaVersion"] != 1:
+            raise broken
+        report = brt.Report(**{name: body[name] for name in brt.Report.__dataclass_fields__})
+        code, _reasons = brt.verdict(report)
+        same = (body["exitCode"], body["fullReleaseTest"], body["complete"]) == (
+            code, brt.full_release_test(report), report.finished)
+        done = "/".join(str(len(report.of(stage))) for stage in brt.STAGES)
+        jlink = report.seen("jlink")
+        source, system, version = map(str, (report.tan_source, report.system, report.tan_version))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise broken from None
+    if not same or type(body["exitCode"]) is not int:
+        raise Refused("The result in results.json does not fit the runs in it. Give the file that the test "
+                      "wrote, unchanged, or run the test again.")
+    if code not in (brt.EXIT_PASS, brt.EXIT_FAIL):
+        raise Refused("This test is incomplete or was only a part, so it proves nothing for a release. Run "
+                      "the full test, and post that.")
+    commit, name = _SOURCE.fullmatch(source), re.match(r"(Linux|Windows) ", system)
+    if not commit:
+        raise Refused("The test does not name one commit without local changes. Install tan from a clean "
+                      "checkout of the commit to release and run the test again.")
+    if not name:
+        raise Refused("The test does not say whether it ran on Linux or on Windows. Run it again on one "
+                      "of them.")
+    if version != _version_at(commit[1]):
+        raise Refused(f"The tested tan has another version than commit {commit[1]}. Install tan from that "
+                      "commit and run the test again.")
+    state = "success" if code == brt.EXIT_PASS else "failure"
+    # A failed test can lack a J-Link version, or have two.
+    known = f"J-Link {jlink[0]}" if len(jlink) == 1 else "J-Link not known"
+    description = f"{done} runs, {known}, tan {version}"
+    if not _DESCRIPTION.fullmatch(description):
+        if state == "success":
+            raise broken
+        description = f"{done} runs"
+    return commit[1], context(name[1]), state, description
+
+
+def post(args: argparse.Namespace) -> int:
+    if not _COMMENT.fullmatch(args.summary_url):
+        raise Refused("--summary-url must be the link of a comment in this repository, for example "
+                      f"https://github.com/{REPO}/issues/1#issuecomment-2. Post summary.md as a comment and "
+                      "copy the link of that comment.")
+    commit, name, state, description = proof(args.results)
+    print(f"{name} for commit {commit}: {state}, {description}")
+    if args.dry_run:
+        print("Dry run: nothing was sent to GitHub.")
+    else:
+        gh("--method", "POST", f"repos/{REPO}/statuses/{commit}", "-f", f"state={state}", "-f",
+           f"context={name}", "-f", f"description={description}", "-f", f"target_url={args.summary_url}")
+        print("The result is stored on GitHub.")
+    return 0 if state == "success" else 1
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="Store and check the result of the board repeat test for a commit.",
+        epilog="See docs/release-contract.md.", allow_abbrev=False)
+    commands = p.add_subparsers(dest="command", required=True)
+    one = commands.add_parser("post", allow_abbrev=False,
+                              help="store the result of a test on the tested commit",
+                              epilog="Exit code: 0 a pass, 1 a failed test or nothing stored.")
+    one.add_argument("--results", type=Path, required=True, metavar="DIR",
+                     help="the output folder of board_repeat_test.py")
+    one.add_argument("--summary-url", required=True, metavar="URL", help="the comment that holds summary.md")
+    one.add_argument("--dry-run", action="store_true", help="show what would be stored, and send nothing")
+    one.set_defaults(run=post)
+    two = commands.add_parser("check", allow_abbrev=False,
+                              help="say whether a tag on a commit may be released",
+                              epilog="Exit code: 0 it may, 1 it may not or that is not known.")
+    two.add_argument("--tag", required=True, help="for example v0.9.0")
+    two.add_argument("--commit", required=True, help="the full ID of the commit")
+    two.add_argument("--changelog", type=Path, default=REPOSITORY / "CHANGELOG.md", help=argparse.SUPPRESS)
+    two.add_argument("--github-output", type=Path, help=argparse.SUPPRESS)
+    two.set_defaults(run=check)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        return args.run(args)
+    except Refused as why:
+        lines = str(why).splitlines()
+        if args.command == "check":
+            lines.append(AGAIN)
+        mark = "::error::" if getattr(args, "github_output", None) else ""
+        for text in lines:
+            print(f"{mark}{text}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
