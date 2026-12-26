@@ -399,9 +399,47 @@ without this check and warns with `flash.mram-window-unknown`.
 
 tan also compares the link address in the ELF of the program with `slot0_load_address`. A program
 that is linked below it (for the ITCM), or for another MRAM address, is refused with
-`flash.mram-image-not-mram-linked`: it would be written without an error and then not start. A header
-or padding in front of the program, as with MCUboot, is fine. A `.bin` without its ELF beside it is
-not checked.
+`flash.mram-image-not-mram-linked`: it would be written without an error and then not start. A `.bin`
+without its ELF beside it is not checked for this.
+
+#### A program that the module cannot start (tan-cli#1696)
+
+When tan signs the boot list, its entry starts the M55 core at `slot0_load_address`. So tan first checks
+that the `.bin` begins with a valid vector table there: a stack pointer in RAM, aligned to 4 bytes, and a
+reset address with bit 0 set that lies inside the image. Otherwise it refuses with
+`flash.image-cannot-start`. This comes before SETOOLS and J-Link start, also with `--dry-run`, and no
+option switches it off. The usual cause is a program for MCUboot:
+
+* **The project has `CONFIG_BOOTLOADER_MCUBOOT=y`.** Its program begins with room for the MCUboot header.
+* **board.yaml has a `boot:` block** with `method: mcuboot`, or without a method, which means the same.
+  tan refuses this before it looks for the program. When the build left no program that tan can find, the
+  code stays `flash.entry-failed`. This is so for `west flash` on an Alif module too, where `--dry-run` said
+  before that it would run `west flash` (exit code 0); now the exit code is 1.
+
+`tan flash` cannot write a program for MCUboot yet. Remove the option or the `boot:` block and build again.
+
+You can write the signed file (`zephyr.signed.bin`) yourself, as section 0.5 of `docs/aen-provisioning.md` in
+alp-sdk describes, but only when all three of these are true:
+
+1. The module has an Ensemble E8, such as the E1M-AEN801.
+2. The program is for the M55-HE.
+3. The boot list on the module still starts MCUboot. It no longer does after a `tan flash` that wrote its own
+   boot list: the core then starts directly at `0x80010000`.
+
+**Do not use section 0.5 in any other case.** Its J-Link device and its address `0x80010000` are only for that
+core, and without MCUboot in the boot list the signed file does not start. A program for the M55-HP, for example,
+belongs at `0x802B0000`.
+
+**What tan checks:** the program for the M55-HE and for the M55-HP, alone or both in one boot list. **What
+it leaves alone:**
+
+* a boot list that you supply (`flash_args.atoc`, `atoc_map` or `atoc_address`): it can start MCUboot, and
+  then a signed file in slot0 is right;
+* programs for the A32 cores, helper MCUs, `--raw`, and every other write method. `--ram` has its own checks.
+
+tan refuses a stack pointer only when it surely is not in RAM: it is 0, it is in the MRAM, or it is after the
+end of the core's DTCM. The sizes come from the SDK metadata of the SKU. tan does not know the address of
+every RAM of the chip, so it accepts any other value.
 
 A boot package that you supply (`flash_args.atoc`) can start programs that this run does not write.
 They must be on the board already, so tan refuses a write into one of their sectors with

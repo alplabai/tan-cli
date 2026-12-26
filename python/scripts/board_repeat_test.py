@@ -109,6 +109,7 @@ SETUP_CODES = {
     "flash.manifest-invalid", "flash.slice-not-built", "flash.nothing-matched",
     "flash.sdk-root-not-found", "flash.ram-image-not-ram-linked", "flash.ram-run-only-project",
     "flash.ram-core-unsupported", "flash.mram-image-not-mram-linked",
+    "flash.image-cannot-start",
 }
 #: The same as `data.connection.cause`.
 SETUP_CAUSES = {"no-probe", "several-probes", "jlink-missing"}

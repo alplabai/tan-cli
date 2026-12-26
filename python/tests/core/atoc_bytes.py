@@ -21,6 +21,12 @@ HE, HP = 0x80010000, 0x80020000
 SLOTS = {"M55_HE": (HE, HP), "M55_HP": (HP, 0x80030000)}
 
 
+def startable(address: int, rest: bytes) -> bytes:
+    """`rest` with a vector table that the core can start from in place of its first 8 bytes: tan
+    refuses to sign any other image (tan-cli#1696)."""
+    return struct.pack("<II", 0x20004250, address + 8 | 1) + rest[8:]
+
+
 @dataclass(frozen=True)
 class Prog:
     """One entry. `address=None` stores the image inside the package."""
@@ -46,8 +52,8 @@ class Prog:
 
 
 DEVICE = Prog(b"DEVICE", 0x0F, b"device configuration " * 9, kind=3, version=0x00050000)
-ALP_HE = Prog(b"ALP-HE", 0x43, address=HE)
-ALP_HP = Prog(b"ALP-HP", 0x42, b"program two " * 50, address=HP)
+ALP_HE = Prog(b"ALP-HE", 0x43, startable(HE, b"program one " * 40), address=HE)
+ALP_HP = Prog(b"ALP-HP", 0x42, startable(HP, b"program two " * 50), address=HP)
 
 
 def _certificates(p: Prog, flash: int) -> bytes:

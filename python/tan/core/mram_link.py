@@ -15,7 +15,9 @@ legitimately run from ITCM.
 **Above the slot** (tan-cli#1728) an image is refused only with proof from the file that is
 written: a program for the M55-HP slot 0x802B0000 written to the M55-HE slot 0x80010000 is
 flashed without an error and does not start. Equality with the slot is not required, because an
-image header (MCUboot) or padding can come before the first segment. One of these is the proof:
+image header (MCUboot) or padding can come before the first segment. That says only where the image
+belongs. Whether the core can start it there is the question of `tan.core.start_table`, which refuses
+such an image when tan itself signs the boot list (tan-cli#1696). One of these is the proof:
 
 * the lowest segment starts at or after the end of the file in the slot, or
 * the file starts with the bytes of that segment, so nothing comes before it."""
