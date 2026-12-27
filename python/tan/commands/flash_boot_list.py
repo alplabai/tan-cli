@@ -358,6 +358,8 @@ class BootList:
                 messages.FLOW_D, read_session.BOOT_LIST, log.get("transcriptPath"), halts=True))
         text = f"{outcome.stdout}\n{outcome.stderr}"
         _refuse_another_chip(outcome, block, ctx, guard.entry_id)
+        if (why := read_session.refused(outcome)) is not None:
+            return {}, why
         if read_session.crashed(outcome):
             return {}, f"J-Link crashed{messages.times(ctx.sessions.crashes())}"
         if halt_proof(text, 2)[1] is not None:

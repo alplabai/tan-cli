@@ -16,13 +16,14 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence
 
 from tan.commands import jlink_proc_tree as pt
 from tan.core import jlink_session as js
 from tan.core.jlink_crash import no_sign_of_the_target, touched_no_target
 from tan.core.jlink_ending import session_end
-from tan.core.jlink_stop_messages import Cut
+from tan.core.jlink_read_script import NotAllowed, Only, refuse_others
+from tan.core.jlink_stop_messages import TAN_ERROR, Cut
 from tan.core.subprocess_env import spawn_env
 
 if TYPE_CHECKING:
@@ -37,6 +38,49 @@ _POLL_S = 0.02
 #: How often tan looks which programs belong to a running J-Link (see `Tree.look`).
 _LOOK_S = 1.0
 _clock = time.monotonic
+
+
+class _Marks(threading.local):
+    """Of this thread alone. More than one when a repeat runs inside of another one."""
+
+    now: tuple[Only, ...] = ()
+
+
+_marks = _Marks()
+
+
+@contextlib.contextmanager
+def only(what: Only) -> Iterator[None]:
+    """In here, each start of J-Link by this thread must be a session that does no more than `what`: `spawn`
+    and `start_detached` start no other one. For `jlink_runner.tried`."""
+    before = _marks.now
+    try:
+        _marks.now = (*before, what)
+        yield
+    finally:
+        _marks.now = before
+
+
+#: An option that hands J-Link a script. SEGGER has `-CommandFile`, `-CommanderScript`, `-JLinkScriptFile`.
+_SCRIPT_ARG = re.compile(r"[-/]+\w*(command|script)", re.I)
+
+
+def refused_here(script: str | None, options: Sequence[str] = ()) -> str | None:
+    """Why no session with `script` may start inside of `only`, or `None`. `script`: `None` for one that
+    changes the board. `options`: the arguments between the program and the one that names `script`; none
+    of them may name another script."""
+    if not _marks.now:
+        return None
+    if other := next((arg for arg in options if _SCRIPT_ARG.match(arg)), None):
+        return f"{TAN_ERROR}: it repeats this step, so J-Link must not get a second script ({other})"
+    if script is None:
+        return f"{TAN_ERROR}: it repeats this step, so it must not write, load a program or reset the board"
+    try:
+        for what in _marks.now:
+            refuse_others(script, "session", what)
+    except NotAllowed as err:
+        return f"{TAN_ERROR}: {err}"
+    return None
 
 
 @dataclass
@@ -142,6 +186,8 @@ def spawn(
 ) -> Spawned:
     """Start `exe` once on `script` (behind the fixed preamble; `argv` is `session_argv`'s)
     and wait at most `timeout` seconds. `cwd`: the folder to run in."""
+    if (why := refused_here(script, argv[1:-1])) is not None:
+        return Spawned(stderr=why, started=False, error=why)
     path = None
     try:
         try:
@@ -286,7 +332,11 @@ def start_detached(exe: str, ticket: Ticket) -> subprocess.Popen:
     """Start `exe` for a session that tan must not stop, once per `ticket`, so that it goes on whatever
     happens to tan (tan-cli#1731). `jlink_detached` waits for it. Nothing may stop it: no job and no
     kill belongs here.
-    `OSError` and `ValueError`: nothing was started. Once it runs, nothing here may raise."""
+    `OSError` and `ValueError`: nothing was started. Once it runs, nothing here may raise.
+    Inside of `only`, the script of the ticket counts. Its arguments are not checked: `open_session` makes
+    them, and `flash_jlink` puts those of the plan in."""
+    if (why := refused_here(None if ticket.limit_s is None else ticket.script)) is not None:
+        raise ValueError(why)
     ticket.use(exe)
     argv, exe = _command(ticket.argv, exe)
     # No buffer, so that closing it has nothing to write.

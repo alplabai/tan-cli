@@ -12,7 +12,10 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import cache, cached_property
+from pathlib import Path
+from types import MappingProxyType
 
 #: A variable, an attribute or a parameter with the path of J-Link.
 _NAME = re.compile(r"_?j_?link(_?(exe|path|bin|binary|program|tool|cmd|command|argv|commander))?$", re.I)
@@ -46,6 +49,23 @@ class Start:
     call: str
 
 
+# ── the code: read and parsed once in a test process, and never changed ─────
+
+PYTHON = Path(__file__).resolve().parents[2]
+
+
+@cache
+def _texts(folder: str) -> Mapping[str, str]:
+    return MappingProxyType({
+        path.relative_to(PYTHON).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted((PYTHON / folder).rglob("*.py"))})
+
+
+def real_sources(*folders: str) -> dict[str, str]:
+    """The files of these folders: path with `/` -> text. The dictionary belongs to the caller."""
+    return {path: text for folder in folders for path, text in _texts(folder).items()}
+
+
 def _own(node: ast.AST) -> Iterable[ast.AST]:
     """What is in this function, without the functions in it."""
     todo = list(ast.iter_child_nodes(node))
@@ -56,38 +76,89 @@ def _own(node: ast.AST) -> Iterable[ast.AST]:
             todo.extend(ast.iter_child_nodes(child))
 
 
-@dataclass(eq=False)
+@dataclass(frozen=True, eq=False)
 class _Function:
+    """The searches share it, so what a search finds out belongs in the search and not in here."""
+
     file: _File
     node: ast.AST
     name: str
     #: the function around this one
     outer: _Function | None = None
-    has: dict[str, Origins] = field(default_factory=dict)
-    returns: Origins = NONE
-    params: list[str] = field(default_factory=list)
-    nodes: list[ast.AST] = field(default_factory=list)
 
-    def __post_init__(self) -> None:
-        self.nodes = [n for n in _own(self.node) if isinstance(n, (
-            ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.Call, ast.Return, ast.For))]
-        if isinstance(self.node, _FUNCTION):
-            a = self.node.args
-            names = [p.arg for p in (*a.posonlyargs, *a.args)]
-            self.params = names[1:] if names[:1] in (["self"], ["cls"]) else names
-            self.has = {n: frozenset({(self, n)}) for n in (*self.params, *(p.arg for p in a.kwonlyargs))}
+    @cached_property
+    def params(self) -> tuple[str, ...]:
+        """Those that can come by position, without `self`."""
+        if not isinstance(self.node, _FUNCTION):
+            return ()
+        names = tuple(p.arg for p in (*self.node.args.posonlyargs, *self.node.args.args))
+        return names[1:] if names[:1] in (("self",), ("cls",)) else names
+
+    @cached_property
+    def names(self) -> tuple[str, ...]:
+        """All parameters."""
+        return (*self.params, *(p.arg for p in self.node.args.kwonlyargs)) if isinstance(
+            self.node, _FUNCTION) else ()
+
+    @cached_property
+    def body(self) -> tuple[ast.AST, ...]:
+        return tuple(_own(self.node))
+
+    @cached_property
+    def calls(self) -> tuple[ast.Call, ...]:
+        return tuple(n for n in self.body if isinstance(n, ast.Call))
+
+    @cached_property
+    def nodes(self) -> tuple[ast.AST, ...]:
+        """What can move a path."""
+        return tuple(n for n in self.body if isinstance(n, (
+            ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.Call, ast.Return, ast.For)))
+
+    @cached_property
+    def used(self) -> frozenset[str]:
+        """The names in this function and in the functions inside of it."""
+        return frozenset(n.id for n in ast.walk(self.node) if isinstance(n, ast.Name))
+
+    @cached_property
+    def assigned(self) -> Mapping[str, tuple[ast.AST, ...]]:
+        """What the variables of this function get."""
+        found: dict[str, tuple[ast.AST, ...]] = {}
+        for node in self.body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                for to in getattr(node, "targets", None) or [node.target]:
+                    if isinstance(to, ast.Name):
+                        found[to.id] = (*found.get(to.id, ()), node.value)
+            elif isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
+                name = node.optional_vars.id
+                found[name] = (*found.get(name, ()), node.context_expr)
+        return MappingProxyType(found)
 
 
-@dataclass(eq=False)
+@dataclass(frozen=True, eq=False)
 class _File:
     path: str
     module: str
     tree: ast.Module
     #: a local name -> the full name of what was imported
-    imports: dict[str, str] = field(default_factory=dict)
-    functions: list[_Function] = field(default_factory=list)
-    #: attributes, such as `self.exe`, that get J-Link's path
-    attributes: dict[str, Origins] = field(default_factory=dict)
+    imports: Mapping[str, str]
+
+    @cached_property
+    def functions(self) -> tuple[_Function, ...]:
+        """The first one is the module itself."""
+        found = [_Function(self, self.tree, "<module>")]
+
+        def collect(node: ast.AST, prefix: str, outer: _Function) -> None:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, _FUNCTION):
+                    new = _Function(self, child, f"{prefix}{child.name}", outer)
+                    found.append(new)
+                    collect(child, f"{new.name}.", new)
+                else:
+                    collect(child, f"{prefix}{child.name}." if isinstance(child, ast.ClassDef) else prefix,
+                            outer)
+
+        collect(self.tree, "", found[0])
+        return tuple(found)
 
     def called(self, name: str) -> _Function | None:
         """A function, or the `__init__` of a class."""
@@ -95,31 +166,29 @@ class _File:
             (f for f in self.functions if f.name == f"{name}.__init__"), None)
 
 
-def _file(path: str, source: str) -> _File:
+def _parse(path: str, source: str) -> _File:
     module = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
-    file = _File(path, module, ast.parse(source))
-    for node in ast.walk(file.tree):
+    tree, imports = ast.parse(source), {}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 top = a.name.partition(".")[0]
-                file.imports[a.asname or top] = a.name if a.asname else top
+                imports[a.asname or top] = a.name if a.asname else top
         elif isinstance(node, ast.ImportFrom) and node.module:
-            file.imports.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
+            imports.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
+    return _File(path, module, tree, MappingProxyType(imports))
 
-    def collect(node: ast.AST, prefix: str, outer: _Function) -> None:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, _FUNCTION):
-                new = _Function(file, child, f"{prefix}{child.name}", outer)
-                file.functions.append(new)
-                collect(child, f"{new.name}.", new)
-            else:
-                collect(child, f"{prefix}{child.name}." if isinstance(child, ast.ClassDef) else prefix,
-                        outer)
 
-    module_body = _Function(file, file.tree, "<module>")
-    file.functions.append(module_body)
-    collect(file.tree, "", module_body)
-    return file
+@cache
+def _real_file(path: str) -> _File:
+    return _parse(path, _texts(path.partition("/")[0])[path])
+
+
+def _file(path: str, source: str) -> _File:
+    """An unchanged file of tan is parsed only once. Planted text never comes from there."""
+    if _texts(path.partition("/")[0]).get(path) == source:
+        return _real_file(path)
+    return _parse(path, source)
 
 
 class _Search:
@@ -128,6 +197,11 @@ class _Search:
         self.trusted = trusted
         self.modules = {f.module: f for f in self.files}
         self.functions = [f for file in self.files for f in file.functions]
+        #: what each function has the path in, and what it returns
+        self.has = {f: {n: frozenset({(f, n)}) for n in f.names} for f in self.functions}
+        self.returns = dict.fromkeys(self.functions, NONE)
+        #: attributes, such as `self.exe`, that get J-Link's path, for each file
+        self.attributes: dict[_File, dict[str, Origins]] = {file: {} for file in self.files}
         #: the methods of all classes by name, for a call on an object of another file
         self.methods: dict[str, list[_Function]] = {}
         for f in self.functions:
@@ -174,7 +248,7 @@ class _Search:
                 return NONE  # `sys.executable` is no field of tan
             if _NAME.match(node.attr):
                 return ITSELF
-            known = f.file.attributes.get(node.attr, NONE) | self.fields.get(node.attr, NONE)
+            known = self.attributes[f.file].get(node.attr, NONE) | self.fields.get(node.attr, NONE)
             return known or self.origins(f, node.value)
         if isinstance(node, ast.Call):
             return self._result(f, node)
@@ -205,8 +279,8 @@ class _Search:
             return ITSELF
         scope: _Function | None = f
         while scope is not None:
-            if name in scope.has:
-                return scope.has[name]
+            if name in self.has[scope]:
+                return self.has[scope][name]
             scope = scope.outer
         return NONE
 
@@ -223,9 +297,9 @@ class _Search:
             return NONE  # one field of it has the path, see `_call`
         target = self.function(f.file, node.func)
         if target is not None:
-            found = target.returns & ITSELF
+            found = self.returns[target] & ITSELF
             for param, value in self._arguments(target, node).items():
-                if (target, param) in target.returns:
+                if (target, param) in self.returns[target]:
                     found |= self.origins(f, value)
             return found
         if module == "subprocess":
@@ -245,9 +319,9 @@ class _Search:
 
     def _assign(self, f: _Function, target: ast.AST, origins: Origins) -> None:
         if isinstance(target, ast.Name):
-            self._add(f.has, target.id, origins)
+            self._add(self.has[f], target.id, origins)
         elif isinstance(target, ast.Attribute):
-            self._add(f.file.attributes, target.attr, origins)
+            self._add(self.attributes[f.file], target.attr, origins)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for one in target.elts:
                 self._assign(f, one, origins)
@@ -278,8 +352,8 @@ class _Search:
                         for one in several:
                             self._assign(f, node.target, self.origins(f, one))
                     elif isinstance(node, ast.Return):
-                        if not (origins := self.origins(f, node.value)) <= f.returns:
-                            f.returns |= origins
+                        if not (origins := self.origins(f, node.value)) <= self.returns[f]:
+                            self.returns[f] |= origins
                             self.changed = True
                     elif origins := self.origins(f, node.value):
                         for target in getattr(node, "targets", None) or [node.target]:
@@ -292,8 +366,7 @@ class _Search:
         self._follow()
         found: set[Start] = set()
         reach: set[tuple[_Function, str]] = set()  # these parameters come to a start
-        calls = [(f, n) for f in self.functions if f.file.path != self.trusted
-                 for n in f.nodes if isinstance(n, ast.Call)]
+        calls = [(f, n) for f in self.functions if f.file.path != self.trusted for n in f.calls]
         while True:
             before = len(reach)
             for f, node in calls:

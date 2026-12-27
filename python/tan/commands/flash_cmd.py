@@ -1883,7 +1883,7 @@ def _flow_d_boot_message(ok_message: str, jlink: dict[str, Any], outcome: _Outco
     elif runs == running.OTHER:
         said = f"; {COMPARED}; {OTHER_RUNS if compared else 'the previous program is still running'}"
     elif jlink.get("reset") == "unconfirmed":
-        said = _FLOW_D_VERIFIED_ONLY
+        said = f"; {COMPARED}; {running.NOT_ASKED}" if running.veto(jlink) else _FLOW_D_VERIFIED_ONLY
     else:
         return _flow_d_reset_qualified_message(ok_message, outcome)
     return ok_message.replace(
@@ -3583,7 +3583,7 @@ def _flash_entry_body(
         elif outcome.success and readback_failure is None and not ctx.stopped_by:
             reset_unconfirmed = not _flow_d_confirm_boot(
                 plan, ctx, report, probe_guard, jlink_exe, flow_d_ranges, entry_id, flow_d_witness,
-                write_ended) and (reset_unconfirmed or bool(ctx.stopped_by))
+                write_ended) and (reset_unconfirmed or bool(ctx.stopped_by) or running.veto(report["jlink"]))
     if method == FLOW_D_METHOD and outcome.success:
         readback_failure = sector_guard.confirm(plan, readback_failure)
         sector_guard.settle(wrote=readback_failure is None)
@@ -3898,10 +3898,8 @@ def _flow_d_confirm_boot(
     probe = read_session.execute(
         plan, script, read_session.BOOT, ctx, probe_guard, jlink_exe, entry_id, block)
     probe_ended = _now()
-    if probe_guard is not None and probe_guard.tripped:  # the session was not started
-        block["bootProbe"] = {  # `ended`: false when the listing ran into the time limit
-            "performed": False, "dhcsr": None, "ended": not ctx.stopped_by, "trouble": [],
-            "reason": probe_guard.tripped}
+    if why := (probe_guard and probe_guard.tripped) or read_session.refused(probe):  # not started
+        block.update(running.check_not_run(why, not ctx.stopped_by))
         boot_elsewhere(None, ctx, entry_id, block)
         return False
     done = ended(probe, ctx, entry_id, STOP_CHECK)

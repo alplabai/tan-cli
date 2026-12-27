@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runs the J-Link sessions of `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram`
-(tan-cli#1693). The other `tan flash` paths run theirs in `flash_jlink` and `flash_detached`, with
-loops of their own. Every one of them starts J-Link in `tan.commands.jlink_process`.
+(tan-cli#1693). The other `tan flash` paths run theirs in `flash_jlink` and `flash_detached`. Every one
+of them starts J-Link in `tan.commands.jlink_process`. `tried` has their repeats, but not all: the list of
+the probes (`flash_listing`) and the read after a write with the core halted (`flash_halted_read`) still have
+loops of their own.
 
 `JlinkRunner` runs one `Job` after the other for one command: it checks the selected probe
 before each attempt, starts J-Link (`tan.commands.jlink_process`), checks that the session
@@ -12,10 +14,10 @@ from __future__ import annotations
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Sequence, TypeVar
 
 from tan.commands import jlink_choice as choice
-from tan.commands import jlink_transcript
+from tan.commands import jlink_process, jlink_transcript
 from tan.commands.jlink_choice import selection_cause, selection_words  # noqa: F401 -- for the commands
 from tan.commands.jlink_process import HangWatch, Listener, Spawned, spawn, without_output
 from tan.core import jlink_session as js
@@ -33,12 +35,43 @@ from tan.core.jlink_probe import (
     urb_count,
     verify_listing,
 )
+from tan.core.jlink_read_script import Only
 from tan.core.jlink_session import Cause, Kind, Outcome, Step
 
 #: The probe check's script; `tan probe` reports it as `data.guard.script`.
 LISTING = "ShowEmuList\nexit\n"
 _sleep = time.sleep
 _clock = time.monotonic
+#: After these, tan waits before the next try. A failed halt leaves nothing to wait for.
+_WAITS = frozenset({js.Again.CRASHED_OR_HUNG})
+T = TypeVar("T")
+
+
+def tried(
+    only: Only, once: Callable[[int], T], again: Callable[[T], js.Again | None],
+    more: Callable[[T], None] = lambda _result: None,
+) -> T:
+    """The result of `once(1)`, or of the last `once(n)` when `again` names a reason for one more try and
+    `jlink_session.most` allows it. `more` gets each result that another try follows.
+
+    No J-Link session that changes the board can run in here, not even once: `Only` has no word for it, and
+    `jlink_process` starts no such session as long as `once` runs. It looks at the script, not at what the
+    caller says. It does not see other programs, such as SETOOLS, OpenOCD or a `west` that starts something
+    else than J-Link. It holds for the thread that called this, so `once` must not hand its session to
+    another one."""
+    if not isinstance(only, Only):
+        raise ValueError(f"tan repeats only a session that reads or halts, not {only!r}")
+    tries = 0
+    while True:
+        tries += 1
+        with jlink_process.only(only):
+            result = once(tries)
+        why = again(result)
+        if why is None or tries >= js.most(why):
+            return result
+        more(result)
+        if why in _WAITS:
+            _sleep(js.RETRY_DELAY_S)
 
 
 def find_jlink(cli_path: str | None, project_dir: str | None) -> JlinkBinary | None:
@@ -100,6 +133,9 @@ class Job:
     repeat: bool = True
     #: the number of the first try in `data.connection`, when the caller repeats the session
     first_try: int = 1
+    #: the result of the try before, when the caller repeats the session: the answer when too little time
+    #: is left for another one
+    before: js.SessionResult | None = None
 
     @property
     def limit_s(self) -> float:
@@ -200,6 +236,9 @@ class JlinkRunner:
         if missing:
             raise ValueError(f"a {job.kind} session needs {', '.join(missing)}")
         tally = _Tally(len(self.attempts))
+        if job.kind in js.NEVER_CUT and (why := jlink_process.refused_here(None)) is not None:
+            self._row(job.label, job.kind, 1, Outcome.JLINK_NOT_STARTED)
+            return self._refused(job, _Check(Outcome.JLINK_NOT_STARTED, problem=why), tally)
         if (stop := self._leased(job.label)) is not None:
             return self._refused(job, stop, tally)
         self.started = _clock() if self.started is None else self.started
@@ -208,7 +247,9 @@ class JlinkRunner:
             return self._result(job, Outcome.NOT_IDENTIFIED, Cause.NOT_IDENTIFIED, tally,
                                 refused=True)
         self.need_s, tries = js.needed_s(job.kind, job.limit_s, job.work_s), 0
-        result: js.SessionResult | None = None
+        result = job.before
+        if result is not None and self._too_late():
+            return result
         while True:
             tries += 1
             if job.prepare is not None:

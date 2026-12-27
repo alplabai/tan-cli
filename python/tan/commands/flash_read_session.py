@@ -14,7 +14,7 @@ The program is complete then, so a reset does no harm, and without the read-back
 write again. After a write that is in doubt there is no exception (`flash_stopped.in_doubt`).
 
 When only the halt failed, the halt check and the halted read run again (`Again.NO_HALT`). All these
-numbers are in `jlink_session`."""
+numbers are in `jlink_session`, and the loop is `jlink_runner.tried`."""
 from __future__ import annotations
 
 import signal
@@ -33,7 +33,7 @@ from tan.core import jlink_stop_messages as stops
 from tan.core.core_proof import only_this_failed
 from tan.core.flash_plan import FlashPlan
 from tan.core.jlink_ending import session_end, without_starts
-from tan.core.jlink_read_script import refuse_others
+from tan.core.jlink_read_script import NotAllowed, Only, refuse_others
 
 CHIP_ID, HALT, READ_BACK, BOOT = "chip ID check", "halt check", "read-back", "boot check"
 BOOT_LIST = "boot list read"
@@ -67,6 +67,8 @@ def tail(outcome: Any) -> str | None:
 
 def quoted_tail(outcome: Any) -> str | None:
     """`tail` for a message: the line of a wrapper is marked as one that tan has not checked."""
+    if why := refused(outcome):
+        return why
     line = jlink_output.read(f"{outcome.stdout}\n{outcome.stderr}").foreign_line
     said = tail(outcome)
     return stops.quoted(said) if said and line else said
@@ -96,13 +98,33 @@ def repeated(
     (`_repeats`). Each one waits until the probe is stable when the J-Link before it was stopped or
     crashed. `ctx.sessions` has all of them, and `block["sessionRetries"]` those before the last.
     `None` from `run()`: no J-Link was started. `expected`: the chip ID, when `block` does not have the
-    result of the chip ID check yet. Raises `ValueError` before the first one when `script` has a command
-    that a read session does not need."""
+    result of the chip ID check yet. Raises `NotAllowed` before the first one when `script` has a command
+    that a read session does not need (`or_not_started`)."""
     refuse_others(script, session)
     # `block` can be the empty one of a read after a failed write.
     checked = next((b for b in (block, getattr(guard, "block", None) or {}) if "idCheck" in b), {})
     if guard is not None:
         guard.before = session
+
+    def once(tries: int) -> tuple[Any, Judged | None, int]:
+        outcome = rested()
+        if outcome is None or (guard is not None and guard.tripped):  # no J-Link was started
+            return outcome, None, tries
+        # The list of the probes in `run` knows the probe, and so the chip ID of this run.
+        found = judge(outcome, expected or ctx.sessions.chip(checked))
+        ctx.sessions.add(
+            session, js.Kind.IDENTIFY if session == CHIP_ID else js.Kind.READ, outcome, found,
+            getattr(outcome, "script", None) or script, ctx.build_root)
+        return outcome, found, tries
+
+    def crashed_or_hung(last: tuple[Any, Judged | None, int]) -> js.Again | None:
+        outcome, found, tries = last
+        return js.Again.CRASHED_OR_HUNG if found is not None and _repeats(
+            session, outcome, found, tries) else None
+
+    def more(last: tuple[Any, Judged | None, int]) -> None:
+        outcome, found, _tries = last
+        _runs_again(session, script, outcome, found.outcome in js._HANGS, ctx, entry_id, block)
 
     def rested() -> Any:
         jlink_notes.rest(guard)  # when the probe does not come back, the session says so itself
@@ -115,21 +137,26 @@ def repeated(
             block["probeBusy"] = session  # the user gets a warning (`flash_sector_guard.notes`)
         return outcome
 
-    tries = 0
-    while True:
-        tries += 1
-        outcome = rested()
-        if outcome is None or (guard is not None and guard.tripped):  # no J-Link was started
-            return outcome
-        # The list of the probes in `run` knows the probe, and so the chip ID of this run.
-        found = judge(outcome, expected or ctx.sessions.chip(checked))
-        ctx.sessions.add(
-            session, js.Kind.IDENTIFY if session == CHIP_ID else js.Kind.READ, outcome, found,
-            getattr(outcome, "script", None) or script, ctx.build_root)
-        if not _repeats(session, outcome, found, tries):
-            return outcome
-        _runs_again(session, script, outcome, found.outcome in js._HANGS, ctx, entry_id, block)
-        jr._sleep(js.RETRY_DELAY_S)
+    return jr.tried(Only.READS, once, crashed_or_hung, more)[0]
+
+
+def or_not_started(run: Callable[[], Any], session: str, script: str, ctx: Any) -> Any:
+    """`run()`, a call of `repeated`. When tan itself refuses `script`, this is a J-Link that did not start,
+    with the reason: it says nothing about the board, and after a write it proves nothing. An exception
+    would end tan here without the state of the board."""
+    try:
+        return run()
+    except NotAllowed as err:
+        outcome = fc._Outcome(
+            success=False, stderr=f"{stops.TAN_ERROR}: {err}", captured=True, started=False)
+        ctx.sessions.add(session, js.Kind.READ, outcome, judge(outcome), script, ctx.build_root)
+        return outcome
+
+
+def refused(outcome: Any) -> str | None:
+    """Why tan itself did not start this session (`or_not_started`, `jlink_process.only`)."""
+    said = "" if outcome.started else outcome.stderr
+    return stops.TAN_ERROR + said.partition(stops.TAN_ERROR)[2] if stops.TAN_ERROR in said else None
 
 
 def _runs_again(
@@ -180,4 +207,5 @@ def execute(
             jlink_exe=jlink_exe, timeout_s=None if session == READ_BACK else timeout_s)
         return replace(out, success=True) if session == HALT and only_this_failed(out) else out
 
-    return repeated(run, session, script, ctx, entry_id, block, guard)
+    return or_not_started(
+        lambda: repeated(run, session, script, ctx, entry_id, block, guard), session, script, ctx)

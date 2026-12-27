@@ -1,0 +1,21 @@
+SPDX-License-Identifier: Apache-2.0
+
+PROVENANCE — python/tests/fixtures/jlink_dump_halt_failed_m55_he_v1016.txt
+==========================================================================
+
+Captured on : 2026-12-27
+Target      : E1M-AEN803 (Alif Ensemble E8), M55-HE with a program that restarts all the time
+Tool        : SEGGER J-Link Commander V10.16
+Command     : `tan probe dump --halt`, which sends no `-ExitOnError`
+Exit status : 0
+Issue       : tan-cli#1755
+
+What the file is
+----------------
+JLinkExe's stdout from the `J-Link>si SWD` echo to `Script processing completed.`. Changed: the
+folder of the file, and the address and the size of the region. Left out: everything before that
+echo (probe serial number, USB path, uptime, licences, VTref).
+
+The halt failed, and J-Link went on: DHCSR 0x02190001 behind `h`, the whole `savebin`, 0x02110001,
+then `go`. With `-ExitOnError 1` the same version stops at the failed `h`
+(`jlink_halt_failed_m55_v1016.txt`).

@@ -2,31 +2,33 @@
 """No new code repeats a J-Link session or writes a J-Link transcript outside of its place (tan-cli#1693).
 
 A repeat of the wrong session can reset a board with an incomplete program, or write twice. The place for
-repeats is `JlinkRunner` with the rules of `core/jlink_session.py`. **It does not have all of them:** the
-loops in `REPEATS` are still in the commands. This gate names each one, so that no other one comes in
-without a look. The start of J-Link has its own gate, `test_only_one_jlink_start.py`.
+repeats is `jlink_runner.py`, with `JlinkRunner` and `tried`, and the rules of `core/jlink_session.py`. **It
+does not have all of them:** the loops in `REPEATS` are still in the commands. This gate names each one, so
+that no other one comes in without a look. The start of J-Link has its own gate,
+`test_only_one_jlink_start.py`.
 
-A finding here: use `JlinkRunner.run`, or one of the functions below that repeat already. When a new repeat
-is really needed, name that one call with the reason. A write, a RAM load and a reset are never repeated,
-apart from the one call in `CHANGES`."""
+A finding here: use `JlinkRunner.run` or `jlink_runner.tried`, or one of the functions below that repeat
+already. When a new repeat is really needed, name that one call with the reason. A write, a RAM load and a
+reset are never repeated, apart from the one call in `CHANGES`. `tried` refuses them when they run, and here
+nothing may hand it one."""
 from __future__ import annotations
 
 import ast
 import textwrap
 from collections import Counter
-from pathlib import Path
 
 import pytest
 
 from tests.gates._jlink_owner_core import SESSIONS, Finding, Owner
+from tests.gates._jlink_starts_core import real_sources
 
-PYTHON = Path(__file__).resolve().parents[2]
 RUNNER, RULES = "tan/commands/jlink_runner.py", "tan/core/jlink_session.py"
 WRITER = "tan/commands/jlink_transcript.py"
 OWNERS = (RUNNER, RULES, WRITER)
 FLASH, GUARD = "tan/commands/flash_cmd.py", "tan/commands/flash_write_guard.py"
 LISTING, READS = "tan/commands/flash_listing.py", "tan/commands/flash_read_session.py"
 RESET, SECTORS = "tan/commands/reset_cmd.py", "tan/commands/flash_sector_guard.py"
+RAM_HALT = "tan/commands/flash_ram_halt.py"
 
 _ENTRIES = "no repeat: the loop goes to the next core of the flash plan"
 _HALT = "only the halt failed, up to 3 tries; the session writes nothing"
@@ -37,15 +39,13 @@ REPEATS = {
     (FLASH, "_run", "_flash_entry(target, ctx, earlier_sections=dict(written_by))"): _ENTRIES,
     (LISTING, "check", "_once(guard, name, argv0, exe, workspace)"):
         "the list of the probes, by the rule for a session that does not connect to the board",
-    (READS, "repeated", "rested()"):
-        "a session that only reads: J-Link crashed or hung before it reached the board",
-    (GUARD, "check_halt", "read_session.execute(plan, script, read_session.HALT, ctx, guard, jlink_exe, "
-     "entry_id, block, files=[path for _a, path in (*sectors, *extra)])"): _HALT,
     (GUARD, "check_halt", "check_halt(plan, ctx, guard, jlink_exe, entry_id, report, words, sectors)"):
         "once more without the boot list, whose read failed; the session writes nothing",
     ("tan/commands/flash_halted_read.py", "_read_halted", "once(True, out)"): _HALT,
-    ("tan/commands/flash_ram_halt.py", "halt_core", "sessions.check_halt()"): _HALT,
 }
+#: The functions that repeat a session with `jlink_runner.tried`.
+TRIED = {(READS, "repeated"), (GUARD, "_try_to_halt"), (RAM_HALT, "halt_core"),
+         ("tan/commands/probe_dump.py", "_halt_and_read"), ("tan/commands/probe_dump.py", "_read_state")}
 #: The only second session that changes the board.
 CHANGES = {
     (SECTORS, "SectorGuard.write", "self._attempt(plan, writes, inline_for, attempt)"):
@@ -56,7 +56,7 @@ CHANGES = {
 #: The rules in use outside of `RULES`, for a crash or a hang. No loop has its own number of tries.
 USES = {
     (LISTING, "check", "next_step"): 1, (LISTING, "check", "RETRY_DELAY_S"): 2,
-    (READS, "_repeats", "next_step"): 1, (READS, "repeated", "RETRY_DELAY_S"): 1,
+    (READS, "_repeats", "next_step"): 1,
 }
 #: The folder `flash-logs`, or the text of a transcript. `WRITER` has them.
 TRANSCRIPTS = {
@@ -65,10 +65,8 @@ TRANSCRIPTS = {
 }
 
 
-def _read(folders: tuple[str, ...] = ("tan",)) -> dict[str, str]:
-    return {
-        path.relative_to(PYTHON).as_posix(): path.read_text(encoding="utf-8")
-        for folder in folders for path in sorted((PYTHON / folder).rglob("*.py"))}
+def _read() -> dict[str, str]:
+    return real_sources("tan")
 
 
 @pytest.fixture(scope="module")
@@ -96,6 +94,11 @@ def test_no_other_code_starts_a_second_session_that_changes_the_board(real):
     _is(real.changes_again(), CHANGES)
 
 
+def test_nothing_gives_tried_a_session_that_changes_the_board(real):
+    assert real.tried() == TRIED
+    assert real.changes_in_tried() == []
+
+
 def test_no_other_code_uses_the_rules_or_has_its_own_number_of_tries(real):
     _is(real.rules(), USES)
 
@@ -109,15 +112,16 @@ def test_each_exception_has_a_reason():
 
 
 def test_the_search_finds_the_loops_that_are_there():
-    """Else the tests above prove nothing. The session of the last two comes from an object and from a
-    function inside of the function."""
+    """Else the tests above prove nothing. The session of `tried` comes from its caller, and the one of
+    `_read_halted` too."""
     owner = Owner(_read())  # also those of the owner
     assert SESSIONS <= set(owner.by_name)
     assert {(f.path, f.what) for f in owner.transcripts()} >= {
         (WRITER, "flash-logs"), (WRITER, "## stdout")}
     assert {(f.path, f.function) for f in owner.repeats()} >= {
         (RUNNER, "JlinkRunner.run"), (RUNNER, "JlinkRunner._verify"),
-        ("tan/commands/flash_ram_halt.py", "halt_core"), (READS, "repeated")}
+        (RUNNER, "tried"), ("tan/commands/flash_halted_read.py", "_read_halted")}
+    assert {(f.file.path, f.name) for f in owner.runs if not isinstance(f, tuple)} >= TRIED
     changes = {(f.file.path, f.name) for f in owner.changes if not isinstance(f, tuple)}
     assert changes >= {
         ("tan/commands/flash_detached.py", "execute"), ("tan/commands/flash_west.py", "run"),
@@ -198,6 +202,31 @@ def test_a_new_repeat_in_the_real_code_is_found():
         _is(owner.changes_again(), CHANGES)
 
 
+#: The same handed to `tried`, which gets a function.
+GIVEN = {
+    "a_write": "return jr.tried(Only.READS, lambda n: flash_detached.execute(plan, sectors, None), str)\n",
+    "a_function_inside": "def once(n):\n        return flash_detached.execute(plan, sectors, None)\n"
+                         "    return jr.tried(Only.READS, once, str)\n",
+    "a_partial": "return jr.tried(Only.READS, partial(flash_detached.execute, plan), str)\n",
+    "by_name": "return jr.tried(Only.READS, again=str, once=lambda n: guard_write(plan))\n",
+    "between_two_tries": "return jr.tried(Only.READS, str, str, lambda last: guard_write(plan))\n",
+    "a_load": "return jr.tried(Only.HALTS, lambda n: plan.load('x', None, None), str)\n",
+    "a_reset": "runner = jr.JlinkRunner(None, '', '')\n    return jr.tried(\n"
+               "        Only.HALTS, lambda n: runner.run(jr.Job(js.Kind.RESET, 'reset', 'r')), str)\n",
+}
+
+
+def test_a_change_that_tried_gets_is_found():
+    planted = "tan/commands/planted_tries.py"
+    head = (_WRITES + _LOADS + "from functools import partial\nfrom tan.core.jlink_read_script import Only\n"
+            "def guard_write(plan):\n    with SectorGuard(plan) as guard:\n        guard.write(1, 2, 3)\n")
+    code = "".join(
+        f"def {name}(plan: RamSessions, sectors=None):\n    {body}\n" for name, body in GIVEN.items())
+    owner = Owner({**_read(), planted: head + code}, OWNERS)
+    found = owner.changes_in_tried()
+    assert {f.function for f in found} == set(GIVEN) and {f.path for f in found} == {planted}
+
+
 #: The four places of tan that start a write, a RAM load or a reset: (file, function, the call).
 PLACES = {
     (FLASH, "_flash_entry_body", "sector_guard.write"), (RESET, "_pulse", "runner.run"),
@@ -245,7 +274,7 @@ def test_a_second_reset_through_a_function_inside_is_found():
 @pytest.mark.parametrize("more", [1, 2])
 def test_one_more_write_in_the_guard_of_the_sectors_is_found(more):
     """Also with the same text as the call that is allowed."""
-    source = (PYTHON / SECTORS).read_text(encoding="utf-8")
+    source = _read()[SECTORS]
     allowed = "                attempt = self._attempt(plan, writes, inline_for, attempt)\n"
     assert source.count(allowed) == 1
     owner = Owner({**_read(), SECTORS: source.replace(allowed, allowed * (1 + more))}, OWNERS)

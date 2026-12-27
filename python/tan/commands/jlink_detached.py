@@ -122,6 +122,8 @@ class Ticket:
         self.cwd: str | None = None
         #: a session that only reads: how long tan waits for it. `None`: it writes.
         self.limit_s: float | None = None
+        #: what J-Link gets, for `jlink_process.refused_here`
+        self.script: str | None = None
         #: seconds, for `WriteResult.ended_at`
         self.clock: Callable[[], float] = time.monotonic
         #: the program is `west`, which starts J-Link by itself and waits for its end
@@ -166,6 +168,7 @@ def open_session(root: str | os.PathLike[str], script: str, options: Sequence[st
             raise PermissionError(owner) from err
         raise
     ticket = Ticket(folder, run_id, [*argv, str(folder / "session.jlink")], None)
+    ticket.script = script
     try:
         # newline="": a `\r` would end up inside a script argument on Windows.
         with open(folder / "session.jlink", "x", encoding="utf-8", newline="") as fh:

@@ -24,6 +24,7 @@ from tan.core.flow_d_report import (
     DHCSR_S_HALT, DHCSR_S_LOCKUP, PCSR_NO_SAMPLES, dhcsr_confirms_reset, pcsr_in_ranges,
 )
 from tan.core.flow_d_uptime import UptimeProbe, load_uptime_probe, uptime_evidence
+from tan.core.jlink_stop_messages import TAN_ERROR
 from tan.core.ram_run import MRAM_BASE, ElfImage
 
 NEW, OTHER, UNKNOWN = "new", "other", "unknown"
@@ -111,6 +112,27 @@ def evidence(program: NewProgram | None, vtor: int | None) -> dict[str, Any]:
     return {
         "vtor": None if vtor is None else f"0x{vtor:08X}",
         "vectorTable": None if table is None else f"0x{table:08X}"}
+
+
+#: In the message of a good write, when tan refused its own script of the boot check.
+NOT_ASKED = "tan did not check whether the new program started"
+
+
+def check_not_run(why: str, ended: bool) -> dict[str, Any]:
+    """The update of the `jlink` block when the boot check was not started. `ended`: false when the listing
+    ran into the time limit. When tan refused its own script, nothing proves a start, and `message` is the
+    whole text for the user."""
+    check = {"performed": False, "dhcsr": None, "ended": ended, "trouble": [], "reason": why}
+    if TAN_ERROR not in why:
+        return {"bootProbe": check}
+    return {"reset": "unconfirmed", "bootProbe": {**check, "message": (
+        f"{NOT_ASKED}. The boot check did not run: {why}. "
+        "J-Link reported a good write. If the console shows the new app it booted.")}}
+
+
+def veto(block: dict[str, Any]) -> bool:
+    """tan refused its own script of the boot check."""
+    return TAN_ERROR in block.get("bootProbe", {}).get("reason", "")
 
 
 def other_runs(vtor: int | None, samples: Sequence[int]) -> dict[str, Any]:
