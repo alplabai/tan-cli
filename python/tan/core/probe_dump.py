@@ -8,6 +8,7 @@ of `mem32`. It sends nothing that writes, halts, resets or runs the target. With
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -139,6 +140,18 @@ def halted_script(pre: Sequence[str], dest: str, address: int, length: int, resu
     [save] = [s for s in dump_script((), dest, address, length).splitlines() if s != "exit"]
     end = ["go", read] if resume else []
     return "\n".join([*pre, *dhcsr.HALT_LINES, save, read, *end, "exit"]) + "\n"
+
+
+def before_release(transcript: str) -> str:
+    """The part of the session of `halted_script` before its `go`. The core runs after that line."""
+    return re.split(r"J-Link>[ \t]*go\b", transcript, maxsplit=1)[0]
+
+
+def no_halt(failed: int, tries: int) -> str:
+    """At how many of the `tries` the core did not halt."""
+    if failed == tries:
+        return f"the core did not halt in {tries} tries"
+    return f"the core did not halt at {'the first try' if failed == 1 else f'the first {failed} tries'}"
 
 
 def dump_options(options: Sequence[str]) -> tuple[str, ...]:

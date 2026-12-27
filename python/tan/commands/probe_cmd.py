@@ -274,6 +274,8 @@ def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attac
     options = job.pop("options", run.options if attach else ())
     res = run.jlink.run(Job(kind, label, script, options, check=session_problem,
                             expected_dpidr=_gate_dpidr(run), **job))
+    if res is job.get("before"):  # no time was left for this try, and that one is reported already
+        return res
     if res.script is not None:  # the runner may have put the probe's serial in front
         run.report["scripts"][label] = res.script.splitlines()
     run.jlink.report_serial(run.report)

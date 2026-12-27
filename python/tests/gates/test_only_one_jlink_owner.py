@@ -45,7 +45,8 @@ REPEATS = {
     ("tan/commands/flash_halted_read.py", "_read_halted", "once(True, out)"): _HALT,
 }
 #: The functions that repeat a session with `jlink_runner.tried`.
-TRIED = {(READS, "repeated"), (GUARD, "_try_to_halt"), (RAM_HALT, "halt_core")}
+TRIED = {(READS, "repeated"), (GUARD, "_try_to_halt"), (RAM_HALT, "halt_core"),
+         ("tan/commands/probe_dump.py", "_halt_and_read")}
 #: The only second session that changes the board.
 CHANGES = {
     (SECTORS, "SectorGuard.write", "self._attempt(plan, writes, inline_for, attempt)"):

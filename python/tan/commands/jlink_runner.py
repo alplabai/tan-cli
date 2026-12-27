@@ -133,6 +133,9 @@ class Job:
     repeat: bool = True
     #: the number of the first try in `data.connection`, when the caller repeats the session
     first_try: int = 1
+    #: the result of the try before, when the caller repeats the session: the answer when too little time
+    #: is left for another one
+    before: js.SessionResult | None = None
 
     @property
     def limit_s(self) -> float:
@@ -244,7 +247,9 @@ class JlinkRunner:
             return self._result(job, Outcome.NOT_IDENTIFIED, Cause.NOT_IDENTIFIED, tally,
                                 refused=True)
         self.need_s, tries = js.needed_s(job.kind, job.limit_s, job.work_s), 0
-        result: js.SessionResult | None = None
+        result = job.before
+        if result is not None and self._too_late():
+            return result
         while True:
             tries += 1
             if job.prepare is not None:
