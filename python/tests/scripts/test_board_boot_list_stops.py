@@ -364,13 +364,11 @@ def test_an_unconfirmed_reset_does_not_excuse_another_fault(bench, capsys, more)
     assert NOT_BACK in capsys.readouterr().out
 
 
-def test_a_read_that_differs_after_an_unconfirmed_reset_does_not_stop_the_way_back(bench, capsys):
+def test_a_read_that_differs_after_an_unconfirmed_reset_stops(bench, capsys):
     _at_flash(bench, 2, _unconfirmed)
     bench.memory = lambda _n, data: b"wrong" + data[5:] if bench.flashes == 2 else None
-    code, record, _text = bench.run(*_real(bench, "B2"))
-    assert code == 1 and [r["stage"] for r in record["runs"] if r["kind"] == "flash"][2:] == [
-        "way back, m55_hp off", "way back", "way back"]
-    assert bench.holds() == bench.content and NOT_BACK not in capsys.readouterr().out
+    assert bench.run(*_real(bench, "B2"))[0] == 1 and bench.flashes == 2
+    assert NOT_BACK in capsys.readouterr().out
 
 
 def test_no_write_when_the_reset_after_m55_hp_off_is_not_confirmed_either(bench, capsys):

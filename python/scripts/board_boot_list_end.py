@@ -3,8 +3,10 @@
 still open, and `--compare`, which closes it. `board_boot_list_test.py` is the program.
 
 What the way back writes is fixed before the first write. Nothing that is read from the board
-changes it, because a read can have wrong words. It runs only when every write before was good. A
-comparison only reads, so its result does not stop the way back (`ReadProblem`)."""
+changes it, because a read can have wrong words. It runs only when every write before was good. Other
+data in two reads stops the test without another write: it can be another board of the same type, and a
+person has to look first. A read that only failed shows no other data. After it the way back still runs
+in B1 to B3 (`ReadProblem`), but not in B4 and B5."""
 from __future__ import annotations
 
 import hashlib
@@ -69,8 +71,8 @@ class NotStarted(CannotRun):
 
 
 class ReadProblem(NotStarted):
-    """A comparison found other data or could not be done. It only reads, and every write before it was
-    good, so the way back runs: it was fixed before the first write and tan reads it back."""
+    """With the real list, a read only failed (`board_boot_list_judge.only_unread`), so it showed no
+    other data. Every write before it was good, so the way back can still run."""
 
 
 class OneStop:

@@ -40,7 +40,7 @@ import board_repeat_test as brt
 from board_boot_list_end import EXIT_OPEN, HE, HP, LEAVE, End, NotStarted, ReadProblem, manifest_hash
 from board_boot_list_judge import (
     CORE_STATES, MEASURED, METHOD, SECTOR, Expect, Memory, area_problem, flash_retries, judge,
-    judge_core, judge_dump, judge_reset, linux_in, list_problem, may_have_written, names_in,
+    judge_core, judge_dump, judge_reset, linux_in, list_problem, may_have_written, names_in, only_unread,
     raw_names, reset_problem, shape_problem, table_of, with_state)
 from board_repeat_judge import (
     FAILED, OK, Image, _dict, _rows, hidden_retries, issue_codes, parse_envelope, read_image,
@@ -124,6 +124,7 @@ class Test(End):
         self.manifests: dict[str, str | None] = {}  # project -> SHA-256 when it had its preview
         self.note: Path | None = None  # set before the first write
         self.is_back = False  # the way back is complete, and nothing was written after it
+        self.on_real = False  # the running groups write to the real places
         self.closed: tuple[int, list[str], bool, str] | None = None  # the run --compare has closed
         self.real: dict[tuple[int, str | None], Image] = {}
         self.area: AtocRegion | None = None
@@ -482,8 +483,7 @@ class Test(End):
         return run
 
     def read(self, address: int, size: int) -> bytes:
-        """With a halt: after a flash the old program can have crashed. A plain failed read lets the way
-        back run, but not when a J-Link may still be at work or another board answered."""
+        """With a halt, as the old program can have crashed. For `ReadProblem` see `check_core`."""
         self.count += 1
         path = self.output / "runs" / f"memory-{self.count:03d}-{address:08X}.bin"
         self.next = ["probe", "dump", f"0x{address:08X}", f"0x{size:X}", "--out", str(path),
@@ -491,10 +491,8 @@ class Test(End):
         self.dumped = (address, size, path)
         run = self.tan_run("read-back", self.count, self.args.project[0], kind="dump")
         if run["result"] != OK:
-            stops = run["result"] != FAILED or self.hands_off
-            raise (CannotRun if stops else ReadProblem)(
-                "the flash memory could not be read back" + (f": {run['reason']}" if run["reason"] else ""),
-                f"see {run['output']}")
+            kind = ReadProblem if self.on_real and not self.hands_off and only_unread(run) else CannotRun
+            raise kind(run["reason"] or "the flash memory could not be read back", f"see {run['output']}")
         return path.read_bytes()
 
     def _read_into(self, whole: bytes, sectors: list[int]) -> bytes:
@@ -512,12 +510,14 @@ class Test(End):
         return self._read_into(bytes(size), sectors_in([(self.region.mram_start, self.region.end)]))
 
     def differing(self, whole: bytes) -> tuple[bytes, list[int]]:
-        """`whole` and the sectors in which the board is not as expected. tan halts the core
-        for it, but to be sure such a sector is read once more, and that read decides."""
+        """`whole` and the sectors that are not as expected. To be sure, they are read once more."""
         first = self.memory.differing(whole)
         if not first:
             return whole, []
-        whole = self._read_into(whole, first)
+        try:
+            whole = self._read_into(whole, first)
+        except ReadProblem as err:  # the first read did show other data
+            raise CannotRun(f"a read showed other data, and in the second one {err}", err.detail) from None
         wrong = self.memory.differing(whole)
         if good := len(set(first) - set(wrong)):
             self.reread += good
@@ -530,16 +530,16 @@ class Test(End):
             whole = self.read_all()
         else:
             places = [*image.sizes.items(), *((at, size) for at, size, _d in self.memory.signed)]
-            whole = self._read_into(
-                bytes(self.memory.data), sectors_in([(at, at + size) for at, size in places]))
+            ends = [(at, at + size) for at, size in places]
+            whole = self._read_into(bytes(self.memory.data), sectors_in(ends))
         whole, wrong = self.differing(whole)
         if wrong:
             found = ("the flash memory is not what this test wrote: "
                      f"{len(wrong)} sectors differ in two reads, the first at 0x{wrong[0]:08X}")
-            raise ReadProblem(f"{name}: {found}")
+            self.failures.append(f"{name}: {found}")
+            raise CannotRun(f"{found}. {LEAVE}")
         if not self.memory.accept(whole):
-            self.report.problems.append(
-                f"{name}: a part of an earlier boot list was not compared")
+            self.report.problems.append(f"{name}: a part of an earlier boot list was not compared")
 
     # -- the groups --
 
@@ -653,6 +653,7 @@ class Test(End):
             r["result"] != OK for r in self.report.counted())
 
     def _groups(self, names: list[str], sdk: Path) -> None:
+        self.on_real = sdk == self.sdk
         try:
             if sdk != self.sdk:
                 self.control()

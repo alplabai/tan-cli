@@ -68,7 +68,7 @@ def judge(samples: Sequence[int]) -> Doubt | None:
 
 #: The next step when the attached core is another one.
 NO_HALT = ("tan can halt only the M55 cores of an E1M-AEN module, so it cannot make a safe dump of this "
-           "memory now. Load a working program first.")
+           "memory now.")
 
 
 def dump_command(address: int, length: int, option: str | None) -> str | None:

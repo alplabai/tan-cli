@@ -122,6 +122,7 @@ class Bench:
     replaced, the core crashes, and every read without a halt has wrong words until a reset that
     starts a program from that place, or the power cycle, as measured. `stays_halted()`: the core does
     not run on after a dump with a halt. `after_crash`: how many flashes came then.
+    `said(text)` changes what J-Link prints in a `tan probe`, which starts it one or more times.
     `hp_crashes`: how many came after the program of m55_hp was replaced while it ran."""
 
     def __init__(self, tmp_path, monkeypatch):
@@ -135,7 +136,7 @@ class Bench:
             self.board.sectors[START + at] = bytearray(self.content[at : at + SECTOR])
         self.fault = self.after = self.memory = lambda *_a: None
         self.dhcsr, self.core_reads = lambda _n: RUNNING, 0
-        self.stays_halted = lambda: False
+        self.stays_halted, self.said = lambda: False, lambda text: text
         self.commands, self.flashes, self.reads = [], 0, 0
         self.stopping, self.obeys, self.needless = False, True, 0
         save = flash_sector_guard.SectorGuard._save
@@ -278,7 +279,7 @@ class Bench:
                     data = bytes(4) + data[4:]
                 Path(found[1]).write_bytes(self.memory(self.reads, data) or data)
                 out += f"Reading {size} bytes from addr 0x{at:08X} into file...O.K.\n"
-        return Spawned(f"{out}Script processing completed.\n", returncode=0)
+        return Spawned(self.said(f"{out}Script processing completed.\n"), returncode=0)
 
     def _tan(self, argv, out, err, _limit, stop, *, writes=False, on_start=lambda _pid: None):
         on_start(1)

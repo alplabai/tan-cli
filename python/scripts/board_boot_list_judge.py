@@ -15,7 +15,7 @@ from typing import Any
 from board_repeat_judge import (
     FAIL_CODES, FAILED, OK, Image, _address, _count, _dict, _rows, _sha256, board_ids, chip_id,
     entries_of, file_sha256, hidden_retries, issue_codes, issue_problem, jlink_left_running,
-    second_reads)
+    parse_envelope, second_reads)
 from board_repeat_judge import judge as judge_flash
 from tan.core import dhcsr
 from tan.core import flash_boot_list as core
@@ -35,6 +35,10 @@ STOP_CODE = "flash.atoc-replacement-unacknowledged"
 RESET_UNCONFIRMED = "flash.jlink-reset-unconfirmed"
 #: A reason for a repeat that is right when the list is not good: tan must read such a list twice.
 SECOND_READ = core.NO_GOOD_LIST
+#: `only_unread`: the errors and the causes (`data.connection.cause`) of a read that only failed.
+READ_ERRORS = {"probe.read-failed", "probe.halt-failed", "probe.dump-unreliable"}
+READ_CAUSES = (None, "core-unreachable")
+MAY_BE_HALTED = "probe.resume-unconfirmed"
 #: M55-HE after tan has stopped. No recording shows that J-Link's `exit` lets it run again.
 CORE_STATES = CORE_RUNS, HALTED, NOT_JUDGED = "runs", "halted", "not judged"
 
@@ -202,10 +206,9 @@ def judge_dump(
     data = _dict(_dict(envelope).get("data"))
     dump = _dict(data.get("dump"))
     if (code != 0 or _dict(envelope).get("ok") is not True or envelope.get("command") != "probe"
-            or data.get("verb") != "dump" or issue_problem(envelope)
+            or data.get("verb") != "dump" or issue_problem(_without_halted(envelope))
             or jlink_left_running(envelope)):
-        why = "probe.resume-unconfirmed" in issue_codes(envelope) and issue_problem(envelope)
-        return FAILED, why or "the flash memory could not be read back", {}
+        return FAILED, "the flash memory could not be read back", {}
     if _dict(data.get("halt")).get("halted") is not True:
         return FAILED, "the core was not halted for the read-back", {}
     if (_address(dump.get("address")) != address or _count(dump.get("length")) != size
@@ -214,7 +217,28 @@ def judge_dump(
         return FAILED, "the read-back is incomplete", {}
     if board_ids("dump", envelope)["chip"] is None:
         return FAILED, "tan reported success but no chip ID", {}
+    if MAY_BE_HALTED in issue_codes(envelope):  # the last check, so here it is the only problem
+        return FAILED, FAIL_CODES[MAY_BE_HALTED], {}
     return OK, "", {}
+
+
+def _without_halted(envelope: dict[str, Any]) -> dict[str, Any]:
+    issues = envelope.get("issues")
+    return {**envelope, "issues": [i for i in issues if _dict(i).get("code") != MAY_BE_HALTED or
+                                   _dict(i).get("severity") == "error"]
+            } if isinstance(issues, list) else envelope
+
+
+def only_unread(run: dict[str, Any]) -> bool:
+    """Whether a `tan probe dump` that is not good (its row in the results) only failed to read. A list
+    of the allowed cases: everything else, also what tan adds later, can be another board, another
+    core, a refused probe, or a J-Link that hung, and then nothing more is written."""
+    envelope = _dict(parse_envelope(Path(run["output"]).read_text(encoding="utf-8", errors="replace")))
+    connection = _dict(_dict(envelope.get("data")).get("connection"))
+    errors = set(run["errorCodes"])
+    return (run["result"] == FAILED and envelope.get("exitCode") == run["exitCode"]
+            and connection.get("cause", "not given") in READ_CAUSES
+            and (errors <= READ_ERRORS if errors else run["reason"] == FAIL_CODES[MAY_BE_HALTED]))
 
 
 def judge_core(code: int, envelope: Any) -> tuple[str, str, dict[int, str]]:
