@@ -49,7 +49,8 @@ def _spawn(script):
 
 
 @pytest.mark.parametrize("case, tries, waited", [
-    (js.Again.CRASHED_OR_HUNG, 3, 2), (js.Again.NO_HALT, 3, 0), (js.Again.READ_BACK_CRASHED, 2, 0)])
+    (js.Again.CRASHED_OR_HUNG, 3, 2), (js.Again.NO_HALT, 3, 0), (js.Again.READ_BACK_CRASHED, 2, 0),
+    (js.Again.NO_STATE, 3, 0)])
 def test_the_number_of_tries_and_the_waits(waits, case, tries, waited):
     seen, more = [], []
     assert jr.tried(Only.READS, lambda n: seen.append(n) or n, lambda _r: case, more.append) == tries

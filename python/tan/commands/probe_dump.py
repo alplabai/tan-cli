@@ -12,14 +12,16 @@ or restarts, so tan reads DHCSR before and after and then refuses the file (`tan
 With `--halt`, the core stands still: the checks in front of the halt and the release are those of
 `tan probe regs`, and the proof of the halt is the one of `tan flash` (`flow_d_halt.halt_proof`). A program
 that restarts all the time makes single halts fail, so when only the halt failed, the session runs again
-(`jlink_session.Again.NO_HALT`), as in `tan flash`."""
+(`jlink_session.Again.NO_HALT`), as in `tan flash`. The same for the state of the core in front of the halt,
+when only a value of it was no real one (`Again.NO_STATE`)."""
 from __future__ import annotations
 
 import hashlib
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
@@ -125,21 +127,59 @@ def _dump_live(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
     return _save(run, req, staged)
 
 
+@dataclass(frozen=True)
+class _StateTry:
+    """One try of `_runs_before`."""
+
+    res: js.SessionResult
+    tries: int
+    #: the wrong board or core
+    bad: Issue | None = None
+    dhcsr: Sequence[int] = ()
+    #: nothing else is wrong than a value that is no real one
+    again: bool = False
+
+
+def _read_state(run: pc._Run) -> _StateTry:
+    """The session in front of the halt, again when only a value of DHCSR was no real one."""
+    done: list[_StateTry] = []
+
+    def once(tries: int) -> _StateTry:
+        res = pc.session(
+            run, "state", pr.state_script(run.pre), before=done[-1].res if done else None,
+            first_try=1 + sum(a.session == "state" for a in run.jlink.attempts))
+        if done and res is done[-1].res:  # no time was left for this try
+            return replace(done[-1], again=False)
+        if not res.ok:
+            return _StateTry(res, tries)
+        bad = halts.halt_gate(run, res, "state")
+        read = dhcsr.samples(probe_live.transcript(res))
+        clean = bad is None and res.stopped and not any(f.reset_fallback for f in res.seen)
+        done.append(_StateTry(res, tries, bad, read, again=(
+            clean and len(read) >= pr.STATE_SAMPLES and not all(map(live.plausible, read)))))
+        return done[-1]
+
+    return jr.tried(Only.READS, once, lambda last: js.Again.NO_STATE if last.again else None)
+
+
 def _runs_before(run: pc._Run, req: pd.DumpRequest) -> bool | pc._Result:
-    """The session in front of the halt: the right core, and whether it runs, so that tan starts it
-    again. A lockup or a reset is no reason to stop here: they are why the user halts the core."""
-    res = pc.session(run, "state", pr.state_script(run.pre))
-    if not res.ok:
-        return pc.session_failed(run, res, "the state read failed", read=True)
-    bad = halts.halt_gate(run, res, "state")
-    if bad:
-        return pc._stop(run, bad)
-    before = dhcsr.samples(probe_live.transcript(res))
+    """Is it the right core, and does it run, so that tan starts it again? A lockup or a reset is no reason
+    to stop here: they are why the user halts the core."""
+    last = _read_state(run)
+    if not last.res.ok:
+        return pc.session_failed(run, last.res, "the state read failed", read=True)
+    if last.bad:
+        return pc._stop(run, last.bad)
+    before, tries = last.dhcsr, last.tries
     resume = pr.resume_after(before) if all(map(live.plausible, before)) else None
-    run.report["state"] = {"dhcsr": [pr.decode_dhcsr(v) for v in before], "resume": resume}
+    run.report["state"] = {"dhcsr": [pr.decode_dhcsr(v) for v in before], "resume": resume,
+                           **({"tries": tries} if tries > 1 else {})}
     if resume is None:
-        return pc.fail(run, "DHCSR (0xE000EDF0) could not be read twice, so tan does not know whether "
+        return pc.fail(run, f"{pd.no_state(tries, tries)}, so tan does not know whether "
                             f"the core runs. tan did not halt it, and {req.out} was not written")
+    if tries > 1:
+        run.issues.append(Issue("probe.jlink-retried", "info", (
+            f"{pd.no_state(tries - 1, tries)}, so tan ran the state session again ({tries} tries in all)")))
     return resume
 
 

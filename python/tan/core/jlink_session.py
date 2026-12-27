@@ -158,9 +158,14 @@ class Again(StrEnum):
     #: every reset cannot always be halted (DHCSR changes between 0x03190001 and 0x03110001), but often
     #: enough.
     NO_HALT = "no-halt"
+    #: a session that reads the state of the core, when only a value of DHCSR was no real one. While a program
+    #: restarts all the time, single reads gave 0 (seen with V10.16). That fits a read that falls into a
+    #: restart, but it is not proven.
+    NO_STATE = "no-state"
 
 
-_MOST = {Again.CRASHED_OR_HUNG: 3, Again.CHIP_ID_CRASHED: 3, Again.READ_BACK_CRASHED: 2, Again.NO_HALT: 3}
+_MOST = {Again.CRASHED_OR_HUNG: 3, Again.CHIP_ID_CRASHED: 3, Again.READ_BACK_CRASHED: 2, Again.NO_HALT: 3,
+         Again.NO_STATE: 3}
 
 
 def most(case: Again) -> int:

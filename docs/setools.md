@@ -2164,6 +2164,14 @@ tan probe dump <addr> <length> --out FILE [--force] [--halt] [--core m55_he|m55_
     the error says it. `data.halt.tries` is there when tan ran the session more than once. tan does not
     try again after a reset of the halted core, on another board or core, when J-Link connected under
     reset, or when too little time is left.
+  * In front of the halt tan reads the state of the core (DHCSR) twice, in a session without a halt. While a
+    program restarted all the time, one of the two values was sometimes `0x00000000` (2 of 16 dumps on an
+    E1M-AEN803 with J-Link V10.16), which is no real value. That fits a read that falls into a restart, but
+    it is not proven. When only such a value is wrong, tan runs this session again, up to 3 times in all.
+    `data.state.tries` is there when it ran more than once, and `probe.jlink-retried` (info) says at how
+    many tries it did not work. After 3 tries the error is `probe.read-failed`: tan halts nothing, and an
+    old file stays as it is. On another board or core, when J-Link failed or connected under reset, or
+    when too little time is left, tan does not try again.
   * `--halt` was tested on an E1M-AEN803 with J-Link V10.16, on the M55-HE, with a running and with a
     crashed program. Not tested: a program that restarts all the time, other J-Link versions and the M55-HP.
 * **A core that crashed can make a read wrong (tan-cli#1755).** While the core is in lockup, or while the
@@ -2458,7 +2466,7 @@ the result. An ordinary `tan flash` and `--raw` differ, see
 | | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
 | `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
 | | | a hang proven to be before the target | 2 | |
-| `read` | `read`, `dump`, both reads of `boot-list` (also before a RAM load outside the TCM), the core check, both sessions of `regs` that attach, the halt check (a failed halt has its own 3 tries, tan-cli#1743, and so has the one of `dump --halt`), the release and the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
+| `read` | `read`, `dump`, both reads of `boot-list` (also before a RAM load outside the TCM), the core check, both sessions of `regs` that attach, the halt check (a failed halt has its own 3 tries, tan-cli#1743, and so has the one of `dump --halt`, and the look at the core in front of it when a value of DHCSR is no real one), the release and the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
 | `ram-load` | the load of `flash --ram` | the same as `attach` | 3 or 2 | 900 s, or more for a longer `--wait` with `--watch` or a hold |
 | `reset` | the pulse of `tan reset` | never | 1 | 180 s and the length of the pulse |
 
@@ -2524,7 +2532,7 @@ the result. An ordinary `tan flash` and `--raw` differ, see
   does not stop what a wrapper left behind when it ended, only reports it.
 * On Windows J-Link also ends when tan itself is killed. On Linux and macOS it does not (SIGKILL).
 * Every repeat, apart from the repeats of a `dump --halt` that fails in the end, which the error itself
-  names, is reported as `probe.jlink-retried` (info), also when the command succeeds: those of
+  names (the state of the core and the halt each count on their own), is reported as `probe.jlink-retried` (info), also when the command succeeds: those of
   a session, of the probe check before it (also in `tan reset`), and those a wrapper made by itself
   (it exits with 7 when all of them crashed, or its output shows several J-Link starts). When only the
   look at the USB list was repeated, the message says "tan checked USB again".

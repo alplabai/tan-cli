@@ -154,6 +154,16 @@ def no_halt(failed: int, tries: int) -> str:
     return f"the core did not halt at {'the first try' if failed == 1 else f'the first {failed} tries'}"
 
 
+def no_state(failed: int, tries: int) -> str:
+    """The same for the state of the core in front of the halt."""
+    what = "DHCSR (0xE000EDF0) could not be read twice"
+    if tries == 1:
+        return what
+    if failed == tries:
+        return f"{what} in one session, in {tries} tries"
+    return f"{what} in one session at {'the first try' if failed == 1 else f'the first {failed} tries'}"
+
+
 def dump_options(options: Sequence[str]) -> tuple[str, ...]:
     """`options` plus `-ExitOnError 1`, so that a failed `savebin` fails the session."""
     return (*options, "-ExitOnError", "1")

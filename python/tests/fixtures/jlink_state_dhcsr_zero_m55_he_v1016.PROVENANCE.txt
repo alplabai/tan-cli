@@ -1,0 +1,24 @@
+SPDX-License-Identifier: Apache-2.0
+
+PROVENANCE — python/tests/fixtures/jlink_state_dhcsr_zero_m55_he_v1016_lockup.txt
+             python/tests/fixtures/jlink_state_dhcsr_zero_m55_he_v1016_running.txt
+==================================================================================
+
+Captured on : 2026-12-27
+Target      : E1M-AEN803 (Alif Ensemble E8), M55-HE with a program that restarts all the time
+Tool        : SEGGER J-Link Commander V10.16
+Command     : `tan probe dump --halt`, the session in front of the halt
+Exit status : 0
+Issue       : tan-cli#1755
+
+What the files are
+------------------
+JLinkExe's stdout, verbatim from the `J-Link>si SWD` echo to `Script processing completed.`. Left out:
+everything before that echo (serial number, USB path, firmware, uptime, licences, VTref).
+
+J-Link reads DHCSR twice, without a halt. The second value is 00000000 in both files, and J-Link reports
+no error. The first one is 02190001 (the core is in lockup) or 02110001 (it runs). C_DEBUGEN is set in
+every real value while a debugger is attached, so 00000000 is none. In the second file the DEVARCH of
+one component is 00000000 too, and the list of the components ends early.
+
+It fits a read that falls into a restart of the board. That is not proven.
