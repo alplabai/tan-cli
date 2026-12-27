@@ -1818,6 +1818,8 @@ second answer counts (tan-cli#1693):
 * There is no such session when the first read shows an A32 program (the run stops at once, without a halt),
   when the list is good and has only M55 programs (its checksum proves it), and when the reason is not on the
   board: no metadata, or an ELF file without a section table.
+* A first read that shows an A32 program because of a wrong word is not read again: then the run stops although
+  the board has no such program. Run the command again.
 
 | What the boot list says | `ram.sharedMemory.a32` | Result |
 |---|---|---|

@@ -261,6 +261,20 @@ def test_a_second_read_without_proof_loads_nothing(tmp_path, monkeypatch, answer
     assert ("may still be halted" in entry["message"]) != released
 
 
+@pytest.mark.parametrize("id_word, banner, ending", [
+    ("", _connect_banner("0x00200000"), STILL.replace("the board", "the M55-HP core")),
+    ("Found SW-DP with ID 0x0BE12477\n", "", " The program on the other board may still be halted. "
+     "Switch that board off and on to start it again.")])
+def test_a_second_read_on_another_core_or_board_names_both(tmp_path, monkeypatch, id_word, banner, ending):
+    setup(tmp_path, monkeypatch)
+    board = Live(monkeypatch, GOOD, [_list((DEVICE, ALP_HE))[0]])
+    board.tricks["bootListHalted"] = Spawned(
+        f"S/N: {SERIAL.lstrip('0')}\n{id_word}{banner}J-Link>halt\nOK\n{HALT_PROOF}{KEEP}{HALT_PROOF}{DONE}", returncode=0)
+    _rc, entry, _i, _l, _d = run(tmp_path)
+    first = STILL.replace("the board", "the core that tan checked")
+    assert entry["message"].endswith(first + ending), entry["message"]
+
+
 def test_a_core_that_cannot_be_released_is_told(tmp_path, monkeypatch):
     progs = WITH_A32["one"]
     setup(tmp_path, monkeypatch)
