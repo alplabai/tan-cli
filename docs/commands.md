@@ -182,6 +182,34 @@ to. In a sysbuild project a plain
 `SB_CONFIG_*`, a prefix that names no image, a slice that failed to build, and a
 slice whose build directory is redirected with `-d`/`--build-dir`.
 
+`tan build --board` does not run sysbuild. A project with a `sysbuild.conf` file
+or a `sysbuild/` folder may use sysbuild to build more images, such as a boot
+loader. The build still succeeds (`ok: true`, exit 0) but holds only the
+application, so the warning `build.sysbuild-not-run` says not to flash it and
+gives a `west build --sysbuild` command:
+
+- It runs in the west workspace tan resolved and writes to its own folder there,
+  `build-sysbuild-<app folder>`.
+- It carries your `-D` args and the `EXTRA_ZEPHYR_MODULES` list tan passed to its
+  own build.
+- On Windows it is written for PowerShell. A value that PowerShell versions pass
+  differently, such as one with a `"`, is left out and named in the warning; add
+  it to the command before you run it.
+- `-p auto` lets `west` empty that folder first when it holds a build of another
+  board or project.
+
+There is no warning when the west workspace sets `build.sysbuild`, because west
+then runs sysbuild itself.
+
+`tan flash` does not program the output of that command. How to program it
+depends on the board. For E1M-AEN modules that carry the factory MCUboot,
+alp-sdk's `docs/aen-provisioning.md` (section 0.5, Option B) writes the signed
+application with J-Link; read its warnings first. It is for the M55-HE program,
+at the address given there: do not write an M55-HP build to that address.
+That section also names the signing key
+such a module accepts. The command tan prints names no key, so add
+`-D SB_CONFIG_BOOT_SIGNATURE_KEY_FILE=...` as that section says.
+
 `diagnostics.console:` in `board.yaml` accepts `auto`, `ram`, `uart` and `alp`;
 `alp` is an alias of `uart` and produces identical output.
 
