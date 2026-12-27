@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 
+from tan.commands.jlink_proc_tree import has_ended
 from tan.core.subprocess_env import spawn_env
 
 NAMES = ("JLinkExe", "JLink", "JLink.exe", "JLinkCommander")
@@ -44,7 +45,7 @@ def _linux() -> list[str]:
                 head, _, tail = fh.read().rpartition(")")
         except (FileNotFoundError, ProcessLookupError):  # it has just ended
             continue
-        if tail.split()[:1] not in (["Z"], ["X"]):  # ended, only not collected
+        if not has_ended(tail.split()):  # or ended, only not collected
             names.append(head.partition("(")[2])
     return names
 

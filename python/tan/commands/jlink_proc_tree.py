@@ -42,23 +42,35 @@ def new_marker() -> dict[str, str]:
     return {MARKER: uuid.uuid4().hex}
 
 
-def _stat(pid: int) -> tuple[bool, int, str] | None:
-    """`(runs, process group, start time)`; `None` when the process is gone. A process is listed
-    as ended ("Z") when its first thread has ended; its other threads can still use the probe."""
+def has_ended(fields: list[str]) -> bool:
+    """`fields`: `/proc/<pid>/stat` after the name. A process is listed as ended ("Z") when its first
+    thread has ended; its other threads can still use the probe."""
+    return fields[:1] in (["Z"], ["X"]) and (len(fields) < 18 or int(fields[17]) <= 1)
+
+
+def _stat(pid: int) -> tuple[bool, int, str, bool] | None:
+    """`(runs, process group, start time, its first thread has ended)`; `None` when the process is gone."""
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
             fields = fh.read().rpartition(")")[2].split()  # the name may contain `)` and spaces
-        return fields[0] not in "ZX" or int(fields[17]) > 1, int(fields[2]), fields[19]
+        return not has_ended(fields), int(fields[2]), fields[19], fields[0] == "Z"
     except (OSError, IndexError, ValueError):
         return None
 
 
-def _marked(pid: int, marker: str) -> bool:
+def _marked(pid: int, marker: str, first_ended: bool) -> bool:
+    """`first_ended`: from `_stat`. Then Linux shows the environment only for the other threads."""
+    folder = f"/proc/{pid}"
     try:
-        with open(f"/proc/{pid}/environ", "rb") as fh:
-            return f"{MARKER}={marker}".encode() in fh.read().split(b"\0")
-    except OSError:  # gone, or of another user
+        places = [f"{folder}/task/{n}" for n in os.listdir(f"{folder}/task")] if first_ended else [folder]
+    except OSError:
         return False
+    for place in places:
+        with contextlib.suppress(OSError):  # gone, or of another user
+            with open(f"{place}/environ", "rb") as fh:
+                if f"{MARKER}={marker}".encode() in fh.read().split(b"\0"):
+                    return True
+    return False
 
 
 def marked_pids(run_id: str) -> list[int] | None:
@@ -73,7 +85,7 @@ def marked_pids(run_id: str) -> list[int] | None:
     except OSError:
         return None
     return [pid for pid in pids if (stat := _stat(pid)) is not None and stat[0]
-            and _marked(pid, run_id)]
+            and _marked(pid, run_id, stat[3])]
 
 
 def named(pids: Iterable[int]) -> list[str]:
@@ -120,7 +132,7 @@ class Tree:
             if stat is None or not stat[0]:
                 continue
             if ((self._held() and stat[1] == self._proc.pid) or self._seen.get(pid) == stat[2]
-                    or _marked(pid, self.marker)):
+                    or _marked(pid, self.marker, stat[3])):
                 found[pid] = stat[2]
         self._seen.update(found)
         return found
@@ -148,7 +160,7 @@ class Tree:
                 pass  # all ended, or some run as another user: the look afterwards tells
         for pid, start in self._members().items() if SEES_ALL else ():
             stat = _stat(pid)
-            if stat is None or stat[2] != start or not _marked(pid, self.marker):
+            if stat is None or stat[2] != start or not _marked(pid, self.marker, stat[3]):
                 continue
             if self._held() and stat[1] == self._proc.pid:
                 continue  # has just got it with the group

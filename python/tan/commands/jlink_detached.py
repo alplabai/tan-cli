@@ -345,6 +345,8 @@ class _Looks:
         #: the first error, for the user
         self.error: str | None = None
         self._seen: dict[int, str] = {}
+        #: the helpers of `west` in the last look (`_works_for_west`)
+        self._helpers: set[int] = set()
 
     def safely(self, otherwise: Any, look: Callable[..., Any], *args: Any) -> Any:
         try:
@@ -358,24 +360,35 @@ class _Looks:
 
     def marked(self) -> list[int] | None:
         """The programs with the marker, and those that had it. A program that dies loses the
-        marker before it closes the probe, so one that was seen counts until it has ended."""
+        marker before it closes the probe, so one that was seen counts until it has ended
+        (or see `_forget_helpers`)."""
         return self.safely(None, self._marked)
 
     def _marked(self) -> list[int] | None:
-        pids = pt.marked_pids(self.run_id)
+        pids, self._helpers = pt.marked_pids(self.run_id), set()
         if pids and self._is_west():
-            pids = [pid for pid in pids if self._works_for_west(pid)]
+            self._helpers = {pid for pid in pids if not self._works_for_west(pid)}
+            pids = [pid for pid in pids if pid not in self._helpers]
         for pid in pids or ():
             if (start := pt.start_time(pid)) is not None:
                 self._seen[pid] = start
         left = {pid for pid, start in self._seen.items() if pt.start_time(pid) == start}
         return sorted({*(pids or ()), *left}) if pids is not None or left else None
 
+    def _forget_helpers(self, marked: list[int]) -> list[int]:
+        """`marked` without the helpers. An earlier look can have come before the `setsid` of a helper, and
+        then it was remembered. A program without the marker may be a J-Link that dies, so it stays."""
+        for pid in self._helpers:
+            self._seen.pop(pid, None)
+        return [pid for pid in marked if pid not in self._helpers]
+
     def _works_for_west(self, pid: int) -> bool:
         """`False` for a helper that a rebuild of `west` left, for example the server of sccache or of git
         fsmonitor: it opens its own session (`setsid`), and what `west` waits for does not. A program whose
-        name cannot be read may be J-Link. One limit stays, when `west` or tan is killed: a wrapper of the
-        user (`--commander`) that opens its own session under another name counts as a helper."""
+        name cannot be read may be J-Link. One limit stays: a wrapper of the user (`--commander`) that opens
+        its own session under another name looks like a helper. That matters when `west` or tan is killed
+        and no look of this tan came before the `setsid`, and when the wrapper ends with its own error
+        before its J-Link, because then `west` ends with an error too."""
         first = _read(self.folder / "process.json").get("pid")
         try:
             if first is None or os.getsid(pid) == first:
@@ -394,6 +407,10 @@ class _Looks:
         if _WINDOWS and returncode is not None and self._is_west():
             return self._west_on_windows(held)
         marked = self.marked()
+        # `west` ended by itself, so it did wait for its J-Link. After a signal it did not, and a signal can
+        # also be 128 + N (a shell) or 256 - N (`west`, when the program that it started got it).
+        if marked and returncode is not None and 0 < returncode < 129:
+            marked = self._forget_helpers(marked)
         if held or marked:
             return Runs.YES  # also for `direct`: J-Link can start helpers that might use the probe
         # What `west` starts are programs of this PC, and the look was complete.
@@ -407,8 +424,11 @@ class _Looks:
         """`west` ended by itself, and its J-Link had ended before. An error does not prove that: a wrapper
         (`--commander`) can end before its J-Link, and on Windows somebody can have ended only `west`
         (`taskkill`: 1). Then the programs decide, but not on macOS, where tan cannot see them. When the
-        build failed, `west` never came to J-Link."""
+        build failed, `west` never came to J-Link. Still open on macOS: 255 counts as an end although J-Link
+        can go on, for example from a wrapper whose ssh connection broke or whose terminal was closed."""
         if returncode is None or returncode < 0 or crashed(returncode) or not self._is_west():
+            return False
+        if 225 <= returncode <= 254:  # 256 - N, see `judge`. `crashed` is also for J-Link and its wrappers.
             return False
         return returncode == 0 or not (_WINDOWS or pt.SEES_ALL) or build_failed(
             _text(self.folder, "stderr.log"))
