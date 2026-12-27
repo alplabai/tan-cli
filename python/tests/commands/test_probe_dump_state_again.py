@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import jlink_runner, probe_cmd
+from tan.commands import build_output, jlink_runner, probe_cmd
 from tan.core import jlink_session as js
 from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
-    HEALTHY, LOCKUP, PROBE, codes, env,
+    HEALTHY, LOCKUP, PROBE, _manifest, codes, env,
 )
 from tests.commands.test_probe_dump import SECTOR, _files, content
 from tests.commands.test_probe_dump_halt import HALTED, READ, HaltJlink, _dump, refused
@@ -107,6 +107,21 @@ def test_a_core_that_was_halted_gets_no_go_after_another_look(env, monkeypatch):
     rc, data, issues, _ = _dump(env)
     assert rc == 0 and codes(issues) == ["probe.jlink-retried", "probe.left-halted"]
     assert data["state"]["resume"] is False and "go" not in jl.halts()[0].splitlines()
+
+
+@pytest.mark.parametrize("states", [(), (SECOND,)])
+def test_with_the_access_port_of_the_silicon(env, monkeypatch, states):
+    """A build for an E8 names the access port of the core, so each session gets more lines."""
+    (env / "metadata").mkdir()
+    monkeypatch.setattr(probe_cmd, "resolve_metadata_sdk_root", lambda *_a: env)
+    monkeypatch.setattr(build_output, "read_sdk_som_and_soc",
+                        lambda *a, **k: ("alif:ensemble:e8", "V", [], 0, []))
+    jl = Jlink(monkeypatch, *states)
+    rc, data, issues, _ = _dump(env, build_root=_manifest(env))
+    assert rc == 0 and codes(issues) == ["probe.jlink-retried"] * len(states), issues
+    assert data["apPin"]["source"] == "silicon" and len(jl.looks()) == len(states) + 1
+    assert all("exec CORESIGHT_AddAP" in s and "exec InhibitConnectRetries = 1" in s
+               for s in jl.looks() + jl.halts())
 
 
 def test_both_repeats_in_one_command(env, monkeypatch):

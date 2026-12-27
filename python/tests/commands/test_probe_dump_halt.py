@@ -10,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tan.cli import app
-from tan.commands import jlink_runner
+from tan.commands import jlink_process, jlink_runner
 from tan.commands.jlink_runner import Spawned
 from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
     HEALTHY, LOCKUP, PROBE, RESTARTED, _banner, _manifest, _run, assert_inhibit_order, codes, dp_transcript,
@@ -43,6 +43,8 @@ class HaltJlink:
     def _spawn(self, argv, script, *_a, **_kw):
         if "ShowEmuList" in script:
             return Spawned(f"J-Link[0]: Connection: USB, Serial number: {PROBE.serial}\n", returncode=0)
+        # `jlink_process.spawn`, which this one replaces, would not start J-Link then
+        assert jlink_process.refused_here(script) is None, jlink_process.refused_here(script)
         self.scripts.append(script)
         self.argvs.append(list(argv))
         if "SWDReadDP" in script:

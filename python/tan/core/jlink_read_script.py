@@ -16,7 +16,7 @@ class Only(StrEnum):
 
     #: it reads, and may halt the core for that
     READS = "only reads"
-    #: the same, and the core may stay halted. Also with the lines that choose the access port.
+    #: the same, and the core may stay halted
     HALTS = "only halts the core and reads"
 
 
@@ -30,14 +30,16 @@ _ALLOWED = re.compile(
     r"ShowEmuList|SelectEmuBySN [A-Za-z0-9_/-]+|si SWD|speed \w+|device \S+|connect|h|g|exit"
     rf"|SWDSelect|SWDReadDP 0|sleep \d+|mem32 {_NUMBER}(?:, ?| ){_NUMBER}"
     rf"|savebin {_PATH} {_NUMBER} {_NUMBER}", re.I)
-_HALTS = re.compile(
-    r"halt|go|exec SetRestartOnClose = 0|exec InhibitConnectRetries = 1"
-    rf"|exec CORESIGHT_SetIndexAHBAPToUse = \d+|exec CORESIGHT_AddAP = Index=\d+ Type=AHB-AP Addr={_NUMBER}")
+#: They tell J-Link how to connect, for example to which core. They change nothing on the board.
+_CONNECT = re.compile(
+    r"exec InhibitConnectRetries = 1|exec CORESIGHT_SetIndexAHBAPToUse = \d+"
+    rf"|exec CORESIGHT_AddAP = Index=\d+ Type=AHB-AP Addr={_NUMBER}")
+_HALTS = re.compile(r"halt|go|exec SetRestartOnClose = 0")
 
 
 def refuse_others(script: str, session: str = "session", only: Only = Only.READS) -> None:
     """`NotAllowed` with the first line of `script` that is not on the list of `only`."""
     for line in script.split("\n"):
-        if line and _ALLOWED.fullmatch(line) is None and not (
-                only is Only.HALTS and _HALTS.fullmatch(line)):
+        if line and not (_ALLOWED.fullmatch(line) or _CONNECT.fullmatch(line)
+                         or only is Only.HALTS and _HALTS.fullmatch(line)):
             raise NotAllowed(f"the {session} {only}, so tan does not send J-Link the line {line!r}")

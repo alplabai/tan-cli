@@ -17,6 +17,7 @@ from tan.core.flash_plan import (
 from tan.core.flow_d_uptime import UptimeProbe, uptime_script_lines
 from tan.core.jlink_read_script import Only, refuse_others
 from tan.core.probe_plan import ap_pin
+from tan.core.probe_regs import state_script
 from tan.core.ram_run import core_check_script, halt_script, preamble, release_script
 from tests.conftest import sdk_root
 
@@ -126,6 +127,8 @@ def test_every_script_for_every_module_of_the_metadata_is_allowed(serial, speed)
                                probe_dump.halted_script(pre, "/tmp/x/region.bin", 0x80010000, 64, True)):
                     refuse_others(script, only=Only.HALTS)
                     seen.add(script)
+                refuse_others(state_script(pre))
+                seen.add(state_script(pre))
             args = {**where, "jlink_device": attach,
                     "expect_dpidr": debug.get("expect_dpidr") or "0x4C013477"}
             script, _id = flow_d_preflight_script(
@@ -153,8 +156,17 @@ def test_every_script_for_every_module_of_the_metadata_is_allowed(serial, speed)
 
 
 @pytest.mark.parametrize("line", [
-    "exec SetRestartOnClose = 0", "exec InhibitConnectRetries = 1", "exec CORESIGHT_SetIndexAHBAPToUse = 0",
-    "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000", "halt", "go"])
+    "exec InhibitConnectRetries = 1", "exec CORESIGHT_SetIndexAHBAPToUse = 0",
+    "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000"])
+def test_the_lines_that_say_how_to_connect(line):
+    for only in Only:
+        refuse_others(f"{line}\nconnect\nexit\n", only=only)
+        for bad in (f"{line}; r", f"{line} ", f"{line}, w4 0x0 0x0"):
+            with pytest.raises(ValueError):
+                refuse_others(f"{bad}\nconnect\nexit\n", only=only)
+
+
+@pytest.mark.parametrize("line", ["exec SetRestartOnClose = 0", "halt", "go"])
 def test_the_lines_for_a_halt_only(line):
     refuse_others(f"connect\n{line}\nexit\n", only=Only.HALTS)
     for script in (f"connect\n{line}; r\nexit\n", f"connect\n{line} \nexit\n"):
