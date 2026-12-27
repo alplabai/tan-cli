@@ -28,6 +28,7 @@ PROBE, OTHER = JLinkProbe("3-4.2", SERIAL), JLinkProbe("3-4.1", "000999000001")
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "jlink_transcripts" / "V9.74"
 DONE = "Script processing completed.\n"
 SIZE = REGION.end - REGION.mram_start
+SAMPLE, HEALTHY, LOCKUP, RESTARTED = "mem32 0xE000EDF0, 0x1", 0x01010001, 0x02190001, 0x03110001
 TRAILER, ROW = REGION.end - 16, REGION.end - REGION.atoc_start
 PRESET = """schema_version: 2
 silicon: {silicon}
@@ -60,6 +61,7 @@ class Board:
         self.tricks: dict[str, object] = {}
         self.sent: list[str] = []
         self.short = 0
+        self.dhcsr: dict[str, tuple[int, ...]] = {}  # session -> its answers, else a core that runs
         self.sdk = tmp_path / "sdk"
         (self.sdk / "scripts").mkdir(parents=True)
         (self.sdk / "scripts" / "alp_project.py").write_text("", encoding="utf-8")
@@ -106,8 +108,11 @@ class Board:
             return Spawned(f"{out}Read DP register 0 = {self.dpidr}\n{DONE}", returncode=0)
         out += (f"Found SW-DP with ID {self.dpidr}\nAP[3] (APAddr 0x00300000): AHB-AP\n"
                 "AP[3]: Core found\nCPUID register: 0x411FD220\n")
+        states = list(self.dhcsr.get(name, (HEALTHY, HEALTHY)))
         for line in script.splitlines():
-            if line.startswith("savebin"):
+            if line == SAMPLE:
+                out += f"E000EDF0 = {states.pop(0):08X}\n" if states else ""
+            elif line.startswith("savebin"):
                 path, at, size = re.fullmatch(r'savebin "?(.+?)"? 0x(\w+) 0x(\w+)', line).groups()
                 data = self.read(int(at, 16), int(size, 16))
                 Path(path).write_bytes(data[: len(data) - self.short])
@@ -365,6 +370,53 @@ def test_damage_counts_more_than_an_unknown_header(board):
     assert [e["signature"] for e in entries] == ["valid", "not-checked", "invalid"]
 
 
+# ── the state of the core during the reads (tan-cli#1755) ───────────────────
+
+DOUBTS = [
+    ("trailer", (LOCKUP, HEALTHY), "is in lockup"), ("list", (HEALTHY, LOCKUP), "is in lockup"),
+    ("list", (HEALTHY, RESTARTED), "restarted during the read"), ("trailer", (HEALTHY,), "did not show"),
+]
+
+
+@pytest.mark.parametrize("session,states,cause", DOUBTS)
+def test_a_damaged_list_that_was_read_badly_is_no_reason_to_write_one(board, session, states, cause):
+    data = bytearray(GOOD)
+    data[-0x20] ^= 1
+    board.memory, board.dhcsr[session] = bytes(data), states
+    rc, data, issues, lines = board.run()
+    assert rc == 1 and codes(issues) == ["probe.boot-list-damaged", "probe.read-unreliable"]
+    assert [i.severity for i in issues] == ["error", "warning"]
+    assert data["bootList"]["state"] == "damaged"
+    said = issues[0].message
+    assert "could not be read reliably" in said and cause in said and said in lines[0]
+    assert "do not replace it because of this result" in said and "write a complete package" not in said
+    assert ("--out FILE --halt --core m55_he`" in said) is (cause != "did not show")
+
+
+@pytest.mark.parametrize("session,states,cause", DOUBTS)
+@pytest.mark.parametrize("memory,state", [(GOOD, "ok"), (b"\0" * SIZE, "empty")])
+def test_a_list_that_was_read_badly_keeps_its_result(board, session, states, cause, memory, state):
+    board.memory, board.dhcsr[session] = memory, states
+    rc, data, issues, lines = board.run()
+    assert rc == 0 and codes(issues) == ["probe.read-unreliable"] and issues[0].severity == "warning"
+    assert data["bootList"]["state"] == state and cause in issues[0].message
+    assert lines[-1] == f"probe boot-list: {issues[0].message}"
+
+
+def test_a_list_that_changed_while_the_core_restarted(board):
+    board.tricks["trailer"] = lambda: setattr(board, "memory", mram(DEVICE))
+    board.dhcsr["list"] = (HEALTHY, RESTARTED)
+    rc, _d, issues, _ = board.run()
+    assert rc == 1 and codes(issues) == ["probe.read-failed", "probe.read-unreliable"]
+
+
+def test_an_old_reset_is_no_reason_to_doubt_the_list(board):
+    board.dhcsr["trailer"] = (RESTARTED, HEALTHY)
+    rc, data, issues, _ = board.run()
+    assert rc == 0 and issues == []
+    assert data["coreState"]["trailer"] == {"dhcsr": ["0x03110001", "0x01010001"], "reliable": True}
+
+
 # ── what is read ────────────────────────────────────────────────────────────
 
 
@@ -396,8 +448,11 @@ def test_three_sessions_and_only_reads(board):
     chip, trailer, both = board.sessions()
     assert list(data["scripts"]) == ["dpGate", "trailer", "bootList"]
     assert "connect" not in chip.split()
-    assert trailer.splitlines()[-3:] == ["connect", f"mem32 0x{TRAILER:X}, 0x4", "exit"]
-    assert [ln.split()[0] for ln in both.splitlines()[-4:]] == ["connect", "savebin", "mem32", "exit"]
+    last = f"mem32 0x{TRAILER:X}, 0x4"
+    assert trailer.splitlines()[-5:] == ["connect", SAMPLE, last, SAMPLE, "exit"]
+    end = both.splitlines()[-6:]
+    assert end[:2] == ["connect", SAMPLE] and end[2].startswith("savebin ")
+    assert end[3:] == [last, SAMPLE, "exit"]
     for script in (chip, trailer, both):
         assert not set(pp.script_verbs(script)) & (set(pp.FORBIDDEN_VERBS) - {"savebin"})
         assert f"SelectEmuBySN {SERIAL}" in script  # without a selector the listing chose it

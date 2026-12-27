@@ -256,7 +256,9 @@ class Bench:
                 data = b"\xEF\xBE\xAD\xDE" + data[4:]
             Path(path).write_bytes(self.memory(self.reads, data) or data)
         core = ""
-        if re.search(r"^mem32 0xE000EDF0, 0x1$", script, re.M):
+        if "savebin" in script:  # tan looks at the core before and after a read (tan-cli#1755)
+            core = "E000EDF0 = 01010001\n" * script.count("mem32 0xE000EDF0, 0x1")
+        elif re.search(r"^mem32 0xE000EDF0, 0x1$", script, re.M):
             assert not re.search(r"^(h|halt|r|g|go|loadbin.*)$", script, re.M)
             self.core_reads += 1
             core = f"E000EDF0 = {self.dhcsr(self.core_reads):08X}\n"

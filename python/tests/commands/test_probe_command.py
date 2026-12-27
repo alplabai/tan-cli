@@ -60,8 +60,15 @@ def _dump(addr, words):
     return f"{addr:08X} = " + " ".join(f"{w:08X}" for w in words) + "\n"
 
 
+#: DHCSR (tan-cli#1755): a core that runs; in lockup; one that restarted since the last read.
+DHCSR, HEALTHY, LOCKUP, RESTARTED = 0xE000EDF0, 0x01010001, 0x02190001, 0x03110001
+
+
 class FakeJlink:
-    def __init__(self, monkeypatch, *, dpidr="0x4C013477", ap="he", mem=None):
+    """`dhcsr`: the answers to its reads in one session; `None`, and no more answers, print none."""
+
+    def __init__(self, monkeypatch, *, dpidr="0x4C013477", ap="he", mem=None, dhcsr=(HEALTHY, HEALTHY)):
+        self.dhcsr = dhcsr
         self.scripts: list[str] = []
         self.argvs: list[list[str]] = []
         self.dpidr, self.ap, self.mem = dpidr, ap, mem or {}
@@ -76,9 +83,14 @@ class FakeJlink:
         elif "ShowEmuList" in script:
             out = f"J-Link[0]: Connection: USB, Serial number: {SERIAL}, ProductName: J-Link\n"
         elif "mem32" in script:
+            states = list(self.dhcsr)
             for line in script.splitlines():
                 if line.startswith("mem32"):
                     a, n = (int(x.strip().rstrip(","), 16) for x in line.split()[1:])
+                    if a == DHCSR and a not in self.mem:
+                        state = states.pop(0) if states else None
+                        out += "" if state is None else _dump(a, (state,))
+                        continue
                     out += _dump(a, self.mem.get(a, tuple(range(n))))
         return Spawned(stdout=out + "Script processing completed.\n", returncode=0)
 
@@ -378,9 +390,51 @@ def test_read_happy_path_returns_hex_words_and_the_attach(env, monkeypatch):
     assert data["read"]["address"] == "0x80010000" and data["read"]["words"] == 4
     assert data["read"]["attached"]["apAddr"] == "0x00300000"
     assert [l for l in jl.probe_scripts()[0].splitlines() if l.startswith("mem32")] == [
-        "mem32 0x80010000, 0x4"
+        "mem32 0xE000EDF0, 0x1", "mem32 0x80010000, 0x4", "mem32 0xE000EDF0, 0x1"
     ]
     assert len(jl.probe_scripts()) == 1  # never a core-check session
+    assert data["coreState"] == {"read": {"dhcsr": ["0x01010001"] * 2, "reliable": True}}
+
+
+@pytest.mark.parametrize("states,cause", [
+    ((LOCKUP, HEALTHY), "in lockup (DHCSR 0x02190001)"),
+    ((HEALTHY, LOCKUP), "in lockup (DHCSR 0x02190001)"),
+    ((HEALTHY, RESTARTED), "the core restarted during the read (DHCSR 0x03110001)"),
+])
+def test_a_read_that_can_have_wrong_words_warns(env, monkeypatch, states, cause):
+    """tan-cli#1755: the words and the exit code stay."""
+    FakeJlink(monkeypatch, mem={0x80010000: (0, 7)}, dhcsr=states)
+    rc, data, issues, lines = _run(env, "read", "0x80010000", "2")
+    assert rc == 0 and data["read"]["data"] == ["0x00000000", "0x00000007"]
+    assert codes(issues) == ["probe.read-unreliable"] and issues[0].severity == "warning"
+    assert cause in issues[0].message and data["coreState"]["read"]["reliable"] is False
+    assert ("`tan probe dump 0x80010000 0x8 --out FILE --halt --core m55_he` reads"
+            in issues[0].message)
+    assert lines[-1] == f"probe read: {issues[0].message}" and len(lines) == 3
+
+
+@pytest.mark.parametrize("states", [(HEALTHY,), (), (HEALTHY, 0xFFFFFFFF), (0, HEALTHY)])
+def test_a_read_without_a_known_state_of_the_core_warns(env, monkeypatch, states):
+    FakeJlink(monkeypatch, dhcsr=states)
+    rc, data, issues, _ = _run(env, "read", "0x80010000", "2")
+    assert rc == 0 and codes(issues) == ["probe.read-unreliable"] and "read" in data
+    assert "Check the debug cable" in issues[0].message and "--halt" not in issues[0].message
+
+
+def test_an_old_reset_is_no_warning(env, monkeypatch):
+    """S_RESET_ST stays set until it is read."""
+    FakeJlink(monkeypatch, dhcsr=(RESTARTED, HEALTHY))
+    rc, _d, issues, _ = _run(env, "read", "0x80010000", "2")
+    assert rc == 0 and issues == []
+
+
+@pytest.mark.parametrize("address,words", [("0xE000EDF0", "1"), ("0xE000EDE0", "8")])
+def test_a_read_of_dhcsr_itself_has_no_read_in_front_of_it(env, monkeypatch, address, words):
+    """A read clears S_RESET_ST, so tan would hide the bit from the user."""
+    jl = FakeJlink(monkeypatch, mem={int(address, 16): (LOCKUP,) * int(words)})
+    rc, data, issues, _ = _run(env, "read", address, words)
+    assert rc == 0 and issues == [] and data["read"]["data"][-1] == "0x02190001"
+    assert jl.probe_scripts()[-1].count("mem32") == 1 and "coreState" not in data
 
 
 def test_read_defaults_to_four_words_and_accepts_decimal(env, monkeypatch):

@@ -5,20 +5,24 @@ write, halt or reset, but J-Link can reset the board when it finds no core.
 
 Three J-Link sessions: the chip ID without a CPU attach, so that another board is refused
 before any `connect`; the 16-byte trailer; the package and the trailer again. The last two
-attach like `tan probe read` and check the chip ID once more (`tan.commands.boot_list_reader`)."""
+attach like `tan probe read` and check the chip ID once more (`tan.commands.boot_list_reader`).
+Both also read the state of the core before and after (`tan.commands.probe_live`): a list that was read
+while the core was in lockup or restarted can look damaged, and may be fine (tan-cli#1755)."""
 from __future__ import annotations
 
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
 from tan.commands import probe_cmd as pc
+from tan.commands import probe_live
 from tan.commands.boot_list_reader import NotRead, read_boot_list, som_preset
 from tan.commands.build_output import resolve_metadata_sdk_root
 from tan.core import boot_list_read as br
 from tan.core import boot_list_report as report
 from tan.core import jlink_session as js
+from tan.core import probe_live as live
 from tan.core import probe_plan as pp
 from tan.core.atoc_region import AtocRegion, AtocRegionError
 from tan.core.atoc_table import DAMAGED, EMPTY, OK, UNKNOWN_FORMAT, UNREADABLE, AtocTable
@@ -87,20 +91,34 @@ def boot_list(run: pc._Run) -> pc._Result:
     bad = pc.read_gate(run)
     if bad:  # nothing attached
         return _unreadable(run, region, bad)
+    seen = _Seen()
     try:
-        table, _a32 = read_boot_list(partial(_ask, run), run.pre, run.options, region)
+        table, _a32 = read_boot_list(partial(_ask, run, seen), run.pre, run.options, region)
     except _Refused as err:
         return _unreadable(run, region, err.issue)
     except NotRead as err:
         attached = None if str(err) == report.CHANGED else run.report["attached"]["ap"]
         return _unreadable(run, region, Issue(
-            "probe.read-failed", "error", pc.with_stuck_port(str(err), attached)))
-    return _show(run, region, table)
+            "probe.read-failed", "error", pc.with_stuck_port(str(err), attached)), *_warning(seen))
+    return _show(run, region, table, seen)
 
 
-def _unreadable(run: pc._Run, region: AtocRegion, issue: Issue) -> pc._Result:
+@dataclass
+class _Seen:
+    """The first reason to doubt what the sessions read, and the `--core` for a dump with a halt."""
+
+    doubt: live.Doubt | None = None
+    core: str | None = None
+
+
+def _warning(seen: _Seen) -> list[Issue]:
+    return [] if seen.doubt is None else [
+        Issue("probe.read-unreliable", "warning", live.list_warning(seen.doubt))]
+
+
+def _unreadable(run: pc._Run, region: AtocRegion, issue: Issue, *more: Issue) -> pc._Result:
     run.report["bootList"] = report.list_data(AtocTable(UNREADABLE, issue.message), region)
-    return pc._stop(run, issue)
+    return pc._stop(run, issue, *more)
 
 
 def _session_issue(run: pc._Run, res: js.SessionResult) -> Issue:
@@ -110,26 +128,32 @@ def _session_issue(run: pc._Run, res: js.SessionResult) -> Issue:
     return replace(issue, message=f"{issue.message.rstrip('.')}. {report.CHECK_AND_REPEAT}")
 
 
-def _ask(run: pc._Run, label: str, script: str, **job: Any) -> js.SessionResult:
+def _ask(run: pc._Run, seen: _Seen, label: str, script: str, **job: Any) -> js.SessionResult:
     """One session of `read_boot_list`; the board and the core are checked in each."""
-    res = pc.session(run, label, script, **job)
+    res = pc.session(run, label, live.with_samples(run.pre, script), **job)
     bad = pc.attach_issue(run, res.facts) if res.ok else _session_issue(run, res)
     if bad:
         raise _Refused(bad)
+    doubt = probe_live.look(run, label, res)
+    if doubt and not seen.doubt:
+        seen.doubt, seen.core = doubt, probe_live.core_to_name(run, res)
     return res
 
 
-def _show(run: pc._Run, region: AtocRegion, table: AtocTable) -> pc._Result:
+def _show(run: pc._Run, region: AtocRegion, table: AtocTable, seen: _Seen) -> pc._Result:
     run.report["bootList"] = report.list_data(table, region)
+    warning = _warning(seen)
+    said = [f"probe boot-list: {i.message}" for i in warning]
     if table.state == EMPTY:
-        return pc._finish(run, ExitCode.SUCCESS, [report.EMPTY_LINE])
+        return pc._finish(run, ExitCode.SUCCESS, [report.EMPTY_LINE, *said], *warning)
     entries = report.entry_lines(table)
     if table.state == OK:
-        return pc._finish(run, ExitCode.SUCCESS, entries + report.ok_lines(table))
-    message = report.bad_list_message(table, region)
+        return pc._finish(run, ExitCode.SUCCESS, entries + report.ok_lines(table) + said, *warning)
+    message = report.bad_list_message(table, region) if seen.doubt is None else live.bad_list(
+        seen.doubt, live.dump_command(region.mram_start, region.end - region.mram_start, seen.core))
     if table.state not in (DAMAGED, UNKNOWN_FORMAT):
-        return pc._stop(run, Issue("probe.read-failed", "error", message))
+        return pc._stop(run, Issue("probe.read-failed", "error", message), *warning)
     issue = (Issue("probe.boot-list-damaged", "error", message) if table.state == DAMAGED
              else Issue("probe.boot-list-unknown-format", "error", message))
     head = [f"probe boot-list: {message}", *(["The list has these entries:"] if entries else [])]
-    return pc._finish(run, ExitCode.RUNTIME_FAILURE, head + entries, issue)
+    return pc._finish(run, ExitCode.RUNTIME_FAILURE, head + entries, issue, *warning)

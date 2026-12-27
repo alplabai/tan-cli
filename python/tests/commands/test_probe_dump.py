@@ -19,7 +19,7 @@ from tan.core import probe_dump as pd
 from tan.core import probe_plan as pp
 from tan.core.raw_write import RawSpec, parse_raw, validate_ranges
 from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
-    ALLOWED, FakeJlink, _manifest, _run, assert_inhibit_order, codes, env,
+    ALLOWED, HEALTHY, LOCKUP, RESTARTED, FakeJlink, _manifest, _run, assert_inhibit_order, codes, env,
 )
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -83,8 +83,9 @@ def test_the_dump_script_only_reads(env, monkeypatch):
     dp, script = jl.probe_scripts()
     assert "SWDReadDP" in dp and "connect" not in dp.split()  # the DP gate of `probe read`
     assert_inhibit_order(script)
-    assert script.splitlines()[-2:] == [
-        f"savebin {jl.staged[0]} 0x80010000 0x4000", "exit"]
+    read = "mem32 0xE000EDF0, 0x1"
+    assert script.splitlines()[-5:] == [
+        "connect", read, f"savebin {jl.staged[0]} 0x80010000 0x4000", read, "exit"]
     assert set(pp.script_verbs(script)) <= ALLOWED | {"savebin"}
     [argv] = [a for a, s in zip(jl.argvs, jl.scripts) if "savebin" in s]
     assert argv[-3:] == ["-ExitOnError", "1", "-CommanderScript"]
@@ -137,6 +138,52 @@ def test_a_wrong_board_is_never_attached_by_a_core_name_pin(env, monkeypatch):
     jl = DumpJlink(monkeypatch, dpidr="0x0BE12477")
     rc, _d, issues, _ = _dump(env, core="m55_he")
     assert rc == 1 and codes(issues) == ["probe.dpidr-mismatch"] and jl.staged == []
+
+
+# ── the state of the core (tan-cli#1755) ────────────────────────────────────
+
+
+@pytest.mark.parametrize("states,cause,halt", [
+    ((LOCKUP, HEALTHY), "in lockup (DHCSR 0x02190001)", True),
+    ((HEALTHY, LOCKUP), "in lockup (DHCSR 0x02190001)", True),
+    ((HEALTHY, RESTARTED), "the core restarted during the read (DHCSR 0x03110001)", True),
+    ((HEALTHY,), "J-Link did not show the state of the core", False),
+    ((), "J-Link did not show the state of the core", False),
+    ((HEALTHY, 0xFFFFFFFF), "DHCSR reads 0xFFFFFFFF", False),
+    ((0xFFFFFFFF, HEALTHY), "DHCSR reads 0xFFFFFFFF", False),
+    ((HEALTHY, 0), "DHCSR reads 0x00000000", False),
+])
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_dump_that_can_have_wrong_words_writes_no_file(env, monkeypatch, states, cause, halt, existing):
+    jl = DumpJlink(monkeypatch, dhcsr=states)
+    if existing:
+        (env / "slot0.bin").write_bytes(b"backup")
+    rc, data, issues, lines = _dump(env, force=existing)
+    assert rc == 1 and codes(issues) == ["probe.dump-unreliable"] and issues[0].severity == "error"
+    assert "dump" not in data and data["coreState"]["dump"]["reliable"] is False
+    said = issues[0].message
+    assert said.startswith(f"{env / 'slot0.bin'} was not written, because ") and cause in said
+    assert ("again with `--halt --core m55_he`: it stops the program" in said) is halt
+    assert ("Check the debug cable" in said) is not halt and said in lines[0]
+    assert _files(env) == (["slot0.bin"] if existing else [])
+    if existing:
+        assert (env / "slot0.bin").read_bytes() == b"backup"
+    assert not os.path.exists(os.path.dirname(jl.staged[0]))
+
+
+def test_the_next_step_names_no_core_that_the_user_gave(env, monkeypatch):
+    DumpJlink(monkeypatch, dhcsr=(LOCKUP, LOCKUP))
+    _rc, _d, issues, _ = _dump(env, core="m55_he")
+    assert "again with `--halt`: it" in issues[0].message
+
+
+@pytest.mark.parametrize("first", [HEALTHY, RESTARTED])  # S_RESET_ST stays set until it is read
+def test_a_dump_of_a_healthy_core_has_no_issue(env, monkeypatch, first):
+    DumpJlink(monkeypatch, dhcsr=(first, HEALTHY))
+    rc, data, issues, _ = _dump(env)
+    assert rc == 0 and issues == [] and _files(env) == ["slot0.bin"]
+    assert data["coreState"]["dump"] == {
+        "dhcsr": [f"0x{first:08X}", "0x01010001"], "reliable": True}
 
 
 # ── refused before any spawn ────────────────────────────────────────────────
@@ -203,7 +250,7 @@ def test_bad_output_paths_are_refused(env, monkeypatch):
     for out in (None, "", "--force", str(env), str(env / "none" / "x.bin"), str(env / 'a"b.bin')):
         rc, _d, issues, _ = _run(env, "dump", "0x80010000", "4", out=out)
         assert rc == 2 and codes(issues) == ["probe.bad-argument"], out
-    for kw in ({"out": str(env / "x.bin")}, {"force": True}):
+    for kw in ({"out": str(env / "x.bin")}, {"force": True}, {"halt": True}):
         rc, _d, issues, _ = _run(env, "read", "0x80010000", "1", **kw)
         assert rc == 2 and codes(issues) == ["probe.bad-argument"]
     assert jl.scripts == []
