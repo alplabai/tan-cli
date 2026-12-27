@@ -527,6 +527,10 @@ def new_session_unreadable(read_before: bool, crashed: int) -> str:
         "sleeps can cause this. This alone is no reason to flash again.")
 
 
+def read_back_refused(why: str) -> str:
+    return f"{NOT_CHECKED}, because tan did not start J-Link: {why}. This says nothing about the board."
+
+
 # ── the data beside the new program ─────────────────────────────────────────
 
 

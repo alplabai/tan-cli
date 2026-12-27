@@ -502,6 +502,8 @@ class SectorGuard:
         scratch.update(session_facts(text, halted, done))
         if not done:
             return unread(write_guard.no_end(outcome, "read-back"))
+        if why := read_session.refused(outcome):
+            return unread(why, messages.read_back_refused(why))
         if said := self._elsewhere(outcome, after_good_write):
             return unread(said, said)
         if not scratch["halted"]:

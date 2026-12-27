@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +45,7 @@ from tan.core.jlink_output import (
     cannot_write, loader_version, read, same_id, seen_chip, version_text,
 )
 from tan.core.jlink_probe import CODE_VERIFY_FAILED
+from tan.core.jlink_read_script import Only
 
 
 def _end(outcome: Any) -> SessionEnd:
@@ -137,10 +138,10 @@ def check_id(
         return spawned[-1] if spawned else None
 
     script, expected = fc.flow_d_preflight_script(inputs, fc.FLOW_D_METHOD) or ("", "")
-    outcome = read_session.repeated(
+    outcome = read_session.or_not_started(lambda: read_session.repeated(
         check, read_session.CHIP_ID, script, ctx, entry_id, report.setdefault("jlink", {}),
-        guard, expected)
-    refusal = refusals[-1]
+        guard, expected), read_session.CHIP_ID, script, ctx)
+    refusal = refusals[-1] if refusals else messages.ID_UNREAD[None]
     if outcome is None:  # not armed, or refused before J-Link started
         return refusal
     if refusal is not None:
@@ -185,6 +186,50 @@ def halted_script(plan: FlashPlan, *parts: Sequence[Read], last: Sequence[str] =
     return "\n".join([head, "connect", *HALT_LINES, *lines, *last, "exit"]) + "\n"
 
 
+@dataclass(frozen=True)
+class _HaltTry:
+    """One try of `check_halt`."""
+
+    outcome: Any
+    tries: int
+    log: dict[str, Any]
+    #: no other try, whatever failed
+    stop: bool
+    #: only the read of the boot list failed
+    only_extra: bool = False
+
+
+def _try_to_halt(
+    plan: FlashPlan, script: str, ctx: Any, guard: Any, jlink_exe: str | None, entry_id: str,
+    block: dict[str, Any], sectors: Sequence[tuple[int, str]], extra: Sequence[tuple[int, str]],
+    proofs: tuple[int, int],
+) -> _HaltTry:
+    """The session of `check_halt`, again when only the halt failed. `proofs`: how many proofs of the halt
+    there must be before the read of `extra`, and in all."""
+    def once(tries: int) -> _HaltTry:
+        outcome = read_session.execute(
+            plan, script, read_session.HALT, ctx, guard, jlink_exe, entry_id, block,
+            files=[path for _a, path in (*sectors, *extra)])
+        if guard is not None and guard.tripped:
+            return _HaltTry(outcome, tries, {}, stop=True)
+        log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
+        # No more session on another board, or with a J-Link that cannot write this chip.
+        stop = bool(_another_chip(outcome, ctx, block) or _old_loader(outcome, block, _device(plan)))
+        return _HaltTry(outcome, tries, log, stop, not stop and bool(extra) and _only_extra_failed(
+            outcome, ctx, sectors, *proofs))
+
+    def again(last: _HaltTry) -> js.Again | None:
+        return None if last.stop or last.only_extra or not _only_the_halt_failed(
+            last.outcome, ctx, block, proofs[1]) else js.Again.NO_HALT
+
+    def more(last: _HaltTry) -> None:
+        ctx.sessions.failed()
+        read_session.again(
+            block, read_session.HALT, read_session.NO_HALT, last.log.get("transcriptPath"))
+
+    return jr.tried(Only.HALTS, once, again, more)
+
+
 def check_halt(
     plan: FlashPlan, ctx: Any, guard: Any, jlink_exe: str | None, entry_id: str,
     report: dict[str, Any], words: messages.Wording,
@@ -206,35 +251,23 @@ def check_halt(
         plan, *([(address, SECTOR_BYTES, path) for address, path in part]
                 for part in (sectors, extra)), last=[core_proof.READ_LINE])
     needed = (before_extra := 2 if sectors else 1) + bool(extra)
-    for tries in range(1, js.most(js.Again.NO_HALT) + 1):
-        outcome = read_session.execute(
-            plan, script, read_session.HALT, ctx, guard, jlink_exe, entry_id, block,
-            files=[path for _a, path in (*sectors, *extra)])
-        if guard is not None and guard.tripped:
-            return guard.tripped
-        log = fc._save_session_log(ctx, entry_id, "halt-check", script, outcome)
-        if _another_chip(outcome, ctx, block) or _old_loader(outcome, block, _device(plan)):
-            break  # no more session on that board, or with that J-Link
-        if extra and _only_extra_failed(outcome, ctx, sectors, before_extra, needed):
-            ctx.sessions.failed()
-            for _address, path in extra:  # read without a proven halt
-                Path(path).unlink(missing_ok=True)
-            read_session.again(block, read_session.HALT, READ_FAILED, log.get("transcriptPath"))
-            return check_halt(plan, ctx, guard, jlink_exe, entry_id, report, words, sectors)
-        if tries == js.most(js.Again.NO_HALT) or not _only_the_halt_failed(
-                outcome, ctx, block, needed):
-            break
+    last = _try_to_halt(
+        plan, script, ctx, guard, jlink_exe, entry_id, block, sectors, extra, (before_extra, needed))
+    if guard is not None and guard.tripped:
+        return guard.tripped
+    if last.only_extra:
         ctx.sessions.failed()
-        read_session.again(
-            block, read_session.HALT, read_session.NO_HALT, log.get("transcriptPath"))
-    tried = {"tries": tries, **log}
+        for _address, path in extra:  # read without a proven halt
+            Path(path).unlink(missing_ok=True)
+        read_session.again(block, read_session.HALT, READ_FAILED, last.log.get("transcriptPath"))
+        return check_halt(plan, ctx, guard, jlink_exe, entry_id, report, words, sectors)
+    outcome, tried = last.outcome, {"tries": last.tries, **last.log}
     if was_good and _first_counts(outcome, ctx, block, needed, _device(plan)):
         ctx.sessions.failed()
         block["haltCheck"]["failedAgain"] = tried
         return None
-    return _halt_result(
-        outcome, ctx, entry_id, words, block, sectors, needed, tried, _device(plan),
-        jlink_exe or plan.argv[0], guard)
+    return _halt_result(outcome, ctx, entry_id, words, block, sectors, needed, tried, _device(plan),
+                        jlink_exe or plan.argv[0], guard)
 
 
 def _old_loader(outcome: Any, block: dict[str, Any], device: str | None) -> str | None:

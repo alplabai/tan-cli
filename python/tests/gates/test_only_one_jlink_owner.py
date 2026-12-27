@@ -29,6 +29,7 @@ OWNERS = (RUNNER, RULES, WRITER)
 FLASH, GUARD = "tan/commands/flash_cmd.py", "tan/commands/flash_write_guard.py"
 LISTING, READS = "tan/commands/flash_listing.py", "tan/commands/flash_read_session.py"
 RESET, SECTORS = "tan/commands/reset_cmd.py", "tan/commands/flash_sector_guard.py"
+RAM_HALT = "tan/commands/flash_ram_halt.py"
 
 _ENTRIES = "no repeat: the loop goes to the next core of the flash plan"
 _HALT = "only the halt failed, up to 3 tries; the session writes nothing"
@@ -39,17 +40,12 @@ REPEATS = {
     (FLASH, "_run", "_flash_entry(target, ctx, earlier_sections=dict(written_by))"): _ENTRIES,
     (LISTING, "check", "_once(guard, name, argv0, exe, workspace)"):
         "the list of the probes, by the rule for a session that does not connect to the board",
-    (READS, "repeated", "rested()"):
-        "a session that only reads: J-Link crashed or hung before it reached the board",
-    (GUARD, "check_halt", "read_session.execute(plan, script, read_session.HALT, ctx, guard, jlink_exe, "
-     "entry_id, block, files=[path for _a, path in (*sectors, *extra)])"): _HALT,
     (GUARD, "check_halt", "check_halt(plan, ctx, guard, jlink_exe, entry_id, report, words, sectors)"):
         "once more without the boot list, whose read failed; the session writes nothing",
     ("tan/commands/flash_halted_read.py", "_read_halted", "once(True, out)"): _HALT,
-    ("tan/commands/flash_ram_halt.py", "halt_core", "sessions.check_halt()"): _HALT,
 }
 #: The functions that repeat a session with `jlink_runner.tried`.
-TRIED: set[tuple[str, str]] = set()
+TRIED = {(READS, "repeated"), (GUARD, "_try_to_halt"), (RAM_HALT, "halt_core")}
 #: The only second session that changes the board.
 CHANGES = {
     (SECTORS, "SectorGuard.write", "self._attempt(plan, writes, inline_for, attempt)"):
@@ -60,7 +56,7 @@ CHANGES = {
 #: The rules in use outside of `RULES`, for a crash or a hang. No loop has its own number of tries.
 USES = {
     (LISTING, "check", "next_step"): 1, (LISTING, "check", "RETRY_DELAY_S"): 2,
-    (READS, "_repeats", "next_step"): 1, (READS, "repeated", "RETRY_DELAY_S"): 1,
+    (READS, "_repeats", "next_step"): 1,
 }
 #: The folder `flash-logs`, or the text of a transcript. `WRITER` has them.
 TRANSCRIPTS = {
@@ -118,15 +114,16 @@ def test_each_exception_has_a_reason():
 
 
 def test_the_search_finds_the_loops_that_are_there():
-    """Else the tests above prove nothing. The session of the last two comes from an object and from a
-    function inside of the function."""
+    """Else the tests above prove nothing. The session of `tried` comes from its caller, and the one of
+    `_read_halted` too."""
     owner = Owner(_read())  # also those of the owner
     assert SESSIONS <= set(owner.by_name)
     assert {(f.path, f.what) for f in owner.transcripts()} >= {
         (WRITER, "flash-logs"), (WRITER, "## stdout")}
     assert {(f.path, f.function) for f in owner.repeats()} >= {
         (RUNNER, "JlinkRunner.run"), (RUNNER, "JlinkRunner._verify"),
-        ("tan/commands/flash_ram_halt.py", "halt_core"), (READS, "repeated")}
+        (RUNNER, "tried"), ("tan/commands/flash_halted_read.py", "_read_halted")}
+    assert {(f.file.path, f.name) for f in owner.runs if not isinstance(f, tuple)} >= TRIED
     changes = {(f.file.path, f.name) for f in owner.changes if not isinstance(f, tuple)}
     assert changes >= {
         ("tan/commands/flash_detached.py", "execute"), ("tan/commands/flash_west.py", "run"),

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
 
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_ram_sessions import (
@@ -29,6 +31,7 @@ from tan.commands.jlink_process import _Signals
 from tan.core import core_proof, dhcsr
 from tan.core import jlink_session as js
 from tan.core.flow_d_sectors import halt_failed
+from tan.core.jlink_read_script import Only
 from tan.core.ram_load_check import PREVIOUS_HALTED, RESET_RESTORES, reset_fallbacks, reset_words
 from tan.core.ram_run import CODE_CORE_MISMATCH, CODE_FAILED
 
@@ -57,11 +60,23 @@ def _only_the_halt_failed(sessions: RamSessions, res: js.SessionResult) -> bool:
             and halt_failed(res.facts.text))
 
 
+@dataclass(frozen=True)
+class _Try:
+    """One try of `halt_core`."""
+
+    res: js.SessionResult
+    tries: int
+    proven: bool
+    core: dict[str, Any]
+    refusal: Refusal | None
+    #: only the halt failed
+    no_halt: bool
+
+
 def halt_core(sessions: RamSessions) -> Refusal | None:
     """`None` when the core is halted and stays so, else why nothing may be loaded. Fills
     `ram.haltCheck`; each repeat is in `jlink.sessionRetries`."""
-    jlink = sessions.report["jlink"]
-    for tries in range(1, HALT_TRIES + 1):
+    def once(tries: int) -> _Try:
         res = sessions.check_halt()
         words = dhcsr.samples(res.facts.text)
         proven = (res.ok and res.stopped and not sessions.astray and not _reset(res)
@@ -70,19 +85,24 @@ def halt_core(sessions: RamSessions) -> Refusal | None:
             "halted": proven, "dhcsr": f"0x{words[-1]:08X}" if words else None, "tries": tries,
             "coreProof": (core := core_proof.proof(
                 judged(res.outputs[-1]).stdout if proven else "", "m55_he", sessions.dtcm_kb))}
-        if proven:
-            if tries > 1:
-                sessions.retried("haltCheck")
-            return _other_core(core_proof.other_core(core, sessions.dtcm_kb))
-        refusal = sessions.probe_refusal(res)
-        if refusal is not None:
-            return refusal
-        if sessions.astray or not _only_the_halt_failed(sessions, res):
-            return _unusable(sessions, res)
-        if tries < HALT_TRIES:
-            jlink.setdefault("sessionRetries", []).append({
-                "session": HALT, "exitStatus": None, "reason": NO_HALT,
-                "transcript": sessions.runner.transcript_path})
+        refusal = None if proven else sessions.probe_refusal(res)
+        return _Try(res, tries, proven, core, refusal, no_halt=not proven and refusal is None and not (
+            sessions.astray) and _only_the_halt_failed(sessions, res))
+
+    def more(_last: _Try) -> None:
+        sessions.report["jlink"].setdefault("sessionRetries", []).append({
+            "session": HALT, "exitStatus": None, "reason": NO_HALT,
+            "transcript": sessions.runner.transcript_path})
+
+    last = jr.tried(Only.HALTS, once, lambda one: js.Again.NO_HALT if one.no_halt else None, more)
+    if last.proven:
+        if last.tries > 1:
+            sessions.retried("haltCheck")
+        return _other_core(core_proof.other_core(last.core, sessions.dtcm_kb))
+    if last.refusal is not None:
+        return last.refusal
+    if not last.no_halt:
+        return _unusable(sessions, last.res)
     return Refusal(
         f"nothing was loaded, because {NEVER_HALTED}, which happens "
         "when its program crashes and restarts all the time. Write a working program to the board "
