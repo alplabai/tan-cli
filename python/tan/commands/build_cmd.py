@@ -99,6 +99,7 @@ from tan.commands.build.execute import (
     reset_last_manifest_write,
 )
 from tan.commands.build.define_check import dropped_define_issues
+from tan.commands.build.sysbuild_check import sysbuild_not_run_issues
 from tan.commands.build.materialise import MaterialiseError, materialise_plan
 from tan.commands.build.token_substitution import (
     TokenSubstitutionError,
@@ -1594,6 +1595,7 @@ def _build(
     # they reached `data.warnings` alone until now.
     issues.extend(_plan_warning_issues(plan.warnings))
     issues.extend(dropped_define_issues(plan, outcomes, slice_defines, Path(build_root)))
+    issues.extend(sysbuild_not_run_issues(plan, outcomes, Path(build_root), sdk_root))
     issues.extend(deferred_issues)
     issues.extend(python_issues)
     issues.extend(board_notices)
