@@ -162,14 +162,20 @@ def _read_state(run: pc._Run) -> _StateTry:
     return jr.tried(Only.READS, once, lambda last: js.Again.NO_STATE if last.again else None)
 
 
+def _naming(bad: Issue, again: str) -> Issue:
+    """`bad` with the reason for the tries before, when its message does not have it yet."""
+    if not again or again in bad.message:
+        return bad
+    return replace(bad, message=f"{bad.message.rstrip('.')}. Before this, {again}.")
+
+
 def _runs_before(run: pc._Run, req: pd.DumpRequest) -> bool | pc._Result:
     """Is it the right core, and does it run, so that tan starts it again? A lockup or a reset is no reason
     to stop here: they are why the user halts the core."""
     last = _read_state(run)
-    if not last.res.ok:
-        return pc.session_failed(run, last.res, "the state read failed", read=True)
-    if last.bad:
-        return pc._stop(run, last.bad)
+    bad = last.bad if last.res.ok else pc.session_issue(run, last.res, "the state read failed", True)
+    if bad:
+        return pc._stop(run, _naming(bad, pd.no_state(last.tries - 1, last.tries) if last.tries > 1 else ""))
     before, tries = last.dhcsr, last.tries
     resume = pr.resume_after(before) if all(map(live.plausible, before)) else None
     run.report["state"] = {"dhcsr": [pr.decode_dhcsr(v) for v in before], "resume": resume,
@@ -252,8 +258,9 @@ def _dump_halted(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
     if again and res.outputs:  # not when tan could not start J-Link again
         _report_halt(run, res, resume, last.tries)
     if not res.ok and not stopped_at_halt:
-        return pc._stop(run, pc.session_issue(run, res, (
-            f"{req.out} was not written, the dump failed{again and f' ({again})'}"), True), *after)
+        bad = pc.session_issue(run, res, (
+            f"{req.out} was not written, the dump failed{again and f' ({again})'}"), True)
+        return pc._stop(run, _naming(bad, again), *after)
     bad = halts.halt_gate(run, res, "dump") or _not_halted(run, req, last, resume, again)
     problem = _not_whole(req, staged, res)
     if not bad and problem:

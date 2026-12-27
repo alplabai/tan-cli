@@ -12,10 +12,11 @@ import pytest
 from tan.commands import jlink_runner, probe_cmd
 from tan.core import jlink_session as js
 from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
-    HEALTHY, LOCKUP, codes, env,
+    HEALTHY, LOCKUP, PROBE, codes, env,
 )
 from tests.commands.test_probe_dump import SECTOR, _files, content
 from tests.commands.test_probe_dump_halt import HALTED, READ, HaltJlink, _dump, refused
+from tests.core.jlink_crash_transcripts import PRE_TARGET_CRASH
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
 
@@ -141,13 +142,16 @@ def _resets(out):
         "J-Link>connect\nAttach to CPU failed. Executing connect under reset.\n"))
 
 
-@pytest.mark.parametrize("kw", [
-    {"dpidr": "0x0BE12477"}, {"ap": "hp"}, {"ap": "unidentified"}, {"change": _fails}, {"change": _is_late},
-    {"change": _may_run}, {"change": _resets}])
-def test_another_fault_is_not_tried_again(env, monkeypatch, kw):
+@pytest.mark.parametrize("kw, want", [
+    ({"dpidr": "0x0BE12477"}, ["probe.dpidr-mismatch"]), ({"ap": "hp"}, ["probe.core-mismatch"]),
+    ({"ap": "unidentified"}, ["probe.core-mismatch"]), ({"change": _fails}, ["probe.read-failed"]),
+    ({"change": _is_late}, ["probe.read-failed"]),
+    ({"change": _may_run}, ["probe.jlink-not-stopped", "probe.read-failed"]),
+    ({"change": _resets}, ["probe.connect-under-reset", "probe.read-failed"])])
+def test_another_fault_is_not_tried_again(env, monkeypatch, kw, want):
     jl = Jlink(monkeypatch, SECOND, **kw)
     rc, data, issues, _ = _dump(env)
-    assert rc == 1 and _files(env) == [] and jl.halts() == [], issues
+    assert rc == 1 and _files(env) == [] and jl.halts() == [] and codes(issues) == want, issues
     assert len([s for s in jl.looks()]) <= 1 and "tries" not in data.get("state", {})
     assert not any("tries" in i.message for i in issues), issues
 
@@ -167,6 +171,77 @@ def test_no_time_for_another_look(env, monkeypatch, left, looks):
             clock[0] += js.COMMAND_LIMIT_S
         return res
 
-    monkeypatch.setattr(probe_cmd, "session", late)
+    calls = []
+    monkeypatch.setattr(probe_cmd, "session", lambda run, label, *a, **kw: (
+        calls.append(label), late(run, label, *a, **kw))[1])
     [said] = refused(_dump(env), env, "probe.read-failed")
     assert len(jl.looks()) == looks and jl.halts() == [] and ("in 2 tries" in said) == (looks == 2)
+    assert calls.count("state") == looks + 1  # the last one got no time, and there is no third one
+
+
+NAMED = f"{SAID} in one session at the first try"
+
+
+def _crashed(out):
+    out.returncode = 139
+
+
+def _other_probe(out):
+    out.stdout = f"S/N: 123456789\n{out.stdout}"
+
+
+def _other_chip(out):
+    out.stdout = out.stdout.replace("0x4C013477", "0x0BE12477")
+
+
+@pytest.mark.parametrize("change, want", [
+    (_fails, "probe.read-failed"), (_crashed, "probe.read-failed"),
+    (_is_late, "probe.read-failed"), (_other_probe, "flash.probe-verify-failed"),
+    (_other_chip, "probe.dpidr-mismatch")])
+def test_a_later_try_that_fails_names_the_repeat(env, monkeypatch, change, want):
+    """The first try had a 0, and the second one another fault."""
+    seen = []
+
+    def second(out):
+        seen.append(1)
+        if len(seen) == 2:
+            change(out)
+
+    jl = Jlink(monkeypatch, SECOND, change=second)
+    rc, _data, issues, _ = _dump(env)
+    assert rc == 1 and _files(env) == [] and jl.halts() == [] and len(jl.looks()) == 2
+    [error] = [i for i in issues if i.severity == "error"]
+    assert error.code == want and error.message.count(NAMED) == 1, issues
+
+
+def test_a_crash_before_the_target_and_a_0(env, monkeypatch):
+    """J-Link crashes, the next start reads a 0, and the third one is good: three rows of one session."""
+    seen = []
+
+    def change(out):
+        seen.append(1)
+        if len(seen) == 1:
+            out.stdout, out.returncode = PRE_TARGET_CRASH.replace("600000000", PROBE.serial), 139
+
+    jl = Jlink(monkeypatch, GOOD, SECOND, change=change)
+    rc, data, issues, _ = _dump(env)
+    assert rc == 0 and set(codes(issues)) == {"probe.jlink-retried"} and len(jl.looks()) == 3, issues
+    assert [a["attempt"] for a in data["connection"]["attempts"] if a["session"] == "state"] == [1, 2, 3]
+    assert data["state"]["tries"] == 2
+
+
+def test_a_crash_after_a_failed_halt_names_that_one_too(env, monkeypatch):
+    """The message about a crash has no place of its own for the tries before."""
+    class Crashes(Jlink):
+        def _spawn(self, argv, script, *a, **kw):
+            out = super()._spawn(argv, script, *a, **kw)
+            if len(self.halts()) == 2 and "h" in script.splitlines():
+                out.returncode = 139
+            return out
+
+    jl = Crashes(monkeypatch, held=(RUNS, RUNS))
+    rc, _data, issues, _ = _dump(env)
+    assert rc == 1 and _files(env) == [] and len(jl.halts()) == 2, issues
+    [error] = [i for i in issues if i.severity == "error"]
+    assert "crashed" in error.message
+    assert error.message.count("the core did not halt at the first try") == 1, issues
