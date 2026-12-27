@@ -97,9 +97,12 @@ def boot_list(run: pc._Run) -> pc._Result:
     except _Refused as err:
         return _unreadable(run, region, err.issue)
     except NotRead as err:
-        attached = None if str(err) == report.CHANGED else run.report["attached"]["ap"]
+        changed = str(err) == report.CHANGED
+        attached = None if changed else run.report["attached"]["ap"]
+        # After a failed read, a missing state of the core only repeats that J-Link could not read.
+        more = _warning(seen) if changed or seen.doubt and seen.doubt.halt_helps else []
         return _unreadable(run, region, Issue(
-            "probe.read-failed", "error", pc.with_stuck_port(str(err), attached)), *_warning(seen))
+            "probe.read-failed", "error", pc.with_stuck_port(str(err), attached)), *more)
     return _show(run, region, table, seen)
 
 

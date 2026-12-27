@@ -225,7 +225,7 @@ def test_a_crashed_core_is_read_right_and_the_run_goes_on(bench, capsys, group):
 
 def test_a_core_that_may_be_halted_before_the_first_write_stops_everything(bench):
     bench.stays_halted = lambda: True
-    assert bench.run(*_area("B4"))[0] == 2 and bench.flashes == 0 and ble.notes() == []
+    assert bench.run(*_area("B4"))[0] == 1 and bench.flashes == 0 and ble.notes() == []
 
 
 def _another_chip(bench, _patch):
