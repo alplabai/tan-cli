@@ -3,18 +3,17 @@
 and `--compare`. The simulated bench is that of `test_board_boot_list_test.py`."""
 from __future__ import annotations
 
-import json
 import re
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from tan.commands import flash_cmd, flash_raw, jlink_runner
 from tan.core.jlink_probe import JLinkProbe
-from tan.core.jlink_session import Cause
 from tests.scripts.test_board_boot_list_test import (  # noqa: F401 -- fixtures
-    AREA, AREA_END, BY_PROBE, CHIP, END, HALTED, HE_AT, HP_AT, RUNNING, SECTOR, SPOT, START, _area, _compare,
+    AREA, AREA_END, BY_PROBE, CHIP, END, HE_AT, HP_AT, LOCKUP, SECTOR, SPOT, START, _area, _compare,
     _no_visible_jlinks, _own_flash_backup_store, _real, _refused, _written,
     _write_session_of_a_test_double, bench, ble, blj, blt, brt, pytestmark)
 
@@ -157,83 +156,71 @@ def test_no_write_after_a_flash_that_wrote_nothing(bench, capsys):
     assert "THE OLD CONTENT IS NOT BACK." in capsys.readouterr().out
 
 
-def _once(bench, change):
-    """`change` the J-Link output of the first read of the memory after a flash."""
-    done = []
-
-    def said(text):
-        if bench.flashes and "savebin" in text and not done:
-            done.append(1)
-            return change(text)
-        return text
-
-    bench.said = said
+def _given(bench, group):
+    return _real(bench, group) if group == "B2" else [*_area(group), *BY_PROBE]
 
 
-def _no_memory(text):
-    return re.sub(r"^Reading .*O\.K\.$", "Could not read memory.", text, flags=re.M)
+def _dumps(bench):
+    """The files that `tan probe dump` had to write, in order."""
+    return [Path(c[c.index("--out") + 1]) for c in bench.commands if c[:2] == ["probe", "dump"]]
 
 
-def _not_halted(text):
-    return text.replace(f"{HALTED:08X}", f"{RUNNING:08X}")
-
-
-def _reads_that_failed(record):
-    return [r for r in record["runs"] if r["kind"] == "dump" and r["result"] != brt.OK]
-
-
-@pytest.mark.parametrize("change, error", [
-    (_no_memory, "probe.read-failed"), (_not_halted, "probe.halt-failed")])
-def test_no_write_after_a_read_that_failed(bench, capsys, change, error):
-    _once(bench, change)
-    code, record, text = bench.run(*_area("B4"))
-    assert code != 4 and "| Reads of the memory that failed | 1 |" in text
-    assert record["runs"][-1]["kind"] == "dump" and record["runs"][-1]["errorCodes"] == [error]
-    said = capsys.readouterr().out
-    assert "THE OLD CONTENT IS NOT BACK." in said and "--compare" not in said
-
-
-@pytest.mark.parametrize("change, error", [
-    (_no_memory, "probe.read-failed"), (_not_halted, "probe.halt-failed")])
-def test_with_the_real_list_a_read_that_only_failed_lets_the_way_back_run(bench, capsys, change, error):
-    _once(bench, change)
-    code, record, _text = bench.run(*_real(bench, "B2"))
-    assert code == 1 and [r["errorCodes"] for r in _reads_that_failed(record)] == [[error]]
-    assert record["runs"][-1]["stage"] == "way back" and bench.holds() == bench.content
-    assert " --compare " in capsys.readouterr().out
-
-
-def test_a_read_that_failed_after_one_with_other_data_writes_nothing(bench, capsys):
-    """The first read did show other data, so nobody knows which one is right."""
-    wrong, places = [], []
-    bench.memory = lambda _n, data: (
-        wrong.append(1) or b"wrong" + data[5:] if bench.flashes and not wrong else None)
-
-    def said(text):
-        at = re.search(r"savebin .* 0x(\w+),? 0x", text)
-        if not wrong or not at:
-            return text
-        places.append(at[1])
-        return _no_memory(text) if places.count(at[1]) == 2 else text
-
-    bench.said = said
-    code, record, _text = bench.run(*_real(bench, "B2"))
-    assert code != 4 and wrong and record["runs"][-1]["errorCodes"] == ["probe.read-failed"]
-    assert "THE OLD CONTENT IS NOT BACK." in capsys.readouterr().out
+def _stopped(bench, record, out):
+    """The last command was a read, and the script says what a person needs to know."""
+    last = record["runs"][-1]
+    assert last["kind"] == "dump" and last["result"] != brt.OK and Path(last["output"]).is_file()
+    assert [c[:2] for c in bench.commands][-1] == ["probe", "dump"]
+    named = _dumps(bench)[-1].stem.rpartition("-")[2]
+    assert re.search(rf"the flash memory \(0x\w+ bytes at 0x{named}\) could not be read", out)
+    assert "This script writes nothing more." in out and blt.LEAVE in out
+    assert f"The old content is in {bench.tmp / 'out' / 'before.bin'}" in out
+    assert "THE OLD CONTENT IS NOT BACK." in out and "--compare" not in out
+    return last
 
 
 @pytest.mark.parametrize("group", ["B2", "B4"])
-def test_after_a_core_that_may_still_be_halted_only_the_real_list_goes_back(bench, capsys, group):
+@pytest.mark.parametrize("part", [1, 2])
+def test_no_write_after_a_read_that_failed(bench, capsys, group, part):
+    """Also not when only a later part fails. What was read before it stays."""
+    seen = []
+
+    def said(text):
+        if bench.flashes and "savebin" in text:
+            seen.append(bench.flashes)
+            if len(seen) == part:
+                return re.sub(r"^Reading .*O\.K\.$", "Could not read memory.", text, flags=re.M)
+        return text
+
+    bench.said = said
+    code, record, text = bench.run(*_given(bench, group))
+    assert code == 1 and "| Reads of the memory that failed | 1 |" in text
+    assert _stopped(bench, record, capsys.readouterr().out)["errorCodes"] == ["probe.read-failed"]
+    assert len(seen) == part and bench.flashes == seen[0] == seen[-1]
+    assert [f.is_file() for f in _dumps(bench)[-part:]] == [True] * (part - 1) + [False]
+
+
+@pytest.mark.parametrize("group", ["B2", "B4"])
+def test_no_write_when_the_core_may_still_be_halted(bench, capsys, group):
     bench.stays_halted = lambda: bench.flashes > 0
-    code, record, text = bench.run(*(_area(group) if group == "B4" else _real(bench, group)))
-    said = capsys.readouterr().out
-    assert code != 4 and "the core may still be halted after tan has read the memory" in text
-    assert len(_reads_that_failed(record)) == 1
-    if group == "B2":
-        assert record["runs"][-1]["stage"] == "way back" and bench.holds() == bench.content
-        assert " --compare " in said
-    else:
-        assert record["runs"][-1]["kind"] == "dump" and "THE OLD CONTENT IS NOT BACK." in said
+    code, record, _text = bench.run(*_given(bench, group))
+    out = capsys.readouterr().out
+    last = _stopped(bench, record, out)
+    assert code == 1 and last["errorCodes"] == [] and "`probe.resume-unconfirmed`" in out
+    assert last["warningCodes"] == ["probe.resume-unconfirmed"] and _dumps(bench)[-1].is_file()
+
+
+@pytest.mark.parametrize("group", ["B2", "B4"])
+def test_a_crashed_core_is_read_right_and_the_run_goes_on(bench, capsys, group):
+    """Every flash leaves the core in lockup, so a read without a halt would have wrong words."""
+    read = []
+    bench.after = lambda _n: setattr(bench, "crashed", True)
+    bench.dhcsr = lambda _n: LOCKUP
+    bench.said = lambda text: (read.append(bench.crashed) if "savebin" in text else None) or text
+    code, record, text = bench.run(*_given(bench, group))
+    assert code == 4 and True in read and "| Reads of the memory that failed | 0 |" in text, text
+    assert "| Sectors that a second read showed to be right | 0 |" in text
+    assert record["runs"][-1]["stage"] == "way back" and bench.holds() == bench.content
+    assert " --compare " in capsys.readouterr().out
 
 
 def test_a_core_that_may_be_halted_before_the_first_write_stops_everything(bench):
@@ -250,7 +237,6 @@ def _refused_probe(_bench, patch):
 
 
 def _tans_own_limit(bench, patch):
-    """It has the error of a read that only failed, so only the cause tells them apart."""
     def probe(argv, script, *args, **kwargs):
         ended = bench._probe(argv, script, *args, **kwargs)
         return replace(ended, returncode=-9, timed_out=True) if "savebin" in script else ended
@@ -267,11 +253,12 @@ def _too_slow(_bench, _patch):
 
 
 @pytest.mark.parametrize("group", ["B2", "B4"])
-@pytest.mark.parametrize("fault", [
-    _another_chip, _refused_probe, _tans_own_limit, _no_json, _too_slow])
-def test_no_write_after_a_read_that_did_not_only_fail(bench, monkeypatch, capsys, group, fault):
-    """The fault is there only for the first `tan probe dump` after a flash. In B2, the list of the
-    allowed cases (`only_unread`) is all that stops the way back."""
+@pytest.mark.parametrize("fault, codes", [
+    (_another_chip, ["probe.dpidr-mismatch"]), (_refused_probe, ["flash.probe-not-found"]),
+    (_tans_own_limit, ["probe.read-failed"]), (_no_json, []), (_too_slow, [])])
+def test_no_write_after_a_read_without_an_answer_from_this_board(
+        bench, monkeypatch, capsys, group, fault, codes):
+    """The fault is there only for the first `tan probe dump` after a flash."""
     faults = []
 
     def tan(argv, out, *args, **kwargs):
@@ -287,41 +274,9 @@ def test_no_write_after_a_read_that_did_not_only_fail(bench, monkeypatch, capsys
         return instead or ended
 
     monkeypatch.setattr(brt, "run_program", tan)
-    code, record, _text = bench.run(
-        *([*_area(group), *BY_PROBE] if group == "B4" else _real(bench, group)))
-    assert code != 4 and faults == [bench.flashes] and record["runs"][-1]["kind"] == "dump"
-    if fault is _tans_own_limit:
-        assert record["runs"][-1]["errorCodes"] == ["probe.read-failed"]
-    assert "THE OLD CONTENT IS NOT BACK." in capsys.readouterr().out
-
-
-def _dumped(tmp_path, issues=("error", "probe.read-failed"), cause=None, code=1, **run):
-    out = tmp_path / "x.json"
-    envelope = {"exitCode": 1, "data": {"connection": {"cause": cause}},
-                "issues": [{"severity": issues[0], "code": c} for c in issues[1:]]}
-    out.write_text(json.dumps(envelope), encoding="utf-8")
-    return {"result": brt.FAILED, "reason": "x", "exitCode": code, "output": str(out),
-            "errorCodes": blj.issue_codes(envelope, "error"), **run}
-
-
-def test_which_failed_reads_let_the_way_back_run(tmp_path):
-    def may(*args, **kwargs):
-        return blj.only_unread(_dumped(tmp_path, *args, **kwargs))
-
-    assert may() and may(cause="core-unreachable")
-    assert all(may(("error", code)) for code in ("probe.halt-failed", "probe.dump-unreliable"))
-    halted = blj.FAIL_CODES[blj.MAY_BE_HALTED]
-    assert may(("warning", blj.MAY_BE_HALTED), reason=halted)
-    assert not may(("warning", blj.MAY_BE_HALTED), reason="the read-back is incomplete")
-    assert not may(("warning", "probe.something")) and not may(("error",))
-    for other in ("probe.dpidr-mismatch", "probe.core-mismatch", "flash.probe-not-found", "probe.new"):
-        assert not may(("error", other)) and not may(("error", "probe.read-failed", other))
-    for cause in map(str, Cause):
-        assert may(cause=cause) == (cause == "core-unreachable"), cause
-    assert not may(code=2) and not may(result=brt.TIMEOUT)
-    run = _dumped(tmp_path)
-    (tmp_path / "x.json").write_text("", encoding="utf-8")
-    assert not blj.only_unread(run)
+    code, record, _text = bench.run(*_given(bench, group))
+    assert code in (1, 2) and faults == [bench.flashes]
+    assert _stopped(bench, record, capsys.readouterr().out)["errorCodes"] == codes
 
 
 def test_every_read_of_the_memory_halts_the_core(bench):

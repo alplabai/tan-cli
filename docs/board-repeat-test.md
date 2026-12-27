@@ -323,15 +323,14 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
   different projects built for both cores and without a watchdog, and `--reference`, a copy of the
   whole flash memory from `tan probe dump --halt`. Shut Linux down before you start.
 * The script reads the flash memory with `tan probe dump --halt`, so the program on the M55-HE stops for
-  each read. If tan cannot show that it runs on, the test fails and ends.
+  each read. This also works when the program has crashed.
 * Each run ends with the way back: it writes the old content again, the boot list last. Exit code 4
   means that this is done and the script has printed the `--compare` command. **After B1, B2 or B3,
   first switch the board off, wait 10 seconds and switch it on again.** If the compare finds other
   data, wait a minute and compare once more: a read can be wrong while a program starts again.
-* **The way back does not run** when a flash was not good, or when a comparison finds other data in two
-  reads: that can be another board of the same type, so look at it first. When a read only failed, the
-  way back still runs in B1, B2 and B3, but not in B4 and B5. After every other problem with a read,
-  such as another chip ID, a refused probe or a J-Link that hung, it does not run either.
+* **After a read that is not good, or one that finds other data two times, the script stops and writes
+  nothing more**, in every group: the board can be another one of the same type. The message names the
+  read, and what was read until then is in the folder `runs`. A person has to look first.
 * **When the script says that the old content is not back, leave the board switched on and do not
   reset it.** With a damaged boot list J-Link may not reach it again. The script then writes nothing
   more. The old content is in `before.bin` in the output folder.

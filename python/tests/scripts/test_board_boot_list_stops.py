@@ -431,34 +431,16 @@ def test_a_core_that_cannot_be_read_ends_the_run(bench, capsys, monkeypatch):
     assert NOT_BACK in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("result, back", [
-    ("FAILED", True), ("TIMEOUT", False), ("CHANGED", False), ("STOPPED", False)])
-def test_with_the_real_list_a_core_that_cannot_be_read_lets_the_old_content_back(
-        bench, capsys, monkeypatch, result, back):
+@pytest.mark.parametrize("result", ["FAILED", "TIMEOUT", "CHANGED", "STOPPED"])
+def test_with_the_real_list_a_core_that_cannot_be_read_ends_the_run_too(
+        bench, capsys, monkeypatch, result):
     result = getattr(brt, result)
     monkeypatch.setattr(blt, "judge_core", lambda *_a: (result, "not read", {}))
     code, record, text = bench.run(*_real(bench, "B2"))
-    assert code == (1 if back or result != brt.STOPPED else 2)
+    assert code == (2 if result == brt.STOPPED else 1)
     assert "the state of the core could not be read" in text
     assert "| Reads of the memory that failed | 1 |" in text
-    assert (NOT_BACK in capsys.readouterr().out) != back
-    assert (bench.holds() == bench.content) == back and bench.hp_crashes == 0
-    assert record["runs"][-1]["stage"] == ("way back" if back else "B2, core")
-
-
-def test_with_the_real_list_a_j_link_that_still_runs_after_the_core_read_stops(
-        bench, capsys, monkeypatch):
-    read = blt.Test.tan_run
-
-    def tan_run(test, stage, *args, **kwargs):
-        run = read(test, stage, *args, **kwargs)
-        if stage == "B2, core":
-            run["result"], test.hands_off = brt.FAILED, True
-        return run
-
-    monkeypatch.setattr(blt.Test, "tan_run", tan_run)
-    assert bench.run(*_real(bench, "B2"))[0] == 1
-    assert NOT_BACK in capsys.readouterr().out
+    assert NOT_BACK in capsys.readouterr().out and record["runs"][-1]["stage"] == "B2, core"
 
 
 def test_what_a_read_of_the_core_must_say():
