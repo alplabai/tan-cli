@@ -106,12 +106,13 @@ def test_nothing_is_left_out_when_the_board_is_equal_already(bench, monkeypatch)
     assert {at for flash in planned[0] for at in flash} <= _loaded(bench, monkey[0])
 
 
-def test_a_read_that_is_wrong_two_times_writes_nothing(bench, capsys):
-    """The board is right and only the reads are wrong: that is no reason to write."""
+def test_a_comparison_that_finds_other_data_does_not_stop_the_way_back(bench, capsys):
+    """Every write was good, and the way back does not use what was read (tan-cli#1755)."""
     bench.memory = lambda n, data: b"wrong" + data[5:] if n > 2 else None
-    code, _record, text = bench.run(*_area("B4"))
+    code, record, text = bench.run(*_area("B4"))
     assert code == 1 and "is not what this test wrote" in text
-    assert bench.commands[-1][0] == "probe" and blt.LEAVE in capsys.readouterr().out
+    assert record["runs"][-1]["stage"] == "way back" and bench.holds() == bench.content
+    assert " --compare " in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("count", [1, 3, 4])
@@ -152,7 +153,7 @@ def test_no_write_after_a_flash_that_wrote_nothing(bench, capsys):
     assert "THE OLD CONTENT IS NOT BACK." in capsys.readouterr().out
 
 
-def test_no_write_after_a_read_that_failed(bench, monkeypatch, capsys):
+def test_a_read_that_failed_does_not_stop_the_way_back(bench, monkeypatch, capsys):
     real = bench._tan
 
     def broken(argv, *args, **kwargs):
@@ -162,7 +163,40 @@ def test_no_write_after_a_read_that_failed(bench, monkeypatch, capsys):
     monkeypatch.setattr(brt, "run_program", broken)
     code, record, text = bench.run(*_area("B4"))
     assert code != 4 and "| Reads of the memory that failed | 1 |" in text
-    assert record["runs"][-1]["kind"] == "dump" and "--compare" not in capsys.readouterr().out
+    assert record["runs"][-1]["stage"] == "way back" and bench.holds() == bench.content
+    assert " --compare " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("group", ["B2", "B4"])
+def test_a_core_that_may_still_be_halted_stops_the_run_but_not_the_way_back(bench, capsys, group):
+    bench.stays_halted = lambda: bench.flashes > 0
+    code, record, text = bench.run(*(_area(group) if group == "B4" else _real(bench, group)))
+    assert code == 1 and "the core may still be halted after tan has read the memory" in text
+    assert [r["result"] for r in record["runs"] if r["kind"] == "dump"].count(brt.FAILED) == 1
+    assert record["runs"][-1]["stage"] == "way back" and bench.holds() == bench.content
+    assert " --compare " in capsys.readouterr().out
+
+
+def test_a_core_that_may_be_halted_before_the_first_write_stops_everything(bench):
+    bench.stays_halted = lambda: True
+    assert bench.run(*_area("B4"))[0] == 2 and bench.flashes == 0 and ble.notes() == []
+
+
+@pytest.mark.parametrize("result", ["TIMEOUT", "CHANGED"])
+@pytest.mark.parametrize("group", ["B2", "B4"])
+def test_no_write_when_another_board_or_a_j_link_may_be_there(bench, monkeypatch, capsys, group, result):
+    real = blt.judge_dump
+    monkeypatch.setattr(blt, "judge_dump", lambda *a: (
+        (getattr(brt, result), "x", {}) if bench.flashes else real(*a)))
+    code, record, _text = bench.run(*(_area(group) if group == "B4" else _real(bench, group)))
+    assert code != 4 and record["runs"][-1]["kind"] == "dump"
+    assert "THE OLD CONTENT IS NOT BACK." in capsys.readouterr().out
+
+
+def test_every_read_of_the_memory_halts_the_core(bench):
+    bench.run(*_area("B4"))
+    dumps = [c for c in bench.commands if c[:2] == ["probe", "dump"]]
+    assert dumps and all("--halt" in c and c[c.index("--core") + 1] == "m55_he" for c in dumps)
 
 
 def test_no_write_after_an_error_of_the_script(bench, monkeypatch, capsys):
@@ -235,9 +269,7 @@ def _gate(bench, capsys):
 
 def test_a_compare_names_what_differs_and_the_run_stays_open(bench, capsys):
     said = _gate(bench, capsys)
-    code, text = _compare(bench, said, name="crashed")  # no power cycle: wrong words in every read
-    assert code == 1 and "PASS" not in text and len(ble.notes()) == 1
-    bench.power_cycle()
+    assert bench.crashed  # no power cycle yet: a read without a halt would have wrong words
     for at in (0x64000, 0x68000, 0x70000):
         bench.board.poke(START + at, b"other")
     bench.reads = 0
@@ -245,6 +277,8 @@ def test_a_compare_names_what_differs_and_the_run_stays_open(bench, capsys):
     assert code == 1 and "0x80064000-0x8006C000, 0x80070000-0x80074000" in text
     assert "3 sectors differ" in text and "A read can be wrong while" in text
     assert bench.reads == 1 + 2  # all of it, and the two places again
+    assert len(ble.notes()) == 1
+    bench.power_cycle()
     for at in (0x64000, 0x68000, 0x70000):
         bench.board.poke(START + at, bench.content[at : at + 5])
     bench.reads, bench.memory = 0, lambda n, data: b"wrong" + data[5:] if n == 1 else None

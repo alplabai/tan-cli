@@ -85,6 +85,8 @@ _NO_CONNECT = re.compile(
     r"^\W*(?:Error(?: occurred)?\W+)?((?:Cannot|Could not) connect to (?:the )?(?:target|core|CPU)\b|"
     r"Failed to power up DAP)", re.M | re.I)
 _NO_CORE = re.compile(r"Could not find core|Connecting to target failed")
+_SAVED = re.compile(
+    r"^Reading (\d+) bytes from addr 0x([0-9A-Fa-f]+) into file\.\.\.O\.K\.[ \t]*\r?$", re.M)
 _NO_MEMORY = re.compile(r"(?:Could not|Cannot) read memory")
 _FAILED = re.compile(r"FAILED|Could not open(?! J-Link)")
 #: Any error that J-Link can have reported (`last_read_failed`).
@@ -448,6 +450,17 @@ def answer(transcript: str, command: str) -> str | None:
         return None
     end = next((i for i, ln in enumerate(lines[start + 1:]) if ln.startswith(PROMPT)), None)
     return "\n".join(lines[start + 1:] if end is None else lines[start + 1:start + 1 + end])
+
+
+def savebin_done(transcript: str, address: int, size: int) -> bool:
+    """J-Link says that its only `savebin` read all of this region: `Reading 16384 bytes from addr
+    0x80038000 into file...O.K.` in V9.50, V9.74 and V10.16. A failed one has other words in place of
+    `O.K.`, for example `Could not read memory.`, and can leave a file of the full length."""
+    after = re.split(rf"^{PROMPT}savebin\b.*\n", transcript, flags=re.M | re.I)[1:]
+    if len(after) != 1:
+        return False
+    said = _SAVED.findall(re.split(rf"^{PROMPT}", after[0], maxsplit=1, flags=re.M)[0])
+    return [(int(n), int(at, 16)) for n, at in said] == [(size, address)]
 
 
 def exec_error(transcript: str, command: str) -> str | None:

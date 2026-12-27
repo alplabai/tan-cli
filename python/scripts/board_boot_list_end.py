@@ -3,7 +3,8 @@
 still open, and `--compare`, which closes it. `board_boot_list_test.py` is the program.
 
 What the way back writes is fixed before the first write. Nothing that is read from the board
-changes it, because a read can have wrong words. It runs only when every write before was good."""
+changes it, because a read can have wrong words. It runs only when every write before was good. A
+comparison only reads, so its result does not stop the way back (`ReadProblem`)."""
 from __future__ import annotations
 
 import hashlib
@@ -65,6 +66,11 @@ def notes_folder() -> Path:
 
 class NotStarted(CannotRun):
     """A flash was not started. Every write before it was good, so the way back can still run."""
+
+
+class ReadProblem(NotStarted):
+    """A comparison found other data or could not be done. It only reads, and every write before it was
+    good, so the way back runs: it was fixed before the first write and tan reads it back."""
 
 
 class OneStop:

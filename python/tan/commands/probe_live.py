@@ -9,7 +9,8 @@ from tan.core import dhcsr
 from tan.core import jlink_session as js
 from tan.core import probe_live as live
 from tan.core.jlink_crash import last_start
-from tan.core.ram_run import ap_verdict
+from tan.core.probe_regs import cpuid_refusal
+from tan.core.ram_run import M55_CPUID, ap_verdict
 from tan.envelope import Issue
 
 
@@ -27,10 +28,14 @@ def look(run: Any, label: str, res: js.SessionResult) -> live.Doubt | None:
     return doubt
 
 
-def core_to_name(run: Any, res: js.SessionResult) -> str | None:
-    """The `--core` for a command with `--halt`: the user's, else the core that J-Link attached to.
-    `None` when J-Link does not show which one that is."""
-    return run.core or {"he": "m55_he", "hp": "m55_hp"}.get(ap_verdict(res.facts.attached))
+def halt_option(run: Any, res: js.SessionResult, *, short: bool = False) -> str | None:
+    """`--halt` with the `--core` it needs, or `None` when J-Link is not attached to an M55-HE or
+    M55-HP: tan halts no other core. `short`: without a `--core` that the user gave already."""
+    found = res.facts.attached or {}
+    core = {"he": "m55_he", "hp": "m55_hp"}.get(ap_verdict(found))
+    if core is None or cpuid_refusal(found.get("cpuid"), M55_CPUID):
+        return None
+    return "--halt" if short and run.core else f"--halt --core {core}"
 
 
 def read_doubt(run: Any, res: js.SessionResult, address: int, words: int) -> list[Issue]:
@@ -38,6 +43,7 @@ def read_doubt(run: Any, res: js.SessionResult, address: int, words: int) -> lis
     if live.shows_dhcsr(address, words):
         return []
     doubt = look(run, "read", res)
-    command = live.dump_command(address, 4 * words, core_to_name(run, res))
-    return [] if doubt is None else [
-        Issue("probe.read-unreliable", "warning", live.read_warning(doubt, command))]
+    if doubt is None:
+        return []
+    command = live.dump_command(address, 4 * words, halt_option(run, res))
+    return [Issue("probe.read-unreliable", "warning", live.read_warning(doubt, command))]

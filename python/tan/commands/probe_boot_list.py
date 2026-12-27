@@ -105,10 +105,10 @@ def boot_list(run: pc._Run) -> pc._Result:
 
 @dataclass
 class _Seen:
-    """The first reason to doubt what the sessions read, and the `--core` for a dump with a halt."""
+    """The first reason to doubt what the sessions read, and `--halt` for a dump (`probe_live.halt_option`)."""
 
     doubt: live.Doubt | None = None
-    core: str | None = None
+    option: str | None = None
 
 
 def _warning(seen: _Seen) -> list[Issue]:
@@ -136,7 +136,7 @@ def _ask(run: pc._Run, seen: _Seen, label: str, script: str, **job: Any) -> js.S
         raise _Refused(bad)
     doubt = probe_live.look(run, label, res)
     if doubt and not seen.doubt:
-        seen.doubt, seen.core = doubt, probe_live.core_to_name(run, res)
+        seen.doubt, seen.option = doubt, probe_live.halt_option(run, res)
     return res
 
 
@@ -150,7 +150,7 @@ def _show(run: pc._Run, region: AtocRegion, table: AtocTable, seen: _Seen) -> pc
     if table.state == OK:
         return pc._finish(run, ExitCode.SUCCESS, entries + report.ok_lines(table) + said, *warning)
     message = report.bad_list_message(table, region) if seen.doubt is None else live.bad_list(
-        seen.doubt, live.dump_command(region.mram_start, region.end - region.mram_start, seen.core))
+        seen.doubt, live.dump_command(region.mram_start, region.end - region.mram_start, seen.option))
     if table.state not in (DAMAGED, UNKNOWN_FORMAT):
         return pc._stop(run, Issue("probe.read-failed", "error", message), *warning)
     issue = (Issue("probe.boot-list-damaged", "error", message) if table.state == DAMAGED

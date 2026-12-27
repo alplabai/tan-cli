@@ -421,6 +421,13 @@ def test_a_read_without_a_known_state_of_the_core_warns(env, monkeypatch, states
     assert "Check the debug cable" in issues[0].message and "--halt" not in issues[0].message
 
 
+def test_a_read_through_another_core_gets_no_advice_to_halt_it(env, monkeypatch):
+    FakeJlink(monkeypatch, dhcsr=(LOCKUP, LOCKUP), ap="unidentified")
+    rc, _d, issues, _ = _run(env, "read", "0x80010000", "2")
+    assert rc == 0 and codes(issues) == ["probe.read-unreliable"]
+    assert "--halt" not in issues[0].message and "cannot make a safe dump" in issues[0].message
+
+
 def test_an_old_reset_is_no_warning(env, monkeypatch):
     """S_RESET_ST stays set until it is read."""
     FakeJlink(monkeypatch, dhcsr=(RESTARTED, HEALTHY))

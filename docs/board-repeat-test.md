@@ -321,9 +321,13 @@ python python/scripts/board_boot_list_test.py --sdk-root SDK --project flash-a -
   Without `--replace-programs` only these two groups run.
 * **B1, B2 and B3 replace the programs and the boot list on the board.** They need SETOOLS, two
   different projects built for both cores and without a watchdog, and `--reference`, a copy of the
-  whole flash memory from `tan probe dump`. Shut Linux down before you start.
+  whole flash memory from `tan probe dump --halt`. Shut Linux down before you start.
+* The script reads the flash memory with `tan probe dump --halt`, so the program on the M55-HE stops for
+  each read. If tan cannot show that it runs on, the run fails.
 * Each run ends with the way back: it writes the old content again, the boot list last. Exit code 4
-  means that this is done and the script has printed the `--compare` command. **After B1, B2 or B3,
+  means that this is done and the script has printed the `--compare` command. A comparison that fails or
+  finds other data ends the test, but the way back still runs. It does not run when a flash was not
+  good, when a J-Link may still be at work, or when another board answered. **After B1, B2 or B3,
   first switch the board off, wait 10 seconds and switch it on again.** If the compare finds other
   data, wait a minute and compare once more: a read can be wrong while a program starts again.
 * **When the script says that the old content is not back, leave the board switched on and do not

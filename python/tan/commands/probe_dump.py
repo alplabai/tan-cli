@@ -28,6 +28,7 @@ from tan.core import probe_dump as pd
 from tan.core import probe_live as live
 from tan.core import probe_regs as pr
 from tan.core.flow_d_halt import halt_proof, through_reads
+from tan.core.jlink_output import savebin_done
 from tan.envelope import Issue
 from tan.exit_codes import ExitCode
 
@@ -88,9 +89,14 @@ def _session(run: pc._Run, req: pd.DumpRequest, staged: str, script: str,
 
 
 def _not_whole(req: pd.DumpRequest, staged: str, res: js.SessionResult) -> str | None:
-    """The message when the session ended well but the file is not the whole region."""
+    """The message when the session ended well but the file is not proven to be the whole region.
+    J-Link's own word for the `savebin` is needed in both ways to read. With a halt nothing else tells an
+    error whose text tan does not know. Without one there is `-ExitOnError 1`, but V9.74 goes on
+    after a failed `h` in spite of it (`flow_d_halt`), so tan does not rely on it here either."""
     why = ("J-Link could not read the memory" if res.facts.memory_error or res.facts.core_error
            else pd.size_problem(req.length, _size(staged)))
+    if not why and not savebin_done(probe_live.transcript(res), req.address, req.length):
+        why = "J-Link did not confirm that it read the whole region"
     return why and f"the dump failed: {why}; {req.out} was not written"
 
 
@@ -108,7 +114,7 @@ def _dump_live(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
     doubt = probe_live.look(run, "dump", res)
     if doubt:
         return pc._stop(run, Issue("probe.dump-unreliable", "error", live.dump_refused(
-            req.out, doubt, None if run.core else probe_live.core_to_name(run, res))))
+            req.out, doubt, probe_live.halt_option(run, res, short=True))))
     return _save(run, req, staged)
 
 

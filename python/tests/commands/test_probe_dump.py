@@ -29,11 +29,11 @@ SECTOR = 0x4000
 
 class DumpJlink(FakeJlink):
     """`short`: bytes missing from the file; `None` writes no file. `rc` / `extra`: how the
-    `savebin` session ends and what else it prints."""
+    `savebin` session ends and what else it prints. `said`: J-Link's word for the `savebin`."""
 
-    def __init__(self, monkeypatch, *, short=0, rc=0, extra="", **kw):
+    def __init__(self, monkeypatch, *, short=0, rc=0, extra="", said="O.K.", **kw):
         super().__init__(monkeypatch, **kw)
-        self.short, self.rc, self.extra = short, rc, extra
+        self.short, self.rc, self.extra, self.said = short, rc, extra, said
         self.timeouts: list[float] = []
         self.staged: list[str] = []
 
@@ -48,7 +48,9 @@ class DumpJlink(FakeJlink):
         if self.short is not None:
             with open(path, "wb") as fh:
                 fh.write(content(int(address, 16), int(size, 16))[: int(size, 16) - self.short])
-        return Spawned(stdout=self.extra + out.stdout, returncode=self.rc)
+        done = (f"J-Link>savebin {path} {address} {size}\nReading {int(size, 16)} bytes from addr "
+                f"0x{int(address, 16):08X} into file...{self.said}\n")
+        return Spawned(stdout=self.extra + done + out.stdout, returncode=self.rc)
 
 
 def content(address, size):
@@ -108,6 +110,8 @@ def test_the_file_is_one_flash_raw_accepts(env, monkeypatch):
     ({"rc": 1}, ""),
     ({"rc": 1, "short": 100}, ""),
     ({"extra": "Could not read memory.\n"}, "could not read the memory"),  # exit 0, full file
+    ({"said": "A new error."}, "did not confirm that it read the whole region"),
+    ({"said": ""}, "did not confirm that it read the whole region"),
 ])
 @pytest.mark.parametrize("existing", [False, True])
 def test_a_failed_read_leaves_no_partial_file(env, monkeypatch, jlink, text, existing):
@@ -169,6 +173,14 @@ def test_a_dump_that_can_have_wrong_words_writes_no_file(env, monkeypatch, state
     if existing:
         assert (env / "slot0.bin").read_bytes() == b"backup"
     assert not os.path.exists(os.path.dirname(jl.staged[0]))
+
+
+@pytest.mark.parametrize("core", [None, "m55_he"])
+def test_a_core_that_tan_cannot_halt_gets_no_advice_to_halt_it(env, monkeypatch, core):
+    DumpJlink(monkeypatch, dhcsr=(LOCKUP, LOCKUP), ap="unidentified")
+    rc, _d, issues, _ = _dump(env, core=core)
+    assert rc == 1 and codes(issues) == ["probe.dump-unreliable"]
+    assert "--halt" not in issues[0].message and "cannot make a safe dump" in issues[0].message
 
 
 def test_the_next_step_names_no_core_that_the_user_gave(env, monkeypatch):

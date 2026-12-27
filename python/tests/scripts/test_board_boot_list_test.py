@@ -38,6 +38,7 @@ from tests.commands.flow_d_transcripts import starts
 from tests.commands.test_flash_sector_guard import JLink
 from tests.core import atoc_bytes
 from tests.core.atoc_bytes import DEVICE, Prog, startable
+from tests.core.jlink_pin import honour_pin
 
 pytestmark = pytest.mark.skipif(sys.platform == "darwin", reason="the script does not run on macOS")
 
@@ -73,6 +74,9 @@ LINUX = (replace(DEVICE, image=b"an older configuration " * 9),
 PROBE = "V10.16 (Compiled)\nFirmware: J-Link V13 compiled Aug 26 2026 13:07:02\nS/N: 600000042\n"
 READ_BANNER = (f"SEGGER J-Link Commander {PROBE}VTref=1.780V\nFound SW-DP with ID {CHIP}\n"
                "AP[3] (APAddr 0x00300000): AHB-AP\nAP[3]: Core found\nCPUID register: 0x411FD220\n")
+
+
+SAMPLE, RUNNING, LOCKUP, HALTED = "mem32 0xE000EDF0, 0x1", 0x01010001, 0x02190001, 0x00130003
 
 
 def _package(progs):
@@ -115,8 +119,9 @@ class Bench:
     for its question. `needless`: the flash in which it stops without a reason. `refuses`: the
     flash that fails before it writes. `reset_fault(envelope)` is `fault` for `tan reset`.
     `dhcsr(n)`: what read `n` of that word gives. When the program that the HE core runs is
-    replaced, the core crashes, and every dump has wrong words until a reset that starts a program
-    from that place, or the power cycle, as measured. `after_crash`: how many flashes came then.
+    replaced, the core crashes, and every read without a halt has wrong words until a reset that
+    starts a program from that place, or the power cycle, as measured. `stays_halted()`: the core does
+    not run on after a dump with a halt. `after_crash`: how many flashes came then.
     `hp_crashes`: how many came after the program of m55_hp was replaced while it ran."""
 
     def __init__(self, tmp_path, monkeypatch):
@@ -129,7 +134,8 @@ class Bench:
         for at in range(0, len(self.content), SECTOR):
             self.board.sectors[START + at] = bytearray(self.content[at : at + SECTOR])
         self.fault = self.after = self.memory = lambda *_a: None
-        self.dhcsr, self.core_reads = lambda _n: 0x01010001, 0  # it runs
+        self.dhcsr, self.core_reads = lambda _n: RUNNING, 0
+        self.stays_halted = lambda: False
         self.commands, self.flashes, self.reads = [], 0, 0
         self.stopping, self.obeys, self.needless = False, True, 0
         save = flash_sector_guard.SectorGuard._save
@@ -249,21 +255,30 @@ class Bench:
         if "ShowEmuList" in script:
             return Spawned("J-Link[0]: Connection: USB, Serial number: 600000042, "
                            "ProductName: J-Link\n", returncode=0)
-        for path, at, size in re.findall(r'^savebin "?(.+?)"? 0x(\w+),? 0x(\w+)', script, re.M):
-            self.reads += 1
-            data = self.board.read(int(at, 16), int(size, 16))
-            if self.crashed:
-                data = b"\xEF\xBE\xAD\xDE" + data[4:]
-            Path(path).write_bytes(self.memory(self.reads, data) or data)
-        core = ""
-        if "savebin" in script:  # tan looks at the core before and after a read (tan-cli#1755)
-            core = "E000EDF0 = 01010001\n" * script.count("mem32 0xE000EDF0, 0x1")
-        elif re.search(r"^mem32 0xE000EDF0, 0x1$", script, re.M):
-            assert not re.search(r"^(h|halt|r|g|go|loadbin.*)$", script, re.M)
+        lines, halted = script.splitlines(), False
+        assert not {"halt", "r", "g", "reset"} & {*lines} and "loadbin" not in script
+        runs = LOCKUP if self.crashed else RUNNING
+        if lines.count(SAMPLE) == 1:  # `tan probe read` of this word
             self.core_reads += 1
-            core = f"E000EDF0 = {self.dhcsr(self.core_reads):08X}\n"
-        dp = f"Read DP register 0 = {CHIP}\n" if "SWDReadDP" in script else ""
-        return Spawned(f"{READ_BANNER}{dp}{core}Script processing completed.\n", returncode=0)
+            runs = self.dhcsr(self.core_reads)
+        out = honour_pin(script, READ_BANNER)
+        for line in lines:
+            out += f"J-Link>{line}\n"
+            if line in ("h", "go"):
+                halted = line == "h" or self.stays_halted()
+            elif line == SAMPLE:
+                out += f"E000EDF0 = {HALTED if halted else runs:08X}\n"
+            elif line.startswith("SWDReadDP"):
+                out += f"Read DP register 0 = {CHIP}\n"
+            elif found := re.fullmatch(r'savebin "?(.+?)"? 0x(\w+),? 0x(\w+)', line):
+                self.reads += 1
+                at, size = int(found[2], 16), int(found[3], 16)
+                data = self.board.read(at, size)
+                if self.crashed and not halted:
+                    data = bytes(4) + data[4:]
+                Path(found[1]).write_bytes(self.memory(self.reads, data) or data)
+                out += f"Reading {size} bytes from addr 0x{at:08X} into file...O.K.\n"
+        return Spawned(f"{out}Script processing completed.\n", returncode=0)
 
     def _tan(self, argv, out, err, _limit, stop, *, writes=False, on_start=lambda _pid: None):
         on_start(1)

@@ -27,13 +27,15 @@ LEFT = "the core may be left halted"
 
 class HaltJlink:
     """`before`: DHCSR in the session without a halt. `held`: behind `h` and behind the read. `after`:
-    behind `go`. `None` prints no word. `ends`: the script line at which J-Link ends with `rc`."""
+    behind `go`. `None` prints no word. `ends`: the script line at which J-Link ends with `rc`, or at its
+    time limit with `late`. `said`: J-Link's word for the `savebin`."""
 
     def __init__(self, monkeypatch, *, before=(HEALTHY, HEALTHY), held=(HALTED, HALTED), after=HEALTHY,
-                 ap="he", dpidr="0x4C013477", short=0, extra="", ends=None, rc=1):
+                 ap="he", dpidr="0x4C013477", short=0, extra="", ends=None, rc=1, late=False,
+                 said="O.K."):
         self.before, self.held, self.after = before, held, after
         self.ap, self.dpidr, self.short, self.extra = ap, dpidr, short, extra
-        self.ends, self.rc = ends, rc
+        self.ends, self.rc, self.late, self.said = ends, rc, late, said
         self.scripts: list[str] = []
         self.argvs: list[list[str]] = []
         monkeypatch.setattr(jlink_runner, "spawn", self._spawn)
@@ -59,9 +61,10 @@ class HaltJlink:
                 _verb, path, address, size = line.split()
                 with open(path, "wb") as fh:
                     fh.write(content(int(address, 16), int(size, 16))[: int(size, 16) - self.short])
-                out += self.extra
+                out += (f"Reading {int(size, 16)} bytes from addr 0x{int(address, 16):08X} into file..."
+                        f"{self.said}\n{self.extra}")
             if self.ends and line.startswith(self.ends):
-                return Spawned(out, returncode=self.rc)
+                return Spawned(out, returncode=self.rc, timed_out=self.late, killed=self.late)
         return Spawned(out + DONE, returncode=0)
 
     def halts(self):
@@ -128,7 +131,8 @@ def test_a_reset_of_the_halted_core_writes_no_file(env, monkeypatch):
     assert "(DHCSR 0x02130003)" in said
 
 
-@pytest.mark.parametrize("kw", [{"short": 4}, {"extra": "Could not read memory.\n"}])
+@pytest.mark.parametrize("kw", [
+    {"short": 4}, {"said": "Could not read memory."}, {"said": "A new error."}, {"said": ""}])
 def test_a_failed_read_still_lets_the_core_run(env, monkeypatch, kw):
     jl = HaltJlink(monkeypatch, **kw)
     refused(_dump(env), env, "probe.read-failed")
@@ -153,6 +157,14 @@ def test_a_session_that_ends_in_the_halt_says_so(env, monkeypatch, ends):
     HaltJlink(monkeypatch, ends=ends)
     messages = refused(_dump(env), env, "probe.read-failed", "probe.resume-unconfirmed")
     assert LEFT in messages[1]
+
+
+@pytest.mark.parametrize("ends", ["h", "savebin"])
+def test_a_time_limit_during_the_halt_says_so(env, monkeypatch, ends):
+    """tan stopped J-Link in front of `go`, and does not start the session again."""
+    jl = HaltJlink(monkeypatch, ends=ends, rc=-9, late=True)
+    messages = refused(_dump(env), env, "probe.read-failed", "probe.resume-unconfirmed")
+    assert LEFT in messages[1] and "tan reset" in messages[1] and len(jl.halts()) == 1
 
 
 def test_ctrl_c_during_the_halt_says_so(env, monkeypatch, capsys):

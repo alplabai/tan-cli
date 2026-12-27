@@ -111,12 +111,17 @@ def test_every_recorded_word_of_a_working_core_is_plausible(path):
 
 @pytest.mark.parametrize("doubt", [live.Doubt("the core restarted", True), live.Doubt("no state", False)])
 def test_the_messages_have_the_cause_and_a_next_step(doubt):
-    command = live.dump_command(0x80000000, 0x40000, "m55_he")
+    command = live.dump_command(0x80000000, 0x40000, "--halt --core m55_he")
     assert command == "tan probe dump 0x80000000 0x40000 --out FILE --halt --core m55_he"
-    said = [live.dump_refused("a.bin", doubt, None), live.read_warning(doubt, command),
+    said = [live.dump_refused("a.bin", doubt, "--halt"), live.read_warning(doubt, command),
             live.list_warning(doubt), live.bad_list(doubt, command)]
     for text in said:
         assert f"because {doubt.cause}, and then" in text
         assert ("Check the debug cable" in text) is not doubt.halt_helps
     assert ("--halt" in said[0]) is ("--halt" in said[1]) is doubt.halt_helps
+    assert live.dump_command(0x80000000, 0x40000, None) is None
+    for text in (live.dump_refused("a.bin", doubt, None), live.read_warning(doubt, None),
+                 live.bad_list(doubt, None)):  # another core than the M55-HE and the M55-HP
+        assert "--halt" not in text and "None" not in text
+        assert ("cannot make a safe dump" in text) is doubt.halt_helps
     assert "complete package" not in said[3] and "do not replace it" in said[3]

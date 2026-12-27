@@ -7,7 +7,8 @@ DHCSR before and after the read, in the same session and without a halt.
 
 - S_LOCKUP in any sample is a lockup.
 - S_RESET_ST counts only from the second sample on. The bit stays set until it is read, so the
-  first sample can show a reset from long before.
+  first sample can show a reset from long before. Each read clears it, also one of J-Link itself:
+  a reset is missed when J-Link reads DHCSR on its own between it and the second sample.
 - A lockup that starts and ends between the two samples is not seen, and neither is a wrong word
   whose reason is another one."""
 from __future__ import annotations
@@ -65,24 +66,31 @@ def judge(samples: Sequence[int]) -> Doubt | None:
     return None
 
 
-def dump_command(address: int, length: int, core: str | None) -> str:
-    chosen = "" if core is None else f" --core {core}"
-    return f"tan probe dump 0x{address:X} 0x{length:X} --out FILE --halt{chosen}"
+#: The next step when the attached core is another one.
+NO_HALT = ("tan can halt only the M55 cores of an E1M-AEN module, so it cannot make a safe dump of this "
+           "memory now. Load a working program first.")
 
 
-def dump_refused(path: str, doubt: Doubt, core: str | None) -> str:
-    """One sentence with the cause, one with the next step."""
-    option = "--halt" if core is None else f"--halt --core {core}"
-    step = (f"Run the command again with `{option}`: it stops the program on the board for the time "
-            "of the read." if doubt.halt_helps else CHECK_AND_REPEAT)
+def dump_command(address: int, length: int, option: str | None) -> str | None:
+    """`option`: `--halt` with its `--core`, or `None` when tan cannot halt the attached core."""
+    return option and f"tan probe dump 0x{address:X} 0x{length:X} --out FILE {option}"
+
+
+def _step(doubt: Doubt, usable: str | None, text: str) -> str:
+    return CHECK_AND_REPEAT if not doubt.halt_helps else text if usable else NO_HALT
+
+
+def dump_refused(path: str, doubt: Doubt, option: str | None) -> str:
+    """The cause and the next step."""
+    step = _step(doubt, option, f"Run the command again with `{option}`: it stops the program on the "
+                 "board for the time of the read.")
     return (f"{path} was not written, because {doubt.cause}, and then single words can wrongly read "
             f"as 0. {step}")
 
 
-def read_warning(doubt: Doubt, command: str) -> str:
+def read_warning(doubt: Doubt, command: str | None) -> str:
     """`command`: the dump that reads the same memory with a halt."""
-    step = (f"`{command}` reads this memory while the core is halted." if doubt.halt_helps
-            else CHECK_AND_REPEAT)
+    step = _step(doubt, command, f"`{command}` reads this memory while the core is halted.")
     return f"The values may be wrong, because {doubt.cause}, and then single words can read as 0. {step}"
 
 
@@ -93,11 +101,11 @@ def list_warning(doubt: Doubt) -> str:
             f"read as 0. {step}")
 
 
-def bad_list(doubt: Doubt, command: str) -> str:
+def bad_list(doubt: Doubt, command: str | None) -> str:
     """Instead of `boot_list_report.bad_list_message`: a list that may be fine is no reason to
     write a new package."""
-    step = (f"Run the command again. If the result is the same, save the memory with `{command}`, "
-            "which reads it while the core is halted." if doubt.halt_helps else CHECK_AND_REPEAT)
+    step = _step(doubt, command, "Run the command again. If the result is the same, save the memory "
+                 f"with `{command}`, which reads it while the core is halted.")
     return (f"The boot list could not be read reliably, because {doubt.cause}, and then single words "
             f"can read as 0. The list on the board may be fine, so do not replace it because of this "
             f"result. {step}")

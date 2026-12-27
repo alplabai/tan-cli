@@ -2079,8 +2079,9 @@ metadata notes (`tan size` keeps its own `size.som-schema-version-skipped`).
 
 ## `tan probe`: read-only J-Link identity and memory read (tan-cli#1406)
 
-Two read-only questions that used to need raw `JLinkExe`. tan sends no halt, write,
-erase, reset or run command: the default `identify` script reads the DPIDR at DP level
+Two read-only questions that used to need raw `JLinkExe`. tan sends no write, erase or reset command,
+and no halt or run command, except for `dump --halt` (below) and
+[`regs`](#tan-probe-regs-halt-read-the-core-and-fault-registers-resume-tan-cli1642): the default `identify` script reads the DPIDR at DP level
 (`SWDSelect`, `SWDReadDP 0`), and every other generated Commander script is `connect` plus
 `mem32` reads (`savebin` for `dump`) and `exit` (a test scans for `w1`/`w2`/`w4`, `erase`, `loadbin`, `setpc`,
 `go`, `reset` and `halt`). Probe selection, the trusted J-Link binary and the
@@ -2136,7 +2137,7 @@ tan probe dump <addr> <length> --out FILE [--force] [--halt] [--core m55_he|m55_
   (`probe.read-too-large`). It has the probe selection, access-port pin, SW-DP ID check, core
   check and `0x50000000`-`0x5FFFFFFF` refusal of `read`, the last one for the whole range. The
   session is `connect`, one `savebin` between two reads of the state of the core, and `exit`, with
-  `-ExitOnError 1`.
+  `-ExitOnError 1`. J-Link must also confirm the `savebin` with the address and the length.
   * `--out FILE` appears only when the session passed every check and the file has the full
     length. After a failure (`probe.read-failed`) there is no partial file, and a file that
     was already there is unchanged.
@@ -2156,18 +2157,22 @@ tan probe dump <addr> <length> --out FILE [--force] [--halt] [--core m55_he|m55_
   * The tests use a fake J-Link. `--halt` has not been run on a board yet.
 * **A core that crashed can make a read wrong (tan-cli#1755).** While the core is in lockup, or while the
   board restarts all the time, single words read as `0x00000000`, and J-Link reports no error. On an
-  E1M-AEN803 612 and 684 words of the whole flash memory were wrong. So `read`, `dump` and `boot-list` read
+  E1M-AEN803 612 and 684 words of the whole flash memory were wrong. The flash memory itself was fine: with
+  the 612 wrong words, a read that did not go through the core was equal to the expected content. So `read`, `dump` and `boot-list` read
   the state of the core (DHCSR) before and after, without a halt. The words count as unreliable when a
   sample shows a lockup, when the second one shows a reset, or when a sample is missing or no real value:
   * `dump` writes no file, leaves an existing one as it is and fails with `probe.dump-unreliable`.
-    Repeat it with `--halt`.
+    Repeat it with `--halt`. When J-Link is attached to another core than an M55-HE or M55-HP, tan cannot
+    halt it, and says so.
   * `read` and `boot-list` give their result and exit code as before, with the warning
-    `probe.read-unreliable`. Do not replace a boot list that is `damaged` only in such a read.
+    `probe.read-unreliable`. Do not replace a boot list that is `damaged` only in such a read. When
+    J-Link cannot read DHCSR at all, `boot-list` can count as not read (`probe.read-failed`, exit code 1).
   * `data.coreState` has the samples of each session. A `read` that includes DHCSR itself is not judged,
     because one more read in front of it would clear bits in it.
   * **What this does not find:** a lockup that starts and ends between the two samples, a restart that is
-    over before the first one, and a wrong word with another cause. For a backup that you will write
-    back, use `--halt`, or make two dumps and compare the `sha256`.
+    over before the first one, and a wrong word with another cause. A restart between the samples is
+    missed too if J-Link itself reads DHCSR after it, because each read clears the bit; nobody has seen
+    that for a `savebin`. For a backup that you will write back, use `--halt`.
 * **A read that fails can leave the debug port stuck (tan-cli#1749).** When `read`, `dump` or
   `boot-list` fails and the core was attached, the message says that the next connection may reset
   the board, also Linux. If it cannot connect, run `tan reset`, which freed a stuck port 5 of 5 times and
