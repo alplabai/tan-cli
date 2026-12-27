@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from tan.cli import app
 from tan.commands import jlink_runner
 from tan.commands.jlink_runner import Spawned
+from tan.core.ram_run import KEEP_HALTED
 from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
     HEALTHY, LOCKUP, PROBE, RESTARTED, _banner, _manifest, _run, assert_inhibit_order, codes, dp_transcript,
     env,
@@ -94,7 +95,7 @@ def test_the_core_is_halted_for_the_read_and_runs_on(env, monkeypatch, before, h
     assert data["halt"] == {"halted": True, "dhcsr": f"0x{held[1]:08X}", "resume": True}
     dp, state, dump = jl.scripts
     assert "connect" not in dp.split() and data["dpGate"]["match"] is True
-    assert state.splitlines()[-4:] == ["connect", READ, READ, "exit"]
+    assert state.splitlines()[-5:] == ["connect", KEEP_HALTED, READ, READ, "exit"]
     lines = dump.splitlines()
     assert lines[-8:-5] == ["connect", "h", READ] and lines[-5].startswith("savebin ")
     assert lines[-4:] == [READ, "go", READ, "exit"]

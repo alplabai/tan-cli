@@ -303,7 +303,7 @@ def test_identify_runs_these_two_scripts_exactly(env, monkeypatch):
     # tan cannot resolve the manifest's SKU (tan-cli#1641).
     assert second.splitlines() == [
         f"SelectEmuBySN {SERIAL}", "si SWD", "speed 4000", "device Cortex-M55",
-        ram_run.INHIBIT_CONNECT_RETRIES, "connect", "exit"]
+        ram_run.INHIBIT_CONNECT_RETRIES, "connect", ram_run.KEEP_HALTED, "exit"]
 
 
 @pytest.mark.parametrize("attach", [False, True])

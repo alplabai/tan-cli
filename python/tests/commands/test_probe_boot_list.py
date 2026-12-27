@@ -21,6 +21,7 @@ from tan.core import probe_plan as pp
 from tan.core.atoc_table import parse_atoc
 from tan.core.jlink_binary import JlinkBinary
 from tan.core.jlink_probe import JLinkProbe
+from tan.core.ram_run import KEEP_HALTED
 from tests.core.atoc_bytes import ALP_HE, ALP_HP, DEVICE, HE, REGION, Prog, memory, package
 
 SERIAL = "000000000000"  # as in the recordings
@@ -449,9 +450,10 @@ def test_three_sessions_and_only_reads(board):
     assert list(data["scripts"]) == ["dpGate", "trailer", "bootList"]
     assert "connect" not in chip.split()
     last = f"mem32 0x{TRAILER:X}, 0x4"
-    assert trailer.splitlines()[-5:] == ["connect", SAMPLE, last, SAMPLE, "exit"]
+    assert trailer.splitlines()[-6:] == ["connect", KEEP_HALTED, SAMPLE, last, SAMPLE, "exit"]
+    assert both.splitlines()[-7] == "connect"
     end = both.splitlines()[-6:]
-    assert end[:2] == ["connect", SAMPLE] and end[2].startswith("savebin ")
+    assert end[:2] == [KEEP_HALTED, SAMPLE] and end[2].startswith("savebin ")
     assert end[3:] == [last, SAMPLE, "exit"]
     for script in (chip, trailer, both):
         assert not set(pp.script_verbs(script)) & (set(pp.FORBIDDEN_VERBS) - {"savebin"})

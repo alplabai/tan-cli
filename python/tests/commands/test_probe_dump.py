@@ -17,6 +17,7 @@ from tan.commands import flash_cmd, jlink_runner, probe_dump
 from tan.commands.jlink_runner import Spawned
 from tan.core import probe_dump as pd
 from tan.core import probe_plan as pp
+from tan.core.ram_run import KEEP_HALTED
 from tan.core.raw_write import RawSpec, parse_raw, validate_ranges
 from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
     ALLOWED, HEALTHY, LOCKUP, RESTARTED, FakeJlink, _manifest, _run, assert_inhibit_order, codes, env,
@@ -86,8 +87,8 @@ def test_the_dump_script_only_reads(env, monkeypatch):
     assert "SWDReadDP" in dp and "connect" not in dp.split()  # the DP gate of `probe read`
     assert_inhibit_order(script)
     read = "mem32 0xE000EDF0, 0x1"
-    assert script.splitlines()[-5:] == [
-        "connect", read, f"savebin {jl.staged[0]} 0x80010000 0x4000", read, "exit"]
+    assert script.splitlines()[-6:] == [
+        "connect", KEEP_HALTED, read, f"savebin {jl.staged[0]} 0x80010000 0x4000", read, "exit"]
     assert set(pp.script_verbs(script)) <= ALLOWED | {"savebin"}
     [argv] = [a for a, s in zip(jl.argvs, jl.scripts) if "savebin" in s]
     assert argv[-3:] == ["-ExitOnError", "1", "-CommanderScript"]
