@@ -268,7 +268,7 @@ def _dump_halted(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
     if not bad and again:
         run.issues.append(Issue("probe.jlink-retried", "info", (
             f"{again}, so tan ran the dump session again ({last.tries} tries in all)")))
-    return pc._stop(run, bad, *after) if bad else _save(run, req, staged, *after)
+    return pc._stop(run, _naming(bad, again), *after) if bad else _save(run, req, staged, *after)
 
 
 def _report_halt(run: pc._Run, res: js.SessionResult, resume: bool, tries: int) -> tuple[str, str | None]:

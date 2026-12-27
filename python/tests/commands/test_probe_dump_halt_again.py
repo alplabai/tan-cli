@@ -133,7 +133,28 @@ def test_a_jlink_that_stops_for_another_reason_keeps_its_code(env, monkeypatch, 
 
     monkeypatch.setattr(jlink_runner, "spawn", stop)
     first, second = refused(_dump(env), env, "probe.read-failed", "probe.resume-unconfirmed")
-    assert "the core did not halt at the first try" in first and "may be left halted" in second
+    assert first.count("the core did not halt at the first try") == 1 and "may be left halted" in second
+
+
+@pytest.mark.parametrize("answer, change, code", [
+    ((HALTED, HALTED), {"dpidr": "0x0BE12477"}, "probe.dpidr-mismatch"),
+    ((HALTED, HALTED), {"said": "Could not read memory."}, "probe.read-failed"),
+    ((HALTED, HALTED | 1 << 25), {}, "probe.dump-unreliable")])
+def test_a_session_after_a_failed_halt_that_is_refused_names_it(env, monkeypatch, answer, change, code):
+    """J-Link ended well there, but tan does not take the bytes."""
+    jl = Jlink(monkeypatch, V9, answer)
+    halted = jl._spawn
+
+    def spawn(argv, script, *a, **kw):
+        if jl.halts() and "h" in script.splitlines():
+            vars(jl).update(change)
+        return halted(argv, script, *a, **kw)
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    rc, _data, issues, _ = _dump(env)
+    assert rc == 1 and len(jl.halts()) == 2 and _files(env) == [], issues
+    [error] = [i for i in issues if i.severity == "error"]
+    assert error.code == code and error.message.count("the core did not halt at the first try") == 1, issues
 
 
 def test_a_core_that_stood_still_and_a_jlink_that_failed(env, monkeypatch):
