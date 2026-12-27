@@ -132,8 +132,9 @@ def dump_script(pre: Sequence[str], dest: str, address: int, length: int) -> str
 
 def halted_script(pre: Sequence[str], dest: str, address: int, length: int, resume: bool) -> str:
     """The same `savebin` with the core halted, and DHCSR in front of and behind it as the proof of
-    the halt (`flow_d_halt.halt_proof`). Then `go` + DHCSR when `resume`: a core that was halted
-    already stays so. Send it without `-ExitOnError`, so that `go` is sent also after a failed read."""
+    the halt (`flow_d_halt.halt_proof`). Then `go` + DHCSR when `resume`, so
+    not for a core that was halted already. Send it without `-ExitOnError`, so that `go` is sent also
+    after a failed read."""
     read = dhcsr.HALT_LINES[1]
     [save] = [s for s in dump_script((), dest, address, length).splitlines() if s != "exit"]
     end = ["go", read] if resume else []

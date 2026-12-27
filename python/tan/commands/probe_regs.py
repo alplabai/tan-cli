@@ -41,14 +41,12 @@ def halt_gate(run: pc._Run, res: js.SessionResult, label: str) -> Issue | None:
     return pc._core_issue(run, why) if why else None
 
 
-def left_halted(run: pc._Run) -> Issue:
-    now = ("sent no `go`, but this J-Link version may let it run on" if run.lets_run
-           else "sent no `go` and left it halted, as found")
-    return Issue("probe.left-halted", "info",
-                 f"the core was already halted before tan halted it, so tan {now}")
+def left_halted() -> Issue:
+    return Issue("probe.left-halted", "info", "the core was already halted, so tan sent no `go`. "
+                 "J-Link may let it run when its session ends")
 
 
-def _regs_issues(run: pc._Run, res: pr.RegsResult) -> list[Issue]:
+def _regs_issues(res: pr.RegsResult) -> list[Issue]:
     out = []
     if res.halt_problem:
         out.append(Issue("probe.halt-failed", "error", res.halt_problem))
@@ -57,7 +55,7 @@ def _regs_issues(run: pc._Run, res: pr.RegsResult) -> list[Issue]:
     if res.resume_problem:
         out.append(Issue("probe.resume-unconfirmed", "warning", res.resume_problem))
     if res.left_halted:
-        out.append(left_halted(run))
+        out.append(left_halted())
     return out
 
 
@@ -136,7 +134,7 @@ def regs(run: pc._Run) -> pc._Result:
 def _regs_report(run: pc._Run, facts: JlinkFacts, resume: bool) -> pc._Result:
     res = pr.regs_result(facts.text, resume)
     run.report["regs"] = res.report
-    issues = _regs_issues(run, res)
+    issues = _regs_issues(res)
     why = pr.halt_reset(facts.text, bool(facts.reset_fallback))
     res.report["trusted"] = why is None
     if why:

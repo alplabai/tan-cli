@@ -4531,7 +4531,7 @@
       "severity": "info",
       "consumer": "none",
       "emittedBy": "python/tan/commands/probe_regs.py",
-      "note": "tan-cli#1642: `tan probe regs` read DHCSR before halting and found the core already halted (S_HALT in either sample), so it sent no `go` and left the core halted, as it found it (`data.regs.resumed` false). Never changes the exit code. Also `tan probe dump --halt` (tan-cli#1755; `data.halt.resume` false). Every session sends `exec SetRestartOnClose = 0`, so that J-Link does not start the core when it closes; when J-Link refuses that line, the message says that the core may run on. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+      "note": "tan-cli#1642: `tan probe regs` read DHCSR before halting and found the core already halted (S_HALT in either sample), so it sent no `go` (`data.regs.resumed` false). J-Link may let the core run when its session ends (seen with V10.16). Never changes the exit code. Also `tan probe dump --halt` (tan-cli#1755; `data.halt.resume` false). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "doctor.platform",

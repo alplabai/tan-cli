@@ -146,7 +146,7 @@ def _dump_halted(run: pc._Run, req: pd.DumpRequest, staged: str) -> pc._Result:
     except (KeyboardInterrupt, SystemExit):
         flash_stopped.say(f"The core may still be halted; {pr.RECOVERY}.")
         raise
-    after = [halts.left_halted(run)] if res.ok and not resume else halts.resume_issues(res, resume, reads=2)
+    after = [halts.left_halted()] if res.ok and not resume else halts.resume_issues(res, resume, reads=2)
     if not res.ok:
         return pc._stop(run, pc.session_issue(
             run, res, f"{req.out} was not written, the dump failed", True), *after)

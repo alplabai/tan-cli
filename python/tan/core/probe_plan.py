@@ -20,8 +20,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from tan.core.jlink_output import exec_error
-from tan.core.ram_run import E8_SILICON, HE_AP_ADDR, HP_AP_ADDR, KEEP_HALTED, preamble
+from tan.core.ram_run import E8_SILICON, HE_AP_ADDR, HP_AP_ADDR, preamble
 
 CODE_BAD_ARGUMENT = "probe.bad-argument"
 CODE_READ_TOO_LARGE = "probe.read-too-large"
@@ -310,23 +309,6 @@ def identity_script(pre: Sequence[str]) -> str:
 def read_script(pre: Sequence[str], address: int, words: int) -> str:
     """`connect`, ONE `mem32`, `exit`. Address and count are ints rendered with `0x%X`."""
     return "\n".join([*pre, f"mem32 0x{address:X}, 0x{words:X}", "exit"]) + "\n"
-
-
-def keep_halted(script: str) -> str:
-    """`script` with `KEEP_HALTED` behind `connect` (tan-cli#1755): without it J-Link starts a halted core
-    when the session closes, also one that tan did not halt. Unchanged are a script without `connect`,
-    which reaches no core, and one with `go`: tan halts a running core there, and when J-Link ends
-    before `go`, its restart on close is what lets the core run again."""
-    lines = script.splitlines()
-    if "connect" not in lines or "go" in lines:
-        return script
-    at = lines.index("connect") + 1
-    return "\n".join([*lines[:at], KEEP_HALTED, *lines[at:]]) + "\n"
-
-
-def keep_refused(transcript: str) -> bool:
-    """J-Link does not know `KEEP_HALTED`, or refused it."""
-    return exec_error(transcript, KEEP_HALTED) is not None
 
 
 def make_preamble(

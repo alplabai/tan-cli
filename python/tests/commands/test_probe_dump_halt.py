@@ -12,7 +12,6 @@ from typer.testing import CliRunner
 from tan.cli import app
 from tan.commands import jlink_runner
 from tan.commands.jlink_runner import Spawned
-from tan.core.ram_run import KEEP_HALTED
 from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
     HEALTHY, LOCKUP, PROBE, RESTARTED, _banner, _manifest, _run, assert_inhibit_order, codes, dp_transcript,
     env,
@@ -95,7 +94,7 @@ def test_the_core_is_halted_for_the_read_and_runs_on(env, monkeypatch, before, h
     assert data["halt"] == {"halted": True, "dhcsr": f"0x{held[1]:08X}", "resume": True}
     dp, state, dump = jl.scripts
     assert "connect" not in dp.split() and data["dpGate"]["match"] is True
-    assert state.splitlines()[-5:] == ["connect", KEEP_HALTED, READ, READ, "exit"]
+    assert state.splitlines()[-4:] == ["connect", READ, READ, "exit"]
     lines = dump.splitlines()
     assert lines[-8:-5] == ["connect", "h", READ] and lines[-5].startswith("savebin ")
     assert lines[-4:] == [READ, "go", READ, "exit"]
@@ -105,11 +104,22 @@ def test_the_core_is_halted_for_the_read_and_runs_on(env, monkeypatch, before, h
     assert list(data["scripts"]) == ["dpGate", "state", "dump"]
 
 
-def test_a_core_that_was_halted_stays_so(env, monkeypatch):
+def test_a_core_that_was_halted_gets_no_go(env, monkeypatch):
     jl = HaltJlink(monkeypatch, before=(HALTED, HALTED))
     rc, data, issues, _ = _dump(env)
     assert rc == 0 and codes(issues) == ["probe.left-halted"] and _files(env) == ["x.bin"]
     assert data["halt"]["resume"] is False and "go" not in jl.halts()[0].splitlines()
+    assert issues[0].message == (
+        "the core was already halted, so tan sent no `go`. J-Link may let it run when its session ends")
+
+
+@pytest.mark.parametrize("held", [(HEALTHY, HEALTHY), (HALTED, HEALTHY), (HEALTHY, HALTED)])
+def test_a_core_that_was_halted_needs_the_same_proof(env, monkeypatch, held):
+    """J-Link can have let it run at the end of the first session, so tan halts it again."""
+    jl = HaltJlink(monkeypatch, before=(HALTED, HALTED), held=held)
+    refused(_dump(env), env, "probe.halt-failed", "probe.left-halted")
+    lines = jl.halts()[0].splitlines()
+    assert lines[-5:-3] == ["h", READ] and lines[-3].startswith("savebin ") and lines[-2:] == [READ, "exit"]
 
 
 @pytest.mark.parametrize("held", [

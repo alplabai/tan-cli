@@ -73,8 +73,8 @@ includes `bootstrap`, `doctor`, `validate`, `generate`, `examples`, `sdk`,
 `inspect`, `trace`, `support-bundle`, `kconfig`, `faultdecode`, `model`, and
 `new-som`. `tan probe identify` / `tan probe read ADDR [WORDS]` /
 `tan probe dump ADDR LENGTH --out FILE` / `tan probe boot-list` is a read-only J-Link inspector (tan sends no write, erase, halt, reset or run; only
-`tan probe dump --halt` halts the core for the read and lets it run on). A core that was halted
-before stays halted. `tan probe regs
+`tan probe dump --halt` halts the core for the read and lets it run on). J-Link can let a
+halted core run when its session ends, see [setools.md](setools.md#tan-probe-and-a-halted-core). `tan probe regs
 [--core m55_he|m55_hp]` halts the core, reads its core and SCB fault registers and
 resumes it only if it was running; it writes and resets nothing. `identify` reads the
 SW-DP ID at DP level with no CPU attach; `identify --attach`, `read`, `dump`, `boot-list` and `regs` attach a CPU,

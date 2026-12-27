@@ -12,7 +12,8 @@ The command runs three J-Link Commander sessions; the two that attach are built 
    unless it shows no connect-under-reset fallback and no S_RESET_ST in DHCSR (`reset_seen`).
 2. `halt_script`: `connect`, `halt` (J-Link prints the register dump for it), `mem32`
    reads of DHCSR, the SCB and DTCMCR, then -- only when session 1 found the core running --
-   `go` and one more DHCSR read, so a core that was already halted is left halted ("as found").
+   `go` and one more DHCSR read. For a core that was already halted tan sends no `go`, but J-Link may
+   let it run when its session ends (seen with V10.16).
    No register is returned when DTCMCR has the size of the other core (`core_proof`).
 
 The verbs are held to `ALLOWED_VERBS` (the tests scan every script): beyond the read
@@ -127,7 +128,7 @@ def decode_dhcsr(value: int) -> dict[str, Any]:
 
 def resume_after(samples: Sequence[int]) -> bool | None:
     """`True` when every pre-halt DHCSR sample shows a running core (so `go` restores it),
-    `False` when any shows it halted (left halted), `None` when fewer than
+    `False` when any shows it halted (no `go`), `None` when fewer than
     `STATE_SAMPLES` were read (the state is unknown: do not halt)."""
     if len(samples) < STATE_SAMPLES:
         return None

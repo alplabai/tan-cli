@@ -2116,8 +2116,8 @@ tan probe dump <addr> <length> --out FILE [--force] [--halt] [--core m55_he|m55_
   `attached` are `null`, and the info issue `probe.core-not-checked` names `--attach`.
 * `--attach` (`identity.mode: "attach"`, `identity.mayReset: true`) then runs an attach
   script (`device`, `exec InhibitConnectRetries = 1`, `connect`,
-  `exec SetRestartOnClose = 0`, `exit`), plus the access-port pin when there is one. It connects once
-  and tells the core from the banner, by the rules of the `--ram` core check above. `itcmVerdict` is always `not-checked`, and the
+  `exit`), plus the access-port pin when there is one. It connects once and tells the core from the
+  banner, by the rules of the `--ram` core check above. `itcmVerdict` is always `not-checked`, and the
   info issue `probe.itcm-not-checked` says how the core was identified (tan-cli#1749). An attach
   that contradicts `--core` is `probe.core-mismatch` (exit 1).
   With no manifest, or no `expect_dpidr`, an info issue `probe.no-manifest` says the match was
@@ -2132,22 +2132,14 @@ tan probe dump <addr> <length> --out FILE [--force] [--halt] [--core m55_he|m55_
   (`probe.read-unsafe-region`), before a J-Link is spawned: from the HE that window is the HP ITCM
   alias (reading it leaves the core unhaltable until a PIN reset), and tan does not read it
   from any attach.
-* **No `tan probe` command starts a core that was halted (tan-cli#1755).** By default, J-Link lets a halted
-  core run on when its session closes. With J-Link V10.16 that happened once: a halted core ran again
-  after one `tan probe read`. So every session that connects to a core sends
-  `exec SetRestartOnClose = 0` directly behind `connect`.
-  * The one exception is the session of `regs` and `dump --halt` that halts a running core and starts it
-    with `go`. If J-Link ends before `go`, its default is what lets the core run again.
-  * The command is recorded with J-Link V9.50, V9.74 and V10.16, each time in a session that halted the
-    core. Its use in sessions that only read was tested with a fake J-Link, not on a board yet.
-  * When J-Link refuses the command, tan reads without it, and a halted core can run on.
-  * After a connect under reset (`probe.connect-under-reset`) the program may not run. `tan reset` starts it.
+* <a id="tan-probe-and-a-halted-core"></a>**A core that a debugger has halted can run again after any
+  `tan probe` command that connects to it.** tan sends no `go` for it, but J-Link can let it run when its
+  session ends (seen with J-Link V10.16). If the core must stay halted, use a debugger, not `tan probe`.
 * `dump` saves a region to a file (tan-cli#1670), for a backup or to compare flash before and
   after a run. `length` is in **bytes**, a multiple of 4, at most 64 MiB
   (`probe.read-too-large`). It has the probe selection, access-port pin, SW-DP ID check, core
   check and `0x50000000`-`0x5FFFFFFF` refusal of `read`, the last one for the whole range. The
-  session is `connect`, `exec SetRestartOnClose = 0`, one `savebin` between two reads of the state of
-  the core, and `exit`, with
+  session is `connect`, one `savebin` between two reads of the state of the core, and `exit`, with
   `-ExitOnError 1`. J-Link must also confirm the `savebin` with the address and the length.
   * `--out FILE` appears only when the session passed every check and the file has the full
     length. After a failure (`probe.read-failed`) there is no partial file, and a file that
@@ -2162,7 +2154,8 @@ tan probe dump <addr> <length> --out FILE [--force] [--halt] [--core m55_he|m55_
     the chip ID, and a core that you name with `--core`, or that the build decides. `--core m55_hp`
     needs a build. The file is written only when DHCSR proves the halt before and after the read
     (else `probe.halt-failed`) and shows no reset in between: a watchdog of the program can still
-    reset the board. A core that was halted already stays halted (`probe.left-halted`). When tan cannot
+    reset the board. For a core that was halted already, tan sends no `go`
+    (`probe.left-halted`), but J-Link may let it run when its session ends. When tan cannot
     prove that the core runs on, it says so (`probe.resume-unconfirmed`). `data.halt` has `halted`,
     `dhcsr` and `resume`.
   * `--halt` was tested on an E1M-AEN803 with J-Link V10.16, on the M55-HE, with a running and with a
@@ -2359,7 +2352,7 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
 0. **DP-level SW-DP gate, no attach.** `SWDSelect`, `SWDReadDP 0`: the ID must be the
    manifest's `expect_dpidr`, else `0x4C013477` (`data.dpGate`). Otherwise
    `probe.dpidr-mismatch` / `probe.dpidr-unread`, and nothing attaches.
-1. **No halt.** `connect`, `exec SetRestartOnClose = 0`, `mem32 0xE000EDF0, 0x1` twice (DHCSR), `exit`.
+1. **No halt.** `connect`, `mem32 0xE000EDF0, 0x1` twice (DHCSR), `exit`.
    Nothing is halted unless the banner shows the required SW-DP ID, CPUID `0x411FD220`
    (Cortex-M55), a Core-found AP on the claimed core and, for the HE, that J-Link used the access
    port that tan gave it. Any miss is
@@ -2377,8 +2370,8 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
    (`0xE000ED04`), CCR (`0xE000ED14`), SHCSR + CFSR + HFSR + DFSR + MMFAR + BFAR
    (`0xE000ED24`), CPACR (`0xE000ED88`) and DTCMCR (`0xE001E014`). Only when both
    DHCSR samples showed the core running does the script end with `go` and one more DHCSR read; a
-   core that was already halted is left halted (`probe.left-halted`, info), with
-   `exec SetRestartOnClose = 0` behind `connect`. This session's banner is checked
+   core that was already halted gets no `go` (`probe.left-halted`, info), but J-Link may let it run when
+   its session ends. This session's banner is checked
    again (SW-DP ID, CPUID, AP); a refusal returns no registers. The size of the DTCM is compared too
    (tan-cli#1756): with the size of the other core, tan returns no registers
    (`probe.core-mismatch`), and the core runs again only if it ran before. The sizes

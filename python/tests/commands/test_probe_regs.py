@@ -177,7 +177,7 @@ def test_both_attaching_regs_sessions_inhibit_connect_retries(env, monkeypatch):
     assert "Inhibit" not in jl.scripts[0]  # the DP-level gate attaches nothing
 
 
-def test_an_already_halted_core_is_left_halted(env, monkeypatch):
+def test_an_already_halted_core_gets_no_go(env, monkeypatch):
     jl = RegsJlink(monkeypatch, before=(HALTED, HALTED))
     rc, data, issues, _ = _regs(env)
     assert rc == 0 and codes(issues) == ["probe.left-halted"] and issues[0].severity == "info"

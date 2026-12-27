@@ -100,8 +100,6 @@ class _Run:
     taken: Taken = Taken()
     #: `dump --halt`: the checks in front of a halt are those of `regs`
     halt: bool = False
-    #: J-Link refused `ram_run.KEEP_HALTED`, so a halted core runs on after the session
-    lets_run: bool = False
 
     @property
     def gate_verb(self) -> str:
@@ -271,17 +269,7 @@ def session(run: _Run, label: str, script: str, *, kind: Kind = Kind.READ, attac
     """Run one session that changes nothing on the board, except that `regs` and `dump --halt`
     halt and resume. A retry and a J-Link fallback to connect-under-reset are reported, never passed
     over. `attach=False` sends no `-device`, `-if` or `-speed`, so that nothing on the command
-    line can lead J-Link into a CPU attach (tan-cli#1606). A core that was halted stays halted
-    (`pp.keep_halted`); a session that failed because J-Link refused that line runs again without it."""
-    keeps = pp.keep_halted(script)
-    res = _session(run, label, keeps, kind, attach, **job)
-    if keeps == script or not res.outputs or not pp.keep_refused(res.outputs[-1].stdout):
-        return res
-    run.lets_run = True
-    return res if res.ok else _session(run, label, script, kind, attach, **job)
-
-
-def _session(run: _Run, label: str, script: str, kind: Kind, attach: bool, **job: Any) -> js.SessionResult:
+    line can lead J-Link into a CPU attach (tan-cli#1606)."""
     run.report.setdefault("scripts", {})[label] = js.full_script(script).splitlines()
     options = job.pop("options", run.options if attach else ())
     res = run.jlink.run(Job(kind, label, script, options, check=session_problem,
@@ -304,8 +292,7 @@ def _session(run: _Run, label: str, script: str, kind: Kind, attach: bool, **job
         run.issues.append(Issue(
             "probe.connect-under-reset", "warning",
             f"the {label} session's CPU attach failed and J-Link fell back to connect under "
-            f"reset, which pulses nRESET and so resets the board: {marker!r}. If the program does not run "
-            "afterwards, `tan reset` starts it"))
+            f"reset, which pulses nRESET and so resets the board: {marker!r}"))
     return res
 
 

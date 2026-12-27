@@ -188,7 +188,7 @@ class FakeJlink:
             return "load"
         if "mem8" in script:  # it has `mem32` lines too (tan-cli#1721)
             return "read"
-        if "SetRestartOnClose" in script and "halt" in script.splitlines():  # tan-cli#1743
+        if "SetRestartOnClose" in script:  # tan-cli#1743
             return "halt"
         if "\ngo\n" in script:
             return "release"
