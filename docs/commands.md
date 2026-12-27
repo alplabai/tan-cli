@@ -243,7 +243,8 @@ only alp-sdk's stock program and your own program is on another core, tan loads 
 An image that needs memory outside the core's own ITCM and DTCM, for example a `.bss` in SRAM0, can
 overwrite the memory of a Linux that runs on the A32 cores. For such an image tan reads the boot list
 of the board before the load. When the list has a program for an A32 core, nothing is loaded and the
-run fails with `flash.ram-memory-used-by-a32`. When the list does not tell, tan loads the image and
+run fails with `flash.ram-memory-used-by-a32`. When the list does not tell, tan reads it again with the
+core halted, and only that answer counts. When this one does not tell either, tan loads the image and
 warns with `flash.ram-a32-unknown`. When the read itself fails or J-Link resets the board, nothing is
 loaded. tan does not see memory that a program uses only by its address, without a section in the ELF
 file, such as the RPMsg buffers of `aen-alp-rpc`. `ram.sharedMemory` has the details; see "Memory that Linux can
@@ -307,7 +308,8 @@ of `tan probe` and `tan reset` (see "Retries, time limits and `data.connection`"
   without them tan cannot tell which board was loaded.
 
 `data.connection` has the cause of a failure and every attempt. Its session names are `preflight`,
-`coreCheck`, `trailer` and `bootList` (the boot list), `haltCheck`, `ram-load`, `read` and, when
+`coreCheck`, `trailer` and `bootList` (the boot list), `haltCheck`, `bootListHalted` (the boot list again, when
+the first read did not tell), `ram-load`, `read` and, when
 nothing was loaded, `release` (docs/setools.md, tan-cli#1743).
 `ram.coreCheck.attempts[]` reports every core check (rc, verdict, access port, session error,
 crash stage). `jlink.wrapperInUse` says that

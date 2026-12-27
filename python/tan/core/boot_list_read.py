@@ -19,6 +19,7 @@ from typing import Any
 from tan.core.atoc_region import AtocRegion, AtocRegionError, atoc_region, check_package_end
 from tan.core.probe_dump import dump_script
 from tan.core.probe_plan import window_refusal
+from tan.core.ram_run import DHCSR_LINE, KEEP_HALTED
 
 TRAILER_BYTES = 16
 _TRAILER_WORDS = TRAILER_BYTES // 4
@@ -69,6 +70,16 @@ def list_script(pre: Sequence[str], dest: str, region: AtocRegion, address: int,
     """`connect`, one `savebin` of the package, the trailer again, `exit`."""
     head = dump_script(pre, dest, address, length).removesuffix("exit\n")
     return f"{head}mem32 0x{trailer_address(region):X}, 0x{_TRAILER_WORDS:X}\nexit\n"
+
+
+def halted_list_script(
+    pre: Sequence[str], dest: str, region: AtocRegion, address: int, length: int
+) -> str:
+    """`list_script` with the core halted, and DHCSR in front of and behind the reads as the proof of it.
+    The core stays halted when the session ends (`KEEP_HALTED`). For `tan flash --ram`."""
+    lines = list_script(pre, dest, region, address, length).splitlines()
+    return "\n".join([*lines[: len(pre)], "halt", DHCSR_LINE, KEEP_HALTED, *lines[len(pre) : -1],
+                      DHCSR_LINE, "exit"]) + "\n"
 
 
 def same_list(first: bytes, data: bytes, last: bytes) -> bool:

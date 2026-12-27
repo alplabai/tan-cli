@@ -157,6 +157,8 @@ def let_run(sessions: RamSessions, refusal: Refusal) -> str:
     more = _still_halted(sessions, refusal.text)
     if not more and NEVER_HALTED in refusal.text:
         more = " The program on the board runs on."
+    if not more and refusal.tell_released:
+        more = " The core is no longer halted."
     return _without_restart(
         sessions, refusal.text + ("." if more and not refusal.text.endswith(".") else "") + more)
 

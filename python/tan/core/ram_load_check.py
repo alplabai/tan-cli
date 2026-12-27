@@ -158,6 +158,16 @@ def keep_halted_problem(transcript: str) -> str | None:
     return None if error is None else f"J-Link answered `{error}` to `{KEEP_HALTED}`"
 
 
+def stayed_halted_problem(transcript: str) -> str | None:
+    """For a session that reads between two looks at DHCSR: why the last one does not prove that the
+    core stood still all the time, or `None`. The first look clears the mark of an earlier reset."""
+    words = dhcsr.samples(transcript)
+    last = words[-1] if len(words) > 1 else None
+    if not dhcsr.proves_halt(last):
+        return f"the core was not proven halted after the read ({dhcsr.describe(last)})"
+    return "the core was reset during the read" if last & dhcsr.S_RESET_ST else None
+
+
 def exception_problem(transcript: str, *, unread_is_problem: bool = True) -> str | None:
     """Why the halted core cannot take a new image: an exception was active (IPSR not 0)
     before `loadbin`, or, with `unread_is_problem`, no IPSR was printed."""

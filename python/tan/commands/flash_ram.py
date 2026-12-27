@@ -26,11 +26,10 @@ lives behind `tan flash`. A `run --ram` would re-expose a third copy of it.
    that session fails the run. So does a core halted inside an exception (IPSR not 0): no debugger
    write clears one (alp-sdk#2422), so it needs `tan reset` first. An image that uses memory
    outside the core's ITCM and DTCM is loaded only after a look at the board's boot list
-   (`tan.commands.flash_ram_memory`): a Linux on the A32 cores can use the same memory;
-3. with `--ram-console`, wait `--wait` seconds and read `ram_console_buf`
-   (address and size from the ELF symbol, never hardcoded) in a second session
-   through `mem8`, decode it and report it. The same session reads, without a halt, whether the
-   core is in a fault: then the program crashed and the run fails (`tan.core.ram_fault`).
+   (`tan.commands.flash_ram_memory`, again behind the halt when it was not good): Linux can use it too;
+3. with `--ram-console`, wait `--wait` seconds and read `ram_console_buf` (address and size from the ELF
+   symbol, never hardcoded) in a second session through `mem8`, decode it and report it. The same session
+   reads, without a halt, whether the core is in a fault: then the program crashed (`tan.core.ram_fault`).
 
 **Nothing writes MRAM**: the only addresses in the script are the ITCM/SRAM load
 base and the console buffer, and an MRAM-linked image is refused.
@@ -534,7 +533,7 @@ def _run_ram_entry(
     refusal = (sessions.check_board() or _core_refusal(sessions, ctx.assume_he)
                or flash_ram_memory.check(sessions, ctx, shared))
     with flash_ram_halt.state_told(sessions):
-        refusal = refusal or flash_ram_halt.halt_core(sessions)  # last: the core stays halted
+        refusal = refusal or flash_ram_memory.halt(sessions, ctx, shared)  # last: the core stays halted
         if refusal is None and not sessions.resets_caches:  # `halt_core` shows another cache
             image = replace(image, reset_caches=False)
             load = load_script(pre, commander_path(staged), image, watch_script, hold_ms)

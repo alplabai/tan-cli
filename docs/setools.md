@@ -1760,7 +1760,7 @@ own Core-found AP is compared with the check's: a different AP, or HP, fails the
 
 Halt/reset trouble (`CPU could not be halted`, `Could not find core`, `SYSRESETREQ has
 confused core`, `Reset: Failed`, `CPU may have not been reset`) is reported as
-`jlink.resetFailures` (from the core check, the two boot list sessions and the load). In the core check it is also the `flash.jlink-reset-unconfirmed`
+`jlink.resetFailures` (from the core check, the boot list sessions and the load). In the core check it is also the `flash.jlink-reset-unconfirmed`
 warning; in the load session it fails the run (see below). The verdicts
 are in `ram.coreCheck`.
 
@@ -1777,7 +1777,7 @@ Two fields in `data.entries[].ram` say whether the image reached the board:
 its own to the reset pin (`Using fallback: Reset pin`), which may reset the board, or to
 connect-under-reset, which does,
 `jlink.resetFallbacks` counts them (`resetPin`, `connectUnderReset`,
-and the `sessions` they happened in: `preflight`, `coreCheck`, `trailer`, `bootList`, `load`, `consoleRead`) and the
+and the `sessions` they happened in: `preflight`, `coreCheck`, `trailer`, `bootList`, `bootListHalted`, `load`, `consoleRead`) and the
 `flash.ram-reset-fallback` warning reports them, on success and on failure. A reset restarts Linux too, and
 the board needs no power cycle: run the command again if the run failed. In the load
 session any reset fails the run, because nothing in it may reset the target: either fallback,
@@ -1805,6 +1805,28 @@ An image that needs only the ITCM and the DTCM is loaded as before, without anot
 every other image tan reads the boot list of the board after the core check, in the two read-only sessions
 of [`tan probe boot-list`](#tan-probe-boot-list-which-programs-a-board-starts-tan-cli1696).
 
+The core runs during these two reads. While its program crashes and restarts all the time, single words of
+such a read can be 0, and then the list can look damaged or unknown and hide an A32 program. So when the list
+does not tell (`unknown`), tan reads it again after it has halted the core, before the load, and only this
+second answer counts (tan-cli#1693):
+
+* This session (`bootListHalted` in `data.connection`) halts the core, keeps it halted at its end, and reads
+  DHCSR before and after the list. Without both proofs nothing is loaded. A package that starts below the
+  `atoc` row of the metadata takes a second such session.
+* When this answer stops the run, tan lets the core run again (session `release`), and the message ends with
+  "The core is no longer halted." or says that it may still be halted.
+* There is no such session when the first read shows an A32 program (the run stops at once, without a halt),
+  when the list is good and has only M55 programs (its checksum proves it), and when the reason is not on the
+  board: no metadata, or an ELF file without a section table.
+* A first read that shows an A32 program because of a wrong word is not read again: then the run stops although
+  the board has no such program. Run the command again.
+* Tested on an E1M-AEN803 with J-Link V10.16, on the M55-HE, with a program that restarts all the time and Linux
+  in the list. In 15 first reads of 32 KB, J-Link gave 65 words as 0, but none of them hid Linux: tan stopped
+  each of the 10 unchanged runs at once. In 5 runs the test set one word of the first answer to 0, so that tan
+  could not tell: tan read the list again behind the halt, found Linux and loaded nothing each time. The core
+  stayed halted between the halt check and that read. Not tested on a board: other J-Link versions and the
+  M55-HP.
+
 | What the boot list says | `ram.sharedMemory.a32` | Result |
 |---|---|---|
 | there is a program for an A32 core, also one without a start flag (a boot loader can start it) and also in a list with a wrong checksum, other damage or an unknown format | `in-list` | error `flash.ram-memory-used-by-a32`, nothing is loaded |
@@ -1820,6 +1842,7 @@ of [`tan probe boot-list`](#tan-probe-boot-list-which-programs-a-board-starts-ta
 * No option passes these errors: `--confirm`, `ALP_FLASH_FORCE=1` and `--assume-he` do not.
 * Old entries count too. When only the last 16 bytes of the list are blank and the entries in front of them
   are still there, the run stops. No option passes that yet: write a boot package without the A32 program.
+* `ram.sharedMemory` and the warning are those of the last read.
 * The warning is left out only when the output of the load session proves that J-Link never reached the
   board. A crash can lose the last lines, so in doubt the warning is given.
 * When the load fails after `loadbin`, or the program fails, the message of such an image also names a
@@ -2467,7 +2490,7 @@ the result. An ordinary `tan flash` and `--raw` differ, see
 | | | a time limit, a probe that is missing or that J-Link could not open | 2 | |
 | `attach` | the attach of `identify --attach` | a crash proven to have ended before the target | 3 | 180 s |
 | | | a hang proven to be before the target | 2 | |
-| `read` | `read`, `dump`, both reads of `boot-list` (also before a RAM load outside the TCM), the core check, both sessions of `regs` that attach, the halt check (a failed halt has its own 3 tries, tan-cli#1743, and so has the one of `dump --halt`, and the look at the core in front of it when a value of DHCSR is no real one), the release and the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
+| `read` | `read`, `dump`, both reads of `boot-list` (also before a RAM load outside the TCM, and the one with the core halted), the core check, both sessions of `regs` that attach, the halt check (a failed halt has its own 3 tries, tan-cli#1743, and so has the one of `dump --halt`, and the look at the core in front of it when a value of DHCSR is no real one), the release and the console read of `flash --ram` | the same as `attach` | 3 or 2 | 300 s (`dump`: 900 s or more) |
 | `ram-load` | the load of `flash --ram` | the same as `attach` | 3 or 2 | 900 s, or more for a longer `--wait` with `--watch` or a hold |
 | `reset` | the pulse of `tan reset` | never | 1 | 180 s and the length of the pulse |
 

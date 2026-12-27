@@ -68,6 +68,42 @@ def read_boot_list(
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def read_halted_list(
+    ask: Ask, pre: Sequence[str], options: Sequence[str], region: AtocRegion
+) -> tuple[AtocTable, tuple[RawEntry, ...]]:
+    """The same for a core that is halted already and must stay so (`br.halted_list_script`). One session
+    reads the `atoc` row of the metadata, with the trailer. Only when that trailer names a package that
+    starts below the row, one more reads all of it."""
+    directory = tempfile.mkdtemp(prefix="tan-boot-list-")
+    staged = os.path.join(directory, "region.bin")
+    try:
+        address = region.atoc_start & ~3
+        data, a32 = _halted(ask, pre, options, region, address, staged)
+        needed, _length = br.read_range(data[-br.TRAILER_BYTES :], region)
+        if needed < address:
+            address = needed
+            data, a32 = _halted(ask, pre, options, region, address, staged)
+            if br.read_range(data[-br.TRAILER_BYTES :], region)[0] != address:
+                raise NotRead(report.CHANGED, a32)
+        return report.judge(parse_atoc(data, address, region), data, address), a32
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _halted(
+    ask: Ask, pre: Sequence[str], options: Sequence[str], region: AtocRegion, address: int,
+    staged: str,
+) -> tuple[bytes, tuple[RawEntry, ...]]:
+    """The bytes from `address` to the end of the region, and the A32 programs in them."""
+    length = region.end - address
+    data, last, a32 = _region(
+        ask, "bootListHalted", br.halted_list_script(pre, staged, region, address, length), options,
+        region, address, staged)
+    if not br.same_list(last, data, last):
+        raise NotRead(report.CHANGED, a32)
+    return data, a32
+
+
 def _first_trailer(
     ask: Ask, pre: Sequence[str], options: Sequence[str], region: AtocRegion
 ) -> bytes:
@@ -85,9 +121,24 @@ def _package(
 ) -> tuple[AtocTable, tuple[RawEntry, ...]]:
     """The second read, decoded. The trailer must be the same before, in and after it."""
     address, length = br.read_range(first, region)
+    data, last, a32 = _region(
+        ask, "bootList", br.list_script(pre, staged, region, address, length), options, region,
+        address, staged)
+    if not br.same_list(first, data, last):
+        raise NotRead(report.CHANGED, a32)
+    return report.judge(parse_atoc(data, address, region), data, address), a32
+
+
+def _region(
+    ask: Ask, label: str, script: str, options: Sequence[str], region: AtocRegion, address: int,
+    staged: str,
+) -> tuple[bytes, bytes, tuple[RawEntry, ...]]:
+    """One session with a `savebin` from `address` to the end of the region: `(its bytes, the trailer that
+    was read behind it, the A32 programs in it)`. `NotRead` when it is not all there."""
+    length = region.end - address
     speed = int(options[options.index("-speed") + 1])
     res = ask(
-        "bootList", br.list_script(pre, staged, region, address, length),
+        label, script,
         options=pd.dump_options(options),
         timeout_s=pd.dump_timeout_s(length, speed, js.time_limit_s(js.Kind.READ)),
         work_s=pd.dump_timeout_s(length, speed, 0.0),
@@ -104,6 +155,4 @@ def _package(
     if problem or data is None or last is None or res.facts.memory_error or res.facts.core_error:
         raise _not_read(
             problem or f"J-Link could not read the memory from {hex_addr(address)} on", a32)
-    if not br.same_list(first, data, br.trailer_bytes(last)):
-        raise NotRead(report.CHANGED, a32)
-    return report.judge(parse_atoc(data, address, region), data, address), a32
+    return data, br.trailer_bytes(last), a32

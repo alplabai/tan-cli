@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from typing import Any
 
-from tan.commands.boot_list_reader import NotRead, read_boot_list, som_preset
+from tan.commands import flash_ram_halt
+from tan.commands.boot_list_reader import NotRead, read_boot_list, read_halted_list, som_preset
 from tan.commands.flash_ram_sessions import RamSessions, Refusal, transcript_note, unproven_core
 from tan.core import jlink_session as js
 from tan.core import ram_shared_memory as sm
@@ -24,6 +26,7 @@ from tan.core.ram_run import (
 from tan.envelope import Issue
 
 CODE_USED_BY_A32 = "flash.ram-memory-used-by-a32"
+_CODE_UNKNOWN = "flash.ram-a32-unknown"
 
 
 def _dtcm_global(sdk_root: str | None, silicon: str | None, core_id: str) -> int | None:
@@ -72,10 +75,13 @@ class _Stopped(Exception):
         self.refusal = refusal
 
 
-def _session_refusal(sessions: RamSessions, label: str, res: js.SessionResult) -> Refusal | None:
+def _session_refusal(
+    sessions: RamSessions, label: str, res: js.SessionResult, halted: bool = False
+) -> Refusal | None:
     """Why nothing may be loaded after the session `label`, or `None`. "tan cannot tell" is only
     for a session that ended well and proves the attached core: after any other one, or a reset,
-    the core check in front of it is no proof any more, and Linux may be starting just now."""
+    the core check in front of it is no proof any more, and Linux may be starting just now. `halted`: the
+    load comes next, so the session has to prove as much as the halt check."""
     refusal = sessions.probe_refusal(res)
     if refusal is not None:
         return refusal
@@ -83,7 +89,7 @@ def _session_refusal(sessions: RamSessions, label: str, res: js.SessionResult) -
     if res.cause is js.Cause.WRONG_CHIP:
         return Refusal(f"{res.message()} Nothing was loaded.{note}")
     resets = list(filter(None, (describe_fallbacks(reset_fallbacks(o.text)) for o in res.outputs)))
-    unproven = unproven_core(res.facts)
+    unproven = _unproven(sessions, res) if halted else unproven_core(res.facts)
     if res.ok and unproven is None and not resets:
         return None
     said = res.message()
@@ -96,16 +102,25 @@ def _session_refusal(sessions: RamSessions, label: str, res: js.SessionResult) -
         after = said or "Run the command again."
     else:
         why = "the session that reads the boot list of the board failed"
-        found = res.problem or unproven or res.outcome.value
+        found = (halted and unproven) or res.problem or unproven or res.outcome.value
         why += "." if said else f": {found.rstrip('.')}."
         after = said or CHECK_AND_REPEAT
     return Refusal(f"Nothing was loaded: {why} {after}{note}", CODE_CORE_UNCONFIRMED)
 
 
-def _look(sessions: RamSessions, ctx: Any, shared: sm.SharedMemory) -> sm.SharedMemory:
+def _unproven(sessions: RamSessions, res: js.SessionResult) -> str | None:
+    other = "J-Link did not name the core that tan checked" if sessions.astray else None
+    return sessions.unproven(res) or other or (None if res.stopped else js.MAY_STILL_RUN)
+
+
+def _look(
+    sessions: RamSessions, ctx: Any, shared: sm.SharedMemory, halted: bool = False
+) -> sm.SharedMemory:
+    run = sessions.read_halted if halted else sessions.read_memory
+
     def ask(label: str, script: str, **job: Any) -> js.SessionResult:
-        res = sessions.read_memory(label, script, **job)
-        refusal = _session_refusal(sessions, label, res)
+        res = run(label, script, **job)
+        refusal = _session_refusal(sessions, label, res, halted)
         if refusal is not None:
             raise _Stopped(refusal)
         return res
@@ -117,16 +132,42 @@ def _look(sessions: RamSessions, ctx: Any, shared: sm.SharedMemory) -> sm.Shared
                           "list", str(err))
     options = sessions.options[: sessions.options.index("-ExitOnError")]
     try:
-        return sm.judge_list(shared, *read_boot_list(ask, sessions.pre, options, region))
+        read = read_halted_list if halted else read_boot_list
+        return sm.judge_list(shared, *read(ask, sessions.pre, options, region))
     except NotRead as err:
         return sm.judge_list(shared, AtocTable(UNREADABLE, str(err)), err.a32)
 
 
 def check(sessions: RamSessions, ctx: Any, shared: sm.SharedMemory) -> Refusal | None:
     """Why the image must not be loaded, or `None`. When tan cannot tell, that is a warning, which
-    is given only when the image is really loaded."""
+    is given only when the image is really loaded. The core runs during this read. While its program
+    crashes all the time, single words can read as 0, and `check_halted` reads the list again."""
+    return _judge(sessions, ctx, shared, halted=False)
+
+
+def halt(sessions: RamSessions, ctx: Any, shared: sm.SharedMemory) -> Refusal | None:
+    """The halt check, and behind it `check_halted`. The core stays halted."""
+    return flash_ram_halt.halt_core(sessions) or check_halted(sessions, ctx, shared)
+
+
+def check_halted(sessions: RamSessions, ctx: Any, shared: sm.SharedMemory) -> Refusal | None:
+    """After the halt check, only when the list that `check` read does not tell: this answer replaces the
+    first one, and may still be "tan cannot tell". A good list without an A32 program is not read again,
+    because its checksum proves it, and neither is one whose reason is not on the board: the metadata,
+    or the ELF file."""
+    before = sessions.report["ram"]["sharedMemory"]
+    if before["a32"] != sm.UNKNOWN or before["bootListState"] is None:
+        return None
+    refusal = _judge(sessions, ctx, shared, halted=True)
+    return refusal and replace(refusal, tell_released=True)
+
+
+def _judge(
+    sessions: RamSessions, ctx: Any, shared: sm.SharedMemory, halted: bool
+) -> Refusal | None:
+    sessions.load_notes = [n for n in sessions.load_notes if n.code != _CODE_UNKNOWN]
     try:
-        found = _look(sessions, ctx, shared) if shared.ranges else shared
+        found = _look(sessions, ctx, shared, halted) if shared.ranges else shared
     except _Stopped as err:
         found = sm.unknown(shared, sm.NOT_READABLE, err.refusal.text, UNREADABLE)
         sessions.report["ram"]["sharedMemory"] = found.data()
@@ -136,7 +177,7 @@ def check(sessions: RamSessions, ctx: Any, shared: sm.SharedMemory) -> Refusal |
         return Refusal(sm.stop_words(found), CODE_USED_BY_A32)
     if found.a32 == sm.UNKNOWN:
         sessions.load_notes.append(
-            Issue("flash.ram-a32-unknown", "warning",
+            Issue(_CODE_UNKNOWN, "warning",
                   sm.unknown_words(found) + _linux_may_start(sessions)))
     return None
 

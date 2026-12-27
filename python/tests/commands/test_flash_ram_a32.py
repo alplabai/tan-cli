@@ -43,6 +43,10 @@ WARNED = (
     "it too, because {}. If this board can run Linux, do not trust this run: restart the board and "
     "build the image for ITCM and DTCM only.")
 SESSIONS = ["preflight", "check", "trailer", "bootList", "halt", "load"]
+#: When the live list does not tell, tan reads it again behind the halt.
+TWO_LISTS = [*SESSIONS[:-1], "bootListHalted", "load"]
+HALT_PROOF = "J-Link>mem32 0xE000EDF0, 0x1\nE000EDF0 = 00130003\n"
+PIN = "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000"
 SRAM0_ELF = elf(sections=((0x02010000, 0x80000),))
 
 
@@ -60,7 +64,7 @@ class Board(FakeJlink):
 
     def kind(self, script):
         if "savebin" in script:
-            return "bootList"
+            return "bootListHalted" if "\nhalt\n" in script else "bootList"
         return "trailer" if f"mem32 0x{REGION.end - 16:X}," in script else super().kind(script)
 
     def _spawn(self, argv, script, timeout, exe, **kw):
@@ -68,7 +72,7 @@ class Board(FakeJlink):
         if kind in self.tricks:
             self._record(argv, script, exe)
             return self.tricks[kind]
-        if kind not in ("trailer", "bootList"):
+        if kind not in ("trailer", "bootList", "bootListHalted"):
             return super()._spawn(argv, script, timeout, exe, **kw)
         self._record(argv, script, exe)
         out = f"S/N: {SERIAL.lstrip('0')}\n{honour_pin(script, _connect_banner())}"
@@ -76,6 +80,10 @@ class Board(FakeJlink):
             if line.startswith("savebin"):
                 path, at, size = re.fullmatch(r'savebin "?(.+?)"? 0x(\w+) 0x(\w+)', line).groups()
                 Path(path).write_bytes(self._read(int(at, 16), int(size, 16)))
+            elif line.startswith("mem32 0xE000EDF0"):
+                out += HALT_PROOF
+            elif line == "halt":
+                out += "J-Link>halt\nOK\n"
             elif line.startswith("mem32"):
                 at, count = (int(x.rstrip(","), 16) for x in line.split()[1:])
                 words = struct.unpack(f"<{count}I", self._read(at, 4 * count))
@@ -175,7 +183,7 @@ def test_a_list_that_does_not_tell_is_a_warning(tmp_path, monkeypatch, content, 
     setup(tmp_path, monkeypatch)
     board = Board(monkeypatch, content)
     rc, entry, issues, lines, _d = run(tmp_path)
-    assert rc == 0 and board.sessions() == SESSIONS
+    assert rc == 0 and board.sessions() == TWO_LISTS
     assert warning(issues) == WARNED.format(OUTSIDE, why)
     assert any(WARNED.format(OUTSIDE, why) in line for line in lines)
     shared = entry["ram"]["sharedMemory"]
@@ -188,6 +196,9 @@ def test_a_list_that_cannot_be_read_in_a_good_session_is_a_warning(tmp_path, mon
     board = Board(monkeypatch, GOOD)
     board.tricks[session] = Spawned(
         stdout=f"{ATTACHED}Could not read memory.\nCPU could not be halted\n{DONE}", returncode=0)
+    board.tricks["bootListHalted"] = Spawned(
+        stdout=(f"{honour_pin(PIN, ATTACHED)}J-Link>halt\n{HALT_PROOF}Could not read memory.\n"
+                f"{HALT_PROOF}{DONE}"), returncode=0)
     rc, entry, issues, _l, _d = run(tmp_path)
     assert rc == 0 and board.sessions()[-1] == "load" and entry["ram"]["loaded"]
     assert warning(issues) == WARNED.format(OUTSIDE, "the boot list of the board could not be read")
@@ -453,9 +464,8 @@ def test_after_a_reset_in_the_core_check_linux_may_just_be_starting(
         tmp_path, monkeypatch, line, said):
     setup(tmp_path, monkeypatch)
     board = Board(monkeypatch, bytes(len(GOOD)))
-    pin = "exec CORESIGHT_AddAP = Index=0 Type=AHB-AP Addr=0x00300000"
     board.tricks["check"] = Spawned(
-        f"{honour_pin(pin, ATTACHED)}{line}{DONE}", returncode=0)
+        f"{honour_pin(PIN, ATTACHED)}{line}{DONE}", returncode=0)
     rc, _e, issues, _l, _d = run(tmp_path)
     assert rc == 0 and warning(issues) == WARNED.format(
         OUTSIDE, "the boot list of the board reads as empty, and a failed read can look the same"
