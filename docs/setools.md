@@ -2172,8 +2172,9 @@ tan probe dump <addr> <length> --out FILE [--force] [--halt] [--core m55_he|m55_
     many tries it did not work. After 3 tries the error is `probe.read-failed`: tan halts nothing, and an
     old file stays as it is. On another board or core, when J-Link failed or connected under reset, or
     when too little time is left, tan does not try again.
-  * `--halt` was tested on an E1M-AEN803 with J-Link V10.16, on the M55-HE, with a running and with a
-    crashed program. Not tested: a program that restarts all the time, other J-Link versions and the M55-HP.
+  * `--halt` was tested on an E1M-AEN803 with J-Link V10.16, on the M55-HE, with a running program, a
+    crashed one, and one that restarts all the time: there 60 of 60 files were right, while 11 of 71 single
+    halts failed. Not tested on a board: three failed halts in a row, other J-Link versions and the M55-HP.
 * **A core that crashed can make a read wrong (tan-cli#1755).** While the core is in lockup, or while the
   board restarts all the time, single words read as `0x00000000`, and J-Link reports no error. On an
   E1M-AEN803 612 and 684 words of the whole flash memory were wrong. The flash memory itself was fine: with
