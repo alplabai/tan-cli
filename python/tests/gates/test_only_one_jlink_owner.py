@@ -22,11 +22,11 @@ from tests.gates._jlink_owner_core import SESSIONS, Finding, Owner
 
 PYTHON = Path(__file__).resolve().parents[2]
 RUNNER, RULES = "tan/commands/jlink_runner.py", "tan/core/jlink_session.py"
-OWNERS = (RUNNER, RULES)
+WRITER = "tan/commands/jlink_transcript.py"
+OWNERS = (RUNNER, RULES, WRITER)
 FLASH, GUARD = "tan/commands/flash_cmd.py", "tan/commands/flash_write_guard.py"
 LISTING, READS = "tan/commands/flash_listing.py", "tan/commands/flash_read_session.py"
-RESET = "tan/commands/reset_cmd.py"
-SECTORS, SESSION_LOG = "tan/commands/flash_sector_guard.py", "tan/commands/flash_sessions.py"
+RESET, SECTORS = "tan/commands/reset_cmd.py", "tan/commands/flash_sector_guard.py"
 
 _ENTRIES = "no repeat: the loop goes to the next core of the flash plan"
 _HALT = "only the halt failed, up to 3 tries; the session writes nothing"
@@ -59,10 +59,8 @@ USES = {
     (READS, "_repeats", "next_step"): 1, (READS, "repeated", "RETRY_DELAY_S"): 1,
     (READS, "<module>", "HALT_TRIES"): 1, (READS, "<module>", "CRASH_TRIES"): 1,
 }
-#: The folder `flash-logs`, or the text of a transcript.
+#: The folder `flash-logs`, or the text of a transcript. `WRITER` has them.
 TRANSCRIPTS = {
-    (FLASH, "_flow_d_log_path", "flash-logs"): 1, (FLASH, "_flow_d_record", "## stdout"): 1,
-    (FLASH, "_save_session_log", "## stdout"): 1, (SESSION_LOG, "Sessions._log", "## stdout"): 1,
     # The console of a model run. No J-Link text.
     ("tan/commands/model_device_live.py", "_save_console", "flash-logs"): 1,
 }
@@ -116,6 +114,8 @@ def test_the_search_finds_the_loops_that_are_there():
     function inside of the function."""
     owner = Owner(_read())  # also those of the owner
     assert SESSIONS <= set(owner.by_name)
+    assert {(f.path, f.what) for f in owner.transcripts()} >= {
+        (WRITER, "flash-logs"), (WRITER, "## stdout")}
     assert {(f.path, f.function) for f in owner.repeats()} >= {
         (RUNNER, "JlinkRunner.run"), (RUNNER, "JlinkRunner._verify"),
         ("tan/commands/flash_ram_halt.py", "halt_core"), (READS, "repeated")}

@@ -9,14 +9,13 @@ used the same probe, applies the policy of `tan.core.jlink_session`, keeps the t
 and records every attempt for `data.connection`."""
 from __future__ import annotations
 
-import os
-import re
 import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 from tan.commands import jlink_choice as choice
+from tan.commands import jlink_transcript
 from tan.commands.jlink_choice import selection_cause, selection_words  # noqa: F401 -- for the commands
 from tan.commands.jlink_process import HangWatch, Listener, Spawned, spawn, without_output
 from tan.core import jlink_session as js
@@ -56,64 +55,14 @@ def no_jlink_words(cli_path: str | None, project_dir: str | None, origin: str = 
 
 # ── the transcript file ─────────────────────────────────────────────────────
 
-#: A file younger than this may belong to a command that still runs (`js.command_limit_s`),
-#: so it is never removed.
-_LOG_MIN_AGE_S = 24 * 3600.0
-
-
-def transcript_file(name: str, build_root: str | None = None) -> str:
-    """Where a command run keeps its J-Link transcript: `<build root>/flash-logs`, or without
-    a build root one stable cache directory (`$XDG_CACHE_HOME/tan/probe-logs`, else
-    `~/.cache/tan/probe-logs`); old files are pruned in both."""
-    if build_root and os.path.isdir(build_root):
-        directory = os.path.join(build_root, "flash-logs")
-    else:
-        root = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-        directory = os.path.join(root, "tan", "probe-logs")
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    return os.path.join(directory, re.sub(r"[^A-Za-z0-9._-]", "_", f"{name}-{stamp}.log"))
-
-
-def _write(path: str, flags: int, text: str) -> None:
-    flags |= os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags, 0o600), "a", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
+transcript_file = jlink_transcript.run_file
 
 
 def _create(path: str, text: str) -> str:
-    """Write `text` to a new file, `path` or `path` with `-1`, `-2` ... before `.log`; its
-    name. The exclusive open makes sure that two runs in one second never share a file."""
-    directory = os.path.dirname(path)
-    if os.path.islink(directory):
-        raise OSError(f"{directory} is a symlink; not writing the transcript through it")
-    os.makedirs(directory, exist_ok=True)
-    final, n = path, 0
-    while True:
-        try:
-            _write(final, os.O_CREAT | os.O_EXCL, text)
-            break
-        except FileExistsError:
-            n += 1
-            final = f"{path[:-4]}-{n}.log"
-    _prune(directory, os.path.basename(path))
-    return final
-
-
-def _prune(directory: str, name: str) -> None:
-    """Remove the oldest finished transcripts of the same command beyond `fc._LOG_KEEP`."""
+    """A new transcript of a run (`jlink_transcript.create`)."""
     from tan.commands import flash_cmd as fc  # noqa: PLC0415 -- flash will import this module
 
-    family = re.match(r"^(.*)-\d{8}T\d{6}Z\.log$", name)
-    if family is None:
-        return
-    own = re.compile(re.escape(family.group(1)) + r"-\d{8}T\d{6}Z(?:-\d+)?\.log")
-    try:
-        mine = sorted(n for n in os.listdir(directory) if own.fullmatch(n))
-        for stale in (os.path.join(directory, n) for n in mine[: -fc._LOG_KEEP]):
-            if time.time() - os.path.getmtime(stale) > _LOG_MIN_AGE_S:
-                os.unlink(stale)
-    except OSError:
-        pass  # another run may be pruning the same files
+    return jlink_transcript.create(path, text, fc._LOG_KEEP)
 
 
 # ── sessions ────────────────────────────────────────────────────────────────
@@ -586,13 +535,12 @@ class JlinkRunner:
         """Add one attempt to the transcript file now, so it survives whatever comes next."""
         if self.transcript_error is not None:
             return
-        chunk = (f"## {label} script (exactly as sent)\n{js.full_script(script)}\n"
-                 f"## stdout\n{out.stdout}\n## stderr\n{out.stderr}\n{more}")
+        chunk = jlink_transcript.of_session(label, script, out, more)
         try:
             if self.transcript_path is None:
                 self.transcript_path = _create(self.log_path, f"# {self.title}\n{chunk}")
             else:
-                _write(self.transcript_path, os.O_APPEND, chunk)
+                jlink_transcript.append(self.transcript_path, chunk)
         except OSError as err:
             self.transcript_error = str(err)
 
