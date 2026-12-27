@@ -6,6 +6,7 @@ takes no `--probe-serial` (tan-cli#1693).
 With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper. With
 `blind`, tan cannot see all programs of this PC, and a J-Link is in its list only with the file `another`.
 TAN_TEST_LIMIT_S is the time limit of a session that only reads.
+With `note-looks`, the file `looked` gets the programs that tan counts, at each look (`late_helper.py`).
 With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
 and macOS."""
 import os
@@ -85,6 +86,16 @@ if (root / "blind").exists():
     jlink_proc_tree.SEES_ALL = False
     # Only what the test says: another test that runs now can have a J-Link too.
     jlink_running.running = lambda _exe=None: (root / "another").exists()
+if (root / "note-looks").exists():
+    marked = jlink_detached._Looks.marked
+
+    def noted(looks):
+        pids = marked(looks)
+        with open(root / "looked", "a", encoding="utf-8") as fh:
+            fh.write("".join(f"{pid}\n" for pid in pids or ()))
+        return pids
+
+    jlink_detached._Looks.marked = noted
 jlink = str(root / ("JLink.exe" if os.name == "nt" else "JLinkExe"))
 args = (["--raw", f"{root / 'raw.bin'}@0x80010000"] if what == "raw"
         else [] if what in ("ask", "west") else ["--atoc-unqueryable"])

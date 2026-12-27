@@ -321,6 +321,65 @@ def test_a_helper_of_a_failed_west_stops_nobody(helper):
 
 
 @sees_all
+def test_a_helper_that_opens_its_session_after_the_first_look_stops_nobody(helper):
+    """tan has already counted it as a program that `west` waits for."""
+    (helper.folder / "note-looks").touch()
+    late = f'"{PYTHON}" "{PROGRAMS / "late_helper.py"}" "{helper.folder}"'
+    helper.program(
+        f'{late} >/dev/null 2>&1 </dev/null &\necho $! > "{helper.folder / "helper"}"\nexit 1')
+    helper.start("json")
+    until((helper.folder / "own-session").exists, "the own session of the helper")
+    _ends(helper, 1)
+    os.kill(int((helper.folder / "helper").read_text()), 0)  # it still runs
+    assert [n["ended"] for n in helper.notes()] == [True]
+
+
+@sees_all
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGKILL])
+def test_a_wrapper_in_its_own_session_counts_after_the_end_of_a_killed_west(west, number):
+    """The user has a wrapper around J-Link. It looks like a helper, but `west` did not wait for its end."""
+    (west.folder / "note-looks").touch()
+    west.program(
+        f'"{PYTHON}" "{PROGRAMS / "late_helper.py"}" "{west.folder}" "{PYTHON}" '
+        f'"{PROGRAMS / "fake_jlink.py"}" "{west.folder}" uncounted >/dev/null 2>&1 </dev/null\nexit $?')
+    west.start("json").half()
+    (session,) = west.sessions
+    os.kill(json.loads((session / "process.json").read_text(encoding="utf-8"))["pid"], number)
+    _still_counts(west, session)
+
+
+@sees_all
+@pytest.mark.parametrize("code", [241, 247])
+def test_a_jlink_counts_after_the_end_of_its_killed_wrapper(west, code):
+    """The real `west` ends with 256 - N when signal N ended the program that it started. That program has
+    started another one, which goes on in its own session."""
+    pid = west.folder / "wrapper"
+    late = (f'"{PYTHON}" "{PROGRAMS / "late_helper.py"}" "{west.folder}" "{PYTHON}" '
+            f'"{PROGRAMS / "fake_jlink.py"}" "{west.folder}" uncounted')
+    (west.folder / "wrap").write_text(f"{late}\nexit $?\n", encoding="utf-8")
+    (west.folder / "note-looks").touch()
+    west.program(f'sh "{west.folder / "wrap"}" >/dev/null 2>&1 </dev/null &\necho $! > "{pid}"\n'
+                 f"wait $!\nexit {code}")
+    west.start("json").half()
+    (session,) = west.sessions
+    os.kill(int(pid.read_text()), 256 - code)
+    _still_counts(west, session)
+
+
+def _still_counts(west, session):
+    """`west` has ended, and its J-Link goes on in a session of its own."""
+    assert (west.folder / "own-session").exists()
+    # tan writes this file after its first look at what `west` left. It is gone when tan does not wait.
+    until(lambda: (session / "exited.json").exists() or west.tan.poll() is not None, "the end of west")
+    code, envelope = west.again()
+    assert code == 1 and _envelope_codes(envelope)[-1] == "flash.probe-busy", envelope
+    assert west.tan.poll() is None and len(west.lines("starts")) == 1
+    west.go()
+    west.done()
+    _ends(west, 1)
+
+
+@sees_all
 def test_a_helper_of_a_west_without_its_tan_stops_nobody(helper):
     write = f'"{PYTHON}" "{PROGRAMS / "fake_jlink.py"}" "{helper.folder}" uncounted'
     helper.program(f"{helper.helper}{write}\nexit $?")
@@ -355,6 +414,56 @@ def test_a_failed_west_that_could_not_ask_for_the_probe(west):
     said = json.loads(west.said().splitlines()[-1])["issues"][0]["message"]
     assert "no such device" in said and "If more than one J-Link probe is connected" in said
     assert "--dev-id <serial number>" in said
+
+
+@sees_all
+@pytest.mark.parametrize("west, second, session, name, counts", [
+    (True, [7], 7, "PID 7 (sccache)", False),  # a helper, when `west` ended with an error
+    (True, [7], 5, "PID 7 (sccache)", True),  # `west` waits for it
+    (True, [7], 7, "PID 7 (JLinkExe)", True),
+    (True, [7], 7, "PID 7", True),  # the name cannot be read
+    (True, [7], PermissionError, "PID 7 (sccache)", True),
+    (True, [], 7, "PID 7 (sccache)", True),  # it dies: the marker goes first
+    (True, None, 7, "PID 7 (sccache)", True),  # tan cannot look
+    (False, [7], 7, "PID 7 (sccache)", True)])  # tan started J-Link itself
+def test_a_remembered_program_counts_unless_it_is_a_helper(
+        tmp_path, monkeypatch, west, second, session, name, counts):
+    """`second`: the programs with the marker at the second look. At the end the program has ended."""
+    (tmp_path / "started").write_text(json.dumps({"west": west}), encoding="ascii")
+    (tmp_path / "process.json").write_text('{"pid": 5}', encoding="ascii")
+    marked, sessions, starts = [7], 5, "100"
+
+    def getsid(_pid):
+        if sessions is PermissionError:
+            raise PermissionError
+        return sessions
+
+    monkeypatch.setattr(jd.pt, "marked_pids", lambda _run: marked)
+    monkeypatch.setattr(jd.pt, "start_time", lambda _pid: starts)
+    monkeypatch.setattr(jd.pt, "named", lambda _pids: [name])
+    monkeypatch.setattr(jd.os, "getsid", getsid)
+    looks = jd._Looks(tmp_path, "run")
+    assert looks.marked() == [7]
+    marked, sessions = second, session
+    for code in (None, -15, -9, 143, 137, 241, 247):  # `west` is not known to have ended by itself
+        assert looks.judge(False, False, code) is jd.Runs.YES
+    assert looks.marked() == [7]  # for a message: it forgets nothing
+    assert (looks.judge(False, False, 1) is jd.Runs.YES) is counts
+    assert looks.marked() == ([7] if counts else [])
+    marked, starts = [], None
+    assert looks.marked() == []
+
+
+@posix
+@pytest.mark.parametrize("code, runs", [
+    (0, jd.Runs.NO), (1, jd.Runs.NO), (143, jd.Runs.UNKNOWN), (241, jd.Runs.UNKNOWN),
+    (247, jd.Runs.UNKNOWN), (-15, jd.Runs.UNKNOWN)])
+def test_after_a_signal_a_west_is_not_known_to_have_ended_on_macos(tmp_path, monkeypatch, code, runs):
+    """tan cannot see the programs there, so the code of `west` decides."""
+    (tmp_path / "started").write_text('{"west": true}', encoding="ascii")
+    monkeypatch.setattr(jd.pt, "SEES_ALL", False)
+    monkeypatch.setattr(jd.pt, "marked_pids", lambda _run: [])
+    assert jd._Looks(tmp_path, "run").judge(False, False, code) is runs
 
 
 def test_the_number_of_probes_is_named():
