@@ -335,7 +335,7 @@ def test_a_helper_that_opens_its_session_after_the_first_look_stops_nobody(helpe
 
 
 @sees_all
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGKILL])
+@pytest.mark.parametrize("number", [15, 9])  # SIGTERM, SIGKILL: Windows has no name for the second
 def test_a_wrapper_in_its_own_session_counts_after_the_end_of_a_killed_west(west, number):
     """The user has a wrapper around J-Link. It looks like a helper, but `west` did not wait for its end."""
     (west.folder / "note-looks").touch()
