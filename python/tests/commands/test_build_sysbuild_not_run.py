@@ -137,7 +137,7 @@ def test_the_command_runs_in_the_workspace_tan_resolved(tmp_path):
     _sysbuild_app(tmp_path)
     (tmp_path / ".west").mkdir()
     (issue,) = _check(tmp_path)
-    assert f"run this in `{tmp_path}`: `" in issue.message
+    assert f"in `{tmp_path}`: `" in issue.message  # "in PowerShell in ..." on Windows
     argv = shlex.split(_command(issue.message))
     assert argv[argv.index("-d") + 1] == (tmp_path / "build-sysbuild-app").as_posix()
 
