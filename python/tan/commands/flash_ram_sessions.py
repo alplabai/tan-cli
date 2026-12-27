@@ -37,9 +37,12 @@ from tan.core.jlink_output import (
     JlinkFacts, commands, may_hang, only_memory_failed, printed_version, reached, read,
     session_problem, version_text,
 )
+from tan.core.jlink_read_script import Only
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.ram_fault import read_fault
-from tan.core.ram_load_check import halt_problem, keep_halted_problem, reset_fallbacks
+from tan.core.ram_load_check import (
+    halt_problem, keep_halted_problem, reset_fallbacks, stayed_halted_problem,
+)
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
 from tan.core.ram_run import (
     FAULT_LINES,
@@ -57,7 +60,7 @@ from tan.core.ram_start import check_session
 from tan.envelope import Issue
 
 #: The sessions that write nothing on the target.
-_READ_ONLY = ("preflight", "coreCheck", "trailer", "bootList", "consoleRead")
+_READ_ONLY = ("preflight", "coreCheck", "trailer", "bootList", "bootListHalted", "consoleRead")
 #: `RamSessions.halted`
 CHECKED, HP_CORE, OTHER_CORE, OTHER_BOARD = "checked", "hp-core", "other-core", "other-board"
 #: tan-cli#1639: J-Link crashed in the last attempt of the board check.
@@ -149,6 +152,8 @@ class Refusal:
     text: str
     code: str | None = None
     probe: str | None = None
+    #: `flash_ram_halt.let_run` also says that the core is no longer halted, when that is proven
+    tell_released: bool = False
 
 
 @dataclass
@@ -187,11 +192,11 @@ class RamSessions:
 
     def _run(self, label: str, job: jr.Job) -> js.SessionResult:
         """Run `job` and report it as session `label` (`preflight`, `coreCheck`, `trailer`,
-        `bootList`, `haltCheck`, `load`, `release` or `consoleRead`)."""
+        `bootList`, `haltCheck`, `bootListHalted`, `load`, `release` or `consoleRead`)."""
         res = self.runner.run(job)
         jlink = self.report["jlink"]
         for out in res.outputs:
-            if label in ("coreCheck", "trailer", "bootList", "load"):
+            if label in ("coreCheck", "trailer", "bootList", "bootListHalted", "load"):
                 jlink["resetFailures"] = list(dict.fromkeys(
                     [*jlink.get("resetFailures", ()), *trouble_markers(out.text)]))
             record_reset_fallbacks(self.report, label, out.text)
@@ -436,6 +441,23 @@ class RamSessions:
         self.halted = (_added(before, place) if any(map(_may_stay_halted, res.outputs))
                        else before)
         self._judge_caches(res)
+        return res
+
+    def read_halted(self, label: str, script: str, **job: Any) -> js.SessionResult:
+        """One read of `boot_list_reader` after `check_halt`, which left the core halted. DHCSR must prove
+        the halt in front of the reads and behind them, and no reset may show in between."""
+        def problem(out: Any) -> str | None:
+            return self._halt_problem(out) or stayed_halted_problem(judged(out).stdout)
+
+        def once(_tries: int) -> js.SessionResult:
+            return self._run(label, replace(
+                self._read_job(label, script), check_output=problem, **job))
+
+        # No repeat: `tried` only refuses here every script that does more than halt and read.
+        res = jr.tried(Only.HALTS, once, lambda _res: None)
+        place = self._place(res)
+        if any(map(_may_stay_halted, res.outputs)):
+            self.halted = _added(self.halted, place)
         return res
 
     def _halt_problem(self, out: Any) -> str | None:

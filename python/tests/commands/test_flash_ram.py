@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_cmd, flash_ram, jlink_program, jlink_runner
+from tan.commands import flash_cmd, flash_ram, jlink_process, jlink_program, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import jlink_output, ram_load_check, ram_run, ram_start
 from tan.core.jlink_probe import JLinkProbe
@@ -168,12 +168,11 @@ class FakeJlink:
 
     def __init__(self, monkeypatch, *, console=b"hello\r\nRESULT PASS\n", dpidr="0x4C013477",
                  load_out=None, emulators=(SERIAL,), read_rc=0, check_out=None, core=THREAD):
-        self.core = core  # what the console session reads behind the text (`ram_fault_answers`)
         self.scripts: list[str] = []
         self.listings: list[str] = []
         self.order: list[str] = []  # the kinds of every session, listings included
         self.exes: list[object] = []
-        self.console, self.dpidr = console, dpidr
+        self.console, self.dpidr, self.core = console, dpidr, core  # `core`: of `ram_fault_answers`
         self.load_out = load_out if load_out is not None else CLEAN_LOAD
         self.emulators, self.read_rc = list(emulators), read_rc
         self.check_out = check_out if check_out is not None else core_check_out()
@@ -197,6 +196,7 @@ class FakeJlink:
         return "preflight"
 
     def _record(self, argv, script, exe):
+        assert jlink_process.refused_here(script) is None, script  # `jlink_process.spawn` would refuse it
         (self.listings if self.kind(script) == "list" else self.scripts).append(script)
         self.order.append(self.kind(script))
         self.exes.append(exe)

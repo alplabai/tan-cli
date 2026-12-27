@@ -11,6 +11,7 @@ import pytest
 
 from tan.commands import build_output, jlink_runner, probe_cmd
 from tan.core import jlink_session as js
+from tests.commands import jlink_double
 from tests.commands.test_probe_command import (  # noqa: F401 -- `env` is a fixture
     HEALTHY, LOCKUP, PROBE, _manifest, codes, env,
 )
@@ -111,12 +112,14 @@ def test_a_core_that_was_halted_gets_no_go_after_another_look(env, monkeypatch):
 
 @pytest.mark.parametrize("states", [(), (SECOND,)])
 def test_with_the_access_port_of_the_silicon(env, monkeypatch, states):
-    """A build for an E8 names the access port of the core, so each session gets more lines."""
+    """A build for an E8 names the access port of the core, so each session gets more lines. Only the J-Link
+    program is a stand-in here, so `jlink_process` itself checks each script."""
     (env / "metadata").mkdir()
     monkeypatch.setattr(probe_cmd, "resolve_metadata_sdk_root", lambda *_a: env)
     monkeypatch.setattr(build_output, "read_sdk_som_and_soc",
                         lambda *a, **k: ("alif:ensemble:e8", "V", [], 0, []))
     jl = Jlink(monkeypatch, *states)
+    jlink_double.as_a_process(monkeypatch, jl._spawn)
     rc, data, issues, _ = _dump(env, build_root=_manifest(env))
     assert rc == 0 and codes(issues) == ["probe.jlink-retried"] * len(states), issues
     assert data["apPin"]["source"] == "silicon" and len(jl.looks()) == len(states) + 1
