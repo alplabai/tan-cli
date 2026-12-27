@@ -1,19 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """A J-Link session of `tan flash` that writes nothing, and when tan repeats it (tan-cli#1712,
-tan-cli#1693). A write session is never repeated.
+tan-cli#1693). Nothing here repeats a write session.
 
 The rules are those of `jlink_runner` (`jlink_session.next_step`): a session that sends `connect` runs
 again only when its output proves that J-Link crashed (3 tries) or hung (2 tries) before it reached the
 board, and has ended. Measured with J-Link V9.74: exit status 139 right after the `S/N:` line of a
 read-back, and the write before it was good. The chip ID check sends no `connect`, so it cannot reset the
-board, and runs up to `CRASH_TRIES` times after any crash.
+board, and runs again after any crash (`Again.CHIP_ID_CRASHED`).
 
 One exception: a read-back after a write that J-Link reported as good, and that nothing speaks against,
-runs once more also when the crash came after J-Link had reached the board. The program is complete then,
-so a reset does no harm, and without the read-back the user would have to write again. After a write that
-is in doubt there is no exception (`flash_stopped.in_doubt`).
+runs once more also when the crash came after J-Link had reached the board (`Again.READ_BACK_CRASHED`).
+The program is complete then, so a reset does no harm, and without the read-back the user would have to
+write again. After a write that is in doubt there is no exception (`flash_stopped.in_doubt`).
 
-When only the halt failed, the halt check and the halted read run up to `HALT_TRIES` times."""
+When only the halt failed, the halt check and the halted read run again (`Again.NO_HALT`). All these
+numbers are in `jlink_session`."""
 from __future__ import annotations
 
 import signal
@@ -40,12 +41,6 @@ BOOT_LIST = "boot list read"
 #: `tan.core.flash_boot_list.RETRIES` has the others.
 NO_HALT = "the core could not be halted"
 HUNG = "J-Link hung before it reached the board"
-#: A session that halts the core and writes nothing, in total. A program that locks up right after
-#: every reset cannot always be halted (DHCSR changes between 0x03190001 and 0x03110001), but often
-#: enough.
-HALT_TRIES = 3
-#: The chip ID check in total, when J-Link crashes: as in `jlink_session`.
-CRASH_TRIES = 3
 
 
 def again(block: dict[str, Any], session: str, reason: str, transcript: str | None) -> None:
@@ -82,13 +77,15 @@ def _repeats(session: str, outcome: Any, found: Judged, tries: int) -> bool:
     if found.identity is not None or not found.ended or told_to_end(outcome):
         return False
     if session == CHIP_ID:  # it sends no `connect`, so it cannot reset the board
-        return crashed(outcome) and tries < CRASH_TRIES and not flash_stopped.in_doubt()
+        return (crashed(outcome) and tries < js.most(js.Again.CHIP_ID_CRASHED)
+                and not flash_stopped.in_doubt())
     facts = jlink_output.read(f"{outcome.stdout}\n{outcome.stderr}")
     if js.next_step(
             js.Kind.READ, found.outcome, tries, connects=True,
             reset_seen=facts.reset_fallback is not None) is js.Step.RETRY:
         return True
-    return session == READ_BACK and flash_stopped.wrote_well() and crashed(outcome) and tries < 2
+    return (session == READ_BACK and flash_stopped.wrote_well() and crashed(outcome)
+            and tries < js.most(js.Again.READ_BACK_CRASHED))
 
 
 def repeated(

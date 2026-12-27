@@ -3,7 +3,8 @@
 (tan-cli#1743).
 
 A program that crashes and restarts all the time makes single halts fail, and the next one can
-work. So a read-only session halts the core, reads DHCSR and is tried up to `HALT_TRIES` times.
+work. So a read-only session halts the core, reads DHCSR and is tried up to `HALT_TRIES` times
+(`jlink_session.Again.NO_HALT`).
 `exec SetRestartOnClose = 0` keeps the core halted when that session ends: otherwise it runs
 again, and the halt of the load session can fail although this one worked. That matters most with
 J-Link V9.74, which goes on after a failed halt and would load into a running core. A Commander
@@ -22,7 +23,7 @@ from tan.commands import jlink_runner as jr
 from tan.commands.flash_ram_sessions import (
     CHECKED, HP_CORE, OTHER_BOARD, OTHER_CORE, RamSessions, Refusal, judged,
 )
-from tan.commands.flash_read_session import HALT, HALT_TRIES, NO_HALT
+from tan.commands.flash_read_session import HALT, NO_HALT
 from tan.commands.flash_watchdog import earlier_flash
 from tan.commands.jlink_process import _Signals
 from tan.core import core_proof, dhcsr
@@ -31,6 +32,7 @@ from tan.core.flow_d_sectors import halt_failed
 from tan.core.ram_load_check import PREVIOUS_HALTED, RESET_RESTORES, reset_fallbacks, reset_words
 from tan.core.ram_run import CODE_CORE_MISMATCH, CODE_FAILED
 
+HALT_TRIES = js.most(js.Again.NO_HALT)
 #: Added to a refusal when tan could not show that the core runs again.
 STILL_HALTED = " The program on {} may still be halted, and `tan reset` starts it again."
 #: The advice in these texts that is wrong while an earlier flash of the board may be incomplete, and

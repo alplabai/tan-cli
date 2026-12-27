@@ -7,8 +7,9 @@ It names the kinds of session tan runs, sorts how a session ended, decides what 
 
 The other `tan flash` paths have loops of their own (`flash_listing`, `flash_read_session`,
 `flash_write_guard`, `flash_halted_read`), and so has the halt check of `--ram` (`flash_ram_halt`).
-Those that halt the core have their own number of tries when only the halt failed, and
-`flash_read_session` has more rules of its own. `tests/gates/test_only_one_jlink_owner.py` names each loop. Their MRAM write runs in
+Those loops count by themselves, but how often tan may repeat a session after a crash, a hang or a
+failed halt is only here: `next_step`, and `most` for the cases of `Again`.
+`tests/gates/test_only_one_jlink_owner.py` names each loop. Their MRAM write runs in
 `jlink_detached`, not as `mram-write`.
 
 The rule behind the table: a session that sends `connect` can reset the board, so it is
@@ -142,6 +143,29 @@ _REPEAT: dict[Kind, frozenset[Outcome]] = {
     Kind.MRAM_WRITE: frozenset(),
     Kind.RESET: frozenset(),
 }
+
+
+class Again(StrEnum):
+    """What `tan flash` repeats beside `next_step`. Each session only reads."""
+
+    #: the chip ID check, after any crash: it sends no `connect`, so it cannot reset the board
+    CHIP_ID_CRASHED = "chip-id-crashed"
+    #: a read-back after a good write, after any crash: the program on the board is complete
+    READ_BACK_CRASHED = "read-back-crashed"
+    #: a session that halts the core, when only the halt failed. A program that locks up right after
+    #: every reset cannot always be halted (DHCSR changes between 0x03190001 and 0x03110001), but often
+    #: enough.
+    NO_HALT = "no-halt"
+
+
+_MOST = {Again.CHIP_ID_CRASHED: 3, Again.READ_BACK_CRASHED: 2, Again.NO_HALT: 3}
+
+
+def most(case: Again) -> int:
+    """How often such a session runs in all."""
+    return _MOST[case]
+
+
 #: The slowest start of J-Link on record, on a host with a USB fault (docs/reset.md). The slowest
 #: good session on a loaded computer took 19.662 s in all.
 SLOWEST_START_S = 49.0

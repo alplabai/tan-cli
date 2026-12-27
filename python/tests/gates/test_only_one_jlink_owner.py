@@ -53,11 +53,10 @@ CHANGES = {
         "the board again with the core halted, and refuses when that shows erased or new data. Not after a "
         "signal",
 }
-#: The rules in use outside of `RULES`, and numbers of tries.
+#: The rules in use outside of `RULES`, for a crash or a hang. No loop has its own number of tries.
 USES = {
     (LISTING, "check", "next_step"): 1, (LISTING, "check", "RETRY_DELAY_S"): 2,
     (READS, "_repeats", "next_step"): 1, (READS, "repeated", "RETRY_DELAY_S"): 1,
-    (READS, "<module>", "HALT_TRIES"): 1, (READS, "<module>", "CRASH_TRIES"): 1,
 }
 #: The folder `flash-logs`, or the text of a transcript. `WRITER` has them.
 TRANSCRIPTS = {
