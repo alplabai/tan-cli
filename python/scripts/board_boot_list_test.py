@@ -482,14 +482,15 @@ class Test(End):
         return run
 
     def read(self, address: int, size: int) -> bytes:
+        """With a halt: after a flash the old program can have crashed."""
         self.count += 1
         path = self.output / "runs" / f"memory-{self.count:03d}-{address:08X}.bin"
         self.next = ["probe", "dump", f"0x{address:08X}", f"0x{size:X}", "--out", str(path),
-                     "--core", HE, "--project", self.args.project[0], "--sdk-root", str(self.sdk)]
+                     "--halt", "--core", HE, "--project", self.args.project[0], "--sdk-root", str(self.sdk)]
         self.dumped = (address, size, path)
         run = self.tan_run("read-back", self.count, self.args.project[0], kind="dump")
         if run["result"] != OK:
-            raise CannotRun("the flash memory could not be read back", f"see {run['output']}")
+            raise self.unread(f"the flash memory (0x{size:X} bytes at 0x{address:08X})", run)
         return path.read_bytes()
 
     def _read_into(self, whole: bytes, sectors: list[int]) -> bytes:
@@ -507,8 +508,8 @@ class Test(End):
         return self._read_into(bytes(size), sectors_in([(self.region.mram_start, self.region.end)]))
 
     def differing(self, whole: bytes) -> tuple[bytes, list[int]]:
-        """`whole` and the sectors in which the board is not as expected. A read of a running board
-        can have wrong words, so such a sector is read once more, and that read decides."""
+        """`whole` and the sectors in which the board is not as expected. tan halts the core
+        for it, but to be sure such a sector is read once more, and that read decides."""
         first = self.memory.differing(whole)
         if not first:
             return whole, []

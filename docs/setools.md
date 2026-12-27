@@ -1126,7 +1126,10 @@ reset command there anyway.
 ### `--raw <file>@<addr>`: byte-exact sector restore
 
 `tan flash --core <id> --raw he_slot0.bin@0x80010000 --raw atoc.bin@0x8057C000
---confirm [--readback]` puts `tan probe dump` or J-Link `savebin` backups back exactly. One slice's J-Link
+--confirm [--readback]` writes the bytes of `tan probe dump` or J-Link `savebin` files exactly as they are
+in the file. The file must be right: a J-Link `savebin` of a core in lockup, or of one that restarts all the
+time, can have single words that wrongly read as 0. `tan probe dump` refuses such a read, see
+[below](#tan-probe-read-only-j-link-identity-and-memory-read-tan-cli1406). One slice's J-Link
 part profile and the Flow D probe guard, `loadbin ..., noreset` + `verifybin` per blob, **no
 reset**, no signing. The halt is proven as for Flow D, and a failed write is read back the same way
 (tan-cli#1712). Every address is an explicit `0x` literal, 16 KiB
@@ -2076,8 +2079,9 @@ metadata notes (`tan size` keeps its own `size.som-schema-version-skipped`).
 
 ## `tan probe`: read-only J-Link identity and memory read (tan-cli#1406)
 
-Two read-only questions that used to need raw `JLinkExe`. tan sends no halt, write,
-erase, reset or run command: the default `identify` script reads the DPIDR at DP level
+Two read-only questions that used to need raw `JLinkExe`. tan sends no write, erase or reset command,
+and no halt or run command, except for `dump --halt` (below) and
+[`regs`](#tan-probe-regs-halt-read-the-core-and-fault-registers-resume-tan-cli1642): the default `identify` script reads the DPIDR at DP level
 (`SWDSelect`, `SWDReadDP 0`), and every other generated Commander script is `connect` plus
 `mem32` reads (`savebin` for `dump`) and `exit` (a test scans for `w1`/`w2`/`w4`, `erase`, `loadbin`, `setpc`,
 `go`, `reset` and `halt`). Probe selection, the trusted J-Link binary and the
@@ -2093,7 +2097,7 @@ shows the fallback is reported as the `probe.connect-under-reset` warning.
 ```sh
 tan probe identify [--attach] [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH] [--build-root DIR]
 tan probe read <addr> [<words>] [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH]
-tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH]
+tan probe dump <addr> <length> --out FILE [--force] [--halt] [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlink PATH]
 ```
 
 * `identify` reads the DPIDR at DP level first: `[SelectEmuBySN <sn>]`, `si SWD`,
@@ -2128,11 +2132,15 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
   (`probe.read-unsafe-region`), before a J-Link is spawned: from the HE that window is the HP ITCM
   alias (reading it leaves the core unhaltable until a PIN reset), and tan does not read it
   from any attach.
+* <a id="tan-probe-and-a-halted-core"></a>**A core that a debugger has halted can run again after any
+  `tan probe` command that connects to it.** tan sends no `go` for it, but J-Link can let it run when its
+  session ends (seen with J-Link V10.16). If the core must stay halted, use a debugger, not `tan probe`.
 * `dump` saves a region to a file (tan-cli#1670), for a backup or to compare flash before and
   after a run. `length` is in **bytes**, a multiple of 4, at most 64 MiB
   (`probe.read-too-large`). It has the probe selection, access-port pin, SW-DP ID check, core
   check and `0x50000000`-`0x5FFFFFFF` refusal of `read`, the last one for the whole range. The
-  session is `connect`, one `savebin` and `exit`, with `-ExitOnError 1`.
+  session is `connect`, one `savebin` between two reads of the state of the core, and `exit`, with
+  `-ExitOnError 1`. J-Link must also confirm the `savebin` with the address and the length.
   * `--out FILE` appears only when the session passed every check and the file has the full
     length. After a failure (`probe.read-failed`) there is no partial file, and a file that
     was already there is unchanged.
@@ -2141,7 +2149,35 @@ tan probe dump <addr> <length> --out FILE [--force] [--core m55_he|m55_hp] [--pr
   * `tan flash --raw FILE@ADDR` takes the file back. It writes whole 16 KiB sectors, so use an
     address and a length that are multiples of `0x4000`:
     `tan probe dump 0x80010000 0x4000 --out he_slot0.bin`.
-  * The tests use a fake J-Link. The command has not been run on a board yet.
+  * `--halt` halts the core for the read. **The program on the board stops for that time** and runs on
+    afterwards. The checks in front of the halt are those of [`tan probe regs`](#tan-probe-regs-halt-read-the-core-and-fault-registers-resume-tan-cli1642):
+    the chip ID, and a core that you name with `--core`, or that the build decides. `--core m55_hp`
+    needs a build. The file is written only when DHCSR proves the halt before and after the read
+    (else `probe.halt-failed`) and shows no reset in between: a watchdog of the program can still
+    reset the board. For a core that was halted already, tan sends no `go`
+    (`probe.left-halted`), but J-Link may let it run when its session ends. When tan cannot
+    prove that the core runs on, it says so (`probe.resume-unconfirmed`). `data.halt` has `halted`,
+    `dhcsr` and `resume`.
+  * `--halt` was tested on an E1M-AEN803 with J-Link V10.16, on the M55-HE, with a running and with a
+    crashed program. Not tested: a program that restarts all the time, other J-Link versions and the M55-HP.
+* **A core that crashed can make a read wrong (tan-cli#1755).** While the core is in lockup, or while the
+  board restarts all the time, single words read as `0x00000000`, and J-Link reports no error. On an
+  E1M-AEN803 612 and 684 words of the whole flash memory were wrong. The flash memory itself was fine: with
+  the 612 wrong words, a read that did not go through the core was equal to the expected content. So `read`, `dump` and `boot-list` read
+  the state of the core (DHCSR) before and after, without a halt. The words count as unreliable when a
+  sample shows a lockup, when the second one shows a reset, or when a sample is missing or no real value:
+  * `dump` writes no file, leaves an existing one as it is and fails with `probe.dump-unreliable`.
+    Repeat it with `--halt`. When J-Link is attached to another core than an M55-HE or M55-HP, tan cannot
+    halt it, and says so.
+  * `read` and `boot-list` give their result and exit code as before, with the warning
+    `probe.read-unreliable`. Do not replace a boot list that is `damaged` only in such a read. When
+    J-Link cannot read DHCSR at all, `boot-list` can count as not read (`probe.read-failed`, exit code 1).
+  * `data.coreState` has the samples of each session. A `read` that includes DHCSR itself is not judged,
+    because one more read in front of it would clear bits in it.
+  * **What this does not find:** a lockup that starts and ends between the two samples, a restart that is
+    over before the first one, and a wrong word with another cause. A restart between the samples is
+    missed too if J-Link itself reads DHCSR after it, because each read clears the bit; nobody has seen
+    that for a `savebin`. For a backup that you will write back, use `--halt`.
 * **A read that fails can leave the debug port stuck (tan-cli#1749).** When `read`, `dump` or
   `boot-list` fails and the core was attached, the message says that the next connection may reset
   the board, also Linux. If it cannot connect, run `tan reset`, which freed a stuck port 5 of 5 times and
@@ -2204,7 +2240,9 @@ tan probe boot-list [--core m55_he|m55_hp] [--probe-usb-path <bus-port>] [--jlin
 
 **It can restart a board whose M55 cores are off** (see below). It reads the boot list (ATOC) of an
 E1M-AEN board from its MRAM and prints one line for each entry. With one board connected no option
-is needed. tan sends no write, halt or reset.
+is needed. tan sends no write, halt or reset. When the core crashed or restarted during the read, the
+result can be wrong; then there is also the warning `probe.read-unreliable`
+([details](#tan-probe-read-only-j-link-identity-and-memory-read-tan-cli1406)).
 
 ```
 DEVICE: device configuration, not a program, stored at 0x8057FE50 (312 bytes)
@@ -2244,7 +2282,8 @@ no `connect`, so a board with another chip ID is never touched.
 After `damaged`, run the command again to rule out a read error. If the result is the same, save the
 memory with the `tan probe dump` command in the message. Then write a complete package with all
 programs of this board. `tan flash` writes only the programs of your project, and others, for example
-Linux, would no longer start.
+Linux, would no longer start. With `probe.read-unreliable` the list on the board may be fine: do not
+replace it because of that result.
 
 `data.bootList` has `state`, `reason` (`null` for `ok`), `region`, `packageAddress`, `packageSize` and
 `entries`. A list that is `damaged` or `unknown-format` has entries only when the problem is in a
@@ -2283,7 +2322,7 @@ are tested with a fake J-Link and recorded data only.
 
 ## `tan probe regs`: halt, read the core and fault registers, resume (tan-cli#1642)
 
-The one `tan probe` verb that halts. It replaces the raw OpenOCD / JLinkExe round-trip of an
+The `tan probe` verb that always halts (`dump` does it only with `--halt`). It replaces the raw OpenOCD / JLinkExe round-trip of an
 M55 fault investigation: is the core asleep, locked up or halted, where is it, and what do
 the fault registers say.
 
@@ -2331,7 +2370,8 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
    (`0xE000ED04`), CCR (`0xE000ED14`), SHCSR + CFSR + HFSR + DFSR + MMFAR + BFAR
    (`0xE000ED24`), CPACR (`0xE000ED88`) and DTCMCR (`0xE001E014`). Only when both
    DHCSR samples showed the core running does the script end with `go` and one more DHCSR read; a
-   core that was already halted is left halted (`probe.left-halted`, info). This session's banner is checked
+   core that was already halted gets no `go` (`probe.left-halted`, info), but J-Link may let it run when
+   its session ends. This session's banner is checked
    again (SW-DP ID, CPUID, AP); a refusal returns no registers. The size of the DTCM is compared too
    (tan-cli#1756): with the size of the other core, tan returns no registers
    (`probe.core-mismatch`), and the core runs again only if it ran before. The sizes

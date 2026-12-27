@@ -205,6 +205,8 @@ def judge_dump(
             or data.get("verb") != "dump" or issue_problem(envelope)
             or jlink_left_running(envelope)):
         return FAILED, "the flash memory could not be read back", {}
+    if _dict(data.get("halt")).get("halted") is not True:
+        return FAILED, "the core was not halted for the read-back", {}
     if (_address(dump.get("address")) != address or _count(dump.get("length")) != size
             or not path.is_file() or path.stat().st_size != size
             or _sha256(dump.get("sha256")) != file_sha256(path)):

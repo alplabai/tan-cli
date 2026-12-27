@@ -3,13 +3,15 @@
 range checks, and the J-Link Commander script.
 
 The script is `tan probe read`'s with one `savebin` (a memory read into a host file) in place
-of `mem32`. It sends nothing that writes, halts, resets or runs the target."""
+of `mem32`. It sends nothing that writes, halts, resets or runs the target. With `--halt`
+(tan-cli#1755) `halted_script` halts the core for the `savebin` and lets it run again."""
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
 from typing import Sequence
 
+from tan.core import dhcsr
 from tan.core.flash_plan import FlashPlanError, commander_path, validate_commander_path
 from tan.core.probe_plan import (
     CODE_BAD_ARGUMENT,
@@ -35,6 +37,7 @@ class DumpRequest:
     #: Absolute path of the file to write.
     out: str
     force: bool
+    halt: bool = False
 
 
 def _bad(message: str) -> ProbeArgError:
@@ -90,22 +93,23 @@ def exists_message(path: str) -> str:
 
 
 def parse_dump(
-    address: str | None, length: str | None, out: str | None, force: bool
+    address: str | None, length: str | None, out: str | None, force: bool, halt: bool = False
 ) -> DumpRequest:
     """Every check that needs no J-Link."""
     addr, size = parse_range(address, length)
-    return DumpRequest(addr, size, parse_out(out, force), force)
+    return DumpRequest(addr, size, parse_out(out, force), force, halt)
 
 
 def memory_target(
-    verb: str, address: str | None, count: str | None, out: str | None, force: bool
+    verb: str, address: str | None, count: str | None, out: str | None, force: bool,
+    halt: bool = False,
 ) -> tuple[int, int] | DumpRequest | None:
     """`read`'s `(address, words)`, `dump`'s request, or `None` for a verb that takes no
     address. Raises `ProbeArgError`, the unsafe-window refusal included."""
     if verb == "dump":
-        return parse_dump(address, count, out, force)
-    if out is not None or force:
-        raise _bad("--out and --force are dump options")
+        return parse_dump(address, count, out, force, halt)
+    if out is not None or force or halt:
+        raise _bad("--out, --force and --halt are dump options")
     if verb != "read":
         if address is not None or count is not None:
             raise _bad(f"`tan probe {verb}` takes no address")
@@ -124,6 +128,17 @@ def dump_script(pre: Sequence[str], dest: str, address: int, length: int) -> str
     validate_commander_path(dest, "the dump file path")
     return "\n".join(
         [*pre, f"savebin {commander_path(dest)} 0x{address:X} 0x{length:X}", "exit"]) + "\n"
+
+
+def halted_script(pre: Sequence[str], dest: str, address: int, length: int, resume: bool) -> str:
+    """The same `savebin` with the core halted, and DHCSR in front of and behind it as the proof of
+    the halt (`flow_d_halt.halt_proof`). Then `go` + DHCSR when `resume`, so
+    not for a core that was halted already. Send it without `-ExitOnError`, so that `go` is sent also
+    after a failed read."""
+    read = dhcsr.HALT_LINES[1]
+    [save] = [s for s in dump_script((), dest, address, length).splitlines() if s != "exit"]
+    end = ["go", read] if resume else []
+    return "\n".join([*pre, *dhcsr.HALT_LINES, save, read, *end, "exit"]) + "\n"
 
 
 def dump_options(options: Sequence[str]) -> tuple[str, ...]:

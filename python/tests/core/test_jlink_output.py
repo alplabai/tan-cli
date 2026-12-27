@@ -321,3 +321,36 @@ def test_the_minimum_is_the_one_doctor_uses():
 
     assert jo.KNOWN_BAD_VERSIONS[0][1] == JLINK_MIN_DLL
     assert jo.version_advice(None) is None
+
+
+# ── savebin (tan-cli#1755) ──────────────────────────────────────────────────
+
+SAVEBIN = ("J-Link>savebin old-80038000.bin 0x80038000 0x4000\n"
+           "Opening binary file for writing... [old-80038000.bin]\n"
+           "Reading 16384 bytes from addr 0x80038000 into file...O.K.\n"
+           "J-Link>mem32 0xE000EDF0, 0x1\nE000EDF0 = 00130003 \n")
+
+
+def test_a_savebin_that_j_link_confirms():
+    """The words of V9.50, V9.74 and V10.16, from a recording of the last one."""
+    path = FIXTURES / "jlink_transcripts" / "V10.16" / "core-proof-flash.txt"
+    assert SAVEBIN[: SAVEBIN.index("J-Link>mem32")] in path.read_text(encoding="utf-8")
+    for text in (SAVEBIN, SAVEBIN.replace("\n", "\r\n")):
+        assert jo.savebin_done(text, 0x80038000, 0x4000)
+
+
+@pytest.mark.parametrize("old,new", [
+    ("O.K.", "Could not read memory."),  # recorded with V10.16
+    ("O.K.", "A new error."), ("O.K.", ""), ("O.K.", "O.K. but not all"), ("16384 bytes", "8192 bytes"),
+    ("addr 0x80038000", "addr 0x80034000"), ("J-Link>savebin", "J-Link>verifybin"),
+    ("Reading 16384 bytes from addr 0x80038000 into file...O.K.\n", ""),
+])
+def test_a_savebin_that_is_not_confirmed(old, new):
+    assert not jo.savebin_done(SAVEBIN.replace(old, new), 0x80038000, 0x4000)
+
+
+def test_the_word_of_another_command_or_of_two_savebins_does_not_count():
+    head, line = SAVEBIN.split("Reading")
+    assert not jo.savebin_done(f"{head}J-Link>exit\nReading{line}", 0x80038000, 0x4000)
+    assert not jo.savebin_done(SAVEBIN * 2, 0x80038000, 0x4000)
+    assert not jo.savebin_done("", 0x80038000, 0x4000)

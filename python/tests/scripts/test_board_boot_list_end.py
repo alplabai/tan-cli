@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import re
 import sys
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from tan.commands import flash_raw
+from tan.commands import flash_cmd, flash_raw, jlink_runner
+from tan.core.jlink_probe import JLinkProbe
 from tests.scripts.test_board_boot_list_test import (  # noqa: F401 -- fixtures
-    AREA, AREA_END, BY_PROBE, END, HE_AT, HP_AT, SECTOR, SPOT, START, _area, _compare,
+    AREA, AREA_END, BY_PROBE, CHIP, END, HE_AT, HP_AT, LOCKUP, SECTOR, SPOT, START, _area, _compare,
     _no_visible_jlinks, _own_flash_backup_store, _real, _refused, _written,
     _write_session_of_a_test_double, bench, ble, blj, blt, brt, pytestmark)
 
@@ -106,10 +109,11 @@ def test_nothing_is_left_out_when_the_board_is_equal_already(bench, monkeypatch)
     assert {at for flash in planned[0] for at in flash} <= _loaded(bench, monkey[0])
 
 
-def test_a_read_that_is_wrong_two_times_writes_nothing(bench, capsys):
-    """The board is right and only the reads are wrong: that is no reason to write."""
-    bench.memory = lambda n, data: b"wrong" + data[5:] if n > 2 else None
-    code, _record, text = bench.run(*_area("B4"))
+@pytest.mark.parametrize("group", ["B1", "B2", "B4"])
+def test_a_read_that_is_wrong_two_times_writes_nothing(bench, capsys, group):
+    """It can be another board of the same type, so a person looks before the next write."""
+    bench.memory = lambda n, data: b"wrong" + data[5:] if bench.flashes >= 2 else None
+    code, _record, text = bench.run(*(_area(group) if group == "B4" else _real(bench, group)))
     assert code == 1 and "is not what this test wrote" in text
     assert bench.commands[-1][0] == "probe" and blt.LEAVE in capsys.readouterr().out
 
@@ -152,17 +156,133 @@ def test_no_write_after_a_flash_that_wrote_nothing(bench, capsys):
     assert "THE OLD CONTENT IS NOT BACK." in capsys.readouterr().out
 
 
-def test_no_write_after_a_read_that_failed(bench, monkeypatch, capsys):
-    real = bench._tan
+def _given(bench, group):
+    return _real(bench, group) if group == "B2" else [*_area(group), *BY_PROBE]
 
-    def broken(argv, *args, **kwargs):
-        ended = real(argv, *args, **kwargs)
-        return brt.Ended(0.1, 1) if argv[1] == "probe" and bench.reads == 3 else ended
 
-    monkeypatch.setattr(brt, "run_program", broken)
-    code, record, text = bench.run(*_area("B4"))
-    assert code != 4 and "| Reads of the memory that failed | 1 |" in text
-    assert record["runs"][-1]["kind"] == "dump" and "--compare" not in capsys.readouterr().out
+def _dumps(bench):
+    """The files that `tan probe dump` had to write, in order."""
+    return [Path(c[c.index("--out") + 1]) for c in bench.commands if c[:2] == ["probe", "dump"]]
+
+
+def _stopped(bench, record, out):
+    """The last command was a read, and the script says what a person needs to know."""
+    last = record["runs"][-1]
+    assert last["kind"] == "dump" and last["result"] != brt.OK and Path(last["output"]).is_file()
+    assert [c[:2] for c in bench.commands][-1] == ["probe", "dump"]
+    named = _dumps(bench)[-1].stem.rpartition("-")[2]
+    assert re.search(rf"the flash memory \(0x\w+ bytes at 0x{named}\) could not be read", out)
+    assert "This script writes nothing more." in out and blt.LEAVE in out
+    assert f"The old content is in {bench.tmp / 'out' / 'before.bin'}" in out
+    assert "THE OLD CONTENT IS NOT BACK." in out and "--compare" not in out
+    return last
+
+
+@pytest.mark.parametrize("group", ["B2", "B4"])
+@pytest.mark.parametrize("part", [1, 2])
+def test_no_write_after_a_read_that_failed(bench, capsys, group, part):
+    """Also not when only a later part fails. What was read before it stays."""
+    seen = []
+
+    def said(text):
+        if bench.flashes and "savebin" in text:
+            seen.append(bench.flashes)
+            if len(seen) == part:
+                return re.sub(r"^Reading .*O\.K\.$", "Could not read memory.", text, flags=re.M)
+        return text
+
+    bench.said = said
+    code, record, text = bench.run(*_given(bench, group))
+    assert code == 1 and "| Reads of the memory that failed | 1 |" in text
+    assert _stopped(bench, record, capsys.readouterr().out)["errorCodes"] == ["probe.read-failed"]
+    assert len(seen) == part and bench.flashes == seen[0] == seen[-1]
+    assert [f.is_file() for f in _dumps(bench)[-part:]] == [True] * (part - 1) + [False]
+
+
+@pytest.mark.parametrize("group", ["B2", "B4"])
+def test_no_write_when_the_core_may_still_be_halted(bench, capsys, group):
+    bench.stays_halted = lambda: bench.flashes > 0
+    code, record, _text = bench.run(*_given(bench, group))
+    out = capsys.readouterr().out
+    last = _stopped(bench, record, out)
+    assert code == 1 and last["errorCodes"] == [] and "`probe.resume-unconfirmed`" in out
+    assert last["warningCodes"] == ["probe.resume-unconfirmed"] and _dumps(bench)[-1].is_file()
+
+
+@pytest.mark.parametrize("group", ["B2", "B4"])
+def test_a_crashed_core_is_read_right_and_the_run_goes_on(bench, capsys, group):
+    """Every flash leaves the core in lockup, so a read without a halt would have wrong words."""
+    read = []
+    bench.after = lambda _n: setattr(bench, "crashed", True)
+    bench.dhcsr = lambda _n: LOCKUP
+    bench.said = lambda text: (read.append(bench.crashed) if "savebin" in text else None) or text
+    code, record, text = bench.run(*_given(bench, group))
+    assert code == 4 and True in read and "| Reads of the memory that failed | 0 |" in text, text
+    assert "| Sectors that a second read showed to be right | 0 |" in text
+    assert record["runs"][-1]["stage"] == "way back" and bench.holds() == bench.content
+    assert " --compare " in capsys.readouterr().out
+
+
+def test_a_core_that_may_be_halted_before_the_first_write_stops_everything(bench):
+    bench.stays_halted = lambda: True
+    assert bench.run(*_area("B4"))[0] == 1 and bench.flashes == 0 and ble.notes() == []
+
+
+def _another_chip(bench, _patch):
+    bench.said = lambda text: text.replace(CHIP, "0x0BC11477")
+
+
+def _refused_probe(_bench, patch):
+    patch.setattr(flash_cmd, "enumerate_jlinks", lambda: [JLinkProbe("1-2", "600000043")])
+
+
+def _tans_own_limit(bench, patch):
+    def probe(argv, script, *args, **kwargs):
+        ended = bench._probe(argv, script, *args, **kwargs)
+        return replace(ended, returncode=-9, timed_out=True) if "savebin" in script else ended
+
+    patch.setattr(jlink_runner, "spawn", probe)
+
+
+def _no_json(_bench, _patch):
+    return brt.Ended(0.1, 1)
+
+
+def _too_slow(_bench, _patch):
+    return brt.Ended(0.1, timed_out=True)
+
+
+@pytest.mark.parametrize("group", ["B2", "B4"])
+@pytest.mark.parametrize("fault, codes", [
+    (_another_chip, ["probe.dpidr-mismatch"]), (_refused_probe, ["flash.probe-not-found"]),
+    (_tans_own_limit, ["probe.read-failed"]), (_no_json, []), (_too_slow, [])])
+def test_no_write_after_a_read_without_an_answer_from_this_board(
+        bench, monkeypatch, capsys, group, fault, codes):
+    """The fault is there only for the first `tan probe dump` after a flash."""
+    faults = []
+
+    def tan(argv, out, *args, **kwargs):
+        if argv[1:3] != ["probe", "dump"] or not bench.flashes or faults:
+            return bench._tan(argv, out, *args, **kwargs)
+        faults.append(bench.flashes)
+        with monkeypatch.context() as patch:
+            instead = fault(bench, patch)
+            ended = bench._tan(argv, out, *args, **kwargs)
+        bench.said = lambda text: text
+        if instead:
+            out.write_text("Traceback", encoding="utf-8")
+        return instead or ended
+
+    monkeypatch.setattr(brt, "run_program", tan)
+    code, record, _text = bench.run(*_given(bench, group))
+    assert code in (1, 2) and faults == [bench.flashes]
+    assert _stopped(bench, record, capsys.readouterr().out)["errorCodes"] == codes
+
+
+def test_every_read_of_the_memory_halts_the_core(bench):
+    bench.run(*_area("B4"))
+    dumps = [c for c in bench.commands if c[:2] == ["probe", "dump"]]
+    assert dumps and all("--halt" in c and c[c.index("--core") + 1] == "m55_he" for c in dumps)
 
 
 def test_no_write_after_an_error_of_the_script(bench, monkeypatch, capsys):
@@ -235,9 +355,7 @@ def _gate(bench, capsys):
 
 def test_a_compare_names_what_differs_and_the_run_stays_open(bench, capsys):
     said = _gate(bench, capsys)
-    code, text = _compare(bench, said, name="crashed")  # no power cycle: wrong words in every read
-    assert code == 1 and "PASS" not in text and len(ble.notes()) == 1
-    bench.power_cycle()
+    assert bench.crashed  # no power cycle yet: a read without a halt would have wrong words
     for at in (0x64000, 0x68000, 0x70000):
         bench.board.poke(START + at, b"other")
     bench.reads = 0
@@ -245,6 +363,8 @@ def test_a_compare_names_what_differs_and_the_run_stays_open(bench, capsys):
     assert code == 1 and "0x80064000-0x8006C000, 0x80070000-0x80074000" in text
     assert "3 sectors differ" in text and "A read can be wrong while" in text
     assert bench.reads == 1 + 2  # all of it, and the two places again
+    assert len(ble.notes()) == 1
+    bench.power_cycle()
     for at in (0x64000, 0x68000, 0x70000):
         bench.board.poke(START + at, bench.content[at : at + 5])
     bench.reads, bench.memory = 0, lambda n, data: b"wrong" + data[5:] if n == 1 else None

@@ -3,7 +3,8 @@
 still open, and `--compare`, which closes it. `board_boot_list_test.py` is the program.
 
 What the way back writes is fixed before the first write. Nothing that is read from the board
-changes it, because a read can have wrong words. It runs only when every write before was good."""
+changes it, because a read can have wrong words. It runs only when every write and every read before
+was good. A read that is not good stops the test, and a person decides (`End.unread`)."""
 from __future__ import annotations
 
 import hashlib
@@ -101,19 +102,24 @@ class End(brt.Test):
                 f"the reset after a good flash failed. {LEAVE}", f"see {run['output']}")
         time.sleep(START_S)
 
+    def unread(self, what: str, run: dict[str, Any]) -> CannotRun:
+        """Every read that is not good ends the test, and nothing more is written: it can be another
+        board. The files that were read stay in the folder `runs`."""
+        text = f"{what} could not be read ({run['result']}, {brt.public_codes(run['issueCodes'])})"
+        if self.note is None:  # nothing was written
+            return CannotRun(text, f"see {run['output']}")
+        return CannotRun(f"{text}. This script writes nothing more. {LEAVE}",
+                         f"see {run['output']}. The old content is in {self.old_file}")
+
     def check_core(self, stage: str, number: int) -> str | None:
         """After tan has stopped, M55-HE must run again. Why it does not, or `None`. Before the
-        first reset of this test the programs of the old list run, later always one for M55-HE.
-        With the real list, the old content can go back after a plain failed read."""
+        first reset of this test the programs of the old list run, later always one for M55-HE."""
         self.dumped = None
         self.next = ["probe", "read", dhcsr.ADDRESS, "1", "--core", HE, "--project",
                      self.args.project[0], "--sdk-root", str(self.sdk)]
         run = self.tan_run(f"{stage}, core", number, self.args.project[0], kind="dump")
         if run["result"] != OK:
-            text = "the state of the core could not be read"
-            if stage in ("B4", "B5") or run["result"] != FAILED or self.hands_off:
-                raise CannotRun(f"{text}. {LEAVE}", f"see {run['output']}")
-            return text
+            raise self.unread("the state of the core", run)
         word = int(next(iter(run["held"].values())), 16)
         has_program = self.he_runs or any(
             e.core == "M55_HE" for e in table_of(self.before, self.region).entries)

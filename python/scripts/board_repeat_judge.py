@@ -42,6 +42,7 @@ FAIL_CODES = {
     "flash.program-crashed": "the program crashed after the flash",
     "flash.ram-reset-fallback": "J-Link had to reset the board to connect",
     "probe.connect-under-reset": "J-Link had to reset the board to connect",
+    "probe.resume-unconfirmed": "the core may still be halted after tan has read the memory",
     "flash.ram-console-result-fail": "the program in RAM reported a failure",
 }
 SEVERITIES = {"error", "warning", "info"}
@@ -152,7 +153,9 @@ def board_ids(kind: str, envelope: Any) -> dict[str, str | None]:
     data = _dict(_dict(envelope).get("data"))
     if kind in ("connections", "dump", "reset"):  # `tan reset` reads no chip ID
         seen = _dict(data.get("identity" if kind == "connections" else "attached"))
-        rows = [(seen.get("dpidr"), _dict(data.get("probe")))]
+        # `tan probe dump --halt` attaches two times and names the chip of each session.
+        seen = [_dict(seen[s]) for s in ("state", "dump") if s in seen] or [seen]
+        rows = [(s.get("dpidr"), _dict(data.get("probe"))) for s in seen]
     else:
         rows = [(_dict(e.get("jlink")).get("dpidr"), _dict(e.get("probe")))
                 for e in entries_of(envelope) or [] if e.get("status") != "skipped"]

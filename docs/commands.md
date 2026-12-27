@@ -14,7 +14,7 @@ Reference for the commands in the [README](../README.md#common-commands), how `t
 | Flash an existing build | `tan flash` (some flash methods also need `--confirm`; before an Alif Flow D write that can stop another program on the board from starting, tan asks; `--atoc-unqueryable` says yes in advance, for a run without a terminal and for every chip other than the Ensemble E8; a Flow A slice refused by the `alif_flash` runner's ATOC guard takes `--replace-atoc` instead — see [SETOOLS setup](setools.md)) |
 | RAM-run an AEN image over J-Link (no MRAM write) | `tan flash --ram --confirm` (see the note below on `DEMCR.TRCENA`) |
 | Read the attached SW-DP / core, or a few words of memory (read-only J-Link) | `tan probe identify`, `tan probe read 0x80010000 4` (see [`tan probe`](setools.md#tan-probe-read-only-j-link-identity-and-memory-read-tan-cli1406)) |
-| Save a memory region to a file (read-only J-Link) | `tan probe dump 0x80010000 0x4000 --out he_slot0.bin` (the length is in bytes; `tan flash --raw he_slot0.bin@0x80010000` puts it back) |
+| Save a memory region to a file (read-only J-Link) | `tan probe dump 0x80010000 0x4000 --out he_slot0.bin` (the length is in bytes; `tan flash --raw he_slot0.bin@0x80010000` puts it back). When the core crashed or restarts all the time, tan writes no file: add `--halt`, which stops the program for the read |
 | Show which programs an E1M-AEN board starts (read-only J-Link) | `tan probe boot-list` (see [`tan probe boot-list`](setools.md#tan-probe-boot-list-which-programs-a-board-starts-tan-cli1696)) |
 | Halt a core, read PC/LR/SP/xPSR/CONTROL and the SCB fault registers, resume it | `tan probe regs --core m55_he` (see [`tan probe regs`](setools.md#tan-probe-regs-halt-read-the-core-and-fault-registers-resume-tan-cli1642)) |
 | Pulse nRESET once through J-Link (no flash, no halt) | `tan reset --probe-usb-path 3-4.2` (see [`tan reset`](reset.md)) |
@@ -72,7 +72,9 @@ includes `bootstrap`, `doctor`, `validate`, `generate`, `examples`, `sdk`,
 `monitor`, `probe`, `reset`, `scaffold`, `completion`, `diff`, `pinmux`,
 `inspect`, `trace`, `support-bundle`, `kconfig`, `faultdecode`, `model`, and
 `new-som`. `tan probe identify` / `tan probe read ADDR [WORDS]` /
-`tan probe dump ADDR LENGTH --out FILE` / `tan probe boot-list` is a read-only J-Link inspector (tan sends no write, erase, halt, reset or run). `tan probe regs
+`tan probe dump ADDR LENGTH --out FILE` / `tan probe boot-list` is a read-only J-Link inspector (tan sends no write, erase, halt, reset or run; only
+`tan probe dump --halt` halts the core for the read and lets it run on). J-Link can let a
+halted core run when its session ends, see [setools.md](setools.md#tan-probe-and-a-halted-core). `tan probe regs
 [--core m55_he|m55_hp]` halts the core, reads its core and SCB fault registers and
 resumes it only if it was running; it writes and resets nothing. `identify` reads the
 SW-DP ID at DP level with no CPU attach; `identify --attach`, `read`, `dump`, `boot-list` and `regs` attach a CPU,
