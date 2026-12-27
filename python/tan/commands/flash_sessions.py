@@ -4,12 +4,12 @@ run (tan-cli#1693): the lists of the probes, the sessions that read, and the wri
 list (`jlink_runner`), of the same shape."""
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from tan.commands import jlink_runner as jr
+from tan.commands import jlink_transcript
 from tan.core import jlink_session as js
 from tan.core.core_proof import only_this_failed
 from tan.core.jlink_ending import session_end
@@ -156,13 +156,12 @@ class Sessions:
         if self._broken:
             return
         again = f" (try {row.attempt})" if row.attempt > 1 else ""
-        chunk = (f"## {row.session}{again} script (exactly as sent)\n{js.full_script(script)}\n"
-                 f"## stdout\n{outcome.stdout}\n## stderr\n{outcome.stderr}\n")
+        chunk = jlink_transcript.of_session(f"{row.session}{again}", script, outcome)
         try:
             if self.transcript_path is None:
                 self.transcript_path = jr._create(
                     jr.transcript_file("flash-sessions", build_root), f"# tan flash\n{chunk}")
             else:
-                jr._write(self.transcript_path, os.O_APPEND, chunk)
+                jlink_transcript.append(self.transcript_path, chunk)
         except OSError:
             self._broken, self.transcript_path = True, None

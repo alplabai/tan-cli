@@ -101,7 +101,7 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 import typer
 
 from tan.commands import flash_options as options
-from tan.commands import flash_start_guard, flash_stopped, jlink_notes
+from tan.commands import flash_start_guard, flash_stopped, jlink_notes, jlink_transcript
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_sessions import Sessions
 from tan.core import one_slice
@@ -3765,48 +3765,11 @@ _LOG_KEEP = 10
 
 
 def _flow_d_log_path(build_root: str, entry_id: str, now: "time.struct_time | None" = None) -> str:
-    """`<build>/flash-logs/alif_mram_jlink-<core>-<UTC YYYYmmddTHHMMSSZ>.log` --
-    one file per run, never overwritten (a failed run's evidence must survive the
-    next one)."""
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", entry_id) or "entry"
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", now or time.gmtime())
-    return os.path.join(build_root, "flash-logs", f"{FLOW_D_METHOD}-{safe}-{stamp}.log")
+    return jlink_transcript.session_file(build_root, FLOW_D_METHOD, entry_id, now)
 
 
 def _write_transcript(path: str, text: str) -> str:
-    """Write `text` to a NEW file near `path` and return its final path. Written via a
-    temp file + `os.replace` in the same directory, so a symlink planted at the target
-    name is replaced, never followed (tan-cli#1343 review, minor d); a symlinked log
-    DIRECTORY is refused; a same-second name collision gets a `-N` suffix. Then the
-    oldest transcripts for this core beyond `_LOG_KEEP` are removed."""
-    directory = os.path.dirname(path)
-    if os.path.islink(directory):
-        raise OSError(f"{directory} is a symlink; not writing the transcript through it")
-    os.makedirs(directory, exist_ok=True)
-    final, n = path, 0
-    while os.path.lexists(final):
-        n += 1
-        final = f"{path[:-4]}-{n}.log"
-    handle, tmp = tempfile.mkstemp(prefix=".tan-flash-", suffix=".tmp", dir=directory)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
-        os.replace(tmp, final)
-    except BaseException:
-        _unlink(tmp)
-        raise
-    # Rotate ONLY this core's own `<method>-<core>-<timestamp>[-N].log` files: matched
-    # exactly, so core `m55` never rotates the logs of core `m55-hp` (tan-cli#1344 review).
-    family = re.match(r"^(.*)-\d{8}T\d{6}Z\.log$", os.path.basename(path))
-    if family is not None:
-        own = re.compile(re.escape(family.group(1)) + r"-\d{8}T\d{6}Z(?:-\d+)?\.log")
-        try:
-            mine = sorted(n for n in os.listdir(directory) if own.fullmatch(n))
-            for stale in mine[: max(len(mine) - _LOG_KEEP, 0)]:
-                _unlink(os.path.join(directory, stale))
-        except OSError:
-            pass
-    return final
+    return jlink_transcript.write_whole(path, text, _LOG_KEEP)
 
 
 def _flow_d_record(
@@ -3841,10 +3804,8 @@ def _flow_d_record(
     try:
         block["transcriptPath"] = _write_transcript(
             path,
-            f"# tan flash {FLOW_D_METHOD}[{entry_id}] rc={outcome.returncode}\n"
-            "## J-Link Commander script\n"
-            f"{_DISABLE_FW_UPDATE}{plan.jlink_script or ''}\n"
-            "## stdout\n" + outcome.stdout + "\n## stderr\n" + outcome.stderr + "\n",
+            jlink_transcript.whole(f"tan flash {FLOW_D_METHOD}[{entry_id}]",
+                                   f"{_DISABLE_FW_UPDATE}{plan.jlink_script or ''}", outcome),
         )
     except OSError as err:
         block["transcriptPath"] = None
@@ -3890,9 +3851,9 @@ def _save_session_log(
     try:
         return {"transcriptPath": _write_transcript(
             _flow_d_log_path(ctx.build_root, f"{entry_id}-{label}"),
-            f"# tan flash {FLOW_D_METHOD}[{entry_id}] {label} session rc={outcome.returncode}\n"
-            f"## J-Link Commander script\n{_DISABLE_FW_UPDATE}{getattr(outcome, 'script', 0) or script}\n"
-            f"## stdout\n{outcome.stdout}\n## stderr\n{outcome.stderr}\n",
+            jlink_transcript.whole(
+                f"tan flash {FLOW_D_METHOD}[{entry_id}] {label} session",
+                f"{_DISABLE_FW_UPDATE}{getattr(outcome, 'script', 0) or script}", outcome),
         )}
     except OSError as err:
         return {"transcriptPath": None, "transcriptError": str(err)}
