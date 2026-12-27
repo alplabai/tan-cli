@@ -16,13 +16,12 @@ from __future__ import annotations
 import ast
 import textwrap
 from collections import Counter
-from pathlib import Path
 
 import pytest
 
 from tests.gates._jlink_owner_core import SESSIONS, Finding, Owner
+from tests.gates._jlink_starts_core import real_sources
 
-PYTHON = Path(__file__).resolve().parents[2]
 RUNNER, RULES = "tan/commands/jlink_runner.py", "tan/core/jlink_session.py"
 WRITER = "tan/commands/jlink_transcript.py"
 OWNERS = (RUNNER, RULES, WRITER)
@@ -66,10 +65,8 @@ TRANSCRIPTS = {
 }
 
 
-def _read(folders: tuple[str, ...] = ("tan",)) -> dict[str, str]:
-    return {
-        path.relative_to(PYTHON).as_posix(): path.read_text(encoding="utf-8")
-        for folder in folders for path in sorted((PYTHON / folder).rglob("*.py"))}
+def _read() -> dict[str, str]:
+    return real_sources("tan")
 
 
 @pytest.fixture(scope="module")
@@ -277,7 +274,7 @@ def test_a_second_reset_through_a_function_inside_is_found():
 @pytest.mark.parametrize("more", [1, 2])
 def test_one_more_write_in_the_guard_of_the_sectors_is_found(more):
     """Also with the same text as the call that is allowed."""
-    source = (PYTHON / SECTORS).read_text(encoding="utf-8")
+    source = _read()[SECTORS]
     allowed = "                attempt = self._attempt(plan, writes, inline_for, attempt)\n"
     assert source.count(allowed) == 1
     owner = Owner({**_read(), SECTORS: source.replace(allowed, allowed * (1 + more))}, OWNERS)

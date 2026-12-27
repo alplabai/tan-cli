@@ -48,7 +48,7 @@ _LOOPS = (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp, ast.DictC
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
-def _arms(nodes: list[ast.AST]) -> list[tuple[set[ast.AST], set[ast.AST], bool]]:
+def _arms(nodes: Iterable[ast.AST]) -> list[tuple[set[ast.AST], set[ast.AST], bool]]:
     """For each `if`: what is in it, what is in its other arm, and whether the function ends in it."""
     found = []
     for node in (n for n in nodes if isinstance(n, (ast.If, ast.IfExp))):
@@ -115,22 +115,9 @@ class Owner:
                             self.methods.setdefault(part.name, []).append(
                                 self.by_name[file.path, f"{node.name}.{part.name}"])
         self.known: dict[tuple[_Function, ast.AST], _Function | tuple[_Function, str] | None] = {}
-        self.body = {f: list(_inside(ast.iter_child_nodes(f.node))) for f in self.functions}
-        #: the names in a function and in the functions inside of it
-        self.used = {f: {n.id for n in ast.walk(f.node) if isinstance(n, ast.Name)} if f.outer else set()
-                     for f in self.functions}
-        self.assigned: dict[_Function, dict[str, list[ast.AST]]] = {f: {} for f in self.functions}
-        for f, nodes in self.body.items():
-            for node in nodes:
-                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
-                    for to in getattr(node, "targets", None) or [node.target]:
-                        if isinstance(to, ast.Name):
-                            self.assigned[f].setdefault(to.id, []).append(node.value)
-                elif isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
-                    self.assigned[f].setdefault(node.optional_vars.id, []).append(node.context_expr)
         self.runs = self._reach({self.by_name[key] for key in SESSIONS if key in self.by_name})
         changing = {f for f in self.functions if (f.file.path, f.name) == WRITE or any(
-            self._gets_a_change(f, node) for node in self.body[f])}
+            self._gets_a_change(f, node) for node in f.calls)}
         self.changes = self._reach(changing)
         #: Not through `TRIED`: else one wrong caller of it makes all the others look wrong.
         self.changing = self._reach(changing, self.by_name.get(TRIED))
@@ -170,7 +157,7 @@ class Owner:
                 for one in every:
                     if one.arg == node.id:
                         return self._annotated(scope, one.annotation)
-            for value in self.assigned[scope].get(node.id, ()):
+            for value in scope.assigned.get(node.id, ()):
                 if isinstance(value, ast.Call) and (name := self._class_of(scope, value)):
                     return name
             scope = scope.outer
@@ -201,7 +188,7 @@ class Owner:
                               and (scope.outer is not None or "." not in g.name)), None)
                 if inner is not None:
                     return inner
-                if node.id in scope.has:
+                if node.id in scope.names:
                     return scope, node.id
                 scope = scope.outer
         elif isinstance(node, ast.Attribute):
@@ -232,7 +219,7 @@ class Owner:
             return True
         return isinstance(node, ast.Name) and node.id not in seen and any(
             self._hot(f, value, reach, seen | {node.id})
-            for value in self.assigned[f].get(node.id, ()) if isinstance(
+            for value in f.assigned.get(node.id, ()) if isinstance(
                 value, (ast.Name, ast.Attribute, ast.Lambda, ast.Call)))
 
     def _calls(self, f: _Function, node: ast.AST, reach: set) -> bool:
@@ -248,7 +235,7 @@ class Owner:
         """`reach`, with every function and every parameter that comes to one of these functions. What
         `but` gets does not count."""
         reach = set(reach)
-        calls = [(f, n) for f in self.functions for n in self.body[f] if isinstance(n, ast.Call)]
+        calls = [(f, n) for f in self.functions for n in f.calls]
         before = -1
         while len(reach) != before:
             before = len(reach)
@@ -263,7 +250,7 @@ class Owner:
                 given = {**dict(zip(target.params, node.args)),
                          **{k.arg: k.value for k in node.keywords if k.arg}}
                 reach |= {(target, name) for name, value in given.items()
-                          if name in target.has and self._hot(f, value, reach) and name in self.used[target]}
+                          if name in target.names and self._hot(f, value, reach) and name in target.used}
             # A function inside of another one can call its parameter.
             for f, node in calls:
                 if isinstance(to := self._called(f, node.func), tuple) and to in reach:
@@ -284,11 +271,11 @@ class Owner:
             return any(self._is_a_change(f, part, seen) for part in (node.body, node.orelse))
         if isinstance(node, ast.Name):
             scope: _Function | None = f  # the variable can be one of a function around this one
-            while scope is not None and node.id not in self.assigned[scope]:
-                scope = None if node.id in scope.has else scope.outer
+            while scope is not None and node.id not in scope.assigned:
+                scope = None if node.id in scope.names else scope.outer
             return scope is not None and (scope, node.id) not in seen and any(
                 self._is_a_change(scope, value, seen | {(scope, node.id)})
-                for value in self.assigned[scope][node.id])
+                for value in scope.assigned[node.id])
         if not isinstance(node, ast.Call):
             return False
         name = self.full_name(f, node.func)
@@ -297,7 +284,7 @@ class Owner:
                        for part in (*node.args[:1], *(k.value for k in node.keywords if k.arg == "kind")))
         to = self._called(f, node.func)
         return isinstance(to, _Function) and to not in seen and any(
-            self._is_a_change(to, n.value, seen | {to}) for n in self.body[to]
+            self._is_a_change(to, n.value, seen | {to}) for n in to.body
             if isinstance(n, ast.Return) and n.value is not None)
 
     # ── the findings ──
@@ -312,13 +299,13 @@ class Owner:
         """The calls in a loop that come to a session, and those with which a function comes to itself."""
         found = set()
         for f in self._others():
-            for loop in (n for n in self.body[f] if isinstance(n, _LOOPS)):
+            for loop in (n for n in f.body if isinstance(n, _LOOPS)):
                 found |= {self._finding(f, node) for node in _inside(_again(loop))
                           if self._calls(f, node, self.runs)}
-            found |= {self._finding(f, node) for node in self.body[f]
+            found |= {self._finding(f, node) for node in f.body
                       if isinstance(node, ast.Call) and self._maps(f, node, self.runs)}
             if f in self.runs:
-                found |= {self._finding(f, node) for node in self.body[f] if isinstance(node, ast.Call)
+                found |= {self._finding(f, node) for node in f.body if isinstance(node, ast.Call)
                           and isinstance(to := self._called(f, node.func), _Function)
                           and to in self.runs and self._comes_to(to, f)}
         return sorted(found)
@@ -331,7 +318,7 @@ class Owner:
                 return True
             if f not in seen:
                 seen.add(f)
-                todo += [to for n in self.body[f] if isinstance(n, ast.Call)
+                todo += [to for n in f.body if isinstance(n, ast.Call)
                          and isinstance(to := self._called(f, n.func), _Function) and to in self.runs]
         return False
 
@@ -340,10 +327,10 @@ class Owner:
         function can have run before it. A loop is a repeat, see `repeats`."""
         found = []
         for f in self._others():
-            calls = sorted((n for n in self.body[f] if self._calls(f, n, self.changes)
+            calls = sorted((n for n in f.body if self._calls(f, n, self.changes)
                             or self._gets_a_change(f, n)),
                            key=lambda n: (n.lineno, n.col_offset))
-            arms = _arms(self.body[f]) if len(calls) > 1 else []
+            arms = _arms(f.body) if len(calls) > 1 else []
             found += [self._finding(f, node) for n, node in enumerate(calls)
                       if not all(_only_one(before, node, arms) for before in calls[:n])]
         return sorted(found)
@@ -351,7 +338,7 @@ class Owner:
     def changes_in_tried(self) -> list[Finding]:
         """Each call of `TRIED` that gets a function which comes to a write, a RAM load or a reset."""
         return sorted(
-            self._finding(f, node, "tried") for f in self.functions for node in self.body[f]
+            self._finding(f, node, "tried") for f in self.functions for node in f.body
             if isinstance(node, ast.Call) and self._called(f, node.func) is self.by_name.get(TRIED)
             and any(self._hot(f, value, self.changing) or self._makes_a_change(f, value)
                     for value in (*node.args, *(k.value for k in node.keywords))))
@@ -363,7 +350,7 @@ class Owner:
 
     def tried(self) -> set[tuple[str, str]]:
         """(file, function) of each call of `TRIED`."""
-        return {(f.file.path, f.name) for f in self.functions for node in self.body[f]
+        return {(f.file.path, f.name) for f in self.functions for node in f.body
                 if isinstance(node, ast.Call) and self._called(f, node.func) is self.by_name.get(TRIED)}
 
     def rules(self) -> list[Finding]:
@@ -371,7 +358,7 @@ class Owner:
         near = {f.file.path for f in self.runs if isinstance(f, _Function)}
         found = set()
         for f in self._others():
-            for node in self.body[f]:
+            for node in f.body:
                 if isinstance(node, (ast.Name, ast.Attribute)) and (
                         name := self.full_name(f, node)) in _RULES:
                     found.add(self._finding(f, node, name.rpartition(".")[2]))
@@ -386,10 +373,10 @@ class Owner:
         """The folder of the transcripts, or the text in one."""
         return sorted({
             self._finding(f, node, found[0]) for f in self._others()
-            for node in self._strings(self.body[f]) if (found := _TRANSCRIPT.search(node.value))})
+            for node in self._strings(f.body) if (found := _TRANSCRIPT.search(node.value))})
 
     @staticmethod
-    def _strings(nodes: list[ast.AST]) -> Iterator[ast.Constant]:
+    def _strings(nodes: Iterable[ast.AST]) -> Iterator[ast.Constant]:
         said = {id(n.value) for n in nodes if isinstance(n, ast.Expr)}
         return (n for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)
                 and id(n) not in said)

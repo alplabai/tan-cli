@@ -7,13 +7,13 @@ start of J-Link belongs in `jlink_process`. When something else is really needed
 `ALLOWED` with the reason."""
 from __future__ import annotations
 
-from pathlib import Path
+import ast
+from dataclasses import FrozenInstanceError
 
 import pytest
 
-from tests.gates._jlink_starts_core import jlink_starts
+from tests.gates._jlink_starts_core import _file, jlink_starts, real_sources
 
-PYTHON = Path(__file__).resolve().parents[2]
 ONLY = "tan/commands/jlink_process.py"
 FLASH, RESET = "tan/commands/flash_cmd.py", "tan/commands/reset_cmd.py"
 _PLAN = ("starts west, CMake and the other tools of `tan flash`. A plan with a J-Link script has gone to "
@@ -29,9 +29,7 @@ ALLOWED = {
 
 @pytest.fixture(scope="module")
 def sources() -> dict[str, str]:
-    return {
-        path.relative_to(PYTHON).as_posix(): path.read_text(encoding="utf-8")
-        for folder in ("tan", "scripts") for path in sorted((PYTHON / folder).rglob("*.py"))}
+    return real_sources("tan", "scripts")
 
 
 def _others(sources):
@@ -54,6 +52,36 @@ def test_the_search_finds_the_real_starts(sources):
 def test_each_exception_is_still_needed(sources):
     assert {(s.path, s.function, s.call) for s in jlink_starts(sources, ONLY)} >= set(ALLOWED)
     assert all(len(reason) > 20 for reason in ALLOWED.values())
+
+
+# ── the files are parsed only once ──────────────────────────────────────────
+
+
+def test_a_planted_text_never_replaces_the_real_file(sources):
+    real = _file(RESET, sources[RESET])
+    planted = _file(RESET, sources[RESET] + "\nplanted = 1\n")
+    assert planted is not real and len(planted.tree.body) == len(real.tree.body) + 1
+    assert _file(RESET, sources[RESET]) is real
+    sources = real_sources("tan")
+    sources[RESET] = "planted = 1\n"  # a dictionary of its own
+    assert real_sources("tan")[RESET] != sources[RESET]
+
+
+def test_a_search_does_not_change_the_files_that_are_kept(sources):
+    """All searches share them. A planted start must not leave anything for the next search."""
+    few = {path: sources[path] for path in (FLASH, RESET, ONLY)}
+    plan = "\n\ndef _quick(jlink_exe):\n    return FlashPlan(argv=[jlink_exe], jlink_script='x')\n"
+    first, planted, last = (jlink_starts(code) for code in (few, {**few, RESET: few[RESET] + plan}, few))
+    assert FLASH in {s.path for s in planted}  # its plans have J-Link now, but only in that search
+    assert first == last == []
+    for path in (FLASH, RESET):
+        file = _file(path, sources[path])
+        assert ast.dump(file.tree, include_attributes=True) == ast.dump(
+            ast.parse(sources[path]), include_attributes=True)
+    with pytest.raises(FrozenInstanceError):
+        file.functions[1].name = "other"
+    with pytest.raises(TypeError):
+        file.imports["planted"] = "planted"
 
 
 # ── planted starts ──────────────────────────────────────────────────────────
