@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The one place that reads J-Link Commander's text (tan-cli#1693). Pure.
+"""Reads J-Link Commander's text (tan-cli#1693). Pure. It is not the only module that does; the
+others are named below.
 
-`read` turns a transcript into `JlinkFacts`; callers decide on those and match no J-Link
-text themselves. SEGGER rewords and adds lines between versions, so three rules hold:
+`read` turns a transcript into `JlinkFacts`, so that its callers match no J-Link text
+themselves. SEGGER rewords and adds lines between versions, so three rules hold:
 
 * A line tan does not know is ignored. From V9.88 on, J-Link prints a result line after
   every `exec`; such lines are dropped (`_EXEC_RESULT`) and never read as an error, except
@@ -13,9 +14,14 @@ text themselves. SEGGER rewords and adds lines between versions, so three rules 
 * Values (IDs, addresses, memory words, volts) are preferred to wording.
 
 `tests/core/test_jlink_output.py` checks the same facts against recorded transcripts of
-every version there is one for. Not moved here yet: the crash placement in
-`jlink_crash`, the load checks of `tan flash --ram` in `ram_run` / `ram_load_check`, and
-the Flow D reports in `flow_d_report`.
+every version there is one for.
+
+These read J-Link's text themselves: `jlink_crash` (where it crashed), `jlink_ending` (whether it
+ended), `jlink_probe` (the list of the probes), `probe_regs`, `dp_id`, `dhcsr`,
+`flow_d_halt`, `flow_d_sectors`, `flow_d_report`, `flow_d_running`, `flow_d_uptime` and `watchdog`
+(a write to the flash memory),
+`ram_run`, `ram_load_check`, `ram_start`, `ram_watch` and `ram_cache` (`tan flash --ram`), and
+`tan.commands.flash_watchdog`.
 """
 from __future__ import annotations
 

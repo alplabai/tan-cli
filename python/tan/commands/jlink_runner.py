@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The one place that runs J-Link sessions, for the commands that moved here
-(tan-cli#1693): `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram` today.
+"""Runs the J-Link sessions of `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram`
+(tan-cli#1693). The other `tan flash` paths run theirs in `flash_jlink` and `flash_detached`, with
+loops of their own. Every one of them starts J-Link in `tan.commands.jlink_process`.
 
 `JlinkRunner` runs one `Job` after the other for one command: it checks the selected probe
 before each attempt, starts J-Link (`tan.commands.jlink_process`), checks that the session
