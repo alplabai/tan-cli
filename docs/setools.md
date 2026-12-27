@@ -2159,7 +2159,7 @@ tan probe dump <addr> <length> --out FILE [--force] [--halt] [--core m55_he|m55_
     prove that the core runs on, it says so (`probe.resume-unconfirmed`). `data.halt` has `halted`,
     `dhcsr` and `resume`.
   * `--halt` was tested on an E1M-AEN803 with J-Link V10.16, on the M55-HE, with a running and with a
-    crashed program. Not tested: other J-Link versions and the M55-HP.
+    crashed program. Not tested: a program that restarts all the time, other J-Link versions and the M55-HP.
 * **A core that crashed can make a read wrong (tan-cli#1755).** While the core is in lockup, or while the
   board restarts all the time, single words read as `0x00000000`, and J-Link reports no error. On an
   E1M-AEN803 612 and 684 words of the whole flash memory were wrong. The flash memory itself was fine: with
