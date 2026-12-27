@@ -8,7 +8,7 @@ lockup can give wrong data then. Measured on the M55-HE of an E1M-AEN803 with J-
 before, between and after it were right. `h` works in lockup and does not reset. So a difference is
 only real when a halted read shows it too.
 
-When only the halt failed, tan tries that read again (`flash_read_session.HALT_TRIES`). It writes
+When only the halt failed, tan tries that read again (`jlink_session.Again.NO_HALT`). It writes
 nothing."""
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from tan.commands import flash_write_guard as write_guard
 from tan.core import dhcsr
 from tan.core import flow_d_messages as messages
 from tan.core import flow_d_running as running
+from tan.core import jlink_session as js
 from tan.core.flash_plan import FlashPlan, FlashPlanError
 from tan.core.flow_d_report import readback_script
 from tan.core.flow_d_sectors import halt_failed, left_halted, read_while_halted
@@ -79,7 +80,7 @@ def _read_halted(
     while True:
         out: dict[str, Any] = {}
         reads.append((once(True, out), out))
-        if not out.get("haltFailed") or ctx.stopped_by or len(reads) == read_session.HALT_TRIES:
+        if not out.get("haltFailed") or ctx.stopped_by or len(reads) == js.most(js.Again.NO_HALT):
             return reads
         ctx.sessions.failed()
         read_session.again(

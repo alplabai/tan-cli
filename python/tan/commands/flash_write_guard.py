@@ -206,7 +206,7 @@ def check_halt(
         plan, *([(address, SECTOR_BYTES, path) for address, path in part]
                 for part in (sectors, extra)), last=[core_proof.READ_LINE])
     needed = (before_extra := 2 if sectors else 1) + bool(extra)
-    for tries in range(1, read_session.HALT_TRIES + 1):
+    for tries in range(1, js.most(js.Again.NO_HALT) + 1):
         outcome = read_session.execute(
             plan, script, read_session.HALT, ctx, guard, jlink_exe, entry_id, block,
             files=[path for _a, path in (*sectors, *extra)])
@@ -221,7 +221,7 @@ def check_halt(
                 Path(path).unlink(missing_ok=True)
             read_session.again(block, read_session.HALT, READ_FAILED, log.get("transcriptPath"))
             return check_halt(plan, ctx, guard, jlink_exe, entry_id, report, words, sectors)
-        if tries == read_session.HALT_TRIES or not _only_the_halt_failed(
+        if tries == js.most(js.Again.NO_HALT) or not _only_the_halt_failed(
                 outcome, ctx, block, needed):
             break
         ctx.sessions.failed()
