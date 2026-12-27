@@ -34,6 +34,8 @@ SESSIONS = {
     ("tan/commands/jlink_detached.py", "run_write"),
     ("tan/commands/jlink_runner.py", "JlinkRunner.run"),
 }
+#: The function that repeats a session for its callers.
+TRIED = ("tan/commands/jlink_runner.py", "tried")
 WRITE = ("tan/commands/jlink_detached.py", "run_write")
 #: A session with a job of one of these kinds changes the board.
 _CHANGES = {f"tan.core.jlink_session.Kind.{kind}" for kind in ("RAM_LOAD", "MRAM_WRITE", "RESET")}
@@ -127,9 +129,11 @@ class Owner:
                 elif isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
                     self.assigned[f].setdefault(node.optional_vars.id, []).append(node.context_expr)
         self.runs = self._reach({self.by_name[key] for key in SESSIONS if key in self.by_name})
-        self.changes = self._reach({
-            f for f in self.functions if (f.file.path, f.name) == WRITE or any(
-                self._gets_a_change(f, node) for node in self.body[f])})
+        changing = {f for f in self.functions if (f.file.path, f.name) == WRITE or any(
+            self._gets_a_change(f, node) for node in self.body[f])}
+        self.changes = self._reach(changing)
+        #: Not through `TRIED`: else one wrong caller of it makes all the others look wrong.
+        self.changing = self._reach(changing, self.by_name.get(TRIED))
 
     # ── names ──
 
@@ -240,8 +244,9 @@ class Owner:
         name = getattr(node.func, "attr", getattr(node.func, "id", ""))
         return name in _MAPS and bool(node.args) and self._hot(f, node.args[0], reach)
 
-    def _reach(self, reach: set) -> set:
-        """`reach`, with every function and every parameter that comes to one of these functions."""
+    def _reach(self, reach: set, but: _Function | None = None) -> set:
+        """`reach`, with every function and every parameter that comes to one of these functions. What
+        `but` gets does not count."""
         reach = set(reach)
         calls = [(f, n) for f in self.functions for n in self.body[f] if isinstance(n, ast.Call)]
         before = -1
@@ -253,7 +258,7 @@ class Owner:
                     if isinstance(to := self._called(f, node.func), tuple):
                         reach.add(to)
                 target = self._called(f, node.func)
-                if not isinstance(target, _Function):
+                if not isinstance(target, _Function) or target is but:
                     continue
                 given = {**dict(zip(target.params, node.args)),
                          **{k.arg: k.value for k in node.keywords if k.arg}}
@@ -342,6 +347,24 @@ class Owner:
             found += [self._finding(f, node) for n, node in enumerate(calls)
                       if not all(_only_one(before, node, arms) for before in calls[:n])]
         return sorted(found)
+
+    def changes_in_tried(self) -> list[Finding]:
+        """Each call of `TRIED` that gets a function which comes to a write, a RAM load or a reset."""
+        return sorted(
+            self._finding(f, node, "tried") for f in self.functions for node in self.body[f]
+            if isinstance(node, ast.Call) and self._called(f, node.func) is self.by_name.get(TRIED)
+            and any(self._hot(f, value, self.changing) or self._makes_a_change(f, value)
+                    for value in (*node.args, *(k.value for k in node.keywords))))
+
+    def _makes_a_change(self, f: _Function, node: ast.AST) -> bool:
+        """The same for a `lambda` that hands the job over itself."""
+        return isinstance(node, ast.Lambda) and any(
+            self._gets_a_change(f, n) for n in _inside([node.body]))
+
+    def tried(self) -> set[tuple[str, str]]:
+        """(file, function) of each call of `TRIED`."""
+        return {(f.file.path, f.name) for f in self.functions for node in self.body[f]
+                if isinstance(node, ast.Call) and self._called(f, node.func) is self.by_name.get(TRIED)}
 
     def rules(self) -> list[Finding]:
         """The use of the rules for repeats, and a number of tries of its own beside a session."""

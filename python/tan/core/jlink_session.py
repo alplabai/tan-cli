@@ -146,8 +146,10 @@ _REPEAT: dict[Kind, frozenset[Outcome]] = {
 
 
 class Again(StrEnum):
-    """What `tan flash` repeats beside `next_step`. Each session only reads."""
+    """Why a session that only reads or halts runs again in `jlink_runner.tried`."""
 
+    #: by `next_step`, or one of the next two: then the numbers there count, and this is the most
+    CRASHED_OR_HUNG = "crashed-or-hung"
     #: the chip ID check, after any crash: it sends no `connect`, so it cannot reset the board
     CHIP_ID_CRASHED = "chip-id-crashed"
     #: a read-back after a good write, after any crash: the program on the board is complete
@@ -158,7 +160,7 @@ class Again(StrEnum):
     NO_HALT = "no-halt"
 
 
-_MOST = {Again.CHIP_ID_CRASHED: 3, Again.READ_BACK_CRASHED: 2, Again.NO_HALT: 3}
+_MOST = {Again.CRASHED_OR_HUNG: 3, Again.CHIP_ID_CRASHED: 3, Again.READ_BACK_CRASHED: 2, Again.NO_HALT: 3}
 
 
 def most(case: Again) -> int:

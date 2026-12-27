@@ -2,13 +2,15 @@
 """No new code repeats a J-Link session or writes a J-Link transcript outside of its place (tan-cli#1693).
 
 A repeat of the wrong session can reset a board with an incomplete program, or write twice. The place for
-repeats is `JlinkRunner` with the rules of `core/jlink_session.py`. **It does not have all of them:** the
-loops in `REPEATS` are still in the commands. This gate names each one, so that no other one comes in
-without a look. The start of J-Link has its own gate, `test_only_one_jlink_start.py`.
+repeats is `jlink_runner.py`, with `JlinkRunner` and `tried`, and the rules of `core/jlink_session.py`. **It
+does not have all of them:** the loops in `REPEATS` are still in the commands. This gate names each one, so
+that no other one comes in without a look. The start of J-Link has its own gate,
+`test_only_one_jlink_start.py`.
 
-A finding here: use `JlinkRunner.run`, or one of the functions below that repeat already. When a new repeat
-is really needed, name that one call with the reason. A write, a RAM load and a reset are never repeated,
-apart from the one call in `CHANGES`."""
+A finding here: use `JlinkRunner.run` or `jlink_runner.tried`, or one of the functions below that repeat
+already. When a new repeat is really needed, name that one call with the reason. A write, a RAM load and a
+reset are never repeated, apart from the one call in `CHANGES`. `tried` refuses them when they run, and here
+nothing may hand it one."""
 from __future__ import annotations
 
 import ast
@@ -46,6 +48,8 @@ REPEATS = {
     ("tan/commands/flash_halted_read.py", "_read_halted", "once(True, out)"): _HALT,
     ("tan/commands/flash_ram_halt.py", "halt_core", "sessions.check_halt()"): _HALT,
 }
+#: The functions that repeat a session with `jlink_runner.tried`.
+TRIED: set[tuple[str, str]] = set()
 #: The only second session that changes the board.
 CHANGES = {
     (SECTORS, "SectorGuard.write", "self._attempt(plan, writes, inline_for, attempt)"):
@@ -94,6 +98,11 @@ def test_no_other_code_repeats_a_session(real):
 
 def test_no_other_code_starts_a_second_session_that_changes_the_board(real):
     _is(real.changes_again(), CHANGES)
+
+
+def test_nothing_gives_tried_a_session_that_changes_the_board(real):
+    assert real.tried() == TRIED
+    assert real.changes_in_tried() == []
 
 
 def test_no_other_code_uses_the_rules_or_has_its_own_number_of_tries(real):
@@ -196,6 +205,31 @@ def test_a_new_repeat_in_the_real_code_is_found():
         _is(owner.repeats(), REPEATS)
     with pytest.raises(AssertionError, match="load_and_load"):
         _is(owner.changes_again(), CHANGES)
+
+
+#: The same handed to `tried`, which gets a function.
+GIVEN = {
+    "a_write": "return jr.tried(Only.READS, lambda n: flash_detached.execute(plan, sectors, None), str)\n",
+    "a_function_inside": "def once(n):\n        return flash_detached.execute(plan, sectors, None)\n"
+                         "    return jr.tried(Only.READS, once, str)\n",
+    "a_partial": "return jr.tried(Only.READS, partial(flash_detached.execute, plan), str)\n",
+    "by_name": "return jr.tried(Only.READS, again=str, once=lambda n: guard_write(plan))\n",
+    "between_two_tries": "return jr.tried(Only.READS, str, str, lambda last: guard_write(plan))\n",
+    "a_load": "return jr.tried(Only.HALTS, lambda n: plan.load('x', None, None), str)\n",
+    "a_reset": "runner = jr.JlinkRunner(None, '', '')\n    return jr.tried(\n"
+               "        Only.HALTS, lambda n: runner.run(jr.Job(js.Kind.RESET, 'reset', 'r')), str)\n",
+}
+
+
+def test_a_change_that_tried_gets_is_found():
+    planted = "tan/commands/planted_tries.py"
+    head = (_WRITES + _LOADS + "from functools import partial\nfrom tan.core.jlink_read_script import Only\n"
+            "def guard_write(plan):\n    with SectorGuard(plan) as guard:\n        guard.write(1, 2, 3)\n")
+    code = "".join(
+        f"def {name}(plan: RamSessions, sectors=None):\n    {body}\n" for name, body in GIVEN.items())
+    owner = Owner({**_read(), planted: head + code}, OWNERS)
+    found = owner.changes_in_tried()
+    assert {f.function for f in found} == set(GIVEN) and {f.path for f in found} == {planted}
 
 
 #: The four places of tan that start a write, a RAM load or a reset: (file, function, the call).

@@ -65,9 +65,15 @@ def too_old(version: str, program: str) -> str:
             "command again.")
 
 
+#: tan refused to start a session that must only read or halt. No board and no user can cause that.
+TAN_ERROR = "this is an error in tan, please report it"
+
+
 def not_started(wrote_nothing: str, reason: str | None, refused: bool) -> str:
     """For Flow D and `--raw`, when the program printed nothing. `reason`: why tan could not start it.
     `refused`: a wrapper counted 0 starts."""
+    if reason and TAN_ERROR in reason:
+        return f"tan did not start J-Link: {reason}. So {wrote_nothing}."
     if reason:
         return (f"J-Link did not start ({reason}), so {wrote_nothing}. Correct that and run the same "
                 "command again.")
