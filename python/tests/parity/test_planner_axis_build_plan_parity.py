@@ -53,6 +53,28 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _one_length_for_the_sdk_commit(monkeypatch):
+    """Make `git rev-parse --short` always answer with 12 characters in this file.
+
+    Both planners fill `sdkCommit` from it, one after the other, and git picks
+    the length from the number of objects in the checkout. Another xdist worker
+    can fetch into the same checkout between the two calls
+    (`_ensure_commit_fetched` in
+    `tests/gates/test_planner_resync_no_mirror_no_pr.py`), and then the same
+    commit has 7 characters on one side and 8 on the other (tan-cli#1794).
+
+    12 and not 40: a planner that loses `--short` must still differ from the other.
+
+    Set through the environment, not in the checkout: it reaches both planners
+    and the subprocesses below, and changes nothing outside of this file.
+    """
+    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    monkeypatch.setenv(f"GIT_CONFIG_KEY_{count}", "core.abbrev")
+    monkeypatch.setenv(f"GIT_CONFIG_VALUE_{count}", "12")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(count + 1))
+
+
 def _render_build_plan(pkg, board: Path) -> tuple[str, str]:
     """`(kind, text)` for `--emit build-plan` alone -- the same load/emit split
     `test_planner_emit_parity._render` uses for its six renderers, kept as a
@@ -88,6 +110,21 @@ def test_the_build_plan_mode_is_byte_identical(planners, board):
         return
     assert got == want, (
         f"{board} --emit build-plan differs -- {_first_diff(want, got)}")
+
+
+def test_the_sdk_commit_does_not_depend_on_the_object_count(planners):
+    """Both sides give 12 characters, so a fetch between the two calls cannot
+    change the length of only one of them (tan-cli#1794)."""
+    head = subprocess.run(["git", "-C", str(SDK), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, encoding="utf-8")
+    if head.returncode != 0:
+        pytest.skip(f"{SDK} is not a git checkout")
+    upstream, relocated = planners
+    board = _boards()[0]
+    for pkg in (upstream, relocated):
+        kind, text = _render_build_plan(pkg, board)
+        assert kind == "ok", text
+        assert json.loads(text)["sdkCommit"] == head.stdout.strip()[:12]
 
 
 def test_the_subprocess_entry_points_agree_too():
