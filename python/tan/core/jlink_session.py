@@ -2,17 +2,22 @@
 """The one policy for a J-Link session (tan-cli#1693). Pure: no process, no file.
 
 It names the kinds of session tan runs, sorts how a session ended, decides what follows
-(done, stop, run it again) and words the result. `tan.commands.jlink_runner` starts the
-J-Link program and applies this. `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram`
-use it today; `mram-write` is here for the other `tan flash` paths, which still have their own
-code.
+(done, stop, run it again) and words the result. `tan.commands.jlink_runner` applies this for
+`tan probe`, `tan reset`, `tan doctor` and `tan flash --ram`.
+
+The other `tan flash` paths have loops of their own (`flash_listing`, `flash_read_session`,
+`flash_write_guard`, `flash_halted_read`), and so has the halt check of `--ram` (`flash_ram_halt`).
+Those that halt the core have their own number of tries when only the halt failed, and
+`flash_read_session` has more rules of its own. `tests/gates/test_only_one_jlink_owner.py` names each loop. Their MRAM write runs in
+`jlink_detached`, not as `mram-write`.
 
 The rule behind the table: a session that sends `connect` can reset the board, so it is
 repeated only when it is proven that it never reached the board: a crash
 (`jlink_crash.crash_stage`) or a hang (`Outcome.HUNG_BEFORE_TARGET`). A session without
 `connect` only reads and may be repeated after any crash. A reset pulse and an MRAM write are
-never repeated, and nothing is repeated once the wrong chip, the M55-HP or another probe
-answered.
+never repeated (`flash_sector_guard.SectorGuard.write` has the one case in which a second write
+session follows one that wrote nothing), and nothing is repeated once the wrong chip, the
+M55-HP or another probe answered.
 """
 from __future__ import annotations
 
