@@ -1820,6 +1820,12 @@ second answer counts (tan-cli#1693):
   board: no metadata, or an ELF file without a section table.
 * A first read that shows an A32 program because of a wrong word is not read again: then the run stops although
   the board has no such program. Run the command again.
+* Tested on an E1M-AEN803 with J-Link V10.16, on the M55-HE, with a program that restarts all the time and Linux
+  in the list. In 15 first reads of 32 KB, J-Link gave 65 words as 0, but none of them hid Linux: tan stopped
+  each of the 10 unchanged runs at once. In 5 runs the test set one word of the first answer to 0, so that tan
+  could not tell: tan read the list again behind the halt, found Linux and loaded nothing each time. The core
+  stayed halted between the halt check and that read. Not tested on a board: other J-Link versions and the
+  M55-HP.
 
 | What the boot list says | `ram.sharedMemory.a32` | Result |
 |---|---|---|
