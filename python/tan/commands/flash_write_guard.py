@@ -68,7 +68,8 @@ def no_proven_end(ctx: Any) -> bool:
     """Right after a session: it stopped the run, and not because tan was told to end or met another
     board."""
     return any(
-        why not in (messages.STOP_SIGNAL, messages.STOP_CHIP) for _entry, why in ctx.stopped_by)
+        why not in (messages.STOP_SIGNAL, messages.STOP_SIGNAL_GOOD, messages.STOP_CHIP)
+        for _entry, why in ctx.stopped_by)
 
 
 def no_end(outcome: Any, session: str) -> str:
