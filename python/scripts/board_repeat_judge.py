@@ -41,6 +41,7 @@ FAIL_CODES = {
     "flash.jlink-reset-unconfirmed": "the reset after the flash was not confirmed",
     "flash.program-crashed": "the program crashed after the flash",
     "flash.ram-reset-fallback": "J-Link had to reset the board to connect",
+    "flash.reset-fallback": "J-Link had to reset the board to connect",
     "probe.connect-under-reset": "J-Link had to reset the board to connect",
     "probe.resume-unconfirmed": "the core may still be halted after tan has read the memory",
     "flash.ram-console-result-fail": "the program in RAM reported a failure",
