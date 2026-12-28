@@ -50,8 +50,7 @@ SEEN_TEXT = f"{_CUT}Keep the board switched on, run the same command again and l
 UNSEEN_TEXT = (
     f"{_CUT}tan cannot see whether a program that it started is still writing to the board. Keep the board "
     "switched on, make sure that no such program runs, then run the same command again and let it finish.")
-#: Only Linux shows what `west` started, so on macOS tan says that it cannot see it.
-BOARD_TEXT = SEEN_TEXT if sys.platform.startswith("linux") else UNSEEN_TEXT
+BOARD_TEXT = SEEN_TEXT if sys.platform.startswith("linux") else UNSEEN_TEXT  # only Linux shows children
 
 
 @pytest.fixture(autouse=True)
