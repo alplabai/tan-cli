@@ -15,6 +15,8 @@ import pytest
 from tan.commands import flash_write_guard
 from tan.core import flash_boot_list as core
 from tests.commands import test_flash_boot_list as boot_list
+from tests.commands import test_flash_boot_list_rounds as rounds
+from tests.commands import test_flash_boot_question as question
 from tests.commands.flow_d_transcripts import DONE, NOT_HALTED, STOPPED_AT_HALT, starts
 from tests.commands.test_flash_halted_read import (
     AGAIN, LOCKUP, RUNS, _not_halted, _reads, _sessions, _zeros,
@@ -263,4 +265,24 @@ def test_a_list_that_was_read_without_a_proven_halt_is_thrown_away(tmp_path, mon
     out = boot_list._run(tmp_path, monkeypatch, boot_list.THEN)
     assert out[0] == 0 and boot_list._kinds(fake) == ["read", "read", "list", *boot_list.FULL]
     assert _of_the_check(out) == [LIST_AGAIN]
+    # J-Link ended the first check with 0, but it did not do what tan needs.
+    assert _rows(out, CHECK) == [(1, "failed"), (2, "ok"), (1, "ok")]
     assert out[1]["entries"][0]["bootList"]["decision"]["verdict"] == "nothing-lost"
+
+
+@pytest.mark.parametrize("text", [STOPPED_AT_HALT, NOT_HALTED + DONE])
+def test_a_good_check_before_a_question_does_not_count_for_the_round_without_the_list(
+        tmp_path, monkeypatch, text):
+    """The first check was good, and the user typed yes. In the check after that the read of the list fails,
+    and in the round without the list no halt is good. A failed halt may count as good only when it is the
+    first round that fails like that."""
+    fake = JLink(monkeypatch, board=boot_list._board(*boot_list.NOW))
+    ran = boot_list._spawns(monkeypatch, fake, lambda kind, n, script: None if kind != "read" or n == 0 else (
+        boot_list._broken_at_the_list(fake, script, 1) if n == 1 else rounds._no_halt(text)))
+    out, _screen = question._ask(tmp_path, monkeypatch, typed="yes\n")
+    assert out[0] == 1 and ran == ["read"] * 5 and _records() == []
+    assert ["list-" in s for s in fake.scripts] == [True, True, False, False, False]
+    assert _retries(out) == [LIST_AGAIN, HALT_AGAIN, HALT_AGAIN]
+    check = _jlink(out)["haltCheck"]
+    assert check["halted"] is False and check["tries"] == 3 and "failedAgain" not in check
+    assert "did not halt in 3 tries" in _message(out) and "wrote nothing" in _message(out)

@@ -6,9 +6,10 @@ It names the kinds of session tan runs, sorts how a session ended, decides what 
 `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram`.
 
 The other sessions that only read or halt repeat in `jlink_runner.tried`. Only the list of the probes
-(`flash_listing`) still has a loop of its own. How often tan may repeat a session is only here:
-`next_step`, and `most` for the cases of `Again`. `tests/gates/test_only_one_jlink_owner.py` names what
-is not in `jlink_runner`. The MRAM write of `tan flash` runs in `jlink_detached`, not as `mram-write`.
+(`flash_listing`) still has a loop of its own. How often tan may repeat a session that only reads or halts
+is only here: `next_step`, and `most` for the cases of `Again`. `tests/gates/test_only_one_jlink_owner.py`
+names what is not in `jlink_runner`. The MRAM write of `tan flash` runs in `jlink_detached`, not as
+`mram-write`.
 
 The rule behind the table: a session that sends `connect` can reset the board, so it is
 repeated only when it is proven that it never reached the board: a crash
