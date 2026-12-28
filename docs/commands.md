@@ -246,9 +246,9 @@ of the board before the load. When the list has a program for an A32 core, nothi
 run fails with `flash.ram-memory-used-by-a32`. When the list does not tell, tan reads it again with the
 core halted, and only that answer counts. When this one does not tell either, tan loads the image and
 warns with `flash.ram-a32-unknown`. When the read itself fails or J-Link resets the board, nothing is
-loaded. tan does not see memory that a program uses only by its address, without a section in the ELF
-file, such as the RPMsg buffers of `aen-alp-rpc`. `ram.sharedMemory` has the details; see "Memory that Linux can
-use" in [`docs/setools.md`](setools.md).
+loaded. Memory that a program uses only by its address, such as the RPMsg buffers of `aen-alp-rpc`, counts
+when the build's `zephyr.dts` names it (`zephyr,ipc-shm`, or the `memory-region` of an enabled node).
+`ram.sharedMemory` has the details; see "Memory that Linux can use" in [`docs/setools.md`](setools.md).
 
 With `--ram-console`, the console's verdict is reported as `ramConsole.result` (`pass`,
 `fail` or `null`, with the deciding line in `ramConsole.resultLine`). A verdict line

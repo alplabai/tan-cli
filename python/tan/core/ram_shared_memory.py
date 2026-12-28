@@ -7,9 +7,9 @@ its memory in SRAM0 and SRAM1, and the M55 sees SRAM1 at an address that does no
 SRAM0's. So this module does not list the shared memory. Every byte that is not in the core's
 own TCM counts, and then the board's boot list says whether it starts an A32 program.
 
-The memory comes from the ELF's segments and sections. A program that uses an address without a
-section there, for example the RPMsg buffers of alp-sdk's `aen-alp-rpc` (a devicetree node in
-SRAM0), looks as if it needs only the TCM: this module cannot see that use."""
+The memory comes from the ELF's segments and sections, and from the regions that the build's
+devicetree names (`dts_shared_regions`, tan-cli#1734): the RPMsg buffers of alp-sdk's
+`aen-alp-rpc` have no section."""
 from __future__ import annotations
 
 import struct
@@ -20,6 +20,7 @@ from typing import Any
 from tan.core.atoc_scan import RawEntry
 from tan.core.atoc_table import DAMAGED, EMPTY, OK, TYPE_DEVICE, UNKNOWN_FORMAT, AtocTable
 from tan.core.boot_list_report import start_of
+from tan.core.dts_shared_regions import DtsRegions
 from tan.core.flow_d_report import hex_addr
 from tan.core.ram_run import Apertures, ElfImage, RamImage
 
@@ -36,6 +37,7 @@ NOT_READ = "not-read"
 _M55 = ("M55_HE", "M55_HP")
 _SHF_ALLOC, _SHF_TLS = 0x2, 0x400
 _SHT_NOBITS = 8
+_NO_SECTIONS = "its ELF file has no section table"
 #: Ranges that a message names; the JSON has all.
 _NAMED = 3
 
@@ -99,6 +101,8 @@ class SharedMemory:
     detail: str | None = None
     #: `[start, end)` of SRAM0, for its name in a message
     sram0: Span | None = None
+    #: the parts of `ranges` that only the devicetree names, so the map file does not show them
+    named: tuple[Span, ...] = ()
 
     def data(self) -> dict[str, Any]:
         """Every key is always there."""
@@ -112,27 +116,44 @@ class SharedMemory:
 
     def words(self) -> str:
         """`memory outside the core's own ITCM and DTCM (SRAM0 0x02010000-0x0208FFFF)`."""
+        return f"memory outside the core's own ITCM and DTCM ({self._spelled(self.ranges)})"
+
+    def _spelled(self, spans: tuple[Span, ...]) -> str:
         named = []
-        for low, high in self.ranges[:_NAMED]:
+        for low, high in spans[:_NAMED]:
             in_sram0 = self.sram0 and self.sram0[0] <= low and high <= self.sram0[1]
             named.append(f"{'SRAM0 ' if in_sram0 else ''}{hex_addr(low)}-{hex_addr(high - 1)}")
-        more = len(self.ranges) - _NAMED
+        more = len(spans) - _NAMED
         rest = f" and {more} more" if more > 0 else ""
-        return f"memory outside the core's own ITCM and DTCM ({', '.join(named)}{rest})"
+        return f"{', '.join(named)}{rest}"
+
+    def source(self) -> str:
+        """The sentence that says where `named` comes from, with a space in front, or nothing."""
+        if not self.named:
+            return ""
+        what = "this memory" if self.named == self.ranges else f"{self._spelled(self.named)} of it"
+        return f" The build's zephyr.dts names {what} (`zephyr,ipc-shm` or `memory-region`)."
 
 
 def shared_memory(
-    elf: ElfImage, data: bytes, image: RamImage, apertures: Apertures, dtcm_global: int | None
+    elf: ElfImage, data: bytes, image: RamImage, apertures: Apertures, dtcm_global: int | None,
+    devicetree: DtsRegions = DtsRegions(),
 ) -> SharedMemory:
     """What the image uses besides its TCM. `dtcm_global`: the address of the core's DTCM for
-    the other bus masters, `None` when the metadata has none (then it counts as shared)."""
+    the other bus masters, `None` when the metadata has none (then it counts as shared).
+    `devicetree`: what the build's `zephyr.dts` adds; it can never take memory away."""
     own = [(base, base + size) for base, size in apertures.tcm]
     if dtcm_global is not None:
         own.append((dtcm_global, dtcm_global + apertures.data[0][1]))
     sram0 = next(((b, b + n) for b, n in apertures.data if (b, n) not in apertures.tcm), None)
-    shared = SharedMemory(outside(used_memory(elf, data, image), own), sram0=sram0)
-    if not shared.ranges and allocated_sections(data) is None:
-        return unknown(shared, "its ELF file has no section table")
+    linked = used_memory(elf, data, image)
+    shared = SharedMemory(outside([*linked, *devicetree.ranges], own), sram0=sram0,
+                          named=outside(devicetree.ranges, [*own, *linked]))
+    if not shared.ranges:
+        if allocated_sections(data) is None:
+            return unknown(shared, _NO_SECTIONS)
+        if devicetree.problem:
+            return unknown(shared, f"the zephyr.dts of the build cannot be used: {devicetree.problem}")
     return shared
 
 
@@ -178,20 +199,34 @@ def stop_words(shared: SharedMemory) -> str:
     names = [p["name"] for p in shared.programs if p["core"] is not None]
     one = len(names) == 1
     what = "the A32 program" if one else "the A32 programs"
+    without = f"flash a boot package without {'that program' if one else 'those programs'}"
+    if not shared.named:
+        step = f"Build the image for ITCM and DTCM only, or {without}, restart the board and try again."
+    elif shared.named == shared.ranges:
+        step = (f"To run this image, {without}, restart the board and try again; if the program does "
+                "not use this memory, take it out of the devicetree and build again.")
+    else:
+        step = (f"Build the image for ITCM and DTCM only, also in its devicetree, or {without}, "
+                "restart the board and try again.")
     return (f"Nothing was loaded: this image uses {shared.words()}, where {what} in the boot list of "
-            f"this board ({', '.join(names)}, normally Linux) can keep data. Build the image "
-            f"for ITCM and DTCM only, or flash a boot package without {'that program' if one else 'those programs'}, "
-            "restart the board and try again.")
+            f"this board ({', '.join(names)}, normally Linux) can keep data.{shared.source()} {step}")
 
 
 def unknown_words(shared: SharedMemory) -> str:
     if not shared.ranges:
+        how = " with its section table" if shared.reason == _NO_SECTIONS else ""
         return (f"tan cannot tell which memory this image uses, because {shared.reason}. If this board "
-                "can run Linux, do not trust this run: restart the board and build the image again "
-                "with its section table.")
+                "can run Linux, do not trust this run: restart the board and build the image again"
+                f"{how}.")
+    if not shared.named:
+        step = "build the image for ITCM and DTCM only"
+    elif shared.named == shared.ranges:
+        step = "run this image only with a boot package that has no A32 program"
+    else:
+        step = "build the image for ITCM and DTCM only, also in its devicetree"
     return (f"This image uses {shared.words()}, and tan cannot tell whether a program on the A32 cores, "
-            f"normally Linux, uses it too, because {shared.reason}. If this board can run Linux, do "
-            "not trust this run: restart the board and build the image for ITCM and DTCM only.")
+            f"normally Linux, uses it too, because {shared.reason}.{shared.source()} If this board can "
+            f"run Linux, do not trust this run: restart the board and {step}.")
 
 
 def with_cause(shared: SharedMemory, text: str) -> str:
@@ -201,4 +236,4 @@ def with_cause(shared: SharedMemory, text: str) -> str:
     if not shared.ranges:
         return text
     return (f"{text.rstrip().removesuffix('.')}. The image also uses {shared.words()}, so a program that "
-            "runs on the A32 cores, for example Linux, is a possible cause.")
+            f"runs on the A32 cores, for example Linux, is a possible cause.{shared.source()}")
