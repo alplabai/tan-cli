@@ -154,6 +154,12 @@ def from_last_start(text: str) -> str:
     return text[at[-1]:] if at else text
 
 
+def each_start(text: str) -> list[str]:
+    """`text` cut into one part for each start of J-Link. What comes before the first one stays in front."""
+    at = [0, *(m.start() for m in _BEGIN_RE.finditer(text)), len(text)]
+    return [text[begin:end] for begin, end in zip(at, at[1:])]
+
+
 def last_start(stdout: str, stderr: str = "") -> str:
     """What the last start of J-Link printed, when a wrapper started it more than once and every
     earlier start is proven to have ended before the target (`touched_no_target`). Otherwise the

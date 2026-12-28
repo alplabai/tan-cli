@@ -31,7 +31,7 @@ from functools import cached_property
 from typing import Any
 
 from tan.core.dp_id import _dp_id_value
-from tan.core.jlink_crash import count_starts, from_last_start
+from tan.core.jlink_crash import count_starts, each_start, from_last_start
 from tan.core.jlink_ending import starts, without_starts
 from tan.core.jlink_probe import HANDSHAKE_PREFIX
 
@@ -97,8 +97,20 @@ _NO_MEMORY = re.compile(r"(?:Could not|Cannot) read memory")
 _FAILED = re.compile(r"FAILED|Could not open(?! J-Link)")
 #: Any error that J-Link can have reported (`last_read_failed`).
 _ERROR_WORDS = re.compile(r"ERROR|FAILED|Failed to|Could not|Cannot")
+#: J-Link's fallbacks that reset the target without tan asking (tan-cli#1606, #1610).
+#: Matched case-insensitively: V9.74 words the first one `Trying connect under reset`
+#: and `Executing connect under reset`.
 CONNECT_UNDER_RESET = "connect under reset"
-_DP_READ = re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
+RESET_PIN_FALLBACK = "using fallback: reset pin"
+#: V9.74's lines for an actual reset-pin pulse. `(Debug logic also reset by reset pin?)` is
+#: only a remark about one and must not be counted.
+_RESET_PIN_PULSES = ("via reset pin", "toggling reset pin")
+#: A reset that tan sends itself (`flow_d_reset.RESET_TAIL`): in its script, J-Link's echo of it, and
+#: J-Link's own lines about it, for an output that lost the echo.
+_SENDS_RESET = re.compile(r"^(?:RSetType\b|r[ \t]*$)", re.M | re.I)
+_RESET_ECHO = re.compile(rf"^{PROMPT}(?:RSetType\b|r[ \t]*\r?$)", re.M | re.I)
+_RESET_LINE = re.compile(r"^Reset(?: type)?:", re.M | re.I)
+_DP_READ= re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
 #: Recorded with V10.16 on a probe without a board: `Read DP register 0 = ERROR`.
 _DP_READ_FAILED = re.compile(
     r"Read\s+DP\s+register\s+0\s*=\s*(?:ERROR|0x0{1,8}|0xF{8})\b", re.IGNORECASE)
@@ -244,6 +256,30 @@ def attach_reset_marker(transcript: str) -> str | None:
         if CONNECT_UNDER_RESET in line.lower():
             return line.strip()
     return None
+
+
+def reset_fallbacks(transcript: str) -> dict[str, int]:
+    """How many times J-Link reports each reset fallback. One announced pin fallback can pulse
+    the pin more than once, so the pulses count when there are more of them."""
+    lines = transcript.lower().splitlines()
+    pulses = sum(any(m in ln for m in _RESET_PIN_PULSES) for ln in lines)
+    return {
+        "resetPin": max(pulses, sum(RESET_PIN_FALLBACK in ln for ln in lines)),
+        "connectUnderReset": sum(CONNECT_UNDER_RESET in ln for ln in lines),
+    }
+
+
+def resets_on_its_own(transcript: str, script: str) -> dict[str, int]:
+    """`reset_fallbacks` of a session that ran `script`, without J-Link's lines after a reset that tan sent
+    in it: after the pin reset of every good Flow D write, J-Link prints `connect under reset`, too."""
+    if _SENDS_RESET.search(script):
+        transcript = "\n".join(map(_before_own_reset, each_start(transcript)))
+    return reset_fallbacks(transcript)
+
+
+def _before_own_reset(one_start: str) -> str:
+    found = _RESET_ECHO.search(one_start) or _RESET_LINE.search(one_start)
+    return one_start[:found.start()] if found else one_start
 
 
 @dataclass(frozen=True)
