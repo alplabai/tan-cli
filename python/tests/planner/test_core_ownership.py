@@ -15,6 +15,7 @@ Real-SDK-gated: reads the bound checkout's `metadata/`, its
 """
 from __future__ import annotations
 
+import json
 import shutil
 
 import pytest
@@ -78,7 +79,7 @@ def _resolve(*args, **kw):
 def test_defaults_are_a55_for_every_assignable_instance(doc):
     got = _resolve(doc)
     assert set(got) == {"e1m_uart0", "e1m_uart1", "e1m_spi0", "e1m_spi1", "e1m_spi2", "e1m_i3c0",
-                       "e1m_can0", "e1m_can1"}
+                       "e1m_i2c2", "e1m_can0", "e1m_can1"}
     assert set(got.values()) == {"a55"}
 
 
@@ -88,8 +89,52 @@ def test_restating_the_default_is_accepted_and_fixed_rows_unaffected(doc):
     assert got["e1m_spi0"] == "a55" and got["e1m_uart0"] == "a55"
     assert doc["core_ownership"] == before
     fixed = {r["pad"] for r in doc["core_ownership"]}
-    assert not fixed & {"P50", "P51", "P52", "P53", "P84", "P85", "P86", "P87",
+    assert not fixed & {"P34", "P35", "P50", "P51", "P52", "P53", "P84", "P85", "P86", "P87",
                         "P90", "P91", "P92", "P93", "P94"}
+
+
+# --- m33_irqsel: CM33 interrupt slots reserved for CAN-FD (alp-sdk#3315) ---
+
+
+def _irqsel(*events, instances=("e1m_can0",)):
+    return {"assignable": {"e1m_can0": {}},
+            "m33_irqsel": [{"instances": list(instances), "evidence": "t",
+                            "events": [{"name": n, "event": e, "irq": i} for n, e, i in events]}]}
+
+
+def _soc():
+    path = SDK / "metadata" / "socs" / "renesas" / "rzv2n" / "n44.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_shipped_irqsel_reservations_are_valid(doc):
+    from tan.planner.ownership import validate_m33_irqsel
+
+    assert doc["m33_irqsel"]
+    assert validate_m33_irqsel(doc, _soc()) == []
+
+
+@pytest.mark.parametrize("events, message", [
+    ([("a", 356, 352)], "irq 352 is outside the CM33 SELECT slots 353..479"),
+    ([("a", 356, 480)], "irq 480 is outside the CM33 SELECT slots 353..479"),
+    ([("a", 356, 454), ("b", 357, 454)], "m33_irqsel.b: irq 454 is already reserved for a"),
+    ([("a", 356, 454), ("b", 356, 455)], "m33_irqsel.b: event 356 is already routed as a"),
+    ([("a", 356, 406)], "irq 406 is already used by gpt0"),
+    ([("a", 356, 403)], "irq 403 is already used by adc0"),
+    ([("a", 356, 384)], "irq 384 is already used by tint31"),
+])
+def test_bad_irqsel_reservation_is_rejected(events, message):
+    from tan.planner.ownership import validate_m33_irqsel
+
+    msgs = validate_m33_irqsel(_irqsel(*events), _soc())
+    assert len(msgs) == 1 and message in msgs[0]
+
+
+def test_irqsel_for_an_unknown_instance_is_rejected():
+    from tan.planner.ownership import validate_m33_irqsel
+
+    msgs = validate_m33_irqsel(_irqsel(("a", 356, 454), instances=("e1m_can9",)), _soc())
+    assert msgs == ["m33_irqsel: 'e1m_can9' is not an assignable instance"]
 
 
 def _doc(**entry):
