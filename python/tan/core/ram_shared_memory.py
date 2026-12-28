@@ -7,9 +7,9 @@ its memory in SRAM0 and SRAM1, and the M55 sees SRAM1 at an address that does no
 SRAM0's. So this module does not list the shared memory. Every byte that is not in the core's
 own TCM counts, and then the board's boot list says whether it starts an A32 program.
 
-The memory comes from the ELF's segments and sections. A program that uses an address without a
-section there, for example the RPMsg buffers of alp-sdk's `aen-alp-rpc` (a devicetree node in
-SRAM0), looks as if it needs only the TCM: this module cannot see that use."""
+The memory comes from the ELF's segments and sections, and from the regions that the build's
+devicetree names (`dts_shared_regions`, tan-cli#1734): the RPMsg buffers of alp-sdk's
+`aen-alp-rpc` have no section."""
 from __future__ import annotations
 
 import struct
@@ -20,6 +20,7 @@ from typing import Any
 from tan.core.atoc_scan import RawEntry
 from tan.core.atoc_table import DAMAGED, EMPTY, OK, TYPE_DEVICE, UNKNOWN_FORMAT, AtocTable
 from tan.core.boot_list_report import start_of
+from tan.core.dts_shared_regions import DtsRegions
 from tan.core.flow_d_report import hex_addr
 from tan.core.ram_run import Apertures, ElfImage, RamImage
 
@@ -36,6 +37,7 @@ NOT_READ = "not-read"
 _M55 = ("M55_HE", "M55_HP")
 _SHF_ALLOC, _SHF_TLS = 0x2, 0x400
 _SHT_NOBITS = 8
+_NO_SECTIONS = "its ELF file has no section table"
 #: Ranges that a message names; the JSON has all.
 _NAMED = 3
 
@@ -122,17 +124,23 @@ class SharedMemory:
 
 
 def shared_memory(
-    elf: ElfImage, data: bytes, image: RamImage, apertures: Apertures, dtcm_global: int | None
+    elf: ElfImage, data: bytes, image: RamImage, apertures: Apertures, dtcm_global: int | None,
+    devicetree: DtsRegions = DtsRegions(),
 ) -> SharedMemory:
     """What the image uses besides its TCM. `dtcm_global`: the address of the core's DTCM for
-    the other bus masters, `None` when the metadata has none (then it counts as shared)."""
+    the other bus masters, `None` when the metadata has none (then it counts as shared).
+    `devicetree`: what the build's `zephyr.dts` adds; it can never take memory away."""
     own = [(base, base + size) for base, size in apertures.tcm]
     if dtcm_global is not None:
         own.append((dtcm_global, dtcm_global + apertures.data[0][1]))
     sram0 = next(((b, b + n) for b, n in apertures.data if (b, n) not in apertures.tcm), None)
-    shared = SharedMemory(outside(used_memory(elf, data, image), own), sram0=sram0)
-    if not shared.ranges and allocated_sections(data) is None:
-        return unknown(shared, "its ELF file has no section table")
+    used = [*used_memory(elf, data, image), *devicetree.ranges]
+    shared = SharedMemory(outside(used, own), sram0=sram0)
+    if not shared.ranges:
+        if allocated_sections(data) is None:
+            return unknown(shared, _NO_SECTIONS)
+        if devicetree.problem:
+            return unknown(shared, f"the zephyr.dts of the build cannot be used: {devicetree.problem}")
     return shared
 
 
@@ -186,9 +194,10 @@ def stop_words(shared: SharedMemory) -> str:
 
 def unknown_words(shared: SharedMemory) -> str:
     if not shared.ranges:
+        how = " with its section table" if shared.reason == _NO_SECTIONS else ""
         return (f"tan cannot tell which memory this image uses, because {shared.reason}. If this board "
-                "can run Linux, do not trust this run: restart the board and build the image again "
-                "with its section table.")
+                "can run Linux, do not trust this run: restart the board and build the image again"
+                f"{how}.")
     return (f"This image uses {shared.words()}, and tan cannot tell whether a program on the A32 cores, "
             f"normally Linux, uses it too, because {shared.reason}. If this board can run Linux, do "
             "not trust this run: restart the board and build the image for ITCM and DTCM only.")

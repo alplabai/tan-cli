@@ -314,6 +314,64 @@ def test_the_a32_is_a_cause_only_after_loadbin(tmp_path, monkeypatch, sent):
     assert ("A32" in entry["message"]) == sent
 
 
+# ── memory that only `zephyr.dts` names (tan-cli#1734) ──────────────────────
+
+RPC_DTS = (Path(__file__).parents[1] / "fixtures" / "zephyr_dts" / "aen803_m55_he_aen_alp_rpc.dts"
+           ).read_text(encoding="utf-8")
+SHM = [{"address": "0x02010000", "size": 0x10000}]
+
+
+def rpc_setup(tmp_path, monkeypatch, dts=RPC_DTS):
+    """An image in the TCM only, as `aen-alp-rpc` is, with `dts` beside its ELF file."""
+    setup(tmp_path, monkeypatch, elf())
+    (tmp_path / "build" / "zephyr.dts").write_text(dts, encoding="utf-8")
+
+
+def test_memory_that_only_the_devicetree_names_stops_the_run(tmp_path, monkeypatch):
+    rpc_setup(tmp_path, monkeypatch)
+    board = Board(monkeypatch, mram(DEVICE, ALP_HE, BOOTLOAD))
+    rc, entry, issues, _l, _d = run(tmp_path)
+    assert rc == 1 and board.sessions() == SESSIONS[:-2]
+    assert entry["message"] == STOPPED.replace("0x0208FFFF", "0x0201FFFF")
+    assert [i.code for i in issues if i.severity == "error"] == [STOP]
+    assert entry["ram"]["sharedMemory"]["ranges"] == SHM
+
+
+def test_a_dry_run_shows_the_devicetree_ranges(tmp_path, monkeypatch):
+    rpc_setup(tmp_path, monkeypatch)
+    board = Board(monkeypatch, GOOD)
+    rc, entry, _i, _l, _d = run(tmp_path, dry_run=True)
+    assert rc == 0 and board.sessions() == []
+    assert entry["ram"]["sharedMemory"]["ranges"] == SHM
+
+
+def test_a_devicetree_without_such_nodes_changes_nothing(tmp_path, monkeypatch):
+    rpc_setup(tmp_path, monkeypatch, "/dts-v1/;\n/ { chosen { }; };\n")
+    board = Board(monkeypatch, mram(DEVICE, ALP_HE, BOOTLOAD))
+    rc, entry, issues, _l, _d = run(tmp_path)
+    assert rc == 0 and board.sessions() == ["preflight", "check", "halt", "load"]
+    assert not {STOP, UNKNOWN} & set(_codes(issues))
+    assert entry["ram"]["sharedMemory"]["a32"] == "not-read"
+
+
+@pytest.mark.parametrize("make,why", [
+    (lambda p: p.write_text("junk"), "it does not start with /dts-v1/"),
+    (lambda p: p.mkdir(), "it is not a file of a usable size"),
+    (lambda p: p.write_bytes(b"\xff\xfe" * 100), "it does not start with /dts-v1/"),
+])
+def test_a_devicetree_that_cannot_be_used_is_a_warning(tmp_path, monkeypatch, make, why):
+    setup(tmp_path, monkeypatch, elf())
+    make(tmp_path / "build" / "zephyr.dts")
+    board = Board(monkeypatch, mram(DEVICE, ALP_HE, BOOTLOAD))
+    rc, entry, issues, _l, _d = run(tmp_path)
+    assert rc == 0 and board.sessions() == ["preflight", "check", "halt", "load"]
+    assert warning(issues) == (
+        "tan cannot tell which memory this image uses, because the zephyr.dts of the build cannot be "
+        f"used: {why}. If this board can run Linux, do not trust this run: restart the board and build "
+        "the image again.")
+    assert entry["ram"]["sharedMemory"]["a32"] == "unknown"
+
+
 def test_an_elf_without_a_section_table_is_a_warning(tmp_path, monkeypatch):
     data = bytearray(elf())
     struct.pack_into("<I", data, 32, 0)

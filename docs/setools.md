@@ -1795,11 +1795,21 @@ overwrites a running Linux, and Linux overwrites the image. The M55-HE has only 
 `0x58000000` for the other bus masters) and its DTCM (`0x20000000` and `0x58800000`) for itself. Every
 other address counts as shared, also SRAM1 at `0x08000000` and the memory of the M55-HP.
 
-What the image uses comes from its ELF file and `zephyr.bin`:
+What the image uses comes from its ELF file, `zephyr.bin` and, for memory that the program uses only by
+its address (tan-cli#1734), the `zephyr.dts` beside the ELF file:
 
 * each LOAD segment, at its run address and at its load address;
 * each section that takes memory, such as `.bss`, `noinit`, stacks and NOLOAD buffers;
-* the whole `zephyr.bin`, and the first word of the stack.
+* the whole `zephyr.bin`, and the first word of the stack;
+* each `reg` of the chosen node `zephyr,ipc-shm` and of the `memory-region` of every node that is not
+  disabled, translated through the `ranges` of its parents. The status of the region itself does not
+  matter. A region that is only declared does not count. Example: alp-sdk `examples/aen/aen-alp-rpc`
+  keeps its RPMsg buffers at `0x02010000` (`sram_ipc0`) without a section there.
+
+Without a `zephyr.dts` tan uses the ELF file and `zephyr.bin` only. A `zephyr.dts` that tan cannot use
+(not readable, over 8 MB, not in the form that Zephyr writes, or a region without a usable `reg`) takes
+nothing away from them: what tan could read still counts, and when nothing is outside the ITCM and DTCM,
+the answer is `unknown`.
 
 An image that needs only the ITCM and the DTCM is loaded as before, without another J-Link session. For
 every other image tan reads the boot list of the board after the core check, in the two read-only sessions
@@ -1831,9 +1841,9 @@ second answer counts (tan-cli#1693):
 |---|---|---|
 | there is a program for an A32 core, also one without a start flag (a boot loader can start it) and also in a list with a wrong checksum, other damage or an unknown format | `in-list` | error `flash.ram-memory-used-by-a32`, nothing is loaded |
 | the list is good and has only M55 programs | `not-in-list` | the image is loaded |
-| the sessions ended well, but the list is empty, damaged, in an unknown format or unreadable and shows no A32 program, or a program has no known core; or the metadata does not say where the list is; or the ELF file has no section table and the rest of it needs only the ITCM and DTCM (then the list is not read) | `unknown` | warning `flash.ram-a32-unknown`, the image is loaded |
+| the sessions ended well, but the list is empty, damaged, in an unknown format or unreadable and shows no A32 program, or a program has no known core; or the metadata does not say where the list is; or the ELF file has no section table, or `zephyr.dts` cannot be used, and the rest needs only the ITCM and DTCM (then the list is not read) | `unknown` | warning `flash.ram-a32-unknown`, the image is loaded |
 | a session failed, its output does not prove that J-Link was attached to the M55-HE to the end (an exit status of 0 is not enough), or J-Link reset the board on its own: then the core check before it is no proof any more, and Linux may be starting | `unknown` | error `flash.ram-core-unconfirmed` (another chip or probe: the usual error for it), nothing is loaded |
-| not read: an image in the ITCM and DTCM, `--dry-run`, no `--confirm`, or the board check or the core check refused the run before it. An ELF file without a section table that seems to need only the ITCM and DTCM is `unknown` here too, without the warning | `not-read` | |
+| not read: an image in the ITCM and DTCM, `--dry-run`, no `--confirm`, or the board check or the core check refused the run before it. An ELF file without a section table, or a `zephyr.dts` that cannot be used, when the image seems to need only the ITCM and DTCM, is `unknown` here too, without the warning | `not-read` | |
 
 * `ram.sharedMemory` also has `ranges` (`address` and `size` of the memory outside the ITCM and DTCM),
   `bootListState` (the states of `tan probe boot-list`, `null` when nothing was read), `programs` (`name`,
@@ -1850,10 +1860,10 @@ second answer counts (tan-cli#1693):
 
 What tan does not see:
 
-* Memory that the program uses only by its address. The check knows the ELF file, and a buffer that has no
-  section there does not appear in it. Example: alp-sdk `examples/aen/aen-alp-rpc` keeps its RPMsg buffers
-  in SRAM0 at `0x02010000` through a devicetree node (`sram_ipc0`). Its image counts as "ITCM and DTCM
-  only", so tan loads it without a look at the boot list. Do not RAM-run such an image beside Linux.
+* Memory that the program uses only by its address and that neither `zephyr,ipc-shm` nor a `memory-region`
+  names, for example a fixed pointer in the code.
+* A `zephyr.dts` of another build than the ELF file, for example after a rebuild that failed to link. tan
+  does not compare the two. It can add memory that the image does not use, or miss memory that it uses.
 * A Linux that still runs but is no longer in the list, because the list was changed without a restart of
   the board. Restart the board after you change the list.
 
