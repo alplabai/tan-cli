@@ -98,7 +98,7 @@ needs `flash_erase`, `mtd_debug` (mtd-utils), `sha256sum` and `rm`.
 | no SDK `cm33_boot` facts (real write) | `flash.linux-mtd-boot-facts-unavailable` |
 | image not a valid padded CM33 image | `flash.linux-mtd-image-invalid` |
 | host, user, port or partition not a plain value; unaligned offset; flash_args vs metadata disagree | `flash.linux-mtd-invalid` |
-| an ssh/scp step failed or timed out | `flash.linux-mtd-failed` |
+| an ssh/scp step failed, timed out or was interrupted | `flash.linux-mtd-failed` |
 | read-back differs | `flash.linux-mtd-readback-mismatch` |
 
 `--partition` is a cross-check, never an override; `mtd01` is the same as `mtd1`.
@@ -120,8 +120,13 @@ bench-pending). Otherwise do a full SoC reboot or a PSU cold cycle with **DSW1 i
 BL2)**; under mode 1 (eMMC-boot BL2) the CM33 never starts.
 
 If a step fails after the erase starts, the message says the CM33 window may hold a partial
-image: re-flash before rebooting. After a timeout the remote `flash_erase`/`mtd_debug` may still
-be running on the board; do not re-run until it has finished.
+image: re-flash before rebooting.
+
+The erase and the write have no time limit; every other step has 300 s. Ctrl-C or SIGTERM ends only
+the connection: the remote `flash_erase`/`mtd_debug` may still be running on the board. Do not reboot
+it, and do not run the command again until neither of them runs there. The same is true for a
+read-back that timed out. A CI job needs its own time limit
+([Other writes](commands.md#other-writes-no-time-limit-and-ctrl-c-ends-them)).
 
 The entry's `linuxMtd` block records each step (`steps[]` with argv and rc), the device, offset,
 erase size and block count, the `cm33_boot` numbers used, and `digest` (`local`, `readBack`,

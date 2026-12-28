@@ -20,10 +20,9 @@ _PLAN = ("starts west, CMake and the other tools of `tan flash`. A plan with a J
          "`flash_jlink` some lines before, and a J-Link plan without a script is a finding where it is made")
 #: (file, function, call): the reason. The search cannot tell the plans of `_execute` apart.
 ALLOWED = {
-    (FLASH, "_execute", "_spawn(spawned, capture, _FLASH_TIMEOUT_S, on_path_bin, workspace, resolved[0])"):
-        _PLAN,
-    (FLASH, "_execute", "_spawn_pipeline(spawned[:cut], spawned[cut + 1:], capture, _FLASH_TIMEOUT_S, "
-                        "on_path_bin, workspace, resolved[0], resolved[cut + 1])"): _PLAN,
+    (FLASH, "_execute", "_spawn(spawned, capture, on_path_bin, workspace, resolved[0])"): _PLAN,
+    (FLASH, "_execute", "_spawn_pipeline(spawned[:cut], spawned[cut + 1:], capture, on_path_bin, "
+                        "workspace, resolved[0], resolved[cut + 1])"): _PLAN,
 }
 
 
@@ -146,9 +145,8 @@ def test_a_helper_in_another_file_is_found():
 
 @pytest.mark.parametrize("call", [
     "subprocess.run([jlink_exe, '-x'])",
-    "fc._spawn([jlink_exe, '-x'], True, 900.0, None, None, jlink_exe)",
-    "fc._spawn_pipeline([jlink_exe], ['x'], True, 900.0, None, None, jlink_exe, 'x')",
-    "flash_captured_spawn.run([jlink_exe, '-x'])",
+    "fc._spawn([jlink_exe, '-x'], True, None, None, jlink_exe)",
+    "fc._spawn_pipeline([jlink_exe], ['x'], True, None, None, jlink_exe, 'x')",
     "fc._execute(FlashPlan(argv=['JLinkExe', '-x']), True, None, None)",
     "fc._execute(FlashPlan(argv=[jlink_exe], jlink_script=''), True, None, None)",
     "fc._execute(replace(plan, jlink_script=None), True, None, None)",
@@ -157,7 +155,6 @@ def test_a_helper_in_another_file_is_found():
 def test_a_call_that_is_planted_in_the_real_code_is_found(sources, call):
     """Also one that goes through a function that the exceptions name."""
     more = ("\n\ndef _quick(jlink_exe, plan):\n    import subprocess\n    from dataclasses import replace\n"
-            "    from tan.commands import flash_captured_spawn\n"
             f"    from tan.core.flash_plan import FlashPlan\n    return {call}\n")
     planted = _others({**sources, RESET: sources[RESET] + more})
     assert planted and {(s.path, s.function) for s in planted} == {(RESET, "_quick")}, planted

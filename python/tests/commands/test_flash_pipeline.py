@@ -28,11 +28,6 @@ import pytest
 
 from tan.commands import flash_cmd
 
-#: Generous, and only ever hit by a REGRESSION: every child below exits in
-#: milliseconds, so a case that reaches this ceiling means the drain deadlocked
-#: again rather than that a machine was slow.
-_TIMEOUT_S = 30.0
-
 #: Both halves are this interpreter, so both attribute to its own basename.
 #: `_program_label`'s handling of a real `gunzip`/`dd` name is pinned by the
 #: pure cases at the bottom of this module instead.
@@ -81,13 +76,12 @@ _DD_FAIL = (
 #: A decompressor killed by something that never reached stderr (OOM, a signal).
 _SILENT_FAIL = "import sys\nsys.exit(9)\n"
 
-#: A decompressor that reported something and then wedged -- the shape of a
-#: `.wic.gz` read off a stalled network mount. It holds its stdout open, so `dd`
-#: blocks in `read()` and the whole pipeline has to be killed on the timeout.
+#: A decompressor that reported something, gave all of its image, and then wedged.
 _HANGS_AFTER_SPEAKING = (
-    "import sys, time\n"
+    "import os, sys, time\n"
     "sys.stderr.write('gunzip: core-image.wic.gz: decompression stalled\\n')\n"
     "sys.stderr.flush()\n"
+    "os.close(1)\n"
     "time.sleep(30)\n"
 )
 
@@ -109,7 +103,7 @@ _SPEW = (
 
 def test_a_failed_decompressor_reaches_the_outcome_instead_of_only_dds_bytes():
     """THE case #401 was filed over, and the one that would have caught it."""
-    outcome = flash_cmd._spawn_pipeline(_py(_TRUNCATED_GZ), _py(_DD_OK), True, _TIMEOUT_S)
+    outcome = flash_cmd._spawn_pipeline(_py(_TRUNCATED_GZ), _py(_DD_OK), True)
 
     assert outcome.success is False
     # `dd`'s own 0, reported for a failure that happened upstream of it, was the
@@ -125,7 +119,7 @@ def test_the_entry_message_carries_the_decompressors_diagnosis_and_names_it():
     not. So it is not enough for the decompressor's stderr to be folded in
     somewhere -- it has to survive that window, which is why the failing half is
     ordered last."""
-    outcome = flash_cmd._spawn_pipeline(_py(_TRUNCATED_GZ), _py(_DD_OK), True, _TIMEOUT_S)
+    outcome = flash_cmd._spawn_pipeline(_py(_TRUNCATED_GZ), _py(_DD_OK), True)
 
     message = flash_cmd._execute_message(outcome, "yocto_wic", "a55")
 
@@ -134,7 +128,7 @@ def test_the_entry_message_carries_the_decompressors_diagnosis_and_names_it():
 
 
 def test_a_failed_dd_is_reported_with_its_own_return_code():
-    outcome = flash_cmd._spawn_pipeline(_py(_GUNZIP_OK), _py(_DD_FAIL), True, _TIMEOUT_S)
+    outcome = flash_cmd._spawn_pipeline(_py(_GUNZIP_OK), _py(_DD_FAIL), True)
 
     assert outcome.success is False
     assert outcome.returncode == 3
@@ -145,7 +139,7 @@ def test_a_silent_failing_decompressor_still_reports_its_return_code():
     """A half that printed nothing keeps its attributed header: "it exited 9 and
     said nothing" is the whole diagnosis available, and dropping it would leave
     the message reading as a clean `dd`."""
-    outcome = flash_cmd._spawn_pipeline(_py(_SILENT_FAIL), _py(_DD_OK), True, _TIMEOUT_S)
+    outcome = flash_cmd._spawn_pipeline(_py(_SILENT_FAIL), _py(_DD_OK), True)
 
     assert outcome.success is False
     assert outcome.returncode == 9
@@ -153,7 +147,7 @@ def test_a_silent_failing_decompressor_still_reports_its_return_code():
 
 
 def test_both_halves_succeeding_is_a_successful_outcome():
-    outcome = flash_cmd._spawn_pipeline(_py(_GUNZIP_OK), _py(_DD_OK), True, _TIMEOUT_S)
+    outcome = flash_cmd._spawn_pipeline(_py(_GUNZIP_OK), _py(_DD_OK), True)
 
     assert outcome.success is True
     assert outcome.returncode == 0
@@ -164,27 +158,26 @@ def test_both_halves_succeeding_is_a_successful_outcome():
 
 def test_the_drain_consumes_more_than_one_pipe_buffer_without_blocking():
     """The pre-#401 anti-hang property, kept: the decompressor's stderr is read
-    concurrently with the write. If the drain regresses this case does not fail
-    fast, it stalls until `_TIMEOUT_S` and comes back as a kill -- which is
-    exactly what a real `.wic.gz` flash would do to a bench."""
-    outcome = flash_cmd._spawn_pipeline(_py(_SPEW), _py(_DD_OK), True, _TIMEOUT_S)
+    concurrently with the write. If the drain regresses this case does not fail,
+    it never ends -- which is exactly what a real `.wic.gz` flash would do to a
+    bench."""
+    outcome = flash_cmd._spawn_pipeline(_py(_SPEW), _py(_DD_OK), True)
 
     assert outcome.success is True
-    assert "timed out" not in outcome.stderr
     assert outcome.stderr.count("DRAIN-") == _SPEW_LINES
 
 
-def test_a_hung_pipeline_is_killed_and_still_reports_what_the_decompressor_said():
-    """The kill path returns its own outcome, so it is a second place the drained
-    stderr can be dropped -- and a decompressor that printed a diagnosis and THEN
-    wedged is a different bench problem from one that went quiet. The sentence
-    naming this failure mode is kept LAST so `_capture_tail`'s four-line window
-    cannot push it out."""
-    outcome = flash_cmd._spawn_pipeline(_py(_HANGS_AFTER_SPEAKING), _py(_DD_OK), True, 1.0)
+def test_a_decompressor_that_hangs_after_the_write_is_killed_and_what_it_said_is_reported(monkeypatch):
+    """`dd` has ended, so nothing is written any more: only here the pipeline has a
+    limit (tan-cli#1739). A decompressor that printed a diagnosis and THEN wedged is
+    a different bench problem from one that went quiet. The sentence naming this
+    failure mode is kept LAST so `_capture_tail`'s four-line window cannot push it out."""
+    monkeypatch.setattr(flash_cmd, "_FLASH_TIMEOUT_S", 1.0)
+    outcome = flash_cmd._spawn_pipeline(_py(_HANGS_AFTER_SPEAKING), _py(_DD_OK), True)
 
-    assert outcome.success is False
+    assert outcome.success is False and outcome.returncode == -1
     assert "gunzip: core-image.wic.gz: decompression stalled" in outcome.stderr
-    assert outcome.stderr.splitlines()[-1] == "timed out after 1s and was killed"
+    assert outcome.stderr.splitlines()[-1] == "did not end within 1s after the write and was killed"
 
 
 # ── the pure composition helpers ────────────────────────────────────────────
@@ -293,21 +286,6 @@ def test_pipeline_stderr_uncaptured_still_reports_a_half_that_actually_spoke():
         "gunzip exited rc=1:",
         "gunzip: unexpected end of file",
     ]
-
-
-def test_timed_out_stderr_uncaptured_still_names_the_timeout():
-    """tan-cli#487 defect 4's worst case: an eMMC/SD write killed at
-    `_FLASH_TIMEOUT_S = 900.0` in TEXT mode (`captured=False`), where the
-    operator has no reason to suspect a truncated image on the card. The
-    killed half's stderr was never piped in text mode, so `_half_lines`
-    contributes nothing for it (see the body-less-header test above) -- but
-    the sentence naming the failure mode must survive that suppression
-    regardless, since it is the only diagnosis a text-mode timeout ever
-    gets. Fails if that sentence is dropped (measured: an empty string)."""
-    text = flash_cmd._timed_out_stderr(
-        flash_cmd._Half("gunzip", None, ""), 900.0, captured=False
-    )
-    assert text == "timed out after 900s and was killed\n"
 
 
 @pytest.mark.parametrize(

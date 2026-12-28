@@ -375,6 +375,21 @@ The write goes on when tan is stopped, for example with Ctrl-C or a closed termi
 container or a service is stopped or the power goes away:
 [When tan is stopped during a write](setools.md#when-tan-is-stopped-during-a-write).
 
+### Other writes: no time limit, and Ctrl-C ends them
+
+This is for each write that is not J-Link's: an SD card or eMMC (`bmaptool`, `dd`), `west flash` with a runner
+other than `jlink`, a CMake `flash` target, and the erase and write of `linux_mtd`.
+
+- **tan does not end a write because of the time.** It cannot tell a slow write from a stuck one. After a bit more
+  than a minute, and then every 5 minutes, it says on stderr that the write still runs, and for how long. With `dd`
+  it also names the bytes written, when tan can see them.
+- **A CI job needs its own time limit.** On a stuck device `tan flash` can wait for ever.
+- **Ctrl-C and SIGTERM end the write.** tan ends the programs that it started, says which device may be incomplete
+  and what to do, and starts no other entry. It never repeats the write by itself. If a program does not end, tan
+  gives its process number: wait until it has ended before you run the command again.
+- **Exit codes:** after Ctrl-C 130, after SIGTERM 143. With `--format json` the exit code is 1 and the output has
+  the issue `cli.interrupted`. After SIGTERM it is the complete output, with `data.interrupted`.
+
 ## Which J-Link tan uses
 
 `tan flash`, `tan probe`, `tan reset` and `tan doctor` find SEGGER's J-Link Commander

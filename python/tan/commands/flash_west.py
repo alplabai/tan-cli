@@ -8,7 +8,8 @@ a write: no other J-Link of tan uses the probe meanwhile (`jlink_lease`), and ta
 (`jlink_detached`), so there is no time limit and the first Ctrl-C waits.
 
 When tan cannot read the name of the runner, it says so and does not stop `west` either. Every other
-runner and every other method of `tan flash` runs as before (`flash_cmd._execute`)."""
+runner and every other method of `tan flash` has no time limit either, but ends with a signal
+(`flash_long_write`)."""
 from __future__ import annotations
 
 import contextlib
@@ -22,7 +23,8 @@ from typing import Any
 
 from tan.commands import flash_atoc_guard as atoc_guard
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached, flash_raw, flash_stopped, jlink_lease, jlink_notes
+from tan.commands import (
+    flash_detached, flash_long_write, flash_raw, flash_stopped, jlink_lease, jlink_notes)
 from tan.commands import jlink_detached as jd
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
@@ -109,11 +111,13 @@ def notes(entry: Any) -> list[Issue]:
 
 
 def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc._Outcome:
-    """The start of every method without a J-Link of tan. A second Ctrl-C raises `KeyboardInterrupt`."""
+    """The start of every method without a J-Link of tan. `KeyboardInterrupt`: after a second Ctrl-C when
+    `west` starts a J-Link or can start one, else after the first one."""
     west = report.get("west")
     if west is None:
         flash_stopped.cannot_tell()
-        return fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace)
+        return flash_long_write.settled(
+            fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace), ctx, entry_id)
     guard, probes = _guard(ctx, entry_id)
     if west["runner"] is None:  # tan does not know whether there will be a J-Link at all
         return _detached(plan, ctx, entry_id, west, guard)

@@ -925,6 +925,7 @@ def test_a_confirmed_flow_d_entry_fails_contained_when_no_tool_resolves(tmp_path
         )
 
     monkeypatch.setattr(flash_cmd.subprocess, "run", _must_not_spawn)
+    monkeypatch.setattr(flash_cmd.subprocess, "Popen", _must_not_spawn)
 
     (tmp_path / "build").mkdir(exist_ok=True)
     (tmp_path / "sdk" / "scripts").mkdir(parents=True, exist_ok=True)
@@ -1053,23 +1054,10 @@ def test_a_flash_tool_that_dies_or_returns_garbage(tmp_path):
     assert _capture_tail(_Outcome(success=True, captured=True)) is None
 
 
-def test_a_flash_tool_that_hangs_is_killed_not_waited_on_forever():
-    """Every spawn carries a timeout. A probe stuck mid-handshake or a `dd` on a
-    device that stopped answering must not hang `tan` until the CI runner's own
-    timeout with no output at all (I-23's failure shape)."""
-    from tan.commands.flash_cmd import _spawn
-
-    outcome = _spawn(
-        [sys.executable, "-c", "import time; time.sleep(30)"], capture=True, timeout=1.0
-    )
-    assert outcome.success is False
-    assert "timed out after 1s and was killed" in outcome.stderr
-
-
 def test_a_tool_that_does_not_exist_is_a_failed_spawn_not_a_traceback():
     from tan.commands.flash_cmd import _spawn
 
-    outcome = _spawn(["definitely-not-a-real-binary-xyz"], capture=True, timeout=5.0)
+    outcome = _spawn(["definitely-not-a-real-binary-xyz"], capture=True)
     assert outcome.success is False
     assert "could not spawn" in outcome.stderr
 
@@ -1105,29 +1093,11 @@ def test_spawn_text_mode_tees_the_transcript_for_the_qualification_to_read():
         "print('****** Error: Failed to halt CPU'); "
         "print('CPU is not halted', file=sys.stderr)"
     )
-    outcome = _spawn(argv, capture=False, timeout=5.0)
+    outcome = _spawn(argv, capture=False)
     transcript = outcome.stdout + outcome.stderr
     assert outcome.success is True
     assert "Failed to halt CPU" in transcript, outcome
     assert "CPU is not halted" in transcript, outcome
-
-
-def test_spawn_text_mode_timeout_still_folds_in_the_teed_output_before_the_kill():
-    """The timeout sibling of the test above: `Popen.wait`'s own
-    `TimeoutExpired` carries no output at all (unlike `subprocess.run
-    (capture_output=True)`'s), so `_spawn` builds one BY HAND from what the
-    tees had already collected before the kill -- the same
-    `before-the-kill` guarantee tan-cli#487 gave the JSON-mode/wrapped-
-    console branches, now true on the live-console branch too."""
-    from tan.commands.flash_cmd import _spawn
-
-    argv = _stub(
-        "import sys, time; print('before-the-kill'); sys.stdout.flush(); time.sleep(30)"
-    )
-    outcome = _spawn(argv, capture=False, timeout=1.0)
-    assert outcome.success is False
-    assert "before-the-kill" in outcome.stderr
-    assert "timed out after 1s and was killed" in outcome.stderr
 
 
 # ── _Tee round 3 (tan-cli#519/#522 review round 3): bounded join + live read ─
@@ -1143,7 +1113,7 @@ def test_spawn_returns_promptly_when_the_child_leaves_an_orphaned_pipe_holder():
     child is gone) but `out_tee.text()`/`err_tee.text()` afterwards do not,
     because the read loop on the pipe never sees EOF until the ORPHAN also
     exits. Measured against the pre-round-3 source: `sh -c 'sleep 20 & echo
-    done; exit 0'` under `_spawn(..., timeout=3)` took 20.00s to return, not
+    done; exit 0'` took 20.00s to return, not
     ~0s the way `origin/dev`'s OS-level fd redirect did. Bounded here well
     under that -- `join`'s default timeout is now `_DRAIN_JOIN_S` (2s)."""
     import time
@@ -1151,31 +1121,9 @@ def test_spawn_returns_promptly_when_the_child_leaves_an_orphaned_pipe_holder():
     from tan.commands.flash_cmd import _spawn
 
     started = time.monotonic()
-    outcome = _spawn(["sh", "-c", "sleep 20 & echo done; exit 0"], capture=False, timeout=3.0)
+    outcome = _spawn(["sh", "-c", "sleep 20 & echo done; exit 0"], capture=False)
     elapsed = time.monotonic() - started
     assert outcome.success is True
-    assert elapsed < 10.0, elapsed
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="`sh -c '... &'` is a POSIX shell shape")
-def test_spawn_timeout_path_returns_promptly_despite_an_orphaned_pipe_holder():
-    """The TIMEOUT-path sibling of the test above: `proc.kill()` reaps only
-    the DIRECT child, so a grandchild it left running (`sleep 20 &`) still
-    holds the pipe open after the kill too -- the exact shape that made the
-    `except subprocess.TimeoutExpired` handler's `out_tee.text()`/
-    `err_tee.text()` calls hang past `_spawn`'s own timeout entirely on the
-    pre-round-3 source (measured: `sh -c 'sleep 20 & sleep 30'` under
-    `_spawn(..., timeout=2)` NEVER RETURNED, killed only by an outer test
-    harness timeout). Bounded here the same way."""
-    import time
-
-    from tan.commands.flash_cmd import _spawn
-
-    started = time.monotonic()
-    outcome = _spawn(["sh", "-c", "sleep 20 & sleep 30"], capture=False, timeout=2.0)
-    elapsed = time.monotonic() - started
-    assert outcome.success is False
-    assert "timed out" in outcome.stderr
     assert elapsed < 10.0, elapsed
 
 
@@ -1274,26 +1222,24 @@ def test_tee_decodes_a_multibyte_utf8_sequence_split_across_a_read1_boundary():
     assert tee.text() == "A€B"
 
 
-# ── `_execute_message` text-mode gate + the TimeoutExpired partial output ──
-# (tan-cli#487, defect 4)
+# ── `_execute_message` text-mode gate (tan-cli#487, defect 4) ──────────────
 
 
 def test_execute_message_surfaces_a_tan_authored_diagnosis_in_text_mode():
     """`_execute_message` used to gate on `outcome.captured`, true ONLY in
     JSON mode -- so in text mode (the default human invocation of the one
-    command that writes hardware) a TAN-AUTHORED diagnosis (`_spawn`'s
-    timeout/spawn-fail messages, `_spawn_pipeline`'s `_timed_out_stderr`
-    -- all populate `outcome.stderr` regardless of mode) was composed and then discarded, reported as
+    command that writes hardware) a TAN-AUTHORED diagnosis (it populates
+    `outcome.stderr` regardless of mode) was composed and then discarded, reported as
     a bare `flash command failed`. Fails against the pre-fix source
     (measured: the message is the bare fallback, `outcome.stderr` unused)."""
     from tan.commands.flash_cmd import _Outcome, _execute_message
 
     outcome = _Outcome(
-        success=False, stderr="timed out after 900s and was killed",
+        success=False, stderr="could not spawn: [Errno 13] Permission denied: 'dd'",
         returncode=-1, captured=False,
     )
     message = _execute_message(outcome, "yocto_wic", "a55")
-    assert message == "yocto_wic[a55]: timed out after 900s and was killed"
+    assert message == "yocto_wic[a55]: could not spawn: [Errno 13] Permission denied: 'dd'"
 
 
 def test_execute_message_text_mode_truly_silent_failure_still_falls_back():
@@ -1337,37 +1283,10 @@ def test_execute_message_text_mode_now_surfaces_a_real_spawn_diagnosis():
             "sys.exit(3)",
         ],
         capture=False,
-        timeout=5.0,
     )
     assert (outcome.stdout + outcome.stderr).strip() == "Error: could not connect to target"
     message = _execute_message(outcome, "alif_mram_jlink", "e1")
     assert message == "alif_mram_jlink[e1]: Error: could not connect to target"
-
-
-def test_spawn_timeout_folds_in_output_the_child_printed_before_the_kill():
-    """The wrapped-console half of defect 4: `subprocess.TimeoutExpired`
-    carries `.stdout`/`.stderr` from a `capture_output=True` spawn (both the
-    JSON-mode branch and the wrapped-console text-mode branch of `_spawn`
-    use one), which used to be discarded outright on a kill -- only the
-    generic sentence survived. A multi-GB write killed mid-transfer left the
-    operator no reason to suspect a truncated image on the card. Fails
-    against the pre-fix source (measured: `outcome.stderr` is exactly the
-    generic sentence, with `before-the-kill` absent)."""
-    from tan.commands.flash_cmd import _spawn
-
-    outcome = _spawn(
-        [
-            sys.executable, "-c",
-            "import sys, time; print('before-the-kill'); sys.stdout.flush(); time.sleep(30)",
-        ],
-        capture=True, timeout=1.0,
-    )
-    assert outcome.success is False
-    assert "before-the-kill" in outcome.stderr
-    assert "timed out after 1s and was killed" in outcome.stderr
-    # The sentence stays LAST so `_capture_tail`'s trailing-four-lines
-    # truncation keeps it, not an earlier line.
-    assert outcome.stderr.strip().splitlines()[-1] == "timed out after 1s and was killed"
 
 
 # ── _spawn_pipeline (tan-cli#401): the decompressor|dd pipeline verdict ─────
@@ -1397,7 +1316,7 @@ def test_spawn_pipeline_decompressor_failure_is_the_verdict_not_dds_stats():
         "import sys; data = sys.stdin.buffer.read(); "
         "sys.stderr.write(f'{len(data)} bytes transferred\\n'); sys.exit(0)"
     )
-    outcome = flash_cmd._spawn_pipeline(left, right, capture=True, timeout=10.0)
+    outcome = flash_cmd._spawn_pipeline(left, right, capture=True)
     assert outcome.success is False
     assert outcome.returncode == 1
     assert "gunzip: image.wic.gz: unexpected end of file" in outcome.stderr
@@ -1415,7 +1334,7 @@ def test_spawn_pipeline_dds_own_failure_is_still_reported():
         "import sys; sys.stdin.buffer.read(); "
         "sys.stderr.write('dd: write error\\n'); sys.exit(7)"
     )
-    outcome = flash_cmd._spawn_pipeline(left, right, capture=True, timeout=10.0)
+    outcome = flash_cmd._spawn_pipeline(left, right, capture=True)
     assert outcome.success is False
     assert outcome.returncode == 7
     assert "dd: write error" in outcome.stderr
@@ -1424,7 +1343,7 @@ def test_spawn_pipeline_dds_own_failure_is_still_reported():
 def test_spawn_pipeline_both_stages_succeeding_is_a_clean_outcome():
     left = _stub("import sys; sys.stdout.write('data'); sys.exit(0)")
     right = _stub("import sys; sys.stdin.buffer.read(); sys.exit(0)")
-    outcome = flash_cmd._spawn_pipeline(left, right, capture=True, timeout=10.0)
+    outcome = flash_cmd._spawn_pipeline(left, right, capture=True)
     assert outcome.success is True
     assert outcome.returncode == 0
 
@@ -1444,7 +1363,7 @@ def test_spawn_pipeline_text_mode_ordinary_failure_leaves_the_outcome_and_messag
     `'yocto_wic[a55]: <interpreter> exited rc=1:'`)."""
     left = _stub("import sys; sys.stdout.write('data'); sys.exit(0)")
     right = _stub("import sys; sys.stdin.buffer.read(); sys.exit(1)")
-    outcome = flash_cmd._spawn_pipeline(left, right, capture=False, timeout=10.0)
+    outcome = flash_cmd._spawn_pipeline(left, right, capture=False)
     assert outcome.success is False
     assert outcome.returncode == 1
     assert outcome.stderr == ""
@@ -1464,7 +1383,7 @@ def test_spawn_pipeline_drains_more_than_one_pipe_buffer_without_hanging():
         "sys.stdout.write('data'); sys.exit(0)"
     )
     right = _stub("import sys; sys.stdin.buffer.read(); sys.exit(0)")
-    outcome = flash_cmd._spawn_pipeline(left, right, capture=True, timeout=15.0)
+    outcome = flash_cmd._spawn_pipeline(left, right, capture=True)
     assert outcome.success is True
 
 
@@ -5479,9 +5398,8 @@ def test_flash_resolves_west_from_the_workspace_venv_and_runs_from_its_topdir(
     every `tan flash` on a host where `tan bootstrap` completed but the venv
     is not on PATH -- the extension's normal environment.
 
-    `subprocess.run` is stubbed (mirrors `test_west_forward_command.py`'s own
-    `west_forward_cmd.subprocess.run` stub) rather than spawning anything
-    real -- this command writes to hardware, and no board is reserved here.
+    `subprocess.Popen` is stubbed with a Python that does nothing -- this command
+    writes to hardware, and no board is reserved here.
     """
     work = tmp_path
     (work / "build").mkdir()
@@ -5512,11 +5430,13 @@ def test_flash_resolves_west_from_the_workspace_venv_and_runs_from_its_topdir(
 
     calls: list[tuple[list[str], str | None]] = []
 
-    def _fake_run(argv, **kwargs):
-        calls.append((list(argv), kwargs.get("cwd")))
-        return subprocess.CompletedProcess(list(argv), 0, stdout="", stderr="")
+    popen = subprocess.Popen
 
-    monkeypatch.setattr(flash_cmd.subprocess, "run", _fake_run)
+    def _fake_start(argv, **kwargs):
+        calls.append((list(argv), kwargs.get("cwd")))
+        return popen([sys.executable, "-c", ""], stdout=kwargs["stdout"], stderr=kwargs["stderr"])
+
+    monkeypatch.setattr(flash_cmd.subprocess, "Popen", _fake_start)
 
     exit_code, data, _issues, _lines, _sdk = flash_cmd._run(
         app_path=".", build_root_arg=None, sdk_root_arg=str(work / "sdk"), board_yaml=None,
@@ -5569,6 +5489,7 @@ def test_flash_tool_gate_still_fails_when_neither_path_nor_the_venv_has_west(
         raise AssertionError("the tool gate must refuse before any spawn is attempted")
 
     monkeypatch.setattr(flash_cmd.subprocess, "run", _must_not_spawn)
+    monkeypatch.setattr(flash_cmd.subprocess, "Popen", _must_not_spawn)
 
     (tmp_path / "build").mkdir()
     (tmp_path / "sdk" / "scripts").mkdir(parents=True)
@@ -6113,8 +6034,7 @@ def _spawn_under_a_pty(tmp_path, child_code: str, timeout: float = 30.0):
     driver.write_text(
         "import sys\n"
         "from tan.commands.flash_cmd import _spawn\n"
-        f"out = _spawn([sys.executable, '-c', {child_code!r}], capture=False,"
-        f" timeout={timeout})\n"
+        f"out = _spawn([sys.executable, '-c', {child_code!r}], capture=False)\n"
         "open(sys.argv[1], 'w', encoding='utf-8').write(out.stdout + out.stderr)\n",
         encoding="utf-8",
     )
@@ -6249,7 +6169,7 @@ def test_a_non_terminal_sink_keeps_the_pipe_behaviour_unchanged():
     unchanged, and nothing else here proves it stayed that way)."""
     from tan.commands.flash_cmd import _spawn
 
-    outcome = _spawn(_stub(_ISATTY_PROBE), capture=False, timeout=30.0)
+    outcome = _spawn(_stub(_ISATTY_PROBE), capture=False)
     assert outcome.success is True
     assert "stdout_isatty=False stderr_isatty=False" in outcome.stdout, outcome
     # Two tees, two fields -- the pipe path does NOT merge the streams.
@@ -6317,8 +6237,7 @@ def test_a_pty_run_still_returns_promptly_when_a_grandchild_holds_the_device(tmp
         "import sys, time\n"
         "from tan.commands.flash_cmd import _spawn\n"
         "start = time.monotonic()\n"
-        "out = _spawn(['sh', '-c', 'sleep 20 & echo done; exit 0'],"
-        " capture=False, timeout=3.0)\n"
+        "out = _spawn(['sh', '-c', 'sleep 20 & echo done; exit 0'], capture=False)\n"
         "open(sys.argv[1], 'w', encoding='utf-8').write("
         "'%.2f\\n%s' % (time.monotonic() - start, out.stdout))\n",
         encoding="utf-8",
@@ -6632,7 +6551,7 @@ def test_console_lines_keeps_a_row_whose_trailing_carriage_return_drew_nothing()
     column 0 and erases nothing by itself -- only what is drawn AFTER it
     overwrites anything -- so a transcript that stops there is still showing
     that row on the operator's terminal. This is not a hypothetical shape: it
-    is a tool killed on `_FLASH_TIMEOUT_S`, or one whose last bar update never
+    is a tool that was stopped, or one whose last bar update never
     got its newline out, and reading the trailing `\\r` as an erasure would
     throw away the diagnosis of the very run that failed."""
     from tan.commands.flash_cmd import _Outcome, _capture_tail, _console_lines

@@ -1,0 +1,432 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A write by a program that is not J-Link has no time limit, and a signal ends it with a clear text
+(tan-cli#1739). Every program here is a small Python script in the test's own folder, under the name of
+the real one. No test names a real device: `dd` here only writes a file."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tan.commands import flash_cmd, flash_long_write, flash_west
+from tan.core import interrupt_note
+from tan.core import long_write_messages as words
+from tan.core.flash_plan import FlashPlan
+
+PYTHON_ROOT = Path(__file__).resolve().parents[2]
+posix = pytest.mark.skipif(os.name == "nt", reason="needs POSIX signals and programs without .exe")
+
+#: Says something, then "writes" for a while.
+SLOW = ("import pathlib, sys, time; print('started', flush=True); time.sleep(1.5); "
+        "pathlib.Path(sys.argv[1]).write_text('done')")
+#: Like `dd status=progress`: a line without an end on stderr, and the number of its process in a file.
+WRITER = """
+import os, pathlib, signal, sys, time
+here = pathlib.Path(__file__).parent
+for number in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(number, signal.SIG_IGN if {stubborn} else signal.SIG_DFL)
+sys.stderr.write("\\r4096 bytes (4.1 kB) copied, 1 s, 4 kB/s")
+sys.stderr.flush()
+(here / "{name}.pid").write_text(str(os.getpid()))
+if {seconds}:
+    time.sleep({seconds})
+sys.exit({code})
+"""
+CARD = "/dev/tan-test-no-such-card"
+DISK_TEXT = (
+    f"`dd` was stopped before the write was complete, so {CARD} may hold an incomplete image. Do not "
+    "start a board from it: run the same command again and let it finish.")
+BOARD_TEXT = (
+    "`west flash` was stopped before its end, so the board may hold an incomplete program. Keep the board "
+    "switched on, run the same command again and let it finish.")
+
+
+@pytest.fixture(autouse=True)
+def as_in_a_terminal():
+    """A test run in the background can have SIGINT ignored."""
+    old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    interrupt_note.added_to("")
+    yield
+    interrupt_note.added_to("")
+    signal.signal(signal.SIGINT, old)
+
+
+def _program(folder, name, seconds=30, code=0, stubborn=False, body=None):
+    path = folder / name
+    path.write_text(f"#!{sys.executable}\n" + (body or WRITER.format(
+        name=name, seconds=seconds, code=code, stubborn=stubborn)), encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _wait_for(path, seconds=20.0, proc=None):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and (proc is None or proc.poll() is None):
+        if path.exists() and (text := path.read_text()):
+            return int(text)
+        time.sleep(0.02)
+    raise AssertionError(f"{path} did not come")
+
+
+def _runs(pid):
+    """An ended one that nobody has reaped does not count."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return bool(out.stdout.strip()) and not out.stdout.strip().startswith("Z")
+
+
+def _press(folder, *names, number=signal.SIGINT, times=1):
+    """Send the signal to tan alone when all programs run."""
+    def go():
+        for name in names:
+            _wait_for(folder / f"{name}.pid")
+        for _ in range(times):
+            os.kill(os.getpid(), number)
+            time.sleep(0.4)
+
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    return thread
+
+
+def _quick_notes(monkeypatch, first=0.3, every=0.4):
+    monkeypatch.setattr(flash_long_write, "FIRST_NOTE_S", first)
+    monkeypatch.setattr(flash_long_write, "NOTE_EVERY_S", every)
+
+
+# ── no time limit ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_a_slow_write_is_not_stopped(tmp_path, monkeypatch, capture):
+    """The old limit, made short, was over long before the end."""
+    monkeypatch.setattr(flash_cmd, "_FLASH_TIMEOUT_S", 0.3)
+    file = tmp_path / "f"
+    out = flash_cmd._execute(FlashPlan(argv=(sys.executable, "-c", SLOW, str(file)), ok_message=""), capture)
+    assert out.success and file.read_text() == "done" and "started" in out.stdout
+
+
+@pytest.mark.parametrize("capture", [True, False])
+def test_a_slow_pipeline_is_not_stopped(tmp_path, monkeypatch, capture):
+    monkeypatch.setattr(flash_cmd, "_FLASH_TIMEOUT_S", 0.3)
+    file = tmp_path / "f"
+    left = (sys.executable, "-c", "print('image')")
+    out = flash_cmd._execute(
+        FlashPlan(argv=(*left, "|", sys.executable, "-c", SLOW, str(file)), ok_message=""), capture)
+    assert out.success and file.read_text() == "done"
+
+
+def test_a_decompressor_that_hangs_after_the_write_has_a_limit(monkeypatch):
+    """It writes nothing any more."""
+    monkeypatch.setattr(flash_cmd, "_FLASH_TIMEOUT_S", 0.5)
+    left = [sys.executable, "-c", "import os, time; os.close(1); time.sleep(30)"]
+    began = time.monotonic()
+    out = flash_cmd._spawn_pipeline(left, [sys.executable, "-c", "input"], True)
+    assert not out.success and out.returncode == -1 and time.monotonic() - began < 15
+
+
+@posix
+def test_a_helper_that_holds_the_output_open_does_not_hold_tan(tmp_path):
+    """Without a time limit, a wait for the end of the output would never end."""
+    began = time.monotonic()
+    out = flash_cmd._spawn(["sh", "-c", "sleep 25 & echo said; exit 0"], True)
+    assert out.success and out.stdout == "said\n" and time.monotonic() - began < 15
+
+
+def test_the_output_is_that_of_subprocess_run():
+    code = ("import sys; print('a'); print('\\u00fc'); sys.stdout.flush(); "
+            "sys.stderr.write('1\\r2\\r\\n'); sys.exit(3)")
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    want = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", env=env)
+    old = os.environ.get("PYTHONIOENCODING")
+    os.environ["PYTHONIOENCODING"] = "utf-8"
+    try:
+        got = flash_cmd._spawn([sys.executable, "-c", code], True)
+    finally:
+        os.environ.pop("PYTHONIOENCODING")
+        if old is not None:
+            os.environ["PYTHONIOENCODING"] = old
+    assert (got.returncode, got.stdout, got.stderr) == (want.returncode, want.stdout, want.stderr)
+
+
+class _Seen(Exception):
+    pass
+
+
+@pytest.mark.parametrize("orig", [None, "", "/usr/lib/host"])
+@pytest.mark.parametrize("frozen", [True, False])
+def test_the_program_gets_the_environment_of_the_flash(tmp_path, monkeypatch, frozen, orig):
+    """And the marker. `frozen`: a packaged tan. `orig`: its `LD_LIBRARY_PATH_ORIG`, which can be missing."""
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", "/tan/_internal", raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tan/_internal")
+    if orig is None:
+        monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+    else:
+        monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", orig)
+    seen = []
+
+    def start(*_a, env, **_k):
+        seen.append(env)
+        raise _Seen
+
+    expected = flash_cmd._child_env(tmp_path)
+    monkeypatch.setattr(flash_cmd.subprocess, "Popen", start)
+    with pytest.raises(_Seen):
+        flash_cmd._spawn(["west"], True, venv_bin=tmp_path)
+    assert [{k: v for k, v in e.items() if k != flash_long_write.pt.MARKER} for e in seen] == [expected]
+    packaged_only = None if frozen else "/tan/_internal"
+    assert seen[0].get("LD_LIBRARY_PATH") == {None: packaged_only, "": None}.get(orig, orig)
+
+
+# ── "still running" ─────────────────────────────────────────────────────────
+
+
+@posix
+def test_the_notes_go_to_stderr_with_the_amount_of_dd(tmp_path, monkeypatch, capsys):
+    _quick_notes(monkeypatch)
+    dd = _program(tmp_path, "dd", seconds=1.6)
+    out = flash_cmd._spawn([dd, f"of={CARD}"], True)
+    said = capsys.readouterr()
+    assert out.success and said.out == ""
+    lines = said.err.splitlines()
+    assert 2 <= len(lines) <= 4 and set(lines) == {
+        f"tan: `dd` has been writing to {CARD} for more than 1 minute (4096 bytes so far). tan has no time "
+        f"limit for it. Ctrl-C stops it, and {CARD} may then be incomplete."}
+
+
+@posix
+def test_a_note_does_not_go_into_the_progress_line(tmp_path, monkeypatch, capfd):
+    """The terminal shows the progress of `dd`, and it does not end its line."""
+    _quick_notes(monkeypatch, every=60)
+    dd = _program(tmp_path, "dd", seconds=1.2)
+    assert flash_cmd._spawn_pipeline([sys.executable, "-c", ""], [dd, f"of={CARD}"], False).success
+    assert "4 kB/s\ntan: `dd` has been writing" in capfd.readouterr().err
+
+
+def test_a_quick_write_says_nothing(capsys):
+    assert flash_cmd._spawn([sys.executable, "-c", "print('x')"], True).success
+    assert capsys.readouterr() == ("", "")
+
+
+# ── Ctrl-C ──────────────────────────────────────────────────────────────────
+
+
+def _ctx(capture=True):
+    return SimpleNamespace(
+        capture=capture, venv_bin=None, workspace=None, stopped_by=[], ctrl_c_in=[])
+
+
+def _flash(argv, ctx):
+    return flash_west.run(FlashPlan(argv=tuple(argv), ok_message=""), ctx, "a55", {})
+
+
+@posix
+@pytest.mark.parametrize("stubborn", [False, True])
+@pytest.mark.parametrize("capture", [True, False])
+def test_ctrl_c_ends_a_write(tmp_path, monkeypatch, capsys, capture, stubborn):
+    monkeypatch.setattr(flash_long_write, "TERM_S", 0.5)
+    dd = _program(tmp_path, "dd", stubborn=stubborn)
+    _press(tmp_path, "dd")
+    with pytest.raises(KeyboardInterrupt):
+        _flash([dd, f"of={CARD}"], _ctx(capture))
+    assert not _runs(_wait_for(tmp_path / "dd.pid"))
+    assert capsys.readouterr().err.endswith(f"{DISK_TEXT}\n")
+    assert interrupt_note.added_to("interrupted") == f"interrupted: {DISK_TEXT}"
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+@posix
+@pytest.mark.parametrize("stubborn", ["neither", "gunzip", "dd"])
+def test_ctrl_c_leaves_neither_program_of_a_pipeline(tmp_path, monkeypatch, stubborn):
+    monkeypatch.setattr(flash_long_write, "TERM_S", 0.5)
+    left, dd = (_program(tmp_path, n, stubborn=n == stubborn) for n in ("gunzip", "dd"))
+    _press(tmp_path, "gunzip", "dd", times=2)  # the second one must not end the clean-up
+    with pytest.raises(KeyboardInterrupt):
+        _flash([left, "-c", "x.wic.gz", "|", dd, f"of={CARD}"], _ctx())
+    assert not any(_runs(_wait_for(tmp_path / f"{n}.pid")) for n in ("gunzip", "dd"))
+    assert interrupt_note.added_to("") == f": {DISK_TEXT}"
+
+
+@posix
+def test_a_west_that_ends_with_code_0_after_ctrl_c_was_interrupted_too(tmp_path):
+    west = _program(tmp_path, "west", body=(
+        "import os, pathlib, time\n"
+        "pid = pathlib.Path(__file__).parent / 'west.pid'\n"
+        "try:\n    pid.write_text(str(os.getpid()))\n    time.sleep(30)\n"
+        "except KeyboardInterrupt:\n    pass\n"))
+
+    def both():  # as in a terminal
+        pid = _wait_for(tmp_path / "west.pid")
+        os.kill(pid, signal.SIGINT)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=both, daemon=True).start()
+    with pytest.raises(KeyboardInterrupt):
+        _flash([west, "flash"], _ctx())
+    assert interrupt_note.added_to("") == f": {BOARD_TEXT}"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux shows them")
+def test_the_runner_of_west_is_stopped_but_not_a_helper_of_the_build(tmp_path):
+    for name in ("runner", "helper"):
+        _program(tmp_path, name)
+    west = _program(tmp_path, "west", body=(
+        "import os, pathlib, subprocess, time\n"
+        "here = pathlib.Path(__file__).parent\n"
+        "subprocess.Popen([here / 'helper'], start_new_session=True)\n"
+        "subprocess.Popen([here / 'runner'])\n"
+        "(here / 'west.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n"))
+    _press(tmp_path, "west", "runner", "helper")
+    with pytest.raises(KeyboardInterrupt):
+        _flash([west, "flash"], _ctx())
+    helper = _wait_for(tmp_path / "helper.pid")
+    try:
+        assert not _runs(_wait_for(tmp_path / "runner.pid")) and _runs(helper)
+    finally:
+        os.kill(helper, signal.SIGKILL)
+
+
+@posix
+def test_a_program_that_cannot_be_stopped_is_named(tmp_path, monkeypatch):
+    """Like a `dd` that waits for a slow card inside of the system."""
+    for limit in ("OWN_END_S", "TERM_S", "KILL_S"):
+        monkeypatch.setattr(flash_long_write, limit, 0.1)
+    monkeypatch.setattr(flash_long_write.Write, "_send", lambda _self, _kill: None)
+    dd = _program(tmp_path, "dd", stubborn=True)
+    _press(tmp_path, "dd")
+    try:
+        out = flash_cmd._spawn([dd, f"of={CARD}"], True)
+    finally:
+        pid = _wait_for(tmp_path / "dd.pid")
+        os.kill(pid, signal.SIGKILL)
+    assert not out.success and out.stderr == (
+        f"The write was interrupted, but dd (PID {pid}) did not end and may still be writing, so {CARD} may "
+        "hold an incomplete image. Wait until it has ended, then run the same command again.")
+
+
+def test_a_signal_after_the_end_of_the_program_keeps_the_good_write(monkeypatch):
+    """But no other entry starts."""
+    outcome = flash_long_write.Write.outcome
+
+    def late(write, made):
+        signal.raise_signal(signal.SIGINT)
+        return outcome(write, made)
+
+    monkeypatch.setattr(flash_long_write.Write, "outcome", late)
+    ctx = _ctx()
+    assert _flash([sys.executable, "-c", ""], ctx).success
+    assert ctx.ctrl_c_in == ["a55"] and not ctx.stopped_by
+
+
+# ── the whole command ───────────────────────────────────────────────────────
+
+
+def _start(tmp_path, *options):
+    """`tan flash` of a card with a `dd` that is only a script."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    _program(tools, "dd")
+    _program(tools, "gunzip")
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "a.wic.gz").write_bytes(b"x")
+    (build / "system-manifest.yaml").write_text(
+        "schema_version: 1\nslices:\n"
+        "  - core_id: a55\n    os: yocto\n    status: ok\n    flash_method: yocto_wic\n"
+        f"    output_artefact: a.wic.gz\n    flash_args: {{target: {CARD}, confirm: true}}\n",
+        encoding="utf-8")
+    code = ("import signal, sys\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
+            "from tan.commands import flash_cmd, flash_long_write\n"
+            "flash_long_write.FIRST_NOTE_S = 0.2\n"
+            "flash_cmd._yocto_wic_block_device_refusal = lambda *a, **k: None\n"
+            "from tan.cli import main\nsys.argv = ['tan', *sys.argv[1:]]\nmain()\n")
+    (tmp_path / "sdk" / "scripts").mkdir(parents=True)
+    (tmp_path / "sdk" / "scripts" / "alp_project.py").write_text("")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code, "flash", "--build-root", str(build),
+         "--sdk-root", str(tmp_path / "sdk"), *options],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tmp_path,
+        env={**os.environ, "PATH": str(tools), "PYTHONPATH": str(PYTHON_ROOT)}, start_new_session=True)
+    try:
+        pids = [_wait_for(tools / f"{n}.pid", 60, proc) for n in ("gunzip", "dd")]
+    except AssertionError:
+        proc.kill()
+        raise AssertionError(proc.communicate()) from None
+    time.sleep(0.8)
+    return proc, pids
+
+
+@posix
+@pytest.mark.parametrize("as_json", [True, False])
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_the_whole_command(tmp_path, number, as_json):
+    proc, pids = _start(tmp_path, *(("--format", "json") if as_json else ()))
+    # Ctrl-C in a terminal reaches all of them.
+    (os.killpg if number == signal.SIGINT else os.kill)(proc.pid, number)
+    out, err = proc.communicate(timeout=60)
+    assert not any(map(_runs, pids)) and "Traceback" not in err
+    assert f"tan: `dd` has been writing to {CARD}" in err
+    if not as_json:
+        assert proc.returncode == 128 + number and out == "" and DISK_TEXT in err
+        return
+    envelope = json.loads(out)
+    assert proc.returncode == envelope["exitCode"] == 1 and not envelope["ok"], out
+    issue = next(i for i in envelope["issues"] if i["code"] == "cli.interrupted")
+    assert issue["message"] == {
+        signal.SIGINT: f"interrupted (Ctrl-C): {DISK_TEXT}",
+        signal.SIGTERM: f"tan was told to end (SIGTERM) and started no other entry. {DISK_TEXT}"}[number]
+    if number == signal.SIGTERM:
+        (entry,) = envelope["data"]["entries"]
+        assert envelope["data"]["interrupted"] == "SIGTERM"
+        assert entry["status"] == "failed" and entry["message"] == f"yocto_wic[a55]: {DISK_TEXT}"
+
+
+# ── the texts ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("argv, job", [
+    (["/usr/bin/dd", "if=a", "of=/dev/x"], words.Job("dd", "/dev/x")),
+    (["bmaptool", "copy", "a.wic", "/dev/x"], words.Job("bmaptool", "/dev/x")),
+    (["/v/bin/west", "flash", "--build-dir", "b"], words.Job("west flash")),
+    (["west.exe", "flash"], words.Job("west flash")),
+    (["cmake", "--build", "b"], words.Job("cmake")),
+    (["ssh", "h", "x"], words.Job("ssh", remote=True)),
+])
+def test_what_is_written(argv, job):
+    assert words.job(argv) == job
+
+
+@pytest.mark.parametrize("program, said, amount", [
+    ("dd", "\r10 bytes copied\r5000 bytes (5.0 kB) copied, 2 s", 5000),
+    ("dd", "\r4 bytes (4 B, 4 B) copied\n1+0 records in\n", 4),
+    ("dd", "0 bytes", None),  # it can be the rest of a longer number
+    ("dd", "", None),
+    ("west flash", "\r5000 bytes", None),
+])
+def test_the_amount(program, said, amount):
+    assert words.written(words.Job(program), said) == amount
+
+
+def test_the_note_for_a_board():
+    assert words.still_running(words.Job("west flash"), 380, None) == (
+        "tan: `west flash` has been running for more than 6 minutes and may be writing to the board. tan has "
+        "no time limit for it. Ctrl-C stops it, and the board may then be incomplete.")
+
+
+def test_the_first_text_comes_when_that_of_jlink_comes():
+    from tan.core.jlink_session import HANG_LIMIT_S
+
+    assert flash_long_write.FIRST_NOTE_S == HANG_LIMIT_S

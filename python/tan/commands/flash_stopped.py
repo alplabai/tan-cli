@@ -5,7 +5,7 @@ During the write session, `flash_detached` handles the signals, and `flash_jlink
 after a write that is not proven good: tan waits for the end of J-Link (`heard`). This is for the rest of
 the time: tan ends at once, as without this module, and says in a few words what happened to the flash.
 It says so only for the ways to flash that tell it about their write: Flow D and `--raw`. An entry of any
-other kind calls `cannot_tell`."""
+other kind calls `cannot_tell`, and `flash_long_write` has the signals while it writes."""
 from __future__ import annotations
 
 import contextlib
@@ -19,7 +19,7 @@ from typing import Any
 
 from tan.commands.jlink_detached import End
 from tan.core import flow_d_messages as messages
-from tan.core import interrupt_note
+from tan.core import interrupt_note, long_write_messages
 from tan.core.flow_d_messages import State, Write
 from tan.core.watchdog import LEFT_OFF, MAY_BE_OFF, STAYS_OFF
 from tan.envelope import Issue
@@ -31,6 +31,8 @@ _write: Write | None = None
 _before: Write | None = None
 #: The signals of this run that did not end tan at once.
 _heard: list[int] = []
+#: What to say about them when they came during a write without J-Link (`flash_long_write`).
+_without_jlink: str | None = None
 #: This run switched the watchdog of the old program off, and the core has not restarted since.
 _watchdog_off = False
 #: A gate has proven that (`tan.core.watchdog`).
@@ -139,12 +141,19 @@ def cannot_tell() -> None:
     _write = None
 
 
+def told_during(signals: Iterable[int], text: str) -> None:
+    """A signal other than Ctrl-C ended a write without J-Link. `text`: what the user must know."""
+    global _without_jlink
+    heard(signals)
+    _without_jlink = text
+
+
 def run(what: Callable[..., Any], **options: Any) -> Any:
     """`what(**options)`, the whole run. A signal that ends it leaves its text on stderr, and
     Ctrl-C also in the JSON output."""
-    global _write, _watchdog_off
+    global _write, _watchdog_off, _without_jlink
     _write = None if options.get("ram") or options.get("dry_run") else Write(State.NOTHING)
-    _watchdog_off = False
+    _watchdog_off, _without_jlink = False, None
     _heard.clear()
     try:
         with _told():
@@ -225,7 +234,8 @@ def end_of_run(
     if name is None:
         return False
     data["interrupted"] = name
-    message = messages.told_to_end(name, _write or Write(State.NOT_GOOD))
+    message = messages.told_to_end(name, _write or Write(State.NOT_GOOD)) if (
+        _without_jlink is None) else long_write_messages.told_to_end(name, _without_jlink)
     issues.append(Issue("cli.interrupted", "error", message))
     lines.append(f"flash: {message}")
     return True
