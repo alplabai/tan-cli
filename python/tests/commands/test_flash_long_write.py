@@ -52,12 +52,15 @@ BOARD_TEXT = (
 
 @pytest.fixture(autouse=True)
 def as_in_a_terminal():
-    """A test run in the background can have SIGINT ignored."""
-    old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    """A test run in the background can have some of the signals ignored."""
+    old = {n: signal.signal(n, signal.SIG_DFL) for n in (
+        getattr(signal, name, None) for name in ("SIGHUP", "SIGQUIT")) if n is not None}
+    old[signal.SIGINT] = signal.signal(signal.SIGINT, signal.default_int_handler)
     interrupt_note.added_to("")
     yield
     interrupt_note.added_to("")
-    signal.signal(signal.SIGINT, old)
+    for number, handler in old.items():
+        signal.signal(number, handler)
 
 
 def _program(folder, name, seconds=30, code=0, stubborn=False, body=None):
@@ -366,7 +369,9 @@ def _start(tmp_path, *options, ignored=None, seconds=30, note_s=0.2, stderr=subp
          "--sdk-root", str(tmp_path / "sdk"), *options],
         stdout=subprocess.PIPE, stderr=stderr, text=True, cwd=tmp_path,
         env={**os.environ, "PATH": str(tools), "PYTHONPATH": str(PYTHON_ROOT)}, start_new_session=True,
-        preexec_fn=None if ignored is None else lambda: signal.signal(ignored, signal.SIG_IGN))
+        # The test run itself can have it ignored (`nohup`).
+        preexec_fn=lambda: signal.signal(
+            signal.SIGHUP, signal.SIG_IGN if ignored == signal.SIGHUP else signal.SIG_DFL))
     try:
         pids = [_wait_for(tools / f"{n}.pid", 60, proc) for n in ("gunzip", "dd")]
     except AssertionError:
