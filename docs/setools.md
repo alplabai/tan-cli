@@ -900,7 +900,8 @@ does **not** see these, and they do not see the write:
 - an older tan on the same PC: v0.9.0-rc4 has no lock for the probe;
 - a CMake `flash` target that `tan flash` starts (`baremetal_cmake_flash`), and a `west flash` that it starts
   with a runner other than `jlink`. tan cannot see inside a CMake target, so when that one uses J-Link, do not
-  run another tan command with the same probe. The target still ends at the first Ctrl-C and after 900 s;
+  run another tan command with the same probe. The target ends at the first Ctrl-C, but has no time limit
+  ([Other writes](commands.md#other-writes-no-time-limit-and-ctrl-c-ends-them));
 - every program that is not tan, such as SEGGER's own tools, a `west flash` of your own, a debugger or
   OpenOCD.
 
@@ -918,7 +919,7 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
 | `jlink` | the SDK names a `jlink_flash_device` for its chip | Refuses before anything starts, also with `--dry-run`: this runner skips the signing and all checks of tan's own way. Remove `runner: jlink` if you set it in `flash_args`, build again with `tan build` and a current alp-sdk, then run `tan flash` again. That needs Alif's SETOOLS. |
 | `jlink` | any other, also an Alif Ensemble chip without that device (E4 today, or your own SoM data) | Runs `west flash`, with the info `flash.west-jlink-unchecked`: tan's checks of the probe, the board and the written data do not apply. It is a warning when tan cannot read the SDK's data of an Ensemble chip. |
 | tan cannot read it | any | Runs `west flash`, with the same code as a warning that has the reason. tan does not keep the probe for it, so start no other tan command with this probe until `west` has ended. |
-| `alif_flash`, `rzv2n_mtd_flash`, any other | any | No change. |
+| `alif_flash`, `rzv2n_mtd_flash`, any other | any | Runs `west flash` [without a time limit](commands.md#other-writes-no-time-limit-and-ctrl-c-ends-them). |
 
 - **One command at a time:** with the `jlink` runner tan holds the probe until `west` has ended, and does not
   start `west` while another tan command or its J-Link uses the probe (`flash.probe-busy`,

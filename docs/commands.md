@@ -375,6 +375,27 @@ The write goes on when tan is stopped, for example with Ctrl-C or a closed termi
 container or a service is stopped or the power goes away:
 [When tan is stopped during a write](setools.md#when-tan-is-stopped-during-a-write).
 
+### Other writes: no time limit, and Ctrl-C ends them
+
+This is for each write that is not J-Link's: an SD card or eMMC (`bmaptool`, `dd`), `west flash` with a runner
+other than `jlink`, a CMake `flash` target, and the erase and write of `linux_mtd`.
+
+- **tan does not end a write because of the time.** It cannot tell a slow write from a stuck one. After a bit more
+  than a minute, and then every 5 minutes, it says on stderr that the write still runs, and for how long. With `dd`
+  it also names the bytes written, when tan can see them.
+- **A CI job needs its own time limit.** On a stuck device `tan flash` can wait for ever.
+- **Ctrl-C, SIGTERM and SIGHUP end the write.** tan ends the tool that writes, says which device may be incomplete
+  and what to do, and starts no other entry. It never repeats the write by itself. If the tool does not end, tan
+  gives its process number: wait until it has ended before you run the command again.
+- **A program that `west` or CMake started can go on writing.** On Linux tan ends it too, or names it with its process
+  number when it runs in a session of its own. On macOS and Windows tan cannot see all of them, and says so. Make sure
+  that none of them writes to the board before you run the command again.
+- **With `--format json` the tool gets no input**, because nobody would see its question. Give the answer in
+  `flash_args`, or run without `--format json`.
+- **Exit codes:** after Ctrl-C 130, after SIGTERM 143, after SIGHUP 129. With `--format json` the exit code is 1 and
+  the output has the issue `cli.interrupted`. After SIGTERM and SIGHUP it is the complete output, with
+  `data.interrupted`.
+
 ## Which J-Link tan uses
 
 `tan flash`, `tan probe`, `tan reset` and `tan doctor` find SEGGER's J-Link Commander

@@ -63,7 +63,6 @@ from __future__ import annotations
 
 import codecs
 import contextlib
-import errno
 import functools
 import os
 import posixpath
@@ -267,19 +266,10 @@ YOCTO_WIC_HOST_FS = HostFs()
 #: as `&'static str` and the extension compares it as one.
 _DATA_SCHEMA_VERSION = "1"
 
-#: Seconds any single spawned flash tool may run before it is killed. A flash
-#: tool that hangs (a probe mid-handshake, `dd` on a device that stopped
-#: answering, `west flash` waiting on a serial prompt that will never come) must
-#: not hang `tan` forever: I-23's scar is a CI job that runs to the runner's own
-#: timeout with no output at all. Generous -- a real MRAM/eMMC write is seconds
-#: to minutes, and a wrongly-short timeout would abort a write MID-FLIGHT, which
-#: on a bootloader partition is worse than waiting.
-#:
-#: tan-cli#519/#522 review, MINOR 1: NOT the whole wall-clock bound on a
-#: live-console `_spawn` call. After the kill (or the child's own exit),
-#: `_spawn` still joins its two `_Tee` drain threads -- see `_DRAIN_JOIN_S`'s
-#: own comment -- so the real ceiling on a single flash entry is this value
-#: PLUS up to `2 * _DRAIN_JOIN_S`, not this value alone.
+#: Seconds for a J-Link session that only reads, and for a decompressor to end after
+#: its `dd`. A program that writes a device has no limit (tan-cli#1739): a write that
+#: is cut off can leave a device that does not start. `flash_long_write` says now and
+#: then that it still runs, so a CI job that waits is not silent (I-23).
 _FLASH_TIMEOUT_S = 900.0
 
 #: First line of every J-Link Commander script tan writes (tan-cli#1312).
@@ -294,15 +284,10 @@ _DISABLE_FW_UPDATE = "exec DisableAutoUpdateFW\n"
 #:
 #: `_Tee` (tan-cli#519/#522) reuses this SAME constant for the identical
 #: reason, but `_spawn` joins TWO of them -- `out_tee.text()` and
-#: `err_tee.text()`, one per stream -- so the real overrun past a `_spawn`
-#: caller's own `timeout` is bounded by UP TO `2 * _DRAIN_JOIN_S`, not one
-#: `_DRAIN_JOIN_S`: worst case both tees straggle behind a lingering
-#: grandchild in sequence. Measured: `timeout=3` -> 4.00s; `timeout=2` ->
-#: 6.01s. Still bounded and still the better trade than an unbounded join,
-#: but a reader of `_FLASH_TIMEOUT_S` alone would not learn a `tan flash`
-#: timeout is really `timeout + up to 2 * _DRAIN_JOIN_S` from this constant
-#: on its own -- see `_Tee.join`'s own docstring for where that bound is
-#: actually spent.
+#: `err_tee.text()`, one per stream -- so `_spawn` can return UP TO
+#: `2 * _DRAIN_JOIN_S` after the program has ended: worst case both tees
+#: straggle behind a lingering grandchild in sequence. Still bounded and still
+#: the better trade than an unbounded join.
 _DRAIN_JOIN_S = 2.0
 
 #: tan-cli#732: the ONE `flash_method` spelling this module still recognises
@@ -774,12 +759,12 @@ def _tee_text(tee) -> str:
 def _spawn(
     argv,
     capture: bool,
-    timeout: float,
     venv_bin: Path | None = None,
     workspace: str | None = None,
     executable: str | None = None,
 ) -> _Outcome:
-    """One process. Captured in JSON
+    """One process that writes a device, so without a time limit; a signal stops it, and
+    the outcome is a `flash_long_write.WriteOutcome` then (tan-cli#1739). Captured in JSON
     mode (its output is never re-spawned), TEED to stderr in text mode -- streamed live
     to the console AND collected, so a transcript-dependent qualification
     (`_flow_d_reset_qualified_message`, tan-cli#522) has the same evidence to
@@ -793,7 +778,7 @@ def _spawn(
 
     tan-cli#522 review, MAJOR 1: `outcome.stdout`/`.stderr` used to be empty
     in EVERY text-mode branch of this function -- the wrapped-console branch
-    (`sink is None`) captured the full transcript via `capture_output=True`
+    (`sink is None`) captured the full transcript
     and then only ever `print()`-replayed it, throwing the strings away
     before they reached the `_Outcome`; the live-console branch (`sink` real)
     handed the child's stdout fd straight to `subprocess.run(stdout=sink)`,
@@ -838,44 +823,23 @@ def _spawn(
     `workspace` (tan-cli#289/#61), when given, becomes the child's cwd, so
     `west flash` can see alp-sdk's out-of-tree runners.
     """
-    from tan.commands import flash_captured_spawn
+    from tan.commands import flash_long_write
 
     env = _child_env(venv_bin)
-    common: dict[str, Any] = {"executable": executable, "env": env, "cwd": workspace}
-    try:
-        if capture:
-            proc = flash_captured_spawn.run(list(argv), timeout, **common)
-            return _Outcome(
-                success=proc.returncode == 0,
-                stdout=proc.stdout or "",
-                stderr=proc.stderr or "",
-                returncode=proc.returncode,
-                captured=True,
-            )
-        sink = _stderr_sink()
-        if sink is None:
-            # stderr has no OS-level handle to hand a child (a pytest/embedded
-            # capture object). Capture and REPLAY instead of failing the spawn:
-            # a flash must still run when the console is wrapped, it just cannot
-            # stream live.
-            proc = flash_captured_spawn.run(list(argv), timeout, **common)
-            if proc.stdout:
-                print(proc.stdout, end="", file=sys.stderr)
-            if proc.stderr:
-                print(proc.stderr, end="", file=sys.stderr)
-            return _Outcome(
-                success=proc.returncode == 0,
-                stdout=proc.stdout or "",
-                stderr=proc.stderr or "",
-                returncode=proc.returncode,
-            )
+    # `None` when the output is captured, and when stderr has no OS-level handle to
+    # hand a child (a pytest/embedded capture object). The second case REPLAYS it at
+    # the end: a flash must still run when the console is wrapped, it just cannot
+    # stream live.
+    sink = None if capture else _stderr_sink()
+    with flash_long_write.Write(argv, shown=not capture) as write:
+        env.update(write.marker)
         # tan-cli#541: a PTY when `sink` is a real terminal, so the child
         # keeps its own `isatty()` (and therefore its progress bar and its
         # colour) while this process still reads the transcript tan-cli#522
         # needs. `None` -- Windows, a non-terminal `sink` (piped/CI), or a
         # host that could not allocate one -- keeps the pipes below exactly
         # as they are today. See `_open_console_pty` for each case.
-        console_pty = _open_console_pty(sink)
+        console_pty = _open_console_pty(sink) if sink is not None else None
         reader, slave_fd = console_pty if console_pty is not None else (None, None)
         try:
             # BINARY, not `text=True` (tan-cli#519/#522 review round 3,
@@ -885,23 +849,25 @@ def _spawn(
             # "live" point of this branch. Unchanged by the pty: `slave_fd`
             # is a raw fd, which is binary by construction.
             #
-            # stdin is NOT redirected either way. The child inherits tan's
-            # own, exactly as before this branch existed -- a pty for stdin
-            # would be a second behaviour change (a tool prompting on it
-            # would read EOF from a pty nobody writes to) and tan-cli#541
-            # asks only about the OUTPUT streams.
-            proc = subprocess.Popen(  # noqa: S603 -- argv comes from the pure planner
+            # In text mode the child inherits tan's own stdin, not a pty
+            # (tan-cli#541). Nobody sees a question in a captured output, and
+            # there is no time limit: it reads the end of the input (#1739).
+            proc = write.started(subprocess.Popen(  # noqa: S603 -- argv comes from the pure planner
                 list(argv),
                 executable=executable,
+                stdin=subprocess.DEVNULL if capture else None,
                 stdout=slave_fd if slave_fd is not None else subprocess.PIPE,
                 stderr=slave_fd if slave_fd is not None else subprocess.PIPE,
                 env=env,
                 cwd=workspace,
-            )
+            ))
         except OSError as err:
+            # The tool vanished between the gate and the spawn, is a DIRECTORY, or
+            # is not executable. All three are ordinary host states, not tan bugs,
+            # so they become a failed entry rather than reaching the outer guard.
             _close_console_pty(reader, slave_fd)
-            return _Outcome(
-                success=False, stderr=f"could not spawn: {err}", captured=capture, started=False)
+            return write.outcome(_Outcome(
+                success=False, stderr=f"could not spawn: {err}", captured=capture, started=False))
         if slave_fd is not None:
             # The child has its own dup now. This copy MUST go, or the pty's
             # write end never closes, the reader never sees EOF, and the tee
@@ -911,77 +877,22 @@ def _spawn(
         # One device, one tee (see `_tee_text`): a pty conflates the child's
         # two streams, so there is no second stream to read here.
         err_tee = None if reader is not None else _Tee(proc.stderr, sink)
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            # `Popen.wait`'s own `TimeoutExpired` carries no output (unlike
-            # `subprocess.run(capture_output=True)`'s) -- built by hand here so
-            # the shared handler below sees the same shape either way.
-            raise subprocess.TimeoutExpired(
-                list(argv), timeout, output=_tee_text(out_tee), stderr=_tee_text(err_tee)
-            ) from None
-        return _Outcome(
+        # The end of the PROGRAM, not of its output: a helper that it left behind can
+        # hold the pipes open for ever, and there is no time limit.
+        write.wait(proc, (err_tee or out_tee).tail)
+        out, err_text = _tee_text(out_tee), _tee_text(err_tee)
+        if sink is None:  # as `subprocess.run(text=True)` gives it
+            out, err_text = (
+                t.replace("\r\n", "\n").replace("\r", "\n") for t in (out, err_text))
+            if not capture:
+                print(out + err_text, end="", file=sys.stderr)
+        return write.outcome(_Outcome(
             success=proc.returncode == 0,
-            stdout=_tee_text(out_tee),
-            stderr=_tee_text(err_tee),
-            returncode=proc.returncode,
-        )
-    except subprocess.TimeoutExpired as exc:
-        return _Outcome(
-            success=False,
-            stderr=_timeout_stderr(exc, timeout),
+            stdout=out,
+            stderr=err_text,
+            returncode=-1 if proc.returncode is None else proc.returncode,
             captured=capture,
-            timed_out=True,
-        )
-    except OSError as err:
-        # The tool vanished between the gate and the spawn, is a DIRECTORY, or
-        # is not executable. All three are ordinary host states, not tan bugs,
-        # so they become a failed entry rather than reaching the outer guard.
-        # Any other error may also come from a program that already runs.
-        return _Outcome(
-            success=False, stderr=f"could not spawn: {err}", captured=capture,
-            started=err.errno not in (errno.ENOENT, errno.EACCES, errno.ENOTDIR, errno.ENOEXEC))
-
-
-def _timeout_stderr(exc: subprocess.TimeoutExpired, timeout: float) -> str:
-    """The timeout report, with whatever the child managed to print BEFORE the
-    kill folded in ahead of the sentence that names the failure.
-
-    `subprocess.TimeoutExpired` carries `.stdout`/`.stderr` from a
-    `capture_output=True` spawn -- both the JSON-mode branch and the
-    wrapped-console text-mode branch of `_spawn` use one -- and this used to
-    be discarded outright, keeping only the generic sentence (tan-cli#487,
-    defect 4's wrapped-console half): the two `print()` replay lines in that
-    branch exist to show the operator what the tool said before a kill, and a
-    `TimeoutExpired` raises PAST them, straight to this handler, so on a
-    wrapped console (a pytest/embedded capture object with no OS-level
-    stderr handle) a multi-GB `.wic` write killed mid-transfer used to report
-    only `flash command failed` with no hint a truncated image is now on the
-    card. The third spawn variant (live console, [`_Tee`]-backed) used to have
-    no output here either -- `Popen.wait`'s own `TimeoutExpired` carries none
-    -- but `_spawn` now builds one BY HAND from what the tees had already
-    collected before the kill (tan-cli#522 review, MAJOR 1), so this handler
-    sees the same shape on all three spawn variants and needs no branch of
-    its own to tell them apart.
-
-    `_text`, not a bare `isinstance(chunk, str)` check: measured,
-    `subprocess.TimeoutExpired.stdout`/`.stderr` are `bytes` even when the
-    spawn itself passed `text=True` -- the decode `subprocess.run` normally
-    applies never runs on the exception's own partial-output attributes
-    (a `Popen.communicate()`-timeout quirk, not a tan bug), so a naive `str`
-    check silently dropped every real capture here.
-
-    The sentence goes LAST, same reasoning as `_spawn_pipeline`'s sibling
-    `_timed_out_stderr`: `_capture_tail` keeps the final four non-empty
-    lines, and the sentence is the one that names this failure mode.
-    """
-    lines: list[str] = []
-    for chunk in (exc.stdout, exc.stderr):
-        lines.extend(line for line in _text(chunk).splitlines() if line.strip())
-    lines.append(f"timed out after {timeout:.0f}s and was killed")
-    return "\n".join(lines)
+        ))
 
 
 def _stderr_sink():
@@ -1166,22 +1077,12 @@ class _Tee:
     `sleep 20 &` inside a shell script `_spawn` ran) still holds this pipe's
     write end open after `proc.kill()`/`proc.wait()` return -- `kill()` reaps
     only the direct child -- so the read loop below never sees EOF until that
-    OTHER process exits too. An unbounded `join()` here is what made
-    `_FLASH_TIMEOUT_S` toothless: `proc.wait(timeout=...)` returned on
-    schedule but the subsequent `.text()` call blocked past it, measured
-    hanging past an outer kill entirely on the TimeoutExpired path. A `tan`
-    that hangs on a thread rather than reporting a flash result would be the
-    worse trade -- the exact sentence `_Drain.join`'s own docstring already
-    uses for this same class of problem.
+    OTHER process exits too. With an unbounded `join()` here `tan` would hang
+    on a thread rather than report a flash result, which is the worse trade --
+    the exact sentence `_Drain.join`'s own docstring already uses for this same
+    class of problem. `_spawn` joins TWO of them: see `_DRAIN_JOIN_S`.
 
-    tan-cli#519/#522 review, MINOR 1: `_DRAIN_JOIN_S` alone documents ONE
-    stream's bound. `_spawn` calls [`text`] on TWO `_Tee`s (stdout's and
-    stderr's), one after the other, so the real overrun past `_spawn`'s own
-    `timeout` is up to `2 * _DRAIN_JOIN_S`, not one -- a straggling
-    grandchild can make BOTH joins spend their full bound in sequence.
-    Measured: `_spawn(..., timeout=3)` -> 4.00s; `timeout=2` -> 6.01s.
-    Bounded and still the right trade, but see `_DRAIN_JOIN_S`'s own comment
-    for why that bound alone understates it by 2x."""
+    `sink` is `None` when the output is only collected (`--format json`)."""
 
     def __init__(self, stream, sink) -> None:
         self._chunks: list[str] = []
@@ -1213,7 +1114,13 @@ class _Tee:
                 self._chunks.append(tail)
                 self._write(tail)
 
+    def tail(self) -> str:
+        """The end of what the stream has said so far, without waiting."""
+        return "".join(self._chunks[-4:])
+
     def _write(self, chunk: str) -> None:
+        if self._sink is None:
+            return
         try:
             self._sink.write(chunk)
             self._sink.flush()
@@ -1305,7 +1212,6 @@ def _spawn_pipeline(
     left,
     right,
     capture: bool,
-    timeout: float,
     venv_bin: Path | None = None,
     workspace: str | None = None,
     left_executable: str | None = None,
@@ -1328,92 +1234,72 @@ def _spawn_pipeline(
     onto a real block device a second time.
 
     `venv_bin`/`workspace`: see [`_spawn`] -- the same PATH-prepend/cwd
-    threading, applied to BOTH halves of the pipeline (tan-cli#289/#59/#61).
+    threading, and the same end by a signal, for BOTH halves of the pipeline.
     """
-    env = _child_env(venv_bin)
-    deadline = time.monotonic() + timeout
-    try:
-        first = subprocess.Popen(  # noqa: S603 -- argv comes from the pure planner
-            list(left),
-            executable=left_executable,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE if capture else None,
-            env=env,
-            cwd=workspace,
-        )
-    except OSError as err:
-        return _Outcome(success=False, stderr=f"could not spawn: {err}", captured=capture)
+    from tan.commands import flash_long_write
 
-    drain = _Drain(first.stderr)
-    left_label, right_label = _program_label(left), _program_label(right)
-    try:
+    env = _child_env(venv_bin)
+    with flash_long_write.Write(right, shown=not capture) as write:
+        env.update(write.marker)
         try:
-            second = subprocess.Popen(  # noqa: S603 -- as above
-                list(right),
-                executable=right_executable,
-                stdin=first.stdout,
-                stdout=subprocess.PIPE if capture else _stderr_sink(),
+            first = write.started(subprocess.Popen(  # noqa: S603 -- argv comes from the pure planner
+                list(left),
+                executable=left_executable,
+                stdin=subprocess.DEVNULL if capture else None,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE if capture else None,
                 env=env,
                 cwd=workspace,
-            )
+            ))
         except OSError as err:
-            return _Outcome(success=False, stderr=f"could not spawn: {err}", captured=capture)
-        # Close OUR handle on the pipe so the decompressor sees a real EOF when
-        # dd exits; otherwise this process keeps the read end open and `first`
-        # can block forever on a full buffer.
-        if first.stdout is not None:
-            first.stdout.close()
+            return write.outcome(
+                _Outcome(success=False, stderr=f"could not spawn: {err}", captured=capture))
+
+        drain = _Drain(first.stderr)
         try:
-            out, err_text = second.communicate(timeout=max(1.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            _terminate(second)
-            _terminate(first)
-            killed = _Half(left_label, first.returncode, drain.text())
-            return _Outcome(
-                success=False,
-                stderr=_timed_out_stderr(killed, timeout, captured=capture),
+            try:
+                second = write.started(subprocess.Popen(  # noqa: S603 -- as above
+                    list(right),
+                    executable=right_executable,
+                    stdin=first.stdout,
+                    stdout=subprocess.PIPE if capture else _stderr_sink(),
+                    stderr=subprocess.PIPE if capture else None,
+                    env=env,
+                    cwd=workspace,
+                ))
+            except OSError as err:
+                return write.outcome(
+                    _Outcome(success=False, stderr=f"could not spawn: {err}", captured=capture))
+            # Close OUR handle on the pipe so the decompressor sees a real EOF when
+            # dd exits; otherwise this process keeps the read end open and `first`
+            # can block forever on a full buffer.
+            if first.stdout is not None:
+                first.stdout.close()
+            out_tee, err_tee = (
+                (_Tee(second.stdout, None), _Tee(second.stderr, None)) if capture else (None, None))
+            write.wait(second, err_tee.tail if err_tee is not None else None)
+            write.only_waits_for(_program_label(left), second.returncode == 0)
+            left_rc, hung = None, ""
+            if write.wait(first, limit_s=_FLASH_TIMEOUT_S):
+                left_rc = first.returncode
+            else:
+                _terminate(first)
+                hung = f"\ndid not end within {_FLASH_TIMEOUT_S:.0f}s after the write and was killed\n"
+            # The drain is joined HERE, before the outcome is built -- not only in
+            # the `finally` below, which runs too late to contribute anything to it.
+            left_half = _Half(_program_label(left), left_rc, drain.text() + hung)
+            right_half = _Half(_program_label(right), second.returncode, _tee_text(err_tee))
+            rc = _pipeline_returncode(left_rc, second.returncode)
+            return write.outcome(_Outcome(
+                success=rc == 0,
+                stdout=_tee_text(out_tee),
+                stderr=_pipeline_stderr(left_half, right_half, captured=capture),
+                returncode=rc,
                 captured=capture,
-            )
-        try:
-            left_rc: int | None = first.wait(timeout=max(1.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
+            ))
+        finally:
             _terminate(first)
-            left_rc = None
-        # The drain is joined HERE, before the outcome is built -- not only in
-        # the `finally` below, which runs too late to contribute anything to it.
-        left_half = _Half(left_label, left_rc, drain.text())
-        right_half = _Half(right_label, second.returncode, _text(err_text))
-        rc = _pipeline_returncode(left_rc, second.returncode)
-        return _Outcome(
-            success=rc == 0,
-            stdout=_text(out),
-            stderr=_pipeline_stderr(left_half, right_half, captured=capture),
-            returncode=rc,
-            captured=capture,
-        )
-    finally:
-        _terminate(first)
-        drain.join()
-
-
-def _timed_out_stderr(left: _Half, timeout: float, *, captured: bool) -> str:
-    """The timeout report, with whatever the decompressor managed to say BEFORE
-    it and the sentence itself LAST.
-
-    Last because `_capture_tail` keeps the final four non-empty lines and the
-    sentence is the one that names this failure mode; first-half output because
-    a `gunzip` that printed a diagnosis and then wedged is a different bench
-    problem from one that went quiet, and #401's lesson is that captured stderr
-    is never thrown away.
-
-    `captured`: threaded through to [`_half_lines`] for the same reason
-    [`_pipeline_stderr`] does -- in text mode `left`'s stderr was never piped
-    (it inherited stdio), so a body-less `rc=unknown` header ahead of the
-    sentence would claim a diagnosis this process never actually captured."""
-    return "\n".join(
-        [*_half_lines(left, captured=captured), f"timed out after {timeout:.0f}s and was killed"]
-    ) + "\n"
+            drain.join()
 
 
 def _terminate(proc) -> None:
@@ -1655,13 +1541,12 @@ def _execute(
             spawned[:cut],
             spawned[cut + 1 :],
             capture,
-            _FLASH_TIMEOUT_S,
             on_path_bin,
             workspace,
             resolved[0],
             resolved[cut + 1],
         )
-    return _spawn(spawned, capture, _FLASH_TIMEOUT_S, on_path_bin, workspace, resolved[0])
+    return _spawn(spawned, capture, on_path_bin, workspace, resolved[0])
 
 
 #: Terminal control sequences a tool emits ONLY because it can see a tty:
@@ -1721,8 +1606,8 @@ def _console_lines(text: str) -> list[str]:
     ever observable when content FOLLOWS the `\\r`: trailing carriage returns
     drew nothing, so they can erase nothing. That also settles the last
     segment, which has no `\\n` after it and so no terminator to strip --
-    a transcript that ends mid-row (`'Error: ...\\r'`, a tool killed on
-    `_FLASH_TIMEOUT_S` just after returning the cursor, or a bar's final
+    a transcript that ends mid-row (`'Error: ...\\r'`, a tool stopped
+    just after returning the cursor, or a bar's final
     `\\r` with the newline still unwritten) keeps the row the terminal is
     still showing, where reading it as an erasure would throw away the
     diagnosis of the very run that failed.
@@ -1816,10 +1701,10 @@ def _execute_message(outcome: _Outcome, method: str, entry_id: str) -> str:
 
     `outcome.captured` alone used to gate this: true only in JSON mode, so in
     text mode -- the default human invocation of the one command that writes
-    hardware -- `_spawn`'s `timed out ... and was killed`/`could not spawn:
-    <err>` and `_spawn_pipeline`'s `_timed_out_stderr` were all composed
+    hardware -- a text of tan such as `could not spawn: <err>` was composed
     and then discarded, reported as a bare `flash command failed` even though
-    every one of them populates `outcome.stderr` regardless of mode.
+    it populates `outcome.stderr` regardless of mode. So does the text about an
+    interrupted write (tan-cli#1739).
 
     tan-cli#519/#522 review, MAJOR 1: an ORDINARY text-mode failure -- the
     child streamed straight to the console and then exited non-zero, with no

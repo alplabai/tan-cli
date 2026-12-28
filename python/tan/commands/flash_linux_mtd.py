@@ -22,28 +22,33 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from tan.commands import flash_stopped
+from tan.commands import flash_cmd as fc
+from tan.commands import flash_long_write, flash_stopped
 from tan.core import flash_linux_mtd as core
 from tan.core.flash_plan import confirm_gate_note
 from tan.core.subprocess_env import spawn_env
 from tan.core.tool_lookup import resolve_tool
 from tan.soc_ref import resolve_soc_path
 
+#: For the steps that do not write the flash. `erase` and `write` have no limit (tan-cli#1739).
 _STEP_TIMEOUT_S = 300
+#: The clean-up after a signal: the user waits, and the connection may be gone.
+_LAST_STEP_TIMEOUT_S = 15
+_WRITES = ("erase", "write")
 _TIMED_OUT = 124
 _TAIL = 300
 
 Result = tuple[int, Any, list[str]]
 
 
-def _spawn(argv: list[str]) -> tuple[int, str, str]:
+def _spawn(argv: list[str], timeout_s: float = _STEP_TIMEOUT_S) -> tuple[int, str, str]:
     try:
         done = subprocess.run(
-            argv, capture_output=True, text=True, timeout=_STEP_TIMEOUT_S, env=spawn_env(),
+            argv, capture_output=True, text=True, timeout=timeout_s, env=spawn_env(),
             stdin=subprocess.DEVNULL, check=False,
         )
     except subprocess.TimeoutExpired:
-        return _TIMED_OUT, "", f"timed out after {_STEP_TIMEOUT_S}s"
+        return _TIMED_OUT, "", f"timed out after {timeout_s}s"
     except OSError as err:
         return 127, "", str(err)
     return done.returncode, done.stdout or "", done.stderr or ""
@@ -81,6 +86,8 @@ class _Deploy:
     """One slice's run: the resolved spec, the image facts and the envelope block."""
 
     copied = False
+    #: the last step that wrote: a `flash_cmd._Outcome`
+    wrote: Any = None
 
     def __init__(self, target: Any, ctx: Any, entry: Callable[..., Any], lines: list[str],
                  report: dict[str, Any], artefact_path: str, flash_args: Any) -> None:
@@ -100,6 +107,7 @@ class _Deploy:
         self.digest = ""
         self.paths = core.new_remote_paths()
         self.tools: dict[str, str] = {}
+        self.held = flash_long_write.Held()
 
     def fail(self, message: str, code: str) -> Result:
         text = f"{core.METHOD}[{self.target.id}]: {message}"
@@ -206,14 +214,28 @@ class _Deploy:
         )
 
     def run(self, step: str, argv: list[str]) -> tuple[int, str, str]:
-        rc, out, err = _spawn([self.tools[argv[0]], *argv[1:]])
+        full = [self.tools[argv[0]], *argv[1:]]
+        if step in _WRITES:
+            self.wrote = done = flash_long_write.one_step(fc._spawn(full, True), full, self.held)
+            rc, out, err = done.returncode, done.stdout, done.stderr
+            if not done.started:
+                rc = 127
+            elif not done.success and rc == 0:  # a signal cut it off
+                rc = -1
+        elif self.held.signals:
+            rc, out, err = _spawn(full, _LAST_STEP_TIMEOUT_S)
+        else:
+            rc, out, err = _spawn(full)
         self.block["steps"].append({"step": step, "argv": argv, "rc": rc})
         return rc, out, err
 
     def step_failed(self, step: str, res: tuple[int, str, str], hazard: str = "") -> Result:
+        if getattr(self.wrote, "cut", False):
+            return self.fail(self.wrote.text, "flash.linux-mtd-failed")
         rc, out, err = res
         tail = (err.strip() or out.strip())[-_TAIL:]
-        running = core.STILL_RUNNING if rc == _TIMED_OUT and step != "copy-image" else ""
+        running = core.STILL_RUNNING if (
+            rc == _TIMED_OUT and step != "copy-image" or rc == core.SSH_FAILED and step in _WRITES) else ""
         return self.fail(
             f"{step} failed (rc {rc}): {tail}{hazard}{running}", "flash.linux-mtd-failed"
         )
@@ -242,14 +264,21 @@ class _Deploy:
         )
         if res[0]:
             return self.step_failed("copy-image", res)
-        for step, cmd, hazard in (
-            ("erase", core.remote_erase(lay), core.PARTIAL_STATE),
-            ("write", core.remote_write(lay, size, self.paths[0]), core.PARTIAL_STATE),
-            ("read-back", core.remote_read(lay, size, self.paths[1]), " -- the write is unverified"),
-        ):
-            failed, _ = self.stage(step, cmd, hazard)
-            if failed:
-                return failed
+        # Also between the two, and during the clean-up after a signal: a second one must not end tan there.
+        with self.held:
+            for step, cmd in (
+                ("erase", core.remote_erase(lay)), ("write", core.remote_write(lay, size, self.paths[0])),
+            ):
+                failed, _ = self.stage(step, cmd, core.PARTIAL_STATE)
+                if failed:
+                    self.held.tell(self.wrote, self.ctx, self.target.id)
+                    if self.held.signals:
+                        self.cleanup()
+                    return failed
+        failed, _ = self.stage(
+            "read-back", core.remote_read(lay, size, self.paths[1]), " -- the write is unverified")
+        if failed:
+            return failed
         failed, out = self.stage("digest", core.remote_sha(self.paths[1]), " -- the write is unverified")
         if failed:
             return failed
@@ -264,6 +293,7 @@ class _Deploy:
         return None
 
     def cleanup(self) -> None:
+        self.copied = False
         res = self.run("cleanup", core.ssh_argv(self.spec.target, core.remote_cleanup(*self.paths)))
         self.block["tempFileRemoved"] = res[0] == 0
         self.block["tempFiles"] = list(self.paths)

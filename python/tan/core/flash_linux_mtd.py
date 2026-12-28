@@ -423,8 +423,18 @@ def new_remote_paths() -> tuple[str, str]:
     return f"/tmp/tan-linux-mtd-{t}.bin", f"/tmp/tan-linux-mtd-rb-{t}.bin"
 
 
+#: `erase` and `write` have no time limit, and without these a lost connection ends only when the kernel
+#: gives up, after about 2 hours. ssh asks the server, not the command that writes: 300 s without an answer.
+#: For every step: with a shared connection (`ControlMaster`) only the options of the one that opens it count.
+_ALIVE = ("-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=10")
+
+
 def _ssh_options() -> list[str]:
-    return ["-o", "BatchMode=yes", "-o", f"ConnectTimeout={CONNECT_TIMEOUT_S}"]
+    return ["-o", "BatchMode=yes", "-o", f"ConnectTimeout={CONNECT_TIMEOUT_S}", *_ALIVE]
+
+
+#: The code of ssh itself, for example for a lost connection.
+SSH_FAILED = 255
 
 
 def ssh_argv(target: Target, remote_command: str) -> list[str]:

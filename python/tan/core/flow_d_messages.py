@@ -56,8 +56,8 @@ STOP_UNCHECKED = "unchecked"
 STOP_QUESTION, STOP_PROGRAMS, STOP_LIST = "question", "programs", "list"
 #: The user pressed Ctrl-C during the write of an entry, and tan went on to check that entry.
 STOP_CTRL_C = "ctrl-c"
-#: The same for SIGTERM and SIGHUP, but tan starts no check either.
-STOP_SIGNAL = "signal"
+#: The same for SIGTERM and SIGHUP, but tan starts no check either. `_GOOD`: a write without J-Link was good.
+STOP_SIGNAL, STOP_SIGNAL_GOOD = "signal", "signal-after-good"
 #: tan could not read the board after a write that J-Link calls good.
 STOP_UNREAD = "unread"
 #: Another chip, or none, answered after the chip ID check.
@@ -783,10 +783,10 @@ def not_started(entry_id: str, after: str, why: str) -> str:
             f"{head}tan could not read the board after the write of {after}. J-Link reported a good "
             f"write for {after}. Keep the board switched on, and flash only the entries that were not "
             "started.")
-    if why == STOP_CTRL_C:
-        return (
-            f"{head}you pressed Ctrl-C during the write of {after}. To write it, flash only the "
-            "entries that were not started.")
+    if why in (STOP_CTRL_C, STOP_SIGNAL_GOOD):
+        who = "you pressed Ctrl-C" if why == STOP_CTRL_C else TOLD_TO_END
+        return (f"{head}{who} during the write of {after}. To write it, flash only the entries that were not "
+                "started.")
     what = {
         STOP_SIGNAL: f"{TOLD_TO_END} during the write of",
         STOP_QUESTION: "tan needs an answer about the saved data for",

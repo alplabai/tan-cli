@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import random
-import sys
 from pathlib import Path
 
 import pytest
@@ -281,23 +280,16 @@ def test_whether_the_reset_was_sent():
 # ── the time limit ──────────────────────────────────────────────────────────
 
 
-def test_the_real_time_limit_moves_the_output_to_stderr(tmp_path):
-    """`_spawn` puts everything the killed program printed into `stderr`."""
-    child = tmp_path / "child.py"
-    child.write_text(
-        "import sys, time\n"
-        f"sys.stdout.write({(NOT_HALTED + LOADED)!r})\nsys.stdout.flush()\ntime.sleep(60)\n",
-        encoding="utf-8")
-    outcome = flash_cmd._spawn([sys.executable, str(child)], True, 5.0)
-    assert outcome.stdout == "" and outcome.timed_out and outcome.started
-    verdict = judge(SCRIPT, outcome.stdout, outcome.stderr, outcome.success,
-                    started=outcome.started, timed_out=outcome.timed_out)
+@pytest.mark.parametrize("in_stderr", [True, False])
+def test_the_output_before_the_time_limit_is_judged(in_stderr):
+    said = [NOT_HALTED + LOADED, ""]
+    verdict = judge(SCRIPT, *(reversed(said) if in_stderr else said), False, started=True, timed_out=True)
     assert verdict.facts["dhcsr"] == "0x00110003" and verdict.halt_failed
     assert verdict.facts["written"] == "unknown" and verdict.reset == "unknown"
 
 
 def test_a_program_that_cannot_start_wrote_nothing(tmp_path):
-    outcome = flash_cmd._spawn([str(tmp_path / "missing")], True, 5.0)
+    outcome = flash_cmd._spawn([str(tmp_path / "missing")], True)
     assert outcome.started is False and outcome.timed_out is False
 
 

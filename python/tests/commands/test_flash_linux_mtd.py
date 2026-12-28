@@ -15,18 +15,21 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from tan.commands import flash_cmd, flash_stopped
 from tan.commands import flash_linux_mtd as fm
-from tan.commands import flash_stopped
 from tan.core.flow_d_messages import State, Write
 from tan.core import flash_linux_mtd as core
+from tan.core import interrupt_note
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
@@ -39,6 +42,9 @@ with open(os.path.join(d, "calls.jsonl"), "a") as fh:
     fh.write(json.dumps([tool] + args) + "\n")
 if "BatchMode=yes" not in args or not any(a.startswith("ConnectTimeout=") for a in args):
     print("fake: BatchMode / ConnectTimeout missing", file=sys.stderr); sys.exit(99)
+# In every call: with a shared connection (ControlMaster) only the options of the first one count.
+if not set(["ServerAliveInterval=30", "ServerAliveCountMax=10"]) <= set(args[:args.index("--")]):
+    print("fake: a lost connection would not end", file=sys.stderr); sys.exit(98)
 fail = os.environ.get("FAKE_FAIL", "")
 def sha(path):
     with open(path, "rb") as fh:
@@ -493,26 +499,52 @@ def test_a_failing_step_stops_the_run_cleans_up_and_names_the_hazard(tmp_path, s
         assert not any(c.startswith("mtd_debug") for c in _remote_cmds(tmp_path))
 
 
-def test_a_timed_out_remote_step_says_it_may_still_be_running(tmp_path, monkeypatch):
+@pytest.mark.parametrize("what", [
+    "nothing", "read-back limit", "SIGINT", "SIGTERM", "SIGINT twice", "SIGTERM twice", "SIGTERM SIGINT",
+    "lost connection"])
+def test_what_ends_a_remote_step(tmp_path, monkeypatch, capsys, what):
+    """tan-cli#1739: `erase` and `write` have no time limit, and a signal ends them with a clear text. Every
+    other step has one."""
     bindir = _fake_bin(tmp_path)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_DIR", str(tmp_path / "fake"))
     monkeypatch.setenv("FAKE_PROC_MTD", PROC_MTD)
-    real = fm._spawn
+    real, real_write, limits, writes = fm._spawn, flash_cmd._spawn, [], []
+    first, _, second = what.partition(" ")
+    second = {"twice": first}.get(second, second) if first.startswith("SIG") else ""
+    reached: list[int] = []
 
-    def spawn(argv):
-        if "flash_erase" in argv[-1]:
+    def spawn(argv, *limit):
+        limits.append((argv[-1], *limit))
+        if second and argv[-1].startswith("rm -f "):  # the user does not want to wait
+            if first == "SIGINT":
+                assert text in capsys.readouterr().err
+            signal.raise_signal(getattr(signal, second))
+        if what == "read-back limit" and "mtd_debug read" in argv[-1]:
             return 124, "", "timed out after 300s"
-        return real(argv)
+        return real(argv, *limit)
+
+    def spawn_write(argv, *a, **kw):
+        writes.append(argv[-1].split()[0])
+        assert not kw
+        if what == "lost connection":
+            argv = [sys.executable, "-c", "raise SystemExit(255)"]
+        if first.startswith("SIG"):
+            timer = threading.Timer(0.5, signal.raise_signal, (getattr(signal, first),))
+            timer.daemon = True
+            timer.start()
+            argv = [sys.executable, "-c", "import time; time.sleep(30)"]
+        return real_write(argv, *a, **kw)
 
     monkeypatch.setattr(fm, "_spawn", spawn)
+    monkeypatch.setattr(flash_cmd, "_spawn", spawn_write)
     img = tmp_path / "m33_fw.bin"
     img.write_bytes(IMAGE)
     sdk = tmp_path / "work"
     _sdk(sdk, SOC)
     ctx = SimpleNamespace(
         target_host=None, target_partition=None, sdk_root=str(sdk / "sdk"), sku="E1M-V2N101",
-        dry_run=False, force_confirm=True,
+        dry_run=False, force_confirm=True, stopped_by=[], ctrl_c_in=[],
     )
     seen = {}
 
@@ -520,12 +552,50 @@ def test_a_timed_out_remote_step_says_it_may_still_be_running(tmp_path, monkeypa
         seen.update(status=status, message=message, **kw)
         return seen
 
-    rc, _, _ = fm.run_linux_mtd_entry(
-        SimpleNamespace(id="cm33"), ctx, artefact_path=str(img),
-        flash_args={"host": "h1", "flash_partition": "mtd1", "partition_name": "fip"}, entry=entry, lines=[], report={},
-    )
-    assert rc == 1 and seen["issue_code"] == "flash.linux-mtd-failed"
-    assert "STILL be running" in seen["message"] and "partial image" in seen["message"]
+    def run():
+        return fm.run_linux_mtd_entry(
+            SimpleNamespace(id="cm33"), ctx, artefact_path=str(img),
+            flash_args={"host": "h1", "flash_partition": "mtd1", "partition_name": "fip"}, entry=entry,
+            lines=[], report={},
+        )[0]
+
+    text = (
+        "The connection to the board was ended during the write, and the command on the board may still be "
+        "running, so the flash of the board may hold an incomplete image. Do not reboot the board: wait until "
+        "no `flash_erase` or `mtd_debug` runs on it, then run the same command again.")
+    if what == "nothing":
+        assert run() == 0, seen
+        assert writes == ["flash_erase", "mtd_debug"]
+        assert not any(c.startswith(("flash_erase", "mtd_debug write")) for c, *_ in limits)
+        return
+    old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    old_term = signal.signal(signal.SIGTERM, lambda number, _frame: reached.append(number))
+    interrupt_note.added_to("")
+    try:
+        if first == "SIGINT":
+            with pytest.raises(KeyboardInterrupt):
+                run()
+            assert interrupt_note.added_to("") == f": {text}"
+            assert second or text in capsys.readouterr().err
+        else:
+            assert run() == 1
+    finally:
+        signal.signal(signal.SIGINT, old)
+        signal.signal(signal.SIGTERM, old_term)
+        interrupt_note.added_to("")
+    assert not reached
+    assert seen["issue_code"] == "flash.linux-mtd-failed"
+    if what == "read-back limit":
+        assert "STILL be running" in seen["message"] and "the write is unverified" in seen["message"]
+        return
+    if what == "lost connection":
+        assert "erase failed (rc 255)" in seen["message"] and "STILL be running" in seen["message"]
+        return
+    assert seen["message"] == f"linux_mtd[cm33]: {text}"
+    assert ctx.stopped_by == ([("cm33", "signal")] if first == "SIGTERM" else [])
+    # Nothing follows but the clean-up, and that does not take long.
+    assert limits[-1][0].startswith("rm -f ") and limits[-1][1] == fm._LAST_STEP_TIMEOUT_S
+    assert not any("mtd_debug" in cmd for cmd, *_ in limits)
 
 
 def test_a_temp_file_that_cannot_be_removed_is_a_warning(tmp_path):
