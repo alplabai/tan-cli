@@ -29,7 +29,33 @@ ENDS = {
     "no halt in the check": ("failed", NOTHING, None), "no halt in the write": ("failed", NOTHING, None),
     "probe lost before the second round": ("failed", FOLLOW, None),
 }
-RAW_ENDS = [end for end in ENDS if end not in ("lockup", "probe lost before the second round")]
+#: What `_facts` shows when the run really came to that end.
+REACHED = {
+    "good": {"error": None, "crashed": False, "fresh": "verified", "last": "compare"},
+    "lockup": {"error": None, "crashed": True, "fresh": "verified", "again": "lockup"},
+    "unread": {"error": None, "fresh": "unreachable", "last": "compare"},
+    "probe lost after it": {"error": None, "fresh": "not-read", "last": "write"},
+    "other data": {"error": "flash.readback-mismatch", "fresh": "differs"},
+    "cut off": {"error": "flash.entry-failed", "failed": "differs"},
+    "failed, data there": {"error": "flash.entry-failed", "failed": "matches"},
+    "failed, unread": {"error": "flash.entry-failed", "failed": "unreadable"},
+    "no halt in the check": {"error": "flash.entry-failed", "written": "nothing", "last": "read"},
+    "no halt in the write": {"error": "flash.entry-failed", "written": "nothing", "last": "write"},
+    "probe lost before the second round": {
+        "error": "flash.probe-verify-failed", "written": "unknown", "failed": None, "last": "write"},
+}
+#: Other facts with `--no-reset`. It has no boot check, so tan does not say that the new program crashed, and a
+#: lost probe is first missed by the read-back.
+NO_RESET = {"lockup": {"crashed": False}, "probe lost after it": {"fresh": "unreachable"}}
+#: `--raw` looks at the chip after a good write only with `--readback`, and then no answer is a failure.
+RAW = {
+    "good": {"error": None}, "other data": {"error": "flash.readback-mismatch", "last": "compare"},
+    "unread": {"error": "flash.readback-failed", "last": "compare"},
+    "probe lost after it": {"error": "flash.probe-verify-failed", "last": "write"},
+    **{end: {**REACHED[end], "error": "flash.raw-failed"} for end in (
+        "cut off", "failed, data there", "failed, unread", "no halt in the check", "no halt in the write")},
+}
+NEEDS_READBACK = ("other data", "unread", "probe lost after it")
 OFF = ("power off and on", "power-cycle")
 ON = "eep the board switched on"
 
@@ -57,7 +83,20 @@ def _agrees(out):
         assert out[2][0].severity == "error" and out[2][0].message == entry["message"]
 
 
-def _check(out, when, ran, end, compared=True):
+def _facts(out, ran):
+    jlink = _jlink(out)
+    return {
+        "error": next((i.code for i in out[2] if i.severity == "error"), None),
+        "crashed": "flash.program-crashed" in [i.code for i in out[2]],
+        "fresh": (jlink.get("freshReadback") or {}).get("state"),
+        "again": (jlink.get("freshReadback") or {}).get("haltedRead", {}).get("because"),
+        "failed": (jlink.get("failedWrite") or {}).get("state"),
+        "written": (jlink.get("haltBeforeWrite") or {}).get("written"), "last": ran[-1]}
+
+
+def _check(out, when, ran, end, reached, compared=True):
+    facts = _facts(out, ran)
+    assert {key: facts[key] for key in reached} == reached, facts
     status, early, late = ENDS[end]
     assert out[1]["entries"][0]["status"] == status and out[0] == (status == "failed"), out[1]["entries"][0]
     if not set(WHEN[when]) & set(ran):
@@ -118,7 +157,7 @@ def test_flow_d(tmp_path, monkeypatch, end, when, no_reset, readback):
     before = fake.board.read(*SPAN)
     out = _flash(tmp_path, monkeypatch, probe_kwargs={
         "probe_serial": SERIAL, "no_reset": no_reset, "readback": readback})
-    _check(out, when, fake.kinds, end)
+    _check(out, when, fake.kinds, end, {**REACHED[end], **(NO_RESET.get(end, {}) if no_reset else {})})
     if ENDS[end][1] == NOTHING:
         assert fake.board.read(*SPAN) == before
 
@@ -127,9 +166,10 @@ def test_flow_d(tmp_path, monkeypatch, end, when, no_reset, readback):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
-@pytest.mark.parametrize("end", RAW_ENDS)
+@pytest.mark.parametrize("end, readback", [
+    pytest.param(end, readback, id=f"{end}{'-readback' if readback else ''}")
+    for end in RAW for readback in (False, True) if readback or end not in NEEDS_READBACK])
 @pytest.mark.parametrize("when", WHEN)
-@pytest.mark.parametrize("readback", [False, True], ids=["", "readback"])
 def test_raw(tmp_path, monkeypatch, end, when, readback):
     failed = end in ("cut off", "failed, data there", "failed, unread")
     given = {"no halt in the check": {"halt_out": NOT_HALTED + DONE},
@@ -149,7 +189,5 @@ def test_raw(tmp_path, monkeypatch, end, when, readback):
         return out
 
     out, ran = _raw(tmp_path, monkeypatch, WHEN[when], change, readback=readback, **given)
-    if end in ("other data", "unread", "probe lost after it"):
-        # Only `--readback` looks at the chip after a good write, and then this is a failure.
-        end = "good" if not readback else "other data"
-    _check(out, when, ran, end, compared=readback)
+    reached = {**RAW[end], **({"last": "compare" if readback else "write"} if end == "good" else {})}
+    _check(out, when, ran, "other data" if end in NEEDS_READBACK else end, reached, compared=readback)

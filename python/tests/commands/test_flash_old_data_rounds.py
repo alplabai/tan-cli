@@ -7,6 +7,7 @@ import errno
 import re
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -393,3 +394,15 @@ def test_a_full_disk_after_the_second_read_says_that_nothing_was_written(tmp_pat
     assert "tan wrote nothing for this entry" in _message(out) and "incomplete" not in _message(out)
     assert _jlink(out)["haltBeforeWrite"]["written"] == "nothing" and _records()[0].state == state
     assert [e["status"] for e in out[1]["entries"]] == ["failed", "ok"]
+
+
+@pytest.mark.parametrize("block, wanted", [
+    ({}, "the output of this run"), ({"path": "saved", "sectors": []}, "the output of this run"),
+    ({"path": "saved", "sectors": ["0x80014000"]}, "saved")])
+def test_without_saved_data_support_gets_the_output(block, wanted):
+    guard = SimpleNamespace(
+        _may_be_incomplete=lambda _first: None, _block=lambda: {"backup": block},
+        ctx=SimpleNamespace(stopped_by=[]))
+    said = flash_sector_guard.SectorGuard._not_read_again(guard, None, "J-Link crashed.")
+    assert f"contact Alp Lab support with {wanted}" in said and "None" not in said
+    assert "could not read it again: J-Link crashed. The board" in said

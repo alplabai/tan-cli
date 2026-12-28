@@ -479,7 +479,9 @@ One write has these steps:
    you flash the same program again, a wrong first read can cause this too. tan reads only the partly
    covered sectors and the boot list again, so it cannot see such a write in a sector that an image
    covers completely and that is not part of the list. It also stops when the list cannot
-   be read again and nothing else had changed. If the check fails for another reason, the message has J-Link's own words.
+   be read again and nothing else had changed, and when tan could not read the board again, for example
+   because the probe is gone. Then the board may hold an incomplete program, so keep it switched on. If
+   the check fails for another reason, the message has J-Link's own words.
 4. **Write:** whole sectors, which are the old data with the image on top. J-Link must confirm
    every file with `Verify successful.` in the answer to that check, also when it exits with 0
    (`haltBeforeWrite.newDataChecks`). A `Verify failed` after the write started is always a failure.

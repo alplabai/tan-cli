@@ -641,7 +641,7 @@ def old_data_erased(count: int, first: str, folder: str) -> str:
         f"{folder}. {again('that folder', then=_THEN_ASKS)}")
 
 
-def second_read_failed(why: str, folder: str, may_run: bool, what: str = BESIDE) -> str:
+def second_read_failed(why: str, folder: str | None, may_run: bool, what: str = BESIDE) -> str:
     """The old data had changed after tan had read it, and then tan could not read it again. So
     nothing shows that the write session before really wrote nothing."""
     return (

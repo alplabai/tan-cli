@@ -278,7 +278,7 @@ def _note(status, jlink, probe=None):
 
 
 @pytest.mark.parametrize("backup, step", [
-    ({"state": "open"}, FOLLOW), ({"state": "closed"}, NOTHING), ({}, NOTHING)])
+    ({"state": "open"}, FOLLOW), ({"state": "done"}, NOTHING), ({}, NOTHING)])
 def test_an_open_backup_is_never_called_nothing_written(backup, step):
     """Then only J-Link says that nothing was written."""
     said = _note("failed", {"haltBeforeWrite": {"written": "nothing"}, "backup": backup})

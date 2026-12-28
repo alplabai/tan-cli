@@ -376,7 +376,7 @@ class SectorGuard:
         """The message when there is no second read."""
         self._may_be_incomplete(first)
         return messages.second_read_failed(
-            why.rstrip("."), str(write_guard.kept_in(self._block())), jlink_may_run(self.ctx))
+            why.rstrip("."), write_guard.kept_in(self._block()), jlink_may_run(self.ctx))
 
     def _may_be_incomplete(self, first: Attempt) -> None:
         """No second read shows that the first write session wrote nothing."""
