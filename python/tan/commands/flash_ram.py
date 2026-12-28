@@ -10,6 +10,8 @@ lives behind `tan flash`. A `run --ram` would re-expose a third copy of it.
 
 **What it does** (the proven raw recipe is alp-sdk `scripts/bench/aen/ram-run.sh`):
 
+0. refuse the part when no real module proved the access port of its M55-HE
+   (`tan.commands.flash_ram_port`, tan-cli#1753);
 1. read the slice's ELF and its sibling `zephyr.bin`; the load address is DERIVED
    from the ELF's LOAD segments and the image is refused unless it is linked for
    ITCM/SRAM (`tan.core.ram_run.plan_ram_image`) -- an MRAM-linked image would just
@@ -45,7 +47,7 @@ from dataclasses import replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_ram_halt, flash_ram_memory, flash_watchdog
+from tan.commands import flash_ram_halt, flash_ram_memory, flash_ram_port, flash_watchdog
 from tan.commands import jlink_runner as jr
 from tan.core.flash_plan import (
     FlashPlanError,
@@ -72,7 +74,7 @@ from tan.commands.flash_ram_sessions import (
     wrapper_failure,
 )
 from tan.core import jlink_session as js
-from tan.core import probe_plan, ram_run, ram_watch
+from tan.core import probe_plan, ram_port, ram_run, ram_watch
 from tan.core.ram_preflight import expected_dpidr
 from tan.core.ram_run import (
     CODE_CORE_MISMATCH,
@@ -126,26 +128,12 @@ _DEFAULT_ATTACH_DEVICE = "Cortex-M55"
 CODE_CONSOLE_RESULT_FAIL = "flash.ram-console-result-fail"
 
 
-def core_check_basis(pinned: bool) -> str:
-    """What `ram.coreCheck` rests on."""
-    if pinned:
-        return (
-            "tan gave J-Link the M55-HE's access port 0x00300000; the banner of the session must "
-            "show the chip ID (SW-DP), that J-Link used this port, a core behind it and CPUID "
-            "0x411FD220. Only the port address tells the HE from the HP"
-        )
-    return (
-        "the access port that J-Link found: 0x00300000 counts as the M55-HE and 0x00200000 as the "
-        "M55-HP, which was measured on the Ensemble E8 only. Nothing else in the output tells the "
-        "two cores apart"
-    )
-
-
-def he_ap_for(silicon: str | None) -> int | None:
-    """The HE access port to pin for this silicon, or None to let J-Link scan. Only
-    `ram_run.E8_SILICON` pins it (tan-cli#1566); any other part, or an unknown one, keeps
-    J-Link's own AP scan, and the Core-found check after the attach still guards both."""
-    return probe_plan.ap_pin("m55_he", silicon, manifest_present=True)[0]
+#: What `ram.coreCheck` rests on.
+CORE_CHECK_BASIS = (
+    "tan gave J-Link the M55-HE's access port 0x00300000; the banner of the session must "
+    "show the chip ID (SW-DP), that J-Link used this port, a core behind it and CPUID "
+    "0x411FD220. Only the port address tells the HE from the HP"
+)
 
 
 def silicon_for(sdk_root: str | None, sku: str | None) -> str | None:
@@ -357,6 +345,9 @@ def _run_ram_entry(
         return fail("only a slice can be RAM-run, not a helper MCU")
     if refusal := ram_run.core_refusal(entry_id):
         return fail(refusal, ram_run.CODE_CORE_UNSUPPORTED)
+    port, refusal = flash_ram_port.find(ctx, target.flash_args)  # before the image: no rebuild helps
+    if refusal is not None:
+        return fail(refusal, ram_port.CODE_UNPROVEN)
     if not isinstance(target.flash_args, dict) and target.flash_args is not None:
         return fail("flash_args is not a mapping")
     # `--watch` is refused before anything is read or spawned, under --dry-run too.
@@ -376,9 +367,8 @@ def _run_ram_entry(
         fc.resolve_artefact_path(artefact, ctx.build_root, ctx.sdk_root, fc._is_file)
     )
     try:
-        # Refused before anything is read or spawned: these strings appear in
-        # messages and the transcript header, and a control character in a path is
-        # never legitimate. (The script itself only ever sees the staged copy.)
+        # These strings appear in messages and the transcript header, and a control character in a
+        # path is never legitimate. (The script itself only ever sees the staged copy.)
         validate_commander_path(elf_path, "the ELF path")
         validate_commander_path(bin_path, "the binary path")
         validate_identifier(entry_id, "the flash target id")
@@ -391,9 +381,7 @@ def _run_ram_entry(
     try:
         silicon_out: list[str] = []
         apertures = _load_apertures(ctx, entry_id, silicon_out)
-        image = plan_ram_image(
-            parse_elf(elf_bytes), bin_bytes, core_id=entry_id, apertures=apertures
-        )
+        image = plan_ram_image(parse_elf(elf_bytes), bin_bytes, core_id=entry_id, apertures=apertures)
     except RamRunError as err:
         return fail(str(err), err.code)
     silicon = silicon_out[0] if silicon_out else None
@@ -435,7 +423,7 @@ def _run_ram_entry(
 
     try:
         staged = _stage_image(stack, bin_bytes)
-        pre = preamble(serial, speed, device, ap_addr=he_ap_for(silicon))
+        pre = preamble(serial, speed, device, ap_addr=port)
         image = replace(image, reset_caches=True, watchdog=flash_watchdog.for_ram(ctx, staged))
     except (OSError, FlashPlanError, RamRunError) as err:
         return fail(f"cannot prepare the RAM-run ({err})")
@@ -605,7 +593,7 @@ def _core_refusal(sessions: RamSessions, assume_he: bool) -> Refusal | None:
     # but a core that is already unhaltable says so on connect).
     report["ram"]["coreCheck"] = {
         "verdict": verdict, **evidence, "assumeHe": bool(assume_he),
-        "basis": core_check_basis(sessions.pinned),
+        "basis": CORE_CHECK_BASIS,
         **({"sessionError": bad} if bad else {}), "attempts": attempts,
         "resetFailures": list(trouble_markers(check_text)),
     }
@@ -788,7 +776,7 @@ def _load_apertures(ctx: Any, core_id: str, silicon_out: list[str] | None = None
         )
     silicon, silicon_variant, variants, _flash_mb, _cores = walked
     if silicon_out is not None:
-        silicon_out.append(silicon)  # the one metadata walk also feeds the AP pin
+        silicon_out.append(silicon)  # the one metadata walk also names the part
     variant = resolve_variant(silicon_variant, ctx.sku, variants)
     apertures = apertures_for(core_id, sram_banks(variant)) if variant else None
     if apertures is None:

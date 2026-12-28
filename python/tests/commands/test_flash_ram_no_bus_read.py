@@ -12,6 +12,7 @@ import pytest
 from tan.commands import flash_ram, jlink_runner, probe_cmd
 from tan.commands.jlink_process import Spawned
 from tan.core import jlink_session as js
+from tan.core import ram_run
 from tan.core.jlink_probe import JLinkProbe
 from tests.commands.test_flash_ram import (
     CLEAN_LOAD, DONE, HALT_OUT, RELEASE_OUT, _codes, _run, core_check_out, _setup as setup,
@@ -38,20 +39,20 @@ OTHER_PORT = ("0x00300000", "0x00400000")
 RESET = "Attach to CPU failed. Executing connect under reset.\n"
 
 
-def _setup(tmp_path, monkeypatch, silicon=E8):
-    """`setup` with the part, so that the scripts carry the real pin of the access port."""
+def _setup(tmp_path, monkeypatch):
+    """`setup` with the part, so that tan knows its SW-DP ID."""
     setup(tmp_path, monkeypatch)
     stub = flash_ram._load_apertures
 
     def apertures(ctx, core, silicon_out):
-        silicon_out.append(silicon)
+        silicon_out.append(E8)
         return stub(ctx, core)
 
     monkeypatch.setattr(flash_ram, "_load_apertures", apertures)
 
 
-def _go(tmp_path, monkeypatch, *, assume_he=False, silicon=E8, **kw):
-    _setup(tmp_path, monkeypatch, silicon)
+def _go(tmp_path, monkeypatch, *, assume_he=False, **kw):
+    _setup(tmp_path, monkeypatch)
     jl = ScriptedJlink(monkeypatch, **kw)
     rc, data, issues, _l, _s = _run(tmp_path, assume_he=assume_he)
     return jl, rc, data["entries"][0], issues, data
@@ -176,17 +177,12 @@ def test_the_basis_names_only_the_port_as_what_tells_the_cores_apart(tmp_path, m
     assert "Only the port address tells the HE from the HP" in check["basis"]
 
 
-@pytest.mark.parametrize("address,code", [
-    ("0x00300000", None), ("0x00200000", "flash.ram-core-mismatch"),
-    ("0x00400000", "flash.ram-core-unconfirmed")])
-def test_a_part_without_a_pin_goes_by_the_port_that_jlink_names(
-        tmp_path, monkeypatch, address, code):
+@pytest.mark.parametrize("address,verdict", [
+    ("0x00300000", "he"), ("0x00200000", "hp"), ("0x00400000", "unidentified")])
+def test_a_part_without_a_pin_goes_by_the_port_that_jlink_names(address, verdict):
+    """For `tan probe`; `tan flash --ram` refuses such a part (tan-cli#1753)."""
     out = core_check_out(address).replace("CPUID register: 0x411FD220\n", "")
-    jl, rc, entry, issues, _d = _go(
-        tmp_path, monkeypatch, silicon="alif:ensemble:e7", check=[(PROBE + out, 0)])
-    assert "CORESIGHT_AddAP" not in jl.scripts[1]
-    assert (rc == 0) == (code is None), entry["message"]
-    assert code is None or code in _codes(issues)
+    assert ram_run.core_check(PROBE + out, False)[0] == verdict
 
 
 # ── the texts ───────────────────────────────────────────────────────────────
@@ -379,12 +375,10 @@ NO_CORE = START + PROBE + DONE
 @pytest.mark.parametrize("second,code", [
     (NO_CORE, "flash.ram-core-unconfirmed"), (START + CHECK, "flash.ram-core-unconfirmed")])
 @pytest.mark.parametrize("assume_he", [False, True])
-@pytest.mark.parametrize("silicon", [E8, "alif:ensemble:e7"])
-def test_a_core_check_with_two_starts_is_no_proof(
-        tmp_path, monkeypatch, second, code, assume_he, silicon):
+def test_a_core_check_with_two_starts_is_no_proof(tmp_path, monkeypatch, second, code, assume_he):
     """A wrapper started J-Link again: the banner can be from the start that failed."""
     jl, rc, entry, issues, _d = _go(
-        tmp_path, monkeypatch, check=[(DIED + second, 0)], assume_he=assume_he, silicon=silicon)
+        tmp_path, monkeypatch, check=[(DIED + second, 0)], assume_he=assume_he)
     assert rc == 1 and _kinds(jl) == BEFORE and code in _codes(issues)
     assert "J-Link was started 2 times in this session" in entry["message"]
     assert "Run the command again." in entry["message"]
@@ -453,34 +447,27 @@ def test_an_old_log_on_stderr_proves_nothing(tmp_path, monkeypatch):
 
 #: recorded: J-Link crashed while it opened the probe, before any target command
 HARMLESS = START + PRE_CRASH[0].partition(START.partition(" V")[0])[2].partition("\n")[2]
-GOOD_AT = {"check": (CHECK, core_check_out()), "halt": (PROBE + HALT_OUT, HALT_OUT),
-           "load": (LOAD, CLEAN_LOAD)}
+GOOD_AT = {"check": CHECK, "halt": PROBE + HALT_OUT, "load": LOAD}
 
 
-def _repeated(at, silicon, first, good=None):
+def _repeated(at, first, good=None):
     """The answer in which a wrapper started J-Link once more after `first`."""
-    text = good or GOOD_AT[at][0]
-    if silicon != E8:
-        text = text.replace(ACCEPTED, "")
-        text = PROBE + GOOD_AT[at][1] if good is None else text
-    return {at: [(first + START + text, 0)]}
+    return {at: [(first + START + (good or GOOD_AT[at]), 0)]}
 
 
-@pytest.mark.parametrize("silicon", [E8, "alif:ensemble:e7"])
 @pytest.mark.parametrize("at", ["check", "halt", "load"])
 @pytest.mark.parametrize("times", [1, 2])
 def test_a_start_that_never_reached_the_target_does_no_harm(
-        tmp_path, monkeypatch, silicon, at, times):
+        tmp_path, monkeypatch, at, times):
     """V9.74 crashes there now and then, and a wrapper starts it again."""
     jl, rc, entry, issues, _d = _go(
-        tmp_path, monkeypatch, silicon=silicon, **_repeated(at, silicon, HARMLESS * times))
+        tmp_path, monkeypatch, **_repeated(at, HARMLESS * times))
     assert rc == 0 and entry["ram"]["loaded"], entry["message"]
     assert _kinds(jl) == [*BEFORE, "halt", "load"]
     [note] = [i for i in issues if i.code == "probe.jlink-retried"]
     assert f"started J-Link {times + 1} times" in note.message and note.severity == "info"
 
 
-@pytest.mark.parametrize("silicon", [E8, "alif:ensemble:e7"])
 @pytest.mark.parametrize("at", ["check", "halt", "load"])
 @pytest.mark.parametrize("first", [
     DIED,  # it reached the target
@@ -488,9 +475,9 @@ def test_a_start_that_never_reached_the_target_does_no_harm(
     HARMLESS[:-6],  # cut in the middle of a line
     START,  # nothing shows how far it came
 ])
-def test_every_other_earlier_start_is_no_proof(tmp_path, monkeypatch, silicon, at, first):
+def test_every_other_earlier_start_is_no_proof(tmp_path, monkeypatch, at, first):
     jl, rc, entry, _i, _d = _go(
-        tmp_path, monkeypatch, silicon=silicon, **_repeated(at, silicon, first))
+        tmp_path, monkeypatch, **_repeated(at, first))
     assert rc == 1 and "J-Link was started" in entry["message"]
     assert ("load" in _kinds(jl)) == (at == "load")
 
@@ -499,7 +486,7 @@ def test_every_other_earlier_start_is_no_proof(tmp_path, monkeypatch, silicon, a
 def test_after_a_harmless_start_the_last_one_is_judged_alone(tmp_path, monkeypatch, at):
     """Its CPUID still counts."""
     jl, rc, entry, _i, _d = _go(tmp_path, monkeypatch, **_repeated(
-        at, E8, HARMLESS, GOOD_AT[at][0].replace(*ANOTHER_CPUID)))
+        at, HARMLESS, GOOD_AT[at].replace(*ANOTHER_CPUID)))
     assert rc == 1 and "reports CPUID 0x410FD210" in entry["message"]
     assert "J-Link was started" not in entry["message"]
 
@@ -525,7 +512,7 @@ def test_assume_he_works_after_a_harmless_start(tmp_path, monkeypatch, assume_he
 
 @pytest.mark.parametrize("change", [ANOTHER_CPUID, OTHER_PORT])
 def test_the_watch_samples_of_an_unproven_load_are_kept(tmp_path, monkeypatch, change):
-    _setup(tmp_path, monkeypatch, "alif:ensemble:e8" if change is ANOTHER_CPUID else "x:y:z")
+    _setup(tmp_path, monkeypatch)
     text = LOAD if change is ANOTHER_CPUID else PROBE + CLEAN_LOAD
     text = text.replace(*change) + "J-Link>mem32 0x42002000, 0x1\n42002000 = 00000007\n"
     ScriptedJlink(monkeypatch, load=[(text, 0)])
@@ -537,7 +524,7 @@ def test_the_watch_samples_of_an_unproven_load_are_kept(tmp_path, monkeypatch, c
 @pytest.mark.parametrize("line,sure", [(RESET, True), ("Using fallback: Reset pin\n", False)])
 @pytest.mark.parametrize("at", ["check", "halt"])
 def test_only_connect_under_reset_is_a_sure_reset(tmp_path, monkeypatch, line, sure, at):
-    good = GOOD_AT[at][0]
+    good = GOOD_AT[at]
     _jl, _rc, entry, issues, _d = _go(
         tmp_path, monkeypatch, **{at: [(good.replace(DONE, line + DONE), 0)]})
     [note] = [i for i in issues if i.code == "flash.ram-reset-fallback"]
@@ -566,9 +553,9 @@ def test_a_harmless_start_does_not_make_a_failed_halt_look_halted(tmp_path, monk
 @pytest.mark.parametrize("at", ["check", "halt", "load"])
 def test_a_start_whose_first_line_is_lost_counts_too(tmp_path, monkeypatch, at):
     """What it proved is no proof for the next start, which found no core or did not halt."""
-    lost = GOOD_AT[at][0].partition("Script processing")[0]
+    lost = GOOD_AT[at].partition("Script processing")[0]
     jl, rc, entry, _i, _d = _go(
-        tmp_path, monkeypatch, **{at: [(lost + START + GOOD_AT[at][0], 0)]})
+        tmp_path, monkeypatch, **{at: [(lost + START + GOOD_AT[at], 0)]})
     assert rc == 1 and "J-Link was started 2 times" in entry["message"]
     assert ("load" in _kinds(jl)) == (at == "load")
     rc, _e, _i, _d = _again(tmp_path, monkeypatch, at, lost + START + PROBE + DONE)

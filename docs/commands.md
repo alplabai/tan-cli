@@ -235,6 +235,13 @@ after start, or the cycle counts it prints are wrong. Every successful `--ram`
 run (and its `--dry-run`) carries the info issue
 `flash.ram-debugger-detach-clears-trcena` as a reminder.
 
+`--ram` works only on a part whose M55-HE access port was proven on a real module. Today that is the
+Ensemble E8 (E1M-AEN801 and E1M-AEN803). For every other part, and when tan cannot tell the part, it is
+refused with `flash.ram-port-unproven` before J-Link starts, with `--dry-run` too, because J-Link could
+stop or overwrite the M55-HP. This also holds for `tan model run --device` and `tan model ab --device`.
+No option passes it. Use `tan flash` without `--ram` where it supports the part; that writes the flash
+memory. See "Which parts can be RAM-run" in [`docs/setools.md`](setools.md).
+
 Without `--core`, `--ram` takes the program of the M55-HE, the only core that tan can RAM-run. One line
 on standard error, before J-Link starts, and `data.ramSlice` (`core`, `app`, `artefact`, `stockProgram`,
 `leftAlone`) name it, and the other cores and helper MCUs, which it leaves alone. When the M55-HE has
@@ -300,7 +307,7 @@ of `tan probe` and `tan reset` (see "Retries, time limits and `data.connection`"
 * Nothing is repeated once another SW-DP ID or the M55-HP access port 0x00200000 was seen. An HP
   access port named by any attempt refuses with `flash.ram-core-mismatch`.
 * The expected SW-DP ID is the build's `expect_dpidr`, else for an Alif Ensemble E8 the ID
-  measured on that part, `0x4C013477`. For every other part tan warns with
+  measured on that part, `0x4C013477`. When tan knows no ID for the part, it warns with
   `flash.dpidr-preflight-unarmed`, and the load must show the ID that the preflight read.
   `jlink.expectedDpidr` has the ID and `jlink.expectedDpidrSource` says `manifest`, `part` or
   `measured`.

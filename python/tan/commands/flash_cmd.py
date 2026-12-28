@@ -4637,7 +4637,7 @@ def _run(
             elif entry.issue_code == "flash.write-sector-overlap":
                 issues.append(Issue("flash.write-sector-overlap", "error", entry.message))
             elif (entry.issue_code or "").startswith(
-                    ("flash.linux-mtd-", "flash.ram-program-", "flash.ram-memory-", "flash.image-")):
+                    ("flash.linux-mtd-", "flash.ram-program-", "flash.ram-memory-", "flash.ram-port-", "flash.image-")):
                 # tan-cli#1314, #1721, #1699: the literals live where the codes are made.
                 issues.append(Issue(entry.issue_code, "error", entry.message))
             elif entry.issue_code == "flash.readback-mismatch":
@@ -5070,8 +5070,8 @@ def flash(
         "flash_args.confirm): it replaces the running image. Nothing is reset, so peripherals keep "
         "the state the previous firmware left (tan reset first for a clean start). Detaching the debugger clears "
         "DEMCR.TRCENA, which stops the DWT cycle counter (CYCCNT) and ITM trace in the "
-        "running image: firmware using them must set TRCENA again after start "
-        "(flash.ram-debugger-detach-clears-trcena, an info issue on every --ram envelope).",
+        "running image: firmware using them must set TRCENA again after start (flash.ram-debugger-detach-"
+        "clears-trcena, an info issue). Refused for a part without a proven M55-HE access port.",
     ),
     ram_console: bool = typer.Option(
         False,
@@ -5125,8 +5125,8 @@ def flash(
         "--assume-he",
         help="With --ram: proceed when the attached-core check has NO evidence either way "
         "(tan-cli#1354). Before loading, tan decides from the access port J-Link reports "
-        "`Core found` on (HE APAddr 0x00300000, HP 0x00200000). On the Ensemble E8 tan gives "
-        "J-Link that port, and J-Link must confirm it and report the chip ID and the CPUID. tan "
+        "`Core found` on (HE APAddr 0x00300000, HP 0x00200000). tan gives "
+        "J-Link the HE port, and J-Link must confirm it and report the chip ID and the CPUID. tan "
         "reads no memory for this. Only an HE access port proceeds. HP evidence refuses "
         "(flash.ram-core-mismatch) and another core behind the HE port refuses "
         "(flash.ram-core-unconfirmed), and --assume-he NEVER overrides either. It overrides "

@@ -2647,6 +2647,14 @@
       "note": "Added closing the tan-cli#1349 review (tan-cli#1313). EMISSION CONDITION: `tan flash --ram` was asked to RAM-run a slice that is not the Cortex-M55 HE core (core_id other than m55_he). The HE recipe is what the bench has proven; the HP core's debug access port selection (AP 0x00200000 vs the HE's 0x00300000 on evk-01) is not proven through tan, and loading the HE recipe into the wrong core is not recoverable by a retry. Refused before any J-Link spawn, under --dry-run too. tan-cli#1693: the same code when `--core` names such a core and its slice failed, was skipped, is switched off or is not in the build. Use the raw alp-sdk helper for the HP core until HP AP selection is bench-proven. Deliberately DISTINCT from flash.ram-failed: no retry or rebuild answers it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.ram-port-unproven",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/core/ram_port.py",
+      "note": "Added closing tan-cli#1753. EMISSION CONDITION: `tan flash --ram`, or `tan model run|ab --device` without --capture, for a build whose part has no proven access port of the M55-HE (tan.core.ram_run.PROVEN_PORTS, today the Ensemble E8 only), or whose part tan cannot tell: the alp-sdk metadata of the SKU names no part and the manifest has no hw_info.silicon, or the two name different parts. Without a proven port J-Link looks for a core by itself, again in each session, so the halt or the load could reach another core than the one that tan checked. Refused before the image is read and before any J-Link spawn, under --dry-run too, exit 1. No option passes it. The message says which of the causes it is; for a known part it names `tan flash` without --ram, which writes the flash memory, or says that `tan flash` does not support the part either (alp-sdk names no J-Link flash device for it). Before, such a run was started and the core was checked only afterwards. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.ram-core-mismatch",
       "status": "reserved",
       "severity": "error",
