@@ -3,15 +3,14 @@
 board, so tan says so. This is only a report: it changes no session and no result. `--ram` has its own one."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from tan.commands.flash_sessions import OwnReset, Sessions
 from tan.core import flow_d_running as running
+from tan.core.flash_backup import OPEN
 from tan.core.flow_d_report import VERIFICATION_READBACK
 from tan.envelope import Issue
-
-_ONLY_THIS = "do not write again only because of this."
 
 
 def notes(entry: Any, sessions: Sessions) -> list[Issue]:
@@ -27,9 +26,9 @@ def notes(entry: Any, sessions: Sessions) -> list[Issue]:
     *some, last = [f"the {name}" for name in dict.fromkeys(names)]
     where = f"{', '.join(some)} and {last}" if some else last
     # A failed write without `written` was called good first, so the board has its data. Without the whole
-    # field there was no write session.
-    nothing = entry.status != "ok" and jlink.get(
-        "haltBeforeWrite", {"written": "nothing"}).get("written") == "nothing"
+    # field there was no write session. An open backup: only J-Link says that nothing was written.
+    nothing = (entry.status != "ok" and jlink.get("backup", {}).get("state") != OPEN and jlink.get(
+        "haltBeforeWrite", {"written": "nothing"}).get("written") == "nothing")
     during = not nothing and any(r.write_follows for r in resets)
     return [Issue(
         "flash.reset-fallback", "warning",
@@ -43,12 +42,25 @@ def _next_step(entry: Any, jlink: dict[str, Any], nothing: bool, resets: Sequenc
     if nothing:
         return "Nothing was written for this entry: follow its error."
     if entry.status != "ok":
-        return "Follow the error of this entry and keep the board switched on."
-    fresh = "freshReadback" in jlink  # Flow D always compares in a new session, or says why it could not
-    if not (running.compared(entry.extra) if fresh else jlink.get("verification") == VERIFICATION_READBACK):
-        return (f"tan could not compare the data with the chip: follow the message about that, and {_ONLY_THIS}"
-                if fresh else "tan did not compare the data with the chip: read it with `tan probe dump ADDR "
-                f"LENGTH --out FILE` and compare it; {_ONLY_THIS}")
+        # With all the new data on the board, the error itself can say to switch it off and on.
+        there = (jlink.get("failedWrite") or {}).get("state") == "matches"
+        return f"Follow the error of this entry{'' if there else ' and keep the board switched on'}."
+    if "freshReadback" in jlink:  # Flow D always compares in a new session, or says why it could not
+        if not running.compared(entry.extra):
+            return ("tan could not compare the data with the chip: follow the message about that, and do not "
+                    "write again only because of this.")
+    elif jlink.get("verification") != VERIFICATION_READBACK:
+        return ("tan did not compare the data with the chip. To compare it without another write, read it with "
+                f"`tan probe dump ADDR LENGTH --out FILE{_same_probe(entry.probe or {})}`. If it differs, keep "
+                "the board switched on and run the same command again.")
     if any(r.write_follows for r in resets):
         return "tan compared the data with the chip, so no second flash is needed."
-    return "The write was finished before that; nothing needs to be done."
+    return "The write was finished before that, so this reset is no reason to write again."
+
+
+def _same_probe(used: Mapping[str, Any]) -> str:
+    """The option with which this run chose the probe. `tan probe` chooses by the same rules, and refuses
+    when there are several probes and no option."""
+    if used.get("source") == "cli-usb-path":
+        return f" --probe-usb-path {used['usbPath']}"
+    return f" --probe-serial {used['serial']}" if used.get("source") == "cli-serial" else ""

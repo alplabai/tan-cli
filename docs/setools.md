@@ -370,7 +370,10 @@ exit
     for each session that had such a reset, so a name can be there twice. Without one, the field is absent.
   - The warning names the sessions and the next step. When a write session came with or after the reset,
     Linux may have been starting while tan wrote. Flow D compares the data with the chip after the write;
-    `--raw` does it only with `--readback`. Without that, read the data with `tan probe dump` and compare it.
+    `--raw` does it only with `--readback`. Without that, read the data with `tan probe dump` and compare it
+    yourself; that needs no other write. The dump connects to the core too, so J-Link may reset the board
+    once more (`probe.connect-under-reset`). When the data differs, keep the board switched on and run the
+    same command again.
   - The pin reset that tan itself sends at the end of a Flow D write is not counted, although J-Link
     prints `connect under reset` in its answer to it, in every good flash too.
   - **No warning is no proof that there was no reset.** tan knows only the words that J-Link has used so

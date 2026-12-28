@@ -7,9 +7,12 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from tan.commands import flash_reset_fallback
+from tan.commands.flash_sessions import OwnReset
 from tests.commands import jlink_double
 from tests.commands import test_flash_boot_list as boot_list
 from tests.commands import test_flash_raw as raw
@@ -29,11 +32,15 @@ CAUSE = ("J-Link could not connect to the core and reset the board on its own (c
          "so Linux, if it was running, restarted too")
 DURING = " and may have been starting during the write"
 COMPARED = "tan compared the data with the chip, so no second flash is needed."
-AFTER = "The write was finished before that; nothing needs to be done."
+AFTER = "The write was finished before that, so this reset is no reason to write again."
 NOTHING = "Nothing was written for this entry: follow its error."
 FOLLOW = "Follow the error of this entry and keep the board switched on."
-DUMP = ("tan did not compare the data with the chip: read it with `tan probe dump ADDR LENGTH --out FILE` and "
-        "compare it; do not write again only because of this.")
+THERE = "Follow the error of this entry."
+UNREAD = ("tan could not compare the data with the chip: follow the message about that, and do not write again "
+          "only because of this.")
+DUMP = ("tan did not compare the data with the chip. To compare it without another write, read it with `tan "
+        "probe dump ADDR LENGTH --out FILE{}`. If it differs, keep the board switched on and run the same command "
+        "again.")
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 posix = pytest.mark.skipif(os.name == "nt", reason="--raw needs POSIX")
 
@@ -133,9 +140,7 @@ def test_a_board_that_cannot_be_compared_is_not_called_compared(tmp_path, monkey
     out = _flash(tmp_path, monkeypatch, probe_kwargs={"readback": True})
     assert out[0] == 0 and _jlink(out)["freshReadback"]["state"] == "unreachable"
     assert "flash.readback-fresh-unconfirmed" in _codes(out)
-    assert _said(out) == (
-        f"{CAUSE.format('halt check')}{DURING}. tan could not compare the data with the chip: follow the "
-        "message about that, and do not write again only because of this.")
+    assert _said(out) == f"{CAUSE.format('halt check')}{DURING}. {UNREAD}"
 
 
 def test_a_failed_halt_check_keeps_its_error_first(tmp_path, monkeypatch):
@@ -161,7 +166,8 @@ def test_a_failed_write_keeps_its_error_first(tmp_path, monkeypatch):
     out = _flash(tmp_path, monkeypatch)
     assert out[0] == 1 and out[2][0].severity == "error" and CODE in _codes(out)[1:]
     assert _jlink(out)["resetFallbacks"] == _field("MRAM write")
-    assert _said(out) == f"{CAUSE.format('MRAM write')}{DURING}. {FOLLOW}"
+    assert _jlink(out)["failedWrite"]["state"] == "matches"  # so the error does not say to keep it on
+    assert _said(out) == f"{CAUSE.format('MRAM write')}{DURING}. {THERE}"
 
 
 def test_the_read_after_a_failed_write_counts_too(tmp_path, monkeypatch):
@@ -173,7 +179,7 @@ def test_the_read_after_a_failed_write_counts_too(tmp_path, monkeypatch):
     reads = [k for k in fake.kinds if "compare" in k]
     assert out[0] == 1 and reads
     assert _jlink(out)["resetFallbacks"] == _field(*["read-back"] * len(reads))
-    assert _said(out) == f"{CAUSE.format('read-back')}. {FOLLOW}"
+    assert _said(out) == f"{CAUSE.format('read-back')}. {THERE}"
 
 
 def test_a_good_write_that_reads_back_other_data_is_not_called_unwritten(tmp_path, monkeypatch):
@@ -223,19 +229,21 @@ def test_an_entry_that_is_refused_early_inherits_nothing(tmp_path, monkeypatch):
 # ── `--raw` ─────────────────────────────────────────────────────────────────
 
 
-def _raw(tmp_path, monkeypatch, where=(), **kw):
-    """`where`: the sessions in which J-Link connects under reset."""
+def _raw(tmp_path, monkeypatch, where=(), change=lambda _kind, out, _seen: out, **kw):
+    """`where`: the sessions in which J-Link connects under reset. `change` can replace an outcome, also that
+    of a list of the probes (kind `list`); `seen`: the kinds of the sessions so far."""
     blobs, paths = raw._setup(tmp_path, monkeypatch)
-    given = {k: kw.pop(k) for k in ("write_out", "write_rc", "halt_out") if k in kw}
+    given = {k: kw.pop(k) for k in ("write_out", "write_rc", "halt_out", "read_back") if k in kw}
     fake = raw.FakeJlink(monkeypatch, **given)
     fake.blobs, seen = blobs, []
 
     def start(argv, script, *a, **k):
         out = fake._spawn(argv, script, *a, **k)
         if "ShowEmuList" in script:
-            return out
+            return change("list", out, seen)
         kind = ("write" if "loadbin" in script else "compare" if "savebin" in script else "read")
         seen.append(kind)
+        out = change(kind, out, seen)
         return replace(out, stdout=CONNECT + MARK + out.stdout) if kind in where else out
 
     jlink_double.put(monkeypatch, start)
@@ -249,7 +257,32 @@ def test_a_raw_write_without_a_compare_names_the_dump(tmp_path, monkeypatch, whe
     assert out[0] == 0 and seen == ["read", "write"]
     names = [NAMES[k] for k in where]
     assert _jlink(out)["resetFallbacks"] == _field(*names)
-    assert _said(out) == f"{CAUSE.format(' and the '.join(names))}{DURING}. {DUMP}"
+    option = f" --probe-usb-path {raw.USB}"  # the run chose the probe with it
+    assert _said(out) == f"{CAUSE.format(' and the '.join(names))}{DURING}. {DUMP.format(option)}"
+
+
+@pytest.mark.parametrize("probe, option", [
+    ({"source": "cli-usb-path", "usbPath": "3-4.2", "serial": "1"}, " --probe-usb-path 3-4.2"),
+    ({"source": "cli-serial", "usbPath": "3-4.2", "serial": "1"}, " --probe-serial 1"),
+    ({"source": "unpinned", "usbPath": "3-4.2", "serial": "1"}, ""), (None, "")])
+def test_the_dump_gets_the_probe_option_only_when_the_run_had_one(probe, option):
+    assert _note("ok", {}, probe).endswith(DUMP.format(option))
+
+
+def _note(status, jlink, probe=None):
+    sessions = SimpleNamespace(take_resets=lambda: [
+        OwnReset("MRAM write", {"resetPin": 0, "connectUnderReset": 1}, True)])
+    entry = SimpleNamespace(id="m55_he", status=status, probe=probe, extra={"jlink": jlink})
+    (issue,) = flash_reset_fallback.notes(entry, sessions)
+    return issue.message
+
+
+@pytest.mark.parametrize("backup, step", [
+    ({"state": "open"}, FOLLOW), ({"state": "closed"}, NOTHING), ({}, NOTHING)])
+def test_an_open_backup_is_never_called_nothing_written(backup, step):
+    """Then only J-Link says that nothing was written."""
+    said = _note("failed", {"haltBeforeWrite": {"written": "nothing"}, "backup": backup})
+    assert said.endswith(step) and (DURING in said) == (step == FOLLOW)
 
 
 @posix
@@ -278,4 +311,5 @@ def test_a_raw_write_that_was_refused(tmp_path, monkeypatch):
 def test_a_raw_write_that_failed(tmp_path, monkeypatch):
     out, seen = _raw(tmp_path, monkeypatch, ["write"], write_out=HALTED + LOADED + DONE, write_rc=1)
     assert out[0] == 1 and seen.count("write") == 1 and _codes(out)[0] == "flash.raw-failed"
-    assert _said(out) == f"{CAUSE.format('MRAM write')}{DURING}. {FOLLOW}"
+    assert _jlink(out)["failedWrite"]["state"] == "matches"  # so the error says to power-cycle the board
+    assert _said(out) == f"{CAUSE.format('MRAM write')}{DURING}. {THERE}"

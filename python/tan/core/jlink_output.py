@@ -110,7 +110,7 @@ _RESET_PIN_PULSES = ("via reset pin", "toggling reset pin")
 _SENDS_RESET = re.compile(r"^(?:RSetType\b|r[ \t]*$)", re.M | re.I)
 _RESET_ECHO = re.compile(rf"^{PROMPT}(?:RSetType\b|r[ \t]*\r?$)", re.M | re.I)
 _RESET_LINE = re.compile(r"^Reset(?: type)?:", re.M | re.I)
-_DP_READ= re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
+_DP_READ = re.compile(r"Read\s+DP\s+register\s+0\s*=\s*(0x[0-9A-Fa-f]{1,8})\b", re.IGNORECASE)
 #: Recorded with V10.16 on a probe without a board: `Read DP register 0 = ERROR`.
 _DP_READ_FAILED = re.compile(
     r"Read\s+DP\s+register\s+0\s*=\s*(?:ERROR|0x0{1,8}|0xF{8})\b", re.IGNORECASE)
