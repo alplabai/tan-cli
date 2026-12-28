@@ -1538,7 +1538,24 @@ from tests.conftest import sdk_root
 #: versions up to `v0.19.0-rc1` accept 0. Keep the check on a re-sync until no
 #: supported alp-sdk accepts 0. Pinned by
 #: `tests/planner/test_psa_persistent_slots_range_1675.py`.
-PINNED_SDK_COMMIT = "d844ebbfe7c65e0f46972c9e17c35feaef57eaca"  # alp-sdk dev -- tan-cli#1791
+#: AUTOMATED RE-SYNC (mirror / PINNED_HASHES): `d844ebbf` -> `76da4ef2`, proposed by
+#: `python/scripts/planner_resync.py`. THIS BLOCK IS MACHINE-WRITTEN and
+#: records only WHAT moved -- it makes no claim about behaviour, and no
+#: claim that anything was audited. Replace it with the audited narrative
+#: (which of the commits below are behavioural, what was ported, what was
+#: re-measured rather than taken on a subject line) before merging. That
+#: narrative is the reviewer's job and is the reason this PR does not
+#: auto-merge.
+#:
+#:   scripts/alp_orchestrate/linux_ownership.py: merged
+#:   scripts/alp_orchestrate/loader.py: merged
+#:   scripts/alp_orchestrate/ownership.py: merged
+#:   scripts/alp_orchestrate/sdk_compat.py: merged
+#:
+#: Upstream commits in range touching this table's files:
+#:   - 76da4ef2e docs(v2n): record CAN-FD interrupt slots, the P95 owner and the camera I2C bus (#3315)
+#:   - 85b251064 feat(metadata): per-revision populated parts, applied to the E1M EVK r3 (#3155) (#3314)
+PINNED_SDK_COMMIT = "76da4ef2e1f787face59492bb17fb03d5c51c1df"  # alp-sdk dev -- tan-cli#1791
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1591,17 +1608,17 @@ PINNED_HASHES: dict[str, str] = {
     "kconfig.py": "9adc080082f08891f27076a6bf0f7f715e01b9904ba1564c77cae23a3e4e81d2",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
-    "linux_ownership.py": "7a393898eeb589713786ea8cd70cfc651b8f354c037da0d862016655a8f9ad3c",
-    "loader.py": "afca382547763e39c0adda61a79ddc9a7bbe9ac2498a8c739565312ae260d806",
+    "linux_ownership.py": "bda2a948b473d0b6cb6ece094e6fdb3dd0a2abf89d6faafea9ea6dd535197e50",
+    "loader.py": "9cf3e7e6af7ebb2b7f91d16f0d98fc778a9438e9e37d7ee05e76795157d3b7b4",
     "manifest.py": "6038b392d96a15a889a28d6b1b6760f93473f2935605ce86baf4eadce43bd413",
     "memory.py": "6f47dfbe3dd3873afbba3b6736c1c43c3273fc2ff7fb0700a93fa2ff713c26f8",
     "memregion.py": "45d10e7ac94b0febbcf66df70324eb7b9a6fcc0dd09617d3de5aefc65b7c4879",
     "models.py": "955b55b3e692407e49db0f3f779b62684c39acc83a5ab0b3504d978c38f6ad25",
     "orchestrator.py": "8ae8910dbb5a11894834df00dffb8a31a86a5394b33a4f50a5663f0bc55429b3",
-    "ownership.py": "8e451fe9e0dc20eceda10da11f9c405b1b1e15bbab58fad5180b9183670f63e9",
+    "ownership.py": "cb6f8bb6f0caf774a73622aa556f75486acd2249a3ab68c340604fbe9b0384a0",
     "partition.py": "aa2dcadafd299be74493ec835877e1925faf51f8b0614557118999849517ed53",
     "paths.py": "a2d8b74570f88ad223d797d6428a58fc3851dad6bb9a1ae2c2aa109db789bc93",
-    "sdk_compat.py": "d83dd6125bb6b6e4703b6a7142e8bb2a1492a3cb6575cb96a8a9c611e7ea0f96",
+    "sdk_compat.py": "d9bc15c1b8c138e7cf4701a800555838f2647487b168b946dd5fa24c539fab08",
     "secure.py": "a0ebee87bc2c22353932b049991a06c14f72ff4d506d3c7a163b957e2e564fdd",
     "slugs.py": "58517401953cbf615ae9a27e80b162bf46df124d55237fea56192596ae5c7846",
     "topology.py": "3cf04e3d3be3c924b25defc1be16a2a5074cd94352dc1b7c0bf7c3709a401e5a",
