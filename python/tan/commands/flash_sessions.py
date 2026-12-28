@@ -88,6 +88,8 @@ class Sessions:
     no_vtref: set[str] = field(default_factory=set)
     #: another probe was there in this entry: the serial numbers before and now
     swapped: tuple[str, str] | None = None
+    #: what is wrong, from the last list of the probes that failed after a write (`flash_listing`)
+    list_cause: str = ""
     #: the transcript cannot be written, so it would not be complete
     _broken: bool = False
     #: the first row of the entry that runs now: tries and crashes count for one entry
@@ -163,7 +165,12 @@ class Sessions:
     @property
     def written(self) -> bool:
         """A write session of this run has started."""
-        return any(a.kind is js.Kind.MRAM_WRITE for a in self.attempts)
+        return any(a.kind is js.Kind.MRAM_WRITE and a.starts for a in self.attempts)
+
+    @property
+    def written_in_entry(self) -> bool:
+        """The same, of the entry that runs now."""
+        return any(a.kind is js.Kind.MRAM_WRITE and a.starts for a in self.attempts[self._first:])
 
     def crashes(self) -> int:
         """How often the last session crashed in a row."""

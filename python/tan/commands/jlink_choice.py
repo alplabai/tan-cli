@@ -16,13 +16,14 @@ from tan.core.jlink_session import Cause, Outcome
 _CHOOSE = "choose one with --probe-usb-path and a J-Link wrapper that shows only that probe."
 
 
-def _tell_apart(serial: str | None, wrapper: str, written: bool = False) -> str:
+def _tell_apart(serial: str | None, wrapper: str) -> str:
     """What to do about probes with one serial number: `wrapper`, because J-Link opens a probe by its serial
     number only. Unplugging the others is easier, but one of them can be at a board with an incomplete
-    program: after an earlier flash that did not end well, or once this run has `written`."""
+    program after an earlier flash that did not end well. After a write of this run, `flash_listing` says no
+    second sentence at all."""
     from tan.commands.flash_old_records import may_be_open  # noqa: PLC0415 -- it imports the flash modules
 
-    if written or may_be_open(serial, None):
+    if may_be_open(serial, None):
         return f"{wrapper[0].upper()}{wrapper[1:]}"
     return f"Unplug the others, or {wrapper}"
 
@@ -106,18 +107,18 @@ def _option(selection: Any) -> str:
 
 def list_problem(
     code: str, chosen: Any, listing: str, *, want: str | None, path: str | None, seen: bool,
-    program: str, written: bool = False,
+    program: str,
 ) -> tuple[Outcome, str | None]:
     """`code`: the refusal of `verify_listing` for `listing`. `chosen`: the selection. `want`, `path`:
     the serial number and the USB path that the probe must have. `seen`: a good list came before.
-    `written`: a write of the MRAM too. The words are `None` when those of the outcome's cause say it all."""
+    The words are `None` when those of the outcome's cause say it all."""
     serials, places = parse_show_emu_list(listing), parse_handshakes(listing)
     if code == CODE_AMBIGUOUS:
         if len(places) == 1 and path is not None and places != [path]:
             return Outcome.PROBE_CHANGED, (
                 f"The J-Link wrapper shows the probe at USB path {places[0]}, but {path} was "
                 "selected. Set the wrapper to that path, or select the other one.")
-        return Outcome.SEVERAL_PROBES, _several(chosen, serials, places, program, written)
+        return Outcome.SEVERAL_PROBES, _several(chosen, serials, places, program)
     if chosen.serial is not None and chosen.visible:  # tan has just seen it on USB
         return Outcome.FAILED, not_in_the_list(want)
     if serials and not seen:
@@ -129,9 +130,7 @@ def list_problem(
     return Outcome.PROBE_LOST if seen else Outcome.NO_PROBE, None
 
 
-def _several(
-    chosen: Any, serials: list[str], places: list[str], program: str, written: bool,
-) -> str:
+def _several(chosen: Any, serials: list[str], places: list[str], program: str) -> str:
     if len(places) > 1:
         return (f"The J-Link wrapper names several USB paths ({', '.join(places)}). Correct the wrapper "
                 f"so that it names only one, then run the command again. J-Link program: {program}.")
@@ -140,8 +139,7 @@ def _several(
                  "with --probe-serial.")
         if len({canon_serial(s) for s in serials}) == 1:
             words = ("Several J-Link probes have the same serial, and J-Link cannot tell them apart. "
-                     + _tell_apart(serials[0], "use a J-Link wrapper that shows only the wanted probe.",
-                                   written))
+                     + _tell_apart(serials[0], "use a J-Link wrapper that shows only the wanted probe."))
         return f"{words} Found: {', '.join(serials)}."
     found = ", ".join(chosen.candidates or places or serials)
     path = chosen.usb_path or "<its USB path>"

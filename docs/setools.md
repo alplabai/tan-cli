@@ -762,6 +762,13 @@ checks the board as after every interrupted flash, and `jlink.earlierWrites` nam
 the write that no tan waited for. If only a program that J-Link started still runs, the message says
 so and names it: the write is over then, and you may end that program if no other work needs it.
 
+**A list of the probes that fails after a write has started** (tan reads one before each J-Link session,
+also between the write and the read-back) does not say to run the command again, and not to unplug the probe
+first: a second write could follow, and the data is not proven yet. The message says the cause, that the data
+may be on the board but is not proven, and to keep the board switched on and compare it with
+`tan probe dump`. This also counts for a later entry of the same run. When a wrapper did not start J-Link, or
+another program uses the probe, tan says to correct that before you start another command.
+
 **Another tan command during a write** starts no J-Link at all, not even to list the probes. While the
 first tan waits, the second one stops with `flash.probe-busy`, and with `flash.jlink-still-running` when
 the first one has gone. See "[Other tan commands with the same

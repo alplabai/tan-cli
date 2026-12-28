@@ -4,7 +4,8 @@ tan-cli#1693): is the selected probe there, and would J-Link open only that one?
 
 The session only asks J-Link for its probes, so it has the rules of `jlink_runner` for such a session:
 its time limit, its number of tries, and the same look at the USB devices before and after it. Its repeats
-run in `jlink_runner.tried`. Another probe may come or go meanwhile. After a write of this run that is not
+run in `jlink_runner.tried`. After a write session of the run, a refusal does not say to run the command
+again (`_said`). Another probe may come or go meanwhile. After a write of this run that is not
 proven good, tan never stops this J-Link either, and starts another one only when it has provably ended
 (`flash_jlink`)."""
 from __future__ import annotations
@@ -17,12 +18,14 @@ from typing import Any
 
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_jlink, flash_stopped, jlink_notes
+from tan.commands import flash_reset_fallback as reset_fallback
 from tan.commands import flash_read_session as read_session
 from tan.commands import jlink_choice as choice
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_old_records import is_wrapper
 from tan.commands.flash_sessions import Judged, judge
 from tan.core import flow_d_messages as messages
+from tan.core import jlink_listing_messages as listed
 from tan.core import jlink_session as js
 from tan.core import jlink_stop_messages as stops
 from tan.core.jlink_crash import status_text
@@ -61,6 +64,8 @@ class _Try:
 def check(guard: Any, argv0: str, exe: str, workspace: str | None) -> Verdict:
     """`guard`: a `flash_cmd._ProbeGuard`. With all its tries."""
     name, before = f"{js.CHECK_BEFORE}{guard.before}", []
+    if guard.ctx is not None:
+        guard.ctx.sessions.list_cause = ""
 
     def once(number: int) -> _Try:
         if before and before[-1].late:  # tan stopped it, so the probe can restart
@@ -75,7 +80,8 @@ def check(guard: Any, argv0: str, exe: str, workspace: str | None) -> Verdict:
 
     last = jr.tried(Only.READS, once, _again, more)
     if last.told_and_over:
-        return CODE_VERIFY_FAILED, f"{messages.TOLD_TO_END}. {NOT_STARTED}", None
+        cause = f"{messages.TOLD_TO_END}."
+        return CODE_VERIFY_FAILED, _said(guard, cause, f"{cause} {NOT_STARTED}"), None
     may_run = last.outcome is not None and not last.found.ended
     if last.verdict[0] is not None and (last.late or may_run) and guard.ctx is not None:
         guard.ctx.stopped_by.append((guard.entry_id, messages.STOP_JLINK))
@@ -106,7 +112,7 @@ def _once(
     if found.outcome is js.Outcome.OK and (change := jr._usb_change(guard)) is not None:
         found = Judged(change.outcome, js.cause_of(change.outcome), None, found.ended)
         _add(guard, name, outcome, found)
-        return _usb_words(change), found, outcome
+        return _usb_words(guard, change), found, outcome
     if found.outcome is not js.Outcome.OK or not found.ended:
         _add(guard, name, outcome, found)
         return (CODE_VERIFY_FAILED, _why(guard, name, exe, outcome, found), None), found, outcome
@@ -118,13 +124,12 @@ def _once(
             found = Judged(js.Outcome.PROBE_CHANGED, js.Cause.PROBE_CHANGED, None, True)
             _add(guard, name, outcome, found)
             _note_swap(guard, before, [serial])
-            said = choice.another_serial(serial, before)
-            return (CODE_VERIFY_FAILED, f"{said} {NOT_STARTED}", None), found, outcome
+            return (CODE_VERIFY_FAILED, _swap_words(guard, serial, before), None), found, outcome
         # Only in the first good list of an entry: later ones can follow its write.
         version = loader_version(text) if guard.serial_seen is None else None
         if cannot_write(version, guard.writes_to):
             _add(guard, name, outcome, found)
-            return (CODE_VERIFY_FAILED, stops.too_old(version_text(version), exe), None), found, outcome
+            return (CODE_VERIFY_FAILED, _too_old(guard, version, exe), None), found, outcome
         guard.serial_seen = serial
         if guard.ctx is not None:
             guard.ctx.sessions.probe, guard.ctx.sessions.swapped = canon_serial(serial), None
@@ -136,8 +141,19 @@ def _once(
     _add(guard, name, outcome, found)
     how, said = choice.list_problem(
         code, chosen, text, want=chosen.serial or guard.serial_seen, path=chosen.usb_path, seen=seen,
-        program=exe, written=guard.ctx is not None and guard.ctx.sessions.written)
-    return (code, said or js.SENTENCES[js.cause_of(how)], None), found, outcome
+        program=exe)
+    said = said or js.SENTENCES[js.cause_of(how)]
+    return (code, _said(guard, listed.cause_in_list(said), said), None), found, outcome
+
+
+def _too_old(guard: Any, version: tuple[int, int, str], exe: str) -> str:
+    said = stops.too_old(version_text(version), exe)
+    return _said(guard, listed.first_sentence(said), said)
+
+
+def _swap_words(guard: Any, serial: str, before: str) -> str:
+    said = choice.another_serial(serial, before)
+    return _said(guard, listed.first_sentence(said), f"{said} {NOT_STARTED}")
 
 
 def _swapped(guard: Any, serial: str) -> str | None:
@@ -195,9 +211,9 @@ def _another_probe(code: str, seen: bool, serials: list[str]) -> Judged:
     return Judged(found, js.cause_of(found), None, True)
 
 
-def _usb_words(change: Any) -> Verdict:
+def _usb_words(guard: Any, change: Any) -> Verdict:
     said = change.words or js.SENTENCES[js.cause_of(change.outcome)]
-    return change.code, f"{said} {NOT_STARTED}", None
+    return change.code, _said(guard, listed.first_sentence(said), f"{said} {NOT_STARTED}"), None
 
 
 def _usb(guard: Any, name: str, change: Any) -> tuple[Verdict, Judged, None]:
@@ -207,7 +223,7 @@ def _usb(guard: Any, name: str, change: Any) -> tuple[Verdict, Judged, None]:
     with contextlib.suppress(ProbeEnumerationError):
         now = (guard.enumerate_probes or fc.enumerate_jlinks)() or ()
         _note_swap(guard, guard.serial_seen or guard.selection.serial, [p.serial for p in now if p.serial])
-    return _usb_words(change), found, None
+    return _usb_words(guard, change), found, None
 
 
 def _add(guard: Any, name: str, outcome: Any, found: Judged) -> None:
@@ -221,36 +237,72 @@ def _wrote(guard: Any) -> bool:
     return guard.block is not None and "session" in guard.block
 
 
+def _started(guard: Any) -> tuple[bool, bool]:
+    """Whether a write session has started: of this entry, and of any entry of the run."""
+    sessions = None if guard.ctx is None else guard.ctx.sessions
+    here = _wrote(guard) or (sessions is not None and sessions.written_in_entry)
+    return here, here or (sessions is not None and sessions.written)
+
+
 def _nothing(guard: Any) -> str:
     """Before that session nothing was written for the entry. Without its block tan does not know that."""
-    return NOT_STARTED if guard.block is None or _wrote(guard) else f"{messages.FLOW_D.nothing}."
+    return NOT_STARTED if guard.block is None or _started(guard)[0] else f"{messages.FLOW_D.nothing}."
+
+
+def _said(
+    guard: Any, cause: str, unwritten: str, written: str | None = None, may_run: bool = False,
+) -> str:
+    """`unwritten` while no write session of the run has started. After that `written`, or without it the
+    words of `jlink_listing_messages.after_a_write`. `cause`: the sentence for what is wrong, alone."""
+    here, started = _started(guard)
+    if not started:
+        return unwritten
+    if guard.ctx is not None:  # for a message that has its own next step (`SectorGuard.read_old`)
+        guard.ctx.sessions.list_cause = cause
+    chosen = guard.selection
+    return written or listed.after_a_write(
+        cause, this_entry=here, may_run=may_run,
+        nothing="" if guard.block is None else f"{messages.FLOW_D.nothing}.",
+        option=reset_fallback.same_probe(
+            {"source": chosen.source, "usbPath": chosen.usb_path, "serial": chosen.serial}))
 
 
 def _why(guard: Any, name: str, exe: str, outcome: Any, found: Judged) -> str:
     """The cause and the next step."""
     if not found.ended:
-        return ("J-Link did not finish the list of the probes and may still be running, so tan started "
-                f"no other J-Link. Wait until {messages.NO_JLINK_RUNS}, then run the same command again.")
+        cause = ("J-Link did not finish the list of the probes and may still be running, so tan started "
+                 "no other J-Link.")
+        return _said(guard, cause, f"{cause} Wait until {messages.NO_JLINK_RUNS}, then run the same "
+                     "command again.", may_run=True)
+    after = _started(guard)[1]
     if stops.refused_without_reason(outcome.stdout, outcome.stderr):
-        return f"{stops.no_reason(exe, outcome.returncode, _wrote(guard))} {_nothing(guard)}"
+        said = f"{stops.no_reason(exe, outcome.returncode, after)} {_nothing(guard)}"
+        return _said(guard, listed.first_sentence(said), said, said)
     tail = read_session.tail(outcome) or f"J-Link failed ({js.exit_text(outcome.returncode)})"
     facts = read(f"{outcome.stdout}\n{outcome.stderr}")
     if found.outcome is js.Outcome.FAILED and not outcome.success and facts.foreign_line:
         said = stops.stopped_early(
-            exe, outcome.returncode, facts.foreign_line, bool(guard.snapshot), _wrote(guard))
-        return f"{said} {_nothing(guard)}"
-    if found.cause is js.Cause.PROBE_BUSY and _wrote(guard):
+            exe, outcome.returncode, facts.foreign_line, bool(guard.snapshot), after)
+        quoted = stops.quoted(facts.foreign_line)
+        said = f"{said} {_nothing(guard)}"
+        return _said(guard, f"{said[:said.index(quoted)]}{quoted}.", said, said)
+    if found.cause is js.Cause.PROBE_BUSY and after:
         said = messages.probe_in_use("J-Link that lists the probes", True)
-        return f"{said[0].upper()}{said[1:]} {NOT_STARTED}"
+        said = f"{said[0].upper()}{said[1:]} {NOT_STARTED}"
+        return _said(guard, listed.first_sentence(said), said, said)
     rows = [] if guard.ctx is None else [a for a in guard.ctx.sessions.attempts if a.session == name]
     result = js.SessionResult(
         js.Kind.IDENTIFY, found.outcome, found.cause, tuple(rows[-rows[-1].attempt:] if rows else ()),
         None, seen=(facts,), returncode=outcome.returncode, problem=tail, refused=True,
         stopped=getattr(outcome, "stopped", True), certain=getattr(outcome, "certain", True),
         limit_s=js.time_limit_s(js.Kind.IDENTIFY), program=exe)
-    said = result.message() or (
-        f"J-Link did not list the probes completely ({tail}). Correct that and run the command again.")
-    return f"{said} {NOT_STARTED}"
+    incomplete = f"J-Link did not list the probes completely ({tail})."
+    message = result.message()
+    said = f"{message or f'{incomplete} Correct that and run the command again.'} {NOT_STARTED}"
+    cause = incomplete if message is None else listed.first_sentence(message)
+    if js.MAY_BE_RESET in said:  # it stays in the one sentence of the cause
+        cause = f"{cause[:-1]}, so the board may have been reset."
+    return _said(guard, cause, said)
 
 
 def _told_to_end(guard: Any, outcome: Any) -> bool:

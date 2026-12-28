@@ -51,14 +51,14 @@ def _next_step(entry: Any, jlink: dict[str, Any], nothing: bool, resets: Sequenc
                     "write again only because of this.")
     elif jlink.get("verification") != VERIFICATION_READBACK:
         return ("tan did not compare the data with the chip. To compare it without another write, read it with "
-                f"`tan probe dump ADDR LENGTH --out FILE{_same_probe(entry.probe or {})}`. If it differs, keep "
+                f"`tan probe dump ADDR LENGTH --out FILE{same_probe(entry.probe or {})}`. If it differs, keep "
                 "the board switched on and run the same command again.")
     if any(r.write_follows for r in resets):
         return "tan compared the data with the chip, so no second flash is needed."
     return "The write was finished before that, so this reset is no reason to write again."
 
 
-def _same_probe(used: Mapping[str, Any]) -> str:
+def same_probe(used: Mapping[str, Any]) -> str:
     """The option with which this run chose the probe. `tan probe` chooses by the same rules, and refuses
     when there are several probes and no option."""
     if used.get("source") == "cli-usb-path":

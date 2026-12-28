@@ -265,7 +265,8 @@ class SectorGuard:
         if refusal is not None:
             tripped = self.probe is not None and self.probe.tripped
             if first is not None:
-                refusal = self._not_read_again(first, tripped or check["reason"])
+                why = self.ctx.sessions.list_cause or tripped  # one next step: that of this message
+                refusal = self._not_read_again(first, why if tripped else check["reason"])
                 if tripped:  # the same text in both, so that the issue keeps its code
                     self.probe.tripped = refusal
             raise Refused(UNREAD if check.get("unreadSectors") else None, refusal,
