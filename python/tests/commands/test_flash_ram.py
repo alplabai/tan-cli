@@ -240,7 +240,7 @@ _REAL_LOAD_APERTURES = flash_ram._load_apertures
 
 def _manifest(args="{jlink_flash_device: PART}", extra_slices=""):
     return (
-        "schema_version: 1\nhw_info: {sku: S}\nslices:\n"
+        "schema_version: 1\nhw_info: {sku: S, silicon: 'alif:ensemble:e8'}\nslices:\n"
         f"- {{core_id: m55_he, os: zephyr, output_artefact: zephyr.elf, status: ok,\n"
         f"   flash_method: zephyr_west_flash, flash_args: {args}}}\n{extra_slices}"
         "helper_mcus: []\nboot_order: []\n"
@@ -752,7 +752,7 @@ def test_the_attached_core_is_reported_when_jlink_prints_it(tmp_path, monkeypatc
     rc, data, _i, _l, _s = _run(tmp_path)
     assert rc == 0
     attached = data["entries"][0]["jlink"]["attachedCore"]
-    assert attached["apAddr"] == "0x00300000" and attached["coreFoundAp"] == 3
+    assert attached["apAddr"] == "0x00300000" and attached["coreFoundAp"] == 0  # the index of the pin
     assert attached["cpuid"] == "0x411FD220" and attached["found"].startswith("Found Cortex-M55")
 
 
@@ -791,12 +791,12 @@ def test_the_he_ap_is_confirmed_by_the_banner_alone(tmp_path, monkeypatch):
     check = data["entries"][0]["ram"]["coreCheck"]
     assert check["verdict"] == "he" and check["apVerdict"] == "he"
     assert check["ap"] == {
-        "coreFoundAp": 3, "apAddr": "0x00300000", "apAddrSource": "scanned",
+        "coreFoundAp": 0, "apAddr": "0x00300000", "apAddrSource": "pinned",
         "cpuid": "0x411FD220", "found": "Found Cortex-M55 r1p0, Little endian.",
     }
     assert check["itcmVerdict"] == "not-checked"
     assert check["itcmWords"] == {"local0x00000000": None, "he0x58000000": None}
-    assert check["assumeHe"] is False and "the access port that J-Link found" in check["basis"]
+    assert check["assumeHe"] is False and "Only the port address tells the HE" in check["basis"]
     script = next(x for x in jl.scripts if jl.kind(x) == "check").splitlines()
     assert script[-2:] == ["connect", "exit"]
     assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check", "halt", "load"]
@@ -965,7 +965,7 @@ def test_several_core_found_aps_that_include_the_hp_are_hp_evidence(tmp_path, mo
         assert [jl.kind(x) for x in jl.scripts] == ["preflight", "check"]
         check = data["entries"][0]["ram"]["coreCheck"]
         assert check["apVerdict"] == "hp" and check["verdict"] == "hp"
-        assert check["ap"]["multiple"] == ["0x00200000", "0x00300000"]
+        assert sorted(check["ap"]["multiple"]) == ["0x00200000", "0x00300000"]
 
 
 def test_several_core_found_aps_without_the_hp_are_only_unplaceable(tmp_path, monkeypatch):
@@ -1378,13 +1378,13 @@ def test_a_pin_J_Link_did_not_acknowledge_is_not_trusted():
     ],
 )
 def test_only_an_e8_silicon_pins_the_he_ap(monkeypatch, tmp_path, silicon, expected):
-    from tan.commands import build_output, flash_ram
+    from tan.commands import build_output, flash_ram, flash_ram_port
 
     (tmp_path / "metadata").mkdir()
     walked = None if silicon is None else (silicon, "VARIANT", [], 0, [])
     monkeypatch.setattr(build_output, "read_sdk_som_and_soc", lambda *a, **k: walked)
     found = flash_ram.silicon_for(str(tmp_path), "E1M-AEN803")
-    assert flash_ram.he_ap_for(found) == expected
+    assert flash_ram_port.he_ap_for(found) == expected
 
 
 def test_no_sdk_metadata_means_no_pin():
@@ -1971,7 +1971,6 @@ def test_every_ram_session_inhibits_connect_retries_before_the_pin(tmp_path, mon
     preflight has no `connect`, so it needs none of them (tan-cli#1693)."""
     _setup(tmp_path, monkeypatch, manifest=_manifest(
         "{jlink_flash_device: PART, expect_dpidr: '0x4C013477', jlink_device: Cortex-M55}"))
-    monkeypatch.setattr(flash_ram, "he_ap_for", lambda _silicon: ram_run.HE_AP_ADDR)
     jl = FakeJlink(monkeypatch, emulators=[SERIAL])
     rc, *_ = _run(tmp_path, ram_console=True, probe_usb_path="3-4.3",
                   enumerate_probes=lambda: [JLinkProbe("3-4.3", SERIAL)])

@@ -56,7 +56,7 @@ def test_ram_loads_into_the_core_with_the_size_of_the_he(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("version", ["V9.74", "V10.16"])
 def test_ram_refuses_the_size_of_the_hp_and_lets_the_core_run(tmp_path, monkeypatch, version):
-    """The banner names the port of the HE all the same: on an AEN301 to AEN701 nobody measured it."""
+    """The banner names the port of the HE all the same."""
     text = PROBE + halted(version, "hp").partition("J-Link>si SWD\n")[2]
     jl, rc, entry, issues, _d = _go(tmp_path, monkeypatch, halt=[(text, 0)])
     assert rc == 1 and entry["message"] == WRONG
@@ -83,8 +83,7 @@ def test_assume_he_does_not_cover_the_size_of_the_hp(tmp_path, monkeypatch, word
     check = PROBE + _blind(HALT_OUT.partition("J-Link>halt\n")[0]) + RAM_DONE
     text, status = _halt(word)
     jl, _rc, entry, issues, _d = _go(
-        tmp_path, monkeypatch, silicon="alif:ensemble:e4", assume_he=True,
-        check=[(check, 0)], halt=[(_blind(text), status)],
+        tmp_path, monkeypatch, assume_he=True, check=[(check, 0)], halt=[(_blind(text), status)],
         release=[(PROBE + _blind(RELEASE_OUT), 0)])
     assert entry["ram"]["coreCheck"]["assumed"] is True
     assert ("load" in _kinds(jl)) is loads

@@ -33,7 +33,9 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands.build_output import ProjectContext, resolve_project_context
-from tan.commands.model_device_live import LiveOptions, LiveRefusal, LiveRun, live_console, preflight
+from tan.commands.model_device_live import (
+    LiveOptions, LiveRefusal, LiveRun, live_console, port_refusal, preflight,
+)
 from tan.commands.model_host_cmd import (
     ab_empty_data,
     comparison_data,
@@ -251,13 +253,15 @@ def _note_loaded(data: dict, flashes: dict, role: str, flash: dict | None) -> No
         data["flash"] = dict(flashes)
 
 
-def _preflight_both(contexts: list[ProjectContext], live: LiveOptions) -> Issue | None:
-    """tan-cli#1522: both projects' preflight (board.yaml, manifest, ITCM slice)
-    up front -- B's refusal must not come after A already reset the board."""
+def _preflight_both(contexts: list[ProjectContext], live: LiveOptions) -> LiveRefusal | None:
+    """tan-cli#1522: both projects' preflight (board.yaml, manifest, ITCM slice, and tan-cli#1753
+    the access port) up front -- B's refusal must not come after A already reset the board."""
     for ctx in contexts:
         refused = preflight(ctx, live)
         if refused is not None:
-            return refused
+            return LiveRefusal([refused])
+        if (unproven := port_refusal(ctx, live)) is not None:
+            return unproven
     return None
 
 
@@ -323,7 +327,7 @@ def run_device_ab(
     if not capture:
         refused = _preflight_both([ctx for _r, _raw, _c, ctx in sides], live)
         if refused is not None:
-            return project, sdk, data, [refused], ExitCode.VALIDATION_FAILURE
+            return project, sdk, data, refused.issues, refused.exit_code
     for (role, _raw, cap, ctx), label in zip(sides, labels):
         run = _console_for(ctx, cap, label, f"model {role}", live)
         if isinstance(run, LiveRefusal):

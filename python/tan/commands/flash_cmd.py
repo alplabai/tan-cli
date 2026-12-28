@@ -100,7 +100,7 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 import typer
 
 from tan.commands import flash_options as options
-from tan.commands import flash_start_guard, flash_stopped, jlink_notes, jlink_transcript
+from tan.commands import flash_ram_port, flash_start_guard, flash_stopped, jlink_notes, jlink_transcript
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_sessions import Sessions
 from tan.core import one_slice
@@ -4310,12 +4310,12 @@ def _run(
     # tan-cli#1350: a project marked RAM-only (`diagnostics.link: itcm`) is
     # refused as a WHOLE plain `tan flash` run, before any write -- see
     # `ram_run_only_project_refusal`. A `--ram` run passes through this point
-    # too (its branch is further down), so `ram` must be forwarded: without it
-    # the rule refused the very `tan flash --ram` its own message recommends.
+    # too (its branch is further down), so `ram` must be forwarded: without it the rule
+    # refused the very `tan flash --ram` its own message recommends.
     # `--raw` writes only the files it names, never the image (tan-cli#1719).
     ram_only_message = ram_run_only_project_refusal(
         [(s.core_id, s.flash_method) for s in manifest.slices], core, helper,
-        ram=ram or bool(raw),
+        ram=ram or bool(raw), instead=flash_ram_port.instead_of_ram(sdk_root_abs, manifest),
     )
     if ram_only_message is not None:
         return (
@@ -4637,7 +4637,7 @@ def _run(
             elif entry.issue_code == "flash.write-sector-overlap":
                 issues.append(Issue("flash.write-sector-overlap", "error", entry.message))
             elif (entry.issue_code or "").startswith(
-                    ("flash.linux-mtd-", "flash.ram-program-", "flash.ram-memory-", "flash.image-")):
+                    ("flash.linux-mtd-", "flash.ram-program-", "flash.ram-memory-", "flash.ram-port-", "flash.image-")):
                 # tan-cli#1314, #1721, #1699: the literals live where the codes are made.
                 issues.append(Issue(entry.issue_code, "error", entry.message))
             elif entry.issue_code == "flash.readback-mismatch":
@@ -5070,8 +5070,8 @@ def flash(
         "flash_args.confirm): it replaces the running image. Nothing is reset, so peripherals keep "
         "the state the previous firmware left (tan reset first for a clean start). Detaching the debugger clears "
         "DEMCR.TRCENA, which stops the DWT cycle counter (CYCCNT) and ITM trace in the "
-        "running image: firmware using them must set TRCENA again after start "
-        "(flash.ram-debugger-detach-clears-trcena, an info issue on every --ram envelope).",
+        "running image: firmware using them must set TRCENA again after start (flash.ram-debugger-detach-"
+        "clears-trcena, an info issue). Refused for a part without a proven M55-HE access port.",
     ),
     ram_console: bool = typer.Option(
         False,
@@ -5125,8 +5125,8 @@ def flash(
         "--assume-he",
         help="With --ram: proceed when the attached-core check has NO evidence either way "
         "(tan-cli#1354). Before loading, tan decides from the access port J-Link reports "
-        "`Core found` on (HE APAddr 0x00300000, HP 0x00200000). On the Ensemble E8 tan gives "
-        "J-Link that port, and J-Link must confirm it and report the chip ID and the CPUID. tan "
+        "`Core found` on (HE APAddr 0x00300000, HP 0x00200000). tan gives "
+        "J-Link the HE port, and J-Link must confirm it and report the chip ID and the CPUID. tan "
         "reads no memory for this. Only an HE access port proceeds. HP evidence refuses "
         "(flash.ram-core-mismatch) and another core behind the HE port refuses "
         "(flash.ram-core-unconfirmed), and --assume-he NEVER overrides either. It overrides "

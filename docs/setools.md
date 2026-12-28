@@ -1242,8 +1242,9 @@ there was none — on a bench where one J-Link serial is cloned across two
 probes.
 
 `tan flash --ram` does not raise it for a board with an Alif Ensemble E8: for this part tan expects
-the known SW-DP ID `0x4C013477` by itself (tan-cli#1693). The ID was measured on the E8 only, so for
-every other part tan reads the ID, compares it with nothing and gives this warning.
+the known SW-DP ID `0x4C013477` by itself (tan-cli#1693). The ID was measured on the E8 only. For a
+part without a known ID tan would read it, compare it with nothing and give this warning; today `--ram`
+is refused for every such part (`flash.ram-port-unproven`, tan-cli#1753).
 
 What each other path emits:
 
@@ -1728,11 +1729,27 @@ manifest that still declares `flash_method: swd_probe` is refused by name.
 
 ## `tan flash --ram`: is the probe on the HE core? (tan-cli#1354)
 
-A generic `Cortex-M55` attach picks whichever M55 access port J-Link finds -- except on
-`alif:ensemble:e8`, where tan pins the HE AHB-AP `0x00300000` before `connect`
-(`exec CORESIGHT_AddAP` + `exec CORESIGHT_SetIndexAHBAPToUse`, tan-cli#1566); other silicon
-keeps the scan. `tan probe` pins on its attaching sessions for both cores (HE `0x00300000`,
-HP `0x00200000`), and also when there is no manifest (tan-cli#1641, see below); the
+### Which parts can be RAM-run (tan-cli#1753)
+
+A generic `Cortex-M55` attach picks whichever M55 access port J-Link finds, and it looks again in every
+session. So `--ram` gives J-Link the access port of the M55-HE, and it needs a part for which a real
+module proved this port. Today that is `alif:ensemble:e8` (E1M-AEN801 and E1M-AEN803). For every other
+part tan has no proven connection yet, and `--ram` is refused with `flash.ram-port-unproven`:
+
+* tan refuses before it reads the image and before J-Link starts, and also with `--dry-run`. No option
+  and no environment variable passes it.
+* `tan flash` without `--ram` **writes the flash memory**. It needs a program that is built for that
+  memory and Alif's SETOOLS. It supports a part only when alp-sdk names a J-Link flash device for it;
+  for the E1M-AEN401 it names none, so tan can load no program into that module yet.
+* The part comes from the alp-sdk metadata of the SKU in the build manifest, else from the manifest's
+  `hw_info.silicon`. When neither names one, or when they differ, tan refuses with the same code. Give
+  an alp-sdk that knows the module with `--sdk-root`, or correct `som.sku` and build again.
+
+### The core check
+
+On the E8 tan pins the HE AHB-AP `0x00300000` before `connect`
+(`exec CORESIGHT_AddAP` + `exec CORESIGHT_SetIndexAHBAPToUse`, tan-cli#1566). `tan probe` pins
+on its attaching sessions for both cores (HE `0x00300000`, HP `0x00200000`), and also when there is no manifest (tan-cli#1641, see below); the
 default DP-level `identify` read touches no access port. Before it loads anything, `--ram` runs one
 session with `connect` and nothing else (no halt, no read, no write), and J-Link's own banner decides:
 
@@ -1742,7 +1759,7 @@ session with `connect` and nothing else (no halt, no read, no write), and J-Link
   The AP, its address, the `CPUID register` and the `Found Cortex-M55` line are reported
   as `jlink.attachedCore` and `ram.coreCheck.ap`.
   Nothing else tells the two cores apart: `Found Cortex-M55 r1p0` and the CPUID are the same for both.
-* **On the E8, where tan gives J-Link the port**, the same banner must also show the SW-DP ID
+* Because tan gives J-Link the port, the same banner must also show the SW-DP ID
   `0x4C013477`, that J-Link used this port (`AP map detection skipped. User specified AP map and
   usage.`, then `ap.apAddrSource` is `pinned`) and CPUID `0x411FD220`. These show that the output
   belongs to a core behind that port. They do not tell the HE from the HP.
@@ -1770,7 +1787,7 @@ the HE is worse: the M55-HE could not be halted until a pin reset (bench round 8
 `itcmVerdict` is now `not-checked`, and the two entries of `itcmWords` are `null`.
 
 Only an HE access port proceeds. An HP access port refuses with
-`flash.ram-core-mismatch`; no placeable access port, missing evidence on the E8, another CPUID behind the HE port
+`flash.ram-core-mismatch`; no placeable access port, missing evidence, another CPUID behind the HE port
 (`conflict`) or an unreadable check refuses with
 `flash.ram-core-unconfirmed`. `--assume-he` overrides only the case that the check ended well and just
 the evidence is missing (never HP evidence, never a `conflict`), at your own risk. A check whose J-Link
@@ -2439,7 +2456,8 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
    `probe.regs-reset-detected`: the core's state is no longer the one asked about, so
    nothing is halted. S_RESET_ST stays set until it is read, so one earlier reset or power-on is
    enough. The message names the next step: run `tan probe regs` again, and only if the message comes
-   again, run a program that is known to be good with `tan flash --ram`, or flash the board again.
+   again, flash the board again or, on an Ensemble E8, run a program that is known to be good with
+   `tan flash --ram`.
    Both destroy the state that you want to see. DHCSR not read twice is `probe.read-failed`.
    `state.dhcsr` reports both samples decoded (`halted`, `sleeping`, `lockup`, `retiredSinceLastRead`,
    `resetSinceLastRead`, `debugEnabled`) and `state.resume`.
