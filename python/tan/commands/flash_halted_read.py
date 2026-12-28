@@ -22,6 +22,7 @@ from tan.commands import flash_cmd as fc
 from tan.commands import flash_read_session as read_session
 from tan.commands import flash_stopped
 from tan.commands import flash_write_guard as write_guard
+from tan.commands import jlink_runner as jr
 from tan.core import dhcsr
 from tan.core import flow_d_messages as messages
 from tan.core import flow_d_running as running
@@ -29,6 +30,7 @@ from tan.core import jlink_session as js
 from tan.core.flash_plan import FlashPlan, FlashPlanError
 from tan.core.flow_d_report import readback_script
 from tan.core.flow_d_sectors import halt_failed, left_halted, read_while_halted
+from tan.core.jlink_read_script import Only
 
 MISMATCH = "flash.readback-mismatch"
 Failure = tuple[str, str]
@@ -77,15 +79,25 @@ def _read_halted(
     """The result of each try of the halted read, and what it filled. A try whose halt failed is in
     `jlink.sessionRetries` when another one follows."""
     reads: list[tuple[Failure | None, dict[str, Any]]] = []
-    while True:
+
+    def read(_tries: int) -> dict[str, Any]:
         out: dict[str, Any] = {}
         reads.append((once(True, out), out))
-        if not out.get("haltFailed") or ctx.stopped_by or len(reads) == js.most(js.Again.NO_HALT):
-            return reads
+        return out
+
+    def again(out: dict[str, Any]) -> js.Again | None:
+        # Also after a Ctrl-C (`ctx.ctrl_c_in`), unlike the halt check before a write: something is written,
+        # and only this read can tell the user what is on the board.
+        return None if not out.get("haltFailed") or ctx.stopped_by else js.Again.NO_HALT
+
+    def more(out: dict[str, Any]) -> None:
         ctx.sessions.failed()
         read_session.again(
             jlink, read_session.READ_BACK, read_session.NO_HALT,
             out.get("readbackSession", {}).get("transcriptPath"))
+
+    jr.tried(Only.READS, read, again, more)
+    return reads
 
 
 def read_board(
