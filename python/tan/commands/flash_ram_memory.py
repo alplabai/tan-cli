@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from dataclasses import replace
 from typing import Any
 
@@ -19,6 +20,7 @@ from tan.core.atoc_region import AtocRegion, AtocRegionError
 from tan.core.atoc_table import UNREADABLE, AtocTable
 from tan.core.boot_list_read import board_region
 from tan.core.boot_list_report import CHECK_AND_REPEAT
+from tan.core.dts_shared_regions import DtsRegions, shared_regions
 from tan.core.ram_load_check import describe_fallbacks, reset_fallbacks, reset_words
 from tan.core.ram_run import (
     CODE_CORE_UNCONFIRMED, Apertures, RamImage, parse_elf,
@@ -27,6 +29,8 @@ from tan.envelope import Issue
 
 CODE_USED_BY_A32 = "flash.ram-memory-used-by-a32"
 _CODE_UNKNOWN = "flash.ram-a32-unknown"
+#: A `zephyr.dts` of an AEN build has about 200 KiB.
+_DTS_LIMIT = 8 * 1024 * 1024
 
 
 def _dtcm_global(sdk_root: str | None, silicon: str | None, core_id: str) -> int | None:
@@ -44,12 +48,32 @@ def _dtcm_global(sdk_root: str | None, silicon: str | None, core_id: str) -> int
     return bases[0] if len(bases) == 1 and type(bases[0]) is int else None
 
 
+def _devicetree(elf_path: str) -> DtsRegions:
+    """What the `zephyr.dts` beside the ELF file names (tan-cli#1734). Without the file there is
+    nothing to add."""
+    path = os.path.join(os.path.dirname(elf_path), "zephyr.dts")
+    try:
+        found = os.stat(path)
+        # A pipe would block the run.
+        if not stat.S_ISREG(found.st_mode) or found.st_size > _DTS_LIMIT:
+            return DtsRegions(problem="it is not a file of a usable size")
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return DtsRegions()
+    except OSError as err:
+        return DtsRegions(problem=f"it cannot be read ({err.strerror or type(err).__name__})")
+    return shared_regions(text)
+
+
 def plan(
-    ctx: Any, core_id: str, silicon: str | None, elf: bytes, image: RamImage, apertures: Apertures
+    ctx: Any, core_id: str, silicon: str | None, elf: bytes, image: RamImage, apertures: Apertures,
+    elf_path: str,
 ) -> sm.SharedMemory:
     """What the image uses besides its TCM; starts nothing."""
     return sm.shared_memory(
-        parse_elf(elf), elf, image, apertures, _dtcm_global(ctx.sdk_root, silicon, core_id))
+        parse_elf(elf), elf, image, apertures, _dtcm_global(ctx.sdk_root, silicon, core_id),
+        _devicetree(elf_path))
 
 
 def preview(shared: sm.SharedMemory) -> str:

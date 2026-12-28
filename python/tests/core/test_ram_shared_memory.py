@@ -11,6 +11,7 @@ from tan.core import ram_shared_memory as sm
 from tan.core.atoc_scan import a32_entries
 from tan.core.atoc_table import DAMAGED, EMPTY, UNKNOWN_FORMAT, UNREADABLE, AtocTable, parse_atoc
 from tan.core.boot_list_report import judge
+from tan.core.dts_shared_regions import DtsRegions
 from tan.core.ram_run import apertures_for, parse_elf, plan_ram_image
 from tests.core.atoc_bytes import ALP_HE, ALP_HP, DEVICE, REGION, Prog, memory, package
 from tests.core.ram_elf import ALLOC, BANKS, CODE, NOBITS, PROGBITS, TLS, WRITE, binary, elf
@@ -23,11 +24,11 @@ KERNEL = Prog(b"A32_APP", 0x01, image=b"kernel " * 9)
 NO_CORE = Prog(b"OTHER", 0x4F, image=b"other " * 9)
 
 
-def _shared(dtcm_global=DTCM_GLOBAL, image=None, **kw):
+def _shared(dtcm_global=DTCM_GLOBAL, image=None, devicetree=DtsRegions(), **kw):
     data = elf(**kw)
     parsed, apertures = parse_elf(data), apertures_for("m55_he", BANKS)
     plan = plan_ram_image(parsed, image or binary(), core_id="m55_he", apertures=apertures)
-    return sm.shared_memory(parsed, data, plan, apertures, dtcm_global)
+    return sm.shared_memory(parsed, data, plan, apertures, dtcm_global, devicetree)
 
 
 def _table(*progs):
@@ -97,6 +98,62 @@ def test_only_the_part_outside_counts_and_neighbours_are_joined():
 def test_without_the_global_dtcm_address_that_window_counts_as_shared():
     assert _shared(dtcm_global=None, sections=((DTCM_GLOBAL, 4),)).ranges == (
         (DTCM_GLOBAL, DTCM_GLOBAL + 4),)
+
+
+# ── the devicetree (tan-cli#1734) ───────────────────────────────────────────
+
+
+def test_a_devicetree_region_counts_like_a_section():
+    named = DtsRegions(((0x02010000, 0x02020000),))
+    assert _shared(devicetree=named).ranges == named.ranges
+
+
+@pytest.mark.parametrize("base", [0x0, 0x58000000, 0x20000000, DTCM_GLOBAL])
+def test_a_devicetree_region_in_the_own_tcm_is_not_shared(base):
+    """By the local and by the global address."""
+    shared = _shared(devicetree=DtsRegions(((base, base + 0x1000),)))
+    assert (shared.ranges, shared.a32) == ((), "not-read")
+
+
+def test_a_devicetree_that_cannot_be_used_is_unknown():
+    shared = _shared(devicetree=DtsRegions(problem="it is odd"))
+    assert (shared.a32, shared.reason) == ("unknown", "the zephyr.dts of the build cannot be used: it is odd")
+    assert sm.unknown_words(shared).endswith("restart the board and build the image again.")
+
+
+def test_a_devicetree_problem_takes_no_memory_away():
+    shared = _shared(devicetree=DtsRegions(problem="it is odd"), sections=((0x02010000, 16),))
+    assert (shared.ranges, shared.a32) == (((0x02010000, 0x02010010),), "not-read")
+
+
+SOURCE = "names this memory (`zephyr,ipc-shm` or `memory-region`)."
+IN_DTS = DtsRegions(((0x02010000, 0x02020000),))
+
+
+def _messages(**kw):
+    found = sm.judge_list(_shared(**kw), _table(DEVICE, BOOTLOAD))
+    unknown = sm.unknown(found, "of a test")
+    return sm.stop_words(found), sm.unknown_words(unknown), sm.with_cause(found, "It failed")
+
+
+def test_memory_that_only_the_devicetree_names_says_so():
+    stop, unknown, cause = _messages(devicetree=IN_DTS)
+    assert all(SOURCE in words for words in (stop, unknown, cause))
+    assert "ITCM and DTCM only" not in stop + unknown
+    assert "To run this image, flash a boot package without that program" in stop
+    assert "run this image only with a boot package that has no A32 program." in unknown
+
+
+def test_memory_that_the_elf_file_has_too_has_no_source_sentence():
+    stop, unknown, cause = _messages(devicetree=IN_DTS, sections=((0x02010000, 0x80000),))
+    assert "zephyr.dts" not in stop + unknown + cause
+
+
+def test_the_source_sentence_names_only_the_part_that_the_elf_file_does_not_have():
+    stop, unknown, _cause = _messages(devicetree=IN_DTS, sections=((0x08000000, 16),))
+    named = "names SRAM0 0x02010000-0x0201FFFF of it ("
+    assert named in stop and named in unknown
+    assert "also in its devicetree" in stop and "also in its devicetree" in unknown
 
 
 # ── the boot list ───────────────────────────────────────────────────────────

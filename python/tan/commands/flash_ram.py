@@ -397,7 +397,7 @@ def _run_ram_entry(
     except RamRunError as err:
         return fail(str(err), err.code)
     silicon = silicon_out[0] if silicon_out else None
-    shared = flash_ram_memory.plan(ctx, entry_id, silicon, elf_bytes, image, apertures)
+    shared = flash_ram_memory.plan(ctx, entry_id, silicon, elf_bytes, image, apertures, elf_path)
 
     # ── J-Link: trusted binary, probe selection, parameters ──
     found = jr.find_jlink(ctx.jlink_path, ctx.project_dir)

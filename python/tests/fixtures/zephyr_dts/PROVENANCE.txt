@@ -1,0 +1,19 @@
+SPDX-License-Identifier: Apache-2.0
+
+PROVENANCE -- python/tests/fixtures/zephyr_dts/aen803_m55_he_aen_alp_rpc.dts
+============================================================================
+
+Cut from    : build/m55_he-zephyr/build/zephyr/zephyr.dts of alp-sdk
+              `examples/aen/aen-alp-rpc` at alplabai/alp-sdk
+              1b6fbfebefdb77ae9c1aeb375446830cb20450ff, built with tan 0.9.0-rc4:
+              `tan build --board alp_e1m_aen803_m55_he/ae822fa0e5597ls0/rtss_he`,
+              Zephyr 4.5.0 (41d10b597304).
+Issue       : tan-cli#1734
+
+Only the root cells, `soc` with the SRAM0, SRAM1, Ethernet and ipc0 nodes (the
+Ethernet node without most of its properties and without its children),
+`chosen`, the ITCM, the DTCM and `sram_ipc0` are kept. In the `/* in ... */`
+comments the paths of the build host are replaced by `alp-sdk/` and
+`aen-alp-rpc/`. No value is changed.
+
+sha256 9eca5d2886e9c7ef6aa060384456a3f4035e3595c22e173267465da2ffcc3b42
