@@ -308,11 +308,13 @@ class SectorGuard:
         check = self._block().get("haltCheck", {})
         if refusal is not None:
             tripped = self.probe is not None and self.probe.tripped
-            if first is not None and not tripped:
+            if first is not None:
                 self._may_be_incomplete(first)
                 refusal = messages.second_read_failed(
-                    check["reason"], str(write_guard.kept_in(self._block())),
-                    jlink_may_run(self.ctx))
+                    (tripped or check["reason"]).rstrip("."),
+                    str(write_guard.kept_in(self._block())), jlink_may_run(self.ctx))
+                if tripped:  # the same text in both, so that the issue keeps its code
+                    self.probe.tripped = refusal
             raise Refused(UNREAD if check.get("unreadSectors") else None, refusal,
                           write_guard.probe_code(check))
         if known is not None and "failedAgain" in check:
