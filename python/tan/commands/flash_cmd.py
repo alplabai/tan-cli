@@ -3628,7 +3628,7 @@ def _flow_d_plan_block(
             "entries": signed["entries"] if signed else None,
             "signedByTan": bool(signed),
         }
-    from tan.commands.flash_sector_guard import preview
+    from tan.commands.flash_sector_files import preview
 
     script, whole_sectors = preview(ctx, plan.jlink_script or "", writes)
     return {

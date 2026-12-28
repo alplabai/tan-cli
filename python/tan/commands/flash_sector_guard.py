@@ -46,6 +46,7 @@ from tan.commands.flash_old_records import (
 )
 from tan.commands.flash_placement import OUTSIDE_MRAM, mram_window
 from tan.commands.flash_ram import silicon_for
+from tan.commands.flash_sector_files import regions_of, sector_file, swaps_of, what_arrived
 from tan.commands.flash_sessions import known_chip
 from tan.core import flash_backup as backup
 from tan.core import flash_boot_list as boot_list
@@ -58,14 +59,11 @@ from tan.core.flash_rerun import changed_ranges
 from tan.core.flow_d_halt import Verdict
 from tan.core.flow_d_order import new_places_first
 from tan.core.flow_d_report import SECTOR_BYTES, hex_addr
-from tan.core.flow_d_sectors import (
-    Swap, compare_script, debug_access_answered, whole_sector_script,
-)
+from tan.core.flow_d_sectors import compare_script, debug_access_answered, whole_sector_script
 from tan.core.jlink_crash import status_text
 from tan.core.ram_run import E8_SILICON
 from tan.core.sector_pad import (
     Difference, Region, SectorImage, build_sector_image, compare_sectors, edge_sectors,
-    whole_sectors,
 )
 from tan.envelope import Issue
 
@@ -85,48 +83,6 @@ class Attempt:
     outcome: Any
     verdict: Verdict
     inline: Any
-
-
-def _regions(writes: list[dict[str, Any]]) -> list[Region]:
-    return [Region(w["name"], int(w["address"], 16), w["size"]) for w in writes]
-
-
-def _swaps(writes: list[dict[str, Any]], folder: str) -> list[Swap]:
-    return [
-        Swap(w["path"], w["address"], r, _file(folder, "new", whole_sectors(r)[0]))
-        for w, r in zip(writes, _regions(writes))
-    ]
-
-
-def _file(folder: str, kind: str, address: int) -> str:
-    return os.path.join(folder, f"{kind}-{address:08X}.bin")
-
-
-def _arrived(path: str) -> bytes:
-    """What J-Link read into the file `path`."""
-    try:
-        return Path(path).read_bytes()
-    except OSError:
-        return b""
-
-
-def preview(ctx: Any, script: str, writes: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
-    """The write script and the whole sectors for `plan`, without any file or J-Link. The file
-    names are placeholders. Unchanged when an image cannot be read yet."""
-    if not writes or not all(w.get("size") for w in writes):
-        return script, []
-    regions, sectors = _regions(writes), []
-    try:
-        old = [(base, _file("tan-sectors", "old", base)) for base in edge_sectors(regions)]
-        padded = whole_sector_script(script, _swaps(writes, "tan-sectors"), old)
-    except FlashPlanError:  # the real run refuses it
-        return script, []
-    for region in regions:
-        low, high = whole_sectors(region)
-        sectors.append({
-            "name": region.name, "first": hex_addr(low), "end": hex_addr(high),
-            "keptBytes": high - low - region.size})
-    return flash_watchdog.previewed(ctx, padded, "tan-sectors"), sectors
 
 
 def size_measured(ctx: Any) -> bool:
@@ -253,10 +209,10 @@ class SectorGuard:
         first: Attempt | None,
     ) -> tuple[FlashPlan, Any]:
         """Read the old sectors, build the files, and save the record: `(plan, inline)`."""
-        images = [(r, Path(w["path"]).read_bytes()) for r, w in zip(_regions(writes), writes)]
+        images = [(r, Path(w["path"]).read_bytes()) for r, w in zip(regions_of(writes), writes)]
         folder = self.scratch()
         edges = edge_sectors([r for r, _ in images])
-        old_files = [(base, _file(folder, "old", base)) for base in edges]
+        old_files = [(base, sector_file(folder, "old", base)) for base in edges]
         old, before = self.read_old(
             plan, first, old_files, self.boot_list.extra(folder, old_files)), self.found
         self.found = [build_sector_image(region, data, old) for region, data in images]
@@ -276,18 +232,18 @@ class SectorGuard:
         self.planned = [
             (build_sector_image(r, data, filled), w) for (r, data), w in zip(images, writes)]
         for image, _w in self.planned:
-            Path(_file(folder, "new", image.address)).write_bytes(image.data)
+            Path(sector_file(folder, "new", image.address)).write_bytes(image.data)
         self.listed = self.boot_list.compared(old)
         self.seen = {**self.boot_list.reads(), **{base: [data] for base, data in old.items()}}
         # One check for each sector. The write keeps some sectors of the list, and has a check there.
         for base in sorted(self.listed.keys() - old.keys()):
             old_files.append((base, os.path.join(folder, backup.list_file(base))))
             Path(old_files[-1][1]).write_bytes(self.listed[base])
-        swaps = _swaps(writes, folder)
+        swaps = swaps_of(writes, folder)
         padded = replace(plan, jlink_script=whole_sector_script(new_places_first(
             plan.jlink_script or "", swaps, self.boot_list.used()), swaps, old_files))
         padded = flash_watchdog.armed(padded, self.ctx, self._block(), folder)
-        flash_watchdog.note_hp(self._block(), self.boot_list.table, _regions(writes))
+        flash_watchdog.note_hp(self._block(), self.boot_list.table, regions_of(writes))
         inline = inline_for(padded)
         if inline is not None:
             self.stack.callback(self._remove, inline.tmp)
@@ -309,10 +265,7 @@ class SectorGuard:
         if refusal is not None:
             tripped = self.probe is not None and self.probe.tripped
             if first is not None:
-                self._may_be_incomplete(first)
-                refusal = messages.second_read_failed(
-                    (tripped or check["reason"]).rstrip("."),
-                    str(write_guard.kept_in(self._block())), jlink_may_run(self.ctx))
+                refusal = self._not_read_again(first, tripped or check["reason"])
                 if tripped:  # the same text in both, so that the issue keeps its code
                     self.probe.tripped = refusal
             raise Refused(UNREAD if check.get("unreadSectors") else None, refusal,
@@ -376,7 +329,11 @@ class SectorGuard:
         except backup.StoreError as err:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
         except (OSError, FlashPlanError) as err:
-            raise Refused(None, messages.cannot_prepare(str(err))) from err
+            # In the second round, before the second read has shown that nothing was written.
+            open_yet = (first is not None and not self.good and self.record is not None
+                        and self.record.state == backup.OPEN)
+            raise Refused(None, self._not_read_again(first, str(err)) if open_yet
+                          else messages.cannot_prepare(str(err))) from err
         outcome = flash_detached.execute(padded, self, write_guard.kept_in(self._block()))
         if not outcome.success and self.probe is not None and self.probe.tripped:
             self.good = True  # the write session was never started
@@ -414,6 +371,12 @@ class SectorGuard:
         self._may_be_incomplete(first)
         raise Refused(CHANGED, messages.old_data_erased(
             erased.count, hex_addr(erased.first), write_guard.kept_in(self._block())))
+
+    def _not_read_again(self, first: Attempt, why: str) -> str:
+        """The message when there is no second read."""
+        self._may_be_incomplete(first)
+        return messages.second_read_failed(
+            why.rstrip("."), str(write_guard.kept_in(self._block())), jlink_may_run(self.ctx))
 
     def _may_be_incomplete(self, first: Attempt) -> None:
         """No second read shows that the first write session wrote nothing."""
@@ -481,7 +444,7 @@ class SectorGuard:
         self.good = False  # only the read that counts decides
         folder = self.scratch()
         reads = [
-            (i.address, len(i.data), _file(folder, "now", i.address)) for i, _w in self.planned]
+            (i.address, len(i.data), sector_file(folder, "now", i.address)) for i, _w in self.planned]
         script = compare_script(plan.jlink_script or "", reads, halted)
         outcome = read_session.execute(
             plan, script, read_session.READ_BACK, self.ctx, self.probe, self.jlink_exe,
@@ -531,7 +494,7 @@ class SectorGuard:
         rows, wrong, short, boards = [], [], [], []
         erased = other = Difference()
         for (image, w), (address, size, path) in zip(self.planned, reads):
-            region, arrived = image.region, _arrived(path)
+            region, arrived = image.region, what_arrived(path)
             # The rest of a short read counts as good here: only bytes that arrived can differ.
             boards.append(board := arrived[:size] + image.data[len(arrived):])
             compare = compare_sectors(image, board)
