@@ -296,13 +296,16 @@ def test_a_program_that_was_seen_running_makes_the_next_flash_wait(no_markers, w
     assert notes.rest(_guard()) and waits == [0.0]
 
 
-def test_the_note_has_the_program(monkeypatch):
-    seen = []
-    code = "import sys; print('J-Link>exit\\nScript processing completed.')"
+def test_the_note_has_the_program(monkeypatch, tmp_path):
+    seen, noted = [], tmp_path / "noted"
+    # It runs until tan has noted it: tan cannot read the start time of a program that has ended.
+    code = ("import os, sys, time\nwhile not os.path.exists(sys.argv[1]): time.sleep(0.01)\n"
+            "print('J-Link>exit\\nScript processing completed.')")
 
     def start(marker, started):
         done = flash_jlink.start(
-            ["python", "-c", code], READS, 30, sys.executable, extra_env=marker, started=started)
+            ["python", "-c", code, str(noted)], READS, 30, sys.executable, extra_env=marker,
+            started=lambda pid: (started(pid), noted.touch()))
         seen.extend(notes._all())
         return done
 

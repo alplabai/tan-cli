@@ -273,7 +273,7 @@ with the transcripts of the failed run, listed in `results.json`.
 | `failed: the program was loaded, but it did not print its name` | The program did not start, or stopped before it printed. |
 | `failed: the program in RAM crashed` | tan found the core in a fault, or the program printed its name and then a Zephyr fatal error. Reset the board and correct the program. |
 | `failed: the reset after the flash was not confirmed` | The image is in the flash memory, but nothing shows that the board started it. |
-| `failed: J-Link had to reset the board to connect` | `flash.ram-reset-fallback` in the first RAM run can come from a sleeping program that was on the board. Reset the board and start again. |
+| `failed: J-Link had to reset the board to connect` | `flash.ram-reset-fallback` in the first RAM run can come from a sleeping program that was on the board. Reset the board and start again. `flash.reset-fallback` is the same for the flash stage: J-Link could not connect to the core in one of its sessions. A sleeping program can cause that, so check the program too. |
 | `a flash may still be writing` or `a J-Link may still use the board` | tan ended late or without its result, or could not stop J-Link. The test stops at once. See below. |
 | `failed: the flash was not confirmed by a read-back in a new session` | The data matched only inside the write session, where J-Link can answer from its cache. The new program probably put the chip to sleep. Use another program. |
 | `read-back mismatch` | The board does not hold the image. The test stops. Do not release. |

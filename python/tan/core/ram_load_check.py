@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """What a `tan flash --ram` load transcript proves, and the resets J-Link did on its own
 (tan-cli#1610). Pure logic, no IO; the script it judges is `tan.core.ram_run.load_script`.
-The connect-under-reset wording is `tan.core.jlink_output`'s."""
+The wording and the count of those resets are `tan.core.jlink_output`'s."""
 from __future__ import annotations
 
 import re
@@ -9,8 +9,9 @@ from collections.abc import Sequence
 
 from tan.core import dhcsr, ram_cache
 from tan.core.flow_d_report import SKIPPED_RESET
-from tan.core.jlink_output import CONNECT_UNDER_RESET as _CONNECT_UNDER_RESET
-from tan.core.jlink_output import commands, exec_error, parse_mem32
+from tan.core.jlink_output import (
+    CONNECT_UNDER_RESET, RESET_PIN_FALLBACK, commands, exec_error, parse_mem32, reset_fallbacks,
+)
 from tan.core.jlink_session import BOARD_MAY_BE_RESET, BOARD_WAS_RESET
 from tan.core.ram_run import (
     DHCSR_LINE,
@@ -32,19 +33,12 @@ from tan.core.ram_start import (
     unchecked,
 )
 
-#: J-Link's fallbacks that reset the target without tan asking (tan-cli#1606, #1610).
-#: Matched case-insensitively: V9.74 words the second one `Trying connect under reset`
-#: and `Executing connect under reset`.
-_RESET_PIN_FALLBACK = "using fallback: reset pin"
-#: V9.74's lines for an actual reset-pin pulse. `(Debug logic also reset by reset pin?)` is
-#: only a remark about one and must not be counted.
-_RESET_PIN_PULSES = ("via reset pin", "toggling reset pin")
 #: The J-Link lines that explain a failed load session.
 _LOAD_FAILURE_MARKERS = (
     "s_reset_st never gets set",
-    _RESET_PIN_FALLBACK,
+    RESET_PIN_FALLBACK,
     "attach to cpu failed",
-    _CONNECT_UNDER_RESET,
+    CONNECT_UNDER_RESET,
     WRITE_FAILED.lower(),
 )
 #: Other lines of a reset J-Link performs or tries, besides its `Reset: ` lines.
@@ -56,17 +50,6 @@ _GO_ECHO = re.compile(r"^J-Link>go\s*$", re.MULTILINE)
 PREVIOUS_HALTED = "the previous firmware was halted"
 #: That advice. `flash_ram_halt.let_run` takes it out when an earlier flash may be incomplete.
 RESET_RESTORES = ", `tan reset` restores the board"
-
-
-def reset_fallbacks(transcript: str) -> dict[str, int]:
-    """How many times J-Link reports each reset fallback. One announced pin fallback can pulse
-    the pin more than once, so the pulses count when there are more of them."""
-    lines = transcript.lower().splitlines()
-    pulses = sum(any(m in ln for m in _RESET_PIN_PULSES) for ln in lines)
-    return {
-        "resetPin": max(pulses, sum(_RESET_PIN_FALLBACK in ln for ln in lines)),
-        "connectUnderReset": sum(_CONNECT_UNDER_RESET in ln for ln in lines),
-    }
 
 
 def describe_fallbacks(counts: dict) -> str:

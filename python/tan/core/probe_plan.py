@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
-from tan.core.ram_run import E8_SILICON, HE_AP_ADDR, HP_AP_ADDR, preamble
+from tan.core.ram_run import E8_SILICON, PROVEN_PORTS, preamble
 
 CODE_BAD_ARGUMENT = "probe.bad-argument"
 CODE_READ_TOO_LARGE = "probe.read-too-large"
@@ -36,7 +36,7 @@ DEFAULT_DEVICE = "Cortex-M55"
 CORES = ("m55_he", "m55_hp")
 
 #: The Ensemble E8 AHB-AP of each core (tan-cli#1641): HE 0x00300000, HP 0x00200000.
-CORE_AP = {"m55_he": HE_AP_ADDR, "m55_hp": HP_AP_ADDR}
+CORE_AP = PROVEN_PORTS[E8_SILICON]
 #: The SW-DP ID the E1M-AEN Ensemble answers (bench, e1m-aen-evk-01; the GD32 bridge
 #: probe that shares its serial answers 0x0BE12477). Required at DP level, before any
 #: `connect`, for a core-name or HP pin and for every `regs` (tan-cli#1642 review).
@@ -209,8 +209,8 @@ def ap_pin(
 ) -> tuple[int | None, str | None]:
     """`(AP address, source)` for an attach to `core` (tan-cli#1641).
 
-    * a manifest whose part resolves to the E8: that core's AP, source `silicon`;
-    * a manifest whose part resolves to anything else: J-Link's scan, source `scan`;
+    * a manifest whose part is in `ram_run.PROVEN_PORTS`: that core's AP, source `silicon`;
+    * a manifest whose part or core is not in it: J-Link's scan, source `scan`;
     * a manifest whose part tan could not resolve (`manifest_part`: no alp-sdk metadata for
       its SKU and no `hw_info.silicon`): NO pin, source `part-unresolved` -- tan does not
       assume an E8 for a part a manifest names;
@@ -224,7 +224,8 @@ def ap_pin(
         return CORE_AP[core], "core-name"
     if silicon is None:
         return None, "part-unresolved"
-    return (CORE_AP[core], "silicon") if silicon == E8_SILICON else (None, "scan")
+    port = PROVEN_PORTS.get(silicon, {}).get(core)
+    return (None, "scan") if port is None else (port, "silicon")
 
 
 def needs_dp_gate(verb: str, core: str | None, pin_source: str | None) -> bool:

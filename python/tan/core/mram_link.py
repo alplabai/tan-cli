@@ -105,5 +105,6 @@ def mram_link_refusal(
     return (
         f"the image's lowest LOAD segment (p_paddr) is at 0x{lowest:X}, below {floor_name} "
         f"0x{floor:X}: it is not linked for that MRAM slot (an ITCM/RAM-linked build). "
-        "Rebuild it MRAM-linked, or RAM-run it with `tan flash --ram` (Flow C)."
+        "Build it again for the flash memory (without `diagnostics.link: itcm`). On an Ensemble E8 "
+        "you can instead run it with `tan flash --ram`."
     )

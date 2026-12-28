@@ -1996,7 +1996,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Plain `tan flash` (no `--ram` and no `--raw`) on a manifest holding a `ram_run_only` slice (board.yaml `diagnostics.link: itcm`, tan-cli#1350) is refused as a whole run, exit 2, before any write -- so the project's other slices (e.g. the default m55_hp stock shim) are never partly written to MRAM. `--core <non-ram core>` or `--helper` still proceeds. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
+      "note": "Plain `tan flash` (no `--ram` and no `--raw`) on a manifest holding a `ram_run_only` slice (board.yaml `diagnostics.link: itcm`, tan-cli#1350) is refused as a whole run, exit 2, before any write -- so the project's other slices (e.g. the default m55_hp stock shim) are never partly written to MRAM. `--core <non-ram core>` or `--helper` still proceeds. The message names `tan flash --ram`, but on a part that `--ram` refuses with flash.ram-port-unproven (tan-cli#1753) it says how to build the program for the flash memory instead. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
     },
     {
       "code": "build.link-itcm-unsupported",
@@ -2309,6 +2309,14 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_sector_guard.py",
       "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D write was good and the compare in the new J-Link session found the new program (data.entries[].jlink.freshReadback.state is \"verified\"), but a DHCSR value of that compare or of the end of the boot check has S_LOCKUP, so the program that runs has crashed (jlink.coreState is \"locked-up\"). S_LOCKUP only in the first value of the boot check can be the previous program; it counts only when the core was reset once more after it. Not when jlink.runningProgram is \"other\": flash.previous-program-running has that. The entry stays ok and the exit code stays 0. Without a compare, flash.readback-fresh-unconfirmed says it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.reset-fallback",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_reset_fallback.py",
+      "note": "Added by tan-cli#1693. EMISSION CONDITION: in a Flow D write or `tan flash --raw`, the output of a J-Link session (halt check, boot list read, MRAM write, boot check or read-back, every try) shows that J-Link connected under reset on its own, e.g. `Attach to CPU failed. Executing connect under reset.`. That restarts the whole board, a running Linux too. At most once per entry, on success and on failure, after the entry's own error. The lines after the pin reset that tan itself sends at the end of a Flow D write do not count: J-Link prints the same words there in every good flash. The message names the sessions, whether Linux may have been starting during the write, and the next step; data.entries[].jlink.resetFallbacks has connectUnderReset, resetPin and the sessions. A report only: it changes no exit code and no session. No such warning is no proof that no reset happened: J-Link can use words that tan does not know. DISTINCT from flash.ram-reset-fallback (`tan flash --ram`) and probe.connect-under-reset (`tan probe`). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.session-retried",
@@ -2645,6 +2653,14 @@
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
       "note": "Added closing the tan-cli#1349 review (tan-cli#1313). EMISSION CONDITION: `tan flash --ram` was asked to RAM-run a slice that is not the Cortex-M55 HE core (core_id other than m55_he). The HE recipe is what the bench has proven; the HP core's debug access port selection (AP 0x00200000 vs the HE's 0x00300000 on evk-01) is not proven through tan, and loading the HE recipe into the wrong core is not recoverable by a retry. Refused before any J-Link spawn, under --dry-run too. tan-cli#1693: the same code when `--core` names such a core and its slice failed, was skipped, is switched off or is not in the build. Use the raw alp-sdk helper for the HP core until HP AP selection is bench-proven. Deliberately DISTINCT from flash.ram-failed: no retry or rebuild answers it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
+      "code": "flash.ram-port-unproven",
+      "status": "reserved",
+      "severity": "error",
+      "consumer": "none",
+      "emittedBy": "python/tan/core/ram_port.py",
+      "note": "Added closing tan-cli#1753. EMISSION CONDITION: `tan flash --ram`, or `tan model run|ab --device` without --capture, for a build whose part has no proven access port of the M55-HE (tan.core.ram_run.PROVEN_PORTS, today the Ensemble E8 only), or whose part tan cannot tell: the alp-sdk metadata of the SKU names no part and the manifest has no hw_info.silicon, or the two name different parts. Without a proven port J-Link looks for a core by itself, again in each session, so the halt or the load could reach another core than the one that tan checked. Refused before the image is read and before any J-Link spawn, under --dry-run too, exit 1. No option passes it. The message says which of the causes it is; for a known part it names `tan flash` without --ram, which writes the flash memory, or says that `tan flash` does not support the part either (alp-sdk names no J-Link flash device for it). Before, such a run was started and the core was checked only afterwards. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
       "code": "flash.ram-core-mismatch",

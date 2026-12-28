@@ -192,7 +192,7 @@ def test_a_known_non_e8_part_keeps_the_scan_and_no_hint(env, monkeypatch):
 
 
 def test_ap_pin_rule():
-    from tan.commands import flash_ram
+    from tan.commands import flash_ram_port
 
     assert pp.ap_pin("m55_he", None, False) == (0x00300000, "core-name")
     assert pp.ap_pin("m55_hp", None, False) == (0x00200000, "core-name")
@@ -203,9 +203,9 @@ def test_ap_pin_rule():
     assert pp.ap_pin(None, None, False) == (None, None)
     assert pp.pin_hint("silicon") == "" and "--build-root" in pp.pin_hint("core-name")
     assert "--sdk-root" in pp.pin_hint("part-unresolved")
-    # `tan flash --ram` shares the rule: only a resolved E8 pins, never an unknown part
-    assert flash_ram.he_ap_for(ram_run.E8_SILICON) == ram_run.HE_AP_ADDR
-    assert flash_ram.he_ap_for(None) is None and flash_ram.he_ap_for("alif:ensemble:e4") is None
+    # `tan flash --ram` shares the rule, and refuses a part without a pin (tan-cli#1753)
+    assert flash_ram_port.he_ap_for(ram_run.E8_SILICON) == ram_run.HE_AP_ADDR
+    assert flash_ram_port.he_ap_for(None) is None and flash_ram_port.he_ap_for("alif:ensemble:e4") is None
 
 
 def test_needs_dp_gate():
