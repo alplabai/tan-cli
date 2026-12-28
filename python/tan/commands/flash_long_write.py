@@ -38,6 +38,8 @@ TERM_S = 3.0
 KILL_S = 3.0
 #: For one text on stderr.
 SAY_S = 1.0
+#: For the last one in text mode, which is nowhere else.
+LAST_SAY_S = 10.0
 _STEP_S = 0.25
 _SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK")
 _clock = time.monotonic
@@ -63,14 +65,15 @@ class Held:
     soon as they are back. When it has reported one, later ones are dropped: the run ends already. So no
     other entry starts after a signal.
 
-    When nobody reads stderr and it is full, the first SIGTERM still ends the write, but tan can then wait
-    with its result. The second one ends tan, except when an earlier text of tan (`_say`) hangs there too:
-    then only SIGKILL does."""
+    When nobody reads stderr and it is full, the first signal still ends the write. After Ctrl-C tan ends
+    too, in text mode after up to `LAST_SAY_S`. After SIGTERM in text mode it waits with its result, and the
+    second one ends it."""
 
     def __init__(self) -> None:
         self.signals: list[int] = []
         self.job: words.Job | None = None  # of the last write
         self._told = self._ctrl_c = False
+        self._last: threading.Thread | None = None
         self._old: dict[int, Any] = {}
 
     def __enter__(self) -> Held:
@@ -90,6 +93,8 @@ class Held:
         for number, handler in reversed(self._old.items()):
             signal.signal(number, handler)
         if self._ctrl_c:
+            if self._last is not None:
+                self._last.join(LAST_SAY_S)  # another Ctrl-C ends this
             raise KeyboardInterrupt
         for number in () if self._told else dict.fromkeys(self.signals):
             signal.raise_signal(number)
@@ -116,7 +121,8 @@ class Held:
                 flow_d_messages.STOP_SIGNAL_GOOD if outcome.success else flow_d_messages.STOP_SIGNAL)))
         elif cut:
             interrupt_note.leave(text)
-            _say(text)
+            said = _say(text)
+            self._last = None if getattr(ctx, "capture", False) else said
             self._ctrl_c = True
         else:
             ctx.ctrl_c_in.append(entry_id)
@@ -281,11 +287,33 @@ class Write:
         return out
 
 
-def _say(text: str) -> None:
-    """A stderr that nobody reads must not hold tan here: the signals are only noted, so none could end it."""
-    said = threading.Thread(target=flash_stopped.say, args=(text,), daemon=True)
-    said.start()
+def _say(text: str) -> threading.Thread | None:
+    """A stderr that nobody reads must not hold tan here: the signals are only noted, so none could end it.
+
+    The thread does not use `sys.stderr`: it would keep the lock of that one while it hangs, and Python
+    crashes at its end when it cannot get it. Nothing of tan waits in the buffer of `sys.stderr`: it is
+    flushed at each end of a line, and by `_Tee` after each write."""
+    try:
+        number = getattr(sys.stderr, "real_fileno", None) or sys.stderr.fileno
+        # Without a buffer, so without a lock. For a Windows console `open` takes the writer that knows UTF-8.
+        out = open(number(), "wb", buffering=0, closefd=False)  # noqa: SIM115
+    except (AttributeError, OSError, ValueError):  # no real handle, as in a test
+        flash_stopped.say(text)
+        return None
+    said = threading.Thread(
+        target=_write_raw, args=(out, f"{text}\n".encode("utf-8", "backslashreplace")), daemon=True)
+    try:
+        said.start()
+    except RuntimeError:  # no thread to be had: a text must not end a write
+        return None
     said.join(SAY_S)
+    return said
+
+
+def _write_raw(out: Any, data: bytes) -> None:
+    with contextlib.suppress(OSError, ValueError):
+        while data and (done := out.write(data)):
+            data = data[done:]
 
 
 def _ended(proc: subprocess.Popen, limit_s: float) -> bool:

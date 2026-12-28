@@ -4,6 +4,7 @@
 the real one. No test names a real device: `dd` here only writes a file."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -339,12 +340,12 @@ def test_a_signal_after_the_end_of_the_program_keeps_the_good_write(monkeypatch)
 # ── the whole command ───────────────────────────────────────────────────────
 
 
-def _start(tmp_path, *options, ignored=None):
+def _start(tmp_path, *options, ignored=None, seconds=30, note_s=0.2, stderr=subprocess.PIPE):
     """`tan flash` of a card with a `dd` that is only a script."""
     tools = tmp_path / "tools"
     tools.mkdir()
-    _program(tools, "dd")
-    _program(tools, "gunzip")
+    _program(tools, "dd", seconds=seconds)
+    _program(tools, "gunzip", seconds=seconds)
     build = tmp_path / "build"
     build.mkdir()
     (build / "a.wic.gz").write_bytes(b"x")
@@ -355,7 +356,7 @@ def _start(tmp_path, *options, ignored=None):
         encoding="utf-8")
     code = ("import signal, sys\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
             "from tan.commands import flash_cmd, flash_long_write\n"
-            "flash_long_write.FIRST_NOTE_S = 0.2\n"
+            f"flash_long_write.FIRST_NOTE_S = {note_s}\n"
             "flash_cmd._yocto_wic_block_device_refusal = lambda *a, **k: None\n"
             "from tan.cli import main\nsys.argv = ['tan', *sys.argv[1:]]\nmain()\n")
     (tmp_path / "sdk" / "scripts").mkdir(parents=True)
@@ -363,7 +364,7 @@ def _start(tmp_path, *options, ignored=None):
     proc = subprocess.Popen(
         [sys.executable, "-c", code, "flash", "--build-root", str(build),
          "--sdk-root", str(tmp_path / "sdk"), *options],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tmp_path,
+        stdout=subprocess.PIPE, stderr=stderr, text=True, cwd=tmp_path,
         env={**os.environ, "PATH": str(tools), "PYTHONPATH": str(PYTHON_ROOT)}, start_new_session=True,
         preexec_fn=None if ignored is None else lambda: signal.signal(ignored, signal.SIG_IGN))
     try:
@@ -554,30 +555,22 @@ def test_the_result_does_not_begin_in_the_progress_line(tmp_path, capfd, terms):
     assert capfd.readouterr().err.endswith("4 kB/s\n")
 
 
-@posix
-@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
-def test_a_stderr_that_nobody_reads_does_not_hold_the_write(tmp_path, monkeypatch, terms, number):
-    """A note of tan hangs in it, and the signal must end the write all the same."""
+def test_a_note_without_a_thread_does_not_end_the_write(monkeypatch):
+    """Python could not start one: `RuntimeError: can't start new thread`."""
     _quick_notes(monkeypatch)
-    never = threading.Event()
-    monkeypatch.setattr(flash_long_write.flash_stopped, "say", lambda _text: never.wait(15))
-    dd = _program(tmp_path, "dd")
+    start, asked = threading.Thread.start, []
 
-    def press():
-        _wait_for(tmp_path / "dd.pid")
-        time.sleep(1)
-        signal.raise_signal(number)
+    def none(thread):
+        if thread._target is flash_long_write._write_raw:
+            asked.append(1)
+            raise RuntimeError("can't start new thread")
+        start(thread)
 
-    threading.Thread(target=press, daemon=True).start()
-    began = time.monotonic()
-    ctx = _ctx()
-    try:
-        out = _flash([dd, f"of={CARD}"], ctx)
-        assert number == signal.SIGTERM and not out.success and ctx.stopped_by
-    except KeyboardInterrupt:
-        assert number == signal.SIGINT
-    never.set()
-    assert time.monotonic() - began < 12 and not _runs(_wait_for(tmp_path / "dd.pid"))
+    monkeypatch.setattr(threading.Thread, "start", none)
+    # pytest's own stderr has no real handle.
+    monkeypatch.setattr(sys, "stderr", sys.__stderr__)
+    assert flash_cmd._spawn([sys.executable, "-c", "import time; time.sleep(1)"], True).success
+    assert asked
 
 
 # ── the two programs of a pipeline ──────────────────────────────────────────
@@ -701,6 +694,75 @@ def test_an_ignored_signal_stays_ignored(tmp_path):
     proc.send_signal(signal.SIGTERM)
     out, err = proc.communicate(timeout=60)
     assert proc.returncode == 143 and "SIGHUP" not in err and not any(map(_runs, pids))
+
+
+
+# ── a stderr that nobody reads ──────────────────────────────────────────────
+
+
+def _full_stderr(tmp_path, *options, **more):
+    """tan with a stderr that is full before its first note."""
+    read, write = os.pipe()
+    proc, pids = _start(tmp_path, *options, stderr=write, note_s=2.5, **more)
+    os.set_blocking(write, False)
+    for size in (4096, 1):
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(write, b"x" * size)
+    os.set_blocking(write, True)
+    os.close(write)
+    time.sleep(3)  # the note hangs now
+    return proc, pids, read
+
+
+def _read_all(read, into):
+    with os.fdopen(read, "rb") as pipe:
+        into.append(pipe.read().decode().replace("x", ""))
+
+
+@posix
+@pytest.mark.parametrize("what", ["good end", "SIGINT", "SIGTERM"])
+@pytest.mark.parametrize("as_json", [True, False])
+def test_a_stderr_that_is_read_late(tmp_path, what, as_json):
+    """The write ends while a note of tan hangs. The result is the usual one, and Python does not crash."""
+    proc, pids, read = _full_stderr(
+        tmp_path, *(("--format", "json") if as_json else ()), seconds=6 if what == "good end" else 30)
+    if what != "good end":
+        proc.send_signal(getattr(signal, what))
+    end = time.monotonic() + 30
+    while any(map(_runs, pids)):
+        assert time.monotonic() < end
+        time.sleep(0.1)
+    time.sleep(2.5)
+    err: list[str] = []
+    reader = threading.Thread(target=_read_all, args=(read, err))
+    reader.start()
+    out, _ = proc.communicate(timeout=60)
+    reader.join(30)
+    assert "Fatal Python error" not in err[0]
+    text = {"good end": 0, "SIGINT": 130, "SIGTERM": 143}[what]
+    assert proc.returncode == (text if not as_json or not text else 1), err
+    if as_json:
+        assert json.loads(out)["exitCode"] == proc.returncode
+        assert what == "good end" or DISK_TEXT in out
+    elif text:
+        assert DISK_TEXT in err[0]
+
+
+@posix
+@pytest.mark.parametrize("as_json", [True, False])
+def test_ctrl_c_ends_tan_when_nobody_ever_reads_stderr(tmp_path, as_json):
+    proc, pids, read = _full_stderr(tmp_path, *(("--format", "json") if as_json else ()))
+    try:
+        proc.send_signal(signal.SIGINT)
+        out, _ = proc.communicate(timeout=20)
+        assert proc.returncode == (1 if as_json else 130) and not any(map(_runs, pids))
+        assert not as_json or DISK_TEXT in out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+        os.close(read)
 
 
 # ── the texts ───────────────────────────────────────────────────────────────

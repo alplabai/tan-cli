@@ -800,6 +800,10 @@ class _TeeStderr:
     def flush(self) -> None:
         self._real.flush()
 
+    def real_fileno(self) -> int:
+        """Of the real stderr. Not `fileno`: that would tell a caller that a child can have this object."""
+        return self._real.fileno()
+
     def getvalue(self) -> str:
         return self._buffer.getvalue()
 
