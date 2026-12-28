@@ -588,6 +588,8 @@ HP_AP_ADDR = 0x00200000
 E8_SILICON = "alif:ensemble:e8"
 #: The access port of each core, for every part where a real module proved it (tan-cli#1566): the one
 #: place that gives a part its pin (`probe_plan.ap_pin`), and with it `tan flash --ram` (tan-cli#1753).
+#: Three texts name the E8 as the only such part. Change them with this table: `mram_link.py`,
+#: `flow_d_messages.py` (old data changed) and `probe_regs.py`.
 PROVEN_PORTS = {E8_SILICON: {"m55_he": HE_AP_ADDR, "m55_hp": HP_AP_ADDR}}
 
 

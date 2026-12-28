@@ -239,8 +239,8 @@ run (and its `--dry-run`) carries the info issue
 Ensemble E8 (E1M-AEN801 and E1M-AEN803). For every other part, and when tan cannot tell the part, it is
 refused with `flash.ram-port-unproven` before J-Link starts, with `--dry-run` too, because J-Link could
 stop or overwrite the M55-HP. This also holds for `tan model run --device` and `tan model ab --device`;
-`ab` checks both projects before it runs the first. No option passes it. Use `tan flash` without `--ram` where it supports the part; that writes the flash
-memory. See "Which parts can be RAM-run" in [`docs/setools.md`](setools.md).
+`ab` checks both projects before it runs the first. No option passes it. Use `tan flash` without `--ram`
+where it supports the part; that writes the flash memory. See "Which parts can be RAM-run" in [`docs/setools.md`](setools.md).
 
 Without `--core`, `--ram` takes the program of the M55-HE, the only core that tan can RAM-run. One line
 on standard error, before J-Link starts, and `data.ramSlice` (`core`, `app`, `artefact`, `stockProgram`,
