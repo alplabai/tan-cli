@@ -103,9 +103,12 @@ def _parse(text: str) -> tuple[_Node, list[_Node], dict[str, _Node]]:
 
 def _numbers(value: list[str]) -> list[int]:
     try:
-        return [int(t, 0) for t in value if t not in _PUNCTUATION]
+        found = [int(t, 0) for t in value if t not in _PUNCTUATION]
     except ValueError as err:
         raise _Strange("it has an address or a size that is not a number") from err
+    if not all(0 <= number <= 0xFFFFFFFF for number in found):
+        raise _Strange("it has a cell outside 0..0xFFFFFFFF")
+    return found
 
 
 def _cells(node: _Node, name: str, default: int) -> int:

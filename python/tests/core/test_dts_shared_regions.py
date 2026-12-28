@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tan.core.dts_shared_regions import shared_regions
+from tan.core.dts_shared_regions import DtsRegions, shared_regions
 
 #: Zephyr's own `zephyr.dts` of alp-sdk `examples/aen/aen-alp-rpc` for the AEN803 M55-HE, cut to
 #: the nodes around the question.
@@ -94,6 +94,60 @@ def test_the_default_cells_and_a_window_that_does_not_have_the_address():
     bus { ranges = < 0 0 0 0x100000 0x10 >;
         m: m { reg = < 0x0 0x2010000 0x100 >; }; };"""
     assert shared_regions(dts(body, "")).ranges == ONE
+
+
+def test_a_high_cell_is_part_of_the_address():
+    body = """
+    a { memory-region = <&m>; };
+    bus { #address-cells = <2>; #size-cells = <2>;
+        m: m { reg = < 0x1 0x2010000 0x0 0x100 >; }; };"""
+    assert shared_regions(dts(body, "#address-cells = <2>; #size-cells = <1>;")).ranges == (
+        (0x102010000, 0x102010100),)
+
+
+def _behind_ranges(address: int, ranges: str) -> tuple[tuple[int, int], ...]:
+    body = f"""
+    a {{ memory-region = <&m>; }};
+    bus {{ #address-cells = <1>; #size-cells = <1>; ranges = {ranges};
+        m: m {{ reg = < {address:#x} 0x10 >; }}; }};"""
+    return shared_regions(dts(body)).ranges
+
+
+def test_only_the_first_window_that_has_the_address_translates_it():
+    """The result of the first window is inside the second one."""
+    assert _behind_ranges(0x100, "< 0x0 0x2000 0x1000 >, < 0x2000 0x8000 0x1000 >") == (
+        (0x2100, 0x2110),)
+
+
+@pytest.mark.parametrize("address,start", [(0xFFF, 0x2FFF), (0x1000, 0x1000)])
+def test_the_end_of_a_window_is_outside_it(address, start):
+    assert _behind_ranges(address, "< 0x0 0x2000 0x1000 >") == ((start, start + 0x10),)
+
+
+@pytest.mark.parametrize("label", ["first", "second"])
+def test_every_label_of_a_node(label):
+    body = f"a {{ memory-region = <&{label}>; }};\nfirst: second: {REGION.removeprefix('m: ')}"
+    assert shared_regions(dts(body)) == DtsRegions(ONE)
+
+
+def test_a_node_that_is_opened_twice_is_one_node():
+    body = """
+    a { memory-region = <&m>; };
+    m: m { reg = < 0x2010000 0x100 >; };
+    a { status = "disabled"; };"""
+    assert shared_regions(dts(body)) == DtsRegions()
+
+
+def test_a_quote_behind_a_backslash_does_not_end_a_string():
+    body = f'model = "a \\" b; {{";\na {{ memory-region = <&m>; }};\n{REGION}'
+    assert shared_regions(dts(body)) == DtsRegions(ONE)
+
+
+@pytest.mark.parametrize("cell", ["0x100000000", "-1"])
+def test_a_number_that_is_not_a_cell(cell):
+    body = f"a {{ memory-region = <&n>; }};\nn: n {{ reg = < {cell} 0x10 >; }};"
+    found = shared_regions(dts(body))
+    assert found.ranges == () and found.problem == "it has a cell outside 0..0xFFFFFFFF"
 
 
 @pytest.mark.parametrize("text", [

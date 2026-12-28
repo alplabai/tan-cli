@@ -319,6 +319,8 @@ def test_the_a32_is_a_cause_only_after_loadbin(tmp_path, monkeypatch, sent):
 RPC_DTS = (Path(__file__).parents[1] / "fixtures" / "zephyr_dts" / "aen803_m55_he_aen_alp_rpc.dts"
            ).read_text(encoding="utf-8")
 SHM = [{"address": "0x02010000", "size": 0x10000}]
+SHM_WORDS = OUTSIDE.replace("0x0208FFFF", "0x0201FFFF")
+SOURCE = " The build's zephyr.dts names this memory (`zephyr,ipc-shm` or `memory-region`)."
 
 
 def rpc_setup(tmp_path, monkeypatch, dts=RPC_DTS):
@@ -332,7 +334,11 @@ def test_memory_that_only_the_devicetree_names_stops_the_run(tmp_path, monkeypat
     board = Board(monkeypatch, mram(DEVICE, ALP_HE, BOOTLOAD))
     rc, entry, issues, _l, _d = run(tmp_path)
     assert rc == 1 and board.sessions() == SESSIONS[:-2]
-    assert entry["message"] == STOPPED.replace("0x0208FFFF", "0x0201FFFF")
+    assert entry["message"] == (
+        f"ram_run[m55_he]: Nothing was loaded: this image uses {SHM_WORDS}, where the A32 program in "
+        f"the boot list of this board (BOOTLOAD, normally Linux) can keep data.{SOURCE} To run this "
+        "image, flash a boot package without that program, restart the board and try again; if the "
+        "program does not use this memory, take it out of the devicetree and build again.")
     assert [i.code for i in issues if i.severity == "error"] == [STOP]
     assert entry["ram"]["sharedMemory"]["ranges"] == SHM
 

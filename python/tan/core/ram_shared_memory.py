@@ -101,6 +101,8 @@ class SharedMemory:
     detail: str | None = None
     #: `[start, end)` of SRAM0, for its name in a message
     sram0: Span | None = None
+    #: the parts of `ranges` that only the devicetree names, so the map file does not show them
+    named: tuple[Span, ...] = ()
 
     def data(self) -> dict[str, Any]:
         """Every key is always there."""
@@ -114,13 +116,23 @@ class SharedMemory:
 
     def words(self) -> str:
         """`memory outside the core's own ITCM and DTCM (SRAM0 0x02010000-0x0208FFFF)`."""
+        return f"memory outside the core's own ITCM and DTCM ({self._spelled(self.ranges)})"
+
+    def _spelled(self, spans: tuple[Span, ...]) -> str:
         named = []
-        for low, high in self.ranges[:_NAMED]:
+        for low, high in spans[:_NAMED]:
             in_sram0 = self.sram0 and self.sram0[0] <= low and high <= self.sram0[1]
             named.append(f"{'SRAM0 ' if in_sram0 else ''}{hex_addr(low)}-{hex_addr(high - 1)}")
-        more = len(self.ranges) - _NAMED
+        more = len(spans) - _NAMED
         rest = f" and {more} more" if more > 0 else ""
-        return f"memory outside the core's own ITCM and DTCM ({', '.join(named)}{rest})"
+        return f"{', '.join(named)}{rest}"
+
+    def source(self) -> str:
+        """The sentence that says where `named` comes from, with a space in front, or nothing."""
+        if not self.named:
+            return ""
+        what = "this memory" if self.named == self.ranges else f"{self._spelled(self.named)} of it"
+        return f" The build's zephyr.dts names {what} (`zephyr,ipc-shm` or `memory-region`)."
 
 
 def shared_memory(
@@ -134,8 +146,9 @@ def shared_memory(
     if dtcm_global is not None:
         own.append((dtcm_global, dtcm_global + apertures.data[0][1]))
     sram0 = next(((b, b + n) for b, n in apertures.data if (b, n) not in apertures.tcm), None)
-    used = [*used_memory(elf, data, image), *devicetree.ranges]
-    shared = SharedMemory(outside(used, own), sram0=sram0)
+    linked = used_memory(elf, data, image)
+    shared = SharedMemory(outside([*linked, *devicetree.ranges], own), sram0=sram0,
+                          named=outside(devicetree.ranges, [*own, *linked]))
     if not shared.ranges:
         if allocated_sections(data) is None:
             return unknown(shared, _NO_SECTIONS)
@@ -186,10 +199,17 @@ def stop_words(shared: SharedMemory) -> str:
     names = [p["name"] for p in shared.programs if p["core"] is not None]
     one = len(names) == 1
     what = "the A32 program" if one else "the A32 programs"
+    without = f"flash a boot package without {'that program' if one else 'those programs'}"
+    if not shared.named:
+        step = f"Build the image for ITCM and DTCM only, or {without}, restart the board and try again."
+    elif shared.named == shared.ranges:
+        step = (f"To run this image, {without}, restart the board and try again; if the program does "
+                "not use this memory, take it out of the devicetree and build again.")
+    else:
+        step = (f"Build the image for ITCM and DTCM only, also in its devicetree, or {without}, "
+                "restart the board and try again.")
     return (f"Nothing was loaded: this image uses {shared.words()}, where {what} in the boot list of "
-            f"this board ({', '.join(names)}, normally Linux) can keep data. Build the image "
-            f"for ITCM and DTCM only, or flash a boot package without {'that program' if one else 'those programs'}, "
-            "restart the board and try again.")
+            f"this board ({', '.join(names)}, normally Linux) can keep data.{shared.source()} {step}")
 
 
 def unknown_words(shared: SharedMemory) -> str:
@@ -198,9 +218,15 @@ def unknown_words(shared: SharedMemory) -> str:
         return (f"tan cannot tell which memory this image uses, because {shared.reason}. If this board "
                 "can run Linux, do not trust this run: restart the board and build the image again"
                 f"{how}.")
+    if not shared.named:
+        step = "build the image for ITCM and DTCM only"
+    elif shared.named == shared.ranges:
+        step = "run this image only with a boot package that has no A32 program"
+    else:
+        step = "build the image for ITCM and DTCM only, also in its devicetree"
     return (f"This image uses {shared.words()}, and tan cannot tell whether a program on the A32 cores, "
-            f"normally Linux, uses it too, because {shared.reason}. If this board can run Linux, do "
-            "not trust this run: restart the board and build the image for ITCM and DTCM only.")
+            f"normally Linux, uses it too, because {shared.reason}.{shared.source()} If this board can "
+            f"run Linux, do not trust this run: restart the board and {step}.")
 
 
 def with_cause(shared: SharedMemory, text: str) -> str:
@@ -210,4 +236,4 @@ def with_cause(shared: SharedMemory, text: str) -> str:
     if not shared.ranges:
         return text
     return (f"{text.rstrip().removesuffix('.')}. The image also uses {shared.words()}, so a program that "
-            "runs on the A32 cores, for example Linux, is a possible cause.")
+            f"runs on the A32 cores, for example Linux, is a possible cause.{shared.source()}")

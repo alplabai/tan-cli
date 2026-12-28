@@ -126,6 +126,36 @@ def test_a_devicetree_problem_takes_no_memory_away():
     assert (shared.ranges, shared.a32) == (((0x02010000, 0x02010010),), "not-read")
 
 
+SOURCE = "names this memory (`zephyr,ipc-shm` or `memory-region`)."
+IN_DTS = DtsRegions(((0x02010000, 0x02020000),))
+
+
+def _messages(**kw):
+    found = sm.judge_list(_shared(**kw), _table(DEVICE, BOOTLOAD))
+    unknown = sm.unknown(found, "of a test")
+    return sm.stop_words(found), sm.unknown_words(unknown), sm.with_cause(found, "It failed")
+
+
+def test_memory_that_only_the_devicetree_names_says_so():
+    stop, unknown, cause = _messages(devicetree=IN_DTS)
+    assert all(SOURCE in words for words in (stop, unknown, cause))
+    assert "ITCM and DTCM only" not in stop + unknown
+    assert "To run this image, flash a boot package without that program" in stop
+    assert "run this image only with a boot package that has no A32 program." in unknown
+
+
+def test_memory_that_the_elf_file_has_too_has_no_source_sentence():
+    stop, unknown, cause = _messages(devicetree=IN_DTS, sections=((0x02010000, 0x80000),))
+    assert "zephyr.dts" not in stop + unknown + cause
+
+
+def test_the_source_sentence_names_only_the_part_that_the_elf_file_does_not_have():
+    stop, unknown, _cause = _messages(devicetree=IN_DTS, sections=((0x08000000, 16),))
+    named = "names SRAM0 0x02010000-0x0201FFFF of it ("
+    assert named in stop and named in unknown
+    assert "also in its devicetree" in stop and "also in its devicetree" in unknown
+
+
 # ── the boot list ───────────────────────────────────────────────────────────
 
 IN_SRAM0 = {"sections": ((0x02010000, 0x80000),)}

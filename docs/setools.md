@@ -1860,8 +1860,9 @@ second answer counts (tan-cli#1693):
 
 What tan does not see:
 
-* Memory that the program uses only by its address and that neither `zephyr,ipc-shm` nor a `memory-region`
-  names, for example a fixed pointer in the code.
+* A region that the devicetree declares and the program uses by its address, but that no `zephyr,ipc-shm`
+  and no `memory-region` names. Example: `tr_shared_nc` of alp-sdk `examples/aen/aen-trace-runner`
+  (`0x0237F000`, size `0x1000`). The same is true for a fixed address that is only in the code.
 * A `zephyr.dts` of another build than the ELF file, for example after a rebuild that failed to link. tan
   does not compare the two. It can add memory that the image does not use, or miss memory that it uses.
 * A Linux that still runs but is no longer in the list, because the list was changed without a restart of
@@ -1870,6 +1871,12 @@ What tan does not see:
 Memory of the M55-HP, or memory that the image shares with a program there, is treated like all other memory
 outside the ITCM and DTCM: it is in `ranges`, and the run stops when the list has a program for an A32 core.
 A program for the M55-HP in the list never stops a run.
+
+An M55 program that shares memory with Linux on purpose, for example for RPMsg with a program on the A32
+cores, is refused too: tan cannot tell this from two programs that overwrite each other.
+
+When only `zephyr.dts` names the memory, the map file of the program does not show it, and the message says
+so.
 
 ### The core is halted before the load session (tan-cli#1743)
 
