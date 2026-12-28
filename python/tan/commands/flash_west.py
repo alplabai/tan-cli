@@ -116,8 +116,9 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
     west = report.get("west")
     if west is None:
         flash_stopped.cannot_tell()
-        return flash_long_write.settled(
-            fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace), ctx, entry_id)
+        with flash_long_write.Held() as held:
+            outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace)
+            return held.tell(outcome, ctx, entry_id)
     guard, probes = _guard(ctx, entry_id)
     if west["runner"] is None:  # tan does not know whether there will be a J-Link at all
         return _detached(plan, ctx, entry_id, west, guard)
@@ -202,7 +203,8 @@ def _finished(
     if signal.SIGINT in result.signals:
         ctx.ctrl_c_in.append(entry_id)
     if any(n != signal.SIGINT for n in result.signals):
-        ctx.stopped_by.append((entry_id, messages.STOP_SIGNAL))
+        ctx.stopped_by.append((entry_id, messages.STOP_SIGNAL_GOOD if (
+            result.end is jd.End.ENDED and result.returncode == 0) else messages.STOP_SIGNAL))
     if result.end is jd.End.NOT_STARTED:
         return WestOutcome(
             success=False, stderr=f"could not spawn: {result.error}", captured=ctx.capture, started=False)

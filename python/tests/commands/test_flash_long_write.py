@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd, flash_long_write, flash_west
+from tan.commands import flash_cmd, flash_long_write, flash_stopped, flash_west
 from tan.core import interrupt_note
 from tan.core import long_write_messages as words
 from tan.core.flash_plan import FlashPlan
@@ -280,7 +280,8 @@ def test_a_west_that_ends_with_code_0_after_ctrl_c_was_interrupted_too(tmp_path)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux shows them")
-def test_the_runner_of_west_is_stopped_but_not_a_helper_of_the_build(tmp_path):
+def test_the_runner_of_west_is_stopped_and_a_program_apart_is_named(tmp_path):
+    """The second one can be a helper of the build, or a runner in its own session: tan cannot tell."""
     for name in ("runner", "helper"):
         _program(tmp_path, name)
     west = _program(tmp_path, "west", body=(
@@ -295,6 +296,10 @@ def test_the_runner_of_west_is_stopped_but_not_a_helper_of_the_build(tmp_path):
     helper = _wait_for(tmp_path / "helper.pid")
     try:
         assert not _runs(_wait_for(tmp_path / "runner.pid")) and _runs(helper)
+        assert interrupt_note.added_to("") == (
+            ": `west flash` was stopped before its end, so the board may hold an incomplete program. tan did not "
+            f"stop PID {helper} (helper), which it started and which may still be writing. Keep the board switched "
+            "on, wait until no such program writes to the board, then run the same command again and let it finish.")
     finally:
         os.kill(helper, signal.SIGKILL)
 
@@ -334,7 +339,7 @@ def test_a_signal_after_the_end_of_the_program_keeps_the_good_write(monkeypatch)
 # ── the whole command ───────────────────────────────────────────────────────
 
 
-def _start(tmp_path, *options):
+def _start(tmp_path, *options, ignored=None):
     """`tan flash` of a card with a `dd` that is only a script."""
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -359,7 +364,8 @@ def _start(tmp_path, *options):
         [sys.executable, "-c", code, "flash", "--build-root", str(build),
          "--sdk-root", str(tmp_path / "sdk"), *options],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tmp_path,
-        env={**os.environ, "PATH": str(tools), "PYTHONPATH": str(PYTHON_ROOT)}, start_new_session=True)
+        env={**os.environ, "PATH": str(tools), "PYTHONPATH": str(PYTHON_ROOT)}, start_new_session=True,
+        preexec_fn=None if ignored is None else lambda: signal.signal(ignored, signal.SIG_IGN))
     try:
         pids = [_wait_for(tools / f"{n}.pid", 60, proc) for n in ("gunzip", "dd")]
     except AssertionError:
@@ -371,7 +377,8 @@ def _start(tmp_path, *options):
 
 @posix
 @pytest.mark.parametrize("as_json", [True, False])
-@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("number", [n for n in map(
+    lambda name: getattr(signal, name, None), ("SIGINT", "SIGTERM", "SIGHUP")) if n is not None])
 def test_the_whole_command(tmp_path, number, as_json):
     proc, pids = _start(tmp_path, *(("--format", "json") if as_json else ()))
     # Ctrl-C in a terminal reaches all of them.
@@ -380,18 +387,294 @@ def test_the_whole_command(tmp_path, number, as_json):
     assert not any(map(_runs, pids)) and "Traceback" not in err
     assert f"tan: `dd` has been writing to {CARD}" in err
     if not as_json:
-        assert proc.returncode == 128 + number and out == "" and DISK_TEXT in err
+        assert proc.returncode == 128 + number and out == ""
+        # Once, and not behind the progress of `dd`.
+        assert err.count(DISK_TEXT) == 1
+        assert "\n\n\n" not in err
+        assert not [line for line in err.splitlines() if "kB/s" in line and ("tan" in line or "a55" in line)], err
         return
     envelope = json.loads(out)
     assert proc.returncode == envelope["exitCode"] == 1 and not envelope["ok"], out
     issue = next(i for i in envelope["issues"] if i["code"] == "cli.interrupted")
     assert issue["message"] == {
         signal.SIGINT: f"interrupted (Ctrl-C): {DISK_TEXT}",
-        signal.SIGTERM: f"tan was told to end (SIGTERM) and started no other entry. {DISK_TEXT}"}[number]
-    if number == signal.SIGTERM:
+    }.get(number, f"tan was told to end ({number.name}) and started no other entry. {DISK_TEXT}")
+    if number != signal.SIGINT:
         (entry,) = envelope["data"]["entries"]
-        assert envelope["data"]["interrupted"] == "SIGTERM"
+        assert envelope["data"]["interrupted"] == number.name
         assert entry["status"] == "failed" and entry["message"] == f"yocto_wic[a55]: {DISK_TEXT}"
+
+
+# ── a signal at any moment (#1739) ──────────────────────────────────────────
+
+
+@pytest.fixture
+def terms():
+    """SIGTERM does not end the test run: the ones that reach the old handler are counted."""
+    got = []
+    old = signal.signal(signal.SIGTERM, lambda number, _frame: got.append(number))
+    yield got
+    signal.signal(signal.SIGTERM, old)
+
+
+def _handlers():
+    return {n: signal.getsignal(getattr(signal, n)) for n in flash_long_write._SIGNALS if hasattr(signal, n)}
+
+
+@posix
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_right_after_the_outcome_is_not_lost(monkeypatch, terms, number):
+    outcome = flash_long_write.Write.outcome
+
+    def late(write, made):
+        out = outcome(write, made)
+        signal.raise_signal(number)
+        return out
+
+    monkeypatch.setattr(flash_long_write.Write, "outcome", late)
+    ctx, before = _ctx(), _handlers()
+    assert _flash([sys.executable, "-c", ""], ctx).success
+    assert (ctx.ctrl_c_in == ["a55"]) is (number == signal.SIGINT)
+    assert bool(ctx.stopped_by) is (number == signal.SIGTERM)
+    assert _handlers() == before and not terms
+
+
+@posix
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("moment", range(8))
+def test_a_signal_while_the_handlers_come_back_is_not_lost(monkeypatch, terms, number, moment):
+    """`moment`: before or after the first, second, ... handler comes back."""
+    real, calls, before = signal.signal, [0], _handlers()
+
+    def change(which, handler):
+        if handler not in before.values():  # tan's own one
+            return real(which, handler)
+        place = calls[0]
+        calls[0] += 2
+        if place == moment:
+            signal.raise_signal(number)
+        out = real(which, handler)
+        if place + 1 == moment:
+            signal.raise_signal(number)
+        return out
+
+    monkeypatch.setattr(flash_long_write.signal, "signal", change)
+    ctx = _ctx()
+    try:
+        assert _flash([sys.executable, "-c", ""], ctx).success
+        ended = bool(ctx.ctrl_c_in or ctx.stopped_by or terms)
+    except KeyboardInterrupt:
+        ended = True
+    assert calls[0] == 8, "SIGINT, SIGTERM, SIGHUP and SIGQUIT"
+    assert ended and _handlers() == before
+
+
+@posix
+def test_the_handlers_are_the_old_ones_after_a_good_and_after_a_stopped_write(tmp_path, terms):
+    before = _handlers()
+    assert _flash([sys.executable, "-c", ""], _ctx()).success
+    assert _handlers() == before
+    dd = _program(tmp_path, "dd")
+    _press(tmp_path, "dd", number=signal.SIGTERM)
+    assert not _flash([dd, f"of={CARD}"], _ctx()).success
+    assert _handlers() == before
+
+
+@posix
+def test_a_west_that_ends_with_code_0_after_sigterm_is_no_good_write(tmp_path, terms):
+    west = _program(tmp_path, "west", body=(
+        "import os, pathlib, signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n"
+        "(pathlib.Path(__file__).parent / 'west.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n"))
+    _press(tmp_path, "west", number=signal.SIGTERM)
+    ctx = _ctx()
+    out = _flash([west, "flash"], ctx)
+    assert out.returncode == 0 and not out.success and out.stderr == BOARD_TEXT
+    assert ctx.stopped_by == [("a55", "signal")]
+
+
+@posix
+def test_an_error_during_the_wait_leaves_no_program(tmp_path, monkeypatch):
+    _quick_notes(monkeypatch)
+    before = _handlers()
+    left, dd = (_program(tmp_path, n) for n in ("gunzip", "dd"))
+
+    def note(_write, _said):
+        _wait_for(tmp_path / "gunzip.pid"), _wait_for(tmp_path / "dd.pid")
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(flash_long_write.Write, "_note", note)
+    with pytest.raises(RuntimeError, match="planted"):
+        flash_cmd._spawn_pipeline([left], [dd, f"of={CARD}"], True)
+    assert not any(_runs(_wait_for(tmp_path / f"{n}.pid")) for n in ("gunzip", "dd"))
+    assert _handlers() == before
+
+
+@posix
+def test_after_ctrl_c_the_program_has_a_second_to_end_by_itself(tmp_path):
+    west = _program(tmp_path, "west", body=(
+        "import os, pathlib, signal, sys, time\n"
+        "here = pathlib.Path(__file__).parent\n"
+        "signal.signal(signal.SIGTERM, lambda *a: ((here / 'how').write_text('SIGTERM'), os._exit(1)))\n"
+        "try:\n    (here / 'west.pid').write_text(str(os.getpid()))\n    time.sleep(30)\n"
+        "except KeyboardInterrupt:\n    time.sleep(0.4)\n    (here / 'how').write_text('by itself')\n"))
+
+    def both():
+        pid = _wait_for(tmp_path / "west.pid")
+        os.kill(pid, signal.SIGINT)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=both, daemon=True).start()
+    with pytest.raises(KeyboardInterrupt):
+        _flash([west, "flash"], _ctx())
+    assert (tmp_path / "how").read_text() == "by itself"
+
+
+@posix
+def test_a_second_signal_after_the_write_does_not_hide_the_text(tmp_path, capsys, terms):
+    """SIGTERM ended the write, and Ctrl-C ends tan before its output is there."""
+    dd = _program(tmp_path, "dd")
+    _press(tmp_path, "dd", number=signal.SIGTERM)
+
+    def both():
+        _flash([dd, f"of={CARD}"], _ctx())
+        signal.raise_signal(signal.SIGINT)
+
+    with pytest.raises(KeyboardInterrupt):
+        flash_stopped.run(both)
+    assert capsys.readouterr().err == f"{DISK_TEXT}\n"
+    assert interrupt_note.added_to("") == f": {DISK_TEXT}"
+
+
+@posix
+def test_the_result_does_not_begin_in_the_progress_line(tmp_path, capfd, terms):
+    dd = _program(tmp_path, "dd")
+    _press(tmp_path, "dd", number=signal.SIGTERM)
+    assert not _flash([sys.executable, "-c", "", "|", dd, f"of={CARD}"], _ctx(capture=False)).success
+    assert capfd.readouterr().err.endswith("4 kB/s\n")
+
+
+# ── the two programs of a pipeline ──────────────────────────────────────────
+
+
+@posix
+def test_a_dd_that_fails_early_ends_the_decompressor(monkeypatch):
+    """tan must not hold the pipe between them open."""
+    monkeypatch.setattr(flash_cmd, "_FLASH_TIMEOUT_S", 3.0)
+    left = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes(8 << 20))"]
+    out = flash_cmd._spawn_pipeline(left, [sys.executable, "-c", "raise SystemExit(3)"], True)
+    assert not out.success and "did not end" not in out.stderr
+
+
+#: Gives all of its image and then hangs.
+HANGS = ("import os, pathlib, time\nos.close(1)\ntime.sleep(0.5)\n"
+         "(pathlib.Path(__file__).parent / 'gunzip.pid').write_text(str(os.getpid()))\ntime.sleep(30)\n")
+
+
+@posix
+def test_a_note_after_the_end_of_dd_names_the_decompressor(tmp_path, monkeypatch, capsys):
+    _quick_notes(monkeypatch, every=60)
+    monkeypatch.setattr(flash_cmd, "_FLASH_TIMEOUT_S", 1.0)
+    left, dd = _program(tmp_path, "gunzip", body=HANGS), _program(tmp_path, "dd", seconds=0)
+    assert not flash_cmd._spawn_pipeline([left], [dd, f"of={CARD}"], True).success
+    assert capsys.readouterr().err == (
+        "tan: `dd` has ended, and tan has been waiting for `gunzip` for more than 1 minute. If it does not end "
+        "by itself, tan ends it.\n")
+
+
+@posix
+def test_ctrl_c_after_the_end_of_dd_does_not_say_that_dd_was_stopped(tmp_path):
+    left, dd = _program(tmp_path, "gunzip", body=HANGS), _program(tmp_path, "dd", seconds=0)
+    _press(tmp_path, "gunzip", "dd")
+    with pytest.raises(KeyboardInterrupt):
+        _flash([left, "|", dd, f"of={CARD}"], _ctx())
+    assert interrupt_note.added_to("") == (
+        f": `dd` had ended, but `gunzip` was stopped before its end, so tan cannot tell whether the image on "
+        f"{CARD} is complete. Do not start a board from it: run the same command again and let it finish.")
+
+
+# ── programs that tan cannot see, or does not stop ──────────────────────────
+
+
+@posix
+def test_where_tan_cannot_see_the_children_it_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(flash_long_write.pt, "SEES_ALL", False)
+    west = _program(tmp_path, "west")
+    _press(tmp_path, "west")
+    with pytest.raises(KeyboardInterrupt):
+        _flash([west, "flash"], _ctx())
+    assert interrupt_note.added_to("") == (
+        ": `west flash` was stopped before its end, so the board may hold an incomplete program. tan cannot see "
+        "whether a program that it started is still writing to the board. Keep the board switched on, make sure "
+        "that no such program runs, then run the same command again and let it finish.")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux shows them")
+def test_a_runner_counts_until_it_is_gone(monkeypatch):
+    """A killed one loses its marker before it closes its files and its USB device (tan-cli#1741)."""
+    runner = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    seen = [[runner.pid], []]
+    monkeypatch.setattr(flash_long_write.pt, "marked_pids", lambda _marker: seen.pop(0) if seen else [])
+    write = flash_long_write.Write(["west", "flash"], shown=False)
+    try:
+        assert write._others() == [runner.pid] == write._others()
+    finally:
+        runner.kill()
+        runner.communicate()
+    assert write._others() == []
+
+
+@posix
+@pytest.mark.parametrize("capture", [True, False])
+def test_a_program_that_asks_a_question_nobody_sees_gets_no_input(capture):
+    """In a JSON run its question is only in the output that tan keeps."""
+    read, write = os.pipe()
+    old = os.dup(0)
+    os.dup2(read, 0)
+    timer = threading.Timer(2.0, os.write, (write, b"answer\n"))
+    timer.start()
+    try:
+        out = flash_cmd._spawn([sys.executable, "-c", "import sys; print(repr(sys.stdin.readline()))"], capture)
+    finally:
+        os.dup2(old, 0)
+        timer.join()
+        for fd in (read, write, old):
+            os.close(fd)
+    assert out.stdout.strip() == ("''" if capture else r"'answer\n'")
+
+
+def test_after_a_good_write_the_next_entry_names_nothing_to_do(monkeypatch):
+    from tan.commands import flash_write_guard
+
+    outcome = flash_long_write.Write.outcome
+
+    def late(write, made):
+        flash_long_write.signal.raise_signal(signal.SIGTERM)
+        return outcome(write, made)
+
+    old = signal.signal(signal.SIGTERM, lambda *_a: None)
+    try:
+        monkeypatch.setattr(flash_long_write.Write, "outcome", late)
+        ctx = _ctx()
+        assert _flash([sys.executable, "-c", ""], ctx).success
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    (entry,) = flash_write_guard.not_started(SimpleNamespace(kind="slice", id="m55", co_slices=()), ctx)
+    assert entry.message == (
+        "m55: not started, nothing was written for it, because tan was told to end during the write of a55. "
+        "To write it, flash only the entries that were not started.")
+
+
+@posix
+def test_an_ignored_signal_stays_ignored(tmp_path):
+    """`nohup tan flash`."""
+    proc, pids = _start(tmp_path, ignored=signal.SIGHUP)
+    proc.send_signal(signal.SIGHUP)
+    time.sleep(1)
+    assert proc.poll() is None and all(map(_runs, pids))
+    proc.send_signal(signal.SIGTERM)
+    out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 143 and "SIGHUP" not in err and not any(map(_runs, pids))
 
 
 # ── the texts ───────────────────────────────────────────────────────────────

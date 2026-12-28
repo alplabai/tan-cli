@@ -122,8 +122,9 @@ BL2)**; under mode 1 (eMMC-boot BL2) the CM33 never starts.
 If a step fails after the erase starts, the message says the CM33 window may hold a partial
 image: re-flash before rebooting.
 
-The erase and the write have no time limit; every other step has 300 s. Ctrl-C or SIGTERM ends only
-the connection: the remote `flash_erase`/`mtd_debug` may still be running on the board. Do not reboot
+The erase and the write have no time limit; every other step has 300 s. When the board does not answer
+on the connection for about 300 s, ssh ends with code 255. That, Ctrl-C and SIGTERM end only the
+connection: the remote `flash_erase`/`mtd_debug` may still be running on the board. Do not reboot
 it, and do not run the command again until neither of them runs there. The same is true for a
 read-back that timed out. A CI job needs its own time limit
 ([Other writes](commands.md#other-writes-no-time-limit-and-ctrl-c-ends-them)).

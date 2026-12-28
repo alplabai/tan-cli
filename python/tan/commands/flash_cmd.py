@@ -762,7 +762,6 @@ def _spawn(
     venv_bin: Path | None = None,
     workspace: str | None = None,
     executable: str | None = None,
-    stdin: int | None = None,
 ) -> _Outcome:
     """One process that writes a device, so without a time limit; a signal stops it, and
     the outcome is a `flash_long_write.WriteOutcome` then (tan-cli#1739). Captured in JSON
@@ -850,15 +849,13 @@ def _spawn(
             # "live" point of this branch. Unchanged by the pty: `slave_fd`
             # is a raw fd, which is binary by construction.
             #
-            # stdin is NOT redirected by default. The child inherits tan's
-            # own, exactly as before this branch existed -- a pty for stdin
-            # would be a second behaviour change (a tool prompting on it
-            # would read EOF from a pty nobody writes to) and tan-cli#541
-            # asks only about the OUTPUT streams.
+            # In text mode the child inherits tan's own stdin, not a pty
+            # (tan-cli#541). Nobody sees a question in a captured output, and
+            # there is no time limit: it reads the end of the input (#1739).
             proc = write.started(subprocess.Popen(  # noqa: S603 -- argv comes from the pure planner
                 list(argv),
                 executable=executable,
-                stdin=stdin,
+                stdin=subprocess.DEVNULL if capture else None,
                 stdout=slave_fd if slave_fd is not None else subprocess.PIPE,
                 stderr=slave_fd if slave_fd is not None else subprocess.PIPE,
                 env=env,
@@ -1237,8 +1234,7 @@ def _spawn_pipeline(
     onto a real block device a second time.
 
     `venv_bin`/`workspace`: see [`_spawn`] -- the same PATH-prepend/cwd
-    threading, applied to BOTH halves of the pipeline (tan-cli#289/#59/#61).
-    No time limit and the same end by a signal, also for both.
+    threading, and the same end by a signal, for BOTH halves of the pipeline.
     """
     from tan.commands import flash_long_write
 
@@ -1249,6 +1245,7 @@ def _spawn_pipeline(
             first = write.started(subprocess.Popen(  # noqa: S603 -- argv comes from the pure planner
                 list(left),
                 executable=left_executable,
+                stdin=subprocess.DEVNULL if capture else None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE if capture else None,
                 env=env,
@@ -1281,7 +1278,7 @@ def _spawn_pipeline(
             out_tee, err_tee = (
                 (_Tee(second.stdout, None), _Tee(second.stderr, None)) if capture else (None, None))
             write.wait(second, err_tee.tail if err_tee is not None else None)
-            # The write is over. A decompressor that hangs now writes nothing any more.
+            write.only_waits_for(_program_label(left), second.returncode == 0)
             left_rc, hung = None, ""
             if write.wait(first, limit_s=_FLASH_TIMEOUT_S):
                 left_rc = first.returncode

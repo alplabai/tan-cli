@@ -107,6 +107,7 @@ class _Deploy:
         self.digest = ""
         self.paths = core.new_remote_paths()
         self.tools: dict[str, str] = {}
+        self.held = flash_long_write.Held()
 
     def fail(self, message: str, code: str) -> Result:
         text = f"{core.METHOD}[{self.target.id}]: {message}"
@@ -215,37 +216,32 @@ class _Deploy:
     def run(self, step: str, argv: list[str]) -> tuple[int, str, str]:
         full = [self.tools[argv[0]], *argv[1:]]
         if step in _WRITES:
-            self.wrote = done = flash_long_write.one_step(
-                fc._spawn(full, True, stdin=subprocess.DEVNULL), full)
+            self.wrote = done = flash_long_write.one_step(fc._spawn(full, True), full, self.held)
             rc, out, err = done.returncode, done.stdout, done.stderr
             if not done.started:
                 rc = 127
             elif not done.success and rc == 0:  # a signal cut it off
                 rc = -1
-        elif self.signals:
+        elif self.held.signals:
             rc, out, err = _spawn(full, _LAST_STEP_TIMEOUT_S)
         else:
             rc, out, err = _spawn(full)
         self.block["steps"].append({"step": step, "argv": argv, "rc": rc})
         return rc, out, err
 
-    @property
-    def signals(self) -> tuple[int, ...]:
-        """The signals during the last step that wrote."""
-        return getattr(self.wrote, "signals", ())
-
     def step_failed(self, step: str, res: tuple[int, str, str], hazard: str = "") -> Result:
         if getattr(self.wrote, "cut", False):
             return self.fail(self.wrote.text, "flash.linux-mtd-failed")
         rc, out, err = res
         tail = (err.strip() or out.strip())[-_TAIL:]
-        running = core.STILL_RUNNING if rc == _TIMED_OUT and step != "copy-image" else ""
+        running = core.STILL_RUNNING if (
+            rc == _TIMED_OUT and step != "copy-image" or rc == core.SSH_FAILED and step in _WRITES) else ""
         return self.fail(
             f"{step} failed (rc {rc}): {tail}{hazard}{running}", "flash.linux-mtd-failed"
         )
 
     def stage(self, step: str, remote_cmd: str, hazard: str = "") -> tuple[Result | None, str]:
-        res = self.run(step, core.ssh_argv(self.spec.target, remote_cmd))
+        res = self.run(step, core.ssh_argv(self.spec.target, remote_cmd, step in _WRITES))
         return (self.step_failed(step, res, hazard) if res[0] else None), res[1]
 
     def write(self) -> Result | None:
@@ -268,14 +264,21 @@ class _Deploy:
         )
         if res[0]:
             return self.step_failed("copy-image", res)
-        for step, cmd, hazard in (
-            ("erase", core.remote_erase(lay), core.PARTIAL_STATE),
-            ("write", core.remote_write(lay, size, self.paths[0]), core.PARTIAL_STATE),
-            ("read-back", core.remote_read(lay, size, self.paths[1]), " -- the write is unverified"),
-        ):
-            failed, _ = self.stage(step, cmd, hazard)
-            if failed:
-                return failed
+        # Also between the two, and during the clean-up after a signal: a second one must not end tan there.
+        with self.held:
+            for step, cmd in (
+                ("erase", core.remote_erase(lay)), ("write", core.remote_write(lay, size, self.paths[0])),
+            ):
+                failed, _ = self.stage(step, cmd, core.PARTIAL_STATE)
+                if failed:
+                    self.held.tell(self.wrote, self.ctx, self.target.id)
+                    if self.held.signals:
+                        self.cleanup()
+                    return failed
+        failed, _ = self.stage(
+            "read-back", core.remote_read(lay, size, self.paths[1]), " -- the write is unverified")
+        if failed:
+            return failed
         failed, out = self.stage("digest", core.remote_sha(self.paths[1]), " -- the write is unverified")
         if failed:
             return failed
@@ -290,6 +293,7 @@ class _Deploy:
         return None
 
     def cleanup(self) -> None:
+        self.copied = False
         res = self.run("cleanup", core.ssh_argv(self.spec.target, core.remote_cleanup(*self.paths)))
         self.block["tempFileRemoved"] = res[0] == 0
         self.block["tempFiles"] = list(self.paths)
@@ -335,7 +339,6 @@ def run_linux_mtd_entry(
             job.cleanup()
         if job.snapshot_dir:
             shutil.rmtree(job.snapshot_dir, ignore_errors=True)
-    flash_long_write.settled(job.wrote, ctx, target.id)
     if failed is not None:
         return failed
     report["followUp"] = core.FOLLOW_UP

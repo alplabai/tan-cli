@@ -100,6 +100,11 @@ def named(pids: Iterable[int]) -> list[str]:
     return out
 
 
+def shows_children() -> bool:
+    """`marked_pids` finds what a program started."""
+    return SEES_ALL and sys.platform.startswith("linux")
+
+
 def start_time(pid: int) -> str | None:
     """Of a program that runs, else `None`. With the number it names one program (Linux)."""
     stat = _stat(pid)

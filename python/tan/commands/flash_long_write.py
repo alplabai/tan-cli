@@ -4,7 +4,7 @@
 
 tan cannot tell a slow write from a stuck one, and a write that is cut off can leave a device that does
 not start. So there is no time limit: tan says now and then that the program still runs. Only a signal
-ends it, and then tan says what may be incomplete.
+ends it, and then tan says what may be incomplete, or still runs.
 
 A signal is only noted while the program runs. So none can hit tan between the start of a program and the
 wait for it, or while tan stops it, and leave a program behind. The write of J-Link is in
@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, fields
 from typing import Any
 
 from tan.commands import flash_cmd as fc
@@ -43,12 +43,77 @@ _clock = time.monotonic
 
 @dataclass
 class WriteOutcome(fc._Outcome):
-    #: the signals that tan got meanwhile
-    signals: tuple[int, ...] = ()
-    #: the first of them came while the program still ran
+    """Of a write during which tan got a signal."""
+
+    #: the signal came while a program of the write still ran
     cut: bool = False
     #: what the user must know about it
     text: str = ""
+
+
+#: The one that has the signals now. A `Write` inside of it uses it.
+_now: Held | None = None
+
+
+class Held:
+    """The signals during the writes of one entry, only noted. From here to the end of the block, `tell`
+    turns them into the end of the run. One that comes after `tell` goes to the old handlers when they are
+    back. So none is lost before the next entry starts."""
+
+    def __init__(self) -> None:
+        self.signals: list[int] = []
+        self.job: words.Job | None = None  # of the last write
+        self._told = self._ctrl_c = False
+        self._old: dict[int, Any] = {}
+
+    def __enter__(self) -> Held:
+        global _now
+        _now = self
+        if threading.current_thread() is threading.main_thread():
+            for number in (getattr(signal, n, None) for n in _SIGNALS):
+                # An ignored signal (`nohup`) stays ignored.
+                if number is not None and signal.getsignal(number) not in (signal.SIG_IGN, None):
+                    self._old[number] = signal.signal(number, self._heard)
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        global _now
+        _now = None
+        # SIGINT, the first one, comes back last: its handler raises, and then the others must be back.
+        for number, handler in reversed(self._old.items()):
+            signal.signal(number, handler)
+        if self._ctrl_c:
+            raise KeyboardInterrupt
+        for number in () if self._told else dict.fromkeys(self.signals):
+            signal.raise_signal(number)
+
+    def _heard(self, number: int, _frame: Any) -> None:
+        self.signals.append(number)
+
+    def seen(self) -> None:
+        """The caller has the signals from the outcome."""
+        self._told = self._told or bool(self.signals)
+
+    def tell(self, outcome: Any, ctx: Any, entry_id: str) -> Any:
+        """After the write: what a signal means for the run. Ctrl-C during it ends the run after this
+        block; the text is out before. After SIGTERM and SIGHUP the entry has failed and no other one
+        starts, so there is a complete JSON output. tan never starts the write again."""
+        if not self.signals:
+            return outcome
+        self._told = True
+        cut = getattr(outcome, "cut", False)
+        text = outcome.text if cut else words.not_cut(self.job, outcome.started)
+        if any(n != signal.SIGINT for n in self.signals):
+            flash_stopped.told_during(self.signals, text, cut)
+            ctx.stopped_by.append((entry_id, (
+                flow_d_messages.STOP_SIGNAL_GOOD if outcome.success else flow_d_messages.STOP_SIGNAL)))
+        elif cut:
+            interrupt_note.leave(text)
+            flash_stopped.say(text)
+            self._ctrl_c = True
+        else:
+            ctx.ctrl_c_in.append(entry_id)
+        return outcome
 
 
 class Write:
@@ -57,38 +122,42 @@ class Write:
 
     def __init__(self, argv: Any, shown: bool) -> None:
         self.job, self._shown = words.job(argv), shown
-        self.signals: list[int] = []
+        self._held, self._own = _now or Held(), _now is None
+        self._held.job, self.signals = self.job, self._held.signals
         self.cut = False
         #: In the environment of the programs, so that tan finds those that they started (Linux).
         self.marker = pt.new_marker()
         self._procs: list[subprocess.Popen] = []
+        self._found: dict[int, str | None] = {}
         self._running: list[str] = []
-        self._old: dict[int, Any] = {}
+        self._apart: list[str] = []
+        #: the program that tan waits for after the end of the one that writes, and its good end
+        self._after, self._good = "", False
         self._began = _clock()
         self._next = self._began + FIRST_NOTE_S
 
     def __enter__(self) -> Write:
-        if threading.current_thread() is threading.main_thread():
-            for number in (getattr(signal, n, None) for n in _SIGNALS):
-                # An ignored signal (`nohup`) stays ignored.
-                if number is not None and signal.getsignal(number) not in (signal.SIG_IGN, None):
-                    self._old[number] = signal.signal(number, self._heard)
+        if self._own:
+            self._held.__enter__()
         return self
 
-    def __exit__(self, kind: Any, *_exc: Any) -> None:
+    def __exit__(self, kind: Any, *exc: Any) -> None:
         try:
             if kind is not None:
                 self._stop()
         finally:
-            for number, handler in self._old.items():
-                signal.signal(number, handler)
-
-    def _heard(self, number: int, _frame: Any) -> None:
-        self.signals.append(number)
+            if self._own:
+                self._held.__exit__(kind, *exc)
 
     def started(self, proc: subprocess.Popen) -> subprocess.Popen:
         self._procs.append(proc)
         return proc
+
+    def only_waits_for(self, program: str, good: bool) -> None:
+        """The program that writes has ended. `good`: with code 0."""
+        self._after, self._good = program, good
+        self._began = _clock()
+        self._next = self._began + FIRST_NOTE_S
 
     # ── the wait ────────────────────────────────────────────────────────────
 
@@ -103,8 +172,12 @@ class Write:
             ended = _ended(proc, _STEP_S)
             # Before `ended`: Ctrl-C in a terminal ends the program at the same moment.
             if self.signals:
-                self.cut = True
                 self._stop()
+                # Once for both programs. The terminal shows `^C` itself.
+                if not self.cut and (self._on_a_line(said and said())
+                                     or self._shown and signal.SIGINT in self.signals):
+                    flash_stopped.say("")
+                self.cut = True
                 return True
             if ended:
                 return True
@@ -115,14 +188,22 @@ class Write:
                 self._note(said() if said is not None else None)
 
     def _note(self, said: str | None) -> None:
-        text = words.still_running(
-            self.job, _clock() - self._began, words.written(self.job, said or ""))
-        on_a_line = self._shown and (said is None or bool(said) and not said.endswith("\n"))
-        flash_stopped.say(f"\n{text}" if on_a_line else text)
+        seconds = _clock() - self._began
+        text = words.waits_for(self.job, self._after, seconds) if self._after else words.still_running(
+            self.job, seconds, words.written(self.job, said or ""))
+        flash_stopped.say(f"\n{text}" if self._on_a_line(said) else text)
+
+    def _on_a_line(self, said: str | None) -> bool:
+        """The program has left the terminal in the middle of a line, or can have."""
+        return self._shown and (said is None or bool(said) and not said.endswith("\n"))
 
     # ── the end after a signal ──────────────────────────────────────────────
 
     def _stop(self) -> None:
+        self._end_all()
+        self._apart = pt.named(self._others(apart=True))
+
+    def _end_all(self) -> None:
         if self.signals and self.signals[0] == signal.SIGINT and self._gone(OWN_END_S):
             return
         for kill, limit_s in ((False, TERM_S), (True, KILL_S)):
@@ -142,16 +223,23 @@ class Write:
             time.sleep(0.05)
         return True
 
-    def _others(self) -> list[int]:
-        """What the programs started, for example the runner of `west` (Linux only). A helper that has
-        separated itself, such as the server of `sccache`, does not belong to the write."""
-        if os.name == "nt":
-            return []
+    def _others(self, apart: bool = False) -> list[int]:
+        """What the programs started, for example the runner of `west` (Linux only). `apart`: those in
+        another process group. That can be a helper of the build such as the server of `sccache`, so tan
+        only names it. One that tan is ending counts until it is gone, also when it shows no marker any
+        more (as in `jlink_proc_tree`)."""
         own, found = {p.pid for p in self._procs}, []
         for pid in pt.marked_pids(self.marker[pt.MARKER]) or []:
             with contextlib.suppress(OSError):
-                if pid not in own and os.getpgid(pid) == os.getpgrp():
+                if pid in own:
+                    continue
+                if (os.getpgid(pid) != os.getpgrp()) is apart:
                     found.append(pid)
+                    if not apart:
+                        self._found[pid] = pt.start_time(pid)
+        if not apart:
+            found += [p for p, start in self._found.items()
+                      if p not in found and start is not None and pt.start_time(p) == start]
         return found
 
     def _send(self, kill: bool) -> None:
@@ -175,11 +263,13 @@ class Write:
         """`made`, or what a signal made of it."""
         if not self.signals:
             return made
-        out = WriteOutcome(
-            **{f.name: getattr(made, f.name) for f in fields(made)}, signals=tuple(self.signals),
-            cut=self.cut, text=words.ended_before(self.job))
-        if self.cut:  # also with code 0: `west` ends with 0 after a Ctrl-C
-            out.text = out.stderr = words.interrupted(self.job, self._running)
+        if self._own:
+            self._held.seen()
+        out = WriteOutcome(**{f.name: getattr(made, f.name) for f in fields(made)}, cut=self.cut)
+        if self.cut:  # also with code 0: a runner can end so after a signal
+            out.text = out.stderr = words.interrupted(
+                self.job, self._running, self._apart, not pt.shows_children(),
+                self._after if self._good else "")
             out.success = False
         return out
 
@@ -192,31 +282,12 @@ def _ended(proc: subprocess.Popen, limit_s: float) -> bool:
         return False
 
 
-def one_step(outcome: Any, argv: Any) -> Any:
+def one_step(outcome: Any, argv: Any, held: Held) -> Any:
     """For a write of several programs one after the other: a signal ends it also when this program had
     ended just before."""
-    if not getattr(outcome, "signals", ()):
+    if not held.signals:
         return outcome
     text = words.interrupted(words.job(argv))
-    return replace(outcome, cut=True, success=False, text=text, stderr=text)
-
-
-def settled(outcome: Any, ctx: Any, entry_id: str) -> Any:
-    """After the write, and after everything that must follow it: what a signal means for the run. Ctrl-C
-    ends it. After SIGTERM and SIGHUP the entry has failed and no other one starts, so there is a complete
-    JSON output. tan never starts the write again."""
-    signals = getattr(outcome, "signals", ())
-    if not signals:
-        return outcome
-    if any(n != signal.SIGINT for n in signals):
-        flash_stopped.told_during(signals, outcome.text)
-        ctx.stopped_by.append((entry_id, flow_d_messages.STOP_SIGNAL))
-        return outcome
-    if not outcome.cut:
-        ctx.ctrl_c_in.append(entry_id)
-        return outcome
-    interrupt_note.leave(outcome.text)
-    # On a terminal, `^C` or a progress line is there. The stderr of a JSON run has no `isatty`.
-    terminal = getattr(sys.stderr, "isatty", None)
-    flash_stopped.say(f"\n{outcome.text}" if terminal is not None and terminal() else outcome.text)
-    raise KeyboardInterrupt
+    return WriteOutcome(**{
+        **{f.name: getattr(outcome, f.name) for f in fields(fc._Outcome)},
+        "cut": True, "success": False, "text": text, "stderr": text})

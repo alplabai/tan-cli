@@ -496,7 +496,9 @@ def test_a_failing_step_stops_the_run_cleans_up_and_names_the_hazard(tmp_path, s
         assert not any(c.startswith("mtd_debug") for c in _remote_cmds(tmp_path))
 
 
-@pytest.mark.parametrize("what", ["nothing", "read-back limit", "SIGINT", "SIGTERM"])
+@pytest.mark.parametrize("what", [
+    "nothing", "read-back limit", "SIGINT", "SIGTERM", "SIGINT twice", "SIGTERM twice", "SIGTERM SIGINT",
+    "lost connection"])
 def test_what_ends_a_remote_step(tmp_path, monkeypatch, capsys, what):
     """tan-cli#1739: `erase` and `write` have no time limit, and a signal ends them with a clear text. Every
     other step has one."""
@@ -505,18 +507,29 @@ def test_what_ends_a_remote_step(tmp_path, monkeypatch, capsys, what):
     monkeypatch.setenv("FAKE_DIR", str(tmp_path / "fake"))
     monkeypatch.setenv("FAKE_PROC_MTD", PROC_MTD)
     real, real_write, limits, writes = fm._spawn, flash_cmd._spawn, [], []
+    first, _, second = what.partition(" ")
+    second = {"twice": first}.get(second, second) if first.startswith("SIG") else ""
+    reached: list[int] = []
 
     def spawn(argv, *limit):
         limits.append((argv[-1], *limit))
+        assert not any("ServerAlive" in a for a in argv)
+        if second and argv[-1].startswith("rm -f "):  # the user does not want to wait
+            if first == "SIGINT":
+                assert text in capsys.readouterr().err
+            signal.raise_signal(getattr(signal, second))
         if what == "read-back limit" and "mtd_debug read" in argv[-1]:
             return 124, "", "timed out after 300s"
         return real(argv, *limit)
 
     def spawn_write(argv, *a, **kw):
         writes.append(argv[-1].split()[0])
-        assert kw == {"stdin": subprocess.DEVNULL}
-        if what.startswith("SIG"):
-            timer = threading.Timer(0.5, signal.raise_signal, (getattr(signal, what),))
+        assert not kw
+        assert {"ServerAliveInterval=30", "ServerAliveCountMax=10"} <= set(argv)
+        if what == "lost connection":
+            argv = [sys.executable, "-c", "raise SystemExit(255)"]
+        if first.startswith("SIG"):
+            timer = threading.Timer(0.5, signal.raise_signal, (getattr(signal, first),))
             timer.daemon = True
             timer.start()
             argv = [sys.executable, "-c", "import time; time.sleep(30)"]
@@ -554,23 +567,31 @@ def test_what_ends_a_remote_step(tmp_path, monkeypatch, capsys, what):
         assert writes == ["flash_erase", "mtd_debug"]
         assert not any(c.startswith(("flash_erase", "mtd_debug write")) for c, *_ in limits)
         return
-    if what == "SIGINT":
-        old = signal.signal(signal.SIGINT, signal.default_int_handler)
-        try:
+    old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    old_term = signal.signal(signal.SIGTERM, lambda number, _frame: reached.append(number))
+    interrupt_note.added_to("")
+    try:
+        if first == "SIGINT":
             with pytest.raises(KeyboardInterrupt):
                 run()
-        finally:
-            signal.signal(signal.SIGINT, old)
-            interrupt_note.added_to("")
-        assert text in capsys.readouterr().err
-    else:
-        assert run() == 1
+            assert interrupt_note.added_to("") == f": {text}"
+            assert second or text in capsys.readouterr().err
+        else:
+            assert run() == 1
+    finally:
+        signal.signal(signal.SIGINT, old)
+        signal.signal(signal.SIGTERM, old_term)
+        interrupt_note.added_to("")
+    assert not reached
     assert seen["issue_code"] == "flash.linux-mtd-failed"
     if what == "read-back limit":
         assert "STILL be running" in seen["message"] and "the write is unverified" in seen["message"]
         return
+    if what == "lost connection":
+        assert "erase failed (rc 255)" in seen["message"] and "STILL be running" in seen["message"]
+        return
     assert seen["message"] == f"linux_mtd[cm33]: {text}"
-    assert ctx.stopped_by == ([("cm33", "signal")] if what == "SIGTERM" else [])
+    assert ctx.stopped_by == ([("cm33", "signal")] if first == "SIGTERM" else [])
     # Nothing follows but the clean-up, and that does not take long.
     assert limits[-1][0].startswith("rm -f ") and limits[-1][1] == fm._LAST_STEP_TIMEOUT_S
     assert not any("mtd_debug" in cmd for cmd, *_ in limits)

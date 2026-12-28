@@ -33,6 +33,8 @@ _before: Write | None = None
 _heard: list[int] = []
 #: What to say about them when they came during a write without J-Link (`flash_long_write`).
 _without_jlink: str | None = None
+#: That write was cut off, so the text is needed also when another signal ends tan.
+_was_cut = False
 #: This run switched the watchdog of the old program off, and the core has not restarted since.
 _watchdog_off = False
 #: A gate has proven that (`tan.core.watchdog`).
@@ -141,19 +143,20 @@ def cannot_tell() -> None:
     _write = None
 
 
-def told_during(signals: Iterable[int], text: str) -> None:
-    """A signal other than Ctrl-C ended a write without J-Link. `text`: what the user must know."""
-    global _without_jlink
+def told_during(signals: Iterable[int], text: str, cut: bool) -> None:
+    """A signal other than Ctrl-C came during a write without J-Link. `text`: what the user must know.
+    `cut`: it ended the write."""
+    global _without_jlink, _was_cut
     heard(signals)
-    _without_jlink = text
+    _without_jlink, _was_cut = text, cut
 
 
 def run(what: Callable[..., Any], **options: Any) -> Any:
     """`what(**options)`, the whole run. A signal that ends it leaves its text on stderr, and
     Ctrl-C also in the JSON output."""
-    global _write, _watchdog_off, _without_jlink
+    global _write, _watchdog_off, _without_jlink, _was_cut
     _write = None if options.get("ram") or options.get("dry_run") else Write(State.NOTHING)
-    _watchdog_off, _without_jlink = False, None
+    _watchdog_off, _without_jlink, _was_cut = False, None, False
     _heard.clear()
     try:
         with _told():
@@ -173,6 +176,8 @@ def leave_note() -> None:
 
 
 def _note() -> str | None:
+    if _was_cut:
+        return _without_jlink
     if _write is None:
         return None
     off = {State.NOTHING: LEFT_OFF, State.WRITTEN: f" {STAYS_OFF}"} if _watchdog_off else {}
@@ -237,7 +242,8 @@ def end_of_run(
     message = messages.told_to_end(name, _write or Write(State.NOT_GOOD)) if (
         _without_jlink is None) else long_write_messages.told_to_end(name, _without_jlink)
     issues.append(Issue("cli.interrupted", "error", message))
-    lines.append(f"flash: {message}")
+    # The line of the entry has the text already.
+    lines.append(f"flash: {long_write_messages.told_to_end(name) if _was_cut else message}")
     return True
 
 
