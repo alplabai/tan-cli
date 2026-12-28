@@ -14,15 +14,16 @@ from tan.commands import flash_cmd, flash_options, flash_sector_guard, flash_wri
 from tan.commands.flash_options import OldDataAnswer, old_data_answer
 from tan.core.atoc_decision import NOTHING_LOST
 from tests.commands.fake_board import SECTOR
-from tests.commands.flow_d_transcripts import starts
+from tests.commands.flow_d_transcripts import STOPPED_AT_HALT, starts
 from tests.commands.test_flash_boot_list import (
     CRC, FULL, LOADER, M55_HE, M55_HP, NEW_HP, NOW, NOW_2, ROW, THEN, THEN_2, ZERO, _block, _board,
     _change, _decision, _kinds, _map_text, _metadata, _run,
 )
 from tests.commands.test_flash_boot_list_rounds import BESIDE, TWO_ROUNDS, _log_once
 from tests.commands.test_flash_boot_list_unnamed import BIG_HP
+from tests.commands.test_flash_halted_read import _zeros
 from tests.commands.test_flash_sector_guard import (
-    JLink, Killed, Says, _codes, _issue, _jlink, _message, _records,
+    JLink, Killed, Says, _codes, _issue, _jlink, _kind, _message, _records,
 )
 from tests.commands.test_flash_write_guard import _two_slices
 from tests.commands.test_run_command import _stub_build
@@ -446,6 +447,29 @@ def test_a_failed_write_that_may_have_written_names_the_lost_programs(tmp_path, 
     assert out[0] == 1 and fake.board.read(HP, len(NEW_HP.image)) == NEW_HP.image
     assert _jlink(out)["haltBeforeWrite"]["written"] != "nothing"
     assert _issue(out, DELISTED).message == f"m55_hp: {SAID}"
+
+
+def test_a_good_write_that_reads_back_other_data_names_the_lost_programs(tmp_path, monkeypatch):
+    """J-Link called the write good, so the new list is on the board, although the entry failed."""
+    def wrong(_n, script, _board, _text):
+        if "compare" in _kind(script):
+            _zeros(script, NEW_HP.address)
+
+    JLink(monkeypatch, board=_board(*NOW), after=wrong)
+    out, _screen = _ask(tmp_path, monkeypatch, atoc_unqueryable=True)
+    assert out[0] == 1 and "written" not in _jlink(out)["haltBeforeWrite"]
+    assert _codes(out)[0] == "flash.readback-mismatch" and _codes(out).count(DELISTED) == 1
+    assert _issue(out, DELISTED).message == f"m55_hp: {SAID}"
+
+
+def test_a_flash_that_wrote_nothing_names_no_lost_program(tmp_path, monkeypatch):
+    """The core does not halt in the write session."""
+    fake = JLink(monkeypatch, board=_board(*NOW), stop_at=lambda line: line == "h", stop_status=1,
+                 after=lambda _n, script, _b, _text: STOPPED_AT_HALT if "loadbin" in script else None)
+    out, _screen = _ask(tmp_path, monkeypatch, atoc_unqueryable=True)
+    assert out[0] == 1 and _kinds(fake) == ["read", "write"]
+    assert _jlink(out)["haltBeforeWrite"]["written"] == "nothing"
+    assert DELISTED not in _codes(out)
 
 
 def test_a_question_that_only_the_second_round_has_is_asked_there(tmp_path, monkeypatch):
