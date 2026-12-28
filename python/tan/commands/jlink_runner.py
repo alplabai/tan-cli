@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runs the J-Link sessions of `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram`
 (tan-cli#1693). The other `tan flash` paths run theirs in `flash_jlink` and `flash_detached`. Every one
-of them starts J-Link in `tan.commands.jlink_process`. `tried` has their repeats, but not all: the list of
-the probes (`flash_listing`) and the read after a write with the core halted (`flash_halted_read`) still have
-loops of their own.
+of them starts J-Link in `tan.commands.jlink_process`. `tried` has their repeats, apart from one: the second
+write session, after old data that changed (`flash_sector_guard.SectorGuard.write`), stays there, because
+`tried` can start no write.
 
 `JlinkRunner` runs one `Job` after the other for one command: it checks the selected probe
 before each attempt, starts J-Link (`tan.commands.jlink_process`), checks that the session

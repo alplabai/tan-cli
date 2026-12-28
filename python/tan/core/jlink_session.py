@@ -5,12 +5,10 @@ It names the kinds of session tan runs, sorts how a session ended, decides what 
 (done, stop, run it again) and words the result. `tan.commands.jlink_runner` applies this for
 `tan probe`, `tan reset`, `tan doctor` and `tan flash --ram`.
 
-The other `tan flash` paths have loops of their own (`flash_listing`, `flash_read_session`,
-`flash_write_guard`, `flash_halted_read`), and so has the halt check of `--ram` (`flash_ram_halt`).
-Those loops count by themselves, but how often tan may repeat a session after a crash, a hang or a
-failed halt is only here: `next_step`, and `most` for the cases of `Again`.
-`tests/gates/test_only_one_jlink_owner.py` names each loop. Their MRAM write runs in
-`jlink_detached`, not as `mram-write`.
+The other sessions that only read or halt repeat in `jlink_runner.tried`. How often tan may repeat a session
+that only reads or halts is only here: `next_step`, and `most` for the cases of `Again`.
+`tests/gates/test_only_one_jlink_owner.py` names what is not in `jlink_runner`. The MRAM write of `tan flash`
+runs in `jlink_detached`, not as `mram-write`.
 
 The rule behind the table: a session that sends `connect` can reset the board, so it is
 repeated only when it is proven that it never reached the board: a crash
@@ -162,10 +160,12 @@ class Again(StrEnum):
     #: restarts all the time, single reads gave 0 (seen with V10.16). That fits a read that falls into a
     #: restart, but it is not proven.
     NO_STATE = "no-state"
+    #: the halt check before a write, when only its read of the boot list failed: once more without that read
+    LIST_UNREAD = "list-unread"
 
 
 _MOST = {Again.CRASHED_OR_HUNG: 3, Again.CHIP_ID_CRASHED: 3, Again.READ_BACK_CRASHED: 2, Again.NO_HALT: 3,
-         Again.NO_STATE: 3}
+         Again.NO_STATE: 3, Again.LIST_UNREAD: 2}
 
 
 def most(case: Again) -> int:
