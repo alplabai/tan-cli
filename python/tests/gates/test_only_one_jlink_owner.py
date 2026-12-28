@@ -3,10 +3,9 @@
 
 A repeat of the wrong session can reset a board with an incomplete program, or write twice. The place for
 repeats is `jlink_runner.py`, with `JlinkRunner` and `tried`, and the rules of `core/jlink_session.py`. **It
-does not have all of them.** Two are still in the commands: the loop of the probe list in `REPEATS`, which is
-to move, and the second write session in `CHANGES`, which stays there on purpose. This gate names each one,
-so that no other one comes in without a look. The start of J-Link has its own gate,
-`test_only_one_jlink_start.py`.
+does not have all of them.** One is still in the commands: the second write session in `CHANGES`, which stays
+there on purpose. This gate names it, so that no other one comes in without a look. The start of J-Link has
+its own gate, `test_only_one_jlink_start.py`.
 
 A finding here: use `JlinkRunner.run` or `jlink_runner.tried`, or one of the functions below that repeat
 already. When a new repeat is really needed, name that one call with the reason. A write, a RAM load and a
@@ -37,12 +36,10 @@ REPEATS = {
     (FLASH, "_run", "run_raw_entry(target, ctx)"): _ENTRIES,
     (FLASH, "_run", "run_ram_entry(target, ctx)"): _ENTRIES,
     (FLASH, "_run", "_flash_entry(target, ctx, earlier_sections=dict(written_by))"): _ENTRIES,
-    (LISTING, "check", "_once(guard, name, argv0, exe, workspace)"):
-        "the list of the probes, by the rule for a session that does not connect to the board. Still to be "
-        "moved to `tried`",
 }
 #: The functions that repeat a session with `jlink_runner.tried`.
 TRIED = {(READS, "repeated"), (GUARD, "_try_to_halt"), (GUARD, "check_halt"), (RAM_HALT, "halt_core"),
+         (LISTING, "check"),
          ("tan/commands/flash_halted_read.py", "_read_halted"),
          ("tan/commands/flash_ram_sessions.py", "RamSessions.read_halted"),
          ("tan/commands/probe_dump.py", "_halt_and_read"), ("tan/commands/probe_dump.py", "_read_state")}
@@ -57,7 +54,7 @@ CHANGES = {
 }
 #: The rules in use outside of `RULES`, for a crash or a hang. No loop has its own number of tries.
 USES = {
-    (LISTING, "check", "next_step"): 1, (LISTING, "check", "RETRY_DELAY_S"): 2,
+    (LISTING, "_again", "next_step"): 1, (LISTING, "check.once", "RETRY_DELAY_S"): 1,
     (READS, "_repeats", "next_step"): 1,
 }
 #: The folder `flash-logs`, or the text of a transcript. `WRITER` has them.
@@ -121,7 +118,7 @@ def test_the_search_finds_the_loops_that_are_there():
         (WRITER, "flash-logs"), (WRITER, "## stdout")}
     assert {(f.path, f.function) for f in owner.repeats()} >= {
         (RUNNER, "JlinkRunner.run"), (RUNNER, "JlinkRunner._verify"),
-        (RUNNER, "tried"), (LISTING, "check")}
+        (RUNNER, "tried")}
     assert {(f.file.path, f.name) for f in owner.runs if not isinstance(f, tuple)} >= TRIED
     changes = {(f.file.path, f.name) for f in owner.changes if not isinstance(f, tuple)}
     assert changes >= {

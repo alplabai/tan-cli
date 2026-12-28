@@ -3,15 +3,16 @@
 tan-cli#1693): is the selected probe there, and would J-Link open only that one?
 
 The session only asks J-Link for its probes, so it has the rules of `jlink_runner` for such a session:
-its time limit, its number of tries, and the same look at the USB devices before and after it. Another
-probe may come or go meanwhile. After a write of this run that is not proven good, tan never stops this
-J-Link either, and starts another one only when it has provably ended (`flash_jlink`)."""
+its time limit, its number of tries, and the same look at the USB devices before and after it. Its repeats
+run in `jlink_runner.tried`. Another probe may come or go meanwhile. After a write of this run that is not
+proven good, tan never stops this J-Link either, and starts another one only when it has provably ended
+(`flash_jlink`)."""
 from __future__ import annotations
 
 import contextlib
 import signal
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from tan.commands import flash_cmd as fc
@@ -31,32 +32,61 @@ from tan.core.jlink_probe import (
     CODE_AMBIGUOUS, CODE_VERIFY_FAILED, ProbeEnumerationError, canon_serial, parse_show_emu_list,
     verify_listing,
 )
+from tan.core.jlink_read_script import Only
 
 NOT_STARTED = "The J-Link session that needs this list was not started."
 #: The code of a refusal, its text, and how J-Link was kept from the other probes.
 Verdict = tuple[str | None, str | None, str | None]
 
 
+@dataclass(frozen=True)
+class _Try:
+    number: int
+    verdict: Verdict
+    found: Judged
+    #: J-Link's outcome, `None` when it was not started
+    outcome: Any
+    #: a signal told tan to end meanwhile
+    told: bool
+
+    @property
+    def late(self) -> bool:
+        return self.outcome is not None and self.outcome.timed_out
+
+    @property
+    def told_and_over(self) -> bool:
+        return self.told and self.found.ended
+
+
 def check(guard: Any, argv0: str, exe: str, workspace: str | None) -> Verdict:
     """`guard`: a `flash_cmd._ProbeGuard`. With all its tries."""
-    name, tries = f"{js.CHECK_BEFORE}{guard.before}", 0
-    while True:
-        tries += 1
+    name, before = f"{js.CHECK_BEFORE}{guard.before}", []
+
+    def once(number: int) -> _Try:
+        if before and before[-1].late:  # tan stopped it, so the probe can restart
+            jr.wait_until_stable(guard, js.RETRY_DELAY_S)
         verdict, found, outcome = _once(guard, name, argv0, exe, workspace)
         told = outcome is not None and _told_to_end(guard, outcome)
-        if told and found.ended:
-            return CODE_VERIFY_FAILED, f"{messages.TOLD_TO_END}. {NOT_STARTED}", None
-        if verdict[0] is None:
-            return verdict
-        step = js.next_step(js.Kind.IDENTIFY, found.outcome, tries, stopped=found.ended)
-        if step is not js.Step.RETRY:
-            if outcome is not None and (outcome.timed_out or not found.ended) and guard.ctx is not None:
-                guard.ctx.stopped_by.append((guard.entry_id, messages.STOP_JLINK))
-            return verdict
-        _note_retry(guard, name, found, outcome)
-        jr._sleep(js.RETRY_DELAY_S)
-        if outcome is not None and outcome.timed_out:  # tan stopped it, so the probe can restart
-            jr.wait_until_stable(guard, js.RETRY_DELAY_S)
+        return _Try(number, verdict, found, outcome, told)
+
+    def more(last: _Try) -> None:
+        before.append(last)
+        _note_retry(guard, name, last.found, last.outcome)
+
+    last = jr.tried(Only.READS, once, _again, more)
+    if last.told_and_over:
+        return CODE_VERIFY_FAILED, f"{messages.TOLD_TO_END}. {NOT_STARTED}", None
+    may_run = last.outcome is not None and not last.found.ended
+    if last.verdict[0] is not None and (last.late or may_run) and guard.ctx is not None:
+        guard.ctx.stopped_by.append((guard.entry_id, messages.STOP_JLINK))
+    return last.verdict
+
+
+def _again(last: _Try) -> js.Again | None:
+    if last.verdict[0] is None or last.told_and_over:
+        return None
+    step = js.next_step(js.Kind.IDENTIFY, last.found.outcome, last.number, stopped=last.found.ended)
+    return js.Again.CRASHED_OR_HUNG if step is js.Step.RETRY else None
 
 
 def _once(

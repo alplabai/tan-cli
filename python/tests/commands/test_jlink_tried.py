@@ -9,9 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_halted_read, flash_write_guard, jlink_detached, jlink_process
+from tan.commands import flash_cmd, flash_halted_read, flash_jlink, flash_listing, flash_write_guard
+from tan.commands import jlink_detached, jlink_process
 from tan.commands import jlink_runner as jr
+from tan.commands.flash_sessions import Judged
 from tan.core import jlink_session as js
+from tan.core.jlink_probe import JLinkProbe, ProbeSelection, probe_set
 from tan.core.jlink_read_script import Only
 from tan.core.jlink_stop_messages import TAN_ERROR
 from tests.commands.test_jlink_runner import _runner
@@ -236,3 +239,39 @@ def test_the_halt_check_can_start_no_write(monkeypatch, waits, started, script, 
                             "x", "e", {}, None, (), [(0, "/none/x")])
     assert len(answers) == 2 and len(started) == starts and waits == []
     assert (TAN_ERROR in said) is (script == LOAD)
+
+
+# ── the list of the probes ──────────────────────────────────────────────────
+
+
+def _probe_guard():
+    probe = JLinkProbe("1-1", "999000001")
+    return flash_cmd._ProbeGuard(ProbeSelection(probe.serial, probe.usb_path, "cli-serial", 1),
+                                 probe_set([probe]), lambda: [probe], None)
+
+
+@pytest.mark.parametrize("in_doubt", [False, True])
+def test_the_list_of_the_probes_may_start(tmp_path, monkeypatch, waits, started, in_doubt):
+    """The real command line and script, also of the list that tan never stops."""
+    monkeypatch.setattr(flash_jlink.flash_stopped, "in_doubt", lambda: in_doubt)
+    monkeypatch.setattr(flash_jlink.jlink_notes, "reads_folder", lambda: tmp_path)
+    monkeypatch.setattr(flash_jlink.jlink_notes, "apart", lambda *_a: None)
+    monkeypatch.setattr(flash_jlink.jlink_notes, "apart_ended", lambda *_a: None)
+    code, said, _how = flash_listing.check(_probe_guard(), "/x/JLinkExe", "/x/JLinkExe", None)
+    assert started == [js.full_script(jr.LISTING)] and waits == []
+    assert code is not None and TAN_ERROR not in said  # "no program in this test"
+
+
+def test_the_list_of_the_probes_can_start_no_write(monkeypatch, waits, started):
+    """In no try, whatever one try does. The write session that needs the list starts after it."""
+    tries = []
+
+    def once(*_a):
+        tries.append(_spawn(LOAD))
+        return ("code", "text", None), Judged(js.Outcome.CRASHED_BEFORE_TARGET, None, None, True), None
+
+    monkeypatch.setattr(flash_listing, "_once", once)
+    monkeypatch.setattr(flash_listing, "_note_retry", lambda *_a: None)
+    assert flash_listing.check(_probe_guard(), "", "", None) == ("code", "text", None)
+    assert len(tries) == 3 and all(TAN_ERROR in out.stderr for out in tries) and started == []
+    assert _writes(started)
