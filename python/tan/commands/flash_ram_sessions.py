@@ -357,7 +357,7 @@ class RamSessions:
 
     @property
     def pinned(self) -> bool:
-        """tan gives J-Link the access port of the M55-HE (the E8 only)."""
+        """tan gives J-Link the access port of the M55-HE (always, since tan-cli#1753)."""
         return set(ap_pin_lines(HE_AP_ADDR)) <= set(self.pre)
 
     def unproven(self, res: js.SessionResult) -> str | None:

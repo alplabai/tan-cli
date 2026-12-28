@@ -3,13 +3,15 @@
 a terminal the questions come to an end. The harness is that of `test_flash_old_records.py`."""
 from __future__ import annotations
 
+import errno
 import re
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd, jlink_running
+from tan.commands import flash_cmd, flash_sector_guard, jlink_running
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import flash_backup as backup
 from tan.core.flash_plan import FlashTarget
@@ -328,3 +330,79 @@ def test_a_second_read_without_a_halt_is_a_board_in_doubt(tmp_path, monkeypatch)
     assert "witched on" in said and "tan reset" not in said and "wrote nothing" not in said
     assert _records()[0].state == "open"
     assert _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
+
+
+FULL_DISK = OSError(errno.ENOSPC, "No space left on device")
+IN_HE = 0x80301010  # a value beside the ATOC of `m55_he`, the first entry of `_two_slices`
+
+
+@pytest.mark.parametrize("what", ["image", "folder"])
+def test_a_second_round_that_tan_cannot_prepare_is_a_board_in_doubt(tmp_path, monkeypatch, what):
+    """The image file is gone, or the disk is full. Only J-Link says that the first write session wrote
+    nothing, so the next entry must not start: its boot step would reset the board."""
+    _two_slices(monkeypatch)
+    real = flash_sector_guard.tempfile.mkdtemp
+
+    def full(*args, prefix="", **kw):
+        if prefix == "tan-sectors-":
+            raise FULL_DISK
+        return real(*args, prefix=prefix, **kw)
+
+    def after(n, _script, _board, _text):
+        if n == 1 and what == "image":
+            (tmp_path / "build" / "app.bin").unlink()
+        elif n == 1:
+            monkeypatch.setattr(flash_sector_guard.tempfile, "mkdtemp", full)
+
+    fake = JLink(monkeypatch, before=lambda n, _s, board: n == 1 and board.poke(IN_HE, b"\x81"), after=after)
+    out = _flash(tmp_path, monkeypatch)
+    said, (record,) = _message(out), _records()
+    assert out[0] == 1 and fake.kinds == ["read", "write"]
+    assert ("app.bin" if what == "image" else "No space left on device") in said
+    assert "could not read it again" in said and "may hold an incomplete program" in said
+    assert "Keep the board switched on" in said and str(record.path) in said and "wrote nothing" not in said
+    assert record.state == "open" and _jlink(out)["haltBeforeWrite"]["written"] == "unknown"
+    assert [e["status"] for e in out[1]["entries"]] == ["failed", "skipped"]
+
+
+@pytest.mark.parametrize("state", ["done", "open"])
+def test_a_full_disk_after_the_second_read_says_that_nothing_was_written(tmp_path, monkeypatch, state):
+    """That read has shown it, so the next entry starts as before. `open`: the full disk also kept tan from
+    closing the first record."""
+    _two_slices(monkeypatch)
+    real, calls = flash_sector_guard.swaps_of, []
+    done, closing = backup.mark_done, []
+
+    def mark_done(record):
+        closing.append(1)
+        if state == "open" and len(closing) == 1:
+            raise backup.StoreError("No space left on device")
+        return done(record)
+
+    monkeypatch.setattr(backup, "mark_done", mark_done)
+
+    def swaps(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise FULL_DISK
+        return real(*args)
+
+    monkeypatch.setattr(flash_sector_guard, "swaps_of", swaps)
+    fake = JLink(monkeypatch, before=lambda n, _s, board: n == 1 and board.poke(IN_HE, b"\x81"))
+    out = _flash(tmp_path, monkeypatch)
+    assert out[0] == 1 and fake.kinds == ["read", "write", "read", "read", "write", "boot", "compare"]
+    assert "tan wrote nothing for this entry" in _message(out) and "incomplete" not in _message(out)
+    assert _jlink(out)["haltBeforeWrite"]["written"] == "nothing" and _records()[0].state == state
+    assert [e["status"] for e in out[1]["entries"]] == ["failed", "ok"]
+
+
+@pytest.mark.parametrize("block, wanted", [
+    ({}, "the output of this run"), ({"path": "saved", "sectors": []}, "the output of this run"),
+    ({"path": "saved", "sectors": ["0x80014000"]}, "saved")])
+def test_without_saved_data_support_gets_the_output(block, wanted):
+    guard = SimpleNamespace(
+        _may_be_incomplete=lambda _first: None, _block=lambda: {"backup": block},
+        ctx=SimpleNamespace(stopped_by=[]))
+    said = flash_sector_guard.SectorGuard._not_read_again(guard, None, "J-Link crashed.")
+    assert f"contact Alp Lab support with {wanted}" in said and "None" not in said
+    assert "could not read it again: J-Link crashed. The board" in said

@@ -13,7 +13,7 @@ from tan.commands import jlink_transcript
 from tan.core import jlink_session as js
 from tan.core.core_proof import only_this_failed
 from tan.core.jlink_ending import session_end
-from tan.core.jlink_output import read, seen_chip
+from tan.core.jlink_output import read, resets_on_its_own, seen_chip
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,17 @@ class Judged:
     identity: js.Identity | None
     #: no J-Link of this session can still run
     ended: bool
+
+
+@dataclass(frozen=True)
+class OwnReset:
+    """J-Link connected under reset on its own in this session."""
+
+    session: str
+    #: `jlink_output.resets_on_its_own`
+    counts: dict[str, int]
+    #: this is a write session, or one started after it in the same entry
+    write_follows: bool
 
 
 def known_chip(block: Mapping[str, Any]) -> str | None:
@@ -81,9 +92,20 @@ class Sessions:
     _broken: bool = False
     #: the first row of the entry that runs now: tries and crashes count for one entry
     _first: int = 0
+    #: `(row, counts)` of the sessions with an own reset since the last `take_resets`. Not in the row
+    #: itself, because that is `data.connection`.
+    _resets: list[tuple[int, dict[str, int]]] = field(default_factory=list)
 
     def new_entry(self) -> None:
         self._first, self.swapped = len(self.attempts), None
+
+    def take_resets(self) -> list[OwnReset]:
+        """Those of the entry that has just ended. They are given out only once."""
+        taken, self._resets = self._resets, []
+        return [OwnReset(
+            self.attempts[at].session, counts,
+            any(a.kind is js.Kind.MRAM_WRITE and a.starts for a in self.attempts[at:]))
+            for at, counts in taken]
 
     def chip(self, block: Mapping[str, Any]) -> str | None:
         """The chip ID that a session must read: that of the chip ID check of the entry (`block`:
@@ -108,6 +130,9 @@ class Sessions:
                 self.no_vtref.add(self.probe)
             if judged.identity is None and chip:
                 self.chips.setdefault(self.probe, chip)
+            resets = resets_on_its_own(f"{outcome.stdout}\n{outcome.stderr}", script)
+            if resets["connectUnderReset"]:
+                self._resets.append((len(self.attempts) - 1, resets))
             self._log(row, script, outcome, build_root)
         return row
 

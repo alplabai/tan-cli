@@ -8,7 +8,7 @@ import json
 import pytest
 import yaml
 
-from tan.commands.flash_ram import he_ap_for
+from tan.commands.flash_ram_port import he_ap_for
 from tan.commands.flash_write_guard import halted_script
 from tan.core import flow_d_report, flow_d_sectors, probe_dump, raw_write
 from tan.core.flash_plan import (

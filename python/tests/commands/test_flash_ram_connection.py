@@ -70,7 +70,8 @@ def test_the_attempts_are_named_in_the_connection_report(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("part,source", [("e8", "part"), ("e7", "measured")])
 def test_the_known_id_is_expected_for_the_e8_only(tmp_path, monkeypatch, part, source):
-    """`0x4C013477` was measured on the E8. Another Ensemble part is measured, with a warning."""
+    """`0x4C013477` was measured on the E8. Another Ensemble part is measured, with a warning. Such a
+    run needs a proven access port first (tan-cli#1753), which the manifest of `_setup` gives here."""
     _setup(tmp_path, monkeypatch)
     _aen(monkeypatch, f"alif:ensemble:{part}")
     FakeJlink(monkeypatch)

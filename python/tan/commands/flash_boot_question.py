@@ -153,8 +153,9 @@ def delisted(entry: Any) -> list[Issue]:
     decision = (entry.extra.get("bootList") or {}).get("decision") or {}
     if decision.get("answer") != words.YES or not (decision["lost"] or decision["overwritten"]):
         return []
-    facts = entry.extra.get("jlink", {}).get("haltBeforeWrite", {})
-    if entry.status != "ok" and facts.get("written", "nothing") == "nothing":
+    # Without the whole field no write session ran. Without `written` J-Link called the write good.
+    facts = entry.extra.get("jlink", {}).get("haltBeforeWrite", {"written": "nothing"})
+    if entry.status != "ok" and facts.get("written") == "nothing":
         return []
     # A failed entry may have written nothing, so its text stays the one of the question.
     said = words.since(decision["question"]) if entry.status == "ok" else decision["question"]
