@@ -218,8 +218,8 @@ def end_by(err: SystemExit) -> None:
 
 
 def say(text: str) -> None:
-    # The terminal may be closed.
-    with contextlib.suppress(OSError, ValueError, RuntimeError):
+    # The terminal may be closed. AttributeError: with `2>&-` there is nothing behind `cli._TeeStderr`.
+    with contextlib.suppress(AttributeError, OSError, ValueError, RuntimeError):
         print(text, file=sys.stderr, flush=True)
 
 

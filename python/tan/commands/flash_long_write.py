@@ -65,9 +65,10 @@ class Held:
     soon as they are back. When it has reported one, later ones are dropped: the run ends already. So no
     other entry starts after a signal.
 
-    When nobody reads stderr and it is full, the first signal still ends the write. After Ctrl-C tan ends
-    too, in text mode after up to `LAST_SAY_S`. After SIGTERM in text mode it waits with its result, and the
-    second one ends it."""
+    When nobody reads stderr and it is full, the first signal still ends the write, but tan can wait with its
+    own end. After Ctrl-C it ends too, in text mode after about `LAST_SAY_S`. But when the output of the tool
+    itself filled stderr, `_Tee` hangs there with the lock, and Ctrl-C does not end tan. After SIGTERM in text
+    mode it waits with its result. A second SIGTERM ends it in both cases."""
 
     def __init__(self) -> None:
         self.signals: list[int] = []

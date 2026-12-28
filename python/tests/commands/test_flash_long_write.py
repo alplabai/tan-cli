@@ -344,7 +344,7 @@ def test_a_signal_after_the_end_of_the_program_keeps_the_good_write(monkeypatch)
 
 
 def _start(tmp_path, *options, ignored=None, seconds=30, note_s=0.2, stderr=subprocess.PIPE):
-    """`tan flash` of a card with a `dd` that is only a script."""
+    """`tan flash` of a card with a `dd` that is only a script. `stderr=None`: closed, as with `2>&-`."""
     tools = tmp_path / "tools"
     tools.mkdir()
     _program(tools, "dd", seconds=seconds)
@@ -364,14 +364,19 @@ def _start(tmp_path, *options, ignored=None, seconds=30, note_s=0.2, stderr=subp
             "from tan.cli import main\nsys.argv = ['tan', *sys.argv[1:]]\nmain()\n")
     (tmp_path / "sdk" / "scripts").mkdir(parents=True)
     (tmp_path / "sdk" / "scripts" / "alp_project.py").write_text("")
+
+    def at_start():
+        # The test run itself can have it ignored (`nohup`).
+        signal.signal(signal.SIGHUP, signal.SIG_IGN if ignored == signal.SIGHUP else signal.SIG_DFL)
+        if stderr is None:
+            os.close(2)
+
     proc = subprocess.Popen(
         [sys.executable, "-c", code, "flash", "--build-root", str(build),
          "--sdk-root", str(tmp_path / "sdk"), *options],
         stdout=subprocess.PIPE, stderr=stderr, text=True, cwd=tmp_path,
         env={**os.environ, "PATH": str(tools), "PYTHONPATH": str(PYTHON_ROOT)}, start_new_session=True,
-        # The test run itself can have it ignored (`nohup`).
-        preexec_fn=lambda: signal.signal(
-            signal.SIGHUP, signal.SIG_IGN if ignored == signal.SIGHUP else signal.SIG_DFL))
+        preexec_fn=at_start)
     try:
         pids = [_wait_for(tools / f"{n}.pid", 60, proc) for n in ("gunzip", "dd")]
     except AssertionError:
@@ -768,6 +773,19 @@ def test_ctrl_c_ends_tan_when_nobody_ever_reads_stderr(tmp_path, as_json):
             proc.kill()
             proc.communicate()
         os.close(read)
+
+
+@posix
+@pytest.mark.parametrize("number", [None, signal.SIGINT, signal.SIGTERM])
+def test_a_note_with_a_closed_stderr_does_not_end_the_write(tmp_path, number):
+    """In a JSON run `sys.stderr` is tan's own object then, with nothing behind it."""
+    proc, pids = _start(tmp_path, "--format", "json", stderr=None, seconds=30 if number else 3)
+    if number:
+        proc.send_signal(number)
+    out, _ = proc.communicate(timeout=60)
+    envelope = json.loads(out)
+    assert proc.returncode == envelope["exitCode"] == (1 if number else 0), out
+    assert not any(map(_runs, pids)) and (DISK_TEXT in out) == bool(number)
 
 
 # ── the texts ───────────────────────────────────────────────────────────────
