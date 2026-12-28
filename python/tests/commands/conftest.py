@@ -38,6 +38,8 @@ def _no_write_of_another_test(monkeypatch):
     """As at the start of `flash_stopped.run`: a test can call what is below it."""
     monkeypatch.setattr(flash_stopped, "_write", None)
     monkeypatch.setattr(flash_stopped, "_heard", [])
+    monkeypatch.setattr(flash_stopped, "_without_jlink", None)
+    monkeypatch.setattr(flash_stopped, "_was_cut", False)
 
 
 class _FakeProcess:
