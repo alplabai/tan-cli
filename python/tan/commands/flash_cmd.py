@@ -100,7 +100,7 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 import typer
 
 from tan.commands import flash_options as options
-from tan.commands import flash_start_guard, flash_stopped, jlink_notes, jlink_transcript
+from tan.commands import flash_ram_port, flash_start_guard, flash_stopped, jlink_notes, jlink_transcript
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_sessions import Sessions
 from tan.core import one_slice
@@ -4310,12 +4310,12 @@ def _run(
     # tan-cli#1350: a project marked RAM-only (`diagnostics.link: itcm`) is
     # refused as a WHOLE plain `tan flash` run, before any write -- see
     # `ram_run_only_project_refusal`. A `--ram` run passes through this point
-    # too (its branch is further down), so `ram` must be forwarded: without it
-    # the rule refused the very `tan flash --ram` its own message recommends.
+    # too (its branch is further down), so `ram` must be forwarded: without it the rule
+    # refused the very `tan flash --ram` its own message recommends.
     # `--raw` writes only the files it names, never the image (tan-cli#1719).
     ram_only_message = ram_run_only_project_refusal(
         [(s.core_id, s.flash_method) for s in manifest.slices], core, helper,
-        ram=ram or bool(raw),
+        ram=ram or bool(raw), instead=flash_ram_port.instead_of_ram(sdk_root_abs, manifest),
     )
     if ram_only_message is not None:
         return (

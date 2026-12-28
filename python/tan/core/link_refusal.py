@@ -56,6 +56,7 @@ def ram_run_only_project_refusal(
     helper: str | None,
     *,
     ram: bool = False,
+    instead: str | None = None,
 ) -> str | None:
     """Fail-closed rule for a project marked RAM-only (`diagnostics.link: itcm`).
 
@@ -67,6 +68,7 @@ def ram_run_only_project_refusal(
     slices (`--core <non-ram core>`) or only a helper (`--helper`). Returns the
     refusal message, else None. `--ram` and `--raw` are never affected
     (`ram=True`): the first writes no MRAM, the second only the files it names.
+    `instead`: the next step on a part that `--ram` refuses too (tan-cli#1753).
     """
     if ram:
         return None
@@ -77,11 +79,16 @@ def ram_run_only_project_refusal(
         return None
     if core is not None and core not in ram_cores:
         return None
-    return (
+    cause = (
         f"flash: this project is marked RAM-only (board.yaml `diagnostics.link: "
         f"itcm`; slice {', '.join(ram_cores)} is `ram_run_only`) -- refusing the "
         f"whole run before any write, so a RAM-only project is never partly "
-        f"written to MRAM. {ram_advice(ram_cores)}; to "
+        f"written to MRAM."
+    )
+    if instead is not None:
+        return f"{cause} {instead}"
+    return (
+        f"{cause} {ram_advice(ram_cores)}; to "
         f"flash only another slice, name it explicitly with `--core <id>`; or "
         f"remove `diagnostics.link` and rebuild."
     )

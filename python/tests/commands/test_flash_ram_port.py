@@ -11,7 +11,7 @@ import os
 import pytest
 import yaml
 
-from tan.commands import flash_ram, flash_ram_port
+from tan.commands import flash_cmd, flash_ram, flash_ram_port
 from tan.core import ram_run
 from tests.commands.test_flash_ram import (
     _REAL_LOAD_APERTURES, E8_BANKS, FakeJlink, _codes, _manifest, _run, _setup, make_bin, make_elf,
@@ -99,30 +99,65 @@ def test_every_other_module_is_refused_before_j_link(tmp_path, monkeypatch, sku,
     monkeypatch.setenv("ALP_FLASH_FORCE", "0" if kw else "1")
     jl = _board(tmp_path, monkeypatch, sku)
     said = _refused(jl, _run(tmp_path, **kw))
-    assert f"no proven connection to the M55-HE of the {sku} (alif:ensemble:{OTHERS[sku][0]}) yet" in said
+    assert _cause(sku) in said
 
 
+def _cause(sku):
+    return (f"tan cannot RAM-run a program on the {sku} (alif:ensemble:{OTHERS[sku][0]}) yet: J-Link could "
+            "stop or overwrite the other core. ")
+
+
+WRITES = " This WRITES the flash memory and needs Alif's SETOOLS."
+FOR_THE_FLASH = "Use `tan flash` without --ram with a program built for the flash memory." + WRITES
+FOR_THE_RAM = ("Build the program again for the flash memory (if board.yaml has `diagnostics.link: itcm`, "
+               "remove it) and use `tan flash`." + WRITES)
+NO_WAY = "`tan flash` cannot write this part yet either. Check for a newer tan and alp-sdk."
+
+
+@pytest.mark.parametrize("method", ["ram_run_only", "zephyr_west_flash"])
 @pytest.mark.parametrize("sku", OTHERS)
-def test_the_next_step_is_true_for_the_module(tmp_path, monkeypatch, sku):
-    """`tan flash` refuses a part without a J-Link flash device, so the text must not send there."""
+def test_the_next_step_is_true_for_the_module(tmp_path, monkeypatch, sku, method):
+    """`tan flash` refuses a part without a J-Link flash device and a program for the RAM."""
     jl = _board(tmp_path, monkeypatch, sku)
+    if method != "ram_run_only":
+        _edit_manifest(tmp_path, "ram_run_only", method)
     said = _refused(jl, _run(tmp_path))
-    if OTHERS[sku][1]:
-        assert "Use `tan flash` without --ram: it WRITES the program to the flash memory" in said
-        assert "SETOOLS" in said and "built for that memory" in said
-    else:
-        assert "`tan flash` without --ram cannot write this part yet either" in said and "Use" not in said
+    step = FOR_THE_RAM if method == "ram_run_only" else FOR_THE_FLASH
+    assert said.endswith(": " + _cause(sku) + (step if OTHERS[sku][1] else NO_WAY))
+
+
+@pytest.mark.parametrize("silicon, modules", [(None, None), ("e", {})], ids=["alp-sdk", "manifest"])
+@pytest.mark.parametrize("sku", OTHERS)
+def test_the_two_commands_do_not_send_the_user_to_each_other(tmp_path, monkeypatch, sku, silicon, modules):
+    """A program for the RAM: `tan flash` said "RAM-run it", `--ram` said "use tan flash"."""
+    silicon = silicon and f"alif:ensemble:{OTHERS[sku][0]}"
+    jl = _board(tmp_path, monkeypatch, sku, silicon=silicon, modules=modules)
+    if modules is not None and not OTHERS[sku][1]:
+        _edit_manifest(tmp_path, "flash_args: {}", "flash_args: {jlink_flash_device: null}")
+    with_ram = _refused(jl, _run(tmp_path))
+    rc, _data, issues, *_ = _run(tmp_path, ram=False)
+    assert rc == 2 and _codes(issues) == ["flash.ram-run-only-project"] and jl.order == []
+    step = _cause(sku) + (FOR_THE_RAM if OTHERS[sku][1] else NO_WAY)
+    assert issues[0].message.endswith(". " + step) and with_ram.endswith(": " + step)
+    assert "--ram" not in issues[0].message
+
+
+@pytest.mark.parametrize("sku", E8S)
+def test_on_an_e8_the_program_for_the_ram_is_still_sent_to_ram(tmp_path, monkeypatch, sku):
+    _board(tmp_path, monkeypatch, sku)
+    said = _run(tmp_path, ram=False)[2][0].message
+    assert "RAM-run m55_he with `tan flash --ram`; to flash only another slice" in said
 
 
 def test_an_empty_flash_device_in_the_manifest_counts_too(tmp_path, monkeypatch):
     jl = _board(tmp_path, monkeypatch, "E1M-AEN401", silicon="alif:ensemble:e4", modules={})
     _edit_manifest(tmp_path, "flash_args: {}", "flash_args: {jlink_flash_device: null}")
-    assert "cannot write this part yet either" in _refused(jl, _run(tmp_path))
+    assert NO_WAY in _refused(jl, _run(tmp_path))
 
 
 def test_the_part_of_the_manifest_is_enough_to_refuse(tmp_path, monkeypatch):
     jl = _board(tmp_path, monkeypatch, "E1M-AEN701", silicon="alif:ensemble:e7", modules={})
-    assert "M55-HE of the E1M-AEN701 (alif:ensemble:e7) yet" in _refused(jl, _run(tmp_path))
+    assert _cause("E1M-AEN701") in _refused(jl, _run(tmp_path))
 
 
 @pytest.mark.parametrize("kw", [{}, {"dry_run": True}], ids=str)
@@ -136,7 +171,9 @@ def test_an_unknown_part_is_refused_and_told_how_to_name_it(tmp_path, monkeypatc
 def test_an_old_alp_sdk_is_named_as_the_cause(tmp_path, monkeypatch):
     jl = _board(tmp_path, monkeypatch, "E1M-AEN803", modules={})
     _metadata(tmp_path / "sdk", E8S, schema=1)
-    assert "unsupported SoM preset schema_version 1" in _refused(jl, _run(tmp_path))
+    said = _refused(jl, _run(tmp_path))
+    assert "unsupported SoM preset schema_version 1" in said and said.endswith("-- update alp-sdk.")
+    assert "--sdk-root" not in said and said.count("e1m_modules") == said.count(str(tmp_path)) == 1
 
 
 def test_the_way_out_of_an_unknown_part_works(tmp_path, monkeypatch):
@@ -147,11 +184,19 @@ def test_the_way_out_of_an_unknown_part_works(tmp_path, monkeypatch):
     assert _run(tmp_path)[0] == 0 and jl.scripts
 
 
-def test_a_build_that_names_no_module_is_refused(tmp_path, monkeypatch):
-    """`tan build --board` with a board target that no module of alp-sdk has."""
+@pytest.mark.parametrize("method, step", [
+    ("ram_run_only", "Set `som.sku` in board.yaml and build again."),
+    # `tan build --board` with a board target that no module of alp-sdk has
+    ("none", "Build again with `tan build --board` and the board target that alp-sdk has for the module.")])
+def test_a_build_that_names_no_module_is_refused(tmp_path, monkeypatch, method, step):
     jl = _board(tmp_path, monkeypatch, "")
-    said = _refused(jl, _run(tmp_path))
-    assert "the build names none" in said and "`som.sku`" in said and "tan build --board" in said
+    _edit_manifest(tmp_path, "ram_run_only", method)
+    assert _refused(jl, _run(tmp_path)).endswith(
+        ": tan cannot tell which module this program is for, so it does not RAM-run it. " + step)
+
+
+def test_the_method_of_a_build_without_a_module_is_that_of_tan_flash():
+    assert flash_ram_port._BOARD_BUILD_WITHOUT_MODULE == flash_cmd.NO_FLASH_METHOD
 
 
 @pytest.mark.parametrize("sku, silicon", [
@@ -205,13 +250,28 @@ def test_a_model_run_on_the_device_is_refused_too(tmp_path, monkeypatch, sku):
     assert code == 1 and [i["code"] for i in doc["issues"]] == [CODE], doc
 
 
+@pytest.mark.parametrize("skus", [("E1M-AEN803", "E1M-AEN701"), ("E1M-AEN701", "E1M-AEN803")], ids=str)
+def test_model_ab_asks_for_both_modules_before_the_first_runs(tmp_path, monkeypatch, skus):
+    for name, sku in zip("ab", skus):
+        (tmp_path / name).mkdir()
+        jl = _board(tmp_path / name, monkeypatch, sku)
+        (tmp_path / name / "board.yaml").write_text(f"som: {{sku: {sku}}}\n", encoding="utf-8")
+    code, doc = invoke("ab", "--device", "--confirm", "--project", str(tmp_path / "a"), "--against-project",
+                       str(tmp_path / "b"), "--sdk-root", str(tmp_path / "a" / "sdk"))
+    assert jl.order == [], "J-Link was started"
+    assert code == 1 and [i["code"] for i in doc["issues"]] == [CODE], doc
+    refused = tmp_path / "ab"[skus.index("E1M-AEN701")]
+    assert doc["issues"][0]["message"].startswith(f"{refused.as_posix()}: tan cannot RAM-run")
+
+
 @pytest.mark.skipif(SDK is None, reason="needs the metadata of an alp-sdk checkout")
 def test_every_aen_module_of_the_real_metadata():
     seen = {}
     for path in sorted((SDK / "metadata" / "e1m_modules").glob("E1M-AEN*.yaml")):
         silicon = yaml.safe_load(path.read_text(encoding="utf-8"))["silicon"]
         ctx = type("Ctx", (), {"sdk_root": str(SDK), "sku": path.stem, "silicon": silicon})
-        port, refusal = flash_ram_port.find(ctx, {})
+        target = type("Target", (), {"flash_args": {}, "flash_method": "ram_run_only"})
+        port, refusal = flash_ram_port.find(ctx, target)
         seen[path.stem] = port
         assert (port is None) == (refusal is not None)
         if refusal and path.stem in OTHERS:

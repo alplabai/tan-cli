@@ -1996,7 +1996,7 @@
       "severity": "error",
       "consumer": "none",
       "emittedBy": "python/tan/commands/flash_cmd.py",
-      "note": "Plain `tan flash` (no `--ram` and no `--raw`) on a manifest holding a `ram_run_only` slice (board.yaml `diagnostics.link: itcm`, tan-cli#1350) is refused as a whole run, exit 2, before any write -- so the project's other slices (e.g. the default m55_hp stock shim) are never partly written to MRAM. `--core <non-ram core>` or `--helper` still proceeds. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
+      "note": "Plain `tan flash` (no `--ram` and no `--raw`) on a manifest holding a `ram_run_only` slice (board.yaml `diagnostics.link: itcm`, tan-cli#1350) is refused as a whole run, exit 2, before any write -- so the project's other slices (e.g. the default m55_hp stock shim) are never partly written to MRAM. `--core <non-ram core>` or `--helper` still proceeds. The message names `tan flash --ram`, but on a part that `--ram` refuses with flash.ram-port-unproven (tan-cli#1753) it says how to build the program for the flash memory instead. Pre-consumer: nothing in alp-sdk-vscode matches this code yet, so renaming or dropping it is not a breaking wire change."
     },
     {
       "code": "build.link-itcm-unsupported",

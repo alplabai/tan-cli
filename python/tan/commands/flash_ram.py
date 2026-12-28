@@ -345,7 +345,7 @@ def _run_ram_entry(
         return fail("only a slice can be RAM-run, not a helper MCU")
     if refusal := ram_run.core_refusal(entry_id):
         return fail(refusal, ram_run.CODE_CORE_UNSUPPORTED)
-    port, refusal = flash_ram_port.find(ctx, target.flash_args)  # before the image: no rebuild helps
+    port, refusal = flash_ram_port.find(ctx, target)  # before the image: no rebuild helps
     if refusal is not None:
         return fail(refusal, ram_port.CODE_UNPROVEN)
     if not isinstance(target.flash_args, dict) and target.flash_args is not None:

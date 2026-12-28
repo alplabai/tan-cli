@@ -8,27 +8,31 @@ from __future__ import annotations
 CODE_UNPROVEN = "flash.ram-port-unproven"
 
 
-def unproven(sku: str, silicon: str, flash_writes_it: bool) -> str:
-    """The part is known. `flash_writes_it`: `tan flash` has a J-Link flash device for it."""
+def unproven(sku: str, silicon: str, flash_writes_it: bool, ram_only: bool) -> str:
+    """The part is known. `flash_writes_it`: `tan flash` has a J-Link flash device for it. `ram_only`:
+    the program is linked for the RAM, so `tan flash` refuses it until it is built again."""
     name = f"{sku} ({silicon})" if sku else silicon
-    cause = (f"tan has no proven connection to the M55-HE of the {name} yet, so --ram could stop or "
-             "overwrite the other core.")
-    if flash_writes_it:
-        return (f"{cause} Use `tan flash` without --ram: it WRITES the program to the flash memory of "
-                "the board, which --ram does not, and it needs a program that is built for that memory "
-                "and Alif's SETOOLS.")
-    return (f"{cause} `tan flash` without --ram cannot write this part yet either, because alp-sdk names "
-            "no J-Link flash device for it, so look for a newer tan and alp-sdk.")
+    cause = f"tan cannot RAM-run a program on the {name} yet: J-Link could stop or overwrite the other core."
+    if not flash_writes_it:
+        return f"{cause} `tan flash` cannot write this part yet either. Check for a newer tan and alp-sdk."
+    # `tan build --board` gives such a program too, and has no board.yaml.
+    step = ("Build the program again for the flash memory (if board.yaml has `diagnostics.link: itcm`, "
+            "remove it) and use `tan flash`." if ram_only else
+            "Use `tan flash` without --ram with a program built for the flash memory.")
+    return f"{cause} {step} This WRITES the flash memory and needs Alif's SETOOLS."
 
 
-def unknown_part(sku: str, metadata: str | None, notes: list[str]) -> str:
-    """tan cannot tell the part. `notes`: why the metadata of `sku` could not be used."""
-    if not sku:
-        return ("tan cannot tell which module this program is for, because the build names none, so it "
-                "has no proven connection to the M55-HE. Build again with the module as `som.sku` in "
-                "board.yaml, or with `tan build --board` and the board target that alp-sdk has for the "
-                "module.")
-    said = f" ({'; '.join(notes)})" if notes else ""
-    return (f"tan cannot tell which part the {sku} has, because {metadata or 'alp-sdk'} does not say "
-            f"it{said}, so it has no proven connection to the M55-HE. Give an alp-sdk that knows this "
-            "module with --sdk-root <path>, or correct `som.sku` in board.yaml and build again.")
+def no_module(board_build: bool) -> str:
+    """The manifest has no SKU. `board_build`: it comes from `tan build --board`."""
+    step = ("Build again with `tan build --board` and the board target that alp-sdk has for the module."
+            if board_build else "Set `som.sku` in board.yaml and build again.")
+    return f"tan cannot tell which module this program is for, so it does not RAM-run it. {step}"
+
+
+def unknown_part(sku: str, metadata: str, too_old: str | None) -> str:
+    """No part for `sku`. `too_old`: alp-sdk's file for it is too old; names the file and the next step."""
+    cause = f"tan cannot tell which part the {sku} has, so it does not RAM-run the program:"
+    if too_old:
+        return f"{cause} {too_old}."
+    return (f"{cause} {metadata} does not say it. Give an alp-sdk that knows this module with "
+            "--sdk-root <path>, or correct `som.sku` in board.yaml and build again.")

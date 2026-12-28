@@ -619,8 +619,8 @@ def old_data_changed(
         f"{changed}, also when tan tried again. Keep the board switched on. Probably a program on the "
         "module writes there: the one that is on the board now, which runs between the J-Link "
         "sessions, or Linux on the Cortex-A32 cores. A wrong read by J-Link can also cause this. Stop "
-        "Linux, or stop the program on the board by starting a small program in RAM with `tan flash "
-        "--ram`, and then run the same command again at once. If it fails again, "
+        "Linux, or (on an Ensemble E8) stop the program on the board by starting a small program in RAM "
+        "with `tan flash --ram`, and then run the same command again at once. If it fails again, "
         f"{_contact(transcript)}.")
 
 

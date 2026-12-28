@@ -2434,7 +2434,8 @@ is not enough to halt on. These refusals spawn nothing. Then three sessions:
    `probe.regs-reset-detected`: the core's state is no longer the one asked about, so
    nothing is halted. S_RESET_ST stays set until it is read, so one earlier reset or power-on is
    enough. The message names the next step: run `tan probe regs` again, and only if the message comes
-   again, run a program that is known to be good with `tan flash --ram`, or flash the board again.
+   again, flash the board again or, on an Ensemble E8, run a program that is known to be good with
+   `tan flash --ram`.
    Both destroy the state that you want to see. DHCSR not read twice is `probe.read-failed`.
    `state.dhcsr` reports both samples decoded (`halted`, `sleeping`, `lockup`, `retiredSinceLastRead`,
    `resetSinceLastRead`, `debugEnabled`) and `state.resume`.

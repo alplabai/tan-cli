@@ -20,11 +20,13 @@ import os
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_ram_port
 from tan.commands.build_output import ProjectContext
 from tan.core.jlink_probe import is_valid_usb_path
 from tan.core.link_refusal import RAM_RUN_ONLY_METHOD
+from tan.core.ram_run import runs_in_ram
 from tan.core.flash_plan import ManifestError, confirm_gate_note, parse_system_manifest
 from tan.envelope import Issue
 from tan.exit_codes import ExitCode
@@ -113,6 +115,24 @@ def preflight(context: ProjectContext, live: LiveOptions) -> Issue | None:
             "`tan flash --ram` runs).",
         )
     return None
+
+
+def port_refusal(context: ProjectContext, live: LiveOptions) -> LiveRefusal | None:
+    """What Flow C says for a part without a proven port (tan-cli#1753), asked before the other project
+    of `ab` runs. After `preflight`. Without an alp-sdk or for another core Flow C refuses by itself."""
+    root = flash_cmd._resolve_sdk(live.sdk_root, context.workspace_root).path
+    if root is None or not runs_in_ram(live.core):
+        return None
+    text = (Path(context.workspace_root) / "build" / "system-manifest.yaml").read_text(encoding="utf-8")
+    manifest = parse_system_manifest(text)
+    target = next(s for s in manifest.slices if s.core_id == live.core)
+    asked = SimpleNamespace(sdk_root=os.path.join(context.workspace_root, root), sku=manifest.sku,
+                            silicon=manifest.silicon)
+    _port, why = flash_ram_port.find(asked, target)
+    if why is None:
+        return None
+    issue = Issue("flash.ram-port-unproven", "error", f"{context.workspace_root}: {why}")
+    return LiveRefusal([issue], ExitCode.RUNTIME_FAILURE)
 
 
 def _provenance(entry: dict, live: LiveOptions, console_path: str | None = None) -> dict:
