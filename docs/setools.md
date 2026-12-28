@@ -791,7 +791,9 @@ output, only the text on stderr; Ctrl-C gives both.
 `~/.local/state/tan/jlink-notes/` (Windows: `%LOCALAPPDATA%\tan\jlink-notes\`), and the next
 tan command with this probe first waits until the probe has come back and stayed on USB for 3 s, or has
 not left it for 10 s after the stop, at most 16 s. Where tan cannot see the USB devices, it waits 10 s. Only sessions
-that read were measured, 9 stops; so 10 s has a margin. A stop that is
+that read were measured, 9 stops; so 10 s has a margin. You do not need to unplug the probe, but expect that
+the board restarts: a stop during a data read reset the E1M-AEN803, and Linux with it, in 8 of 9 measured
+stops. A stop that is
 more than 3 minutes old does not count. When tan was killed and nobody saw the end of its J-Link, the
 next command waits one time, however long ago that was. Then it says that tan did not see how that J-Link
 ended; it says "stopped or crashed" only when tan saw that. When the probe does not come back, no J-Link

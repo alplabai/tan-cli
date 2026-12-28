@@ -181,8 +181,9 @@ def _result(kind, outcome, text="", tries=1, **kw):
 def test_every_cause_has_a_cause_and_a_next_step(outcome):
     text = _result(Kind.READ, outcome, "VTref=0.100V\n").message()
     if outcome in (Outcome.TIMED_OUT, Outcome.HUNG, HUNG_BEFORE):  # tan stopped J-Link: what that can do
-        assert f" {js.MAY_BE_RESET} " in text
-        text = text.replace(f" {js.MAY_BE_RESET}", "")
+        reset = js.PROBABLY_RESET if outcome is Outcome.TIMED_OUT else js.MAY_BE_RESET
+        assert f" {reset} " in text
+        text = text.replace(f" {reset}", "")
     text = text.replace(" It is not proven that it never reached the board.", "")
     assert len(text.split(". ")) == 2 and text.endswith(".") and "\n" not in text
 
@@ -222,9 +223,14 @@ def test_only_a_proven_stop_is_called_one():
     unsure = _result(Kind.READ, Outcome.TIMED_OUT, certain=False).message()
     assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure
     assert interrupted(Kind.READ, True, True) == (
-        "tan was interrupted and stopped J-Link. The board may have been reset.")
-    assert "whether a J-Link still runs" in interrupted(Kind.READ, True, False)
-    assert "could not stop all of it" in interrupted(Kind.READ, False, True)
+        "tan was interrupted and stopped J-Link. The board was probably reset, and Linux with it.")
+    for stopped, certain, said in ((True, False, "whether a J-Link still runs"),
+                                   (False, True, "could not stop all of it")):
+        text = interrupted(Kind.READ, stopped, certain)
+        assert said in text and text.endswith(js.MAY_BE_RESET)
+    for kind in (Kind.IDENTIFY, Kind.ATTACH, Kind.RAM_LOAD, Kind.MRAM_WRITE):  # not measured
+        assert interrupted(kind, True, True) == (
+            "tan was interrupted and stopped J-Link. The board may have been reset.")
 
 
 @pytest.mark.parametrize("cut,read,pulse", [
@@ -242,14 +248,52 @@ def test_an_interrupt_says_only_what_is_known(cut, read, pulse):
 
 
 def test_a_stopped_j_link_may_have_reset_the_board():
-    """Recorded: the probe can restart then, and the board reboots."""
-    for kw in ({}, {"certain": False}, {"stopped": False}):
+    """Recorded: the probe can restart then, and the board reboots. Only stops while J-Link read data
+    were measured, so only there tan says `probably`."""
+    assert js.PROBABLY_RESET in _result(Kind.READ, Outcome.TIMED_OUT).message()
+    for kw in ({"certain": False}, {"stopped": False}, {"refused": True}):
         assert js.MAY_BE_RESET in _result(Kind.READ, Outcome.TIMED_OUT, **kw).message()
+    for kind in (Kind.IDENTIFY, Kind.ATTACH):
+        assert js.MAY_BE_RESET in _result(kind, Outcome.TIMED_OUT).message()
     assert js.MAY_BE_RESET in _result(Kind.READ, AFTER, killed=True).message()
     assert js.MAY_BE_RESET not in _result(Kind.READ, AFTER).message()  # it ended by itself
     assert js.MAY_BE_RESET in _result(Kind.MRAM_WRITE, Outcome.TIMED_OUT).message()
     assert js.MAY_BE_RESET not in _result(Kind.RESET, Outcome.TIMED_OUT).message()  # a pulse
     assert js.MAY_BE_RESET in _result(Kind.RESET, Outcome.TIMED_OUT, refused=True).message()
+
+
+def test_the_next_step_after_the_time_limit():
+    """tan-cli#1745: after a stop, waiting was enough in every run, and the next command waits."""
+    late = "The J-Link program did not finish within 75 s and tan stopped it."
+    replug = "Unplug the probe, plug it in and run the command again."
+    again = ("Run the command again, and tan first waits until the probe is stable; only if the result "
+             "is the same, unplug the probe and plug it in.")
+    assert _result(Kind.READ, Outcome.TIMED_OUT).message() == (
+        f"{late} The board was probably reset, and Linux with it. {again}")
+    for kind in (Kind.IDENTIFY, Kind.ATTACH):
+        assert _result(kind, Outcome.TIMED_OUT).message() == (
+            f"{late} The board may have been reset. {again}")
+    # The probe check timed out, after tan had waited and tried again.
+    for kind in Kind:
+        assert _result(kind, Outcome.TIMED_OUT, refused=True).message() == (
+            f"{late} The board may have been reset. {replug}")
+    # Stops of sessions that change the board were not measured.
+    assert _result(Kind.RAM_LOAD, Outcome.TIMED_OUT).message() == (
+        f"{late} The board may have been reset. {replug}")
+
+
+@pytest.mark.parametrize("kw", [{}, {"certain": False}, {"stopped": False}])
+def test_no_advice_to_write_again_or_to_unplug_after_a_stopped_change(kw):
+    pulse = _result(Kind.RESET, Outcome.TIMED_OUT, **kw).message()
+    write = _result(Kind.MRAM_WRITE, Outcome.TIMED_OUT, **kw).message()
+    for text in (pulse, write):
+        assert "nplug" not in text and js.RUN_AGAIN not in text and js.PROBABLY_RESET not in text
+    assert pulse.endswith(js.MAYBE_IN_RESET)
+    if "stopped" in kw:
+        assert js.SURVIVOR in write
+    else:
+        assert write.endswith("The board may have been reset. The write state is unknown and tan does not "
+                              "write twice, so read the memory back before you run the command again.")
 
 
 def test_a_hang_names_the_version_and_the_next_step():

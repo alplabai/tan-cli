@@ -214,10 +214,13 @@ def test_a_program_left_behind_without_an_output_is_still_stopped(monkeypatch):
     assert out.cut is Cut.SILENT and out.killed and out.stopped
 
 
-@pytest.mark.parametrize("cut,said", [
-    (Cut.ENDED, "tan was interrupted after the J-Link program had ended.\n"),
-    (Cut.RUNNING, "tan was interrupted and stopped J-Link. The board may have been reset.\n")])
-def test_flash_says_what_ctrl_c_met(monkeypatch, capsys, cut, said):
+@pytest.mark.parametrize("cut,script,said", [
+    (Cut.ENDED, "connect\nexit\n", "tan was interrupted after the J-Link program had ended.\n"),
+    (Cut.RUNNING, "connect\nexit\n", "tan was interrupted and stopped J-Link. The board was probably "
+                                     "reset, and Linux with it.\n"),
+    # The chip ID check reads no data: such stops were not measured.
+    (Cut.RUNNING, "exit\n", "tan was interrupted and stopped J-Link. The board may have been reset.\n")])
+def test_flash_says_what_ctrl_c_met(monkeypatch, capsys, cut, script, said):
     def spawn(*_a, **_k):
         err = KeyboardInterrupt()
         err.jlink_output = Spawned(GOOD, "tan was interrupted", 0, killed=cut is Cut.RUNNING, cut=cut)
@@ -225,9 +228,24 @@ def test_flash_says_what_ctrl_c_met(monkeypatch, capsys, cut, said):
 
     monkeypatch.setattr(jp, "spawn", spawn)
     with pytest.raises(KeyboardInterrupt):
-        flash_jlink.run(["JLinkExe"], "exit\n", 5, "/x/JLinkExe", _guard_with_env())
+        flash_jlink.run(["JLinkExe"], script, 5, "/x/JLinkExe", _guard_with_env())
     assert capsys.readouterr().err == said
     assert len(_files()) == (cut is Cut.RUNNING)  # nothing to wait for after a normal end
+
+
+@pytest.mark.parametrize("script,end,reset", [
+    ("connect\nexit\n", {"timed_out": True}, "The board was probably reset, and Linux with it."),
+    ("exit\n", {"timed_out": True}, "The board may have been reset."),
+    ("connect\nexit\n", {"hung": True, "limit_s": 75.0}, "The board may have been reset."),
+    ("connect\nexit\n", {"timed_out": True, "certain": False}, None)])
+def test_flash_says_what_a_stop_did_to_the_board(monkeypatch, capsys, script, end, reset):
+    monkeypatch.setattr(jp, "spawn", lambda *_a, **_k: Spawned("", **end))
+    flash_jlink.run(["JLinkExe"], script, 5, "/x/JLinkExe", _guard_with_env())
+    said = capsys.readouterr().err
+    if reset is None:
+        assert "may still run and hold the probe" in said and "reset" not in said
+    else:
+        assert said.endswith(f"every program that it had started on this PC. {reset}\n")
 
 
 def _guard_with_env():

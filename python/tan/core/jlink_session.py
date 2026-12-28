@@ -10,13 +10,12 @@ that only reads or halts is only here: `next_step`, and `most` for the cases of 
 `tests/gates/test_only_one_jlink_owner.py` names what is not in `jlink_runner`. The MRAM write of `tan flash`
 runs in `jlink_detached`, not as `mram-write`.
 
-The rule behind the table: a session that sends `connect` can reset the board, so it is
-repeated only when it is proven that it never reached the board: a crash
-(`jlink_crash.crash_stage`) or a hang (`Outcome.HUNG_BEFORE_TARGET`). A session without
-`connect` only reads and may be repeated after any crash. A reset pulse and an MRAM write are
-never repeated (`flash_sector_guard.SectorGuard.write` has the one case in which a second write
-session follows one that wrote nothing), and nothing is repeated once the wrong chip, the
-M55-HP or another probe answered.
+The rule behind the table: a session that sends `connect` can reset the board, so it is repeated only when
+it is proven that it never reached the board: a crash (`jlink_crash.crash_stage`) or a hang
+(`Outcome.HUNG_BEFORE_TARGET`). A session without `connect` only reads and may be repeated after any crash.
+A reset pulse and an MRAM write are never repeated (`flash_sector_guard.SectorGuard.write` has the one case
+in which a second write session follows one that wrote nothing), and nothing is repeated once the wrong
+chip, the M55-HP or another probe answered.
 """
 from __future__ import annotations
 
@@ -547,7 +546,6 @@ BOARD_WAS_RESET = ("The board was reset, so Linux, if it was running, restarted 
 BOARD_MAY_BE_RESET = ("The board may have been reset, and Linux with it. The board needs no power "
                       "cycle.")
 
-
 #: Beside a session that succeeded: the user must not repeat it.
 MAY_STILL_RUN = ("A J-Link program of this command could not be stopped, so it may still hold the "
                  "probe. End the J-Link process before you use the probe again.")
@@ -566,12 +564,18 @@ SURVIVOR = ("tan could not stop all of it, so it may still hold the probe. End t
 MAY_RUN = "tan cannot tell on this system whether a J-Link still runs"
 #: Recorded: the probe can restart when J-Link is stopped, and then the board reboots.
 MAY_BE_RESET = "The board may have been reset."
+#: Only for a stop while J-Link read data: 8 of 9 such stops reset the E1M-AEN803 (tan-cli#1745).
+PROBABLY_RESET = "The board was probably reset, and Linux with it."
+REPLUG = "Unplug the probe, plug it in and run the command again."
+RUN_AGAIN = ("Run the command again, and tan first waits until the probe is stable; only if the result "
+             "is the same, unplug the probe and plug it in.")
 
 
 def _with_reset(text: str, result: SessionResult) -> str:
     """For the pulse of `tan reset` the words of `_after_change` say more."""
-    pulse = result.kind is Kind.RESET and not result.refused
-    return text if pulse else f"{text} {MAY_BE_RESET}"
+    kind = None if result.refused else result.kind
+    read = kind is Kind.READ and result.outcome is Outcome.TIMED_OUT and result.stopped and result.certain
+    return text if kind is Kind.RESET else f"{text} {PROBABLY_RESET if read else MAY_BE_RESET}"
 
 
 def _survivor(result: SessionResult) -> str:
@@ -596,7 +600,8 @@ def _timed_out(result: SessionResult) -> str:
     late = f"The J-Link program did not finish within {result.limit_s:.0f} s"
     if not result.stopped:
         return _with_reset(f"{late} and {_survivor(result)}", result)
-    after = _after_change(result) or "Unplug the probe, plug it in and run the command again."
+    replug = result.refused or result.kind is Kind.RAM_LOAD
+    after = _after_change(result) or (REPLUG if replug else RUN_AGAIN)
     ended = "tan stopped it" if result.certain else MAY_RUN
     return f"{_with_reset(f'{late}{_tries(result)} and {ended}.', result)} {after}"
 
