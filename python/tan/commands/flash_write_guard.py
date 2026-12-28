@@ -247,22 +247,30 @@ def check_halt(
     `was_good`: the same check was good in this round. When now only the halt fails, that one still
     counts (`_first_counts`), and the files hold nothing of use."""
     block = report.setdefault("jlink", {})
-    script = halted_script(
-        plan, *([(address, SECTOR_BYTES, path) for address, path in part]
-                for part in (sectors, extra)), last=[core_proof.READ_LINE])
-    needed = (before_extra := 2 if sectors else 1) + bool(extra)
-    last = _try_to_halt(
-        plan, script, ctx, guard, jlink_exe, entry_id, block, sectors, extra, (before_extra, needed))
-    if guard is not None and guard.tripped:
-        return guard.tripped
-    if last.only_extra:
+    before_extra = 2 if sectors else 1
+
+    def once(round_no: int) -> tuple[_HaltTry, int, int]:
+        """One round, with all its tries for the halt. The second one is without `extra`."""
+        there = extra if round_no == 1 else ()
+        script = halted_script(
+            plan, *([(address, SECTOR_BYTES, path) for address, path in part]
+                    for part in (sectors, there)), last=[core_proof.READ_LINE])
+        needed = before_extra + bool(there)
+        return _try_to_halt(plan, script, ctx, guard, jlink_exe, entry_id, block, sectors, there,
+                            (before_extra, needed)), needed, round_no
+
+    def more(last: tuple[_HaltTry, int, int]) -> None:
         ctx.sessions.failed()
         for _address, path in extra:  # read without a proven halt
             Path(path).unlink(missing_ok=True)
-        read_session.again(block, read_session.HALT, READ_FAILED, last.log.get("transcriptPath"))
-        return check_halt(plan, ctx, guard, jlink_exe, entry_id, report, words, sectors)
+        read_session.again(block, read_session.HALT, READ_FAILED, last[0].log.get("transcriptPath"))
+
+    last, needed, rounds = jr.tried(
+        Only.HALTS, once, lambda last: js.Again.LIST_UNREAD if last[0].only_extra else None, more)
+    if guard is not None and guard.tripped:
+        return guard.tripped
     outcome, tried = last.outcome, {"tries": last.tries, **last.log}
-    if was_good and _first_counts(outcome, ctx, block, needed, _device(plan)):
+    if was_good and rounds == 1 and _first_counts(outcome, ctx, block, needed, _device(plan)):
         ctx.sessions.failed()
         block["haltCheck"]["failedAgain"] = tried
         return None

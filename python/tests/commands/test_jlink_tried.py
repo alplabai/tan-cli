@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import subprocess
 import threading
+from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import jlink_detached, jlink_process
+from tan.commands import flash_halted_read, flash_write_guard, jlink_detached, jlink_process
 from tan.commands import jlink_runner as jr
 from tan.core import jlink_session as js
 from tan.core.jlink_read_script import Only
@@ -50,7 +51,7 @@ def _spawn(script):
 
 @pytest.mark.parametrize("case, tries, waited", [
     (js.Again.CRASHED_OR_HUNG, 3, 2), (js.Again.NO_HALT, 3, 0), (js.Again.READ_BACK_CRASHED, 2, 0),
-    (js.Again.NO_STATE, 3, 0)])
+    (js.Again.NO_STATE, 3, 0), (js.Again.LIST_UNREAD, 2, 0)])
 def test_the_number_of_tries_and_the_waits(waits, case, tries, waited):
     seen, more = [], []
     assert jr.tried(Only.READS, lambda n: seen.append(n) or n, lambda _r: case, more.append) == tries
@@ -204,3 +205,34 @@ def test_another_thread_is_not_marked(started):
 
     jr.tried(Only.READS, once, lambda _r: None)
     assert seen == [True, False]
+
+
+# ── the two repeats around a write of `tan flash` ───────────────────────────
+
+
+@pytest.mark.parametrize("script, starts", [(READ, 1), (LOAD, 0)])
+def test_the_read_after_a_write_can_start_no_write(waits, started, script, starts):
+    """Whatever its caller does in one try. Each read tells how its session ended."""
+    ctx = SimpleNamespace(stopped_by=[], sessions=SimpleNamespace(failed=lambda: None))
+    done = flash_halted_read._read_halted(lambda _halted, _out: _spawn(script), ctx, {})
+    assert len(started) == starts and len(done) == 1
+    assert (TAN_ERROR in done[0][0].stderr) is (script == LOAD)
+
+
+@pytest.mark.parametrize("script, starts", [(HALT, 2), (LOAD, 0)])
+def test_the_halt_check_can_start_no_write(monkeypatch, waits, started, script, starts):
+    """In both of its rounds, the one with the boot list and the one without."""
+    guard, answers = flash_write_guard, []
+
+    def one_round(*_a):
+        answers.append(_spawn(script))
+        return guard._HaltTry(answers[-1], 1, {}, False, only_extra=len(answers) == 1)
+
+    monkeypatch.setattr(guard, "_try_to_halt", one_round)
+    monkeypatch.setattr(guard, "halted_script", lambda *_a, **_k: script)
+    monkeypatch.setattr(guard, "_halt_result", lambda outcome, *_a: outcome.stderr)
+    ctx = SimpleNamespace(sessions=SimpleNamespace(failed=lambda: None))
+    said = guard.check_halt(SimpleNamespace(jlink_script="", argv=["x"], jlink_flash_device=None), ctx, None,
+                            "x", "e", {}, None, (), [(0, "/none/x")])
+    assert len(answers) == 2 and len(started) == starts and waits == []
+    assert (TAN_ERROR in said) is (script == LOAD)
