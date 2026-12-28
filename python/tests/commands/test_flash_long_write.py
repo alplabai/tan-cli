@@ -554,6 +554,32 @@ def test_the_result_does_not_begin_in_the_progress_line(tmp_path, capfd, terms):
     assert capfd.readouterr().err.endswith("4 kB/s\n")
 
 
+@posix
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_a_stderr_that_nobody_reads_does_not_hold_the_write(tmp_path, monkeypatch, terms, number):
+    """A note of tan hangs in it, and the signal must end the write all the same."""
+    _quick_notes(monkeypatch)
+    never = threading.Event()
+    monkeypatch.setattr(flash_long_write.flash_stopped, "say", lambda _text: never.wait(15))
+    dd = _program(tmp_path, "dd")
+
+    def press():
+        _wait_for(tmp_path / "dd.pid")
+        time.sleep(1)
+        signal.raise_signal(number)
+
+    threading.Thread(target=press, daemon=True).start()
+    began = time.monotonic()
+    ctx = _ctx()
+    try:
+        out = _flash([dd, f"of={CARD}"], ctx)
+        assert number == signal.SIGTERM and not out.success and ctx.stopped_by
+    except KeyboardInterrupt:
+        assert number == signal.SIGINT
+    never.set()
+    assert time.monotonic() - began < 12 and not _runs(_wait_for(tmp_path / "dd.pid"))
+
+
 # ── the two programs of a pipeline ──────────────────────────────────────────
 
 
@@ -701,6 +727,15 @@ def test_what_is_written(argv, job):
 ])
 def test_the_amount(program, said, amount):
     assert words.written(words.Job(program), said) == amount
+
+
+def test_a_program_that_did_not_end_and_one_that_tan_did_not_stop():
+    west = words.Job("west flash")
+    assert words.interrupted(west, ["west (PID 5)", "PID 6 (runner)"], ["PID 7 (openocd)"]) == (
+        "The write was interrupted, but west (PID 5) and PID 6 (runner) did not end and may still be writing, so "
+        "the board may hold an incomplete program. Wait until that has ended. tan did not stop PID 7 (openocd), "
+        "which it started and which may still be writing too: wait until no such program writes to the board. Then "
+        "run the same command again.")
 
 
 def test_the_note_for_a_board():

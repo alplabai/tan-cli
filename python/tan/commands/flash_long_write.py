@@ -36,6 +36,8 @@ NOTE_EVERY_S = 300.0
 OWN_END_S = 1.0
 TERM_S = 3.0
 KILL_S = 3.0
+#: For one text on stderr.
+SAY_S = 1.0
 _STEP_S = 0.25
 _SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK")
 _clock = time.monotonic
@@ -56,9 +58,14 @@ _now: Held | None = None
 
 
 class Held:
-    """The signals during the writes of one entry, only noted. From here to the end of the block, `tell`
-    turns them into the end of the run. One that comes after `tell` goes to the old handlers when they are
-    back. So none is lost before the next entry starts."""
+    """The signals during the writes of one entry, only noted until the end of the block. `tell` turns them
+    into the end of the run. When it had none to report, one that comes after it goes to the old handlers as
+    soon as they are back. When it has reported one, later ones are dropped: the run ends already. So no
+    other entry starts after a signal.
+
+    When nobody reads stderr and it is full, the first SIGTERM still ends the write, but tan can then wait
+    with its result. The second one ends tan, except when an earlier text of tan (`_say`) hangs there too:
+    then only SIGKILL does."""
 
     def __init__(self) -> None:
         self.signals: list[int] = []
@@ -109,7 +116,7 @@ class Held:
                 flow_d_messages.STOP_SIGNAL_GOOD if outcome.success else flow_d_messages.STOP_SIGNAL)))
         elif cut:
             interrupt_note.leave(text)
-            flash_stopped.say(text)
+            _say(text)
             self._ctrl_c = True
         else:
             ctx.ctrl_c_in.append(entry_id)
@@ -176,7 +183,7 @@ class Write:
                 # Once for both programs. The terminal shows `^C` itself.
                 if not self.cut and (self._on_a_line(said and said())
                                      or self._shown and signal.SIGINT in self.signals):
-                    flash_stopped.say("")
+                    _say("")
                 self.cut = True
                 return True
             if ended:
@@ -191,7 +198,7 @@ class Write:
         seconds = _clock() - self._began
         text = words.waits_for(self.job, self._after, seconds) if self._after else words.still_running(
             self.job, seconds, words.written(self.job, said or ""))
-        flash_stopped.say(f"\n{text}" if self._on_a_line(said) else text)
+        _say(f"\n{text}" if self._on_a_line(said) else text)
 
     def _on_a_line(self, said: str | None) -> bool:
         """The program has left the terminal in the middle of a line, or can have."""
@@ -272,6 +279,13 @@ class Write:
                 self._after if self._good else "")
             out.success = False
         return out
+
+
+def _say(text: str) -> None:
+    """A stderr that nobody reads must not hold tan here: the signals are only noted, so none could end it."""
+    said = threading.Thread(target=flash_stopped.say, args=(text,), daemon=True)
+    said.start()
+    said.join(SAY_S)
 
 
 def _ended(proc: subprocess.Popen, limit_s: float) -> bool:

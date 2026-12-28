@@ -79,7 +79,8 @@ has the Thumb bit and lies in `0x08003000..0x08033000`. A raw `zephyr.bin` is re
 6. `rm -f` both temp files (also after a failure). A failure to remove them is the warning
    `flash.linux-mtd-cleanup-failed`.
 
-`ssh`/`scp` run with `BatchMode=yes` and `ConnectTimeout=10`: key authentication only, a
+`ssh`/`scp` run with `BatchMode=yes`, `ConnectTimeout=10`, `ServerAliveInterval=30` and
+`ServerAliveCountMax=10`: key authentication only, a
 password prompt is never possible. Host key checking is left at your ssh defaults, so the
 board's host key must already be in `known_hosts` (otherwise ssh fails with `Host key
 verification failed`). The target
@@ -123,7 +124,9 @@ If a step fails after the erase starts, the message says the CM33 window may hol
 image: re-flash before rebooting.
 
 The erase and the write have no time limit; every other step has 300 s. When the board does not answer
-on the connection for about 300 s, ssh ends with code 255. That, Ctrl-C and SIGTERM end only the
+on the connection for about 300 s, ssh ends with code 255. A shared connection (`ControlMaster`) that was
+opened before `tan flash` keeps its own limits: without `ServerAliveInterval` in your ssh configuration, a
+lost one can hold tan much longer. The end of ssh, Ctrl-C and SIGTERM end only the
 connection: the remote `flash_erase`/`mtd_debug` may still be running on the board. Do not reboot
 it, and do not run the command again until neither of them runs there. The same is true for a
 read-back that timed out. A CI job needs its own time limit

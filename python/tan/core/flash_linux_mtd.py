@@ -423,20 +423,23 @@ def new_remote_paths() -> tuple[str, str]:
     return f"/tmp/tan-linux-mtd-{t}.bin", f"/tmp/tan-linux-mtd-rb-{t}.bin"
 
 
-def _ssh_options() -> list[str]:
-    return ["-o", "BatchMode=yes", "-o", f"ConnectTimeout={CONNECT_TIMEOUT_S}"]
-
-
 #: `erase` and `write` have no time limit, and without these a lost connection ends only when the kernel
 #: gives up, after about 2 hours. ssh asks the server, not the command that writes: 300 s without an answer.
+#: For every step: with a shared connection (`ControlMaster`) only the options of the one that opens it count.
 _ALIVE = ("-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=10")
+
+
+def _ssh_options() -> list[str]:
+    return ["-o", "BatchMode=yes", "-o", f"ConnectTimeout={CONNECT_TIMEOUT_S}", *_ALIVE]
+
+
 #: The code of ssh itself, for example for a lost connection.
 SSH_FAILED = 255
 
 
-def ssh_argv(target: Target, remote_command: str, writes: bool = False) -> list[str]:
+def ssh_argv(target: Target, remote_command: str) -> list[str]:
     """`remote_command` is ONE string for the remote shell: build it with `remote()`."""
-    argv = ["ssh", *_ssh_options(), *(_ALIVE if writes else ())]
+    argv = ["ssh", *_ssh_options()]
     if target.port:
         argv += ["-p", str(target.port)]
     return [*argv, "--", target.destination, remote_command]
@@ -516,8 +519,8 @@ def planned_commands(spec: Spec, facts: BootFacts | None, local_abs: str, size: 
     steps = [
         ("probe-partitions", ssh_argv(spec.target, remote_proc_mtd())),
         ("copy-image", scp_argv(spec.target, local_abs, paths[0])),
-        ("erase", ssh_argv(spec.target, cmd_erase, writes=True)),
-        ("write", ssh_argv(spec.target, cmd_write, writes=True)),
+        ("erase", ssh_argv(spec.target, cmd_erase)),
+        ("write", ssh_argv(spec.target, cmd_write)),
         ("read-back", ssh_argv(spec.target, cmd_read)),
         ("digest", ssh_argv(spec.target, remote_sha(paths[1]))),
         ("cleanup", ssh_argv(spec.target, remote_cleanup(*paths))),

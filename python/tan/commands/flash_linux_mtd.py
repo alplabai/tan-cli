@@ -241,7 +241,7 @@ class _Deploy:
         )
 
     def stage(self, step: str, remote_cmd: str, hazard: str = "") -> tuple[Result | None, str]:
-        res = self.run(step, core.ssh_argv(self.spec.target, remote_cmd, step in _WRITES))
+        res = self.run(step, core.ssh_argv(self.spec.target, remote_cmd))
         return (self.step_failed(step, res, hazard) if res[0] else None), res[1]
 
     def write(self) -> Result | None:

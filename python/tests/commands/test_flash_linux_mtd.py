@@ -42,6 +42,9 @@ with open(os.path.join(d, "calls.jsonl"), "a") as fh:
     fh.write(json.dumps([tool] + args) + "\n")
 if "BatchMode=yes" not in args or not any(a.startswith("ConnectTimeout=") for a in args):
     print("fake: BatchMode / ConnectTimeout missing", file=sys.stderr); sys.exit(99)
+# In every call: with a shared connection (ControlMaster) only the options of the first one count.
+if not set(["ServerAliveInterval=30", "ServerAliveCountMax=10"]) <= set(args[:args.index("--")]):
+    print("fake: a lost connection would not end", file=sys.stderr); sys.exit(98)
 fail = os.environ.get("FAKE_FAIL", "")
 def sha(path):
     with open(path, "rb") as fh:
@@ -513,7 +516,6 @@ def test_what_ends_a_remote_step(tmp_path, monkeypatch, capsys, what):
 
     def spawn(argv, *limit):
         limits.append((argv[-1], *limit))
-        assert not any("ServerAlive" in a for a in argv)
         if second and argv[-1].startswith("rm -f "):  # the user does not want to wait
             if first == "SIGINT":
                 assert text in capsys.readouterr().err
@@ -525,7 +527,6 @@ def test_what_ends_a_remote_step(tmp_path, monkeypatch, capsys, what):
     def spawn_write(argv, *a, **kw):
         writes.append(argv[-1].split()[0])
         assert not kw
-        assert {"ServerAliveInterval=30", "ServerAliveCountMax=10"} <= set(argv)
         if what == "lost connection":
             argv = [sys.executable, "-c", "raise SystemExit(255)"]
         if first.startswith("SIG"):

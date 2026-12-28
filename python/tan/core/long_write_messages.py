@@ -84,9 +84,15 @@ def interrupted(
             "command again.")
     holds = f"{what.place} may hold an incomplete {'image' if what.device else 'program'}"
     if running:
+        head = (
+            f"The write was interrupted, but {' and '.join(running)} did not end and may still be writing, "
+            f"so {holds}. Wait until ")
+        if not apart:
+            return f"{head}it has ended, then run the same command again."
         return (
-            f"The write was interrupted, but {' and '.join([*running, *apart])} did not end and may still "
-            f"be writing, so {holds}. Wait until it has ended, then run the same command again.")
+            f"{head}that has ended. tan did not stop {' and '.join(apart)}, which it started and which may "
+            f"still be writing too: wait until no such program writes to {what.place}. Then run the same "
+            "command again.")
     if after:
         return (
             f"`{what.program}` had ended, but `{after}` was stopped before its end, so tan cannot tell "
