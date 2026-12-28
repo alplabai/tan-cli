@@ -3628,7 +3628,7 @@ def _flow_d_plan_block(
             "entries": signed["entries"] if signed else None,
             "signedByTan": bool(signed),
         }
-    from tan.commands.flash_sector_guard import preview
+    from tan.commands.flash_sector_files import preview
 
     script, whole_sectors = preview(ctx, plan.jlink_script or "", writes)
     return {
@@ -3861,11 +3861,11 @@ def _sector_refusal(entry: _Entry) -> Issue | None:
     return refusal_issue(entry.issue_code, entry.message)
 
 
-def _add_sector_notes(entry: _Entry, text_lines: list[str], issues: list[Issue]) -> None:
-    from tan.commands import flash_sector_guard, flash_west
+def _add_sector_notes(entry: _Entry, text_lines: list[str], issues: list[Issue], sessions: Any) -> None:
+    from tan.commands import flash_reset_fallback as resets, flash_sector_guard as guard, flash_west as west
 
-    text_lines.extend(flash_sector_guard.text_notes(entry))
-    for note in (*flash_sector_guard.notes(entry, issues), *flash_west.notes(entry)):
+    text_lines.extend(guard.text_notes(entry))
+    for note in (*resets.notes(entry, sessions), *guard.notes(entry, issues), *west.notes(entry)):
         text_lines.append(note.message)
         issues.append(note)
 
@@ -4671,7 +4671,7 @@ def _run(
             else:
                 issues.append(_sector_refusal(entry)
                               or Issue("flash.entry-failed", "error", entry.message))
-        _add_sector_notes(entry, text_lines, issues)
+        _add_sector_notes(entry, text_lines, issues, ctx.sessions)
         if ram:  # after the entry's own error, so `issues[0]` stays the failure
             text_lines.extend(ram_warnings(entry, issues))
         if entry.ram_console_missing:
