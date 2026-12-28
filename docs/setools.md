@@ -361,6 +361,23 @@ exit
   (`haltCheck.tries`), with `--raw` too. `jlink.sessionRetries` has each repeat, and
   `flash.session-retried` says so. The write session is never repeated: when the halt fails there,
   tan stops.
+- <a id="a-reset-by-j-link-itself"></a>**A reset by J-Link itself:** when J-Link cannot connect to the core,
+  it connects under reset on its own. That restarts the board, and Linux with it (measured on an
+  E1M-AEN803). tan cannot prevent it. When J-Link's output shows it in a session of Flow D or `--raw`, tan
+  warns with `flash.reset-fallback`. The write then goes on as before, and the exit code does not change.
+  - `jlink.resetFallbacks` counts it: `connectUnderReset`, `resetPin` (what J-Link says about the reset
+    pin in the same sessions) and `sessions`, with the names of `data.connection.attempts[].session`: one
+    for each session that had such a reset, so a name can be there twice. Without one, the field is absent.
+  - The warning names the sessions and the next step. When a write session came with or after the reset,
+    Linux may have been starting while tan wrote. Flow D compares the data with the chip after the write;
+    `--raw` does it only with `--readback`. Without that, read the data with `tan probe dump` and compare it
+    yourself; that needs no other write. The dump connects to the core too, so J-Link may reset the board
+    once more (`probe.connect-under-reset`). When the data differs, keep the board switched on and run the
+    same command again.
+  - The pin reset that tan itself sends at the end of a Flow D write is not counted, although J-Link
+    prints `connect under reset` in its answer to it, in every good flash too.
+  - **No warning is no proof that there was no reset.** tan knows only the words that J-Link has used so
+    far, and output can be lost. A reset pin fallback alone gives no warning here.
 - **A core that does not halt:** its program may sleep and close debug access, or the core may be
   held in reset or never have been started. A sleeping core can still accept the halt: on an
   E1M-AEN803, DHCSR went from `00150001` to `00130003`. If every earlier flash ended without an
@@ -462,7 +479,9 @@ One write has these steps:
    you flash the same program again, a wrong first read can cause this too. tan reads only the partly
    covered sectors and the boot list again, so it cannot see such a write in a sector that an image
    covers completely and that is not part of the list. It also stops when the list cannot
-   be read again and nothing else had changed. If the check fails for another reason, the message has J-Link's own words.
+   be read again and nothing else had changed, and when tan could not read the board again, for example
+   because the probe is gone. Then the board may hold an incomplete program, so keep it switched on. If
+   the check fails for another reason, the message has J-Link's own words.
 4. **Write:** whole sectors, which are the old data with the image on top. J-Link must confirm
    every file with `Verify successful.` in the answer to that check, also when it exits with 0
    (`haltBeforeWrite.newDataChecks`). A `Verify failed` after the write started is always a failure.
@@ -2129,6 +2148,9 @@ The `--ram` DPIDR preflight reads the SW-DP ID without `connect` (tan-cli#1693),
 connect to fall back from. If J-Link reports a reset there all the same,
 `jlink.resetFallbacks` counts it under `preflight`, and `flash.ram-reset-fallback` warns about
 it even when the preflight then passes (tan-cli#1678).
+
+An ordinary `tan flash` and `--raw` do not send this setting. They report such a reset with
+`flash.reset-fallback`, see "[A reset by J-Link itself](#a-reset-by-j-link-itself)".
 
 A stale alp-sdk checkout whose SoM presets are `schema_version: 1` now says so
 (`unsupported SoM preset schema_version 1 (tan needs 2) -- update alp-sdk`) wherever

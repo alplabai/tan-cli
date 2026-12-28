@@ -2311,6 +2311,14 @@
       "note": "Added by tan-cli#1712. EMISSION CONDITION: a Flow D write was good and the compare in the new J-Link session found the new program (data.entries[].jlink.freshReadback.state is \"verified\"), but a DHCSR value of that compare or of the end of the boot check has S_LOCKUP, so the program that runs has crashed (jlink.coreState is \"locked-up\"). S_LOCKUP only in the first value of the boot check can be the previous program; it counts only when the core was reset once more after it. Not when jlink.runningProgram is \"other\": flash.previous-program-running has that. The entry stays ok and the exit code stays 0. Without a compare, flash.readback-fresh-unconfirmed says it. Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
     },
     {
+      "code": "flash.reset-fallback",
+      "status": "reserved",
+      "severity": "warning",
+      "consumer": "none",
+      "emittedBy": "python/tan/commands/flash_reset_fallback.py",
+      "note": "Added by tan-cli#1693. EMISSION CONDITION: in a Flow D write or `tan flash --raw`, the output of a J-Link session (halt check, boot list read, MRAM write, boot check or read-back, every try) shows that J-Link connected under reset on its own, e.g. `Attach to CPU failed. Executing connect under reset.`. That restarts the whole board, a running Linux too. At most once per entry, on success and on failure, after the entry's own error. The lines after the pin reset that tan itself sends at the end of a Flow D write do not count: J-Link prints the same words there in every good flash. The message names the sessions, whether Linux may have been starting during the write, and the next step; data.entries[].jlink.resetFallbacks has connectUnderReset, resetPin and the sessions. A report only: it changes no exit code and no session. No such warning is no proof that no reset happened: J-Link can use words that tan does not know. DISTINCT from flash.ram-reset-fallback (`tan flash --ram`) and probe.connect-under-reset (`tan probe`). Pre-consumer -- nothing in alp-sdk-vscode matches this code yet. Promote to `frozen` the moment a consumer binds to it."
+    },
+    {
       "code": "flash.session-retried",
       "status": "reserved",
       "severity": "warning",

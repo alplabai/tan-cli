@@ -19,7 +19,7 @@ from tan.core.jlink_session import Kind
 from tests.commands.fake_probe import AWAY_S, LEAVES_S, SERIAL, TIMES, Probe
 from tests.commands.test_flash_old_records import _interrupted, _rerun
 from tests.commands.test_flash_read_session import OPENING
-from tests.commands.test_flash_sector_guard import JLink, _flash, _records
+from tests.commands.test_flash_sector_guard import JLink, _change_before, _codes, _flash, _records
 from tests.commands.test_flash_write_session import WHOLE, _ran
 
 MINE = {"probe_serial": SERIAL}
@@ -266,3 +266,21 @@ def test_a_crash_with_a_program_that_ends_a_little_later(tmp_path, monkeypatch, 
     for_s[0] = 15.0
     assert _flash(tmp_path, monkeypatch, probe_kwargs=mine)[0] == 0
     assert probe.bad == [] and "write" in fake.kinds and _files() == []
+
+
+def test_a_probe_that_is_gone_before_the_second_read(tmp_path, monkeypatch):
+    """The first write session stopped at its check of the old data. Only J-Link says that it wrote nothing,
+    and tan could not read the board again."""
+    monkeypatch.setattr(jlink_running, "running", lambda _exe=None: False)
+    Probe(monkeypatch)
+    fake = JLink(monkeypatch, before=_change_before(1), emulators=(SERIAL,),
+                 after=lambda n, *_a: setattr(fake, "emulators", ("000999000077",)) if n == 1 else None)
+    out = _flash(tmp_path, monkeypatch, probe_kwargs=MINE)
+    assert out[0] == 1 and fake.kinds == ["read", "write"] and [r.state for r in _records()] == ["open"]
+    entry = out[1]["entries"][0]
+    assert _codes(out)[0] == "flash.probe-verify-failed" and out[2][0].message == entry["message"]
+    assert entry["jlink"]["haltBeforeWrite"]["written"] == "unknown"
+    for part in ("but J-Link does not find it", "The board may hold an incomplete program.",
+                 "Keep the board switched on and run the same command again.", str(_records()[0].path)):
+        assert part in entry["message"], entry["message"]
+    assert ".." not in entry["message"].replace("/../", "")

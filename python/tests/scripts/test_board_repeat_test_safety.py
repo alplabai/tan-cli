@@ -262,6 +262,7 @@ def test_ram_programs_that_could_prove_nothing_are_refused(tmp_path, change):
     [{"code": "x.y", "severity": "error"}],
     [{"code": "flash.jlink-reset-unconfirmed", "severity": "info"}],
     [{"code": "flash.ram-reset-fallback", "severity": "warning"}],
+    [{"code": "flash.reset-fallback", "severity": "warning"}],
     [{"code": "probe.connect-under-reset", "severity": "warning"}],
     [{"code": "flash.ram-console-result-fail", "severity": "warning"}],
 ])
