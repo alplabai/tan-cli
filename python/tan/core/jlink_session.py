@@ -563,7 +563,7 @@ MAY_RUN = "tan cannot tell on this system whether a J-Link still runs"
 #: Recorded: the probe can restart when J-Link is stopped, and then the board reboots.
 MAY_BE_RESET = "The board may have been reset."
 #: Only for a stop while J-Link read data: 8 of 9 such stops reset the E1M-AEN803 (tan-cli#1745).
-PROBABLY_RESET = "The board was probably reset, and Linux with it."
+PROBABLY_RESET = "The board will probably restart in a few seconds, and Linux with it."
 REPLUG = Words(Rerun("Unplug the probe, plug it in and run the command again."))
 RUN_AGAIN = ("Run the command again, and tan first waits until the probe is stable; only if the result "
              "is the same, unplug the probe and plug it in.")

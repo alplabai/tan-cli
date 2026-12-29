@@ -216,8 +216,8 @@ def test_a_program_left_behind_without_an_output_is_still_stopped(monkeypatch):
 
 @pytest.mark.parametrize("cut,script,said", [
     (Cut.ENDED, "connect\nexit\n", "tan was interrupted after the J-Link program had ended.\n"),
-    (Cut.RUNNING, "connect\nexit\n", "tan was interrupted and stopped J-Link. The board was probably "
-                                     "reset, and Linux with it.\n"),
+    (Cut.RUNNING, "connect\nexit\n", "tan was interrupted and stopped J-Link. The board will probably "
+                                     "restart in a few seconds, and Linux with it.\n"),
     # The chip ID check reads no data: such stops were not measured.
     (Cut.RUNNING, "exit\n", "tan was interrupted and stopped J-Link. The board may have been reset.\n")])
 def test_flash_says_what_ctrl_c_met(monkeypatch, capsys, cut, script, said):
@@ -234,7 +234,8 @@ def test_flash_says_what_ctrl_c_met(monkeypatch, capsys, cut, script, said):
 
 
 @pytest.mark.parametrize("script,end,reset", [
-    ("connect\nexit\n", {"timed_out": True}, "The board was probably reset, and Linux with it."),
+    ("connect\nexit\n", {"timed_out": True},
+     "The board will probably restart in a few seconds, and Linux with it."),
     ("exit\n", {"timed_out": True}, "The board may have been reset."),
     ("connect\nexit\n", {"hung": True, "limit_s": 75.0}, "The board may have been reset."),
     ("connect\nexit\n", {"timed_out": True, "certain": False}, None)])
