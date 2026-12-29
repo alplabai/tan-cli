@@ -307,13 +307,19 @@ def _on(usb_path):
     return {"enumerate_probes": lambda: [JLinkProbe(usb_path, C_SERIAL)]}
 
 
+def _named(usb_path):
+    """Without the option, tan does not take it: it can be another probe with this serial number
+    (tan-cli#1745, `jlink_missing`)."""
+    return {**_on(usb_path), "probe_usb_path": usb_path}
+
+
 @pytest.mark.parametrize("runs", [True, False])
 def test_the_same_probe_on_another_usb_port_is_not_another_probe(tmp_path, monkeypatch, runs):
     record = _killed_run(tmp_path, monkeypatch, probe_kwargs=_on("3-4.3"))
     assert (record.probe_serial, record.usb_path) == (C_SERIAL, "3-4.3")
     monkeypatch.setattr(jlink_running, "running", lambda _exe: runs)
     fake = JLink(monkeypatch)
-    out = _flash(tmp_path, monkeypatch, probe_kwargs=_on("3-4.5"))
+    out = _flash(tmp_path, monkeypatch, probe_kwargs=_named("3-4.5"))
     if runs:
         assert _codes(out) == ["flash.jlink-still-running"] and fake.scripts == []
         assert _records() == [record]
@@ -323,7 +329,7 @@ def test_the_same_probe_on_another_usb_port_is_not_another_probe(tmp_path, monke
         record, jlink_may_run=False, session=None)
     # The mark is gone: a J-Link that flashes another board later does not stop this one.
     monkeypatch.setattr(jlink_running, "running", lambda _exe: True)
-    assert _flash(tmp_path, monkeypatch, probe_kwargs=_on("3-4.5"))[0] == 0
+    assert _flash(tmp_path, monkeypatch, probe_kwargs=_named("3-4.5"))[0] == 0
 
 
 @pytest.mark.parametrize("port", ["3-4.3", ""])
@@ -339,7 +345,7 @@ def test_a_run_with_the_same_serial_number_that_is_alive_is_called_so(tmp_path, 
     fake = JLink(monkeypatch)
     with backup.probe_lock(_store(), C_SERIAL, port or None) as held:
         assert held
-        out = _flash(tmp_path, monkeypatch, probe_kwargs=_on("3-4.5"))
+        out = _flash(tmp_path, monkeypatch, probe_kwargs=_named("3-4.5"))
     assert _codes(out) == ["flash.probe-busy"] and fake.scripts == [] and _records() == [record]
     assert "Another tan command uses a J-Link probe with the same serial number, so tan " \
            "wrote nothing" in _message(out)
