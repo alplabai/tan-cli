@@ -112,6 +112,12 @@ class ProbeSelection:
     refusal_code: str | None = None
     #: Only when the USB devices could not be listed: `cannot read ...`.
     refusal: str | None = None
+    #: with `CODE_AMBIGUOUS`: the serial number and the USB path of the probe of an earlier J-Link that has
+    #: not come back. `serial` and `usb_path` are of the only candidate, which tan does not take
+    #: (`jlink_missing`).
+    missing: tuple[str, str] | None = None
+    #: the folder in which tan cannot note that
+    forgets: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -217,6 +223,25 @@ def probe_set(probes: list[JLinkProbe] | None) -> frozenset[tuple[str, str]] | N
     if probes is None:
         return None
     return frozenset((p.usb_path, canon_serial(p.serial)) for p in probes)
+
+
+def changes_the_choice(
+    selection: ProbeSelection, probes: list[JLinkProbe] | None, serial: str, usb_path: str,
+) -> bool:
+    """Whether the probe `serial` at `usb_path` is not on USB, and `selection` could be another one if it
+    were. An empty name is one that tan does not know."""
+    if probes is None:
+        return selection.refusal is not None  # the list is unreadable, and not just missing on this system
+    if (serial or usb_path) and any(
+            usb_path in ("", p.usb_path) and serial in ("", canon_serial(p.serial)) for p in probes):
+        return False
+    if selection.refusal_code not in (None, CODE_NOT_FOUND):
+        return False
+    if selection.source == "cli-usb-path":
+        return selection.refusal_code is not None and usb_path in ("", selection.usb_path)
+    # A named serial number can belong to two probes, so one that was found may be the wrong one too.
+    return selection.source in ("unpinned", "sole-visible") or (
+        serial in ("", canon_serial(selection.serial or "")))
 
 
 def parse_show_emu_list(text: str) -> list[str]:

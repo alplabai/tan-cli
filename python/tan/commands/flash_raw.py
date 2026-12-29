@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from tan.commands import flash_cmd as fc
-from tan.commands import flash_detached, flash_watchdog
+from tan.commands import flash_detached, flash_watchdog, jlink_runner
 from tan.commands import flash_write_guard as write_guard
 from tan.commands.jlink_choice import before_a_write
 from tan.commands.jlink_runner import no_jlink_words
@@ -76,6 +76,7 @@ from tan.core.raw_write import (
     parse_raw,
     planned,
     raw_script,
+    swd_port_missing,
     validate_ranges,
 )
 
@@ -102,6 +103,8 @@ LEASE_DIR = "~/.cache/alplab-leases"
 _PLACE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _NONCE_RE = re.compile(r"[0-9a-f]{32,128}")
 LABGRID_DIRS = ("~/.local/bin", "/usr/local/bin", "/usr/bin", "/bin")
+#: `reservation_refusal_when_seen`: at most so many repeats, and none starts after so many seconds.
+PORT_REPEATS, PORT_POLL_S, PORT_WAIT_S = 20, 0.25, 8.0
 
 
 def _read_blobs(specs: list[RawSpec]) -> tuple[list[RawSpec], list[str]]:
@@ -190,7 +193,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
         probe_echo = fc._probe_echo(selection, ctx)
         if selection is not None and selection.refusal_code is not None:
-            refusal = before_a_write(selection, snapshot)
+            refusal = before_a_write(selection, snapshot, ctx, report)
             lines.append(f"  FAIL: {refusal}")
             return (
                 1,
@@ -241,7 +244,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         return 0, entry("planned", 0, msg), lines
 
     place = os.environ.get(RESERVATION_ENV, "").strip()
-    refusal, verified = _reservation_refusal(
+    refusal, verified = reservation_refusal_when_seen(
         place, exe, selection.usb_path if selection is not None else None
     )
     if refusal is not None or verified is None:
@@ -613,6 +616,8 @@ def _reservation_refusal(
             "with the lease helper. " + need
         ), None
     leased = lease_swd_path(text or "")
+    if leased is None and usb_path is not None:
+        return swd_port_missing(place), None
     if leased is None or usb_path is None or leased != usb_path:
         return (
             f"the selected probe (--probe-usb-path {usb_path or 'not given'}) is not the leased "
@@ -620,6 +625,21 @@ def _reservation_refusal(
             f"probe the reservation does not cover. {need}"
         ), None
     return None, real
+
+
+def reservation_refusal_when_seen(
+    place: str, exe: str | None, usb_path: str | None
+) -> tuple[str | None, str | None]:
+    """`_reservation_refusal` for a probe that tan has just chosen. A probe that restarts can leave USB after
+    the choice, and labgrid sees it later than tan (tan-cli#1745). So while the port is all that is missing,
+    the whole check runs again. Each other answer counts at once."""
+    end = jlink_runner._clock() + PORT_WAIT_S
+    for _ in range(PORT_REPEATS):
+        answer = _reservation_refusal(place, exe, usb_path)
+        if answer[0] != swd_port_missing(place) or jlink_runner._clock() + PORT_POLL_S > end:
+            return answer
+        jlink_runner._sleep(PORT_POLL_S)
+    return _reservation_refusal(place, exe, usb_path)
 
 
 def _labgrid_show(place: str) -> tuple[str | None, str]:

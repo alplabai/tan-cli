@@ -192,7 +192,7 @@ def _test(
         force_confirm=False, capture=True, project_dir=project_dir, probe_serial=probe_serial,
         probe_usb_path=probe_usb_path)
     try:
-        flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
+        flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx, reads=True)
         pre, _speed, expected = pc._attach_params(flash_args, {})
     except (FlashPlanError, RamRunError) as err:
         return _warning(f"tan cannot use the project's system manifest: {err}")

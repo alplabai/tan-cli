@@ -237,7 +237,7 @@ def _prepare(
         **({"enumerate_probes": enumerate_probes} if enumerate_probes is not None else {}),
     )
     try:
-        flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
+        flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx, reads=True)
         echo = fc._probe_echo(selection, ctx)
         if selection is not None and selection.refusal_code is not None:
             data = {**report, **({"probe": echo} if echo else {}),

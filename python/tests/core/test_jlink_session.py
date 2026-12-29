@@ -223,7 +223,8 @@ def test_only_a_proven_stop_is_called_one():
     unsure = _result(Kind.READ, Outcome.TIMED_OUT, certain=False).message()
     assert "tan stopped" not in unsure and "whether a J-Link still runs" in unsure
     assert interrupted(Kind.READ, True, True) == (
-        "tan was interrupted and stopped J-Link. The board was probably reset, and Linux with it.")
+        "tan was interrupted and stopped J-Link. The board will probably restart in a few seconds, and Linux "
+        "with it.")
     for stopped, certain, said in ((True, False, "whether a J-Link still runs"),
                                    (False, True, "could not stop all of it")):
         text = interrupted(Kind.READ, stopped, certain)
@@ -269,7 +270,7 @@ def test_the_next_step_after_the_time_limit():
     again = ("Run the command again, and tan first waits until the probe is stable; only if the result "
              "is the same, unplug the probe and plug it in.")
     assert _result(Kind.READ, Outcome.TIMED_OUT).message() == (
-        f"{late} The board was probably reset, and Linux with it. {again}")
+        f"{late} The board will probably restart in a few seconds, and Linux with it. {again}")
     for kind in (Kind.IDENTIFY, Kind.ATTACH):
         assert _result(kind, Outcome.TIMED_OUT).message() == (
             f"{late} The board may have been reset. {again}")

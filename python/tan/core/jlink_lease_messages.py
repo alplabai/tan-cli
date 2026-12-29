@@ -9,6 +9,8 @@ from collections.abc import Sequence
 
 from tan.core.flash_backup import Holder
 from tan.core.flow_d_messages import FLOW_D, _nothing, end_a_hanging_one, session_runs
+from tan.core.jlink_probe import canon_serial
+from tan.core.jlink_words import Rerun, Words
 
 #: For the commands that do not write the flash, in place of `FLOW_D.wrote_nothing`.
 STARTED_NOTHING = "tan started no J-Link"
@@ -65,6 +67,60 @@ def waits_for_earlier(programs: Sequence[str]) -> str:
     what = (f"The J-Link of an earlier session still runs: {', '.join(programs)}." if programs else
             "A J-Link still runs on this PC, perhaps the one of an earlier tan.")
     return f"{what} tan waits a few seconds for its end."
+
+
+def waits_for_missing(serial: str, usb_path: str, broken: bool, limit_s: float) -> str:
+    """The probe of an earlier J-Link is not on USB, so tan does not choose one yet. An empty name is one
+    that tan does not know."""
+    names = _named((serial, usb_path))
+    which = f"The J-Link probe {names}" if names else "Perhaps a J-Link probe"
+    why = ("An earlier J-Link was stopped or crashed" if broken else
+           "tan did not see how an earlier J-Link ended")
+    return (f"{which} is not on USB now. {why}, so the probe can be restarting. tan waits up to "
+            f"{limit_s:.0f} s until it is back.")
+
+
+def _named(names: tuple[str, str]) -> str:
+    serial, usb_path = names
+    return " ".join(([f"at USB path {usb_path}"] if usb_path else [])
+                    + ([f"with serial {serial}"] if serial else []))
+
+
+def _not_back(missing: tuple[str, str], other: tuple[str, str]) -> tuple[str, str]:
+    """What is wrong, and the name of the probe that is there. With one serial number for both, it can also be
+    the same probe at another USB port."""
+    if missing[0] and canon_serial(missing[0]) == canon_serial(other[0]):
+        return (f"The J-Link probe with serial {missing[0]}, which an earlier command used, is not at USB path "
+                f"{missing[1]} any more", f"the one with this serial at USB path {other[1]}")
+    return (f"The J-Link probe {_named(missing)}, which an earlier command used, has not come back to USB",
+            f"the one {_named(other)}")
+
+
+def takes_another(missing: tuple[str, str], other: tuple[str, str]) -> str:
+    """For a command that only reads. `missing`, `other`: the serial number and the USB path."""
+    wrong, there = _not_back(missing, other)
+    return f"{wrong}, so tan takes {there}. It can be on another board."
+
+
+def another_is_there(
+    missing: tuple[str, str], other: tuple[str, str], west_min: int = 0, forgets: str | None = None,
+) -> Words:
+    """The refusal of a command that writes, resets or loads. `west_min`: for a `west flash`, which takes no
+    option from tan, the minutes after which tan does not look for the first one any more. `forgets`: the
+    folder in which tan cannot note this stop, so that no time ends it."""
+    wrong, there = _not_back(missing, other)
+    first = "Connect the first one again and run the command again, or"
+    if west_min and forgets:
+        step = (f"{FLOW_D.nothing}. {first} make the folder {forgets} writable: tan cannot note this stop there, "
+                "so it stops `west` each time.")
+    elif west_min:  # an earlier entry can have written
+        step = (f"{FLOW_D.nothing}. {first}, if the one that is there is right, run it again in {west_min} "
+                "minutes.")
+    else:  # a serial number that both have, or that tan does not know, does not tell them apart
+        apart = missing[0] and canon_serial(missing[0]) != canon_serial(other[0])
+        option = f"--probe-serial {other[0]}" if apart else f"--probe-usb-path {other[1]}"
+        step = f"Nothing was written. {first} choose the one that is there with {option}."
+    return Words(f"{wrong}, and {there} can be on another board.", Rerun(f" {step}"))
 
 
 def earlier_runs(

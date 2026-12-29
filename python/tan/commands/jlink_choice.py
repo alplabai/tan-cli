@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from tan.core import jlink_session as js
+from tan.core.jlink_lease_messages import another_is_there
 from tan.core.jlink_probe import (
     CODE_AMBIGUOUS, CODE_CONFLICT, CODE_NOT_FOUND, HANDSHAKE_PREFIX, canon_serial, parse_handshakes,
     parse_show_emu_list,
@@ -49,19 +50,21 @@ def selection_cause(selection: Any) -> Cause | None:
 def selection_words(selection: Any, snapshot: Any) -> str:
     """The message for it."""
     found = f"Found: {probes(snapshot)}."
+    if selection.missing is not None:
+        return another_is_there(selection.missing, (selection.serial or "", selection.usb_path or ""))
     if selection.refusal_code == CODE_AMBIGUOUS:
         if selection.serial is not None:
-            return (f"Several J-Link probes have the serial {selection.serial}. "
-                    f"{_tell_apart(selection.serial, _CHOOSE)} {found}")
+            return Words(f"Several J-Link probes have the serial {selection.serial}. ",
+                         _tell_apart(selection.serial, _CHOOSE), f" {found}")
         if len(serials := {serial for _path, serial in snapshot or ()}) == 1:
-            return ("Several J-Link probes with the same serial are connected and tan cannot tell which "
-                    f"one to use. {_tell_apart(serials.pop(), _CHOOSE)} {found}")
-        return f"{js.SENTENCES[Cause.SEVERAL_PROBES]} {found}"
+            return Words("Several J-Link probes with the same serial are connected and tan cannot tell which "
+                         "one to use. ", _tell_apart(serials.pop(), _CHOOSE), f" {found}")
+        return Words(js.SENTENCES[Cause.SEVERAL_PROBES], f" {found}")
     if selection.refusal_code == CODE_NOT_FOUND and selection.visible is not None:
         what, option = ((f"at USB path {selection.usb_path}", "the path") if selection.usb_path
                         else (f"with serial {selection.serial}", "the serial"))
-        return (f"There is no J-Link probe {what}. Check {option} and the cable, then run the "
-                f"command again. {found}")
+        return Words(f"There is no J-Link probe {what}. Check {option} and the cable",
+                     Rerun(", then run the command again"), f". {found}")
     if selection.refusal_code == CODE_CONFLICT:
         return (f"The probe at USB path {selection.usb_path} has the serial {selection.serial}, but "
                 "--probe-serial names another one. Give only one of the two options, or matching "
@@ -72,15 +75,22 @@ def selection_words(selection: Any, snapshot: Any) -> str:
     if selection.source == "cli-serial":
         return ("The value of --probe-serial is not a J-Link serial number. Give the number that "
                 "is printed on the probe.")
-    return (f"tan {selection.refusal}, so it does not know which probe is connected. Correct that and "
-            "run the command again.")
+    return Words(f"tan {selection.refusal}, so it does not know which probe is connected. Correct that",
+                 Rerun(" and run the command again"), ".")
 
 
-def before_a_write(selection: Any, snapshot: Any) -> str:
-    """The same for a command that writes the MRAM: it also names an earlier flash that did not end well."""
+def before_a_write(selection: Any, snapshot: Any, ctx: Any, report: dict[str, Any]) -> str:
+    """The same for an entry of `tan flash`: it also names an earlier flash that did not end well, and after
+    a write of an earlier entry it does not say to run the command again or to unplug a probe."""
+    from tan.commands import flash_listing  # noqa: PLC0415 -- it imports the flash modules
     from tan.commands.flash_old_records import with_open  # noqa: PLC0415 -- it imports the flash modules
 
-    return with_open(selection_words(selection, snapshot), selection.serial, selection.usb_path)
+    said = selection_words(selection, snapshot)
+    if selection.missing is not None and not ctx.raw:  # `tan run --flash` comes here too
+        said = Words(said, Rerun(" In place of `tan run`, use `tan flash` with that option."))
+    if ctx.sessions.written:
+        said = flash_listing.refused_choice(ctx, report, selection, snapshot, said)
+    return with_open(said, selection.serial, selection.usb_path)
 
 
 # ── a list of J-Link that does not show the chosen probe alone ──────────────

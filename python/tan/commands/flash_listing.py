@@ -257,6 +257,16 @@ def unstable(guard: Any) -> str:
     return said if guard is None else _said(guard, js.Outcome.FAILED, said, "")
 
 
+def refused_choice(ctx: Any, report: dict[str, Any], selection: Any, snapshot: Any, said: str) -> str:
+    """`said` for an entry that starts after a write of an earlier one, and that has no probe."""
+    ctx.sessions.new_entry(report)  # `open_guard`, which does this for the others, does not run
+    several = selection.refusal_code == CODE_AMBIGUOUS and selection.missing is None
+    if selection.missing is not None:  # it names the other probe, and not the one that wrote
+        selection = replace(selection, serial=None, usb_path=None)
+    guard = fc._ProbeGuard(selection, snapshot, ctx.enumerate_probes, None, ctx=ctx)
+    return _said(guard, js.Outcome.SEVERAL_PROBES if several else js.Outcome.FAILED, said, "")
+
+
 def _twice(serials: Sequence[str]) -> bool:
     return len({canon_serial(s) for s in serials}) < len(serials)
 

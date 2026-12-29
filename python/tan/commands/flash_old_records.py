@@ -249,7 +249,7 @@ class OldRecords:
             # have another one now, and another probe can have the same serial number.
             if not record.write_ended and not (
                     record.session and jlink_detached.ended_well(record.session)):
-                jlink_notes.left_early((self.probe[0], None))
+                jlink_notes.left_early((self.probe[0], None), record.usb_path)
             cleared[record.path] = backup.set_jlink_may_run(record, False)
             if sessions.get(record.path) is jlink_detached.Runs.NO:
                 self._keep_output(record)

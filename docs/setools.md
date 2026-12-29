@@ -823,12 +823,47 @@ output, only the text on stderr; Ctrl-C gives both.
 tan command with this probe first waits until the probe has come back and stayed on USB for 3 s, or has
 not left it for 10 s after the stop, at most 16 s. Where tan cannot see the USB devices, it waits 10 s. Only sessions
 that read were measured, 9 stops; so 10 s has a margin. After a stopped session that only reads you do not
-need to unplug the probe first, but expect that the board restarts: a stop during a data read reset the
-E1M-AEN803, and Linux with it, in 8 of 9 measured stops. A stop that is
+need to unplug the probe first, but expect that the board restarts about 4 s after the stop: a stop during a data
+read reset the E1M-AEN803, and Linux with it, in 8 of 9 measured stops. A stop that is
 more than 3 minutes old does not count. When tan was killed and nobody saw the end of its J-Link, the
 next command waits one time, however long ago that was. Then it says that tan did not see how that J-Link
 ended; it says "stopped or crashed" only when tan saw that. When the probe does not come back, no J-Link
 starts.
+
+A command can also start in the moment when the probe is away. On Linux, tan then waits before it chooses a
+probe and says which one is missing. Otherwise it would say that the probe is not there, and with two boards it
+would take the only probe that it sees, which is the other board. The same wait is there with a serial number
+that two probes share, and with `--dry-run`. It ends 16 s after the stop. When nobody saw the end of that
+J-Link, also when tan and its J-Link were killed during a write, it takes up to 16 s from the start of your
+command, but only one time. Without such a J-Link there is no wait, and none for a probe that you name and that is
+connected. One exception: after a `west flash` with several boards, tan does not know which probe was used, so
+it can also wait when you name one with `--probe-serial`.
+
+When the probe does not come back and another one is there:
+
+- `tan flash` (also `--ram`, `--raw`, `--dry-run` and `west flash` with its `jlink` runner or an unknown one),
+  `tan reset` and `tan model run` on a board stop with `flash.probe-ambiguous` and write nothing. This holds until
+  3 minutes after that J-Link was stopped. When nobody saw its end, the first of these commands stops at any age,
+  also when `tan probe` has already taken the other probe, and the ones after it stop for 3 minutes. The message
+  names both probes. Connect the first one again, or choose the other one with the option in the message. `tan run`
+  has no such option, so use `tan flash`. `west` takes none either: connect the first one or wait. When tan cannot
+  write its folder for the notes, waiting does not help `west`, and the message names that folder.
+- After a write that was killed, with the same serial number on both probes, choosing the other one takes two steps:
+  with `--probe-usb-path`, `tan flash` can stop with `flash.jlink-still-running`. Its message has an ID. When the saved
+  data is of the first board, add `--old-data other-board:<ID>`.
+- `tan probe` and `tan doctor` only read, so they go on with the other probe and say so. When nobody saw the end, they
+  say it until a write has stopped once.
+
+This does not stop you when you change boards: after a J-Link session with a normal end you can connect another
+board and flash it at once. After Ctrl-C, a crash, a time limit or a `west flash` that failed, tan asks you to name the new
+one. It also does so when you plug the same probe into another USB port. After a tan that was killed, this can happen
+one time days later: tan cannot know when the probe restarted.
+
+tan knows only about its own J-Link sessions of the same user on this PC. It does not see a J-Link that you or
+another program started, or the tan of another user, and a clock that was changed can make these times wrong.
+So with several boards, always name the probe. On Windows and macOS tan cannot see the USB devices: it waits before
+J-Link lists the probes, as above, but it cannot tell that the first one is missing. `west flash` with an unknown
+runner also starts when the probe is not stable after the wait, because it may need none.
 
 **A J-Link that only reads** goes on when tan is killed. The next tan command with this probe waits up
 to 10 s for its end, and then stops with `flash.jlink-still-running`. So does a flash whose own J-Link

@@ -100,7 +100,8 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 import typer
 
 from tan.commands import flash_options as options
-from tan.commands import flash_ram_port, flash_start_guard, flash_stopped, jlink_notes, jlink_transcript
+from tan.commands import (
+    flash_ram_port, flash_start_guard, flash_stopped, jlink_missing, jlink_notes, jlink_transcript)
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_sessions import Sessions
 from tan.core import one_slice
@@ -191,12 +192,10 @@ from tan.core.jlink_probe import (
     CODE_VERIFY_FAILED,
     SYSFS_USB_DEVICES,
     USB_PATH_ENV,
-    ProbeEnumerationError,
     ProbeSelection,
     enumerate_jlinks,
     is_valid_usb_path,
     probe_set,
-    resolve_probe_selection,
 )
 from tan.core.subprocess_env import spawn_env
 from tan.core.setools import (
@@ -2118,14 +2117,14 @@ class _Context:
 
 
 def _flow_d_probe_selection(
-    flash_args: Any, ctx: _Context
+    flash_args: Any, ctx: _Context, reads: bool = False
 ) -> tuple[Any, ProbeSelection | None, Any]:
     """tan-cli#1312: resolve which J-Link a Flow D entry will use, BEFORE
     anything (SETOOLS sign, preflight, write) happens. Returns the `flash_args`
     to carry on with (the selected serial substituted for `jlink_serial`), the
     selection, and the enumeration snapshot the spawn-time TOCTOU check compares
     against. `(flash_args, None, None)` when `flash_args` is not a mapping
-    (shape validation reports that)."""
+    (shape validation reports that). `reads`: for `jlink_missing.chosen`."""
     if not isinstance(flash_args, dict):
         return flash_args, None, None
     try:
@@ -2144,20 +2143,9 @@ def _flow_d_probe_selection(
         except FlashPlanError:
             return flash_args, ProbeSelection(
                 None, None, "cli-serial", None, refusal_code=CODE_NOT_FOUND), None
-    try:
-        probes = (ctx.enumerate_probes or enumerate_jlinks)()
-    except ProbeEnumerationError as err:
-        return flash_args, ProbeSelection(
-            None, ctx.probe_usb_path, "unpinned", None,
-            refusal_code=CODE_NOT_FOUND,
-            refusal=f"cannot read the USB device tree reliably ({err})",
-        ), None
-    selection = resolve_probe_selection(
-        probes,
-        cli_serial=ctx.probe_serial,
-        cli_usb_path=ctx.probe_usb_path,
-        manifest_serial=manifest_serial,
-    )
+    selection, probes = jlink_missing.chosen(
+        ctx.enumerate_probes or enumerate_jlinks, cli_serial=ctx.probe_serial,
+        cli_usb_path=ctx.probe_usb_path, manifest_serial=manifest_serial, reads=reads)
     if selection.refusal_code is None and selection.serial is not None:
         if selection.serial != manifest_serial:
             flash_args = {**flash_args, "jlink_serial": selection.serial}
@@ -3075,7 +3063,7 @@ def _flash_entry_body(
         if selection is not None and selection.refusal_code is not None:
             from tan.commands.jlink_choice import before_a_write
 
-            refusal = before_a_write(selection, snapshot)
+            refusal = before_a_write(selection, snapshot, ctx, report)
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
             lines.append(f"  FAIL: {refusal}")
             return (
@@ -3557,6 +3545,7 @@ def _flash_entry_body(
         runner_setup_noise=tuple(noise) if refused else (),
         issue_code="flash.old-data-changed" if method == FLOW_D_METHOD and verdict.old_data_changed
         else getattr(outcome, "issue_code", None),
+        probe_refusal=getattr(outcome, "probe_refusal", None),
     ), lines
 
 
