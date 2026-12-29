@@ -12,15 +12,20 @@ import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from tan.core.jlink_lease_messages import ended_id
 from tests.commands.detached_jlink import WAIT_S, posix, until
 from tests.commands.test_flash_detached import Flash
 from tests.commands.test_flash_random_signals import RUNS, SEED, START, _order, _start_as, _writes
 
 #: Why another command may refuse, and nothing else.
 WHY = {"flash.probe-busy", "flash.jlink-still-running", "flash.probe-not-found"}
+
+#: The return code of a tan that SIGKILL ended. Windows has no such signal.
+KILLED = -getattr(signal, "SIGKILL", 9)
 
 
 def _alone(order) -> bool:
@@ -37,11 +42,17 @@ def _killed_before_start(flash, killed: bool, start: str) -> bool:
     """`tan flash` was killed after `started` and before it could start J-Link. A wrapper that died without
     a word leaves the same files, so tan cannot know that nothing runs, and the user has to say so. J-Link
     itself (`direct`) needs that only while `started` does not say yet what it is."""
-    if not killed or _writes(_order(flash), "first") or len(flash.sessions) != 1:
+    if not killed or flash.tan.returncode != KILLED or _writes(_order(flash), "first") or len(flash.sessions) != 1:
         return False
     started = flash.session / "started"
     return started.exists() and not (flash.session / "process.json").exists() and (
         start != "direct" or not started.read_bytes())
+
+
+def _id_of_the_write(flash) -> list[str]:
+    """What tan must print for the write of `flash.session`: its record has the ID."""
+    return [ended_id(path.parent.name) for path in flash.state.glob("tan/flash-backups/2*/manifest.json")
+            if json.loads(path.read_text(encoding="utf-8")).get("session") == str(flash.session)]
 
 
 def _command(flash, what: str, name: str, session_s: float) -> subprocess.Popen:
@@ -106,9 +117,10 @@ def test_other_commands_at_any_moment(tmp_path, n):
                 break
             codes = {i["code"] for i in json.loads(out)["issues"]}
             assert codes & WHY and time.monotonic() < end, (case, out, err)
-            ids = re.findall(r"--jlink-ended \w{8}", out.decode())
+            ids = re.findall(r"--jlink-ended (\w{8})", out.decode())
             if what == "probe" and ids and _killed_before_start(flash, kill_flash, start):
-                flash.env["TAN_TEST_ARGS"] = ids[0]  # what tan told the user to do
+                assert len(ids) == 1 and ids == _id_of_the_write(flash), (case, out, err)
+                flash.env["TAN_TEST_ARGS"] = f"--jlink-ended {ids[0]}"  # what tan told the user to do
             time.sleep(0.2)
         flash.env.pop("TAN_TEST_ARGS", None)
     order = _order(flash)
@@ -117,12 +129,14 @@ def test_other_commands_at_any_moment(tmp_path, n):
 
 
 @pytest.mark.parametrize("changed, accepted", [
-    ({}, True), ({"killed": False}, False), ({"order": "first write start"}, False),
+    ({}, True), ({"killed": False}, False), ({"code": 1}, False), ({"order": "first write start"}, False),
     ({"process.json": "{}"}, False), ({"started": None}, False),
     ({"start": "direct"}, False), ({"start": "direct", "started": ""}, True)])
 def test_which_refusal_may_stay(tmp_path, changed, accepted):
     """Every other one that stays is an error of tan."""
-    flash, now = Flash(tmp_path), {"killed": True, "start": "counted", "started": "{}", **changed}
+    flash, now = Flash(tmp_path), {
+        "killed": True, "code": KILLED, "start": "counted", "started": "{}", **changed}
+    flash.tan = SimpleNamespace(returncode=now["code"])
     folder = flash.state / "tan" / "jlink-sessions" / "jlink-1"
     folder.mkdir(parents=True)
     for name, place in (("order", tmp_path), ("started", folder), ("process.json", folder)):

@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import subprocess
+import time
 
 import pytest
 from typer.testing import CliRunner
@@ -309,8 +310,10 @@ def test_after_a_flash_that_was_killed_before_its_j_link(tmp_path):
         """Again while the J-Link of another test, which this PC can have too, is in the way."""
         said = []
         flash.env["TAN_TEST_ARGS"] = " ".join(f"--jlink-ended {i}" for i in wanted)
-        until(lambda: said.append(_command(flash, "probe", "probe", 0).communicate(timeout=WAIT_S)[0].decode())
-              or "a J-Link runs on this PC" not in said[-1], "the end of other J-Links")
+        end = time.monotonic() + WAIT_S
+        while not said or "a J-Link runs on this PC" in said[-1]:
+            assert time.monotonic() < end, said[-1:]
+            said.append(_command(flash, "probe", "probe", 0).communicate(timeout=WAIT_S)[0].decode())
         return json.loads(said[-1])
 
     (issue,) = [i for i in probe([])["issues"] if i["severity"] == "error"]
