@@ -113,7 +113,9 @@ def _run(
         return sent(one({}) if listing else jlink_notes.noted(guard, one, exe), script)
     except (KeyboardInterrupt, SystemExit) as err:
         if (cut := getattr(err, "jlink_output", None)) is not None:
-            flash_stopped.say(interrupted(js.Kind.READ, cut.stopped, cut.certain, cut.cut))
+            # The list and the chip ID check read no data: nobody measured what stopping them does.
+            kind = js.Kind.READ if js.connects(script) else js.Kind.IDENTIFY
+            flash_stopped.say(interrupted(kind, cut.stopped, cut.certain, cut.cut))
         if isinstance(err, SystemExit):
             flash_stopped.end_by(err)
         raise
@@ -131,8 +133,9 @@ def start(
     if out.timed_out or out.hung:
         why = (f"J-Link printed nothing for {out.limit_s:.0f}s and showed no sign of the board" if (
             out.hung) else f"J-Link did not end within {timeout:.0f}s")
+        reset = js.PROBABLY_RESET if js.connects(script) and not out.hung else js.MAY_BE_RESET
         flash_stopped.say(f"{why}, so " + (
-            f"tan stopped it and every program that it had started on this PC. {js.MAY_BE_RESET}"
+            f"tan stopped it and every program that it had started on this PC. {reset}"
             if out.stopped and out.certain else
             "tan tried to stop it, but a part of it may still run and hold the probe."))
     return ReadOutcome(
