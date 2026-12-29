@@ -164,7 +164,8 @@ def test_a_command_that_reads_says_that_it_takes_another_probe(bench, capsys, en
     assert bench.choose(reads=True, **NAMED["the serial"])[0] == "not-found"
     assert bench.now == now and len(list(jlink_notes._store().glob("*.json"))) == 1
     bench.passes(181)
-    assert bench.choose(reads=True)[0] == OTHER_PATH and capsys.readouterr().err == ""
+    assert bench.choose(reads=True)[0] == OTHER_PATH
+    assert capsys.readouterr().err == ("" if ended else said)  # until a write has stopped once
 
 
 @pytest.mark.parametrize("ended", [True, False])
@@ -220,8 +221,13 @@ def test_a_time_that_moves_on_does_not_stop_for_ever(bench):
     bench.others, bench.gone = [OTHER], True
     bench.stopped_and_away(ended=False)
     (note,) = jlink_notes._all()
-    jlink_notes._write(jlink_notes.replace(note, at=bench.now, since=bench.now - 200, sought=bench.now))
-    assert bench.choose()[0] == OTHER_PATH
+    jlink_notes._write(jlink_notes.replace(note, since=bench.now - 200))
+    first = bench.now
+    for after, answer in ((0, "ambiguous"), (90, "ambiguous"), (179, "ambiguous"), (181, OTHER_PATH),
+                          (300, OTHER_PATH), (5000, OTHER_PATH)):
+        bench.now = first + after
+        jlink_notes._write(jlink_notes.replace(jlink_notes._all()[0], at=bench.now, sought=bench.now))
+        assert bench.choose()[0] == answer
 
 
 def test_a_new_stop_after_a_wait_in_vain_counts_again(bench):
@@ -255,7 +261,7 @@ def test_what_another_command_did_with_the_note_during_the_wait_stays(bench, mon
     bench.choose(**NAMED["the serial"])
     after = [jlink_notes.replace(note, **wanted[0])] if wanted[0] is not None else []
     if change == "nothing":
-        after = [jlink_notes.replace(note, sought=note.at, sought_at=bench.now)]
+        after = [jlink_notes.replace(note, sought=note.at)]
     assert jlink_notes._all() == after
 
 
@@ -357,7 +363,10 @@ def test_a_long_session_that_was_killed_stops_one_time_at_any_age(
     bench.others, bench.gone, bench.now = [OTHER], True, since + age
     assert bench.choose(reads=reads_first)[0] == (OTHER_PATH if reads_first else "ambiguous")
     first, (note,) = bench.now, jlink_notes._all()
-    assert first - since - age == pytest.approx(16.0, abs=0.3) and note.sought_at == first
+    assert first - since - age == pytest.approx(16.0, abs=0.3)
+    assert note.sought_at == (0 if reads_first else first)
+    if reads_first:  # a command that only reads answers nothing for the first write, however much later
+        first += 5000
     for after, answer in ((0, "ambiguous"), (90, "ambiguous"), (179, "ambiguous"), (181, OTHER_PATH)):
         bench.now = first + after
         assert bench.choose()[0] == answer and bench.now == first + after  # no second wait
@@ -373,7 +382,18 @@ def test_an_old_note_without_the_new_time_can_be_read(bench):
     assert "soughtAt" not in data
     note.path.write_text(json.dumps(data), encoding="ascii")
     now = bench.now
-    assert bench.choose()[0] == OTHER_PATH and bench.now == now
+    assert bench.choose()[0] == "ambiguous" and bench.now == now  # that tan stopped no write
+    bench.passes(181)
+    assert bench.choose()[0] == OTHER_PATH
+
+
+def test_a_note_whose_end_the_user_told_waits_for_no_write(bench):
+    bench.others, bench.gone = [OTHER], True
+    bench.stopped_and_away(ended=False)
+    assert bench.choose(reads=True)[0] == OTHER_PATH
+    jlink_notes._write(jlink_notes.replace(jlink_notes._all()[0], ended=True))
+    bench.passes(200)
+    assert bench.choose()[0] == OTHER_PATH
 
 
 def test_the_first_time_stays_when_the_note_moves_on(bench):
@@ -589,6 +609,20 @@ def test_west_does_not_start_with_the_other_board_alone(bench, monkeypatch, runn
     assert out.stderr == (
         f"{NOT_BACK}, and {_there(OTHER)} can be on another board. Nothing was written for this entry. Connect the "
         "first one again and run the command again, or, if the one that is there is right, run it again in 3 minutes.")
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_west_without_a_folder_for_the_notes(bench, monkeypatch, ended):
+    """Then no time ends the stop of a session without a seen end."""
+    bench.others, bench.gone = [OTHER], True
+    bench.stopped_and_away(ended=ended)
+    monkeypatch.setattr(jlink_notes, "_write", lambda _note: None)
+    ctx = SimpleNamespace(enumerate_probes=None, capture=True, sessions=Sessions())
+    said = flash_west.run(None, ctx, "app", {"west": {"runner": "jlink"}}).stderr
+    assert ("run it again in 3 minutes." in said) is ended
+    assert said.endswith(
+        f" or make the folder {jlink_notes._store()} writable: tan cannot note this stop there, so it stops "
+        "`west` each time.") is not ended
 
 
 @pytest.mark.parametrize("gone", [False, True])

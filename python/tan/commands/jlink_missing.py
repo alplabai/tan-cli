@@ -41,7 +41,7 @@ def chosen(
     selection, probes = found
     if selection.refusal_code is not None or not probes:
         return found
-    lost = [n for n in _notes() if (n.serial or n.usb_path) and (n.run_id in in_vain or _recent(n))
+    lost = [n for n in _notes() if (n.serial or n.usb_path) and (n.run_id in in_vain or _unanswered(n) or _recent(n))
             and _changes(found, n)]
     if not lost:
         return found
@@ -49,7 +49,13 @@ def chosen(
     if reads:
         jlink_notes._say(messages.takes_another(_names(note), (selection.serial or "", selection.usb_path or "")))
         return found
-    return replace(selection, refusal_code=CODE_AMBIGUOUS, missing=_names(note)), probes
+    for n in lost:
+        if not n.ended and not n.sought_at:
+            _remember(n, stops=True)
+    # A missing file has no time either. Then each write stops, because no command can see this one.
+    forgets = any(not n.ended and not getattr(jlink_notes._read(n.path), "sought_at", 0) for n in lost)
+    return replace(selection, refusal_code=CODE_AMBIGUOUS, missing=_names(note),
+                   forgets=str(note.path.parent) if forgets else None), probes
 
 
 def _notes() -> list[jlink_notes.Note]:
@@ -80,9 +86,14 @@ def _names(note: jlink_notes.Note) -> tuple[str, str]:
     return note.serial, note.usb_path or note.last_path
 
 
+def _unanswered(note: jlink_notes.Note) -> bool:
+    """A command has waited in vain, but it only read, so no write has stopped yet."""
+    return not note.ended and note.sought == note.at and not note.sought_at
+
+
 def _recent(note: jlink_notes.Note) -> bool:
-    """Without a seen end, the J-Link can have run for a long time. So its start counts, and the first wait in
-    vain for its probe too. `at` does not: it moves on as long as a program of that J-Link runs."""
+    """Without a seen end, the J-Link can have run for a long time. So its start counts, and the first write
+    that stopped too. `at` does not: it moves on as long as a program of that J-Link runs."""
     now = jlink_notes.time.time()
     times = (note.at,) if note.ended else (note.since, note.sought_at)
     return any(abs(now - t) <= jlink_notes.FRESH_S for t in times)  # below 0: the clock was changed
@@ -118,19 +129,20 @@ def _waited(
             return found, set()
     for note in missing:
         if not note.ended:  # its age says nothing, and it must not make each later command wait
-            _sought(note)
+            _remember(note)
     return found, {n.run_id for n in missing}
 
 
-def _sought(note: jlink_notes.Note) -> None:
-    """Another command can have changed or removed the note during the wait. That one knows more."""
+def _remember(note: jlink_notes.Note, stops: bool = False) -> None:
+    """The wait in vain, and that a write `stops` for it. Another command can have changed or removed the note
+    during the wait. That one knows more."""
     now = jlink_notes._read(note.path)
     if now is None and note in _killed_writes():
         now = note  # its first file
     if now is not None and (now.run_id, now.at, now.ended) == (note.run_id, note.at, note.ended):
         # The first time stays, so that a note whose `at` moves on does not stop a write for ever.
         jlink_notes._write(replace(
-            now, sought=now.at, sought_at=now.sought_at or jlink_notes.time.time()))
+            now, sought=now.at, sought_at=now.sought_at or (jlink_notes.time.time() if stops else 0.0)))
 
 
 def _left_s(note: jlink_notes.Note) -> float:

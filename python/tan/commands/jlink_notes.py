@@ -95,7 +95,7 @@ class Note:
     #: where its probe was, for a note without `usb_path` (`_of`: it can have another port now). Only
     #: `jlink_missing` uses it: a second probe with the same serial number is not this one
     last_path: str = ""
-    #: when the first of those waits ended
+    #: when the first write stopped after such a wait
     sought_at: float = 0.0
 
     @property

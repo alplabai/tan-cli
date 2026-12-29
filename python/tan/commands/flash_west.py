@@ -163,7 +163,8 @@ def _guard(ctx: Any, entry_id: str) -> tuple[Any, int | None]:
     if only and selection.missing is not None:
         guard.selection, guard.tripped_code = selection, selection.refusal_code
         guard.tripped = lease_messages.another_is_there(
-            selection.missing, (selection.serial or "", only.usb_path), round(jlink_notes.FRESH_S / 60))
+            selection.missing, (selection.serial or "", only.usb_path), round(jlink_notes.FRESH_S / 60),
+            selection.forgets)
     return guard, None if probes is None else len(probes)
 
 

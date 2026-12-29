@@ -102,12 +102,18 @@ def takes_another(missing: tuple[str, str], other: tuple[str, str]) -> str:
     return f"{wrong}, so tan takes {there}. It can be on another board."
 
 
-def another_is_there(missing: tuple[str, str], other: tuple[str, str], west_min: int = 0) -> Words:
+def another_is_there(
+    missing: tuple[str, str], other: tuple[str, str], west_min: int = 0, forgets: str | None = None,
+) -> Words:
     """The refusal of a command that writes, resets or loads. `west_min`: for a `west flash`, which takes no
-    option from tan, the minutes after which tan does not look for the first one any more."""
+    option from tan, the minutes after which tan does not look for the first one any more. `forgets`: the
+    folder in which tan cannot note this stop, so that no time ends it."""
     wrong, there = _not_back(missing, other)
     first = "Connect the first one again and run the command again, or"
-    if west_min:  # an earlier entry can have written
+    if west_min and forgets:
+        step = (f"{FLOW_D.nothing}. {first} make the folder {forgets} writable: tan cannot note this stop there, "
+                "so it stops `west` each time.")
+    elif west_min:  # an earlier entry can have written
         step = (f"{FLOW_D.nothing}. {first}, if the one that is there is right, run it again in {west_min} "
                 "minutes.")
     else:  # a serial number that both have, or that tan does not know, does not tell them apart

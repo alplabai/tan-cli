@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import signal
 import time
 from datetime import UTC, datetime, timedelta
@@ -211,3 +212,33 @@ def test_a_session_of_more_than_3_minutes_that_was_killed_protects_the_other_boa
         assert ("tan waits" in err) is (n == 0), err
     flash.env["TAN_TEST_ARGS"] = f"--probe-serial {OTHER_SERIAL}"
     assert _next(flash, "write", "chosen")[:3] == (0, [], {"999000002"})
+
+
+@posix
+@pytest.mark.parametrize("other", [OTHER, TWIN], ids=["another serial", "the same serial"])
+def test_a_write_long_after_a_command_that_only_read_stops_too(tmp_path, other):
+    """A write was killed, `tan probe` took the other board, and `tan flash` comes 190 s later."""
+    flash = Flash(tmp_path)
+    (tmp_path / "usb").touch()
+    flash.start(start_new_session=True).half()
+    program = json.loads(next(flash.state.glob("tan/jlink-sessions/*/process.json")).read_text())
+    _kill(flash.tan, program["pid"])
+    (tmp_path / "stops").write_text(str(time.time()))
+    for name in ("no-serial", "go"):
+        (tmp_path / name).touch()
+    (tmp_path / "leaves-now").write_text("1e6")
+    (tmp_path / "other").write_text(f"{other.usb_path} {other.serial}")
+    code, _codes, _opened, err = _next(flash, "probe")
+    assert (code == 0) is (other is OTHER) and "so tan takes" in err  # the twin: a rule of `jlink_lease`
+    flash.env["TAN_TEST_LATER_S"] = "190"
+    code, codes, opened, err = _next(flash, "write", "later")
+    assert (code, codes, opened) == (1, ["flash.probe-ambiguous"], set()) and "tan waits" not in err, err
+    if other is OTHER:
+        flash.env["TAN_TEST_ARGS"] = f"--probe-serial {OTHER_SERIAL}"
+    else:  # with one serial number for both, the way out has two steps
+        flash.env["TAN_TEST_ARGS"] = f"--probe-usb-path {OTHER_PATH}"
+        envelope = flash.again("step")[1]
+        assert [i["code"] for i in envelope["issues"] if i["severity"] == "error"] == ["flash.jlink-still-running"]
+        (answer,) = re.findall(r"`--old-data (other-board:\w+)`", envelope["issues"][0]["message"])
+        flash.env["TAN_TEST_OLD_DATA"] = answer
+    assert _next(flash, "write", "chosen")[:3] == (0, [], {other.serial.lstrip("0")})

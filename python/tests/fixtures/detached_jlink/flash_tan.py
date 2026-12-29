@@ -88,7 +88,7 @@ jlink_runner._sleep = lambda s: time.sleep(s / FASTER)
 jlink_lease.WAIT_S = float(os.environ.get("TAN_TEST_WAIT_S", "10"))
 CREATED = jlink_missing._created
 jlink_missing._created = lambda record: CREATED(record) * FASTER
-jlink_notes.time = SimpleNamespace(time=lambda: CLOCK() * FASTER)
+jlink_notes.time = SimpleNamespace(time=lambda: CLOCK() * FASTER + float(os.environ.get("TAN_TEST_LATER_S", "0")))
 flash_raw._mram_window = flash_placement.mram_window = lambda _ctx: (0x80000000, 0x80580000)
 flash_raw._reservation_refusal = lambda _place, exe, _usb: (None, exe)
 flash_detached.CLOSING_S = 0.1

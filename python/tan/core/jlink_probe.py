@@ -116,6 +116,8 @@ class ProbeSelection:
     #: not come back. `serial` and `usb_path` are of the only candidate, which tan does not take
     #: (`jlink_missing`).
     missing: tuple[str, str] | None = None
+    #: the folder in which tan cannot note that
+    forgets: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
