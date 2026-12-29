@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1745: a command that starts while the probe restarts after a stopped J-Link. tan must wait before
 it chooses, or it says that there is no such probe, or takes the only one it sees, which is another board.
-No hardware: `fake_probe.Probe` and its clock, and at the end real programs with stand-ins for J-Link."""
+No hardware: `fake_probe.Probe` and its clock. `test_jlink_missing_programs` has the real programs."""
 from __future__ import annotations
 
 import json
 import os
-import signal
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -17,19 +15,18 @@ from tan.commands import (
     jlink_running, probe_boot_list, probe_cmd, reset_cmd,
 )
 from tan.commands import jlink_runner as jr
+from tan.commands.flash_sessions import Sessions
 from tan.core import flash_backup as backup
 from tan.core import jlink_lease_messages as messages
 from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError, probe_set
 from tests.commands import jlink_double
 from tests.commands import test_flash_ram as ram
 from tests.commands import test_flash_raw as raw
-from tests.commands.detached_jlink import WAIT_S, posix, until
+from tests.commands.detached_jlink import posix
 from tests.commands.fake_probe import SERIAL, Probe
 from tests.commands.test_flash_command import _flow_d_run
-from tests.commands.test_flash_detached import Flash
 from tests.commands.test_flash_probe_selection import _NO_SERIAL_ARGS
 from tests.commands.test_jlink_lease import _record
-from tests.commands.test_other_commands_random import _command
 from tests.commands.test_probe_boot_list import REGION
 
 PATH, OTHER_PATH, OTHER_SERIAL = "3-4.3", "3-4.1", "000999000002"
@@ -138,8 +135,17 @@ def _there(other):
     return f"the one at USB path {other.usb_path} with serial {other.serial}"
 
 
+def _wrong(other):
+    """What is wrong, and the name of the probe that is there."""
+    if other.serial == SERIAL:
+        return (f"The J-Link probe with serial {SERIAL}, which an earlier command used, is not at USB path {PATH} "
+                "any more"), f"the one with this serial at USB path {other.usb_path}"
+    return NOT_BACK, _there(other)
+
+
 def _stop(other, option):
-    return (f"{NOT_BACK}, and {_there(other)} can be on another board. Nothing was written. Connect the first "
+    wrong, there = _wrong(other)
+    return (f"{wrong}, and {there} can be on another board. Nothing was written. Connect the first "
             f"one again and run the command again, or choose the one that is there with {option}.")
 
 
@@ -157,7 +163,7 @@ def test_a_command_that_reads_says_that_it_takes_another_probe(bench, capsys, en
     assert bench.choose(reads=True)[0] == OTHER_PATH and capsys.readouterr().err == said
     assert bench.choose(reads=True, **NAMED["the serial"])[0] == "not-found"
     assert bench.now == now and len(list(jlink_notes._store().glob("*.json"))) == 1
-    bench.passes(180)
+    bench.passes(181)
     assert bench.choose(reads=True)[0] == OTHER_PATH and capsys.readouterr().err == ""
 
 
@@ -167,12 +173,15 @@ def test_a_command_that_reads_says_that_it_takes_another_probe(bench, capsys, en
     ("the serial", TWIN, f"--probe-usb-path {OTHER_PATH}"),
     ("the manifest", TWIN, f"--probe-usb-path {OTHER_PATH}")])
 def test_a_command_that_writes_does_not_take_another_probe(bench, named, other, option, ended):
-    """Not after the wait, and not later without one; until the last use is 180 s ago."""
+    """Not after the wait, and not later without one; until 180 s after the stop, or after the wait when
+    nobody saw the end."""
     bench.others = [other]
     start = bench.stopped_and_away(ended=ended) - 3.1
     bench.gone = True
-    for _ in range(3):
+    for n in range(3):
         selection, probes = jlink_missing.chosen(bench.on_usb, **NAMED[named])
+        if n == 0 and not ended:
+            start = bench.now
         assert selection.refusal_code == "ambiguous"
         assert jlink_choice.selection_words(selection, probe_set(probes)) == _stop(other, option)
         bench.passes(5)
@@ -246,7 +255,7 @@ def test_what_another_command_did_with_the_note_during_the_wait_stays(bench, mon
     bench.choose(**NAMED["the serial"])
     after = [jlink_notes.replace(note, **wanted[0])] if wanted[0] is not None else []
     if change == "nothing":
-        after = [jlink_notes.replace(note, sought=note.at)]
+        after = [jlink_notes.replace(note, sought=note.at, sought_at=bench.now)]
     assert jlink_notes._all() == after
 
 
@@ -301,7 +310,7 @@ def test_the_record_of_a_killed_write_is_as_good_as_a_note(bench, killed_write):
         assert bench.now - now == pytest.approx(waits, abs=0.3)
     (note,) = jlink_notes._all()
     assert note.sought == note.at == note.since == jlink_missing._created(killed_write)
-    bench.now = note.since + 181
+    bench.now = note.sought_at + 181
     assert bench.choose()[0] == OTHER_PATH
 
 
@@ -329,8 +338,69 @@ def test_a_record_that_was_cleared_during_the_wait_makes_no_note(bench, killed_w
             backup.set_jlink_may_run(killed_write, False)
 
     monkeypatch.setattr(jr, "_sleep", other_command)
-    bench.choose(**NAMED["nothing"])
+    assert bench.choose()[0] == (OTHER_PATH if cleared else "ambiguous")
     assert len(jlink_notes._all()) == (0 if cleared else 1)
+
+
+@pytest.mark.parametrize("age", [200, 86400, 400 * 86400])
+@pytest.mark.parametrize("kind", ["write", "read"])
+@pytest.mark.parametrize("reads_first", [True, False])
+def test_a_long_session_that_was_killed_stops_one_time_at_any_age(
+        tmp_path, monkeypatch, bench, kind, age, reads_first):
+    """Nobody knows when it ended. The next command can come at once, or on the next day with another board."""
+    if kind == "write":
+        since = jlink_missing._created(_record(tmp_path, monkeypatch, jlink_detached.Runs.NO))
+        (tmp_path / "session" / "started").touch()
+    else:
+        jlink_notes.left_early((SERIAL, PATH), ended=False)
+        since = jlink_notes._all()[0].since
+    bench.others, bench.gone, bench.now = [OTHER], True, since + age
+    assert bench.choose(reads=reads_first)[0] == (OTHER_PATH if reads_first else "ambiguous")
+    first, (note,) = bench.now, jlink_notes._all()
+    assert first - since - age == pytest.approx(16.0, abs=0.3) and note.sought_at == first
+    for after, answer in ((0, "ambiguous"), (90, "ambiguous"), (179, "ambiguous"), (181, OTHER_PATH)):
+        bench.now = first + after
+        assert bench.choose()[0] == answer and bench.now == first + after  # no second wait
+        assert bench.choose(cli_serial=OTHER_SERIAL)[0] == OTHER_PATH  # the way out
+
+
+def test_an_old_note_without_the_new_time_can_be_read(bench):
+    """A tan before this field wrote only `sought`."""
+    bench.others, bench.gone = [OTHER], True
+    bench.stopped_and_away(ended=False)
+    (note,) = jlink_notes._all()
+    data = {**note.data(), "since": note.since - 1000, "sought": note.at}
+    assert "soughtAt" not in data
+    note.path.write_text(json.dumps(data), encoding="ascii")
+    now = bench.now
+    assert bench.choose()[0] == OTHER_PATH and bench.now == now
+
+
+def test_the_first_time_stays_when_the_note_moves_on(bench):
+    bench.others, bench.gone = [OTHER], True
+    bench.stopped_and_away(ended=False)
+    (note,) = jlink_notes._all()
+    jlink_notes._write(jlink_notes.replace(note, since=bench.now - 1000))
+    assert bench.choose()[0] == "ambiguous"
+    (note,) = jlink_notes._all()
+    bench.passes(300)
+    jlink_notes._write(jlink_notes.replace(note, at=bench.now))
+    assert bench.choose()[0] == "ambiguous"  # its own wait
+    assert jlink_notes._all()[0].sought_at == note.sought_at
+    assert bench.choose()[0] == OTHER_PATH
+
+
+def test_after_jlink_ended_an_old_record_stops_nothing_for_long(tmp_path, monkeypatch, bench):
+    """`--jlink-ended` leaves a note of its own, which counts from then on."""
+    record = _record(tmp_path, monkeypatch, jlink_detached.Runs.UNKNOWN)
+    (tmp_path / "session" / "started").touch()
+    bench.now = jlink_missing._created(record) + 86400
+    ended = messages.ended_id(record.path.name)
+    assert jlink_ended.before((ended,), "identify", None, None, lambda: (0, {}, [], []))[0] == 0
+    bench.others, bench.gone = [OTHER], True
+    bench.passes(181)
+    now = bench.now
+    assert bench.choose()[0] == OTHER_PATH and bench.now == now
 
 
 def test_a_store_that_cannot_be_read_stops_nothing(bench, monkeypatch):
@@ -476,7 +546,8 @@ def test_only_a_command_that_reads_goes_on_with_another_probe(host, monkeypatch,
         for _ in range(2):
             ((code, said),) = COMMANDS[command](host, monkeypatch, None)
             assert code == "flash.probe-ambiguous"
-            assert said.endswith(_stop(OTHER, f"--probe-serial {OTHER_SERIAL}")), said
+            run = " In place of `tan run`, use `tan flash` with that option." if command == "flash" else ""
+            assert said.endswith(_stop(OTHER, f"--probe-serial {OTHER_SERIAL}") + run), said
 
 
 @posix
@@ -512,12 +583,12 @@ def test_west_does_not_start_with_the_other_board_alone(bench, monkeypatch, runn
     bench.others, bench.gone = [OTHER], True
     bench.stopped_and_away()
     monkeypatch.setattr(flash_west, "_detached", lambda *_a: pytest.fail("west was started"))
-    ctx = SimpleNamespace(enumerate_probes=None, capture=True)
+    ctx = SimpleNamespace(enumerate_probes=None, capture=True, sessions=Sessions())
     out = flash_west.run(None, ctx, "app", {"west": {"runner": runner}})
     assert (out.success, out.started, out.probe_refusal) == (False, False, "ambiguous")
     assert out.stderr == (
-        f"{NOT_BACK}, and {_there(OTHER)} can be on another board. Nothing was written. Connect the first one "
-        "again and run the command again, or, if the one that is there is right, run it again in 3 minutes.")
+        f"{NOT_BACK}, and {_there(OTHER)} can be on another board. Nothing was written for this entry. Connect the "
+        "first one again and run the command again, or, if the one that is there is right, run it again in 3 minutes.")
 
 
 @pytest.mark.parametrize("gone", [False, True])
@@ -525,166 +596,6 @@ def test_an_unknown_runner_of_west_starts_after_the_restart_of_the_probe(bench, 
     bench.stopped_and_away()
     bench.gone, started = gone, []
     monkeypatch.setattr(flash_west, "_detached", lambda *_a: started.append(bench.now))
-    ctx = SimpleNamespace(enumerate_probes=None, capture=True)
+    ctx = SimpleNamespace(enumerate_probes=None, capture=True, sessions=Sessions())
     flash_west.run(None, ctx, "app", {"west": {"runner": None}})
     assert len(started) == 1 and started[0] - bench.stops[0] > 10.0
-
-
-# ── the real command ────────────────────────────────────────────────────────
-
-
-@pytest.fixture
-def stopped(tmp_path):
-    """`probe identify` whose J-Link was stopped with Ctrl-C, and its probe leaves at the next look."""
-    flash = Flash(tmp_path)
-    for name in ("usb", "no-serial", "go"):
-        (tmp_path / name).touch()
-    flash.env["TAN_TEST_ARGS"] = f"--probe-usb-path {PATH}"
-    first = _command(flash, "probe", "first", 60)
-    until(lambda: "identify" in flash.kinds() or first.poll() is not None, "the first J-Link")
-    first.send_signal(signal.SIGINT)
-    out = first.communicate(timeout=WAIT_S)
-    assert flash.lines("stops") and first.returncode, out
-    flash.env["TAN_TEST_ARGS"] = ""
-    (tmp_path / "leaves-now").write_text("0.6")
-    return flash
-
-
-def _children(pid: int) -> list[int]:
-    """Of a program on Linux, the last ones first."""
-    try:
-        with open(f"/proc/{pid}/task/{pid}/children", encoding="ascii") as fh:
-            found = [int(n) for n in fh.read().split()]
-    except OSError:
-        return []
-    return [n for child in found for n in (*_children(child), child)]
-
-
-def _next(flash, what: str, name: str = "next"):
-    proc = _command(flash, what, name, 0)
-    out, err = proc.communicate(timeout=WAIT_S)
-    envelope = json.loads(out)
-    codes = [i["code"] for i in envelope["issues"] if i["severity"] == "error"]
-    opened = {line.split()[1] for line in flash.lines("opened") if line.startswith(f"{name} ")}
-    return proc.returncode, codes, opened, err.decode()
-
-
-@posix
-@pytest.mark.parametrize("what", ["probe", "reset", "raw", "write"])
-@pytest.mark.parametrize("other", [OTHER, TWIN], ids=["another serial", "the same serial"])
-def test_with_two_boards_the_other_one_is_never_opened(stopped, what, other):
-    (stopped.folder / "other").write_text(f"{other.usb_path} {other.serial}")
-    if other is TWIN:
-        stopped.env["TAN_TEST_ARGS"] = f"--probe-serial {SERIAL}"
-    code, codes, opened, err = _next(stopped, what)
-    assert (code, codes, opened) == (1, ["flash.probe-ambiguous"], set()), err
-    assert (stopped.folder / "back").exists() and "is not on USB now" in err
-    assert not [line for line in stopped.lines("lists") if line == "next"]
-
-
-@posix
-@pytest.mark.parametrize("what", ["probe", "reset", "raw", "write"])
-@pytest.mark.parametrize("option", ["", f"--probe-serial {SERIAL}", f"--probe-usb-path {PATH}"])
-def test_the_next_command_gets_its_result(stopped, what, option):
-    if option:
-        (stopped.folder / "other").write_text(f"{OTHER_PATH} {OTHER_SERIAL}")
-    stopped.env["TAN_TEST_ARGS"] = option
-    code, codes, opened, err = _next(stopped, what)
-    assert (code, codes) == (0, []) and opened == {SERIAL.lstrip("0")}, err
-    assert (stopped.folder / "back").exists() and "is not on USB now" in err
-    assert not [line for line in stopped.lines("gap") if line.startswith("next")]
-
-
-@posix
-def test_where_tan_cannot_see_usb_the_list_comes_after_the_wait(stopped):
-    """As on Windows and macOS: the list of J-Link would show only the other board in that moment."""
-    (stopped.folder / "unlisted").touch()
-    (stopped.folder / "other").write_text(f"{OTHER_PATH} {OTHER_SERIAL}")
-    code, codes, opened, err = _next(stopped, "probe")
-    assert (code, codes, opened) == (1, ["flash.probe-ambiguous"], set()), err
-    assert stopped.lines("lists")[-1] == "next" and not [
-        line for line in stopped.lines("gap") if line.startswith("next")]
-
-
-@posix
-@pytest.mark.parametrize("first", ["probe", "reset", "raw", "write"])
-@pytest.mark.parametrize("other", [OTHER, TWIN], ids=["another serial", "the same serial"])
-def test_no_command_writes_to_the_other_board_when_the_first_one_stays_away(stopped, first, other):
-    """The first command, and a write after it, which has nothing to wait for."""
-    (stopped.folder / "leaves-now").write_text("1e6")
-    (stopped.folder / "other").write_text(f"{other.usb_path} {other.serial}")
-    if other is TWIN:
-        stopped.env["TAN_TEST_ARGS"] = f"--probe-serial {SERIAL}"
-    refused = (1, ["flash.probe-ambiguous"], set())
-    code, codes, opened, err = _next(stopped, first)
-    if first == "probe":
-        assert (code, codes, opened) == (0, [], {other.serial.lstrip("0")})
-        assert f"so tan takes {_there(other)}" in err
-    else:
-        assert (code, codes, opened) == refused, err
-    for what in ("write", "reset", "raw"):
-        code, codes, opened, err = _next(stopped, what, f"{what}-2")
-        assert (code, codes, opened) == refused and "tan waits" not in err, err
-    # The way out in the message.
-    stopped.env["TAN_TEST_ARGS"] = (
-        f"--probe-usb-path {OTHER_PATH}" if other is TWIN else f"--probe-serial {OTHER_SERIAL}")
-    assert _next(stopped, "write", "chosen")[:3] == (0, [], {other.serial.lstrip("0")})
-
-
-@posix
-@pytest.mark.parametrize("before", ["probe", "reset", "raw", "write"])
-@pytest.mark.parametrize("other", [OTHER, TWIN], ids=["another serial", "the same serial"])
-def test_another_board_after_a_good_command_is_flashed_at_once(tmp_path, before, other):
-    """The usual exchange of two boards. A clean end leaves no note."""
-    flash = Flash(tmp_path)
-    for name in ("usb", "no-serial", "go"):
-        (tmp_path / name).touch()
-    assert _next(flash, before, "before")[:3] == (0, [], {SERIAL.lstrip("0")})
-    assert list(tmp_path.rglob("jlink-notes/*.json")) == []
-    (tmp_path / "usb").unlink()
-    (tmp_path / "back").write_text(str(time.time() + 1e6))  # nor in the list of J-Link
-    (tmp_path / "other").write_text(f"{other.usb_path} {other.serial}")
-    code, codes, opened, err = _next(flash, "write")
-    assert (code, codes, opened) == (0, [], {other.serial.lstrip("0")}), err
-    assert "tan waits" not in err and "has not come back" not in err
-
-
-@posix
-@pytest.mark.parametrize("back", [True, False])
-@pytest.mark.parametrize("first", ["probe", "write"])
-@pytest.mark.parametrize("other", [OTHER, TWIN], ids=["another serial", "the same serial"])
-def test_after_a_killed_write_no_command_writes_to_the_other_board(tmp_path, other, first, back):
-    """tan and its J-Link are killed in the middle, as by `kill -9` or the memory killer of Linux."""
-    flash = Flash(tmp_path)
-    (tmp_path / "usb").touch()
-    flash.start(start_new_session=True).half()
-    program = json.loads(next(flash.state.glob("tan/jlink-sessions/*/process.json")).read_text())
-    pids = [flash.tan.pid, *_children(program["pid"]), program["pid"]]
-    for pid in pids:
-        os.kill(pid, signal.SIGKILL)
-    flash.tan.wait(timeout=WAIT_S)
-    assert list(flash.state.rglob("jlink-notes/*.json")) == []
-    (tmp_path / "stops").write_text(str(time.time()))  # the killed J-Link cannot log it
-    for name in ("no-serial", "go"):
-        (tmp_path / name).touch()
-    (tmp_path / "leaves-now").write_text("0.6" if back else "1e6")
-    (tmp_path / "other").write_text(f"{other.usb_path} {other.serial}")
-    option = f"--probe-serial {SERIAL}" if other is TWIN else ""
-    flash.env["TAN_TEST_ARGS"] = option
-    refused = (1, ["flash.probe-ambiguous"], set())
-    # A record with the serial number of this probe, and no proof of the end: a rule of `jlink_lease`.
-    reads = (1, ["flash.jlink-still-running"], set()) if other is TWIN else (0, [], {"999000002"})
-    code, codes, opened, err = _next(flash, first)
-    assert (code, codes, opened) == (refused if back or first == "write" else reads), err
-    assert f"The J-Link probe at USB path {PATH} with serial" in err and "is not on USB now" in err
-    code, codes, opened, err = _next(flash, "write", "second")
-    assert (code, codes, opened) == refused, err
-
-
-@posix
-def test_a_dry_run_gives_the_same_answer(stopped):
-    (stopped.folder / "leaves-now").write_text("1e6")
-    (stopped.folder / "other").write_text(f"{OTHER_PATH} {OTHER_SERIAL}")
-    stopped.env["TAN_TEST_ARGS"] = "--dry-run"
-    code, codes, opened, err = _next(stopped, "write")
-    assert (code, codes, opened) == (1, ["flash.probe-ambiguous"], set()) and "is not on USB now" in err

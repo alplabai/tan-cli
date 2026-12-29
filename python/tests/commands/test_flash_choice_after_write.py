@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tan.commands import flash_cmd
+from tan.commands import flash_cmd, flash_west, jlink_missing, jlink_notes, jlink_runner
 from tan.commands import jlink_choice as choice
 from tan.commands.flash_sessions import Sessions
 from tan.core import jlink_lease_messages, jlink_session as js
@@ -65,7 +66,8 @@ def _refused(name):
 
 def _ctx(probes, wrote, block):
     """After an entry with a write session."""
-    ctx = SimpleNamespace(sessions=Sessions(), enumerate_probes=lambda: probes or [])
+    ctx = SimpleNamespace(
+        sessions=Sessions(), enumerate_probes=lambda: probes or [], raw=(), capture=True)
     if wrote:
         ctx.sessions.new_entry({"jlink": block})
         ctx.sessions.listed_probe = C.serial, C.usb_path, True
@@ -92,8 +94,65 @@ def test_the_message_after_a_write_of_an_earlier_entry(name, proven):
 @pytest.mark.parametrize("name", CASES)
 def test_without_a_write_the_message_stays(name):
     selection, snapshot, _wanted = _refused(name)
-    said = choice.before_a_write(selection, snapshot, _ctx([], False, {}), {})
-    assert said == str(choice.selection_words(selection, snapshot)) and NOTHING not in said
+    ctx = _ctx([], False, {})
+    said = choice.before_a_write(selection, snapshot, ctx, {})
+    run = " In place of `tan run`, use `tan flash` with that option."
+    assert said == f"{choice.selection_words(selection, snapshot)}{run if name == 'missing' else ''}"
+    assert NOTHING not in said
+    ctx.raw = ("x@0",)  # only `tan flash` has it
+    assert choice.before_a_write(selection, snapshot, ctx, {}) == str(choice.selection_words(selection, snapshot))
+
+
+@pytest.mark.parametrize("proven", [True, False])
+def test_a_later_west_entry_with_the_other_board_alone(monkeypatch, proven):
+    ctx = _ctx([OTHER], True, {"verification": "readback-verified"} if proven else {})
+    selection = replace(resolve_probe_selection([OTHER], cli_usb_path=None, cli_serial=None, manifest_serial=None),
+                        refusal_code="ambiguous", missing=(C.serial, C.usb_path))
+    monkeypatch.setattr(jlink_missing, "chosen", lambda *_a, **_k: (selection, [OTHER]))
+    out = flash_west.run(None, ctx, "app", {"west": {"runner": "jlink"}})
+    assert not out.started and out.probe_refusal == "ambiguous"
+    _can_work(out.stderr)
+    end = f"{NOTHING} {THE_REST}" if proven else f"{EARLIER} {NOTHING} {_step(f' --probe-serial {C.serial}')}"
+    assert out.stderr == f"{MISSING} {end}"
+    ctx = _ctx([OTHER], True, {})
+    ctx.sessions.wrote_probe = None  # then no probe is named for the read, and not the one that is there
+    assert "--out FILE` and compare" in flash_west.run(None, ctx, "app", {"west": {"runner": "jlink"}}).stderr
+
+
+def test_a_whole_run_with_a_later_west_entry(tmp_path, monkeypatch):
+    """A Flow D entry writes, its probe goes away, and the next entry is a `west flash` with J-Link."""
+    text = Path.write_text
+
+    def write_text(self, said, *a, **k):
+        if self.name == "system-manifest.yaml":
+            said = said.replace("helper_mcus:", """- {core_id: z_west, os: zephyr, output_artefact: a.bin, status: ok,
+   flash_method: zephyr_west_flash, flash_args: {runner: jlink}}
+helper_mcus:""")
+        return text(self, said, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    west = tmp_path / "faketools" / ("west.exe" if os.name == "nt" else "west")
+    west.parent.mkdir()
+    west.touch(mode=0o755)
+    _Jlink(monkeypatch, [C.serial])
+    real, seen = flash_west._guard, [C]
+
+    def guard(*a):
+        jlink_notes.left_early((C.serial, C.usb_path), broken=True)
+        seen[:] = [OTHER]
+        return real(*a)
+
+    monkeypatch.setattr(flash_west, "_guard", guard)
+    monkeypatch.setattr(flash_west, "_detached", lambda *_a: pytest.fail("west was started"))
+    monkeypatch.setattr(jlink_runner, "_sleep", lambda _s: None)
+    out = _flow_d_run(tmp_path, monkeypatch, flash_args=_NO_SERIAL_ARGS, probe_kwargs={
+        "probe_serial": None, "enumerate_probes": lambda: list(seen)})
+    first, second = out[1]["entries"]
+    assert (first["status"], second["status"]) == ("ok", "failed"), second["message"]
+    assert [i.code for i in out[2] if i.severity == "error"] == ["flash.probe-ambiguous"]
+    assert "flash.west-jlink-unchecked" not in [i.code for i in out[2]]
+    _can_work(second["message"])
+    assert f"{MISSING} {NOTHING} {THE_REST}" in second["message"], second["message"]
 
 
 def test_the_probe_that_is_there_is_not_named_as_the_one_that_wrote():

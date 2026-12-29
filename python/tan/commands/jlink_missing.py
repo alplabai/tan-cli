@@ -37,10 +37,12 @@ def chosen(
 ) -> tuple[ProbeSelection, Any]:
     """The selection, and the probes on USB that it is from (`None`: tan cannot see them). `reads`: the
     command does not write, reset or load, so it may go on with another probe, and says so."""
-    selection, probes = found = _waited(on_usb, cli_serial, cli_usb_path, manifest_serial)
+    found, in_vain = _waited(on_usb, cli_serial, cli_usb_path, manifest_serial)
+    selection, probes = found
     if selection.refusal_code is not None or not probes:
         return found
-    lost = [n for n in _notes() if (n.serial or n.usb_path) and _recent(n) and _changes(found, n)]
+    lost = [n for n in _notes() if (n.serial or n.usb_path) and (n.run_id in in_vain or _recent(n))
+            and _changes(found, n)]
     if not lost:
         return found
     note = max(lost, key=lambda n: n.at)
@@ -79,14 +81,18 @@ def _names(note: jlink_notes.Note) -> tuple[str, str]:
 
 
 def _recent(note: jlink_notes.Note) -> bool:
-    """Without a seen end the start counts: `at` moves on as long as a program of that J-Link runs."""
-    age = jlink_notes.time.time() - (note.at if note.ended else note.since)
-    return abs(age) <= jlink_notes.FRESH_S  # below 0: the clock was changed
+    """Without a seen end, the J-Link can have run for a long time. So its start counts, and the first wait in
+    vain for its probe too. `at` does not: it moves on as long as a program of that J-Link runs."""
+    now = jlink_notes.time.time()
+    times = (note.at,) if note.ended else (note.since, note.sought_at)
+    return any(abs(now - t) <= jlink_notes.FRESH_S for t in times)  # below 0: the clock was changed
 
 
 def _waited(
     on_usb: Callable[[], Any], cli_serial: str | None, cli_usb_path: str | None, manifest_serial: str | None,
-) -> tuple[ProbeSelection, Any]:
+) -> tuple[tuple[ProbeSelection, Any], set[str]]:
+    """The choice, and the IDs of the notes for whose probes this command has waited in vain."""
+
     def look() -> tuple[ProbeSelection, Any]:
         try:
             probes = on_usb()
@@ -100,7 +106,7 @@ def _waited(
 
     found = look()
     if not (missing := _missing(found, _notes())):
-        return found
+        return found, set()
     latest = max(missing, key=_left_s)
     # With a list that cannot be read, tan does not know which one is missing.
     names = _names(latest) if found[1] is not None else ("", "")
@@ -109,11 +115,11 @@ def _waited(
         jlink_runner._sleep(js.RECOVERY_POLL_S)
         found = look()
         if not (missing := _missing(found, missing)):
-            return found
+            return found, set()
     for note in missing:
         if not note.ended:  # its age says nothing, and it must not make each later command wait
             _sought(note)
-    return found
+    return found, {n.run_id for n in missing}
 
 
 def _sought(note: jlink_notes.Note) -> None:
@@ -122,7 +128,9 @@ def _sought(note: jlink_notes.Note) -> None:
     if now is None and note in _killed_writes():
         now = note  # its first file
     if now is not None and (now.run_id, now.at, now.ended) == (note.run_id, note.at, note.ended):
-        jlink_notes._write(replace(now, sought=now.at))
+        # The first time stays, so that a note whose `at` moves on does not stop a write for ever.
+        jlink_notes._write(replace(
+            now, sought=now.at, sought_at=now.sought_at or jlink_notes.time.time()))
 
 
 def _left_s(note: jlink_notes.Note) -> float:

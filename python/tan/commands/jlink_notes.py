@@ -95,6 +95,8 @@ class Note:
     #: where its probe was, for a note without `usb_path` (`_of`: it can have another port now). Only
     #: `jlink_missing` uses it: a second probe with the same serial number is not this one
     last_path: str = ""
+    #: when the first of those waits ended
+    sought_at: float = 0.0
 
     @property
     def fresh(self) -> bool:
@@ -122,7 +124,8 @@ class Note:
                 **({"west": True} if self.west else {}),
                 **({"broken": True} if self.broken else {}),
                 **({"sought": self.sought} if self.sought else {}),
-                **({"lastPath": self.last_path} if self.last_path else {})}
+                **({"lastPath": self.last_path} if self.last_path else {}),
+                **({"soughtAt": self.sought_at} if self.sought_at else {})}
 
 
 def probe_names(guard: Any) -> Names:
@@ -203,7 +206,8 @@ def _read(path: Path) -> Note | None:
                     raw["ended"] is True, raw["reads"] is True, at, float(raw.get("since", at)),
                     int(raw.get("pid", 0)), str(raw.get("start", "")), raw.get("direct") is True,
                     str(raw.get("session", "")), raw.get("west") is True, raw.get("broken") is True,
-                    float(raw.get("sought", 0.0)), str(raw.get("lastPath", "")))
+                    float(raw.get("sought", 0.0)), str(raw.get("lastPath", "")),
+                    float(raw.get("soughtAt", 0.0)))
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         _remove(path)
         return None

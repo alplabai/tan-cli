@@ -86,6 +86,8 @@ def before_a_write(selection: Any, snapshot: Any, ctx: Any, report: dict[str, An
     from tan.commands.flash_old_records import with_open  # noqa: PLC0415 -- it imports the flash modules
 
     said = selection_words(selection, snapshot)
+    if selection.missing is not None and not ctx.raw:  # `tan run --flash` comes here too
+        said = Words(said, Rerun(" In place of `tan run`, use `tan flash` with that option."))
     if ctx.sessions.written:
         said = flash_listing.refused_choice(ctx, report, selection, snapshot, said)
     return with_open(said, selection.serial, selection.usb_path)

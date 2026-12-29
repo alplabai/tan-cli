@@ -86,27 +86,35 @@ def _named(names: tuple[str, str]) -> str:
                     + ([f"with serial {serial}"] if serial else []))
 
 
-def _not_back(missing: tuple[str, str]) -> str:
-    return f"The J-Link probe {_named(missing)}, which an earlier command used, has not come back to USB"
+def _not_back(missing: tuple[str, str], other: tuple[str, str]) -> tuple[str, str]:
+    """What is wrong, and the name of the probe that is there. With one serial number for both, it can also be
+    the same probe at another USB port."""
+    if missing[0] and canon_serial(missing[0]) == canon_serial(other[0]):
+        return (f"The J-Link probe with serial {missing[0]}, which an earlier command used, is not at USB path "
+                f"{missing[1]} any more", f"the one with this serial at USB path {other[1]}")
+    return (f"The J-Link probe {_named(missing)}, which an earlier command used, has not come back to USB",
+            f"the one {_named(other)}")
 
 
 def takes_another(missing: tuple[str, str], other: tuple[str, str]) -> str:
     """For a command that only reads. `missing`, `other`: the serial number and the USB path."""
-    return f"{_not_back(missing)}, so tan takes the one {_named(other)}. It can be on another board."
+    wrong, there = _not_back(missing, other)
+    return f"{wrong}, so tan takes {there}. It can be on another board."
 
 
 def another_is_there(missing: tuple[str, str], other: tuple[str, str], west_min: int = 0) -> Words:
     """The refusal of a command that writes, resets or loads. `west_min`: for a `west flash`, which takes no
     option from tan, the minutes after which tan does not look for the first one any more."""
+    wrong, there = _not_back(missing, other)
     first = "Connect the first one again and run the command again, or"
-    if west_min:
-        step = f"{first}, if the one that is there is right, run it again in {west_min} minutes."
+    if west_min:  # an earlier entry can have written
+        step = (f"{FLOW_D.nothing}. {first}, if the one that is there is right, run it again in {west_min} "
+                "minutes.")
     else:  # a serial number that both have, or that tan does not know, does not tell them apart
         apart = missing[0] and canon_serial(missing[0]) != canon_serial(other[0])
         option = f"--probe-serial {other[0]}" if apart else f"--probe-usb-path {other[1]}"
-        step = f"{first} choose the one that is there with {option}."
-    return Words(f"{_not_back(missing)}, and the one {_named(other)} can be on another board.",
-                 Rerun(f" Nothing was written. {step}"))
+        step = f"Nothing was written. {first} choose the one that is there with {option}."
+    return Words(f"{wrong}, and {there} can be on another board.", Rerun(f" {step}"))
 
 
 def earlier_runs(

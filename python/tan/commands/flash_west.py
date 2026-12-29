@@ -24,7 +24,8 @@ from typing import Any
 from tan.commands import flash_atoc_guard as atoc_guard
 from tan.commands import flash_cmd as fc
 from tan.commands import (
-    flash_detached, flash_long_write, flash_raw, flash_stopped, jlink_lease, jlink_missing, jlink_notes)
+    flash_detached, flash_listing, flash_long_write, flash_raw, flash_stopped, jlink_lease, jlink_missing,
+    jlink_notes)
 from tan.commands import jlink_detached as jd
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
@@ -98,7 +99,8 @@ def _runner(flash_args: Any, build_dir: str, sdk_root: str) -> tuple[str | None,
 
 def notes(entry: Any) -> list[Issue]:
     west: Mapping[str, Any] = entry.extra.get("west") or {}
-    if not west or west.get("refused") or entry.issue_code or entry.status == "skipped":
+    refused = west.get("refused") or entry.issue_code or entry.probe_refusal
+    if not west or refused or entry.status == "skipped":
         return []  # tan did not start `west`
     if west["runner"] is None:
         return [Issue("flash.west-jlink-unchecked", "warning",
@@ -123,7 +125,10 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
             return held.tell(outcome, ctx, entry_id)
     guard, probes = _guard(ctx, entry_id)
     if guard and guard.tripped:
-        return WestOutcome(success=False, stderr=guard.tripped, captured=ctx.capture, started=False,
+        said = guard.tripped
+        if ctx.sessions.written:
+            said = flash_listing.refused_choice(ctx, report, guard.selection, guard.snapshot, said)
+        return WestOutcome(success=False, stderr=said, captured=ctx.capture, started=False,
                            probe_refusal=guard.tripped_code)
     if west["runner"] is None:  # tan does not know whether there will be a J-Link at all
         jlink_notes.rest(guard)  # `west` starts also when the probe is not stable: perhaps it needs none
@@ -156,7 +161,7 @@ def _guard(ctx: Any, entry_id: str) -> tuple[Any, int | None]:
         ProbeSelection(only and only.serial, only and only.usb_path, "west", only and 1),
         probe_set(probes) if only else None, ctx.enumerate_probes, None, ctx=ctx, entry_id=entry_id)
     if only and selection.missing is not None:
-        guard.tripped_code = selection.refusal_code
+        guard.selection, guard.tripped_code = selection, selection.refusal_code
         guard.tripped = lease_messages.another_is_there(
             selection.missing, (selection.serial or "", only.usb_path), round(jlink_notes.FRESH_S / 60))
     return guard, None if probes is None else len(probes)
