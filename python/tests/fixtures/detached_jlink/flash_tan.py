@@ -7,6 +7,7 @@ With the file `direct` in the folder, its JLinkExe counts as J-Link itself and n
 `blind`, tan cannot see all programs of this PC, and a J-Link is in its list only with the file `another`.
 TAN_TEST_LIMIT_S is the time limit of a session that only reads.
 With `note-looks`, the file `looked` gets the programs that tan counts, at each look (`late_helper.py`).
+With `dies-before-start`, tan is killed right before it starts the J-Link that writes.
 With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
 and macOS."""
 import os
@@ -82,6 +83,14 @@ jlink_detached.NOTE_AFTER_S = float(os.environ.get("TAN_TEST_NOTE_S", jlink_deta
 jlink_detached.SILENT_S = float(os.environ.get("TAN_TEST_SILENT_S", jlink_detached.SILENT_S))
 if (root / "direct").exists():
     jlink_detached.is_jlink_itself = lambda _exe: True
+if (root / "dies-before-start").exists():
+    use = jlink_detached.Ticket.use
+
+    def dies(ticket, exe):
+        use(ticket, exe)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    jlink_detached.Ticket.use = dies
 if (root / "blind").exists():
     jlink_proc_tree.SEES_ALL = False
     # Only what the test says: another test that runs now can have a J-Link too.

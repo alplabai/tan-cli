@@ -293,3 +293,29 @@ def test_after_a_wrapper_that_counts_nothing(tmp_path):
     assert record.state == backup.OPEN
     code, again = flash.again()
     assert code == 0, again
+
+
+@posix
+def test_after_a_flash_that_was_killed_before_its_j_link(tmp_path):
+    """With real programs, and a wrapper: tan had noted the start, but nothing was started."""
+    flash = Flash(tmp_path)
+    for name in ("usb", "dies-before-start"):
+        (tmp_path / name).touch()
+    flash.start(start_new_session=True)
+    flash.tan.wait(WAIT_S)
+    assert (flash.session / "started").exists() and "write" not in flash.kinds(), flash.said()
+
+    def probe(wanted):
+        """Again while the J-Link of another test, which this PC can have too, is in the way."""
+        said = []
+        flash.env["TAN_TEST_ARGS"] = " ".join(f"--jlink-ended {i}" for i in wanted)
+        until(lambda: said.append(_command(flash, "probe", "probe", 0).communicate(timeout=WAIT_S)[0].decode())
+              or "a J-Link runs on this PC" not in said[-1], "the end of other J-Links")
+        return json.loads(said[-1])
+
+    (issue,) = [i for i in probe([])["issues"] if i["severity"] == "error"]
+    assert issue["code"] == "flash.jlink-still-running"
+    wanted, before = _ids(issue["message"]), flash.kinds()
+    assert len(wanted) == 1 and "identify" not in before
+    assert probe(wanted)["exitCode"] == 0 and probe([])["exitCode"] == 0
+    assert flash.kinds()[len(before):].count("identify") == 2
