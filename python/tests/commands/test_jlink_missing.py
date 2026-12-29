@@ -520,6 +520,16 @@ def test_west_does_not_start_with_the_other_board_alone(bench, monkeypatch, runn
         "again and run the command again, or, if the one that is there is right, run it again in 3 minutes.")
 
 
+@pytest.mark.parametrize("gone", [False, True])
+def test_an_unknown_runner_of_west_starts_after_the_restart_of_the_probe(bench, monkeypatch, gone):
+    bench.stopped_and_away()
+    bench.gone, started = gone, []
+    monkeypatch.setattr(flash_west, "_detached", lambda *_a: started.append(bench.now))
+    ctx = SimpleNamespace(enumerate_probes=None, capture=True)
+    flash_west.run(None, ctx, "app", {"west": {"runner": None}})
+    assert len(started) == 1 and started[0] - bench.stops[0] > 10.0
+
+
 # ── the real command ────────────────────────────────────────────────────────
 
 
@@ -669,3 +679,12 @@ def test_after_a_killed_write_no_command_writes_to_the_other_board(tmp_path, oth
     assert f"The J-Link probe at USB path {PATH} with serial" in err and "is not on USB now" in err
     code, codes, opened, err = _next(flash, "write", "second")
     assert (code, codes, opened) == refused, err
+
+
+@posix
+def test_a_dry_run_gives_the_same_answer(stopped):
+    (stopped.folder / "leaves-now").write_text("1e6")
+    (stopped.folder / "other").write_text(f"{OTHER_PATH} {OTHER_SERIAL}")
+    stopped.env["TAN_TEST_ARGS"] = "--dry-run"
+    code, codes, opened, err = _next(stopped, "write")
+    assert (code, codes, opened) == (1, ["flash.probe-ambiguous"], set()) and "is not on USB now" in err

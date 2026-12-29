@@ -126,6 +126,7 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
         return WestOutcome(success=False, stderr=guard.tripped, captured=ctx.capture, started=False,
                            probe_refusal=guard.tripped_code)
     if west["runner"] is None:  # tan does not know whether there will be a J-Link at all
+        jlink_notes.rest(guard)  # `west` starts also when the probe is not stable: perhaps it needs none
         return _detached(plan, ctx, entry_id, west, guard)
     lease = jlink_lease.Lease(backup.FLASH, guard, None)
     try:
