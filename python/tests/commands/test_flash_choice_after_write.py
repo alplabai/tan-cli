@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: Apache-2.0
+"""tan-cli#1745: a later entry of `tan flash` that cannot choose its probe, after an entry that wrote. As in
+`test_flash_listing_after_write`, the message then does not say to run the command again or to unplug a
+probe. No hardware, and every J-Link here is a function in this process."""
+from __future__ import annotations
+
+import os
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from tan.commands import flash_cmd
+from tan.commands import jlink_choice as choice
+from tan.commands.flash_sessions import Sessions
+from tan.core import jlink_lease_messages, jlink_session as js
+from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError, probe_set, resolve_probe_selection
+from tan.core.jlink_words import kept
+from tests.commands import test_flash_raw as raw
+from tests.commands.test_flash_command import _flow_d_run
+from tests.commands.test_flash_listing_after_write import (
+    EARLIER, NOTHING, THE_REST, WRAPPER_FIRST, _again_outside_rerun, _can_work, _step,
+)
+from tests.commands.test_flash_probe_selection import _NO_SERIAL_ARGS, C, _Jlink
+from tests.commands.test_flash_write_guard import _two_slices
+
+OTHER, TWIN = JLinkProbe("3-4.9", "000999000002"), JLinkProbe("3-4.9", C.serial)
+BY_SERIAL = {"cli_serial": C.serial}
+FOUND = "Found: {}."
+MISSING = (f"The J-Link probe at USB path {C.usb_path} with serial {C.serial}, which an earlier command used, has "
+           f"not come back to USB, and the one at USB path 3-4.9 with serial {OTHER.serial} can be on another board.")
+
+#: name -> probes on USB, options, what is left of the message after a write
+CASES = {
+    "no such serial": ([], BY_SERIAL, (
+        f"There is no J-Link probe with serial {C.serial}. Check the serial and the cable. Found: none.")),
+    "no such path": ([OTHER], {"cli_usb_path": C.usb_path}, (
+        f"There is no J-Link probe at USB path {C.usb_path}. Check the path and the cable. Found: 3-4.9 "
+        "(serial 999000002).")),
+    "a twin": ([C, TWIN], BY_SERIAL, (
+        f"Several J-Link probes have the serial {C.serial}. Choose one with --probe-usb-path and a J-Link "
+        "wrapper that shows only that probe. Found: ")),
+    "a twin, no option": ([C, TWIN], {}, (
+        "Several J-Link probes with the same serial are connected and tan cannot tell which one to use. "
+        "Choose one with --probe-usb-path and a J-Link wrapper that shows only that probe. Found: ")),
+    "two probes": ([C, OTHER], {}, (
+        f"{js.SENTENCES[js.Cause.SEVERAL_PROBES]} Found: ")),
+    "missing": ([OTHER], {}, MISSING),
+    "unreadable": (None, {}, (
+        "tan cannot read x, so it does not know which probe is connected. Correct that.")),
+}
+
+
+def _refused(name):
+    probes, named, wanted = CASES[name]
+    selection = resolve_probe_selection(probes, cli_usb_path=named.get("cli_usb_path"),
+                                        cli_serial=named.get("cli_serial"), manifest_serial=None)
+    if name == "missing":
+        selection = replace(selection, refusal_code="ambiguous", missing=(C.serial, C.usb_path))
+    if name == "unreadable":
+        selection = replace(selection, refusal_code="not-found", refusal="cannot read x")
+    assert selection.refusal_code is not None
+    return selection, probe_set(probes), wanted
+
+
+def _ctx(probes, wrote, block):
+    """After an entry with a write session."""
+    ctx = SimpleNamespace(sessions=Sessions(), enumerate_probes=lambda: probes or [])
+    if wrote:
+        ctx.sessions.new_entry({"jlink": block})
+        ctx.sessions.listed_probe = C.serial, C.usb_path, True
+        ctx.sessions.look("MRAM write", js.Kind.MRAM_WRITE, js.Outcome.OK, None, 0, 1)
+    return ctx
+
+
+@pytest.mark.parametrize("name", CASES)
+@pytest.mark.parametrize("proven", [True, False])
+def test_the_message_after_a_write_of_an_earlier_entry(name, proven):
+    selection, snapshot, wanted = _refused(name)
+    ctx = _ctx(CASES[name][0], True, {"verification": "readback-verified"} if proven else {})
+    said = choice.before_a_write(selection, snapshot, ctx, {"jlink": {}})
+    _can_work(said)
+    assert said.startswith(wanted), said
+    shared = "twin" in name  # and then tan knows that the number alone is not enough
+    option = f" --probe-usb-path {C.usb_path} --probe-serial {C.serial}" if shared else (
+        f" --probe-serial {C.serial}")
+    end = (f"{NOTHING} {THE_REST}" if proven else
+           f"{EARLIER} {NOTHING} {_step(option, WRAPPER_FIRST if shared else '')}")
+    assert said.endswith(end), said
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_without_a_write_the_message_stays(name):
+    selection, snapshot, _wanted = _refused(name)
+    said = choice.before_a_write(selection, snapshot, _ctx([], False, {}), {})
+    assert said == str(choice.selection_words(selection, snapshot)) and NOTHING not in said
+
+
+def test_every_part_that_says_to_run_again_is_marked():
+    for source in (choice.selection_words, jlink_lease_messages.another_is_there):
+        assert _again_outside_rerun(source) in ([], ["Connect the first one again and run the command again, or"])
+    selection, snapshot, _ = _refused("missing")
+    assert kept(choice.selection_words(selection, snapshot)) == MISSING
+
+
+@pytest.mark.parametrize("later, code", [([], "flash.probe-not-found"), ([C, TWIN], "flash.probe-ambiguous")])
+def test_a_whole_run(tmp_path, monkeypatch, later, code):
+    """Two entries with the option --probe-serial. The probe is pulled, or its twin comes, in between."""
+    _two_slices(monkeypatch)
+    _Jlink(monkeypatch, [C.serial])
+    real, entries = flash_cmd._flash_entry, []
+
+    def entry(*a, **k):
+        entries.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(flash_cmd, "_flash_entry", entry)
+    out = _flow_d_run(tmp_path, monkeypatch, flash_args=_NO_SERIAL_ARGS, probe_kwargs={
+        "probe_serial": C.serial, "enumerate_probes": lambda: [C] if len(entries) < 2 else later})
+    first, second = out[1]["entries"]
+    assert (first["status"], second["status"]) == ("ok", "failed")
+    assert [i.code for i in out[2] if i.severity == "error"] == [code]
+    _can_work(second["message"])
+    assert second["message"].endswith(f"{NOTHING} {THE_REST}"), second["message"]
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="--raw needs POSIX")
+def test_raw_uses_the_same_words(tmp_path, monkeypatch):
+    _blobs, paths = raw._setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(Sessions, "written", property(lambda _self: True))
+    out = raw._run(tmp_path, raw._specs(paths), probe_usb_path=None, probe_serial=C.serial,
+                   enumerate_probes=lambda: [])
+    said = out[1]["entries"][0]["message"]
+    _can_work(said)
+    assert said.endswith(f"{NOTHING} {THE_REST}"), said

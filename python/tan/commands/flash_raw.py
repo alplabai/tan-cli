@@ -190,7 +190,7 @@ def run_raw_entry(target: FlashTarget, ctx: Any) -> tuple[int, Any, list[str]]:
         flash_args, selection, snapshot = fc._flow_d_probe_selection(flash_args, ctx)
         probe_echo = fc._probe_echo(selection, ctx)
         if selection is not None and selection.refusal_code is not None:
-            refusal = before_a_write(selection, snapshot)
+            refusal = before_a_write(selection, snapshot, ctx, report)
             lines.append(f"  FAIL: {refusal}")
             return (
                 1,

@@ -3063,7 +3063,7 @@ def _flash_entry_body(
         if selection is not None and selection.refusal_code is not None:
             from tan.commands.jlink_choice import before_a_write
 
-            refusal = before_a_write(selection, snapshot)
+            refusal = before_a_write(selection, snapshot, ctx, report)
             lines.append(_entry_head(kind, entry_id, method, target.flash_method))
             lines.append(f"  FAIL: {refusal}")
             return (
