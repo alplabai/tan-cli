@@ -8,7 +8,8 @@ is away for a moment (`stops`, `flash_tan.py`); `gap` has each session that star
 and `beside` each list of the probes during a write. With the file `bad`, one write ends with a failed
 compare, and with `hold-compare` the session that reads the board after the write waits. `hold-halted`
 is the same for the second read with the core halted, which follows when the first one was bad: the file
-`first-read` has `other` (wrong data) or `lockup` for it.
+`first-read` has `other` (wrong data) or `lockup` for it. `opened` has the serial number that each
+session opened; a second probe is in the list with the file `other` (`flash_tan.py`).
 Usage: fake_board_jlink.py <folder> <J-Link options> <script>"""
 import os
 import pickle
@@ -77,9 +78,15 @@ if "ShowEmuList" in script:
     writes = (folder / "writes").read_text().split() if (folder / "writes").exists() else []
     if writes[-1:] == ["start"]:
         log("beside", RUN)
-    print("J-Link[0]: Connection: USB, Serial number: 999000001, ProductName: J-Link\n"
-          "Script processing completed.")
+    back, other = folder / "back", folder / "other"
+    here = [] if back.exists() and time.time() < float(back.read_text()) else ["999000001"]
+    here += [other.read_text().split()[1].lstrip("0")] if other.exists() else []
+    for n, serial in enumerate(here):
+        print(f"J-Link[{n}]: Connection: USB, Serial number: {serial}, ProductName: J-Link")
+    print("Script processing completed.")
     sys.exit(0)
+SERIAL = next((line.split()[1].lstrip("0") for line in script.splitlines()
+               if line.startswith("SelectEmuBySN ")), "999000001")
 kind = ("write" if "loadbin" in script else "read" if is_halt_check(script)
         else "halted" if is_halted_read(script) else "compare" if is_board_read(script)
         else "reset" if "\nr0\n" in script else "boot" if "mem32" in script
@@ -94,6 +101,7 @@ if kind == "write":
     log("writes", "start")
 looks_at_the_probe(kind)
 log("order", f"{RUN} {kind} start")
+log("opened", f"{RUN} {SERIAL}")
 log("sessions", f"{kind} {os.environ.get('JLINK_RUN_MAX_ATTEMPTS')}")
 while kind != "id" and (folder / "hold").exists() and not (folder / "go").exists():
     time.sleep(0.01)
@@ -116,7 +124,7 @@ if kind in ("identify", "reset"):  # `tan probe identify` and `tan reset`
     time.sleep(float(os.environ.get("TAN_TEST_SESSION_S", "0")))
 if kind in ("identify", "reset", "id"):
     text = text.replace("J-Link>SWDReadDP 0\n", "J-Link>SWDReadDP 0\nRead DP register 0 = 0x4C013477\n").replace(
-        "V10.16\n", "V10.16\nS/N: 999000001\n", 1)
+        "V10.16\n", f"V10.16\nS/N: {SERIAL}\n", 1)
 else:  # each `connect` shows the chip ID (tan-cli#1712)
     text = text.replace("J-Link>connect\n", "J-Link>connect\nFound SW-DP with ID 0x4C013477\n")
 if kind == "write":

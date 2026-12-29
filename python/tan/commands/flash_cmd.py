@@ -100,7 +100,8 @@ except ImportError:  # pragma: no cover -- Windows has none of the four
 import typer
 
 from tan.commands import flash_options as options
-from tan.commands import flash_ram_port, flash_start_guard, flash_stopped, jlink_notes, jlink_transcript
+from tan.commands import (
+    flash_ram_port, flash_start_guard, flash_stopped, jlink_missing, jlink_notes, jlink_transcript)
 from tan.commands import flash_package_names as package_names
 from tan.commands.flash_sessions import Sessions
 from tan.core import one_slice
@@ -191,12 +192,10 @@ from tan.core.jlink_probe import (
     CODE_VERIFY_FAILED,
     SYSFS_USB_DEVICES,
     USB_PATH_ENV,
-    ProbeEnumerationError,
     ProbeSelection,
     enumerate_jlinks,
     is_valid_usb_path,
     probe_set,
-    resolve_probe_selection,
 )
 from tan.core.subprocess_env import spawn_env
 from tan.core.setools import (
@@ -2144,20 +2143,9 @@ def _flow_d_probe_selection(
         except FlashPlanError:
             return flash_args, ProbeSelection(
                 None, None, "cli-serial", None, refusal_code=CODE_NOT_FOUND), None
-    try:
-        probes = (ctx.enumerate_probes or enumerate_jlinks)()
-    except ProbeEnumerationError as err:
-        return flash_args, ProbeSelection(
-            None, ctx.probe_usb_path, "unpinned", None,
-            refusal_code=CODE_NOT_FOUND,
-            refusal=f"cannot read the USB device tree reliably ({err})",
-        ), None
-    selection = resolve_probe_selection(
-        probes,
-        cli_serial=ctx.probe_serial,
-        cli_usb_path=ctx.probe_usb_path,
-        manifest_serial=manifest_serial,
-    )
+    selection, probes = jlink_missing.chosen(
+        ctx.enumerate_probes or enumerate_jlinks, cli_serial=ctx.probe_serial,
+        cli_usb_path=ctx.probe_usb_path, manifest_serial=manifest_serial)
     if selection.refusal_code is None and selection.serial is not None:
         if selection.serial != manifest_serial:
             flash_args = {**flash_args, "jlink_serial": selection.serial}

@@ -24,7 +24,7 @@ from typing import Any
 from tan.commands import flash_atoc_guard as atoc_guard
 from tan.commands import flash_cmd as fc
 from tan.commands import (
-    flash_detached, flash_long_write, flash_raw, flash_stopped, jlink_lease, jlink_notes)
+    flash_detached, flash_long_write, flash_raw, flash_stopped, jlink_lease, jlink_missing, jlink_notes)
 from tan.commands import jlink_detached as jd
 from tan.core import flash_backup as backup
 from tan.core import flow_d_messages as messages
@@ -33,7 +33,7 @@ from tan.core import west_jlink_messages as words
 from tan.core.atoc_guard import parse_domain_build_dirs, parse_flash_runner
 from tan.core.boot_list_read import ENSEMBLE
 from tan.core.flash_plan import PIPE, FlashPlan, fa_str, zephyr_west_build_dir
-from tan.core.jlink_probe import ProbeEnumerationError, ProbeSelection, probe_set
+from tan.core.jlink_probe import ProbeSelection, probe_set
 from tan.core.tool_lookup import resolve_program_positions
 from tan.envelope import Issue
 
@@ -143,10 +143,7 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
 def _guard(ctx: Any, entry_id: str) -> tuple[Any, int | None]:
     """For the lease and the note: the only probe that tan sees, else one without a name. `west` chooses
     the probe, and tan cannot know which one. And how many tan sees, `None` when it cannot see them."""
-    try:
-        probes = (ctx.enumerate_probes or fc.enumerate_jlinks)()
-    except ProbeEnumerationError:
-        probes = None
+    _, probes = jlink_missing.chosen(ctx.enumerate_probes or fc.enumerate_jlinks)
     only = probes[0] if probes and len(probes) == 1 else None
     return fc._ProbeGuard(
         ProbeSelection(only and only.serial, only and only.usb_path, "west", only and 1),

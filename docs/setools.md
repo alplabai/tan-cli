@@ -830,6 +830,15 @@ next command waits one time, however long ago that was. Then it says that tan di
 ended; it says "stopped or crashed" only when tan saw that. When the probe does not come back, no J-Link
 starts.
 
+A command can also start in the moment when the probe is away. On Linux, tan then waits before it chooses a
+probe, up to 16 s after the stop, and says which probe is missing. Otherwise it would say that the probe is not
+there, and with two boards it would take the only probe that it sees, which is the other board. The same wait is
+there when you name a serial number that two probes share. tan does not wait when you name another probe that
+is connected, or when no J-Link was stopped. When the end of that J-Link was not seen, tan waits one time for the
+missing probe, and then no more. When the probe is still missing after the wait, for example because you
+unplugged it, tan chooses from the probes that are there. So with several boards, always name the probe. On Windows
+and macOS tan cannot see the USB devices and waits before J-Link lists the probes, as above.
+
 **A J-Link that only reads** goes on when tan is killed. The next tan command with this probe waits up
 to 10 s for its end, and then stops with `flash.jlink-still-running`. So does a flash whose own J-Link
 crashed and left a program behind. On Linux, and elsewhere when tan started J-Link itself, the message

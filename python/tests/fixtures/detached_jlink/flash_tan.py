@@ -9,7 +9,10 @@ TAN_TEST_LIMIT_S is the time limit of a session that only reads.
 With `note-looks`, the file `looked` gets the programs that tan counts, at each look (`late_helper.py`).
 With `dies-before-start`, tan is killed right before it starts the J-Link that writes.
 With the file `usb`, tan sees a probe on USB. With `unlisted`, it cannot see the USB devices, as on Windows
-and macOS."""
+and macOS. The file `other` has the USB path and the serial number of a second probe, which never leaves.
+With `leaves-now`, the first probe leaves at the first look after a stop, however long a new tan needed to
+start, for the seconds in that file; `back` has the time of its return.
+With the file `no-serial`, tan gets no `--probe-serial`."""
 import os
 import signal
 import subprocess
@@ -58,17 +61,26 @@ root = Path(folder)
 FASTER = 2
 CLOCK = time.time
 STOPS, AWAY_S = root / "stops", (3.0, 4.2)  # as `fake_probe`
+OTHER, BACK = root / "other", root / "back"
 
 
 def on_usb():
     """With the file `usb`: one probe, which is away for a moment after a stopped J-Link."""
     if (root / "unlisted").exists():
         return None
+    others = [JLinkProbe(*OTHER.read_text().split())] if OTHER.exists() else []
     if not (root / "usb").exists():
-        return []
+        return others
+    return [*others, *([] if _away() else [JLinkProbe("3-4.3", "000999000001")])]
+
+
+def _away():
     stops = [float(s) for s in STOPS.read_text().split()] if STOPS.exists() else []
-    away = any(AWAY_S[0] <= (CLOCK() - s) * FASTER < AWAY_S[1] for s in stops)
-    return [] if away else [JLinkProbe("3-4.3", "000999000001")]
+    if (root / "leaves-now").exists() and stops:
+        if not BACK.exists():
+            BACK.write_text(str(CLOCK() + float((root / "leaves-now").read_text())))
+        return CLOCK() < float(BACK.read_text())
+    return any(AWAY_S[0] <= (CLOCK() - s) * FASTER < AWAY_S[1] for s in stops)
 
 
 flash_cmd.enumerate_jlinks = on_usb
@@ -109,7 +121,8 @@ jlink = str(root / ("JLink.exe" if os.name == "nt" else "JLinkExe"))
 args = (["--raw", f"{root / 'raw.bin'}@0x80010000"] if what == "raw"
         else [] if what in ("ask", "west") else ["--atoc-unqueryable"])
 os.chdir(root)
-SERIAL = ["--probe-serial", "000999000001"] if (root / "usb").exists() and what != "west" else []
+SERIAL = ["--probe-serial", "000999000001"] if (root / "usb").exists() and what != "west" and not (
+    root / "no-serial").exists() else []
 JSON = ["--format", "json"] if "json" in how else []
 more = os.environ.get("TAN_TEST_ARGS", "").split()
 if what in ("probe", "reset"):

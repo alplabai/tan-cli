@@ -67,6 +67,17 @@ def waits_for_earlier(programs: Sequence[str]) -> str:
     return f"{what} tan waits a few seconds for its end."
 
 
+def waits_for_missing(serial: str, usb_path: str, broken: bool, limit_s: float) -> str:
+    """The probe of an earlier J-Link is not on USB, so tan does not choose one yet. An empty name is one
+    that tan does not know."""
+    names = ([f"at USB path {usb_path}"] if usb_path else []) + ([f"with serial {serial}"] if serial else [])
+    which = f"The J-Link probe {' '.join(names)}" if names else "Perhaps a J-Link probe"
+    why = ("An earlier J-Link was stopped or crashed" if broken else
+           "tan did not see how an earlier J-Link ended")
+    return (f"{which} is not on USB now. {why}, so the probe can be restarting. tan waits up to "
+            f"{limit_s:.0f} s until it is back.")
+
+
 def earlier_runs(
     programs: Sequence[str], reads: bool, may_end: bool = True, log: str | None = None,
     has_jlink: bool = False,

@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The choice of the probe while one of them restarts (tan-cli#1745).
+
+A J-Link that was stopped makes its probe leave USB for a moment (`jlink_notes`). In that moment "there is
+no such probe" would be a wrong answer, and with two boards the only probe that tan sees is the other
+board. So tan waits before it chooses when a note names a probe that is missing now and that could change
+the choice. It only looks at the USB devices here; `jlink_notes.rest` still waits before any J-Link."""
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+
+from tan.commands import jlink_notes, jlink_runner
+from tan.core import jlink_lease_messages as messages
+from tan.core import jlink_session as js
+from tan.core.jlink_probe import (
+    CODE_NOT_FOUND, ProbeEnumerationError, ProbeSelection, canon_serial, changes_the_choice,
+    resolve_probe_selection,
+)
+
+#: As long as `wait_until_stable`, from the end of that J-Link on.
+WAIT_S = js.RECOVERY_POLLS * js.RECOVERY_POLL_S
+
+
+def chosen(
+    on_usb: Callable[[], Any], *, cli_serial: str | None = None, cli_usb_path: str | None = None,
+    manifest_serial: str | None = None,
+) -> tuple[ProbeSelection, Any]:
+    """The selection, and the probes on USB that it is from (`None`: tan cannot see them)."""
+
+    def look() -> tuple[ProbeSelection, Any]:
+        try:
+            probes = on_usb()
+        except ProbeEnumerationError as err:
+            return ProbeSelection(
+                None, cli_usb_path, "unpinned", None, refusal_code=CODE_NOT_FOUND,
+                refusal=f"cannot read the USB device tree reliably ({err})"), None
+        return resolve_probe_selection(
+            probes, cli_serial=cli_serial, cli_usb_path=cli_usb_path, manifest_serial=manifest_serial
+        ), probes
+
+    found = look()
+    if not (missing := _missing(found, jlink_notes._all())):
+        return found
+    latest = max(missing, key=_left_s)
+    names = (latest.serial, latest.usb_path) if found[1] is not None else ("", "")  # the list is unreadable
+    jlink_notes._say(messages.waits_for_missing(*names, latest.broken, math.ceil(_left_s(latest))))
+    for _ in range(js.RECOVERY_POLLS):
+        jlink_runner._sleep(js.RECOVERY_POLL_S)
+        found = look()
+        if not (missing := _missing(found, missing)):
+            return found
+    for note in missing:
+        if not note.ended:  # its age says nothing, and it must not make each later command wait
+            jlink_notes._write(replace(note, sought=note.at))
+    return found
+
+
+def _left_s(note: jlink_notes.Note) -> float:
+    """How long its probe can still take to come back. Without a seen end, that J-Link perhaps ended just
+    now, so the whole time, but only once."""
+    if not note.ended:
+        return 0.0 if note.sought == note.at else WAIT_S
+    since = jlink_notes.time.time() - note.at
+    return max(0.0, WAIT_S - since) if since >= 0 else WAIT_S if since > -WAIT_S else 0.0
+
+
+def _missing(found: tuple[ProbeSelection, Any], notes: list[jlink_notes.Note]) -> list[jlink_notes.Note]:
+    return [n for n in notes if _left_s(n) > 0
+            and changes_the_choice(*found, canon_serial(n.serial), n.usb_path)]
