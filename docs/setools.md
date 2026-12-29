@@ -2119,15 +2119,40 @@ by a read, so after the read before `go` they describe this start only.
 * `ram.coreAfterStart` has what the core did right after a proven start: `running`, `halted` or `locked-up`.
   * `halted`: the image is not running. A program may halt itself, for example at a breakpoint, so tan
     only warns with `flash.ram-stopped-after-start`. With `--ram-console` the run fails with
-    `flash.ram-failed`, because tan cannot tell whether the console text is from this image.
+    `flash.ram-failed`, because a program that stopped may not have come to its result.
   * `locked-up`: the run always fails with `flash.ram-failed`.
   * In a run that fails this way `ram.loaded` and `ram.started` are true. With `--ram-console` the text is
-    still read, but without a `result`: it can be from the previous image.
+    still read, but without a `result`.
 * A core that was reset after `go`, or that is still halted and shows no sign that it ran, fails the run with
   `flash.ram-failed`: the start is not proven.
 
 These reads were not part of the hardware test above. They were recorded with J-Link V9.74 and V10.16
 on an E1M-AEN803, for a good start and for a breakpoint at the entry, and with V10.16 for a core that locks up.
+
+### The RAM console is cleared before the start (tan-cli#1693)
+
+RAM keeps the text of the last program until the power goes off. Zephyr clears `ram_console_buf` early in its start,
+when the buffer is in `.bss`, as in every AEN image that alp-sdk builds. It does not clear the buffer when the program
+hangs before that, when the buffer has a memory region of its own (`zephyr,ram-console`), or with
+`CONFIG_SKIP_BSS_CLEAR=y`. Then an old `RESULT PASS` could count for the new program.
+
+So with `--ram-console` the load session has these lines after the load, while the core is halted:
+
+```text
+loadbin <zeros> <address of ram_console_buf>, noreset
+mem8 <address of ram_console_buf>, <size>
+```
+
+* tan writes only to the buffer that the ELF names, at most 64 KiB, inside the DTCM or SRAM0 of the core. The
+  check for a program on the A32 cores counts this buffer too. A part of it that the image itself fills stays as loaded.
+* The text counts only when `mem8` shows zeros for the whole buffer. If not, the image still starts, but a text
+  gives no `result`, and the run fails with `flash.ram-failed`. Run the command again.
+* There is no further J-Link session. `--dry-run` shows the lines in `plan.jlinkScript`.
+* **A program that keeps its console over a restart on purpose loses the old text.** The message says so (`RAM console
+  (... B) cleared before the start`). To keep the text, run without `--ram-console`: tan then clears nothing. Read
+  the buffer with `tan probe dump`.
+
+These lines were tested with a simulated J-Link only, not yet on a board.
 
 ### A program that crashes after the start (tan-cli#1721)
 
@@ -2144,7 +2169,7 @@ reads the state of the core, without a halt or a write:
   so `ram.loaded` and `ram.started` stay true, and the console text is still reported.
 * After a kernel panic or a failed `__ASSERT` in a thread, Zephyr stays in the handler SVCall (11). When both reads show
   it and the console text has a `ZEPHYR FATAL ERROR` or `ASSERTION FAIL` line, the run fails in the same way.
-  Without such a line tan says nothing about SVCall. A healthy program is called crashed only if it stays in its own SVC handler for both reads while an old error line is still in the buffer.
+  Without such a line tan says nothing about SVCall.
 * The message quotes the last `ASSERTION FAIL` line of the console text, or else the last `ZEPHYR FATAL ERROR` line.
   It names `tan faultdecode` only when CFSR or HFSR is not 0. Both were 0 after a stack overflow on the board.
 * `ram.coreAtConsoleRead` has `exception`, `exceptionName`, `crashed`, both `icsr` values, `cfsr` and `hfsr`. It is
@@ -2153,9 +2178,8 @@ reads the state of the core, without a halt or a write:
 * A crash that both reads show is also reported when J-Link itself fails after them.
 * Thread mode (0) and every other handler, such as an interrupt, are no crash. An NMI (2) can be a handler at work, so
   tan only mentions it.
-* tan does not clear the RAM console before the load. A program that crashes very early leaves the text of the
-  program before it there, so the quoted line can be old. A line in the text alone never fails a run: tan quotes
-  it and says what the core shows.
+* A line in the text alone never fails a run: tan quotes it and says what the core shows. When it is not proven that
+  the RAM console was cleared (see above), tan also says that the line can be from an earlier program.
 
 What tan does not see:
 

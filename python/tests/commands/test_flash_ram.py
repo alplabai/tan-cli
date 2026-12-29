@@ -19,6 +19,7 @@ from tan.core.jlink_probe import JLinkProbe
 from tests.commands import jlink_double
 from tests.core.jlink_pin import honour_pin
 from tests.core.ram_cache_transcripts import GEOMETRY, with_caches
+from tests.core.ram_console_answers import with_clears
 from tests.core.ram_fault_answers import THREAD, answers
 from tests.core.ram_start_transcripts import with_checks, with_halt
 
@@ -232,7 +233,8 @@ class FakeJlink:
                                returncode=self.read_rc)
             return Spawned(stdout=text + ("" if self.read_rc else answers(self.core)) + DONE,
                            returncode=self.read_rc)
-        return Spawned(stdout=probe + honour_pin(script, self.load_out), returncode=0)
+        load_out = with_clears(self.load_out, script)
+        return Spawned(stdout=probe + honour_pin(script, load_out), returncode=0)
 
 
 _REAL_LOAD_APERTURES = flash_ram._load_apertures
@@ -1740,14 +1742,14 @@ HALTED_ADVICE = (" If the program does not halt there itself, for example at a b
 
 @pytest.mark.parametrize("read_rc,tail", [(0, ""), (1, " The RAM console could not be read.")])
 def test_a_halted_core_gives_no_console_result(tmp_path, monkeypatch, read_rc, tail):
-    """The console still has `RESULT PASS`, which can be the text of the previous image."""
+    """The console has `RESULT PASS`, but the program did not run on after it."""
     _setup(tmp_path, monkeypatch)
     jl = _after_go(monkeypatch, "01130003", read_rc=read_rc)
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
     entry = data["entries"][0]
     assert rc == 1 and entry["status"] == "failed" and entry["message"].endswith(
-        "The image was started, but the core stopped right after the start, so tan cannot tell "
-        f"whether the console text is from this image.{HALTED_ADVICE}{tail}")
+        "The image was started, but the core stopped right after the start, so this run has no "
+        f"result.{HALTED_ADVICE}{tail}")
     assert _codes(issues)[0] == "flash.ram-failed"
     assert "flash.ram-stopped-after-start" not in _codes(issues)
     ram, console = entry["ram"], entry["ramConsole"]
@@ -1771,13 +1773,13 @@ LOCKED_UP = ("The image was loaded and started, but the core locked up right aft
 
 
 def test_a_core_that_locks_up_fails_the_run(tmp_path, monkeypatch):
-    """The console still has `RESULT PASS`, which can be the text of the previous image."""
+    """The console has `RESULT PASS`, but the program did not run on after it."""
     _setup(tmp_path, monkeypatch)
     jl = _after_go(monkeypatch, "05190001")
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
     entry = data["entries"][0]
     assert rc == 1 and entry["status"] == "failed" and entry["message"].endswith(
-        f"{LOCKED_UP} The text in the RAM console can be from the previous image.")
+        f"{LOCKED_UP} The text in the RAM console is from before that.")
     assert _codes(issues)[0] == "flash.ram-failed"
     assert "flash.ram-stopped-after-start" not in _codes(issues)
     assert entry["ram"]["loaded"] and entry["ram"]["started"]

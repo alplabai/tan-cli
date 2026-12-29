@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import replace
 from typing import Any
 
 from tan.commands.flash_ram_sessions import RamSessions, Refusal, retry_note
+from tan.core import ram_console_clear
 from tan.core.console_verdict import console_result
+from tan.core.flash_plan import commander_path
 from tan.core.ram_fault import CODE_PROGRAM_CRASHED, crash_words, has_crashed, hint
 from tan.core.ram_run import (
-    CODE_FAILED, CONSOLE_SYMBOL, RamRunError, decode_console, read_back, read_script,
+    CODE_FAILED, CONSOLE_SYMBOL, RamImage, RamRunError, decode_console, read_back, read_script,
 )
 from tan.core.ram_start import CORE_WORDS
 
@@ -46,12 +49,42 @@ def empty_console_warning(entry_id: str, report: dict[str, Any]) -> str | None:
     return message + " The image may not have printed yet (raise --wait) or may have stopped early."
 
 
-def crash_refusal(report: dict[str, Any]) -> Refusal | None:
+def with_clears(image: RamImage, staged: str, asked: bool) -> RamImage:
+    """`image` with the files of zeros for its RAM console, in tan's own folder beside the staged image.
+    Without `--ram-console` (`asked`) nothing is cleared: tan does not read the text then."""
+    clears = []
+    for n, (address, size) in enumerate(ram_console_clear.spans(image) if asked else ()):
+        path = os.path.join(os.path.dirname(staged), f"zeros-{n}.bin")
+        with open(path, "wb") as fh:
+            fh.write(bytes(size))
+        clears.append((commander_path(path), address, size))
+    return replace(image, clears=tuple(clears))
+
+
+def clear_note(image: RamImage) -> str:
+    """What a run says about the text that it deletes: a program may keep its console on purpose."""
+    size = sum(size for _, _, size in image.clears)
+    return f", RAM console ({size} B) cleared before the start" if size else ""
+
+
+def old_text_refusal(sessions: RamSessions) -> Refusal | None:
+    """The refusal when the RAM console has text that can be from an earlier program."""
+    if sessions.console_is_new or not (sessions.report["ramConsole"].get("text") or "").strip():
+        return None
+    log = sessions.runner.transcript_path
+    return Refusal(
+        "the image was loaded and started, but the output of J-Link does not prove that the RAM console "
+        "was cleared before the start. So its text can be from an earlier program, and this run has no "
+        "result. Run the command again. If it happens again, look at the answers to `loadbin` and `mem8` "
+        f"in the J-Link transcript{f' {log}' if log else ''}.", CODE_FAILED)
+
+
+def crash_refusal(sessions: RamSessions) -> Refusal | None:
     """The refusal when the console read shows that the program crashed."""
-    ram = report["ram"]
+    ram, text = sessions.report["ram"], sessions.report["ramConsole"].get("text") or ""
     if not has_crashed(ram):
         return None
-    return Refusal(crash_words(ram["coreAtConsoleRead"], report["ramConsole"].get("text") or ""),
+    return Refusal(crash_words(ram["coreAtConsoleRead"], text, sessions.console_is_new),
                    CODE_PROGRAM_CRASHED)
 
 
@@ -90,10 +123,10 @@ def read_console(
     except RamRunError as err:
         return Refusal(f"{image} but {err}", CODE_FAILED), ""
     text = decode_console(data)
-    result, result_line = console_result(text)
+    result, result_line = console_result(text) if sessions.console_is_new else (None, None)
     report["ramConsole"].update(
         {"bytesRead": len(data), "textBytes": len(text.encode()), "text": text,
          "result": result, "resultLine": result_line}
     )
     return None, (f"; read {len(data)} B of {CONSOLE_SYMBOL} ({len(text)} chars)"
-                  f"{hint(core, text, was_reset)}")
+                  f"{hint(core, text, was_reset, sessions.console_is_new)}")

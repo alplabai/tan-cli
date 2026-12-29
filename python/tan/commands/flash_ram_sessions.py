@@ -184,6 +184,8 @@ class RamSessions:
     astray: bool = False
     #: it is not proven that the load session changed nothing
     changed: bool = False
+    #: the load session proved that the RAM console was empty before the start (`ram_console_clear`)
+    console_is_new: bool = False
     _board_ok: bool = False
     #: `--assume-he` replaced evidence that the core check did not find
     assumed: bool = False

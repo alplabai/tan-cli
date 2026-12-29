@@ -173,6 +173,8 @@ class RamImage:
     reset_caches: bool = False
     #: the load session switches it off first: nothing resets here, so the image would inherit it
     watchdog: Watchdog | None = None
+    #: `(file of zeros, address, size)`: the load session clears the RAM console (`ram_console_clear`)
+    clears: tuple[tuple[str, int, int], ...] = ()
 
 
 #: The cores tan will RAM-run. The HP core's debug AP selection (AP 0x00200000 vs the
@@ -458,7 +460,7 @@ def load_script(
     halt, before `loadbin` and before `go` (`ram_cache`). The lines of `image.watchdog` stand behind
     the first DHCSR, before `takeover_lines` and after `loadbin` (tan-cli#1754): J-Link lets the core run
     when it stops at one of the gates, so the old program must be unchanged there except for its
-    watchdog. No MRAM address appears anywhere.
+    watchdog. `image.clears` comes after the load and before `setpc`. No MRAM address appears anywhere.
     `after_go` are extra read-only lines run in the same session once the image is going
     (`tan.core.ram_watch`).
 
@@ -466,14 +468,16 @@ def load_script(
     session open for that long after `go` with a plain `Sleep <ms>`: no halt, no register
     or DEMCR/DWT write follows `go` (a halt after go+Sleep leaves the core incoherent,
     alp-sdk#2076)."""
-    if any(c in binary_path for c in "\r\n\0"):
+    if any(c in path for path in (binary_path, *(p for p, _, _ in image.clears)) for c in "\r\n\0"):
         raise RamRunError("the image path carries a control character")
+    clear = [line for path, address, size in image.clears
+             for line in (f"loadbin {path} 0x{address:X}, noreset", *mem8_lines(address, size))]
     ccr, dog = [ram_cache.CCR_LINE] if image.reset_caches else [], image.watchdog
     stop, gates, after = (dog.first_lines, dog.gate_lines, dog.ram_after_lines) if dog else ((),) * 3
     return "\n".join(
         [*pre, "halt", DHCSR_LINE, *stop, "Regs", *ccr, *gates, *takeover_lines(image), *ccr,
          f"loadbin {binary_path} 0x{image.base:X}, noreset",
-         f"mem32 0x{image.base:X}, 0x2", *after, f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs", *ccr,
+         f"mem32 0x{image.base:X}, 0x2", *after, *clear, f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs", *ccr,
          DHCSR_LINE, "go", DHCSR_LINE, *after_go,
          *([f"Sleep {int(hold_ms)}"] if hold_ms > 0 else []), "exit"]
     ) + "\n"

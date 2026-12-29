@@ -61,7 +61,9 @@ from tan.core.flash_plan import (
     validate_commander_path,
     validate_identifier,
 )
-from tan.commands.flash_ram_console import crash_refusal, empty_console_warning, read_console
+from tan.commands.flash_ram_console import (
+    clear_note, crash_refusal, empty_console_warning, old_text_refusal, read_console, with_clears,
+)
 from tan.commands.flash_ram_sessions import (
     RamSessions,
     Refusal,
@@ -74,7 +76,7 @@ from tan.commands.flash_ram_sessions import (
     wrapper_failure,
 )
 from tan.core import jlink_session as js
-from tan.core import probe_plan, ram_port, ram_run, ram_watch
+from tan.core import probe_plan, ram_console_clear, ram_port, ram_run, ram_watch
 from tan.core.ram_preflight import expected_dpidr
 from tan.core.ram_run import (
     CODE_CORE_MISMATCH,
@@ -258,8 +260,7 @@ def stopped_warning(entry_id: str, report: dict[str, Any]) -> str | None:
 
 def _stopped(sessions: RamSessions, console: tuple[int, int] | None) -> str | None:
     """Why the run fails when the core stopped right after the start, else `None`. The RAM
-    console is read as a help only: a stopped image leaves the text of the previous one there,
-    so it gives no result."""
+    console is read as a help only: a stopped image may not have come to its result."""
     core, found = sessions.report["ram"].get("coreAfterStart"), sessions.report["ramConsole"]
     asked = found["requested"]
     if core != "locked-up" and not (core == "halted" and asked):
@@ -273,11 +274,13 @@ def _stopped(sessions: RamSessions, console: tuple[int, int] | None) -> str | No
     unread = " The RAM console could not be read." if read is False else ""
     if core == "locked-up":
         said = unread if not read else (
-            " The text in the RAM console can be from the previous image." if text else
-            " The RAM console is empty.")
+            " The RAM console is empty." if not text else
+            " The text in the RAM console is from before that." if sessions.console_is_new else
+            " The text in the RAM console can be from the previous image.")
         return f"{LOCKED_UP}{said}"
     why = ("and the image has no RAM console to read" if console is None else
            "and the RAM console is empty" if read and not text else
+           "so this run has no result" if sessions.console_is_new else
            "so tan cannot tell whether the console text is from this image")
     return ("The image was started, but the core stopped right after the start, "
             f"{why}. {_HALTED_ADVICE}{unread}")
@@ -425,6 +428,7 @@ def _run_ram_entry(
         staged = _stage_image(stack, bin_bytes)
         pre = preamble(serial, speed, device, ap_addr=port)
         image = replace(image, reset_caches=True, watchdog=flash_watchdog.for_ram(ctx, staged))
+        image = with_clears(image, staged, bool(ctx.ram_console))
     except (OSError, FlashPlanError, RamRunError) as err:
         return fail(f"cannot prepare the RAM-run ({err})")
     # `image.base`/`entry` and the console address/size are ints rendered with
@@ -479,7 +483,7 @@ def _run_ram_entry(
     warn_missing = {"ram_console_missing": True} if missing_symbol else {}
     size_at = f"{image.size} B at 0x{image.base:08X}"
     start = f"PC=0x{image.entry:X}, SP=0x{image.initial_sp:X} (vector table)"
-    planned = f"would load {size_at} and run it, {start}"
+    planned = f"would load {size_at} and run it, {start}{clear_note(image)}"
 
     if ctx.dry_run:
         msg = (f"{METHOD}[{entry_id}]: {planned}; no MRAM write; nothing spawned"
@@ -544,7 +548,8 @@ def _run_ram_entry(
              "trcena_hold": hold, "ram_watch_incomplete": missed, **warn_missing}
     if (stopped := _stopped(sessions, console)) is not None:
         return fail(with_cause(shared, stopped), **notes)
-    message = f"{METHOD}[{entry_id}]: loaded {size_at}, {start}; {after_start(report)}"
+    cleared = clear_note(image) if sessions.console_is_new else ""
+    message = f"{METHOD}[{entry_id}]: loaded {size_at}, {start}{cleared}; {after_start(report)}"
     if trouble:
         message += "; the core check reported halt/reset trouble (" + ", ".join(trouble) + ")"
     if ctx.ram_console and console is None:
@@ -555,8 +560,9 @@ def _run_ram_entry(
     elif ctx.ram_console:
         # A watch or hold session has already run for the whole --wait window.
         refusal, note = read_console(sessions, console, 0.0 if watches or hold else ctx.ram_wait)
-        if (crash := crash_refusal(report)) is not None:
+        if (crash := crash_refusal(sessions)) is not None:
             return fail(with_cause(shared, crash.text), crash.code, **notes)
+        refusal = refusal or old_text_refusal(sessions)
         if refusal is not None:
             return fail(refusal.text, refusal.code, probe_refusal=refusal.probe)
         if ram_console["result"] == "fail" and ctx.ram_result_gate:
@@ -676,6 +682,7 @@ def _load(
     if text:
         report["jlink"]["transcriptTail"] = fc.transcript_tail(text)
         _report_start(report, res.outputs[-1].stdout)
+        sessions.console_is_new = ram_console_clear.proven(judged(res.outputs[-1]).stdout, image)
         flash_watchdog.ram_judged(report["ram"]["watchdog"], image, res.outputs[-1].stdout)
     refusal = sessions.probe_refusal(res)
     if refusal is not None:

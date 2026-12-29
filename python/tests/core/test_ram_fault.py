@@ -82,6 +82,17 @@ def test_the_decode_command_is_named_only_when_there_is_something_to_decode(cfsr
     assert (command in ram_fault.crash_words(core, "")) is named
 
 
+@pytest.mark.parametrize("new", [False, True])
+def test_an_error_line_is_doubted_only_when_the_console_was_not_cleared(new):
+    crash = ram_fault.read_fault(answers(USAGE_FAULT), FATAL)
+    thread = ram_fault.read_fault(answers(THREAD), FATAL)
+    for said in (ram_fault.crash_words(crash, FATAL, new), ram_fault.hint(thread, FATAL, new=new),
+                 ram_fault.hint(None, FATAL, new=new)):
+        assert ("from an earlier program" in said) is not new, said
+    # After a reset by J-Link the program in the flash memory ran.
+    assert "from an earlier program" in ram_fault.hint(thread, FATAL, True, new)
+
+
 @pytest.mark.parametrize("version", ["V9.74", "V10.16"])
 def test_the_reads_are_understood_in_the_print_of_both_versions(version):
     """A recorded DHCSR read and register block, with the addresses of the new reads in place."""

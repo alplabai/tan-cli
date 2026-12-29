@@ -268,9 +268,13 @@ FAIL ...`) is not a verdict either: print the verdict with `printk`. A `RESULT F
 `flash.ram-console-result-fail` and a non-zero exit, although the image was loaded and
 ran (`ram.loaded: true`); otherwise the last `RESULT PASS` line makes it `pass`.
 `result` reports what `ram_console_buf` holds when it is read: a ring buffer that
-wrapped or was cut short can have lost the verdict (`null`), and a verdict found is not
-proof that this image wrote it. `tan model run --device` reads the verdict itself and
-is not failed by it.
+wrapped or was cut short can have lost the verdict (`null`). `tan model run --device` reads
+the verdict itself and is not failed by it.
+
+So that the text is from this image, tan clears `ram_console_buf` while the core is halted, directly
+before the start, and reads it back. When this is not proven and the buffer has text, there is no
+`result` and the run fails with `flash.ram-failed`. Without `--ram-console` nothing is cleared; see
+"The RAM console is cleared before the start" in [`docs/setools.md`](setools.md).
 
 With `--ram-console` tan also checks whether the program crashed. When the core is in a fault while
 the console is read, or in a kernel panic or a failed assert that the console text shows, the run

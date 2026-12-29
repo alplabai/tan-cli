@@ -21,10 +21,10 @@ CRASHED = ("ram_run[m55_he]: The program was loaded and started, but then it cra
            "stays in the exception UsageFault{}. Correct the program, then run `tan reset` and load "
            "it again.")
 SAID = ("; the RAM console has "
-        "`>>> ZEPHYR FATAL ERROR 2: Stack overflow on CPU 0`, which can be from an earlier program")
+        "`>>> ZEPHYR FATAL ERROR 2: Stack overflow on CPU 0`")
 STOPPED = ("ram_run[m55_he]: The program was loaded and started, but then it stopped with a kernel "
-           "panic or a failed assert; the RAM console has `{}`, which can be from an earlier "
-           "program. Correct the program, then run `tan reset` and load it again.")
+           "panic or a failed assert; the RAM console has `{}`. "
+           "Correct the program, then run `tan reset` and load it again.")
 PANIC = b">>> ZEPHYR FATAL ERROR 4: Kernel panic on CPU 0\r\n"
 ASSERT = b"ASSERTION FAIL [p] @ a.c:12\r\n>>> ZEPHYR FATAL ERROR 4: x\r\n"
 
@@ -94,7 +94,7 @@ def test_a_panic_in_an_interrupt_is_a_hard_fault_with_a_decode_command(tmp_path,
     assert entry["message"] == (
         "ram_run[m55_he]: The program was loaded and started, but then it crashed: the core stays in "
         "the exception HardFault; the RAM console has `>>> ZEPHYR FATAL ERROR 4: Kernel panic on "
-        "CPU 0`, which can be from an earlier program. Correct the program (`tan faultdecode --cfsr 0x00000000 --hfsr "
+        "CPU 0`. Correct the program (`tan faultdecode --cfsr 0x00000000 --hfsr "
         "0x40000000` explains the fault registers, which can also hold an older fault), then run "
         "`tan reset` and load it again.")
 
@@ -104,14 +104,11 @@ QUOTED = "; the RAM console has `>>> ZEPHYR FATAL ERROR 2: Stack overflow on CPU
 
 
 @pytest.mark.parametrize("core,said", [
-    (THREAD, "but the core is not in a fault, so the line can be from an earlier program"),
-    # a fault that ended one thread
-    ((0x00000806, 0),
-     "but the core is not in a fault, so the line can be from an earlier program"),
-    (SYSTICK,
-     "but the core is not in a fault (it is in SysTick), so the line can be from an earlier program"),
+    (THREAD, "but the core is not in a fault"),
+    ((0x00000806, 0), "but the core is not in a fault"),  # a fault that ended one thread
+    (SYSTICK, "but the core is not in a fault (it is in SysTick)"),
     ((0x00400000, 0x0440F80B),  # a system call that one read met
-     "but the core is not in a fault (it is in SVCall), so the line can be from an earlier program"),
+     "but the core is not in a fault (it is in SVCall)"),
     ((0x00000002, 0x00000002),
      "and the core is in NMI, which alone does not prove a crash"),
     ((0, 0x00000803), "and the core was in HardFault in the last of two reads, which alone does "
@@ -141,8 +138,8 @@ def test_a_core_that_cannot_be_read_keeps_the_result(tmp_path, monkeypatch, read
     assert rc == 0, (entry["message"], issues)
     assert "coreAtConsoleRead" not in entry["ram"]
     assert entry["message"].endswith(
-        f"{QUOTED}but tan could not read the core, so it cannot tell whether this program crashed or "
-        "the line is from an earlier program; check the console text")
+        f"{QUOTED}but tan could not read the core, so it cannot tell whether this program crashed; "
+        "check the console text")
     assert "ZEPHYR FATAL ERROR 2" in entry["ramConsole"]["text"]
     assert data["connection"]["cause"] is None and jl.order.count("read") == 1
 
