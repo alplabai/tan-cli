@@ -172,7 +172,8 @@ def test_raw_readback(tmp_path, monkeypatch, session):
 
     jlink_double.put(monkeypatch, start)
     out = raw._run(tmp_path, raw._specs(paths), readback=True)
-    said = _not_proven(_after_write(tmp_path, "tools"), "--probe-usb-path 3-4.3") if session == "ShowEmuList" else (
+    listed = session == "ShowEmuList"
+    said = _not_proven(_after_write(tmp_path, "tools"), "--probe-serial 000999000001") if listed else (
         "J-Link reported a good write, but the fresh read-back session failed: "
         + UNCHECKED.removesuffix("."))
     assert out[0] == 1 and len(wrote) == 1

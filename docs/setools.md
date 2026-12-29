@@ -766,10 +766,12 @@ so and names it: the write is over then, and you may end that program if no othe
 also between the write and the read-back) keeps the hint that repairs the cause, but does not say to run the
 command again or to unplug the probe first: a second write could follow. When the data is not compared with the
 chip yet, the message says that it is not proven, to keep the board switched on, and to compare it with
-`tan probe dump`, with the option that names the probe of this run. For a later entry after a compared one it
-only says that nothing was written for that entry. The list before the boot check gives the cause and its hint alone, because
-the read-back after it says what is true about the data. When no read-back can follow (tan stopped J-Link, or
-was told to end), this message says so itself.
+`tan probe dump`, with the option that names the probe that tan wrote with. That is `--probe-serial` when no
+other probe had that serial number, else also `--probe-usb-path`. When probes share a serial number, the
+message first says to let the J-Link wrapper show only the probe that tan wrote with. For a later entry after a
+compared one it only says that nothing was written for that entry. The list before the boot check gives the
+cause and its hint alone, because the read-back after it says what is true about the data. When no read-back
+can follow (tan stopped J-Link, or was told to end), this message says so itself.
 
 **Another tan command during a write** starts no J-Link at all, not even to list the probes. While the
 first tan waits, the second one stops with `flash.probe-busy`, and with `flash.jlink-still-running` when

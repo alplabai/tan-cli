@@ -1,23 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
 """tan-cli#1693: what `tan flash` says when a list of the probes fails after a write session of the run has
-started. It keeps the repair hint, takes out "run again" and "unplug", and gives a next step that can work
-and writes nothing. Without a write every text stays as it was. No text here depends on the operating
-system. Every J-Link here is a function in this process."""
+started. It keeps the repair hint, leaves out the parts that say "run again" or "unplug", and gives a next
+step that can work and writes nothing. Without a write every text stays as it was. No text here depends on the
+operating system. Every J-Link here is a function in this process."""
 from __future__ import annotations
 
+import ast
+import inspect
 import os
+import re
 import signal
 
 import pytest
 
 from tan.commands import flash_cmd, flash_listing
 from tan.commands import jlink_choice as choice
+from tan.commands import jlink_runner as jr
 from tan.core import flow_d_messages as messages
-from tan.core import jlink_listing_messages as listed
 from tan.core import jlink_session as js
-from tan.core.jlink_output import read
+from tan.core import jlink_stop_messages as stops
 from tan.core.flow_d_report import VERIFICATION_READBACK
-from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError, ProbeSelection, probe_set
+from tan.core.jlink_output import read
+from tan.core.jlink_probe import (
+    HANDSHAKE_PREFIX, JLinkProbe, ProbeEnumerationError, ProbeSelection, probe_set, resolve_probe_selection,
+)
+from tan.core.jlink_words import kept
 from tests.commands import jlink_double
 from tests.commands import test_flash_raw as raw
 from tests.commands.test_flash_list_repeats import (
@@ -40,8 +47,12 @@ THE_REST = "After that, flash only the entries that were not written."
 NO_JLINK = "no JLinkExe or JLink.exe runs on the PC with the probe"
 
 
-def _step(option):
-    return ("Keep the board switched on. Then read the data with `tan probe dump ADDR LENGTH --out "
+#: When probes share a serial number.
+WRAPPER_FIRST = "Let the J-Link wrapper show only the probe that tan wrote with. "
+
+
+def _step(option, first=""):
+    return (f"Keep the board switched on. {first}Then read the data with `tan probe dump ADDR LENGTH --out "
             f"FILE{option}` and compare it; do not start another flash before that.")
 
 
@@ -58,9 +69,18 @@ UDEV = "Check that your user may open USB devices (the SEGGER udev rules)"
 GONE = "The J-Link probe is no longer on USB."
 NO_USB = "tan cannot read the list of USB devices (no sysfs), so it does not know which probe is connected."
 NO_START = "The J-Link program JLinkExe could not be started (could not spawn: no such file. Try again)."
-SEVERAL = "Several J-Link probes are connected and tan cannot tell which one to use. Choose one with --probe-serial."
+SEVERAL = ("Several J-Link probes are connected and tan cannot tell which one to use. Choose one with "
+           "--probe-serial.")
 ONE_SERIAL = "Several J-Link probes have the same serial, and J-Link cannot tell them apart."
-UNLISTED = f"J-Link does not find the probe with serial {C.serial}. Check --probe-serial and the cable"
+UNLISTED = f"J-Link does not find the probe with serial {C.serial}. Check --probe-serial and"
+ONE_WRAPPER = "Use a J-Link wrapper that shows only the wanted probe"
+SHOWS = f"{HANDSHAKE_PREFIX}{C.usb_path}"
+ANOTHER_PATH = (f"The J-Link wrapper shows the probe at USB path 3-9, but {C.usb_path} was selected. Set the "
+                "wrapper to that path, or select the other one.")
+PATHS = (f"The J-Link wrapper names several USB paths ({C.usb_path}, 3-9). Correct the wrapper so that it names "
+         "only one")
+TWICE = (f"{ONE_SERIAL} {ONE_WRAPPER} and prints {SHOWS}. Found: {C.serial}, {C.serial}. "
+         "J-Link program: JLinkExe.")
 LOST = "J-Link did not list the probes completely (exited rc=1)."
 CRASH = ("The J-Link program crashed (exit 139) on each of 3 tries. J-Link V9.74 crashes now and then when "
          f"it opens the probe, so install a newer one. {NOT_STARTED}")
@@ -77,7 +97,8 @@ ANOTHER = (f"J-Link now finds another probe (serial {C.serial}) than the one tan
 CHANGED = "The J-Link probes on USB changed after tan selected one. Check which board is connected"
 TOO_OLD = ("J-Link V8.82 (JLinkExe) is too old to write the MRAM of this chip, so tan started no write.")
 OLD_BANNER = "SEGGER J-Link Commander V8.82 (Compiled Dec  1 2025 10:00:00)\n"
-BOARDS = f"Before: {choice.probes(probe_set([C]))}. Now: {choice.probes(probe_set([JLinkProbe(C.usb_path, '5')]))}."
+SWAPPED = probe_set([JLinkProbe(C.usb_path, "5")])
+BOARDS = f"Before: {choice.probes(probe_set([C]))}. Now: {choice.probes(SWAPPED)}."
 
 
 def _swapped(guard):
@@ -113,6 +134,23 @@ def _not_on_usb(guard):
 
 def _by_path(guard):
     guard.selection = ProbeSelection(C.serial, C.usb_path, "cli-usb-path", 1)
+
+
+def _wrote_111(guard):
+    """No option and no USB list, and an earlier list showed the probe 111."""
+    _unpinned(guard)
+    guard.serial_seen = "111"
+
+
+def _shared(guard):
+    """Another probe with the serial number of the selected one is on USB."""
+    guard.snapshot = probe_set([C, JLinkProbe("3-9", C.serial)])
+    guard.enumerate_probes = lambda: [C, JLinkProbe("3-9", C.serial)]
+
+
+def _wrapped(*paths, serials=(C.serial,)):
+    """A list of a wrapper: the USB paths that it names, and the probes."""
+    return _out("".join(f"{HANDSHAKE_PREFIX}{path}\n" for path in paths) + _listed(*serials).stdout, 0)
 
 
 def _end(cause):
@@ -151,7 +189,7 @@ FAILURES = {
         OPTION),
     "probe gone from USB": (
         [], {"usb": [[]] * 4}, None, _end(f"{GONE} Check its cable and run the command again."),
-        f"{GONE} Check its cable and connect it again.", OPTION),
+        f"{GONE} Check the USB cable of the probe and connect it again.", OPTION),
     "other probes on USB": (
         [], {"usb": [[JLinkProbe(C.usb_path, "5")]]}, None,
         _end(f"{CHANGED} and run the command again. {BOARDS}"), f"{CHANGED}. {BOARDS}", OPTION),
@@ -179,26 +217,47 @@ FAILURES = {
         [_listed("111", "111")], {}, _unpinned,
         f"{ONE_SERIAL} Unplug the others, or use a J-Link wrapper that shows only the wanted probe. Found: "
         "111, 111.",
-        f"{ONE_SERIAL} Use a J-Link wrapper that shows only the wanted probe. Found: 111, 111.",
-        " --probe-serial SERIAL"),
+        f"{ONE_SERIAL} Use a J-Link wrapper that shows only the wanted probe. Found: 111, 111.", ""),
+    "probes with one serial, after a list": (
+        [_listed("111", "111")], {}, _wrote_111,
+        f"{ONE_SERIAL} Unplug the others, or use a J-Link wrapper that shows only the wanted probe. Found: "
+        "111, 111.",
+        f"{ONE_SERIAL} {ONE_WRAPPER}. Found: 111, 111.", " --probe-serial 111"),
+    "one serial twice on USB": (
+        [_listed(C.serial, C.serial)], {}, _shared, TWICE, TWICE,
+        f" --probe-usb-path {C.usb_path} --probe-serial {C.serial}"),
+    "the wrapper shows another USB path": (
+        [_wrapped("3-9")], {}, None, ANOTHER_PATH, ANOTHER_PATH, OPTION),
+    "the wrapper names several USB paths": (
+        [_wrapped(C.usb_path, "3-9")], {}, None,
+        f"{PATHS}, then run the command again. J-Link program: JLinkExe.",
+        f"{PATHS}. J-Link program: JLinkExe.", OPTION),
     "a serial that J-Link does not list": (
-        [OTHER], {}, _not_on_usb, f"{UNLISTED}, then run the command again. Found: 111.",
-        f"{UNLISTED}. Found: 111.", OPTION),
+        [OTHER], {}, _not_on_usb, f"{UNLISTED} the cable, then run the command again. Found: 111.",
+        f"{UNLISTED} the USB cable of the probe. Found: 111.", OPTION),
     "another board at the chosen USB path": (
         [], {"usb": [[JLinkProbe(C.usb_path, "5")]]}, _by_path,
         _end(f"{CHANGED} and run the command again. {BOARDS}"), f"{CHANGED}. {BOARDS}", OPTION),
     "a probe chosen by USB path": (
         [_out("", 1)], {}, _by_path, _end(f"{LOST} Correct that and run the command again."),
-        f"{LOST} Correct that.", f" --probe-usb-path {C.usb_path}"),
+        f"{LOST} Correct that.", OPTION),  # the only one with that serial number
 }
 #: `verified`, `unproven`: only an earlier entry wrote, and tan did or did not compare that with the chip.
 STATES = ["no write", "this entry", "unproven", "verified"]
 
 
+#: rows whose list, or whose USB devices, show the serial number of the probe two times
+SHARED = ("probes with one serial", "probes with one serial, after a list", "one serial twice on USB")
+
+
 def _start(run, state, starts=1):
-    sessions = run.ctx.sessions
+    sessions, guard = run.ctx.sessions, run.guard
     block = {"verification": VERIFICATION_READBACK} if state == "verified" else {}
     sessions.new_entry({"jlink": block})
+    if serial := guard.serial_seen or guard.selection.serial:  # keep what a good list before the write keeps
+        before = guard.serial_seen, sessions.probe
+        flash_listing._remember(guard, serial, "")
+        guard.serial_seen, sessions.probe = before
     if state != "no write":
         sessions.look("MRAM write", js.Kind.MRAM_WRITE, js.Outcome.OK, None, 0, starts)
     if state in ("unproven", "verified"):
@@ -214,11 +273,11 @@ def _run(monkeypatch, tmp_path, state, answers, kw, change):
     return run
 
 
-def _after(state, what, option, later=""):
+def _after(state, what, option, later="", first=""):
     if state == "verified":
         return " ".join(filter(None, (what, NOTHING, later, THE_REST)))
     data = THIS if state == "this entry" else f"{EARLIER} {NOTHING}"
-    return " ".join(filter(None, (what, data, _step(option), later)))
+    return " ".join(filter(None, (what, data, _step(option, first), later)))
 
 
 def _can_work(text):
@@ -240,7 +299,7 @@ def test_each_failure_of_the_list(monkeypatch, tmp_path, name, state):
     _can_work(run.message)
     later = ("This entry still needs J-Link V9.46 or newer, or name another J-Link with --jlink."
              if name == "too old" else "")
-    assert run.message == _after(state, what, option, later)
+    assert run.message == _after(state, what, option, later, WRAPPER_FIRST if name in SHARED else "")
     assert run.ctx.sessions.list_cause == what
     assert ("not proven" in run.message) == (state != "verified")
 
@@ -286,20 +345,116 @@ def test_a_probe_that_is_not_stable(monkeypatch, tmp_path, state):
         assert said == messages.probe_not_stable()
         return
     _can_work(said)
-    what = messages.probe_not_stable().replace(", and run the same command again", "")
+    what = kept(messages.probe_not_stable())
     data = {"this entry": f"{THIS} {_step(OPTION)}", "unproven": f"{EARLIER} {_step(OPTION)}",
             "verified": THE_REST}[state]
     assert said == f"{what} {data}"
 
 
-def test_the_list_at_the_start_of_a_later_entry_names_the_first_probe(monkeypatch, tmp_path):
-    """No option: the new guard has no serial number yet, and `tan probe dump` must not open another one."""
-    run = Case(monkeypatch, tmp_path, [_out("", 1)])
-    run.guard.selection = ProbeSelection(None, None, "auto", None)
-    run.ctx.sessions.serial = "111"
-    _start(run, "unproven")
-    run.check()
-    assert "--out FILE --probe-serial 111`" in run.message
+def _written(monkeypatch, tmp_path, answers, selection, on_usb, serial):
+    """A good list of the probe `serial` through `check`, then a write session of this entry. After that
+    `answers`."""
+    run = Case(monkeypatch, tmp_path, [_listed(serial), *answers])
+    run.ctx.sessions.new_entry({"jlink": {}})
+    run.guard.selection, run.guard.snapshot = selection, probe_set(on_usb)
+    run.guard.enumerate_probes = lambda: list(on_usb)
+    assert run.check() is None
+    run.ctx.sessions.look("MRAM write", js.Kind.MRAM_WRITE, js.Outcome.OK, None, 0, 1)
+    return run
+
+
+def _chosen_by(option, on_usb):
+    """What `tan probe dump` selects with `option`: `(USB path, serial number)` of each probe that it can
+    open. Empty when it refuses."""
+    given = dict(re.findall(r"--(probe-[a-z-]+) (\S+)", option))
+    selection = resolve_probe_selection(
+        list(on_usb), cli_serial=given.get("probe-serial"), cli_usb_path=given.get("probe-usb-path"),
+        manifest_serial=None)
+    if selection.refusal_code is not None:
+        return []
+    if "probe-usb-path" in given:
+        return [(p.usb_path, p.serial) for p in on_usb if p.usb_path == given["probe-usb-path"]]
+    return [(p.usb_path, p.serial) for p in on_usb if p.serial == selection.serial]
+
+
+WRITTEN, TWIN, STRANGER = JLinkProbe("3-4.3", "111"), JLinkProbe("3-4.2", "111"), JLinkProbe("3-4.3", "222")
+
+
+@pytest.mark.parametrize("by_path", [True, False])
+@pytest.mark.parametrize("twin", [False, True], ids=["one serial", "a twin"])
+@pytest.mark.parametrize("now", ["the written one is gone", "another board at its port"])
+def test_the_command_never_opens_another_probe(monkeypatch, tmp_path, by_path, twin, now):
+    """With a twin the serial number alone would select the twin, which tan did not write."""
+    before = [WRITTEN, TWIN] if twin else [WRITTEN]
+    after = [p for p in before if p != WRITTEN] + ([STRANGER] if now.startswith("another") else [])
+    selection = ProbeSelection("111", WRITTEN.usb_path, "cli-usb-path" if by_path else "cli-serial", 1)
+    run = _written(monkeypatch, tmp_path, [_out("", 1)], selection, before, "111")
+    run.guard.enumerate_probes = lambda: list(after)
+    assert run.check() is not None
+    option = run.message.partition("--out FILE")[2].partition("`")[0]
+    assert option == (" --probe-usb-path 3-4.3 --probe-serial 111" if twin else " --probe-serial 111")
+    assert (WRAPPER_FIRST in run.message) == twin
+    for on_usb in (before, after, [TWIN], [STRANGER], [STRANGER, TWIN], []):
+        assert set(_chosen_by(option, on_usb)) <= {(WRITTEN.usb_path, "111")} | (
+            set() if twin else {(p.usb_path, p.serial) for p in on_usb if p.serial == "111"}), on_usb
+
+
+def test_the_path_stays_when_tan_does_not_know_that_the_serial_number_is_unique(monkeypatch, tmp_path):
+    def unseen(guard):
+        _by_path(guard)
+        guard.snapshot = None
+
+    run = _run(monkeypatch, tmp_path, "this entry", [_out("", 1)], {}, unseen)
+    assert f"--out FILE --probe-usb-path {C.usb_path}{OPTION}`" in run.message
+
+
+def test_a_later_entry_names_the_probe_that_was_written(monkeypatch, tmp_path):
+    """The guard of a later entry can have another selection. Every text is about what tan wrote."""
+    run = _written(monkeypatch, tmp_path, [_out("", 1)], ProbeSelection("111", "3-4.3", "cli-serial", 1),
+                   [WRITTEN], "111")
+    run.ctx.sessions.new_entry({"jlink": {}})
+    other = JLinkProbe("3-9", "222")
+    run.guard.selection, run.guard.serial_seen = ProbeSelection("222", "3-9", "cli-serial", 1), None
+    run.guard.snapshot, run.guard.enumerate_probes = probe_set([other]), lambda: [other]
+    assert run.check() is not None
+    assert "--out FILE --probe-serial 111`" in run.message and EARLIER in run.message
+
+
+def test_a_quoted_line_of_a_wrapper_is_not_changed(monkeypatch, tmp_path):
+    line = "wrap: probe busy, then run the command again later. Unplug the others, or wait"
+    run = _run(monkeypatch, tmp_path, "this entry", [_out(f"{line}\nTAN_JLINK_STARTS=0\n", 5)], {}, None)
+    assert f"`{line}`. tan has not checked this cause." in run.message
+    _can_work(run.message.replace(line, ""))
+
+
+#: what `flash_listing` takes from the modules that word a message. A new one needs a row above.
+SOURCES = {
+    "choice.another_serial", "choice.list_problem",
+    "stops.no_reason", "stops.refused_without_reason", "stops.stopped_early", "stops.too_old",
+    "messages.FLOW_D", "messages.NO_JLINK_RUNS", "messages.STOP_JLINK", "messages.STOP_SIGNAL",
+    "messages.TOLD_TO_END", "messages.probe_in_use", "messages.probe_not_stable",
+}
+
+
+def _again_outside_rerun(function):
+    """The strings of `function` that say to run again or to unplug, and are no `Rerun` part."""
+    tree = ast.parse(inspect.getsource(function))
+    inside = {id(n) for call in ast.walk(tree) if isinstance(call, ast.Call)
+              and getattr(call.func, "id", "") == "Rerun" for n in ast.walk(call)}
+    docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+    return [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and id(n) not in inside | docs and re.search("command again|nplug", n.value)]
+
+
+def test_every_source_of_a_cause_is_built_from_parts():
+    tree = ast.parse(inspect.getsource(flash_listing))
+    used = {f"{n.value.id}.{n.attr}" for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+            and isinstance(n.value, ast.Name) and n.value.id in ("choice", "stops", "messages")}
+    assert used == SOURCES
+    for source in (flash_listing, choice.list_problem, choice._several, choice._tell_apart,
+                   choice.not_in_the_list, choice.another_serial, jr._usb_change, stops.too_old,
+                   messages.probe_not_stable):
+        assert _again_outside_rerun(source) == [], source
 
 
 @pytest.mark.parametrize("block, unproven", [
@@ -327,7 +482,7 @@ def test_no_words_of_a_list_can_keep_run_again():
                     js.Kind.IDENTIFY, outcome, js.cause_of(outcome), (), None, seen=(read(output),),
                     returncode=1, problem="x", refused=True, limit_s=75, program="JLinkExe").message() or "")
     for text in texts:
-        _can_work(listed.without_run_again(text))
+        _can_work(kept(text))
 
 
 def test_a_write_that_did_not_start_changes_nothing(monkeypatch, tmp_path):
@@ -341,7 +496,8 @@ def test_a_session_of_the_entry_is_enough_without_a_row(monkeypatch, tmp_path):
     run = Case(monkeypatch, tmp_path, [_out("", 1)])
     run.guard.block["session"] = {}
     run.check()
-    assert run.message == f"{LOST} Correct that. {THIS} {_step(OPTION)}"
+    # No good list, so tan does not know if the serial number is shared: it keeps the path.
+    assert run.message == f"{LOST} Correct that. {THIS} {_step(f' --probe-usb-path {C.usb_path}{OPTION}')}"
 
 
 # ── whole runs ──────────────────────────────────────────────────────────────
@@ -378,7 +534,7 @@ def test_the_list_before_the_boot_check_without_a_read_back_after_it(tmp_path, m
     opts = {**NO_HALT_AFTER, "emulators": ["000999000001"]}
     _jlink_fake, out = _whole(tmp_path, monkeypatch, opts, readback=True, **probes)
     reason = out[1]["entries"][0]["jlink"]["bootProbe"]["reason"]
-    assert reason == f"{SLOW} {THIS} {_step(' --probe-usb-path 3-4.3')}"
+    assert reason == f"{SLOW} {THIS} {_step(OPTION)}"
     _can_work(" ".join(_reset_note(out)))
 
 

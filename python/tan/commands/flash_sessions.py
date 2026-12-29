@@ -92,6 +92,10 @@ class Sessions:
     #: what is wrong and its repair hint, from the last list of the probes that failed after a write
     #: (`flash_listing`)
     list_cause: str = ""
+    #: serial number, USB path and "the only one with that number" of the probe in the last good list, and of
+    #: the one in the list before the last write session
+    listed_probe: tuple[str, str | None, bool | None] | None = None
+    wrote_probe: tuple[str, str | None, bool | None] | None = None
     #: an earlier entry wrote, and tan did not compare that with the chip
     earlier_unproven: bool = False
     #: the report of the entry that runs now
@@ -161,6 +165,8 @@ class Sessions:
         number = last.attempt + 1 if last is not None and last.outcome is not js.Outcome.OK else 1
         row = js.Attempt(name, kind, number, found, returncode, starts)
         self.attempts.append(row)
+        if kind is js.Kind.MRAM_WRITE and starts:
+            self.wrote_probe = self.listed_probe
         self.cause = cause
         return row
 

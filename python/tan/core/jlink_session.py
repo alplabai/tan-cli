@@ -27,12 +27,11 @@ from tan.core.jlink_crash import (
     BEFORE_TARGET, WRAPPER_ALL_CRASHED, crash_stage, last_attempt_crashed, status_text,
     touched_no_target,
 )
-from tan.core.jlink_output import (
-    JlinkFacts, commands, may_hang, read, version_advice, version_text,
-)
+from tan.core.jlink_output import JlinkFacts, commands, may_hang, read, version_advice, version_text
 from tan.core.jlink_probe import HANDSHAKE_PREFIX, parse_handshakes
 from tan.core.probe_plan import dpidr_state
 from tan.core.probe_regs import NO_TARGET_OUTPUT
+from tan.core.jlink_words import Rerun, Words, sentences
 from tan.core.ram_run import ap_verdict
 
 #: Always the first line of a script: a firmware update can make a cloned probe unusable.
@@ -271,8 +270,7 @@ _WRITES = (Kind.RAM_LOAD, Kind.MRAM_WRITE)
 
 
 def missing_checks(
-    kind: Kind, *, probe_check: bool, expected_dpidr: bool, identify: bool, check: bool
-) -> list[str]:
+    kind: Kind, *, probe_check: bool, expected_dpidr: bool, identify: bool, check: bool) -> list[str]:
     """What a job that changes the board lacks. Such a job is refused before any start."""
     needed = {"a probe check": probe_check}
     if kind in _WRITES:
@@ -559,14 +557,14 @@ def firmware_doubt_words(line: str) -> str:
 #: Commander may stop between `r0` and `r1`, and its output may be lost.
 MAYBE_IN_RESET = ("The board may still be held in reset, so run `tan reset` again, which ends with "
                   "the release, or switch the board off and on.")
-SURVIVOR = ("tan could not stop all of it, so it may still hold the probe. End the J-Link "
-            "process, then run the command again.")
+SURVIVOR = Words("tan could not stop all of it, so it may still hold the probe. End the J-Link process",
+                 Rerun(", then run the command again"), ".")
 MAY_RUN = "tan cannot tell on this system whether a J-Link still runs"
 #: Recorded: the probe can restart when J-Link is stopped, and then the board reboots.
 MAY_BE_RESET = "The board may have been reset."
 #: Only for a stop while J-Link read data: 8 of 9 such stops reset the E1M-AEN803 (tan-cli#1745).
 PROBABLY_RESET = "The board was probably reset, and Linux with it."
-REPLUG = "Unplug the probe, plug it in and run the command again."
+REPLUG = Words(Rerun("Unplug the probe, plug it in and run the command again."))
 RUN_AGAIN = ("Run the command again, and tan first waits until the probe is stable; only if the result "
              "is the same, unplug the probe and plug it in.")
 
@@ -575,7 +573,7 @@ def _with_reset(text: str, result: SessionResult) -> str:
     """For the pulse of `tan reset` the words of `_after_change` say more."""
     kind = None if result.refused else result.kind
     read = kind is Kind.READ and result.outcome is Outcome.TIMED_OUT and result.stopped and result.certain
-    return text if kind is Kind.RESET else f"{text} {PROBABLY_RESET if read else MAY_BE_RESET}"
+    return text if kind is Kind.RESET else sentences(text, PROBABLY_RESET if read else MAY_BE_RESET)
 
 
 def _survivor(result: SessionResult) -> str:
@@ -587,23 +585,22 @@ def _survivor(result: SessionResult) -> str:
 def _crashed(result: SessionResult) -> str:
     code = f" ({exit_text(result.returncode)})" if result.returncode is not None else ""
     if not result.stopped:
-        return _with_reset(f"The J-Link program crashed{code} and {_survivor(result)}", result)
+        return _with_reset(Words(f"The J-Link program crashed{code} and ", _survivor(result)), result)
     advice = version_advice(result.facts.version)
-    after = _after_change(result) or (
-        f"{advice}." if advice else
-        "Run the command again, and update the J-Link software if it keeps crashing.")
+    after = _after_change(result) or (f"{advice}." if advice else Words(
+        Rerun("Run the command again, and update", "Update"), " the J-Link software if it keeps crashing."))
     text = f"The J-Link program crashed{code}{_tries(result)}."
-    return f"{_with_reset(text, result) if result.killed else text} {after}"
+    return sentences(_with_reset(text, result) if result.killed else text, after)
 
 
 def _timed_out(result: SessionResult) -> str:
     late = f"The J-Link program did not finish within {result.limit_s:.0f} s"
     if not result.stopped:
-        return _with_reset(f"{late} and {_survivor(result)}", result)
+        return _with_reset(Words(f"{late} and ", _survivor(result)), result)
     replug = result.refused or result.kind is Kind.RAM_LOAD
     after = _after_change(result) or (REPLUG if replug else RUN_AGAIN)
     ended = "tan stopped it" if result.certain else MAY_RUN
-    return f"{_with_reset(f'{late}{_tries(result)} and {ended}.', result)} {after}"
+    return sentences(_with_reset(f"{late}{_tries(result)} and {ended}.", result), after)
 
 
 def _hung(result: SessionResult) -> str:
@@ -617,7 +614,7 @@ def _hung(result: SessionResult) -> str:
         how = f"printed nothing for {limit} and {how}" if silent else f"{how} within {limit}"
     said = f"{name} {how}"
     if not result.stopped:
-        return _with_reset(f"{said}, and {_survivor(result)}", result)
+        return _with_reset(Words(f"{said}, and ", _survivor(result)), result)
     if proven:
         ended = "tan stopped it" if result.certain else MAY_RUN
         after = f"{limit} without output" if silent else limit
@@ -628,12 +625,13 @@ def _hung(result: SessionResult) -> str:
                 "board.")
         first = "Run `tan reset`, then run"
     update = ", and update the J-Link software" if may_hang(version) else ""
-    return f"{_with_reset(text, result)} {first} the command again{update}."
+    return sentences(_with_reset(text, result), Words(Rerun(
+        f"{first} the command again{update}.", "Update the J-Link software." if update else "")))
 
 
 def no_power(facts: JlinkFacts) -> str:
-    return (f"The probe works, but the board has no power (target voltage {facts.volts:.1f} V). "
-            "Switch the board on, check the debug cable and run the command again.")
+    return Words(f"The probe works, but the board has no power (target voltage {facts.volts:.1f} V). "
+                 "Switch the board on, check the debug cable", Rerun(" and run the command again"), ".")
 
 
 def no_id(facts: JlinkFacts, transcript: str | None = None) -> tuple[Cause | None, str]:
@@ -669,25 +667,27 @@ RIGHT_BOARD = ("Check that the project is for this board; if several boards are 
                f"{CHOOSE_PROBE}.")
 
 SENTENCES = {
-    Cause.NO_PROBE: "No J-Link probe was found. Connect the probe over USB and run the command "
-                    "again.",
+    Cause.NO_PROBE: Words("No J-Link probe was found. Connect the probe over USB",
+                          Rerun(" and run the command again"), "."),
     Cause.SEVERAL_PROBES: "Several J-Link probes are connected and tan cannot tell which one to "
                           "use. Choose one with --probe-usb-path or --probe-serial.",
-    Cause.PROBE_LOST: "The J-Link probe is no longer on USB. Check its cable and run the command "
-                      "again.",
-    Cause.PROBE_NOT_OPENED: "J-Link found the probe but could not open it. Close other programs "
-                            "that use it, or unplug it and plug it in, then run the command again.",
-    Cause.JLINK_NOT_STOPPED: "A J-Link program of an earlier step could not be stopped, so it may "
-                             "still hold the probe. End the J-Link process, then run the command "
-                             "again.",
-    Cause.NOT_IDENTIFIED: "tan could not confirm that this is the expected board, so nothing was "
-                          "written. Check which board is connected and run the command again.",
-    Cause.PROBE_CHANGED: "J-Link does not use the probe that tan checked. Check which board is "
-                         "connected and run the command again.",
-    Cause.PROBE_BUSY: "Another program seems to use the J-Link probe. Close it, for example "
-                      "OpenOCD or another debugger, and run the command again.",
-    Cause.CORE_UNREACHABLE: "The probe works, but it cannot connect to the core. Check the debug "
-                            "cable, reset the board and run the command again.",
+    Cause.PROBE_LOST: Words("The J-Link probe is no longer on USB. Check ", Rerun(
+        "its cable and run the command again", "the USB cable of the probe and connect it again"), "."),
+    Cause.PROBE_NOT_OPENED: Words(
+        "J-Link found the probe but could not open it. Close other programs that use it",
+        Rerun(", or unplug it and plug it in, then run the command again"), "."),
+    Cause.JLINK_NOT_STOPPED: Words(
+        "A J-Link program of an earlier step could not be stopped, so it may still hold the probe. End the "
+        "J-Link process", Rerun(", then run the command again"), "."),
+    Cause.NOT_IDENTIFIED: Words(
+        "tan could not confirm that this is the expected board, so nothing was written. Check which board "
+        "is connected", Rerun(" and run the command again"), "."),
+    Cause.PROBE_CHANGED: Words("J-Link does not use the probe that tan checked. Check which board is "
+                               "connected", Rerun(" and run the command again"), "."),
+    Cause.PROBE_BUSY: Words("Another program seems to use the J-Link probe. Close it, for example OpenOCD "
+                            "or another debugger", Rerun(", and run the command again"), "."),
+    Cause.CORE_UNREACHABLE: Words("The probe works, but it cannot connect to the core. Check the debug "
+                                  "cable, reset the board", Rerun(" and run the command again"), "."),
     Cause.WRONG_CHIP: f"The chip that answered is not the expected one. {RIGHT_BOARD}",
     # every command's words for it (`flash_cmd._no_jlink_message` adds what tan passed over)
     Cause.JLINK_MISSING: "No J-Link binary was found in a trusted location: --jlink, TAN_JLINK, "

@@ -12,44 +12,33 @@ _NOTHING = f"{FLOW_D.nothing}."
 #: After the next step of an entry that wrote nothing: the earlier ones are compared and need no more.
 _THE_REST = "After that, flash only the entries that were not written."
 
-#: The words of every command that say to flash again, or to unplug the probe first, and what stays of them.
-#: In this order: a longer one before its own end.
-_AGAIN = (
-    (" Unplug the probe, plug it in and run the command again.", ""),
-    ("Unplug the others, or use ", "Use "),
-    (", or unplug it and plug it in", ""),
-    ("Check its cable and run the command again.", "Check its cable and connect it again."),
-    (" Run `tan reset`, then run the command again, and update the J-Link software.",
-     " Update the J-Link software."),
-    (" Run `tan reset`, then run the command again.", ""),
-    ("Run the command again, and update the J-Link software", "Update the J-Link software"),
-    (" Run the command again, and update the J-Link software.", " Update the J-Link software."),
-    (" Run the command again.", ""),
-    (", then run the command again", ""),
-    (", then run the same command again", ""),
-    (", and run the command again", ""),
-    (", and run the same command again", ""),
-    (" and run the command again", ""),
-    (" and run the same command again", ""),
-)
+#: Before the compare, when probes share a serial number: J-Link opens a probe by that number only.
+_WRAPPER_FIRST = "Let the J-Link wrapper show only the probe that tan wrote with. "
 
 
-def without_run_again(text: str) -> str:
-    """The cause and the repair hint of a message for a list that failed before any write."""
-    for words, stays in _AGAIN:
-        text = text.replace(words, stays)
-    return text
+def probe_option(serial: str | None, path: str | None, unique: bool | None, *, several: bool) -> str:
+    """The options of `tan probe dump` that can select the probe that tan wrote with, and no other one.
+    A serial number alone only when no other probe had it then. Else the USB path too: then tan refuses
+    another probe at that path, and does not take one with the same number at another path. `several`: the
+    list shows more than one probe."""
+    if serial and unique:
+        return f" --probe-serial {serial}"
+    option = f" --probe-usb-path {path}" if path else ""
+    option += f" --probe-serial {serial}" if serial else ""
+    return option or (" --probe-serial SERIAL" if several else "")
 
 
-def after_a_write(what: str, *, this_entry: bool, unproven: bool, option: str, later: str = "") -> str:
+def after_a_write(
+    what: str, *, this_entry: bool, unproven: bool, option: str, shared: bool = False, later: str = "",
+) -> str:
     """`what`: the cause and its repair hint. `this_entry`: its write session has started. `unproven`: tan
-    did not compare what an earlier entry wrote. `option`: how to choose the probe of this run. `later`:
-    what is still to do after the compare."""
+    did not compare what an earlier entry wrote. `option`: how to choose the probe of this run. `shared`:
+    probes share its serial number. `later`: what is still to do after the compare."""
     nothing = "" if FLOW_D.wrote_nothing in what else _NOTHING
     if not this_entry and not unproven:
         return " ".join(filter(None, (what, nothing, later, _THE_REST)))
     data = _THIS if this_entry else " ".join(filter(None, (_EARLIER, nothing)))
-    step = ("Keep the board switched on. Then read the data with "
+    step = (f"Keep the board switched on. {_WRAPPER_FIRST if shared else ''}Then read the data with "
             f"`tan probe dump ADDR LENGTH --out FILE{option}` and compare it; do not start another flash "
             "before that.")
     return " ".join(filter(None, (what, data, step, later)))

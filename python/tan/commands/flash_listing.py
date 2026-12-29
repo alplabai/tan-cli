@@ -19,7 +19,6 @@ from typing import Any
 from tan.commands import flash_cmd as fc
 from tan.commands import flash_jlink, flash_stopped, jlink_notes
 from tan.commands import flash_read_session as read_session
-from tan.commands import flash_reset_fallback as reset_fallback
 from tan.commands import jlink_choice as choice
 from tan.commands import jlink_runner as jr
 from tan.commands.flash_old_records import is_wrapper
@@ -31,6 +30,7 @@ from tan.core import jlink_stop_messages as stops
 from tan.core.jlink_crash import status_text
 from tan.core.jlink_ending import died_before_target, reported_end
 from tan.core.jlink_output import cannot_write, loader_version, read, version_text
+from tan.core.jlink_words import Rerun, Words, kept
 from tan.core.jlink_probe import (
     CODE_AMBIGUOUS, CODE_VERIFY_FAILED, ProbeEnumerationError, canon_serial, parse_show_emu_list,
     verify_listing,
@@ -139,9 +139,7 @@ def _once(
         if cannot_write(version, guard.writes_to):
             _add(guard, name, outcome, found)
             return (CODE_VERIFY_FAILED, _too_old(guard, version, exe), None), found, outcome
-        guard.serial_seen = serial
-        if guard.ctx is not None:
-            guard.ctx.sessions.probe, guard.ctx.sessions.swapped = canon_serial(serial), None
+        _remember(guard, serial, text)
         _add(guard, name, outcome, found)
         return (None, None, isolation), found, outcome
     seen = bool(guard.serial_seen)
@@ -152,12 +150,11 @@ def _once(
         code, chosen, text, want=chosen.serial or guard.serial_seen, path=chosen.usb_path, seen=seen,
         program=exe)
     said = said or js.SENTENCES[js.cause_of(how)]
-    return (code, _said(guard, how, said, ""), None), found, outcome
+    return (code, _said(guard, how, said, "", listed_twice=_twice(serials)), None), found, outcome
 
 
 def _too_old(guard: Any, version: tuple[int, int, str], exe: str) -> str:
-    text = version_text(version)
-    return _said(guard, js.Outcome.FAILED, stops.too_old(text, exe), "", stops.too_old_cause(text, exe),
+    return _said(guard, js.Outcome.FAILED, stops.too_old(version_text(version), exe), "",
                  "This entry still needs J-Link V9.46 or newer, or name another J-Link with --jlink.")
 
 
@@ -260,41 +257,57 @@ def unstable(guard: Any) -> str:
     return said if guard is None else _said(guard, js.Outcome.FAILED, said, "")
 
 
-def _probe_option(guard: Any, found: Any) -> str:
-    """The option that makes `tan probe dump` open the probe of this run, and no other one."""
+def _twice(serials: Sequence[str]) -> bool:
+    return len({canon_serial(s) for s in serials}) < len(serials)
+
+
+def _remember(guard: Any, serial: str, listing: str) -> None:
+    """The probe of a good list: serial number, USB path, and whether it was the only one with that number.
+    `None`: tan does not see it on USB, so it does not know."""
+    guard.serial_seen = serial
+    if guard.ctx is None:
+        return
+    count = [canon_serial(s) for _path, s in guard.snapshot or ()].count(canon_serial(serial))
+    unique = False if count > 1 or _twice(parse_show_emu_list(listing)) else True if count else None
+    guard.ctx.sessions.probe, guard.ctx.sessions.swapped = canon_serial(serial), None
+    guard.ctx.sessions.listed_probe = serial, guard.selection.usb_path, unique
+
+
+def _probe_option(guard: Any, several: bool) -> tuple[str, bool]:
+    """The option that makes `tan probe dump` open the probe that tan wrote with, and no other one. And
+    whether tan knows that this serial number is shared, so that only a wrapper can choose."""
     chosen, sessions = guard.selection, None if guard.ctx is None else guard.ctx.sessions
-    serial = chosen.serial or guard.serial_seen or (sessions and sessions.serial)
-    by_path = chosen.source == "cli-usb-path" and not (serial and found is js.Outcome.PROBE_CHANGED)
-    option = reset_fallback.same_probe({
-        "source": "cli-usb-path" if by_path else "cli-serial" if serial else None,
-        "usbPath": chosen.usb_path, "serial": serial})
-    return option or (" --probe-serial SERIAL" if found is js.Outcome.SEVERAL_PROBES else "")
+    serial, path, unique = (sessions is not None and sessions.wrote_probe) or (
+        chosen.serial or guard.serial_seen, chosen.usb_path, None)
+    return listed.probe_option(serial, path, unique, several=several), unique is False
 
 
 def _said(
-    guard: Any, found: Any, said: str, tail: str = NOT_STARTED, what: str | None = None, later: str = "",
+    guard: Any, found: Any, said: str, tail: str = NOT_STARTED, later: str = "", listed_twice: bool = False,
 ) -> str:
     """`said` and `tail` while no write session of the run has started. After that the words of
-    `jlink_listing_messages.after_a_write`. `found`: the outcome. `said`: the cause and the next step.
-    `what`: the cause and the repair hint, when taking "run again" out of `said` does not give them."""
+    `jlink_listing_messages.after_a_write`, with the parts of `said` that do not say to run again.
+    `found`: the outcome."""
     here, started = _started(guard)
     if not started:
         return f"{said} {tail}" if tail else said
-    what = what or listed.without_run_again(said)
     sessions = None if guard.ctx is None else guard.ctx.sessions
+    what = kept(said)
     if sessions is not None:  # for a message that has its own next step (`SectorGuard.read_old`)
         sessions.list_cause = what
+    option, shared = _probe_option(guard, found is js.Outcome.SEVERAL_PROBES and not listed_twice)
     return listed.after_a_write(
         what, this_entry=here, unproven=sessions is not None and sessions.earlier_unproven,
-        option=_probe_option(guard, found), later=later)
+        option=option, shared=shared or listed_twice, later=later)
 
 
 def _why(guard: Any, name: str, exe: str, outcome: Any, found: Judged) -> str:
     """The cause and the next step."""
     if not found.ended:
-        return _said(guard, found.outcome, (
+        return _said(guard, found.outcome, Words(
             "J-Link did not finish the list of the probes and may still be running, so tan started "
-            f"no other J-Link. Wait until {messages.NO_JLINK_RUNS}, then run the same command again."), "")
+            f"no other J-Link. Wait until {messages.NO_JLINK_RUNS}",
+            Rerun(", then run the same command again"), "."), "")
     after = _started(guard)[1]
     if stops.refused_without_reason(outcome.stdout, outcome.stderr):
         return _said(guard, found.outcome, stops.no_reason(exe, outcome.returncode, after), _nothing(guard))
@@ -313,8 +326,9 @@ def _why(guard: Any, name: str, exe: str, outcome: Any, found: Judged) -> str:
         None, seen=(facts,), returncode=outcome.returncode, problem=tail, refused=True,
         stopped=getattr(outcome, "stopped", True), certain=getattr(outcome, "certain", True),
         limit_s=js.time_limit_s(js.Kind.IDENTIFY), program=exe)
-    said = result.message() or (
-        f"J-Link did not list the probes completely ({tail}). Correct that and run the command again.")
+    said = result.message() or Words(
+        f"J-Link did not list the probes completely ({tail}). Correct that",
+        Rerun(" and run the command again"), ".")
     return _said(guard, found.outcome, said)
 
 
