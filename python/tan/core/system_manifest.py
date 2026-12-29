@@ -20,7 +20,7 @@ binary refuses.
 **Nothing here shells the SDK.** Every input is a file this project's own build
 wrote under its build root; the alp-sdk checkout is never invoked. That is
 invariant I-32 and its anti-pattern #22 in
-`docs/superpowers/specs/2026-07-29-tan-port-invariants.md`: giving a command an
+`alp-sdk/docs/superpowers/specs/2026-07-29-tan-port-invariants.md`: giving a command an
 alp-sdk-checkout dependency it deliberately does not have is a regression no
 gate catches. `size` does READ `<sdk>/metadata/**` for the memory budget (the
 oracle does too, and a missing SDK is non-fatal there -- the budget resolves

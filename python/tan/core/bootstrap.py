@@ -17,7 +17,7 @@ INTENDED future consumer"*), and its own drift gate
 for an SDK predating the manifest.
 
 **tan does not shell the SDK's bootstrap scripts.** Invariant **I-32** and
-anti-pattern **22** of `docs/superpowers/specs/2026-07-29-tan-port-invariants.md`
+anti-pattern **22** of `alp-sdk/docs/superpowers/specs/2026-07-29-tan-port-invariants.md`
 record that giving a command an alp-sdk-script dependency it deliberately does
 not have is a regression the parity gates cannot see; the Rust oracle's own
 module doc says the same ("No `bash` anywhere -- native Windows is a first-class
