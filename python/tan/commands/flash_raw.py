@@ -76,6 +76,7 @@ from tan.core.raw_write import (
     parse_raw,
     planned,
     raw_script,
+    swd_port_missing,
     validate_ranges,
 )
 
@@ -613,6 +614,8 @@ def _reservation_refusal(
             "with the lease helper. " + need
         ), None
     leased = lease_swd_path(text or "")
+    if leased is None and usb_path is not None:
+        return swd_port_missing(place), None
     if leased is None or usb_path is None or leased != usb_path:
         return (
             f"the selected probe (--probe-usb-path {usb_path or 'not given'}) is not the leased "

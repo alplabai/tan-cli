@@ -161,6 +161,16 @@ def lease_swd_path(show_text: str) -> str | None:
     return None
 
 
+def swd_port_missing(place: str) -> str:
+    """labgrid shows the place, but no USB path for its probe."""
+    return (
+        f"labgrid shows no USB path for the swd port of the place {place}, so it does not see the probe of "
+        "this place, and tan cannot check that the reservation covers the selected probe. Check that the "
+        "probe is connected and has power, then run the command again. If the result is the same, look at "
+        f"the 'swd' resource in the output of `labgrid-client -p {place} show`."
+    )
+
+
 def lease_changed(show_text: str) -> str | None:
     """The place's `changed:` timestamp in `labgrid-client show` output (labgrid 26.0 updates it
     on every acquire/release), strictly: exactly one distinct, non-empty value, else `None`.

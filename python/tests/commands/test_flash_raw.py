@@ -640,15 +640,16 @@ def test_a_lease_labgrid_does_not_show_as_ours_is_refused(tmp_path, monkeypatch,
     assert text in data["entries"][0]["message"] and jl.scripts == []
 
 
-@pytest.mark.parametrize("usb", ["3-4.2", None])
-def test_a_probe_that_is_not_the_leased_places_swd_port_is_refused(tmp_path, monkeypatch, usb):
+@pytest.mark.parametrize("usb, text", [
+    ("3-4.2", "not the leased place's swd port"), (None, "labgrid shows no USB path for the swd port")])
+def test_a_probe_that_is_not_the_leased_places_swd_port_is_refused(tmp_path, monkeypatch, usb, text):
     """Review: the lease must cover the probe actually selected."""
     _blobs, paths = _setup(tmp_path, monkeypatch)
     jl = FakeJlink(monkeypatch)
     monkeypatch.setattr(flash_raw, "_labgrid_show", lambda place: (_show(path=usb), ""))
     rc, data, issues, _l, _s = _run(tmp_path, _specs(paths))
     assert rc == 1 and _codes(issues) == ["flash.raw-reservation-required"]
-    assert "not the leased place's swd port" in data["entries"][0]["message"] and jl.scripts == []
+    assert text in data["entries"][0]["message"] and jl.scripts == []
 
 
 def test_an_unknown_selected_usb_path_cannot_be_matched_to_the_lease(tmp_path, monkeypatch):

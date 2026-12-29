@@ -17,6 +17,7 @@ the value in `data.place`.
 """
 from __future__ import annotations
 
+import functools
 import os
 import time
 import sys
@@ -54,15 +55,20 @@ def _fail(data: dict[str, Any], issue: Issue, rc=ExitCode.RUNTIME_FAILURE) -> _R
     return rc, data, [issue], [f"reset: {issue.message}", *where]
 
 
-def _select(data, probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes):
-    """`(guard, echo, serial)` or a refusal `_Result`."""
+def _choose(probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes):
+    """The choice for `_select`. It waits for a probe that restarts, and starts no J-Link."""
     ctx = fc._Context(
         sku="", build_root="", sdk_root="", dry_run=False, skip_missing_tools=False,
         force_confirm=False, capture=True, probe_serial=probe_serial,
         probe_usb_path=probe_usb_path, project_dir=project_dir, jlink_path=jlink_path,
         **({"enumerate_probes": enumerate_probes} if enumerate_probes is not None else {}),
     )
-    flash_args, selection, snapshot = fc._flow_d_probe_selection({}, ctx)
+    return ctx, *fc._flow_d_probe_selection({}, ctx)
+
+
+def _select(data, choice):
+    """`(guard, serial)` or a refusal `_Result`."""
+    ctx, flash_args, selection, snapshot = choice
     echo = fc._probe_echo(selection, ctx)
     if echo:
         data["probe"] = echo
@@ -231,7 +237,14 @@ def _run(
             "reset.wrapper-required", "error",
             f"{PLACE_ENV} is set but the J-Link program is not the configured wrapper ({reason}); "
             "nothing was spawned."))
+    choose = functools.partial(
+        _choose, probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes)
+    choice = None
     if place:
+        # First the wait for a probe that restarts (tan-cli#1745): until it is back, labgrid has no swd
+        # port for the place. Without a path the check below always refuses, so that needs no wait.
+        if probe_usb_path is not None:
+            choice = choose()
         # The wrapper's holder check is `<host>/<user>`, identical for every session of one
         # user, so a pulse here could reset a board ANOTHER session holds (tan-cli#1457). Demand
         # exactly what `tan flash --raw` demands: this session's lease nonce, labgrid showing
@@ -248,7 +261,7 @@ def _run(
     # enumerates first.
     fast = bool(data["place"]) and probe_usb_path is not None and trusted
     try:
-        picked = _select(data, probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes)
+        picked = _select(data, choice or choose())
         if isinstance(picked, tuple) and len(picked) == 4:
             return picked
         guard, serial = picked
