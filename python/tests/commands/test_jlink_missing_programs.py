@@ -224,7 +224,7 @@ def test_a_write_long_after_a_command_that_only_read_stops_too(tmp_path, other):
     program = json.loads(next(flash.state.glob("tan/jlink-sessions/*/process.json")).read_text())
     _kill(flash.tan, program["pid"])
     (tmp_path / "stops").write_text(str(time.time()))
-    for name in ("no-serial", "go"):
+    for name in ("no-serial", "go", "alone"):
         (tmp_path / name).touch()
     (tmp_path / "leaves-now").write_text("1e6")
     (tmp_path / "other").write_text(f"{other.usb_path} {other.serial}")
@@ -237,8 +237,19 @@ def test_a_write_long_after_a_command_that_only_read_stops_too(tmp_path, other):
         flash.env["TAN_TEST_ARGS"] = f"--probe-serial {OTHER_SERIAL}"
     else:  # with one serial number for both, the way out has two steps
         flash.env["TAN_TEST_ARGS"] = f"--probe-usb-path {OTHER_PATH}"
-        envelope = flash.again("step")[1]
-        assert [i["code"] for i in envelope["issues"] if i["severity"] == "error"] == ["flash.jlink-still-running"]
-        (answer,) = re.findall(r"`--old-data (other-board:\w+)`", envelope["issues"][0]["message"])
-        flash.env["TAN_TEST_OLD_DATA"] = answer
+
+        def refused(name):
+            (issue,) = [i for i in flash.again(name)[1]["issues"] if i["severity"] == "error"]
+            assert issue["code"] == "flash.jlink-still-running"
+            return issue["message"]
+
+        # While any J-Link runs on this PC, it can be the one of the write: tan does not ask yet.
+        (tmp_path / "another").touch()
+        said = refused("another")
+        assert "--old-data" not in said and "until no JLinkExe or JLink.exe runs" in said, said
+        assert "Then run the same command again." in said
+        (tmp_path / "another").unlink()
+        said = refused("step")
+        assert (answer := re.search(r"`--old-data (other-board:\w+)`", said)), said
+        flash.env["TAN_TEST_OLD_DATA"] = answer[1]
     assert _next(flash, "write", "chosen")[:3] == (0, [], {other.serial.lstrip("0")})

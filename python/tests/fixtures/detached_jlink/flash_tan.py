@@ -5,6 +5,7 @@ outside (tan-cli#1731). Usage: flash_tan.py <folder> <write|ask|raw|probe|reset>
 takes no `--probe-serial` (tan-cli#1693).
 With the file `direct` in the folder, its JLinkExe counts as J-Link itself and not as a wrapper. With
 `blind`, tan cannot see all programs of this PC, and a J-Link is in its list only with the file `another`.
+With `alone`, only the second part: no stand-in of a test that runs at the same time is in that list.
 TAN_TEST_LIMIT_S is the time limit of a session that only reads.
 With `note-looks`, the file `looked` gets the programs that tan counts, at each look (`late_helper.py`).
 With `dies-before-start`, tan is killed right before it starts the J-Link that writes.
@@ -107,6 +108,7 @@ if (root / "dies-before-start").exists():
     jlink_detached.Ticket.use = dies
 if (root / "blind").exists():
     jlink_proc_tree.SEES_ALL = False
+if (root / "blind").exists() or (root / "alone").exists():
     # Only what the test says: another test that runs now can have a J-Link too.
     jlink_running.running = lambda _exe=None: (root / "another").exists()
 if (root / "note-looks").exists():
