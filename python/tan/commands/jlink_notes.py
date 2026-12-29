@@ -92,6 +92,9 @@ class Note:
     broken: bool = False
     #: the `at` for which a command has waited in vain for this probe to come back (`jlink_missing`)
     sought: float = 0.0
+    #: where its probe was, for a note without `usb_path` (`_of`: it can have another port now). Only
+    #: `jlink_missing` uses it: a second probe with the same serial number is not this one
+    last_path: str = ""
 
     @property
     def fresh(self) -> bool:
@@ -118,7 +121,8 @@ class Note:
                 **({"session": self.session} if self.session else {}),
                 **({"west": True} if self.west else {}),
                 **({"broken": True} if self.broken else {}),
-                **({"sought": self.sought} if self.sought else {})}
+                **({"sought": self.sought} if self.sought else {}),
+                **({"lastPath": self.last_path} if self.last_path else {})}
 
 
 def probe_names(guard: Any) -> Names:
@@ -199,7 +203,7 @@ def _read(path: Path) -> Note | None:
                     raw["ended"] is True, raw["reads"] is True, at, float(raw.get("since", at)),
                     int(raw.get("pid", 0)), str(raw.get("start", "")), raw.get("direct") is True,
                     str(raw.get("session", "")), raw.get("west") is True, raw.get("broken") is True,
-                    float(raw.get("sought", 0.0)))
+                    float(raw.get("sought", 0.0)), str(raw.get("lastPath", "")))
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         _remove(path)
         return None
@@ -230,11 +234,13 @@ def _of(names: Names) -> list[Note]:
 
 
 def left_early(
-    names: Names, ended: bool = True, reads: bool = True, run_id: str = "", broken: bool = False,
+    names: Names, last_path: str | None = None, *, ended: bool = True, reads: bool = True,
+    run_id: str = "", broken: bool = False,
 ) -> None:
     """The J-Link of this probe was stopped or crashed (`broken`), or tan did not see its clean end.
-    `ended`: it does not run any more."""
-    _write(replace(_new(run_id or uuid.uuid4().hex, names, ended, reads), broken=broken))
+    `ended`: it does not run any more. `last_path`: `Note.last_path`."""
+    _write(replace(_new(run_id or uuid.uuid4().hex, names, ended, reads), broken=broken,
+                   last_path=last_path or ""))
     _remove_old()
 
 
@@ -458,7 +464,8 @@ def rest(guard: Any, jlink_exe: str | None = None) -> bool:
             return False
     for note, runs in notes:
         if runs is not Runs.YES and (
-                note.ended or runs is Runs.NO or not (note.refuses or note.unproven)):
+                note.ended or runs is Runs.NO or not (note.refuses or note.unproven)) and (
+                not note.last_path or probe_names(guard)[1] in (None, note.last_path)):
             _drop(note)
         else:  # its J-Link, or a program of it, may still run
             _waited.add((note.run_id, note.at))

@@ -266,3 +266,12 @@ def test_the_note_about_an_earlier_write_has_no_usb_path(tmp_path, monkeypatch, 
     monkeypatch.setattr("tan.commands.jlink_notes.left_early", lambda n, *_a: names.append(n))
     _rerun(tmp_path, monkeypatch, writing[0], "restore")
     assert names == [(C_SERIAL, None)]
+
+
+def test_that_note_has_the_last_path_as_a_hint(tmp_path, monkeypatch, writing):
+    """tan-cli#1745: so tan does not take another probe with this serial number for it."""
+    writing[1][0] = jd.Runs.NO
+    paths, path = [], _records()[0].usb_path
+    monkeypatch.setattr("tan.commands.jlink_notes.left_early", lambda _names, last: paths.append(last))
+    _rerun(tmp_path, monkeypatch, writing[0], "restore")
+    assert paths == [path] and path

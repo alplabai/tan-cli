@@ -45,7 +45,7 @@ def chosen(
     if not (missing := _missing(found, jlink_notes._all())):
         return found
     latest = max(missing, key=_left_s)
-    names = (latest.serial, latest.usb_path) if found[1] is not None else ("", "")  # the list is unreadable
+    names = (latest.serial, latest.usb_path or latest.last_path) if found[1] is not None else ("", "")  # the list is unreadable
     jlink_notes._say(messages.waits_for_missing(*names, latest.broken, math.ceil(_left_s(latest))))
     for _ in range(js.RECOVERY_POLLS):
         jlink_runner._sleep(js.RECOVERY_POLL_S)
@@ -54,8 +54,15 @@ def chosen(
             return found
     for note in missing:
         if not note.ended:  # its age says nothing, and it must not make each later command wait
-            jlink_notes._write(replace(note, sought=note.at))
+            _sought(note)
     return found
+
+
+def _sought(note: jlink_notes.Note) -> None:
+    """Another command can have changed or removed the note during the wait. That one knows more."""
+    now = jlink_notes._read(note.path)
+    if now is not None and (now.run_id, now.at, now.ended) == (note.run_id, note.at, note.ended):
+        jlink_notes._write(replace(now, sought=now.at))
 
 
 def _left_s(note: jlink_notes.Note) -> float:
@@ -69,4 +76,4 @@ def _left_s(note: jlink_notes.Note) -> float:
 
 def _missing(found: tuple[ProbeSelection, Any], notes: list[jlink_notes.Note]) -> list[jlink_notes.Note]:
     return [n for n in notes if _left_s(n) > 0
-            and changes_the_choice(*found, canon_serial(n.serial), n.usb_path)]
+            and changes_the_choice(*found, canon_serial(n.serial), n.usb_path or n.last_path)]

@@ -91,7 +91,8 @@ def _clear(
             raise _Refused(Issue(
                 "flash.jlink-still-running", "error", messages.write_perhaps_runs(str(record.path))))
         if not (record.session and jlink_detached.ended_well(record.session)):
-            jlink_notes.left_early((record.probe_serial, None))  # before the mark goes, see `OldRecords`
+            # before the mark goes, see `OldRecords`
+            jlink_notes.left_early((record.probe_serial, None), record.usb_path)
         backup.set_jlink_may_run(record, False)
     return _row(wanted, "write", record.path, record.probe_serial, record.usb_path)
 

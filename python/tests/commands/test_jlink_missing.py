@@ -12,11 +12,12 @@ from types import SimpleNamespace
 import pytest
 
 from tan.commands import (
-    doctor_jlink, flash_raw, flash_west, jlink_missing, jlink_notes, jlink_running, probe_boot_list,
-    probe_cmd, reset_cmd,
+    doctor_jlink, flash_raw, flash_west, jlink_detached, jlink_ended, jlink_missing, jlink_notes,
+    jlink_running, probe_boot_list, probe_cmd, reset_cmd,
 )
 from tan.commands import jlink_runner as jr
-from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError
+from tan.core import jlink_lease_messages as messages
+from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError, probe_set
 from tests.commands import jlink_double
 from tests.commands import test_flash_ram as ram
 from tests.commands import test_flash_raw as raw
@@ -25,6 +26,7 @@ from tests.commands.fake_probe import SERIAL, Probe
 from tests.commands.test_flash_command import _flow_d_run
 from tests.commands.test_flash_detached import Flash
 from tests.commands.test_flash_probe_selection import _NO_SERIAL_ARGS
+from tests.commands.test_jlink_lease import _record
 from tests.commands.test_other_commands_random import _command
 from tests.commands.test_probe_boot_list import REGION
 
@@ -148,6 +150,62 @@ def test_a_new_stop_after_a_wait_in_vain_counts_again(bench):
     now = bench.now
     bench.choose()
     assert bench.now > now
+
+
+@pytest.mark.parametrize("change", ["removed", "a new stop", "its end", "nothing"])
+def test_what_another_command_did_with_the_note_during_the_wait_stays(bench, monkeypatch, change):
+    bench.stopped_and_away(ended=False)
+    bench.gone, (note,) = True, jlink_notes._all()
+    changed = {"a new stop": {"at": note.at + 5}, "its end": {"ended": True}, "nothing": {}}
+    passes, wanted = bench.passes, []
+
+    def other_command(seconds):
+        passes(seconds)
+        if not wanted:
+            wanted.append(changed.get(change))
+            if wanted[0] is None:
+                note.path.unlink()
+            else:
+                jlink_notes._write(jlink_notes.replace(note, **wanted[0]))
+
+    monkeypatch.setattr(jr, "_sleep", other_command)
+    bench.choose(**NAMED["the serial"])
+    after = [jlink_notes.replace(note, **wanted[0])] if wanted[0] is not None else []
+    if change == "nothing":
+        after = [jlink_notes.replace(note, sought=note.at)]
+    assert jlink_notes._all() == after
+
+
+@pytest.mark.parametrize("last_path, wanted", [(PATH, "ambiguous"), (None, OTHER_PATH)])
+def test_a_note_without_a_path_is_not_about_the_twin(bench, last_path, wanted):
+    """`flash_old_records` and `jlink_ended` give no path, because the probe can have another one now."""
+    bench.others = [TWIN]
+    bench.stopped()
+    jlink_notes.left_early((SERIAL, None), last_path=last_path)
+    bench.passes(3.1)
+    assert bench.choose(**NAMED["the serial"])[0] == wanted
+
+
+def test_a_command_on_the_twin_keeps_that_note(bench):
+    bench.others, bench.gone = [TWIN], True
+    bench.stopped()
+    jlink_notes.left_early((SERIAL, None), last_path=PATH)
+    bench.passes(30)
+    for path, left in ((OTHER_PATH, 1), (PATH, 0)):
+        selection = SimpleNamespace(serial=SERIAL, usb_path=path)
+        bench.gone = path != PATH
+        assert jlink_notes.rest(SimpleNamespace(
+            serial_seen=None, selection=selection, enumerate_probes=bench.on_usb,
+            snapshot=probe_set(bench.on_usb())))
+        assert len(jlink_notes._all()) == left
+
+
+def test_the_answer_about_a_write_gives_its_note_the_last_path(tmp_path, monkeypatch):
+    record = _record(tmp_path, monkeypatch, jlink_detached.Runs.UNKNOWN)
+    (tmp_path / "session" / "started").touch()
+    ended = messages.ended_id(record.path.name)
+    assert jlink_ended.before((ended,), "identify", None, None, lambda: (0, {}, [], []))[0] == 0
+    assert [(n.usb_path, n.last_path) for n in jlink_notes._all()] == [("", record.usb_path)]
 
 
 def test_a_note_without_a_name_can_be_about_any_probe(bench, capsys):
