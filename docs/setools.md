@@ -843,14 +843,16 @@ When the probe does not come back and another one is there:
 
 - `tan flash` (also `--ram`, `--raw`, `--dry-run` and `west flash` with its `jlink` runner or an unknown one),
   `tan reset` and `tan model run` on a board stop with `flash.probe-ambiguous` and write nothing. This holds until
-  3 minutes after that J-Link was stopped; when nobody saw its end, 3 minutes after it was started. The message
-  names both probes. Connect the first one again, or choose the other one with the option in the message. `west`
-  takes no such option: connect the first one or wait.
+  3 minutes after that J-Link was stopped. When nobody saw its end, the first command that waits in vain for the
+  probe stops at any age, and the others after it for 3 minutes. The message names both probes. Connect the first
+  one again, or choose the other one with the option in the message. `tan run` has no such option, so use `tan flash`.
+  `west` takes none either: connect the first one or wait.
 - `tan probe` and `tan doctor` only read, so they go on with the other probe and say so.
 
 This does not stop you when you change boards: after a J-Link session with a normal end you can connect another
-board and flash it at once. After Ctrl-C, a crash or a time limit, tan asks you to name the new one. It also does so
-when you plug the same probe into another USB port in these 3 minutes.
+board and flash it at once. After Ctrl-C, a crash, a time limit or a `west flash` that failed, tan asks you to name the new
+one. It also does so when you plug the same probe into another USB port. After a tan that was killed, this can happen
+one time days later: tan cannot know when the probe restarted.
 
 tan knows only about its own J-Link sessions of the same user on this PC. It does not see a J-Link that you or
 another program started, or the tan of another user, and a clock that was changed can make these times wrong.
