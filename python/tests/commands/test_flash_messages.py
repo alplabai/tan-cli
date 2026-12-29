@@ -443,7 +443,8 @@ def test_probes_with_one_serial_after_a_write(tmp_path, monkeypatch):
     out = _flash(tmp_path, monkeypatch, probe_kwargs={"enumerate_probes": lambda: None})
     assert fake.kinds == ["read", "write"] and _entry(out)["jlink"]["bootProbe"]["reason"] == (
         "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use a J-Link "
-        f"wrapper that shows only the wanted probe. Found: {SAME}, {SAME}.")
+        f"wrapper that shows only the wanted probe. Found: {SAME}, {SAME}. The J-Link session that needs this "
+        "list was not started.")
 
 
 @posix

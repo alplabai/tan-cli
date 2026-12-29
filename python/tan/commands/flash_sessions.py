@@ -12,6 +12,7 @@ from tan.commands import jlink_runner as jr
 from tan.commands import jlink_transcript
 from tan.core import jlink_session as js
 from tan.core.core_proof import only_this_failed
+from tan.core.flow_d_report import VERIFICATION_READBACK
 from tan.core.jlink_ending import session_end
 from tan.core.jlink_output import read, resets_on_its_own, seen_chip
 
@@ -88,6 +89,17 @@ class Sessions:
     no_vtref: set[str] = field(default_factory=set)
     #: another probe was there in this entry: the serial numbers before and now
     swapped: tuple[str, str] | None = None
+    #: what is wrong and its repair hint, from the last list of the probes that failed after a write
+    #: (`flash_listing`)
+    list_cause: str = ""
+    #: serial number, USB path and "the only one with that number" of the probe in the last good list, and of
+    #: the one in the list before the last write session
+    listed_probe: tuple[str, str | None, bool | None] | None = None
+    wrote_probe: tuple[str, str | None, bool | None] | None = None
+    #: an earlier entry wrote, and tan did not compare that with the chip
+    earlier_unproven: bool = False
+    #: the report of the entry that runs now
+    _report: Mapping[str, Any] = field(default_factory=dict)
     #: the transcript cannot be written, so it would not be complete
     _broken: bool = False
     #: the first row of the entry that runs now: tries and crashes count for one entry
@@ -96,8 +108,15 @@ class Sessions:
     #: itself, because that is `data.connection`.
     _resets: list[tuple[int, dict[str, int]]] = field(default_factory=list)
 
-    def new_entry(self) -> None:
-        self._first, self.swapped = len(self.attempts), None
+    def new_entry(self, report: Mapping[str, Any] | None = None) -> None:
+        """`report`: of the entry that starts now."""
+        if self.written_in_entry:
+            block = self._report.get("jlink", {})
+            compared = (block.get("verification") == VERIFICATION_READBACK
+                        or block.get("freshReadback", {}).get("state") == "verified")
+            if not compared and block.get("haltBeforeWrite", {}).get("written") != "nothing":
+                self.earlier_unproven = True
+        self._first, self.swapped, self._report = len(self.attempts), None, report or {}
 
     def take_resets(self) -> list[OwnReset]:
         """Those of the entry that has just ended. They are given out only once."""
@@ -146,6 +165,8 @@ class Sessions:
         number = last.attempt + 1 if last is not None and last.outcome is not js.Outcome.OK else 1
         row = js.Attempt(name, kind, number, found, returncode, starts)
         self.attempts.append(row)
+        if kind is js.Kind.MRAM_WRITE and starts:
+            self.wrote_probe = self.listed_probe
         self.cause = cause
         return row
 
@@ -163,7 +184,12 @@ class Sessions:
     @property
     def written(self) -> bool:
         """A write session of this run has started."""
-        return any(a.kind is js.Kind.MRAM_WRITE for a in self.attempts)
+        return any(a.kind is js.Kind.MRAM_WRITE and a.starts for a in self.attempts)
+
+    @property
+    def written_in_entry(self) -> bool:
+        """The same, of the entry that runs now."""
+        return any(a.kind is js.Kind.MRAM_WRITE and a.starts for a in self.attempts[self._first:])
 
     def crashes(self) -> int:
         """How often the last session crashed in a row."""

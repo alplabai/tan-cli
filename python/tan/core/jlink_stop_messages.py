@@ -9,6 +9,7 @@ from tan.core.jlink_ending import refused_start, without_starts
 from tan.core.jlink_session import (
     MAY_BE_RESET, MAY_RUN, MAYBE_IN_RESET, PROBABLY_RESET, SURVIVOR, Kind, exit_text,
 )
+from tan.core.jlink_words import Rerun, Words
 
 #: A shell's exit codes for a program that is not there, or that it or its loader cannot run.
 _CANNOT_RUN = (126, 127)
@@ -61,10 +62,12 @@ def is_early(words: str | None) -> bool:
 
 
 def too_old(version: str, program: str) -> str:
-    """`jlink_output.cannot_write`. The advice names the oldest version that Alp Lab tested."""
-    return (f"J-Link {version} ({program}) is too old to write the MRAM of this chip, so tan started no "
-            "write. Install J-Link V9.46 or newer, or name another J-Link with --jlink, then run the same "
-            "command again.")
+    """`jlink_output.cannot_write`. The advice names the oldest version that Alp Lab tested. After a write,
+    `flash_listing` says that part after the compare."""
+    return Words(
+        f"J-Link {version} ({program}) is too old to write the MRAM of this chip, so tan started no write.",
+        Rerun(" Install J-Link V9.46 or newer, or name another J-Link with --jlink, then run the same "
+              "command again."))
 
 
 #: tan refused to start a session that must only read or halt. No board and no user can cause that.

@@ -12,19 +12,22 @@ from tan.core.jlink_probe import (
     parse_show_emu_list,
 )
 from tan.core.jlink_session import Cause, Outcome
+from tan.core.jlink_words import Rerun, Words
 
 _CHOOSE = "choose one with --probe-usb-path and a J-Link wrapper that shows only that probe."
 
 
-def _tell_apart(serial: str | None, wrapper: str, written: bool = False) -> str:
+def _tell_apart(serial: str | None, wrapper: str) -> str:
     """What to do about probes with one serial number: `wrapper`, because J-Link opens a probe by its serial
     number only. Unplugging the others is easier, but one of them can be at a board with an incomplete
-    program: after an earlier flash that did not end well, or once this run has `written`."""
+    program after an earlier flash that did not end well. After a write of this run, `flash_listing` says no
+    second sentence at all."""
     from tan.commands.flash_old_records import may_be_open  # noqa: PLC0415 -- it imports the flash modules
 
-    if written or may_be_open(serial, None):
-        return f"{wrapper[0].upper()}{wrapper[1:]}"
-    return f"Unplug the others, or {wrapper}"
+    alone = f"{wrapper[0].upper()}{wrapper[1:]}"
+    if may_be_open(serial, None):
+        return Words(alone)
+    return Words(Rerun(f"Unplug the others, or {wrapper}", alone))
 
 
 def probes(found: Any) -> str:
@@ -84,8 +87,9 @@ def before_a_write(selection: Any, snapshot: Any) -> str:
 
 
 def not_in_the_list(serial: str | None) -> str:
-    return (f"The probe with serial {serial} is on USB, but J-Link does not find it. Check that "
-            "your user may open USB devices (the SEGGER udev rules), then run the command again.")
+    return Words(f"The probe with serial {serial} is on USB, but J-Link does not find it. Check that "
+                 "your user may open USB devices (the SEGGER udev rules)",
+                 Rerun(", then run the command again"), ".")
 
 
 #: `not_in_the_list` is false for a probe that J-Link has opened in this run.
@@ -94,8 +98,8 @@ BACK_ON_USB = ("J-Link lost the probe during the check, but it is on USB again. 
 
 
 def another_serial(now: str, before: str | None) -> str:
-    return (f"J-Link now finds another probe (serial {now}) than the one tan checked first "
-            f"(serial {before}). Check which board is connected and run the command again.")
+    return Words(f"J-Link now finds another probe (serial {now}) than the one tan checked first "
+                 f"(serial {before}). Check which board is connected", Rerun(" and run the command again"), ".")
 
 
 def _option(selection: Any) -> str:
@@ -106,45 +110,44 @@ def _option(selection: Any) -> str:
 
 def list_problem(
     code: str, chosen: Any, listing: str, *, want: str | None, path: str | None, seen: bool,
-    program: str, written: bool = False,
+    program: str,
 ) -> tuple[Outcome, str | None]:
     """`code`: the refusal of `verify_listing` for `listing`. `chosen`: the selection. `want`, `path`:
     the serial number and the USB path that the probe must have. `seen`: a good list came before.
-    `written`: a write of the MRAM too. The words are `None` when those of the outcome's cause say it all."""
+    The words are `None` when those of the outcome's cause say it all."""
     serials, places = parse_show_emu_list(listing), parse_handshakes(listing)
     if code == CODE_AMBIGUOUS:
         if len(places) == 1 and path is not None and places != [path]:
-            return Outcome.PROBE_CHANGED, (
+            return Outcome.PROBE_CHANGED, Words(
                 f"The J-Link wrapper shows the probe at USB path {places[0]}, but {path} was "
                 "selected. Set the wrapper to that path, or select the other one.")
-        return Outcome.SEVERAL_PROBES, _several(chosen, serials, places, program, written)
+        return Outcome.SEVERAL_PROBES, _several(chosen, serials, places, program)
     if chosen.serial is not None and chosen.visible:  # tan has just seen it on USB
         return Outcome.FAILED, not_in_the_list(want)
     if serials and not seen:
-        return Outcome.NO_PROBE, (
-            f"J-Link does not find the probe with serial {want}. Check {_option(chosen)} and "
-            f"the cable, then run the command again. Found: {', '.join(serials)}.")
+        return Outcome.NO_PROBE, Words(
+            f"J-Link does not find the probe with serial {want}. Check {_option(chosen)} and ",
+            Rerun("the cable, then run the command again", "the USB cable of the probe"),
+            f". Found: {', '.join(serials)}.")
     if serials and chosen.serial is None:
         return Outcome.PROBE_CHANGED, another_serial(serials[0], want)
     return Outcome.PROBE_LOST if seen else Outcome.NO_PROBE, None
 
 
-def _several(
-    chosen: Any, serials: list[str], places: list[str], program: str, written: bool,
-) -> str:
+def _several(chosen: Any, serials: list[str], places: list[str], program: str) -> str:
     if len(places) > 1:
-        return (f"The J-Link wrapper names several USB paths ({', '.join(places)}). Correct the wrapper "
-                f"so that it names only one, then run the command again. J-Link program: {program}.")
+        return Words(f"The J-Link wrapper names several USB paths ({', '.join(places)}). Correct the wrapper "
+                     "so that it names only one", Rerun(", then run the command again"),
+                     f". J-Link program: {program}.")
     if chosen.serial is None:  # tan could not list the USB devices, so a USB path is no help
         words = ("Several J-Link probes are connected and tan cannot tell which one to use. Choose one "
                  "with --probe-serial.")
         if len({canon_serial(s) for s in serials}) == 1:
-            words = ("Several J-Link probes have the same serial, and J-Link cannot tell them apart. "
-                     + _tell_apart(serials[0], "use a J-Link wrapper that shows only the wanted probe.",
-                                   written))
-        return f"{words} Found: {', '.join(serials)}."
+            words = Words("Several J-Link probes have the same serial, and J-Link cannot tell them apart. ",
+                          _tell_apart(serials[0], "use a J-Link wrapper that shows only the wanted probe."))
+        return Words(words, f" Found: {', '.join(serials)}.")
     found = ", ".join(chosen.candidates or places or serials)
     path = chosen.usb_path or "<its USB path>"
-    return ("Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use "
-            "a J-Link wrapper that shows only the wanted probe and prints "
-            f"{HANDSHAKE_PREFIX}{path}. Found: {found}. J-Link program: {program}.")
+    return Words("Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use "
+                 "a J-Link wrapper that shows only the wanted probe and prints "
+                 f"{HANDSHAKE_PREFIX}{path}. Found: {found}. J-Link program: {program}.")

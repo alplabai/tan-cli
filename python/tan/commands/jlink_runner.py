@@ -37,6 +37,7 @@ from tan.core.jlink_probe import (
 )
 from tan.core.jlink_read_script import Only
 from tan.core.jlink_session import Cause, Kind, Outcome, Step
+from tan.core.jlink_words import Rerun, Words
 
 #: The probe check's script; `tan probe` reports it as `data.guard.script`.
 LISTING = "ShowEmuList\nexit\n"
@@ -674,9 +675,9 @@ def _usb_change(guard: Any) -> _Check | None:
         now = probe_set((guard.enumerate_probes or fc.enumerate_jlinks)())
     except ProbeEnumerationError as err:
         # Not "lost": tan does not know which probes are there.
-        return _Check(Outcome.FAILED, CODE_VERIFY_FAILED, (
+        return _Check(Outcome.FAILED, CODE_VERIFY_FAILED, Words(
             f"tan cannot read the list of USB devices ({err}), so it does not know which probe is "
-            "connected. Correct that and run the command again."))
+            "connected. Correct that", Rerun(" and run the command again"), "."))
     if guard.snapshot is None or now == guard.snapshot:
         return None
     serial, path = guard.selection.serial, guard.selection.usb_path
@@ -688,9 +689,9 @@ def _usb_change(guard: Any) -> _Check | None:
             return None
         if not same and all(p != path for p, _s in now):
             return _Check(Outcome.PROBE_LOST, CODE_VERIFY_FAILED)
-    return _Check(Outcome.PROBE_CHANGED, CODE_VERIFY_FAILED, (
-        "The J-Link probes on USB changed after tan selected one. Check which board is connected "
-        f"and run the command again. Before: {choice.probes(guard.snapshot)}. "
+    return _Check(Outcome.PROBE_CHANGED, CODE_VERIFY_FAILED, Words(
+        "The J-Link probes on USB changed after tan selected one. Check which board is connected",
+        Rerun(" and run the command again"), f". Before: {choice.probes(guard.snapshot)}. "
         f"Now: {choice.probes(now)}."))
 
 

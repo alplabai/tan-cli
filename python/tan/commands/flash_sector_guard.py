@@ -107,14 +107,16 @@ def open_guard(
     text of the probe guard when that one refused. `images`: how many can have data beside them; 0
     for `--raw`, which writes whole sectors."""
     guard = SectorGuard(ctx, entry_id, probe, jlink_exe, report, stack)
-    ctx.sessions.new_entry()
+    ctx.sessions.new_entry(report)
     try:
         backup.prepare_store(guard.store, 2 * images * SECTOR_BYTES)
         guard.take_probe()
         if refusal := jlink_notes.still_run(probe, jlink_exe):
             raise Refused(STILL_RUNNING, refusal)
         if not jlink_notes.rest(probe, jlink_exe):
-            raise Refused(None, messages.probe_not_stable())
+            from tan.commands import flash_listing  # noqa: PLC0415 -- it imports the flash modules
+
+            raise Refused(None, flash_listing.unstable(probe))
         if probe is not None:
             probe.block = guard._block()
             refusal = fc._probe_guard_refusal(probe, fc._jlink_program(None, jlink_exe), None,
@@ -265,7 +267,8 @@ class SectorGuard:
         if refusal is not None:
             tripped = self.probe is not None and self.probe.tripped
             if first is not None:
-                refusal = self._not_read_again(first, tripped or check["reason"])
+                why = self.ctx.sessions.list_cause or tripped  # one next step: that of this message
+                refusal = self._not_read_again(first, why if tripped else check["reason"])
                 if tripped:  # the same text in both, so that the issue keeps its code
                     self.probe.tripped = refusal
             raise Refused(UNREAD if check.get("unreadSectors") else None, refusal,

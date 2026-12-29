@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from tan.core.jlink_session import CHOOSE_PROBE as _CHOOSE_PROBE, RIGHT_BOARD
+from tan.core.jlink_words import Rerun, Words
 
 NO_JLINK_RUNS = "no JLinkExe or JLink.exe runs on the PC with the probe"
 #: The final `r` of a good write: every recorded session on the E1M-AEN803 prints
@@ -363,10 +364,9 @@ def no_notes(folder: str, why: str) -> str:
 
 
 def probe_not_stable() -> str:
-    return _nothing(
-        "After an earlier J-Link session, the J-Link probe did not come back to USB or did not stay "
-        "there") + (
-        " Check the USB cable of the probe, wait a few seconds, and run the same command again.")
+    return Words(_nothing("After an earlier J-Link session, the J-Link probe did not come back to USB or did "
+                          "not stay there"),
+        " Check the USB cable of the probe, wait a few seconds", Rerun(", and run the same command again"), ".")
 
 
 def probe_in_use(session: str, after_write: bool) -> str:
