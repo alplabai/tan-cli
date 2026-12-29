@@ -50,8 +50,8 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 
 from tan import cli  # noqa: E402 -- the terminal and the signals come first
 from tan.commands import (  # noqa: E402
-    flash_cmd, flash_detached, flash_placement, flash_raw, jlink_detached, jlink_lease, jlink_notes,
-    jlink_proc_tree, jlink_runner, jlink_running,
+    flash_cmd, flash_detached, flash_placement, flash_raw, jlink_detached, jlink_lease, jlink_missing,
+    jlink_notes,    jlink_proc_tree, jlink_runner, jlink_running,
 )
 from tan.core.jlink_probe import JLinkProbe  # noqa: E402
 
@@ -86,6 +86,8 @@ def _away():
 flash_cmd.enumerate_jlinks = on_usb
 jlink_runner._sleep = lambda s: time.sleep(s / FASTER)
 jlink_lease.WAIT_S = float(os.environ.get("TAN_TEST_WAIT_S", "10"))
+CREATED = jlink_missing._created
+jlink_missing._created = lambda record: CREATED(record) * FASTER
 jlink_notes.time = SimpleNamespace(time=lambda: CLOCK() * FASTER)
 flash_raw._mram_window = flash_placement.mram_window = lambda _ctx: (0x80000000, 0x80580000)
 flash_raw._reservation_refusal = lambda _place, exe, _usb: (None, exe)

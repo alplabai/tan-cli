@@ -17,6 +17,7 @@ from tan.commands import (
     jlink_running, probe_boot_list, probe_cmd, reset_cmd,
 )
 from tan.commands import jlink_runner as jr
+from tan.core import flash_backup as backup
 from tan.core import jlink_lease_messages as messages
 from tan.core.jlink_probe import JLinkProbe, ProbeEnumerationError, probe_set
 from tests.commands import jlink_double
@@ -281,6 +282,66 @@ def test_the_answer_about_a_write_gives_its_note_the_last_path(tmp_path, monkeyp
     assert [(n.usb_path, n.last_path) for n in jlink_notes._all()] == [("", record.usb_path)]
 
 
+@pytest.fixture
+def killed_write(tmp_path, monkeypatch, bench):
+    """`(run, record)`: a write 20 s ago whose tan and J-Link were killed. It left no note."""
+    record = _record(tmp_path, monkeypatch, jlink_detached.Runs.NO)
+    (tmp_path / "session" / "started").touch()
+    bench.others, bench.gone = [OTHER], True
+    bench.now = jlink_missing._created(record) + 20
+    assert jlink_notes._all() == []
+    return record
+
+
+def test_the_record_of_a_killed_write_is_as_good_as_a_note(bench, killed_write):
+    for waits in (16.0, 0.0):
+        now = bench.now
+        selection, _probes = jlink_missing.chosen(bench.on_usb)
+        assert selection.missing == (killed_write.probe_serial, killed_write.usb_path)
+        assert bench.now - now == pytest.approx(waits, abs=0.3)
+    (note,) = jlink_notes._all()
+    assert note.sought == note.at == note.since == jlink_missing._created(killed_write)
+    bench.now = note.since + 181
+    assert bench.choose()[0] == OTHER_PATH
+
+
+@pytest.mark.parametrize("how", ["the write has ended", "nothing runs", "ended well", "never started"])
+def test_a_record_without_a_killed_write_stops_nothing(bench, killed_write, monkeypatch, how):
+    if how == "the write has ended":
+        backup.set_session(killed_write, None)
+    elif how == "nothing runs":
+        backup.set_jlink_may_run(killed_write, False)
+    elif how == "ended well":
+        monkeypatch.setattr(jlink_detached, "ended_well", lambda _folder: True)
+    else:
+        os.unlink(os.path.join(killed_write.session, "started"))
+    now = bench.now
+    assert bench.choose()[0] == OTHER_PATH and bench.now == now
+
+
+@pytest.mark.parametrize("cleared", [True, False])
+def test_a_record_that_was_cleared_during_the_wait_makes_no_note(bench, killed_write, monkeypatch, cleared):
+    passes = bench.passes
+
+    def other_command(seconds):
+        passes(seconds)
+        if cleared and backup.read_store(killed_write.path.parent)[0][0].jlink_may_run:
+            backup.set_jlink_may_run(killed_write, False)
+
+    monkeypatch.setattr(jr, "_sleep", other_command)
+    bench.choose(**NAMED["nothing"])
+    assert len(jlink_notes._all()) == (0 if cleared else 1)
+
+
+def test_a_store_that_cannot_be_read_stops_nothing(bench, monkeypatch):
+    def broken(_store):
+        raise backup.StoreError("x")
+
+    monkeypatch.setattr(backup, "read_store", broken)
+    bench.others, bench.gone = [OTHER], True
+    assert bench.choose()[0] == OTHER_PATH
+
+
 def test_a_note_without_a_name_can_be_about_any_probe(bench, capsys):
     """`west` chose between two boards, and tan cannot know which one it took."""
     bench.others = [OTHER]
@@ -479,6 +540,16 @@ def stopped(tmp_path):
     return flash
 
 
+def _children(pid: int) -> list[int]:
+    """Of a program on Linux, the last ones first."""
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children", encoding="ascii") as fh:
+            found = [int(n) for n in fh.read().split()]
+    except OSError:
+        return []
+    return [n for child in found for n in (*_children(child), child)]
+
+
 def _next(flash, what: str, name: str = "next"):
     proc = _command(flash, what, name, 0)
     out, err = proc.communicate(timeout=WAIT_S)
@@ -566,3 +637,35 @@ def test_another_board_after_a_good_command_is_flashed_at_once(tmp_path, before,
     code, codes, opened, err = _next(flash, "write")
     assert (code, codes, opened) == (0, [], {other.serial.lstrip("0")}), err
     assert "tan waits" not in err and "has not come back" not in err
+
+
+@posix
+@pytest.mark.parametrize("back", [True, False])
+@pytest.mark.parametrize("first", ["probe", "write"])
+@pytest.mark.parametrize("other", [OTHER, TWIN], ids=["another serial", "the same serial"])
+def test_after_a_killed_write_no_command_writes_to_the_other_board(tmp_path, other, first, back):
+    """tan and its J-Link are killed in the middle, as by `kill -9` or the memory killer of Linux."""
+    flash = Flash(tmp_path)
+    (tmp_path / "usb").touch()
+    flash.start(start_new_session=True).half()
+    program = json.loads(next(flash.state.glob("tan/jlink-sessions/*/process.json")).read_text())
+    pids = [flash.tan.pid, *_children(program["pid"]), program["pid"]]
+    for pid in pids:
+        os.kill(pid, signal.SIGKILL)
+    flash.tan.wait(timeout=WAIT_S)
+    assert list(flash.state.rglob("jlink-notes/*.json")) == []
+    (tmp_path / "stops").write_text(str(time.time()))  # the killed J-Link cannot log it
+    for name in ("no-serial", "go"):
+        (tmp_path / name).touch()
+    (tmp_path / "leaves-now").write_text("0.6" if back else "1e6")
+    (tmp_path / "other").write_text(f"{other.usb_path} {other.serial}")
+    option = f"--probe-serial {SERIAL}" if other is TWIN else ""
+    flash.env["TAN_TEST_ARGS"] = option
+    refused = (1, ["flash.probe-ambiguous"], set())
+    # A record with the serial number of this probe, and no proof of the end: a rule of `jlink_lease`.
+    reads = (1, ["flash.jlink-still-running"], set()) if other is TWIN else (0, [], {"999000002"})
+    code, codes, opened, err = _next(flash, first)
+    assert (code, codes, opened) == (refused if back or first == "write" else reads), err
+    assert f"The J-Link probe at USB path {PATH} with serial" in err and "is not on USB now" in err
+    code, codes, opened, err = _next(flash, "write", "second")
+    assert (code, codes, opened) == refused, err

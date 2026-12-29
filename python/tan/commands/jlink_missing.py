@@ -11,11 +11,15 @@ clean end of J-Link leaves no note, so boards can be exchanged at any time after
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from tan.commands import jlink_notes, jlink_runner
+from tan.commands import jlink_detached, jlink_notes, jlink_runner
+from tan.core import flash_backup as backup
 from tan.core import jlink_lease_messages as messages
 from tan.core import jlink_session as js
 from tan.core.jlink_probe import (
@@ -36,7 +40,7 @@ def chosen(
     selection, probes = found = _waited(on_usb, cli_serial, cli_usb_path, manifest_serial)
     if selection.refusal_code is not None or not probes:
         return found
-    lost = [n for n in jlink_notes._all() if (n.serial or n.usb_path) and _recent(n) and _changes(found, n)]
+    lost = [n for n in _notes() if (n.serial or n.usb_path) and _recent(n) and _changes(found, n)]
     if not lost:
         return found
     note = max(lost, key=lambda n: n.at)
@@ -44,6 +48,30 @@ def chosen(
         jlink_notes._say(messages.takes_another(_names(note), (selection.serial or "", selection.usb_path or "")))
         return found
     return replace(selection, refusal_code=CODE_AMBIGUOUS, missing=_names(note)), probes
+
+
+def _notes() -> list[jlink_notes.Note]:
+    notes = jlink_notes._all()
+    return [*notes, *(w for w in _killed_writes() if w.run_id not in {n.run_id for n in notes})]
+
+
+def _killed_writes() -> list[jlink_notes.Note]:
+    """A write has no note, only its record. When tan is killed together with its J-Link, nobody else knows
+    that the probe can restart."""
+    try:
+        records, _damaged = backup.read_store(backup.default_store(os.environ))
+    except backup.StoreError:
+        return []
+    return [
+        jlink_notes.Note(
+            (jlink_notes._store() or Path()) / f"{r.path.name}.json", r.path.name, r.probe_serial or "",
+            r.usb_path or "", False, True, _created(r), _created(r))
+        for r in records if r.jlink_may_run and not r.write_ended
+        and not (r.session and jlink_detached.ended_well(r.session))]
+
+
+def _created(record: backup.Record) -> float:
+    return datetime.strptime(record.created, "%Y%m%dT%H%M%S.%fZ").replace(tzinfo=UTC).timestamp()
 
 
 def _names(note: jlink_notes.Note) -> tuple[str, str]:
@@ -71,7 +99,7 @@ def _waited(
         ), probes
 
     found = look()
-    if not (missing := _missing(found, jlink_notes._all())):
+    if not (missing := _missing(found, _notes())):
         return found
     latest = max(missing, key=_left_s)
     # With a list that cannot be read, tan does not know which one is missing.
@@ -91,6 +119,8 @@ def _waited(
 def _sought(note: jlink_notes.Note) -> None:
     """Another command can have changed or removed the note during the wait. That one knows more."""
     now = jlink_notes._read(note.path)
+    if now is None and note in _killed_writes():
+        now = note  # its first file
     if now is not None and (now.run_id, now.at, now.ended) == (note.run_id, note.at, note.ended):
         jlink_notes._write(replace(now, sought=now.at))
 
