@@ -96,6 +96,14 @@ def test_without_a_write_the_message_stays(name):
     assert said == str(choice.selection_words(selection, snapshot)) and NOTHING not in said
 
 
+def test_the_probe_that_is_there_is_not_named_as_the_one_that_wrote():
+    """Without a list of the probes before the write, tan does not know which one wrote."""
+    selection, snapshot, _wanted = _refused("missing")
+    ctx = _ctx([OTHER], True, {})
+    ctx.sessions.wrote_probe = None
+    assert "--out FILE` and compare" in choice.before_a_write(selection, snapshot, ctx, {})
+
+
 def test_every_part_that_says_to_run_again_is_marked():
     for source in (choice.selection_words, jlink_lease_messages.another_is_there):
         assert _again_outside_rerun(source) in ([], ["Connect the first one again and run the command again, or"])
