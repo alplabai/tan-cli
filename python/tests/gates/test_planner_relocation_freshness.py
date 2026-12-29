@@ -1551,7 +1551,15 @@ from tests.conftest import sdk_root
 #:   `e1m_i2c2` is metadata: it shows as `a55` in the V2N system manifests.
 #: Pinned by `tests/planner/test_resync_alp_sdk_76da4ef2.py`. Planner oracle
 #: re-captured at this commit.
-PINNED_SDK_COMMIT = "76da4ef2e1f787face59492bb17fb03d5c51c1df"  # alp-sdk dev -- tan-cli#1812
+#:
+#: tan-cli#1820 moved both pins `76da4ef2e` -> `a911e7095` (alp-sdk `dev`). One
+#: file changed here, `linux_ownership.py`, merged clean (alp-sdk#3327): the
+#: CAN-FD channels of one controller share one `&canfd` node that carries both
+#: pin groups, and a controller split between Linux and the M33 is a
+#: `GenError`. No `tan` command writes this fragment; the parity suite compares
+#: it. Pinned by `tests/planner/test_resync_alp_sdk_a911e709.py`. Planner
+#: oracle re-captured at this commit.
+PINNED_SDK_COMMIT = "a911e7095034d2141d8a490ceca53af577bf05f5"  # alp-sdk dev -- tan-cli#1820
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1604,7 +1612,7 @@ PINNED_HASHES: dict[str, str] = {
     "kconfig.py": "9adc080082f08891f27076a6bf0f7f715e01b9904ba1564c77cae23a3e4e81d2",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
-    "linux_ownership.py": "bda2a948b473d0b6cb6ece094e6fdb3dd0a2abf89d6faafea9ea6dd535197e50",
+    "linux_ownership.py": "a9cd1f20647ce3650d79d7e960777660a1bcb2aaa20cad0300a603b4334a3598",
     "loader.py": "9cf3e7e6af7ebb2b7f91d16f0d98fc778a9438e9e37d7ee05e76795157d3b7b4",
     "manifest.py": "6038b392d96a15a889a28d6b1b6760f93473f2935605ce86baf4eadce43bd413",
     "memory.py": "6f47dfbe3dd3873afbba3b6736c1c43c3273fc2ff7fb0700a93fa2ff713c26f8",
@@ -2707,7 +2715,9 @@ PINNED_HASHES: dict[str, str] = {
 #: `sdk_compat.py` did not change, and `project_emit/dts.py` reads the new
 #: header to the same overlay as upstream.
 #: `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
-HAND_PORT_PINNED_SDK_COMMIT = "76da4ef2e1f787face59492bb17fb03d5c51c1df"  # alp-sdk dev -- tan-cli#1812
+#: AUDIT `76da4ef2e` -> `a911e7095` (alp-sdk `dev`, tan-cli#1820): no hand-port
+#: source moved; `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+HAND_PORT_PINNED_SDK_COMMIT = "a911e7095034d2141d8a490ceca53af577bf05f5"  # alp-sdk dev -- tan-cli#1820
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its

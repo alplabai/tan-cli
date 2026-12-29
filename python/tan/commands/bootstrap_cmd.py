@@ -10,7 +10,7 @@ workspace beside the alp-sdk checkout, install the Python deps.
 first-class host, so `scripts/bootstrap.sh` + `scripts/bootstrap.ps1` are the
 parity oracle for CONTROL FLOW and message strings, not a runtime dependency --
 the same rule invariant **I-32** and anti-pattern **22** of
-`docs/superpowers/specs/2026-07-29-tan-port-invariants.md` record for
+`alp-sdk/docs/superpowers/specs/2026-07-29-tan-port-invariants.md` record for
 `tan init`'s vendored scaffold tree: a command that shells the SDK acquires a
 checkout dependency it deliberately does not have, invisibly to every parity
 gate. The FACTS come from `<sdkRoot>/metadata/bootstrap.json`, which invariant
