@@ -763,11 +763,13 @@ the write that no tan waited for. If only a program that J-Link started still ru
 so and names it: the write is over then, and you may end that program if no other work needs it.
 
 **A list of the probes that fails after a write has started** (tan reads one before each J-Link session,
-also between the write and the read-back) does not say to run the command again, and not to unplug the probe
-first: a second write could follow, and the data is not proven yet. The message says the cause, that the data
-may be on the board but is not proven, and to keep the board switched on and compare it with
-`tan probe dump`. This also counts for a later entry of the same run. When a wrapper did not start J-Link, or
-another program uses the probe, tan says to correct that before you start another command.
+also between the write and the read-back) keeps the hint that repairs the cause, but does not say to run the
+command again or to unplug the probe first: a second write could follow. When the data is not compared with the
+chip yet, the message says that it is not proven, to keep the board switched on, and to compare it with
+`tan probe dump`, with the option that names the probe of this run. For a later entry after a compared one it
+only says that nothing was written for that entry. The list before the boot check gives the cause and its hint alone, because
+the read-back after it says what is true about the data. When no read-back can follow (tan stopped J-Link, or
+was told to end), this message says so itself.
 
 **Another tan command during a write** starts no J-Link at all, not even to list the probes. While the
 first tan waits, the second one stops with `flash.probe-busy`, and with `flash.jlink-still-running` when

@@ -60,11 +60,14 @@ def is_early(words: str | None) -> bool:
     return words is not None and (_EARLY in words or _REFUSED in words)
 
 
+def too_old_cause(version: str, program: str) -> str:
+    return f"J-Link {version} ({program}) is too old to write the MRAM of this chip, so tan started no write."
+
+
 def too_old(version: str, program: str) -> str:
     """`jlink_output.cannot_write`. The advice names the oldest version that Alp Lab tested."""
-    return (f"J-Link {version} ({program}) is too old to write the MRAM of this chip, so tan started no "
-            "write. Install J-Link V9.46 or newer, or name another J-Link with --jlink, then run the same "
-            "command again.")
+    return (f"{too_old_cause(version, program)} Install J-Link V9.46 or newer, or name another J-Link with "
+            "--jlink, then run the same command again.")
 
 
 #: tan refused to start a session that must only read or halt. No board and no user can cause that.

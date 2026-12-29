@@ -62,6 +62,13 @@ def _entry(out):
     return out[1]["entries"][0]
 
 
+def _not_proven(said, option):
+    """`said` without the sentence of the session that did not run, then the data and the next step."""
+    return (f"{said.removesuffix(NO_SESSION)} The data of this write may be on the board, but it is not proven. "
+            "Keep the board switched on. Then read the data with `tan probe dump ADDR LENGTH --out FILE "
+            f"{option}` and compare it; do not start another flash before that.")
+
+
 # ── Flow D and `--raw` ──────────────────────────────────────────────────────
 
 
@@ -101,7 +108,10 @@ def test_a_wrapper_that_stops_in_a_list_before_the_write(tmp_path, monkeypatch, 
 def test_after_the_write_a_list_does_not_say_to_flash_again(tmp_path, monkeypatch, nth, block, text):
     """Nor that nothing was written."""
     out = _nth_list_fails(tmp_path, monkeypatch, nth, text)
-    assert out[0] == 0 and _entry(out)["jlink"][block]["reason"] == _after_write(tmp_path, "faketools", text)
+    said = _after_write(tmp_path, "faketools", text)
+    if block == "freshReadback":  # no read-back follows this list, so it says what is true about the data
+        said = _not_proven(said, f"--probe-serial {ONE.serial}")
+    assert out[0] == 0 and _entry(out)["jlink"][block]["reason"] == said
 
 
 @pytest.mark.parametrize("text", [COUNTED, SILENT])
@@ -162,7 +172,7 @@ def test_raw_readback(tmp_path, monkeypatch, session):
 
     jlink_double.put(monkeypatch, start)
     out = raw._run(tmp_path, raw._specs(paths), readback=True)
-    said = _after_write(tmp_path, "tools") if session == "ShowEmuList" else (
+    said = _not_proven(_after_write(tmp_path, "tools"), "--probe-usb-path 3-4.3") if session == "ShowEmuList" else (
         "J-Link reported a good write, but the fresh read-back session failed: "
         + UNCHECKED.removesuffix("."))
     assert out[0] == 1 and len(wrote) == 1

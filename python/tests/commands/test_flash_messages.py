@@ -442,10 +442,9 @@ def test_probes_with_one_serial_after_a_write(tmp_path, monkeypatch):
     fake.after = after
     out = _flash(tmp_path, monkeypatch, probe_kwargs={"enumerate_probes": lambda: None})
     assert fake.kinds == ["read", "write"] and _entry(out)["jlink"]["bootProbe"]["reason"] == (
-        "Several J-Link probes have the same serial, and J-Link cannot tell them apart without a wrapper that "
-        "shows only the wanted one. The data of this write may be on the board, but it is not proven. Keep the "
-        "board switched on, and read the data with `tan probe dump ADDR LENGTH --out FILE` and compare it; do "
-        "not start another flash before that.")
+        "Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use a J-Link "
+        f"wrapper that shows only the wanted probe. Found: {SAME}, {SAME}. The J-Link session that needs this "
+        "list was not started.")
 
 
 @posix
