@@ -292,6 +292,8 @@ def test_a_command_on_the_twin_keeps_that_note(bench):
 def test_the_answer_about_a_write_gives_its_note_the_last_path(tmp_path, monkeypatch):
     record = _record(tmp_path, monkeypatch, jlink_detached.Runs.UNKNOWN)
     (tmp_path / "session" / "started").touch()
+    # Another test can run a stand-in J-Link at the same time.
+    monkeypatch.setattr(jlink_running, "running", lambda _exe=None: False)
     ended = messages.ended_id(record.path.name)
     assert jlink_ended.before((ended,), "identify", None, None, lambda: (0, {}, [], []))[0] == 0
     assert [(n.usb_path, n.last_path) for n in jlink_notes._all()] == [("", record.usb_path)]
