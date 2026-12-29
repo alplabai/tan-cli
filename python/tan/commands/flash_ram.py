@@ -276,7 +276,7 @@ def _stopped(sessions: RamSessions, console: tuple[int, int] | None) -> str | No
         said = unread if not read else (
             " The RAM console is empty." if not text else
             " The text in the RAM console is from before that." if sessions.console_is_new else
-            " The text in the RAM console can be from the previous image.")
+            " The text in the RAM console can be from another program.")
         return f"{LOCKED_UP}{said}"
     why = ("and the image has no RAM console to read" if console is None else
            "and the RAM console is empty" if read and not text else
@@ -562,7 +562,7 @@ def _run_ram_entry(
         refusal, note = read_console(sessions, console, 0.0 if watches or hold else ctx.ram_wait)
         if (crash := crash_refusal(sessions)) is not None:
             return fail(with_cause(shared, crash.text), crash.code, **notes)
-        refusal = refusal or old_text_refusal(sessions)
+        refusal = refusal or old_text_refusal(sessions, image)
         if refusal is not None:
             return fail(refusal.text, refusal.code, probe_refusal=refusal.probe)
         if ram_console["result"] == "fail" and ctx.ram_result_gate:

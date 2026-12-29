@@ -2145,12 +2145,21 @@ mem8 <address of ram_console_buf>, <size>
 
 * tan writes only to the buffer that the ELF names, at most 64 KiB, inside the DTCM or SRAM0 of the core. The
   check for a program on the A32 cores counts this buffer too. A part of it that the image itself fills stays as loaded.
+* When the ELF gives `ram_console_buf` the size 0, tan clears nothing, because it does not know where the buffer ends.
+  It still reads 0x600 bytes. A text then gives no `result`, and the run fails with `flash.ram-failed`.
 * The text counts only when `mem8` shows zeros for the whole buffer. If not, the image still starts, but a text
   gives no `result`, and the run fails with `flash.ram-failed`. Run the command again.
+* **A reset by J-Link when it reads the console.** When J-Link resets the board to connect, or may have reset it, the
+  program in the flash memory starts and can print to the same address. So a text gives no `result` then either, and the
+  run fails with `flash.ram-failed`; the text stays in the report. An empty console is only a warning, as before. A reset
+  in a session before the load does not matter for the text, because tan clears the buffer after it.
 * There is no further J-Link session. `--dry-run` shows the lines in `plan.jlinkScript`.
 * **A program that keeps its console over a restart on purpose loses the old text.** The message says so (`RAM console
   (... B) cleared before the start`). To keep the text, run without `--ram-console`: tan then clears nothing. Read
   the buffer with `tan probe dump`.
+* **What tan does not see: a program that restarts the board itself**, with a watchdog or `sys_reboot()`. Then the
+  program in the flash memory runs and can print to the same address. J-Link reports no reset in that case, so tan
+  takes that text for the text of the image.
 
 These lines were tested with a simulated J-Link only, not yet on a board.
 
@@ -2169,17 +2178,19 @@ reads the state of the core, without a halt or a write:
   so `ram.loaded` and `ram.started` stay true, and the console text is still reported.
 * After a kernel panic or a failed `__ASSERT` in a thread, Zephyr stays in the handler SVCall (11). When both reads show
   it and the console text has a `ZEPHYR FATAL ERROR` or `ASSERTION FAIL` line, the run fails in the same way.
-  Without such a line tan says nothing about SVCall.
+  Without such a line tan says nothing about SVCall. The line counts only when the text is certainly from this program
+  (see above); if not, the run fails with `flash.ram-failed`.
 * The message quotes the last `ASSERTION FAIL` line of the console text, or else the last `ZEPHYR FATAL ERROR` line.
   It names `tan faultdecode` only when CFSR or HFSR is not 0. Both were 0 after a stack overflow on the board.
 * `ram.coreAtConsoleRead` has `exception`, `exceptionName`, `crashed`, both `icsr` values, `cfsr` and `hfsr`. It is
   missing when the core could not be read, and when J-Link reset the board to connect. tan then cannot tell whether the
-  program crashed, and the result is the same as without these reads.
+  program crashed. A core that was not read changes nothing else in the result. After a reset, a text gives no `result`
+  (see above).
 * A crash that both reads show is also reported when J-Link itself fails after them.
 * Thread mode (0) and every other handler, such as an interrupt, are no crash. An NMI (2) can be a handler at work, so
   tan only mentions it.
-* A line in the text alone never fails a run: tan quotes it and says what the core shows. When it is not proven that
-  the RAM console was cleared (see above), tan also says that the line can be from an earlier program.
+* An error line in the text alone is no crash: tan quotes it and says what the core shows. When a fault is proven, but
+  not that the RAM console was cleared, tan says that the line can be from an earlier program.
 
 What tan does not see:
 

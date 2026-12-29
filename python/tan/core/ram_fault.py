@@ -16,7 +16,8 @@ an earlier program did.
 * An NMI (2) can be a handler at work, so it is only a hint. Every other handler is no crash.
 * CFSR and HFSR keep the bits of older faults and only help the message.
 * The console text alone proves no crash. It is certainly from this program only when the load
-  session cleared the buffer (`new` below, `ram_console_clear`)."""
+  session cleared the buffer (`new` below, `ram_console_clear`). Without that proof an error line
+  does not count, so SVCall says nothing then either."""
 from __future__ import annotations
 
 import re
@@ -42,7 +43,8 @@ def error_line(text: str) -> str | None:
 
 
 def read_fault(transcript: str, text: str) -> dict[str, Any] | None:
-    """`ram.coreAtConsoleRead`, or `None` when the core could not be read. `text`: the console."""
+    """`ram.coreAtConsoleRead`, or `None` when the core could not be read. `text`: the console, or
+    empty when it can be from another program."""
     state = core_state(transcript)
     if state is None:
         return None
@@ -77,12 +79,9 @@ def crash_words(core: dict[str, Any], text: str, new: bool = False) -> str:
             "then run `tan reset` and load it again.")
 
 
-def hint(
-    core: dict[str, Any] | None, text: str, was_reset: bool = False, new: bool = False
-) -> str:
+def hint(core: dict[str, Any] | None, text: str) -> str:
     """What a run without a proven crash says about an error in the console text, or about a core in
-    an NMI. `was_reset`: J-Link reset the board, so the core's state says nothing, and the program in the
-    flash memory ran after that. `new`: as in `crash_words`."""
+    an NMI. The text is from this program: with another text the run fails."""
     line, check = error_line(text), "; check the console text"
     exception, name = (core["exception"], core["exceptionName"]) if core else (None, "")
     in_nmi = f"the core is in {name}, which alone does not prove a crash"
@@ -90,13 +89,8 @@ def hint(
         return ""
     if line is None:
         return f"; {in_nmi}{check}" if exception == NMI else ""
-    unknown = ("so {}cannot tell whether this program crashed or the line is from an earlier "
-               "program")
-    if was_reset:
-        said = f"but J-Link reset the board to connect, {unknown.format('tan ')}"
-    elif core is None:
-        said = "but tan could not read the core, " + (
-            "so it cannot tell whether this program crashed" if new else unknown.format("it "))
+    if core is None:
+        said = "but tan could not read the core, so it cannot tell whether this program crashed"
     elif exception == NMI:
         said = f"and {in_nmi}"
     elif exception in FAULTS:
@@ -104,6 +98,5 @@ def hint(
                 "a crash")
     else:
         where = "" if exception == 0 else f" (it is in {name})"
-        said = f"but the core is not in a fault{where}" + (
-            "" if new else ", so the line can be from an earlier program")
+        said = f"but the core is not in a fault{where}"
     return f"; the RAM console has `{line}`, {said}{check}"

@@ -17,7 +17,7 @@ from tests.commands.test_flash_ram import (
     CLEAN_LOAD, CONSOLE_ADDR, FakeJlink, _codes, _run, _setup, make_bin, make_elf,
 )
 from tests.core.jlink_pin import honour_pin
-from tests.core.ram_console_answers import dump, with_clears
+from tests.core.ram_console_answers import dump, with_clears, with_console
 from tests.core.ram_fault_answers import NO_ANSWER, SVCALL, THREAD
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX executables / filenames")
@@ -125,11 +125,52 @@ def test_an_empty_console_needs_no_proof(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("dhcsr, words", [
     ("01130003", "so tan cannot tell whether the console text is from this image"),
-    ("05190001", "The text in the RAM console can be from the previous image.")])
+    ("05190001", "The text in the RAM console can be from another program.")])
 def test_a_stopped_core_without_the_proof(tmp_path, monkeypatch, dhcsr, words):
     _board, rc, entry, codes, _l = _ram_run(
         tmp_path, monkeypatch, keeps=True, answer=lambda out: out.replace("05110001", dhcsr))
     assert rc == 1 and codes[0] == FAILED and words in entry["message"]
+
+
+SIZE_0 = make_elf(symbols={"ram_console_buf": (CONSOLE_ADDR, 0)})
+
+
+@pytest.mark.parametrize("prints", [b"RESULT PASS\n", b"RESULT FAIL: 1\n"])
+def test_a_console_without_a_size_is_not_cleared_and_gives_no_result(tmp_path, monkeypatch, prints):
+    """tan reads 0x600 bytes then. A write of so many zeros could hit other data."""
+    image = ram_run.plan_ram_image(ram_run.parse_elf(SIZE_0), make_bin())
+    assert image.console == (CONSOLE_ADDR, 0x600) and ram_console_clear.spans(image) == []
+    assert not ram_console_clear.proven("J-Link>setpc 0x100\n", image)
+    _setup(tmp_path, monkeypatch, elf=SIZE_0)
+    jl = FakeJlink(monkeypatch, console=prints)
+
+    def spawn(argv, script, *a, **kw):
+        out = jl._spawn(argv, script, *a, **kw)
+        if jl.kind(script) == "read":
+            out.stdout = with_console(out.stdout, CONSOLE_ADDR, prints.ljust(0x600, b"\0"))
+        return out
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    rc, data, issues, _l, _s = _run(tmp_path, ram_console=True)
+    entry = data["entries"][0]
+    assert "zeros-" not in "".join(jl.scripts) and "cleared before" not in entry["message"]
+    assert rc == 1 and _codes(issues)[0] == FAILED and entry["ramConsole"]["result"] is None
+    assert entry["ramConsole"]["text"] == prints.decode()
+    assert entry["message"].endswith(
+        "the ELF file gives ram_console_buf the size 0, so tan did not clear the RAM console. So its text can "
+        "be from an earlier program, and this run has no result. Build the image with a ram_console_buf that "
+        "has a size, then run the command again.")
+
+
+@pytest.mark.parametrize("which", ["image.bin", "zeros-0.bin"])
+def test_every_loadbin_must_say_that_it_skipped_the_reset(tmp_path, monkeypatch, which):
+    """The answer to the zeros does not stand for the answer to the image."""
+    said = "'loadbin': Skipping reset & halt of MCU before download.\n"
+    _board, rc, entry, codes, _l = _ram_run(
+        tmp_path, monkeypatch, prints=b"RESULT PASS\n",
+        answer=lambda out: re.sub(rf"(J-Link>loadbin \S*{which}.*\n){re.escape(said)}", r"\1", out))
+    assert rc == 1 and codes[0] == FAILED and "loaded" not in entry["ram"]
+    assert "J-Link did not say `Skipping reset & halt" in entry["message"]
 
 
 def test_the_lines_stand_between_the_load_and_the_start(tmp_path, monkeypatch):

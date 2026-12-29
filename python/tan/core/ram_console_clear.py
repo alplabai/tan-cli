@@ -16,8 +16,9 @@ from tan.core.ram_run import RamImage, RamRunError, read_back
 
 def spans(image: RamImage) -> list[tuple[int, int]]:
     """`(address, size)` of the RAM console without the part that the load itself writes: zeros there
-    would damage the program, and the old text is gone there anyway."""
-    if image.console is None:
+    would damage the program, and the old text is gone there anyway. Nothing when the ELF names no size:
+    zeros could hit other data then."""
+    if image.console is None or not image.console_sized:
         return []
     start, end = image.console[0], sum(image.console)
     low, high = image.base, image.base + image.size
@@ -28,7 +29,8 @@ def spans(image: RamImage) -> list[tuple[int, int]]:
 def proven(transcript: str, image: RamImage) -> bool:
     """The load session read zeros back from all of `spans` before the start. `transcript` is J-Link's
     own output of a load session that counts as good."""
-    if image.console is None or spans(image) != [(address, size) for _, address, size in image.clears]:
+    cleared = [(address, size) for _, address, size in image.clears]
+    if image.console is None or not image.console_sized or spans(image) != cleared:
         return False
     before = transcript.partition("J-Link>setpc ")[0]
     try:

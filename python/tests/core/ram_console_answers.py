@@ -13,6 +13,12 @@ def dump(address: int, data: bytes) -> str:
                    for i in range(0, len(data), 16))
 
 
+def with_console(transcript: str, address: int, data: bytes) -> str:
+    """`transcript` of a console read with another text, also a longer one."""
+    at = transcript.index(f"{address:08X} = ")
+    return transcript[:at] + dump(address, data) + transcript[transcript.index("J-Link>", at):]
+
+
 def with_clears(transcript: str, script: str, left: bytes = b"") -> str:
     """`transcript` of a load as `script` would have printed it. `left`: what the RAM console still
     has after the zeros were written."""

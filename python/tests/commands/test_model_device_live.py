@@ -272,6 +272,43 @@ def test_real_flow_c_spawns_nothing_without_confirm_and_is_armed_by_the_env(tmp_
     assert code == 2 and doc["issues"][-1]["code"] == "model.device-capture-invalid"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executables (the Flow C stub J-Link)")
+@pytest.mark.parametrize("reset, left, said", [
+    ("Trying connect under reset.\n", b"", "can be from the program in the flash memory"),
+    ("", b"old", "does not prove that the RAM console was cleared"), ("", b"", None)])
+def test_a_text_of_another_program_is_no_benchmark(tmp_path, monkeypatch, reset, left, said):
+    """tan-cli#1693: a good benchmark text, which the program in the flash memory or an earlier one can have
+    printed."""
+    from tan.commands import jlink_runner
+    from tests.core.ram_console_answers import with_console
+
+    from .test_flash_ram import CONSOLE_ADDR, FakeJlink, _manifest, _setup, make_elf
+
+    text = CONSOLE.replace("{n}", "10").encode()
+    size = (len(text) + 16) // 16 * 16
+    _setup(tmp_path, monkeypatch, manifest=_manifest().replace("zephyr_west_flash", "ram_run_only"),
+           elf=make_elf(symbols={"ram_console_buf": (CONSOLE_ADDR, size)}))
+    (tmp_path / "board.yaml").write_text("som: {sku: E1M-AEN801}\n", encoding="utf-8", newline="\n")
+    jl = FakeJlink(monkeypatch, left=left)
+
+    def spawn(argv, script, *a, **kw):
+        out = jl._spawn(argv, script, *a, **kw)
+        if jl.kind(script) == "read":
+            out.stdout = reset + with_console(out.stdout, CONSOLE_ADDR, text.ljust(size, b"\0"))
+        return out
+
+    monkeypatch.setattr(jlink_runner, "spawn", spawn)
+    code, doc = invoke("run", "--device", "--confirm", "--project", str(tmp_path), "--sdk-root",
+                       str(tmp_path / "sdk"))
+    if said is None:
+        assert code == 0 and doc["data"]["result"]["consoleText"] == text.decode(), doc
+        return
+    assert code == 1 and doc["data"]["result"] is None, doc
+    first = doc["issues"][0]
+    assert first["code"] == "flash.ram-failed" and said in first["message"]
+    assert Path(doc["data"]["flash"]["consolePath"]).read_bytes() == text
+
+
 def test_confirm_required_is_first_and_does_not_say_to_actually_flash(tmp_path, monkeypatch):
     monkeypatch.delenv("ALP_FLASH_FORCE", raising=False)
     p = project(tmp_path, "a")

@@ -273,7 +273,9 @@ the verdict itself and is not failed by it.
 
 So that the text is from this image, tan clears `ram_console_buf` while the core is halted, directly
 before the start, and reads it back. When this is not proven and the buffer has text, there is no
-`result` and the run fails with `flash.ram-failed`. Without `--ram-console` nothing is cleared; see
+`result` and the run fails with `flash.ram-failed`. The same holds when J-Link had to reset the board to
+read the console: the text can be from the program in the flash memory then. This also holds for
+`tan model run --device`. Without `--ram-console` nothing is cleared; see
 "The RAM console is cleared before the start" in [`docs/setools.md`](setools.md).
 
 With `--ram-console` tan also checks whether the program crashed. When the core is in a fault while

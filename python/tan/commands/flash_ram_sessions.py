@@ -184,8 +184,11 @@ class RamSessions:
     astray: bool = False
     #: it is not proven that the load session changed nothing
     changed: bool = False
-    #: the load session proved that the RAM console was empty before the start (`ram_console_clear`)
+    #: the load session proved that the RAM console was empty before the start (`ram_console_clear`),
+    #: and J-Link did not reset the board when it read the console
     console_is_new: bool = False
+    #: it did, or may have: the program in the flash memory ran before the read
+    console_after_reset: bool = False
     _board_ok: bool = False
     #: `--assume-he` replaced evidence that the core check did not find
     assumed: bool = False
@@ -408,12 +411,12 @@ class RamSessions:
     ) -> tuple[dict[str, Any] | None, bool]:
         """`(ram.coreAtConsoleRead, J-Link reset the board)` of a console read; `console`: the text
         in an output. After a reset the core runs what is in the flash memory, so there is no
-        state then. Of a session that failed only a proven crash counts, and only when the right
-        probe and chip answered."""
+        state then. A text that can be from another program proves no crash. Of a session that failed
+        only a proven crash counts, and only when the right probe and chip answered."""
         if not res.outputs or any(_did_reset(out) for out in res.outputs):
             return None, bool(res.outputs)
         transcript = res.outputs[-1].stdout
-        core = read_fault(transcript, console(transcript))
+        core = read_fault(transcript, console(transcript) if self.console_is_new else "")
         if res.ok or core is None:
             return core, False
         proven = (core["crashed"] and reached(res.facts, FAULT_LINES[0])

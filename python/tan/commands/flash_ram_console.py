@@ -67,10 +67,22 @@ def clear_note(image: RamImage) -> str:
     return f", RAM console ({size} B) cleared before the start" if size else ""
 
 
-def old_text_refusal(sessions: RamSessions) -> Refusal | None:
-    """The refusal when the RAM console has text that can be from an earlier program."""
+def old_text_refusal(sessions: RamSessions, image: RamImage) -> Refusal | None:
+    """The refusal when the RAM console has text that can be from another program."""
     if sessions.console_is_new or not (sessions.report["ramConsole"].get("text") or "").strip():
         return None
+    if sessions.console_after_reset:
+        return Refusal(
+            "the image was loaded and started, but J-Link reset the board, or may have reset it, to read the "
+            "RAM console. So its text can be from the program in the flash memory, and this run has no "
+            "result. Run the command again. If it happens again, check whether the image sleeps or switches "
+            "the debug connection off: J-Link then cannot connect without a reset.", CODE_FAILED)
+    if not image.console_sized:
+        return Refusal(
+            f"the image was loaded and started, but the ELF file gives {CONSOLE_SYMBOL} the size 0, so tan "
+            "did not clear the RAM console. So its text can be from an earlier program, and this run has no "
+            f"result. Build the image with a {CONSOLE_SYMBOL} that has a size, then run the command again.",
+            CODE_FAILED)
     log = sessions.runner.transcript_path
     return Refusal(
         "the image was loaded and started, but the output of J-Link does not prove that the RAM console "
@@ -112,6 +124,8 @@ def read_console(
         return Refusal(f"{image} but tan did not read its RAM console. {refusal.text}",
                        probe=refusal.probe), ""
     core, was_reset = sessions.core_after_start(res, lambda out: _console_text(out, console) or "")
+    if was_reset:  # the program in the flash memory ran after that
+        sessions.console_is_new, sessions.console_after_reset = False, True
     if core is not None:
         report["ram"]["coreAtConsoleRead"] = core
     # A proven crash comes first (`crash_refusal`): J-Link failed only after it had read that.
@@ -129,4 +143,4 @@ def read_console(
          "result": result, "resultLine": result_line}
     )
     return None, (f"; read {len(data)} B of {CONSOLE_SYMBOL} ({len(text)} chars)"
-                  f"{hint(core, text, was_reset, sessions.console_is_new)}")
+                  f"{hint(core, text)}")

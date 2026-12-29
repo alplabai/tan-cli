@@ -169,6 +169,8 @@ class RamImage:
     reset_vector: int
     size: int
     console: tuple[int, int] | None  # (address, size) of ram_console_buf
+    #: False: the ELF gives `ram_console_buf` the size 0, and the size in `console` is tan's default
+    console_sized: bool = field(default=True, kw_only=True)
     #: the load session brings the caches to the reset state first (`ram_cache`)
     reset_caches: bool = False
     #: the load session switches it off first: nothing resets here, so the image would inherit it
@@ -337,7 +339,7 @@ def plan_ram_image(
                 + ") -- refusing to read an address the ELF should not have put there."
             )
         console = (addr, length)
-    return RamImage(base, entry, sp, reset, len(binary), console)
+    return RamImage(base, entry, sp, reset, len(binary), console, console_sized=not sym or sym[1] > 0)
 
 
 # ── J-Link scripts ──────────────────────────────────────────────────────────
