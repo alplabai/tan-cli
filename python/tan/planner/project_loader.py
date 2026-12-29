@@ -105,10 +105,18 @@ def _resolve_inline_or_preset_board(
     Mirrors the orchestrator's resolution: `preset: <name>` loads
     metadata/boards/<name>.yaml; otherwise the project's own
     top-level `name`/`populated`/`e1m_routes` are wrapped into the
-    same shape the downstream emitters consume.
+    same shape the downstream emitters consume.  A preset comes back with
+    `populated:` as the project's carrier `hw_rev:` has it (alp-sdk#3155).
+    A bad `populated_overrides:` block is an `OrchestratorError`, the type
+    `loader._resolve_board` raises for it.
     """
     if "preset" in project:
-        return _resolve_board(project["preset"], metadata_root)
+        board = _resolve_board(project["preset"], metadata_root)
+        try:
+            return sdk_compat.board_at_revision(
+                board, project.get("hw_rev") or board.get("default_hw_rev"))
+        except ValueError as e:
+            raise OrchestratorError(str(e)) from e
     return {
         "name":           project.get("name"),
         "populated":      dict(project.get("populated") or {}),

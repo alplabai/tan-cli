@@ -1538,7 +1538,20 @@ from tests.conftest import sdk_root
 #: versions up to `v0.19.0-rc1` accept 0. Keep the check on a re-sync until no
 #: supported alp-sdk accepts 0. Pinned by
 #: `tests/planner/test_psa_persistent_slots_range_1675.py`.
-PINNED_SDK_COMMIT = "d844ebbfe7c65e0f46972c9e17c35feaef57eaca"  # alp-sdk dev -- tan-cli#1791
+#:
+#: tan-cli#1812 moved both pins `d844ebbfe` -> `76da4ef2e` (alp-sdk `dev`).
+#: Four files changed here, all merged clean:
+#: - alp-sdk#3314 (`85b251064`): `sdk_compat.py` gains `board_at_revision` and
+#:   `populated_override_problems`, and `loader.py` applies a carrier revision's
+#:   `populated_overrides:` to the board preset. The E1M EVK r3 no longer
+#:   enables BMI323, ICM-42670-P, BMP581 and TCAL9538.
+#: - alp-sdk#3315 (`76da4ef2e`): `ownership.py` gains `validate_m33_irqsel`
+#:   (only alp-sdk's `validate_metadata.py` calls it) and `linux_ownership.py`
+#:   words one generated comment differently. The new assignable instance
+#:   `e1m_i2c2` is metadata: it shows as `a55` in the V2N system manifests.
+#: Pinned by `tests/planner/test_resync_alp_sdk_76da4ef2.py`. Planner oracle
+#: re-captured at this commit.
+PINNED_SDK_COMMIT = "76da4ef2e1f787face59492bb17fb03d5c51c1df"  # alp-sdk dev -- tan-cli#1812
 
 #: sha256 of every `scripts/alp_orchestrate/<name>.py` at PINNED_SDK_COMMIT,
 #: for every upstream module that has a same-named relocated counterpart
@@ -1591,17 +1604,17 @@ PINNED_HASHES: dict[str, str] = {
     "kconfig.py": "9adc080082f08891f27076a6bf0f7f715e01b9904ba1564c77cae23a3e4e81d2",
     "kconfig_symbols.py": "bbbbebe4b70779819ab2aabc6a0574e5fd92a485599a5d7125bfbbad9c1f6acd",
     "libraries.py": "6d73affaefacc2b4597b556e7a58ba4bbc80715a1b903bff693b76da62523d73",
-    "linux_ownership.py": "7a393898eeb589713786ea8cd70cfc651b8f354c037da0d862016655a8f9ad3c",
-    "loader.py": "afca382547763e39c0adda61a79ddc9a7bbe9ac2498a8c739565312ae260d806",
+    "linux_ownership.py": "bda2a948b473d0b6cb6ece094e6fdb3dd0a2abf89d6faafea9ea6dd535197e50",
+    "loader.py": "9cf3e7e6af7ebb2b7f91d16f0d98fc778a9438e9e37d7ee05e76795157d3b7b4",
     "manifest.py": "6038b392d96a15a889a28d6b1b6760f93473f2935605ce86baf4eadce43bd413",
     "memory.py": "6f47dfbe3dd3873afbba3b6736c1c43c3273fc2ff7fb0700a93fa2ff713c26f8",
     "memregion.py": "45d10e7ac94b0febbcf66df70324eb7b9a6fcc0dd09617d3de5aefc65b7c4879",
     "models.py": "955b55b3e692407e49db0f3f779b62684c39acc83a5ab0b3504d978c38f6ad25",
     "orchestrator.py": "8ae8910dbb5a11894834df00dffb8a31a86a5394b33a4f50a5663f0bc55429b3",
-    "ownership.py": "8e451fe9e0dc20eceda10da11f9c405b1b1e15bbab58fad5180b9183670f63e9",
+    "ownership.py": "cb6f8bb6f0caf774a73622aa556f75486acd2249a3ab68c340604fbe9b0384a0",
     "partition.py": "aa2dcadafd299be74493ec835877e1925faf51f8b0614557118999849517ed53",
     "paths.py": "a2d8b74570f88ad223d797d6428a58fc3851dad6bb9a1ae2c2aa109db789bc93",
-    "sdk_compat.py": "d83dd6125bb6b6e4703b6a7142e8bb2a1492a3cb6575cb96a8a9c611e7ea0f96",
+    "sdk_compat.py": "d9bc15c1b8c138e7cf4701a800555838f2647487b168b946dd5fa24c539fab08",
     "secure.py": "a0ebee87bc2c22353932b049991a06c14f72ff4d506d3c7a163b957e2e564fdd",
     "slugs.py": "58517401953cbf615ae9a27e80b162bf46df124d55237fea56192596ae5c7846",
     "topology.py": "3cf04e3d3be3c924b25defc1be16a2a5074cd94352dc1b7c0bf7c3709a401e5a",
@@ -2679,7 +2692,22 @@ PINNED_HASHES: dict[str, str] = {
 #: them. Pinned by
 #: `tests/commands/test_validate_inprocess_engine.py::test_soc_kind_matching_rules`.
 #: `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
-HAND_PORT_PINNED_SDK_COMMIT = "d844ebbfe7c65e0f46972c9e17c35feaef57eaca"  # alp-sdk dev -- tan-cli#1791
+#: AUDIT `d844ebbfe` -> `76da4ef2e` (alp-sdk `dev`, tan-cli#1812): three
+#: hand-port sources moved.
+#: `scripts/alp_project_loader.py` -> `tan/planner/project_loader.py`
+#: (alp-sdk#3314): a board preset comes back with `populated:` as the project's
+#: carrier `hw_rev:` has it, so the carrier netlist drops the parts the
+#: revision does not have. A bad override is an `OrchestratorError`, not
+#: `sys.exit`. `som_metadata.py` needs no change.
+#: `scripts/gen_zephyr_board.py` -> `tan/planner/zephyr_board.py`
+#: (alp-sdk#3315): the CAN-FD comment in the V2N CM33 board devicetree.
+#: `scripts/gen_board_header.py` (alp-sdk#3314): NOT ported. The change
+#: `#undef`s a removed route's `BOARD_*` alias in the generated header, and tan
+#: writes no header. The functions tan hand-ports from this file into
+#: `sdk_compat.py` did not change, and `project_emit/dts.py` reads the new
+#: header to the same overlay as upstream.
+#: `STRICT_LOADERS_PINNED_SDK_COMMIT` stays put.
+HAND_PORT_PINNED_SDK_COMMIT = "76da4ef2e1f787face59492bb17fb03d5c51c1df"  # alp-sdk dev -- tan-cli#1812
 
 #: sha256 of every alp-sdk source file a `tan/planner/**` module was
 #: hand-ported from OUTSIDE `scripts/alp_orchestrate/`, keyed by its
@@ -2747,10 +2775,10 @@ HAND_PORT_PINNED_SDK_COMMIT = "d844ebbfe7c65e0f46972c9e17c35feaef57eaca"  # alp-
 #: is in `HAND_PORT_SOURCES` below; `test_hand_port_tan_side.py`'s
 #: `HAND_PORT_TAN_SIDE` is where their tan files are named.
 HAND_PORT_HASHES: dict[str, str] = {
-    "scripts/gen_zephyr_board.py": "0d46e9524f6a6b9a78f812e27d74049cba1ebbca73826bb71d2e98a64a6df23d",
+    "scripts/gen_zephyr_board.py": "10f97e2405002ac71d84ae67d55355ad1cd35bdb5f8e02130ca5c3f5c7e35e30",
     "scripts/sentinels.py": "54c0b5c4211a638f1a6141340e76b2bc7e32935b8c61ba5e8948e2da1ab81d9c",
     "scripts/whole_device_alias.py": "a38abb18da876dfcb95edf7332a2a057bcf16da524f2fa9b7b367a00222756f5",
-    "scripts/alp_project_loader.py": "9e879cbc0b6333af2f1b7febae957dfb1db2b55d3751dd4498f2397651a4fa09",
+    "scripts/alp_project_loader.py": "9c404e4153bcff653ec9f148734a14ebc1d384bc9196d7a62d9529b7b9f7173a",
     "scripts/alp_template.py": "d700c9a7a0039f3fa3b2f0a7d2ce410a647301d3261ee6140118f416b6ea2b35",
     "scripts/alp_project_emit/__init__.py": "e8d8d4ed3ecc3f2fa1b74d4f8f7dd517f2dda3b6739a1c379ed0dfe63a15e16a",
     "scripts/alp_project_emit/bom_netlist.py": "bf9082ae8255b68ace7aaaeb8af9bf7960a1af378fc54e6a0e0deae0fad697b6",
@@ -2765,7 +2793,7 @@ HAND_PORT_HASHES: dict[str, str] = {
     "scripts/validate_board_yaml.py": "91e06880f068447f98a2c68f1ffb4b6da29c18d2fcadfa0232d982e6612557d4",
     "scripts/alp_project.py": "556900352273fa4e60f076bdfedc94ffe305f7a1d704d87df00f97621f6d5f67",
     "scripts/board_designator.py": "139c673653f7e332776069855999cc9ae7346f7c9316e0e48ecfeb69b8bdd813",
-    "scripts/gen_board_header.py": "3ee9ac1694fc3e38ec440138ede9df337b7288ccc7a89edc7a7121d0f920415d",
+    "scripts/gen_board_header.py": "277fe3a8fd4fb448b038b407747c3ff223e803f83fd1c54299f83ec1d81706b8",
 }
 
 #: `tan/planner/`-relative path -> the alp-sdk-relative source path it was
