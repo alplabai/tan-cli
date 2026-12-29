@@ -122,7 +122,7 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
             outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace)
             return held.tell(outcome, ctx, entry_id)
     guard, probes = _guard(ctx, entry_id)
-    if guard.tripped is not None:
+    if guard and guard.tripped:
         return WestOutcome(success=False, stderr=guard.tripped, captured=ctx.capture, started=False,
                            probe_refusal=guard.tripped_code)
     if west["runner"] is None:  # tan does not know whether there will be a J-Link at all
