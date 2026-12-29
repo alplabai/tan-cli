@@ -239,18 +239,23 @@ def _run(
             "nothing was spawned."))
     choose = functools.partial(
         _choose, probe_serial, probe_usb_path, jlink_path, project_dir, enumerate_probes)
-    choice = None
+    choice, check = None, flash_raw._reservation_refusal
     if place:
         # First the wait for a probe that restarts (tan-cli#1745): until it is back, labgrid has no swd
         # port for the place. Without a path the check below always refuses, so that needs no wait.
         if probe_usb_path is not None:
-            choice = choose()
+            try:
+                choice = choose()
+            except FlashPlanError as err:
+                return _fail(data, Issue("reset.failed", "error", str(err)))
+            if choice[2] is not None and choice[2].refusal_code is None:
+                check = flash_raw.reservation_refusal_when_seen
         # The wrapper's holder check is `<host>/<user>`, identical for every session of one
         # user, so a pulse here could reset a board ANOTHER session holds (tan-cli#1457). Demand
         # exactly what `tan flash --raw` demands: this session's lease nonce, labgrid showing
         # us as the holder of this acquisition, and --probe-usb-path equal to the place's swd
         # port. Refused before any spawn.
-        refusal, _verified = flash_raw._reservation_refusal(place, exe, probe_usb_path)
+        refusal, _verified = check(place, exe, probe_usb_path)
         if refusal is not None:
             return _fail(data, Issue(
                 "reset.reservation-required", "error",

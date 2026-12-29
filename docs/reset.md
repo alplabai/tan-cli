@@ -195,6 +195,9 @@ every session of one user, so without the nonce a second session could pulse nRE
 a board the first is using and destroy its VBAT/BKRAM evidence. Any failure is
 `reset.reservation-required` (exit 1), nothing spawned. When the probe is not on USB because
 an earlier J-Link was stopped, tan first waits for it and then makes this check (tan-cli#1745).
+labgrid can see the probe later than tan. So when only the USB path of the `swd` port is missing,
+tan repeats the whole check for up to about 8 s; `tan flash --raw` does the same. Every other
+failure is refused at once.
 
 Plain `tan-lease.sh acquire` refuses a place that is already acquired, including by
 you. A bench flow that must keep the place reserved throughout (for example to read
