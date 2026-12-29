@@ -399,6 +399,46 @@ def test_the_command_never_opens_another_probe(monkeypatch, tmp_path, by_path, t
             set() if twin else {(p.usb_path, p.serial) for p in on_usb if p.serial == "111"}), on_usb
 
 
+@pytest.mark.parametrize("by_path", [True, False])
+def test_a_twin_that_comes_after_the_write(monkeypatch, tmp_path, by_path):
+    """The serial number was unique at the write. Once tan has seen the twin, the serial number alone is not
+    used again, also not when the written probe has left."""
+    selection = ProbeSelection("111", WRITTEN.usb_path, "cli-usb-path" if by_path else "cli-serial", 1)
+    run = _written(monkeypatch, tmp_path, [], selection, [WRITTEN], "111")
+    for now in ([WRITTEN, TWIN], [TWIN]):
+        run.guard.enumerate_probes = lambda now=now: list(now)
+        assert run.check() is not None
+        option = run.message.partition("--out FILE")[2].partition("`")[0]
+        assert option == " --probe-usb-path 3-4.3 --probe-serial 111", now
+        assert WRAPPER_FIRST in run.message
+        assert _chosen_by(option, [TWIN]) == []
+
+
+def test_one_probe_at_another_port_keeps_the_serial_number(monkeypatch, tmp_path):
+    """tan cannot tell a moved probe from a twin then. The text shows the ports before and now."""
+    run = _written(monkeypatch, tmp_path, [], ProbeSelection("111", "3-4.3", "cli-serial", 1), [WRITTEN], "111")
+    run.guard.enumerate_probes = lambda: [TWIN]
+    assert run.check() is not None
+    assert "--out FILE --probe-serial 111`" in run.message
+    assert f"Before: {choice.probes(probe_set([WRITTEN]))}. Now: {choice.probes(probe_set([TWIN]))}." in run.message
+
+
+@pytest.mark.parametrize("said", [
+    "Something new failed. Start tan flash once more.",
+    "The board text of another module. Run the same command again.",
+])
+@pytest.mark.parametrize("state", ["no write", "this entry"])
+def test_a_plain_string_is_not_said_after_a_write(monkeypatch, tmp_path, said, state):
+    """Nothing tells which of its parts say to flash again, so none of it is said."""
+    run = Case(monkeypatch, tmp_path, [])
+    _start(run, state)
+    text = flash_listing._said(run.guard, js.Outcome.FAILED, said)
+    if state == "no write":
+        assert text == f"{said} {NOT_STARTED}"
+        return
+    assert text == f"The list of the J-Link probes failed. {THIS} {_step(OPTION)}"
+
+
 def test_the_path_stays_when_tan_does_not_know_that_the_serial_number_is_unique(monkeypatch, tmp_path):
     def unseen(guard):
         _by_path(guard)

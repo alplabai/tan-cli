@@ -80,7 +80,7 @@ def check(guard: Any, argv0: str, exe: str, workspace: str | None) -> Verdict:
 
     last = jr.tried(Only.READS, once, _again, more)
     if last.told_and_over:
-        return CODE_VERIFY_FAILED, _said(guard, last.found.outcome, f"{messages.TOLD_TO_END}."), None
+        return CODE_VERIFY_FAILED, _said(guard, last.found.outcome, Words(f"{messages.TOLD_TO_END}.")), None
     may_run = last.outcome is not None and not last.found.ended
     if last.verdict[0] is not None and (last.late or may_run) and guard.ctx is not None:
         guard.ctx.stopped_by.append((guard.entry_id, messages.STOP_JLINK))
@@ -279,7 +279,19 @@ def _probe_option(guard: Any, several: bool) -> tuple[str, bool]:
     chosen, sessions = guard.selection, None if guard.ctx is None else guard.ctx.sessions
     serial, path, unique = (sessions is not None and sessions.wrote_probe) or (
         chosen.serial or guard.serial_seen, chosen.usb_path, None)
+    if serial and _copies_on_usb(guard, serial) > 1:
+        unique = False  # and stays so: the written one can leave, and then only the other one is there
+        if sessions is not None:
+            sessions.wrote_probe = serial, path, unique
     return listed.probe_option(serial, path, unique, several=several), unique is False
+
+
+def _copies_on_usb(guard: Any, serial: str) -> int:
+    """How many probes on USB have this serial number now. 0 where tan cannot see them."""
+    with contextlib.suppress(ProbeEnumerationError):
+        now = (guard.enumerate_probes or fc.enumerate_jlinks)() or ()
+        return sum(canon_serial(p.serial) == canon_serial(serial) for p in now if p.serial)
+    return 0
 
 
 def _said(
@@ -287,12 +299,13 @@ def _said(
 ) -> str:
     """`said` and `tail` while no write session of the run has started. After that the words of
     `jlink_listing_messages.after_a_write`, with the parts of `said` that do not say to run again.
-    `found`: the outcome."""
+    `found`: the outcome. A plain string has not said which of its parts those are, so after a write it
+    is not said at all: `Words` with one part says that there is no such part."""
     here, started = _started(guard)
     if not started:
         return f"{said} {tail}" if tail else said
     sessions = None if guard.ctx is None else guard.ctx.sessions
-    what = kept(said)
+    what = kept(said) if isinstance(said, Words) else listed.UNNAMED
     if sessions is not None:  # for a message that has its own next step (`SectorGuard.read_old`)
         sessions.list_cause = what
     option, shared = _probe_option(guard, found is js.Outcome.SEVERAL_PROBES and not listed_twice)
@@ -310,16 +323,17 @@ def _why(guard: Any, name: str, exe: str, outcome: Any, found: Judged) -> str:
             Rerun(", then run the same command again"), "."), "")
     after = _started(guard)[1]
     if stops.refused_without_reason(outcome.stdout, outcome.stderr):
-        return _said(guard, found.outcome, stops.no_reason(exe, outcome.returncode, after), _nothing(guard))
+        said = Words(stops.no_reason(exe, outcome.returncode, after))  # `after`: no "run again" in it
+        return _said(guard, found.outcome, said, _nothing(guard))
     tail = read_session.tail(outcome) or f"J-Link failed ({js.exit_text(outcome.returncode)})"
     facts = read(f"{outcome.stdout}\n{outcome.stderr}")
     if found.outcome is js.Outcome.FAILED and not outcome.success and facts.foreign_line:
         said = stops.stopped_early(
             exe, outcome.returncode, facts.foreign_line, bool(guard.snapshot), after)
-        return _said(guard, found.outcome, said, _nothing(guard))
+        return _said(guard, found.outcome, Words(said), _nothing(guard))
     if found.cause is js.Cause.PROBE_BUSY and after:
         said = messages.probe_in_use("J-Link that lists the probes", True)
-        return _said(guard, found.outcome, f"{said[0].upper()}{said[1:]}")
+        return _said(guard, found.outcome, Words(f"{said[0].upper()}{said[1:]}"))
     rows = [] if guard.ctx is None else [a for a in guard.ctx.sessions.attempts if a.session == name]
     result = js.SessionResult(
         js.Kind.IDENTIFY, found.outcome, found.cause, tuple(rows[-rows[-1].attempt:] if rows else ()),

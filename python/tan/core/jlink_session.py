@@ -669,8 +669,8 @@ RIGHT_BOARD = ("Check that the project is for this board; if several boards are 
 SENTENCES = {
     Cause.NO_PROBE: Words("No J-Link probe was found. Connect the probe over USB",
                           Rerun(" and run the command again"), "."),
-    Cause.SEVERAL_PROBES: "Several J-Link probes are connected and tan cannot tell which one to "
-                          "use. Choose one with --probe-usb-path or --probe-serial.",
+    Cause.SEVERAL_PROBES: Words("Several J-Link probes are connected and tan cannot tell which one to "
+                                "use. Choose one with --probe-usb-path or --probe-serial."),
     Cause.PROBE_LOST: Words("The J-Link probe is no longer on USB. Check ", Rerun(
         "its cable and run the command again", "the USB cable of the probe and connect it again"), "."),
     Cause.PROBE_NOT_OPENED: Words(
@@ -688,7 +688,7 @@ SENTENCES = {
                             "or another debugger", Rerun(", and run the command again"), "."),
     Cause.CORE_UNREACHABLE: Words("The probe works, but it cannot connect to the core. Check the debug "
                                   "cable, reset the board", Rerun(" and run the command again"), "."),
-    Cause.WRONG_CHIP: f"The chip that answered is not the expected one. {RIGHT_BOARD}",
+    Cause.WRONG_CHIP: Words(f"The chip that answered is not the expected one. {RIGHT_BOARD}"),
     # every command's words for it (`flash_cmd._no_jlink_message` adds what tan passed over)
     Cause.JLINK_MISSING: "No J-Link binary was found in a trusted location: --jlink, TAN_JLINK, "
                          "PATH or a SEGGER install root (/opt/SEGGER/*, /Applications/SEGGER/*, "
@@ -715,12 +715,12 @@ def explain(cause: Cause, result: SessionResult) -> str:
                 f"{BOARD_WAS_RESET} Run the command again. If the result is the same, check the "
                 "selected core.")
     if cause is Cause.FIRMWARE_BLOCK_FAILED:
-        return (f"J-Link refused `{SCRIPT_PREAMBLE.strip()}` ({result.problem}), so it could "
-                "change the firmware of the probe. Install another J-Link version, or name one "
-                "with --jlink.")
+        return Words(f"J-Link refused `{SCRIPT_PREAMBLE.strip()}` ({result.problem}), so it could "
+                     "change the firmware of the probe. Install another J-Link version, or name one "
+                     "with --jlink.")
     if cause is Cause.JLINK_NOT_STARTED:
-        return (f"The J-Link program {result.program} could not be started ({result.problem}). "
-                "Correct that, or name another program with --jlink.")
+        return Words(f"The J-Link program {result.program} could not be started ({result.problem}). "
+                     "Correct that, or name another program with --jlink.")
     return SENTENCES[cause]
 
 

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from tan.core.flow_d_messages import FLOW_D
 
+#: For a cause whose text does not say which of its parts tell the user to flash again.
+UNNAMED = "The list of the J-Link probes failed."
 _THIS = "The data of this write may be on the board, but it is not proven."
 _EARLIER = "The data that an earlier entry wrote may be on the board, but it is not proven."
 _NOTHING = f"{FLOW_D.nothing}."

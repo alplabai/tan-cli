@@ -148,6 +148,6 @@ def _several(chosen: Any, serials: list[str], places: list[str], program: str) -
         return Words(words, f" Found: {', '.join(serials)}.")
     found = ", ".join(chosen.candidates or places or serials)
     path = chosen.usb_path or "<its USB path>"
-    return ("Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use "
-            "a J-Link wrapper that shows only the wanted probe and prints "
-            f"{HANDSHAKE_PREFIX}{path}. Found: {found}. J-Link program: {program}.")
+    return Words("Several J-Link probes have the same serial, and J-Link cannot tell them apart. Use "
+                 "a J-Link wrapper that shows only the wanted probe and prints "
+                 f"{HANDSHAKE_PREFIX}{path}. Found: {found}. J-Link program: {program}.")
