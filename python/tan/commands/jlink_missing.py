@@ -4,7 +4,10 @@
 A J-Link that was stopped makes its probe leave USB for a moment (`jlink_notes`). In that moment "there is
 no such probe" would be a wrong answer, and with two boards the only probe that tan sees is the other
 board. So tan waits before it chooses when a note names a probe that is missing now and that could change
-the choice. It only looks at the USB devices here; `jlink_notes.rest` still waits before any J-Link."""
+the choice. It only looks at the USB devices here; `jlink_notes.rest` still waits before any J-Link.
+
+When the probe does not come back, a command that writes, resets or loads does not take the other one. A
+clean end of J-Link leaves no note, so boards can be exchanged at any time after it."""
 from __future__ import annotations
 
 import math
@@ -16,7 +19,7 @@ from tan.commands import jlink_notes, jlink_runner
 from tan.core import jlink_lease_messages as messages
 from tan.core import jlink_session as js
 from tan.core.jlink_probe import (
-    CODE_NOT_FOUND, ProbeEnumerationError, ProbeSelection, canon_serial, changes_the_choice,
+    CODE_AMBIGUOUS, CODE_NOT_FOUND, ProbeEnumerationError, ProbeSelection, canon_serial, changes_the_choice,
     resolve_probe_selection,
 )
 
@@ -26,10 +29,36 @@ WAIT_S = js.RECOVERY_POLLS * js.RECOVERY_POLL_S
 
 def chosen(
     on_usb: Callable[[], Any], *, cli_serial: str | None = None, cli_usb_path: str | None = None,
-    manifest_serial: str | None = None,
+    manifest_serial: str | None = None, reads: bool = False,
 ) -> tuple[ProbeSelection, Any]:
-    """The selection, and the probes on USB that it is from (`None`: tan cannot see them)."""
+    """The selection, and the probes on USB that it is from (`None`: tan cannot see them). `reads`: the
+    command does not write, reset or load, so it may go on with another probe, and says so."""
+    selection, probes = found = _waited(on_usb, cli_serial, cli_usb_path, manifest_serial)
+    if selection.refusal_code is not None or not probes:
+        return found
+    lost = [n for n in jlink_notes._all() if (n.serial or n.usb_path) and _recent(n) and _changes(found, n)]
+    if not lost:
+        return found
+    note = max(lost, key=lambda n: n.at)
+    if reads:
+        jlink_notes._say(messages.takes_another(_names(note), (selection.serial or "", selection.usb_path or "")))
+        return found
+    return replace(selection, refusal_code=CODE_AMBIGUOUS, missing=_names(note)), probes
 
+
+def _names(note: jlink_notes.Note) -> tuple[str, str]:
+    return note.serial, note.usb_path or note.last_path
+
+
+def _recent(note: jlink_notes.Note) -> bool:
+    """Without a seen end the start counts: `at` moves on as long as a program of that J-Link runs."""
+    age = jlink_notes.time.time() - (note.at if note.ended else note.since)
+    return abs(age) <= jlink_notes.FRESH_S  # below 0: the clock was changed
+
+
+def _waited(
+    on_usb: Callable[[], Any], cli_serial: str | None, cli_usb_path: str | None, manifest_serial: str | None,
+) -> tuple[ProbeSelection, Any]:
     def look() -> tuple[ProbeSelection, Any]:
         try:
             probes = on_usb()
@@ -45,7 +74,8 @@ def chosen(
     if not (missing := _missing(found, jlink_notes._all())):
         return found
     latest = max(missing, key=_left_s)
-    names = (latest.serial, latest.usb_path or latest.last_path) if found[1] is not None else ("", "")  # the list is unreadable
+    # With a list that cannot be read, tan does not know which one is missing.
+    names = _names(latest) if found[1] is not None else ("", "")
     jlink_notes._say(messages.waits_for_missing(*names, latest.broken, math.ceil(_left_s(latest))))
     for _ in range(js.RECOVERY_POLLS):
         jlink_runner._sleep(js.RECOVERY_POLL_S)
@@ -75,5 +105,8 @@ def _left_s(note: jlink_notes.Note) -> float:
 
 
 def _missing(found: tuple[ProbeSelection, Any], notes: list[jlink_notes.Note]) -> list[jlink_notes.Note]:
-    return [n for n in notes if _left_s(n) > 0
-            and changes_the_choice(*found, canon_serial(n.serial), n.usb_path or n.last_path)]
+    return [n for n in notes if _left_s(n) > 0 and _changes(found, n)]
+
+
+def _changes(found: tuple[ProbeSelection, Any], note: jlink_notes.Note) -> bool:
+    return changes_the_choice(*found, canon_serial(note.serial), note.usb_path or note.last_path)

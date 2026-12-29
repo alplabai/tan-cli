@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from tan.core import jlink_session as js
+from tan.core.jlink_lease_messages import another_is_there
 from tan.core.jlink_probe import (
     CODE_AMBIGUOUS, CODE_CONFLICT, CODE_NOT_FOUND, HANDSHAKE_PREFIX, canon_serial, parse_handshakes,
     parse_show_emu_list,
@@ -49,6 +50,8 @@ def selection_cause(selection: Any) -> Cause | None:
 def selection_words(selection: Any, snapshot: Any) -> str:
     """The message for it."""
     found = f"Found: {probes(snapshot)}."
+    if selection.missing is not None:
+        return another_is_there(selection.missing, (selection.serial or "", selection.usb_path or ""))
     if selection.refusal_code == CODE_AMBIGUOUS:
         if selection.serial is not None:
             return (f"Several J-Link probes have the serial {selection.serial}. "

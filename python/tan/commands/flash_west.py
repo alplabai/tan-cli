@@ -49,6 +49,8 @@ _CODES = {
 class WestOutcome(fc._Outcome):
     #: why `west` was not started, as an issue code
     issue_code: str | None = None
+    #: the same as one of the codes of `jlink_probe`
+    probe_refusal: str | None = None
     #: whether `west` and its J-Link have ended
     ended: bool = True
 
@@ -120,6 +122,9 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
             outcome = fc._execute(plan, ctx.capture, ctx.venv_bin, ctx.workspace)
             return held.tell(outcome, ctx, entry_id)
     guard, probes = _guard(ctx, entry_id)
+    if guard.tripped is not None:
+        return WestOutcome(success=False, stderr=guard.tripped, captured=ctx.capture, started=False,
+                           probe_refusal=guard.tripped_code)
     if west["runner"] is None:  # tan does not know whether there will be a J-Link at all
         return _detached(plan, ctx, entry_id, west, guard)
     lease = jlink_lease.Lease(backup.FLASH, guard, None)
@@ -142,13 +147,18 @@ def run(plan: FlashPlan, ctx: Any, entry_id: str, report: dict[str, Any]) -> fc.
 
 def _guard(ctx: Any, entry_id: str) -> tuple[Any, int | None]:
     """For the lease and the note: the only probe that tan sees, else one without a name. `west` chooses
-    the probe, and tan cannot know which one. And how many tan sees, `None` when it cannot see them."""
-    _, probes = jlink_missing.chosen(ctx.enumerate_probes or fc.enumerate_jlinks)
+    the probe, and tan cannot know which one. And how many tan sees, `None` when it cannot see them.
+    `tripped`: `west` must not start, because it would take another probe than the last one."""
+    selection, probes = jlink_missing.chosen(ctx.enumerate_probes or fc.enumerate_jlinks)
     only = probes[0] if probes and len(probes) == 1 else None
-    return fc._ProbeGuard(
+    guard = fc._ProbeGuard(
         ProbeSelection(only and only.serial, only and only.usb_path, "west", only and 1),
-        probe_set(probes) if only else None, ctx.enumerate_probes, None, ctx=ctx, entry_id=entry_id), (
-        None if probes is None else len(probes))
+        probe_set(probes) if only else None, ctx.enumerate_probes, None, ctx=ctx, entry_id=entry_id)
+    if only and selection.missing is not None:
+        guard.tripped_code = selection.refusal_code
+        guard.tripped = lease_messages.another_is_there(
+            selection.missing, (selection.serial or "", only.usb_path), round(jlink_notes.FRESH_S / 60))
+    return guard, None if probes is None else len(probes)
 
 
 def _detached(plan: FlashPlan, ctx: Any, entry_id: str, west: dict[str, Any], guard: Any) -> fc._Outcome:

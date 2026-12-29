@@ -112,6 +112,10 @@ class ProbeSelection:
     refusal_code: str | None = None
     #: Only when the USB devices could not be listed: `cannot read ...`.
     refusal: str | None = None
+    #: with `CODE_AMBIGUOUS`: the serial number and the USB path of the probe of an earlier J-Link that has
+    #: not come back. `serial` and `usb_path` are of the only candidate, which tan does not take
+    #: (`jlink_missing`).
+    missing: tuple[str, str] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {

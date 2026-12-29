@@ -2117,14 +2117,14 @@ class _Context:
 
 
 def _flow_d_probe_selection(
-    flash_args: Any, ctx: _Context
+    flash_args: Any, ctx: _Context, reads: bool = False
 ) -> tuple[Any, ProbeSelection | None, Any]:
     """tan-cli#1312: resolve which J-Link a Flow D entry will use, BEFORE
     anything (SETOOLS sign, preflight, write) happens. Returns the `flash_args`
     to carry on with (the selected serial substituted for `jlink_serial`), the
     selection, and the enumeration snapshot the spawn-time TOCTOU check compares
     against. `(flash_args, None, None)` when `flash_args` is not a mapping
-    (shape validation reports that)."""
+    (shape validation reports that). `reads`: for `jlink_missing.chosen`."""
     if not isinstance(flash_args, dict):
         return flash_args, None, None
     try:
@@ -2145,7 +2145,7 @@ def _flow_d_probe_selection(
                 None, None, "cli-serial", None, refusal_code=CODE_NOT_FOUND), None
     selection, probes = jlink_missing.chosen(
         ctx.enumerate_probes or enumerate_jlinks, cli_serial=ctx.probe_serial,
-        cli_usb_path=ctx.probe_usb_path, manifest_serial=manifest_serial)
+        cli_usb_path=ctx.probe_usb_path, manifest_serial=manifest_serial, reads=reads)
     if selection.refusal_code is None and selection.serial is not None:
         if selection.serial != manifest_serial:
             flash_args = {**flash_args, "jlink_serial": selection.serial}
@@ -3545,6 +3545,7 @@ def _flash_entry_body(
         runner_setup_noise=tuple(noise) if refused else (),
         issue_code="flash.old-data-changed" if method == FLOW_D_METHOD and verdict.old_data_changed
         else getattr(outcome, "issue_code", None),
+        probe_refusal=getattr(outcome, "probe_refusal", None),
     ), lines
 
 
