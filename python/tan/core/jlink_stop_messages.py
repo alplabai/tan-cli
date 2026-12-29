@@ -6,7 +6,9 @@ from __future__ import annotations
 from enum import StrEnum
 
 from tan.core.jlink_ending import refused_start, without_starts
-from tan.core.jlink_session import MAY_BE_RESET, MAY_RUN, MAYBE_IN_RESET, SURVIVOR, Kind, exit_text
+from tan.core.jlink_session import (
+    MAY_BE_RESET, MAY_RUN, MAYBE_IN_RESET, PROBABLY_RESET, SURVIVOR, Kind, exit_text,
+)
 
 #: A shell's exit codes for a program that is not there, or that it or its loader cannot run.
 _CANNOT_RUN = (126, 127)
@@ -115,4 +117,6 @@ def interrupted(kind: Kind, stopped: bool, certain: bool, cut: Cut = Cut.RUNNING
         return f"{said} {MAYBE_IN_RESET}" if pulse else said
     how = (_HOW.get(cut, _HOW[Cut.RUNNING]) if stopped and certain else f"and {MAY_RUN}." if stopped
            else f"and {SURVIVOR}")
-    return f"tan was interrupted {how} {MAYBE_IN_RESET if pulse else MAY_BE_RESET}"
+    read = kind is Kind.READ and cut is Cut.RUNNING and stopped and certain
+    reset = MAYBE_IN_RESET if pulse else PROBABLY_RESET if read else MAY_BE_RESET
+    return f"tan was interrupted {how} {reset}"

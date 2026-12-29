@@ -45,9 +45,12 @@ CARD = "/dev/tan-test-no-such-card"
 DISK_TEXT = (
     f"`dd` was stopped before the write was complete, so {CARD} may hold an incomplete image. Do not "
     "start a board from it: run the same command again and let it finish.")
-BOARD_TEXT = (
-    "`west flash` was stopped before its end, so the board may hold an incomplete program. Keep the board "
-    "switched on, run the same command again and let it finish.")
+_CUT = "`west flash` was stopped before its end, so the board may hold an incomplete program. "
+SEEN_TEXT = f"{_CUT}Keep the board switched on, run the same command again and let it finish."
+UNSEEN_TEXT = (
+    f"{_CUT}tan cannot see whether a program that it started is still writing to the board. Keep the board "
+    "switched on, make sure that no such program runs, then run the same command again and let it finish.")
+BOARD_TEXT = SEEN_TEXT if sys.platform.startswith("linux") else UNSEEN_TEXT  # only Linux shows children
 
 
 @pytest.fixture(autouse=True)
@@ -632,10 +635,7 @@ def test_where_tan_cannot_see_the_children_it_says_so(tmp_path, monkeypatch):
     _press(tmp_path, "west")
     with pytest.raises(KeyboardInterrupt):
         _flash([west, "flash"], _ctx())
-    assert interrupt_note.added_to("") == (
-        ": `west flash` was stopped before its end, so the board may hold an incomplete program. tan cannot see "
-        "whether a program that it started is still writing to the board. Keep the board switched on, make sure "
-        "that no such program runs, then run the same command again and let it finish.")
+    assert interrupt_note.added_to("") == f": {UNSEEN_TEXT}"
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux shows them")
