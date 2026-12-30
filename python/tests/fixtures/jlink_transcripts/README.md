@@ -16,7 +16,8 @@ Recorded on an E1M-AEN803 (M55-HE) with a J-Link V13. Older V9.74 recordings are
 | `unknown-device` | `device NO_SUCH_DEVICE_XYZ`, no `connect` | yes | yes |
 | `flash-ram` | the load session of `tan flash --ram` | yes | yes |
 | `ram-start` | the same with the start checks of tan-cli#1703: `Regs` and DHCSR around `go` | yes | yes |
-| `ram-start-caches` | `ram-start` with the cache reset of tan-cli#1698, over a program that ran from MRAM with both caches on | yes | yes |
+| `ram-start-caches` | `ram-start` with the cache reset of tan-cli#1698, over a program that ran from MRAM with both caches on; the 1024 single writes from before tan-cli#1750 | yes | yes |
+| `ram-start-cache-routine` | the same with the routine of tan-cli#1750 | to do | to do |
 | `ram-start-core-pc` | `ram-start`, and the PC also read from the core (DCRSR, DCRDR) before `go` | yes | yes |
 | `ram-start-halted` | the same with `BKPT` written over the entry, and `Sleep 200` and `Regs` after `go` | yes | yes |
 | `ram-go-while-running` | `ram-start` with a second `go` and DHCSR read while the core runs | yes | yes |

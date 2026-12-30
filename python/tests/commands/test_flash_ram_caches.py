@@ -5,20 +5,23 @@ from __future__ import annotations
 
 import pytest
 
+from tan.commands.flash_ram_sessions import with_cache_reset
 from tan.commands.jlink_process import Spawned
+from tan.core import ram_cache
+from tan.core.ram_run import RamImage
 from tests.commands.test_flash_ram import CLEAN_LOAD, HALT_OUT, SERIAL, _codes, core_check_out
 from tests.commands.test_flash_ram_a32 import GOOD, Board, run, setup
-from tests.core.ram_cache_transcripts import CCR_ON, GEOMETRY, WRITES, ccr
+from tests.core.ram_cache_transcripts import CCR_ON, GEOMETRY, WRITES, ccr, ran
 from tests.core.ram_elf import elf
 
 CODE = "flash.ram-caches-not-reset"
-CLEAN = "w4 0xE000EF74 0xC0001FE0"
+CLEAN = "w4 0x0000005C 0x1274F8C7"
 NONE = {"ccrBefore": None, "ccrBeforeLoad": None, "ccrBeforeStart": None}
 
 
 def without(text):
     """The session as it was before tan-cli#1698."""
-    out = text.replace(WRITES, "").replace(ccr(CCR_ON), "").replace(ccr(0x201), "")
+    out = text.replace(WRITES + ran(), "").replace(ccr(CCR_ON), "").replace(ccr(0x201), "")
     assert "0xE000ED14" not in out
     return out
 
@@ -50,7 +53,7 @@ def test_another_cache_loads_as_before_and_warns(tmp_path, monkeypatch, line, wh
         f"S/N: {SERIAL.lstrip('0')}\n{HALT_OUT.replace(GEOMETRY, line)}", returncode=0)
     rc, entry, issues, _l, _d = run(tmp_path)
     assert rc == 0 and entry["ram"]["loaded"] and entry["ram"]["caches"] == NONE
-    assert "0xE000E" in board.scripts[-1] and "0xE000EF" not in board.scripts[-1]
+    assert "0xE000E" in board.scripts[-1] and "cache-routine" not in board.scripts[-1]
     assert "0xE000ED14" not in "\n".join(entry["plan"]["jlinkScript"])
     [found] = [i for i in issues if i.code == CODE]
     assert found.severity == "warning" and found.message == (
@@ -106,3 +109,10 @@ def test_a_preview_shows_the_script_and_no_values(tmp_path, monkeypatch, kw):
     _rc, entry, issues, _l, _d = run(tmp_path, **kw)
     assert board.order == [] and CODE not in _codes(issues)
     assert entry["ram"]["caches"] == NONE and CLEAN in entry["plan"]["jlinkScript"]
+
+
+def test_the_files_of_the_gates_are_in_the_folder_of_the_staged_image(tmp_path):
+    staged = tmp_path / "image.bin"
+    image = with_cache_reset(RamImage(0, 0x100, 0x20003000, 0x101, 8, None), str(staged))
+    assert image.reset_caches and image.cache_folder == str(tmp_path)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == ram_cache.FILES

@@ -173,6 +173,8 @@ class RamImage:
     console_sized: bool = field(default=True, kw_only=True)
     #: the load session brings the caches to the reset state first (`ram_cache`)
     reset_caches: bool = False
+    #: the folder of `ram_cache.FILES`
+    cache_folder: str = ""
     #: the load session switches it off first: nothing resets here, so the image would inherit it
     watchdog: Watchdog | None = None
     #: `(file of zeros, address, size)`: the load session clears the RAM console (`ram_console_clear`)
@@ -416,7 +418,7 @@ def takeover_lines(image: RamImage) -> list[str]:
     SysTick and the MPU are off. Secure registers only: tan loads Secure images. Peripherals
     are NOT touched. `ram_load_check.takeover_problem` requires an answer to every line.
     PRIMASK is left as it was (often 1): Zephyr clears it when it switches to main. The caches come
-    last, directly before `loadbin` (`ram_cache`, tan-cli#1698)."""
+    last (`ram_cache`, tan-cli#1698); `ram_cache.run_lines` stands between them and `loadbin`."""
     return [
         "WReg MSPLIM_S 0x00000000", "WReg PSPLIM_S 0x00000000", "RReg MSPLIM_S", "RReg PSPLIM_S",
         "WReg CONTROL_S 0x00000000", f"WReg MSP_S 0x{image.initial_sp:08X}",
@@ -458,8 +460,9 @@ def load_script(
     Nothing here resets the target: on the E8's M55-HE AIRCR.SYSRESETREQ does not reset the
     core, so `loadbin`'s implicit reset fell back to the reset pin and lost the HE access
     port (bench 2026-12-18, tan-cli#1610). `Regs` gives the IPSR and `mem32` the vector table
-    that `ram_load_check.load_problem` checks. With `image.reset_caches` the CCR is read after the
-    halt, before `loadbin` and before `go` (`ram_cache`). The lines of `image.watchdog` stand behind
+    that `ram_load_check.load_problem` checks. With `image.reset_caches` the core first runs
+    a routine that empties the caches, and the CCR is read after the halt, before `loadbin` and before
+    `go` (`ram_cache`). The lines of `image.watchdog` stand behind
     the first DHCSR, before `takeover_lines` and after `loadbin` (tan-cli#1754): J-Link lets the core run
     when it stops at one of the gates, so the old program must be unchanged there except for its
     watchdog. `image.clears` comes after the load and before `setpc`. No MRAM address appears anywhere.
@@ -475,9 +478,10 @@ def load_script(
     clear = [line for path, address, size in image.clears
              for line in (f"loadbin {path} 0x{address:X}, noreset", *mem8_lines(address, size))]
     ccr, dog = [ram_cache.CCR_LINE] if image.reset_caches else [], image.watchdog
+    empty = ram_cache.run_lines(image.cache_folder) if image.reset_caches else ()
     stop, gates, after = (dog.first_lines, dog.gate_lines, dog.ram_after_lines) if dog else ((),) * 3
     return "\n".join(
-        [*pre, "halt", DHCSR_LINE, *stop, "Regs", *ccr, *gates, *takeover_lines(image), *ccr,
+        [*pre, "halt", DHCSR_LINE, *stop, "Regs", *ccr, *gates, *takeover_lines(image), *empty, *ccr,
          f"loadbin {binary_path} 0x{image.base:X}, noreset",
          f"mem32 0x{image.base:X}, 0x2", *after, *clear, f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs", *ccr,
          DHCSR_LINE, "go", DHCSR_LINE, *after_go,

@@ -95,9 +95,10 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
     A register must come back as `NAME = <value written>`, a word as `Writing <value> ->
     <address>` (the write only: ICSR does not read back as written). A command without an
     echo did not run; `missing_is_problem=False` is for a session that stopped early. With
-    `image.reset_caches` the CCR must also read back as reset (`ram_cache.problem`)."""
+    `image.reset_caches` the routine must also have emptied the caches (`ram_cache.run_problem`), and
+    the CCR must read back as reset (`ram_cache.problem`)."""
     written: dict[str, int] = {}
-    answers = _answers(transcript)  # once: with the cache lines there are over 1000 commands
+    answers = _answers(transcript)
     first = {echo: "\n".join(lines) for echo, lines in reversed(answers)}
     for echo in (*takeover_lines(image), XPSR_LINE):
         words = echo.split()
@@ -117,7 +118,8 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
             return f"J-Link did not confirm `{echo}`: {' | '.join(answer.splitlines()) or 'no output'}"
     if not image.reset_caches:
         return None
-    return ram_cache.problem(ram_cache.readings(answers), missing_is_problem=missing_is_problem)
+    return (ram_cache.run_problem(answers, missing_is_problem=missing_is_problem)
+            or ram_cache.problem(ram_cache.readings(answers), missing_is_problem=missing_is_problem))
 
 
 def halt_problem(transcript: str) -> str | None:

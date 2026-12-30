@@ -414,8 +414,7 @@ def test_a_ram_run_loads_runs_and_reports_the_console(tmp_path, monkeypatch):
     assert str(tmp_path / "build") not in loadbin
     assert not Path(entry["ram"]["stagedImage"]).exists()  # removed with the entry
     assert all(e == stub for e in jl.exes)
-    # No MRAM address. The set/way values of the cache writes (tan-cli#1698) are no addresses.
-    lines = [ln for s in jl.scripts for ln in s.splitlines() if not ln.startswith("w4 0xE000EF74 ")]
+    lines = [ln for s in jl.scripts for ln in s.splitlines()]  # no MRAM address
     assert not any("0x8" in w[:3] for ln in lines for w in ln.split())
     assert Path(entry["jlink"]["transcriptPath"]).name.startswith("ram_run-m55_he-")
 
@@ -1242,7 +1241,7 @@ def test_the_default_load_script_has_no_sleep_and_waits_before_the_read(tmp_path
     assert rc == 0
     load = _load_lines(jl)
     assert load[-3:] == ["go", "mem32 0xE000EDF0, 0x1", "exit"]
-    assert not any(l.startswith("Sleep") for l in load)
+    assert not any(l.startswith("Sleep") for l in load[load.index("go"):])
     assert sleeps == [2.5]
     assert data["entries"][0]["ram"]["holdSession"] is False
 
@@ -1286,7 +1285,8 @@ def test_hold_needs_a_console_read_and_otherwise_stays_off(tmp_path, monkeypatch
     jl = FakeJlink(monkeypatch)
     rc, data, issues, _l, _s = _run(tmp_path, ram_console=False, ram_wait=2.5)
     assert rc == 0
-    assert not any(l.startswith("Sleep") for l in _load_lines(jl))
+    load = _load_lines(jl)
+    assert not any(l.startswith("Sleep") for l in load[load.index("go"):])
     assert data["entries"][0]["ram"]["holdSession"] is False
     assert "session close" not in _trcena(issues)[0].message
 

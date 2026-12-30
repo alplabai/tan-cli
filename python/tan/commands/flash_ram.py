@@ -74,6 +74,7 @@ from tan.commands.flash_ram_sessions import (
     retried_warning,
     retry_note,
     transcript_note,
+    with_cache_reset,
     wrapper_failure,
 )
 from tan.core import jlink_session as js
@@ -429,7 +430,7 @@ def _run_ram_entry(
     try:
         staged = _stage_image(stack, bin_bytes)
         pre = preamble(serial, speed, device, ap_addr=port)
-        image = replace(image, reset_caches=True, watchdog=flash_watchdog.for_ram(ctx, staged))
+        image = replace(with_cache_reset(image, staged), watchdog=flash_watchdog.for_ram(ctx, staged))
         image = with_clears(image, staged, bool(ctx.ram_console))
     except (OSError, FlashPlanError, RamRunError) as err:
         return fail(f"cannot prepare the RAM-run ({err})")

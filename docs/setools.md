@@ -2252,23 +2252,45 @@ Two limits follow:
 
 Without a reset the image would start with the caches as the previous program left them. An image built with
 `CONFIG_DCACHE=n` then runs with the data cache on, and it can read old data after a DMA transfer. So after
-the writes above and directly before `loadbin` the load session sends, with the core halted:
+the writes above and directly before `loadbin` the load session empties them. A debugger needs one command for
+each of the 1024 lines of the data cache, which took about 9 s. So the core does it itself, with a routine of
+184 bytes (tan-cli#1750, `python/tan/core/ram_cache_routine.py` has the source):
 
 | Command | Purpose |
 |---|---|
 | `w4 0xE000ED14 0x201` | CCR to its reset value: data cache (bit 16) and instruction cache (bit 17) off |
-| `w4 0xE000EF74 <way << 30 \| set << 5>`, 1024 times | DCCISW: clean and invalidate each data cache line (4 ways, 256 sets) |
-| `w4 0xE000EF50 0x0` | ICIALLU: invalidate the instruction cache |
+| `w4 0x00000000 ...` to `w4 0x000000B4 ...`, 46 times | the routine and its own vector table, in the ITCM, which is never cached |
+| `w4 0xE000ED08 0x0` | VTOR: an exception ends in an endless loop of the routine and not in the old program |
+| `verifybin cache-routine.bin 0x0`, `verifybin cache-vtor.bin 0xE000ED08` | the gates: with another value J-Link ends the script, and the routine does not run |
+| `SetPC 0x40`, `WReg XPSR 0x41000000`, `g` | run it: DCCISW (clean and invalidate) for each of the 4 ways and 256 sets, then ICIALLU (invalidate the instruction cache), each with its barriers |
+| `Sleep 100`, `mem32 0xE000EDF0, 0x1` | DHCSR must show that the core halted itself, without a reset or a lockup |
+| `halt`, `Regs` | stop a routine that did not end, and read its results |
 | `mem32 0xE000ED14, 0x1` | CCR must read `00000201` |
+
+The registers must show all of this, or the run fails with `flash.ram-failed`:
+
+| Register | Must be |
+|---|---|
+| PC | `00000086`, the `BKPT` at the end of the routine |
+| R0 | `7A17501C`, set directly before that |
+| R2 | `00000000`: the valid lines of the data cache after the work, counted from the tags of all 1024 |
+| R4 (MSCR) | bits 12 and 13 set and bit 17 clear: the caches are active. Otherwise the core ignores the work, and the tags read as 0 |
+| R5 (CCSIDR) | 256 sets, 4 ways, 32 bytes per line |
+
+R3 has the number of valid lines before the work; tan does not check it. VTOR stays 0 for the image: Zephyr
+sets its own value early in its start code. The routine overwrites the first 184 bytes of the ITCM, also for an
+image that is linked for SRAM0.
 
 `ram.caches` has the CCR after the halt (`ccrBefore`), directly before `loadbin` (`ccrBeforeLoad`) and
 directly before `go` (`ccrBeforeStart`); `null` is a value that was not read, also in a `--dry-run`.
 
-* When J-Link refuses one of the writes, it stops there and nothing is loaded. When a write has no answer, or
-  `ccrBeforeLoad` or `ccrBeforeStart` is not `0x00000201`, the run fails with `flash.ram-failed`. J-Link
-  Commander cannot compare a value, so tan sees a wrong value only after the session. The image is then
-  usually already running, in an untrusted state, and the message says so.
-* The list of lines is only right for one cache size, which J-Link prints when it connects:
+* When J-Link refuses one of the writes or a gate does not fit, it stops there: the routine does not run and
+  nothing is loaded. J-Link then lets the old program go on, with its interrupts off and part of its ITCM
+  overwritten, so run `tan reset`. When a write has no answer, a register above is wrong, or `ccrBeforeLoad` or
+  `ccrBeforeStart` is not `0x00000201`, the run fails with `flash.ram-failed`. J-Link
+  Commander cannot compare a register of the core, so tan sees such a value only after the session. The image is
+  then usually already running, in an untrusted state, and the message says so.
+* The routine is only right for one cache size, which J-Link prints when it connects:
   `D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way`. The core check and the halt check both show it,
   and one right answer is enough: J-Link can misread it when the program crashes all the time. When both show another size or no such
   line, tan leaves the step out, loads the image as before and warns with `flash.ram-caches-not-reset`. The
@@ -2286,10 +2308,11 @@ What is measured and what is not:
 | J-Link V9.74 and V10.16 print the cache line above | recorded sessions |
 | Lookups can still hit old lines while the cache is off, so the lines must be empty before the load | documentation only: Arm Cortex-M55 TRM (101051) |
 | An invalidate without a clean can lose data that the previous program wrote | documentation only: Armv8-M Architecture Reference Manual (DDI 0553) |
-| The writes empty all 1024 lines, although a debugger cannot send the `DSB` that the architecture asks for afterwards | measured: 1024 valid lines before and none after, 10 of 10 runs with each J-Link version |
-| Data that was only in the cache reaches the memory, and nothing is written back later over the new image | measured with 1024 dirty lines: 3 of 3 runs with each version |
-| An image built with `CONFIG_DCACHE=n` runs with the data cache off, one with `CONFIG_DCACHE=y` with it on | measured: 5 of 5 runs of each image with each version |
-| The step takes about 9 s, so every RAM run takes about 9 s longer | measured: 8.8 s to 9.5 s at 4000 kHz |
+| Clean and invalidate by set and way empties all 1024 lines | measured with one `w4` for each line, the method before tan-cli#1750: 1024 valid lines before and none after, 10 of 10 runs with each J-Link version |
+| Data that was only in the cache reaches the memory, and nothing is written back later over the new image | measured with that older method and 1024 dirty lines: 3 of 3 runs with each version |
+| An image built with `CONFIG_DCACHE=n` runs with the data cache off, one with `CONFIG_DCACHE=y` with it on | measured with that older method: 5 of 5 runs of each image with each version |
+| A core that halts itself at a `BKPT` in the ITCM after `go` shows it in DHCSR and `Regs` in the same session | recorded with J-Link V9.74 and V10.16 |
+| The routine gives the same state, and the step is much shorter than 8.8 s to 9.5 s at 4000 kHz | **not measured on a board yet** (tan-cli#1750) |
 
 The measurements were made on the M55-HE of one E1M-AEN803 with J-Link V9.74 and V10.16 on Linux. Limits:
 
