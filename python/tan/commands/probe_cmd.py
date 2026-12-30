@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 import typer
@@ -30,6 +30,7 @@ from tan.commands import flash_cmd as fc
 from tan.commands import flash_ram as fr
 from tan.commands import jlink_ended, probe_live
 from tan.commands.build_output import resolve_metadata_sdk_root
+from tan.commands.flash_ram_halt import without_restart
 from tan.commands.jlink_runner import (
     LISTING,
     STILL_RUNNING,
@@ -302,6 +303,9 @@ def _finish(run: _Run, rc: ExitCode, lines: list[str], *more: Issue) -> _Result:
     if run.echo is not None and "identity" in run.report:
         run.report["identity"]["isolation"] = run.echo.get("isolation")
     run.issues.extend(more)
+    # An earlier `tan flash` may have left an incomplete program on this board.
+    lines = [without_restart(run.jlink.guard, line) for line in lines]
+    run.issues[:] = [replace(i, message=without_restart(run.jlink.guard, i.message)) for i in run.issues]
     jlink = run.jlink
     if jlink.attempts:
         run.report["transcriptPath"] = jlink.transcript_path

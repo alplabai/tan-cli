@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterator
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from tan.commands import jlink_runner as jr
@@ -39,11 +40,18 @@ HALT_TRIES = js.most(js.Again.NO_HALT)
 #: Added to a refusal when tan could not show that the core runs again.
 STILL_HALTED = " The program on {} may still be halted, and `tan reset` starts it again."
 #: The advice in these texts that is wrong while an earlier flash of the board may be incomplete, and
-#: what stays: a restart can then leave the board unable to start.
+#: what stays: a restart can then leave the board unable to start. They are used in this order.
+#: `test_no_restart_advice` finds a text of tan that is missing here.
 _RESTARTS = (
     (RESET_RESTORES, ""), (", and `tan reset` starts it again", ""),
     (" Switch that board off and on to start it again.", ""),
-    ("Run `tan reset`, then run the command again.", "Run the command again."))
+    ("Run `tan reset`, then run", "Run"), ("Run `tan reset`, then try again", "Try again"),
+    (". Run `tan reset`, then retry", ""),
+    (" Run `tan reset`, which starts both cores from the flash memory again, before you run anything else.", ""),
+    ("then run `tan reset` and ", "then "),
+    (", restart the board and try again", ", then try again"), ("restart the board and ", ""),
+    (", or pulse nRESET with `tan reset --probe-usb-path <bus-port>`", ""),
+    (" If it cannot connect, run `tan reset`; it restarts Linux too.", ""))
 #: Measured with a crashing program: it runs on after these halts (E1M-AEN803, 6 of 6).
 NEVER_HALTED = f"the core did not halt in {HALT_TRIES} tries"
 
@@ -164,12 +172,29 @@ def let_run(sessions: RamSessions, refusal: Refusal) -> str:
 
 
 def _without_restart(sessions: RamSessions, text: str) -> str:
+    return without_restart(sessions.runner.guard, text)
+
+
+def told(sessions: RamSessions | None, text: str) -> str:
+    """Every message of a run goes through this. `None`: no J-Link session was possible yet."""
+    return text if sessions is None else _without_restart(sessions, text)
+
+
+def echoed(echo: dict[str, Any] | None) -> Any:
+    """The probe of a run that has ended, from the `probe` of its entry, for `without_restart`."""
+    echo = echo or {}
+    return SimpleNamespace(serial_seen=echo.get("serial"), selection=SimpleNamespace(
+        serial=None, usb_path=echo.get("usbPath")))
+
+
+def without_restart(probe: Any, text: str) -> str:
     """`text` without the advice of `_RESTARTS`, and with the reason, when an earlier flash of the board
-    is open or tan cannot read its record."""
+    is open or tan cannot read its record. `probe`: the probe guard of the run. A text that went through
+    this once does not change any more."""
     plain = text
     for advice, instead in _RESTARTS:
         plain = plain.replace(advice, instead)
-    if plain == text or not (earlier := earlier_flash(sessions.runner.guard)):
+    if plain == text or not (earlier := earlier_flash(probe)):
         return text
     if earlier in plain:
         return plain
