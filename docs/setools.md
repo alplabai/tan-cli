@@ -781,7 +781,9 @@ After the write:
 | A good write with `--no-reset` or `--raw` | **It is halted and stays halted**, also when none of its programs lies in the written sectors: tan cannot prove that it uses nothing of what changed. When the flash device names no core, a later session can have let it go on, and tan says so. Restart the board with `tan reset`, or switch its power off and on. |
 | Nothing was written | It goes on. |
 | The write failed, or nobody knows | **It stays halted.** Its program could restart the chip while the board holds an incomplete program. Keep the board switched on, do not reset it, and run the same command again. |
-| It was halted before tan came | It stays halted. |
+| The write failed, but tan read all the new data on the board (`failedWrite.state` is `matches`) | It stays halted. Follow the error of the entry: that one says what to do next. |
+| It was halted before tan came | It stays halted: `leftHalted` is `halted-before-tan`. If you did not halt it with a debugger, switch the board's power off and on. tan does not say this while a flash of this board is open. |
+| The same, but an earlier tan had halted it first | As when tan halted it now. When a `tan reset` was sent since then, only a good write whose reset has reached the core ends this: tan then lets the core go on. |
 | It stays halted, but the board may have restarted since the last check | tan does not know whether it is still halted, and says so. J-Link reset the board on its own, was stopped, or crashed (then the probe can restart the board some seconds later), or tan cannot tell whether the reset of a failed write was sent. |
 
 DHCSR has a mark of a reset (bit 25). After a good write it shows whether the reset has reached the other core. A
@@ -794,11 +796,14 @@ core without it is still in the middle of its old program, and the flash memory 
 | Not halted, with the mark | It runs: `released` is `true`, and the note goes. |
 | Not halted, without the mark | Its old program may be running, and tan warns: `released` is `null`, `leftHalted` is `runs-without-a-reset`, and the note stays. |
 
+When J-Link reset the board on its own in the write session, the mark can be from that reset, which came before
+the end of the write. Then it proves nothing, and tan does as without the mark.
+
 A read of DHCSR clears the mark. Whether J-Link's own write and reset session clears it too is not measured yet.
 
 `tan reset` restarts the board, but tan has not yet proven that this also starts a halted core. If its program does
 not run after that, switch the board's power off and on. Do neither while a flash of the board may be incomplete:
-tan then says to keep the board switched on.
+tan then says to keep the board switched on. While J-Link may still run, tan advises neither.
 
 - `flash.other-core-left-halted` says that the core stays halted, or may, and why.
 - While tan waits for an answer that you type, the other core runs. After the answer, tan halts it again and reads
@@ -813,6 +818,9 @@ tan then says to keep the board switched on.
   one; `tan reset` ends that too. When the note and the command do not name the probe in the same way, it can be
   about another board: tan says it, and which file to delete, and never removes it. When tan cannot save the note,
   it says so before it halts the core, and goes on.
+- tan leaves that note also when the core was halted already. When no earlier tan did that, the note has
+  `haltedBefore: true`, and tan never lets the core go on because of it. When nothing was written or the write was
+  good, tan removes this note, and an older one counts again as before. After a failed write it stays.
 - While that note is there, a `tan probe` command connects only to the core that writes, because the end of a
   session on the halted core can let it go on. So `read`, `dump`, `boot-list`, `regs` and `identify --attach` need
   `--core` with that core. Without it, with the halted core, or when tan does not know the access port on this

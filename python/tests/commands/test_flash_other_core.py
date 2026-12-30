@@ -205,7 +205,7 @@ def test_no_clear_answer_after_the_reset(tmp_path, monkeypatch, bad, sessions):
     assert (found["released"], found["stayedHalted"], found["leftHalted"]) == (
         None, False, "reset-not-seen" if bad == "silent" else "release-failed")
     said = _issue(out, LEFT).message
-    assert "may still be halted" in said and said.endswith(ADVICE) is (bad == "silent")
+    assert "may still be halted" in said and said.endswith(ADVICE)  # the write was good
 
 
 @pytest.mark.parametrize("answers, looks, left", [
@@ -418,7 +418,8 @@ def test_a_core_that_was_halted_before_stays_halted(tmp_path, monkeypatch):
     out = _he(tmp_path, monkeypatch, probe_kwargs={"no_reset": True})
     assert out[0] == 0 and fake.halted and "release" not in fake.log and _notes() == []
     assert _issue(out, LEFT).message == (
-        "m55_hp: The M55-HP was halted before tan came, so tan leaves it halted.")
+        "m55_hp: The M55-HP was halted before tan came, so tan leaves it halted. If you did not halt it with a "
+        "debugger, switch the board's power off and on.")
 
 
 def _names_its_core(sent, device):
@@ -541,6 +542,8 @@ class RawTwoCores(raw.FakeJlink):
 
 #: The flash device names no core: the halt check comes first, and once more after the halt.
 LATE = ["check", "look", "hold", "check", "look", "write"]
+#: `read_back` of `RawTwoCores`: the board does not hold the new data.
+OLD_DATA = {0: bytes(2 * raw.SECTOR)}
 
 
 def _raw(tmp_path, monkeypatch, **kw):
@@ -666,7 +669,7 @@ def test_a_good_write_while_an_earlier_one_stays_open(tmp_path, monkeypatch, no_
 
 
 def test_a_failed_raw_write_leaves_it_halted(tmp_path, monkeypatch):
-    fake, out = _raw(tmp_path, monkeypatch, write_rc=1)
+    fake, out = _raw(tmp_path, monkeypatch, write_rc=1, read_back=OLD_DATA)
     assert out[0] == 1 and "release" not in fake.log and fake.chip.status[HP.address] & 0x20000
     assert "do not reset it" in _issue(out, LEFT).message
     assert len(fake.sent) > 2  # with the read-back after the failed write

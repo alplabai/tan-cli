@@ -38,6 +38,9 @@ class Note:
     at: float
     #: a reset of the board was sent after it, but nobody saw that this core runs
     reset_sent: bool = False
+    #: the core was halted already, and no active note said that tan did it. So this note never tells tan that it
+    #: may release the core. The notes from before stay beside it.
+    halted_before: bool = False
 
 
 def _folder() -> Path | None:
@@ -54,7 +57,7 @@ def _save(note: Note) -> bool:
         os.makedirs(note.path.parent, mode=0o700, exist_ok=True)
         part.write_text(json.dumps({
             "serial": note.serial, "usbPath": note.usb_path, "core": note.core, "at": note.at,
-            "resetSent": note.reset_sent}), encoding="ascii")
+            "resetSent": note.reset_sent, "haltedBefore": note.halted_before}), encoding="ascii")
         os.replace(part, note.path)
     except OSError:
         with contextlib.suppress(OSError):
@@ -67,7 +70,7 @@ def _read(path: Path) -> Note | None:
     try:
         raw = json.loads(path.read_bytes())
         return Note(path, str(raw["serial"]), str(raw["usbPath"]), str(raw["core"]), float(raw["at"]),
-                    raw.get("resetSent") is True)
+                    raw.get("resetSent") is True, raw.get("haltedBefore") is True)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         return None
 
@@ -93,14 +96,22 @@ def sure(names: jlink_notes.Names, own: Path | None = None) -> list[Note]:
         bool(serial) or n.usb_path == usb_path)]
 
 
-def halted(names: jlink_notes.Names, core: str, own: Path | None = None) -> Path | None:
+def by_tan(names: jlink_notes.Names, core: str, after_reset: bool = False) -> bool:
+    """An earlier tan has halted `core`, and it was not halted before. `after_reset`: a reset of the board was
+    sent since then, so a debugger can have halted it, too."""
+    return any(n.core == core and n.reset_sent is after_reset and not n.halted_before for n in sure(names))
+
+
+def halted(
+    names: jlink_notes.Names, core: str, own: Path | None = None, before: bool = False,
+) -> Path | None:
     """Before HOLD. The older notes of this probe go only when the new one is there. `None`: it is not, and
-    tan has said so."""
+    tan has said so. `before`: `Note.halted_before`; then only `own` goes, and `put_back` can follow."""
     if (folder := _folder()) is not None:
         path = folder / f"{uuid.uuid4().hex}.json"
         _own.add(path.name)
-        older = sure(names, own)
-        if _save(Note(path, names[0] or "", names[1] or "", core, time.time())):
+        older = [n for n in sure(names, own) if not before or n.path == own]
+        if _save(Note(path, names[0] or "", names[1] or "", core, time.time(), halted_before=before)):
             _remove(older)
             return path
     jlink_notes._say(messages.no_note(core))
@@ -115,6 +126,12 @@ def _remove(notes: list[Note]) -> None:
 
 def clear(names: jlink_notes.Names, own: Path | None = None) -> None:
     _remove(sure(names, own))
+
+
+def put_back(names: jlink_notes.Names, own: Path | None, repaired: bool) -> None:
+    """Nothing was written, or the write is good: a note `halted_before` of this entry goes, and what was there
+    before counts again. `repaired`: a good write, and none is open. Then those that failed writes left go, too."""
+    _remove([n for n in sure(names, own) if n.halted_before and (repaired or n.path == own)])
 
 
 def reset_sent(names: jlink_notes.Names, own: Path | None = None) -> None:
@@ -138,9 +155,10 @@ def refuses(names: jlink_notes.Names, address: int | None, source: Callable[[str
 
 
 def say(names: jlink_notes.Names) -> None:
-    """The next command with this probe."""
-    for note in of(names)[-1:]:
-        if not note.reset_sent and note.path.name not in _own:
-            at = time.strftime("%Y-%m-%d %H:%M", time.localtime(note.at))
-            doubt = None if note in sure(names) else str(note.path)
-            jlink_notes._say(messages.held_by_earlier(note.core, at, may_be_open(*names), doubt))
+    """The next command with this probe: the newest note that is not marked `reset_sent`."""
+    active = [note for note in of(names) if not note.reset_sent]
+    if active and not any(note.path.name in _own for note in active):
+        note = max(active, key=lambda n: n.at)
+        at = time.strftime("%Y-%m-%d %H:%M", time.localtime(note.at))
+        doubt = None if note in sure(names) else str(note.path)
+        jlink_notes._say(messages.held_by_earlier(note.core, at, may_be_open(*names), doubt))

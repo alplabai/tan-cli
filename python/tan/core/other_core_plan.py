@@ -6,7 +6,7 @@ tan saves the record, and `at_end` for the end of the entry."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
@@ -153,6 +153,9 @@ class Facts:
     halted_before: bool = False
     #: an earlier tan has halted it (its note is there)
     by_tan: bool = False
+    #: the same, but a reset of the board was sent since then, so a debugger can have halted it, too. It counts only
+    #: when the core has the mark of the reset after a good write: then it is still halted since before that
+    by_tan_once: bool = False
     #: an earlier write of this board did not end well
     earlier_open: bool = False
     #: the board may have restarted on its own since the core was last proven to be halted, or still can,
@@ -196,6 +199,8 @@ def at_end(facts: Facts, now: State | None = None, was_reset: bool = False) -> t
         if now is None and facts.reachable:
             return End.LOOK, None
         return End.UNKNOWN, Why.RESET_NOT_SEEN if good else Why.WRITE_NOT_GOOD
+    if facts.by_tan_once and good and now is State.HELD and was_reset:
+        facts = replace(facts, by_tan=True)
     end, why = _of_a_halted_core(facts)
     if end is End.RELEASE and good and not was_reset:
         return End.STAYS, Why.RESET_NOT_SEEN
@@ -219,7 +224,8 @@ def _of_a_halted_core(facts: Facts) -> tuple[End, Why | None]:
     return (End.RELEASE, None) if facts.reachable else (End.UNKNOWN, Why.NO_SESSION)
 
 
-#: Then a restart is no danger for the board, and the messages may name `tan reset`.
-RESET_IS_SAFE = frozenset({Why.NO_RESET, Why.RESET_NOT_SEEN, Why.RUNS_UNRESET})
-#: These become `ANOTHER_CHIP` when another chip has answered: `tan reset` would reach that one.
-OF_THIS_BOARD = RESET_IS_SAFE | {Why.NO_SESSION}
+#: Then a restart is no danger for the board, and the messages may name `tan reset`. tan sends a RELEASE only
+#: when nothing was written or the write was good.
+RESET_IS_SAFE = frozenset({Why.NO_RESET, Why.RESET_NOT_SEEN, Why.RUNS_UNRESET, Why.RELEASE_FAILED})
+#: These become `ANOTHER_CHIP` when another chip has answered: a restart would be of that board.
+OF_THIS_BOARD = RESET_IS_SAFE | {Why.NO_SESSION, Why.HALTED_BEFORE}

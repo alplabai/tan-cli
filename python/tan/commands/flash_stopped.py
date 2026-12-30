@@ -207,7 +207,8 @@ def _still_held(state: State | None) -> str:
     if _other_core is None:
         return ""
     core, earlier_open = _other_core
-    return stopped_while_held(core, state in (State.NOTHING, State.WRITTEN) and not earlier_open)
+    runs = _write is not None and _write.read_runs  # a J-Link that only reads
+    return stopped_while_held(core, state in (State.NOTHING, State.WRITTEN) and not (earlier_open or runs))
 
 
 @contextlib.contextmanager

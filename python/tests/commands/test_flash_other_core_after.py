@@ -25,7 +25,8 @@ from tests.commands.test_flash_boot_list import DEVICE, M55_HE
 from tests.commands.test_flash_boot_list_rounds import _log_once
 from tests.commands.test_flash_interrupt import _press, default_sigint  # noqa: F401 (autouse)
 from tests.commands.test_flash_other_core import (
-    HP, LEFT, NEW_HE, NOT_HELD, PROBE, RESET, RUNS, STOPPED, TwoCores, _he, _notes, _other, _raw, _typed,
+    HALTED, HP, LEFT, NEW_HE, NOT_HELD, OLD_DATA, PROBE, RESET, RUNS, STOPPED, TwoCores, _he, _notes, _other,
+    _raw, _typed,
 )
 from tests.commands.test_flash_probe_selection import A, C, _probes
 from tests.commands.test_flash_reset_fallback import CONNECT, MARK
@@ -81,11 +82,33 @@ def test_a_reset_in_the_write_session_is_no_hold(tmp_path, monkeypatch, no_reset
     said = _issue(out, NOT_HELD).message
     assert "J-Link reset the board on its own in the write session" in said and any(said in x for x in out[3])
     assert found["stayedHalted"] is False
-    if not bad and not no_reset:  # tan's own reset came after it
-        assert LEFT not in _codes(out) and _notes() == []
+    left = _issue(out, LEFT).message
+    assert left.endswith(KEEP if bad else ADVICE) and [n.reset_sent for n in _notes()] == [False]
+    if not bad and not no_reset:  # the mark can be of that reset, so it does not prove the one of tan
+        assert found["leftHalted"] == "runs-without-a-reset"
         return
-    assert NOT_SURE in _issue(out, LEFT).message and len(_notes()) == 1
-    assert _issue(out, LEFT).message.endswith(KEEP if bad else ADVICE)
+    assert NOT_SURE in left
+
+
+@pytest.mark.parametrize("unconfirmed", [False, True])
+@pytest.mark.parametrize("leaves, left, released", [
+    (HALTED | RESET, "reset-not-seen", False), (RUNS | RESET, "runs-without-a-reset", None)])
+def test_the_mark_after_a_reset_in_the_write_session_proves_nothing(
+        tmp_path, monkeypatch, leaves, left, released, unconfirmed):
+    def after(_n, script, _board, text):
+        if unconfirmed and "loadbin" in script:
+            return text.replace("J-Link>r\n", "J-Link>r\n****** Error: Failed to halt CPU\n")
+        return None
+
+    fake = TwoCores(monkeypatch, pin_reset=leaves, after=after)
+    fake.patch = monkeypatch
+    _resets_itself(fake, "write")
+    out = _he(tmp_path, monkeypatch)
+    assert out[0] == 0 and _jlink(out)["reset"] == ("unconfirmed" if unconfirmed else "pin-reset")
+    found = _other(out)
+    assert (found["leftHalted"], found["released"], found["stayedHalted"]) == (left, released, released is False)
+    assert "release" not in fake.log and fake.halted is (released is False)
+    assert [n.reset_sent for n in _notes()] == [False]
 
 
 def _marks(monkeypatch, where):
@@ -105,7 +128,7 @@ def test_a_reset_in_a_read_after_a_bad_write(tmp_path, monkeypatch):
     """tan had halted the core for the write, but J-Link reset the board after it."""
     _marks(monkeypatch, lambda fake, script: "write" in fake.log and "savebin" in script and (
         "loadbin" not in script))
-    fake, out = _raw(tmp_path, monkeypatch, write_rc=1)
+    fake, out = _raw(tmp_path, monkeypatch, write_rc=1, read_back=OLD_DATA)
     assert out[0] == 1 and fake.log[-1] == "check"
     assert _other(out)["reason"] == "core-of-the-write-not-known"  # and not `RESET_IN_WRITE`
     said = _issue(out, LEFT).message
@@ -135,7 +158,9 @@ def test_the_repair_after_a_failed_write_survives_a_reset(tmp_path, monkeypatch,
     before = fake.log[: fake.log.index("check")]
     assert before and set(before) <= {"look", "hold"}
     assert fake.log.count("write") == 1 and _other(out)["state"] != "held"
-    assert NOT_HELD in _codes(out) and STOPPED not in _codes(out) and _notes() == []
+    assert NOT_HELD in _codes(out) and STOPPED not in _codes(out)
+    # In the write session the reset by J-Link itself hides whether the one of tan has reached the core.
+    assert len(_notes()) == (name == "write")
 
 
 def test_the_first_sessions_of_a_flash_send_no_connect(tmp_path, monkeypatch):
@@ -204,6 +229,38 @@ def test_a_second_round_proves_the_hold_again(tmp_path, monkeypatch, no_reset):
     assert not {STOPPED, NOT_HELD} & set(_codes(out))
 
 
+def test_a_second_round_without_a_core_name(tmp_path, monkeypatch):
+    """The first two sessions come after the halt check there, but both writes need the check before them, too."""
+    fake, log = TwoCores(monkeypatch), _log_once(at=M55_HE.address + 0x3000)
+    fake.before = lambda name, script, board: isinstance(name, str) or log(name, script, board)
+    out = _he(tmp_path, monkeypatch, device="PART_PROFILE")
+    assert out[0] == 0, _message(out)
+    writes = [n for n, name in enumerate(fake.log) if name == "write"]
+    assert len(writes) == 2 and all(fake.log[n - 1] == "look" for n in writes)
+    assert all(at & 0x20000 and not at & RESET for name, at in fake.at if name == "write")
+    assert _other(out)["reason"] == "core-of-the-write-not-known" and NOT_HELD in _codes(out)
+
+
+@pytest.mark.parametrize("halts_again", [False, True])
+def test_a_reset_in_the_second_halt_check(tmp_path, monkeypatch, halts_again):
+    """J-Link resets the board after the halt of the core, so the last check before the write must see it."""
+    fake = TwoCores(monkeypatch)
+    real = fake._spawn
+
+    def spawn(argv, script, *args, **kw):
+        out = real(argv, script, *args, **kw)
+        if fake.log[-1] == "check" and "hold" in fake.log and "ShowEmuList" not in script:
+            fake.chip.status[HP.address] = (HALTED if halts_again else RUNS) | RESET
+            out.stdout = out.stdout.replace(CONNECT, CONNECT + MARK, 1)
+        return out
+
+    jlink_double.put(monkeypatch, spawn)
+    out = _he(tmp_path, monkeypatch, device="PART_PROFILE")
+    assert out[0] == 1 and "write" not in fake.log and _codes(out)[0] == STOPPED
+    assert fake.log[:5] == ["check", "look", "hold", "check", "look"]
+    assert "the core was reset" in _message(out)
+
+
 # ── signals ─────────────────────────────────────────────────────────────────
 
 
@@ -221,6 +278,11 @@ def test_sigterm_during_the_write(tmp_path, monkeypatch, capsys, bad):
     _next(monkeypatch, fake)
     _he(tmp_path, monkeypatch, probe_kwargs={"old_data": KEPT})
     assert EARLIER in capsys.readouterr().err
+
+
+def _refused():
+    """Why a `tan probe` that lets J-Link choose the core may not connect now."""
+    return other_core_notes.refuses((None, None), None, lambda _core: "core-name")
 
 
 class _Ended(BaseException):
@@ -267,11 +329,14 @@ def test_a_signal_during_the_release(tmp_path, monkeypatch, name, pipe):
 
 
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
-@pytest.mark.parametrize("when", ["hold", "look", "write"])
-def test_after_sigkill_the_next_command_says_it(tmp_path, monkeypatch, capsys, when):
+@pytest.mark.parametrize("when, halted_before", [
+    ("hold", False), ("look", False), ("write", False), ("hold", True), ("write", True)])
+def test_after_sigkill_the_next_command_says_it(tmp_path, monkeypatch, capsys, when, halted_before):
     """The killed tan is a copy of this process, so it has the stand-ins of the fixtures too: a new Python
     program would not, and could start a real J-Link."""
     fake = TwoCores(monkeypatch)
+    if halted_before:
+        fake.chip.status[HP.address] = HALTED
 
     def before(_n, _script, _board):
         if fake.log[-1] == when and "hold" in fake.log:
@@ -284,7 +349,8 @@ def test_after_sigkill_the_next_command_says_it(tmp_path, monkeypatch, capsys, w
         finally:
             os._exit(3)
     assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == -signal.SIGKILL
-    assert [n.core for n in _notes()] == ["m55_hp"]
+    assert [(n.core, n.halted_before, n.reset_sent) for n in _notes()] == [("m55_hp", halted_before, False)]
+    assert _refused()
     capsys.readouterr()
     fake = _next(monkeypatch, fake)
     fake.chip.status[HP.address] = 0x00130003

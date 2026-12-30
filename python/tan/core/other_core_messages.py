@@ -16,6 +16,8 @@ _AGAIN = "run the same command again"
 RESET = (
     "`tan reset` restarts the board. tan has not yet proven that this also starts a halted core. If its program "
     "does not run after that, switch the board's power off and on.")
+#: The way out for a core that was halted before tan came, by the same rule.
+NO_DEBUGGER = "If you did not halt it with a debugger, switch the board's power off and on."
 #: Behind the refusal of `tan probe`, by the same rule.
 _RESET_ENDS_IT = " `tan reset` restarts the board and ends this refusal."
 
@@ -125,6 +127,14 @@ def not_held_line(core: str) -> str:
             "the board starts no program on it.")
 
 
+def with_the_data_there(said: str) -> str:
+    """A warning about the hold, after a failed write whose new data tan found on the board: the message of the
+    entry has the next step, and that is another one."""
+    for failed in ("the flash failed", "this flash fails"):
+        said = said.replace(f" If {failed}, keep the board switched on and {_AGAIN}.", "")
+    return said
+
+
 _LEFT = {
     Why.WRITE_NOT_GOOD: (
         "stays halted, because the write is not proven good and its program could restart the chip"),
@@ -158,11 +168,14 @@ _NOT_RESET = (
 
 def left_halted(
     core: str, why: Why, earlier_open: bool, wrote_nothing: bool = False, stays: bool = True,
-    good: bool = False, has_data: bool = True,
+    good: bool = False, has_data: bool = True, matches: bool = False, may_be_open: bool = False,
 ) -> str:
     """The warning at the end. No word about a reset while the board can hold half of a program. `stays`:
     nothing can have started the core again. `good`: this write was good, so an open flash is an earlier one,
-    and to run this command again does not repair that. `has_data`: `flash.backup-open` tells how to."""
+    and to run this command again does not repair that. `has_data`: `flash.backup-open` tells how to. `matches`:
+    the write failed, but tan found all the new data on the board; the message of the entry has the next step.
+    `may_be_open`: the record of a flash is open, or tan cannot read it. While J-Link may still run,
+    `flow_d_power_advice` takes the advice out."""
     said = f"The {_name(core)} {_LEFT[why]}." if stays or why not in _SURE else (
         f"The {_name(core)} was halted, and tan did not let it go on. But the board may have restarted since "
         "then, or a J-Link session may have let the core go on, so tan does not know whether that core is still "
@@ -170,8 +183,12 @@ def left_halted(
     if stays and why is Why.RESET_NOT_SEEN:
         said = f"The {_name(core)} {_NOT_RESET}."
     if why is Why.HALTED_BEFORE:
-        return said
-    if earlier_open and (good or why is Why.ANOTHER_CHIP):
+        return said if earlier_open or may_be_open else f"{said} {NO_DEBUGGER}"
+    if matches and why is Why.WRITE_NOT_GOOD and not earlier_open:
+        halted = "stays" if stays else "may still be"
+        return (f"The {_name(core)} {halted} halted, because tan does not let it go on after a failed write. The "
+                "new data is on the board: follow the error of this entry.")
+    if earlier_open and (good or matches or why is Why.ANOTHER_CHIP):
         way_out = ("the warning `flash.backup-open` says how to repair it" if has_data else
                    "to repair it, run that `tan flash` again")
         return f"{said} {_KEEP}: an earlier flash of this board did not end well; {way_out}."

@@ -161,6 +161,12 @@ NONE, UNCLEAR, SILENT = (None,), (State.NOT_PROVEN,), (State.NO_ANSWER,)
     (Facts(Write.GOOD, **SENT), UNCLEAR, (End.UNKNOWN, Why.RESET_NOT_SEEN)),
     (Facts(Write.GOOD, **SENT, halted_before=True), HELD, (End.STAYS, Why.HALTED_BEFORE)),
     (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True), HELD, (End.RELEASE, None)),
+    # tan halted it first, but a reset was sent since then: only the mark of the next reset ends that.
+    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan_once=True), HELD, (End.RELEASE, None)),
+    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan_once=True), OLD_HELD, (End.STAYS, Why.HALTED_BEFORE)),
+    (Facts(Write.UNSURE, **SENT, halted_before=True, by_tan_once=True), HELD, (End.STAYS, Why.WRITE_NOT_GOOD)),
+    (Facts(Write.GOOD, **SENT, halted_before=True, by_tan_once=True, earlier_open=True), HELD,
+     (End.STAYS, Why.EARLIER_WRITE)),
     (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True), OLD_HELD, (End.STAYS, Why.RESET_NOT_SEEN)),
     (Facts(Write.GOOD, **SENT, halted_before=True, by_tan=True, earlier_open=True), HELD,
      (End.STAYS, Why.EARLIER_WRITE)),
@@ -229,6 +235,7 @@ def test_the_new_list_starts_nothing_on_the_core(state, flags, core, wanted):
     (Facts(Write.NOTHING, earlier_open=True), (End.RELEASE, None)),
     (Facts(Write.NOTHING, halted_before=True), (End.STAYS, Why.HALTED_BEFORE)),
     (Facts(Write.NOTHING, halted_before=True, by_tan=True), (End.RELEASE, None)),
+    (Facts(Write.NOTHING, halted_before=True, by_tan_once=True), (End.STAYS, Why.HALTED_BEFORE)),
     (Facts(Write.NOTHING, halted_before=True, by_tan=True, earlier_open=True),
      (End.STAYS, Why.EARLIER_WRITE)),
     (Facts(Write.NOTHING, reachable=False), (End.UNKNOWN, Why.NO_SESSION)),
@@ -240,7 +247,7 @@ def test_the_end(facts, wanted):
 
 
 ALL = [Facts(*row) for row in itertools.product(
-    Write, *[(True, False)] * 7)]
+    Write, *[(True, False)] * 8)]
 
 
 @pytest.mark.parametrize("was_reset", [False, True])
@@ -259,7 +266,8 @@ def test_a_core_is_only_released_when_that_can_do_no_harm(now, was_reset):
         if end is End.RELEASE:
             assert facts.reachable
             assert facts.write is Write.NOTHING or facts.write is Write.GOOD and now is State.HELD and was_reset
-            assert not (facts.halted_before and (facts.earlier_open or not facts.by_tan))
+            by_tan = facts.by_tan or facts.by_tan_once and facts.write is Write.GOOD
+            assert not (facts.halted_before and (facts.earlier_open or not by_tan))
         if end is End.STAYS:
             assert now is State.HELD or not facts.restarted
 

@@ -59,6 +59,24 @@ def test_a_reset_keeps_the_note_quiet(capsys):
     assert capsys.readouterr().err == "" and len(_all()) == 1 and _refuses(PROBE) is None
 
 
+@pytest.mark.parametrize("last", ["quiet", "active"])
+def test_an_active_note_beside_a_quiet_one(monkeypatch, capsys, last):
+    """The names of the files have no order, so tan must not only look at the last one."""
+    first, second = "ab" if last == "active" else "ba"
+    ids = iter([first, "part1", "part2", second, "part3"])
+    monkeypatch.setattr(notes.uuid, "uuid4", lambda: type("Id", (), {"hex": next(ids)}))
+    quiet = notes.halted(PROBE, "m55_hp")
+    notes._save(notes.replace(notes._read(quiet), reset_sent=True))
+    mine = notes.halted(PROBE, "m55_hp", before=True)
+    notes._own.clear()
+    assert [n.halted_before for n in _all()] == ([False, True] if last == "active" else [True, False])
+    assert notes.by_tan(PROBE, "m55_hp", after_reset=True) and not notes.by_tan(PROBE, "m55_hp")
+    notes.say(PROBE)
+    assert EARLIER in capsys.readouterr().err and _refuses(PROBE)
+    notes.put_back(PROBE, mine, repaired=False)
+    assert _files() == [quiet.name] and _refuses(PROBE) is None
+
+
 def _open_flash():
     """An earlier flash of the board on this probe that did not end well."""
     record = backup.save_record(
