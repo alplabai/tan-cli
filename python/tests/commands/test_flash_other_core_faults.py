@@ -8,7 +8,7 @@ import signal
 
 import pytest
 
-from tan.commands import flash_other_core, flash_stopped, other_core_notes
+from tan.commands import flash_cmd, flash_other_core, flash_sector_guard, flash_stopped, other_core_notes
 from tan.commands.flash_options import OldDataAnswer
 from tan.core import flow_d_messages as messages
 from tan.core.flow_d_messages import State, Write
@@ -23,7 +23,7 @@ from tests.commands import test_probe_command as probe
 from tests.commands.test_flash_boot_list import NOW, _board
 from tests.commands.test_flash_interrupt import _press, default_sigint  # noqa: F401 (autouse)
 from tests.commands.test_flash_other_core import (
-    HALTED, HP, LEFT, PROBE, STOPPED, TwoCores, _he, _notes, _other, _typed,
+    HALTED, HP, LEFT, PROBE, STOPPED, TwoCores, _he, _notes, _other, _raw, _typed,
 )
 from tests.commands.test_flash_other_core_after import (  # noqa: F401 (fixture)
     EARLIER, KEEP, _next, _refused, tools,
@@ -138,6 +138,65 @@ def test_a_core_that_a_debugger_halted_is_never_released(tmp_path, monkeypatch):
         assert out[0] == 0, _message(out)
         assert good.halted and "release" not in good.log and _notes() == []
         assert _other(out)["leftHalted"] == "halted-before-tan"
+
+
+@pytest.mark.parametrize("end", ["no answer", "failed again", "nothing written"])
+def test_the_note_stays_while_the_failed_write_is_open(tmp_path, monkeypatch, end):
+    """Without a name for the probe, a good write does not close the record of the failed one. There is one active
+    note after each command, not one more each time."""
+    bad = TwoCores(monkeypatch, chip=_Chip(status=HALTED), stop_at=_stops)
+    assert _he(tmp_path, monkeypatch)[0] == 1
+    (failed,) = _notes()
+    fake = _next(monkeypatch, bad, pin_reset=HALTED | RESET_MARK, stop_at=_stops if end == "failed again" else None,
+                 after=lambda _n, _script, _board, text: text.replace(
+                     "00130003", "01010001") if end == "nothing written" else None)
+
+    def before(name, _script, _board):
+        if end == "no answer" and name == "look" and "write" in fake.log:
+            fake.chip.dead = (HP.address,)
+
+    fake.before = before
+    out = _he(tmp_path, monkeypatch, probe_kwargs={"old_data": OldDataAnswer(("keep",))})
+    assert out[0] == (end != "no answer"), _message(out)
+    assert ("write" in fake.log) is (end != "nothing written")
+    assert _marks() == [(True, False)] and _notes() != [failed]
+    assert "keep it switched on" in _refused()
+
+
+@pytest.mark.parametrize("left", ["no-reset", "release-failed"])
+def test_a_signal_after_an_entry_while_an_earlier_write_is_open(tmp_path, monkeypatch, capsys, left):
+    """The signal comes when the entry has ended, and its text must not advise a reset."""
+    monkeypatch.setattr(flash_other_core.OtherCore, "_earlier_open", lambda _self: True)
+    fake = TwoCores(monkeypatch, after=lambda _n, _script, _board, text: text.replace(
+        "00130003", "01010001") if left == "release-failed" else None)
+
+    def before(name, _script, _board):
+        if name == "release":
+            fake.chip.dead = (HP.address,)
+
+    def stop(*_a):
+        assert flash_stopped._other_core is not None
+        raise KeyboardInterrupt
+
+    fake.before, seen = before, []
+    show = flash_other_core.OtherCore._show
+    monkeypatch.setattr(flash_other_core.OtherCore, "_show", lambda self, **facts: (
+        seen.append(facts.get("leftHalted")), show(self, **facts))[1])
+    monkeypatch.setattr(flash_cmd.power_advice, "check", stop)
+    with pytest.raises(KeyboardInterrupt):
+        flash_stopped.run(lambda: _he(tmp_path, monkeypatch, probe_kwargs={"no_reset": True}))
+    said = capsys.readouterr().err
+    assert seen[-1] == left and "The M55-HP may still be halted by tan." in said and "tan reset" not in said
+
+
+def test_a_j_link_that_still_runs_before_a_raw_write_has_its_own_code(tmp_path, monkeypatch):
+    """The last look for one comes when tan saves the record, right before the write."""
+    monkeypatch.setattr(flash_sector_guard.SectorGuard, "_save", lambda *_a: (_ for _ in ()).throw(
+        flash_sector_guard.Refused(flash_sector_guard.STILL_RUNNING, "a J-Link still runs")))
+    fake, out = _raw(tmp_path, monkeypatch)
+    assert out[0] == 1 and "write" not in fake.log
+    assert "flash.jlink-still-running" in _codes(out) and "flash.backup-store-unusable" not in _codes(out)
+    assert "a J-Link still runs" in _message(out)
 
 
 @pytest.mark.parametrize("record", ["open", "damaged"])

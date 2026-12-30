@@ -128,10 +128,15 @@ def clear(names: jlink_notes.Names, own: Path | None = None) -> None:
     _remove(sure(names, own))
 
 
-def put_back(names: jlink_notes.Names, own: Path | None, repaired: bool) -> None:
-    """Nothing was written, or the write is good: a note `halted_before` of this entry goes, and what was there
-    before counts again. `repaired`: a good write, and none is open. Then those that failed writes left go, too."""
-    _remove([n for n in sure(names, own) if n.halted_before and (repaired or n.path == own)])
+def put_back(names: jlink_notes.Names, own: Path | None, may_be_open: bool, good: bool) -> None:
+    """At the end of the entry, only for notes `halted_before`. `may_be_open`: this write or an earlier one. Then
+    the own note stays, and takes the place of the older ones. Else it goes, and what was there before counts
+    again; after a `good` write also those go that failed writes left."""
+    notes = [n for n in sure(names, own) if n.halted_before]
+    if not may_be_open:
+        _remove([n for n in notes if good or n.path == own])
+    elif any(n.path == own for n in notes):  # not when tan could not save it
+        _remove([n for n in notes if n.path != own])
 
 
 def reset_sent(names: jlink_notes.Names, own: Path | None = None) -> None:
@@ -155,10 +160,11 @@ def refuses(names: jlink_notes.Names, address: int | None, source: Callable[[str
 
 
 def say(names: jlink_notes.Names) -> None:
-    """The next command with this probe: the newest note that is not marked `reset_sent`."""
-    active = [note for note in of(names) if not note.reset_sent]
+    """The next command with this probe: the newest note that is not marked `reset_sent`, first of the `sure`
+    ones."""
+    active, ours = [note for note in of(names) if not note.reset_sent], sure(names)
     if active and not any(note.path.name in _own for note in active):
-        note = max(active, key=lambda n: n.at)
+        note = max(active, key=lambda n: (n in ours, n.at))
         at = time.strftime("%Y-%m-%d %H:%M", time.localtime(note.at))
-        doubt = None if note in sure(names) else str(note.path)
+        doubt = None if note in ours else str(note.path)
         jlink_notes._say(messages.held_by_earlier(note.core, at, may_be_open(*names), doubt))

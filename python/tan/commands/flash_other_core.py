@@ -291,9 +291,9 @@ class OtherCore:
         else:
             self._show(released=False if end is plan_.End.STAYS else None,
                        stayedHalted=end is plan_.End.STAYS)
-        if facts.write is not plan_.Write.UNSURE:
-            other_core_notes.put_back(
-                names, self._note, facts.write is plan_.Write.GOOD and not facts.earlier_open)
+        other_core_notes.put_back(
+            names, self._note, facts.write is plan_.Write.UNSURE or facts.earlier_open,
+            facts.write is plan_.Write.GOOD)
         if why is not None:
             self._show(leftHalted=str(why))
             flash_stopped.other_core(

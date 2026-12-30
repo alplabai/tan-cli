@@ -319,6 +319,8 @@ class SectorGuard:
         self.old.show()  # the ID of the chip is known now
         try:
             self._save(images, {})
+        except Refused:  # it has its own code: a J-Link still runs
+            raise
         except (backup.StoreError, FlashPlanError) as err:
             raise Refused(STORE_UNUSABLE, messages.store_unusable(str(err))) from err
 

@@ -73,8 +73,39 @@ def test_an_active_note_beside_a_quiet_one(monkeypatch, capsys, last):
     assert notes.by_tan(PROBE, "m55_hp", after_reset=True) and not notes.by_tan(PROBE, "m55_hp")
     notes.say(PROBE)
     assert EARLIER in capsys.readouterr().err and _refuses(PROBE)
-    notes.put_back(PROBE, mine, repaired=False)
+    notes.put_back(PROBE, mine, may_be_open=False, good=False)
     assert _files() == [quiet.name] and _refuses(PROBE) is None
+
+
+@pytest.mark.parametrize("may_be_open, good, left", [
+    (True, False, ["quiet", "own"]), (True, True, ["quiet", "own"]),
+    (False, False, ["quiet", "failed"]), (False, True, ["quiet"])])
+def test_the_notes_at_the_end(may_be_open, good, left):
+    """`failed`: the note that an earlier failed write left. All are there until the end of the entry."""
+    paths = {"quiet": notes.halted(PROBE, "m55_hp")}
+    notes.reset_sent(PROBE)
+    paths["failed"] = notes.halted(PROBE, "m55_hp", before=True)
+    paths["own"] = notes.halted(PROBE, "m55_hp", before=True)
+    assert len(_files()) == 3
+    notes.put_back(PROBE, paths["own"], may_be_open, good)
+    assert _files() == sorted(paths[name].name for name in left)
+
+
+def test_an_own_note_that_was_not_saved_replaces_nothing():
+    failed = notes.halted(PROBE, "m55_hp", before=True)
+    notes.put_back(PROBE, None, may_be_open=True, good=False)
+    assert _files() == [failed.name]
+
+
+def test_a_sure_note_goes_before_a_newer_doubtful_one(capsys):
+    ours, other = _earlier(PROBE), _earlier((None, None), "m55_he")
+    assert notes._read(other).at >= notes._read(ours).at
+    notes.say(PROBE)
+    said = capsys.readouterr().err
+    assert EARLIER in said and "M55-HE" not in said and str(other) not in said
+    ours.unlink()
+    notes.say(PROBE)
+    assert str(other) in capsys.readouterr().err
 
 
 def _open_flash():

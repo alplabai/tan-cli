@@ -794,7 +794,7 @@ core without it is still in the middle of its old program, and the flash memory 
 | Halted, with the mark | `other core release`, and one more check. The core runs: `released` is `true`, and the note goes. |
 | Halted, without the mark | **No release.** It stays halted, and tan warns: `released` is `false`, `leftHalted` is `reset-not-seen`, and the note stays. |
 | Not halted, with the mark | It runs: `released` is `true`, and the note goes. |
-| Not halted, without the mark | Its old program may be running, and tan warns: `released` is `null`, `leftHalted` is `runs-without-a-reset`, and the note stays. |
+| Not halted, without the mark | Its old program may be running, and tan warns: `released` is `null`, `leftHalted` is `runs-without-a-reset`, and the note stays, unless the core was halted before. |
 
 When J-Link reset the board on its own in the write session, the mark can be from that reset, which came before
 the end of the write. Then it proves nothing, and tan does as without the mark.
@@ -820,7 +820,8 @@ tan then says to keep the board switched on. While J-Link may still run, tan adv
   it says so before it halts the core, and goes on.
 - tan leaves that note also when the core was halted already. When no earlier tan did that, the note has
   `haltedBefore: true`, and tan never lets the core go on because of it. When nothing was written or the write was
-  good, tan removes this note, and an older one counts again as before. After a failed write it stays.
+  good, tan removes this note, and an older one counts again as before. After a failed write, or while an earlier
+  flash of this board is open, it stays and replaces the older notes with `haltedBefore`.
 - While that note is there, a `tan probe` command connects only to the core that writes, because the end of a
   session on the halted core can let it go on. So `read`, `dump`, `boot-list`, `regs` and `identify --attach` need
   `--core` with that core. Without it, with the halted core, or when tan does not know the access port on this
