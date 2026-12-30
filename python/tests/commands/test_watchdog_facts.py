@@ -299,7 +299,8 @@ def test_the_text_of_a_ram_load_that_stopped_at_a_gate(name, off):
     folder = _open_flash("000999000001")
     assert flash_watchdog.ram_stop(image, text, OURS) == (
         f"{why} An earlier flash with this probe did not end well ({folder}), so the board may hold an "
-        "incomplete program: keep it switched on. Run the same command again.")
+        "incomplete program: keep it switched on. To repair it, run that `tan flash` again. After that, run the "
+        "same command again.")
 
 
 #: The probe guard of a run.
@@ -334,7 +335,8 @@ def test_a_ram_load_that_stops_behind_the_watchdog_says_that_it_is_off(line):
     folder = _open_flash("000999000001")
     assert _fails(line).endswith(
         " The watchdog of the old program is off until the next restart. An earlier flash with this probe "
-        f"did not end well ({folder}), so the board may hold an incomplete program: keep it switched on.")
+        f"did not end well ({folder}), so the board may hold an incomplete program: keep it switched on. "
+        "To repair it, run that `tan flash` again.")
 
 
 @pytest.mark.parametrize("unreadable", [False, True])
@@ -353,7 +355,7 @@ def test_a_record_that_tan_cannot_read_counts_like_an_open_flash(unreadable):
         assert "tan cannot read the record of an earlier flash (" in said and why in said
         assert "so the board may hold an incomplete program: keep it switched on." in said
         assert "off and on" not in said and "tan reset" not in said
-    assert stopped.endswith(" Run the same command again.")
+    assert stopped.endswith(" After that, run the same command again.")
 
 
 def _halted(*places, astray=False):

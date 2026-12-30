@@ -262,6 +262,15 @@ def attach_miniterm(ser, json_mode: bool, console_filter: str = "colors") -> int
     return 0
 
 
+def _keep_on() -> str:
+    """Added to the advice of a power cycle when any flash from this PC may be incomplete: `tan monitor`
+    knows the serial port and not the probe, so it cannot tell which board that was."""
+    from tan.commands.flash_old_records import may_be_open  # noqa: PLC0415 -- it imports the flash modules
+
+    said = may_be_open(None, None)
+    return f"{said} Only if that was another board, power-cycle this one." if said else ""
+
+
 def run(
     port: str,
     baud: int,
@@ -295,7 +304,7 @@ def run(
                     "monitor.break-timeout",
                     "error",
                     f"no prompt `{opts[1].decode('utf-8', 'replace')}` within {opts[2]}s on {port}; "
-                    "power-cycle the board and retry, or raise --break-timeout.",
+                    f"power-cycle the board and retry, or raise --break-timeout.{_keep_on()}",
                 )],
                 ExitCode.RUNTIME_FAILURE,
             )

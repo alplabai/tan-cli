@@ -41,7 +41,8 @@ HALT_TRIES = js.most(js.Again.NO_HALT)
 STILL_HALTED = " The program on {} may still be halted, and `tan reset` starts it again."
 #: The advice in these texts that is wrong while an earlier flash of the board may be incomplete, and
 #: what stays: a restart can then leave the board unable to start. They are used in this order.
-#: `test_no_restart_advice` finds a text of tan that is missing here.
+#: `test_no_restart_advice` finds a text of tan that is missing here. To unplug the probe is here as a
+#: caution, as in `tan flash` (`flow_d_messages._MAY_BE_INCOMPLETE`): nobody has measured that it does harm.
 _RESTARTS = (
     (RESET_RESTORES, ""), (", and `tan reset` starts it again", ""),
     (" Switch that board off and on to start it again.", ""),
@@ -51,7 +52,11 @@ _RESTARTS = (
     ("then run `tan reset` and ", "then "),
     (", restart the board and try again", ", then try again"), ("restart the board and ", ""),
     (", or pulse nRESET with `tan reset --probe-usb-path <bus-port>`", ""),
-    (" If it cannot connect, run `tan reset`; it restarts Linux too.", ""))
+    (" If it cannot connect, run `tan reset`; it restarts Linux too.", ""), (", reset the board", ""),
+    (", or switch the board off and on", ""),
+    ("Unplug the probe, plug it in and run the command again.", "Run the command again."),
+    ("; only if the result is the same, unplug the probe and plug it in", ""),
+    (", or unplug it and plug it in", ""))
 #: Measured with a crashing program: it runs on after these halts (E1M-AEN803, 6 of 6).
 NEVER_HALTED = f"the core did not halt in {HALT_TRIES} tries"
 

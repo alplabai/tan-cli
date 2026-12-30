@@ -243,5 +243,5 @@ def ram_stop(image: RamImage, stdout: str, probe: Any) -> str | None:
     if seen.was_running is False:
         off = ""
     earlier = earlier_flash(probe)
-    then = f"{earlier} Run the same command again." if earlier else f" {core.SWITCH_OFF}"
+    then = f"{earlier} After that, run the same command again." if earlier else f" {core.SWITCH_OFF}"
     return f"{seen.why}, so nothing was loaded, and the old program was not changed.{off}{then}"
