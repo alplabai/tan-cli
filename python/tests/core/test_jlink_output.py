@@ -75,7 +75,7 @@ SCENARIOS = {
         "flash-ram", "ram-start", "ram-start-caches", "ram-start-core-pc", "ram-start-halted",
         "ram-start-locked-up", "ram-go-while-running", "ram-setpc-refused", "halt-check",
         "halt-release", "core-size-he", "core-size-hp", "core-proof-flash", "core-proof-ram",
-        "watchdog-off", "watchdog-ctrl-set", "watchdog-load-other")},
+        "watchdog-off", "watchdog-ctrl-set", "watchdog-load-other", "other-core-read")},
     "hang-flash-ram": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
     "crash-open": {**_OPENED, "volts": None, "completed": False, "reached_target": False},
     "crash-flash-ram": {**_OPENED, "volts": None, "completed": False, "reached_target": False},

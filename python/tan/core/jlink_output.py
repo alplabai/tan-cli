@@ -19,7 +19,7 @@ every version there is one for.
 These read J-Link's text themselves: `jlink_crash` (where it crashed), `jlink_ending` (whether it
 ended), `jlink_probe` (the list of the probes), `probe_regs`, `dp_id`, `dhcsr`,
 `flow_d_halt`, `flow_d_sectors`, `flow_d_report`, `flow_d_running`, `flow_d_uptime` and `watchdog`
-(a write to the flash memory),
+(a write to the flash memory), `ap_access` (a debug port without `connect`),
 `ram_run`, `ram_load_check`, `ram_start`, `ram_watch` and `ram_cache` (`tan flash --ram`), and
 `tan.commands.flash_watchdog`.
 """
