@@ -166,6 +166,8 @@ class _Chip:
             if port:
                 self.error = 0x20
                 return None
+            if value is not None and register == 3:
+                self.wrote.append((0, block + 4 * register, value))
             return 0  # the ROM table
         at = block + 4 * register
         if at == 0xDFC:
@@ -230,8 +232,9 @@ class _Chip:
     def run(self, steps, skip=None, says=False):
         out = ["SEGGER J-Link Commander V10.16 (Compiled Dec 22 2026 14:34:55)\n",
                *(f"J-Link>{line}\n" for line in HEAD)]
+        lost = skip if isinstance(skip, set) else {skip}
         for at, step in enumerate(steps):
-            if at != skip:
+            if at not in lost:
                 said = self.line(step.line)
             elif says:
                 said = f"{'Reading' if 'Read' in step.line else 'Writing'} failed.\n"
@@ -286,9 +289,14 @@ def test_the_scripts_that_write_name_no_other_register(kind):
 
 #: What a session before can have left: the port of the other core, an address step (`savebin`), bytes,
 #: another block of the port, a bank of the debug port, another address.
-LEFT = [dict(select=s, csw=c, tar=t) for s, c, t in itertools.product(
+def _left(selects, csws, tars):
+    return [dict(select=s, csw=c, tar=t) for s, c, t in itertools.product(selects, csws, tars)]
+
+
+LEFT = _left(
     (0, HP.address | 0xD00, HE.address | 0xD00, HE.address | 0xDF0, HP.address | 0xD10, HP.address | 0xD05),
-    (0x43800042, 0x23000052, 0x23000040), (0, oc.CPUID, core_proof.DTCMCR, oc.DHCSR, oc.DHCSR + 4))]
+    (0x43800042, 0x038000D2, 0x23000052, 0x23000040),
+    (0, oc.CPUID, core_proof.DTCMCR, oc.DHCSR, oc.DHCSR + 4))
 
 
 @pytest.mark.parametrize("says", [False, True], ids=["silent", "failed"])
@@ -307,6 +315,65 @@ def test_any_single_line_without_effect_writes_no_other_register(kind, says):
             assert (found.state is State.HELD) is held, (left, steps(HP)[skip])
         if says and re.match("(Read|Write).P", steps(HP)[skip].line):
             assert found.state is State.NOT_PROVEN
+
+
+#: The board kit's own model has the same starts.
+WORST = _left((HP.address | 0xD00, HE.address | 0xD00, 0), (0x03800042, 0x038000D2),
+              (oc.DHCSR, core_proof.DTCMCR, 0))
+
+
+def _elsewhere(steps, lost, says=False):
+    """Where the key goes, other than to DHCSR of the HP, when the lines `lost` have no effect."""
+    found = set()
+    for left in WORST:
+        chip = _Chip(**left)
+        chip.tar[HE.address] = oc.DHCSR
+        verdict = oc.judge_hold(HP, chip.run(steps, lost, says), "", 0)
+        wrong = {(port, address) for port, address, _key in chip.wrote} - {(HP.address, oc.DHCSR)}
+        held = chip.status[HP.address] & 0x20000 != 0
+        assert verdict.state is not State.HELD or held and not wrong, (left, lost)
+        assert verdict.state is not State.FREE or not held, (left, lost)
+        found |= wrong
+    return found
+
+
+def test_what_two_lines_without_effect_can_do():
+    """Only when both lines that select the port are lost does the key go elsewhere: to the ROM table."""
+    steps = oc.hold_steps(HP)
+    access = [at for at, step in enumerate(steps) if re.match("(Read|Write)[AD]P", step.line)]
+    bad = {(steps[a].line, steps[b].line): places for a, b in itertools.combinations(access, 2)
+           if (places := _elsewhere(steps, {a, b}))}
+    assert bad == {("WriteDP 2 0x00200D00",) * 2: {(0, 0xC)}}
+
+
+def test_what_three_lines_without_effect_can_do():
+    """Of the lines that set something up, when J-Link says that they failed."""
+    steps = oc.hold_steps(HP)
+    setup = [at for at, step in enumerate(steps) if re.match("Write(DP 2|AP [01])", step.line)]
+    bad = {tuple(steps[at].line for at in lost): places for lost in itertools.combinations(setup, 3)
+           if (places := _elsewhere(steps, set(lost), says=True))}
+    port, tar = "WriteDP 2 0x00200D00", "WriteAP 1 0xE000EDF0"
+    assert bad.pop(("WriteDP 2 0x00000000", port, port)) == {(0, 0xC), (HE.address, oc.DHCSR)}
+    assert bad.pop((tar,) * 3) == {(HP.address, core_proof.DTCMCR), (HP.address, 0)}
+    assert bad and all(lost.count(port) == 2 and places == {(0, 0xC)} for lost, places in bad.items())
+
+
+def test_the_one_wrong_verdict_needs_three_lines_that_j_link_calls_good():
+    """The port is never selected, but J-Link reports success: the port of the session before counts, and
+    the other core is halted. A CHECK in a session of its own sees that this core runs."""
+    steps, chip = oc.hold_steps(HP), _Chip(select=HE.address | 0xD00)
+    lost = {at for at, step in enumerate(steps) if step.line.startswith("WriteDP 2")}
+    assert len(lost) == 3
+    assert oc.judge_hold(HP, chip.run(steps, lost), "", 0).state is State.HELD
+    assert chip.wrote == [(HE.address, oc.DHCSR, oc.HALT)]
+    assert oc.judge_check(HP, chip.run(oc.check_steps(HP)), "", 0).state is not State.HELD
+
+
+def test_the_scripts_are_the_lines_that_the_board_test_sends():
+    """The file is printed from the board kit. Another line needs another board test."""
+    text = (RECORDED.parent / "other_core_scripts.txt").read_text(encoding="utf-8")
+    scripts = {"HOLD": oc.hold_steps, "CHECK": oc.check_steps, "RELEASE": oc.release_steps}
+    assert "".join(f"# {name}\n{ap.script(HEAD, steps(HP))}" for name, steps in scripts.items()) == text
 
 
 def test_one_line_without_effect_in_a_read_is_never_a_proof_of_another_core():
@@ -363,6 +430,34 @@ def test_another_address_in_tar_is_no_proof(kind):
     wrong = re.sub(r"(Reading .P register \d = )0xE000EDF0", r"\g<1>0xE000EDF4", text)
     found = judge(HP, wrong, "", 0)
     assert (found.state, found.reason) == (State.NOT_PROVEN, "TAR is 0xE000EDF4")
+
+
+@pytest.mark.parametrize("name", ["before", "at-once", "dhcsr"])
+@pytest.mark.parametrize("said", ["0x00000000", "0xFFFFFFFF"])
+def test_a_dhcsr_without_a_core_is_neither_free_nor_held(name, said):
+    for steps, judge, _state, _keys in KINDS.values():
+        names = [step.name for step in steps(HP)]
+        blocks = re.split(r"(?m)^(?=J-Link>)", _Chip(status=0x00130003).run(steps(HP)))
+        for at, known in enumerate(names, start=len(blocks) - len(names)):
+            if known == name:
+                blocks[at] = re.sub(r"= 0x[0-9A-F]{8}", f"= {said}", blocks[at])
+        if name in names:
+            assert judge(HP, "".join(blocks), "", 0).state is State.NOT_PROVEN
+
+
+def test_the_buffer_after_a_failed_read_does_not_count():
+    old = READ.replace("Reading AP register 3 = 0x411FD220 (0 read repetitions needed)", "Reading failed.")
+    found = ap.answers(oc.read_steps(HP), old)
+    assert found.values["cpuid"] == (None, None) and found.silent("cpuid")
+    assert read(old).state is State.NOT_PROVEN  # DTCMCR has answered
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_address_step_in_csw_is_no_proof(kind):
+    steps, judge, _state, _keys = KINDS[kind]
+    text = re.sub(r"(Reading .P register \d = )0x03800042", r"\g<1>0x038000D2", _chip(kind).run(steps(HP)))
+    found = judge(HP, text, "", 0)
+    assert (found.state, found.reason) == (State.NOT_PROVEN, "CSW is 0x038000D2")
 
 
 def test_two_answers_that_differ_have_no_value():

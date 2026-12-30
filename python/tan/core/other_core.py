@@ -79,12 +79,15 @@ def read_steps(port: Port) -> tuple[ap.Step, ...]:
 
 
 def _at_dhcsr(port: Port, *steps: ap.Step) -> tuple[ap.Step, ...]:
-    """CSW and TAR are sent twice. If the only one were lost, a value of the session before would count:
-    another address, or a step that moves TAR to the next register after the read. If the line that
-    selects the port is lost, the rest goes to the ROM table (`ap_access.open_port`)."""
+    """Any line can have no effect, and what the session before left counts then: the other core's port,
+    another address, or an address step that moves TAR to the next register after each access. So these
+    lines are sent twice, and no DRW is read between the last TAR and the write in `steps`. The board
+    test proves only these very lines (`tests/fixtures/other_core_scripts.txt`)."""
+    tar = ap.write_ap(_TAR, DHCSR)
     return (
-        *ap.open_port(), ap.select(port.address + _ACCESS), *[ap.write_ap(_CSW, ap.CSW)] * 2,
-        *[ap.write_ap(_TAR, DHCSR)] * 2, *ap.read_ap(_TAR, "tar"), *ap.read_ap(_DRW, "before"),
+        *ap.open_port(), *[ap.select(port.address + _ACCESS)] * 2,
+        *[ap.write_ap(_CSW, ap.CSW)] * 2, *ap.read_ap(_CSW, "csw"),
+        tar, *ap.read_ap(_DRW, "before"), tar, tar, *ap.read_ap(_TAR, "tar"),
         *steps, *ap.close_port())
 
 
@@ -167,10 +170,15 @@ def _judge(steps: Sequence[ap.Step], wanted: State, since_the_hold: tuple[str, .
     tells of a reset since the read before."""
     found, problem = _session(steps, stdout, stderr, returncode)
     last = found.value("dhcsr")
+    if problem is None and not ap.word_access(found.value("csw")):
+        problem = f"CSW is {_hex(found.value('csw'))}"
     if problem is None and found.value("tar") != DHCSR:
         problem = f"TAR is {_hex(found.value('tar'))}"
     if problem is None and (found.unconfirmed or not ap.powered(found.value("power-after"))):
         problem = "J-Link did not confirm every access"
+    earlier = [found.value(name) for name in ("before", "at-once") if name in found.values]
+    if problem is None and any(value in ap.SILENT for value in earlier):
+        problem = "DHCSR could not be read"
     if problem is None and any((found.value(name) or 0) & dhcsr.S_RESET_ST for name in since_the_hold):
         problem = "the core was reset"
     state = State.NOT_PROVEN if problem else _core_state(last)

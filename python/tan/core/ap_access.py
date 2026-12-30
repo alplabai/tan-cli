@@ -45,7 +45,8 @@ class Step:
 
 
 def read_ap(register: int, name: str) -> tuple[Step, ...]:
-    """The second line gives the same value again, from the debug port's buffer."""
+    """The second line gives the same value again, from the debug port's buffer. After a failed read that
+    buffer holds an older value, so `answers` drops it."""
     return Step(f"ReadAP {register}", name), Step("ReadDP 3", name)
 
 
@@ -132,6 +133,8 @@ def answers(steps: Sequence[Step], stdout: str) -> Answers:
     unconfirmed = []
     for step, (_command, said) in zip(steps, blocks[-len(steps):]):
         access, value = _number(step, said)
+        if step.name is not None and None in values.get(step.name, ()):
+            value = None  # the buffer after a failed read
         if access and value is None:
             unconfirmed.append(step.line)
         if step.name is not None:
