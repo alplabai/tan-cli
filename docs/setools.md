@@ -992,29 +992,27 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
 
 - **One command at a time:** with the `jlink` runner tan holds the probe until `west` has ended, and does not
   start `west` while another tan command or its J-Link uses the probe (`flash.probe-busy`,
-  `flash.jlink-still-running`). When tan sees several probes and the build chooses one, or when tan cannot see the
-  probes, it assumes that `west` can use any of them. With `--probe-serial` it knows which one.
+  `flash.jlink-still-running`). When tan cannot see the probes, it assumes that `west` can use any of them. With
+  `--probe-serial` it knows which one.
 - **tan does not stop a write:** with the `jlink` runner, or one that tan cannot read, `west flash` has no time
   limit. The first Ctrl-C and SIGTERM wait for its end, and a second Ctrl-C ends only tan. The next command then
   waits for the end of that J-Link like after an interrupted Flow D write. After one Ctrl-C and a good
   `west flash` the exit code is 0, because the write is there.
 - **When it hangs:** tan says after some minutes without new output that you can end it yourself, and what that
   costs. It never does so by itself, so give a CI job its own time limit, longer than the longest build and write.
-- **Several probes:** without a choice, the runner names no probe to J-Link. So when tan sees more than one and
-  nobody chose, it stops with `flash.probe-ambiguous` before `west` starts, also with `--dry-run`, and lists them.
-  Choose one with `tan flash --probe-serial <serial number>`; tan gives it to `west flash` as `--dev-id`.
-  - A choice in the build counts too, and `west` starts as before: `--dev-id` in the arguments for `jlink` in
-    `zephyr/runners.yaml` (`board_runner_args(jlink "--dev-id=<serial number>")` in `board.cmake`), or a
-    `--tool-opt` or `--pre-script-cmd` that names the probe. `--probe-serial` replaces a `--dev-id` for this run.
-    With several images, each one that uses `jlink` needs the choice. tan does not check the probe of the build.
+- **Several probes:** when tan sees more than one, name yours with `tan flash --probe-serial <serial number>`; tan
+  gives it to `west flash` as `--dev-id`. Without it tan lists the probes and stops with `flash.probe-ambiguous`
+  before `west` starts. A `--dry-run` does the same and ends with exit code 1.
+  - A probe that only the build names (`--dev-id` in `board.cmake`) is not enough: two probes can have this number, and
+    `west` builds again before it reads it. `--probe-serial` wins over it, because it comes last.
   - `--probe-serial` stops with `flash.probe-ambiguous` when several probes have this number, and with
-    `flash.probe-not-found` when none has it. Then connect only the probe of this board, when no other program uses one.
-  - It stops with `flash.probe-selector-unsupported` when an image uses another runner, or when the build names the
-    probe with `--tool-opt` or `--pre-script-cmd`. `--probe-usb-path` always does, because J-Link chooses by the serial
-    number only.
+    `flash.probe-not-found` when none has it.
+  - It stops with `flash.probe-selector-unsupported` when `west` also flashes an image with another runner, or when the
+    build gives `jlink` an argument that can name another probe: `--tool-opt`, `--pre-script-cmd`, `--flash-script` or
+    `--dev-id-type`. `--probe-usb-path` always stops, because J-Link chooses by the serial number only.
+  - Open: `west` builds again before it flashes. When that changes the runner or its arguments, tan has checked the old ones.
   - On Windows and macOS tan cannot see the probes, so `west` starts, and `--probe-serial` is given on without a check.
     `west` gets no input from the terminal here, so J-Link cannot ask which probe to use. Always name one there.
-  - `west.probeSource` of the entry in the JSON output is `cli-serial` or `build`, and not there without a choice.
 - Its output has no moving progress bar.
 - **Windows:** when `west` ends with an error while a J-Link runs on the PC, tan cannot tell whether it is the one
   of `west`. It then says that the write may still run, and the next command asks you.
