@@ -152,7 +152,8 @@ def may_be_open(serial: str | None, usb_path: str | None) -> str:
             return ""
         why = f"{damaged[-1].path}: {damaged[-1].reason}"
     return (f" tan cannot read the record of an earlier flash ({why}), so the board may hold an incomplete "
-            "program: keep it switched on. `tan flash` says what to do about that, and writes nothing before.")
+            "program: keep it switched on. A normal `tan flash` to the MRAM says what to do about that, and "
+            "writes nothing before.")
 
 
 class OldRecords:

@@ -24,6 +24,8 @@ from tan.commands import flash_ram_halt, jlink_runner
 from tan.commands.jlink_process import Spawned
 from tan.core import flash_backup as backup
 from tan.core.sector_pad import Region
+from tests.commands import jlink_double
+from tests.commands import test_flash_sector_guard as sector_guard
 from tests.commands import test_monitor_break_uboot, test_probe_command, test_reset_command
 from tests.commands.test_doctor_jlink_connection import SERIAL as DOCTOR_SERIAL
 from tests.commands.test_doctor_jlink_connection import Bench
@@ -52,9 +54,9 @@ MAY_STAY = {
     ("commands/flash_options.py", "Weaker than reading after a cold power cycle"): _HELP,
     ("commands/monitor_cmd.py", "Power-cycle the board yourself; works over rfc2217://"): _HELP,
     ("commands/monitor_session.py", "power-cycle the board and retry, or raise --break-timeout."):
-        "`_keep_on` adds a warning",
-    ("commands/monitor_session.py", "Only if that was another board, power-cycle this one."):
-        "the end of that warning",
+        "`_then` says it only without an open flash",
+    ("commands/monitor_session.py", "Only if that was another board, power-cycle this one and retry"):
+        "it stands behind the warning",
     ("commands/jlink_choice.py", "Unplug the others, or {}"): "`_tell_apart` asks for an open flash first",
     ("commands/jlink_process.py", "so it must not write, load a program or reset the board"): _FACT,
     ("commands/flash_reset_fallback.py", "J-Link could not connect to the core and reset the board on its own"):
@@ -227,7 +229,8 @@ def test_an_unreadable_record_counts_too_and_names_the_way_out(tmp_path, monkeyp
     said = _said(_run(tmp_path, probe_serial=SERIAL, enumerate_probes=lambda: None))
     assert not [text for text in said if SPEAKS.search(text)]
     assert any(folder in text and text.endswith(
-        "keep it switched on. `tan flash` says what to do about that, and writes nothing before.") for text in said)
+        "keep it switched on. A normal `tan flash` to the MRAM says what to do about that, and writes nothing "
+        "before.") for text in said)
     assert WAY_OUT not in "".join(said)
 
 
@@ -298,6 +301,29 @@ def test_tan_reset_offers_no_switch(reset_env, monkeypatch, open_flash):
                and folder in text for text in said)
 
 
+def test_a_plain_flash_that_cannot_open_the_probe(tmp_path, monkeypatch, open_flash):
+    """The way out leads to this command, so it must not say "unplug" itself. J-Link never lists the
+    probes, so nothing is written."""
+    fake = sector_guard.JLink(monkeypatch)
+    real, sent = jlink_double.now(), []
+
+    def spawn(argv, script, *args, **kw):
+        sent.append(script)
+        return Spawned(NOT_OPENED, returncode=1) if "ShowEmuList" in script else real(argv, script, *args, **kw)
+
+    jlink_double.put(monkeypatch, spawn)
+    run = lambda: sector_guard._message(  # noqa: E731
+        sector_guard._flash(tmp_path, monkeypatch, probe_kwargs=sector_guard.ON_C))
+    before = run()
+    assert "or unplug it and plug it in" in before and "An earlier flash" not in before
+    folder = open_flash(sector_guard.C_SERIAL)
+    said = run()
+    _no_advice([said], folder)
+    assert "Close other programs that use it, then run the command again" in said
+    assert said.count("An earlier flash") == said.count("keep it switched on") == said.count(WAY_OUT) == 1
+    assert fake.scripts == [] and all("ShowEmuList" in script for script in sent)
+
+
 def test_tan_monitor_warns_for_any_open_flash(monkeypatch, open_flash):
     test_monitor_break_uboot._serial(monkeypatch, reply=b"noise")
 
@@ -308,8 +334,10 @@ def test_tan_monitor_warns_for_any_open_flash(monkeypatch, open_flash):
     assert run().endswith("; power-cycle the board and retry, or raise --break-timeout.")
     folder = open_flash("000999000002")
     said = run()
-    assert folder in said and "keep it switched on." in said
-    assert said.endswith("Only if that was another board, power-cycle this one.")
+    assert re.search(r"no prompt `.*` within 0\.3s on \S+\. An earlier flash on this PC did not end well", said)
+    assert folder in said and said.endswith(
+        "keep it switched on. To repair it, run that `tan flash` again. Only if that was another board, "
+        "power-cycle this one and retry, or raise --break-timeout.")
 
 
 @pytest.mark.parametrize("stopped", [True, False])
