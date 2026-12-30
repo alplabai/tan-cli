@@ -2,18 +2,23 @@
 """Holds the M55 that a write does not halt, through its own debug port (tan-cli#1825). Pure, and not used
 by any command yet.
 
-Four J-Link sessions without `connect`, so J-Link does not reset the board when the core does not answer:
+J-Link sessions without `connect`, so J-Link does not reset the board when the core does not answer:
 
-* READ proves which core answers at the port. It writes nothing in the chip.
-* HOLD halts it, CHECK sees that it stayed halted, RELEASE lets it go on. Only after a good READ. They
-  give the port no address but DHCSR: a key that goes to another register of the core could change it.
+* READ proves which core answers at the port, and what its DHCSR is. It writes no memory or core register.
+* HOLD halts the core, and RELEASE lets it go on. Only after a good READ. They give the port no address but
+  DHCSR: a key that goes to another register of the core could change it.
 
-Measured with J-Link V10.16 on an E1M-AEN803: READ on the M55-HP. HOLD, CHECK, RELEASE, a port that does
-not answer, and V9.74 are not measured yet."""
+The order around a write: READ until `settle` says `proven`, HOLD, READ for `judge_held`, the write, READ for
+`judge_held`, RELEASE. **Only `judge_held` proves that the core is halted:** HOLD does not prove which core it
+has halted. Reading DHCSR clears its mark of a reset, so nothing else may read it between HOLD and that READ,
+and that READ is not repeated.
+
+Measured with J-Link V10.16 on an E1M-AEN803: READ on the M55-HP, without the last read of TAR. HOLD, RELEASE,
+a port that does not answer, and V9.74 are not measured yet."""
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from tan.core import ap_access as ap
@@ -46,11 +51,15 @@ class Port:
 class State(StrEnum):
     #: READ: this core answers at the port.
     PROVEN = "proven"
-    #: READ: nothing answers there. The core may still run, or start later: never call it "not running".
+    #: One READ: nothing answered. No result yet, see `settle`.
+    SILENT_ONCE = "silent-once"
+    #: `settle`: nothing answers. The core may still run, or start later: never call it "not running".
     NO_ANSWER = "no-answer"
-    #: After HOLD, CHECK or RELEASE: the core is halted.
+    #: HOLD: the core at the port has taken the halt. Not proven: which core. See `judge_held`.
+    HALT_TAKEN = "halt-taken"
+    #: `judge_held`: this core is halted, and was not reset since HOLD.
     HELD = "held"
-    #: After HOLD, CHECK or RELEASE: the core runs.
+    #: `judge_held`: this core runs. RELEASE: it runs, without debug.
     FREE = "free"
     #: None of them. After a HOLD the core may be halted all the same.
     NOT_PROVEN = "not-proven"
@@ -75,7 +84,8 @@ def read_steps(port: Port) -> tuple[ap.Step, ...]:
         ap.write_ap(_CSW, ap.CSW), *ap.read_ap(_CSW, "csw"),
         ap.write_ap(_TAR, CPUID), *ap.read_ap(_TAR, "tar"), *ap.read_ap(_DRW, "cpuid"),
         ap.write_ap(_TAR, DTCMCR), *ap.read_ap(_DRW, "dtcmcr"),
-        ap.write_ap(_TAR, DHCSR), *ap.read_ap(_DRW, "dhcsr"), *ap.close_port())
+        ap.write_ap(_TAR, DHCSR), *ap.read_ap(_TAR, "tar-dhcsr"), *ap.read_ap(_DRW, "dhcsr"),
+        *ap.close_port())
 
 
 def _at_dhcsr(port: Port, *steps: ap.Step) -> tuple[ap.Step, ...]:
@@ -101,10 +111,6 @@ def hold_steps(port: Port) -> tuple[ap.Step, ...]:
                      _WAIT, *ap.read_ap(_DRW, "dhcsr"))
 
 
-def check_steps(port: Port) -> tuple[ap.Step, ...]:
-    return _at_dhcsr(port, *ap.read_ap(_DRW, "dhcsr"))
-
-
 def release_steps(port: Port) -> tuple[ap.Step, ...]:
     return _at_dhcsr(port, *_write_dhcsr(GO), *ap.read_ap(_DRW, "dhcsr"))
 
@@ -119,7 +125,7 @@ def _session(steps: Sequence[ap.Step], stdout: str, stderr: str, returncode: int
         return found, "J-Link's output does not show every line of the script once"
     if any(reset_fallbacks(f"{stdout}\n{stderr}").values()):
         return found, "J-Link reset the board"
-    if found.value("dpidr") in ap.SILENT:
+    if found.value("dpidr") in (None, *ap.SILENT):
         return found, "the chip ID could not be read"
     if not ap.powered(found.value("power")):
         return found, "the debug port has no power, or reports an error"
@@ -130,15 +136,31 @@ def _hex(value: int | None) -> str:
     return "no value" if value is None else f"0x{value:08X}"
 
 
+def _silent(found: ap.Answers) -> bool:
+    """Nothing answered at the port, as far as one session can tell. An access that fails leaves an error
+    behind that blocks all later ones, so failures count only when no read at all was good."""
+    names = ("idr", "base", "csw-before", "csw", "tar", "cpuid", "dtcmcr", "tar-dhcsr", "dhcsr")
+    if found.unreadable or any(line.startswith("WriteDP") for line in found.unconfirmed):
+        return False
+    if found.failed:
+        return set(names) <= set(found.failed)
+    if found.unconfirmed or not ap.powered(found.value("power-after")):
+        return False
+    if all(found.silent(name) for name in names):
+        return True
+    return (found.value("idr") == IDR and ap.word_access(found.value("csw"))
+            and (found.value("tar"), found.value("tar-dhcsr")) == (CPUID, DHCSR)
+            and all(found.silent(name) for name in ("cpuid", "dtcmcr", "dhcsr")))
+
+
 def judge_read(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
+    """One look: `PROVEN`, `SILENT_ONCE` or `NOT_PROVEN`."""
     found, problem = _session(read_steps(port), stdout, stderr, returncode)
-    dpidr = found.value("dpidr")
+    dpidr, word, dtcmcr = (found.value(name) for name in ("dpidr", "dhcsr", "dtcmcr"))
     if problem:
         return Result(State.NOT_PROVEN, problem, dpidr=dpidr)
-    if (found.silent("cpuid") and found.silent("dtcmcr")
-            and (found.silent("idr") or found.value("idr") == IDR)):
-        return Result(State.NO_ANSWER, f"no core answers at 0x{port.address:08X}", dpidr=dpidr)
-    dtcmcr = found.value("dtcmcr")
+    if _silent(found):
+        return Result(State.SILENT_ONCE, f"nothing answered at 0x{port.address:08X}", dpidr=dpidr)
     wrong = [f"{name} is {_hex(found.value(key))}" for name, key, good in (
         ("IDR", "idr", found.value("idr") == IDR),
         ("CSW", "csw", ap.word_access(found.value("csw"))),
@@ -146,55 +168,88 @@ def judge_read(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
         ("CPUID", "cpuid", found.value("cpuid") == M55_CPUID),
         (f"DTCMCR of the {NAMES.get(port.core, port.core)}", "dtcmcr",
          dtcmcr is not None and size_kb(dtcmcr) == port.dtcm_kb),
-        ("DHCSR", "dhcsr", found.value("dhcsr") not in ap.SILENT),
+        ("TAR", "tar-dhcsr", found.value("tar-dhcsr") == DHCSR),
+        ("DHCSR", "dhcsr", dhcsr.is_real(word) and word != dtcmcr),
         ("CTRL/STAT", "power-after", ap.powered(found.value("power-after"))),
     ) if not good]
     wrong += [f"`{line}` was not confirmed" for line in found.unconfirmed]
     if wrong:
         return Result(State.NOT_PROVEN, "; ".join(wrong), dpidr=dpidr)
-    return Result(State.PROVEN, dhcsr=found.value("dhcsr"), dpidr=dpidr)
+    return Result(State.PROVEN, dhcsr=word, dpidr=dpidr)
 
 
-def _core_state(value: int | None) -> State:
-    """Halted, or running and not asked to halt."""
-    if value in ap.SILENT:
-        return State.NOT_PROVEN
-    if dhcsr.proves_halt(value):
-        return State.HELD
-    return State.NOT_PROVEN if value & (dhcsr.C_HALT | dhcsr.S_HALT) else State.FREE
+#: The sessions that must agree before "nothing answers" counts: one failed access looks the same.
+LOOKS = 3
 
 
-def _judge(steps: Sequence[ap.Step], wanted: State, since_the_hold: tuple[str, ...],
-           stdout: str, stderr: str, returncode: int) -> Result:
-    """`since_the_hold`: the reads of DHCSR that must not show a reset. A read clears the mark, so it
-    tells of a reset since the read before."""
+def settle(looks: Sequence[Result]) -> Result | None:
+    """What the READs before a HOLD say together, each one a session of its own. `None`: look again."""
+    last = looks[-1] if looks else None
+    if last is not None and last.state is State.PROVEN:
+        return last
+    if len(looks) < LOOKS:
+        return None
+    if all(look.state is State.SILENT_ONCE for look in looks) and len({look.dpidr for look in looks}) == 1:
+        return replace(last, state=State.NO_ANSWER)
+    why = next((look.reason for look in reversed(looks) if look.state is State.NOT_PROVEN), None)
+    return Result(State.NOT_PROVEN, why or "the looks at the port do not agree", dpidr=last.dpidr)
+
+
+def judge_held(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
+    """The first READ after HOLD, or after the write: is this core still held? Everything but `HELD` stops
+    a write, also a port that does not answer."""
+    look = judge_read(port, stdout, stderr, returncode)
+    if look.state is not State.PROVEN:
+        return replace(look, state=State.NOT_PROVEN)
+    if look.dhcsr & dhcsr.S_RESET_ST:
+        return replace(look, state=State.NOT_PROVEN, reason="the core was reset")
+    if dhcsr.proves_halt(look.dhcsr):
+        return replace(look, state=State.HELD)
+    free = not look.dhcsr & (dhcsr.C_HALT | dhcsr.S_HALT)
+    return replace(look, state=State.FREE if free else State.NOT_PROVEN, reason=f"DHCSR is {_hex(look.dhcsr)}")
+
+
+def _written(steps: Sequence[ap.Step], stdout: str, stderr: str, returncode: int,
+             ) -> tuple[ap.Answers, str | None]:
+    """The answers of HOLD or RELEASE, and why they prove nothing."""
     found, problem = _session(steps, stdout, stderr, returncode)
-    last = found.value("dhcsr")
-    if problem is None and not ap.word_access(found.value("csw")):
-        problem = f"CSW is {_hex(found.value('csw'))}"
-    if problem is None and found.value("tar") != DHCSR:
-        problem = f"TAR is {_hex(found.value('tar'))}"
-    if problem is None and (found.unconfirmed or not ap.powered(found.value("power-after"))):
-        problem = "J-Link did not confirm every access"
-    earlier = [found.value(name) for name in ("before", "at-once") if name in found.values]
-    if problem is None and any(value in ap.SILENT for value in earlier):
-        problem = "DHCSR could not be read"
-    if problem is None and any((found.value(name) or 0) & dhcsr.S_RESET_ST for name in since_the_hold):
-        problem = "the core was reset"
-    state = State.NOT_PROVEN if problem else _core_state(last)
-    if state is not wanted and problem is None:
-        problem = f"DHCSR is {_hex(last)}"
-    return Result(state, problem, last, found.value("before"), found.value("dpidr"))
+    if problem:
+        return found, problem
+    if not ap.word_access(found.value("csw")):
+        return found, f"CSW is {_hex(found.value('csw'))}"
+    if found.value("tar") != DHCSR:
+        return found, f"TAR is {_hex(found.value('tar'))}"
+    if found.unconfirmed or not ap.powered(found.value("power-after")):
+        return found, "J-Link did not confirm every access"
+    for name in ("before", "at-once", "dhcsr"):
+        if name in found.values and not dhcsr.is_real(found.value(name)):
+            return found, f"DHCSR is {_hex(found.value(name))}, which is no answer of a core"
+    return found, None
+
+
+def _result(found: ap.Answers, good: State, problem: str | None) -> Result:
+    return Result(State.NOT_PROVEN if problem else good, problem, found.value("dhcsr"),
+                  found.value("before"), found.value("dpidr"))
 
 
 def judge_hold(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
-    """`before` tells whether something else had halted the core: then tan must not let it go on."""
-    return _judge(hold_steps(port), State.HELD, ("at-once", "dhcsr"), stdout, stderr, returncode)
-
-
-def judge_check(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
-    return _judge(check_steps(port), State.HELD, ("before", "dhcsr"), stdout, stderr, returncode)
+    """Never `HELD`: only `judge_held` with the READ after it says that. `before` tells whether something
+    else had halted the core: then tan must not let it go on."""
+    found, problem = _written(hold_steps(port), stdout, stderr, returncode)
+    after = [found.value(name) for name in ("at-once", "dhcsr")]
+    if problem is None and any(word & dhcsr.S_RESET_ST for word in after):
+        problem = "the core was reset"
+    if problem is None and not all(dhcsr.proves_halt(word) for word in after):
+        problem = " and ".join(f"DHCSR is {_hex(word)}" for word in dict.fromkeys(after))
+    return _result(found, State.HALT_TAKEN, problem)
 
 
 def judge_release(port: Port, stdout: str, stderr: str, returncode: int) -> Result:
-    return _judge(release_steps(port), State.FREE, (), stdout, stderr, returncode)
+    """`FREE` only when the core was held until then, and runs now without debug."""
+    found, problem = _written(release_steps(port), stdout, stderr, returncode)
+    if problem is None and not dhcsr.proves_halt(found.value("before")):
+        problem = f"the core was not held before: DHCSR was {_hex(found.value('before'))}"
+    asked = dhcsr.C_DEBUGEN | dhcsr.C_HALT | dhcsr.S_HALT
+    if problem is None and found.value("dhcsr") & asked:
+        problem = f"DHCSR is {_hex(found.value('dhcsr'))}"
+    return _result(found, State.FREE, problem)

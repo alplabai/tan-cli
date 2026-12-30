@@ -16,6 +16,8 @@ S_SLEEP = 1 << 18
 S_LOCKUP = 1 << 19
 S_RETIRE_ST = 1 << 24
 S_RESET_ST = 1 << 25
+#: The bits that exist: 26 to 16, 6, 5 and 3 to 0 (`DCB_DHCSR_*` in Arm's CMSIS 6, `core_cm55.h`).
+DEFINED = 0x07FF006F
 #: What a debug access port returns when nothing answers. Every bit is set, S_HALT too.
 NO_ANSWER = 0xFFFFFFFF
 
@@ -39,6 +41,12 @@ def proves_halt(value: int | None) -> bool:
     """`value` is a real DHCSR word of a core that the debugger holds halted."""
     wanted = C_DEBUGEN | C_HALT | S_HALT
     return value is not None and value != NO_ANSWER and value & wanted == wanted
+
+
+def is_real(value: int | None) -> bool:
+    """A word that the core can have given: not 0, and no bit that DHCSR does not have. So the word that
+    tan writes to it (key 0xA05F) is none."""
+    return bool(value) and not value & ~DEFINED
 
 
 def describe(value: int | None) -> str:

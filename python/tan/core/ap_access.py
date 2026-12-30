@@ -17,11 +17,12 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 
-from tan.core.jlink_output import PROMPT
+from tan.core.jlink_output import all_answers
 
-#: What an access without an answer can read as.
-SILENT = (None, 0x00000000, 0xFFFFFFFF)
+#: What an access without an answer can read as, when J-Link calls it good.
+SILENT = (0x00000000, 0xFFFFFFFF)
 #: The first line of `open_port`. A script has it once, so a second start of J-Link shows.
 FIRST = "SWDSelect"
 #: 32 bit, no address step.
@@ -33,7 +34,10 @@ _POWER, _ERRORS = 0xF0000000, 0x000000A2
 
 _VALUE = re.compile(r"\b(AP|DP) register (\d+)\s*=\s*0x([0-9A-Fa-f]{8})\b", re.I)
 _ACCESS = re.compile(r"(?:SWD)?(?:Read|Write)(AP|DP) (\d)(?: 0x([0-9A-F]{8}))?")
-_TROUBLE = re.compile(r"\b(?:error|failed)\b", re.I)
+#: J-Link's lines for an access that failed: they are in the program JLinkExe of V9.74 and V10.16.
+_FAILED = re.compile(
+    r"(?:Reading|Writing) failed\.|Read (?:AP|DP) register \d+ = ERROR"
+    r"|ERROR: Read from DP/AP register failed!|ERROR: Timeout while reading from DP/AP register!", re.I)
 
 
 @dataclass(frozen=True)
@@ -59,8 +63,8 @@ def select(address: int) -> Step:
 
 
 def open_port() -> tuple[Step, ...]:
-    """The chip ID, then debug power. SELECT is 0 first: an access that goes wrong then meets the ROM table,
-    which cannot be written, and not the port of the session before."""
+    """The chip ID, then debug power. SELECT is 0 first: an access that goes wrong then meets the ROM table
+    and not the port of the session before. By the Arm text a write there has no effect; not tried."""
     return (
         Step(FIRST), Step("SWDReadDP 0", "dpidr"), Step("ReadDP 1", "power-before"),
         Step("WriteDP 0 0x0000001E"), select(0), Step("WriteDP 1 0x50000000"),
@@ -84,6 +88,10 @@ class Answers:
     values: Mapping[str, tuple[int | None, ...]]
     #: The lines whose access J-Link did not confirm, and the reads whose two answers differ.
     unconfirmed: tuple[str, ...]
+    #: The names of the reads that failed, in the words that tan knows.
+    failed: tuple[str, ...] = ()
+    #: The lines whose answer is neither a number nor such words.
+    unreadable: tuple[str, ...] = ()
 
     def value(self, name: str) -> int | None:
         """`None` also when the answers under this name differ."""
@@ -91,9 +99,8 @@ class Answers:
         return found.pop() if len(found) == 1 else None
 
     def silent(self, name: str) -> bool:
-        """Nothing answered there."""
-        found = self.values.get(name, ())
-        return bool(found) and all(value in SILENT for value in found)
+        """The access was good, but nothing answered there."""
+        return self.value(name) in SILENT
 
 
 def powered(status: int | None) -> bool:
@@ -104,41 +111,48 @@ def word_access(csw: int | None) -> bool:
     return csw is not None and csw & _CSW_CHECKED == _CSW_GOOD
 
 
-def _number(step: Step, said: Sequence[str]) -> tuple[bool, int | None]:
-    """`(is an access, the number that J-Link gave)`. For a write it must be the number that was sent."""
+class _Miss(StrEnum):
+    FAILED = "failed"
+    UNREADABLE = "unreadable"
+
+
+def _number(step: Step, said: Sequence[str]) -> int | _Miss | None:
+    """The number that J-Link gave; for a write it must be the number that was sent. `None`: no access."""
     access = _ACCESS.fullmatch(step.line)
     if access is None:
-        return False, None
+        return None
     port, register, sent = access.groups()
     found = {int(word, 16) for line in said for which, at, word in _VALUE.findall(line)
              if (which.upper(), at) == (port, register)}
-    if len(found) != 1 or any(_TROUBLE.search(line) for line in said):
-        return True, None
-    value = found.pop()
-    return True, value if sent is None or value == int(sent, 16) else None
+    failed = any(_FAILED.fullmatch(line) for line in said)
+    if not found and failed:
+        return _Miss.FAILED
+    if len(found) != 1 or failed or sent is not None and found != {int(sent, 16)}:
+        return _Miss.UNREADABLE
+    return found.pop()
 
 
 def answers(steps: Sequence[Step], stdout: str) -> Answers:
     """What J-Link answered to `steps`, the last lines of the script."""
-    blocks: list[tuple[str, list[str]]] = []
-    for line in stdout.splitlines():
-        if line.startswith(PROMPT):
-            blocks.append((line[len(PROMPT):].strip(), []))
-        elif blocks:
-            blocks[-1][1].append(line)
+    blocks = all_answers(stdout)
     sent = [command for command, _said in blocks]
     if sent[-len(steps):] != [step.line for step in steps] or sent.count(FIRST) != 1:
         return Answers(False, {}, ())
     values: dict[str, tuple[int | None, ...]] = {}
-    unconfirmed = []
+    unconfirmed, failed, unreadable = [], [], []
     for step, (_command, said) in zip(steps, blocks[-len(steps):]):
-        access, value = _number(step, said)
+        got = _number(step, said)
+        value = None if isinstance(got, _Miss) else got
         if step.name is not None and None in values.get(step.name, ()):
             value = None  # the buffer after a failed read
-        if access and value is None:
+        elif got is _Miss.UNREADABLE:
+            unreadable.append(step.line)
+        elif got is _Miss.FAILED and step.name is not None:
+            failed.append(step.name)
+        if got is not None and value is None:
             unconfirmed.append(step.line)
         if step.name is not None:
             values[step.name] = (*values.get(step.name, ()), value)
             if len(set(values[step.name])) > 1:
                 unconfirmed.append(f"{step.line} ({step.name})")
-    return Answers(True, values, tuple(unconfirmed))
+    return Answers(True, values, tuple(unconfirmed), tuple(failed), tuple(unreadable))

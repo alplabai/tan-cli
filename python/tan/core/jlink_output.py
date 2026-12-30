@@ -484,6 +484,17 @@ def commands(transcript: str) -> list[str]:
     return [ln[len(PROMPT):].strip() for ln in transcript.splitlines() if ln.startswith(PROMPT)]
 
 
+def all_answers(transcript: str) -> list[tuple[str, list[str]]]:
+    """Every command that J-Link echoed, with the lines behind it, without the empty ones."""
+    out: list[tuple[str, list[str]]] = []
+    for line in map(str.strip, transcript.splitlines()):
+        if line.startswith(PROMPT):
+            out.append((line[len(PROMPT):].strip(), []))
+        elif out and line:
+            out[-1][1].append(line)
+    return out
+
+
 def answer(transcript: str, command: str) -> str | None:
     """What J-Link printed for the first `command`, or `None` when it was not echoed."""
     lines = transcript.splitlines()

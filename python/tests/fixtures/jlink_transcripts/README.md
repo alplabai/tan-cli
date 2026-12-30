@@ -30,7 +30,7 @@ Recorded on an E1M-AEN803 (M55-HE) with a J-Link V13. Older V9.74 recordings are
 | `watchdog-off` | the lines of tan-cli#1754 over a watchdog that ran, without a write; the two files have the names that tan uses | to do | yes |
 | `watchdog-ctrl-set` | the same with the registers locked: J-Link ends the script at the check of CTRL, exit code not 0 | to do | yes |
 | `watchdog-load-other` | the same with another value in LOAD: J-Link ends the script at the check of LOAD, exit code not 0 | to do | yes |
-| `other-core-read` | the debug port of the M55-HP read without `connect` (tan-cli#1825), while J-Link never attached to a core; the uptime of the probe is set to 0 | not recorded yet | yes |
+| `other-core-read` | the debug port of the M55-HP read without `connect` (tan-cli#1825), while J-Link never attached to a core; the uptime of the probe is set to 0; without the read of TAR that the script now has before DHCSR | not recorded yet | yes |
 | `hang-flash-ram` | `ram-start`, hung after `S/N:` until SIGTERM ended it after 524 s | yes | never seen |
 | `crash-open` | the `open` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |
 | `crash-flash-ram` | a `tan flash --ram` session, SIGSEGV after `S/N:` (exit 139) | yes | never seen |
