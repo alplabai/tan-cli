@@ -57,7 +57,7 @@ def ran(*, dhcsr: int = 0x04130003, pc: int = 0xA4, r0: int = 0x7A17501C, valid:
             f"XPSR = 81000000: APSR = Nzcvq, EPSR = 01000000, IPSR = {ipsr}\n")
     return (_verified("cache-routine.bin", 0, 220, folder) + _verified("cache-vtor.bin", 0xE000ED08, 4, folder)
             + "J-Link>SetPC 0x40\nJ-Link>WReg XPSR 0x41000000\nXPSR = 0x41000000\n"
-            "J-Link>WReg R0 0x0\nR0 = 0x00000000\nJ-Link>g\nMemory map 'after startup completion point' is active\nOK\n"
+            "J-Link>g\nMemory map 'after startup completion point' is active\nOK\n"
             f"J-Link>Sleep 100\nSleep(100 ms)\nJ-Link>mem32 0xE000EDF0, 0x1\nE000EDF0 = {dhcsr:08X} \n"
             f"J-Link>halt\nOK\n{regs}J-Link>Regs\n{regs}"
             + _verified("cache-result.bin", 0xD8, 4, folder))
@@ -72,7 +72,7 @@ def with_caches(
     for marker, text in (
             ("J-Link>WReg MSPLIM_S ", ccr(before) + KEEP),
             ("J-Link>loadbin ", WRITES + (ran() if run is None else run) + ccr(load)),
-            ("J-Link>mem32 0xE000EDF0, 0x1\n", ccr(start) + LET_RUN)):
+            ("J-Link>mem32 0xE000EDF0, 0x1\n", ccr(start)), ("J-Link>go\n", LET_RUN)):
         head, found, out = out.partition(marker)
         assert found, f"the transcript has no `{marker}`"
         done += f"{head}{text}{found}"

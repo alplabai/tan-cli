@@ -355,7 +355,7 @@ def test_the_scripts_are_the_proven_recipe_and_hold_no_mram_address():
         *(f"w4 0x{a:08X} 0xFFFFFFFF" for a in NVIC_WORDS),
         "w4 0xE000E010 0x0", "w4 0xE000ED04 0x0A000000", "w4 0xE000ED94 0x0",
         "loadbin /t/image.bin 0x0, noreset", "mem32 0x0, 0x2", "setpc 0x100",
-        "WReg XPSR 0x01000000", "Regs", "exec SetRestartOnClose = 1", "mem32 0xE000EDF0, 0x1", "go",
+        "WReg XPSR 0x01000000", "Regs", "mem32 0xE000EDF0, 0x1", "exec SetRestartOnClose = 1", "go",
         "mem32 0xE000EDF0, 0x1", "exit",
     ]
     read = ram_run.read_script(pre, 0x20001000, 0x10000 + 8).splitlines()
@@ -1625,12 +1625,10 @@ def test_a_command_tan_sent_without_an_echo_is_a_problem():
         assert f"did not run `{line}`" in ram_load_check.load_problem(gone, image)
 
 
-def _changed(now):
-    return ("; the previous firmware was halted and its registers may have been changed, and the core "
-            f"{now}, `tan reset` restores the board")
-
-
-_CHANGED = _changed("should stay halted")
+_CHANGED = (
+    "; the previous firmware was halted and its registers may have been changed, and the core "
+    "should stay halted, `tan reset` restores the board"
+)
 
 
 def test_the_target_state_follows_the_transcript():
@@ -1642,7 +1640,11 @@ def test_the_target_state_follows_the_transcript():
     assert state("probe is busy\n") == ""
     assert state(CLEAN_LOAD) == "the image is running in an untrusted state"
     no_go = CLEAN_LOAD.replace("J-Link>go\n", "")
-    assert state(no_go) == f"the image was not started and RAM may be partly written{_changed('may run again')}"
+    assert state(no_go) == (
+        "`go` was not sent, but J-Link may have started the image when it closed the session, so it may be "
+        "running in an untrusted state, `tan reset` restores the board")
+    no_go = CLEAN_LOAD.partition("J-Link>exec SetRestartOnClose = 1")[0] + "Script processing completed.\n"
+    assert state(no_go) == f"the image was not started and RAM may be partly written{_CHANGED}"
     # The script of that log had no register writes.
     assert state(ISSUE_1610_LOAD) == "the image was not started and RAM may be partly written"
     before_load = CLEAN_LOAD.partition("J-Link>loadbin")[0] + "Script processing completed.\n"

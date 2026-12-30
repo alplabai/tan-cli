@@ -34,7 +34,7 @@ def test_the_routine_is_written_checked_and_run_directly_before_loadbin():
     lines = script()
     sent = re.findall(r"^J-Link>(.*)$", WRITES + ran(), re.M)
     at = lines.index("w4 0xE000ED14 0x201")
-    assert lines[at:at + len(sent)] == sent and len(set(sent)) == len(sent) == 68
+    assert lines[at:at + len(sent)] == sent and len(set(sent)) == len(sent) == 67
     assert lines[at + len(sent)] == "mem32 0xE000ED14, 0x1"
     assert lines[at + len(sent) + 1].startswith("loadbin ")
     assert sent[-1] == "verifybin cache-result.bin 0xD8"
@@ -45,7 +45,7 @@ def test_the_ccr_is_read_three_times():
     lines = script()
     where = [i for i, line in enumerate(lines) if line == ram_cache.CCR_LINE]
     assert [lines[i - 1] for i in where] == ["Regs", "verifybin cache-result.bin 0xD8", "Regs"]
-    assert lines[where[2] + 1:where[2] + 4] == [ram_run.LET_RUN, ram_run.DHCSR_LINE, "go"]
+    assert lines[where[2] + 1:where[2] + 4] == [ram_run.DHCSR_LINE, ram_run.LET_RUN, "go"]
 
 
 def test_without_the_step_the_script_is_the_old_one():
@@ -213,7 +213,6 @@ def test_inactive_caches_name_a_way_out_and_no_reset(mscr):
     ("SetPC 0x40", "Syntax: SetPC <addr>", "`SetPC 0x40` was rejected: Syntax: SetPC <addr>"),
     ("g", "****** Error: CPU is not halted", "`g` was rejected: ****** Error: CPU is not halted"),
     ("WReg XPSR 0x41000000", "Unknown register", "did not confirm `WReg XPSR 0x41000000`: Unknown register"),
-    ("WReg R0 0x0", "R0 = 0x00000001", "did not confirm `WReg R0 0x0`: R0 = 0x00000001"),
 ])
 def test_a_refused_command_before_the_run_is_named(command, answer, said):
     """Also when J-Link ended the script there."""
@@ -285,18 +284,44 @@ def test_the_core_stays_halted_from_the_first_change_to_the_start():
     keep, run = lines.index(ram_run.KEEP_HALTED), lines.index(ram_run.LET_RUN)
     assert lines[keep + 1] == ram_run.takeover_lines(IMAGE)[0]
     assert not any(ln.split()[0] in ("w4", "WReg", "loadbin", "g") for ln in lines[:keep])
-    assert lines[run + 1:run + 3] == [ram_run.DHCSR_LINE, "go"]
+    # Behind the last line that can fail: `setpc` was sent, so J-Link would start the image.
+    assert lines[run - 1:run + 2] == [ram_run.DHCSR_LINE, ram_run.LET_RUN, "go"]
 
 
 @pytest.mark.parametrize("cut,now", [
     (SESSION.partition("J-Link>Sleep 100")[0], ", and the core may be in the cache routine of tan"),
-    (SESSION.partition("J-Link>go\n")[0], ", and the core may run again"),
+    (SESSION.partition("J-Link>exec SetRestartOnClose = 1")[0], ", and the core should stay halted"),
     (SESSION.partition(LINE)[0], ", and the core should stay halted"),
+    # The echo of a `halt` that failed proves nothing.
+    (SESSION.partition("J-Link>Sleep 100")[0] + "J-Link>halt\nERROR: failed\n",
+     ", and the core may be in the cache routine of tan"),
+    (SESSION.partition("J-Link>Sleep 100")[0] + "J-Link>halt\nOK\nJ-Link>Regs\nCPU is not halted !\n",
+     ", and the core may be in the cache routine of tan"),
+    (SESSION.partition("J-Link>verifybin cache-result.bin")[0], ", and the core should stay halted"),
+    (re.sub("E000EDF0 = [0-9A-F]{8}", "E000EDF0 = 05110001", SESSION.partition(LINE)[0], count=1),
+     ", and the core may be running"),
     (SESSION.partition(LINE)[0].replace("(returned: 1)", "(returned: 1)\nERROR: Command not found."),
      ", and the core may run again"),
 ])
 def test_what_the_core_does_after_a_stop(cut, now):
     assert f"may have been changed{now}, `tan reset`" in ram_load_check.target_state(cut, IMAGE)
+
+
+REFUSED = "(returned: 1)\nERROR: Command not found."
+
+
+@pytest.mark.parametrize("cut", [
+    SESSION.partition("J-Link>go\n")[0],
+    SESSION.replace("(returned: 1)", REFUSED).partition("J-Link>exec SetRestartOnClose = 1")[0]])
+@pytest.mark.parametrize("end", ["", "\nScript processing completed.\n"])
+def test_an_image_that_jlink_may_have_started(cut, end):
+    said = ram_load_check.target_state(cut + end, IMAGE)
+    assert ram_load_check.image_may_run(cut) and "was not started" not in said
+    assert "it may be running in an untrusted state, `tan reset` restores" in said
+
+
+def test_a_refused_setting_fails_the_load():
+    assert "Command not found." in ram_load_check.load_problem(SESSION.replace("(returned: 1)", REFUSED), IMAGE)
 
 
 @pytest.mark.parametrize("name", ["cache-routine.bin", "cache-vtor.bin"])

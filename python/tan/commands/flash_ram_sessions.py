@@ -42,7 +42,7 @@ from tan.core.jlink_read_script import Only
 from tan.core.jlink_session import Cause, Kind, Outcome
 from tan.core.ram_fault import read_fault
 from tan.core.ram_load_check import (
-    halt_problem, keep_halted_problem, reset_fallbacks, stayed_halted_problem,
+    halt_problem, image_may_run, keep_halted_problem, reset_fallbacks, stayed_halted_problem,
 )
 from tan.core.ram_preflight import PreflightWording, ram_run_wording, wrapper_in_use
 from tan.core.ram_run import (
@@ -531,11 +531,11 @@ class RamSessions:
         # A crash can lose the echo of `loadbin`, so only a proof that nothing ran counts.
         if any(o.started and not touched_no_target(o.stdout, o.stderr) for o in res.outputs):
             self.notes += self.load_notes
-        # A load that came to `go` started the core. One that was cut off before leaves it halted,
-        # also when nothing was written yet.
+        # A load that came to `go` started the core, and J-Link can do that too. One that was cut off
+        # before leaves it halted, also when nothing was written yet.
         place, self.changed = self._place(res), not all(
             _changed_nothing(out, script) for out in res.outputs)
-        if any("go" in commands(o.text) for o in res.outputs):
+        if any("go" in commands(o.text) or image_may_run(o.stdout) for o in res.outputs):
             self.halted = [p for p in self.halted if p != place]
         elif self.changed:
             self.halted = _added(self.halted, place)

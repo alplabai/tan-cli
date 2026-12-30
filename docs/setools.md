@@ -2262,7 +2262,7 @@ each of the 1024 lines of the data cache, which took about 9 s. So the core does
 | `w4 0x00000000 ...` to `w4 0x000000D8 0x00000000`, 55 times | the routine and its own vector table, in the ITCM, which is never cached. The last word is for its result |
 | `w4 0xE000ED08 0x0` | VTOR: an exception ends in an endless loop of the routine and not in the old program |
 | `verifybin cache-routine.bin 0x0`, `verifybin cache-vtor.bin 0xE000ED08` | the gates: with another value J-Link ends the script, and the routine does not run |
-| `SetPC 0x40`, `WReg XPSR 0x41000000`, `WReg R0 0x0`, `g` | run it: DCCISW (clean and invalidate) for each of the 4 ways and 256 sets, then ICIALLU (invalidate the instruction cache), each with its barriers |
+| `SetPC 0x40`, `WReg XPSR 0x41000000`, `g` | run it: DCCISW (clean and invalidate) for each of the 4 ways and 256 sets, then ICIALLU (invalidate the instruction cache), each with its barriers |
 | `Sleep 100`, `mem32 0xE000EDF0, 0x1` | DHCSR must show that the core halted itself, without a reset or a lockup |
 | `halt`, `Regs` | stop a routine that did not end, and read its results |
 | `verifybin cache-result.bin 0xD8` | the gate before the load: the routine writes `7A17501C` there only when all is good. Otherwise the word is still 0, J-Link ends the script, and nothing is loaded |
@@ -2298,7 +2298,8 @@ directly before `go` (`ccrBeforeStart`); `null` is a value that was not read, al
   `exec SetRestartOnClose = 0` stands before the first of these changes, and the core should stay halted when the
   session ends; `tan reset` restores the board. A stop before that line, for example at the gates of the watchdog,
   lets the unchanged old program run on. `exec SetRestartOnClose = 1`, SEGGER's default, stands directly before
-  the last read in front of `go`, so that a session with a started image ends as before.
+  `go`, so that a session with a started image ends as before. If J-Link stops between these two lines, it can start
+  the image itself, and the message says so.
 * When `ccrBeforeLoad` or `ccrBeforeStart` is not `0x00000201`, the run fails with `flash.ram-failed`. J-Link
   Commander cannot compare a value that it only reads, so tan sees this after the session. The image is
   then usually already running, in an untrusted state, and the message says so.

@@ -103,7 +103,7 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
     written: dict[str, int] = {}
     answers = _answers(transcript)
     first = {echo: "\n".join(lines) for echo, lines in reversed(answers)}
-    routine = ram_cache.WREG_LINES if image.reset_caches else ()
+    routine = (ram_cache.XPSR_LINE,) if image.reset_caches else ()
     for echo in (*takeover_lines(image), *routine, XPSR_LINE):
         words = echo.split()
         answer = first.get(echo)
@@ -144,7 +144,7 @@ def halt_problem(transcript: str) -> str | None:
 
 
 def keep_halted_problem(transcript: str) -> str | None:
-    """Why the core may run again when the halt session ends, or `None`: J-Link refused the
+    """Why the core may run again when a halt or load session ends, or `None`: J-Link refused the
     setting. V10.16 answers `OK (returned: 1)` and V9.74 nothing, and both keep the core halted
     (recorded: `fixtures/jlink_transcripts/*/halt-check.txt`). `transcript` is J-Link's own output.
     DHCSR proves the halt, here and again in the load session (tan-cli#1743)."""
@@ -207,14 +207,28 @@ def vector_problem(transcript: str, image: RamImage) -> str | None:
 def _core_now(transcript: str) -> str:
     """What the core does after a session that stopped behind the first write. "should": no board run
     has shown yet that `KEEP_HALTED` holds there (tan-cli#1750)."""
-    sent = commands(transcript)
+    answers = _answers(transcript)
+    sent = [command for command, _ in answers]
     if KEEP_HALTED not in sent:
         return ""
-    if LET_RUN in sent or exec_error(transcript, KEEP_HALTED):
+    if exec_error(transcript, KEEP_HALTED):
         return ", and the core may run again"
-    if "g" in sent and "halt" not in sent[sent.index("g"):]:
-        return ", and the core may be in the cache routine of tan"
-    return ", and the core should stay halted"
+    # A `halt` that failed has an echo too, so only what was read behind the last one counts.
+    last = max((n for n, command in enumerate(sent) if command == "halt"), default=len(sent))
+    said = {command: "\n".join(lines) for command, lines in answers[last:]}
+    words = dhcsr.samples(said.get(DHCSR_LINE, ""))
+    halted = dhcsr.proves_halt(words[-1]) if words else re.search(r"^PC = ", said.get("Regs", ""), re.M)
+    if halted and "g" not in sent[last:]:
+        return ", and the core should stay halted"
+    return ", and the core may be in the cache routine of tan" if "g" in sent else ", and the core may be running"
+
+
+def image_may_run(transcript: str) -> bool:
+    """Without `go`: J-Link lets the core run when it closes the session, and `setpc` already points to
+    the image."""
+    sent = commands(transcript)
+    return any(line.startswith("setpc ") for line in sent) and (
+        LET_RUN in sent or exec_error(transcript, KEEP_HALTED) is not None)
 
 
 def target_state(transcript: str, image: RamImage) -> str:
@@ -228,6 +242,9 @@ def target_state(transcript: str, image: RamImage) -> str:
         return f"the image was {stopped}" if stopped else "the image is running in an untrusted state"
     if _GO_ECHO.search(transcript):
         return "`go` was sent, so the core may be running in an untrusted state"
+    if image_may_run(transcript):
+        return ("`go` was not sent, but J-Link may have started the image when it closed the session, so it "
+                f"may be running in an untrusted state{RESET_RESTORES}")
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
     changed = (  # "may": the first write can itself be the one J-Link rejected
         f"; {PREVIOUS_HALTED} and its registers may have been changed{_core_now(transcript)}{RESET_RESTORES}"
@@ -254,6 +271,7 @@ def _session_problem(transcript: str, image: RamImage, stderr: str) -> str | Non
     problem = (
         check_session(everything, loadbin=False) or start_problem(transcript)
         or halt_problem(transcript) or takeover_problem(transcript, image) or unchecked(transcript)
+        or keep_halted_problem(transcript)
         or (image.watchdog and found_in(transcript, image.watchdog.base).problem)
     )
     if problem:

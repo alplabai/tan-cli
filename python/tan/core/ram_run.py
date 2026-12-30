@@ -468,8 +468,8 @@ def load_script(
     for its watchdog. `KEEP_HALTED` stands directly before the first change: from there on, a script that
     stops, also at a gate of `ram_cache`, leaves the core halted, because the old program can no longer go
     on (tan-cli#1750; not measured for this session). `LET_RUN` sets SEGGER's default again directly
-    before the start, so that J-Link closes a session with a running image as before. `image.clears` comes
-    after the load and before `setpc`. No MRAM address appears anywhere.
+    before `go`, behind the last read that can stop the script, so that J-Link closes a session with a
+    running image as before. `image.clears` comes after the load and before `setpc`. No MRAM address appears anywhere.
     `after_go` are extra read-only lines run in the same session once the image is going
     (`tan.core.ram_watch`).
 
@@ -489,7 +489,7 @@ def load_script(
          *takeover_lines(image), *empty, *ccr,
          f"loadbin {binary_path} 0x{image.base:X}, noreset",
          f"mem32 0x{image.base:X}, 0x2", *after, *clear, f"setpc 0x{image.entry:X}", XPSR_LINE, "Regs", *ccr,
-         LET_RUN, DHCSR_LINE, "go", DHCSR_LINE, *after_go,
+         DHCSR_LINE, LET_RUN, "go", DHCSR_LINE, *after_go,
          *([f"Sleep {int(hold_ms)}"] if hold_ms > 0 else []), "exit"]
     ) + "\n"
 

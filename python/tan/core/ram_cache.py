@@ -68,7 +68,7 @@ WAIT_MS = 100
 #: them for the lines that start the image. XPSR has another value than there for the same reason (the
 #: Z flag; only the Thumb bit counts).
 _SETPC, _GO = f"SetPC 0x{routine.ENTRY:X}", "g"
-WREG_LINES = ("WReg XPSR 0x41000000", "WReg R0 0x0")
+XPSR_LINE = "WReg XPSR 0x41000000"
 #: `ram_load_check` looks for a refusal of these.
 START_LINES = (_SETPC, _GO)
 _REGS, _DHCSR_LINE = "Regs", dhcsr.HALT_LINES[1]
@@ -83,7 +83,7 @@ def run_lines(folder: str) -> tuple[str, ...]:
         path = os.path.join(folder, name)
         validate_commander_path(path, "the path of a cache file")
         gates.append(f"verifybin {commander_path(path)} 0x{address:X}")
-    return (*gates[:2], _SETPC, *WREG_LINES, _GO, f"Sleep {WAIT_MS}", _DHCSR_LINE, "halt", _REGS, gates[2])
+    return (*gates[:2], _SETPC, XPSR_LINE, _GO, f"Sleep {WAIT_MS}", _DHCSR_LINE, "halt", _REGS, gates[2])
 
 
 #: `ram.caches`: the CCR after the halt, directly before `loadbin` and directly before `go`.
