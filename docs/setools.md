@@ -2161,7 +2161,9 @@ mem8 <address of ram_console_buf>, <size>
   program in the flash memory runs and can print to the same address. J-Link reports no reset in that case, so tan
   takes that text for the text of the image.
 
-These lines were tested with a simulated J-Link only, not yet on a board.
+Tested on one E1M-AEN803 with J-Link V10.16, on the M55-HE, one run per case: buffers of 16 KiB and 64 KiB, a program
+that hangs before it prints, and a console in a memory region of its own. Tested with a simulated J-Link only: no proof
+that the buffer was cleared, a reset by J-Link at the console read, and `tan model run --device`.
 
 ### A program that crashes after the start (tan-cli#1721)
 
