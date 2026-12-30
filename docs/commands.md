@@ -388,6 +388,10 @@ The write goes on when tan is stopped, for example with Ctrl-C or a closed termi
 container or a service is stopped or the power goes away:
 [When tan is stopped during a write](setools.md#when-tan-is-stopped-during-a-write).
 
+With several J-Link probes, name the one of your board with `--probe-serial`, also when `tan flash` runs
+[`west flash` with its `jlink` runner](setools.md#west-flash-with-the-jlink-runner-tan-cli1693). Without it, tan
+lists the probes that it sees and writes nothing, and `--dry-run` ends with exit code 1.
+
 ### Other writes: no time limit, and Ctrl-C ends them
 
 This is for each write that is not J-Link's: an SD card or eMMC (`bmaptool`, `dd`), `west flash` with a runner

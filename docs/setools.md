@@ -846,8 +846,9 @@ When the probe does not come back and another one is there:
   3 minutes after that J-Link was stopped. When nobody saw its end, the first of these commands stops at any age,
   also when `tan probe` has already taken the other probe, and the ones after it stop for 3 minutes. The message
   names both probes. Connect the first one again, or choose the other one with the option in the message. `tan run`
-  has no such option, so use `tan flash`. `west` takes none either: connect the first one or wait. When tan cannot
-  write its folder for the notes, waiting does not help `west`, and the message names that folder.
+  has no such option, so use `tan flash`. For `west` the message names none: connect the first one or wait, or with
+  the `jlink` runner name the other one with `--probe-serial`. When tan cannot write its folder for the notes,
+  waiting does not help `west`, and the message names that folder.
 - After a write that was killed, with the same serial number on both probes, choosing the other one takes two steps:
   with `--probe-usb-path`, `tan flash` can stop with `flash.jlink-still-running`. Its message has an ID. When the saved
   data is of the first board, add `--old-data other-board:<ID>`.
@@ -991,17 +992,29 @@ on the runner, from `flash_args.runner` or the `flash-runner:` line in `zephyr/r
 
 - **One command at a time:** with the `jlink` runner tan holds the probe until `west` has ended, and does not
   start `west` while another tan command or its J-Link uses the probe (`flash.probe-busy`,
-  `flash.jlink-still-running`). `west` chooses the probe, so with several probes tan assumes that it can be any
-  of them. `--probe-serial` does not help here.
+  `flash.jlink-still-running`). When tan cannot see the probes, it assumes that `west` can use any of them. With
+  `--probe-serial` it knows which one.
 - **tan does not stop a write:** with the `jlink` runner, or one that tan cannot read, `west flash` has no time
   limit. The first Ctrl-C and SIGTERM wait for its end, and a second Ctrl-C ends only tan. The next command then
   waits for the end of that J-Link like after an interrupted Flow D write. After one Ctrl-C and a good
   `west flash` the exit code is 0, because the write is there.
 - **When it hangs:** tan says after some minutes without new output that you can end it yourself, and what that
   costs. It never does so by itself, so give a CI job its own time limit, longer than the longest build and write.
-- **Several probes:** `west` gets no input from the terminal here, so J-Link cannot ask which probe to use. When
-  no other program uses a probe, connect only the one of this board, or run
-  `west flash --build-dir <dir> --runner jlink --dev-id <serial number>` yourself.
+- **Several probes:** when tan sees more than one, name yours with `tan flash --probe-serial <serial number>`; tan
+  gives it to `west flash` as `--dev-id`. Without it tan lists the probes and stops with `flash.probe-ambiguous`
+  before `west` starts. A `--dry-run` does the same and ends with exit code 1.
+  - A probe that only the build names (`--dev-id` in `board.cmake`) is not enough: two probes can have this number, and
+    `west` builds again before it reads it. `--probe-serial` wins over it, because it comes last.
+  - `--probe-serial` stops with `flash.probe-ambiguous` when several probes have this number, and with
+    `flash.probe-not-found` when none has it.
+  - It stops with `flash.probe-selector-unsupported` when `west` also flashes an image with another runner, or when the
+    build gives `jlink` an argument that can name another probe: `--tool-opt` (`-O`), `--pre-script-cmd`, `--flash-script` or
+    `--dev-id-type`. `--probe-usb-path` always stops, because J-Link chooses by the serial number only.
+  - On a chip that tan can write itself (the first row of the table), each of the two options stops the whole run with
+    the same code, before any entry is written.
+  - Open: `west` builds again before it flashes. When that changes the runner or its arguments, tan has checked the old ones.
+  - On Windows and macOS tan cannot see the probes, so `west` starts, and `--probe-serial` is given on without a check.
+    `west` gets no input from the terminal here, so J-Link cannot ask which probe to use. Always name one there.
 - Its output has no moving progress bar.
 - **Windows:** when `west` ends with an error while a J-Link runs on the PC, tan cannot tell whether it is the one
   of `west`. It then says that the write may still run, and the next command asks you.

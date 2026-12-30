@@ -466,13 +466,8 @@ def test_after_a_signal_a_west_is_not_known_to_have_ended_on_macos(tmp_path, mon
     assert jd._Looks(tmp_path, "run").judge(False, False, code) is runs
 
 
-def test_the_number_of_probes_is_named():
-    assert words.cannot_ask(2, "b").startswith("2 J-Link probes are connected. J-Link may have to ask")
-
-
 @pytest.mark.parametrize("probes, output, asks", [
-    (None, "", True), (2, "", True), (1, "", False), (0, "", False),
-    (2, "ninja: build stopped: subcommand failed.\nFATAL ERROR: re-build in /b failed", False),
+    (None, "", True), (1, "", False), (0, "", False),
     (None, "FATAL ERROR: re-build in /b failed", False)])
 def test_the_probe_question_is_named_only_where_it_can_be_the_cause(monkeypatch, probes, output, asks):
     failed = flash_west.WestOutcome(success=False, stderr=f"{output}\nend", captured=True)
