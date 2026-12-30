@@ -12,7 +12,8 @@ after DMA. So the load session brings them to the reset state while the old prog
    instruction cache is invalidated. Lookups still hit old lines while the cache is off (Arm Cortex-M55
    TRM 101051), and a debugger write that hits a line changes the line and not the memory. So this comes
    before `loadbin`. Clean first: only an invalidate would lose data that the previous program wrote.
-4. The core halts itself, and its registers show the result (`run_problem`).
+4. The routine checks its own work and then writes one word. A third `verifybin` compares it, so J-Link
+   loads nothing after a routine that failed or never ended. The registers say why (`run_problem`).
 
 The set and way format depends on the size of the cache, which J-Link prints when it connects. For
 another size, or without that line, nothing is sent. The addresses are those of the Arm v8-M System
@@ -57,26 +58,32 @@ RESET_LINES = (
     *(f"w4 0x{routine.BASE + 4 * n:08X} 0x{word:08X}" for n, word in enumerate(routine.WORDS)),
     f"w4 0x{_VTOR:X} 0x{routine.BASE:X}",
 )
-#: The files of the gates.
-FILES = {"cache-routine.bin": routine.IMAGE, "cache-vtor.bin": routine.BASE.to_bytes(4, "little")}
+#: The files of the gates: two before the run, and the word that the routine writes.
+FILES = {"cache-routine.bin": routine.IMAGE, "cache-vtor.bin": routine.BASE.to_bytes(4, "little"),
+         "cache-result.bin": routine.DONE.to_bytes(4, "little")}
+_BEFORE, _RESULT = tuple(FILES)[:2], tuple(FILES)[2]
 #: Far more than the routine needs. When it is too short, the run fails and says so.
 WAIT_MS = 100
 #: `SetPC` and `g` are SEGGER's names for `setpc` and `go`. In this form no check of the start takes
 #: them for the lines that start the image. XPSR has another value than there for the same reason (the
 #: Z flag; only the Thumb bit counts).
-_SETPC, _XPSR, _GO = f"SetPC 0x{routine.ENTRY:X}", "WReg XPSR 0x41000000", "g"
+_SETPC, _GO = f"SetPC 0x{routine.ENTRY:X}", "g"
+WREG_LINES = ("WReg XPSR 0x41000000", "WReg R0 0x0")
+#: `ram_load_check` looks for a refusal of these.
+START_LINES = (_SETPC, _GO)
 _REGS, _DHCSR_LINE = "Regs", dhcsr.HALT_LINES[1]
 
 
 def run_lines(folder: str) -> tuple[str, ...]:
-    """Directly behind `RESET_LINES`: the gates, the run, and the proof. `folder` has `FILES`. The
-    `halt` stops a routine that did not end; the DHCSR before it shows whether it had to."""
+    """Directly behind `RESET_LINES`: the gates, the run, the values, and the gate before the load.
+    `folder` has `FILES`. The `halt` stops a routine that did not end; the DHCSR before it shows whether it
+    had to."""
     gates = []
-    for name, address in zip(FILES, (routine.BASE, _VTOR)):
+    for name, address in zip(FILES, (routine.BASE, _VTOR, routine.BASE + routine.RESULT)):
         path = os.path.join(folder, name)
         validate_commander_path(path, "the path of a cache file")
         gates.append(f"verifybin {commander_path(path)} 0x{address:X}")
-    return (*gates, _SETPC, _XPSR, _GO, f"Sleep {WAIT_MS}", _DHCSR_LINE, "halt", _REGS)
+    return (*gates[:2], _SETPC, *WREG_LINES, _GO, f"Sleep {WAIT_MS}", _DHCSR_LINE, "halt", _REGS, gates[2])
 
 
 #: `ram.caches`: the CCR after the halt, directly before `loadbin` and directly before `go`.
@@ -130,23 +137,37 @@ def run_problem(answers: Sequence[tuple[str, Sequence[str]]], *,
     `readings`; only those before the first `loadbin` count."""
     end = next((n for n, (cmd, _) in enumerate(answers) if cmd.startswith("loadbin ")), len(answers))
     before = [(cmd, "\n".join(lines)) for cmd, lines in answers[:end]]
-    for name in FILES:
-        said = next((text for cmd, text in before if cmd.startswith("verifybin ") and name in cmd), None)
-        if said is None and missing_is_problem:
-            return _failed(f"J-Link did not compare `{name}`")
-        if said is not None and "Verify successful." not in said.splitlines():
-            return _failed(f"J-Link did not confirm `{name}`: {' | '.join(said.splitlines()) or 'no output'}")
+    for name in _BEFORE:
+        if why := _gate_problem(before, name, missing_is_problem):
+            return why
     at = next((n for n, (cmd, _) in enumerate(before) if cmd == _GO), None)
     after = dict(reversed(before[at + 1:])) if at is not None else {}
-    if not missing_is_problem and _REGS not in after:
+    if missing_is_problem or _REGS in after:
+        regs = parse_dump(f"J-Link>halt\n{after.get(_REGS, '')}").core
+        if why := _state_problem(after.get(_DHCSR_LINE, ""), regs) or _result_problem(regs):
+            return why
+    return _gate_problem(before, _RESULT, missing_is_problem)
+
+
+def _gate_problem(before: list[tuple[str, str]], name: str, missing_is_problem: bool) -> str | None:
+    said = next((text for cmd, text in before if cmd.startswith("verifybin ") and name in cmd), None)
+    if said is None:
+        return _failed(f"J-Link did not compare `{name}`") if missing_is_problem else None
+    if "Verify successful." in said.splitlines():
         return None
-    words = dhcsr.samples(after.get(_DHCSR_LINE, ""))
+    return _failed(f"J-Link did not confirm `{name}`: {' | '.join(said.splitlines()) or 'no output'}")
+
+
+def _state_problem(dhcsr_text: str, regs: dict[str, int]) -> str | None:
+    words = dhcsr.samples(dhcsr_text)
     state = words[0] if words else None
+    if regs.get("IPSR") and regs.get("PC", 0) & ~1 != routine.END:
+        return _failed(f"an exception (IPSR = {regs['IPSR']:03X}) stopped the routine")
     if not dhcsr.proves_halt(state):
         return _failed(f"the routine did not end in {WAIT_MS} ms ({dhcsr.describe(state)})")
     if state & (dhcsr.S_RESET_ST | dhcsr.S_LOCKUP):
         return _failed(f"the core was reset or locked up (DHCSR = 0x{state:08X})")
-    return _result_problem(parse_dump(f"J-Link>halt\n{after.get(_REGS, '')}").core)
+    return None
 
 
 def _result_problem(regs: dict[str, int]) -> str | None:
@@ -156,7 +177,10 @@ def _result_problem(regs: dict[str, int]) -> str | None:
     if (regs["PC"] & ~1, regs["R0"]) != (routine.END, routine.DONE):
         return _failed(f"the routine stopped at 0x{regs['PC']:08X} and not at its end")
     if regs["R4"] & _MSCR_BITS != _MSCR_ACTIVE:
-        return _failed(f"the caches are not active (MSCR = 0x{regs['R4']:08X})")
+        # No `tan reset`: the same program would start and switch them off again.
+        return (f"{_NOT_RESET}: they are not active (MSCR = 0x{regs['R4']:08X}). The program on the board can "
+                "cause that when it sleeps. Write a program that does not sleep to the board with `tan "
+                "flash` and try again, or build this image for the flash memory and write it with `tan flash`")
     if regs["R5"] & 0x0FFFFFFF != _CCSIDR:
         return _failed(f"the core has another data cache (CCSIDR = 0x{regs['R5']:08X})")
     if regs["R2"]:
@@ -164,8 +188,13 @@ def _result_problem(regs: dict[str, int]) -> str | None:
     return None
 
 
+_NOT_RESET = "the caches were not reset"
+#: `flash_ram_halt` takes it out when an earlier flash may be incomplete.
+RESET_ADVICE = "Run `tan reset`, then try again"
+
+
 def _failed(why: str) -> str:
-    return f"the caches were not reset: {why}. Run `tan reset`, then try again"
+    return f"{_NOT_RESET}: {why}. {RESET_ADVICE}"
 
 
 def problem(values: dict[str, str | None], *, missing_is_problem: bool = True) -> str | None:

@@ -2254,41 +2254,53 @@ Without a reset the image would start with the caches as the previous program le
 `CONFIG_DCACHE=n` then runs with the data cache on, and it can read old data after a DMA transfer. So after
 the writes above and directly before `loadbin` the load session empties them. A debugger needs one command for
 each of the 1024 lines of the data cache, which took about 9 s. So the core does it itself, with a routine of
-184 bytes (tan-cli#1750, `python/tan/core/ram_cache_routine.py` has the source):
+220 bytes (tan-cli#1750, `python/tan/core/ram_cache_routine.py` has the source):
 
 | Command | Purpose |
 |---|---|
 | `w4 0xE000ED14 0x201` | CCR to its reset value: data cache (bit 16) and instruction cache (bit 17) off |
-| `w4 0x00000000 ...` to `w4 0x000000B4 ...`, 46 times | the routine and its own vector table, in the ITCM, which is never cached |
+| `w4 0x00000000 ...` to `w4 0x000000D8 0x00000000`, 55 times | the routine and its own vector table, in the ITCM, which is never cached. The last word is for its result |
 | `w4 0xE000ED08 0x0` | VTOR: an exception ends in an endless loop of the routine and not in the old program |
 | `verifybin cache-routine.bin 0x0`, `verifybin cache-vtor.bin 0xE000ED08` | the gates: with another value J-Link ends the script, and the routine does not run |
-| `SetPC 0x40`, `WReg XPSR 0x41000000`, `g` | run it: DCCISW (clean and invalidate) for each of the 4 ways and 256 sets, then ICIALLU (invalidate the instruction cache), each with its barriers |
+| `SetPC 0x40`, `WReg XPSR 0x41000000`, `WReg R0 0x0`, `g` | run it: DCCISW (clean and invalidate) for each of the 4 ways and 256 sets, then ICIALLU (invalidate the instruction cache), each with its barriers |
 | `Sleep 100`, `mem32 0xE000EDF0, 0x1` | DHCSR must show that the core halted itself, without a reset or a lockup |
 | `halt`, `Regs` | stop a routine that did not end, and read its results |
+| `verifybin cache-result.bin 0xD8` | the gate before the load: the routine writes `7A17501C` there only when all is good. Otherwise the word is still 0, J-Link ends the script, and nothing is loaded |
 | `mem32 0xE000ED14, 0x1` | CCR must read `00000201` |
 
-The registers must show all of this, or the run fails with `flash.ram-failed`:
+The routine checks R2, R4 and R5 of this table itself before it writes the word. The registers say what was wrong,
+and tan checks them too:
 
 | Register | Must be |
 |---|---|
-| PC | `00000086`, the `BKPT` at the end of the routine |
+| PC | `000000A4`, the `BKPT` at the end of the routine |
 | R0 | `7A17501C`, set directly before that |
 | R2 | `00000000`: the valid lines of the data cache after the work, counted from the tags of all 1024 |
 | R4 (MSCR) | bits 12 and 13 set and bit 17 clear: the caches are active. Otherwise the core ignores the work, and the tags read as 0 |
 | R5 (CCSIDR) | 256 sets, 4 ways, 32 bytes per line |
 
 R3 has the number of valid lines before the work; tan does not check it. VTOR stays 0 for the image: Zephyr
-sets its own value early in its start code. The routine overwrites the first 184 bytes of the ITCM, also for an
+sets its own value early in its start code. The routine overwrites the first 220 bytes of the ITCM, also for an
 image that is linked for SRAM0.
+
+All this proves only the state of the data cache. That ICIALLU emptied the instruction cache is not checked: the
+routine came to its end behind it, no more.
+
+When MSCR shows inactive caches, the program on the board can have switched them off, for example when it
+sleeps. After `tan reset` the same program starts again, so it may not help. Write a program that does not sleep to
+the board with `tan flash`, or build the image for the flash memory.
 
 `ram.caches` has the CCR after the halt (`ccrBefore`), directly before `loadbin` (`ccrBeforeLoad`) and
 directly before `go` (`ccrBeforeStart`); `null` is a value that was not read, also in a `--dry-run`.
 
-* When J-Link refuses one of the writes or a gate does not fit, it stops there: the routine does not run and
-  nothing is loaded. J-Link then lets the old program go on, with its interrupts off and part of its ITCM
-  overwritten, so run `tan reset`. When a write has no answer, a register above is wrong, or `ccrBeforeLoad` or
-  `ccrBeforeStart` is not `0x00000201`, the run fails with `flash.ram-failed`. J-Link
-  Commander cannot compare a register of the core, so tan sees such a value only after the session. The image is
+* When J-Link refuses a command or a gate does not fit, it ends the script there and nothing is loaded. The old
+  program cannot go on then: its stack, its interrupts, the MPU and part of its ITCM are changed. So
+  `exec SetRestartOnClose = 0` stands before the first of these changes, and the core should stay halted when the
+  session ends; `tan reset` restores the board. A stop before that line, for example at the gates of the watchdog,
+  lets the unchanged old program run on. `exec SetRestartOnClose = 1`, SEGGER's default, stands directly before
+  the last read in front of `go`, so that a session with a started image ends as before.
+* When `ccrBeforeLoad` or `ccrBeforeStart` is not `0x00000201`, the run fails with `flash.ram-failed`. J-Link
+  Commander cannot compare a value that it only reads, so tan sees this after the session. The image is
   then usually already running, in an untrusted state, and the message says so.
 * The routine is only right for one cache size, which J-Link prints when it connects:
   `D-Cache L1: 32 KB, 256 Sets, 32 Bytes/Line, 4-Way`. The core check and the halt check both show it,
@@ -2313,6 +2325,7 @@ What is measured and what is not:
 | An image built with `CONFIG_DCACHE=n` runs with the data cache off, one with `CONFIG_DCACHE=y` with it on | measured with that older method: 5 of 5 runs of each image with each version |
 | A core that halts itself at a `BKPT` in the ITCM after `go` shows it in DHCSR and `Regs` in the same session | recorded with J-Link V9.74 and V10.16 |
 | The routine gives the same state, and the step is much shorter than 8.8 s to 9.5 s at 4000 kHz | **not measured on a board yet** (tan-cli#1750) |
+| A load session that stops behind `exec SetRestartOnClose = 0` leaves the core halted, and a started image still runs after the normal end, also with `--watch`, `--ram-console` and `TAN_FLASH_RAM_HOLD=1` | **not proven on a board yet**. Recorded only for the halt check, which writes nothing: the core stayed halted |
 
 The measurements were made on the M55-HE of one E1M-AEN803 with J-Link V9.74 and V10.16 on Linux. Limits:
 

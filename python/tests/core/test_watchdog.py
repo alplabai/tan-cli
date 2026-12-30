@@ -90,7 +90,7 @@ def test_the_lines_of_a_ram_load():
     plain = ram_run.load_script(["connect"], "i.bin", image).splitlines()
     armed = ram_run.load_script(["connect"], "i.bin", replace(image, watchdog=HE)).splitlines()
     halt, load = plain.index("halt") + 2, plain.index("loadbin i.bin 0x0, noreset")
-    take = plain.index(ram_run.takeover_lines(image)[0])
+    take = plain.index(ram_run.KEEP_HALTED)
     # Up to the gates, only the registers of the watchdog and the pending NMI are written.
     assert not [line for line in plain[halt:take] if line.startswith(("w", "W"))]
     assert armed == [

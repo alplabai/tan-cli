@@ -16,6 +16,7 @@ from tan.core.jlink_session import BOARD_MAY_BE_RESET, BOARD_WAS_RESET
 from tan.core.ram_run import (
     DHCSR_LINE,
     KEEP_HALTED,
+    LET_RUN,
     WRITE_FAILED,
     XPSR_LINE,
     RamImage,
@@ -27,6 +28,8 @@ from tan.core.watchdog import found_in
 from tan.core.ram_start import (
     CORE_WORDS,
     _answers,
+    _odd,
+    _rejected,
     check_session,
     read_start,
     start_problem,
@@ -100,7 +103,8 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
     written: dict[str, int] = {}
     answers = _answers(transcript)
     first = {echo: "\n".join(lines) for echo, lines in reversed(answers)}
-    for echo in (*takeover_lines(image), XPSR_LINE):
+    routine = ram_cache.WREG_LINES if image.reset_caches else ()
+    for echo in (*takeover_lines(image), *routine, XPSR_LINE):
         words = echo.split()
         answer = first.get(echo)
         if answer is None:
@@ -118,6 +122,11 @@ def takeover_problem(transcript: str, image: RamImage, *, missing_is_problem: bo
             return f"J-Link did not confirm `{echo}`: {' | '.join(answer.splitlines()) or 'no output'}"
     if not image.reset_caches:
         return None
+    for echo in ram_cache.START_LINES:
+        if echo not in first and missing_is_problem:
+            return f"J-Link did not run `{echo}`: the transcript has no echo of it"
+        if refused := _rejected(f"`{echo}`", _odd(first.get(echo, "").splitlines())):
+            return refused
     return (ram_cache.run_problem(answers, missing_is_problem=missing_is_problem)
             or ram_cache.problem(ram_cache.readings(answers), missing_is_problem=missing_is_problem))
 
@@ -155,8 +164,9 @@ def stayed_halted_problem(transcript: str) -> str | None:
 
 def exception_problem(transcript: str, *, unread_is_problem: bool = True) -> str | None:
     """Why the halted core cannot take a new image: an exception was active (IPSR not 0)
-    before `loadbin`, or, with `unread_is_problem`, no IPSR was printed."""
-    halted = transcript.partition("J-Link>halt")[2].partition("J-Link>loadbin")[0]
+    before `loadbin`, or, with `unread_is_problem`, no IPSR was printed. What the core shows after tan's
+    own routine ran is not from the old program (`ram_cache.run_problem`)."""
+    halted = transcript.partition("J-Link>halt")[2].partition("J-Link>loadbin")[0].partition("J-Link>SetPC")[0]
     found = re.findall(r"\bIPSR = ([0-9A-Fa-f]{3})\b", halted)
     active = next((v for v in found if int(v, 16)), None)
     if active is None and (found or not unread_is_problem):
@@ -194,6 +204,19 @@ def vector_problem(transcript: str, image: RamImage) -> str | None:
     )
 
 
+def _core_now(transcript: str) -> str:
+    """What the core does after a session that stopped behind the first write. "should": no board run
+    has shown yet that `KEEP_HALTED` holds there (tan-cli#1750)."""
+    sent = commands(transcript)
+    if KEEP_HALTED not in sent:
+        return ""
+    if LET_RUN in sent or exec_error(transcript, KEEP_HALTED):
+        return ", and the core may run again"
+    if "g" in sent and "halt" not in sent[sent.index("g"):]:
+        return ", and the core may be in the cache routine of tan"
+    return ", and the core should stay halted"
+
+
 def target_state(transcript: str, image: RamImage) -> str:
     """What a FAILED load session left behind, from what its stdout proves. Empty when
     J-Link echoed no command at all."""
@@ -207,7 +230,7 @@ def target_state(transcript: str, image: RamImage) -> str:
         return "`go` was sent, so the core may be running in an untrusted state"
     partly = " and RAM may be partly written" if "J-Link>loadbin " in transcript else ""
     changed = (  # "may": the first write can itself be the one J-Link rejected
-        f"; {PREVIOUS_HALTED} and its registers may have been changed{RESET_RESTORES}"
+        f"; {PREVIOUS_HALTED} and its registers may have been changed{_core_now(transcript)}{RESET_RESTORES}"
         if f"J-Link>{takeover_lines(image)[0]}" in transcript else ""
     )
     if "Script processing completed." not in transcript:

@@ -34,17 +34,18 @@ def test_the_routine_is_written_checked_and_run_directly_before_loadbin():
     lines = script()
     sent = re.findall(r"^J-Link>(.*)$", WRITES + ran(), re.M)
     at = lines.index("w4 0xE000ED14 0x201")
-    assert lines[at:at + len(sent)] == sent and len(set(sent)) == len(sent) == 57
+    assert lines[at:at + len(sent)] == sent and len(set(sent)) == len(sent) == 68
     assert lines[at + len(sent)] == "mem32 0xE000ED14, 0x1"
     assert lines[at + len(sent) + 1].startswith("loadbin ")
+    assert sent[-1] == "verifybin cache-result.bin 0xD8"
     assert lines[at - 1] == "w4 0xE000ED94 0x0"  # behind the lines that were there before
 
 
 def test_the_ccr_is_read_three_times():
     lines = script()
     where = [i for i, line in enumerate(lines) if line == ram_cache.CCR_LINE]
-    assert [lines[i - 1] for i in where] == ["Regs", "Regs", "Regs"]
-    assert lines[where[2] + 1] == ram_run.DHCSR_LINE and lines[where[2] + 2] == "go"
+    assert [lines[i - 1] for i in where] == ["Regs", "verifybin cache-result.bin 0xD8", "Regs"]
+    assert lines[where[2] + 1:where[2] + 4] == [ram_run.LET_RUN, ram_run.DHCSR_LINE, "go"]
 
 
 def test_without_the_step_the_script_is_the_old_one():
@@ -72,14 +73,18 @@ def test_the_run_uses_no_reset_and_no_forbidden_address():
     lines = [*ram_cache.RESET_LINES, *ram_cache.run_lines("/t")]
     found = [int(ln.split()[at], 16) for ln in lines for word, at in (("w4", 1), ("verifybin", 2), ("mem32", 1))
              if ln.split()[0] == word for ln in [ln.replace(",", "")]]
-    assert found and all(a < 0xC0 or 0xE000E000 <= a < 0xE000F000 for a in found)
+    assert found and all(a < 220 or 0xE000E000 <= a < 0xE000F000 for a in found)
     assert not {ln.split()[0].lower() for ln in lines} & {"r", "rx", "reset", "rsettype", "loadbin", "erase"}
 
 
 def test_the_files_of_the_gates():
     assert ram_cache.FILES["cache-vtor.bin"] == bytes(4)
-    assert ram_cache.run_lines("/t x")[:2] == (
-        'verifybin "/t x/cache-routine.bin" 0x0', 'verifybin "/t x/cache-vtor.bin" 0xE000ED08')
+    lines = ram_cache.run_lines("/t x")
+    assert [ln for ln in lines if ln.startswith("verifybin")] == [*lines[:2], lines[-1]] == [
+        'verifybin "/t x/cache-routine.bin" 0x0', 'verifybin "/t x/cache-vtor.bin" 0xE000ED08',
+        'verifybin "/t x/cache-result.bin" 0xD8']
+    # Before the run the word is 0, and the first gate compares that too.
+    assert ram_cache.FILES["cache-routine.bin"][0xD8:] == bytes(4) != ram_cache.FILES["cache-result.bin"]
 
 
 # ── the size of the cache ───────────────────────────────────────────────────
@@ -181,11 +186,11 @@ def test_the_transcript_is_split_once(monkeypatch):
     ({"dhcsr": 0x05110001}, "the routine did not end in 100 ms (DHCSR reads 0x05110001: C_HALT, S_HALT clear)"),
     ({"dhcsr": 0x06130003}, "the core was reset or locked up (DHCSR = 0x06130003)"),
     ({"dhcsr": 0x041B0003}, "the core was reset or locked up (DHCSR = 0x041B0003)"),
-    ({"pc": 0x88}, "the routine stopped at 0x00000088 and not at its end"),
-    ({"r0": 0}, "the routine stopped at 0x00000086 and not at its end"),
+    ({"pc": 0xA6}, "the routine stopped at 0x000000A6 and not at its end"),
+    ({"pc": 0xA6, "ipsr": "003 (HardFault)", "dhcsr": 0x05110001},
+     "an exception (IPSR = 003) stopped the routine"),
+    ({"r0": 0}, "the routine stopped at 0x000000A4 and not at its end"),
     ({"valid": 7}, "7 lines of the data cache still have data"),
-    ({"mscr": 0x2002}, "the caches are not active (MSCR = 0x00002002)"),
-    ({"mscr": 0x23002}, "the caches are not active (MSCR = 0x00023002)"),
     ({"ccsidr": 0xF00FE019}, "the core has another data cache (CCSIDR = 0xF00FE019)"),
 ])
 def test_a_run_that_does_not_prove_empty_caches(kw, said):
@@ -194,12 +199,50 @@ def test_a_run_that_does_not_prove_empty_caches(kw, said):
         f"the caches were not reset: {said}. Run `tan reset`, then try again")
 
 
+@pytest.mark.parametrize("mscr", [0x2002, 0x23002])
+def test_inactive_caches_name_a_way_out_and_no_reset(mscr):
+    """The program that switched them off starts again after `tan reset`."""
+    session = with_caches(with_checks(recorded("V10.16"), 0x6ED8), run=ran(mscr=mscr))
+    assert ram_load_check.load_problem(session, IMAGE) == (
+        f"the caches were not reset: they are not active (MSCR = 0x{mscr:08X}). The program on the board can "
+        "cause that when it sleeps. Write a program that does not sleep to the board with `tan flash` "
+        "and try again, or build this image for the flash memory and write it with `tan flash`")
+
+
+@pytest.mark.parametrize("command,answer,said", [
+    ("SetPC 0x40", "Syntax: SetPC <addr>", "`SetPC 0x40` was rejected: Syntax: SetPC <addr>"),
+    ("g", "****** Error: CPU is not halted", "`g` was rejected: ****** Error: CPU is not halted"),
+    ("WReg XPSR 0x41000000", "Unknown register", "did not confirm `WReg XPSR 0x41000000`: Unknown register"),
+    ("WReg R0 0x0", "R0 = 0x00000001", "did not confirm `WReg R0 0x0`: R0 = 0x00000001"),
+])
+def test_a_refused_command_before_the_run_is_named(command, answer, said):
+    """Also when J-Link ended the script there."""
+    head, echo, rest = SESSION.partition(f"J-Link>{command}\n")
+    whole = f"{head}{echo}{answer}\nJ-Link>{rest.partition('J-Link>')[2]}"
+    assert said in ram_load_check.load_problem(whole, IMAGE)
+    cut = f"{head}{echo}{answer}\n"
+    assert said in ram_load_check.takeover_problem(cut, IMAGE, missing_is_problem=False)
+    lost = head + "J-Link>" + rest.partition("J-Link>")[2]
+    assert f"did not run `{command}`" in ram_load_check.load_problem(lost, IMAGE)
+
+
+def test_a_trap_of_the_routine_is_not_blamed_on_the_old_program():
+    session = with_caches(with_checks(recorded("V10.16"), 0x6ED8), run=ran(
+        pc=0xA6, ipsr="003 (HardFault)", dhcsr=0x05110001))
+    assert ram_load_check.exception_problem(session) is None
+    assert "alp-sdk#2422" not in ram_load_check.load_problem(session, IMAGE)
+    # An exception of the old program is still seen.
+    old = session.replace("IPSR = 000 (NoException)", "IPSR = 00F", 1)
+    assert "(IPSR = 00F)" in ram_load_check.exception_problem(old)
+
+
 @pytest.mark.parametrize("lost,said", [
-    (ran(), "J-Link did not compare `cache-routine.bin`"),
+    (ran()[:ran().index("J-Link>verifybin cache-vtor.bin")], "J-Link did not compare `cache-routine.bin`"),
     (ran()[ran().index("J-Link>verifybin cache-vtor.bin"):ran().index("J-Link>SetPC")],
      "J-Link did not compare `cache-vtor.bin`"),
-    (ran()[ran().index("J-Link>g\n"):], "the routine did not end in 100 ms (its DHCSR could not be read)"),
+    (ran()[ran().index("J-Link>Sleep"):], "the routine did not end in 100 ms (its DHCSR could not be read)"),
     (ran()[ran().index("J-Link>Regs\n"):], "J-Link did not show PC, R0, R2, R4, R5"),
+    (ran()[ran().index("J-Link>verifybin cache-result.bin"):], "J-Link did not compare `cache-result.bin`"),
     ("E000EDF0 = 04130003 \n", "the routine did not end in 100 ms (its DHCSR could not be read)"),
 ])
 def test_a_missing_part_of_the_run_is_seen(lost, said):
@@ -208,12 +251,58 @@ def test_a_missing_part_of_the_run_is_seen(lost, said):
     assert said in ram_load_check.takeover_problem(whole, IMAGE)
 
 
-@pytest.mark.parametrize("name", list(ram_cache.FILES))
+def _stopped(name, **kw):
+    """A session that J-Link ended at this gate."""
+    session = with_caches(with_checks(recorded("V10.16"), 0x6ED8), run=ran(**kw))
+    head = session.partition(f"J-Link>verifybin {name}")[0]
+    return (head + session[len(head):].partition("Verify successful.")[0]
+            + "Verify failed @ address 0x000000D8.\nERROR: Verify failed.\n\nScript processing completed.\n")
+
+
+@pytest.mark.parametrize("kw,said", [
+    ({"valid": 3}, "3 lines of the data cache still have data"),
+    ({"mscr": 0x2002}, "they are not active"),
+    ({"pc": 0xA6, "ipsr": "003 (HardFault)", "dhcsr": 0x05110001}, "an exception (IPSR = 003)"),
+    ({"pc": 0x5C, "dhcsr": 0x05110001}, "the routine did not end in 100 ms"),
+    ({}, "J-Link did not confirm `cache-result.bin`"),  # good registers do not replace the word
+])
+def test_after_a_routine_that_failed_nothing_is_loaded(kw, said):
+    """The word that it did not write ends the script before the first `loadbin` (`Core.word` in
+    `test_ram_cache_routine` shows when it is written)."""
+    lines = script()
+    gate = lines.index("verifybin cache-result.bin 0xD8")
+    assert not any(ln.split()[0] in ("loadbin", "setpc", "go") for ln in lines[:gate + 1])
+    stopped = _stopped("cache-result.bin", **kw)
+    assert not ram_load_check.loadbin_sent(stopped)
+    assert said in ram_load_check.takeover_problem(stopped, IMAGE, missing_is_problem=False)
+    assert ram_load_check.target_state(stopped, IMAGE) == (
+        "the image was not started; the previous firmware was halted and its registers may have been "
+        "changed, and the core should stay halted, `tan reset` restores the board")
+
+
+def test_the_core_stays_halted_from_the_first_change_to_the_start():
+    lines = script()
+    keep, run = lines.index(ram_run.KEEP_HALTED), lines.index(ram_run.LET_RUN)
+    assert lines[keep + 1] == ram_run.takeover_lines(IMAGE)[0]
+    assert not any(ln.split()[0] in ("w4", "WReg", "loadbin", "g") for ln in lines[:keep])
+    assert lines[run + 1:run + 3] == [ram_run.DHCSR_LINE, "go"]
+
+
+@pytest.mark.parametrize("cut,now", [
+    (SESSION.partition("J-Link>Sleep 100")[0], ", and the core may be in the cache routine of tan"),
+    (SESSION.partition("J-Link>go\n")[0], ", and the core may run again"),
+    (SESSION.partition(LINE)[0], ", and the core should stay halted"),
+    (SESSION.partition(LINE)[0].replace("(returned: 1)", "(returned: 1)\nERROR: Command not found."),
+     ", and the core may run again"),
+])
+def test_what_the_core_does_after_a_stop(cut, now):
+    assert f"may have been changed{now}, `tan reset`" in ram_load_check.target_state(cut, IMAGE)
+
+
+@pytest.mark.parametrize("name", ["cache-routine.bin", "cache-vtor.bin"])
 def test_a_gate_that_stopped_the_session(name):
     """The core has not run the routine then: J-Link ended the script at the gate."""
-    head, _ok, _rest = SESSION.partition(f"J-Link>verifybin {name}")
-    at = SESSION[len(head):].partition("Verify successful.")[0]
-    stopped = f"{head}{at}Verify failed @ address 0x00000040.\nERROR: Verify failed.\n"
+    stopped = _stopped(name)
     assert "J-Link>g\n" not in stopped
     problem = ram_load_check.takeover_problem(stopped, IMAGE, missing_is_problem=False)
     assert f"J-Link did not confirm `{name}`" in problem and "ERROR: Verify failed." in problem

@@ -17,10 +17,12 @@ ALL = {way << 30 | index << 5 for way in range(4) for index in range(256)}
 
 
 class Core:
-    def __init__(self, valid=(), mscr=MSCR):
+    def __init__(self, valid=(), mscr=MSCR, ccsidr=CCSIDR):
         self.regs, self.pc = [0xDEAD0000 + n for n in range(16)], routine.ENTRY
-        self.carry = self.negative = False
-        self.valid, self.mscr, self.tag = set(valid), mscr, None
+        self.carry = self.negative = self.zero = False
+        #: the word at `RESULT`, as the script wrote it
+        self.word = 0
+        self.valid, self.mscr, self.ccsidr, self.tag = set(valid), mscr, ccsidr, None
         #: every store and barrier, in order
         self.log: list[tuple] = []
 
@@ -31,7 +33,7 @@ class Core:
         if at < len(routine.IMAGE):
             return int.from_bytes(routine.IMAGE[at:at + 4], "little")
         active = self.mscr & 0x1000
-        return {0xE001E000: self.mscr, 0xE000ED80: CCSIDR,
+        return {0xE001E000: self.mscr, 0xE000ED80: self.ccsidr,
                 0xE001E200: 0x00C12345 if active and self.tag in self.valid else 0x00812345 * bool(active),
                 }[at]
 
@@ -41,8 +43,15 @@ class Core:
             self.valid.discard(value)
         elif at == 0xE001E210:
             self.tag = value
+        elif at == routine.RESULT:
+            self.word = value
         else:
             assert at in (DCCISW, ICIALLU, CSSELR), hex(at)
+
+    def compare(self, one, two):
+        self.carry, value = one >= two, one - two & 0xFFFFFFFF
+        self.negative, self.zero = bool(value >> 31), value == 0
+        return value
 
     def step(self):
         r, one = self.regs, self.half(self.pc)
@@ -53,9 +62,25 @@ class Core:
         elif one >> 11 == 0x04:  # movs rd, #imm
             r[one >> 8 & 7] = one & 0xFF
         elif one >> 11 == 0x07:  # subs rd, #imm
-            n, value = one >> 8 & 7, r[one >> 8 & 7] - (one & 0xFF)
-            self.carry, r[n] = value >= 0, value & 0xFFFFFFFF
-            self.negative = bool(r[n] >> 31)
+            r[one >> 8 & 7] = self.compare(r[one >> 8 & 7], one & 0xFF)
+        elif one >> 11 == 0x0C:  # str rt, [rn, #imm]
+            self.write(r[one >> 3 & 7] + (one >> 6 & 0x1F) * 4, r[one & 7])
+        elif one >> 11 == 0x14:  # adr rd, label
+            r[one >> 8 & 7] = (here + 4 & ~3) + (one & 0xFF) * 4
+        elif one >> 6 == 0x10A:  # cmp rn, rm
+            self.compare(r[one & 7], r[one >> 3 & 7])
+        elif one >> 8 == 0xB9:  # cbnz rn, label
+            if r[one & 7]:
+                self.pc = here + 4 + (one >> 3 & 0x1F) * 2
+        elif one >> 8 == 0xD1:  # bne
+            if not self.zero:
+                self.pc = here + 4 + ((one & 0xFF ^ 0x80) - 0x80) * 2
+        elif (one, two) == (0xF404, 0x310C):  # and r1, r4, #0x23000
+            r[1] = r[4] & 0x23000
+        elif (one, two) == (0xF5B1, 0x5F40):  # cmp r1, #0x3000
+            self.compare(r[1], 0x3000)
+        elif (one, two) == (0xF025, 0x4170):  # bic r1, r5, #0xF0000000
+            r[1] = r[5] & 0x0FFFFFFF
         elif one >> 11 == 0x0D:  # ldr rt, [rn, #imm]
             r[one & 7] = self.read(r[one >> 3 & 7] + (one >> 6 & 0x1F) * 4)
         elif one >> 8 == 0x46:  # mov rd, rm
@@ -105,6 +130,7 @@ def result(core):
 def test_it_empties_every_line_and_proves_it(valid):
     core = Core(valid).run()
     assert not core.valid and core.pc == routine.END
+    assert core.word == routine.DONE
     assert core.regs[:6] == [routine.DONE, core.regs[1], 0, len(valid), MSCR, CCSIDR]
     assert ram_cache._result_problem(result(core)) is None
 
@@ -117,9 +143,10 @@ def test_the_order_of_the_work():
     assert log[:3] == [(CSSELR, 0), ("dsb",), ("isb",)] and last - first == 1023
     assert log[last + 1:last + 5] == [("dsb",), (ICIALLU, 0), ("dsb",), ("isb",)]
     # Both counts look at every line, the first before the work and the second after it.
-    for part in (log[3:first], log[last + 5:]):
+    for part in (log[3:first], log[last + 5:-2]):
         assert [entry[0] for entry in part] == [0xE001E210] * 1024
         assert {entry[1] for entry in part} == ALL
+    assert log[-2:] == [(routine.RESULT, routine.DONE), ("dsb",)]  # J-Link reads it behind the barrier
 
 
 def test_a_line_that_stays_is_counted():
@@ -130,11 +157,33 @@ def test_a_line_that_stays_is_counted():
         "try again")
 
 
+@pytest.mark.parametrize("bad", [
+    {"mscr": 0x2002}, {"mscr": 0x1002}, {"mscr": 0x23002}, {"ccsidr": 0xF00FE019}, {"ccsidr": 0}])
+def test_the_word_stays_0_when_something_is_wrong(bad):
+    """The gate before the load compares this word."""
+    core = Core(ALL, **bad).run()
+    assert core.word == 0 and core.regs[0] == routine.DONE and core.pc == routine.END
+    assert ram_cache._result_problem(result(core)) is not None
+
+
+def test_the_word_stays_0_when_a_line_stays():
+    core = Core(ALL)
+    core.write = lambda at, value, real=core.write: None if (at, value) == (DCCISW, 0x20) else real(at, value)
+    assert core.run().regs[2] == 1 and core.word == 0
+
+
+def test_a_routine_that_never_ended_has_written_nothing():
+    core = Core(ALL)
+    for _ in range(15_000):
+        assert core.half(core.pc) >> 8 != 0xBE and core.word == 0
+        core.step()
+
+
 def test_a_cache_that_ignores_the_work_is_no_proof():
     """With MSCR.DCACTIVE = 0 the tags read as 0, which looks like an empty cache."""
     core = Core(ALL, mscr=0x2002).run()
-    assert core.valid == ALL and core.regs[2] == 0
-    assert "the caches are not active (MSCR = 0x00002002)" in ram_cache._result_problem(result(core))
+    assert core.valid == ALL and core.regs[2] == 0 == core.word
+    assert "they are not active (MSCR = 0x00002002)" in ram_cache._result_problem(result(core))
 
 
 def test_every_exception_ends_in_the_trap():
@@ -145,4 +194,4 @@ def test_every_exception_ends_in_the_trap():
 
 
 def test_the_routine_is_as_long_as_the_image_says():
-    assert len(routine.IMAGE) == 184 and routine.WORDS[-1] == routine.DONE and routine.BASE == 0
+    assert len(routine.IMAGE) == 220 == routine.RESULT + 4 and routine.WORDS[-1] == 0 == routine.BASE

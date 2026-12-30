@@ -3,8 +3,11 @@
 hardware: `FakeJlink` answers."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
+from tan.commands import flash_ram_halt
 from tan.commands.flash_ram_sessions import with_cache_reset
 from tan.commands.jlink_process import Spawned
 from tan.core import ram_cache
@@ -116,3 +119,28 @@ def test_the_files_of_the_gates_are_in_the_folder_of_the_staged_image(tmp_path):
     image = with_cache_reset(RamImage(0, 0x100, 0x20003000, 0x101, 8, None), str(staged))
     assert image.reset_caches and image.cache_folder == str(tmp_path)
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == ram_cache.FILES
+
+
+@pytest.mark.parametrize("earlier", ["", " An earlier flash did not end well: keep the board switched on."])
+def test_no_reset_is_advised_while_an_earlier_flash_may_be_incomplete(monkeypatch, earlier):
+    """A `tan reset` could start the incomplete program."""
+    monkeypatch.setattr(flash_ram_halt, "earlier_flash", lambda _guard: earlier)
+    text = ram_cache.problem(dict.fromkeys(ram_cache.FIELDS))
+    said = flash_ram_halt._without_restart(SimpleNamespace(runner=SimpleNamespace(guard=None)), text)
+    assert text.endswith(". Run `tan reset`, then try again")
+    assert said == (f"{text.partition(' Run `tan')[0]} Try again.{earlier}" if earlier else text)
+
+
+def test_a_routine_that_failed_loads_nothing(tmp_path, monkeypatch):
+    """J-Link ends the script at the word that the routine did not write."""
+    setup(tmp_path, monkeypatch, elf())
+    board = Board(monkeypatch, GOOD)
+    cut = CLEAN_LOAD.replace(ran(), ran(valid=5)).partition("J-Link>verifybin cache-result.bin")[0]
+    board.tricks["load"] = Spawned(
+        f"S/N: {SERIAL.lstrip('0')}\n{cut}J-Link>verifybin cache-result.bin 0xD8\n"
+        "ERROR: Verify failed.\n\nScript processing completed.\n", returncode=1)
+    rc, entry, _i, _l, _d = run(tmp_path)
+    assert rc == 1 and "5 lines of the data cache still have data" in entry["message"]
+    assert "loaded" not in entry["ram"] and "started" not in entry["ram"]
+    assert "the core should stay halted" in entry["message"]
+    assert board.order[-1] == "load"  # no `go` afterwards: the old program cannot go on
